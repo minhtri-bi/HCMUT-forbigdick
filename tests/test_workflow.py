@@ -68,30 +68,50 @@ def test_guard_allows_only_scoped_service_reads():
     )
 
 
-def test_real_edge_context_does_not_deliver_blocked_request():
+def test_real_edge_context_blocks_writes_and_unreviewed_redirects(monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
 
     from playwright.sync_api import sync_playwright
 
-    from hcmut_planner.browser import guard
+    from hcmut_planner import browser as collector
 
     hits = []
 
     class Sink(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/not-reviewed?private=must-not-appear")
+            self.end_headers()
+
         def do_POST(self):
             hits.append(self.path)
             self.send_response(200)
             self.end_headers()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Sink) as server, sync_playwright() as pw:
+        entry = f"http://127.0.0.1:{server.server_port}/fixture"
+        monkeypatch.setattr(
+            collector,
+            "permitted",
+            lambda method, url, src, main: (
+                (method == "GET" and url == entry) or permitted(method, url, src, main)
+            ),
+        )
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             browser = pw.chromium.launch(channel="msedge", headless=True)
             try:
                 context = browser.new_context(service_workers="block")
-                guard(context, "sections", lambda _: pytest.fail("unexpected navigation"))
+                denied = []
+                collector.guard(
+                    context,
+                    "sections",
+                    lambda _: pytest.fail("unexpected navigation"),
+                    denied.append,
+                )
                 page = context.new_page()
                 with page.expect_event("requestfailed") as event:
                     blocked = page.evaluate(
@@ -99,6 +119,11 @@ def test_real_edge_context_does_not_deliver_blocked_request():
                         f"http://127.0.0.1:{server.server_port}/dkmh/save",
                     )
                 assert event.value.failure == "net::ERR_FAILED" and blocked and not hits
+                response = page.goto(entry)
+                assert response.status == 403
+                assert denied == ["Blocked an insecure HTTP redirect; no snapshot saved."]
+                assert page.locator("body").inner_text() == denied[0]
+                assert hits == ["/fixture"]
             finally:
                 browser.close()
         finally:

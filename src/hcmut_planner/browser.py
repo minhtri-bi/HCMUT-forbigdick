@@ -62,16 +62,29 @@ def permitted(method: str, url: str, source: Source, main_document: bool) -> boo
     )
 
 
-def guard(context: BrowserContext, source: Source, redirect: Callable[[str], None]) -> None:
+def guard(
+    context: BrowserContext,
+    source: Source,
+    redirect: Callable[[str], None],
+    blocked: Callable[[str], None],
+) -> None:
     def intercept(route: Route) -> None:
         req = route.request
         main = req.is_navigation_request() and req.frame.parent_frame is None
         if not permitted(req.method, req.url, source, main):
+            if main:
+                blocked("Navigation is outside the reviewed read-only policy.")
             route.abort()
             return
         # route.continue_() can follow a redirect without calling the handler again.
         # Disable redirects at the transport. Re-enter the guard on each allowed top-level hop.
-        response = route.fetch(max_redirects=0)
+        try:
+            response = route.fetch(max_redirects=0)
+        except Error:
+            if main:
+                blocked("The upstream navigation failed; no snapshot saved.")
+            route.abort()
+            return
         try:
             if 300 <= response.status < 400:
                 dest = urljoin(req.url, response.headers.get("location", ""))
@@ -83,7 +96,16 @@ def guard(context: BrowserContext, source: Source, redirect: Callable[[str], Non
                     and permitted("GET", dest, source, True)
                 ):
                     redirect(dest)
-                route.fulfill(status=200, content_type="text/plain", body="")
+                    route.fulfill(status=200, content_type="text/plain", body="")
+                else:
+                    reason = (
+                        "Blocked an insecure HTTP redirect; no snapshot saved."
+                        if dest.lower().startswith("http:")
+                        else "Blocked an unreviewed redirect; no snapshot saved."
+                    )
+                    if main:
+                        blocked(reason)
+                    route.fulfill(status=403, content_type="text/plain", body=reason)
             else:
                 # Never pass a Refresh header, preload hint or an attachment to the browser.
                 headers = {
@@ -110,14 +132,17 @@ def capture(source: Source, timeout_seconds: int = 150) -> list:
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge", headless=False)
+        failures: deque[str] = deque(maxlen=1)
         try:
             context = browser.new_context(service_workers="block", accept_downloads=False)
             pending: deque[str] = deque()
-            guard(context, source, pending.append)
+            guard(context, source, pending.append, failures.append)
             page = context.new_page()
             page.goto(PORTAL + PAGES[source], wait_until="commit", timeout=20000)
             until = time.monotonic() + timeout_seconds
             while time.monotonic() < until and not page.is_closed():
+                if failures:
+                    raise ValueError(failures[0])
                 if pending:
                     page.goto(pending.popleft(), wait_until="commit", timeout=20000)
                 parts = urlsplit(page.url)
@@ -134,6 +159,8 @@ def capture(source: Source, timeout_seconds: int = 150) -> list:
                                 return records
                 page.wait_for_timeout(350)
         except Error:
+            if failures:
+                raise ValueError(failures[0]) from None
             raise ValueError(
                 "Browser navigation failed or was closed; no snapshot saved."
             ) from None

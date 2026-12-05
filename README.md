@@ -14,6 +14,8 @@ uv run --locked hcmut-plan --help
 
 The demo uses **synthetic** courses, grades and sections. Each successful run writes two Excel-compatible UTF-8 BOM CSVs per schedule. Choose a **new** output directory each time; an earlier result is never replaced. The grid preserves overlapping cells from different weeks as separate lines. Display hours follow the example timetable convention, not a verified university bell schedule; period numbers and source week labels govern the plan.
 
+If Excel opens the Text Import Wizard, select **Delimited**, **65001: Unicode (UTF-8)** and **Comma**. CSV cannot store column widths; enable Wrap Text or widen the day columns for long meeting labels.
+
 ## Make a real snapshot
 
 1. Download the public [2024 CS catalog](https://drive.google.com/file/d/1H5xt_kvNvykE2kRbvEzP9zqsi0Qq8Pyu/view) and [semester roadmap](https://drive.google.com/file/d/1aY6sPCFx1p7DK9IcSSZRQmmrobUI_4Oq/view). They describe the curriculum, **not** live offerings or a student's results.
@@ -36,6 +38,8 @@ The demo uses **synthetic** courses, grades and sections. Each successful run wr
    Headers (case/accent insensitive) include `code,letter,score,attempted`; `code`; and `code,group,subgroup,day,start,end,room,campus,weeks,registered,capacity`. An export can use recognized Vietnamese headers. Unknown schemas fail rather than yielding an empty snapshot. Repeat each atomic group/subgroup for every linked meeting. Explicitly expand common lectures into each valid subgroup. Do not combine alternative groups as meetings. If only part of a paged table was captured, complete and review it before use. Missing week numbers conservatively cover all weeks. Missing room/campus is not proof of a safe commute.
 
    Without `--local`, `capture` opens a **new temporary Edge context** and requests one source. The user completes SSO directly. The collector never clicks a registration control, never saves authentication state, and stores only typed data after confirmation. Unknown app requests (including unknown GET actions), websocket connections, and unreviewed search endpoints are denied. Redirects are not followed at transport level: allowed main-document hops re-enter the guard. Angular API data or server-side DKMH searches with unverified contracts can therefore be unavailable. Use a reviewed local export instead of relaxing the allowlist. The browser does not auto-scroll, collect unvisited pages or claim the visible table is complete. Files under `data/`, `outputs/` and `config/user_profile.yaml` are ignored by Git; gitignore is **not** encryption or a retention guarantee.
+
+   A blocked top-level redirect stops capture immediately with a redacted reason. In particular, never follow an HTTPS-to-HTTP downgrade to continue SSO. An SSO form alone is not evidence of access to a student record.
 4. After checking source coverage and term IDs, combine inputs. Replace `TARGET_TERM` and `F.3` with verified values:
 
    ```powershell
