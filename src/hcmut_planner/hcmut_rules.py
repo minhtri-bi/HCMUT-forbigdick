@@ -34,8 +34,8 @@ WORKLOAD_RUBRIC: tuple[dict[str, str], ...] = (
     },
     {
         "criterion": "3. Thực hành / BTL / Lab",
-        "range": "0 đến +2 điểm",
-        "detail": "Chủ yếu lý thuyết (+0đ); Có BTL/bài tập nhóm vừa (+1đ); Nặng Lab/BTL/Code/Toán chuyên sâu hoặc tách lớp TN (+2đ; môn lõi cực nặng như Compiler +3đ).",
+        "range": "0 đến +3 điểm",
+        "detail": "Chủ yếu lý thuyết (+0đ); Có BTL/bài tập vừa (+1đ); Tách nhóm Lab/TN riêng hoặc tốn giờ BTL (+2đ); Nặng Lab/BTL/Code/Toán chuyên sâu (+3đ); môn lõi cực nặng như Compiler (+4đ).",
     },
     {
         "criterion": "4. Độ hổng nền tảng (KN)",
@@ -338,7 +338,7 @@ _WORKLOAD_LABELS = {
     5: "Rất nặng",
 }
 
-# Verified practical/BTL intensity calibrations (0..3) for curated KHMT courses.
+# Verified practical/BTL intensity calibrations (0..4) for curated KHMT courses.
 _CURATED_LAB_POINTS: dict[str, tuple[int, str]] = {
     "CO3135": (0, "Nhập môn Python/AI nhẹ (+0đ)"),
     "CO3027": (0, "Thiên lý thuyết Thương mại ĐT (+0đ)"),
