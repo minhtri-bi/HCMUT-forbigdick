@@ -15,7 +15,9 @@ Playwright route layer and recorded in ``ScanAudit``.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import sys
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -623,6 +625,28 @@ def _extract_visible_tables(page: Page) -> list[list[list[str]]]:
     )
 
 
+_LOW_MEM_CHROMIUM_ARGS: tuple[str, ...] = (
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--renderer-process-limit=1",
+)
+
+
+def _launch_browser(pw: Any, *, headless: bool) -> Any:
+    """Launch Edge on Windows desktop (with bundled Chromium fallback) or low-RAM Chromium on Linux."""
+    use_bundled = os.environ.get("HCMUT_USE_BUNDLED_CHROMIUM") == "1"
+    if sys.platform == "win32" and not use_bundled:
+        try:
+            return pw.chromium.launch(channel="msedge", headless=headless)
+        except PlaywrightError:
+            logger.warning("Microsoft Edge unavailable; falling back to bundled Chromium.")
+    return pw.chromium.launch(headless=headless, args=list(_LOW_MEM_CHROMIUM_ARGS))
+
+
 def scan_mybk_readonly(
     *,
     mode: Literal["credentials", "interactive"],
@@ -652,11 +676,11 @@ def scan_mybk_readonly(
     repo_root = root_dir or Path.cwd()
     enrichment = load_local_khmt_enrichment(repo_root)
 
-    _emit("launching", 5, "Đang khởi chạy trình duyệt Edge cô lập (100% Chỉ đọc)...")
+    _emit("launching", 5, "Đang khởi chạy trình duyệt cô lập (100% Chỉ đọc)...")
 
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="msedge", headless=use_headless)
+            browser = _launch_browser(pw, headless=use_headless)
             try:
                 context = browser.new_context(service_workers="block", accept_downloads=False)
 
@@ -666,6 +690,10 @@ def scan_mybk_readonly(
                         prog.blocked_requests += 1
                         if len(prog.blocked_urls) < 25:
                             prog.blocked_urls.append(f"{req.method} {urlsplit(req.url).path}")
+                        route.abort()
+                        return
+                    # Skip heavy visual assets to keep container RAM low and speed up scan
+                    if req.resource_type in {"image", "media", "font"}:
                         route.abort()
                         return
                     if urlsplit(req.url).path.endswith(".action"):

@@ -16,9 +16,11 @@ import threading
 import webbrowser
 from dataclasses import dataclass, field
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
+from time import monotonic
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
@@ -98,8 +100,11 @@ def _format_validation_error(exc: ValidationError) -> str:
 class AppState:
     root_dir: Path
     public_demo: bool = False
+    cloud_mode: bool = False
+    scan_semaphore: threading.Semaphore | None = None
     csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     lock: threading.Lock = field(default_factory=threading.Lock)
+    last_seen: float = field(default_factory=monotonic)
     workspace: WorkspaceData | None = None
     last_filter: InteractiveFilter = field(default_factory=InteractiveFilter)
     last_result: dict[str, Any] | None = None
@@ -108,11 +113,15 @@ class AppState:
     scan_error: str = ""
 
     @property
+    def is_ephemeral(self) -> bool:
+        return self.public_demo or self.cloud_mode
+
+    @property
     def cache_path(self) -> Path:
         return self.root_dir / "data" / "cache" / "latest_workspace.json"
 
     def has_cache(self) -> bool:
-        return self.cache_path.exists()
+        return (not self.is_ephemeral) and self.cache_path.exists()
 
     def load_workspace(self, ws: WorkspaceData, *, save_cache: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -129,7 +138,7 @@ class AppState:
                 max_retakes=None,
                 exclude_projects=True,
             )
-            if save_cache:
+            if save_cache and not self.is_ephemeral:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 self.cache_path.write_text(ws.model_dump_json(indent=2), encoding="utf-8")
             res = solve_interactive(ws, self.last_filter)
@@ -156,6 +165,11 @@ class AppState:
         headless: bool = True,
         target_dot_hint: str = "",
     ) -> None:
+        if self.cloud_mode and mode == "interactive":
+            raise ValueError(
+                "Trên bản web trực tuyến, vui lòng dùng chế độ Nhập trực tiếp (trình duyệt chạy nền bảo mật)."
+            )
+        eff_headless = True if self.cloud_mode else headless
         with self.lock:
             if self.scan_status == "running":
                 raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
@@ -165,7 +179,10 @@ class AppState:
                 stage="starting", percent=2, message="Đang chuẩn bị phiên quét chỉ đọc..."
             )
 
+        sem = self.scan_semaphore
+
         def _worker(u: str, p: str) -> None:
+            acquired = False
             try:
 
                 def _on_prog(pr: ScanProgress) -> None:
@@ -179,18 +196,29 @@ class AppState:
                             blocked_urls=list(pr.blocked_urls),
                         )
 
+                if sem is not None:
+                    if not sem.acquire(blocking=False):
+                        with self.lock:
+                            self.scan_progress = ScanProgress(
+                                stage="queued",
+                                percent=3,
+                                message="Đang chờ lượt quét (hệ thống đang phục vụ 1 phiên khác)...",
+                            )
+                        sem.acquire()
+                    acquired = True
+
                 ws = scan_mybk_readonly(
                     mode=mode,
                     username=u,
                     password=p,
-                    headless=headless,
+                    headless=eff_headless,
                     root_dir=self.root_dir,
                     target_dot_hint=target_dot_hint,
                     progress_cb=_on_prog,
                 )
                 u = ""
                 p = ""
-                self.load_workspace(ws, save_cache=True)
+                self.load_workspace(ws, save_cache=not self.is_ephemeral)
                 with self.lock:
                     self.scan_status = "done"
             except (ValueError, RuntimeError, OSError, PlaywrightError) as exc:
@@ -199,6 +227,9 @@ class AppState:
                 with self.lock:
                     self.scan_status = "error"
                     self.scan_error = str(exc)
+            finally:
+                if acquired and sem is not None:
+                    sem.release()
 
         thread = threading.Thread(target=_worker, args=(username, password), daemon=True)
         username = ""
@@ -206,11 +237,126 @@ class AppState:
         thread.start()
 
 
-def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
+def _load_demo_workspace() -> WorkspaceData:
+    snap = Snapshot.model_validate_json(files("hcmut_planner").joinpath("demo.json").read_bytes())
+    return workspace_from_snapshot(snap, "demo")
+
+
+class SessionManager:
+    """Thread-safe per-browser RAM session store with TTL eviction for multi-user cloud mode."""
+
+    COOKIE_NAME = "hcmut_sid"
+
+    def __init__(
+        self,
+        *,
+        root_dir: Path,
+        cloud_mode: bool,
+        public_demo: bool,
+        ttl_seconds: float = 1800.0,
+        max_sessions: int = 100,
+    ) -> None:
+        self.root_dir = root_dir
+        self.cloud_mode = cloud_mode
+        self.public_demo = public_demo
+        self.ttl_seconds = ttl_seconds
+        self.max_sessions = max_sessions
+        try:
+            max_scans = max(1, int(os.environ.get("HCMUT_MAX_CONCURRENT_SCANS", "1")))
+        except ValueError:
+            max_scans = 1
+        self.scan_semaphore = threading.Semaphore(max_scans)
+        self._lock = threading.Lock()
+        self.sessions: dict[str, AppState] = {}
+
+    def _new_state(self) -> AppState:
+        st = AppState(
+            root_dir=self.root_dir,
+            public_demo=self.public_demo,
+            cloud_mode=self.cloud_mode,
+            scan_semaphore=self.scan_semaphore,
+        )
+        st.load_workspace(_load_demo_workspace(), save_cache=False)
+        return st
+
+    def _evict_locked(self, now: float) -> None:
+        expired = [
+            sid
+            for sid, st in self.sessions.items()
+            if (now - st.last_seen) > self.ttl_seconds and st.scan_status != "running"
+        ]
+        for sid in expired:
+            self.sessions.pop(sid, None)
+        while len(self.sessions) >= self.max_sessions:
+            idle_candidates = [
+                (st.last_seen, sid)
+                for sid, st in self.sessions.items()
+                if st.scan_status != "running"
+            ]
+            if not idle_candidates:
+                break
+            _, oldest_sid = min(idle_candidates)
+            self.sessions.pop(oldest_sid, None)
+
+    def get_or_create(self, sid: str | None) -> tuple[str, AppState, bool]:
+        now = monotonic()
+        with self._lock:
+            self._evict_locked(now)
+            if sid and sid in self.sessions:
+                st = self.sessions[sid]
+                st.last_seen = now
+                return sid, st, False
+            new_sid = secrets.token_urlsafe(24)
+            st = self._new_state()
+            st.last_seen = now
+            self.sessions[new_sid] = st
+            return new_sid, st, True
+
+    def reset_session(self, sid: str) -> AppState:
+        now = monotonic()
+        with self._lock:
+            st = self._new_state()
+            st.last_seen = now
+            self.sessions[sid] = st
+            return st
+
+    def active_count(self) -> int:
+        with self._lock:
+            self._evict_locked(monotonic())
+            return len(self.sessions)
+
+
+def make_handler(
+    state: AppState, sessions: SessionManager | None = None
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             # Silence default request logging so sensitive URLs or errors never spam console.
             return
+
+        def _resolve_session(self) -> tuple[str | None, AppState, dict[str, str]]:
+            if sessions is None:
+                return None, state, {}
+            raw_cookie = self.headers.get("Cookie", "")
+            sid_in: str | None = None
+            if raw_cookie:
+                jar = SimpleCookie()
+                try:
+                    jar.load(raw_cookie)
+                except ValueError:
+                    jar = SimpleCookie()
+                morsel = jar.get(SessionManager.COOKIE_NAME)
+                if morsel is not None:
+                    sid_in = morsel.value
+            sid, cur_state, is_new = sessions.get_or_create(sid_in)
+            headers: dict[str, str] = {}
+            if is_new:
+                is_https = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+                cookie_val = f"{SessionManager.COOKIE_NAME}={sid}; HttpOnly; SameSite=Lax; Path=/"
+                if is_https:
+                    cookie_val += "; Secure"
+                headers["Set-Cookie"] = cookie_val
+            return sid, cur_state, headers
 
         def _send_bytes(
             self,
@@ -230,9 +376,14 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_json(self, status: int, payload: Any) -> None:
+        def _send_json(
+            self,
+            status: int,
+            payload: Any,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self._send_bytes(status, raw, "application/json; charset=utf-8")
+            self._send_bytes(status, raw, "application/json; charset=utf-8", extra_headers)
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
@@ -246,26 +397,21 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 raise TypeError("Dữ liệu JSON phải là object.")
             return data
 
-        def _require_csrf(self) -> bool:
+        def _require_csrf(
+            self, cur_state: AppState, extra_headers: dict[str, str] | None = None
+        ) -> bool:
             token = self.headers.get("X-CSRF-Token", "")
-            if not secrets.compare_digest(token, state.csrf_token):
+            if not secrets.compare_digest(token, cur_state.csrf_token):
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"error": "Phiên làm việc không hợp lệ (thiếu CSRF token). Hãy tải lại trang."},
+                    extra_headers,
                 )
                 return False
             return True
 
         def do_GET(self) -> None:
             path = urlsplit(self.path).path
-            if path in {"/", "/index.html"}:
-                html_path = _WEB_DIR / "index.html"
-                html = html_path.read_text(encoding="utf-8").replace(
-                    "__CSRF_TOKEN__", state.csrf_token
-                )
-                self._send_bytes(HTTPStatus.OK, html.encode("utf-8"), _MIME[".html"])
-                return
-
             if path.startswith("/static/"):
                 rel = path.removeprefix("/static/")
                 if "/" in rel or "\\" in rel or ".." in rel:
@@ -282,24 +428,42 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
             if path == "/health":
                 with state.lock:
                     has_ws = state.workspace is not None
+                mode_str = (
+                    "public_demo"
+                    if state.public_demo
+                    else ("cloud" if state.cloud_mode else "local")
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "status": "ok",
-                        "mode": "public_demo" if state.public_demo else "local",
+                        "mode": mode_str,
                         "version": "0.1.0",
                         "has_workspace": has_ws,
+                        "active_sessions": sessions.active_count() if sessions else 1,
                     },
                 )
                 return
 
+            _sid, cur_state, sess_headers = self._resolve_session()
+
+            if path in {"/", "/index.html"}:
+                html_path = _WEB_DIR / "index.html"
+                html = html_path.read_text(encoding="utf-8").replace(
+                    "__CSRF_TOKEN__", cur_state.csrf_token
+                )
+                self._send_bytes(HTTPStatus.OK, html.encode("utf-8"), _MIME[".html"], sess_headers)
+                return
+
             if path == "/api/state":
-                with state.lock:
-                    ws = state.workspace
+                with cur_state.lock:
+                    ws = cur_state.workspace
                     payload = {
                         "has_workspace": ws is not None,
-                        "has_cache": False if state.public_demo else state.has_cache(),
-                        "public_demo": state.public_demo,
+                        "has_cache": cur_state.has_cache(),
+                        "public_demo": cur_state.public_demo,
+                        "cloud_mode": cur_state.cloud_mode,
+                        "allow_interactive_browser": not cur_state.cloud_mode,
                         "workspace_meta": (
                             {
                                 "term": ws.term,
@@ -318,47 +482,67 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                             if ws is not None
                             else None
                         ),
-                        "filter": state.last_filter.model_dump(),
-                        "result": state.last_result,
+                        "filter": cur_state.last_filter.model_dump(),
+                        "result": cur_state.last_result,
                         "scan": {
-                            "status": state.scan_status,
-                            "stage": state.scan_progress.stage,
-                            "percent": state.scan_progress.percent,
-                            "message": state.scan_progress.message,
-                            "allowed_requests": state.scan_progress.allowed_requests,
-                            "blocked_requests": state.scan_progress.blocked_requests,
-                            "error": state.scan_error,
+                            "status": cur_state.scan_status,
+                            "stage": cur_state.scan_progress.stage,
+                            "percent": cur_state.scan_progress.percent,
+                            "message": cur_state.scan_progress.message,
+                            "allowed_requests": cur_state.scan_progress.allowed_requests,
+                            "blocked_requests": cur_state.scan_progress.blocked_requests,
+                            "error": cur_state.scan_error,
                         },
                     }
-                self._send_json(HTTPStatus.OK, payload)
+                self._send_json(HTTPStatus.OK, payload, sess_headers)
                 return
 
             if path == "/api/scan/status":
-                with state.lock:
+                with cur_state.lock:
                     payload = {
-                        "status": state.scan_status,
-                        "stage": state.scan_progress.stage,
-                        "percent": state.scan_progress.percent,
-                        "message": state.scan_progress.message,
-                        "allowed_requests": state.scan_progress.allowed_requests,
-                        "blocked_requests": state.scan_progress.blocked_requests,
-                        "blocked_urls": state.scan_progress.blocked_urls,
-                        "error": state.scan_error,
+                        "status": cur_state.scan_status,
+                        "stage": cur_state.scan_progress.stage,
+                        "percent": cur_state.scan_progress.percent,
+                        "message": cur_state.scan_progress.message,
+                        "allowed_requests": cur_state.scan_progress.allowed_requests,
+                        "blocked_requests": cur_state.scan_progress.blocked_requests,
+                        "blocked_urls": cur_state.scan_progress.blocked_urls,
+                        "error": cur_state.scan_error,
                     }
-                self._send_json(HTTPStatus.OK, payload)
+                self._send_json(HTTPStatus.OK, payload, sess_headers)
                 return
 
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."})
+            self._send_json(
+                HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."}, sess_headers
+            )
 
         def do_POST(self) -> None:
-            if not self._require_csrf():
+            sid, cur_state, sess_headers = self._resolve_session()
+            if not self._require_csrf(cur_state, sess_headers):
                 return
             path = urlsplit(self.path).path
             try:
                 body = self._read_json()
 
+                if path == "/api/session/clear":
+                    if sessions is not None and sid is not None:
+                        new_state = sessions.reset_session(sid)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "csrf_token": new_state.csrf_token},
+                            sess_headers,
+                        )
+                    else:
+                        cur_state.load_workspace(_load_demo_workspace(), save_cache=False)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "csrf_token": cur_state.csrf_token},
+                            sess_headers,
+                        )
+                    return
+
                 if path == "/api/scan/start":
-                    if state.public_demo:
+                    if cur_state.public_demo:
                         self._send_json(
                             HTTPStatus.FORBIDDEN,
                             {
@@ -367,40 +551,40 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                                     "Hãy chạy ứng dụng trên máy cá nhân để quét MyBK trực tiếp."
                                 )
                             },
+                            sess_headers,
                         )
                         return
                     req_scan = ScanStartRequest.model_validate(body)
-                    state.start_scan(
+                    cur_state.start_scan(
                         mode=req_scan.mode,
                         username=req_scan.username,
                         password=req_scan.password,
                         headless=req_scan.headless,
                         target_dot_hint=req_scan.target_dot_hint,
                     )
-                    self._send_json(HTTPStatus.ACCEPTED, {"status": "running"})
+                    self._send_json(HTTPStatus.ACCEPTED, {"status": "running"}, sess_headers)
                     return
 
                 if path == "/api/workspace/load":
                     req_load = WorkspaceLoadRequest.model_validate(body)
                     if req_load.source == "demo":
-                        snap = Snapshot.model_validate_json(
-                            files("hcmut_planner").joinpath("demo.json").read_bytes()
-                        )
-                        ws = workspace_from_snapshot(snap, "demo")
+                        ws = _load_demo_workspace()
                     elif req_load.source == "cache":
-                        if not state.cache_path.exists():
+                        if cur_state.is_ephemeral or not cur_state.cache_path.exists():
                             raise ValueError(
                                 "Chưa có bản quét lưu cục bộ (data/cache/latest_workspace.json)."
                             )
                         ws = WorkspaceData.model_validate_json(
-                            state.cache_path.read_text(encoding="utf-8-sig")
+                            cur_state.cache_path.read_text(encoding="utf-8-sig")
                         )
                     else:
                         assert req_load.workspace is not None
                         ws = req_load.workspace
-                    result = state.load_workspace(ws, save_cache=(req_load.source == "json"))
-                    with state.lock:
-                        flt_dump = state.last_filter.model_dump()
+                    result = cur_state.load_workspace(
+                        ws, save_cache=(req_load.source == "json" and not cur_state.is_ephemeral)
+                    )
+                    with cur_state.lock:
+                        flt_dump = cur_state.last_filter.model_dump()
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -408,24 +592,26 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                             "filter": flt_dump,
                             "result": result,
                         },
+                        sess_headers,
                     )
                     return
 
                 if path == "/api/solve":
                     flt = InteractiveFilter.model_validate(body)
-                    result = state.run_solve(flt)
+                    result = cur_state.run_solve(flt)
                     self._send_json(
                         HTTPStatus.OK,
                         {"ok": True, "filter": flt.model_dump(), "result": result},
+                        sess_headers,
                     )
                     return
 
                 if path == "/api/export/plan.csv":
                     req_exp = ExportPlanRequest.model_validate(body)
                     rank = req_exp.rank
-                    with state.lock:
-                        res = state.last_result
-                        ws = state.workspace
+                    with cur_state.lock:
+                        res = cur_state.last_result
+                        ws = cur_state.workspace
                     if not res or not ws or not res.get("clusters"):
                         raise ValueError("Chưa có kế hoạch để xuất CSV.")
                     chosen = next(
@@ -438,14 +624,14 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.OK,
                         csv_bytes,
                         "text/csv; charset=utf-8",
-                        {"Content-Disposition": f'attachment; filename="{fname}"'},
+                        {**sess_headers, "Content-Disposition": f'attachment; filename="{fname}"'},
                     )
                     return
 
                 if path == "/api/export/clusters.csv":
-                    with state.lock:
-                        res = state.last_result
-                        ws = state.workspace
+                    with cur_state.lock:
+                        res = cur_state.last_result
+                        ws = cur_state.workspace
                     if not res or not ws:
                         raise ValueError("Chưa có dữ liệu cụm môn để xuất CSV.")
                     csv_bytes = export_clusters_csv(res)
@@ -454,17 +640,23 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.OK,
                         csv_bytes,
                         "text/csv; charset=utf-8",
-                        {"Content-Disposition": f'attachment; filename="{fname}"'},
+                        {**sess_headers, "Content-Disposition": f'attachment; filename="{fname}"'},
                     )
                     return
 
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."})
+                self._send_json(
+                    HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."}, sess_headers
+                )
             except ValidationError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": _format_validation_error(exc)})
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": _format_validation_error(exc)}, sess_headers
+                )
             except (ValueError, TypeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, sess_headers)
             except (OSError, RuntimeError, PlaywrightError) as exc:
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Lỗi xử lý: {exc}"})
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Lỗi xử lý: {exc}"}, sess_headers
+                )
 
     return Handler
 
@@ -482,28 +674,33 @@ def create_server(
     root_dir: Path | None = None,
     preload_workspace: Path | None = None,
     public_demo: bool = False,
+    cloud_mode: bool = False,
 ) -> tuple[ThreadingHTTPServer, AppState]:
-    """Create the HTTP server + initialized state (strictly 127.0.0.1 unless public_demo=True)."""
+    """Create HTTP server + state (127.0.0.1 locally; 0.0.0.0 + per-browser sessions on cloud)."""
     is_public_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
-    if not is_public_demo and host not in {"127.0.0.1", "localhost"}:
+    is_cloud_mode = (not is_public_demo) and (
+        cloud_mode or os.environ.get("HCMUT_CLOUD_MODE") == "1"
+    )
+    if not (is_public_demo or is_cloud_mode) and host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Chỉ cho phép chạy máy chủ cục bộ trên 127.0.0.1 / localhost để bảo mật.")
     root = (root_dir or Path.cwd()).resolve()
-    state = AppState(root_dir=root, public_demo=is_public_demo)
-    if preload_workspace is not None and preload_workspace.exists():
+    state = AppState(root_dir=root, public_demo=is_public_demo, cloud_mode=is_cloud_mode)
+    sessions: SessionManager | None = None
+    if is_public_demo or is_cloud_mode:
+        state.load_workspace(_load_demo_workspace(), save_cache=False)
+        sessions = SessionManager(
+            root_dir=root, cloud_mode=is_cloud_mode, public_demo=is_public_demo
+        )
+    elif preload_workspace is not None and preload_workspace.exists():
         ws = WorkspaceData.model_validate_json(preload_workspace.read_text(encoding="utf-8-sig"))
         state.load_workspace(ws, save_cache=False)
-    elif not is_public_demo and state.cache_path.exists():
+    elif state.cache_path.exists():
         try:
             ws = WorkspaceData.model_validate_json(state.cache_path.read_text(encoding="utf-8-sig"))
             state.load_workspace(ws, save_cache=False)
         except (OSError, ValueError) as exc:
             logger.warning("Could not preload cached workspace: %s", exc)
-    elif is_public_demo:
-        snap = Snapshot.model_validate_json(
-            files("hcmut_planner").joinpath("demo.json").read_bytes()
-        )
-        state.load_workspace(workspace_from_snapshot(snap, "demo"), save_cache=False)
-    handler = make_handler(state)
+    handler = make_handler(state, sessions=sessions)
     if port == 0:
         server: ThreadingHTTPServer = _LocalHTTPServer((host, 0), handler)
     else:
@@ -531,6 +728,7 @@ def run_web_server(
     root_dir: Path | None = None,
     preload_workspace: Path | None = None,
     public_demo: bool = False,
+    cloud_mode: bool = False,
 ) -> None:
     """Start the HCMUT Planner web UI and block until interrupted."""
     server, _state = create_server(
@@ -539,6 +737,7 @@ def run_web_server(
         root_dir=root_dir,
         preload_workspace=preload_workspace,
         public_demo=public_demo,
+        cloud_mode=cloud_mode,
     )
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}"

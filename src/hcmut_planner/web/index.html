@@ -83,6 +83,9 @@
               <div class="pop-subhead">Môn Đợt 1 hiện tại</div>
               <ul class="d1-list" id="d1CourseList"></ul>
             </div>
+            <div class="pop-foot" id="cloudSessionFoot" hidden>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
+            </div>
           </div>
         </div>
 
@@ -576,7 +579,7 @@
         <div class="modal-head">
           <div>
             <h2 id="loginModalTitle">Đăng nhập &amp; Quét MyBK</h2>
-            <p class="muted">100% chỉ đọc trên máy bạn. Không lưu mật khẩu ra đĩa.</p>
+            <p class="muted" id="loginModalLead">100% chỉ đọc trên máy bạn. Không lưu mật khẩu ra đĩa.</p>
           </div>
           <button type="button" class="icon-btn" id="btnCloseModal" aria-label="Đóng hộp thoại">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -619,6 +622,10 @@
             <label for="inpDotHint">Đợt đăng ký (bỏ trống để tự chọn kỳ_đợt mới nhất)</label>
             <input type="text" id="inpDotHint" list="dotHintList" placeholder="vd: HK262_D2, HK271_D1" class="mono">
             <datalist id="dotHintList"></datalist>
+          </div>
+
+          <div id="cloudPrivacyNote" class="info-box" hidden>
+            <strong>Phiên Cloud cô lập:</strong> Dữ liệu chỉ giữ riêng trong RAM theo cookie <code>HttpOnly</code> của trình duyệt này, tự xóa sau 30 phút không hoạt động, không lưu đĩa và khóa 100% chỉ đọc.
           </div>
 
           <div id="publicDemoNote" class="info-box" hidden>

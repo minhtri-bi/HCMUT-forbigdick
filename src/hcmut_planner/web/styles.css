@@ -326,6 +326,14 @@ body {
   color: var(--ink-secondary);
 }
 
+.pop-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+}
+
 /* Buttons & Inputs */
 .btn {
   display: inline-flex;

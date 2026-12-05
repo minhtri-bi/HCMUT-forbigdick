@@ -1,7 +1,7 @@
 /* Lịch Bách Khoa — Minimal, Calm, Calendar-First Client */
 
 (() => {
-  const CSRF = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
 
   const PERIOD_TIMES = {
     1: ["06:00", "06:50"],
@@ -41,6 +41,8 @@
     mobileCalendarGrid: false,
     mobileFiltersOpen: false,
     publicDemo: false,
+    cloudMode: false,
+    allowInteractiveBrowser: true,
     creditFilter: "ALL",
     clusterQuery: "",
     candidateRoleFilter: "all",
@@ -145,7 +147,7 @@
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-CSRF-Token": CSRF,
+        "X-CSRF-Token": csrfToken,
       },
       body: JSON.stringify(payload),
     });
@@ -343,6 +345,7 @@
       $("workbenchView").hidden = true;
       $("profileAnchor").hidden = true;
       $("headerTermPill").hidden = true;
+      applyDeploymentModeUi();
       return;
     }
 
@@ -448,6 +451,41 @@
     syncUrlHash();
   }
 
+  function applyDeploymentModeUi() {
+    const demoMode = Boolean(state.publicDemo);
+    const cloudMode = Boolean(state.cloudMode) && !demoMode;
+    const allowInteractive = Boolean(state.allowInteractiveBrowser) && !demoMode && !cloudMode;
+
+    if (!allowInteractive && state.loginMode !== "credentials") {
+      state.loginMode = "credentials";
+    }
+
+    const modeSwitch = document.querySelector("#loginModal .mode-switch");
+    if (modeSwitch) modeSwitch.hidden = demoMode || !allowInteractive;
+    if ($("credFields")) $("credFields").hidden = demoMode || state.loginMode !== "credentials";
+    if ($("interactiveNote")) {
+      $("interactiveNote").hidden = demoMode || !allowInteractive || state.loginMode !== "interactive";
+    }
+    const headlessToggle = $("chkHeadless")?.closest(".toggle-item");
+    if (headlessToggle) headlessToggle.hidden = !allowInteractive;
+    if ($("inpDotHint")?.closest(".field-group")) {
+      $("inpDotHint").closest(".field-group").hidden = demoMode;
+    }
+    if ($("btnStartScan")) $("btnStartScan").hidden = demoMode;
+    if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
+    if ($("cloudPrivacyNote")) $("cloudPrivacyNote").hidden = !cloudMode;
+    if ($("cloudSessionFoot")) $("cloudSessionFoot").hidden = !cloudMode && !demoMode;
+    if ($("loginModalLead")) {
+      $("loginModalLead").textContent = cloudMode
+        ? "100% chỉ đọc trong phiên RAM riêng. Không lưu mật khẩu hay dữ liệu ra đĩa."
+        : "100% chỉ đọc trên máy bạn. Không lưu mật khẩu ra đĩa.";
+    }
+    if ($("btnOpenLogin")) {
+      const spanTxt = $("btnOpenLogin").querySelector(".btn-login-text");
+      if (spanTxt) spanTxt.textContent = demoMode ? "Nguồn dữ liệu" : "Quét MyBK";
+    }
+  }
+
   function applyMobileState() {
     document.body.dataset.mobileTab = state.mobileTab;
     document.querySelectorAll(".mobile-nav-btn").forEach((b) => {
@@ -473,21 +511,7 @@
       summaryEl.textContent = `${shortFocus} · ${minTc}–${maxTc} TC · ${prefLabel}`;
     }
 
-    // Public cloud demo mode: hide MyBK credential inputs safely
-    const demoMode = Boolean(state.publicDemo);
-    const modeSwitch = document.querySelector("#loginModal .mode-switch");
-    if (modeSwitch) modeSwitch.hidden = demoMode;
-    if ($("credFields")) $("credFields").hidden = demoMode || state.loginMode !== "credentials";
-    if ($("interactiveNote")) $("interactiveNote").hidden = demoMode || state.loginMode !== "interactive";
-    if ($("inpDotHint")?.closest(".field-group")) {
-      $("inpDotHint").closest(".field-group").hidden = demoMode;
-    }
-    if ($("btnStartScan")) $("btnStartScan").hidden = demoMode;
-    if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
-    if ($("btnOpenLogin")) {
-      const spanTxt = $("btnOpenLogin").querySelector(".btn-login-text");
-      if (spanTxt) spanTxt.textContent = demoMode ? "Nguồn dữ liệu" : "Quét MyBK";
-    }
+    applyDeploymentModeUi();
   }
 
   function renderRubricPopover(res) {
@@ -1162,6 +1186,8 @@
     state.hasWorkspace = data.has_workspace;
     state.hasCache = data.has_cache;
     state.publicDemo = Boolean(data.public_demo);
+    state.cloudMode = Boolean(data.cloud_mode);
+    state.allowInteractiveBrowser = data.allow_interactive_browser !== false;
     state.workspaceMeta = data.workspace_meta;
     state.filter = data.filter;
     state.result = data.result;
@@ -1418,6 +1444,25 @@
     $("btnProfile").setAttribute("aria-expanded", "false");
   });
 
+  $("btnClearSession")?.addEventListener("click", async () => {
+    try {
+      const data = await apiPost("/api/session/clear", {});
+      if (data.csrf_token) {
+        csrfToken = data.csrf_token;
+        document.querySelector('meta[name="csrf-token"]')?.setAttribute("content", csrfToken);
+      }
+      state.pinnedCodes.clear();
+      state.excludedCodes.clear();
+      state.selectedRank = 1;
+      $("profilePopover").hidden = true;
+      $("btnProfile").setAttribute("aria-expanded", "false");
+      await refreshState();
+      showToast("Đã xóa sạch dữ liệu phiên khỏi RAM");
+    } catch (err) {
+      showToast(`Không thể xóa phiên: ${err.message}`, "error");
+    }
+  });
+
   $("btnPlanAlerts").addEventListener("click", () => {
     const open = $("alertsPopover").hidden;
     $("alertsPopover").hidden = !open;
@@ -1494,10 +1539,10 @@
     const errEl = $("loginFormError");
     errEl.hidden = true;
     const payload = {
-      mode: state.loginMode,
+      mode: state.allowInteractiveBrowser ? state.loginMode : "credentials",
       username: $("inpMybkUser").value.trim(),
       password: $("inpMybkPass").value,
-      headless: $("chkHeadless").checked,
+      headless: state.allowInteractiveBrowser ? $("chkHeadless").checked : true,
       target_dot_hint: $("inpDotHint").value.trim(),
     };
     if (payload.mode === "credentials" && (!payload.username || !payload.password)) {
@@ -1658,17 +1703,12 @@
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const data = await apiPost("/api/workspace/load", { source: "json", workspace: parsed });
-      state.hasWorkspace = true;
-      state.workspaceMeta = data.workspace_meta;
-      state.filter = data.filter;
-      state.result = data.result;
+      await apiPost("/api/workspace/load", { source: "json", workspace: parsed });
       state.selectedRank = 1;
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
-      applyFilterToControls(data.filter);
       closeModal($("loginModal"), false);
-      renderApp();
+      await refreshState();
       showToast(`Đã nạp dữ liệu từ ${file.name}`);
     } catch (err) {
       showToast(err.message || "File JSON không đúng định dạng WorkspaceData", true);

@@ -239,12 +239,19 @@ def web(
     host: Annotated[
         str,
         typer.Option(
-            "--host", help="Bind host (127.0.0.1 locally; 0.0.0.0 only with --public-demo)"
+            "--host", help="Bind host (127.0.0.1 locally; 0.0.0.0 with --cloud or --public-demo)"
         ),
     ] = "127.0.0.1",
     port: Annotated[int, typer.Option(min=0, max=65535, help="Port number")] = 8765,
     no_browser: Annotated[
         bool, typer.Option("--no-browser", help="Do not auto-open browser")
+    ] = False,
+    cloud: Annotated[
+        bool,
+        typer.Option(
+            "--cloud",
+            help="Multi-user cloud mode: isolated HttpOnly RAM sessions + headless Chromium MyBK scan",
+        ),
     ] = False,
     public_demo: Annotated[
         bool,
@@ -258,18 +265,21 @@ def web(
         typer.Option("--workspace", help="Optional cached WorkspaceData JSON to preload"),
     ] = None,
 ):
-    """Launch the interactive Web UI (strictly localhost with MyBK scan, or cloud --public-demo)."""
+    """Launch the interactive Web UI (localhost, multi-user --cloud, or --public-demo)."""
     with _errors():
         env_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
-        eff_port = int(os.environ.get("PORT", str(port))) if env_demo else port
-        eff_host = "0.0.0.0" if (env_demo and host == "127.0.0.1") else host
+        env_cloud = (not env_demo) and (cloud or os.environ.get("HCMUT_CLOUD_MODE") == "1")
+        is_hosted = env_demo or env_cloud
+        eff_port = int(os.environ.get("PORT", str(port))) if is_hosted else port
+        eff_host = "0.0.0.0" if (is_hosted and host == "127.0.0.1") else host
         run_web_server(
             host=eff_host,
             port=eff_port,
-            open_browser=(not no_browser and not env_demo),
+            open_browser=(not no_browser and not is_hosted),
             root_dir=Path.cwd(),
             preload_workspace=workspace,
             public_demo=env_demo,
+            cloud_mode=env_cloud,
         )
 
 

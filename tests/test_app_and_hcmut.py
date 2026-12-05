@@ -7,8 +7,9 @@ import io
 import json
 import re
 import threading
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 import pytest
 
@@ -1272,18 +1273,20 @@ def test_webapp_health_and_public_demo_safety(tmp_path):
         assert h_data["mode"] == "public_demo"
         assert h_data["has_workspace"] is True
 
-        with urlopen(f"{base}/") as resp:
+        jar = CookieJar()
+        opener = build_opener(HTTPCookieProcessor(jar))
+        with opener.open(f"{base}/") as resp:
             html = resp.read().decode("utf-8")
         m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
         assert m_csrf is not None
         csrf = m_csrf.group(1)
 
-        with urlopen(f"{base}/api/state") as resp:
+        with opener.open(f"{base}/api/state") as resp:
             st_data = json.loads(resp.read().decode("utf-8"))
         assert st_data["public_demo"] is True
         assert st_data["has_workspace"] is True
 
-        # MyBK credential scan must be blocked (403) in public_demo mode
+        # MyBK credential scan must be blocked (403) in public_demo mode (with valid cookie + CSRF)
         req_scan = Request(
             f"{base}/api/scan/start",
             data=b'{"mode":"credentials","username":"u","password":"p"}',
@@ -1291,8 +1294,102 @@ def test_webapp_health_and_public_demo_safety(tmp_path):
             method="POST",
         )
         with pytest.raises(HTTPError) as exc:
-            urlopen(req_scan)
+            opener.open(req_scan)
         assert exc.value.code == 403
+        err_body = json.loads(exc.value.read().decode("utf-8"))
+        assert "Demo công khai" in err_body["error"]
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
+    server, _state = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, cloud_mode=True)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/health") as resp:
+            assert resp.status == 200
+            h_data = json.loads(resp.read().decode("utf-8"))
+        assert h_data["status"] == "ok"
+        assert h_data["mode"] == "cloud"
+
+        jar_a, jar_b = CookieJar(), CookieJar()
+        client_a = build_opener(HTTPCookieProcessor(jar_a))
+        client_b = build_opener(HTTPCookieProcessor(jar_b))
+
+        with client_a.open(f"{base}/") as resp_a:
+            set_cookie_a = resp_a.headers.get("Set-Cookie", "")
+            html_a = resp_a.read().decode("utf-8")
+        with client_b.open(f"{base}/") as resp_b:
+            set_cookie_b = resp_b.headers.get("Set-Cookie", "")
+            html_b = resp_b.read().decode("utf-8")
+
+        assert "hcmut_sid=" in set_cookie_a and "HttpOnly" in set_cookie_a
+        assert "hcmut_sid=" in set_cookie_b and "HttpOnly" in set_cookie_b
+        assert set_cookie_a != set_cookie_b
+
+        m_a = re.search(r'name="csrf-token" content="([^"]+)"', html_a)
+        m_b = re.search(r'name="csrf-token" content="([^"]+)"', html_b)
+        assert m_a is not None and m_b is not None
+        csrf_a, csrf_b = m_a.group(1), m_b.group(1)
+        assert csrf_a != csrf_b
+
+        # User A loads custom HK262 workspace -> stays strictly in User A's RAM, zero disk cache, zero leak to User B
+        ws_a = _sample_hk262_workspace().model_dump(mode="json")
+        req_load_a = Request(
+            f"{base}/api/workspace/load",
+            data=json.dumps({"source": "json", "workspace": ws_a}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_a},
+            method="POST",
+        )
+        with client_a.open(req_load_a) as resp:
+            assert resp.status == 200
+
+        assert not (tmp_path / "data" / "cache" / "latest_workspace.json").exists()
+
+        with client_a.open(f"{base}/api/state") as resp:
+            st_a = json.loads(resp.read().decode("utf-8"))
+        with client_b.open(f"{base}/api/state") as resp:
+            st_b = json.loads(resp.read().decode("utf-8"))
+
+        assert st_a["cloud_mode"] is True
+        assert st_a["public_demo"] is False
+        assert st_a["allow_interactive_browser"] is False
+        assert st_a["has_cache"] is False
+        assert st_a["workspace_meta"]["term"] == "HK262"
+        assert st_b["workspace_meta"]["term"] == "DEMO-ONLY"
+
+        # Interactive desktop Edge window must be rejected (400) in cloud mode
+        req_inter = Request(
+            f"{base}/api/scan/start",
+            data=b'{"mode":"interactive"}',
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_a},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc:
+            client_a.open(req_inter)
+        assert exc.value.code == 400
+
+        # Clearing User A's session resets User A back to demo and issues a fresh CSRF token
+        req_clear = Request(
+            f"{base}/api/session/clear",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_a},
+            method="POST",
+        )
+        with client_a.open(req_clear) as resp:
+            assert resp.status == 200
+            clr_data = json.loads(resp.read().decode("utf-8"))
+        assert clr_data["ok"] is True
+        assert clr_data["csrf_token"] != csrf_a
+
+        with client_a.open(f"{base}/api/state") as resp:
+            st_a_after = json.loads(resp.read().decode("utf-8"))
+        assert st_a_after["workspace_meta"]["term"] == "DEMO-ONLY"
     finally:
         server.shutdown()
         th.join()
