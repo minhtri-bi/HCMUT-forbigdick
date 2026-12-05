@@ -138,6 +138,10 @@ class WorkspaceData(_Base):
     term: str = "HK262"
     dot_dk_name: str = ""
     available_dots: tuple[str, ...] = ()
+    dot_start: str = ""
+    dot_end: str = ""
+    dot_is_open: bool | None = None
+    dot_status_note: str = ""
     active_term: str = ""
     program_name: str = ""
     student_class: str = ""

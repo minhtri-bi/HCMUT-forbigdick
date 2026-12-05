@@ -53,6 +53,7 @@
     excludedCodes: new Set(),
     loginMode: "credentials",
     landingLoginMode: "credentials",
+    quickRefreshCodes: [],
     scanPollTimer: null,
     solveDebounceTimer: null,
     isSolving: false,
@@ -349,6 +350,7 @@
       $("workbenchView").hidden = true;
       $("profileAnchor").hidden = true;
       $("headerTermPill").hidden = true;
+      if ($("headerDotWindow")) $("headerDotWindow").hidden = true;
       applyDeploymentModeUi();
       return;
     }
@@ -369,6 +371,7 @@
       $("headerTermPill").title = availDots.length
         ? `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term} (các đợt phát hiện: ${availDots.join(", ")})`
         : `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term}`;
+      renderRegistrationWindow(meta);
       const dotListEl = $("dotHintList");
       if (dotListEl) {
         dotListEl.innerHTML = availDots
@@ -479,6 +482,7 @@
       $("inpDotHint").closest(".field-group").hidden = demoMode;
     }
     if ($("btnStartScan")) $("btnStartScan").hidden = demoMode;
+    if ($("btnQuickSeatCheck")) $("btnQuickSeatCheck").hidden = demoMode;
     if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
     if ($("cloudPrivacyNote")) $("cloudPrivacyNote").hidden = !cloudMode;
     if ($("cloudSessionFoot")) $("cloudSessionFoot").hidden = !cloudMode && !demoMode;
@@ -976,9 +980,107 @@
 
   const MYBK_DKMH_URL = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action";
 
+  function parseViDateTime(raw) {
+    if (!raw) return null;
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(String(raw).trim());
+    if (!m) return null;
+    const [, dd, mm, yyyy, hh = "0", mi = "0"] = m;
+    const dt = new Date(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(mi), 0);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  function formatCountdownVi(diffMs) {
+    const totalMin = Math.max(1, Math.floor(diffMs / 60000));
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    if (days > 0) return `${days} ngày ${hours} giờ`;
+    if (hours > 0) return `${hours} giờ ${mins} phút`;
+    return `${mins} phút`;
+  }
+
+  function renderRegistrationWindow(meta) {
+    const topBtn = $("headerDotWindow");
+    const banner = $("regWindowBanner");
+    if (!meta) {
+      if (topBtn) topBtn.hidden = true;
+      if (banner) banner.hidden = true;
+      return;
+    }
+    const dotName = meta.dot_dk_name || meta.term || "ĐKMH";
+    const startStr = (meta.dot_start || "").trim();
+    const endStr = (meta.dot_end || "").trim();
+    const noteStr = (meta.dot_status_note || "").trim();
+    const now = Date.now();
+    const startDt = parseViDateTime(startStr);
+    const endDt = parseViDateTime(endStr);
+
+    let phase = "unknown";
+    let statusBadge = "";
+    let topLabel = "";
+    if (startDt && now < startDt.getTime()) {
+      phase = "upcoming";
+      statusBadge = `Sắp mở sau ${formatCountdownVi(startDt.getTime() - now)}`;
+      topLabel = `Mở ĐK: ${startStr}`;
+    } else if (endDt && now > endDt.getTime()) {
+      phase = "closed";
+      statusBadge = "Đã hết thời gian đăng ký";
+      topLabel = `Đã đóng (${endStr})`;
+    } else if (startDt || endDt || meta.dot_is_open === true) {
+      phase = "open";
+      statusBadge = endDt ? `Đang mở · còn ${formatCountdownVi(endDt.getTime() - now)}` : "Đang mở đăng ký";
+      topLabel = endStr ? `Đang mở · đến ${endStr}` : "Đang mở ĐKMH";
+    } else if (meta.dot_is_open === false) {
+      phase = "closed";
+      statusBadge = noteStr || "Chưa mở / Đã đóng";
+      topLabel = noteStr || `${dotName}`;
+    }
+
+    if (topBtn) {
+      if (topLabel) {
+        topBtn.hidden = false;
+        topBtn.textContent = topLabel;
+        topBtn.classList.toggle("is-open", phase === "open");
+        topBtn.classList.toggle("is-closed", phase === "closed");
+      } else {
+        topBtn.hidden = true;
+      }
+    }
+
+    if (!banner) return;
+    banner.hidden = false;
+    banner.classList.toggle("is-open", phase === "open");
+    banner.classList.toggle("is-closed", phase === "closed");
+    const pillCls = phase === "open" ? "pill-emerald" : phase === "closed" ? "pill-neutral" : "pill-blue";
+    if (startStr || endStr) {
+      const rangeTxt =
+        startStr && endStr ? `${startStr} → ${endStr}` : startStr || endStr;
+      banner.innerHTML = `
+        <div class="reg-window-main">
+          <span class="pill ${pillCls}">${escapeHtml(statusBadge || dotName)}</span>
+          <span>Lịch mở <strong>${escapeHtml(dotName)}</strong>:</span>
+          <span class="reg-window-dates mono">${escapeHtml(rangeTxt)}</span>
+        </div>
+        ${noteStr ? `<span class="reg-window-note">${escapeHtml(noteStr)}</span>` : ""}
+      `;
+    } else {
+      banner.innerHTML = `
+        <div class="reg-window-main">
+          <span class="pill ${pillCls}">${escapeHtml(statusBadge || dotName)}</span>
+          <span>Đợt <strong>${escapeHtml(dotName)}</strong> — chưa có mốc ngày giờ từ MyBK.</span>
+        </div>
+        <span class="reg-window-note">${escapeHtml(noteStr || "Bấm Kiểm tra nhanh sĩ số hoặc Quét MyBK để lấy ngày giờ mở đợt.")}</span>
+      `;
+    }
+  }
+
   function renderD2StepsChecklist(plan) {
     const checksMap = readStepChecks(plan);
     const actionable = plan.steps.filter((s) => String(s.step).startsWith("Bước"));
+    if ($("tabStepsCount")) {
+      $("tabStepsCount").hidden = actionable.length === 0;
+      $("tabStepsCount").textContent = String(actionable.length);
+    }
     const updateBadge = (curMap) => {
       const done = actionable.filter((s, i) => Boolean(curMap[`${s.code}__${i}`])).length;
       if (actionable.length) {
@@ -1083,6 +1185,57 @@
       renderD2StepsChecklist(plan);
       showToast("Đã đặt lại dấu checklist");
     };
+
+    if ($("btnCopyAllCodes")) {
+      $("btnCopyAllCodes").onclick = () => {
+        const lines = actionable.map((s) => {
+          const grp = s.action === "ĐỔI NHÓM Đ1" ? `${s.from_group} -> ${s.to_group}` : s.to_group;
+          return `${s.step}: ${s.code} (${grp}) - ${s.name}`;
+        });
+        const text = lines.length
+          ? lines.join("\n")
+          : plan.steps.map((s) => `${s.code} (${s.to_group})`).join("\n");
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard
+            .writeText(text)
+            .then(() => showToast(`Đã copy danh sách ${lines.length || plan.steps.length} môn để đối chiếu nhanh`))
+            .catch(() => showToast("Không thể truy cập clipboard", "error"));
+        } else {
+          showToast("Trình duyệt không hỗ trợ copy tự động", "error");
+        }
+      };
+    }
+
+    if ($("btnQuickSeatCheck")) {
+      $("btnQuickSeatCheck").onclick = (e) => {
+        const codes = Array.from(
+          new Set(
+            plan.steps
+              .map((s) => String(s.code || "").trim().toUpperCase())
+              .filter((c) => /^[A-Z]{2}\d{4}$/.test(c))
+          )
+        );
+        if (!codes.length) {
+          showToast("Không có mã môn nào trong phương án này để kiểm tra.", "error");
+          return;
+        }
+        state.quickRefreshCodes = codes;
+        const bannerEl = $("quickRefreshBanner");
+        if (bannerEl) {
+          bannerEl.hidden = false;
+          bannerEl.innerHTML = `<strong>Kiểm tra nhanh sĩ số (100% Chỉ đọc · ~5 giây):</strong> chỉ quét lại sĩ số &amp; ngày mở ĐK cho <strong>${codes.length} môn</strong> trong Phương án #${plan.rank}: <span class="mono">${escapeHtml(codes.join(", "))}</span>`;
+        }
+        if ($("inpDotHint") && state.workspaceMeta?.dot_dk_name) {
+          $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
+        }
+        $("loginFormError").hidden = true;
+        openModal(
+          $("loginModal"),
+          e.currentTarget,
+          state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
+        );
+      };
+    }
   }
 
   function renderExcludedView() {
@@ -1331,7 +1484,11 @@
   function closeModal(modalEl, restoreFocus = true) {
     if (!modalEl || modalEl.hidden) return;
     modalEl.hidden = true;
-    if (modalEl === $("loginModal")) $("inpMybkPass").value = "";
+    if (modalEl === $("loginModal")) {
+      $("inpMybkPass").value = "";
+      state.quickRefreshCodes = [];
+      if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
+    }
     if (state.activeModal === modalEl) state.activeModal = null;
     if (restoreFocus && state.modalTrigger && typeof state.modalTrigger.focus === "function") {
       state.modalTrigger.focus();
@@ -1523,12 +1680,20 @@
   });
 
   $("btnOpenLogin").addEventListener("click", (e) => {
+    state.quickRefreshCodes = [];
+    if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
     $("loginFormError").hidden = true;
     openModal(
       $("loginModal"),
       e.currentTarget,
       state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
     );
+  });
+
+  $("headerDotWindow")?.addEventListener("click", () => {
+    state.stageView = "steps";
+    state.mobileTab = "steps";
+    renderApp();
   });
   $("btnCloseModal").addEventListener("click", () => closeModal($("loginModal"), true));
   $("btnCancelModal").addEventListener("click", () => closeModal($("loginModal"), true));
@@ -1580,6 +1745,7 @@
     password,
     headless,
     targetDotHint,
+    onlyCodes,
     errorEl,
     passInputEl,
     submitBtnEl,
@@ -1593,6 +1759,9 @@
       headless: state.allowInteractiveBrowser ? Boolean(headless) : true,
       target_dot_hint: (targetDotHint || "").trim(),
     };
+    if (Array.isArray(onlyCodes) && onlyCodes.length) {
+      payload.only_codes = onlyCodes;
+    }
     if (payload.mode === "credentials" && (!payload.username || !payload.password)) {
       if (errorEl) {
         errorEl.hidden = false;
@@ -1631,6 +1800,7 @@
       password: $("inpMybkPass").value,
       headless: $("chkHeadless").checked,
       targetDotHint: $("inpDotHint").value,
+      onlyCodes: state.quickRefreshCodes,
       errorEl: $("loginFormError"),
       passInputEl: $("inpMybkPass"),
       submitBtnEl: $("btnStartScan"),

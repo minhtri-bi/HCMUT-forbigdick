@@ -163,6 +163,82 @@ body.is-landing #btnOpenLogin {
   font-weight: 600;
 }
 
+.dot-window-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  border: 1px solid #bfdbfe;
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out;
+}
+
+.dot-window-pill.is-open {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.dot-window-pill.is-closed {
+  background: var(--surface-muted);
+  border-color: var(--border-strong);
+  color: var(--ink-secondary);
+}
+
+.reg-window-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  background: var(--blue-soft);
+  border: 1px solid #bfdbfe;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.reg-window-banner.is-open {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+}
+
+.reg-window-banner.is-closed {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+
+.reg-window-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reg-window-dates {
+  font-weight: 700;
+  color: #061b31;
+}
+
+.reg-window-note {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.info-box-emerald {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
 .ro-badge {
   display: inline-flex;
   align-items: center;
@@ -2250,7 +2326,8 @@ tr.is-step-done td {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .term-pill {
+  .term-pill,
+  .dot-window-pill {
     display: none;
   }
   .ro-badge {

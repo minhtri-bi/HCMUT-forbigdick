@@ -36,6 +36,7 @@ from hcmut_planner.mybk_scanner import (
     is_request_allowed_readonly,
     parse_dkmh_dot_list_html,
     parse_dkmh_ketqua_html,
+    parse_dkmh_schedule_window,
     parse_dkmh_sections_html,
     parse_dkmh_semester_map,
     parse_dkmh_term_courses_html,
@@ -55,7 +56,7 @@ from hcmut_planner.planner_advanced import (
     solve_interactive,
 )
 from hcmut_planner.tables import campus, normalize_mybk_grade, parse_tables, parse_week_mask
-from hcmut_planner.webapp import create_server
+from hcmut_planner.webapp import ScanStartRequest, create_server
 
 
 def test_tables_handles_b10_b11_campus_and_mybk_special_grade_codes():
@@ -1590,3 +1591,58 @@ def test_mybk_double_counted_tctl_reconciliation_and_3layer_active_capture():
     dkmh_codes, dkmh_courses = parse_dkmh_term_courses_html(act_html)
     assert dkmh_codes == ["CO2011"]
     assert dkmh_courses["CO2011"] == ("Mô hình hóa Toán học", 3)
+
+
+def test_dkmh_schedule_window_parsing_and_quick_seat_api(tmp_path):
+    # 1. Standard MyBK getLichDangKy.action HTML with dd/mm/yyyy HH:MM
+    lich_html = """
+    <table>
+      <tr><td>Đợt 2 HK262</td><td>12/12/2026 08:00:00</td><td>15/12/2026 17:00</td></tr>
+    </table>
+    """
+    assert parse_dkmh_schedule_window(lich_html) == ("12/12/2026 08:00", "15/12/2026 17:00")
+
+    # 2. Swapped HH:MM dd/mm/yyyy and date-only fallback
+    assert parse_dkmh_schedule_window("Từ 08:30 12/12/2026 đến 17:00 15/12/2026") == (
+        "12/12/2026 08:30",
+        "15/12/2026 17:00",
+    )
+    assert parse_dkmh_schedule_window("12/12/2026 - 15/12/2026") == ("12/12/2026", "15/12/2026")
+
+    # 3. ScanStartRequest normalizes & deduplicates only_codes cleanly
+    req_q = ScanStartRequest(
+        mode="credentials",
+        username="sv.test",
+        password="pw",
+        only_codes=[" co2017 ", "sp1035", "CO2017"],
+    )
+    assert req_q.only_codes == ["CO2017", "SP1035"]
+
+    # 4. /api/state exposes dot_start, dot_end, dot_is_open, dot_status_note
+    ws = _sample_hk262_workspace().model_copy(
+        update={
+            "dot_start": "12/12/2026 08:00",
+            "dot_end": "15/12/2026 17:00",
+            "dot_is_open": False,
+            "dot_status_note": "Chưa đến thời gian đăng ký",
+        }
+    )
+    ws_path = tmp_path / "ws.json"
+    ws_path.write_text(ws.model_dump_json(), encoding="utf-8")
+    server, _st = create_server(
+        host="127.0.0.1", port=0, root_dir=tmp_path, preload_workspace=ws_path
+    )
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/state") as resp:
+            st_data = json.loads(resp.read().decode("utf-8"))
+        meta = st_data["workspace_meta"]
+        assert meta["dot_start"] == "12/12/2026 08:00"
+        assert meta["dot_end"] == "15/12/2026 17:00"
+        assert meta["dot_is_open"] is False
+        assert meta["dot_status_note"] == "Chưa đến thời gian đăng ký"
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()

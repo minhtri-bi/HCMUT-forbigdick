@@ -61,11 +61,18 @@ class ScanStartRequest(_RequestDto):
     password: str = ""
     headless: StrictBool = True
     target_dot_hint: str = ""
+    only_codes: list[str] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def _validate_credentials(self) -> Self:
         if self.mode == "credentials" and (not self.username or not self.password):
             raise ValueError("Vui lòng nhập đầy đủ tài khoản và mật khẩu MyBK.")
+        cleaned: list[str] = []
+        for raw in self.only_codes:
+            c = raw.strip().upper()
+            if c and c not in cleaned:
+                cleaned.append(c)
+        self.only_codes = cleaned
         return self
 
 
@@ -169,6 +176,7 @@ class AppState:
         password: str = "",
         headless: bool = True,
         target_dot_hint: str = "",
+        only_codes: tuple[str, ...] = (),
     ) -> None:
         if self.cloud_mode and mode == "interactive":
             raise ValueError(
@@ -178,6 +186,8 @@ class AppState:
         with self.lock:
             if self.scan_status == "running":
                 raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
+            existing_ws = self.workspace if only_codes else None
+            existing_flt = self.last_filter if only_codes else None
             self.scan_status = "running"
             self.scan_error = ""
             self.scan_progress = ScanProgress(
@@ -219,13 +229,28 @@ class AppState:
                     headless=eff_headless,
                     root_dir=self.root_dir,
                     target_dot_hint=target_dot_hint,
+                    only_codes=only_codes,
+                    existing_workspace=existing_ws,
                     progress_cb=_on_prog,
                 )
                 u = ""
                 p = ""
-                self.load_workspace(ws, save_cache=not self.is_ephemeral)
-                with self.lock:
-                    self.scan_status = "done"
+                if existing_ws is not None and existing_flt is not None:
+                    with self.lock:
+                        self.workspace = ws
+                        if not self.is_ephemeral:
+                            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                            self.cache_path.write_text(
+                                ws.model_dump_json(indent=2), encoding="utf-8"
+                            )
+                    res = solve_interactive(ws, existing_flt)
+                    with self.lock:
+                        self.last_result = res
+                        self.scan_status = "done"
+                else:
+                    self.load_workspace(ws, save_cache=not self.is_ephemeral)
+                    with self.lock:
+                        self.scan_status = "done"
             except (ValueError, RuntimeError, OSError, PlaywrightError) as exc:
                 u = ""
                 p = ""
@@ -475,6 +500,10 @@ def make_handler(
                                 "term": ws.term,
                                 "dot_dk_name": ws.dot_dk_name,
                                 "available_dots": list(ws.available_dots),
+                                "dot_start": ws.dot_start,
+                                "dot_end": ws.dot_end,
+                                "dot_is_open": ws.dot_is_open,
+                                "dot_status_note": ws.dot_status_note,
                                 "active_term": ws.active_term,
                                 "program_name": ws.program_name,
                                 "detected_prefix": ws.detected_prefix,
@@ -567,6 +596,7 @@ def make_handler(
                         password=req_scan.password,
                         headless=req_scan.headless,
                         target_dot_hint=req_scan.target_dot_hint,
+                        only_codes=tuple(req_scan.only_codes),
                     )
                     self._send_json(HTTPStatus.ACCEPTED, {"status": "running"}, sess_headers)
                     return

@@ -395,6 +395,46 @@ def parse_dkmh_dot_list_html(hoc_ky_id: str, html: str) -> list[dict[str, Any]]:
     return dots
 
 
+_DKMH_DT_RE = re.compile(
+    r"(?P<dmy1>\d{1,2}/\d{1,2}/\d{4})\s+(?P<hm1>\d{1,2}:\d{2})(?::\d{2})?"
+    r"|(?P<hm2>\d{1,2}:\d{2})(?::\d{2})?\s+(?P<dmy2>\d{1,2}/\d{1,2}/\d{4})"
+    r"|(?P<y3>\d{4})-(?P<m3>\d{2})-(?P<d3>\d{2})[ T](?P<hm3>\d{1,2}:\d{2})(?::\d{2})?"
+)
+
+
+def parse_dkmh_schedule_window(html_or_text: str) -> tuple[str, str]:
+    """Extract (start, end) Vietnamese MyBK registration timestamps from getLichDangKy or dot row."""
+    if not html_or_text:
+        return "", ""
+    text = (
+        BeautifulSoup(html_or_text, "html.parser").get_text(" ", strip=True)
+        if "<" in html_or_text
+        else html_or_text
+    )
+    ordered: list[str] = []
+    for m in _DKMH_DT_RE.finditer(text):
+        if m.group("dmy1"):
+            val = f"{m.group('dmy1')} {m.group('hm1')}"
+        elif m.group("dmy2"):
+            val = f"{m.group('dmy2')} {m.group('hm2')}"
+        else:
+            val = f"{m.group('d3')}/{m.group('m3')}/{m.group('y3')} {m.group('hm3')}"
+        if val not in ordered:
+            ordered.append(val)
+
+    if not ordered:
+        for m in re.finditer(r"\b(\d{1,2}/\d{1,2}/\d{4})\b", text):
+            val = m.group(1)
+            if val not in ordered:
+                ordered.append(val)
+
+    if len(ordered) >= 2:
+        return ordered[0], ordered[1]
+    if len(ordered) == 1:
+        return ordered[0], ""
+    return "", ""
+
+
 def select_latest_dkmh_dot(
     dots: list[dict[str, Any]], target_hint: str = ""
 ) -> dict[str, Any] | None:
@@ -1030,11 +1070,19 @@ def scan_mybk_readonly(
     headless: bool = True,
     root_dir: Path | None = None,
     target_dot_hint: str = "",
+    only_codes: tuple[str, ...] = (),
+    existing_workspace: WorkspaceData | None = None,
     progress_cb: Callable[[ScanProgress], None] | None = None,
     timeout_seconds: int = 180,
 ) -> WorkspaceData:
     """Log into MyBK (transient RAM creds or interactive Edge) and perform 100% read-only scan."""
     prog = ScanProgress()
+    quick_codes = tuple(
+        dict.fromkeys(
+            c.strip().upper() for c in only_codes if _COURSE_CODE_RE.fullmatch(c.strip().upper())
+        )
+    )
+    is_quick_refresh = bool(quick_codes and existing_workspace is not None)
 
     def _emit(stage: str, pct: int, msg: str) -> None:
         prog.stage = stage
@@ -1118,7 +1166,6 @@ def scan_mybk_readonly(
                             )
 
                 # Stage 2: Establish MyBK /app/ session via CAS SSO bounce, then scan CTĐT
-                _emit("ctdt", 30, "Đang đồng bộ phiên SSO sang cổng sinh viên MyBK (/app/)...")
                 ctdt_data: dict[str, Any] = {
                     "program_name": "",
                     "earned_credits": None,
@@ -1127,90 +1174,98 @@ def scan_mybk_readonly(
                     "courses": {},
                     "grades": {},
                 }
-                try:
-                    page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=35000)
-                    page.wait_for_timeout(1200)
-                    _emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy...")
-                    page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
-                    if "/app/login" in page.url:
-                        cas_link = page.locator("a[href*='type=cas']").first
-                        if cas_link.count():
-                            cas_link.click()
-                            page.wait_for_load_state("networkidle", timeout=30000)
-                            page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
-                    _wait_for_course_code_in_dom(page, timeout_ms=18000)
-                    page.wait_for_timeout(500)
-                    ctdt_text_parts = [page.locator("body").inner_text()]
-                    ctdt_tables = _extract_all_tables(page)
-                    for tab_sel in ("a[href='#tab_2']", "a[href='#tab_3']"):
-                        tab_el = page.locator(tab_sel).first
-                        if tab_el.count():
-                            tab_el.click()
-                            try:
-                                page.wait_for_load_state("networkidle", timeout=4000)
-                            except PlaywrightError:
-                                pass
-                            page.wait_for_timeout(500)
-                            ctdt_text_parts.append(page.locator("body").inner_text())
-                            ctdt_tables.extend(_extract_all_tables(page))
-                    ctdt_data = parse_mybk_ctdt_tables("\n".join(ctdt_text_parts), ctdt_tables)
-                except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
-                    logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
-
-                # Stage 3: Scan TKB (active semester & prefix detection — 3-layer capture)
-                _emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại...")
                 tkb_data: dict[str, Any] = {
                     "active_term": "",
                     "active": [],
                     "active_courses": {},
                     "detected_prefix": "A",
                 }
-                tkb_json_payloads: list[Any] = []
-
-                def _on_tkb_response(resp: Any) -> None:
+                if not is_quick_refresh:
+                    _emit("ctdt", 30, "Đang đồng bộ phiên SSO sang cổng sinh viên MyBK (/app/)...")
                     try:
-                        if resp.status != 200 or MYBK_HOST not in resp.url:
-                            return
-                        ctype = (resp.headers.get("content-type") or "").lower()
-                        if "json" not in ctype:
-                            return
-                        data = resp.json()
-                        if isinstance(data, (dict, list)) and len(tkb_json_payloads) < 20:
-                            tkb_json_payloads.append(data)
-                    except (PlaywrightError, ValueError, TypeError, AttributeError):
-                        return
+                        page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=35000)
+                        page.wait_for_timeout(1200)
+                        _emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy...")
+                        page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
+                        if "/app/login" in page.url:
+                            cas_link = page.locator("a[href*='type=cas']").first
+                            if cas_link.count():
+                                cas_link.click()
+                                page.wait_for_load_state("networkidle", timeout=30000)
+                                page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
+                        _wait_for_course_code_in_dom(page, timeout_ms=18000)
+                        page.wait_for_timeout(500)
+                        ctdt_text_parts = [page.locator("body").inner_text()]
+                        ctdt_tables = _extract_all_tables(page)
+                        for tab_sel in ("a[href='#tab_2']", "a[href='#tab_3']"):
+                            tab_el = page.locator(tab_sel).first
+                            if tab_el.count():
+                                tab_el.click()
+                                try:
+                                    page.wait_for_load_state("networkidle", timeout=4000)
+                                except PlaywrightError:
+                                    pass
+                                page.wait_for_timeout(500)
+                                ctdt_text_parts.append(page.locator("body").inner_text())
+                                ctdt_tables.extend(_extract_all_tables(page))
+                        ctdt_data = parse_mybk_ctdt_tables("\n".join(ctdt_text_parts), ctdt_tables)
+                    except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
+                        logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
 
-                page.on("response", _on_tkb_response)
-                try:
-                    page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
-                    if "/app/login" in page.url:
-                        page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=30000)
+                    # Stage 3: Scan TKB (active semester & prefix detection — 3-layer capture)
+                    _emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại...")
+                    tkb_json_payloads: list[Any] = []
+
+                    def _on_tkb_response(resp: Any) -> None:
+                        try:
+                            if resp.status != 200 or MYBK_HOST not in resp.url:
+                                return
+                            ctype = (resp.headers.get("content-type") or "").lower()
+                            if "json" not in ctype:
+                                return
+                            data = resp.json()
+                            if isinstance(data, (dict, list)) and len(tkb_json_payloads) < 20:
+                                tkb_json_payloads.append(data)
+                        except (PlaywrightError, ValueError, TypeError, AttributeError):
+                            return
+
+                    page.on("response", _on_tkb_response)
+                    try:
                         page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
-                    _wait_for_course_code_in_dom(page, timeout_ms=15000)
-                    page.wait_for_timeout(500)
-                    tkb_text, tkb_tables = _expand_tkb_page_and_collect_tables(page)
-                    tkb_data = parse_mybk_tkb_tables(tkb_text, tkb_tables)
-                    if tkb_json_payloads:
-                        j_codes, j_courses = extract_active_from_tkb_json(
-                            tkb_json_payloads, tkb_data["active_term"]
-                        )
-                        for jc in j_codes:
-                            if jc not in tkb_data["active"]:
-                                tkb_data["active"].append(jc)
-                        for jc, (jname, jtc) in j_courses.items():
-                            prev_p = tkb_data["active_courses"].get(jc)
-                            if prev_p is None or (prev_p[1] == 0 and jtc > 0):
-                                tkb_data["active_courses"][jc] = (jname or jc, jtc)
-                except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
-                    logger.warning("Skipping TKB SPA parse after read error: %s", exc)
-                finally:
-                    try:
-                        page.remove_listener("response", _on_tkb_response)
-                    except (PlaywrightError, ValueError, AttributeError) as exc:
-                        logger.debug("Ignoring response listener cleanup error: %s", exc)
+                        if "/app/login" in page.url:
+                            page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=30000)
+                            page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
+                        _wait_for_course_code_in_dom(page, timeout_ms=15000)
+                        page.wait_for_timeout(500)
+                        tkb_text, tkb_tables = _expand_tkb_page_and_collect_tables(page)
+                        tkb_data = parse_mybk_tkb_tables(tkb_text, tkb_tables)
+                        if tkb_json_payloads:
+                            j_codes, j_courses = extract_active_from_tkb_json(
+                                tkb_json_payloads, tkb_data["active_term"]
+                            )
+                            for jc in j_codes:
+                                if jc not in tkb_data["active"]:
+                                    tkb_data["active"].append(jc)
+                            for jc, (jname, jtc) in j_courses.items():
+                                prev_p = tkb_data["active_courses"].get(jc)
+                                if prev_p is None or (prev_p[1] == 0 and jtc > 0):
+                                    tkb_data["active_courses"][jc] = (jname or jc, jtc)
+                    except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
+                        logger.warning("Skipping TKB SPA parse after read error: %s", exc)
+                    finally:
+                        try:
+                            page.remove_listener("response", _on_tkb_response)
+                        except (PlaywrightError, ValueError, AttributeError) as exc:
+                            logger.debug("Ignoring response listener cleanup error: %s", exc)
 
                 # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist)
-                _emit("dkmh", 56, "Đang kiểm tra các đợt đăng ký môn học gần nhất (chỉ đọc)...")
+                _emit(
+                    "dkmh",
+                    56 if not is_quick_refresh else 38,
+                    f"Đang kiểm tra nhanh sĩ số {len(quick_codes)} môn (100% chỉ đọc)..."
+                    if is_quick_refresh
+                    else "Đang kiểm tra các đợt đăng ký môn học gần nhất (chỉ đọc)...",
+                )
                 page.goto(URL_DKMH, wait_until="networkidle", timeout=30000)
                 time.sleep(0.8)
                 form_page_html = page.content()
@@ -1239,7 +1294,14 @@ def scan_mybk_readonly(
                     dot_list_html = _ajax_post(page, "getDanhSachDotDK.action", {"hocKyId": hk_id})
                     all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
 
-                chosen_dot = select_latest_dkmh_dot(all_dots, target_dot_hint)
+                eff_dot_hint = target_dot_hint or (
+                    existing_workspace.dot_dk_name
+                    if is_quick_refresh and existing_workspace is not None
+                    else ""
+                )
+                chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+                if chosen_dot is None and is_quick_refresh and all_dots:
+                    chosen_dot = select_latest_dkmh_dot(all_dots, "")
                 if chosen_dot is None:
                     if target_dot_hint and all_dots:
                         avail_str = ", ".join(
@@ -1299,14 +1361,108 @@ def scan_mybk_readonly(
                         pass
 
                 _ajax_post(page, "ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
-                _ajax_post(
+                lich_dk_html = _ajax_post(
                     page,
                     "getLichDangKy.action",
                     {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
                 )
+                dot_start, dot_end = parse_dkmh_schedule_window(lich_dk_html)
+                if not dot_start and not dot_end:
+                    dot_start, dot_end = parse_dkmh_schedule_window(
+                        str(chosen_dot.get("label", ""))
+                    )
+                dot_is_open = bool(chosen_dot.get("is_open", False))
+                dot_status_note = str(chosen_dot.get("reason") or "").strip()
                 _ajax_post(page, "getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
                 ketqua_html = _ajax_post(page, "getKetQuaDangKy.action", {})
                 registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+
+                if is_quick_refresh and existing_workspace is not None:
+                    q_prefixes = sorted({c[:4] for c in quick_codes if len(c) >= 4})
+                    _emit(
+                        "dkmh_search",
+                        55,
+                        f"Đang quét nhanh sĩ số {len(quick_codes)} môn trong {dot_dk_name}...",
+                    )
+                    q_found: dict[str, str] = {}
+                    for pref in q_prefixes[:12]:
+                        s_html = _ajax_post(page, "searchMonHocDangKy.action", {"msmh": pref})
+                        soup = BeautifulSoup(s_html, "html.parser")
+                        for tr in soup.find_all("tr"):
+                            onclick = str(tr.get("onclick") or "")
+                            m = re.search(
+                                r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*(\d+)\s*\)", onclick
+                            )
+                            if not m:
+                                continue
+                            mh_id = m.group(1)
+                            for td in tr.find_all("td"):
+                                cell = td.get_text(" ", strip=True).upper()
+                                if cell in quick_codes:
+                                    q_found[cell] = mh_id
+                                    break
+                        time.sleep(0.1)
+
+                    refreshed_sections: list[WorkspaceSection] = []
+                    refreshed_codes: set[str] = set()
+                    q_to_fetch = sorted(q_found)
+                    total_q = max(1, len(q_to_fetch))
+                    for idx_q, code in enumerate(q_to_fetch, 1):
+                        _emit(
+                            "dkmh_sections",
+                            65 + int(30 * idx_q / total_q),
+                            f"Đang cập nhật sĩ số {code} ({idx_q}/{len(q_to_fetch)})...",
+                        )
+                        t_html = _ajax_post(
+                            page, "getThongTinNhomLopMonHoc.action", {"monHocId": q_found[code]}
+                        )
+                        parsed_secs = parse_dkmh_sections_html(code, t_html)
+                        refreshed_sections.extend(parsed_secs)
+                        refreshed_codes.add(code)
+                        time.sleep(0.08)
+
+                    merged_sections = [
+                        s
+                        for s in existing_workspace.sections
+                        if s.code.upper() not in refreshed_codes
+                    ]
+                    merged_sections.extend(refreshed_sections)
+                    q_notes = (
+                        (
+                            f"Quét nhanh sĩ số chỉ đọc 100%: {prog.allowed_requests} yêu cầu .action, "
+                            f"{prog.blocked_requests} bị chặn."
+                        ),
+                        (
+                            f"Đã cập nhật mới sĩ số cho {len(refreshed_codes)}/{len(quick_codes)} môn "
+                            f"({len(refreshed_sections)} nhóm lớp) trong {dot_dk_name}."
+                        ),
+                    )
+                    _emit(
+                        "done",
+                        100,
+                        f"Đã cập nhật nhanh sĩ số {len(refreshed_codes)} môn trong {dot_dk_name}.",
+                    )
+                    return existing_workspace.model_copy(
+                        update={
+                            "term": term_code,
+                            "dot_dk_name": dot_dk_name,
+                            "available_dots": available_dots or existing_workspace.available_dots,
+                            "dot_start": dot_start or existing_workspace.dot_start,
+                            "dot_end": dot_end or existing_workspace.dot_end,
+                            "dot_is_open": dot_is_open,
+                            "dot_status_note": dot_status_note,
+                            "registered_d1": registered_d1 or existing_workspace.registered_d1,
+                            "sections": tuple(merged_sections),
+                            "scan_audit": ScanAudit(
+                                source_mode=f"mybk_quick_{mode}",
+                                read_only_verified=True,
+                                allowed_requests=prog.allowed_requests,
+                                blocked_requests=prog.blocked_requests,
+                                scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                                notes=q_notes,
+                            ),
+                        }
+                    )
 
                 # Merge scraped CTĐT + TKB active course credits + optional 2024 KHMT enrichment
                 courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
@@ -1528,6 +1684,10 @@ def scan_mybk_readonly(
                     term=term_code,
                     dot_dk_name=dot_dk_name,
                     available_dots=available_dots,
+                    dot_start=dot_start,
+                    dot_end=dot_end,
+                    dot_is_open=dot_is_open,
+                    dot_status_note=dot_status_note,
                     active_term=tkb_data["active_term"],
                     program_name=ctdt_data["program_name"] or "Chương trình đào tạo HCMUT",
                     detected_prefix=detected_prefix,

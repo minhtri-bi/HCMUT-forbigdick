@@ -28,6 +28,7 @@
           <span class="brand-name">Lịch Bách Khoa</span>
         </div>
         <span class="term-pill mono" id="headerTermPill" hidden>HK262</span>
+        <button type="button" class="dot-window-pill mono" id="headerDotWindow" hidden title="Xem lịch mở đăng ký &amp; Trợ lý ĐKMH"></button>
       </div>
 
       <div class="topbar-actions">
@@ -430,7 +431,9 @@
             <div class="stage-bar-right">
               <div class="view-switch" role="tablist" aria-label="Chế độ xem">
                 <button type="button" class="view-btn is-active" data-view="calendar" role="tab" aria-selected="true">Lịch tuần</button>
-                <button type="button" class="view-btn" data-view="steps" role="tab" aria-selected="false">Cách bấm Đợt 2</button>
+                <button type="button" class="view-btn" data-view="steps" id="btnTabSteps" role="tab" aria-selected="false">
+                  Trợ lý ĐKMH <span class="count-pill mono" id="tabStepsCount" hidden>0</span>
+                </button>
                 <button type="button" class="view-btn" data-view="excluded" role="tab" aria-selected="false">Môn bị loại</button>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv" disabled>Tải Excel</button>
@@ -464,22 +467,25 @@
               </div>
             </section>
 
-            <!-- View 2: Step-by-Step Safe D2 Checklist -->
+            <!-- View 2: Step-by-Step Safe DKMH Assistant & Live Registration Window -->
             <section class="stage-view" id="viewSteps" hidden>
               <div class="card-block">
                 <div class="card-block-head">
                   <div>
-                    <h2>Thứ tự bấm Đợt 2 an toàn</h2>
-                    <p class="muted">Làm lần lượt từ Bước 1 để không mất chỗ Đợt 1.</p>
+                    <h2>Trợ lý đăng ký môn &amp; thứ tự bấm an toàn</h2>
+                    <p class="muted">Làm lần lượt từ Bước 1 (thêm môn mới trước, đổi nhóm Đợt 1 sau) để không mất chỗ Đợt 1.</p>
                   </div>
                   <div class="card-block-actions">
                     <span class="pill pill-emerald mono" id="stepProgressBadge" hidden>0/0</span>
                     <button type="button" class="btn btn-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnCopyAllCodes">Copy tất cả mã</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnQuickSeatCheck">Kiểm tra nhanh sĩ số</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btnExportAllCsv" disabled>CSV tất cả lịch</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv2">Tải Excel lịch này</button>
                     <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="btnOpenMybkDkmh">Mở trang ĐKMH ↗</a>
                   </div>
                 </div>
+                <div class="reg-window-banner" id="regWindowBanner"></div>
                 <div class="table-wrap">
                   <table class="data-table" id="stepsTable">
                     <thead>
@@ -563,13 +569,13 @@
           </svg>
           <span>Chọn môn <em class="mob-badge mono" id="mobCountCourses">0</em></span>
         </button>
-        <button type="button" class="mobile-nav-btn" data-mobile-tab="steps">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="9 11 12 14 22 4"></polyline>
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-          </svg>
-          <span>Đợt 2</span>
-        </button>
+          <button type="button" class="mobile-nav-btn" data-mobile-tab="steps">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 11 12 14 22 4"></polyline>
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+            </svg>
+            <span>ĐKMH</span>
+          </button>
       </nav>
     </div>
 
@@ -710,6 +716,7 @@
         </div>
 
         <form id="loginForm" class="login-form">
+          <div id="quickRefreshBanner" class="info-box info-box-emerald" hidden></div>
           <div id="credFields">
             <div class="field-group">
               <label for="inpMybkUser">Tài khoản MyBK (không gồm @hcmut.edu.vn)</label>
