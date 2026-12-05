@@ -27,11 +27,15 @@ from hcmut_planner.hcmut_rules import (
 from hcmut_planner.models import Course, Grade, Profile, Rule, Snapshot
 from hcmut_planner.mybk_scanner import (
     ALLOWED_DKMH_POST,
+    extract_dot_dk_code,
     is_request_allowed_readonly,
+    parse_dkmh_dot_list_html,
     parse_dkmh_ketqua_html,
     parse_dkmh_sections_html,
+    parse_dot_dk_key,
     parse_mybk_ctdt_tables,
     parse_mybk_tkb_tables,
+    select_latest_dkmh_dot,
 )
 from hcmut_planner.planner_advanced import (
     InteractiveFilter,
@@ -1187,3 +1191,63 @@ def test_failed_zero_credit_course_prioritized_after_mandatory():
     )
     aud = audit_snapshot(snap, Profile(offering_term="HK262", grade_improvement=False))
     assert "LA1053" in {c.course.code for c in aud.candidates}
+
+
+def test_dkmh_latest_dot_parsing_and_selection():
+    # Chronological <semester>_<round> ordering across terms and phases
+    ordered = [
+        "HK262_D1",
+        "HK262_D2",
+        "HK262_HC",
+        "HK262_BS",
+        "HK263_D1",
+        "HK271_D1",
+        "HK271_D2",
+    ]
+    keys = [parse_dot_dk_key(x) for x in ordered]
+    assert keys == sorted(keys) and len(set(keys)) == len(ordered)
+
+    assert extract_dot_dk_code("Đợt đăng ký 262_D2 (Chính quy)") == ("HK262_D2", "HK262")
+    assert extract_dot_dk_code("20262-D2 Đợt 2") == ("HK262_D2", "HK262")
+    assert extract_dot_dk_code("HK271_HC Hiệu chỉnh") == ("HK271_HC", "HK271")
+
+    # Multi-row HTML within HK262 (D1 listed first, D2 second) + newer term HK271_D1
+    html_262 = """
+    <table>
+      <tr onclick="getLichDangKyByDotDKId(this, 101, 501, true, 'Đã đóng')">
+        <td>HK262_D1</td><td>Đợt 1 HK262</td>
+      </tr>
+      <tr onclick="getLichDangKyByDotDKId(this, 102, 502, false, '')">
+        <td>HK262_D2</td><td>Đợt 2 HK262</td>
+      </tr>
+    </table>
+    """
+    html_271 = """
+    <table>
+      <tr onclick="getLichDangKyByDotDKId(this, 201, 601, true, 'Chưa mở')">
+        <td>HK271_D1</td><td>Đợt 1 HK271</td>
+      </tr>
+    </table>
+    """
+    dots_262 = parse_dkmh_dot_list_html("710", html_262)
+    assert len(dots_262) == 2
+    latest_262 = select_latest_dkmh_dot(dots_262)
+    assert latest_262 is not None and latest_262["dot_code"] == "HK262_D2"
+    assert latest_262["dot_id"] == "502"
+
+    all_dots = dots_262 + parse_dkmh_dot_list_html("720", html_271)
+    latest_all = select_latest_dkmh_dot(all_dots)
+    assert latest_all is not None
+    assert latest_all["dot_code"] == "HK271_D1" and latest_all["term_code"] == "HK271"
+
+    # Explicit user hint overrides auto-latest cleanly
+    picked_d1 = select_latest_dkmh_dot(all_dots, target_hint="HK262_D1")
+    assert picked_d1 is not None and picked_d1["dot_code"] == "HK262_D1"
+
+    # WorkspaceData accepts available_dots and remains backwards-compatible without it
+    ws_old = WorkspaceData.model_validate({"term": "HK262", "dot_dk_name": "HK262_D2"})
+    assert ws_old.available_dots == ()
+    ws_new = WorkspaceData(
+        term="HK271", dot_dk_name="HK271_D1", available_dots=("HK271_D1", "HK262_D2", "HK262_D1")
+    )
+    assert ws_new.available_dots[0] == "HK271_D1"

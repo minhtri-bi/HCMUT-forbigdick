@@ -353,6 +353,16 @@
       const termLabel = (meta.dot_dk_name || meta.term || "HK262").replace("_", " ");
       $("headerTermPill").hidden = false;
       $("headerTermPill").textContent = termLabel;
+      const availDots = Array.isArray(meta.available_dots) ? meta.available_dots : [];
+      $("headerTermPill").title = availDots.length
+        ? `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term} (các đợt phát hiện: ${availDots.join(", ")})`
+        : `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term}`;
+      const dotListEl = $("dotHintList");
+      if (dotListEl) {
+        dotListEl.innerHTML = availDots
+          .map((d) => `<option value="${escapeHtml(d)}"></option>`)
+          .join("");
+      }
       $("popProgramMeta").textContent = `${meta.dot_dk_name || meta.term} · ${meta.program_name || "HCMUT"}`;
       const audit = meta.scan_audit;
       if (audit && audit.allowed_requests > 0) {

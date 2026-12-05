@@ -287,6 +287,7 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                             {
                                 "term": ws.term,
                                 "dot_dk_name": ws.dot_dk_name,
+                                "available_dots": list(ws.available_dots),
                                 "active_term": ws.active_term,
                                 "program_name": ws.program_name,
                                 "detected_prefix": ws.detected_prefix,

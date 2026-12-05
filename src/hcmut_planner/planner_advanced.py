@@ -136,6 +136,7 @@ class ScanAudit(_Base):
 class WorkspaceData(_Base):
     term: str = "HK262"
     dot_dk_name: str = ""
+    available_dots: tuple[str, ...] = ()
     active_term: str = ""
     program_name: str = ""
     student_class: str = ""

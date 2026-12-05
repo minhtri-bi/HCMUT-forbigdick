@@ -559,8 +559,9 @@
           </div>
 
           <div class="field-group">
-            <label for="inpDotHint">Đợt đăng ký (bỏ trống để tự chọn đợt đang mở)</label>
-            <input type="text" id="inpDotHint" placeholder="vd: HK262_D2" class="mono">
+            <label for="inpDotHint">Đợt đăng ký (bỏ trống để tự chọn kỳ_đợt mới nhất)</label>
+            <input type="text" id="inpDotHint" list="dotHintList" placeholder="vd: HK262_D2, HK271_D1" class="mono">
+            <datalist id="dotHintList"></datalist>
           </div>
 
           <div class="alert alert-danger" id="loginFormError" hidden></div>

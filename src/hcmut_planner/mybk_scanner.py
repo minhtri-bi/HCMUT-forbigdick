@@ -258,6 +258,173 @@ def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
     return registered
 
 
+_DOT_CODE_WITH_ROUND_RE = re.compile(
+    r"\b((?:HK)?(?:\d{4}|\d{2})[123])\s*[_-]\s*([A-Za-zÀ-Ỹà-ỹ]{0,6}\d*|[A-Za-zÀ-Ỹà-ỹ]{1,6})\b",
+    re.IGNORECASE,
+)
+_DOT_TERM_ONLY_RE = re.compile(r"\b((?:HK)?(?:\d{4}|\d{2})[123])\b", re.IGNORECASE)
+_DOT_ONCLICK_RE = re.compile(
+    r"getLichDangKyByDotDKId\s*\(\s*this\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([^,]+)\s*,\s*'([^']*)'"
+)
+
+
+def _normalize_term_code(raw_term: str) -> str:
+    """Normalize '262', 'HK262', '20262', 'HK20262' into canonical 'HK262'."""
+    cleaned = raw_term.strip().upper().removeprefix("HK")
+    if len(cleaned) == 5 and cleaned.startswith("20"):
+        cleaned = cleaned[2:]
+    return f"HK{cleaned}"
+
+
+def extract_dot_dk_code(text: str, fallback_hk_id: str = "") -> tuple[str, str]:
+    """Extract normalized (dot_code, term_code) such as ('HK262_D2', 'HK262') from row text."""
+    m_full = _DOT_CODE_WITH_ROUND_RE.search(text)
+    if m_full:
+        term_code = _normalize_term_code(m_full.group(1))
+        suffix = m_full.group(2).strip().upper()
+        if suffix:
+            return f"{term_code}_{suffix}", term_code
+        return term_code, term_code
+    m_term = _DOT_TERM_ONLY_RE.search(text)
+    if m_term:
+        term_code = _normalize_term_code(m_term.group(1))
+        return term_code, term_code
+    fb = f"HK_{fallback_hk_id}" if fallback_hk_id else "HK_UNKNOWN"
+    return fb, fb
+
+
+def parse_dot_dk_key(label: str) -> tuple[int, int, int, int]:
+    """Return chronological sort key (year, semester, round_phase, round_num) for <term>_<round>."""
+    upper = label.strip().upper()
+    m = _DOT_CODE_WITH_ROUND_RE.search(upper)
+    suffix = ""
+    if m:
+        raw_term = m.group(1).removeprefix("HK")
+        suffix = m.group(2).strip().upper()
+    else:
+        m_t = _DOT_TERM_ONLY_RE.search(upper)
+        if not m_t:
+            return (0, 0, 0, 0)
+        raw_term = m_t.group(1).removeprefix("HK")
+
+    sem = int(raw_term[-1])
+    year_raw = int(raw_term[:-1])
+    year = year_raw if year_raw >= 2000 else 2000 + year_raw
+
+    if not suffix:
+        return (year, sem, 0, 0)
+    m_num = re.search(r"(\d+)", suffix)
+    r_num = int(m_num.group(1)) if m_num else 1
+    if "BS" in suffix:
+        phase = 3
+    elif "HC" in suffix:
+        phase = 2
+    elif suffix.startswith(("D", "DOT", "DK")) or suffix.isdigit():
+        phase = 1
+    else:
+        phase = 1
+    return (year, sem, phase, r_num)
+
+
+def parse_dkmh_dot_list_html(hoc_ky_id: str, html: str) -> list[dict[str, Any]]:
+    """Parse every registration round row from MyBK getDanhSachDotDK.action HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+    page_text = soup.get_text(" ", strip=True)
+    dots: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for elem in soup.find_all(onclick=True):
+        onclick = str(elem.get("onclick") or "")
+        m = _DOT_ONCLICK_RE.search(onclick)
+        if not m:
+            continue
+        hv_id, dot_id, khong_dk_raw, ly_do = m.groups()
+        key_pair = (dot_id, hv_id)
+        if key_pair in seen:
+            continue
+        seen.add(key_pair)
+        row_node = elem if elem.name == "tr" else (elem.find_parent("tr") or elem)
+        row_text = row_node.get_text(" ", strip=True)
+        dot_code, term_code = extract_dot_dk_code(row_text, hoc_ky_id)
+        if dot_code.startswith("HK_"):
+            dot_code, term_code = extract_dot_dk_code(page_text, hoc_ky_id)
+        is_open = khong_dk_raw.strip().lower() in {"false", "0", ""}
+        dots.append(
+            {
+                "hoc_ky_id": hoc_ky_id,
+                "hv_id": hv_id,
+                "dot_id": dot_id,
+                "dot_code": dot_code,
+                "term_code": term_code,
+                "is_open": is_open,
+                "reason": ly_do.strip(),
+                "label": row_text or dot_code,
+                "sort_key": (*parse_dot_dk_key(dot_code), int(is_open), int(dot_id)),
+            }
+        )
+
+    # Regex fallback if onclick handlers appeared outside standard parsed HTML elements.
+    if not dots:
+        for m in _DOT_ONCLICK_RE.finditer(html):
+            hv_id, dot_id, khong_dk_raw, ly_do = m.groups()
+            key_pair = (dot_id, hv_id)
+            if key_pair in seen:
+                continue
+            seen.add(key_pair)
+            snippet = html[max(0, m.start() - 120) : min(len(html), m.end() + 220)]
+            snippet_text = BeautifulSoup(snippet, "html.parser").get_text(" ", strip=True)
+            dot_code, term_code = extract_dot_dk_code(snippet_text, hoc_ky_id)
+            if dot_code.startswith("HK_"):
+                dot_code, term_code = extract_dot_dk_code(page_text, hoc_ky_id)
+            is_open = khong_dk_raw.strip().lower() in {"false", "0", ""}
+            dots.append(
+                {
+                    "hoc_ky_id": hoc_ky_id,
+                    "hv_id": hv_id,
+                    "dot_id": dot_id,
+                    "dot_code": dot_code,
+                    "term_code": term_code,
+                    "is_open": is_open,
+                    "reason": ly_do.strip(),
+                    "label": snippet_text or dot_code,
+                    "sort_key": (*parse_dot_dk_key(dot_code), int(is_open), int(dot_id)),
+                }
+            )
+    return dots
+
+
+def select_latest_dkmh_dot(
+    dots: list[dict[str, Any]], target_hint: str = ""
+) -> dict[str, Any] | None:
+    """Select the newest <semester>_<round> registration dot (or match target_hint if given)."""
+    if not dots:
+        return None
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for d in dots:
+        pair = (str(d["dot_id"]), str(d["hv_id"]))
+        if pair not in seen:
+            seen.add(pair)
+            deduped.append(d)
+
+    hint = target_hint.strip().upper()
+    pool = deduped
+    if hint:
+        hint_norm = hint.replace("-", "_").replace(" ", "_")
+        pool = [
+            d
+            for d in deduped
+            if hint in str(d["dot_code"]).upper()
+            or hint_norm in str(d["dot_code"]).upper()
+            or hint in str(d["term_code"]).upper()
+            or hint in str(d.get("label", "")).upper()
+            or hint == str(d["dot_id"])
+        ]
+        if not pool:
+            return None
+    return max(pool, key=lambda d: d["sort_key"])
+
+
 def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
     """Extract courses, grades, earned credits, GPA, and program name from MyBK CTĐT DOM."""
     program_name = ""
@@ -605,58 +772,77 @@ def scan_mybk_readonly(
                     logger.warning("Skipping TKB SPA parse after read error: %s", exc)
 
                 # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist)
-                _emit("dkmh", 58, "Đang đọc đợt đăng ký môn học & kết quả Đợt 1 (chỉ đọc)...")
+                _emit("dkmh", 56, "Đang kiểm tra các đợt đăng ký môn học gần nhất (chỉ đọc)...")
                 page.goto(URL_DKMH, wait_until="networkidle", timeout=30000)
                 time.sleep(0.8)
                 form_page_html = page.content()
 
-                # Discover hocKyId entries dynamically from the DKMH page
+                # Discover all hocKyId entries dynamically from the DKMH page
                 hocky_matches = re.findall(
-                    r"ketQuaDangKyView\s*\(\s*this\s*,\s*(\d+)\s*\)|hocKyId['\"]?\s*[:=]\s*['\"]?(\d+)",
+                    r"ketQuaDangKyView\s*\(\s*this\s*,\s*(\d+)\s*\)"
+                    r"|getDanhSachDotDK\s*\(\s*this\s*,\s*(\d+)\s*\)"
+                    r"|hocKyId['\"]?\s*[:=]\s*['\"]?(\d+)"
+                    r"|data-hocky-id=['\"]?(\d+)",
                     form_page_html,
                 )
-                hocky_ids = list(dict.fromkeys(a or b for a, b in hocky_matches if (a or b)))
+                hocky_ids = list(
+                    dict.fromkeys(
+                        next((g for g in groups if g), "")
+                        for groups in hocky_matches
+                        if any(groups)
+                    )
+                )
+                hocky_ids.sort(key=lambda x: int(x) if x.isdigit() else 0, reverse=True)
                 if not hocky_ids:
                     hocky_ids = ["710"]
 
-                selected_dot_id = ""
-                dot_dk_name = ""
-                term_code = "HK262"
-                registered_d1: dict[str, str] = {}
-
-                for hk_id in hocky_ids[:5]:
+                all_dots: list[dict[str, Any]] = []
+                for hk_id in hocky_ids[:8]:
                     dot_list_html = _ajax_post(page, "getDanhSachDotDK.action", {"hocKyId": hk_id})
-                    dot_matches = re.findall(
-                        r"getLichDangKyByDotDKId\s*\(\s*this\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([^,]+)\s*,\s*'([^']*)'",
-                        dot_list_html,
-                    )
-                    if not dot_matches:
-                        continue
-                    dot_soup = BeautifulSoup(dot_list_html, "html.parser")
-                    dot_text = dot_soup.get_text(" ", strip=True)
-                    m_hk = re.search(r"(HK\d{3}(?:_D\d)?)", dot_text)
-                    cand_name = m_hk.group(1) if m_hk else f"HK_{hk_id}"
-                    if target_dot_hint and target_dot_hint.upper() not in cand_name.upper():
-                        continue
-                    hv_id, dot_id, _khong_dk, _ly_do = dot_matches[0]
-                    _ajax_post(page, "ketQuaDangKyView.action", {"hocKyId": hk_id})
-                    _ajax_post(
-                        page, "getLichDangKy.action", {"dotDKId": dot_id, "dotDKHocVienId": hv_id}
-                    )
-                    _ajax_post(page, "getDanhSachMonHocDangKy.action", {"dotDKId": dot_id})
-                    ketqua_html = _ajax_post(page, "getKetQuaDangKy.action", {})
-                    registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
-                    selected_dot_id = dot_id
-                    dot_dk_name = cand_name
-                    m_t = re.search(r"HK\d{3}", cand_name)
-                    if m_t:
-                        term_code = m_t.group(0)
-                    break
+                    all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
 
-                if not selected_dot_id:
+                chosen_dot = select_latest_dkmh_dot(all_dots, target_dot_hint)
+                if chosen_dot is None:
+                    if target_dot_hint and all_dots:
+                        avail_str = ", ".join(
+                            dict.fromkeys(
+                                d["dot_code"]
+                                for d in sorted(all_dots, key=lambda x: x["sort_key"], reverse=True)
+                            )
+                        )
+                        raise ValueError(
+                            f"Không tìm thấy đợt '{target_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
+                        )
                     raise ValueError(
                         "Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi)."
                     )
+
+                available_dots = tuple(
+                    dict.fromkeys(
+                        d["dot_code"]
+                        for d in sorted(all_dots, key=lambda x: x["sort_key"], reverse=True)
+                    )
+                )
+                selected_hk_id = str(chosen_dot["hoc_ky_id"])
+                selected_dot_id = str(chosen_dot["dot_id"])
+                selected_hv_id = str(chosen_dot["hv_id"])
+                dot_dk_name = str(chosen_dot["dot_code"])
+                term_code = str(chosen_dot["term_code"])
+
+                _emit(
+                    "dkmh",
+                    62,
+                    f"Phát hiện {len(available_dots)} đợt ĐK — đang đọc đợt mới nhất: {dot_dk_name}...",
+                )
+                _ajax_post(page, "ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                _ajax_post(
+                    page,
+                    "getLichDangKy.action",
+                    {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
+                )
+                _ajax_post(page, "getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                ketqua_html = _ajax_post(page, "getKetQuaDangKy.action", {})
+                registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
 
                 # Merge scraped CTĐT with optional 2024 KHMT enrichment (decide BEFORE loop!)
                 courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
@@ -722,7 +908,9 @@ def scan_mybk_readonly(
                         is_imp = lt in {"C+", "C", "D+", "D"} or (
                             not lt and g.score is not None and 4.0 <= g.score < 7.0
                         )
-                        is_fail = lt == "F" or (not lt and g.score is not None and g.score < 4.0)
+                        is_fail = lt in {"F", "KD", "KĐ", "RT", "CT", "V", "VT"} or (
+                            not lt and g.score is not None and g.score < 4.0
+                        )
                         if not (is_imp or is_fail):
                             continue
                     # Keep 3xxx candidates during scan even if CTĐT TCTL could not be parsed;
@@ -809,6 +997,7 @@ def scan_mybk_readonly(
                 return WorkspaceData(
                     term=term_code,
                     dot_dk_name=dot_dk_name,
+                    available_dots=available_dots,
                     active_term=tkb_data["active_term"],
                     program_name=ctdt_data["program_name"] or "Chương trình đào tạo HCMUT",
                     detected_prefix=detected_prefix,
