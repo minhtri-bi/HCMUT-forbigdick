@@ -548,6 +548,7 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
             ("/api/workspace/load", b'{"source":"json"}'),
             ("/api/export/plan.csv", b'{"rank":0}'),
             ("/api/solve", b'{"min_credits":20,"max_credits":14}'),
+            ("/api/solve", b'{"allowed_prefixes":["CI"]}'),
         ]:
             req_inv = Request(
                 f"{base}{endpoint}",
@@ -558,6 +559,12 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
             with pytest.raises(HTTPError) as exc_inv:
                 urlopen(req_inv)
             assert exc_inv.value.code == 400
+
+        # 7. GET /api/state exposes real HCMUT available_prefixes summary
+        with urlopen(f"{base}/api/state") as resp:
+            st_data = json.loads(resp.read().decode("utf-8"))
+        avail = st_data["workspace_meta"]["available_prefixes"]
+        assert any(p["code"] == "A" and p["count"] > 0 for p in avail)
     finally:
         server.shutdown()
         th.join()

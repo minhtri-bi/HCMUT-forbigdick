@@ -158,14 +158,14 @@
       <!-- Single Calm Filter Strip (5 controls) -->
       <section class="filter-bar" aria-label="Bộ lọc nhanh">
         <div class="filter-controls">
-          <select id="selFocus" aria-label="Hướng chuyên ngành">
+          <select id="selFocus" aria-label="Định hướng ưu tiên">
+            <option value="all">Ưu tiên: Tất cả môn</option>
+            <option value="no_specialty">Ưu tiên: Chưa khóa chuyên ngành</option>
             <option value="data">Hướng: Data &amp; AI</option>
             <option value="ai">Hướng: Trí tuệ nhân tạo</option>
-            <option value="se">Hướng: Phần mềm</option>
+            <option value="se">Hướng: Công nghệ Phần mềm</option>
             <option value="security">Hướng: An ninh mạng</option>
             <option value="cs">Hướng: KHMT tổng hợp</option>
-            <option value="no_specialty">Chưa chọn chuyên ngành</option>
-            <option value="all">Tất cả môn</option>
           </select>
 
           <div class="tc-group" aria-label="Khung tín chỉ">
@@ -182,10 +182,9 @@
             <option value="5">Độ nặng: Mọi mức</option>
           </select>
 
-          <label class="prefix-group">
-            <span>Lớp</span>
-            <input type="text" id="inpPrefixes" value="A" placeholder="A" class="mono" aria-label="Nhóm lớp">
-          </label>
+          <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
+            <option value="A">Lớp A · ĐHNB</option>
+          </select>
         </div>
 
         <button type="button" class="btn btn-secondary btn-sm" id="btnOpenSettings">
@@ -412,27 +411,27 @@
         </div>
 
         <form class="drawer-body" id="advancedForm">
-          <div class="drawer-section-label">Hay dùng</div>
+          <div class="drawer-section-label">Tùy chọn chính</div>
           <div class="drawer-toggles">
-            <label class="toggle-item">
-              <input type="checkbox" id="chkExcludeProjects" checked>
-              <span>Bỏ toàn bộ môn Đồ án 1 TC (E.1 / E.2)</span>
-            </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkAllowRetake" checked>
               <span>Cho phép học cải thiện (≤ C+)</span>
             </label>
             <label class="toggle-item">
-              <input type="checkbox" id="chkKeepD1">
-              <span>Giữ nguyên 100% lớp Đợt 1 (không đổi nhóm)</span>
+              <input type="checkbox" id="chkExcludeProjects" checked>
+              <span>Ẩn các môn Đồ án</span>
             </label>
             <label class="toggle-item">
-              <input type="checkbox" id="chkNoGt2">
-              <span>Bỏ Giải tích 2 (MT1005)</span>
+              <input type="checkbox" id="chkKeepD1">
+              <span>Giữ nguyên các lớp Đợt 1 (không đổi nhóm)</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkForbidSwitch">
+              <span>Không chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
             </label>
           </div>
 
-          <div class="drawer-section-label">Quy chế nâng cao</div>
+          <div class="drawer-section-label">Quy chế &amp; lớp mở</div>
           <div class="drawer-row-2">
             <label class="drawer-field">
               <span>Đổi Đ1 tối đa</span>
@@ -446,32 +445,16 @@
 
           <div class="drawer-toggles">
             <label class="toggle-item">
-              <input type="checkbox" id="chkPreferRetake" checked>
-              <span>Ưu tiên học cải thiện thay môn chuyên ngành nặng</span>
-            </label>
-            <label class="toggle-item">
               <input type="checkbox" id="chkExcludeFull" checked>
               <span>Ẩn lớp đã hết chỗ</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkAssumePassed" checked>
-              <span>Giả định đậu hết môn kỳ hiện tại</span>
+              <span>Giả định đậu các môn đang học kỳ này</span>
             </label>
             <label class="toggle-item">
-              <input type="checkbox" id="chkEnforceTctl" checked>
-              <span>Áp dụng cổng TCTL (3xxx / 4xxx)</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkExcludeUnmetKn" checked>
-              <span>Ẩn chuyên ngành thiếu môn nền (KN)</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkExcludePolSkip" checked>
-              <span>Không nhảy cóc chuỗi Chính trị</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkForbidSwitch">
-              <span>Cấm chuyển CS1 ↔ CS2 trong ngày</span>
+              <input type="checkbox" id="chkStrictRules" checked>
+              <span>Áp dụng chặt quy chế mở môn &amp; thứ tự học trước</span>
             </label>
           </div>
         </form>

@@ -168,6 +168,27 @@
     showToast(`Đã tải xuống ${fname}`);
   }
 
+  /* ---- Populate Official HCMUT Prefix Select ---- */
+  function renderPrefixOptions(selectedPrefix) {
+    const sel = $("selPrefix");
+    if (!sel) return;
+    const avail = state.workspaceMeta?.available_prefixes || [];
+    const seen = new Set();
+    const opts = [];
+    for (const item of avail) {
+      seen.add(item.code);
+      opts.push(
+        `<option value="${escapeHtml(item.code)}">Lớp ${escapeHtml(item.code)} · ${escapeHtml(item.label)} (${item.count})</option>`
+      );
+    }
+    if (selectedPrefix && !seen.has(selectedPrefix)) {
+      opts.unshift(`<option value="${escapeHtml(selectedPrefix)}">Lớp ${escapeHtml(selectedPrefix)}</option>`);
+    }
+    opts.push(`<option value="">Tất cả nhóm lớp</option>`);
+    sel.innerHTML = opts.join("");
+    sel.value = selectedPrefix ?? "";
+  }
+
   /* ---- Filter Controls <-> State ---- */
   function applyFilterToControls(flt) {
     if (!flt) return;
@@ -175,33 +196,34 @@
     $("inpMinTc").value = flt.min_credits ?? 14;
     $("inpMaxTc").value = flt.max_credits ?? 18;
     $("selMaxWorkload").value = String(flt.max_workload ?? 3);
-    $("inpPrefixes").value = (flt.allowed_prefixes || ["A"]).join(",");
+    const chosenPref =
+      Array.isArray(flt.allowed_prefixes) && flt.allowed_prefixes.length
+        ? flt.allowed_prefixes[0]
+        : "";
+    renderPrefixOptions(chosenPref);
     $("inpMaxD1Edits").value = flt.max_d1_edits ?? 2;
     $("inpMinGap").value = flt.min_gap_periods ?? 2;
 
-    $("chkExcludeProjects").checked = Boolean(flt.exclude_projects);
     $("chkAllowRetake").checked = Boolean(flt.allow_retake);
+    $("chkExcludeProjects").checked = Boolean(flt.exclude_projects);
     $("chkKeepD1").checked = !flt.allow_d1_edits || flt.max_d1_edits === 0;
-    $("chkPreferRetake").checked = Boolean(flt.prefer_retake_over_hard_specialty);
+    $("chkForbidSwitch").checked = Boolean(flt.forbid_same_day_switch);
     $("chkExcludeFull").checked = Boolean(flt.exclude_full);
     $("chkAssumePassed").checked = Boolean(flt.assume_current_term_passed);
-    $("chkEnforceTctl").checked = Boolean(flt.enforce_tctl_gate);
-    $("chkExcludeUnmetKn").checked = Boolean(flt.exclude_unmet_kn_specialty);
-    $("chkExcludePolSkip").checked = Boolean(flt.exclude_political_skip);
-    $("chkForbidSwitch").checked = Boolean(flt.forbid_same_day_switch);
+    $("chkStrictRules").checked = Boolean(
+      flt.enforce_tctl_gate || flt.exclude_unmet_kn_specialty || flt.exclude_political_skip
+    );
 
     state.pinnedCodes = new Set(flt.pinned_codes || []);
     state.excludedCodes = new Set(flt.excluded_codes || []);
-    $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
     renderPinChips();
   }
 
   function readFilterFromControls() {
-    const prefixes = $("inpPrefixes")
-      .value.split(",")
-      .map((s) => s.trim().toUpperCase())
-      .filter(Boolean);
+    const prefVal = ($("selPrefix")?.value || "").trim().toUpperCase();
     const keepD1 = $("chkKeepD1").checked;
+    const allowRetake = $("chkAllowRetake").checked;
+    const strictRules = $("chkStrictRules").checked;
     const minTc = Number($("inpMinTc").value);
     const maxTc = Number($("inpMaxTc").value);
     const safeMin = Number.isFinite(minTc) ? minTc : 14;
@@ -210,19 +232,19 @@
       focus_track: $("selFocus").value,
       min_credits: Math.min(safeMin, safeMax),
       max_credits: Math.max(1, safeMax, safeMin),
-      allowed_prefixes: prefixes.length ? prefixes : ["A"],
+      allowed_prefixes: prefVal ? [prefVal] : [],
       max_workload: Number($("selMaxWorkload").value) || 3,
       allow_d1_edits: !keepD1,
       max_d1_edits: keepD1 ? 0 : Math.max(1, Number($("inpMaxD1Edits").value) || 2),
       min_gap_periods: Number($("inpMinGap").value) || 2,
       exclude_projects: $("chkExcludeProjects").checked,
-      allow_retake: $("chkAllowRetake").checked,
-      prefer_retake_over_hard_specialty: $("chkPreferRetake").checked,
+      allow_retake: allowRetake,
+      prefer_retake_over_hard_specialty: allowRetake,
       exclude_full: $("chkExcludeFull").checked,
       assume_current_term_passed: $("chkAssumePassed").checked,
-      enforce_tctl_gate: $("chkEnforceTctl").checked,
-      exclude_unmet_kn_specialty: $("chkExcludeUnmetKn").checked,
-      exclude_political_skip: $("chkExcludePolSkip").checked,
+      enforce_tctl_gate: strictRules,
+      exclude_unmet_kn_specialty: strictRules,
+      exclude_political_skip: strictRules,
       forbid_same_day_switch: $("chkForbidSwitch").checked,
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
@@ -830,7 +852,6 @@
       $("cpBtnExclude")?.addEventListener("click", () => {
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
-        $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
         showToast(`Đã bỏ ${slot.code}`);
         closeCoursePopover();
         renderPinChips();
@@ -1207,23 +1228,11 @@
   // Filter Bar & Drawer Auto-Solve
   $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
   $("selMaxWorkload").addEventListener("change", () => scheduleAutoSolve(0));
+  $("selPrefix").addEventListener("change", () => scheduleAutoSolve(0));
   $("inpMinTc").addEventListener("input", () => scheduleAutoSolve(300));
   $("inpMaxTc").addEventListener("input", () => scheduleAutoSolve(300));
-  $("inpPrefixes").addEventListener("input", () => scheduleAutoSolve(350));
-
-  $("chkNoGt2").addEventListener("change", (e) => {
-    if (e.target.checked) {
-      state.excludedCodes.add("MT1005");
-      state.pinnedCodes.delete("MT1005");
-    } else {
-      state.excludedCodes.delete("MT1005");
-    }
-    renderPinChips();
-    scheduleAutoSolve(0);
-  });
 
   $("advancedForm").addEventListener("change", (e) => {
-    if (e.target.id === "chkNoGt2") return;
     if (e.target.id === "chkKeepD1") {
       $("inpMaxD1Edits").value = e.target.checked ? 0 : 2;
     }
@@ -1304,7 +1313,6 @@
       const code = excBtn.dataset.addExclude;
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
-      $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
       showToast(`Đã bỏ ${code}`);
       renderPinChips();
       runSolve();
@@ -1322,7 +1330,6 @@
     const unex = e.target.closest("[data-unexclude]");
     if (unex) {
       state.excludedCodes.delete(unex.dataset.unexclude);
-      $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
       renderPinChips();
       runSolve();
     }
@@ -1331,7 +1338,6 @@
   $("btnClearPins").addEventListener("click", () => {
     state.pinnedCodes.clear();
     state.excludedCodes.clear();
-    $("chkNoGt2").checked = false;
     renderPinChips();
     runSolve();
   });
@@ -1372,8 +1378,11 @@
     else if (action === "d1edits3") {
       cur.allow_d1_edits = true;
       cur.max_d1_edits = 3;
-    } else if (action === "notctl") cur.enforce_tctl_gate = false;
-    else if (action === "clearpins") cur.pinned_codes = [];
+    } else if (action === "notctl") {
+      cur.enforce_tctl_gate = false;
+      cur.exclude_unmet_kn_specialty = false;
+      cur.exclude_political_skip = false;
+    } else if (action === "clearpins") cur.pinned_codes = [];
     applyFilterToControls(cur);
     runSolve();
   });

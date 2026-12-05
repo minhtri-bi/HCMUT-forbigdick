@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 
 logger = logging.getLogger(__name__)
 
+from .hcmut_rules import summarize_workspace_prefixes
 from .models import Snapshot
 from .mybk_scanner import ScanProgress, scan_mybk_readonly
 from .planner_advanced import (
@@ -287,6 +288,9 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                                 "active_term": ws.active_term,
                                 "program_name": ws.program_name,
                                 "detected_prefix": ws.detected_prefix,
+                                "available_prefixes": summarize_workspace_prefixes(
+                                    s.group for s in ws.sections
+                                ),
                                 "sections_count": len(ws.sections),
                                 "courses_count": len(ws.courses),
                                 "scan_audit": ws.scan_audit.model_dump(),

@@ -9,12 +9,45 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 from unicodedata import combining, normalize
 
 FocusTrack = Literal["data", "ai", "se", "security", "cs", "no_specialty", "all"]
+
+# Official HCMUT class-group prefixes across programs/faculties.
+HCMUT_CLASS_PREFIXES: dict[str, str] = {
+    "L": "Đại trà / Chuẩn",
+    "CC": "Tiếng Anh / CLC",
+    "A": "Định hướng Nhật (ĐHNB)",
+    "TN": "Kỹ sư Tài năng",
+    "VP": "PFIEV (Việt - Pháp)",
+    "CN": "Cử nhân / Quốc tế",
+    "DT": "Đào tạo quốc tế",
+    "TT": "Tiên tiến",
+    "P": "Tăng cường / Dự bị",
+    "K": "Khối đặc thù",
+}
+
+
+def summarize_workspace_prefixes(section_groups: Iterable[str]) -> list[dict[str, Any]]:
+    """Count official HCMUT class prefixes present in the workspace's open sections."""
+    counts: Counter[str] = Counter()
+    for grp in section_groups:
+        m = re.match(r"^([A-Za-z]+)", grp.strip())
+        if not m:
+            continue
+        pref = m.group(1).upper()
+        if pref in HCMUT_CLASS_PREFIXES:
+            counts[pref] += 1
+    return [
+        {"code": code, "label": HCMUT_CLASS_PREFIXES[code], "count": cnt}
+        for code, cnt in counts.most_common()
+    ]
+
 
 # Official HCMUT year-level accumulated-credit (TCTL) thresholds.
 YEAR_THRESHOLDS = (

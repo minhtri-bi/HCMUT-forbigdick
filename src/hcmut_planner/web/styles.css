@@ -668,27 +668,6 @@ select {
   color: var(--ink-muted);
 }
 
-.prefix-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 4px 2px 9px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-muted);
-}
-
-.prefix-group input {
-  width: 42px;
-  border: none;
-  padding: 3px 2px;
-  text-align: center;
-  background: transparent;
-}
-
 /* Main Split Canvas */
 .main-split {
   flex: 1;

@@ -11,9 +11,10 @@ from time import monotonic
 from typing import Any, Self
 
 from ortools.sat.python import cp_model
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .hcmut_rules import (
+    HCMUT_CLASS_PREFIXES,
     AcademicStanding,
     CourseAssessment,
     FocusTrack,
@@ -154,6 +155,23 @@ class InteractiveFilter(_Base):
     excluded_codes: tuple[str, ...] = ()
     max_clusters: int = Field(default=60, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
+
+    @field_validator("allowed_prefixes", mode="after")
+    @classmethod
+    def _validate_hcmut_prefixes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        cleaned: list[str] = []
+        for raw in value:
+            code = raw.strip().upper()
+            if not code:
+                continue
+            if code not in HCMUT_CLASS_PREFIXES:
+                valid = ", ".join(HCMUT_CLASS_PREFIXES)
+                raise ValueError(
+                    f"Mã nhóm lớp '{code}' không thuộc hệ thống HCMUT (chỉ nhận: {valid})."
+                )
+            if code not in cleaned:
+                cleaned.append(code)
+        return tuple(cleaned)
 
     @model_validator(mode="after")
     def _validate_credit_bounds(self) -> Self:
