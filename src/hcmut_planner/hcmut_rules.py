@@ -275,6 +275,34 @@ def evaluate_standing(
     )
 
 
+def reconcile_earned_credits(
+    header_earned: int | None,
+    computed_earned: int,
+    *,
+    total_courses: int = 0,
+) -> tuple[int | None, str | None]:
+    """Guard against MyBK CTĐT header double-counting (e.g. reporting 80 TC when passed sum is 40)."""
+    if header_earned is None:
+        return (computed_earned if computed_earned > 0 else None, None)
+    if computed_earned >= 20 and header_earned == computed_earned * 2:
+        return (
+            computed_earned,
+            (
+                f"Đã tự hiệu chỉnh TCTL từ {header_earned} → {computed_earned} TC "
+                "(lỗi cộng gấp đôi từ trang CTĐT MyBK)."
+            ),
+        )
+    if total_courses >= 15 and computed_earned >= 15 and header_earned > computed_earned + 12:
+        return (
+            computed_earned,
+            (
+                f"Đã tự hiệu chỉnh TCTL từ {header_earned} → {computed_earned} TC "
+                "theo tổng các môn đã đạt trong bảng CTĐT."
+            ),
+        )
+    return (header_earned, None)
+
+
 def check_tctl_gate(code: str, standing: AcademicStanding) -> str | None:
     """Return a Vietnamese blocking reason if projected TCTL is insufficient for this course."""
     upper = code.upper()

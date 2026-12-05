@@ -25,16 +25,20 @@ from hcmut_planner.hcmut_rules import (
     is_retake_eligible_course,
     load_local_khmt_enrichment,
     pe_part,
+    reconcile_earned_credits,
 )
 from hcmut_planner.models import Course, Grade, Profile, Rule, Snapshot
 from hcmut_planner.mybk_scanner import (
     ALLOWED_DKMH_POST,
     _expand_sparse_search_prefixes,
+    extract_active_from_tkb_json,
     extract_dot_dk_code,
     is_request_allowed_readonly,
     parse_dkmh_dot_list_html,
     parse_dkmh_ketqua_html,
     parse_dkmh_sections_html,
+    parse_dkmh_semester_map,
+    parse_dkmh_term_courses_html,
     parse_dot_dk_key,
     parse_mybk_ctdt_tables,
     parse_mybk_tkb_tables,
@@ -1449,3 +1453,140 @@ def test_fresh_machine_enrichment_ctdt_merge_tkb_credits_and_sparse_fallback(tmp
     assert {"CO20", "CO30", "CO31", "SP10", "IM10", "MT10"}.issubset(set(cs_prefs))
     ee_prefs = _expand_sparse_search_prefixes({"EE2003"}, {"EE2003": "L01"}, set())
     assert {"EE10", "EE20", "EE30", "SP10", "MT10"}.issubset(set(ee_prefs))
+
+
+def test_mybk_double_counted_tctl_reconciliation_and_3layer_active_capture():
+    # 1. Exact 2x MyBK CTĐT bug (header reports 80/113 while real passed courses sum to 40 TC)
+    eff, note = reconcile_earned_credits(80, 40, total_courses=50)
+    assert eff == 40
+    assert note is not None and "80 → 40" in note
+
+    # Also auto-heals cached workspaces with exact 2x bug when computed_earned >= 20
+    eff_cached, _ = reconcile_earned_credits(80, 40, total_courses=0)
+    assert eff_cached == 40
+
+    # Normal matching TCTL and small synthetic unit workspaces stay untouched
+    assert reconcile_earned_credits(42, 42, total_courses=50) == (42, None)
+    assert reconcile_earned_credits(42, 14, total_courses=0) == (42, None)
+
+    # 2. solve_interactive auto-corrects header 80 -> 40 TC and excludes active CO2011
+    ws_base = _sample_hk262_workspace()
+    passed_40_courses = (
+        WorkspaceCourse(code="CO1007", name="Cấu trúc Rời rạc", credits=4, groups=("A",)),
+        WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4, groups=("A",)),
+        WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4, groups=("A",)),
+        WorkspaceCourse(code="MT1007", name="Đại số Tuyến tính", credits=3, groups=("A",)),
+        WorkspaceCourse(code="PH1003", name="Vật lý 1", credits=4, groups=("A",)),
+        WorkspaceCourse(code="PH1007", name="Thí nghiệm Vật lý", credits=1, groups=("A",)),
+        WorkspaceCourse(code="SP1031", name="Triết học", credits=3, groups=("B.1",)),
+        WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, groups=("B.2",)),
+        WorkspaceCourse(code="LA1005", name="Anh văn 2", credits=2, groups=("B.2",)),
+        WorkspaceCourse(code="LA1007", name="Anh văn 3", credits=2, groups=("B.2",)),
+        WorkspaceCourse(code="LA1009", name="Anh văn 4", credits=2, groups=("B.2",)),
+        WorkspaceCourse(code="CO1005", name="Nhập môn Điện toán", credits=3, groups=("C",)),
+        WorkspaceCourse(code="CO1023", name="Hệ thống số", credits=3, groups=("D",)),
+        WorkspaceCourse(code="CO1027", name="Kỹ thuật Lập trình", credits=3, groups=("D",)),
+        WorkspaceCourse(code="CO2011", name="Mô hình hóa Toán học", credits=3, groups=("A",)),
+        WorkspaceCourse(
+            code="CO3065", name="Công nghệ Phần mềm Nâng cao", credits=3, groups=("F.2",)
+        ),
+    )
+    passed_40_grades = tuple(
+        Grade(code=c.code, letter="B", score=7.5, attempted=True)
+        for c in passed_40_courses
+        if c.code not in {"CO2011", "CO3065"}
+    )
+    existing_codes = {c.code for c in passed_40_courses}
+    merged_courses = (
+        *passed_40_courses,
+        *(c for c in ws_base.courses if c.code not in existing_codes),
+    )
+    ws_bug80 = ws_base.model_copy(
+        update={
+            "earned_credits": 80,
+            "courses": merged_courses,
+            "grades": passed_40_grades,
+            "active": ("CO2011",),
+            "sections": (
+                *ws_base.sections,
+                WorkspaceSection(
+                    code="CO2011",
+                    group="A01",
+                    registered=20,
+                    capacity=50,
+                    slots=(WorkspaceSlot(day=3, start=10, end=11, room="B4-403", campus="CS1"),),
+                ),
+                WorkspaceSection(
+                    code="CO3065",
+                    group="A01",
+                    registered=20,
+                    capacity=50,
+                    slots=(WorkspaceSlot(day=2, start=5, end=6, room="B4-504", campus="CS1"),),
+                ),
+            ),
+        }
+    )
+    res_fix = solve_interactive(
+        ws_bug80,
+        InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("A",), max_workload=5),
+    )
+    assert res_fix["standing"]["earned_credits"] == 40
+    assert res_fix["standing"]["active_credits"] == 3
+    assert res_fix["standing"]["projected_tctl"] == 43
+    assert res_fix["standing"]["unlocks_3xxx"] is False
+    excl_map = {e["code"]: e["reason"] for e in res_fix["excluded"]}
+    assert "Đang học" in excl_map["CO2011"]
+    assert "SV_N3" in excl_map["CO3065"]
+
+    # 3. Passive TKB JSON extractor catches CO2011 for active term 20261 and ignores 20262
+    j_codes, j_courses = extract_active_from_tkb_json(
+        [
+            {
+                "data": [
+                    {
+                        "hocKy": "20261",
+                        "monHoc": [
+                            {
+                                "maMonHoc": "CO2011",
+                                "tenMonHoc": "Mô hình hóa Toán học",
+                                "soTinChi": 3,
+                            },
+                            {"maMonHoc": "CO2003", "tenMonHoc": "CTDL & GT", "soTinChi": 4},
+                        ],
+                    },
+                    {
+                        "hocKy": "20262",
+                        "monHoc": [
+                            {"maMonHoc": "CO2017", "tenMonHoc": "Hệ điều hành", "soTinChi": 3},
+                        ],
+                    },
+                ]
+            }
+        ],
+        active_term_hint="20261",
+    )
+    assert j_codes == ["CO2011", "CO2003"]
+    assert j_courses["CO2011"] == ("Mô hình hóa Toán học", 3)
+    assert "CO2017" not in j_codes
+
+    # 4. DKMH semester map + ketQuaDangKyView cross-check extracts active HK261 courses cleanly
+    form_html = """
+    <table>
+      <tr onclick="ketQuaDangKyView(this, 710)"><td>Học kỳ 2 năm học 2026-2027 (HK262)</td></tr>
+      <tr onclick="ketQuaDangKyView(this, 700)"><td>Học kỳ 1 năm học 2026-2027 (20261)</td></tr>
+    </table>
+    """
+    sem_map = parse_dkmh_semester_map(form_html)
+    assert sem_map["HK262"] == "710"
+    assert sem_map["HK261"] == "700"
+
+    act_html = """
+    <div class="panel">
+      <div class="panel-title">CO2011 - Mô hình hóa Toán học</div>
+      <table><tr><th>Mã MH</th><th>Tên môn học</th><th>Số TC</th><th>Nhóm</th></tr>
+      <tr><td>CO2011</td><td>Mô hình hóa Toán học</td><td>3</td><td>A01</td></tr></table>
+    </div>
+    """
+    dkmh_codes, dkmh_courses = parse_dkmh_term_courses_html(act_html)
+    assert dkmh_codes == ["CO2011"]
+    assert dkmh_courses["CO2011"] == ("Mô hình hóa Toán học", 3)

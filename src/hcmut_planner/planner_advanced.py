@@ -29,6 +29,7 @@ from .hcmut_rules import (
     is_management_b23,
     is_retake_eligible_course,
     pe_part,
+    reconcile_earned_credits,
 )
 from .models import Campus, Grade, Rule, Snapshot
 from .tables import campus as detect_campus
@@ -561,10 +562,11 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         for c in (active_set - earned_codes)
         if c in courses_by_code and "K" not in courses_by_code[c].groups
     )
+    eff_earned, _ = reconcile_earned_credits(
+        workspace.earned_credits, computed_earned, total_courses=0
+    )
     standing: AcademicStanding = evaluate_standing(
-        earned_credits=workspace.earned_credits
-        if workspace.earned_credits is not None
-        else computed_earned,
+        earned_credits=eff_earned if eff_earned is not None else computed_earned,
         active_credits=computed_active,
         assume_current_term_passed=flt.assume_current_term_passed,
         gpa_4=workspace.gpa_4,

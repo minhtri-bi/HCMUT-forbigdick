@@ -33,7 +33,7 @@ from playwright.sync_api import Page, Route, sync_playwright
 
 logger = logging.getLogger(__name__)
 
-from .hcmut_rules import evaluate_standing, load_local_khmt_enrichment
+from .hcmut_rules import evaluate_standing, load_local_khmt_enrichment, reconcile_earned_credits
 from .models import Campus, Grade, Rule
 from .planner_advanced import (
     ScanAudit,
@@ -733,6 +733,273 @@ def _expand_sparse_search_prefixes(
     return sorted(prefixes)
 
 
+def _normalize_optional_term(raw: Any) -> str:
+    """Normalize a term-like value ('20261', '261', 'HK261') into 'HK261', or '' if unrecognized."""
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    m = _DOT_TERM_ONLY_RE.search(s)
+    return _normalize_term_code(m.group(1)) if m else ""
+
+
+def extract_active_from_tkb_json(
+    payloads: list[Any], active_term_hint: str = ""
+) -> tuple[list[str], dict[str, tuple[str, int]]]:
+    """Extract active-term course codes and (name, credits) from passive MyBK TKB JSON responses."""
+    target_term = _normalize_optional_term(active_term_hint)
+    codes: list[str] = []
+    seen: set[str] = set()
+    courses: dict[str, tuple[str, int]] = {}
+
+    code_keys = ("maMonHoc", "ma_mh", "maMH", "msmh", "courseCode", "course_code", "code")
+    name_keys = ("tenMonHoc", "ten_mh", "tenMH", "courseName", "course_name", "name")
+    tc_keys = ("soTinChi", "so_tc", "soTC", "tinChi", "credits", "tc")
+    term_keys = ("hocKy", "maHocKy", "hk", "hoc_ky", "term", "namHocHocKy", "semester")
+
+    def _walk(node: Any, inherited_term: str) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _walk(item, inherited_term)
+            return
+        if not isinstance(node, dict):
+            return
+
+        cur_term = inherited_term
+        for tk in term_keys:
+            if tk in node:
+                parsed_t = _normalize_optional_term(node.get(tk))
+                if parsed_t:
+                    cur_term = parsed_t
+                    break
+
+        found_code = ""
+        for ck in code_keys:
+            val = node.get(ck)
+            if isinstance(val, str):
+                m = _COURSE_CODE_RE.fullmatch(val.strip().upper())
+                if m:
+                    found_code = m.group(1)
+                    break
+
+        if found_code and (not target_term or not cur_term or cur_term == target_term):
+            name_val = ""
+            for nk in name_keys:
+                v = node.get(nk)
+                if isinstance(v, str) and v.strip():
+                    name_val = v.strip()
+                    break
+            tc_val = 0
+            for tck in tc_keys:
+                v = node.get(tck)
+                if isinstance(v, (int, float)) and 0 <= int(v) <= 12:
+                    tc_val = int(v)
+                    break
+                if isinstance(v, str) and re.fullmatch(r"\d+(?:\.0+)?", v.strip()):
+                    parsed_tc = int(float(v.strip()))
+                    if 0 <= parsed_tc <= 12:
+                        tc_val = parsed_tc
+                        break
+            if found_code not in seen:
+                seen.add(found_code)
+                codes.append(found_code)
+            prev = courses.get(found_code)
+            if prev is None or (prev[1] == 0 and tc_val > 0):
+                courses[found_code] = (name_val or (prev[0] if prev else found_code), tc_val)
+
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _walk(v, cur_term)
+
+    for payload in payloads:
+        _walk(payload, "")
+    return codes, courses
+
+
+def parse_dkmh_semester_map(form_html: str) -> dict[str, str]:
+    """Map canonical term codes (e.g. 'HK261' -> '700') from DKMH dangKyMonHocForm HTML."""
+    soup = BeautifulSoup(form_html, "html.parser")
+    sem_map: dict[str, str] = {}
+    id_re = re.compile(r"(?:ketQuaDangKyView|getDanhSachDotDK)\s*\(\s*this\s*,\s*(\d+)\s*\)")
+    for elem in soup.find_all(onclick=True):
+        onclick = str(elem.get("onclick") or "")
+        m = id_re.search(onclick)
+        if not m:
+            continue
+        hk_id = m.group(1)
+        row_node = elem if elem.name == "tr" else (elem.find_parent("tr") or elem)
+        row_text = row_node.get_text(" ", strip=True)
+        term_canon = _normalize_optional_term(row_text)
+        if term_canon and term_canon not in sem_map:
+            sem_map[term_canon] = hk_id
+    return sem_map
+
+
+def parse_dkmh_term_courses_html(html: str) -> tuple[list[str], dict[str, tuple[str, int]]]:
+    """Parse all registered courses and credits from a read-only DKMH ketQuaDangKyView response."""
+    soup = BeautifulSoup(html, "html.parser")
+    codes: list[str] = []
+    seen: set[str] = set()
+    courses: dict[str, tuple[str, int]] = {}
+
+    # 1. Panel titles (same markup as getKetQuaDangKy.action)
+    for panel in soup.find_all("div", class_="panel"):
+        title = panel.find(class_="panel-title")
+        if title is None:
+            continue
+        txt = title.get_text(" ", strip=True)
+        m_code = _COURSE_CODE_RE.search(txt.upper())
+        if not m_code:
+            continue
+        code = m_code.group(1)
+        name_clean = re.sub(
+            r"^\s*" + re.escape(code) + r"\s*[-:]?\s*", "", txt, flags=re.IGNORECASE
+        ).strip()
+        if code not in seen:
+            seen.add(code)
+            codes.append(code)
+        if code not in courses:
+            courses[code] = (name_clean or code, 0)
+
+    # 2. Table rows (handles both summary table and detail tables)
+    for tbl in soup.find_all("table"):
+        rows = [
+            [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+            for tr in tbl.find_all("tr")
+        ]
+        if not rows:
+            continue
+        parsed_tbl = parse_mybk_tkb_tables("", [rows])
+        for code in parsed_tbl["active"]:
+            if code not in seen:
+                seen.add(code)
+                codes.append(code)
+            name_c, tc_c = parsed_tbl["active_courses"].get(code, (code, 0))
+            prev = courses.get(code)
+            if prev is None or (prev[1] == 0 and tc_c > 0):
+                courses[code] = (
+                    name_c
+                    if len(name_c) >= len(prev[0] if prev else "")
+                    else (prev[0] if prev else code),
+                    tc_c if tc_c > 0 else (prev[1] if prev else 0),
+                )
+
+    return codes, courses
+
+
+def _expand_tkb_page_and_collect_tables(page: Page) -> tuple[str, list[list[list[str]]]]:
+    """Expand active-term panel, switch table length to max, and walk pagination on MyBK TKB."""
+    # 1. Ensure '(Hiện hành)' option is selected if a semester <select> exists
+    try:
+        switched_sem = bool(
+            page.evaluate(
+                """() => {
+                    for (const sel of document.querySelectorAll('select')) {
+                        const opts = Array.from(sel.options || []);
+                        const match = opts.find(o => /hi[eệ]n\\s*h[aà]nh/i.test(o.text || ''));
+                        if (match && sel.value !== match.value) {
+                            sel.value = match.value;
+                            sel.dispatchEvent(new Event('change', { bubbles: true }));
+                            return true;
+                        }
+                    }
+                    return false;
+                }"""
+            )
+        )
+        if switched_sem:
+            _wait_for_course_code_in_dom(page, timeout_ms=8000)
+            page.wait_for_timeout(400)
+    except PlaywrightError:
+        pass
+
+    # 2. Expand collapsed '(Hiện hành)' box/accordion if present
+    try:
+        expanded = bool(
+            page.evaluate(
+                """() => {
+                    const boxes = document.querySelectorAll('.box.collapsed-box, [aria-expanded="false"]');
+                    for (const el of boxes) {
+                        const container = el.closest('.box, .panel, .card') || el;
+                        if (/hi[eệ]n\\s*h[aà]nh/i.test(container.textContent || '')) {
+                            const btn = container.querySelector('[data-widget="collapse"], button, a[data-toggle="collapse"]') || el;
+                            btn.click();
+                            return true;
+                        }
+                    }
+                    return false;
+                }"""
+            )
+        )
+        if expanded:
+            page.wait_for_timeout(500)
+    except PlaywrightError:
+        pass
+
+    # 3. Switch any table page-size <select> (e.g. DataTables 10/25/50/100/-1) to largest option
+    try:
+        expanded_len = bool(
+            page.evaluate(
+                """() => {
+                    let changed = false;
+                    for (const sel of document.querySelectorAll('select')) {
+                        const opts = Array.from(sel.options || []);
+                        if (opts.length < 2) continue;
+                        const hasTen = opts.some(o => o.value === '10' || (o.text || '').trim() === '10');
+                        const allNumeric = opts.every(o =>
+                            /^-?\\d+$/.test((o.value || '').trim()) || /all|tất cả/i.test(o.text || '')
+                        );
+                        if (!hasTen || !allNumeric) continue;
+                        const allOpt = opts.find(o => o.value === '-1' || /all|tất cả/i.test(o.text || ''));
+                        let best = allOpt;
+                        if (!best) {
+                            best = opts.reduce((a, b) => (Number(b.value) > Number(a.value) ? b : a), opts[0]);
+                        }
+                        if (best && sel.value !== best.value) {
+                            sel.value = best.value;
+                            sel.dispatchEvent(new Event('change', { bubbles: true }));
+                            changed = true;
+                        }
+                    }
+                    return changed;
+                }"""
+            )
+        )
+        if expanded_len:
+            page.wait_for_timeout(600)
+    except PlaywrightError:
+        pass
+
+    text_parts = [page.locator("body").inner_text()]
+    all_tables = _extract_all_tables(page)
+
+    # 4. Walk pagination 'Next' buttons if table is still paginated (capped at 10 pages)
+    prev_sig = repr(all_tables)
+    next_selector = (
+        ".paginate_button.next:not(.disabled), "
+        "li.next:not(.disabled) > a, "
+        "button[aria-label*='Next']:not([disabled]), "
+        "a[rel='next']"
+    )
+    for _ in range(9):
+        try:
+            nxt = page.locator(next_selector).first
+            if not nxt.count() or not nxt.is_visible():
+                break
+            nxt.click()
+            page.wait_for_timeout(500)
+            page_tables = _extract_all_tables(page)
+            cur_sig = repr(page_tables)
+            if cur_sig == prev_sig:
+                break
+            prev_sig = cur_sig
+            text_parts.append(page.locator("body").inner_text())
+            all_tables.extend(page_tables)
+        except PlaywrightError:
+            break
+
+    return "\n".join(text_parts), all_tables
+
+
 _LOW_MEM_CHROMIUM_ARGS: tuple[str, ...] = (
     "--no-sandbox",
     "--disable-setuid-sandbox",
@@ -875,22 +1142,22 @@ def scan_mybk_readonly(
                     page.wait_for_timeout(500)
                     ctdt_text_parts = [page.locator("body").inner_text()]
                     ctdt_tables = _extract_all_tables(page)
-                    tab2 = page.locator("a[href='#tab_2']").first
-                    if tab2.count():
-                        tab2.click()
-                        try:
-                            page.wait_for_load_state("networkidle", timeout=4000)
-                        except PlaywrightError:
-                            pass
-                        _wait_for_course_code_in_dom(page, timeout_ms=6000)
-                        page.wait_for_timeout(500)
-                        ctdt_text_parts.append(page.locator("body").inner_text())
-                        ctdt_tables.extend(_extract_all_tables(page))
+                    for tab_sel in ("a[href='#tab_2']", "a[href='#tab_3']"):
+                        tab_el = page.locator(tab_sel).first
+                        if tab_el.count():
+                            tab_el.click()
+                            try:
+                                page.wait_for_load_state("networkidle", timeout=4000)
+                            except PlaywrightError:
+                                pass
+                            page.wait_for_timeout(500)
+                            ctdt_text_parts.append(page.locator("body").inner_text())
+                            ctdt_tables.extend(_extract_all_tables(page))
                     ctdt_data = parse_mybk_ctdt_tables("\n".join(ctdt_text_parts), ctdt_tables)
                 except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
                     logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
 
-                # Stage 3: Scan TKB (active semester & prefix detection)
+                # Stage 3: Scan TKB (active semester & prefix detection — 3-layer capture)
                 _emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại...")
                 tkb_data: dict[str, Any] = {
                     "active_term": "",
@@ -898,6 +1165,22 @@ def scan_mybk_readonly(
                     "active_courses": {},
                     "detected_prefix": "A",
                 }
+                tkb_json_payloads: list[Any] = []
+
+                def _on_tkb_response(resp: Any) -> None:
+                    try:
+                        if resp.status != 200 or MYBK_HOST not in resp.url:
+                            return
+                        ctype = (resp.headers.get("content-type") or "").lower()
+                        if "json" not in ctype:
+                            return
+                        data = resp.json()
+                        if isinstance(data, (dict, list)) and len(tkb_json_payloads) < 20:
+                            tkb_json_payloads.append(data)
+                    except (PlaywrightError, ValueError, TypeError, AttributeError):
+                        return
+
+                page.on("response", _on_tkb_response)
                 try:
                     page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
                     if "/app/login" in page.url:
@@ -905,11 +1188,26 @@ def scan_mybk_readonly(
                         page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
                     _wait_for_course_code_in_dom(page, timeout_ms=15000)
                     page.wait_for_timeout(500)
-                    tkb_text = page.locator("body").inner_text()
-                    tkb_tables = _extract_all_tables(page)
+                    tkb_text, tkb_tables = _expand_tkb_page_and_collect_tables(page)
                     tkb_data = parse_mybk_tkb_tables(tkb_text, tkb_tables)
+                    if tkb_json_payloads:
+                        j_codes, j_courses = extract_active_from_tkb_json(
+                            tkb_json_payloads, tkb_data["active_term"]
+                        )
+                        for jc in j_codes:
+                            if jc not in tkb_data["active"]:
+                                tkb_data["active"].append(jc)
+                        for jc, (jname, jtc) in j_courses.items():
+                            prev_p = tkb_data["active_courses"].get(jc)
+                            if prev_p is None or (prev_p[1] == 0 and jtc > 0):
+                                tkb_data["active_courses"][jc] = (jname or jc, jtc)
                 except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
                     logger.warning("Skipping TKB SPA parse after read error: %s", exc)
+                finally:
+                    try:
+                        page.remove_listener("response", _on_tkb_response)
+                    except (PlaywrightError, ValueError, AttributeError) as exc:
+                        logger.debug("Ignoring response listener cleanup error: %s", exc)
 
                 # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist)
                 _emit("dkmh", 56, "Đang kiểm tra các đợt đăng ký môn học gần nhất (chỉ đọc)...")
@@ -974,6 +1272,32 @@ def scan_mybk_readonly(
                     62,
                     f"Phát hiện {len(available_dots)} đợt ĐK — đang đọc đợt mới nhất: {dot_dk_name}...",
                 )
+                # Layer 3 active-course cross-check: read complete unpaginated registration list
+                # for active_term (e.g. HK261) via already-allowlisted ketQuaDangKyView.action.
+                semester_map = parse_dkmh_semester_map(form_page_html)
+                active_term_canon = _normalize_optional_term(tkb_data.get("active_term"))
+                active_hk_id = semester_map.get(active_term_canon, "")
+                if (
+                    active_term_canon
+                    and active_term_canon != term_code
+                    and active_hk_id
+                    and active_hk_id != selected_hk_id
+                ):
+                    try:
+                        act_html = _ajax_post(
+                            page, "ketQuaDangKyView.action", {"hocKyId": active_hk_id}
+                        )
+                        act_codes, act_courses = parse_dkmh_term_courses_html(act_html)
+                        for ac in act_codes:
+                            if ac not in tkb_data["active"]:
+                                tkb_data["active"].append(ac)
+                        for ac, (aname, atc) in act_courses.items():
+                            prev_p = tkb_data["active_courses"].get(ac)
+                            if prev_p is None or (prev_p[1] == 0 and atc > 0):
+                                tkb_data["active_courses"][ac] = (aname or ac, atc)
+                    except PlaywrightError:
+                        pass
+
                 _ajax_post(page, "ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _ajax_post(
                     page,
@@ -1044,10 +1368,30 @@ def scan_mybk_readonly(
                 # Determine dynamic 4-char search prefixes from student's eligible/unfinished/retake/D1 courses
                 grades_map: dict[str, Grade] = ctdt_data["grades"]
                 active_set = set(tkb_data["active"])
-                earned_est = ctdt_data["earned_credits"] or sum(
-                    courses_map[c].credits for c in grades_map if c in courses_map
+                passed_letters = {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"}
+                computed_ctdt_earned = sum(
+                    courses_map[c].credits
+                    for c, g in grades_map.items()
+                    if c in courses_map
+                    and "K" not in courses_map[c].groups
+                    and (
+                        (g.letter or "").upper() in passed_letters
+                        or (not g.letter and g.score is not None and g.score >= 4.0)
+                    )
                 )
-                active_est = sum(courses_map[c].credits for c in active_set if c in courses_map)
+                reconciled_earned, tctl_fix_note = reconcile_earned_credits(
+                    ctdt_data["earned_credits"],
+                    computed_ctdt_earned,
+                    total_courses=len(ctdt_data["courses"]),
+                )
+                earned_est = (
+                    reconciled_earned if reconciled_earned is not None else computed_ctdt_earned
+                )
+                active_est = sum(
+                    courses_map[c].credits
+                    for c in active_set
+                    if c in courses_map and "K" not in courses_map[c].groups
+                )
                 standing = evaluate_standing(earned_est, active_est, True)
 
                 wanted_codes: set[str] = set(registered_d1)
@@ -1174,6 +1518,8 @@ def scan_mybk_readonly(
                         f"ĐKMH {len(to_fetch)} môn ({len(all_sections)} nhóm lớp)."
                     ),
                 ]
+                if tctl_fix_note:
+                    audit_notes.append(tctl_fix_note)
                 if prog.blocked_urls:
                     audit_notes.append(f"URL bị chặn: {', '.join(prog.blocked_urls[:6])}")
 
@@ -1186,7 +1532,7 @@ def scan_mybk_readonly(
                     program_name=ctdt_data["program_name"] or "Chương trình đào tạo HCMUT",
                     detected_prefix=detected_prefix,
                     target_semester=4,
-                    earned_credits=ctdt_data["earned_credits"],
+                    earned_credits=reconciled_earned,
                     gpa_4=ctdt_data["gpa_4"],
                     gpa_10=ctdt_data["gpa_10"],
                     courses=tuple(courses_map.values()),
