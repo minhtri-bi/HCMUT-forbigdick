@@ -32,6 +32,7 @@
     light: {
       max_workload: 2,
       tier2_mode: "balanced",
+      rank_mode: "light_load",
       min_credits: 14,
       max_credits: 16,
       forbid_same_day_switch: true,
@@ -40,6 +41,7 @@
     balanced: {
       max_workload: 3,
       tier2_mode: "balanced",
+      rank_mode: "balanced",
       min_credits: 14,
       max_credits: 18,
       forbid_same_day_switch: false,
@@ -48,6 +50,7 @@
     gpa: {
       max_workload: 3,
       tier2_mode: "prefer_retake",
+      rank_mode: "balanced",
       retake_min_grade: "C+",
       min_credits: 14,
       max_credits: 18,
@@ -219,8 +222,9 @@
     const opts = [];
     for (const item of avail) {
       seen.add(item.code);
+      const shortLabel = String(item.label || "").replace(/\s*\([^)]*\)/g, "").trim() || item.label;
       opts.push(
-        `<option value="${escapeHtml(item.code)}">Lớp ${escapeHtml(item.code)} · ${escapeHtml(item.label)} (${item.count})</option>`
+        `<option value="${escapeHtml(item.code)}">Lớp ${escapeHtml(item.code)} · ${escapeHtml(shortLabel)} (${item.count})</option>`
       );
     }
     if (selectedPrefix && !seen.has(selectedPrefix)) {
@@ -270,6 +274,9 @@
     $("inpMinTc").value = flt.min_credits ?? 14;
     $("inpMaxTc").value = flt.max_credits ?? 18;
     $("selMaxWorkload").value = String(flt.max_workload ?? 3);
+    if ($("selRankMode")) {
+      $("selRankMode").value = flt.rank_mode || "balanced";
+    }
     const chosenPref =
       Array.isArray(flt.allowed_prefixes) && flt.allowed_prefixes.length
         ? flt.allowed_prefixes[0]
@@ -315,6 +322,7 @@
     const safeMax = Number.isFinite(maxTc) ? maxTc : 18;
     return {
       focus_track: $("selFocus").value,
+      rank_mode: $("selRankMode")?.value || "balanced",
       min_credits: Math.min(safeMin, safeMax),
       max_credits: Math.max(1, safeMax, safeMin),
       allowed_prefixes: prefVal ? [prefVal] : [],
@@ -727,9 +735,27 @@
           })
           .join("");
 
-        const tightLine = cl.tight_warnings.length
-          ? `<div class="plan-tight-note">⚠ Sát chỗ (${cl.tight_warnings.length} lớp)</div>`
+        let scorePillHtml = "";
+        if (cl.rubric_score != null && Number.isFinite(Number(cl.rubric_score))) {
+          const sc = Number(cl.rubric_score);
+          const scCls = sc >= 85 ? "is-great" : sc >= 74 ? "is-good" : "is-fair";
+          const scTip = cl.rubric_grade
+            ? `Điểm Rubric: ${sc.toFixed(1)}/100 (${cl.rubric_grade})`
+            : `Điểm Rubric: ${sc.toFixed(1)}/100`;
+          scorePillHtml = `<span class="plan-score-pill ${scCls} mono" title="${escapeHtml(scTip)}">${Math.round(sc)}đ</span>`;
+        }
+
+        const avgLoadHtml =
+          cl.avg_workload != null
+            ? `<span class="plan-load-chip mono">Độ nặng ${escapeHtml(cl.avg_workload)}/5</span>`
+            : "";
+        const tightNote = cl.tight_warnings?.length
+          ? `<span class="plan-tight-note">⚠ Sát chỗ (${cl.tight_warnings.length} lớp)</span>`
           : "";
+        const footHtml =
+          avgLoadHtml || tightNote
+            ? `<div class="plan-card-foot">${avgLoadHtml}${tightNote}</div>`
+            : "";
 
         return `
           <article class="plan-card ${isSel ? "is-selected" : ""}" data-select-rank="${cl.rank}">
@@ -737,11 +763,12 @@
               <div class="plan-card-title">
                 <span class="plan-rank mono">#${cl.rank}</span>
                 <span class="plan-tc mono">${cl.total_credits} TC</span>
+                ${scorePillHtml}
               </div>
               ${editBadge}
             </div>
             <ul class="plan-courses-ul">${itemsHtml}</ul>
-            ${tightLine}
+            ${footHtml}
           </article>`;
       })
       .join("");
@@ -809,6 +836,9 @@
       $("btnPrevPlan").disabled = true;
       $("btnNextPlan").disabled = true;
       $("stageTcBadge").textContent = "0 TC";
+      if ($("scoreAnchor")) $("scoreAnchor").hidden = true;
+      if ($("scorePopover")) $("scorePopover").hidden = true;
+      $("btnPlanScore")?.setAttribute("aria-expanded", "false");
       $("alertsAnchor").hidden = true;
       $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
@@ -822,6 +852,52 @@
     $("btnNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
     $("stageTcBadge").textContent = `${plan.total_credits} TC`;
     $("stageIdleChip").textContent = `Chờ ${plan.idle_periods} tiết${plan.campus_switches ? ` · Chuyển CS ${plan.campus_switches}` : ""}`;
+
+    // Plan Ranking Rubric Score Pill + 6-Criteria Breakdown Popover
+    const scoreAnchor = $("scoreAnchor");
+    const btnPlanScore = $("btnPlanScore");
+    if (scoreAnchor && btnPlanScore) {
+      if (plan.rubric_score != null && Number.isFinite(Number(plan.rubric_score))) {
+        const sc = Number(plan.rubric_score);
+        const scDisplay = Number.isInteger(sc) ? String(sc) : sc.toFixed(1).replace(/\.0$/, "");
+        const gradeSuffix = plan.rubric_grade ? ` · ${plan.rubric_grade}` : "";
+        scoreAnchor.hidden = false;
+        btnPlanScore.textContent = `${scDisplay}/100đ${gradeSuffix}`;
+        btnPlanScore.classList.remove("pill-emerald", "pill-blue", "pill-amber");
+        btnPlanScore.classList.add(sc >= 85 ? "pill-emerald" : sc >= 74 ? "pill-blue" : "pill-amber");
+        if ($("scorePopSub")) {
+          $("scorePopSub").textContent = `Phương án #${plan.rank} · ${plan.rubric_summary || "Thang 100 điểm theo 6 tiêu chí"}`;
+        }
+        const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
+        if ($("scoreBreakdownList")) {
+          $("scoreBreakdownList").innerHTML = breakdown
+            .map((item) => {
+              const val = Number(item.score ?? 0);
+              const maxVal = Math.max(1, Number(item.max_score ?? 1));
+              const pct = Math.max(0, Math.min(100, (val / maxVal) * 100));
+              const fillCls = pct >= 85 ? "is-great" : pct >= 65 ? "is-good" : "is-fair";
+              const valStr = Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, "");
+              const maxStr = Number.isInteger(maxVal) ? String(maxVal) : maxVal.toFixed(1).replace(/\.0$/, "");
+              return `
+                <div class="score-bar-item">
+                  <div class="score-bar-head">
+                    <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
+                    <span class="score-bar-val mono">${valStr}/${maxStr}đ</span>
+                  </div>
+                  <div class="score-bar-track" aria-hidden="true">
+                    <div class="score-bar-fill ${fillCls}" style="width: ${pct.toFixed(1)}%"></div>
+                  </div>
+                  ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                </div>`;
+            })
+            .join("");
+        }
+      } else {
+        scoreAnchor.hidden = true;
+        if ($("scorePopover")) $("scorePopover").hidden = true;
+        btnPlanScore.setAttribute("aria-expanded", "false");
+      }
+    }
 
     // Compact Alerts Pill + Popover
     const alerts = [];
@@ -1631,6 +1707,7 @@
     const pref = state.workspaceMeta?.detected_prefix || "A";
     applyFilterToControls({
       focus_track: "data",
+      rank_mode: "balanced",
       min_credits: 14,
       max_credits: 18,
       allowed_prefixes: [pref],
@@ -1665,6 +1742,10 @@
     if (!$("alertsPopover").hidden && !e.target.closest("#alertsAnchor")) {
       $("alertsPopover").hidden = true;
       $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+    }
+    if ($("scorePopover") && !$("scorePopover").hidden && !e.target.closest("#scoreAnchor")) {
+      $("scorePopover").hidden = true;
+      $("btnPlanScore")?.setAttribute("aria-expanded", "false");
     }
     if (!$("rubricPopover").hidden && !e.target.closest("#rubricAnchor")) {
       $("rubricPopover").hidden = true;
@@ -1707,6 +1788,10 @@
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
         $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+      }
+      if ($("scorePopover") && !$("scorePopover").hidden) {
+        $("scorePopover").hidden = true;
+        $("btnPlanScore")?.setAttribute("aria-expanded", "false");
       }
       if (!$("rubricPopover").hidden) {
         $("rubricPopover").hidden = true;
@@ -1771,12 +1856,32 @@
 
   $("btnPlanAlerts").addEventListener("click", () => {
     const open = $("alertsPopover").hidden;
+    if (open && $("scorePopover") && !$("scorePopover").hidden) {
+      $("scorePopover").hidden = true;
+      $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+    }
     $("alertsPopover").hidden = !open;
     $("btnPlanAlerts").setAttribute("aria-expanded", String(open));
   });
   $("btnCloseAlerts").addEventListener("click", () => {
     $("alertsPopover").hidden = true;
     $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+  });
+
+  $("btnPlanScore")?.addEventListener("click", () => {
+    const pop = $("scorePopover");
+    if (!pop) return;
+    const open = pop.hidden;
+    if (open && !$("alertsPopover").hidden) {
+      $("alertsPopover").hidden = true;
+      $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+    }
+    pop.hidden = !open;
+    $("btnPlanScore").setAttribute("aria-expanded", String(open));
+  });
+  $("btnCloseScore")?.addEventListener("click", () => {
+    if ($("scorePopover")) $("scorePopover").hidden = true;
+    $("btnPlanScore")?.setAttribute("aria-expanded", "false");
   });
 
   $("btnRubric").addEventListener("click", () => {
@@ -2003,6 +2108,7 @@
       ...cur,
       max_workload: preset.max_workload,
       tier2_mode: preset.tier2_mode,
+      rank_mode: preset.rank_mode || "balanced",
       min_credits: preset.min_credits,
       max_credits: preset.max_credits,
       forbid_same_day_switch: preset.forbid_same_day_switch,
@@ -2018,6 +2124,7 @@
   });
 
   $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
+  $("selRankMode")?.addEventListener("change", () => scheduleAutoSolve(0));
   $("selMaxWorkload").addEventListener("change", () => {
     syncPresetChips(readFilterFromControls());
     scheduleAutoSolve(0);

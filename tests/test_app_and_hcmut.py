@@ -14,15 +14,19 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 import pytest
+from pydantic import ValidationError
 
 from hcmut_planner import webapp
 from hcmut_planner.assemble import build_snapshot
 from hcmut_planner.cli import _default_local_root
 from hcmut_planner.engine import audit as audit_snapshot
 from hcmut_planner.hcmut_rules import (
+    PLAN_RANKING_LABELS,
+    PLAN_RANKING_WEIGHTS,
     WORKLOAD_RUBRIC,
     WORKLOAD_SCALE,
     assess_course,
+    build_plan_ranking_rubric,
     check_tctl_gate,
     evaluate_standing,
     is_project_course,
@@ -57,6 +61,7 @@ from hcmut_planner.planner_advanced import (
     WorkspaceSlot,
     export_clusters_csv,
     export_plan_detail_csv,
+    score_plan_rubric,
     solve_interactive,
 )
 from hcmut_planner.tables import campus, normalize_mybk_grade, parse_tables, parse_week_mask
@@ -1825,3 +1830,234 @@ def test_single_login_ram_session_reuse_and_expiry_safety(
     assert "SESSION_EXPIRED" in app_st.scan_error
     assert app_st.mybk_storage_state is None
     assert app_st.has_mybk_session() is False
+
+
+def test_plan_ranking_rubric_modes_and_meaningful_ordering():
+    valid_modes = ("balanced", "max_credits", "keep_d1", "light_load")
+    expected_keys = [
+        "credits_progress",
+        "d1_stability",
+        "workload_balance",
+        "academic_fit",
+        "seat_safety",
+        "schedule_quality",
+    ]
+    valid_grades = {"Rất đẹp", "Tốt", "Khá", "Cân nhắc"}
+
+    # e) InteractiveFilter accepts all 4 rank_mode values and rejects invalid values
+    for mode in valid_modes:
+        assert sum(PLAN_RANKING_WEIGHTS[mode].values()) == 100
+        assert PLAN_RANKING_LABELS.get(mode)
+        rubric = build_plan_ranking_rubric(mode)
+        assert [item["key"] for item in rubric] == expected_keys
+        assert sum(item["max_score"] for item in rubric) == 100
+        flt_ok = InteractiveFilter(rank_mode=mode)
+        assert flt_ok.rank_mode == mode
+
+    with pytest.raises(ValidationError):
+        InteractiveFilter.model_validate({"rank_mode": "invalid_mode"})
+
+    # a) Every returned cluster has valid rubric metadata across all 4 modes
+    ws = _sample_hk262_workspace()
+    for mode in valid_modes:
+        res = solve_interactive(
+            ws,
+            InteractiveFilter(
+                min_credits=14,
+                max_credits=18,
+                allowed_prefixes=("A",),
+                focus_track="data",
+                max_workload=3,
+                rank_mode=mode,
+            ),
+        )
+        assert res["rank_mode"] == mode
+        assert [item["key"] for item in res["plan_ranking_rubric"]] == expected_keys
+        assert sum(item["max_score"] for item in res["plan_ranking_rubric"]) == 100
+        assert len(res["clusters"]) >= 2
+
+        prev_score = 101.0
+        for idx, cl in enumerate(res["clusters"], start=1):
+            assert cl["rank"] == idx
+            assert 0.0 <= cl["rubric_score"] <= 100.0
+            assert cl["rubric_score"] <= prev_score + 1e-9
+            prev_score = cl["rubric_score"]
+            assert cl["rubric_grade"] in valid_grades
+            assert isinstance(cl["rubric_summary"], str) and cl["rubric_summary"].strip()
+            bd = cl["rubric_breakdown"]
+            assert [b["key"] for b in bd] == expected_keys
+            assert all(0.0 <= b["score"] <= b["max_score"] for b in bd)
+            assert abs(sum(b["score"] for b in bd) - cl["rubric_score"]) <= 0.1 + 1e-9
+
+    # b) Under balanced and keep_d1, a 0-D1-swap / 0-tight plan strictly beats a 1-D1-swap / 3-tight plan
+    base_cluster = {
+        "total_credits": 18,
+        "d1_edits_count": 0,
+        "avg_workload": 2.0,
+        "max_workload": 3,
+        "focus_hits": 1,
+        "has_retake": False,
+        "kn_warnings": [],
+        "tight_warnings": [],
+        "lunch_tips": [],
+        "campus_switches": 0,
+        "idle_periods": 4,
+        "added_courses": [
+            {
+                "code": "CO3029",
+                "credits": 3,
+                "tier": 2,
+                "workload": 3,
+                "is_retake": False,
+                "is_failed_retake": False,
+                "focus_score": 3,
+            },
+            {
+                "code": "IM1023",
+                "credits": 3,
+                "tier": 2,
+                "workload": 1,
+                "is_retake": False,
+                "is_failed_retake": False,
+                "focus_score": 0,
+            },
+        ],
+    }
+    risky_cluster = {
+        **base_cluster,
+        "d1_edits_count": 1,
+        "tight_warnings": [
+            "CO3029 A01 sát chỗ (75/80)",
+            "IM1023 A02 sát chỗ (76/80)",
+            "CO2039 A01_A01 sát chỗ (35/40)",
+        ],
+    }
+    for mode in ("balanced", "keep_d1"):
+        flt_mode = InteractiveFilter(min_credits=14, max_credits=18, rank_mode=mode)
+        s_clean, g_clean, bd_clean, _ = score_plan_rubric(
+            base_cluster, flt_mode, has_d1=True, max_possible_credits=18
+        )
+        s_risky, _g_risky, bd_risky, _ = score_plan_rubric(
+            risky_cluster, flt_mode, has_d1=True, max_possible_credits=18
+        )
+        assert s_clean > s_risky
+        assert g_clean == "Rất đẹp"
+        bd_c_map = {b["key"]: b["score"] for b in bd_clean}
+        bd_r_map = {b["key"]: b["score"] for b in bd_risky}
+        assert bd_c_map["d1_stability"] > bd_r_map["d1_stability"]
+        assert bd_c_map["seat_safety"] > bd_r_map["seat_safety"]
+
+    # End-to-end keep_d1 check: 0-swap/open-seat 15 TC plan beats 1-swap/tight-seat 15 TC plan
+    ws_keep = _sample_hk262_workspace().model_copy(
+        update={
+            "sections": tuple(
+                s.model_copy(update={"registered": 78, "capacity": 80})
+                if s.code in {"CO3029", "CO3135"}
+                else s
+                for s in _sample_hk262_workspace().sections
+            )
+        }
+    )
+    res_keep = solve_interactive(
+        ws_keep,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=15,
+            allowed_prefixes=("A",),
+            focus_track="data",
+            max_workload=3,
+            rank_mode="keep_d1",
+        ),
+    )
+    assert res_keep["clusters"][0]["d1_edits_count"] == 0
+    assert len(res_keep["clusters"][0]["tight_warnings"]) == 0
+
+    # c) Under max_credits, higher-credit feasible clusters rank ahead of lower-credit clusters
+    res_max = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            focus_track="data",
+            max_workload=3,
+            rank_mode="max_credits",
+        ),
+    )
+    top_tc = res_max["clusters"][0]["total_credits"]
+    assert top_tc == 18
+    lower_tc_clusters = [cl for cl in res_max["clusters"] if cl["total_credits"] < top_tc]
+    assert lower_tc_clusters
+    assert res_max["clusters"][0]["rubric_score"] > lower_tc_clusters[0]["rubric_score"]
+
+    # d) Under light_load, lower-workload / cleaner-schedule plans score higher on workload_balance & schedule_quality
+    flt_light = InteractiveFilter(
+        min_credits=14, max_credits=18, max_workload=4, rank_mode="light_load"
+    )
+    light_clean = {
+        **base_cluster,
+        "avg_workload": 1.5,
+        "max_workload": 2,
+        "campus_switches": 0,
+        "lunch_tips": [],
+        "idle_periods": 2,
+        "added_courses": [
+            {
+                "code": "CO3135",
+                "credits": 3,
+                "tier": 2,
+                "workload": 2,
+                "is_retake": False,
+                "is_failed_retake": False,
+                "focus_score": 3,
+            },
+            {
+                "code": "IM1023",
+                "credits": 3,
+                "tier": 2,
+                "workload": 1,
+                "is_retake": False,
+                "is_failed_retake": False,
+                "focus_score": 0,
+            },
+        ],
+    }
+    heavy_messy = {
+        **base_cluster,
+        "avg_workload": 3.5,
+        "max_workload": 4,
+        "campus_switches": 1,
+        "lunch_tips": ["Thứ 4 học liền qua trưa (Tiết 6 → Tiết 7)."],
+        "idle_periods": 10,
+        "added_courses": [
+            {
+                "code": "CO3057",
+                "credits": 3,
+                "tier": 2,
+                "workload": 4,
+                "is_retake": False,
+                "is_failed_retake": False,
+                "focus_score": 2,
+            },
+            {
+                "code": "CO3029",
+                "credits": 3,
+                "tier": 2,
+                "workload": 3,
+                "is_retake": False,
+                "is_failed_retake": False,
+                "focus_score": 3,
+            },
+        ],
+    }
+    s_light, _, bd_light, _ = score_plan_rubric(
+        light_clean, flt_light, has_d1=True, max_possible_credits=18
+    )
+    s_heavy, _, bd_heavy, _ = score_plan_rubric(
+        heavy_messy, flt_light, has_d1=True, max_possible_credits=18
+    )
+    bd_l_map = {b["key"]: b["score"] for b in bd_light}
+    bd_h_map = {b["key"]: b["score"] for b in bd_heavy}
+    assert s_light > s_heavy
+    assert bd_l_map["workload_balance"] > bd_h_map["workload_balance"]
+    assert bd_l_map["schedule_quality"] > bd_h_map["schedule_quality"]

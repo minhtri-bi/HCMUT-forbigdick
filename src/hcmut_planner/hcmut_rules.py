@@ -20,6 +20,97 @@ from unicodedata import combining, normalize
 FocusTrack = Literal["data", "ai", "se", "security", "cs", "no_specialty", "all"]
 Tier2Mode = Literal["balanced", "prefer_new", "prefer_retake", "new_only", "retake_only"]
 RetakeThreshold = Literal["C+", "C", "D+", "D"]
+RankMode = Literal["balanced", "max_credits", "keep_d1", "light_load"]
+
+PLAN_RANKING_WEIGHTS: dict[RankMode, dict[str, int]] = {
+    "balanced": {
+        "credits_progress": 25,
+        "d1_stability": 22,
+        "workload_balance": 20,
+        "academic_fit": 15,
+        "seat_safety": 10,
+        "schedule_quality": 8,
+    },
+    "max_credits": {
+        "credits_progress": 38,
+        "d1_stability": 18,
+        "workload_balance": 16,
+        "academic_fit": 12,
+        "seat_safety": 10,
+        "schedule_quality": 6,
+    },
+    "keep_d1": {
+        "credits_progress": 18,
+        "d1_stability": 34,
+        "workload_balance": 14,
+        "academic_fit": 8,
+        "seat_safety": 20,
+        "schedule_quality": 6,
+    },
+    "light_load": {
+        "credits_progress": 14,
+        "d1_stability": 18,
+        "workload_balance": 32,
+        "academic_fit": 6,
+        "seat_safety": 10,
+        "schedule_quality": 20,
+    },
+}
+
+PLAN_RANKING_LABELS: dict[RankMode, str] = {
+    "balanced": "Hợp lý nhất (Rubric 100đ)",
+    "max_credits": "Đủ tín chỉ tối đa",
+    "keep_d1": "Ít đổi Đợt 1 & thoáng chỗ",
+    "light_load": "Nhẹ nhàng & lịch gọn",
+}
+
+_PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
+    (
+        "credits_progress",
+        "Tiến độ tín chỉ & môn bắt buộc",
+        "Đạt sát trần tín chỉ mục tiêu và ưu tiên bao gồm các môn Tầng 1 bắt buộc / học lại chưa qua.",
+    ),
+    (
+        "d1_stability",
+        "Độ ổn định Đợt 1",
+        "Giữ nguyên tối đa các nhóm lớp đã đăng ký ở Đợt 1, giảm rủi ro phải bấm đổi nhóm mất chỗ.",
+    ),
+    (
+        "workload_balance",
+        "Cân bằng tải học & nền tảng KN",
+        "Cân đối độ nặng trung bình vừa sức, tránh dồn nhiều môn nặng hoặc thiếu môn khuyến nghị (KN).",
+    ),
+    (
+        "academic_fit",
+        "Độ khớp mục tiêu học tập",
+        "Khớp định hướng chuyên ngành và ưu tiên Tầng 2 (môn mới / học cải thiện) bạn đang chọn.",
+    ),
+    (
+        "seat_safety",
+        "An toàn sĩ số lớp",
+        "Ưu tiên nhóm lớp còn nhiều chỗ trống, tránh các lớp sát chỗ (≤ 10 suất) hoặc đã đầy.",
+    ),
+    (
+        "schedule_quality",
+        "Chất lượng thời khóa biểu",
+        "Hạn chế chuyển cơ sở (CS1 ↔ CS2) trong ngày, học liền qua trưa (Tiết 6 → 7) và nhiều tiết chờ.",
+    ),
+)
+
+
+def build_plan_ranking_rubric(rank_mode: RankMode = "balanced") -> list[dict[str, Any]]:
+    """Return the 6-criterion 100-point plan ranking rubric with active weights for rank_mode."""
+    weights = PLAN_RANKING_WEIGHTS.get(rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
+    return [
+        {
+            "key": key,
+            "label": label,
+            "max_score": weights[key],
+            "detail": detail,
+        }
+        for key, label, detail in _PLAN_RANKING_CRITERIA
+    ]
+
 
 # Transparent 5-criterion HCMUT Workload Rubric (0-10 raw points -> 1..5 level).
 WORKLOAD_RUBRIC: tuple[dict[str, str], ...] = (

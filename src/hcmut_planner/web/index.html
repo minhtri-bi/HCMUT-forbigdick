@@ -396,6 +396,15 @@
           <!-- Mode 1: Plans List -->
           <div class="rail-body" id="railPlansPane">
             <div class="rail-tools">
+              <div class="rank-mode-row">
+                <label for="selRankMode" class="rank-mode-label">Xếp theo</label>
+                <select id="selRankMode" aria-label="Tiêu chí xếp hạng phương án">
+                  <option value="balanced">Hợp lý nhất (Rubric 100đ)</option>
+                  <option value="max_credits">Đủ tín chỉ tối đa (vd 18 TC)</option>
+                  <option value="keep_d1">Ít đổi Đợt 1 &amp; thoáng chỗ</option>
+                  <option value="light_load">Nhẹ nhàng &amp; lịch gọn</option>
+                </select>
+              </div>
               <div class="credit-pills" id="creditFilterChips"></div>
               <input type="search" id="inpClusterSearch" placeholder="Tìm tên môn..." aria-label="Tìm trong danh sách lịch">
             </div>
@@ -428,6 +437,25 @@
                 <button type="button" class="step-arrow" id="btnNextPlan" aria-label="Phương án tiếp">›</button>
               </div>
               <span class="pill pill-blue mono" id="stageTcBadge">0 TC</span>
+
+              <!-- Plan Ranking Rubric Score Pill + Breakdown Popover -->
+              <div class="popover-anchor" id="scoreAnchor" hidden>
+                <button type="button" class="pill pill-btn pill-emerald mono" id="btnPlanScore" aria-expanded="false" aria-haspopup="dialog" title="Xem chi tiết điểm Rubric xếp hạng phương án này">
+                  --/100đ
+                </button>
+                <div class="popover-card score-popover" id="scorePopover" hidden role="dialog" aria-labelledby="scorePopTitle">
+                  <div class="pop-head">
+                    <div>
+                      <h3 id="scorePopTitle">Rubric xếp hạng phương án</h3>
+                      <span class="muted" id="scorePopSub">Thang 100 điểm theo 6 tiêu chí</span>
+                    </div>
+                    <button type="button" class="icon-btn" id="btnCloseScore" aria-label="Đóng bảng điểm rubric">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
+                  </div>
+                  <div class="score-bars" id="scoreBreakdownList"></div>
+                </div>
+              </div>
 
               <!-- Compact Clickable Lunch / KN Alerts Pill -->
               <div class="popover-anchor" id="alertsAnchor" hidden>
