@@ -717,6 +717,16 @@
 
         <form id="loginForm" class="login-form">
           <div id="quickRefreshBanner" class="info-box info-box-emerald" hidden></div>
+          <div id="savedSessionBox" class="saved-session-box" hidden>
+            <div class="saved-session-copy">
+              <strong>Đã đăng nhập MyBK trong phiên này</strong>
+              <span>Đang giữ cookie phiên trong RAM (không lưu mật khẩu). Bấm quét lại không cần nhập lại tài khoản.</span>
+            </div>
+            <div class="saved-session-actions">
+              <button type="button" class="btn btn-primary" id="btnRescanWithSession">Quét lại ngay (1 chạm)</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnSwitchAccount">Đổi tài khoản khác</button>
+            </div>
+          </div>
           <div id="credFields">
             <div class="field-group">
               <label for="inpMybkUser">Tài khoản MyBK (không gồm @hcmut.edu.vn)</label>

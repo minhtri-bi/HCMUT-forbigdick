@@ -2188,6 +2188,49 @@ tr.is-step-done td {
   margin-bottom: 12px;
 }
 
+.saved-session-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--ink);
+}
+
+.saved-session-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.saved-session-copy strong {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--emerald-ink);
+  line-height: 1.35;
+}
+
+.saved-session-copy span {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.saved-session-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.saved-session-actions .btn {
+  max-width: 100%;
+}
+
 .modal-foot {
   display: flex;
   align-items: center;
@@ -2648,6 +2691,10 @@ tr.is-step-done td {
     overflow-y: auto;
     border-radius: 18px 18px 0 0;
     padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+  }
+  .saved-session-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
   }
   .drawer-panel {
     width: 100%;

@@ -234,6 +234,15 @@ def assemble(
         _save(out, snap.model_dump(mode="json"))
 
 
+def _default_local_root(cwd: Path | None = None) -> Path:
+    base = (cwd or Path.cwd()).resolve()
+    if (base / "pyproject.toml").exists() or (
+        base / "data" / "cache" / "latest_workspace.json"
+    ).exists():
+        return base
+    return Path.home() / ".hcmut_planner"
+
+
 @app.command()
 def web(
     host: Annotated[
@@ -276,7 +285,7 @@ def web(
             host=eff_host,
             port=eff_port,
             open_browser=(not no_browser and not is_hosted),
-            root_dir=Path.cwd(),
+            root_dir=_default_local_root(),
             preload_workspace=workspace,
             public_demo=env_demo,
             cloud_mode=env_cloud,

@@ -31,6 +31,8 @@
   const state = {
     hasWorkspace: false,
     hasCache: false,
+    hasMybkSession: false,
+    forceAccountSwitch: false,
     workspaceMeta: null,
     filter: null,
     result: null,
@@ -470,18 +472,24 @@
       state.landingLoginMode = "credentials";
     }
 
+    const useSavedSession = Boolean(state.hasMybkSession) && !state.forceAccountSwitch && !demoMode;
+
+    if ($("savedSessionBox")) $("savedSessionBox").hidden = !useSavedSession;
     const modeSwitch = document.querySelector("#loginModal .mode-switch");
-    if (modeSwitch) modeSwitch.hidden = demoMode || !allowInteractive;
-    if ($("credFields")) $("credFields").hidden = demoMode || state.loginMode !== "credentials";
+    if (modeSwitch) modeSwitch.hidden = demoMode || !allowInteractive || useSavedSession;
+    if ($("credFields")) {
+      $("credFields").hidden = demoMode || useSavedSession || state.loginMode !== "credentials";
+    }
     if ($("interactiveNote")) {
-      $("interactiveNote").hidden = demoMode || !allowInteractive || state.loginMode !== "interactive";
+      $("interactiveNote").hidden =
+        demoMode || useSavedSession || !allowInteractive || state.loginMode !== "interactive";
     }
     const headlessToggle = $("chkHeadless")?.closest(".toggle-item");
     if (headlessToggle) headlessToggle.hidden = !allowInteractive;
     if ($("inpDotHint")?.closest(".field-group")) {
       $("inpDotHint").closest(".field-group").hidden = demoMode;
     }
-    if ($("btnStartScan")) $("btnStartScan").hidden = demoMode;
+    if ($("btnStartScan")) $("btnStartScan").hidden = demoMode || useSavedSession;
     if ($("btnQuickSeatCheck")) $("btnQuickSeatCheck").hidden = demoMode;
     if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
     if ($("cloudPrivacyNote")) $("cloudPrivacyNote").hidden = !cloudMode;
@@ -1207,7 +1215,7 @@
     }
 
     if ($("btnQuickSeatCheck")) {
-      $("btnQuickSeatCheck").onclick = (e) => {
+      $("btnQuickSeatCheck").onclick = async (e) => {
         const codes = Array.from(
           new Set(
             plan.steps
@@ -1220,6 +1228,19 @@
           return;
         }
         state.quickRefreshCodes = codes;
+        if (state.hasMybkSession && !state.publicDemo) {
+          await submitMybkScan({
+            mode: "session",
+            username: "",
+            password: "",
+            headless: true,
+            targetDotHint: state.workspaceMeta?.dot_dk_name || "",
+            onlyCodes: codes,
+            submitBtnEl: e.currentTarget,
+            closeLoginModal: false,
+          });
+          return;
+        }
         const bannerEl = $("quickRefreshBanner");
         if (bannerEl) {
           bannerEl.hidden = false;
@@ -1229,6 +1250,7 @@
           $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
         }
         $("loginFormError").hidden = true;
+        applyDeploymentModeUi();
         openModal(
           $("loginModal"),
           e.currentTarget,
@@ -1364,10 +1386,38 @@
   }
 
   /* ---- API Flows ---- */
+  function handleSessionExpired(onlyCodes = []) {
+    state.hasMybkSession = false;
+    state.forceAccountSwitch = true;
+    applyDeploymentModeUi();
+    showToast("Phiên MyBK đã hết hạn — vui lòng đăng nhập lại", "error");
+    if (Array.isArray(onlyCodes) && onlyCodes.length) {
+      state.quickRefreshCodes = onlyCodes;
+      const bannerEl = $("quickRefreshBanner");
+      if (bannerEl) {
+        bannerEl.hidden = false;
+        bannerEl.innerHTML = `<strong>Kiểm tra nhanh sĩ số (100% Chỉ đọc · ~5 giây):</strong> chỉ quét lại sĩ số &amp; ngày mở ĐK cho <strong>${onlyCodes.length} môn</strong>: <span class="mono">${escapeHtml(onlyCodes.join(", "))}</span>`;
+      }
+      if ($("inpDotHint") && !($("inpDotHint").value || "").trim() && state.workspaceMeta?.dot_dk_name) {
+        $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
+      }
+    }
+    if ($("loginFormError")) $("loginFormError").hidden = true;
+    const loginModal = $("loginModal");
+    if (loginModal) {
+      if (loginModal.hidden) {
+        openModal(loginModal, document.activeElement, $("inpMybkUser"));
+      } else {
+        $("inpMybkUser")?.focus();
+      }
+    }
+  }
+
   async function refreshState() {
     const data = await apiGet("/api/state");
     state.hasWorkspace = data.has_workspace;
     state.hasCache = data.has_cache;
+    state.hasMybkSession = Boolean(data.has_mybk_session);
     state.publicDemo = Boolean(data.public_demo);
     state.cloudMode = Boolean(data.cloud_mode);
     state.allowInteractiveBrowser = data.allow_interactive_browser !== false;
@@ -1445,6 +1495,7 @@
         if (scan.status === "done") {
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
+          state.quickRefreshCodes = [];
           await refreshState();
           showToast("Quét MyBK hoàn tất");
           setTimeout(() => {
@@ -1453,6 +1504,9 @@
         } else if (scan.status === "error") {
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
+          if (String(scan.error || "").includes("SESSION_EXPIRED")) {
+            handleSessionExpired(state.quickRefreshCodes);
+          }
         }
       } catch {
         clearInterval(state.scanPollTimer);
@@ -1486,6 +1540,7 @@
     modalEl.hidden = true;
     if (modalEl === $("loginModal")) {
       $("inpMybkPass").value = "";
+      state.forceAccountSwitch = false;
       state.quickRefreshCodes = [];
       if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
     }
@@ -1680,14 +1735,40 @@
   });
 
   $("btnOpenLogin").addEventListener("click", (e) => {
+    state.forceAccountSwitch = false;
     state.quickRefreshCodes = [];
     if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
     $("loginFormError").hidden = true;
+    applyDeploymentModeUi();
     openModal(
       $("loginModal"),
       e.currentTarget,
-      state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
+      state.hasMybkSession && !state.publicDemo
+        ? $("btnRescanWithSession")
+        : state.loginMode === "credentials"
+          ? $("inpMybkUser")
+          : $("btnCloseModal")
     );
+  });
+
+  $("btnRescanWithSession")?.addEventListener("click", async () => {
+    await submitMybkScan({
+      mode: "session",
+      username: "",
+      password: "",
+      headless: true,
+      targetDotHint: $("inpDotHint").value,
+      onlyCodes: state.quickRefreshCodes,
+      errorEl: $("loginFormError"),
+      submitBtnEl: $("btnRescanWithSession"),
+      closeLoginModal: true,
+    });
+  });
+
+  $("btnSwitchAccount")?.addEventListener("click", () => {
+    state.forceAccountSwitch = true;
+    applyDeploymentModeUi();
+    $("inpMybkUser")?.focus();
   });
 
   $("headerDotWindow")?.addEventListener("click", () => {
@@ -1752,10 +1833,12 @@
     closeLoginModal,
   }) {
     if (errorEl) errorEl.hidden = true;
+    const resolvedMode =
+      mode === "session" ? "session" : state.allowInteractiveBrowser ? mode : "credentials";
     const payload = {
-      mode: state.allowInteractiveBrowser ? mode : "credentials",
-      username: username.trim(),
-      password,
+      mode: resolvedMode,
+      username: (username || "").trim(),
+      password: password || "",
       headless: state.allowInteractiveBrowser ? Boolean(headless) : true,
       target_dot_hint: (targetDotHint || "").trim(),
     };
@@ -1783,9 +1866,13 @@
       });
       startScanPolling();
     } catch (err) {
-      if (errorEl) {
+      if (String(err.message || "").includes("SESSION_EXPIRED")) {
+        handleSessionExpired(onlyCodes);
+      } else if (errorEl) {
         errorEl.hidden = false;
         errorEl.textContent = err.message;
+      } else {
+        showToast(`Lỗi quét MyBK: ${err.message}`, "error");
       }
     } finally {
       if (submitBtnEl) submitBtnEl.disabled = false;
@@ -1794,6 +1881,20 @@
 
   $("loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.hasMybkSession && !state.forceAccountSwitch && !state.publicDemo) {
+      await submitMybkScan({
+        mode: "session",
+        username: "",
+        password: "",
+        headless: true,
+        targetDotHint: $("inpDotHint").value,
+        onlyCodes: state.quickRefreshCodes,
+        errorEl: $("loginFormError"),
+        submitBtnEl: $("btnRescanWithSession"),
+        closeLoginModal: true,
+      });
+      return;
+    }
     await submitMybkScan({
       mode: state.loginMode,
       username: $("inpMybkUser").value,

@@ -56,7 +56,7 @@ class _RequestDto(BaseModel):
 
 
 class ScanStartRequest(_RequestDto):
-    mode: Literal["credentials", "interactive"] = "credentials"
+    mode: Literal["credentials", "interactive", "session"] = "credentials"
     username: str = ""
     password: str = ""
     headless: StrictBool = True
@@ -118,6 +118,7 @@ class AppState:
     scan_status: Literal["idle", "running", "done", "error"] = "idle"
     scan_progress: ScanProgress = field(default_factory=ScanProgress)
     scan_error: str = ""
+    mybk_storage_state: dict[str, Any] | None = field(default=None, repr=False)
 
     @property
     def is_ephemeral(self) -> bool:
@@ -129,6 +130,9 @@ class AppState:
 
     def has_cache(self) -> bool:
         return (not self.is_ephemeral) and self.cache_path.exists()
+
+    def has_mybk_session(self) -> bool:
+        return bool(self.mybk_storage_state)
 
     def load_workspace(self, ws: WorkspaceData, *, save_cache: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -156,6 +160,7 @@ class AppState:
         with self.lock:
             self.workspace = None
             self.last_result = None
+            self.mybk_storage_state = None
 
     def run_solve(self, flt: InteractiveFilter) -> dict[str, Any]:
         with self.lock:
@@ -171,7 +176,7 @@ class AppState:
     def start_scan(
         self,
         *,
-        mode: Literal["credentials", "interactive"],
+        mode: Literal["credentials", "interactive", "session"],
         username: str = "",
         password: str = "",
         headless: bool = True,
@@ -186,6 +191,11 @@ class AppState:
         with self.lock:
             if self.scan_status == "running":
                 raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
+            saved_storage_state = self.mybk_storage_state if mode == "session" else None
+            if mode == "session" and not saved_storage_state:
+                raise ValueError(
+                    "SESSION_EXPIRED: Phiên MyBK đã hết hạn hoặc chưa đăng nhập, vui lòng đăng nhập lại."
+                )
             existing_ws = self.workspace if only_codes else None
             existing_flt = self.last_filter if only_codes else None
             self.scan_status = "running"
@@ -198,6 +208,7 @@ class AppState:
 
         def _worker(u: str, p: str) -> None:
             acquired = False
+            fresh_session_box: dict[str, Any] = {}
             try:
 
                 def _on_prog(pr: ScanProgress) -> None:
@@ -231,6 +242,8 @@ class AppState:
                     target_dot_hint=target_dot_hint,
                     only_codes=only_codes,
                     existing_workspace=existing_ws,
+                    storage_state=saved_storage_state,
+                    session_out=fresh_session_box,
                     progress_cb=_on_prog,
                 )
                 u = ""
@@ -238,6 +251,8 @@ class AppState:
                 if existing_ws is not None and existing_flt is not None:
                     with self.lock:
                         self.workspace = ws
+                        if fresh_session_box:
+                            self.mybk_storage_state = fresh_session_box
                         if not self.is_ephemeral:
                             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                             self.cache_path.write_text(
@@ -250,11 +265,15 @@ class AppState:
                 else:
                     self.load_workspace(ws, save_cache=not self.is_ephemeral)
                     with self.lock:
+                        if fresh_session_box:
+                            self.mybk_storage_state = fresh_session_box
                         self.scan_status = "done"
             except (ValueError, RuntimeError, OSError, PlaywrightError) as exc:
                 u = ""
                 p = ""
                 with self.lock:
+                    if "SESSION_EXPIRED" in str(exc):
+                        self.mybk_storage_state = None
                     self.scan_status = "error"
                     self.scan_error = str(exc)
             finally:
@@ -383,7 +402,11 @@ def make_handler(
             headers: dict[str, str] = {}
             if is_new:
                 is_https = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
-                cookie_val = f"{SessionManager.COOKIE_NAME}={sid}; HttpOnly; SameSite=Lax; Path=/"
+                max_age = max(60, int(sessions.ttl_seconds))
+                cookie_val = (
+                    f"{SessionManager.COOKIE_NAME}={sid}; HttpOnly; SameSite=Lax; Path=/; "
+                    f"Max-Age={max_age}"
+                )
                 if is_https:
                     cookie_val += "; Secure"
                 headers["Set-Cookie"] = cookie_val
@@ -492,6 +515,7 @@ def make_handler(
                     payload = {
                         "has_workspace": ws is not None,
                         "has_cache": cur_state.has_cache(),
+                        "has_mybk_session": cur_state.has_mybk_session(),
                         "public_demo": cur_state.public_demo,
                         "cloud_mode": cur_state.cloud_mode,
                         "allow_interactive_browser": not cur_state.cloud_mode,

@@ -1064,7 +1064,7 @@ def _launch_browser(pw: Any, *, headless: bool) -> Any:
 
 def scan_mybk_readonly(
     *,
-    mode: Literal["credentials", "interactive"],
+    mode: Literal["credentials", "interactive", "session"],
     username: str = "",
     password: str = "",
     headless: bool = True,
@@ -1072,10 +1072,12 @@ def scan_mybk_readonly(
     target_dot_hint: str = "",
     only_codes: tuple[str, ...] = (),
     existing_workspace: WorkspaceData | None = None,
+    storage_state: dict[str, Any] | None = None,
+    session_out: dict[str, Any] | None = None,
     progress_cb: Callable[[ScanProgress], None] | None = None,
     timeout_seconds: int = 180,
 ) -> WorkspaceData:
-    """Log into MyBK (transient RAM creds or interactive Edge) and perform 100% read-only scan."""
+    """Log into MyBK (transient RAM creds, interactive Edge, or RAM session) and perform 100% read-only scan."""
     prog = ScanProgress()
     quick_codes = tuple(
         dict.fromkeys(
@@ -1094,8 +1096,9 @@ def scan_mybk_readonly(
     if mode == "credentials" and (not username.strip() or not password):
         raise ValueError("Vui lòng nhập đầy đủ tài khoản và mật khẩu MyBK.")
 
-    # Never allow headless in interactive mode (user must see browser to log in).
-    use_headless = headless if mode == "credentials" else False
+    # Never allow headless in interactive mode (user must see browser to log in);
+    # session mode runs headless just like credentials mode.
+    use_headless = False if mode == "interactive" else headless
     repo_root = root_dir or Path.cwd()
     enrichment = load_local_khmt_enrichment(repo_root)
 
@@ -1105,7 +1108,23 @@ def scan_mybk_readonly(
         with sync_playwright() as pw:
             browser = _launch_browser(pw, headless=use_headless)
             try:
-                context = browser.new_context(service_workers="block", accept_downloads=False)
+                ctx_kwargs: dict[str, Any] = {
+                    "service_workers": "block",
+                    "accept_downloads": False,
+                }
+                if storage_state:
+                    ctx_kwargs["storage_state"] = storage_state
+                context = browser.new_context(**ctx_kwargs)
+
+                def _snapshot_storage_state() -> None:
+                    if session_out is None:
+                        return
+                    try:
+                        fresh = context.storage_state()
+                        session_out.clear()
+                        session_out.update(fresh)
+                    except PlaywrightError as exc:
+                        logger.debug("Could not snapshot MyBK storage_state: %s", exc)
 
                 def _on_route(route: Route) -> None:
                     req = route.request
@@ -1133,6 +1152,10 @@ def scan_mybk_readonly(
                 time.sleep(1.0)
 
                 if SSO_HOST in page.url:
+                    if mode == "session":
+                        raise ValueError(
+                            "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+                        )
                     if mode == "credentials":
                         _emit("login", 18, "Đang xác thực tài khoản SSO (chỉ giữ trong RAM)...")
                         page.fill("input[name='username'], #username", username.strip())
@@ -1185,14 +1208,30 @@ def scan_mybk_readonly(
                     try:
                         page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=35000)
                         page.wait_for_timeout(1200)
+                        if mode == "session" and SSO_HOST in page.url:
+                            raise ValueError(
+                                "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+                            )
                         _emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy...")
                         page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
+                        if mode == "session" and SSO_HOST in page.url:
+                            raise ValueError(
+                                "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+                            )
                         if "/app/login" in page.url:
                             cas_link = page.locator("a[href*='type=cas']").first
                             if cas_link.count():
                                 cas_link.click()
                                 page.wait_for_load_state("networkidle", timeout=30000)
+                                if mode == "session" and SSO_HOST in page.url:
+                                    raise ValueError(
+                                        "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+                                    )
                                 page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
+                                if mode == "session" and SSO_HOST in page.url:
+                                    raise ValueError(
+                                        "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+                                    )
                         _wait_for_course_code_in_dom(page, timeout_ms=18000)
                         page.wait_for_timeout(500)
                         ctdt_text_parts = [page.locator("body").inner_text()]
@@ -1210,6 +1249,8 @@ def scan_mybk_readonly(
                                 ctdt_tables.extend(_extract_all_tables(page))
                         ctdt_data = parse_mybk_ctdt_tables("\n".join(ctdt_text_parts), ctdt_tables)
                     except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
                         logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
 
                     # Stage 3: Scan TKB (active semester & prefix detection — 3-layer capture)
@@ -1268,6 +1309,10 @@ def scan_mybk_readonly(
                 )
                 page.goto(URL_DKMH, wait_until="networkidle", timeout=30000)
                 time.sleep(0.8)
+                if mode == "session" and SSO_HOST in page.url:
+                    raise ValueError(
+                        "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+                    )
                 form_page_html = page.content()
 
                 # Discover all hocKyId entries dynamically from the DKMH page
@@ -1442,6 +1487,7 @@ def scan_mybk_readonly(
                         100,
                         f"Đã cập nhật nhanh sĩ số {len(refreshed_codes)} môn trong {dot_dk_name}.",
                     )
+                    _snapshot_storage_state()
                     return existing_workspace.model_copy(
                         update={
                             "term": term_code,
@@ -1680,6 +1726,7 @@ def scan_mybk_readonly(
                     audit_notes.append(f"URL bị chặn: {', '.join(prog.blocked_urls[:6])}")
 
                 _emit("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
+                _snapshot_storage_state()
                 return WorkspaceData(
                     term=term_code,
                     dot_dk_name=dot_dk_name,

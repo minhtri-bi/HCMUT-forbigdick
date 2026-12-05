@@ -7,13 +7,17 @@ import io
 import json
 import re
 import threading
+import time
 from http.cookiejar import CookieJar
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 import pytest
 
+from hcmut_planner import webapp
 from hcmut_planner.assemble import build_snapshot
+from hcmut_planner.cli import _default_local_root
 from hcmut_planner.engine import audit as audit_snapshot
 from hcmut_planner.hcmut_rules import (
     WORKLOAD_RUBRIC,
@@ -1646,3 +1650,178 @@ def test_dkmh_schedule_window_parsing_and_quick_seat_api(tmp_path):
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_single_login_ram_session_reuse_and_expiry_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # a) ScanStartRequest(mode="session", only_codes=["CO2017"]) validates without username/password
+    req_sess = ScanStartRequest(mode="session", only_codes=["co2017"])
+    assert req_sess.mode == "session"
+    assert req_sess.only_codes == ["CO2017"]
+    assert req_sess.username == ""
+    assert req_sess.password == ""
+
+    # b) & c) Local server: missing RAM session -> 400 SESSION_EXPIRED; RAM session never leaks to
+    # /api/state, repr(), or latest_workspace.json; /api/session/clear wipes RAM session
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        with urlopen(f"{base}/api/state") as resp:
+            st_initial = json.loads(resp.read().decode("utf-8"))
+        assert st_initial["has_mybk_session"] is False
+
+        req_no_sess = Request(
+            f"{base}/api/scan/start",
+            data=b'{"mode":"session","only_codes":["CO2017"]}',
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_no_sess:
+            urlopen(req_no_sess)
+        assert exc_no_sess.value.code == 400
+        err_no_sess = json.loads(exc_no_sess.value.read().decode("utf-8"))
+        assert "SESSION_EXPIRED" in err_no_sess["error"]
+
+        st.mybk_storage_state = {
+            "cookies": [{"name": "JSESSIONID", "value": "secret_cookie_val"}],
+            "origins": [],
+        }
+        assert "secret_cookie_val" not in repr(st)
+
+        # Save workspace to disk cache and ensure storage_state cookies never touch disk or /api/state
+        ws_sample = _sample_hk262_workspace()
+        req_load = Request(
+            f"{base}/api/workspace/load",
+            data=json.dumps(
+                {"source": "json", "workspace": ws_sample.model_dump(mode="json")}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_load) as resp:
+            assert resp.status == 200
+
+        with urlopen(f"{base}/api/state") as resp:
+            raw_state = resp.read().decode("utf-8")
+        st_with_sess = json.loads(raw_state)
+        assert st_with_sess["has_mybk_session"] is True
+        assert "secret_cookie_val" not in raw_state
+
+        cache_file = tmp_path / "data" / "cache" / "latest_workspace.json"
+        assert cache_file.exists()
+        assert "secret_cookie_val" not in cache_file.read_text(encoding="utf-8")
+
+        req_clear = Request(
+            f"{base}/api/session/clear",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_clear) as resp:
+            assert resp.status == 200
+        with urlopen(f"{base}/api/state") as resp:
+            st_cleared = json.loads(resp.read().decode("utf-8"))
+        assert st_cleared["has_mybk_session"] is False
+        assert st.mybk_storage_state is None
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+    # d) Cloud mode Set-Cookie includes HttpOnly and Max-Age=1800
+    cloud_srv, _cloud_st = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, cloud_mode=True)
+    cloud_base = f"http://127.0.0.1:{cloud_srv.server_address[1]}"
+    cloud_th = threading.Thread(target=cloud_srv.serve_forever, daemon=True)
+    cloud_th.start()
+    try:
+        jar = CookieJar()
+        opener = build_opener(HTTPCookieProcessor(jar))
+        with opener.open(f"{cloud_base}/") as resp_c:
+            set_cookie = resp_c.headers.get("Set-Cookie", "")
+        assert "HttpOnly" in set_cookie
+        assert "Max-Age=1800" in set_cookie
+    finally:
+        cloud_srv.shutdown()
+        cloud_th.join()
+        cloud_srv.server_close()
+
+    # e) _default_local_root resolves repo dirs vs empty working directories
+    repo_dir = tmp_path / "repo_dir"
+    repo_dir.mkdir()
+    (repo_dir / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    assert _default_local_root(repo_dir) == repo_dir.resolve()
+    assert _default_local_root(empty_dir) == Path.home() / ".hcmut_planner"
+
+    # f) Monkeypatch webapp.scan_mybk_readonly to test session capture, reuse, and expiry wipe
+    calls: list[dict[str, object]] = []
+    ws_mock = _sample_hk262_workspace()
+    captured_cookies = {
+        "cookies": [{"name": "JSESSIONID", "value": "ram_only_token_1"}],
+        "origins": [],
+    }
+    refreshed_cookies = {
+        "cookies": [{"name": "JSESSIONID", "value": "ram_only_token_2"}],
+        "origins": [],
+    }
+    fail_expired = {"flag": False}
+
+    def _fake_scan(**kwargs):
+        calls.append(kwargs)
+        if fail_expired["flag"]:
+            raise ValueError("SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại.")
+        sess_out = kwargs.get("session_out")
+        if isinstance(sess_out, dict):
+            sess_out.clear()
+            if kwargs.get("mode") == "credentials":
+                sess_out.update(captured_cookies)
+            else:
+                sess_out.update(refreshed_cookies)
+        return ws_mock
+
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan)
+    app_st = webapp.AppState(root_dir=tmp_path / "scan_state")
+
+    def _wait_done() -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with app_st.lock:
+                if app_st.scan_status in {"done", "error"}:
+                    return
+            time.sleep(0.01)
+        raise AssertionError("Background scan thread did not finish in time.")
+
+    # Step 1: credentials login populates st.mybk_storage_state via session_out
+    app_st.start_scan(mode="credentials", username="sv.demo", password="pw", headless=True)
+    _wait_done()
+    assert app_st.scan_status == "done"
+    assert app_st.mybk_storage_state == captured_cookies
+    assert app_st.has_mybk_session() is True
+    assert calls[-1]["storage_state"] is None
+
+    # Step 2: subsequent session quick-refresh passes exact saved storage_state back in
+    app_st.start_scan(mode="session", only_codes=("CO2017",))
+    _wait_done()
+    assert app_st.scan_status == "done"
+    assert calls[-1]["mode"] == "session"
+    assert calls[-1]["storage_state"] == captured_cookies
+    assert app_st.mybk_storage_state == refreshed_cookies
+
+    # Step 3: SESSION_EXPIRED wipes st.mybk_storage_state to None and sets scan_status == "error"
+    fail_expired["flag"] = True
+    app_st.start_scan(mode="session", only_codes=("CO2017",))
+    _wait_done()
+    assert app_st.scan_status == "error"
+    assert "SESSION_EXPIRED" in app_st.scan_error
+    assert app_st.mybk_storage_state is None
+    assert app_st.has_mybk_session() is False
