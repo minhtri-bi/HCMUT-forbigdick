@@ -23,11 +23,13 @@ from hcmut_planner.hcmut_rules import (
     evaluate_standing,
     is_project_course,
     is_retake_eligible_course,
+    load_local_khmt_enrichment,
     pe_part,
 )
 from hcmut_planner.models import Course, Grade, Profile, Rule, Snapshot
 from hcmut_planner.mybk_scanner import (
     ALLOWED_DKMH_POST,
+    _expand_sparse_search_prefixes,
     extract_dot_dk_code,
     is_request_allowed_readonly,
     parse_dkmh_dot_list_html,
@@ -1398,3 +1400,52 @@ def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_fresh_machine_enrichment_ctdt_merge_tkb_credits_and_sparse_fallback(tmp_path):
+    # 1. Bundled KHMT enrichment works even in a completely empty directory (fresh clone / uv tool install)
+    enr = load_local_khmt_enrichment(tmp_path)
+    assert len(enr) >= 100
+    assert "CO2017" in enr and enr["CO2017"]["credits"] == 3
+    assert "CO3029" in enr
+
+    # 2. CTĐT parser merges duplicate course rows across tabs without clobbering credits/grades & supports KD/KĐ
+    ctdt = parse_mybk_ctdt_tables(
+        "Ngành: Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024\nSố tín chỉ tích lũy: 40",
+        [
+            [
+                ["1", "CO2003", "Cấu trúc Dữ liệu và Giải thuật", "", "", "4"],
+                ["2", "MI1003", "Giáo dục Quốc phòng", "--", "KĐ", "0"],
+            ],
+            [
+                ["1", "CO2003 - CTDL", "CTDL", "6.2", "C", ""],
+            ],
+        ],
+    )
+    assert ctdt["courses"]["CO2003"].credits == 4
+    assert ctdt["courses"]["CO2003"].name == "Cấu trúc Dữ liệu và Giải thuật"
+    assert ctdt["grades"]["CO2003"].letter == "C"
+    assert ctdt["grades"]["MI1003"].letter in {"KD", "KĐ"}
+
+    # 3. TKB parser extracts active_courses credits (via header or positional cell) so active_credits > 0
+    tkb = parse_mybk_tkb_tables(
+        "20261 - Học kỳ 1 Năm học 2026 - 2027(Hiện hành)",
+        [
+            [
+                ["Mã MH", "Tên môn học", "Số TC", "Nhóm lớp"],
+                ["CO2007", "Kiến trúc Máy tính", "4", "A01_A01"],
+                ["CO2003", "Cấu trúc Dữ liệu", "4", "A01_A02"],
+                ["LA2021", "Tiếng Nhật 3", "0", "A02"],
+            ]
+        ],
+    )
+    assert tkb["active"] == ["CO2007", "CO2003", "LA2021"]
+    assert tkb["active_courses"]["CO2007"] == ("Kiến trúc Máy tính", 4)
+    assert tkb["active_courses"]["CO2003"] == ("Cấu trúc Dữ liệu", 4)
+    assert tkb["active_courses"]["LA2021"] == ("Tiếng Nhật 3", 0)
+
+    # 4. Sparse CTĐT fallback expands prefixes for both CS (CO) and non-CS (EE) majors
+    cs_prefs = _expand_sparse_search_prefixes({"CO2017", "SP1033"}, {"CO2017": "A01"}, set())
+    assert {"CO20", "CO30", "CO31", "SP10", "IM10", "MT10"}.issubset(set(cs_prefs))
+    ee_prefs = _expand_sparse_search_prefixes({"EE2003"}, {"EE2003": "L01"}, set())
+    assert {"EE10", "EE20", "EE30", "SP10", "MT10"}.issubset(set(ee_prefs))

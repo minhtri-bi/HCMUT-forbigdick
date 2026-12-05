@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
 from unicodedata import combining, normalize
@@ -685,8 +686,20 @@ def focus_relevance(assessment: CourseAssessment, focus: FocusTrack) -> int:
     return 0
 
 
+def _load_bundled_khmt_enrichment() -> dict[str, dict[str, Any]]:
+    """Load packaged public 2024 KHMT curriculum metadata (zero student data)."""
+    try:
+        raw = (
+            files("hcmut_planner").joinpath("khmt_2024_enrichment.json").read_text(encoding="utf-8")
+        )
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, FileNotFoundError):
+        return {}
+
+
 def load_local_khmt_enrichment(root: Path) -> dict[str, dict[str, Any]]:
-    """Load local 2024_MT_KHMT catalog enrichment (groups + rules) if present."""
+    """Load local 2024_MT_KHMT catalog enrichment, falling back to packaged public metadata."""
     pkg_root = Path(__file__).resolve().parents[2]
     candidates = [
         root / "data" / "cache" / "catalog.review.json",
@@ -696,11 +709,11 @@ def load_local_khmt_enrichment(root: Path) -> dict[str, dict[str, Any]]:
     ]
     cat_path = next((p for p in candidates if p.exists()), None)
     if cat_path is None:
-        return {}
+        return _load_bundled_khmt_enrichment()
     try:
         cat = json.loads(cat_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
-        return {}
+        return _load_bundled_khmt_enrichment()
 
     road_candidates = [
         root / "data" / "cache" / "roadmap.review.json",

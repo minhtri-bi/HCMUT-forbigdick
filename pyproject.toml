@@ -20,7 +20,7 @@ dev = ["pytest>=8", "pytest-cov>=6", "ruff>=0.12", "ty>=0.0.1", "pypdf>=6"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-hcmut_planner = ["demo.json", "web/*"]
+hcmut_planner = ["demo.json", "khmt_2024_enrichment.json", "web/*"]
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,1203 @@
+{
+  "CH1003": {
+    "credits": 3,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 5,
+    "name": "Hóa đại cương",
+    "rules": []
+  },
+  "CO1005": {
+    "credits": 3,
+    "groups": [
+      "B.2.1"
+    ],
+    "mandatory_term": 1,
+    "name": "Nhập môn Điện toán",
+    "rules": []
+  },
+  "CO1007": {
+    "credits": 4,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 2,
+    "name": "Cấu trúc Rời rạc cho Khoa học Máy tính",
+    "rules": []
+  },
+  "CO1023": {
+    "credits": 3,
+    "groups": [
+      "C"
+    ],
+    "mandatory_term": 1,
+    "name": "Hệ thống số",
+    "rules": []
+  },
+  "CO1027": {
+    "credits": 3,
+    "groups": [
+      "C"
+    ],
+    "mandatory_term": 2,
+    "name": "Kỹ thuật Lập trình",
+    "rules": []
+  },
+  "CO2001": {
+    "credits": 3,
+    "groups": [
+      "B.2.2"
+    ],
+    "mandatory_term": 6,
+    "name": "Kỹ năng Chuyên nghiệp cho Kỹ sư",
+    "rules": [
+      {
+        "code": "CO1005",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "CO2003": {
+    "credits": 4,
+    "groups": [
+      "C"
+    ],
+    "mandatory_term": 3,
+    "name": "Cấu trúc Dữ liệu và Giải Thuật",
+    "rules": [
+      {
+        "code": "CO1007",
+        "kind": "recommended"
+      },
+      {
+        "code": "CO1027",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO2007": {
+    "credits": 4,
+    "groups": [
+      "C"
+    ],
+    "mandatory_term": 3,
+    "name": "Kiến trúc Máy tính",
+    "rules": [
+      {
+        "code": "CO1005",
+        "kind": "recommended"
+      },
+      {
+        "code": "CO1033",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO2011": {
+    "credits": 3,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 3,
+    "name": "Mô hình hóa Toán học",
+    "rules": [
+      {
+        "code": "CO1007",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO2013": {
+    "credits": 4,
+    "groups": [
+      "C"
+    ],
+    "mandatory_term": 5,
+    "name": "Hệ cơ sở Dữ liệu",
+    "rules": []
+  },
+  "CO2017": {
+    "credits": 3,
+    "groups": [
+      "D"
+    ],
+    "mandatory_term": 4,
+    "name": "Hệ điều hành",
+    "rules": []
+  },
+  "CO2039": {
+    "credits": 3,
+    "groups": [
+      "C"
+    ],
+    "mandatory_term": 4,
+    "name": "Lập trình Nâng cao",
+    "rules": []
+  },
+  "CO3001": {
+    "credits": 3,
+    "groups": [
+      "D"
+    ],
+    "mandatory_term": 5,
+    "name": "Công nghệ Phần mềm",
+    "rules": [
+      {
+        "code": "CO1027",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO3005": {
+    "credits": 4,
+    "groups": [
+      "D"
+    ],
+    "mandatory_term": 6,
+    "name": "Nguyên lý Ngôn ngữ Lập trình",
+    "rules": [
+      {
+        "code": "CO1027",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "CO3011": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Quản lý Dự án Phần mềm",
+    "rules": []
+  },
+  "CO3015": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Kiểm tra Phần mềm",
+    "rules": [
+      {
+        "code": "CO1027",
+        "kind": "prerequisite"
+      },
+      {
+        "code": "CO3001",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO3017": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Kiến trúc Phần mềm",
+    "rules": []
+  },
+  "CO3021": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Hệ Quản trị Cơ sở Dữ Liệu",
+    "rules": [
+      {
+        "code": "CO2013",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO3027": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Thương mại Điện tử",
+    "rules": []
+  },
+  "CO3029": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Khai phá Dữ liệu",
+    "rules": []
+  },
+  "CO3033": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Bảo mật Hệ thống Thông tin",
+    "rules": [
+      {
+        "code": "CO2013",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO3037": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Phát triển Ứng dụng Internet of Things",
+    "rules": []
+  },
+  "CO3041": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Hệ thống Thông minh",
+    "rules": [
+      {
+        "code": "CO3001",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "CO3043": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Phát triển Ứng dụng trên Thiết bị Di động",
+    "rules": []
+  },
+  "CO3045": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Lập trình Game",
+    "rules": []
+  },
+  "CO3049": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Lập trình Web",
+    "rules": []
+  },
+  "CO3051": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Hệ thống thiết bị di động",
+    "rules": []
+  },
+  "CO3057": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Xử lý Ảnh số và Thị giác Máy tính",
+    "rules": []
+  },
+  "CO3059": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Đồ họa Máy tính",
+    "rules": []
+  },
+  "CO3061": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Nhập môn Trí tuệ Nhân tạo",
+    "rules": []
+  },
+  "CO3065": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Công nghệ Phần mềm Nâng cao",
+    "rules": []
+  },
+  "CO3067": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Tính toán Song song",
+    "rules": []
+  },
+  "CO3069": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Mật mã và An ninh mạng",
+    "rules": []
+  },
+  "CO3085": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Xử lý Ngôn ngữ Tự nhiên",
+    "rules": []
+  },
+  "CO3089": {
+    "credits": 3,
+    "groups": [
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Những Chủ đề Nâng cao trong Khoa học Máy tính",
+    "rules": []
+  },
+  "CO3093": {
+    "credits": 3,
+    "groups": [
+      "D"
+    ],
+    "mandatory_term": 5,
+    "name": "Mạng máy tính",
+    "rules": []
+  },
+  "CO3101": {
+    "credits": 1,
+    "groups": [
+      "E.1"
+    ],
+    "mandatory_term": null,
+    "name": "Đồ án Tổng hợp - Hướng Trí tuệ Nhân tạo",
+    "rules": []
+  },
+  "CO3103": {
+    "credits": 1,
+    "groups": [
+      "E.1"
+    ],
+    "mandatory_term": null,
+    "name": "Đồ án Tổng hợp - hướng Công nghệ Phần mềm",
+    "rules": []
+  },
+  "CO3105": {
+    "credits": 1,
+    "groups": [
+      "E.1"
+    ],
+    "mandatory_term": null,
+    "name": "Đồ án Tổng hợp - Hướng Hệ thống Thông tin",
+    "rules": []
+  },
+  "CO3107": {
+    "credits": 1,
+    "groups": [
+      "E.2"
+    ],
+    "mandatory_term": null,
+    "name": "Thực tập Đồ án môn học Đa ngành - Hướng Trí tuệ Nhân tạo",
+    "rules": []
+  },
+  "CO3109": {
+    "credits": 1,
+    "groups": [
+      "E.2"
+    ],
+    "mandatory_term": null,
+    "name": "Thực tập Đồ án môn học Đa ngành - Hướng công Nghệ phần mềm",
+    "rules": []
+  },
+  "CO3111": {
+    "credits": 1,
+    "groups": [
+      "E.2"
+    ],
+    "mandatory_term": null,
+    "name": "Thực tập Đồ án môn học Đa ngành - hướng Hệ thống Thông tin",
+    "rules": []
+  },
+  "CO3115": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Phân tích và Thiết kế Hệ thống",
+    "rules": []
+  },
+  "CO3117": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.4",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Học máy",
+    "rules": []
+  },
+  "CO3119": {
+    "credits": 1,
+    "groups": [
+      "E.1"
+    ],
+    "mandatory_term": null,
+    "name": "Đồ án Mạng máy tính",
+    "rules": []
+  },
+  "CO3127": {
+    "credits": 1,
+    "groups": [
+      "E.1"
+    ],
+    "mandatory_term": null,
+    "name": "Đồ án tổng hợp - hướng kỹ thuật dữ liệu",
+    "rules": []
+  },
+  "CO3129": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Bảo mật Phần mềm",
+    "rules": []
+  },
+  "CO3131": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Công nghệ Phần mềm thế hệ mới",
+    "rules": []
+  },
+  "CO3133": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Học sâu và Ứng dụng",
+    "rules": [
+      {
+        "code": "CO3061",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO3135": {
+    "credits": 3,
+    "groups": [
+      "F.2",
+      "F.3",
+      "F.5"
+    ],
+    "mandatory_term": null,
+    "name": "Lập trình cho Trí tuệ nhân tạo và Khoa học dữ liệu",
+    "rules": [
+      {
+        "code": "CO1027",
+        "kind": "prerequisite"
+      },
+      {
+        "code": "CO2003",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "CO3137": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Dữ liệu lớn",
+    "rules": [
+      {
+        "code": "CO2017",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO3139": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Chuyển đổi số",
+    "rules": []
+  },
+  "CO3151": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Quản trị mạng",
+    "rules": []
+  },
+  "CO3153": {
+    "credits": 3,
+    "groups": [
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Đánh giá an toàn mạng máy tính",
+    "rules": []
+  },
+  "CO3335": {
+    "credits": 2,
+    "groups": [
+      "H"
+    ],
+    "mandatory_term": 6,
+    "name": "Thực tập Ngoài trường",
+    "rules": []
+  },
+  "CO4029": {
+    "credits": 2,
+    "groups": [
+      "H"
+    ],
+    "mandatory_term": 7,
+    "name": "Đồ án Chuyên ngành",
+    "rules": [
+      {
+        "code": "CO3335",
+        "kind": "unresolved"
+      }
+    ]
+  },
+  "CO4031": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Kho dữ Liệu và Hệ hỗ trợ Quyết định",
+    "rules": [
+      {
+        "code": "CO2013",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO4033": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Phân tích Dữ liệu lớn và Trí tuệ Kinh doanh",
+    "rules": []
+  },
+  "CO4035": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Hệ hoạch Định tài Nguyên tổ chức",
+    "rules": [
+      {
+        "code": "CO2013",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "CO4037": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3"
+    ],
+    "mandatory_term": null,
+    "name": "Hệ thống thông tin quản lý",
+    "rules": []
+  },
+  "CO4039": {
+    "credits": 3,
+    "groups": [
+      "F.1",
+      "F.3",
+      "F.4"
+    ],
+    "mandatory_term": null,
+    "name": "Bảo mật sinh trắc",
+    "rules": []
+  },
+  "CO4337": {
+    "credits": 4,
+    "groups": [
+      "H"
+    ],
+    "mandatory_term": 8,
+    "name": "Đồ án Tốt nghiệp (Khoa học Máy tính)",
+    "rules": [
+      {
+        "code": "CO3335",
+        "kind": "prerequisite"
+      },
+      {
+        "code": "CO4029",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "ENG_GC": {
+    "credits": 0,
+    "groups": [
+      "K"
+    ],
+    "mandatory_term": null,
+    "name": "Điều kiện tiếng Anh tốt nghiệp",
+    "rules": []
+  },
+  "IM1013": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Kinh tế học Đại cương",
+    "rules": []
+  },
+  "IM1023": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Quản lý Sản xuất cho Kỹ sư",
+    "rules": []
+  },
+  "IM1025": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Quản lý Dự án cho Kỹ sư",
+    "rules": []
+  },
+  "IM1027": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Kinh tế Kỹ thuật",
+    "rules": []
+  },
+  "IM1031": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Khởi nghiệp và đổi mới sáng tạo",
+    "rules": []
+  },
+  "IM3001": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Quản trị Kinh doanh cho Kỹ sư",
+    "rules": []
+  },
+  "LA1003": {
+    "credits": 2,
+    "groups": [
+      "B.3"
+    ],
+    "mandatory_term": 1,
+    "name": "Anh văn 1",
+    "rules": []
+  },
+  "LA1005": {
+    "credits": 2,
+    "groups": [
+      "B.3"
+    ],
+    "mandatory_term": 2,
+    "name": "Anh văn 2",
+    "rules": [
+      {
+        "code": "LA1003",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "LA1007": {
+    "credits": 2,
+    "groups": [
+      "B.3"
+    ],
+    "mandatory_term": 3,
+    "name": "Anh văn 3",
+    "rules": [
+      {
+        "code": "LA1005",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "LA1009": {
+    "credits": 2,
+    "groups": [
+      "B.3"
+    ],
+    "mandatory_term": 4,
+    "name": "Anh văn 4",
+    "rules": [
+      {
+        "code": "LA1007",
+        "kind": "prerequisite"
+      }
+    ]
+  },
+  "ME1019": {
+    "credits": 3,
+    "groups": [
+      "B.2.3"
+    ],
+    "mandatory_term": null,
+    "name": "Quản lý năng suất và chất lượng",
+    "rules": []
+  },
+  "MI1003": {
+    "credits": 0,
+    "groups": [
+      "I"
+    ],
+    "mandatory_term": 2,
+    "name": "Giáo dục Quốc phòng",
+    "rules": []
+  },
+  "MT1003": {
+    "credits": 4,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 1,
+    "name": "Giải tích 1",
+    "rules": []
+  },
+  "MT1005": {
+    "credits": 4,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 2,
+    "name": "Giải tích 2",
+    "rules": [
+      {
+        "code": "MT1003",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "MT1007": {
+    "credits": 3,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 2,
+    "name": "Đại số Tuyến tính",
+    "rules": []
+  },
+  "MT2013": {
+    "credits": 4,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 4,
+    "name": "Xác suất và Thống kê",
+    "rules": [
+      {
+        "code": "MT1007",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "PE1009": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng đá (Học phần 1)",
+    "rules": []
+  },
+  "PE1011": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng chuyền (Học phần 1)",
+    "rules": []
+  },
+  "PE1013": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng bàn (Học phần 1)",
+    "rules": []
+  },
+  "PE1015": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng rổ (Học phần 1)",
+    "rules": []
+  },
+  "PE1017": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Cầu lông (Học phần 1)",
+    "rules": []
+  },
+  "PE1019": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Bơi (học Phần 1)",
+    "rules": []
+  },
+  "PE1021": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Aerobic (học Phần 1)",
+    "rules": []
+  },
+  "PE1025": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Điền kinh (Học phần 1)",
+    "rules": []
+  },
+  "PE1027": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Quần vợt (Học phần 1)",
+    "rules": []
+  },
+  "PE1033": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng đá (Học phần 2)",
+    "rules": []
+  },
+  "PE1035": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng chuyền (Học phần 2)",
+    "rules": []
+  },
+  "PE1037": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng bàn (Học phần 2)",
+    "rules": []
+  },
+  "PE1039": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Bóng rổ (Học phần 2)",
+    "rules": []
+  },
+  "PE1041": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Cầu lông (Học phần 2)",
+    "rules": []
+  },
+  "PE1043": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Bơi (học Phần 2)",
+    "rules": []
+  },
+  "PE1045": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Aerobic (học Phần 2)",
+    "rules": []
+  },
+  "PE1049": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Điền kinh (học phần 2)",
+    "rules": []
+  },
+  "PE1051": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Quần vợt (Học phần 2)",
+    "rules": []
+  },
+  "PE1053": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Cờ vua (Học phần 1)",
+    "rules": []
+  },
+  "PE1055": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Cờ vua (học phần 2)",
+    "rules": []
+  },
+  "PE1057": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Bowling (học phần 1)",
+    "rules": []
+  },
+  "PE1059": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Bowling (học phần 2)",
+    "rules": []
+  },
+  "PE1061": {
+    "credits": 0,
+    "groups": [
+      "J.1"
+    ],
+    "mandatory_term": null,
+    "name": "Pickleball (học phần 1)",
+    "rules": []
+  },
+  "PE1063": {
+    "credits": 0,
+    "groups": [
+      "J.2"
+    ],
+    "mandatory_term": null,
+    "name": "Pickleball (học phần 2)",
+    "rules": []
+  },
+  "PH1003": {
+    "credits": 4,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 1,
+    "name": "Vật lý 1",
+    "rules": []
+  },
+  "PH1007": {
+    "credits": 1,
+    "groups": [
+      "A"
+    ],
+    "mandatory_term": 2,
+    "name": "Thí nghiệm Vật lý",
+    "rules": []
+  },
+  "SA4001": {
+    "credits": 0,
+    "groups": [
+      "K"
+    ],
+    "mandatory_term": null,
+    "name": "Hoạt động sinh viên",
+    "rules": []
+  },
+  "SP1007": {
+    "credits": 2,
+    "groups": [
+      "B.1"
+    ],
+    "mandatory_term": 8,
+    "name": "Pháp luật Việt Nam Đại cương",
+    "rules": []
+  },
+  "SP1031": {
+    "credits": 3,
+    "groups": [
+      "B.1"
+    ],
+    "mandatory_term": 3,
+    "name": "Triết học Mác - Lênin",
+    "rules": []
+  },
+  "SP1033": {
+    "credits": 2,
+    "groups": [
+      "B.1"
+    ],
+    "mandatory_term": 4,
+    "name": "Kinh tế Chính trị Mác - Lênin",
+    "rules": [
+      {
+        "code": "SP1031",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "SP1035": {
+    "credits": 2,
+    "groups": [
+      "B.1"
+    ],
+    "mandatory_term": 5,
+    "name": "Chủ nghĩa Xã hội Khoa học",
+    "rules": [
+      {
+        "code": "SP1033",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "SP1037": {
+    "credits": 2,
+    "groups": [
+      "B.1"
+    ],
+    "mandatory_term": 7,
+    "name": "Tư tưởng Hồ Chí Minh",
+    "rules": [
+      {
+        "code": "SP1039",
+        "kind": "recommended"
+      }
+    ]
+  },
+  "SP1039": {
+    "credits": 2,
+    "groups": [
+      "B.1"
+    ],
+    "mandatory_term": 6,
+    "name": "Lịch sử Đảng Cộng sản Việt Nam",
+    "rules": [
+      {
+        "code": "SP1035",
+        "kind": "recommended"
+      }
+    ]
+  }
+}

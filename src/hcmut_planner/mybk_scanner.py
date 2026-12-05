@@ -467,12 +467,19 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
                 continue
             code_idx = -1
             code = ""
-            for idx, cell in enumerate(row[:3]):
+            for idx, cell in enumerate(row[:4]):
                 m = _COURSE_CODE_RE.fullmatch(cell.strip().upper())
                 if m:
                     code_idx = idx
                     code = m.group(1)
                     break
+            if code_idx < 0:
+                for idx, cell in enumerate(row[:4]):
+                    m = _COURSE_CODE_RE.search(cell.strip().upper())
+                    if m:
+                        code_idx = idx
+                        code = m.group(1)
+                        break
             if code_idx < 0:
                 continue
             name = row[code_idx + 1].strip() if code_idx + 1 < len(row) else code
@@ -498,8 +505,12 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
                     "F",
                     "MT",
                     "DT",
+                    "KD",
+                    "KĐ",
                     "RT",
                     "CH",
+                    "CT",
+                    "V",
                     "VT",
                 }:
                     if letter_raw is None:
@@ -525,11 +536,21 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
                 if tail[1] not in {"", "--", "-"}:
                     letter_raw = tail[1].upper()
 
-            courses[code] = WorkspaceCourse(
-                code=code,
-                name=name or code,
-                credits=credits_val,
-            )
+            prev = courses.get(code)
+            if prev is not None:
+                merged_name = prev.name if len(prev.name) >= len(name or "") else (name or code)
+                merged_credits = credits_val if credits_val > 0 else prev.credits
+                courses[code] = WorkspaceCourse(
+                    code=code,
+                    name=merged_name or code,
+                    credits=merged_credits,
+                )
+            else:
+                courses[code] = WorkspaceCourse(
+                    code=code,
+                    name=name or code,
+                    credits=credits_val,
+                )
             if score_raw is not None or letter_raw is not None:
                 try:
                     lt_n, sc_n = normalize_mybk_grade(letter_raw, score_raw)
@@ -549,7 +570,7 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
 
 
 def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
-    """Extract active-term courses, active term code, and primary class prefix from MyBK TKB."""
+    """Extract active-term courses, credits, active term code, and primary prefix from MyBK TKB."""
     active_term = ""
     m_cur = re.search(r"(20\d{2}[123])\s*-[^\n]*\(Hiện hành\)", page_text, re.IGNORECASE)
     if m_cur:
@@ -560,18 +581,59 @@ def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict
             active_term = m_term.group(1)
 
     active_codes: list[str] = []
+    active_courses: dict[str, tuple[str, int]] = {}
     prefixes: list[str] = []
     seen: set[str] = set()
     for table in tables:
+        tc_col: int | None = None
+        if table:
+            for col_i, hdr in enumerate(table[0]):
+                h_low = hdr.strip().lower()
+                if h_low in {
+                    "tc",
+                    "số tc",
+                    "so tc",
+                    "tín chỉ",
+                    "tin chi",
+                    "số tín chỉ",
+                    "so tin chi",
+                } or ("tín chỉ" in h_low or "tin chi" in h_low or "số tc" in h_low):
+                    tc_col = col_i
+                    break
         for row in table:
-            row_joined = " ".join(row)
-            m_code = _COURSE_CODE_RE.search(row_joined.upper())
-            if not m_code:
+            code_idx = -1
+            code = ""
+            for idx, cell in enumerate(row):
+                m_code = _COURSE_CODE_RE.search(cell.upper())
+                if m_code:
+                    code_idx = idx
+                    code = m_code.group(1)
+                    break
+            if not code:
                 continue
-            code = m_code.group(1)
             if code not in seen:
                 seen.add(code)
                 active_codes.append(code)
+            name = (
+                row[code_idx + 1].strip()
+                if code_idx + 1 < len(row) and not row[code_idx + 1].strip().isdigit()
+                else code
+            )
+            tc_val = 0
+            if tc_col is not None and tc_col < len(row):
+                raw_tc = row[tc_col].strip()
+                if re.fullmatch(r"\d+(?:\.0+)?", raw_tc):
+                    parsed_tc = int(float(raw_tc))
+                    if 0 <= parsed_tc <= 12:
+                        tc_val = parsed_tc
+            elif code_idx + 2 < len(row):
+                cand = row[code_idx + 2].strip()
+                if cand.isdigit() and 0 <= int(cand) <= 10:
+                    tc_val = int(cand)
+            prev_pair = active_courses.get(code)
+            if prev_pair is None or (prev_pair[1] == 0 and tc_val > 0):
+                active_courses[code] = (name or code, tc_val)
+
             for cell in row:
                 m_grp = re.fullmatch(
                     r"([A-Z]{1,2})\d{2}(?:_[A-Z]{1,2}\d{2})?", cell.strip().upper()
@@ -583,6 +645,7 @@ def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict
     return {
         "active_term": active_term,
         "active": active_codes,
+        "active_courses": active_courses,
         "detected_prefix": detected_prefix,
     }
 
@@ -615,14 +678,59 @@ def _ajax_post(page: Page, action: str, data: dict[str, str]) -> str:
     )
 
 
-def _extract_visible_tables(page: Page) -> list[list[list[str]]]:
+def _extract_all_tables(page: Page) -> list[list[list[str]]]:
+    """Extract all HTML table cells using textContent so inactive/hidden tabs are preserved."""
     return list(
         page.evaluate(
             """() => Array.from(document.querySelectorAll('table')).map(
-                t => Array.from(t.rows, r => Array.from(r.cells, c => (c.innerText || '').trim()))
+                t => Array.from(t.rows, r => Array.from(
+                    r.cells,
+                    c => (c.textContent || '').replace(/\\s+/g, ' ').trim()
+                ))
             )"""
         )
     )
+
+
+def _wait_for_course_code_in_dom(page: Page, timeout_ms: int = 15000) -> bool:
+    """Wait until MyBK Angular SPA finishes rendering at least one HCMUT course code."""
+    try:
+        page.wait_for_function(
+            """() => {
+                const cells = document.querySelectorAll('table td, table th');
+                for (const el of cells) {
+                    if (/\\b[A-Z]{2}\\d{4}\\b/.test(el.textContent || '')) return true;
+                }
+                return /\\b[A-Z]{2}\\d{4}\\b/.test(document.body?.innerText || '');
+            }""",
+            timeout=timeout_ms,
+        )
+        return True
+    except PlaywrightError:
+        return False
+
+
+def _expand_sparse_search_prefixes(
+    wanted_codes: set[str],
+    registered_d1: dict[str, str],
+    active_set: set[str],
+) -> list[str]:
+    """Build resilient 4-char DKMH search prefixes when CTĐT returns few or zero courses."""
+    prefixes: set[str] = {c[:4] for c in wanted_codes if len(c) >= 4}
+    faculties: set[str] = set()
+    for code in wanted_codes | set(registered_d1) | active_set:
+        if len(code) >= 2 and code[:2].isalpha():
+            fac = code[:2].upper()
+            if fac not in {"LA", "PE", "MI", "SA", "SK"}:
+                faculties.add(fac)
+    if not faculties:
+        faculties.add("CO")
+    for fac in sorted(faculties):
+        prefixes.update({f"{fac}10", f"{fac}20", f"{fac}30"})
+        if fac == "CO":
+            prefixes.add("CO31")
+    prefixes.update({"SP10", "IM10", "MT10", "MT20", "LA20"})
+    return sorted(prefixes)
 
 
 _LOW_MEM_CHROMIUM_ARGS: tuple[str, ...] = (
@@ -763,38 +871,42 @@ def scan_mybk_readonly(
                             cas_link.click()
                             page.wait_for_load_state("networkidle", timeout=30000)
                             page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
-                    try:
-                        page.wait_for_selector("table td", timeout=15000)
-                    except PlaywrightError:
-                        page.wait_for_timeout(2000)
+                    _wait_for_course_code_in_dom(page, timeout_ms=18000)
+                    page.wait_for_timeout(500)
+                    ctdt_text_parts = [page.locator("body").inner_text()]
+                    ctdt_tables = _extract_all_tables(page)
                     tab2 = page.locator("a[href='#tab_2']").first
                     if tab2.count():
                         tab2.click()
-                        page.wait_for_timeout(600)
-                        tab1 = page.locator("a[href='#tab_1']").first
-                        if tab1.count():
-                            tab1.click()
-                            page.wait_for_timeout(400)
-                    ctdt_text = page.locator("body").inner_text()
-                    ctdt_tables = _extract_visible_tables(page)
-                    ctdt_data = parse_mybk_ctdt_tables(ctdt_text, ctdt_tables)
+                        try:
+                            page.wait_for_load_state("networkidle", timeout=4000)
+                        except PlaywrightError:
+                            pass
+                        _wait_for_course_code_in_dom(page, timeout_ms=6000)
+                        page.wait_for_timeout(500)
+                        ctdt_text_parts.append(page.locator("body").inner_text())
+                        ctdt_tables.extend(_extract_all_tables(page))
+                    ctdt_data = parse_mybk_ctdt_tables("\n".join(ctdt_text_parts), ctdt_tables)
                 except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
                     logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
 
                 # Stage 3: Scan TKB (active semester & prefix detection)
                 _emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại...")
-                tkb_data: dict[str, Any] = {"active_term": "", "active": [], "detected_prefix": "A"}
+                tkb_data: dict[str, Any] = {
+                    "active_term": "",
+                    "active": [],
+                    "active_courses": {},
+                    "detected_prefix": "A",
+                }
                 try:
                     page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
                     if "/app/login" in page.url:
                         page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=30000)
                         page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
-                    try:
-                        page.wait_for_selector("table td", timeout=15000)
-                    except PlaywrightError:
-                        page.wait_for_timeout(1800)
+                    _wait_for_course_code_in_dom(page, timeout_ms=15000)
+                    page.wait_for_timeout(500)
                     tkb_text = page.locator("body").inner_text()
-                    tkb_tables = _extract_visible_tables(page)
+                    tkb_tables = _extract_all_tables(page)
                     tkb_data = parse_mybk_tkb_tables(tkb_text, tkb_tables)
                 except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
                     logger.warning("Skipping TKB SPA parse after read error: %s", exc)
@@ -872,13 +984,25 @@ def scan_mybk_readonly(
                 ketqua_html = _ajax_post(page, "getKetQuaDangKy.action", {})
                 registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
 
-                # Merge scraped CTĐT with optional 2024 KHMT enrichment (decide BEFORE loop!)
+                # Merge scraped CTĐT + TKB active course credits + optional 2024 KHMT enrichment
                 courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
+                for act_code, (act_name, act_tc) in tkb_data.get("active_courses", {}).items():
+                    if act_code not in courses_map:
+                        courses_map[act_code] = WorkspaceCourse(
+                            code=act_code, name=act_name or act_code, credits=act_tc
+                        )
+                    elif courses_map[act_code].credits == 0 and act_tc > 0:
+                        prev_c = courses_map[act_code]
+                        courses_map[act_code] = prev_c.model_copy(update={"credits": act_tc})
+
+                prog_low = (ctdt_data.get("program_name") or "").lower()
+                all_seen_codes = set(courses_map) | set(registered_d1) | set(tkb_data["active"])
+                cs_major_codes = sum(
+                    1 for c in all_seen_codes if re.fullmatch(r"CO[23]\d{3}", c.upper())
+                )
                 is_cs_student = (
-                    not courses_map
-                    or any(c.startswith("CO") for c in courses_map)
-                    or any(c.startswith("CO") for c in registered_d1)
-                    or any(c.startswith("CO") for c in tkb_data["active"])
+                    any(k in prog_low for k in ("khoa học máy tính", "khmt", "7480101", "_mt_"))
+                    or cs_major_codes >= 2
                 )
                 for code, meta in enrichment.items():
                     if code in courses_map:
@@ -951,7 +1075,13 @@ def scan_mybk_readonly(
                         continue
                     wanted_codes.add(code)
 
-                search_prefixes = sorted({c[:4] for c in wanted_codes if len(c) >= 4})
+                is_sparse_ctdt = len(wanted_codes) <= len(registered_d1) + 5
+                if is_sparse_ctdt:
+                    search_prefixes = _expand_sparse_search_prefixes(
+                        wanted_codes, registered_d1, active_set
+                    )
+                else:
+                    search_prefixes = sorted({c[:4] for c in wanted_codes if len(c) >= 4})
                 if not search_prefixes:
                     search_prefixes = ["CO20", "CO30", "CO31", "SP10", "IM10", "MT10", "LA20"]
 
@@ -991,7 +1121,28 @@ def scan_mybk_readonly(
                             found_ids[code] = (mh_id, name_c, tc_c)
                     time.sleep(0.15)
 
-                to_fetch = sorted(c for c in found_ids if c in wanted_codes or c in registered_d1)
+                if is_sparse_ctdt:
+                    extra_open = [
+                        c
+                        for c in sorted(found_ids)
+                        if c not in wanted_codes
+                        and c not in registered_d1
+                        and c not in active_set
+                        and c not in grades_map
+                        and not (
+                            re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80
+                        )
+                    ]
+                    to_fetch = sorted(
+                        {
+                            *(c for c in found_ids if c in wanted_codes or c in registered_d1),
+                            *extra_open[:45],
+                        }
+                    )
+                else:
+                    to_fetch = sorted(
+                        c for c in found_ids if c in wanted_codes or c in registered_d1
+                    )
                 all_sections: list[WorkspaceSection] = []
                 total_fetch = max(1, len(to_fetch))
                 for idx_f, code in enumerate(to_fetch, 1):
@@ -1016,7 +1167,12 @@ def scan_mybk_readonly(
                     (
                         f"Đã xác minh chỉ đọc 100%: {prog.allowed_requests} yêu cầu .action cho phép, "
                         f"{prog.blocked_requests} yêu cầu ngoài danh mục bị chặn."
-                    )
+                    ),
+                    (
+                        f"Nguồn quét: CTĐT {len(ctdt_data['courses'])} môn ({len(grades_map)} điểm) · "
+                        f"TKB {len(active_set)} môn đang học · "
+                        f"ĐKMH {len(to_fetch)} môn ({len(all_sections)} nhóm lớp)."
+                    ),
                 ]
                 if prog.blocked_urls:
                     audit_notes.append(f"URL bị chặn: {', '.join(prog.blocked_urls[:6])}")
