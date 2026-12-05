@@ -1073,3 +1073,117 @@ def test_timetable_slots_expose_parsed_start_week():
     assert start_weeks == [1, 11]
     lab_item = next(it for it in all_items if it["start_week"] == 11)
     assert lab_item["week_list"] == [11, 13, 15, 17]
+
+
+def test_failed_zero_credit_course_prioritized_after_mandatory():
+    ws_base = _sample_hk262_workspace()
+
+    # Case 1: Failed 0-credit courses (LA1053 graded F, MI1003 graded KD) MUST be prioritized
+    # as required re-registrations (Tier 1, is_failed_retake=True), even in new_only + max_retakes=0
+    ws_fail = ws_base.model_copy(
+        update={
+            "courses": (
+                *ws_base.courses,
+                WorkspaceCourse(code="LA1053", name="Tiếng Nhật 2", credits=0, groups=()),
+                WorkspaceCourse(
+                    code="MI1003", name="Giáo dục Quốc phòng", credits=0, groups=("I",)
+                ),
+            ),
+            "sections": (
+                *ws_base.sections,
+                WorkspaceSection(
+                    code="LA1053",
+                    group="A01",
+                    registered=10,
+                    capacity=30,
+                    slots=(WorkspaceSlot(day=2, start=5, end=6, room="B9-203", campus="CS1"),),
+                ),
+                WorkspaceSection(
+                    code="MI1003",
+                    group="A01",
+                    registered=10,
+                    capacity=60,
+                    slots=(WorkspaceSlot(day=6, start=2, end=3, room="A4-101", campus="CS1"),),
+                ),
+            ),
+            "grades": (
+                *ws_base.grades,
+                Grade(code="LA1053", letter="F", score=2.5, attempted=True),
+                Grade(code="MI1003", letter="KD", score=None, attempted=True),
+            ),
+        }
+    )
+    res_fail = solve_interactive(
+        ws_fail,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=(),
+            max_workload=3,
+            tier2_mode="new_only",
+            max_retakes=0,
+        ),
+    )
+    top1_by_code = {c["code"]: c for c in res_fail["clusters"][0]["added_courses"]}
+    assert "LA1053" in top1_by_code and "MI1003" in top1_by_code
+    assert top1_by_code["LA1053"]["tier"] == 1
+    assert top1_by_code["LA1053"]["is_failed_retake"] is True
+    assert top1_by_code["LA1053"]["is_retake"] is False
+
+    # Case 2: When a failed 0-credit course (LA1053 F) conflicts at the exact same slot with a
+    # credit-bearing Tier-1 mandatory course (SP1035 2 TC), the credit-bearing mandatory wins!
+    ws_clash = ws_base.model_copy(
+        update={
+            "courses": (
+                *ws_base.courses,
+                WorkspaceCourse(
+                    code="SP1035",
+                    name="Chủ nghĩa Xã hội Khoa học",
+                    credits=2,
+                    groups=("B.1",),
+                    mandatory_term=4,
+                ),
+                WorkspaceCourse(code="LA1053", name="Tiếng Nhật 2", credits=0, groups=()),
+            ),
+            "sections": (
+                *ws_base.sections,
+                WorkspaceSection(
+                    code="SP1035",
+                    group="A01",
+                    registered=10,
+                    capacity=80,
+                    slots=(WorkspaceSlot(day=2, start=5, end=6, room="C6-402", campus="CS1"),),
+                ),
+                WorkspaceSection(
+                    code="LA1053",
+                    group="A01",
+                    registered=10,
+                    capacity=30,
+                    slots=(WorkspaceSlot(day=2, start=5, end=6, room="B9-203", campus="CS1"),),
+                ),
+            ),
+            "grades": (
+                *ws_base.grades,
+                Grade(code="LA1053", letter="F", score=2.5, attempted=True),
+            ),
+        }
+    )
+    res_clash = solve_interactive(
+        ws_clash,
+        InteractiveFilter(min_credits=13, max_credits=16, allowed_prefixes=(), max_workload=3),
+    )
+    clash_codes = {c["code"] for c in res_clash["clusters"][0]["added_courses"]}
+    assert "SP1035" in clash_codes and "LA1053" not in clash_codes
+
+    # Case 3: CLI audit engine keeps failed 0-credit courses eligible to retake
+    snap = Snapshot(
+        schema_version=1,
+        term="HK262",
+        active=(),
+        blocks={},
+        sections=(),
+        courses=(Course(code="LA1053", name="Tiếng Nhật 2", credits=0),),
+        grades=(Grade(code="LA1053", letter="F", score=2.5, attempted=True),),
+    )
+    aud = audit_snapshot(snap, Profile(offering_term="HK262", grade_improvement=False))
+    assert "LA1053" in {c.course.code for c in aud.candidates}

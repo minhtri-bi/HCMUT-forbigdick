@@ -403,6 +403,7 @@ class CourseAssessment:
     is_political_skip: bool
     specialty_groups: tuple[str, ...]
     focus_tags: tuple[str, ...]
+    is_failed_retake: bool = False
 
 
 _WORKLOAD_LABELS = {
@@ -469,6 +470,7 @@ def assess_course(
     mandatory_term: int | None = None,
     target_semester: int = 4,
     has_lab_subgroup: bool = False,
+    is_failed_retake: bool = False,
 ) -> CourseAssessment:
     """Assess course tier (1=Mandatory, 2=Elective/Retake), transparent rubric workload, and tags."""
     upper = code.upper()
@@ -485,12 +487,19 @@ def assess_course(
     unmet_kn_spec = bool(unmet_kn_codes) and (bool(spec_groups) or upper.startswith(("CO3", "CO4")))
     concurrent_kn = bool(unmet_kn_codes) and all(c in active_or_d1_codes for c in unmet_kn_codes)
 
-    # 1. Unified 2-Tier Classification (Tier 1 = Mandatory; Tier 2 = Elective & Retake on SAME tier)
-    effective_retake = is_retake and is_retake_eligible_course(upper, name, credits, groups)
-    is_mandatory_group = any(g in {"A", "B.1", "C", "D"} for g in groups) and not spec_groups
+    # 1. Unified 2-Tier Classification (Tier 1 = Mandatory / Failed; Tier 2 = Elective & GPA Retake)
+    effective_retake = (
+        is_retake
+        and not is_failed_retake
+        and is_retake_eligible_course(upper, name, credits, groups)
+    )
+    is_mandatory_group = any(g in {"A", "B.1", "C", "D", "I"} for g in groups) and not spec_groups
     is_due_mandatory = mandatory_term is not None and mandatory_term <= target_semester
-    if effective_retake:
-        tier: Literal[1, 2] = 2
+    if is_failed_retake:
+        tier: Literal[1, 2] = 1
+        tier_label = "Tầng 1 · Học lại (chưa qua)"
+    elif effective_retake:
+        tier = 2
         tier_label = "Tầng 2 · Cải thiện"
     elif is_due_mandatory or is_mandatory_group:
         tier = 1
@@ -575,7 +584,9 @@ def assess_course(
     # Focus tags & plain-Vietnamese summary reason
     if upper in _CURATED_COURSE_META:
         _legacy_w, tags, reason = _CURATED_COURSE_META[upper]
-        if effective_retake:
+        if is_failed_retake:
+            reason = "Chưa qua môn — cần đăng ký học lại để đủ điều kiện tốt nghiệp"
+        elif effective_retake:
             reason = (
                 f"Học cải thiện ({credits}TC) — đã học rồi nên nhẹ đầu hơn môn mới & kéo GPA tốt"
             )
@@ -604,7 +615,9 @@ def assess_course(
             if "F.3" in spec_groups:
                 tags_list.append("cs")
 
-        if effective_retake:
+        if is_failed_retake:
+            reason = "Chưa qua môn — cần đăng ký học lại để đủ điều kiện tốt nghiệp"
+        elif effective_retake:
             tags_list.append("retake")
             reason = f"Học cải thiện ({credits}TC) — đã quen cấu trúc môn, tăng GPA"
         elif upper.startswith(("SP", "IM")) or is_management_b23(upper, groups):
@@ -635,6 +648,7 @@ def assess_course(
         is_political_skip=pol_skip,
         specialty_groups=spec_groups,
         focus_tags=tags,
+        is_failed_retake=is_failed_retake,
     )
 
 

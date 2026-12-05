@@ -57,6 +57,7 @@ _PHYSICAL_CAMPUSES = {"CS1", "CS2"}
 _PASS_LETTERS = {"A+", "A", "B+", "B"}
 _EXEMPT_LETTERS = {"MT", "DT"}
 _IMPROVABLE_LETTERS = {"C+", "C", "D+", "D"}
+_FAIL_LETTERS = {"F", "KD", "KĐ", "RT", "CT", "V", "VT"}
 _IMPROVE_WEIGHT = {"D": 40, "D+": 32, "C": 24, "C+": 14}
 _RETAKE_THRESHOLDS: dict[str, set[str]] = {
     "C+": {"C+", "C", "D+", "D"},
@@ -268,7 +269,7 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
             if lt in allowed_letters:
                 return "improvable", _IMPROVE_WEIGHT[lt]
             return "passed", 0
-        if lt == "F":
+        if lt in _FAIL_LETTERS:
             return "failed", 0
         return "ungraded", 0
     if grade.score is None:
@@ -531,6 +532,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     earned_codes: set[str] = set()
     improvable: dict[str, tuple[Grade, int]] = {}
     non_gpa_passed: set[str] = set()
+    failed_codes: set[str] = set()
     computed_earned = 0
     for code, grade in grades_by_code.items():
         kind, bonus = _grade_kind(grade, flt.retake_min_grade)
@@ -550,6 +552,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 improvable[code] = (grade, bonus)
             else:
                 non_gpa_passed.add(code)
+        elif kind == "failed":
+            failed_codes.add(code)
 
     computed_active = sum(
         courses_by_code[c].credits
@@ -707,6 +711,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             mandatory_term=course.mandatory_term,
             target_semester=workspace.target_semester,
             has_lab_subgroup=any("_" in s.group for s in raw_secs_for_lab),
+            is_failed_retake=(code in failed_codes),
         )
         assessments[code] = assessment
 
@@ -928,18 +933,24 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 model.add(sum(retake_vars) <= flt.max_retakes)
 
         # Unified 2-Tier Objective:
-        # Tier 1 (Mandatory due/core) > Tier 2 (Elective new & Retake on the SAME tier, flexible mode).
+        # Tier 1 Mandatory (credits > 0) > Unpassed/Failed 0-credit courses > Tier 2 (Elective & Retake).
         course_scores: list[cp_model.LinearExprT] = []
         for code in eligible_new_codes:
             c_obj = courses_by_code[code]
             a = assessments[code]
-            if c_obj.credits == 0 and a.tier == 2 and code not in pinned_set:
-                # Avoid auto-stuffing 0-credit optional courses for free points (or duplicate
-                # enumeration clusters); only uncompleted PE graduation parts remain auto-eligible.
-                if pe_part(code, c_obj.name, c_obj.groups) is not None:
-                    course_scores.append(45 * take_var[code])
-                else:
+            if c_obj.credits == 0:
+                if code in failed_codes or a.tier == 1:
+                    # Failed or mandatory 0-credit course (e.g. failed LA/PE or unpassed MI1003):
+                    # prioritize right behind credit-bearing Tier-1 mandatory courses!
+                    course_scores.append(380 * take_var[code])
+                elif pe_part(code, c_obj.name, c_obj.groups) is not None:
+                    # Uncompleted PE graduation part (already capped <= 1 per part)
+                    course_scores.append(220 * take_var[code])
+                elif code not in pinned_set:
+                    # Unfailed 0-credit optional course: selectable via Pin, never auto-stuffed
                     model.add(take_var[code] == 0)
+                else:
+                    course_scores.append(90 * take_var[code])
                 continue
 
             rel = focus_relevance(a, flt.focus_track)
@@ -947,7 +958,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             score += rel * 75
 
             if a.tier == 1:
-                score += 320  # Tier 1: Mandatory courses always lead Tier 2
+                score += 480  # Tier 1: Credit-bearing mandatory courses always lead (~600-720+ pts)
             else:
                 # Tier 2: Non-mandatory electives and retakes share the exact same tier!
                 score += 90
@@ -1031,6 +1042,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                     role = (
                         "d1_keep" if (sec.group == orig_grp or sec.label == orig_grp) else "d1_swap"
                     )
+                elif a.is_failed_retake:
+                    role = "focus"
                 elif a.is_retake:
                     role = "retake"
                 elif focus_relevance(a, flt.focus_track) >= 2:
@@ -1181,6 +1194,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "tier": a.tier,
                         "tier_label": a.tier_label,
                         "is_retake": a.is_retake,
+                        "is_failed_retake": a.is_failed_retake,
                         "focus_score": focus_relevance(a, flt.focus_track),
                         "specialty_groups": list(a.specialty_groups),
                         "reason": a.reason,
@@ -1284,6 +1298,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 "workload_factors": list(a.workload_factors),
                 "reason": a.reason,
                 "is_retake": a.is_retake,
+                "is_failed_retake": a.is_failed_retake,
                 "retake_grade": (
                     improvable[code][0].letter or str(improvable[code][0].score)
                     if code in improvable

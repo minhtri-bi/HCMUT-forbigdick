@@ -583,12 +583,13 @@
     listEl.innerHTML = cands
       .map((c) => {
         const isPinned = state.pinnedCodes.has(c.code);
-        const tierBadge =
-          c.tier === 1
-            ? `<span class="pill pill-amber">Bắt buộc</span>`
-            : c.is_retake
-            ? `<span class="pill pill-blue">Cải thiện</span>`
-            : `<span class="pill pill-emerald">Tự chọn</span>`;
+        const tierBadge = c.is_failed_retake
+          ? `<span class="pill pill-amber">Học lại</span>`
+          : c.tier === 1
+          ? `<span class="pill pill-amber">Bắt buộc</span>`
+          : c.is_retake
+          ? `<span class="pill pill-blue">Cải thiện</span>`
+          : `<span class="pill pill-emerald">Tự chọn</span>`;
         const factorsTip = (c.workload_factors || []).join(" · ");
         return `
           <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}`)}">
