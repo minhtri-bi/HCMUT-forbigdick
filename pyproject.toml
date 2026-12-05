@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hcmut-dkmh-planner"
+version = "0.1.0"
+description = "Read-only HCMUT course registration planner"
+requires-python = ">=3.12"
+dependencies = ["ortools>=9.10,<10", "pydantic>=2.10,<3", "typer>=0.15,<1", "rich>=13", "PyYAML>=6", "playwright>=1.50,<2", "beautifulsoup4>=4.12", "openpyxl>=3.1", "pdfplumber>=0.11,<1"]
+
+[project.scripts]
+hcmut-plan = "hcmut_planner.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-cov>=6", "ruff>=0.12", "ty>=0.0.1", "pypdf>=6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hcmut_planner = ["demo.json"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

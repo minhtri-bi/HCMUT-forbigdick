@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "term": "DEMO-ONLY",
+  "courses": [
+    {
+      "code": "DM101",
+      "name": "Toán ứng dụng",
+      "credits": 4,
+      "mandatory_term": 4
+    },
+    {
+      "code": "DM102",
+      "name": "Cấu trúc dữ liệu",
+      "credits": 4,
+      "mandatory_term": 5,
+      "rules": [
+        {
+          "kind": "prerequisite",
+          "code": "DM100"
+        }
+      ]
+    },
+    {
+      "code": "DM103",
+      "name": "Cơ sở dữ liệu",
+      "credits": 3,
+      "mandatory_term": 5
+    },
+    {
+      "code": "DM104",
+      "name": "Mạng máy tính",
+      "credits": 3,
+      "mandatory_term": 5
+    },
+    {
+      "code": "JP101",
+      "name": "Tiếng Nhật 1",
+      "credits": 2,
+      "mandatory_term": null
+    },
+    {
+      "code": "JP102",
+      "name": "Tiếng Nhật 2",
+      "credits": 2,
+      "mandatory_term": null,
+      "rules": [
+        {
+          "kind": "prerequisite",
+          "code": "JP101"
+        }
+      ]
+    },
+    {
+      "code": "DM100",
+      "name": "Nhập môn",
+      "credits": 3,
+      "mandatory_term": 1
+    },
+    {
+      "code": "EL201",
+      "name": "Tự chọn, phân tích",
+      "credits": 3,
+      "mandatory_term": null,
+      "block": "demo-electives"
+    },
+    {
+      "code": "EL202",
+      "name": "Thực hành",
+      "credits": 3,
+      "mandatory_term": null,
+      "block": "demo-electives"
+    }
+  ],
+  "grades": [
+    {
+      "code": "JP101",
+      "letter": "B"
+    },
+    {
+      "code": "EL202",
+      "letter": "C+"
+    }
+  ],
+  "active": [
+    "DM100"
+  ],
+  "blocks": {
+    "demo-electives": 6
+  },
+  "sections": [
+    {
+      "code": "DM101",
+      "group": "L01",
+      "slots": [
+        {
+          "day": 2,
+          "start": 1,
+          "end": 3,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "DM101",
+      "group": "L02",
+      "slots": [
+        {
+          "day": 2,
+          "start": 4,
+          "end": 6,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "DM102",
+      "group": "L01",
+      "slots": [
+        {
+          "day": 3,
+          "start": 1,
+          "end": 3,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        },
+        {
+          "day": 5,
+          "start": 4,
+          "end": 5,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "DM102",
+      "group": "L02",
+      "slots": [
+        {
+          "day": 4,
+          "start": 7,
+          "end": 9,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "DM103",
+      "group": "L01",
+      "slots": [
+        {
+          "day": 4,
+          "start": 2,
+          "end": 4,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "DM104",
+      "group": "L01",
+      "slots": [
+        {
+          "day": 5,
+          "start": 7,
+          "end": 9,
+          "campus": "CS2",
+          "room": "H6-304",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "JP102",
+      "group": "CC01",
+      "slots": [
+        {
+          "day": 6,
+          "start": 2,
+          "end": 4,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "EL201",
+      "group": "L01",
+      "slots": [
+        {
+          "day": 7,
+          "start": 3,
+          "end": 5,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    },
+    {
+      "code": "EL202",
+      "group": "L01",
+      "slots": [
+        {
+          "day": 6,
+          "start": 7,
+          "end": 9,
+          "campus": "CS1",
+          "room": "B1-204",
+          "weeks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "capacity": 40,
+      "registered": 20
+    }
+  ]
+}

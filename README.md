@@ -1,0 +1,70 @@
+# HCMUT course planner
+
+An offline schedule recommender, not a registration client. A plan is conditional on its input term, effective grades, offered sections and last-known seat counts. It does not reserve a seat.
+
+## Start
+
+Use Python 3.12+ and `uv`. Run in this checkout:
+
+```powershell
+uv sync --locked
+uv run --locked hcmut-plan demo --out outputs/demo
+uv run --locked hcmut-plan --help
+```
+
+The demo uses **synthetic** courses, grades and sections. Each successful run writes two Excel-compatible UTF-8 BOM CSVs per schedule. Choose a **new** output directory each time; an earlier result is never replaced. The grid preserves overlapping cells from different weeks as separate lines. Display hours follow the example timetable convention, not a verified university bell schedule; period numbers and source week labels govern the plan.
+
+## Make a real snapshot
+
+1. Download the public [2024 CS catalog](https://drive.google.com/file/d/1H5xt_kvNvykE2kRbvEzP9zqsi0Qq8Pyu/view) and [semester roadmap](https://drive.google.com/file/d/1aY6sPCFx1p7DK9IcSSZRQmmrobUI_4Oq/view). They describe the curriculum, **not** live offerings or a student's results.
+2. Extract both in the project root:
+
+   ```powershell
+   uv run hcmut-plan catalog data/inputs/2024_MT_KHMT.pdf
+   uv run hcmut-plan roadmap data/inputs/2024_MT_KHMT_roadmap.pdf
+   ```
+
+   Review `issues`, groups and page references before assembly. Select the student's actual specialty (`F.1`–`F.5`), not the union of all specialties. Physical education alternatives are opt-in (`--pe CODE`). Unlisted free electives and courses found only in DKMH (including Japanese) require a reviewed `--extra-courses` JSON array of `Course` objects: exact code, name, credits, applicable block and academic rules. Do not infer an equivalency or invent a course code. A manually mapped roadmap CSV/XLSX requires exactly `code,mandatory_term`.
+3. Obtain the **effective transcript**, **current** active codes and **target** offerings. `capture` accepts reviewed JSON arrays, UTF-8 CSVs, and identifiable HTML tables. Use only personally authorized records. Never supply cookies, passwords, hidden form fields or a HAR file.
+
+   ```powershell
+   uv run hcmut-plan capture grades data/cache/grades.json --local data/inputs/grades.csv
+   uv run hcmut-plan capture active data/cache/active.json --local data/inputs/current.csv
+   uv run hcmut-plan capture sections data/cache/sections.json --local data/inputs/target.csv
+   ```
+
+   Headers (case/accent insensitive) include `code,letter,score,attempted`; `code`; and `code,group,subgroup,day,start,end,room,campus,weeks,registered,capacity`. An export can use recognized Vietnamese headers. Unknown schemas fail rather than yielding an empty snapshot. Repeat each atomic group/subgroup for every linked meeting. Explicitly expand common lectures into each valid subgroup. Do not combine alternative groups as meetings. If only part of a paged table was captured, complete and review it before use. Missing week numbers conservatively cover all weeks. Missing room/campus is not proof of a safe commute.
+
+   Without `--local`, `capture` opens a **new temporary Edge context** and requests one source. The user completes SSO directly. The collector never clicks a registration control, never saves authentication state, and stores only typed data after confirmation. Unknown app requests (including unknown GET actions), websocket connections, and unreviewed search endpoints are denied. Redirects are not followed at transport level: allowed main-document hops re-enter the guard. Angular API data or server-side DKMH searches with unverified contracts can therefore be unavailable. Use a reviewed local export instead of relaxing the allowlist. The browser does not auto-scroll, collect unvisited pages or claim the visible table is complete. Files under `data/`, `outputs/` and `config/user_profile.yaml` are ignored by Git; gitignore is **not** encryption or a retention guarantee.
+4. After checking source coverage and term IDs, combine inputs. Replace `TARGET_TERM` and `F.3` with verified values:
+
+   ```powershell
+   uv run hcmut-plan assemble data/cache/catalog.review.json data/cache/roadmap.review.json data/cache/grades.json data/cache/active.json data/cache/sections.json TARGET_TERM --track F.3 --reviewed
+   Copy-Item config/user_profile.example.yaml config/user_profile.yaml
+   ```
+
+   Set `offering_term` to the same term; replace/remove the demo pin. Set `target_semester` separately (curriculum semester, not offering term). Unknown offerings, ambiguous effective grades and unresolved hard rules must be reviewed. Search can only find courses represented in the assembled snapshot.
+
+   ```powershell
+   uv run hcmut-plan search data/cache/snapshot.json "tieng nhat"
+   uv run hcmut-plan plan data/cache/snapshot.json config/user_profile.yaml --interactive --out outputs/target
+   ```
+
+## Audit decisions
+
+- `KN` is advisory. Strict prerequisites and prior study are distinct. Co-requisites are selection implications and may be reciprocal. The catalog uses an undocumented `SHT` for CO4029 where the roadmap says `SH`: keep the dependency unresolved, never infer eligibility.
+- Passed below B means `C+, C, D+, D`; numeric fallback means `4 <= score < 7`, not `<= 6.99`. Active studies never become new suggestions. A projected pass is flagged, not recorded as earned. An improvement consumes term credits but does not add elective credits a second time.
+- Count **empty periods** between inclusive endpoints. Week-aware mode applies to travel as well as overlap. Two noncoincident weeks need not conflict. Mixed-campus day counts are weekdays, not rides. Unknown campuses are explicitly unverified.
+- A weighted sum like `1000/300/80` does not guarantee priority. Optimize tier counts lexicographically, then preferences. A no-good cut excludes an exact option assignment, not all its supersets. Only proven ranks are labelled optimal. Fewer than K schedules is a valid result.
+- HTTP method alone does not establish read-only semantics. Discovery never means guessing or replaying an unknown API. Course catalog, transcript and section cache are separate inputs; private student data never belongs in Git.
+
+## Verification
+
+```powershell
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check src/
+uv run pytest -v --cov=hcmut_planner --cov-report=term-missing
+```
+
+PDF acceptance tests use the two exact public documents under `data/inputs/`; without them these tests skip. The browser guard test uses installed Microsoft Edge and a loopback sink, not a student account.
