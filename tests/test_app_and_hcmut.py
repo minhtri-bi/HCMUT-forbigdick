@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from hcmut_planner.assemble import build_snapshot
+from hcmut_planner.engine import audit as audit_snapshot
 from hcmut_planner.hcmut_rules import (
     WORKLOAD_RUBRIC,
     WORKLOAD_SCALE,
@@ -20,9 +21,10 @@ from hcmut_planner.hcmut_rules import (
     check_tctl_gate,
     evaluate_standing,
     is_project_course,
+    is_retake_eligible_course,
     pe_part,
 )
-from hcmut_planner.models import Grade, Rule
+from hcmut_planner.models import Course, Grade, Profile, Rule, Snapshot
 from hcmut_planner.mybk_scanner import (
     ALLOWED_DKMH_POST,
     is_request_allowed_readonly,
@@ -936,3 +938,98 @@ def test_pe_block_completion_and_zero_credit_anti_stuffing():
             1 for c in cl["added_courses"] if c["code"] in {"PE1035", "PE1039", "PE1047"}
         )
         assert pe2_count <= 1
+
+
+def test_zero_credit_courses_never_evaluated_as_retake():
+    assert not is_retake_eligible_course("PE1041", "Cầu lông (Học phần 2)", 0, ("J.2",))
+    assert not is_retake_eligible_course("LA1053", "Tiếng Nhật 2", 0, ())
+    assert not is_retake_eligible_course("MI1003", "Giáo dục Quốc phòng", 0, ("I",))
+    assert not is_retake_eligible_course("SA4001", "Hoạt động sinh viên", 0, ("K",))
+    assert is_retake_eligible_course("MT1005", "Giải tích 2", 4, ("A",))
+
+    # Even if assess_course is called with is_retake=True on a 0-credit course, it refuses retake status
+    a_zero = assess_course(
+        "LA1053",
+        "Tiếng Nhật 2",
+        0,
+        (),
+        is_retake=True,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes={"LA1053"},
+    )
+    assert a_zero.is_retake is False
+    assert a_zero.tier_label != "Tầng 2 · Cải thiện"
+
+    # Interactive solver: 0-credit courses graded C never enter retake candidates, even in retake_only mode
+    ws_base = _sample_hk262_workspace()
+    ws = ws_base.model_copy(
+        update={
+            "courses": (
+                *ws_base.courses,
+                WorkspaceCourse(code="LA1053", name="Tiếng Nhật 2", credits=0, groups=()),
+                WorkspaceCourse(
+                    code="PE1041", name="Cầu lông (Học phần 2)", credits=0, groups=("J.2",)
+                ),
+            ),
+            "sections": (
+                *ws_base.sections,
+                WorkspaceSection(
+                    code="LA1053",
+                    group="A01",
+                    registered=10,
+                    capacity=30,
+                    slots=(WorkspaceSlot(day=2, start=5, end=6, room="B9-203", campus="CS1"),),
+                ),
+                WorkspaceSection(
+                    code="PE1041",
+                    group="CC01",
+                    registered=10,
+                    capacity=40,
+                    slots=(WorkspaceSlot(day=3, start=10, end=12, room="B12-SAN1", campus="CS1"),),
+                ),
+            ),
+            "grades": (
+                *ws_base.grades,
+                Grade(code="LA1053", letter="C", score=6.1, attempted=True),
+                Grade(code="PE1041", letter="C", score=6.0, attempted=True),
+            ),
+        }
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=10,
+            max_credits=16,
+            allowed_prefixes=(),
+            max_workload=3,
+            tier2_mode="retake_only",
+        ),
+    )
+    cand_codes = {c["code"] for c in res["candidates"]}
+    assert "MT1005" in cand_codes
+    assert "LA1053" not in cand_codes and "PE1041" not in cand_codes
+    excl = {e["code"]: e["reason"] for e in res["excluded"]}
+    assert "môn 0 TC không tính GPA" in excl["LA1053"]
+    assert "môn 0 TC không tính GPA" in excl["PE1041"]
+
+    # CLI audit engine also blocks 0-credit courses from grade_improvement=True
+    snap = Snapshot(
+        schema_version=1,
+        term="HK262",
+        active=(),
+        blocks={},
+        sections=(),
+        courses=(
+            Course(code="LA1053", name="Tiếng Nhật 2", credits=0),
+            Course(code="MT1005", name="Giải tích 2", credits=4),
+        ),
+        grades=(
+            Grade(code="LA1053", letter="C", score=6.1, attempted=True),
+            Grade(code="MT1005", letter="C", score=6.0, attempted=True),
+        ),
+    )
+    aud = audit_snapshot(snap, Profile(offering_term="HK262", grade_improvement=True))
+    assert "MT1005" in {c.course.code for c in aud.candidates}
+    assert "LA1053" not in {c.course.code for c in aud.candidates}
+    assert "not eligible for grade improvement" in aud.excluded["LA1053"]

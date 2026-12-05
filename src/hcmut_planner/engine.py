@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from enum import StrEnum
 from unicodedata import combining, normalize
 
+from .hcmut_rules import is_retake_eligible_course
 from .models import Audit, Candidate, Course, Grade, Pin, Profile, Rule, Snapshot
 
 
@@ -222,7 +223,10 @@ def audit(snapshot: Snapshot, profile: Profile) -> Audit:
         pin = pins.get(code)
         status = statuses.get(code, _GradeStatus.UNGRADED)
         grade = grades.get(code)
-        improvement = status is _GradeStatus.IMPROVABLE
+        retake_allowed = is_retake_eligible_course(
+            code, course.name, course.credits, (course.block,) if course.block else ()
+        )
+        improvement = status is _GradeStatus.IMPROVABLE and retake_allowed
         block = course.block
         provisional_credits = provisional_change.get(block, 0) if block is not None else 0
         if code in active:
@@ -233,6 +237,10 @@ def audit(snapshot: Snapshot, profile: Profile) -> Audit:
             _GradeStatus.UNKNOWN,
         }:
             excluded[code] = _grade_detail(grade, status)
+        elif grade is not None and status is _GradeStatus.IMPROVABLE and not retake_allowed:
+            excluded[code] = (
+                f"{_grade_detail(grade, status)}; 0-credit or non-GPA course is not eligible for grade improvement"
+            )
         elif grade is not None and improvement and not profile.grade_improvement:
             excluded[code] = f"{_grade_detail(grade, status)}; grade improvement is disabled"
         elif (

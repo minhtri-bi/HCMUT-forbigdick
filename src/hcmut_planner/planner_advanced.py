@@ -27,6 +27,7 @@ from .hcmut_rules import (
     evaluate_standing,
     focus_relevance,
     is_management_b23,
+    is_retake_eligible_course,
     pe_part,
 )
 from .models import Campus, Grade, Rule, Snapshot
@@ -510,7 +511,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     for sec in workspace.sections:
         code = sec.code.upper()
         if code not in courses_by_code:
-            courses_by_code[code] = WorkspaceCourse(code=code, name=code, credits=3)
+            fallback_tc = 0 if code.startswith(("PE", "MI", "SA")) else 3
+            courses_by_code[code] = WorkspaceCourse(code=code, name=code, credits=fallback_tc)
     for code in workspace.registered_d1:
         upper = code.upper()
         if upper not in courses_by_code:
@@ -528,6 +530,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
 
     earned_codes: set[str] = set()
     improvable: dict[str, tuple[Grade, int]] = {}
+    non_gpa_passed: set[str] = set()
     computed_earned = 0
     for code, grade in grades_by_code.items():
         kind, bonus = _grade_kind(grade, flt.retake_min_grade)
@@ -542,8 +545,11 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             earned_codes.add(code)
             if "K" not in c_groups:
                 computed_earned += c_credits
-            if c_credits > 0:
+            c_name = c_obj.name if c_obj else code
+            if is_retake_eligible_course(code, c_name, c_credits, c_groups):
                 improvable[code] = (grade, bonus)
+            else:
+                non_gpa_passed.add(code)
 
     computed_active = sum(
         courses_by_code[c].credits
@@ -640,7 +646,12 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         is_retake = code in improvable
         if code in earned_codes and not is_retake:
             g = grades_by_code[code]
-            excluded_reasons[code] = f"Đã đạt (điểm {g.letter or g.score})"
+            if code in non_gpa_passed:
+                excluded_reasons[code] = (
+                    f"Đã đạt (điểm {g.letter or g.score}) — môn 0 TC không tính GPA nên không xét học cải thiện"
+                )
+            else:
+                excluded_reasons[code] = f"Đã đạt (điểm {g.letter or g.score})"
             continue
         if is_retake and eff_tier2_mode == "new_only":
             g = grades_by_code[code]

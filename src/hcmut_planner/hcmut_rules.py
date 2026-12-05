@@ -375,6 +375,18 @@ def pe_part(code: str, name: str, groups: tuple[str, ...]) -> int | None:
     return None
 
 
+def is_retake_eligible_course(code: str, name: str, credits: int, groups: tuple[str, ...]) -> bool:
+    """Return False for 0-credit or non-GPA courses (PE, Quốc phòng, K) that never warrant retake."""
+    if credits <= 0:
+        return False
+    upper = code.upper()
+    if pe_part(upper, name, groups) is not None:
+        return False
+    if upper.startswith(("MI", "SA")):
+        return False
+    return not any(g in {"I", "J", "K"} or g.startswith("J.") for g in groups)
+
+
 @dataclass(frozen=True, slots=True)
 class CourseAssessment:
     code: str
@@ -474,9 +486,10 @@ def assess_course(
     concurrent_kn = bool(unmet_kn_codes) and all(c in active_or_d1_codes for c in unmet_kn_codes)
 
     # 1. Unified 2-Tier Classification (Tier 1 = Mandatory; Tier 2 = Elective & Retake on SAME tier)
+    effective_retake = is_retake and is_retake_eligible_course(upper, name, credits, groups)
     is_mandatory_group = any(g in {"A", "B.1", "C", "D"} for g in groups) and not spec_groups
     is_due_mandatory = mandatory_term is not None and mandatory_term <= target_semester
-    if is_retake:
+    if effective_retake:
         tier: Literal[1, 2] = 2
         tier_label = "Tầng 2 · Cải thiện"
     elif is_due_mandatory or is_mandatory_group:
@@ -543,7 +556,7 @@ def assess_course(
         factors.append("Bài tập định kỳ vừa (+1đ)")
 
     # Criterion 4: Foundation / KN gap (0..2)
-    if unmet_kn_spec and not is_retake:
+    if unmet_kn_spec and not effective_retake:
         if concurrent_kn:
             raw_score += 1
             factors.append(f"KN {', '.join(unmet_kn_codes)} học song hành (+1đ)")
@@ -552,7 +565,7 @@ def assess_course(
             factors.append(f"Thiếu KN nền {', '.join(unmet_kn_codes)} (+2đ)")
 
     # Criterion 5: Familiarity adjustment for retakes (-2..0)
-    if is_retake:
+    if effective_retake:
         raw_score -= 2
         factors.append("Học cải thiện — đã quen môn (-2đ)")
 
@@ -562,7 +575,7 @@ def assess_course(
     # Focus tags & plain-Vietnamese summary reason
     if upper in _CURATED_COURSE_META:
         _legacy_w, tags, reason = _CURATED_COURSE_META[upper]
-        if is_retake:
+        if effective_retake:
             reason = (
                 f"Học cải thiện ({credits}TC) — đã học rồi nên nhẹ đầu hơn môn mới & kéo GPA tốt"
             )
@@ -591,7 +604,7 @@ def assess_course(
             if "F.3" in spec_groups:
                 tags_list.append("cs")
 
-        if is_retake:
+        if effective_retake:
             tags_list.append("retake")
             reason = f"Học cải thiện ({credits}TC) — đã quen cấu trúc môn, tăng GPA"
         elif upper.startswith(("SP", "IM")) or is_management_b23(upper, groups):
@@ -617,7 +630,7 @@ def assess_course(
         tier_label=tier_label,
         reason=reason,
         is_project=project,
-        is_retake=is_retake,
+        is_retake=effective_retake,
         is_unmet_kn_specialty=unmet_kn_spec,
         is_political_skip=pol_skip,
         specialty_groups=spec_groups,
