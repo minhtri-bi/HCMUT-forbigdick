@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: hcmut-dkmh-planner
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: HCMUT_PUBLIC_DEMO
+        value: "1"

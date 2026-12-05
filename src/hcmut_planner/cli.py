@@ -1,6 +1,7 @@
 """Plan from local inputs. Live access is a distinct, attended command."""
 
 import json
+import os
 from contextlib import contextmanager
 from enum import Enum
 from importlib.resources import files
@@ -235,23 +236,40 @@ def assemble(
 
 @app.command()
 def web(
-    port: Annotated[int, typer.Option(min=0, max=65535, help="Local port on 127.0.0.1")] = 8765,
+    host: Annotated[
+        str,
+        typer.Option(
+            "--host", help="Bind host (127.0.0.1 locally; 0.0.0.0 only with --public-demo)"
+        ),
+    ] = "127.0.0.1",
+    port: Annotated[int, typer.Option(min=0, max=65535, help="Port number")] = 8765,
     no_browser: Annotated[
         bool, typer.Option("--no-browser", help="Do not auto-open browser")
+    ] = False,
+    public_demo: Annotated[
+        bool,
+        typer.Option(
+            "--public-demo",
+            help="Cloud demo mode: disables MyBK login/scan and serves Demo + local JSON import only",
+        ),
     ] = False,
     workspace: Annotated[
         Path | None,
         typer.Option("--workspace", help="Optional cached WorkspaceData JSON to preload"),
     ] = None,
 ):
-    """Launch the interactive local Web UI with built-in read-only MyBK SSO auto-scan."""
+    """Launch the interactive Web UI (strictly localhost with MyBK scan, or cloud --public-demo)."""
     with _errors():
+        env_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
+        eff_port = int(os.environ.get("PORT", str(port))) if env_demo else port
+        eff_host = "0.0.0.0" if (env_demo and host == "127.0.0.1") else host
         run_web_server(
-            host="127.0.0.1",
-            port=port,
-            open_browser=not no_browser,
+            host=eff_host,
+            port=eff_port,
+            open_browser=(not no_browser and not env_demo),
             root_dir=Path.cwd(),
             preload_workspace=workspace,
+            public_demo=env_demo,
         )
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
 import threading
 import webbrowser
@@ -96,6 +97,7 @@ def _format_validation_error(exc: ValidationError) -> str:
 @dataclass
 class AppState:
     root_dir: Path
+    public_demo: bool = False
     csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     lock: threading.Lock = field(default_factory=threading.Lock)
     workspace: WorkspaceData | None = None
@@ -277,12 +279,27 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 self._send_bytes(HTTPStatus.OK, target.read_bytes(), mime)
                 return
 
+            if path == "/health":
+                with state.lock:
+                    has_ws = state.workspace is not None
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "ok",
+                        "mode": "public_demo" if state.public_demo else "local",
+                        "version": "0.1.0",
+                        "has_workspace": has_ws,
+                    },
+                )
+                return
+
             if path == "/api/state":
                 with state.lock:
                     ws = state.workspace
                     payload = {
                         "has_workspace": ws is not None,
-                        "has_cache": state.has_cache(),
+                        "has_cache": False if state.public_demo else state.has_cache(),
+                        "public_demo": state.public_demo,
                         "workspace_meta": (
                             {
                                 "term": ws.term,
@@ -341,6 +358,17 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
 
                 if path == "/api/scan/start":
+                    if state.public_demo:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {
+                                "error": (
+                                    "Chế độ Demo công khai không nhận tài khoản MyBK. "
+                                    "Hãy chạy ứng dụng trên máy cá nhân để quét MyBK trực tiếp."
+                                )
+                            },
+                        )
+                        return
                     req_scan = ScanStartRequest.model_validate(body)
                     state.start_scan(
                         mode=req_scan.mode,
@@ -453,21 +481,28 @@ def create_server(
     port: int = 8765,
     root_dir: Path | None = None,
     preload_workspace: Path | None = None,
+    public_demo: bool = False,
 ) -> tuple[ThreadingHTTPServer, AppState]:
-    """Create the localhost HTTP server + initialized state (testable without blocking)."""
-    if host not in {"127.0.0.1", "localhost"}:
+    """Create the HTTP server + initialized state (strictly 127.0.0.1 unless public_demo=True)."""
+    is_public_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
+    if not is_public_demo and host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Chỉ cho phép chạy máy chủ cục bộ trên 127.0.0.1 / localhost để bảo mật.")
     root = (root_dir or Path.cwd()).resolve()
-    state = AppState(root_dir=root)
+    state = AppState(root_dir=root, public_demo=is_public_demo)
     if preload_workspace is not None and preload_workspace.exists():
         ws = WorkspaceData.model_validate_json(preload_workspace.read_text(encoding="utf-8-sig"))
         state.load_workspace(ws, save_cache=False)
-    elif state.cache_path.exists():
+    elif not is_public_demo and state.cache_path.exists():
         try:
             ws = WorkspaceData.model_validate_json(state.cache_path.read_text(encoding="utf-8-sig"))
             state.load_workspace(ws, save_cache=False)
         except (OSError, ValueError) as exc:
             logger.warning("Could not preload cached workspace: %s", exc)
+    elif is_public_demo:
+        snap = Snapshot.model_validate_json(
+            files("hcmut_planner").joinpath("demo.json").read_bytes()
+        )
+        state.load_workspace(workspace_from_snapshot(snap, "demo"), save_cache=False)
     handler = make_handler(state)
     if port == 0:
         server: ThreadingHTTPServer = _LocalHTTPServer((host, 0), handler)
@@ -495,10 +530,15 @@ def run_web_server(
     open_browser: bool = True,
     root_dir: Path | None = None,
     preload_workspace: Path | None = None,
+    public_demo: bool = False,
 ) -> None:
-    """Start the local HCMUT Planner web UI and block until interrupted."""
+    """Start the HCMUT Planner web UI and block until interrupted."""
     server, _state = create_server(
-        host=host, port=port, root_dir=root_dir, preload_workspace=preload_workspace
+        host=host,
+        port=port,
+        root_dir=root_dir,
+        preload_workspace=preload_workspace,
+        public_demo=public_demo,
     )
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}"

@@ -1251,3 +1251,49 @@ def test_dkmh_latest_dot_parsing_and_selection():
         term="HK271", dot_dk_name="HK271_D1", available_dots=("HK271_D1", "HK262_D2", "HK262_D1")
     )
     assert ws_new.available_dots[0] == "HK271_D1"
+
+
+def test_webapp_health_and_public_demo_safety(tmp_path):
+    # Default local mode still rejects 0.0.0.0
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        create_server(host="0.0.0.0", port=0, root_dir=tmp_path, public_demo=False)
+
+    # Explicit public_demo=True allows 0.0.0.0, preloads demo, exposes /health, and blocks /api/scan/start
+    server, _state = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, public_demo=True)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/health") as resp:
+            assert resp.status == 200
+            h_data = json.loads(resp.read().decode("utf-8"))
+        assert h_data["status"] == "ok"
+        assert h_data["mode"] == "public_demo"
+        assert h_data["has_workspace"] is True
+
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        with urlopen(f"{base}/api/state") as resp:
+            st_data = json.loads(resp.read().decode("utf-8"))
+        assert st_data["public_demo"] is True
+        assert st_data["has_workspace"] is True
+
+        # MyBK credential scan must be blocked (403) in public_demo mode
+        req_scan = Request(
+            f"{base}/api/scan/start",
+            data=b'{"mode":"credentials","username":"u","password":"p"}',
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc:
+            urlopen(req_scan)
+        assert exc.value.code == 403
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()

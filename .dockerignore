@@ -1,0 +1,14 @@
+.git/
+.github/
+.venv/
+.omp/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+data/
+outputs/
+tests/
+config/user_profile.yaml
+dist/
+build/

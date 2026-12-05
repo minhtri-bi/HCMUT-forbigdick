@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync locked dependencies
+        run: uv sync --locked
+
+      - name: Verify quality gates before release
+        run: |
+          uv run --locked ruff format --check src tests
+          uv run --locked ruff check src tests
+          uv run --locked ty check src
+          uv run --locked pytest -q
+
+      - name: Build Python package and Windows 1-click bundle
+        shell: pwsh
+        run: |
+          uv build
+          $stage = "dist\hcmut-dkmh-planner-windows"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path "Chay-Lich-Bach-Khoa.bat", "README.md", "pyproject.toml", "uv.lock" -Destination $stage
+          Copy-Item -Recurse -Path "src", "config" -Destination $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\hcmut-dkmh-planner-windows.zip" -Force
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = @"
+          ## Lịch Bách Khoa — Production Release $tag
+
+          - **Mobile-First Phone UX (`<= 768px`)**: Bottom navigation bar (`Lịch` / `Gợi ý` / `Chọn môn` / `Đợt 2`), native Day-Tab Agenda view, collapsible filter strip, bottom sheets, stacked mobile registration cards, and desktop split view preserved.
+          - **100% Read-Only MyBK Auto-Scanner**: Auto-detects the latest `<semester>_<round>` DKMH dot across semesters, strictly locked to 8 read-only endpoints.
+          - **Unified 2-Tier Solver & Transparent Workload Rubric**: Tier-1 mandatory & unpassed 0-credit courses prioritized above flexible Tier-2 electives/GPA retakes, plus 5-criterion workload rubric popover and start-week badges.
+          - **Production Ready**: `/health` probe, safe cloud `--public-demo` Docker container (`render.yaml` / `Dockerfile`), and Windows 1-click launcher (`Chay-Lich-Bach-Khoa.bat`).
+
+          ### Cách chạy nhanh trên Windows
+          1. Tải `hcmut-dkmh-planner-windows.zip` bên dưới và giải nén.
+          2. Bấm đúp `Chay-Lich-Bach-Khoa.bat` (cần cài sẵn `uv`).
+          "@
+          $files = @(Get-ChildItem -Path "dist\*" -Include "*.whl", "*.tar.gz", "*.zip" | ForEach-Object { $_.FullName })
+          gh release create $tag $files --title "Lịch Bách Khoa $tag" --notes $notes

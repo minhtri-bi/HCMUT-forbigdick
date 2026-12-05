@@ -36,6 +36,11 @@
     result: null,
     railMode: "plans",
     stageView: "calendar",
+    mobileTab: "calendar",
+    mobileDay: "ALL",
+    mobileCalendarGrid: false,
+    mobileFiltersOpen: false,
+    publicDemo: false,
     creditFilter: "ALL",
     clusterQuery: "",
     candidateRoleFilter: "all",
@@ -410,6 +415,8 @@
 
     $("countClusters").textContent = String(res.clusters.length);
     $("countCandidates").textContent = String(res.candidates.length);
+    if ($("mobCountPlans")) $("mobCountPlans").textContent = String(res.clusters.length);
+    if ($("mobCountCourses")) $("mobCountCourses").textContent = String(res.candidates.length);
 
     if (res.clusters.length && !res.clusters.some((c) => c.rank === state.selectedRank)) {
       state.selectedRank = res.clusters[0].rank;
@@ -437,7 +444,50 @@
     $("viewSteps").hidden = state.stageView !== "steps";
     $("viewExcluded").hidden = state.stageView !== "excluded";
 
+    applyMobileState();
     syncUrlHash();
+  }
+
+  function applyMobileState() {
+    document.body.dataset.mobileTab = state.mobileTab;
+    document.querySelectorAll(".mobile-nav-btn").forEach((b) => {
+      const on = b.dataset.mobileTab === state.mobileTab;
+      b.classList.toggle("is-active", on);
+      if (on) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+
+    const fb = $("filterBar");
+    if (fb) fb.classList.toggle("is-expanded", state.mobileFiltersOpen);
+    const ft = $("btnMobileFilterToggle");
+    if (ft) ft.setAttribute("aria-expanded", String(state.mobileFiltersOpen));
+
+    const summaryEl = $("mobileFilterSummary");
+    if (summaryEl) {
+      const focusOpt = $("selFocus").selectedOptions[0]?.textContent || "Tất cả";
+      const shortFocus = focusOpt.replace(/^Hướng:\s*|^Ưu tiên:\s*/i, "");
+      const minTc = $("inpMinTc").value || "14";
+      const maxTc = $("inpMaxTc").value || "18";
+      const prefVal = $("selPrefix").value || "Tất cả";
+      const prefLabel = prefVal === "Tất cả" ? "Mọi lớp" : `Lớp ${prefVal}`;
+      summaryEl.textContent = `${shortFocus} · ${minTc}–${maxTc} TC · ${prefLabel}`;
+    }
+
+    // Public cloud demo mode: hide MyBK credential inputs safely
+    const demoMode = Boolean(state.publicDemo);
+    const modeSwitch = document.querySelector("#loginModal .mode-switch");
+    if (modeSwitch) modeSwitch.hidden = demoMode;
+    if ($("credFields")) $("credFields").hidden = demoMode || state.loginMode !== "credentials";
+    if ($("interactiveNote")) $("interactiveNote").hidden = demoMode || state.loginMode !== "interactive";
+    if ($("inpDotHint")?.closest(".field-group")) {
+      $("inpDotHint").closest(".field-group").hidden = demoMode;
+    }
+    if ($("btnStartScan")) $("btnStartScan").hidden = demoMode;
+    if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
+    if ($("btnOpenLogin")) {
+      const spanTxt = $("btnOpenLogin").querySelector(".btn-login-text");
+      if (spanTxt) spanTxt.textContent = demoMode ? "Nguồn dữ liệu" : "Quét MyBK";
+    }
   }
 
   function renderRubricPopover(res) {
@@ -666,7 +716,93 @@
     }
 
     renderMergedTimetable(plan);
+    renderMobileAgenda(plan);
     renderD2StepsChecklist(plan);
+  }
+
+  function renderMobileAgenda(plan) {
+    const tabsEl = $("mobileDayTabs");
+    const listEl = $("mobileAgendaList");
+    const cardEl = document.querySelector("#viewCalendar .calendar-card");
+    if (!tabsEl || !listEl || !cardEl) return;
+
+    const days = [2, 3, 4, 5, 6];
+    if (plan.day_schedule["7"]?.length) days.push(7);
+    if (plan.day_schedule["8"]?.length) days.push(8);
+
+    const activeDay =
+      state.mobileDay !== "ALL" && !days.includes(Number(state.mobileDay))
+        ? "ALL"
+        : state.mobileDay;
+    state.mobileDay = activeDay;
+
+    cardEl.classList.toggle("is-agenda-mode", !state.mobileCalendarGrid);
+
+    const dayChips = [
+      `<button type="button" class="credit-chip ${!state.mobileCalendarGrid && activeDay === "ALL" ? "is-active" : ""}" data-mob-day="ALL">Cả tuần</button>`,
+      ...days.map((d) => {
+        const cnt = (plan.day_schedule[String(d)] || []).length;
+        const lbl = d === 8 ? "CN" : `T${d}`;
+        const on = !state.mobileCalendarGrid && String(d) === String(activeDay);
+        return `<button type="button" class="credit-chip ${on ? "is-active" : ""}" data-mob-day="${d}">${lbl}${cnt ? ` (${cnt})` : ""}</button>`;
+      }),
+      `<button type="button" class="credit-chip ${state.mobileCalendarGrid ? "is-active" : ""}" data-mob-day="GRID">Lưới tuần</button>`,
+    ];
+    tabsEl.innerHTML = dayChips.join("");
+
+    if (state.mobileCalendarGrid) {
+      listEl.innerHTML = "";
+      return;
+    }
+
+    const showDays = activeDay === "ALL" ? days : [Number(activeDay)];
+    const sections = showDays
+      .map((d) => {
+        const items = plan.day_schedule[String(d)] || [];
+        const dayTitle = d === 8 ? "Chủ nhật" : `Thứ ${d}`;
+        if (!items.length) {
+          if (activeDay === "ALL") return "";
+          return `<div class="agenda-empty">Không có lịch học vào ${dayTitle}.</div>`;
+        }
+        const cards = items
+          .map((it) => {
+            const t1 = PERIOD_TIMES[it.start]?.[0] || "";
+            const t2 = PERIOD_TIMES[it.end]?.[1] || "";
+            const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
+            const startWeek = Number(it.start_week);
+            const weekBadge =
+              Number.isInteger(startWeek) && startWeek > 0
+                ? `<span class="week-tag${startWeek > 1 ? " is-late" : ""}">Tuần ${startWeek}</span>`
+                : "";
+            const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
+            const payloadAttr = escapeHtml(JSON.stringify(it));
+            return `
+              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}">
+                <div class="agenda-card-top mono">
+                  <span>${pLabel}${t1 && t2 ? ` · ${t1}–${t2}` : ""}</span>
+                  <span>${escapeHtml(it.room || it.campus)}</span>
+                </div>
+                <div class="agenda-card-title">${escapeHtml(it.name)}</div>
+                <div class="agenda-card-foot mono">
+                  <span class="slot-code">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span>
+                  <span class="slot-meta-right">${cs2Badge}${weekBadge}</span>
+                </div>
+              </button>`;
+          })
+          .join("");
+        return `
+          <div class="agenda-day-group">
+            <div class="agenda-day-head">
+              <strong>${dayTitle}</strong>
+              <span class="muted mono">${items.length} ca</span>
+            </div>
+            <div class="agenda-day-cards">${cards}</div>
+          </div>`;
+      })
+      .filter(Boolean)
+      .join("");
+
+    listEl.innerHTML = sections || `<div class="agenda-empty">Chưa có lịch học trong phương án này.</div>`;
   }
 
   function renderMergedTimetable(plan) {
@@ -842,22 +978,22 @@
           .join(" ");
         return `
           <tr class="${rowCls}"${stepKey ? ` data-row-step-key="${escapeHtml(stepKey)}"` : ""}>
-            <td class="col-check">
+            <td class="col-check" data-label="Xong">
               ${
                 stepKey
                   ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu ${escapeHtml(st.step)}">`
                   : `<span class="muted">—</span>`
               }
             </td>
-            <td class="mono"><strong>${escapeHtml(st.step)}</strong></td>
-            <td><span class="pill ${badgeCls}">${escapeHtml(st.action)}</span></td>
-            <td><strong>${escapeHtml(st.name)}</strong> <span class="mono muted">(${escapeHtml(st.code)})</span></td>
-            <td class="mono">${st.credits}</td>
-            <td class="mono">${escapeHtml(transition)}</td>
-            <td class="mono">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
-            <td class="mono">${escapeHtml(st.schedule)}</td>
-            <td>${escapeHtml(st.note)}</td>
-            <td>${quickCell}</td>
+            <td class="mono" data-label="Bước"><strong>${escapeHtml(st.step)}</strong></td>
+            <td data-label="Thao tác"><span class="pill ${badgeCls}">${escapeHtml(st.action)}</span></td>
+            <td data-label="Môn học"><strong>${escapeHtml(st.name)}</strong> <span class="mono muted">(${escapeHtml(st.code)})</span></td>
+            <td class="mono" data-label="Tín chỉ">${st.credits}</td>
+            <td class="mono" data-label="Nhóm">${escapeHtml(transition)}</td>
+            <td class="mono" data-label="Sĩ số">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
+            <td class="mono" data-label="Lịch học">${escapeHtml(st.schedule)}</td>
+            <td data-label="Ghi chú">${escapeHtml(st.note)}</td>
+            <td data-label="Hỗ trợ">${quickCell}</td>
           </tr>`;
       })
       .join("");
@@ -1000,6 +1136,11 @@
     }
 
     pop.hidden = false;
+    if (window.innerWidth <= 768) {
+      pop.style.left = "";
+      pop.style.top = "";
+      return;
+    }
     const rect = anchorEl.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
     const left = Math.min(window.innerWidth - popRect.width - 14, Math.max(14, rect.left));
@@ -1020,6 +1161,7 @@
     const data = await apiGet("/api/state");
     state.hasWorkspace = data.has_workspace;
     state.hasCache = data.has_cache;
+    state.publicDemo = Boolean(data.public_demo);
     state.workspaceMeta = data.workspace_meta;
     state.filter = data.filter;
     state.result = data.result;
@@ -1439,9 +1581,100 @@
     const card = e.target.closest("[data-select-rank]");
     if (!card) return;
     state.selectedRank = Number(card.dataset.selectRank);
+    if (window.innerWidth <= 768) {
+      state.mobileTab = "calendar";
+      state.stageView = "calendar";
+      renderApp();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
     renderPlansRail();
     renderSelectedPlanStage();
     syncUrlHash();
+  });
+
+  // Mobile Bottom Nav, Filter Strip, Day Agenda & JSON File Upload
+  $("mobileBottomNav")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-mobile-tab]");
+    if (!btn) return;
+    const tab = btn.dataset.mobileTab;
+    state.mobileTab = tab;
+    if (tab === "plans") state.railMode = "plans";
+    else if (tab === "courses") state.railMode = "courses";
+    else if (tab === "calendar") state.stageView = "calendar";
+    else if (tab === "steps" && state.stageView === "calendar") state.stageView = "steps";
+    closeCoursePopover();
+    renderApp();
+    window.scrollTo({ top: 0, behavior: "auto" });
+  });
+
+  $("btnMobileFilterToggle")?.addEventListener("click", () => {
+    state.mobileFiltersOpen = !state.mobileFiltersOpen;
+    applyMobileState();
+  });
+
+  $("btnMobileRubric")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("rubricPopover");
+    const open = pop.hidden;
+    pop.hidden = !open;
+    $("btnRubric")?.setAttribute("aria-expanded", String(open));
+  });
+
+  $("btnMobileSettings")?.addEventListener("click", (e) => {
+    openModal($("settingsDrawer"), e.currentTarget, $("selTier2Mode"));
+  });
+
+  $("mobileDayTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-mob-day]");
+    if (!btn) return;
+    const val = btn.dataset.mobDay;
+    if (val === "GRID") {
+      state.mobileCalendarGrid = !state.mobileCalendarGrid;
+    } else {
+      state.mobileCalendarGrid = false;
+      state.mobileDay = val;
+    }
+    renderSelectedPlanStage();
+  });
+
+  $("mobileAgendaList")?.addEventListener("click", (e) => {
+    const block = e.target.closest("[data-slot]");
+    if (!block) return;
+    try {
+      openCoursePopover(JSON.parse(block.dataset.slot), block);
+    } catch {
+      // Ignore parse errors.
+    }
+  });
+
+  $("btnUploadJson")?.addEventListener("click", () => {
+    $("inpJsonUpload")?.click();
+  });
+
+  $("inpJsonUpload")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const data = await apiPost("/api/workspace/load", { source: "json", workspace: parsed });
+      state.hasWorkspace = true;
+      state.workspaceMeta = data.workspace_meta;
+      state.filter = data.filter;
+      state.result = data.result;
+      state.selectedRank = 1;
+      state.pinnedCodes.clear();
+      state.excludedCodes.clear();
+      applyFilterToControls(data.filter);
+      closeModal($("loginModal"), false);
+      renderApp();
+      showToast(`Đã nạp dữ liệu từ ${file.name}`);
+    } catch (err) {
+      showToast(err.message || "File JSON không đúng định dạng WorkspaceData", true);
+    } finally {
+      e.target.value = "";
+    }
   });
 
   $("candidateRoleChips").addEventListener("click", (e) => {
