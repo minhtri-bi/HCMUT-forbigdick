@@ -92,6 +92,14 @@
     isSolving: false,
     activeModal: null,
     modalTrigger: null,
+    gpa: {
+      initializedKey: null,
+      targetCumGpa4: 3.2,
+      activeCourses: [],
+      retakeSelections: {},
+      showBRetakes: false,
+      nextId: 1,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -164,7 +172,10 @@
     if (!raw) return;
     const params = new URLSearchParams(raw);
     const view = params.get("view");
-    state.stageView = view && ["calendar", "steps", "excluded"].includes(view) ? view : "calendar";
+    state.stageView = view && ["calendar", "steps", "excluded", "gpa"].includes(view) ? view : "calendar";
+    if (state.stageView === "gpa") state.mobileTab = "gpa";
+    else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
+    else if (state.mobileTab === "gpa") state.mobileTab = "calendar";
     const rank = Number(params.get("rank") || "1");
     if (Number.isFinite(rank) && rank >= 1) state.selectedRank = rank;
     state.creditFilter = params.get("tc") || "ALL";
@@ -510,6 +521,7 @@
     renderCoursePickerRail();
     renderSelectedPlanStage();
     renderExcludedView();
+    syncGpaStudioWithWorkspace();
 
     $("railTabPlans").classList.toggle("is-active", state.railMode === "plans");
     $("railTabCourses").classList.toggle("is-active", state.railMode === "courses");
@@ -524,6 +536,7 @@
     $("viewCalendar").hidden = state.stageView !== "calendar";
     $("viewSteps").hidden = state.stageView !== "steps";
     $("viewExcluded").hidden = state.stageView !== "excluded";
+    if ($("viewGpa")) $("viewGpa").hidden = state.stageView !== "gpa";
 
     applyMobileState();
     syncUrlHash();
@@ -1477,6 +1490,1271 @@
       .join("");
   }
 
+  /* ========================================================================
+     GPA Calculator & Retake Strategy Studio (HCMUT Official Scale)
+     ======================================================================== */
+
+  const GPA_DEFAULT_SCALE = [
+    { letter: "A+", min_score: 9.5, max_score: 10.0, gpa4: 4.0, label: "Xuất sắc" },
+    { letter: "A", min_score: 8.5, max_score: 9.4, gpa4: 4.0, label: "Giỏi" },
+    { letter: "B+", min_score: 8.0, max_score: 8.4, gpa4: 3.5, label: "Khá giỏi" },
+    { letter: "B", min_score: 7.0, max_score: 7.9, gpa4: 3.0, label: "Khá" },
+    { letter: "C+", min_score: 6.5, max_score: 6.9, gpa4: 2.5, label: "Trung bình khá" },
+    { letter: "C", min_score: 5.5, max_score: 6.4, gpa4: 2.0, label: "Trung bình" },
+    { letter: "D+", min_score: 5.0, max_score: 5.4, gpa4: 1.5, label: "Trung bình yếu" },
+    { letter: "D", min_score: 4.0, max_score: 4.9, gpa4: 1.0, label: "Yếu (Đạt)" },
+    { letter: "F", min_score: 0.0, max_score: 3.9, gpa4: 0.0, label: "Kém (Không đạt)" },
+  ];
+
+  const GPA_TARGET_LETTERS = ["D", "D+", "C", "C+", "B", "B+", "A", "A+"];
+  const GPA_AUTO_STEPS = ["D", "D+", "C", "C+", "B", "B+", "A"];
+  const GPA_RETAKE_LETTERS = ["B", "B+", "A", "A+"];
+  const GPA_MATRIX_LETTERS = ["B", "B+", "A", "A+"];
+
+  const GPA_CUTOFFS = {
+    "A+": 9.5,
+    A: 8.5,
+    "B+": 8.0,
+    B: 7.0,
+    "C+": 6.5,
+    C: 5.5,
+    "D+": 5.0,
+    D: 4.0,
+    F: 0.0,
+  };
+
+  const GPA_LETTER_4 = {
+    "A+": 4.0,
+    A: 4.0,
+    "B+": 3.5,
+    B: 3.0,
+    "C+": 2.5,
+    C: 2.0,
+    "D+": 1.5,
+    D: 1.0,
+    F: 0.0,
+  };
+
+  const GPA_LETTER_REP10 = {
+    "A+": 9.7,
+    A: 8.9,
+    "B+": 8.2,
+    B: 7.5,
+    "C+": 6.7,
+    C: 6.0,
+    "D+": 5.2,
+    D: 4.5,
+    F: 2.0,
+  };
+
+  const GPA_LETTER_RANK = {
+    F: 0,
+    D: 1,
+    "D+": 2,
+    C: 3,
+    "C+": 4,
+    B: 5,
+    "B+": 6,
+    A: 7,
+    "A+": 8,
+  };
+
+  const GPA_WEIGHT_PRESETS = {
+    "20/30/50": [
+      { name: "BTL / Bài tập", weight: 20 },
+      { name: "Giữa kỳ", weight: 30 },
+      { name: "Cuối kỳ", weight: 50 },
+    ],
+    "10/20/20/50": [
+      { name: "Chuyên cần / Quiz", weight: 10 },
+      { name: "Bài tập / Lab", weight: 20 },
+      { name: "Giữa kỳ", weight: 20 },
+      { name: "Cuối kỳ", weight: 50 },
+    ],
+    "30/70": [
+      { name: "Quá trình / GK", weight: 30 },
+      { name: "Cuối kỳ", weight: 70 },
+    ],
+  };
+
+  function roundHalfUp1(x) {
+    return Math.floor(x * 10 + 0.5 + 1e-9) / 10;
+  }
+
+  function getGpaScale() {
+    const raw = state.result?.gpa_summary?.scale;
+    return Array.isArray(raw) && raw.length ? raw : GPA_DEFAULT_SCALE;
+  }
+
+  function scoreToHcmutGrade(score10) {
+    const rounded = roundHalfUp1(Math.max(0, Math.min(10, Number(score10) || 0)));
+    const scale = getGpaScale();
+    for (const row of scale) {
+      if (rounded >= Number(row.min_score) - 1e-9) {
+        return {
+          letter: row.letter,
+          gpa4: Number(row.gpa4),
+          label: row.label || "",
+          rounded,
+        };
+      }
+    }
+    return { letter: "F", gpa4: 0.0, label: "Kém", rounded };
+  }
+
+  function classifyGpa4(g4) {
+    const val = Number(g4) || 0;
+    if (val >= 3.6 - 1e-9) {
+      return { label: "Xuất sắc", rank: 4, nextLabel: null, nextThreshold: null };
+    }
+    if (val >= 3.2 - 1e-9) {
+      return { label: "Giỏi", rank: 3, nextLabel: "Xuất sắc", nextThreshold: 3.6 };
+    }
+    if (val >= 2.5 - 1e-9) {
+      return { label: "Khá", rank: 2, nextLabel: "Giỏi", nextThreshold: 3.2 };
+    }
+    if (val >= 2.0 - 1e-9) {
+      return { label: "Trung bình", rank: 1, nextLabel: "Khá", nextThreshold: 2.5 };
+    }
+    return { label: "Yếu", rank: 0, nextLabel: "Trung bình", nextThreshold: 2.0 };
+  }
+
+  function gpaClassPillTone(label) {
+    if (label === "Xuất sắc" || label === "Giỏi") return "pill-emerald";
+    if (label === "Khá") return "pill-blue";
+    if (label === "Trung bình") return "pill-amber";
+    return "pill-crimson";
+  }
+
+  function formatWeightNum(val) {
+    const n = Math.round((Number(val) || 0) * 100) / 100;
+    return Number.isInteger(n) ? String(n) : String(n);
+  }
+
+  function nextGpaUid(prefix = "g") {
+    state.gpa.nextId += 1;
+    return `${prefix}_${state.gpa.nextId}`;
+  }
+
+  function getGpaStorageKey() {
+    const meta = state.workspaceMeta || {};
+    const prog =
+      String(meta.program_code || meta.program_name || "hcmut")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_|_$/g, "") || "hcmut";
+    const term =
+      String(meta.active_term || meta.dot_dk_name || meta.term || "term")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_|_$/g, "") || "term";
+    return `hcmut_gpa_studio_v1_${prog}_${term}`;
+  }
+
+  function getFallbackGpaSummary() {
+    const raw = state.result?.gpa_summary;
+    if (raw && raw.current) return raw;
+    const st = state.result?.standing || {};
+    const g4 = Number(st.gpa_4 ?? 0);
+    const earned = Number(st.earned_credits ?? 0);
+    const cls = classifyGpa4(g4);
+    return {
+      scale: GPA_DEFAULT_SCALE,
+      current: {
+        earned_credits: earned,
+        gpa_credits: earned,
+        exempt_credits: 0,
+        active_credits: Number(st.active_credits ?? 0),
+        total_points_4: earned * g4,
+        total_points_10: earned * (g4 * 2.5),
+        computed_gpa_4: g4,
+        computed_gpa_10: g4 * 2.5,
+        mybk_gpa_4: st.gpa_4 ?? null,
+        mybk_gpa_10: null,
+        classification: cls.label,
+        next_tier_label: cls.nextLabel,
+        next_tier_gpa4: cls.nextThreshold,
+      },
+      graded_courses: [],
+      retake_candidates: [],
+      active_courses: [],
+      d1_extra_courses: [],
+    };
+  }
+
+  function cloneDefaultComponents(rawComps) {
+    const base =
+      Array.isArray(rawComps) && rawComps.length
+        ? rawComps
+        : [
+            { name: "BTL / Bài tập", weight: 20, score: null },
+            { name: "Giữa kỳ", weight: 30, score: null },
+            { name: "Cuối kỳ", weight: 50, score: null },
+          ];
+    return base.slice(0, 10).map((c, idx) => ({
+      id: nextGpaUid("cmp"),
+      name: String(c?.name ?? `Thành phần ${idx + 1}`),
+      weight: Number.isFinite(Number(c?.weight)) ? Number(c.weight) : 0,
+      score:
+        c?.score === null || c?.score === undefined || c?.score === ""
+          ? null
+          : Number.isFinite(Number(c.score))
+            ? Number(c.score)
+            : null,
+    }));
+  }
+
+  function allowedRetakeTargets(currentLetter) {
+    const curRank = GPA_LETTER_RANK[String(currentLetter || "F").toUpperCase()] ?? 0;
+    const opts = GPA_RETAKE_LETTERS.filter((l) => (GPA_LETTER_RANK[l] ?? 0) > curRank);
+    return opts.length ? opts : ["A+"];
+  }
+
+  function defaultRetakeTarget(currentLetter) {
+    const opts = allowedRetakeTargets(currentLetter);
+    return opts.includes("A") ? "A" : opts[opts.length - 1];
+  }
+
+  function buildDefaultGpaState(summary) {
+    const cur = summary?.current || {};
+    const defaultTarget =
+      cur.next_tier_gpa4 != null && Number.isFinite(Number(cur.next_tier_gpa4))
+        ? Number(cur.next_tier_gpa4)
+        : 3.2;
+    const activeCourses = (summary?.active_courses || []).map((c) => ({
+      id: nextGpaUid("crs"),
+      code: String(c.code || "").trim().toUpperCase(),
+      name: String(c.name || c.code || "Môn học"),
+      credits: Math.max(0, Number(c.credits) || 0),
+      catalog: String(c.catalog || ""),
+      source: c.source || "active",
+      is_custom: false,
+      is_user_added: false,
+      is_retake: Boolean(c.is_retake),
+      prior_gpa4: c.prior_gpa4 != null ? Number(c.prior_gpa4) : null,
+      prior_score: c.prior_score != null ? Number(c.prior_score) : null,
+      included: true,
+      targetLetter: "B+",
+      components: cloneDefaultComponents(c.default_components),
+    }));
+    const retakeSelections = {};
+    for (const cand of summary?.retake_candidates || []) {
+      const code = String(cand.code || "").trim().toUpperCase();
+      if (!code) continue;
+      retakeSelections[code] = {
+        selected: false,
+        targetLetter: defaultRetakeTarget(cand.current_letter),
+      };
+    }
+    return {
+      targetCumGpa4: Math.max(0, Math.min(4, defaultTarget)),
+      activeCourses,
+      retakeSelections,
+      showBRetakes: false,
+    };
+  }
+
+  function saveGpaStateToStorage() {
+    if (!state.gpa.initializedKey) return;
+    try {
+      const payload = {
+        targetCumGpa4: state.gpa.targetCumGpa4,
+        showBRetakes: state.gpa.showBRetakes,
+        retakeSelections: state.gpa.retakeSelections,
+        activeCourses: state.gpa.activeCourses.map((c) => ({
+          code: c.code,
+          name: c.name,
+          credits: c.credits,
+          catalog: c.catalog,
+          source: c.source,
+          is_custom: c.is_custom,
+          is_user_added: c.is_user_added,
+          is_retake: c.is_retake,
+          prior_gpa4: c.prior_gpa4,
+          prior_score: c.prior_score,
+          included: c.included,
+          targetLetter: c.targetLetter,
+          components: c.components.map((cm) => ({
+            name: cm.name,
+            weight: cm.weight,
+            score: cm.score,
+          })),
+        })),
+      };
+      localStorage.setItem(state.gpa.initializedKey, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota/privacy errors.
+    }
+  }
+
+  function initGpaStateForWorkspace(storageKey, summary, ignoreStorage = false) {
+    const def = buildDefaultGpaState(summary);
+    let restored = null;
+    if (!ignoreStorage) {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) restored = JSON.parse(raw);
+      } catch {
+        restored = null;
+      }
+    }
+
+    if (restored && typeof restored === "object") {
+      if (Number.isFinite(Number(restored.targetCumGpa4))) {
+        def.targetCumGpa4 = Math.max(0, Math.min(4, Number(restored.targetCumGpa4)));
+      }
+      if (typeof restored.showBRetakes === "boolean") {
+        def.showBRetakes = restored.showBRetakes;
+      }
+      if (restored.retakeSelections && typeof restored.retakeSelections === "object") {
+        for (const [code, sel] of Object.entries(restored.retakeSelections)) {
+          if (def.retakeSelections[code] && sel && typeof sel === "object") {
+            const cand = (summary?.retake_candidates || []).find(
+              (r) => String(r.code || "").toUpperCase() === code
+            );
+            const allowed = cand ? allowedRetakeTargets(cand.current_letter) : GPA_RETAKE_LETTERS;
+            const tgt = allowed.includes(sel.targetLetter)
+              ? sel.targetLetter
+              : def.retakeSelections[code].targetLetter;
+            def.retakeSelections[code] = {
+              selected: Boolean(sel.selected),
+              targetLetter: tgt,
+            };
+          }
+        }
+      }
+      if (Array.isArray(restored.activeCourses)) {
+        const validCourses = restored.activeCourses
+          .filter((c) => c && typeof c === "object" && Array.isArray(c.components) && c.components.length >= 1)
+          .map((c) => ({
+            id: nextGpaUid("crs"),
+            code: String(c.code || "").trim().toUpperCase(),
+            name: String(c.name || c.code || "Môn tùy chỉnh"),
+            credits: Math.max(0, Number(c.credits) || 0),
+            catalog: String(c.catalog || ""),
+            source: String(c.source || "active"),
+            is_custom: Boolean(c.is_custom),
+            is_user_added: Boolean(c.is_user_added),
+            is_retake: Boolean(c.is_retake),
+            prior_gpa4: c.prior_gpa4 != null && Number.isFinite(Number(c.prior_gpa4)) ? Number(c.prior_gpa4) : null,
+            prior_score: c.prior_score != null && Number.isFinite(Number(c.prior_score)) ? Number(c.prior_score) : null,
+            included: c.included !== false,
+            targetLetter: GPA_TARGET_LETTERS.includes(c.targetLetter) ? c.targetLetter : "B+",
+            components: cloneDefaultComponents(c.components),
+          }));
+        if (validCourses.length || def.activeCourses.length === 0) {
+          def.activeCourses = validCourses;
+        }
+      }
+    }
+
+    state.gpa.initializedKey = storageKey;
+    state.gpa.targetCumGpa4 = def.targetCumGpa4;
+    state.gpa.activeCourses = def.activeCourses;
+    state.gpa.retakeSelections = def.retakeSelections;
+    state.gpa.showBRetakes = def.showBRetakes;
+  }
+
+  function evaluateGpaCourse(course) {
+    const comps = course.components || [];
+    let weightSum = 0;
+    let earnedWeighted = 0;
+    let blankWeight = 0;
+    const blankComps = [];
+    let hasInvalidScore = false;
+
+    for (const cm of comps) {
+      const w = Number.isFinite(Number(cm.weight)) ? Math.max(0, Number(cm.weight)) : 0;
+      weightSum += w;
+      const isBlank = cm.score === null || cm.score === undefined || cm.score === "";
+      if (isBlank) {
+        if (w > 0) {
+          blankWeight += w;
+          blankComps.push({ name: cm.name || "Thành phần", weight: w });
+        }
+      } else {
+        const sc = Number(cm.score);
+        if (!Number.isFinite(sc) || sc < 0 || sc > 10) {
+          hasInvalidScore = true;
+        } else {
+          earnedWeighted += sc * (w / 100);
+        }
+      }
+    }
+
+    const roundedWeightSum = Math.round(weightSum * 100) / 100;
+    const weightOk = Math.abs(roundedWeightSum - 100) <= 0.01;
+
+    if (!weightOk) {
+      return {
+        status: "weight_mismatch",
+        weightSum: roundedWeightSum,
+        isCompleted: false,
+        matrix: {},
+      };
+    }
+
+    if (hasInvalidScore) {
+      return {
+        status: "invalid_score",
+        weightSum: roundedWeightSum,
+        isCompleted: false,
+        matrix: {},
+      };
+    }
+
+    if (blankComps.length === 0) {
+      const final10 = roundHalfUp1(earnedWeighted);
+      const grade = scoreToHcmutGrade(final10);
+      return {
+        status: "completed",
+        weightSum: roundedWeightSum,
+        isCompleted: true,
+        final10,
+        letter: grade.letter,
+        gpa4: grade.gpa4,
+        label: grade.label,
+        matrix: {},
+      };
+    }
+
+    const remFrac = blankWeight / 100;
+    const maxRaw = earnedWeighted + 10.0 * remFrac;
+    const maxFinal10 = roundHalfUp1(maxRaw);
+    const maxGrade = scoreToHcmutGrade(maxFinal10);
+
+    const calcForLetter = (letter) => {
+      const cutoff = GPA_CUTOFFS[letter] ?? 7.0;
+      const rawReq = (cutoff - earnedWeighted) / remFrac;
+      if (rawReq <= 1e-9) {
+        return { kind: "guaranteed", required: 0, tone: "emerald" };
+      }
+      if (maxFinal10 < cutoff - 1e-9 || (rawReq > 10.0 + 1e-9 && maxFinal10 < cutoff - 1e-9)) {
+        return {
+          kind: "impossible",
+          required: rawReq,
+          maxFinal10,
+          maxLetter: maxGrade.letter,
+          tone: "rose",
+        };
+      }
+      const req = Math.min(10.0, rawReq);
+      const tone = req <= 7.0 ? "emerald" : req <= 8.5 ? "blue" : "amber";
+      return { kind: "needed", required: req, tone };
+    };
+
+    const matrix = {};
+    for (const l of GPA_MATRIX_LETTERS) {
+      matrix[l] = calcForLetter(l);
+    }
+
+    return {
+      status: "pending",
+      weightSum: roundedWeightSum,
+      isCompleted: false,
+      earnedWeighted,
+      blankComps,
+      blankWeight: Math.round(blankWeight * 100) / 100,
+      maxFinal10,
+      maxLetter: maxGrade.letter,
+      targetOutcome: calcForLetter(course.targetLetter || "B+"),
+      matrix,
+      calcForLetter,
+    };
+  }
+
+  function computeGpaProjection() {
+    const summary = getFallbackGpaSummary();
+    const cur = summary.current || {};
+    const baseGpaCredits = Number(cur.gpa_credits ?? 0);
+    const basePoints4 = Number(cur.total_points_4 ?? 0);
+    const basePoints10 = Number(cur.total_points_10 ?? 0);
+    const curGpa4 =
+      cur.computed_gpa_4 != null
+        ? Number(cur.computed_gpa_4)
+        : baseGpaCredits > 0
+          ? basePoints4 / baseGpaCredits
+          : 0;
+    const curGpa10 =
+      cur.computed_gpa_10 != null
+        ? Number(cur.computed_gpa_10)
+        : baseGpaCredits > 0
+          ? basePoints10 / baseGpaCredits
+          : 0;
+
+    const gradedByCode = new Map();
+    for (const gc of summary.graded_courses || []) {
+      const code = String(gc.code || "").trim().toUpperCase();
+      if (code) gradedByCode.set(code, gc);
+    }
+
+    let addedGpaCredits = 0;
+    let deltaPoints4 = 0;
+    let deltaPoints10 = 0;
+
+    let fixedAddedCredits = 0;
+    let fixedDeltaPts4 = 0;
+    let pendingNewCredits = 0;
+    let pendingTotalCredits = 0;
+    let pendingRetakePriorPts4 = 0;
+
+    let activeIncludedCount = 0;
+    let activeIncludedCredits = 0;
+    let pendingActiveCount = 0;
+    const activeCodeSet = new Set();
+
+    for (const course of state.gpa.activeCourses) {
+      if (!course.included) continue;
+      const tc = Math.max(0, Number(course.credits) || 0);
+      if (tc <= 0) continue;
+      activeIncludedCount += 1;
+      activeIncludedCredits += tc;
+      const code = String(course.code || "").trim().toUpperCase();
+      if (code) activeCodeSet.add(code);
+
+      const ev = evaluateGpaCourse(course);
+      const gradedRec = code ? gradedByCode.get(code) : null;
+      const isPriorCounted =
+        (course.is_retake && course.prior_gpa4 != null) ||
+        Boolean(gradedRec && gradedRec.counted_in_gpa);
+      const priorGpa4 =
+        course.prior_gpa4 != null
+          ? Number(course.prior_gpa4)
+          : gradedRec?.gpa4 != null
+            ? Number(gradedRec.gpa4)
+            : 0;
+      const priorScore10 =
+        course.prior_score != null
+          ? Number(course.prior_score)
+          : gradedRec?.score != null
+            ? Number(gradedRec.score)
+            : 0;
+
+      const courseGpa4 = ev.isCompleted
+        ? ev.gpa4
+        : GPA_LETTER_4[course.targetLetter] ?? 3.5;
+      const courseScore10 = ev.isCompleted
+        ? ev.final10
+        : GPA_LETTER_REP10[course.targetLetter] ?? 8.2;
+
+      if (isPriorCounted) {
+        const d4 = tc * Math.max(0, courseGpa4 - priorGpa4);
+        const d10 = tc * Math.max(0, courseScore10 - priorScore10);
+        deltaPoints4 += d4;
+        deltaPoints10 += d10;
+        if (ev.isCompleted) {
+          fixedDeltaPts4 += d4;
+        } else {
+          pendingActiveCount += 1;
+          pendingTotalCredits += tc;
+          pendingRetakePriorPts4 += tc * priorGpa4;
+        }
+      } else {
+        addedGpaCredits += tc;
+        deltaPoints4 += tc * courseGpa4;
+        deltaPoints10 += tc * courseScore10;
+        if (ev.isCompleted) {
+          fixedAddedCredits += tc;
+          fixedDeltaPts4 += tc * courseGpa4;
+        } else {
+          pendingActiveCount += 1;
+          pendingNewCredits += tc;
+          pendingTotalCredits += tc;
+        }
+      }
+    }
+
+    let selectedRetakeCount = 0;
+    let retakeDeltaPts4 = 0;
+    let retakeDeltaPts10 = 0;
+    for (const cand of summary.retake_candidates || []) {
+      const code = String(cand.code || "").trim().toUpperCase();
+      if (!code) continue;
+      const sel = state.gpa.retakeSelections[code];
+      if (!sel?.selected) continue;
+      if (activeCodeSet.has(code)) continue;
+      selectedRetakeCount += 1;
+      const tc = Math.max(0, Number(cand.credits) || 0);
+      const tgt = sel.targetLetter || defaultRetakeTarget(cand.current_letter);
+      const proj = cand.projections?.[tgt];
+      const tgtGpa4 = proj?.gpa4 != null ? Number(proj.gpa4) : GPA_LETTER_4[tgt] ?? 4.0;
+      const tgtScore10 = proj?.score10 != null ? Number(proj.score10) : GPA_LETTER_REP10[tgt] ?? 8.9;
+      const curG4 = Number(cand.current_gpa4 ?? 0);
+      const curS10 = Number(cand.current_score ?? 0);
+      const d4 = tc * Math.max(0, tgtGpa4 - curG4);
+      const d10 = tc * Math.max(0, tgtScore10 - curS10);
+      retakeDeltaPts4 += d4;
+      retakeDeltaPts10 += d10;
+    }
+
+    deltaPoints4 += retakeDeltaPts4;
+    deltaPoints10 += retakeDeltaPts10;
+    fixedDeltaPts4 += retakeDeltaPts4;
+
+    const projGpaCredits = baseGpaCredits + addedGpaCredits;
+    const projPoints4 = basePoints4 + deltaPoints4;
+    const projPoints10 = basePoints10 + deltaPoints10;
+    const projGpa4 = projGpaCredits > 0 ? projPoints4 / projGpaCredits : curGpa4;
+    const projGpa10 = projGpaCredits > 0 ? projPoints10 / projGpaCredits : curGpa10;
+    const deltaGpa4 = projGpa4 - curGpa4;
+    const retakeOnlyDelta4 = baseGpaCredits > 0 ? retakeDeltaPts4 / baseGpaCredits : 0;
+
+    const targetCum = Math.max(0, Math.min(4, Number(state.gpa.targetCumGpa4) || 0));
+    const totalCreditsWithPending = baseGpaCredits + fixedAddedCredits + pendingNewCredits;
+    const baseWithoutPendingPts4 = basePoints4 + fixedDeltaPts4 - pendingRetakePriorPts4;
+    const neededPendingPts4 = targetCum * totalCreditsWithPending - baseWithoutPendingPts4;
+    const requiredTermAvg =
+      pendingTotalCredits > 0 ? neededPendingPts4 / pendingTotalCredits : null;
+    const maxPossibleGpa4 =
+      totalCreditsWithPending > 0
+        ? (baseWithoutPendingPts4 + 4.0 * pendingTotalCredits) / totalCreditsWithPending
+        : projGpa4;
+
+    const curClass = classifyGpa4(curGpa4);
+    const projClass = classifyGpa4(projGpa4);
+    const rankUp =
+      projClass.rank > curClass.rank
+        ? `${cur.classification || curClass.label} → ${projClass.label}`
+        : null;
+
+    return {
+      summary,
+      cur,
+      curGpa4,
+      curGpa10,
+      baseGpaCredits,
+      projGpaCredits,
+      projGpa4,
+      projGpa10,
+      deltaGpa4,
+      curClass,
+      projClass,
+      rankUp,
+      activeIncludedCount,
+      activeIncludedCredits,
+      pendingActiveCount,
+      pendingTotalCredits,
+      selectedRetakeCount,
+      retakeOnlyDelta4,
+      targetCum,
+      requiredTermAvg,
+      maxPossibleGpa4,
+      activeCodeSet,
+    };
+  }
+
+  function describeRequiredTermBand(avg) {
+    if (avg <= 1.5) return "cỡ D / D+";
+    if (avg <= 2.2) return "cỡ C";
+    if (avg <= 2.75) return "cỡ C+ / B";
+    if (avg <= 3.25) return "cỡ B / B+";
+    if (avg <= 3.65) return "cỡ B+ / A";
+    return "cỡ A";
+  }
+
+  function formatCourseResultHtml(course, ev) {
+    if (ev.status === "weight_mismatch") {
+      return {
+        tone: "amber",
+        html: `Tổng trọng số hiện là <strong class="mono">${formatWeightNum(ev.weightSum)}%</strong> (cần đúng 100%)`,
+      };
+    }
+    if (ev.status === "invalid_score") {
+      return {
+        tone: "rose",
+        html: `Điểm thành phần phải nằm trong khoảng <strong class="mono">0 – 10</strong>`,
+      };
+    }
+    if (ev.status === "completed") {
+      const tone = ev.gpa4 >= 3.5 ? "emerald" : ev.gpa4 >= 3.0 ? "blue" : ev.gpa4 >= 2.0 ? "amber" : "rose";
+      return {
+        tone,
+        html: `Tổng kết: <strong class="mono">${ev.final10.toFixed(1)}</strong> · Hạng <strong class="mono">${escapeHtml(ev.letter)}</strong> (<span class="mono">${ev.gpa4.toFixed(1)}/4.0</span>)`,
+      };
+    }
+    const tgt = course.targetLetter || "B+";
+    const out = ev.targetOutcome;
+    if (out.kind === "guaranteed") {
+      return {
+        tone: "emerald",
+        html: `Đã chắc chắn đạt <strong class="mono">${escapeHtml(tgt)}</strong> (kể cả 0đ phần còn lại — lưu ý điều kiện điểm liệt CK)`,
+      };
+    }
+    if (out.kind === "impossible") {
+      return {
+        tone: "rose",
+        html: `Không khả thi cho <strong class="mono">${escapeHtml(tgt)}</strong> — tối đa <strong class="mono">${out.maxFinal10.toFixed(1)} (${escapeHtml(out.maxLetter)})</strong>`,
+      };
+    }
+    if (ev.blankComps.length === 1) {
+      const b = ev.blankComps[0];
+      return {
+        tone: out.tone,
+        html: `Cần <strong>${escapeHtml(b.name)}</strong> (<span class="mono">${formatWeightNum(b.weight)}%</span>) ≥ <strong class="mono">${out.required.toFixed(2)} / 10</strong> để đạt <strong class="mono">${escapeHtml(tgt)}</strong>`,
+      };
+    }
+    const names = ev.blankComps.map((b) => b.name).join(" + ");
+    return {
+      tone: out.tone,
+      html: `TB phần còn lại (<strong>${escapeHtml(names)}</strong> · <span class="mono">${formatWeightNum(ev.blankWeight)}%</span>) ≥ <strong class="mono">${out.required.toFixed(2)} / 10</strong> để đạt <strong class="mono">${escapeHtml(tgt)}</strong>`,
+    };
+  }
+
+  function formatCourseMatrixHtml(course, ev) {
+    return GPA_MATRIX_LETTERS.map((letter) => {
+      const activeCls = course.targetLetter === letter ? "is-active" : "";
+      if (ev.status === "completed") {
+        const hit = ev.final10 >= (GPA_CUTOFFS[letter] ?? 0) - 1e-9;
+        return `
+          <button type="button" class="gpa-matrix-pill ${hit ? "is-emerald" : "is-rose"} ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
+            <span class="gpa-matrix-letter mono">${escapeHtml(letter)}</span>
+            <span class="gpa-matrix-val mono">${hit ? "Đạt" : "—"}</span>
+          </button>`;
+      }
+      if (ev.status !== "pending") {
+        return `
+          <button type="button" class="gpa-matrix-pill ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
+            <span class="gpa-matrix-letter mono">${escapeHtml(letter)}</span>
+            <span class="gpa-matrix-val mono">--</span>
+          </button>`;
+      }
+      const m = ev.matrix[letter];
+      const valText =
+        m.kind === "guaranteed"
+          ? "Chắc"
+          : m.kind === "impossible"
+            ? "Khó"
+            : `≥ ${m.required.toFixed(1)}`;
+      return `
+        <button type="button" class="gpa-matrix-pill is-${m.tone} ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
+          <span class="gpa-matrix-letter mono">${escapeHtml(letter)}</span>
+          <span class="gpa-matrix-val mono">${valText}</span>
+        </button>`;
+    }).join("");
+  }
+
+  function updateGpaCourseCardInPlace(courseId) {
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    const card = document.querySelector(`[data-gpa-course-id="${courseId}"]`);
+    if (!course || !card) return;
+    const ev = evaluateGpaCourse(course);
+
+    const pillEl = card.querySelector("[data-weight-pill]");
+    const autoBtn = card.querySelector("[data-auto-fill-weight]");
+    const resEl = card.querySelector("[data-course-result]");
+    const matEl = card.querySelector("[data-course-matrix]");
+
+    const weightOk = Math.abs(ev.weightSum - 100) <= 0.01;
+    if (pillEl) {
+      pillEl.textContent = `Tổng: ${formatWeightNum(ev.weightSum)}%`;
+      pillEl.classList.remove("pill-emerald", "pill-amber", "pill-crimson");
+      pillEl.classList.add(weightOk ? "pill-emerald" : ev.weightSum > 100 ? "pill-crimson" : "pill-amber");
+    }
+    if (autoBtn) {
+      autoBtn.hidden = weightOk;
+    }
+    if (resEl) {
+      const formatted = formatCourseResultHtml(course, ev);
+      resEl.classList.remove("is-emerald", "is-blue", "is-amber", "is-rose");
+      resEl.classList.add(`is-${formatted.tone}`);
+      resEl.innerHTML = formatted.html;
+    }
+    if (matEl) {
+      matEl.innerHTML = formatCourseMatrixHtml(course, ev);
+    }
+    card.classList.toggle("is-excluded", !course.included);
+  }
+
+  function updateGpaSummaryInPlace() {
+    if (!$("viewGpa")) return;
+    const p = computeGpaProjection();
+    const cur = p.cur;
+    const curClassLabel = cur.classification || p.curClass.label;
+
+    // Card 1: Current GPA
+    if ($("gpaCur4")) $("gpaCur4").textContent = p.curGpa4.toFixed(2);
+    if ($("gpaCurMybk")) {
+      if (cur.mybk_gpa_4 != null && Number.isFinite(Number(cur.mybk_gpa_4))) {
+        $("gpaCurMybk").hidden = false;
+        $("gpaCurMybk").textContent = `(MyBK: ${Number(cur.mybk_gpa_4).toFixed(1)})`;
+      } else {
+        $("gpaCurMybk").hidden = true;
+      }
+    }
+    if ($("gpaCur10")) $("gpaCur10").textContent = `Hệ 10: ${p.curGpa10.toFixed(2)} / 10`;
+    if ($("gpaCurCredits")) {
+      const exemptPart = cur.exempt_credits ? ` · ${cur.exempt_credits} TC miễn` : "";
+      $("gpaCurCredits").textContent = `${p.baseGpaCredits} TC tính GPA / ${cur.earned_credits ?? p.baseGpaCredits} TC tích lũy${exemptPart}`;
+    }
+    if ($("gpaCurClassPill")) {
+      $("gpaCurClassPill").textContent = curClassLabel;
+      $("gpaCurClassPill").className = `pill ${gpaClassPillTone(curClassLabel)}`;
+    }
+    if ($("gpaCurGap")) {
+      const nextLabel = cur.next_tier_label ?? p.curClass.nextLabel;
+      const nextG4 = cur.next_tier_gpa4 ?? p.curClass.nextThreshold;
+      if (nextLabel && nextG4 != null) {
+        const gap = Math.max(0, Number(nextG4) - p.curGpa4);
+        $("gpaCurGap").textContent = `Còn thiếu +${gap.toFixed(2)} để lên hạng ${nextLabel} (${Number(nextG4).toFixed(2)})`;
+      } else {
+        $("gpaCurGap").textContent = "Đang ở mức cao nhất (Xuất sắc ≥ 3.60)";
+      }
+    }
+
+    // Card 2: Projected GPA
+    if ($("gpaProj4")) $("gpaProj4").textContent = p.projGpa4.toFixed(2);
+    if ($("gpaProjDeltaPill")) {
+      const sign = p.deltaGpa4 >= 0 ? "+" : "";
+      $("gpaProjDeltaPill").textContent = `${sign}${p.deltaGpa4.toFixed(2)}`;
+      $("gpaProjDeltaPill").className = `pill mono ${
+        p.deltaGpa4 > 0.005 ? "pill-emerald" : p.deltaGpa4 < -0.005 ? "pill-crimson" : "pill-neutral"
+      }`;
+    }
+    if ($("gpaRankUpPill")) {
+      if (p.rankUp) {
+        $("gpaRankUpPill").hidden = false;
+        $("gpaRankUpPill").textContent = p.rankUp;
+      } else {
+        $("gpaRankUpPill").hidden = true;
+      }
+    }
+    if ($("gpaProj10")) $("gpaProj10").textContent = `Hệ 10 dự kiến: ${p.projGpa10.toFixed(2)} / 10`;
+    if ($("gpaProjCredits")) $("gpaProjCredits").textContent = `Tổng ${p.projGpaCredits} TC tính GPA`;
+    if ($("gpaProjBreakdown")) {
+      $("gpaProjBreakdown").textContent = `Tính ${p.activeIncludedCount} môn đang học (${p.activeIncludedCredits} TC) + ${p.selectedRetakeCount} môn cải thiện`;
+    }
+
+    // Card 3: Target Cumulative GPA Reverse-Solver Verdict
+    document.querySelectorAll("#gpaTargetPresets [data-gpa-target]").forEach((btn) => {
+      const val = Number(btn.dataset.gpaTarget);
+      btn.classList.toggle("is-active", Math.abs(val - p.targetCum) < 0.005);
+    });
+
+    const verdictEl = $("gpaTargetVerdict");
+    if (verdictEl) {
+      verdictEl.classList.remove("is-emerald", "is-blue", "is-amber", "is-rose");
+      if (p.pendingTotalCredits <= 0) {
+        if (p.projGpa4 >= p.targetCum - 1e-9) {
+          verdictEl.classList.add("is-emerald");
+          verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)}! (Dự kiến ${p.projGpa4.toFixed(2)} / 4.0)`;
+        } else {
+          verdictEl.classList.add("is-amber");
+          verdictEl.textContent = `Chưa đạt mục tiêu (dự kiến ${p.projGpa4.toFixed(2)} / 4.0) — hãy thêm môn hoặc chọn cải thiện bên dưới.`;
+        }
+      } else if (p.requiredTermAvg <= 1e-9) {
+        verdictEl.classList.add("is-emerald");
+        verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)}!`;
+      } else if (p.requiredTermAvg <= 4.0 + 1e-9) {
+        const tone = p.requiredTermAvg <= 3.0 ? "is-emerald" : p.requiredTermAvg <= 3.6 ? "is-blue" : "is-amber";
+        verdictEl.classList.add(tone);
+        const band = describeRequiredTermBand(p.requiredTermAvg);
+        verdictEl.textContent = `Cần TB ${p.requiredTermAvg.toFixed(2)} / 4.0 (${band}) cho ${p.pendingTotalCredits} TC đang học`;
+      } else {
+        verdictEl.classList.add("is-rose");
+        verdictEl.textContent = `Không đủ chỉ với kỳ này (tối đa ${p.maxPossibleGpa4.toFixed(2)} nếu full A — nên kết hợp cải thiện môn điểm thấp bên dưới)`;
+      }
+    }
+
+    if ($("btnAutoAssignTargets")) {
+      $("btnAutoAssignTargets").disabled = p.pendingTotalCredits <= 0;
+    }
+
+    if ($("gpaActiveSubtitle")) {
+      $("gpaActiveSubtitle").textContent = `${p.activeIncludedCount} môn đang tính (${p.activeIncludedCredits} TC) · Mặc định 3 thành phần (BTL 20% · GK 30% · CK 50%), tối đa 10 cột điểm.`;
+    }
+
+    if ($("gpaRetakeSummaryPill")) {
+      const sign = p.retakeOnlyDelta4 >= 0 ? "+" : "";
+      $("gpaRetakeSummaryPill").textContent = `${p.selectedRetakeCount} môn chọn · ${sign}${p.retakeOnlyDelta4.toFixed(2)} GPA4`;
+    }
+
+    syncGpaRetakeRowsInPlace(p.activeCodeSet);
+  }
+
+  function syncGpaRetakeRowsInPlace(activeCodeSet) {
+    const list = $("gpaRetakeList");
+    if (!list) return;
+    list.querySelectorAll("[data-retake-code]").forEach((row) => {
+      const code = row.dataset.retakeCode;
+      const dupEl = row.querySelector("[data-retake-dup]");
+      if (dupEl) dupEl.hidden = !activeCodeSet.has(code);
+      const pinBtn = row.querySelector("[data-pin-retake]");
+      if (pinBtn) {
+        const pinned = state.pinnedCodes.has(code);
+        pinBtn.textContent = pinned ? "★ Đã ghim" : "Ghim học lại";
+        pinBtn.classList.toggle("btn-primary", pinned);
+        pinBtn.classList.toggle("btn-secondary", !pinned);
+      }
+    });
+  }
+
+  function renderGpaAddCourseSelect() {
+    const sel = $("selAddGpaCourse");
+    if (!sel) return;
+    const summary = getFallbackGpaSummary();
+    const existingCodes = new Set(
+      state.gpa.activeCourses.map((c) => String(c.code || "").toUpperCase()).filter(Boolean)
+    );
+
+    const d1Opts = [];
+    const seen = new Set(existingCodes);
+    for (const c of summary.d1_extra_courses || []) {
+      const code = String(c.code || "").toUpperCase();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      d1Opts.push(
+        `<option value="${escapeHtml(code)}">${escapeHtml(c.name)} (${escapeHtml(code)} · ${c.credits} TC)</option>`
+      );
+    }
+
+    const otherOpts = [];
+    for (const c of [...(state.result?.candidates || []), ...(summary.retake_candidates || [])]) {
+      const code = String(c.code || "").toUpperCase();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      otherOpts.push(
+        `<option value="${escapeHtml(code)}">${escapeHtml(c.name)} (${escapeHtml(code)} · ${c.credits} TC)</option>`
+      );
+    }
+
+    const parts = [`<option value="">Chọn môn để thêm...</option>`];
+    if (d1Opts.length) {
+      parts.push(`<optgroup label="Môn đã ĐK Đợt 1">${d1Opts.join("")}</optgroup>`);
+    }
+    if (otherOpts.length) {
+      parts.push(`<optgroup label="Môn mở trong kỳ / Cải thiện">${otherOpts.join("")}</optgroup>`);
+    }
+    sel.innerHTML = parts.join("");
+  }
+
+  function renderGpaActiveCoursesList() {
+    const container = $("gpaActiveList");
+    if (!container) return;
+    const courses = state.gpa.activeCourses;
+
+    if (!courses.length) {
+      container.innerHTML = `<div class="empty-state">Chưa có môn đang học nào. Hãy chọn môn từ danh sách trên hoặc bấm <strong>+ Môn tùy chỉnh</strong>.</div>`;
+      return;
+    }
+
+    container.innerHTML = courses
+      .map((course) => {
+        const ev = evaluateGpaCourse(course);
+        const weightOk = Math.abs(ev.weightSum - 100) <= 0.01;
+        const weightPillCls = weightOk ? "pill-emerald" : ev.weightSum > 100 ? "pill-crimson" : "pill-amber";
+        const formattedRes = formatCourseResultHtml(course, ev);
+        const matrixHtml = formatCourseMatrixHtml(course, ev);
+
+        const targetOpts = GPA_TARGET_LETTERS.map(
+          (l) => `<option value="${escapeHtml(l)}" ${course.targetLetter === l ? "selected" : ""}>${escapeHtml(l)}</option>`
+        ).join("");
+
+        const titleHtml = course.is_custom
+          ? `<div class="gpa-custom-fields">
+               <input type="text" class="gpa-custom-name-inp" data-custom-field="name" value="${escapeHtml(course.name)}" placeholder="Tên môn tùy chỉnh" aria-label="Tên môn tùy chỉnh">
+               <label class="gpa-custom-tc-wrap">
+                 <input type="number" class="gpa-custom-tc-inp mono" data-custom-field="credits" min="1" max="10" step="1" value="${course.credits}" aria-label="Số tín chỉ">
+                 <span>TC</span>
+               </label>
+             </div>`
+          : `<div class="gpa-course-name">${escapeHtml(course.name)}</div>
+             <div class="gpa-course-meta">
+               ${course.code ? `<span class="mono">${escapeHtml(course.code)}</span>` : ""}
+               <span class="mono">${course.credits} TC</span>
+               ${course.catalog ? `<span class="pill pill-neutral">${escapeHtml(course.catalog)}</span>` : ""}
+               ${course.is_retake ? `<span class="pill pill-amber">Học cải thiện</span>` : ""}
+             </div>`;
+
+        const compRowsHtml = course.components
+          .map((cm, idx) => {
+            const scoreVal = cm.score === null || cm.score === undefined ? "" : String(cm.score);
+            const disRemove = course.components.length <= 1 ? "disabled" : "";
+            return `
+              <div class="gpa-comp-row" data-comp-id="${escapeHtml(cm.id)}">
+                <input type="text" class="gpa-comp-name-inp" data-comp-field="name" value="${escapeHtml(cm.name)}" placeholder="Thành phần ${idx + 1}" aria-label="Tên thành phần điểm">
+                <input type="number" class="gpa-comp-weight-inp mono" data-comp-field="weight" min="0" max="100" step="1" value="${formatWeightNum(cm.weight)}" placeholder="%" aria-label="Trọng số phần trăm">
+                <input type="number" class="gpa-comp-score-inp mono" data-comp-field="score" min="0" max="10" step="0.1" value="${escapeHtml(scoreVal)}" placeholder="Chưa thi" aria-label="Điểm thang 10">
+                <button type="button" class="gpa-comp-remove" data-remove-comp="${escapeHtml(cm.id)}" ${disRemove} aria-label="Xóa thành phần">×</button>
+              </div>`;
+          })
+          .join("");
+
+        const canDeleteCourse = course.is_custom || course.is_user_added;
+        const canAddComp = course.components.length < 10;
+
+        return `
+          <article class="gpa-course-card ${course.included ? "" : "is-excluded"}" data-gpa-course-id="${escapeHtml(course.id)}">
+            <div class="gpa-course-head">
+              <div class="gpa-course-title-wrap">
+                <input type="checkbox" class="gpa-course-include" data-course-include ${course.included ? "checked" : ""} aria-label="Tính môn ${escapeHtml(course.name)} vào GPA dự kiến">
+                <div class="gpa-course-info">${titleHtml}</div>
+              </div>
+              <div class="gpa-course-head-right">
+                <label class="gpa-target-select-wrap">
+                  <span>Mục tiêu</span>
+                  <select class="gpa-target-select mono" data-course-target aria-label="Mục tiêu điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
+                </label>
+                ${
+                  canDeleteCourse
+                    ? `<button type="button" class="icon-btn" data-remove-course="${escapeHtml(course.id)}" aria-label="Xóa môn khỏi bảng tính" title="Xóa môn">×</button>`
+                    : ""
+                }
+              </div>
+            </div>
+
+            <div class="gpa-weight-bar">
+              <div class="gpa-weight-presets">
+                <button type="button" class="gpa-weight-preset mono" data-weight-preset="20/30/50">20/30/50</button>
+                <button type="button" class="gpa-weight-preset mono" data-weight-preset="10/20/20/50">10/20/20/50</button>
+                <button type="button" class="gpa-weight-preset mono" data-weight-preset="30/70">30/70</button>
+              </div>
+              <div class="gpa-weight-status">
+                <span class="pill ${weightPillCls} mono" data-weight-pill>Tổng: ${formatWeightNum(ev.weightSum)}%</span>
+                <button type="button" class="btn btn-secondary btn-xs" data-auto-fill-weight ${weightOk ? "hidden" : ""}>Bù 100%</button>
+              </div>
+            </div>
+
+            <div class="gpa-comp-table">
+              <div class="gpa-comp-head">
+                <span>Thành phần</span>
+                <span>Trọng số %</span>
+                <span>Điểm (0–10)</span>
+                <span></span>
+              </div>
+              ${compRowsHtml}
+            </div>
+
+            <div class="gpa-course-foot">
+              <div class="gpa-course-foot-top">
+                <button type="button" class="btn btn-ghost btn-xs" data-add-comp ${canAddComp ? "" : "disabled"}>+ Thêm thành phần</button>
+                <span class="muted mono">${course.components.length}/10 cột</span>
+              </div>
+              <div class="gpa-course-result is-${formattedRes.tone}" data-course-result>${formattedRes.html}</div>
+              <div class="gpa-course-matrix" data-course-matrix>${matrixHtml}</div>
+            </div>
+          </article>`;
+      })
+      .join("");
+  }
+
+  function formatRetakeImpactText(cand, targetLetter, baseGpaCredits, curGpa4) {
+    const proj = cand.projections?.[targetLetter];
+    if (proj && proj.delta_gpa4 != null && proj.projected_gpa4 != null) {
+      const d = Number(proj.delta_gpa4);
+      const p4 = Number(proj.projected_gpa4);
+      return `+${d.toFixed(2)} GPA4 · → ${p4.toFixed(2)}`;
+    }
+    const tc = Math.max(0, Number(cand.credits) || 0);
+    const tgt4 = GPA_LETTER_4[targetLetter] ?? 4.0;
+    const cur4 = Number(cand.current_gpa4 ?? 0);
+    const d = baseGpaCredits > 0 ? (tc * Math.max(0, tgt4 - cur4)) / baseGpaCredits : 0;
+    return `+${d.toFixed(2)} GPA4 · → ${(curGpa4 + d).toFixed(2)}`;
+  }
+
+  function renderGpaRetakesList() {
+    const container = $("gpaRetakeList");
+    if (!container) return;
+    const p = computeGpaProjection();
+    const cands = p.summary.retake_candidates || [];
+    const termTag = state.workspaceMeta?.term || state.workspaceMeta?.dot_dk_name || "kỳ này";
+
+    const filtered = cands.filter((c) => {
+      const letter = String(c.current_letter || "").toUpperCase();
+      if (letter === "B" && !state.gpa.showBRetakes) return false;
+      return true;
+    });
+
+    if (!filtered.length) {
+      container.innerHTML = `<div class="empty-state">Không có môn nào dưới ngưỡng cải thiện${state.gpa.showBRetakes ? "" : " (thử bật Hiện cả môn điểm B)"}.</div>`;
+      return;
+    }
+
+    container.innerHTML = filtered
+      .map((cand) => {
+        const code = String(cand.code || "").toUpperCase();
+        const sel = state.gpa.retakeSelections[code] || {
+          selected: false,
+          targetLetter: defaultRetakeTarget(cand.current_letter),
+        };
+        const allowed = allowedRetakeTargets(cand.current_letter);
+        const targetOpts = allowed
+          .map((l) => `<option value="${escapeHtml(l)}" ${sel.targetLetter === l ? "selected" : ""}>→ ${escapeHtml(l)}</option>`)
+          .join("");
+        const impactText = formatRetakeImpactText(cand, sel.targetLetter, p.baseGpaCredits, p.curGpa4);
+        const curScoreStr =
+          cand.current_score != null && Number.isFinite(Number(cand.current_score))
+            ? Number(cand.current_score).toFixed(1)
+            : "--";
+        const gradeTone =
+          cand.current_letter === "F"
+            ? "pill-crimson"
+            : ["D", "D+", "C"].includes(cand.current_letter)
+              ? "pill-amber"
+              : "pill-neutral";
+        const prioTone =
+          cand.priority === "must_retake" || cand.current_letter === "F"
+            ? "pill-crimson"
+            : cand.priority === "high"
+              ? "pill-amber"
+              : "pill-blue";
+        const isDup = p.activeCodeSet.has(code);
+        const isPinned = state.pinnedCodes.has(code);
+
+        return `
+          <div class="gpa-retake-row ${sel.selected ? "is-selected" : ""}" data-retake-code="${escapeHtml(code)}">
+            <div class="gpa-retake-left">
+              <input type="checkbox" class="gpa-retake-check" data-retake-toggle="${escapeHtml(code)}" ${sel.selected ? "checked" : ""} aria-label="Chọn cải thiện môn ${escapeHtml(cand.name)}">
+              <div class="gpa-retake-info">
+                <div class="gpa-retake-name-line">
+                  <span class="gpa-retake-name">${escapeHtml(cand.name)}</span>
+                  <span class="pill ${gradeTone} mono">${escapeHtml(cand.current_letter)} · ${curScoreStr}</span>
+                  ${cand.priority_label ? `<span class="pill ${prioTone}">${escapeHtml(cand.priority_label)}</span>` : ""}
+                  <span class="pill pill-neutral" data-retake-dup ${isDup ? "" : "hidden"}>Đã tính ở mục Đang học</span>
+                </div>
+                <div class="gpa-retake-badges">
+                  <span class="mono">${escapeHtml(code)} · ${cand.credits} TC</span>
+                  ${cand.catalog ? `<span class="pill pill-neutral">${escapeHtml(cand.catalog)}</span>` : ""}
+                  ${cand.open_in_term ? `<span class="pill pill-emerald">Đang mở ${escapeHtml(termTag)}</span>` : ""}
+                  ${cand.workload != null ? `<span class="pill pill-neutral mono">Tải ${cand.workload}/5</span>` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="gpa-retake-right">
+              <select class="gpa-retake-target-sel mono" data-retake-target="${escapeHtml(code)}" aria-label="Mục tiêu cải thiện môn ${escapeHtml(cand.name)}">${targetOpts}</select>
+              <span class="gpa-retake-impact mono" data-retake-impact>${impactText}</span>
+              ${
+                cand.open_in_term
+                  ? `<button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-xs" data-pin-retake="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "Ghim học lại"}</button>`
+                  : ""
+              }
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function renderGpaScaleTable() {
+    const tbody = $("gpaScaleTableBody");
+    if (!tbody) return;
+    const scale = getGpaScale();
+    tbody.innerHTML = scale
+      .map(
+        (row) => `
+          <tr>
+            <td class="mono"><strong>${escapeHtml(row.letter)}</strong></td>
+            <td class="mono">${Number(row.min_score).toFixed(1)} – ${Number(row.max_score).toFixed(1)}</td>
+            <td class="mono">${Number(row.gpa4).toFixed(1)}</td>
+            <td>${escapeHtml(row.label || "")}</td>
+          </tr>`
+      )
+      .join("");
+  }
+
+  function renderGpaFull() {
+    if (!$("viewGpa")) return;
+    if ($("inpGpaTargetCum") && document.activeElement !== $("inpGpaTargetCum")) {
+      $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
+    }
+    if ($("chkGpaShowB")) {
+      $("chkGpaShowB").checked = state.gpa.showBRetakes;
+    }
+    renderGpaAddCourseSelect();
+    renderGpaActiveCoursesList();
+    renderGpaRetakesList();
+    renderGpaScaleTable();
+    updateGpaSummaryInPlace();
+  }
+
+  function syncGpaStudioWithWorkspace() {
+    if (!$("viewGpa")) return;
+    const key = getGpaStorageKey();
+    const summary = getFallbackGpaSummary();
+    if (state.gpa.initializedKey !== key) {
+      initGpaStateForWorkspace(key, summary, false);
+      renderGpaFull();
+      return;
+    }
+    updateGpaSummaryInPlace();
+  }
+
+  function autoAssignCourseTargets() {
+    const p = computeGpaProjection();
+    const pendingEntries = [];
+    for (const course of state.gpa.activeCourses) {
+      if (!course.included || (Number(course.credits) || 0) <= 0) continue;
+      const ev = evaluateGpaCourse(course);
+      if (ev.isCompleted) continue;
+
+      let achievable = [...GPA_AUTO_STEPS];
+      if (ev.status === "pending" && typeof ev.calcForLetter === "function") {
+        const filtered = GPA_AUTO_STEPS.filter((l) => ev.calcForLetter(l).kind !== "impossible");
+        if (filtered.length) achievable = filtered;
+        else achievable = ["D"];
+      }
+      pendingEntries.push({
+        course,
+        ev,
+        achievable,
+        stepIdx: 0,
+      });
+    }
+
+    if (!pendingEntries.length) {
+      showToast("Không có môn đang học chưa có điểm để chia mục tiêu.");
+      return;
+    }
+
+    const totalPendingCredits = pendingEntries.reduce((acc, e) => acc + Number(e.course.credits || 0), 0);
+    const targetAvg = p.requiredTermAvg ?? 3.2;
+
+    const currentAvg = () => {
+      let pts = 0;
+      for (const e of pendingEntries) {
+        const l = e.achievable[e.stepIdx];
+        pts += Number(e.course.credits || 0) * (GPA_LETTER_4[l] ?? 0);
+      }
+      return totalPendingCredits > 0 ? pts / totalPendingCredits : 0;
+    };
+
+    // Start at the lowest achievable step and evenly bump the lowest-grade course (prefer higher credits)
+    let guard = 0;
+    while (currentAvg() < targetAvg - 1e-9 && guard < 200) {
+      guard += 1;
+      const candidates = pendingEntries.filter((e) => e.stepIdx < e.achievable.length - 1);
+      if (!candidates.length) break;
+      candidates.sort((a, b) => {
+        const gA = GPA_LETTER_4[a.achievable[a.stepIdx]] ?? 0;
+        const gB = GPA_LETTER_4[b.achievable[b.stepIdx]] ?? 0;
+        if (gA !== gB) return gA - gB;
+        return (Number(b.course.credits) || 0) - (Number(a.course.credits) || 0);
+      });
+      candidates[0].stepIdx += 1;
+    }
+
+    const reached = currentAvg() >= targetAvg - 1e-9;
+    for (const e of pendingEntries) {
+      const nextLetter = e.achievable[e.stepIdx];
+      e.course.targetLetter = nextLetter;
+      const card = document.querySelector(`[data-gpa-course-id="${e.course.id}"]`);
+      const sel = card?.querySelector("[data-course-target]");
+      if (sel) sel.value = nextLetter;
+      updateGpaCourseCardInPlace(e.course.id);
+    }
+
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+
+    if (reached) {
+      showToast(`Đã tự chia mục tiêu vào ${pendingEntries.length} môn để đạt GPA ${p.targetCum.toFixed(2)}`);
+    } else {
+      showToast(
+        `Đã đặt mục tiêu tối đa khả thi — kết hợp thêm môn cải thiện để đạt ${p.targetCum.toFixed(2)}`
+      );
+    }
+  }
+
   /* ---- Course Click Popover ---- */
   function openCoursePopover(slot, anchorEl) {
     const pop = $("coursePopover");
@@ -1667,6 +2945,7 @@
       state.creditFilter = "ALL";
       state.clusterQuery = "";
       state.selectedRank = 1;
+      state.gpa.initializedKey = null;
       closeModal($("loginModal"), false);
       await refreshState();
       showToast(source === "demo" ? "Đã nạp dữ liệu" : "Đã nạp bản quét gần nhất");
@@ -1698,6 +2977,7 @@
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
           state.quickRefreshCodes = [];
+          state.gpa.initializedKey = null;
           await refreshState();
           showToast("Quét MyBK hoàn tất");
           setTimeout(() => {
@@ -1897,6 +3177,14 @@
     $("btnProfile").setAttribute("aria-expanded", "false");
   });
 
+  $("btnOpenGpaFromProfile")?.addEventListener("click", () => {
+    $("profilePopover").hidden = true;
+    $("btnProfile").setAttribute("aria-expanded", "false");
+    state.stageView = "gpa";
+    state.mobileTab = "gpa";
+    renderApp();
+  });
+
   $("btnClearSession")?.addEventListener("click", async () => {
     try {
       const data = await apiPost("/api/session/clear", {});
@@ -1907,6 +3195,7 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.selectedRank = 1;
+      state.gpa.initializedKey = null;
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
       await refreshState();
@@ -2278,7 +3567,13 @@
     if (tab === "plans") state.railMode = "plans";
     else if (tab === "courses") state.railMode = "courses";
     else if (tab === "calendar") state.stageView = "calendar";
-    else if (tab === "steps" && state.stageView === "calendar") state.stageView = "steps";
+    else if (tab === "steps") {
+      if (state.stageView !== "steps" && state.stageView !== "excluded") {
+        state.stageView = "steps";
+      }
+    } else if (tab === "gpa") {
+      state.stageView = "gpa";
+    }
     closeCoursePopover();
     renderApp();
     window.scrollTo({ top: 0, behavior: "auto" });
@@ -2338,6 +3633,7 @@
       state.selectedRank = 1;
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
+      state.gpa.initializedKey = null;
       closeModal($("loginModal"), false);
       await refreshState();
       showToast(`Đã nạp dữ liệu từ ${file.name}`);
@@ -2414,8 +3710,405 @@
   document.querySelectorAll(".view-btn").forEach((b) => {
     b.addEventListener("click", () => {
       state.stageView = b.dataset.view;
+      if (state.stageView === "gpa") state.mobileTab = "gpa";
+      else if (state.stageView === "calendar") state.mobileTab = "calendar";
+      else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
       renderApp();
     });
+  });
+
+  // GPA Studio Interactive Bindings (Focus-Preserving In-Place Updates)
+  $("inpGpaTargetCum")?.addEventListener("input", (e) => {
+    const raw = e.target.value;
+    if (raw === "") return;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return;
+    state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, num));
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("gpaTargetPresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gpa-target]");
+    if (!btn) return;
+    const val = Number(btn.dataset.gpaTarget);
+    if (!Number.isFinite(val)) return;
+    state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, val));
+    if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("btnAutoAssignTargets")?.addEventListener("click", () => {
+    autoAssignCourseTargets();
+  });
+
+  $("btnAddSelectedGpaCourse")?.addEventListener("click", () => {
+    const sel = $("selAddGpaCourse");
+    const code = String(sel?.value || "").trim().toUpperCase();
+    if (!code) {
+      showToast("Hãy chọn một môn từ danh sách trước khi thêm.");
+      return;
+    }
+    if (state.gpa.activeCourses.some((c) => String(c.code || "").toUpperCase() === code)) {
+      showToast(`Môn ${code} đã có trong bảng tính GPA.`);
+      return;
+    }
+    const summary = getFallbackGpaSummary();
+    const d1Match = (summary.d1_extra_courses || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const candMatch = (state.result?.candidates || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const retakeMatch = (summary.retake_candidates || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const src = d1Match || candMatch || retakeMatch;
+    if (!src) return;
+
+    const gradedMatch = (summary.graded_courses || []).find(
+      (g) => String(g.code || "").toUpperCase() === code
+    );
+    const isRetake = Boolean(
+      src.is_retake || retakeMatch || (gradedMatch && gradedMatch.counted_in_gpa)
+    );
+    const priorGpa4 =
+      src.prior_gpa4 != null
+        ? Number(src.prior_gpa4)
+        : retakeMatch?.current_gpa4 != null
+          ? Number(retakeMatch.current_gpa4)
+          : gradedMatch?.gpa4 != null
+            ? Number(gradedMatch.gpa4)
+            : null;
+    const priorScore =
+      src.prior_score != null
+        ? Number(src.prior_score)
+        : retakeMatch?.current_score != null
+          ? Number(retakeMatch.current_score)
+          : gradedMatch?.score != null
+            ? Number(gradedMatch.score)
+            : null;
+
+    state.gpa.activeCourses.push({
+      id: nextGpaUid("crs"),
+      code,
+      name: String(src.name || code),
+      credits: Math.max(1, Number(src.credits) || 3),
+      catalog: String(src.catalog || ""),
+      source: src.source || (d1Match ? "d1" : "catalog"),
+      is_custom: false,
+      is_user_added: true,
+      is_retake: isRetake,
+      prior_gpa4: priorGpa4,
+      prior_score: priorScore,
+      included: true,
+      targetLetter: "B+",
+      components: cloneDefaultComponents(src.default_components),
+    });
+
+    renderGpaAddCourseSelect();
+    renderGpaActiveCoursesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+    showToast(`Đã thêm ${src.name || code} (${code}) vào bảng tính GPA`);
+  });
+
+  $("btnAddCustomGpaCourse")?.addEventListener("click", () => {
+    const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
+    state.gpa.activeCourses.push({
+      id: nextGpaUid("crs"),
+      code: "",
+      name: `Môn tùy chỉnh ${customNum}`,
+      credits: 3,
+      catalog: "Tùy chỉnh",
+      source: "custom",
+      is_custom: true,
+      is_user_added: true,
+      is_retake: false,
+      prior_gpa4: null,
+      prior_score: null,
+      included: true,
+      targetLetter: "B+",
+      components: cloneDefaultComponents(null),
+    });
+    renderGpaActiveCoursesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("btnResetGpaState")?.addEventListener("click", () => {
+    const key = getGpaStorageKey();
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+    initGpaStateForWorkspace(key, getFallbackGpaSummary(), true);
+    renderGpaFull();
+    showToast("Đã đặt lại Công cụ Tính GPA về mặc định");
+  });
+
+  $("gpaActiveList")?.addEventListener("input", (e) => {
+    const card = e.target.closest("[data-gpa-course-id]");
+    if (!card) return;
+    const courseId = card.dataset.gpaCourseId;
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    if (!course) return;
+
+    const customField = e.target.dataset.customField;
+    if (customField === "name") {
+      course.name = e.target.value;
+      saveGpaStateToStorage();
+      return;
+    }
+    if (customField === "credits") {
+      const n = Number(e.target.value);
+      course.credits = Number.isFinite(n) && n >= 0 ? Math.min(12, n) : 0;
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const compField = e.target.dataset.compField;
+    if (!compField) return;
+    const row = e.target.closest("[data-comp-id]");
+    if (!row) return;
+    const comp = course.components.find((cm) => cm.id === row.dataset.compId);
+    if (!comp) return;
+
+    if (compField === "name") {
+      comp.name = e.target.value;
+    } else if (compField === "weight") {
+      const raw = e.target.value;
+      comp.weight = raw === "" ? 0 : Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 0;
+    } else if (compField === "score") {
+      const raw = e.target.value.trim();
+      comp.score = raw === "" ? null : Number.isFinite(Number(raw)) ? Number(raw) : null;
+    }
+
+    // Focus-safe in-place update: NEVER rebuild <input> DOM nodes here!
+    updateGpaCourseCardInPlace(courseId);
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("gpaActiveList")?.addEventListener("change", (e) => {
+    const card = e.target.closest("[data-gpa-course-id]");
+    if (!card) return;
+    const courseId = card.dataset.gpaCourseId;
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    if (!course) return;
+
+    if (e.target.matches("[data-course-include]")) {
+      course.included = Boolean(e.target.checked);
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+    if (e.target.matches("[data-course-target]")) {
+      course.targetLetter = e.target.value;
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
+
+  $("gpaActiveList")?.addEventListener("click", (e) => {
+    const card = e.target.closest("[data-gpa-course-id]");
+    if (!card) return;
+    const courseId = card.dataset.gpaCourseId;
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    if (!course) return;
+
+    const removeCourseBtn = e.target.closest("[data-remove-course]");
+    if (removeCourseBtn) {
+      state.gpa.activeCourses = state.gpa.activeCourses.filter((c) => c.id !== courseId);
+      renderGpaAddCourseSelect();
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const presetBtn = e.target.closest("[data-weight-preset]");
+    if (presetBtn) {
+      const preset = GPA_WEIGHT_PRESETS[presetBtn.dataset.weightPreset];
+      if (!preset) return;
+      const oldScores = course.components.map((cm) => cm.score);
+      course.components = preset.map((pItem, idx) => ({
+        id: nextGpaUid("cmp"),
+        name: pItem.name,
+        weight: pItem.weight,
+        score: idx < oldScores.length ? oldScores[idx] : null,
+      }));
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const autoFillBtn = e.target.closest("[data-auto-fill-weight]");
+    if (autoFillBtn) {
+      const comps = course.components;
+      if (!comps.length) return;
+      const getW = (cm) => (Number.isFinite(Number(cm.weight)) ? Math.max(0, Number(cm.weight)) : 0);
+      const lastIdx = comps.length - 1;
+      const lastWeight = getW(comps[lastIdx]);
+      const sumBeforeLast = comps.slice(0, lastIdx).reduce((acc, cm) => acc + getW(cm), 0);
+      const total = sumBeforeLast + lastWeight;
+      if (sumBeforeLast < 100) {
+        comps[lastIdx].weight = Math.round((100 - sumBeforeLast) * 100) / 100;
+      } else if (lastWeight > 0 && total > 100 && lastIdx > 0) {
+        const excess = Math.round((total - 100) * 100) / 100;
+        let largestIdx = 0;
+        for (let i = 1; i < lastIdx; i++) {
+          if (getW(comps[i]) > getW(comps[largestIdx])) largestIdx = i;
+        }
+        if (getW(comps[largestIdx]) >= excess) {
+          comps[largestIdx].weight = Math.round((getW(comps[largestIdx]) - excess) * 100) / 100;
+        } else if (total > 0) {
+          let running = 0;
+          for (let i = 0; i < lastIdx; i++) {
+            const scaled = Math.round((getW(comps[i]) / total) * 100);
+            comps[i].weight = scaled;
+            running += scaled;
+          }
+          comps[lastIdx].weight = Math.max(0, 100 - running);
+        }
+      } else if (total > 0) {
+        let running = 0;
+        for (let i = 0; i < lastIdx; i++) {
+          const scaled = Math.round((getW(comps[i]) / total) * 100);
+          comps[i].weight = scaled;
+          running += scaled;
+        }
+        comps[lastIdx].weight = Math.max(0, 100 - running);
+      }
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const addCompBtn = e.target.closest("[data-add-comp]");
+    if (addCompBtn) {
+      if (course.components.length >= 10) return;
+      const newComp = {
+        id: nextGpaUid("cmp"),
+        name: `Thành phần ${course.components.length + 1}`,
+        weight: 0,
+        score: null,
+      };
+      if (course.components.length >= 2) {
+        course.components.splice(course.components.length - 1, 0, newComp);
+      } else {
+        course.components.push(newComp);
+      }
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const removeCompBtn = e.target.closest("[data-remove-comp]");
+    if (removeCompBtn) {
+      if (course.components.length <= 1) return;
+      const compId = removeCompBtn.dataset.removeComp;
+      course.components = course.components.filter((cm) => cm.id !== compId);
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const matrixBtn = e.target.closest("[data-matrix-letter]");
+    if (matrixBtn) {
+      const letter = matrixBtn.dataset.matrixLetter;
+      if (!GPA_TARGET_LETTERS.includes(letter)) return;
+      course.targetLetter = letter;
+      const sel = card.querySelector("[data-course-target]");
+      if (sel) sel.value = letter;
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
+
+  $("chkGpaShowB")?.addEventListener("change", (e) => {
+    state.gpa.showBRetakes = Boolean(e.target.checked);
+    renderGpaRetakesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("btnClearGpaRetakes")?.addEventListener("click", () => {
+    for (const sel of Object.values(state.gpa.retakeSelections)) {
+      sel.selected = false;
+    }
+    renderGpaRetakesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("gpaRetakeList")?.addEventListener("change", (e) => {
+    const toggleCb = e.target.closest("[data-retake-toggle]");
+    if (toggleCb) {
+      const code = toggleCb.dataset.retakeToggle;
+      const summary = getFallbackGpaSummary();
+      const cand = (summary.retake_candidates || []).find(
+        (c) => String(c.code || "").toUpperCase() === code
+      );
+      if (!state.gpa.retakeSelections[code]) {
+        state.gpa.retakeSelections[code] = {
+          selected: false,
+          targetLetter: defaultRetakeTarget(cand?.current_letter),
+        };
+      }
+      state.gpa.retakeSelections[code].selected = Boolean(toggleCb.checked);
+      toggleCb.closest("[data-retake-code]")?.classList.toggle("is-selected", Boolean(toggleCb.checked));
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const targetSel = e.target.closest("[data-retake-target]");
+    if (targetSel) {
+      const code = targetSel.dataset.retakeTarget;
+      const summary = getFallbackGpaSummary();
+      const cand = (summary.retake_candidates || []).find(
+        (c) => String(c.code || "").toUpperCase() === code
+      );
+      if (!state.gpa.retakeSelections[code]) {
+        state.gpa.retakeSelections[code] = {
+          selected: false,
+          targetLetter: targetSel.value,
+        };
+      } else {
+        state.gpa.retakeSelections[code].targetLetter = targetSel.value;
+      }
+      const p = computeGpaProjection();
+      const impactEl = targetSel.closest("[data-retake-code]")?.querySelector("[data-retake-impact]");
+      if (impactEl && cand) {
+        impactEl.textContent = formatRetakeImpactText(cand, targetSel.value, p.baseGpaCredits, p.curGpa4);
+      }
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
+
+  $("gpaRetakeList")?.addEventListener("click", (e) => {
+    const pinBtn = e.target.closest("[data-pin-retake]");
+    if (!pinBtn) return;
+    const code = pinBtn.dataset.pinRetake;
+    if (!code) return;
+    state.pinnedCodes.add(code);
+    state.excludedCodes.delete(code);
+    renderPinChips();
+    syncGpaRetakeRowsInPlace(computeGpaProjection().activeCodeSet);
+    runSolve();
+    showToast(`Đã ghim ${code} vào lịch ĐKMH`);
   });
 
   $("btnPrevPlan").addEventListener("click", () => stepSelectedPlan(-1));

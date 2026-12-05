@@ -13,6 +13,7 @@ from typing import Any, Self
 from ortools.sat.python import cp_model
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .gpa_engine import build_gpa_workspace_summary
 from .hcmut_rules import (
     HCMUT_CLASS_PREFIXES,
     PLAN_RANKING_LABELS,
@@ -2027,6 +2028,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         "candidates": candidate_table,
         "excluded": excluded_list,
         "pairwise_conflicts": pairwise_conflicts,
+        "gpa_summary": build_gpa_workspace_summary(workspace),
     }
 
 

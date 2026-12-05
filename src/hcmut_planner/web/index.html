@@ -84,6 +84,9 @@
               <div class="pop-subhead">Môn Đợt 1 hiện tại</div>
               <ul class="d1-list" id="d1CourseList"></ul>
             </div>
+            <div class="pop-gpa-row">
+              <button type="button" class="btn btn-secondary btn-sm pop-gpa-btn" id="btnOpenGpaFromProfile">Mở Công cụ Tính GPA →</button>
+            </div>
             <div class="pop-foot" id="cloudSessionFoot" hidden>
               <button type="button" class="btn btn-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
             </div>
@@ -497,6 +500,7 @@
                   Trợ lý ĐKMH <span class="count-pill mono" id="tabStepsCount" hidden>0</span>
                 </button>
                 <button type="button" class="view-btn" data-view="excluded" role="tab" aria-selected="false">Môn bị loại</button>
+                <button type="button" class="view-btn" data-view="gpa" id="btnTabGpa" role="tab" aria-selected="false">Tính GPA</button>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv" disabled>Tải Excel</button>
             </div>
@@ -599,6 +603,127 @@
                 </div>
               </div>
             </section>
+
+            <!-- View 4: GPA Calculator & Retake Strategy Studio -->
+            <section class="stage-view" id="viewGpa" hidden aria-label="Công cụ Tính và Chiến lược GPA">
+              <!-- Hero KPI & Target Cumulative GPA Strip -->
+              <div class="gpa-hero-grid">
+                <!-- Card 1: Current GPA -->
+                <article class="gpa-kpi-card" id="gpaCurrentCard">
+                  <div class="gpa-kpi-head">
+                    <span class="gpa-kpi-label">GPA Hiện tại</span>
+                    <span class="pill pill-blue" id="gpaCurClassPill">--</span>
+                  </div>
+                  <div class="gpa-kpi-main">
+                    <span class="gpa-big-num mono" id="gpaCur4">--</span>
+                    <span class="gpa-big-denom mono">/ 4.0</span>
+                    <span class="gpa-mybk-tag mono" id="gpaCurMybk" hidden></span>
+                  </div>
+                  <div class="gpa-kpi-sub mono" id="gpaCur10">Hệ 10: -- / 10</div>
+                  <div class="gpa-kpi-meta" id="gpaCurCredits">-- TC tính GPA / -- TC tích lũy</div>
+                  <div class="gpa-kpi-note" id="gpaCurGap"></div>
+                </article>
+
+                <!-- Card 2: Projected GPA -->
+                <article class="gpa-kpi-card is-projected" id="gpaProjectedCard">
+                  <div class="gpa-kpi-head">
+                    <span class="gpa-kpi-label">GPA Dự kiến</span>
+                    <span class="pill pill-neutral mono" id="gpaProjDeltaPill">+0.00</span>
+                  </div>
+                  <div class="gpa-kpi-main">
+                    <span class="gpa-big-num mono" id="gpaProj4">--</span>
+                    <span class="gpa-big-denom mono">/ 4.0</span>
+                    <span class="pill pill-emerald" id="gpaRankUpPill" hidden></span>
+                  </div>
+                  <div class="gpa-kpi-sub mono" id="gpaProj10">Hệ 10 dự kiến: -- / 10</div>
+                  <div class="gpa-kpi-meta" id="gpaProjCredits">Tổng -- TC tính GPA</div>
+                  <div class="gpa-kpi-note" id="gpaProjBreakdown">Kết hợp môn đang học &amp; cải thiện đã chọn</div>
+                </article>
+
+                <!-- Card 3: Target Cumulative GPA Reverse-Solver -->
+                <article class="gpa-kpi-card is-target" id="gpaTargetCard">
+                  <div class="gpa-kpi-head">
+                    <label class="gpa-kpi-label" for="inpGpaTargetCum">Mục tiêu GPA tích lũy</label>
+                    <span class="gpa-target-unit mono">Thang 4.0</span>
+                  </div>
+                  <div class="gpa-target-input-row">
+                    <input type="number" id="inpGpaTargetCum" class="mono gpa-target-input" min="0" max="4" step="0.05" value="3.20" aria-label="Mục tiêu GPA tích lũy thang 4.0">
+                    <div class="gpa-target-presets" id="gpaTargetPresets" role="group" aria-label="Mốc GPA gợi ý">
+                      <button type="button" class="gpa-preset-chip mono" data-gpa-target="3.00">3.00</button>
+                      <button type="button" class="gpa-preset-chip mono" data-gpa-target="3.20">3.20 · Giỏi</button>
+                      <button type="button" class="gpa-preset-chip mono" data-gpa-target="3.60">3.60 · Xuất sắc</button>
+                    </div>
+                  </div>
+                  <div class="gpa-target-verdict" id="gpaTargetVerdict" aria-live="polite"></div>
+                  <div class="gpa-target-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="btnAutoAssignTargets">Tự chia mục tiêu vào các môn</button>
+                  </div>
+                </article>
+              </div>
+
+              <!-- Section A: Active Courses & Flexible Component Score Calculator -->
+              <div class="card-block gpa-section" id="gpaActiveSection">
+                <div class="card-block-head gpa-section-head">
+                  <div>
+                    <h2>Môn đang học &amp; Tính điểm thành phần</h2>
+                    <p class="muted" id="gpaActiveSubtitle">Mặc định 3 thành phần (BTL 20% · GK 30% · CK 50%), tùy chỉnh linh hoạt đến 10 cột điểm.</p>
+                  </div>
+                  <div class="gpa-toolbar">
+                    <div class="gpa-add-group">
+                      <select id="selAddGpaCourse" class="gpa-add-select" aria-label="Chọn môn để thêm vào bảng tính GPA">
+                        <option value="">Chọn môn để thêm...</option>
+                      </select>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnAddSelectedGpaCourse">+ Thêm môn</button>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnAddCustomGpaCourse">+ Môn tùy chỉnh</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnResetGpaState">Đặt lại mặc định</button>
+                  </div>
+                </div>
+                <div class="gpa-active-grid" id="gpaActiveList"></div>
+              </div>
+
+              <!-- Section B: Retake / Improvement Candidates & Projection -->
+              <div class="card-block gpa-section" id="gpaRetakeSection">
+                <div class="card-block-head gpa-section-head">
+                  <div>
+                    <h2>Đề xuất học lại / Cải thiện &amp; Dự báo GPA khả thi</h2>
+                    <p class="muted">Chọn các môn muốn học lại/cải thiện để xem mức tăng GPA tích lũy ngay lập tức.</p>
+                  </div>
+                  <div class="gpa-retake-controls">
+                    <span class="pill pill-blue mono" id="gpaRetakeSummaryPill">0 môn chọn · +0.00 GPA4</span>
+                    <label class="gpa-inline-check">
+                      <input type="checkbox" id="chkGpaShowB">
+                      <span>Hiện cả môn điểm B</span>
+                    </label>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnClearGpaRetakes">Bỏ chọn hết</button>
+                  </div>
+                </div>
+                <div class="gpa-retake-list" id="gpaRetakeList"></div>
+              </div>
+
+              <!-- Collapsible Official HCMUT Grading Scale -->
+              <details class="gpa-scale-details">
+                <summary class="gpa-scale-summary">
+                  <span>Thang điểm quy đổi chính thức ĐH Bách Khoa TP.HCM (10 ↔ Chữ ↔ 4.0)</span>
+                  <span class="muted">Làm tròn nửa-lên 1 chữ số thập phân</span>
+                </summary>
+                <div class="gpa-scale-body">
+                  <div class="table-wrap">
+                    <table class="data-table gpa-scale-table">
+                      <thead>
+                        <tr>
+                          <th>Điểm chữ</th>
+                          <th>Thang 10</th>
+                          <th>Thang 4.0</th>
+                          <th>Xếp loại</th>
+                        </tr>
+                      </thead>
+                      <tbody id="gpaScaleTableBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
+            </section>
           </div>
         </main>
       </div>
@@ -631,13 +756,20 @@
           </svg>
           <span>Chọn môn <em class="mob-badge mono" id="mobCountCourses">0</em></span>
         </button>
-          <button type="button" class="mobile-nav-btn" data-mobile-tab="steps">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="9 11 12 14 22 4"></polyline>
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-            </svg>
-            <span>ĐKMH</span>
-          </button>
+        <button type="button" class="mobile-nav-btn" data-mobile-tab="steps">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 11 12 14 22 4"></polyline>
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+          </svg>
+          <span>ĐKMH</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mobile-tab="gpa">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
+            <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+          </svg>
+          <span>GPA</span>
+        </button>
       </nav>
     </div>
 

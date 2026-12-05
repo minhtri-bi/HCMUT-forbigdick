@@ -623,6 +623,28 @@ a.btn {
   color: var(--ink-secondary);
 }
 
+.pop-gpa-row {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+}
+
+.pop-gpa-btn {
+  width: 100%;
+  justify-content: center;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pop-gpa-btn:hover:not(:disabled) {
+    background: rgba(0, 113, 227, 0.17);
+    border-color: rgba(0, 113, 227, 0.42);
+  }
+}
+
 .pop-foot {
   margin-top: 10px;
   padding-top: 8px;
@@ -2036,9 +2058,9 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 16px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 8px 14px;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: rgba(255, 255, 255, 0.42);
   border-bottom: 1px solid var(--hairline);
@@ -2048,8 +2070,9 @@ select:focus {
 .stage-bar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .plan-stepper {
@@ -2105,14 +2128,15 @@ select:focus {
 }
 
 .view-btn {
-  padding: 5px 12px;
+  padding: 5px 10px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: var(--ink-secondary);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
 }
@@ -3183,6 +3207,747 @@ select:focus {
 }
 
 /* ==========================================================================
+   GPA Calculator & Retake Strategy Studio (Glacier Liquid Glass)
+   ========================================================================== */
+
+#viewGpa {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gpa-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gpa-kpi-card {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gpa-kpi-card.is-projected {
+  background: rgba(242, 248, 255, 0.84);
+  border-color: var(--accent-border);
+}
+
+.gpa-kpi-card.is-target {
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.gpa-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gpa-kpi-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: -0.005em;
+}
+
+.gpa-target-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gpa-kpi-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.gpa-big-num {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-kpi-card.is-projected .gpa-big-num {
+  color: var(--accent-ink);
+}
+
+.gpa-big-denom {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gpa-mybk-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-well);
+}
+
+.gpa-kpi-sub {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.gpa-kpi-meta {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.gpa-kpi-note {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.gpa-target-input-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.gpa-target-input {
+  width: 82px !important;
+  flex: 0 0 82px;
+  height: 34px;
+  padding: 4px 9px;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-target-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gpa-preset-chip {
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.gpa-preset-chip:active {
+  transform: scale(0.97);
+}
+
+.gpa-preset-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.gpa-target-verdict {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--glass-well);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.42;
+}
+
+.gpa-target-verdict.is-emerald {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.gpa-target-verdict.is-blue {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-target-verdict.is-amber {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.gpa-target-verdict.is-rose {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+.gpa-target-actions {
+  display: flex;
+  align-items: center;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.gpa-target-actions .btn {
+  width: 100%;
+}
+
+/* GPA Sections & Toolbars */
+.gpa-section {
+  margin-bottom: 0;
+}
+
+.gpa-section-head {
+  align-items: flex-start;
+}
+
+.gpa-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.gpa-add-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.gpa-add-select {
+  width: auto;
+  min-width: 185px;
+  max-width: 260px;
+  height: 31px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+/* Active Course Cards Grid */
+.gpa-active-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gpa-course-card {
+  background: rgba(255, 255, 255, 0.74);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 3px rgba(15, 42, 82, 0.05);
+  transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-course-card.is-excluded {
+  opacity: 0.62;
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.gpa-course-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gpa-course-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gpa-course-include {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gpa-course-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gpa-course-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.32;
+}
+
+.gpa-course-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.gpa-custom-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gpa-custom-name-inp {
+  flex: 1 1 150px;
+  min-width: 120px;
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gpa-custom-tc-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gpa-custom-tc-inp {
+  width: 56px !important;
+  height: 30px;
+  padding: 4px 6px;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.gpa-course-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.gpa-target-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gpa-target-select {
+  width: auto !important;
+  min-width: 66px;
+  height: 30px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.gpa-weight-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-well);
+}
+
+.gpa-weight-presets {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gpa-weight-preset {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.gpa-weight-preset:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-weight-preset:hover {
+    background: #ffffff;
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+}
+
+.gpa-weight-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Flexible Component Rows */
+.gpa-comp-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gpa-comp-head,
+.gpa-comp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 86px 28px;
+  gap: 6px;
+  align-items: center;
+}
+
+.gpa-comp-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 0 2px;
+}
+
+.gpa-comp-row input {
+  height: 31px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.gpa-comp-weight-inp,
+.gpa-comp-score-inp {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-comp-remove {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-comp-remove:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-comp-remove:hover:not(:disabled) {
+    background: var(--rose-soft);
+    color: var(--rose-ink);
+  }
+}
+
+.gpa-course-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.gpa-course-foot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gpa-course-result {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--glass-well);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.gpa-course-result.is-emerald {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.gpa-course-result.is-blue {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-course-result.is-amber {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.gpa-course-result.is-rose {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+.gpa-course-matrix {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.gpa-matrix-pill {
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.72);
+  border-radius: 9px;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.gpa-matrix-pill:active {
+  transform: scale(0.97);
+}
+
+.gpa-matrix-pill.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.gpa-matrix-letter {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.gpa-matrix-val {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.gpa-matrix-pill.is-emerald .gpa-matrix-val { color: var(--emerald-ink); }
+.gpa-matrix-pill.is-blue .gpa-matrix-val { color: var(--accent-ink); }
+.gpa-matrix-pill.is-amber .gpa-matrix-val { color: var(--amber-ink); }
+.gpa-matrix-pill.is-rose .gpa-matrix-val { color: var(--rose-ink); }
+
+/* Section B: Retake / Improvement Candidates */
+.gpa-retake-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.gpa-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.gpa-inline-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gpa-retake-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gpa-retake-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 2px rgba(15, 42, 82, 0.04);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-retake-row.is-selected {
+  background: rgba(0, 113, 227, 0.075);
+  border-color: var(--accent-border);
+}
+
+.gpa-retake-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gpa-retake-check {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gpa-retake-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gpa-retake-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gpa-retake-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.gpa-retake-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.gpa-retake-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.gpa-retake-target-sel {
+  width: auto !important;
+  min-width: 68px;
+  height: 30px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.gpa-retake-impact {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--emerald-ink);
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+/* Collapsible HCMUT Grading Scale Strip */
+.gpa-scale-details {
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 12px 16px;
+}
+
+.gpa-scale-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+}
+
+.gpa-scale-summary::-webkit-details-marker {
+  display: none;
+}
+
+.gpa-scale-body {
+  margin-top: 12px;
+}
+
+.gpa-scale-table th,
+.gpa-scale-table td {
+  padding: 7px 11px;
+}
+
+@media (max-width: 1180px) {
+  .gpa-active-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
    Responsive Single-Scroll Reflow (<= 980px, 0px horizontal overflow)
    ========================================================================== */
 
@@ -3248,6 +4013,25 @@ select:focus {
 
   .stage-bar {
     padding: 9px 12px;
+    flex-wrap: wrap;
+  }
+
+  .stage-bar-left,
+  .stage-bar-right {
+    flex-wrap: wrap;
+  }
+
+  .gpa-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gpa-retake-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .gpa-retake-right {
+    justify-content: flex-start;
   }
 
   .compact-search {
@@ -3516,7 +4300,8 @@ select:focus {
   }
 
   body[data-mobile-tab="calendar"] .left-rail,
-  body[data-mobile-tab="steps"] .left-rail {
+  body[data-mobile-tab="steps"] .left-rail,
+  body[data-mobile-tab="gpa"] .left-rail {
     display: none;
   }
 
@@ -3549,8 +4334,94 @@ select:focus {
     justify-content: space-between;
   }
 
-  body[data-mobile-tab="steps"] .view-btn[data-view="calendar"] {
+  body[data-mobile-tab="steps"] .view-btn[data-view="calendar"],
+  body[data-mobile-tab="steps"] .view-btn[data-view="gpa"] {
     display: none;
+  }
+
+  body[data-mobile-tab="gpa"] .stage-bar-left,
+  body[data-mobile-tab="gpa"] #btnExportPlanCsv,
+  body[data-mobile-tab="gpa"] .view-btn[data-view="calendar"],
+  body[data-mobile-tab="gpa"] .view-btn[data-view="steps"],
+  body[data-mobile-tab="gpa"] .view-btn[data-view="excluded"] {
+    display: none;
+  }
+
+  body[data-mobile-tab="gpa"] .stage-bar-right {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  /* Mobile GPA Studio Reflow (0px horizontal overflow at 390px) */
+  .gpa-kpi-card {
+    padding: 12px 13px;
+  }
+
+  .gpa-big-num {
+    font-size: 25px;
+  }
+
+  .gpa-toolbar,
+  .gpa-add-group {
+    width: 100%;
+  }
+
+  .gpa-add-group {
+    flex-wrap: wrap;
+  }
+
+  .gpa-add-select {
+    flex: 1 1 160px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .gpa-course-card {
+    padding: 11px 11px;
+  }
+
+  .gpa-course-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .gpa-course-head-right {
+    justify-content: space-between;
+  }
+
+  .gpa-comp-head {
+    display: none;
+  }
+
+  .gpa-comp-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px;
+    gap: 6px;
+    padding: 7px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.62);
+    border: 1px solid var(--hairline);
+  }
+
+  .gpa-comp-name-inp {
+    grid-column: 1 / -1;
+  }
+
+  .gpa-course-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpa-retake-controls {
+    width: 100%;
+  }
+
+  .gpa-retake-right {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .gpa-scale-details {
+    padding: 11px 12px;
   }
 
   .stage-scroll {
@@ -3672,11 +4543,11 @@ select:focus {
   /* Floating Detached Liquid Glass Capsule Bottom Dock */
   .mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
     position: fixed;
-    left: 12px;
-    right: 12px;
+    left: 8px;
+    right: 8px;
     bottom: max(10px, env(safe-area-inset-bottom));
     z-index: 40;
     border-radius: var(--radius-2xl);
@@ -3685,26 +4556,35 @@ select:focus {
     backdrop-filter: blur(24px) saturate(190%);
     border: 1px solid var(--glass-border-strong);
     box-shadow: var(--shadow-lg);
-    padding: 5px;
+    padding: 4px;
   }
 
   .mobile-nav-btn {
+    min-width: 0;
     border: none;
     background: transparent;
     color: var(--ink-muted);
     font-family: inherit;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
-    padding: 5px 2px;
+    padding: 5px 1px;
     min-height: 46px;
     border-radius: 17px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
     cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+  }
+
+  .mobile-nav-btn span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    line-height: 1.15;
   }
 
   .mobile-nav-btn:active {
@@ -3904,6 +4784,9 @@ select:focus {
   .rail-tab:active,
   .view-btn:active,
   .mobile-nav-btn:active,
+  .gpa-preset-chip:active,
+  .gpa-weight-preset:active,
+  .gpa-matrix-pill:active,
   .plan-card:hover,
   .slot-block:hover {
     transform: none !important;
