@@ -1,4 +1,4 @@
-/* HCMUT DKMH Planner — Local Interactive Workbench Client */
+/* HCMUT DKMH Planner — Calendar-First Student Schedule Builder */
 
 (() => {
   const CSRF = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
@@ -20,15 +20,13 @@
     14: ["19:00", "19:50"],
   };
 
-  const ADV_CHECKBOX_IDS = [
-    "chkPreferRetake",
-    "chkExcludeFull",
-    "chkAssumePassed",
-    "chkEnforceTctl",
-    "chkExcludeUnmetKn",
-    "chkExcludePolSkip",
-    "chkForbidSwitch",
-  ];
+  const ROLE_NAMES = {
+    d1_keep: "Đợt 1 giữ nguyên",
+    d1_swap: "Đợt 1 đổi nhóm",
+    focus: "Môn trọng tâm mới (Đ2)",
+    retake: "Học cải thiện (Đ2)",
+    light: "Môn nhẹ / đại cương (Đ2)",
+  };
 
   const state = {
     hasWorkspace: false,
@@ -36,7 +34,8 @@
     workspaceMeta: null,
     filter: null,
     result: null,
-    activeTab: "clusters",
+    railMode: "plans", // "plans" | "courses"
+    stageView: "calendar", // "calendar" | "steps" | "excluded"
     creditFilter: "ALL",
     clusterQuery: "",
     candidateRoleFilter: "all",
@@ -47,9 +46,10 @@
     excludedCodes: new Set(),
     loginMode: "credentials",
     scanPollTimer: null,
+    solveDebounceTimer: null,
     isSolving: false,
-    modalTrigger: null,
     activeModal: null,
+    modalTrigger: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -70,34 +70,47 @@
       .replace(/[\u0300-\u036f]/g, "");
   }
 
+  function formatYearVi(level) {
+    const map = { SV_N1: "SV Năm 1", SV_N2: "SV Năm 2", SV_N3: "SV Năm 3", SV_N4: "SV Năm 4" };
+    return map[level] || level || "Sinh viên";
+  }
+
+  function friendlyWorkload(w) {
+    if (w <= 1) return "Rất nhẹ";
+    if (w === 2) return "Nhẹ";
+    if (w === 3) return "Vừa sức";
+    if (w === 4) return "Khá nặng";
+    return "Nặng";
+  }
+
   /* ---- Toast Notifications ---- */
   function showToast(message, type = "info") {
     const region = $("toastRegion");
     if (!region) return;
     const toast = document.createElement("div");
     toast.className = `toast ${type === "error" ? "is-error" : ""}`;
-    toast.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="toast-close" aria-label="Đóng thông báo">×</button>`;
+    toast.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="toast-close" aria-label="Đóng">×</button>`;
     toast.querySelector(".toast-close")?.addEventListener("click", () => toast.remove());
     region.appendChild(toast);
     if (type !== "error") {
       setTimeout(() => {
         if (toast.isConnected) toast.remove();
-      }, 3200);
+      }, 3000);
     }
   }
 
-  /* ---- URL Hash State Sync ---- */
+  /* ---- URL Hash Sync ---- */
   function syncUrlHash() {
     if (!state.hasWorkspace) return;
     const params = new URLSearchParams();
-    if (state.activeTab !== "clusters") params.set("tab", state.activeTab);
+    if (state.stageView !== "calendar") params.set("view", state.stageView);
     if (state.selectedRank > 1) params.set("rank", String(state.selectedRank));
     if (state.creditFilter !== "ALL") params.set("tc", state.creditFilter);
     if (state.clusterQuery.trim()) params.set("q", state.clusterQuery.trim());
-    const nextHash = params.toString() ? `#${params.toString()}` : "#";
-    const curHash = window.location.hash || "#";
+    const nextHash = params.toString() ? `#${params.toString()}` : "";
+    const curHash = window.location.hash || "";
     if (curHash !== nextHash) {
-      history.replaceState(null, "", nextHash === "#" ? window.location.pathname + window.location.search : nextHash);
+      history.replaceState(null, "", nextHash || window.location.pathname + window.location.search);
     }
   }
 
@@ -105,21 +118,13 @@
     const raw = (window.location.hash || "").replace(/^#/, "");
     if (!raw) return;
     const params = new URLSearchParams(raw);
-    const tab = params.get("tab");
-    if (tab && ["clusters", "schedule", "audit"].includes(tab)) {
-      state.activeTab = tab;
-    } else {
-      state.activeTab = "clusters";
-    }
+    const view = params.get("view");
+    state.stageView = view && ["calendar", "steps", "excluded"].includes(view) ? view : "calendar";
     const rank = Number(params.get("rank") || "1");
-    if (Number.isFinite(rank) && rank >= 1) {
-      state.selectedRank = rank;
-    }
-    const tc = params.get("tc");
-    state.creditFilter = tc || "ALL";
-    const q = params.get("q") || "";
-    state.clusterQuery = q;
-    if ($("inpClusterSearch")) $("inpClusterSearch").value = q;
+    if (Number.isFinite(rank) && rank >= 1) state.selectedRank = rank;
+    state.creditFilter = params.get("tc") || "ALL";
+    state.clusterQuery = params.get("q") || "";
+    if ($("inpClusterSearch")) $("inpClusterSearch").value = state.clusterQuery;
   }
 
   /* ---- API Helpers ---- */
@@ -163,109 +168,52 @@
     showToast(`Đã tải xuống tệp ${fname}`);
   }
 
-  /* ---- Form <-> State Synchronization & Presets ---- */
-  function updateAdvancedCount() {
-    const count = ADV_CHECKBOX_IDS.filter((id) => $(id)?.checked).length;
-    $("advActiveCount").textContent = `${count}/${ADV_CHECKBOX_IDS.length} bật`;
+  /* ---- Filter Form <-> State ---- */
+  function syncQuickPillsFromState(flt) {
+    const togglePill = (id, on) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle("is-on", Boolean(on));
+      el.setAttribute("aria-pressed", String(Boolean(on)));
+    };
+    togglePill("pillExcludeProjects", flt.exclude_projects);
+    togglePill("pillAllowRetake", flt.allow_retake);
+    togglePill("pillKeepD1", !flt.allow_d1_edits || flt.max_d1_edits === 0);
+    togglePill("pillNoGt2", state.excludedCodes.has("MT1005"));
   }
 
-  function updatePresetHighlight() {
-    const cur = readFilterFromForm();
-    document.querySelectorAll(".preset-btn").forEach((btn) => {
-      const p = btn.dataset.preset;
-      let match = false;
-      if (p === "data_retake") {
-        match =
-          cur.focus_track === "data" &&
-          cur.min_credits === 14 &&
-          cur.max_credits === 18 &&
-          cur.max_workload === 3 &&
-          cur.allow_retake &&
-          cur.prefer_retake_over_hard_specialty &&
-          cur.allow_d1_edits &&
-          cur.max_d1_edits === 2 &&
-          !cur.excluded_codes.includes("MT1005");
-      } else if (p === "data_no_gt2") {
-        match =
-          cur.focus_track === "data" &&
-          cur.max_credits === 17 &&
-          cur.excluded_codes.includes("MT1005");
-      } else if (p === "keep_d1") {
-        match = !cur.allow_d1_edits || cur.max_d1_edits === 0;
-      }
-      btn.classList.toggle("is-active", match);
-    });
-  }
-
-  function updateDirtyIndicator() {
-    updateAdvancedCount();
-    updatePresetHighlight();
-    if (!state.filter) {
-      $("dirtyHint").hidden = true;
-      return;
-    }
-    const cur = readFilterFromForm();
-    const keys = [
-      "focus_track",
-      "min_credits",
-      "max_credits",
-      "max_workload",
-      "max_d1_edits",
-      "min_gap_periods",
-      "exclude_projects",
-      "allow_retake",
-      "prefer_retake_over_hard_specialty",
-      "allow_d1_edits",
-      "exclude_full",
-      "assume_current_term_passed",
-      "enforce_tctl_gate",
-      "exclude_unmet_kn_specialty",
-      "exclude_political_skip",
-      "forbid_same_day_switch",
-    ];
-    let dirty = keys.some((k) => cur[k] !== state.filter[k]);
-    if (!dirty) {
-      const p1 = (cur.allowed_prefixes || []).join(",");
-      const p2 = (state.filter.allowed_prefixes || []).join(",");
-      const pin1 = cur.pinned_codes.slice().sort().join(",");
-      const pin2 = (state.filter.pinned_codes || []).slice().sort().join(",");
-      const exc1 = cur.excluded_codes.slice().sort().join(",");
-      const exc2 = (state.filter.excluded_codes || []).slice().sort().join(",");
-      dirty = p1 !== p2 || pin1 !== pin2 || exc1 !== exc2;
-    }
-    $("dirtyHint").hidden = !dirty;
-  }
-
-  function applyFilterToForm(flt) {
+  function applyFilterToControls(flt) {
     if (!flt) return;
     $("selFocus").value = flt.focus_track || "data";
     $("inpMinTc").value = flt.min_credits ?? 14;
     $("inpMaxTc").value = flt.max_credits ?? 18;
-    $("inpPrefixes").value = (flt.allowed_prefixes || ["A"]).join(",");
     $("selMaxWorkload").value = String(flt.max_workload ?? 3);
+    $("inpPrefixes").value = (flt.allowed_prefixes || ["A"]).join(",");
     $("inpMaxD1Edits").value = flt.max_d1_edits ?? 2;
     $("inpMinGap").value = flt.min_gap_periods ?? 2;
-    $("chkExcludeProjects").checked = Boolean(flt.exclude_projects);
-    $("chkAllowRetake").checked = Boolean(flt.allow_retake);
-    $("chkPreferRetake").checked = Boolean(flt.prefer_retake_over_hard_specialty);
+
     $("chkAllowD1Edits").checked = Boolean(flt.allow_d1_edits);
+    $("chkPreferRetake").checked = Boolean(flt.prefer_retake_over_hard_specialty);
     $("chkExcludeFull").checked = Boolean(flt.exclude_full);
     $("chkAssumePassed").checked = Boolean(flt.assume_current_term_passed);
     $("chkEnforceTctl").checked = Boolean(flt.enforce_tctl_gate);
     $("chkExcludeUnmetKn").checked = Boolean(flt.exclude_unmet_kn_specialty);
     $("chkExcludePolSkip").checked = Boolean(flt.exclude_political_skip);
     $("chkForbidSwitch").checked = Boolean(flt.forbid_same_day_switch);
+
     state.pinnedCodes = new Set(flt.pinned_codes || []);
     state.excludedCodes = new Set(flt.excluded_codes || []);
+    syncQuickPillsFromState(flt);
     renderPinChips();
-    updateDirtyIndicator();
   }
 
-  function readFilterFromForm() {
+  function readFilterFromControls() {
     const prefixes = $("inpPrefixes")
       .value.split(",")
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean);
+    const excludeProjects = $("pillExcludeProjects").classList.contains("is-on");
+    const allowRetake = $("pillAllowRetake").classList.contains("is-on");
     return {
       focus_track: $("selFocus").value,
       min_credits: Number($("inpMinTc").value) || 14,
@@ -274,8 +222,8 @@
       max_workload: Number($("selMaxWorkload").value) || 3,
       max_d1_edits: Number($("inpMaxD1Edits").value) || 0,
       min_gap_periods: Number($("inpMinGap").value) || 2,
-      exclude_projects: $("chkExcludeProjects").checked,
-      allow_retake: $("chkAllowRetake").checked,
+      exclude_projects: excludeProjects,
+      allow_retake: allowRetake,
       prefer_retake_over_hard_specialty: $("chkPreferRetake").checked,
       allow_d1_edits: $("chkAllowD1Edits").checked,
       exclude_full: $("chkExcludeFull").checked,
@@ -297,70 +245,30 @@
     const items = [];
     for (const code of state.pinnedCodes) {
       items.push(
-        `<button type="button" class="pill pill-btn pill-teal" data-unpin="${escapeHtml(code)}">Ghim: ${escapeHtml(code)} ×</button>`
+        `<button type="button" class="pill pill-btn pill-emerald" data-unpin="${escapeHtml(code)}">Ghim: ${escapeHtml(code)} ×</button>`
       );
     }
     for (const code of state.excludedCodes) {
       items.push(
-        `<button type="button" class="pill pill-btn pill-crimson" data-unexclude="${escapeHtml(code)}">Loại: ${escapeHtml(code)} ×</button>`
+        `<button type="button" class="pill pill-btn pill-crimson" data-unexclude="${escapeHtml(code)}">Bỏ: ${escapeHtml(code)} ×</button>`
       );
     }
     box.hidden = items.length === 0;
     wrap.innerHTML = items.join("");
   }
 
-  function applyStrategyPreset(presetId) {
-    const pref = state.workspaceMeta?.detected_prefix || "A";
-    const base = {
-      ...readFilterFromForm(),
-      allowed_prefixes: [pref],
-      exclude_projects: true,
-      exclude_full: true,
-      assume_current_term_passed: true,
-      enforce_tctl_gate: true,
-      exclude_unmet_kn_specialty: true,
-      exclude_political_skip: true,
-    };
-    if (presetId === "data_retake") {
-      Object.assign(base, {
-        focus_track: "data",
-        min_credits: 14,
-        max_credits: 18,
-        max_workload: 3,
-        allow_retake: true,
-        prefer_retake_over_hard_specialty: true,
-        allow_d1_edits: true,
-        max_d1_edits: 2,
-        excluded_codes: base.excluded_codes.filter((c) => c !== "MT1005"),
-      });
-      showToast("Áp dụng mẫu: Trọng tâm Data + Học cải thiện (14–18 TC)");
-    } else if (presetId === "data_no_gt2") {
-      const nextExcluded = new Set(base.excluded_codes);
-      nextExcluded.add("MT1005");
-      Object.assign(base, {
-        focus_track: "data",
-        min_credits: 14,
-        max_credits: 17,
-        max_workload: 3,
-        allow_retake: true,
-        prefer_retake_over_hard_specialty: true,
-        allow_d1_edits: true,
-        max_d1_edits: 2,
-        excluded_codes: Array.from(nextExcluded),
-      });
-      showToast("Áp dụng mẫu: Trọng tâm Data không Giải tích 2 (14–17 TC)");
-    } else if (presetId === "keep_d1") {
-      Object.assign(base, {
-        allow_d1_edits: false,
-        max_d1_edits: 0,
-      });
-      showToast("Áp dụng mẫu: Giữ nguyên toàn bộ nhóm lớp Đợt 1");
+  function scheduleAutoSolve(delayMs = 0) {
+    if (state.solveDebounceTimer) clearTimeout(state.solveDebounceTimer);
+    if (delayMs <= 0) {
+      runSolve();
+      return;
     }
-    applyFilterToForm(base);
-    runSolve();
+    state.solveDebounceTimer = setTimeout(() => {
+      runSolve();
+    }, delayMs);
   }
 
-  /* ---- D2 Safe Checklist Persistence ---- */
+  /* ---- D2 Checklist Storage ---- */
   function stepStorageKey(plan) {
     const dot = state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || "HK";
     return `hcmut_d2_checks::${dot}::${plan.cluster_id}`;
@@ -379,24 +287,28 @@
     try {
       localStorage.setItem(stepStorageKey(plan), JSON.stringify(map));
     } catch {
-      // Ignore storage quota errors in restricted mode.
+      // Ignore storage errors.
     }
   }
 
-  /* ---- Render Main App ---- */
+  /* ---- Master Render ---- */
   function renderApp() {
     $("btnLoadCache").hidden = !state.hasCache;
     $("btnLandingCache").hidden = !state.hasCache;
-    $("btnExportAllCsv").disabled = !(state.result && state.result.clusters?.length);
+    const hasClusters = Boolean(state.result && state.result.clusters?.length);
+    $("btnExportPlanCsv").disabled = !hasClusters;
+    $("btnExportAllCsv").disabled = !hasClusters;
 
     if (!state.hasWorkspace || !state.result) {
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
+      $("profileAnchor").hidden = true;
       return;
     }
 
     $("landingView").hidden = true;
     $("workbenchView").hidden = false;
+    $("profileAnchor").hidden = false;
 
     const meta = state.workspaceMeta;
     const res = state.result;
@@ -404,107 +316,107 @@
 
     if (meta) {
       $("headerProgram").textContent = `${meta.dot_dk_name || meta.term} · ${meta.program_name || "HCMUT"}`;
+      $("popProgramMeta").textContent = `${meta.dot_dk_name || meta.term} · ${meta.program_name || "HCMUT"}`;
       const audit = meta.scan_audit;
       if (audit && audit.allowed_requests > 0) {
-        $("roBadgeText").textContent = `Chỉ đọc · ${audit.allowed_requests} đọc / ${audit.blocked_requests} chặn`;
+        $("roBadgeText").textContent = `Chỉ đọc (${audit.allowed_requests} đọc / ${audit.blocked_requests} chặn)`;
       } else {
-        $("roBadgeText").textContent = "100% Chỉ đọc";
+        $("roBadgeText").textContent = "An toàn Chỉ đọc";
       }
     }
 
-    // Academic Passport
-    $("standingYearBadge").textContent = st.year_level;
-    if (st.gpa_4 != null) {
-      $("metricGpa").hidden = false;
-      $("metricGpa").textContent = `GPA ${st.gpa_4.toFixed(2)}`;
-    } else {
-      $("metricGpa").hidden = true;
-    }
+    // Student Profile Pill & Popover
+    const yearLabel = formatYearVi(st.year_level);
+    $("profileSummary").textContent = `${yearLabel} · ${st.projected_tctl} TC · Đ1: ${res.summary.d1_count} môn`;
     $("metricEarned").textContent = `${st.earned_credits} TC`;
     $("metricActive").textContent = `+${st.active_credits} TC`;
     $("metricProjected").textContent = `${st.projected_tctl} TC`;
     $("metricD1").textContent = `${res.summary.d1_count} môn · ${res.summary.d1_credits} TC`;
 
-    $("standingGates").innerHTML = [
+    const gatePills = [];
+    if (st.gpa_4 != null) gatePills.push(`<span class="pill pill-blue mono">GPA ${st.gpa_4.toFixed(2)}/4</span>`);
+    gatePills.push(
       st.unlocks_3xxx
-        ? `<span class="pill pill-teal">Mở 3xxx (≥55 TC)</span>`
-        : `<span class="pill pill-amber">Khóa 3xxx (&lt;55 TC)</span>`,
+        ? `<span class="pill pill-emerald">Mở môn 3xxx (≥55 TC)</span>`
+        : `<span class="pill pill-amber">Chưa mở 3xxx (&lt;55 TC)</span>`
+    );
+    gatePills.push(
       st.unlocks_4xxx
-        ? `<span class="pill pill-teal">Mở 4xxx (≥85 TC)</span>`
-        : `<span class="pill pill-neutral">Chưa mở 4xxx (&lt;85 TC)</span>`,
-    ].join("");
+        ? `<span class="pill pill-emerald">Mở môn 4xxx (≥85 TC)</span>`
+        : `<span class="pill pill-neutral">Chưa mở 4xxx (&lt;85 TC)</span>`
+    );
+    $("standingGates").innerHTML = gatePills.join("");
 
-    const d1El = $("d1CourseList");
     if (res.d1_courses && res.d1_courses.length) {
-      $("d1Details").hidden = false;
-      d1El.innerHTML = res.d1_courses
+      $("popD1Wrap").hidden = false;
+      $("d1CourseList").innerHTML = res.d1_courses
         .map(
           (c) =>
             `<li><span>${escapeHtml(c.name)} <strong class="mono">(${escapeHtml(c.code)})</strong></span><span class="mono">${escapeHtml(c.group)} · ${c.credits}TC</span></li>`
         )
         .join("");
     } else {
-      $("d1Details").hidden = true;
+      $("popD1Wrap").hidden = true;
     }
 
-    // Status & counts
+    // Rail counts
     $("countClusters").textContent = String(res.clusters.length);
     $("countCandidates").textContent = String(res.candidates.length);
-    $("solveTermTag").textContent = `${res.status} · ${res.summary.dot_dk_name || res.summary.term} · ${res.summary.eligible_count} môn khả thi`;
 
-    // Smart Error / Infeasible Recovery Card
-    renderRecoveryBanner(res);
-
-    // Ensure selectedRank points to an existing cluster
     if (res.clusters.length && !res.clusters.some((c) => c.rank === state.selectedRank)) {
       state.selectedRank = res.clusters[0].rank;
     }
 
+    renderRecoveryBanner(res);
     renderCreditChips();
-    renderActiveFilterBar();
-    renderClusters();
-    renderSelectedPlan();
-    renderAuditTab();
-    updateDirtyIndicator();
+    renderPlansRail();
+    renderCoursePickerRail();
+    renderSelectedPlanStage();
+    renderExcludedView();
 
-    // Apply active tab DOM sync cleanly
-    document.querySelectorAll(".tab").forEach((btn) => {
-      const on = btn.dataset.tab === state.activeTab;
-      btn.classList.toggle("is-active", on);
-      btn.setAttribute("aria-selected", String(on));
+    // Rail & Stage views sync
+    $("railTabPlans").classList.toggle("is-active", state.railMode === "plans");
+    $("railTabCourses").classList.toggle("is-active", state.railMode === "courses");
+    $("railPlansPane").hidden = state.railMode !== "plans";
+    $("railCoursesPane").hidden = state.railMode !== "courses";
+
+    document.querySelectorAll(".view-btn").forEach((b) => {
+      const on = b.dataset.view === state.stageView;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", String(on));
     });
-    $("paneClusters").hidden = state.activeTab !== "clusters";
-    $("paneSchedule").hidden = state.activeTab !== "schedule";
-    $("paneAudit").hidden = state.activeTab !== "audit";
+    $("viewCalendar").hidden = state.stageView !== "calendar";
+    $("viewSteps").hidden = state.stageView !== "steps";
+    $("viewExcluded").hidden = state.stageView !== "excluded";
 
     syncUrlHash();
   }
 
   function renderRecoveryBanner(res) {
-    const errBox = $("solveErrorBanner");
+    const box = $("solveErrorBanner");
     if (res.pin_errors && res.pin_errors.length) {
-      errBox.hidden = false;
-      errBox.innerHTML = `
-        <div><strong>Môn đang ghim không khả thi:</strong> ${escapeHtml(res.pin_errors.join(" ; "))}</div>
+      box.hidden = false;
+      box.innerHTML = `
+        <div><strong>Có môn bạn đang ghim chưa xếp được vào lịch:</strong> ${escapeHtml(res.pin_errors.join(" ; "))}</div>
         <div class="recovery-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="clearpins">Bỏ hết môn ghim &amp; giải lại</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Khôi phục mặc định</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="clearpins">Bỏ bớt môn ghim &amp; xếp lại</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Đặt lại bộ lọc</button>
         </div>`;
       return;
     }
     if (!res.clusters.length) {
-      errBox.hidden = false;
-      errBox.innerHTML = `
-        <div><strong>Không tìm thấy lịch thỏa mãn với ràng buộc hiện tại.</strong> Chọn nhanh một hướng nới lỏng bên dưới để CP-SAT tìm nghiệm khả thi:</div>
+      box.hidden = false;
+      box.innerHTML = `
+        <div><strong>Chưa tìm được lịch phù hợp với điều kiện lọc hiện tại.</strong> Thử nới nhẹ một điều kiện bên dưới:</div>
         <div class="recovery-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Nới độ nặng lên 4/5</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi Đ1 tối đa 3 lớp</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tạm tắt cổng TCTL</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Khôi phục mặc định</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Cho phép môn Khá nặng (4/5)</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi tối đa 3 lớp Đợt 1</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tạm bỏ giới hạn cổng TCTL</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Đặt lại mặc định</button>
         </div>`;
       return;
     }
-    errBox.hidden = true;
+    box.hidden = true;
   }
 
   function renderCreditChips() {
@@ -526,282 +438,166 @@
     const clusters = state.result?.clusters || [];
     const q = foldVi(state.clusterQuery);
     return clusters.filter((cl) => {
-      if (state.creditFilter !== "ALL" && String(cl.total_credits) !== state.creditFilter) {
-        return false;
-      }
+      if (state.creditFilter !== "ALL" && String(cl.total_credits) !== state.creditFilter) return false;
       if (!q) return true;
-      const hay = foldVi(
+      return foldVi(
         cl.added_courses.map((c) => `${c.code} ${c.name} ${c.group}`).join(" ") + " " + cl.specialty
-      );
-      return hay.includes(q);
+      ).includes(q);
     });
   }
 
-  function renderActiveFilterBar() {
-    const bar = $("activeFilterBar");
-    const total = state.result?.clusters?.length || 0;
-    const shown = getFilteredClusters().length;
-    const chips = [];
-    if (state.creditFilter !== "ALL") {
-      chips.push(
-        `<button type="button" class="pill pill-btn pill-neutral" data-clear-filter="tc">Tổng: ${escapeHtml(state.creditFilter)} TC ×</button>`
-      );
-    }
-    if (state.clusterQuery.trim()) {
-      chips.push(
-        `<button type="button" class="pill pill-btn pill-neutral" data-clear-filter="query">Từ khóa: "${escapeHtml(state.clusterQuery.trim())}" ×</button>`
-      );
-    }
-    for (const code of state.pinnedCodes) {
-      chips.push(
-        `<button type="button" class="pill pill-btn pill-teal" data-unpin="${escapeHtml(code)}">Ghim: ${escapeHtml(code)} ×</button>`
-      );
-    }
-    for (const code of state.excludedCodes) {
-      chips.push(
-        `<button type="button" class="pill pill-btn pill-crimson" data-unexclude="${escapeHtml(code)}">Loại: ${escapeHtml(code)} ×</button>`
-      );
-    }
-
-    if (!chips.length) {
-      bar.hidden = true;
-      return;
-    }
-    bar.hidden = false;
-    bar.innerHTML = `
-      <div class="active-filter-chips">
-        <span class="muted">Đang lọc (${shown}/${total} cụm):</span>
-        ${chips.join("")}
-      </div>
-      <button type="button" class="link-btn" id="btnClearViewFilters">Xóa lọc hiển thị</button>`;
-  }
-
-  /* ---- Build Inline 5-Day Mini Occupancy Sparkbar ---- */
-  function buildWeekSparkHtml(daySchedule) {
-    const days = [2, 3, 4, 5, 6];
-    if (daySchedule && daySchedule["7"]) days.push(7);
-    return `<div class="week-spark" title="Phân bố tiết học Thứ 2 đến Thứ ${days[days.length - 1]}">` +
-      days
-        .map((d) => {
-          const items = daySchedule?.[String(d)] || [];
-          const segs = items
-            .map((it) => {
-              const s = Math.max(1, Number(it.start || 1));
-              const e = Math.min(12, Math.max(s, Number(it.end || s)));
-              const left = ((s - 1) / 12) * 100;
-              const width = Math.max(8, ((e - s + 1) / 12) * 100);
-              return `<span class="spark-seg slot-${escapeHtml(it.role)}" style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%"></span>`;
-            })
-            .join("");
-          return `<span class="spark-day mono"><span>T${d}</span><span class="spark-track">${segs}</span></span>`;
-        })
-        .join("") +
-      `</div>`;
-  }
-
-  function renderClusters() {
+  function renderPlansRail() {
     const listEl = $("clusterList");
     const filtered = getFilteredClusters();
-
     if (!filtered.length) {
-      const hasClientFilter = state.creditFilter !== "ALL" || Boolean(state.clusterQuery.trim());
-      listEl.innerHTML = hasClientFilter
-        ? `<div class="empty-state"><p>Không có cụm môn nào khớp điều kiện tìm kiếm hiện tại.</p><button type="button" class="btn btn-secondary btn-sm" id="btnEmptyResetView">Xóa tìm kiếm &amp; bộ lọc tín chỉ</button></div>`
-        : `<div class="empty-state"><p>Chưa có phương án khả thi với cấu hình CP-SAT hiện tại.</p></div>`;
+      listEl.innerHTML = `<div class="empty-state">Không có phương án nào khớp từ khóa đang tìm.</div>`;
       return;
     }
 
     listEl.innerHTML = filtered
       .map((cl) => {
         const isSel = cl.rank === state.selectedRank;
-        const knBadge = cl.kn_warnings.length
-          ? `<span class="pill pill-amber" title="${escapeHtml(cl.kn_warnings.join("; "))}">${cl.kn_warnings.length} KN mềm</span>`
-          : "";
+        const editBadge = cl.d1_edits_count
+          ? `<span class="pill pill-amber">Đổi ${cl.d1_edits_count} Đ1</span>`
+          : `<span class="pill pill-emerald">Giữ nguyên Đ1</span>`;
         const retakeBadge = cl.has_retake
-          ? `<span class="pill pill-indigo">Cải thiện (${escapeHtml(cl.retake_codes.join(", "))})</span>`
+          ? `<span class="pill pill-blue">Cải thiện</span>`
           : "";
         const tightBadge = cl.tight_warnings.length
-          ? `<span class="pill pill-amber" title="${escapeHtml(cl.tight_warnings.join("; "))}">Sát chỗ</span>`
+          ? `<span class="pill pill-amber">Sát chỗ</span>`
           : "";
 
-        const editsText = cl.d1_edits.length
-          ? `Đổi ${cl.d1_edits_count} Đ1: ${cl.d1_edits.map((e) => `${e.code} (${e.from}→${e.to})`).join(", ")}`
-          : "Giữ 100% Đ1";
-
-        const courseRows = cl.added_courses
-          .map((c) => {
-            const dotCls = c.is_retake ? "is-retake" : c.focus_score >= 2 ? "is-focus" : "is-light";
-            const roleLabel = c.is_retake ? "Cải thiện" : c.focus_score >= 2 ? "Trọng tâm" : "Hỗ trợ";
-            return `
-              <div class="course-line">
-                <div class="course-line-main">
-                  <span class="role-dot ${dotCls}" aria-hidden="true"></span>
-                  <span class="course-name">${escapeHtml(c.name)}</span>
-                  <span class="course-code-tag mono">${escapeHtml(c.code)} · ${c.credits} TC · ${escapeHtml(c.group)}</span>
-                </div>
-                <div class="course-meta-right mono">
-                  <span>${roleLabel}</span>
-                  <span>·</span>
-                  <span>Nặng ${c.workload}/5</span>
-                  <span>·</span>
-                  <span class="${c.tight ? "pill pill-amber" : ""}">${escapeHtml(c.seats)}</span>
-                </div>
-              </div>`;
-          })
+        const itemsHtml = cl.added_courses
+          .map(
+            (c) => `
+              <li>
+                <span class="plan-course-name">${escapeHtml(c.name)}</span>
+                <span class="plan-course-meta mono">${escapeHtml(c.code)} · ${escapeHtml(c.group)} · ${c.credits}TC</span>
+              </li>`
+          )
           .join("");
 
         return `
-          <article class="cluster-card ${isSel ? "is-selected" : ""}" data-select-rank="${cl.rank}">
-            <div class="cluster-top">
-              <div class="cluster-title-group">
-                <span class="rank-tag mono">#${String(cl.rank).padStart(2, "0")} · ${cl.total_credits} TC</span>
-                <span class="spec-label">${escapeHtml(cl.specialty)}</span>
-                ${retakeBadge}
-                ${knBadge}
-                ${tightBadge}
+          <article class="plan-card ${isSel ? "is-selected" : ""}" data-select-rank="${cl.rank}">
+            <div class="plan-card-head">
+              <div class="plan-card-title">
+                <span class="plan-rank mono">#${cl.rank}</span>
+                <span class="plan-tc mono">${cl.total_credits} TC</span>
               </div>
-              <div class="cluster-actions">
-                <button type="button" class="btn btn-secondary btn-sm" data-export-rank="${cl.rank}">CSV</button>
-                <button type="button" class="btn ${isSel ? "btn-primary" : "btn-dark"} btn-sm" data-inspect-rank="${cl.rank}">
-                  Xem lịch &amp; Đ2
-                </button>
-              </div>
+              <div class="chip-wrap">${retakeBadge}${editBadge}${tightBadge}</div>
             </div>
-            <div class="cluster-courses">${courseRows}</div>
-            <div class="cluster-foot">
-              <div class="foot-left">
-                ${buildWeekSparkHtml(cl.day_schedule)}
-                <span>${escapeHtml(editsText)}</span>
-              </div>
-              <span class="mono">Chờ ${cl.idle_periods} tiết · Chuyển CS ${cl.campus_switches} · Max ${cl.max_workload}/5</span>
+            <ul class="plan-courses-ul">${itemsHtml}</ul>
+            <div class="plan-card-foot">
+              <span>${escapeHtml(cl.specialty)}</span>
+              <span class="mono">Chờ ${cl.idle_periods} tiết · Nặng ≤ ${cl.max_workload}/5</span>
             </div>
           </article>`;
       })
       .join("");
   }
 
-  function renderSelectedPlan() {
+  function renderCoursePickerRail() {
+    const res = state.result;
+    if (!res) return;
+    document.querySelectorAll("[data-cand-role]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.candRole === state.candidateRoleFilter);
+    });
+
+    const qC = foldVi(state.candidateQuery);
+    const cands = (res.candidates || []).filter((c) => {
+      if (state.candidateRoleFilter === "focus" && c.focus_score < 2) return false;
+      if (state.candidateRoleFilter === "retake" && !c.is_retake) return false;
+      if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) return false;
+      if (!qC) return true;
+      return foldVi(`${c.code} ${c.name} ${c.reason}`).includes(qC);
+    });
+
+    const listEl = $("courseCardsList");
+    if (!cands.length) {
+      listEl.innerHTML = `<div class="empty-state">Không tìm thấy môn phù hợp bộ lọc này.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = cands
+      .map((c) => {
+        const isPinned = state.pinnedCodes.has(c.code);
+        const roleTag = c.is_retake
+          ? `<span class="pill pill-blue">Cải thiện (${escapeHtml(c.retake_grade || "")})</span>`
+          : c.focus_score >= 2
+          ? `<span class="pill pill-emerald">Nên học</span>`
+          : `<span class="pill pill-neutral">${friendlyWorkload(c.workload)}</span>`;
+        const openSummary = c.open_sections.map((s) => `${s.group} (${s.seats})`).join(" · ");
+        return `
+          <div class="pick-card ${isPinned ? "is-pinned" : ""}">
+            <div class="pick-top">
+              <div>
+                <div class="pick-name">${escapeHtml(c.name)}</div>
+                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC · ${friendlyWorkload(c.workload)}</div>
+              </div>
+              ${roleTag}
+            </div>
+            <div class="pick-reason">${escapeHtml(c.reason)}</div>
+            <div class="pick-meta mono">Lớp mở: ${escapeHtml(openSummary)}</div>
+            <div class="pick-actions">
+              <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">
+                ${isPinned ? "★ Đã ghim" : "★ Bắt buộc"}
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">✕ Bỏ qua</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function renderSelectedPlanStage() {
     const clusters = state.result?.clusters || [];
     const plan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
     if (!plan) {
-      $("selectedPlanHeader").innerHTML = `<div class="muted">Chưa có phương án nào để hiển thị.</div>`;
-      $("stepsTableBody").innerHTML = "";
-      $("timetableGrid").innerHTML = "";
+      $("planRankLabel").textContent = "0 / 0";
+      $("btnPrevPlan").disabled = true;
+      $("btnNextPlan").disabled = true;
+      $("stagePlanMeta").innerHTML = "";
+      $("calendarSummaryStrip").innerHTML = "";
       $("lunchAlerts").innerHTML = "";
-      $("stepProgressBadge").hidden = true;
-      $("btnResetChecks").hidden = true;
+      $("timetableGrid").innerHTML = "";
+      $("stepsTableBody").innerHTML = "";
       return;
     }
 
     const idx = clusters.findIndex((c) => c.rank === plan.rank);
-    const hasPrev = idx > 0;
-    const hasNext = idx >= 0 && idx < clusters.length - 1;
+    $("planRankLabel").textContent = `#${plan.rank} / ${clusters.length}`;
+    $("btnPrevPlan").disabled = idx <= 0;
+    $("btnNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
 
-    $("selectedPlanHeader").innerHTML = `
-      <div>
-        <div class="cluster-title-group" style="margin-bottom:6px">
-          <div class="plan-stepper">
-            <button type="button" class="icon-btn" id="btnPrevPlan" ${hasPrev ? "" : "disabled"} aria-label="Phương án trước" title="Phương án trước ([)">←</button>
-            <span class="mono" style="padding:0 6px;font-weight:600;font-size:12.5px">#${plan.rank} / ${clusters.length}</span>
-            <button type="button" class="icon-btn" id="btnNextPlan" ${hasNext ? "" : "disabled"} aria-label="Phương án tiếp" title="Phương án tiếp (])">→</button>
-          </div>
-          <span class="pill pill-ink mono">${plan.total_credits} TC</span>
-          <span class="pill pill-neutral">${escapeHtml(plan.specialty)}</span>
-          <span class="pill pill-neutral mono">Đổi Đ1: ${plan.d1_edits_count}</span>
-          <span class="pill pill-neutral mono">Chờ: ${plan.idle_periods} tiết</span>
-          <span class="pill ${plan.kn_warnings.length ? "pill-amber" : "pill-teal"}">${plan.kn_warnings.length ? `${plan.kn_warnings.length} KN mềm` : "0 KN sạch"}</span>
-        </div>
-        <div class="muted">${escapeHtml(plan.added_courses.map((c) => `${c.name} (${c.code}, ${c.credits}TC, ${c.group})`).join(" + "))}</div>
-      </div>
-      <div class="cluster-actions">
-        <button type="button" class="btn btn-secondary btn-sm" id="btnBackClusters">← Cụm môn</button>
-      </div>`;
+    $("stagePlanMeta").innerHTML = `
+      <span class="pill pill-blue mono">${plan.total_credits} TC</span>
+      <span class="pill pill-neutral">${escapeHtml(plan.specialty)}</span>
+      <span class="pill ${plan.d1_edits_count ? "pill-amber" : "pill-emerald"}">${plan.d1_edits_count ? `Đổi ${plan.d1_edits_count} Đ1` : "Giữ nguyên Đ1"}</span>
+      ${plan.kn_warnings.length ? `<span class="pill pill-amber">${plan.kn_warnings.length} lưu ý KN</span>` : ""}
+    `;
 
-    $("btnBackClusters")?.addEventListener("click", () => switchTab("clusters"));
-    $("btnPrevPlan")?.addEventListener("click", () => stepSelectedPlan(-1));
-    $("btnNextPlan")?.addEventListener("click", () => stepSelectedPlan(1));
+    const summaryItems = plan.added_courses
+      .map((c) => `<strong>${escapeHtml(c.name)}</strong> (${escapeHtml(c.code)} · ${escapeHtml(c.group)})`)
+      .join(" + ");
+    $("calendarSummaryStrip").innerHTML = `
+      <div>Môn thêm mới kỳ này: ${summaryItems || "Giữ nguyên Đợt 1"}</div>
+      <div class="mono">Chờ trống: ${plan.idle_periods} tiết · Chuyển CS: ${plan.campus_switches} lần</div>
+    `;
 
-    // Alerts
+    // Alerts (Lunch + Soft KN)
     const alerts = [];
     for (const tip of plan.lunch_tips || []) {
-      alerts.push(`<div class="alert alert-amber"><strong>Lưu ý giờ ăn trưa:</strong> ${escapeHtml(tip)}</div>`);
+      alerts.push(`<div class="alert alert-amber"><strong>Lưu ý giờ trưa:</strong> ${escapeHtml(tip)}</div>`);
     }
     if (plan.kn_warnings && plan.kn_warnings.length) {
       alerts.push(
-        `<div class="alert alert-amber"><strong>Cảnh báo khuyến nghị (KN mềm):</strong> ${escapeHtml(plan.kn_warnings.join(" ; "))}</div>`
+        `<div class="alert alert-amber"><strong>Lưu ý môn học trước (khuyến nghị):</strong> ${escapeHtml(plan.kn_warnings.join(" ; "))}</div>`
       );
     }
     $("lunchAlerts").innerHTML = alerts.join("");
 
-    // Interactive Safe D2 Registration Checklist
-    const checksMap = readStepChecks(plan);
-    const actionableSteps = plan.steps.filter((s) => String(s.step).startsWith("Bước"));
-    const updateStepBadge = (curMap) => {
-      const doneCount = actionableSteps.filter((s, i) => Boolean(curMap[`${s.code}__${i}`])).length;
-      if (actionableSteps.length) {
-        $("stepProgressBadge").hidden = false;
-        $("stepProgressBadge").textContent = `Đã xong ${doneCount}/${actionableSteps.length}`;
-        $("btnResetChecks").hidden = doneCount === 0;
-      } else {
-        $("stepProgressBadge").hidden = true;
-        $("btnResetChecks").hidden = true;
-      }
-    };
-    updateStepBadge(checksMap);
-
-    let actionIndex = 0;
-    $("stepsTableBody").innerHTML = plan.steps
-      .map((st) => {
-        const isActionable = String(st.step).startsWith("Bước");
-        const stepKey = isActionable ? `${st.code}__${actionIndex++}` : null;
-        const isDone = Boolean(stepKey && checksMap[stepKey]);
-        const badgeCls =
-          st.action === "ĐỔI NHÓM Đ1"
-            ? "pill-amber"
-            : st.action === "ĐĂNG KÝ MỚI Đ2"
-            ? "pill-teal"
-            : "pill-neutral";
-        const transition =
-          st.action === "ĐỔI NHÓM Đ1" ? `${st.from_group} → ${st.to_group}` : st.to_group;
-        return `
-          <tr class="${isDone ? "is-step-done" : ""}">
-            <td class="col-check">
-              ${
-                stepKey
-                  ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu xong ${escapeHtml(st.step)} ${escapeHtml(st.code)}">`
-                  : `<span class="muted">—</span>`
-              }
-            </td>
-            <td class="mono"><strong>${escapeHtml(st.step)}</strong></td>
-            <td><span class="pill ${badgeCls}">${escapeHtml(st.action)}</span></td>
-            <td class="step-name-cell"><strong>${escapeHtml(st.name)}</strong> <span class="mono muted">(${escapeHtml(st.code)})</span></td>
-            <td class="mono">${st.credits}</td>
-            <td class="mono">${escapeHtml(transition)}</td>
-            <td class="mono">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
-            <td class="mono">${escapeHtml(st.schedule)}</td>
-            <td>${escapeHtml(st.note)}</td>
-          </tr>`;
-      })
-      .join("");
-
-    // Bind checklist state per plan instance
-    $("stepsTableBody").onchange = (e) => {
-      const cb = e.target.closest("[data-step-key]");
-      if (!cb) return;
-      const cur = readStepChecks(plan);
-      cur[cb.dataset.stepKey] = cb.checked;
-      writeStepChecks(plan, cur);
-      cb.closest("tr")?.classList.toggle("is-step-done", cb.checked);
-      updateStepBadge(cur);
-    };
-    $("btnResetChecks").onclick = () => {
-      writeStepChecks(plan, {});
-      renderSelectedPlan();
-      showToast("Đã đặt lại dấu checklist Đợt 2");
-    };
-
-    // Build True Merged Rowspan Weekly Timetable Grid
     renderMergedTimetable(plan);
+    renderD2StepsChecklist(plan);
   }
 
   function renderMergedTimetable(plan) {
@@ -834,16 +630,13 @@
 
     const startP = hasP1 ? 1 : 2;
     const covered = new Set();
-
     const formatClock = (s, e) => {
       const t1 = PERIOD_TIMES[s]?.[0] || "";
       const t2 = PERIOD_TIMES[e]?.[1] || "";
       return t1 && t2 ? `${t1}–${t2}` : "";
     };
 
-    const headerCells = days
-      .map((d) => `<th>${d === 8 ? "Chủ nhật" : `Thứ ${d}`}</th>`)
-      .join("");
+    const headerCells = days.map((d) => `<th>${d === 8 ? "Chủ nhật" : `Thứ ${d}`}</th>`).join("");
     let rowsHtml = `<thead><tr><th class="col-period">Tiết</th>${headerCells}</tr></thead><tbody>`;
 
     for (let p = startP; p <= maxEnd; p++) {
@@ -851,9 +644,7 @@
       rowsHtml += `<tr class="${p === 6 ? "is-lunch-after" : ""}"><td class="col-period mono">Tiết ${p}<span class="period-clock">${clock}</span></td>`;
 
       for (const d of days) {
-        if (covered.has(`${d}_${p}`)) {
-          continue;
-        }
+        if (covered.has(`${d}_${p}`)) continue;
         const starters = byDayStart.get(`${d}_${p}`) || [];
         const allAtP = byDayPeriod.get(`${d}_${p}`) || [];
 
@@ -862,8 +653,6 @@
           const s = Number(it.start);
           const e = Math.min(maxEnd, Number(it.end));
           const span = Math.max(1, e - s + 1);
-
-          // Check whether any overlapping period within [p+1..e] has another course/item
           let cleanSpan = true;
           for (let q = p + 1; q <= e; q++) {
             const atQ = byDayPeriod.get(`${d}_${q}`) || [];
@@ -876,35 +665,35 @@
           if (cleanSpan) {
             for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
             const pLabel = s === e ? `T${s}` : `T${s}–${e}`;
-            const timeLabel = formatClock(s, e);
+            const payloadAttr = escapeHtml(JSON.stringify(it));
             rowsHtml += `
               <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
-                <div class="slot-block slot-${escapeHtml(it.role)}">
+                <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(it.name)} (${formatClock(s, e)})">
                   <div class="slot-top mono">
-                    <span>${pLabel} (${timeLabel})</span>
+                    <span>${pLabel}</span>
                     <span>${escapeHtml(it.room || it.campus)}</span>
                   </div>
                   <div class="slot-title">${escapeHtml(it.name)}</div>
                   <div class="slot-sub mono">${escapeHtml(it.code)} · ${escapeHtml(it.group)} · ${escapeHtml(it.campus)}</div>
-                </div>
+                </button>
               </td>`;
             continue;
           }
         }
 
-        // Fallback for empty cell or rare overlapping start
         const cellHtml = allAtP
-          .map(
-            (it) => `
-              <div class="slot-block slot-${escapeHtml(it.role)}">
+          .map((it) => {
+            const payloadAttr = escapeHtml(JSON.stringify(it));
+            return `
+              <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}">
                 <div class="slot-top mono">
                   <span>T${it.start}–${it.end}</span>
                   <span>${escapeHtml(it.room || it.campus)}</span>
                 </div>
                 <div class="slot-title">${escapeHtml(it.name)}</div>
                 <div class="slot-sub mono">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</div>
-              </div>`
-          )
+              </button>`;
+          })
           .join("");
         rowsHtml += `<td>${cellHtml}</td>`;
       }
@@ -914,10 +703,77 @@
     $("timetableGrid").innerHTML = rowsHtml;
   }
 
-  function renderAuditTab() {
+  function renderD2StepsChecklist(plan) {
+    const checksMap = readStepChecks(plan);
+    const actionable = plan.steps.filter((s) => String(s.step).startsWith("Bước"));
+    const updateBadge = (curMap) => {
+      const done = actionable.filter((s, i) => Boolean(curMap[`${s.code}__${i}`])).length;
+      if (actionable.length) {
+        $("stepProgressBadge").hidden = false;
+        $("stepProgressBadge").textContent = `Đã bấm ${done}/${actionable.length}`;
+        $("btnResetChecks").hidden = done === 0;
+      } else {
+        $("stepProgressBadge").hidden = true;
+        $("btnResetChecks").hidden = true;
+      }
+    };
+    updateBadge(checksMap);
+
+    let actionIndex = 0;
+    $("stepsTableBody").innerHTML = plan.steps
+      .map((st) => {
+        const isActionable = String(st.step).startsWith("Bước");
+        const stepKey = isActionable ? `${st.code}__${actionIndex++}` : null;
+        const isDone = Boolean(stepKey && checksMap[stepKey]);
+        const badgeCls =
+          st.action === "ĐỔI NHÓM Đ1"
+            ? "pill-amber"
+            : st.action === "ĐĂNG KÝ MỚI Đ2"
+            ? "pill-emerald"
+            : "pill-neutral";
+        const transition =
+          st.action === "ĐỔI NHÓM Đ1" ? `${st.from_group} → ${st.to_group}` : st.to_group;
+        return `
+          <tr class="${isDone ? "is-step-done" : ""}">
+            <td class="col-check">
+              ${
+                stepKey
+                  ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu xong ${escapeHtml(st.step)} ${escapeHtml(st.code)}">`
+                  : `<span class="muted">—</span>`
+              }
+            </td>
+            <td class="mono"><strong>${escapeHtml(st.step)}</strong></td>
+            <td><span class="pill ${badgeCls}">${escapeHtml(st.action)}</span></td>
+            <td><strong>${escapeHtml(st.name)}</strong> <span class="mono muted">(${escapeHtml(st.code)})</span></td>
+            <td class="mono">${st.credits}</td>
+            <td class="mono">${escapeHtml(transition)}</td>
+            <td class="mono">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
+            <td class="mono">${escapeHtml(st.schedule)}</td>
+            <td>${escapeHtml(st.note)}</td>
+          </tr>`;
+      })
+      .join("");
+
+    $("stepsTableBody").onchange = (e) => {
+      const cb = e.target.closest("[data-step-key]");
+      if (!cb) return;
+      const cur = readStepChecks(plan);
+      cur[cb.dataset.stepKey] = cb.checked;
+      writeStepChecks(plan, cur);
+      cb.closest("tr")?.classList.toggle("is-step-done", cb.checked);
+      updateBadge(cur);
+    };
+
+    $("btnResetChecks").onclick = () => {
+      writeStepChecks(plan, {});
+      renderD2StepsChecklist(plan);
+      showToast("Đã đặt lại dấu checklist Đợt 2");
+    };
+  }
+
+  function renderExcludedView() {
     const res = state.result;
     if (!res) return;
-
     const conflicts = res.pairwise_conflicts || [];
     $("conflictsSection").hidden = conflicts.length === 0;
     const renderCf = (cf) => `
@@ -925,58 +781,7 @@
         <div class="conflict-pair">${escapeHtml(cf.name_a)} (${escapeHtml(cf.code_a)}) × ${escapeHtml(cf.name_b)} (${escapeHtml(cf.code_b)})</div>
         <div>${escapeHtml(cf.reason)}</div>
       </div>`;
-    const primaryCfs = conflicts.slice(0, 6).map(renderCf).join("");
-    const extraCfs =
-      conflicts.length > 6
-        ? `<details class="d1-details" style="grid-column:1/-1"><summary>Xem thêm ${conflicts.length - 6} cặp xung đột khác</summary><div class="conflict-grid" style="margin-top:8px">${conflicts.slice(6).map(renderCf).join("")}</div></details>`
-        : "";
-    $("conflictList").innerHTML = primaryCfs + extraCfs;
-
-    // Candidate role filter chips sync
-    document.querySelectorAll("[data-cand-role]").forEach((b) => {
-      b.classList.toggle("is-active", b.dataset.candRole === state.candidateRoleFilter);
-    });
-
-    const qC = foldVi(state.candidateQuery);
-    const cands = (res.candidates || []).filter((c) => {
-      if (state.candidateRoleFilter === "focus" && c.focus_score < 2) return false;
-      if (state.candidateRoleFilter === "retake" && !c.is_retake) return false;
-      if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) return false;
-      if (!qC) return true;
-      return foldVi(`${c.code} ${c.name} ${c.reason}`).includes(qC);
-    });
-
-    $("candidatesTableBody").innerHTML = cands.length
-      ? cands
-          .map((c) => {
-            const isPinned = state.pinnedCodes.has(c.code);
-            const secsHtml = c.open_sections
-              .map(
-                (s) =>
-                  `<div class="mono" style="font-size:12px"><strong>${escapeHtml(s.group)}</strong> (${escapeHtml(s.seats)}): ${escapeHtml(s.slots)}</div>`
-              )
-              .join("");
-            const roleBadges = [];
-            if (c.is_retake) roleBadges.push(`<span class="pill pill-indigo">Cải thiện (${escapeHtml(c.retake_grade || "")})</span>`);
-            if (c.focus_score >= 2) roleBadges.push(`<span class="pill pill-teal">Trọng tâm</span>`);
-            if (c.specialty_groups.length) roleBadges.push(`<span class="pill pill-neutral">${escapeHtml(c.specialty_groups.join("/"))}</span>`);
-            return `
-              <tr>
-                <td><strong>${escapeHtml(c.name)}</strong> <span class="mono muted">(${escapeHtml(c.code)})</span><div class="muted" style="font-size:12px">${escapeHtml(c.reason)}</div></td>
-                <td class="mono">${c.credits}</td>
-                <td><span class="pill ${c.workload >= 4 ? "pill-amber" : "pill-neutral"} mono">${c.workload}/5 ${escapeHtml(c.workload_label)}</span></td>
-                <td><div class="chip-wrap">${roleBadges.join("") || '<span class="pill pill-neutral">Chung</span>'}</div></td>
-                <td>${secsHtml}</td>
-                <td>
-                  <div class="cluster-actions">
-                    <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">${isPinned ? "Bỏ ghim" : "Ghim"}</button>
-                    <button type="button" class="btn btn-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">Loại</button>
-                  </div>
-                </td>
-              </tr>`;
-          })
-          .join("")
-      : `<tr><td colspan="6" class="muted">Không có môn ứng viên nào khớp điều kiện lọc này.</td></tr>`;
+    $("conflictList").innerHTML = conflicts.slice(0, 8).map(renderCf).join("");
 
     const qE = foldVi(state.excludedQuery);
     const excl = (res.excluded || []).filter((e) => {
@@ -996,36 +801,77 @@
       .join("");
   }
 
-  function switchTab(tabName) {
-    state.activeTab = tabName;
-    document.querySelectorAll(".tab").forEach((btn) => {
-      const on = btn.dataset.tab === tabName;
-      btn.classList.toggle("is-active", on);
-      btn.setAttribute("aria-selected", String(on));
-    });
-    $("paneClusters").hidden = tabName !== "clusters";
-    $("paneSchedule").hidden = tabName !== "schedule";
-    $("paneAudit").hidden = tabName !== "audit";
-    syncUrlHash();
-  }
+  /* ---- Course Block Popover on Calendar ---- */
+  function openCoursePopover(slot, anchorEl) {
+    const pop = $("coursePopover");
+    const clock1 = PERIOD_TIMES[slot.start]?.[0] || "";
+    const clock2 = PERIOD_TIMES[slot.end]?.[1] || "";
+    const dayStr = slot.day === 8 ? "Chủ nhật" : `Thứ ${slot.day}`;
 
-  function stepSelectedPlan(delta) {
-    const clusters = state.result?.clusters || [];
-    if (!clusters.length) return;
-    const idx = clusters.findIndex((c) => c.rank === state.selectedRank);
-    const nextIdx = Math.max(0, Math.min(clusters.length - 1, (idx < 0 ? 0 : idx) + delta));
-    state.selectedRank = clusters[nextIdx].rank;
-    renderClusters();
-    renderSelectedPlan();
-    syncUrlHash();
-    if (state.activeTab === "clusters") {
-      document.querySelector(`[data-select-rank="${state.selectedRank}"]`)?.scrollIntoView({
-        block: "nearest",
+    $("cpRoleBadge").textContent = ROLE_NAMES[slot.role] || slot.role;
+    $("cpTitle").textContent = slot.name;
+    $("cpSub").textContent = `${slot.code} · Nhóm ${slot.group} · ${slot.credits} tín chỉ`;
+    $("cpMeta").innerHTML = `
+      <div><strong>Thời gian:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
+      <div><strong>Phòng / Cơ sở:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
+      ${slot.weeks ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>` : ""}
+    `;
+
+    const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
+    if (isD1) {
+      $("cpActions").innerHTML = `
+        <span class="muted">Môn đã đăng ký ở Đợt 1. Bạn có thể tắt/bật đổi nhóm ở thanh lọc phía trên.</span>
+      `;
+    } else {
+      const isPinned = state.pinnedCodes.has(slot.code);
+      $("cpActions").innerHTML = `
+        <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" id="cpBtnPin">
+          ${isPinned ? "★ Bỏ ghim môn này" : "★ Ghim bắt buộc môn này"}
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" id="cpBtnExclude">✕ Bỏ môn này khỏi lịch</button>
+      `;
+      $("cpBtnPin")?.addEventListener("click", () => {
+        if (state.pinnedCodes.has(slot.code)) {
+          state.pinnedCodes.delete(slot.code);
+          showToast(`Đã bỏ ghim ${slot.code}`);
+        } else {
+          state.pinnedCodes.add(slot.code);
+          state.excludedCodes.delete(slot.code);
+          showToast(`Đã ghim ${slot.code} — đang xếp lại lịch`);
+        }
+        closeCoursePopover();
+        renderPinChips();
+        syncQuickPillsFromState(readFilterFromControls());
+        runSolve();
+      });
+      $("cpBtnExclude")?.addEventListener("click", () => {
+        state.excludedCodes.add(slot.code);
+        state.pinnedCodes.delete(slot.code);
+        showToast(`Đã bỏ ${slot.code} — đang xếp lại lịch`);
+        closeCoursePopover();
+        renderPinChips();
+        syncQuickPillsFromState(readFilterFromControls());
+        runSolve();
       });
     }
+
+    pop.hidden = false;
+    const rect = anchorEl.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    let left = Math.min(window.innerWidth - popRect.width - 14, Math.max(14, rect.left));
+    let top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - 14) {
+      top = Math.max(14, rect.top - popRect.height - 8);
+    }
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
   }
 
-  /* ---- API Flows (Non-destructive Solving) ---- */
+  function closeCoursePopover() {
+    $("coursePopover").hidden = true;
+  }
+
+  /* ---- API Flows ---- */
   async function refreshState() {
     const data = await apiGet("/api/state");
     state.hasWorkspace = data.has_workspace;
@@ -1033,7 +879,7 @@
     state.workspaceMeta = data.workspace_meta;
     state.filter = data.filter;
     state.result = data.result;
-    if (data.filter) applyFilterToForm(data.filter);
+    if (data.filter) applyFilterToControls(data.filter);
     applyHashToState();
     renderApp();
     if (data.scan && data.scan.status === "running") {
@@ -1045,28 +891,24 @@
   async function runSolve() {
     if (state.isSolving) return;
     state.isSolving = true;
-    const btn = $("btnSolve");
-    btn.disabled = true;
-    btn.textContent = "Đang giải CP-SAT...";
     $("solvingPill").hidden = false;
-    $("workspaceScroll").classList.add("is-busy");
+    $("stageScroll").classList.add("is-busy");
     try {
-      const flt = readFilterFromForm();
+      const flt = readFilterFromControls();
       const data = await apiPost("/api/solve", flt);
       state.filter = data.filter;
       state.result = data.result;
       state.creditFilter = "ALL";
+      applyFilterToControls(data.filter);
       renderApp();
     } catch (err) {
       $("solveErrorBanner").hidden = false;
-      $("solveErrorBanner").textContent = `Lỗi giải CP-SAT: ${err.message}`;
-      showToast(`Lỗi giải CP-SAT: ${err.message}`, "error");
+      $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
+      showToast(`Lỗi xếp lịch: ${err.message}`, "error");
     } finally {
       state.isSolving = false;
-      btn.disabled = false;
-      btn.textContent = "Giải lại CP-SAT";
       $("solvingPill").hidden = true;
-      $("workspaceScroll").classList.remove("is-busy");
+      $("stageScroll").classList.remove("is-busy");
     }
   }
 
@@ -1079,8 +921,7 @@
       state.clusterQuery = "";
       state.selectedRank = 1;
       await refreshState();
-      switchTab("clusters");
-      showToast(source === "demo" ? "Đã nạp dữ liệu mẫu offline" : "Đã nạp bản quét MyBK gần nhất");
+      showToast(source === "demo" ? "Đã nạp dữ liệu mẫu" : "Đã nạp bản quét MyBK gần nhất");
     } catch (err) {
       showToast(`Không thể nạp dữ liệu: ${err.message}`, "error");
     }
@@ -1109,7 +950,6 @@
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
           await refreshState();
-          switchTab("clusters");
           showToast("Quét MyBK hoàn tất (100% chỉ đọc)");
           setTimeout(() => {
             $("scanBanner").hidden = true;
@@ -1125,11 +965,11 @@
     }, 800);
   }
 
-  /* ---- Accessible Modal Engine (Focus Trap + Esc + Focus Return) ---- */
+  /* ---- Accessible Modals & Drawer ---- */
   function getFocusable(container) {
     return Array.from(
       container.querySelectorAll(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
       )
     ).filter((el) => el.offsetParent !== null);
   }
@@ -1148,45 +988,63 @@
   function closeModal(modalEl, restoreFocus = true) {
     if (!modalEl || modalEl.hidden) return;
     modalEl.hidden = true;
-    if (modalEl === $("loginModal")) {
-      $("inpMybkPass").value = "";
-    }
-    if (state.activeModal === modalEl) {
-      state.activeModal = null;
-    }
+    if (modalEl === $("loginModal")) $("inpMybkPass").value = "";
+    if (state.activeModal === modalEl) state.activeModal = null;
     if (restoreFocus && state.modalTrigger && typeof state.modalTrigger.focus === "function") {
       state.modalTrigger.focus();
       state.modalTrigger = null;
     }
   }
 
-  function trapModalTab(e) {
-    if (!state.activeModal || e.key !== "Tab") return;
-    const focusables = getFocusable(state.activeModal);
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
+  function stepSelectedPlan(delta) {
+    const clusters = state.result?.clusters || [];
+    if (!clusters.length) return;
+    const idx = clusters.findIndex((c) => c.rank === state.selectedRank);
+    const nextIdx = Math.max(0, Math.min(clusters.length - 1, (idx < 0 ? 0 : idx) + delta));
+    state.selectedRank = clusters[nextIdx].rank;
+    renderPlansRail();
+    renderSelectedPlanStage();
+    syncUrlHash();
+    document.querySelector(`[data-select-rank="${state.selectedRank}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
-  function setLoginMode(mode) {
-    state.loginMode = mode;
-    document.querySelectorAll(".mode-btn").forEach((b) => {
-      const on = b.dataset.mode === mode;
-      b.classList.toggle("is-active", on);
-      b.setAttribute("aria-selected", String(on));
+  function resetToDefaultFilter() {
+    const pref = state.workspaceMeta?.detected_prefix || "A";
+    applyFilterToControls({
+      focus_track: "data",
+      min_credits: 14,
+      max_credits: 18,
+      allowed_prefixes: [pref],
+      max_workload: 3,
+      max_d1_edits: 2,
+      min_gap_periods: 2,
+      exclude_projects: true,
+      allow_retake: true,
+      prefer_retake_over_hard_specialty: true,
+      allow_d1_edits: true,
+      exclude_full: true,
+      assume_current_term_passed: true,
+      enforce_tctl_gate: true,
+      exclude_unmet_kn_specialty: true,
+      exclude_political_skip: true,
+      forbid_same_day_switch: false,
+      pinned_codes: [],
+      excluded_codes: [],
     });
-    $("credFields").hidden = mode !== "credentials";
-    $("interactiveNote").hidden = mode !== "interactive";
+    runSolve();
   }
 
-  /* ---- Global Keyboard Shortcuts ---- */
+  /* ---- Global Event Bindings ---- */
+  document.addEventListener("click", (e) => {
+    if (!$("profilePopover").hidden && !e.target.closest("#profileAnchor")) {
+      $("profilePopover").hidden = true;
+      $("btnProfile").setAttribute("aria-expanded", "false");
+    }
+    if (!$("coursePopover").hidden && !e.target.closest("#coursePopover") && !e.target.closest("[data-slot]")) {
+      closeCoursePopover();
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
     if (state.activeModal) {
       if (e.key === "Escape") {
@@ -1194,75 +1052,44 @@
         closeModal(state.activeModal, true);
         return;
       }
-      trapModalTab(e);
+      if (e.key === "Tab") {
+        const focusables = getFocusable(state.activeModal);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
+      if (!$("coursePopover").hidden) closeCoursePopover();
+      if (!$("profilePopover").hidden) {
+        $("profilePopover").hidden = true;
+        $("btnProfile").setAttribute("aria-expanded", "false");
+      }
       return;
     }
 
     const active = document.activeElement;
-    const isTyping =
-      active &&
-      (["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName) || active.isContentEditable);
-
-    if (e.key === "Escape" && isTyping) {
-      active.blur();
+    if (active && (["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName) || active.isContentEditable)) {
       return;
     }
-    if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
-
-    if (e.key === "?" || (e.shiftKey && e.key === "/")) {
-      e.preventDefault();
-      openModal($("shortcutsModal"), $("btnShortcuts"), $("btnCloseShortcuts"));
-      return;
-    }
-
-    if (!state.hasWorkspace) return;
+    if (!state.hasWorkspace || e.ctrlKey || e.metaKey || e.altKey) return;
 
     if (e.key === "/") {
       e.preventDefault();
-      const targetSearch = state.activeTab === "audit" ? $("inpCandidateSearch") : $("inpClusterSearch");
-      targetSearch?.focus();
-    } else if (e.key === "1") {
-      e.preventDefault();
-      switchTab("clusters");
-    } else if (e.key === "2") {
-      e.preventDefault();
-      switchTab("schedule");
-    } else if (e.key === "3") {
-      e.preventDefault();
-      switchTab("audit");
-    } else if ((e.key === "j" || e.key === "ArrowDown") && state.activeTab === "clusters") {
-      e.preventDefault();
-      const filtered = getFilteredClusters();
-      if (!filtered.length) return;
-      const idx = filtered.findIndex((c) => c.rank === state.selectedRank);
-      const next = filtered[Math.min(filtered.length - 1, idx < 0 ? 0 : idx + 1)];
-      state.selectedRank = next.rank;
-      renderClusters();
-      renderSelectedPlan();
-      syncUrlHash();
-      document.querySelector(`[data-select-rank="${next.rank}"]`)?.scrollIntoView({ block: "nearest" });
-    } else if ((e.key === "k" || e.key === "ArrowUp") && state.activeTab === "clusters") {
-      e.preventDefault();
-      const filtered = getFilteredClusters();
-      if (!filtered.length) return;
-      const idx = filtered.findIndex((c) => c.rank === state.selectedRank);
-      const prev = filtered[Math.max(0, idx < 0 ? 0 : idx - 1)];
-      state.selectedRank = prev.rank;
-      renderClusters();
-      renderSelectedPlan();
-      syncUrlHash();
-      document.querySelector(`[data-select-rank="${prev.rank}"]`)?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter" && state.activeTab === "clusters") {
-      const onButton = active && active.closest("button, a");
-      if (!onButton) {
-        e.preventDefault();
-        renderSelectedPlan();
-        switchTab("schedule");
-      }
-    } else if (e.key === "[" && state.activeTab === "schedule") {
+      (state.railMode === "courses" ? $("inpCandidateSearch") : $("inpClusterSearch"))?.focus();
+    } else if (e.key === "[" || e.key === "ArrowUp") {
       e.preventDefault();
       stepSelectedPlan(-1);
-    } else if (e.key === "]" && state.activeTab === "schedule") {
+    } else if (e.key === "]" || e.key === "ArrowDown") {
       e.preventDefault();
       stepSelectedPlan(1);
     }
@@ -1274,7 +1101,26 @@
     renderApp();
   });
 
-  /* ---- Event Bindings ---- */
+  // Topbar & Popovers
+  $("btnProfile").addEventListener("click", () => {
+    const open = $("profilePopover").hidden;
+    $("profilePopover").hidden = !open;
+    $("btnProfile").setAttribute("aria-expanded", String(open));
+  });
+  $("btnCloseProfile").addEventListener("click", () => {
+    $("profilePopover").hidden = true;
+    $("btnProfile").setAttribute("aria-expanded", "false");
+  });
+
+  $("btnOpenSettings").addEventListener("click", (e) => {
+    openModal($("settingsDrawer"), e.currentTarget, $("btnCloseSettings"));
+  });
+  $("btnCloseSettings").addEventListener("click", () => closeModal($("settingsDrawer"), true));
+  $("btnDoneSettings").addEventListener("click", () => closeModal($("settingsDrawer"), true));
+  $("settingsDrawer").addEventListener("click", (e) => {
+    if (e.target === $("settingsDrawer")) closeModal($("settingsDrawer"), true);
+  });
+
   $("btnOpenLogin").addEventListener("click", (e) => {
     $("loginFormError").hidden = true;
     openModal(
@@ -1291,23 +1137,30 @@
       state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
     );
   });
-  $("btnShortcuts").addEventListener("click", (e) => {
-    openModal($("shortcutsModal"), e.currentTarget, $("btnCloseShortcuts"));
-  });
-
   $("btnCloseModal").addEventListener("click", () => closeModal($("loginModal"), true));
   $("btnCancelModal").addEventListener("click", () => closeModal($("loginModal"), true));
-  $("btnCloseShortcuts").addEventListener("click", () => closeModal($("shortcutsModal"), true));
-
   $("loginModal").addEventListener("click", (e) => {
     if (e.target === $("loginModal")) closeModal($("loginModal"), true);
   });
-  $("shortcutsModal").addEventListener("click", (e) => {
-    if (e.target === $("shortcutsModal")) closeModal($("shortcutsModal"), true);
+
+  $("btnTogglePass").addEventListener("click", () => {
+    const inp = $("inpMybkPass");
+    const isPass = inp.type === "password";
+    inp.type = isPass ? "text" : "password";
+    $("btnTogglePass").textContent = isPass ? "Ẩn" : "Hiện";
   });
 
   document.querySelectorAll(".mode-btn").forEach((b) => {
-    b.addEventListener("click", () => setLoginMode(b.dataset.mode));
+    b.addEventListener("click", () => {
+      state.loginMode = b.dataset.mode;
+      document.querySelectorAll(".mode-btn").forEach((m) => {
+        const on = m.dataset.mode === state.loginMode;
+        m.classList.toggle("is-active", on);
+        m.setAttribute("aria-selected", String(on));
+      });
+      $("credFields").hidden = state.loginMode !== "credentials";
+      $("interactiveNote").hidden = state.loginMode !== "interactive";
+    });
   });
 
   $("loginForm").addEventListener("submit", async (e) => {
@@ -1349,67 +1202,61 @@
   $("btnLoadDemo").addEventListener("click", () => loadWorkspace("demo"));
   $("btnLandingDemo").addEventListener("click", () => loadWorkspace("demo"));
 
-  $("filterForm").addEventListener("input", updateDirtyIndicator);
-  $("filterForm").addEventListener("change", updateDirtyIndicator);
-  $("filterForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    runSolve();
+  // Quick Filter Bar Auto-Solve
+  $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
+  $("selMaxWorkload").addEventListener("change", () => scheduleAutoSolve(0));
+  $("inpMinTc").addEventListener("input", () => scheduleAutoSolve(300));
+  $("inpMaxTc").addEventListener("input", () => scheduleAutoSolve(300));
+  $("inpPrefixes").addEventListener("input", () => scheduleAutoSolve(350));
+
+  $("pillExcludeProjects").addEventListener("click", (e) => {
+    const on = !e.currentTarget.classList.contains("is-on");
+    e.currentTarget.classList.toggle("is-on", on);
+    scheduleAutoSolve(0);
   });
-
-  document.querySelectorAll(".preset-btn").forEach((btn) => {
-    btn.addEventListener("click", () => applyStrategyPreset(btn.dataset.preset));
+  $("pillAllowRetake").addEventListener("click", (e) => {
+    const on = !e.currentTarget.classList.contains("is-on");
+    e.currentTarget.classList.toggle("is-on", on);
+    scheduleAutoSolve(0);
   });
-
-  function resetToDefaultFilter() {
-    const pref = state.workspaceMeta?.detected_prefix || "A";
-    applyFilterToForm({
-      focus_track: "data",
-      min_credits: 14,
-      max_credits: 18,
-      allowed_prefixes: [pref],
-      max_workload: 3,
-      max_d1_edits: 2,
-      min_gap_periods: 2,
-      exclude_projects: true,
-      allow_retake: true,
-      prefer_retake_over_hard_specialty: true,
-      allow_d1_edits: true,
-      exclude_full: true,
-      assume_current_term_passed: true,
-      enforce_tctl_gate: true,
-      exclude_unmet_kn_specialty: true,
-      exclude_political_skip: true,
-      forbid_same_day_switch: false,
-      pinned_codes: [],
-      excluded_codes: [],
-    });
-    runSolve();
-  }
-
-  $("btnResetFilters").addEventListener("click", resetToDefaultFilter);
-
-  // Infeasible 1-click recovery actions
-  $("solveErrorBanner").addEventListener("click", (e) => {
-    const recBtn = e.target.closest("[data-recover]");
-    if (!recBtn) return;
-    const action = recBtn.dataset.recover;
-    if (action === "reset") {
-      resetToDefaultFilter();
-      return;
+  $("pillKeepD1").addEventListener("click", (e) => {
+    const on = !e.currentTarget.classList.contains("is-on");
+    e.currentTarget.classList.toggle("is-on", on);
+    $("chkAllowD1Edits").checked = !on;
+    $("inpMaxD1Edits").value = on ? 0 : 2;
+    scheduleAutoSolve(0);
+  });
+  $("pillNoGt2").addEventListener("click", (e) => {
+    const nextOn = !e.currentTarget.classList.contains("is-on");
+    if (nextOn) {
+      state.excludedCodes.add("MT1005");
+      state.pinnedCodes.delete("MT1005");
+    } else {
+      state.excludedCodes.delete("MT1005");
     }
-    const cur = readFilterFromForm();
-    if (action === "workload4") cur.max_workload = 4;
-    else if (action === "d1edits3") {
-      cur.allow_d1_edits = true;
-      cur.max_d1_edits = 3;
-    } else if (action === "notctl") cur.enforce_tctl_gate = false;
-    else if (action === "clearpins") cur.pinned_codes = [];
-    applyFilterToForm(cur);
-    runSolve();
+    e.currentTarget.classList.toggle("is-on", nextOn);
+    renderPinChips();
+    scheduleAutoSolve(0);
   });
 
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  // Settings Drawer Auto-Solve
+  $("advancedForm").addEventListener("change", () => scheduleAutoSolve(0));
+  $("inpMaxD1Edits").addEventListener("input", () => {
+    $("chkAllowD1Edits").checked = Number($("inpMaxD1Edits").value) > 0;
+    scheduleAutoSolve(300);
+  });
+  $("inpMinGap").addEventListener("input", () => scheduleAutoSolve(300));
+  $("btnResetFilters").addEventListener("click", () => {
+    resetToDefaultFilter();
+    closeModal($("settingsDrawer"), false);
+  });
+
+  // Left Rail Switching & Selection
+  document.querySelectorAll(".rail-tab").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.railMode = b.dataset.rail;
+      renderApp();
+    });
   });
 
   $("creditFilterChips").addEventListener("click", (e) => {
@@ -1417,122 +1264,38 @@
     if (!btn) return;
     state.creditFilter = btn.dataset.tc;
     renderCreditChips();
-    renderActiveFilterBar();
-    renderClusters();
+    renderPlansRail();
     syncUrlHash();
   });
 
   $("inpClusterSearch").addEventListener("input", (e) => {
     state.clusterQuery = e.target.value;
-    renderActiveFilterBar();
-    renderClusters();
+    renderPlansRail();
     syncUrlHash();
   });
 
-  $("activeFilterBar").addEventListener("click", (e) => {
-    if (e.target.id === "btnClearViewFilters") {
-      state.creditFilter = "ALL";
-      state.clusterQuery = "";
-      $("inpClusterSearch").value = "";
-      renderCreditChips();
-      renderActiveFilterBar();
-      renderClusters();
-      syncUrlHash();
-      return;
-    }
-    const clr = e.target.closest("[data-clear-filter]");
-    if (clr) {
-      if (clr.dataset.clearFilter === "tc") state.creditFilter = "ALL";
-      if (clr.dataset.clearFilter === "query") {
-        state.clusterQuery = "";
-        $("inpClusterSearch").value = "";
-      }
-      renderCreditChips();
-      renderActiveFilterBar();
-      renderClusters();
-      syncUrlHash();
-      return;
-    }
-    const unpin = e.target.closest("[data-unpin]");
-    if (unpin) {
-      state.pinnedCodes.delete(unpin.dataset.unpin);
-      renderPinChips();
-      runSolve();
-      return;
-    }
-    const unex = e.target.closest("[data-unexclude]");
-    if (unex) {
-      state.excludedCodes.delete(unex.dataset.unexclude);
-      renderPinChips();
-      runSolve();
-    }
-  });
-
-  $("clusterList").addEventListener("click", async (e) => {
-    if (e.target.id === "btnEmptyResetView") {
-      state.creditFilter = "ALL";
-      state.clusterQuery = "";
-      $("inpClusterSearch").value = "";
-      renderCreditChips();
-      renderActiveFilterBar();
-      renderClusters();
-      syncUrlHash();
-      return;
-    }
-    const expBtn = e.target.closest("[data-export-rank]");
-    if (expBtn) {
-      const rank = Number(expBtn.dataset.exportRank);
-      const { blob, disposition } = await apiPost("/api/export/plan.csv", { rank });
-      downloadCsvBlob(blob, `hcmut_plan_${rank}.csv`, disposition);
-      return;
-    }
-    const inspectBtn = e.target.closest("[data-inspect-rank]");
-    if (inspectBtn) {
-      state.selectedRank = Number(inspectBtn.dataset.inspectRank);
-      renderClusters();
-      renderSelectedPlan();
-      switchTab("schedule");
-      return;
-    }
+  $("clusterList").addEventListener("click", (e) => {
     const card = e.target.closest("[data-select-rank]");
-    if (card) {
-      state.selectedRank = Number(card.dataset.selectRank);
-      renderClusters();
-      renderSelectedPlan();
-      syncUrlHash();
-    }
-  });
-
-  $("btnExportPlanCsv").addEventListener("click", async () => {
-    const { blob, disposition } = await apiPost("/api/export/plan.csv", {
-      rank: state.selectedRank,
-    });
-    downloadCsvBlob(blob, `hcmut_plan_${state.selectedRank}.csv`, disposition);
-  });
-
-  $("btnExportAllCsv").addEventListener("click", async () => {
-    const { blob, disposition } = await apiPost("/api/export/clusters.csv", {});
-    downloadCsvBlob(blob, "hcmut_clusters.csv", disposition);
+    if (!card) return;
+    state.selectedRank = Number(card.dataset.selectRank);
+    renderPlansRail();
+    renderSelectedPlanStage();
+    syncUrlHash();
   });
 
   $("candidateRoleChips").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-cand-role]");
     if (!btn) return;
     state.candidateRoleFilter = btn.dataset.candRole;
-    renderAuditTab();
+    renderCoursePickerRail();
   });
 
   $("inpCandidateSearch").addEventListener("input", (e) => {
     state.candidateQuery = e.target.value;
-    renderAuditTab();
+    renderCoursePickerRail();
   });
 
-  $("inpExcludedSearch").addEventListener("input", (e) => {
-    state.excludedQuery = e.target.value;
-    renderAuditTab();
-  });
-
-  $("candidatesTableBody").addEventListener("click", (e) => {
+  $("courseCardsList").addEventListener("click", (e) => {
     const pinBtn = e.target.closest("[data-toggle-pin]");
     if (pinBtn) {
       const code = pinBtn.dataset.togglePin;
@@ -1542,7 +1305,7 @@
       } else {
         state.pinnedCodes.add(code);
         state.excludedCodes.delete(code);
-        showToast(`Đã ghim ${code} vào bài toán CP-SAT`);
+        showToast(`Đã ghim ${code} — đang cập nhật lịch`);
       }
       renderPinChips();
       runSolve();
@@ -1553,8 +1316,9 @@
       const code = excBtn.dataset.addExclude;
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
-      showToast(`Đã loại ${code} khỏi tập ứng viên`);
+      showToast(`Đã bỏ qua ${code} — đang cập nhật lịch`);
       renderPinChips();
+      syncQuickPillsFromState(readFilterFromControls());
       runSolve();
     }
   });
@@ -1571,8 +1335,79 @@
     if (unex) {
       state.excludedCodes.delete(unex.dataset.unexclude);
       renderPinChips();
+      syncQuickPillsFromState(readFilterFromControls());
       runSolve();
     }
+  });
+
+  $("btnClearPins").addEventListener("click", () => {
+    state.pinnedCodes.clear();
+    state.excludedCodes.clear();
+    renderPinChips();
+    syncQuickPillsFromState(readFilterFromControls());
+    runSolve();
+  });
+
+  // Stage Controls & Calendar Popover
+  document.querySelectorAll(".view-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.stageView = b.dataset.view;
+      renderApp();
+    });
+  });
+
+  $("btnPrevPlan").addEventListener("click", () => stepSelectedPlan(-1));
+  $("btnNextPlan").addEventListener("click", () => stepSelectedPlan(1));
+
+  $("timetableGrid").addEventListener("click", (e) => {
+    const block = e.target.closest("[data-slot]");
+    if (!block) return;
+    try {
+      const slot = JSON.parse(block.dataset.slot);
+      openCoursePopover(slot, block);
+    } catch {
+      // Ignore parse error.
+    }
+  });
+
+  $("btnCloseCoursePop").addEventListener("click", closeCoursePopover);
+
+  $("solveErrorBanner").addEventListener("click", (e) => {
+    const recBtn = e.target.closest("[data-recover]");
+    if (!recBtn) return;
+    const action = recBtn.dataset.recover;
+    if (action === "reset") {
+      resetToDefaultFilter();
+      return;
+    }
+    const cur = readFilterFromControls();
+    if (action === "workload4") cur.max_workload = 4;
+    else if (action === "d1edits3") {
+      cur.allow_d1_edits = true;
+      cur.max_d1_edits = 3;
+    } else if (action === "notctl") cur.enforce_tctl_gate = false;
+    else if (action === "clearpins") cur.pinned_codes = [];
+    applyFilterToControls(cur);
+    runSolve();
+  });
+
+  $("inpExcludedSearch").addEventListener("input", (e) => {
+    state.excludedQuery = e.target.value;
+    renderExcludedView();
+  });
+
+  async function handleExportPlan() {
+    const { blob, disposition } = await apiPost("/api/export/plan.csv", {
+      rank: state.selectedRank,
+    });
+    downloadCsvBlob(blob, `hcmut_plan_${state.selectedRank}.csv`, disposition);
+  }
+
+  $("btnExportPlanCsv").addEventListener("click", handleExportPlan);
+  $("btnExportPlanCsv2").addEventListener("click", handleExportPlan);
+  $("btnExportAllCsv").addEventListener("click", async () => {
+    const { blob, disposition } = await apiPost("/api/export/clusters.csv", {});
+    downloadCsvBlob(blob, "hcmut_clusters.csv", disposition);
   });
 
   // Boot

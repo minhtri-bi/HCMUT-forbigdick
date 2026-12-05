@@ -533,7 +533,7 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
         with urlopen(f"{base}/static/app.js") as resp:
             assert resp.status == 200
             js_text = resp.read().decode("utf-8")
-        assert "shortcutsModal" in js_text and "syncUrlHash" in js_text
+        assert "settingsDrawer" in js_text and "syncUrlHash" in js_text and "loginModal" in js_text
     finally:
         server.shutdown()
         th.join()
