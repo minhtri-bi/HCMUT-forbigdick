@@ -2,7 +2,30 @@
 
 An offline schedule recommender, not a registration client. A plan is conditional on its input term, effective grades, offered sections and last-known seat counts. It does not reserve a seat.
 
-## Start (1-command quickstart after `git clone`)
+## Start (1-command quickstart)
+
+### Option 1 — Install once, run `lemmecum` from anywhere (recommended, no `git clone` needed)
+
+Install `uv` once if you do not have it yet (`irm https://astral.sh/uv/install.ps1 | iex` on Windows PowerShell, or `curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux), then install the CLI tool globally:
+
+```powershell
+uv tool install git+https://github.com/minhtri-bi/HCMUT-forbigdick
+uv tool update-shell
+```
+
+Open a new terminal (or in the current Windows PowerShell run `$env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"`) and launch from **any directory** with a single word:
+
+```powershell
+lemmecum
+```
+
+Update to the latest version anytime with:
+
+```powershell
+uv tool upgrade hcmut-dkmh-planner
+```
+
+### Option 2 — Clone from GitHub & launch locally
 
 ```bash
 git clone https://github.com/minhtri-bi/HCMUT-forbigdick.git
@@ -11,7 +34,7 @@ cd HCMUT-forbigdick
 
 - **Windows (CMD)**: `lemmecum` *(PowerShell: `.\lemmecum`, or double-click `lemmecum.cmd` / `Chay-Lich-Bach-Khoa.bat`)*
 - **macOS / Linux / Git Bash**: `./lemmecum`
-- **With `uv` directly**: `uv run --locked lemmecum`
+- **Run once without cloning or installing**: `uvx --from git+https://github.com/minhtri-bi/HCMUT-forbigdick lemmecum`
 
 The launcher checks for `uv` (offering the official installer if missing), syncs the locked Python 3.12 environment automatically, and opens the 100% read-only local planner on `http://127.0.0.1:8765`.
 
