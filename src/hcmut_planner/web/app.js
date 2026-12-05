@@ -1234,7 +1234,7 @@
       state.selectedRank = 1;
       closeModal($("loginModal"), false);
       await refreshState();
-      showToast(source === "demo" ? "Đã mở dữ liệu mẫu" : "Đã nạp bản quét gần nhất");
+      showToast(source === "demo" ? "Đã nạp dữ liệu" : "Đã nạp bản quét gần nhất");
     } catch (err) {
       showToast(`Không thể nạp dữ liệu: ${err.message}`, "error");
     }
@@ -1570,8 +1570,7 @@
 
   $("btnLoadCache").addEventListener("click", () => loadWorkspace("cache"));
   $("btnLandingCache").addEventListener("click", () => loadWorkspace("cache"));
-  $("btnLoadDemo").addEventListener("click", () => loadWorkspace("demo"));
-  $("btnLandingDemo").addEventListener("click", () => loadWorkspace("demo"));
+  $("btnLandingUploadJson")?.addEventListener("click", () => $("inpJsonUpload")?.click());
 
   // Filter Bar & Drawer Auto-Solve
   $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));

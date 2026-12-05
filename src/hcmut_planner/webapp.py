@@ -145,10 +145,15 @@ class AppState:
             self.last_result = res
             return res
 
+    def clear_workspace(self) -> None:
+        with self.lock:
+            self.workspace = None
+            self.last_result = None
+
     def run_solve(self, flt: InteractiveFilter) -> dict[str, Any]:
         with self.lock:
             if self.workspace is None:
-                raise ValueError("Chưa nạp dữ liệu MyBK hoặc dữ liệu mẫu.")
+                raise ValueError("Chưa nạp dữ liệu MyBK.")
             ws = self.workspace
             self.last_filter = flt
         res = solve_interactive(ws, flt)
@@ -276,7 +281,8 @@ class SessionManager:
             cloud_mode=self.cloud_mode,
             scan_semaphore=self.scan_semaphore,
         )
-        st.load_workspace(_load_demo_workspace(), save_cache=False)
+        if self.public_demo:
+            st.load_workspace(_load_demo_workspace(), save_cache=False)
         return st
 
     def _evict_locked(self, now: float) -> None:
@@ -533,7 +539,7 @@ def make_handler(
                             sess_headers,
                         )
                     else:
-                        cur_state.load_workspace(_load_demo_workspace(), save_cache=False)
+                        cur_state.clear_workspace()
                         self._send_json(
                             HTTPStatus.OK,
                             {"ok": True, "csrf_token": cur_state.csrf_token},
@@ -686,11 +692,11 @@ def create_server(
     root = (root_dir or Path.cwd()).resolve()
     state = AppState(root_dir=root, public_demo=is_public_demo, cloud_mode=is_cloud_mode)
     sessions: SessionManager | None = None
-    if is_public_demo or is_cloud_mode:
+    if is_public_demo:
         state.load_workspace(_load_demo_workspace(), save_cache=False)
-        sessions = SessionManager(
-            root_dir=root, cloud_mode=is_cloud_mode, public_demo=is_public_demo
-        )
+        sessions = SessionManager(root_dir=root, cloud_mode=False, public_demo=True)
+    elif is_cloud_mode:
+        sessions = SessionManager(root_dir=root, cloud_mode=True, public_demo=False)
     elif preload_workspace is not None and preload_workspace.exists():
         ws = WorkspaceData.model_validate_json(preload_workspace.read_text(encoding="utf-8-sig"))
         state.load_workspace(ws, save_cache=False)

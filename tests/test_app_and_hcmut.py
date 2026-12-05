@@ -1316,6 +1316,7 @@ def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
             h_data = json.loads(resp.read().decode("utf-8"))
         assert h_data["status"] == "ok"
         assert h_data["mode"] == "cloud"
+        assert h_data["has_workspace"] is False
 
         jar_a, jar_b = CookieJar(), CookieJar()
         client_a = build_opener(HTTPCookieProcessor(jar_a))
@@ -1360,8 +1361,10 @@ def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
         assert st_a["public_demo"] is False
         assert st_a["allow_interactive_browser"] is False
         assert st_a["has_cache"] is False
+        assert st_a["has_workspace"] is True
         assert st_a["workspace_meta"]["term"] == "HK262"
-        assert st_b["workspace_meta"]["term"] == "DEMO-ONLY"
+        assert st_b["has_workspace"] is False
+        assert st_b["workspace_meta"] is None
 
         # Interactive desktop Edge window must be rejected (400) in cloud mode
         req_inter = Request(
@@ -1374,7 +1377,7 @@ def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
             client_a.open(req_inter)
         assert exc.value.code == 400
 
-        # Clearing User A's session resets User A back to demo and issues a fresh CSRF token
+        # Clearing User A's session resets User A back to clean empty landing state (no demo)
         req_clear = Request(
             f"{base}/api/session/clear",
             data=b"{}",
@@ -1389,7 +1392,8 @@ def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
 
         with client_a.open(f"{base}/api/state") as resp:
             st_a_after = json.loads(resp.read().decode("utf-8"))
-        assert st_a_after["workspace_meta"]["term"] == "DEMO-ONLY"
+        assert st_a_after["has_workspace"] is False
+        assert st_a_after["workspace_meta"] is None
     finally:
         server.shutdown()
         th.join()
