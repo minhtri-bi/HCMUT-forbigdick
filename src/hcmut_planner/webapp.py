@@ -18,10 +18,11 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,51 @@ _MIME: dict[str, str] = {
     ".svg": "image/svg+xml",
     ".json": "application/json; charset=utf-8",
 }
+
+
+class _RequestDto(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ScanStartRequest(_RequestDto):
+    mode: Literal["credentials", "interactive"] = "credentials"
+    username: str = ""
+    password: str = ""
+    headless: StrictBool = True
+    target_dot_hint: str = ""
+
+    @model_validator(mode="after")
+    def _validate_credentials(self) -> Self:
+        if self.mode == "credentials" and (not self.username or not self.password):
+            raise ValueError("Vui lòng nhập đầy đủ tài khoản và mật khẩu MyBK.")
+        return self
+
+
+class WorkspaceLoadRequest(_RequestDto):
+    source: Literal["cache", "demo", "json"] = "cache"
+    workspace: WorkspaceData | None = None
+
+    @model_validator(mode="after")
+    def _validate_workspace_payload(self) -> Self:
+        if self.source == "json" and self.workspace is None:
+            raise ValueError("Thiếu dữ liệu workspace khi nạp từ nguồn JSON.")
+        return self
+
+
+class ExportPlanRequest(_RequestDto):
+    rank: int = Field(default=1, ge=1, le=500)
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    errs = exc.errors()
+    if not errs:
+        return "Dữ liệu yêu cầu không hợp lệ."
+    first = errs[0]
+    msg = str(first.get("msg", "Dữ liệu không hợp lệ"))
+    if msg.startswith("Value error, "):
+        msg = msg.removeprefix("Value error, ")
+    loc = ".".join(str(p) for p in first.get("loc", ()) if p != "__root__")
+    return f"{loc}: {msg}" if loc else msg
 
 
 @dataclass
@@ -185,6 +231,8 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
+            if length < 0:
+                raise ValueError("Content-Length không hợp lệ.")
             if length > 2_000_000:
                 raise ValueError("Payload vượt quá giới hạn cho phép.")
             body = self.rfile.read(length) if length > 0 else b"{}"
@@ -286,30 +334,25 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
 
                 if path == "/api/scan/start":
-                    mode_raw = str(body.get("mode", "credentials"))
-                    if mode_raw not in {"credentials", "interactive"}:
-                        raise ValueError("Chế độ đăng nhập không hợp lệ.")
-                    mode: Literal["credentials", "interactive"] = (
-                        "credentials" if mode_raw == "credentials" else "interactive"
-                    )
+                    req_scan = ScanStartRequest.model_validate(body)
                     state.start_scan(
-                        mode=mode,
-                        username=str(body.get("username", "")),
-                        password=str(body.get("password", "")),
-                        headless=bool(body.get("headless", True)),
-                        target_dot_hint=str(body.get("target_dot_hint", "")),
+                        mode=req_scan.mode,
+                        username=req_scan.username,
+                        password=req_scan.password,
+                        headless=req_scan.headless,
+                        target_dot_hint=req_scan.target_dot_hint,
                     )
                     self._send_json(HTTPStatus.ACCEPTED, {"status": "running"})
                     return
 
                 if path == "/api/workspace/load":
-                    source = str(body.get("source", "cache"))
-                    if source == "demo":
+                    req_load = WorkspaceLoadRequest.model_validate(body)
+                    if req_load.source == "demo":
                         snap = Snapshot.model_validate_json(
                             files("hcmut_planner").joinpath("demo.json").read_bytes()
                         )
                         ws = workspace_from_snapshot(snap, "demo")
-                    elif source == "cache":
+                    elif req_load.source == "cache":
                         if not state.cache_path.exists():
                             raise ValueError(
                                 "Chưa có bản quét lưu cục bộ (data/cache/latest_workspace.json)."
@@ -317,16 +360,17 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         ws = WorkspaceData.model_validate_json(
                             state.cache_path.read_text(encoding="utf-8-sig")
                         )
-                    elif source == "json":
-                        ws = WorkspaceData.model_validate(body.get("workspace"))
                     else:
-                        raise ValueError(f"Nguồn dữ liệu không hỗ trợ: {source}")
-                    result = state.load_workspace(ws, save_cache=(source == "json"))
+                        assert req_load.workspace is not None
+                        ws = req_load.workspace
+                    result = state.load_workspace(ws, save_cache=(req_load.source == "json"))
+                    with state.lock:
+                        flt_dump = state.last_filter.model_dump()
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "ok": True,
-                            "filter": state.last_filter.model_dump(),
+                            "filter": flt_dump,
                             "result": result,
                         },
                     )
@@ -342,7 +386,8 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/export/plan.csv":
-                    rank = int(body.get("rank", 1))
+                    req_exp = ExportPlanRequest.model_validate(body)
+                    rank = req_exp.rank
                     with state.lock:
                         res = state.last_result
                         ws = state.workspace
@@ -379,6 +424,8 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     return
 
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."})
+            except ValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": _format_validation_error(exc)})
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except (OSError, RuntimeError, PlaywrightError) as exc:

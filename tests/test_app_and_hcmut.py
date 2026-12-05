@@ -534,7 +534,71 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
             assert resp.status == 200
             js_text = resp.read().decode("utf-8")
         assert "settingsDrawer" in js_text and "syncUrlHash" in js_text and "loginModal" in js_text
+
+        # 6. Strict Request DTO validation rejects wrong types, extra fields, and invalid bounds
+        for endpoint, raw_body in [
+            (
+                "/api/scan/start",
+                b'{"mode":"credentials","username":"u","password":"p","headless":"false"}',
+            ),
+            (
+                "/api/scan/start",
+                b'{"mode":"credentials","username":"u","password":"p","extra_field":1}',
+            ),
+            ("/api/workspace/load", b'{"source":"json"}'),
+            ("/api/export/plan.csv", b'{"rank":0}'),
+            ("/api/solve", b'{"min_credits":20,"max_credits":14}'),
+        ]:
+            req_inv = Request(
+                f"{base}{endpoint}",
+                data=raw_body,
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+            with pytest.raises(HTTPError) as exc_inv:
+                urlopen(req_inv)
+            assert exc_inv.value.code == 400
     finally:
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_solver_enforces_max_workload_without_retake_pref_and_no_double_count_active_retake():
+    ws_base = _sample_hk262_workspace()
+    # Add a heavy 4-TC course (CO3005 workload=5) and mark already-earned MT1005 inside active
+    ws = ws_base.model_copy(
+        update={
+            "earned_credits": 42,
+            "active": (*ws_base.active, "MT1005"),
+            "courses": (
+                *ws_base.courses,
+                WorkspaceCourse(code="CO3005", name="Nguyên lý Ngôn ngữ Lập trình", credits=4),
+            ),
+            "sections": (
+                *ws_base.sections,
+                WorkspaceSection(
+                    code="CO3005",
+                    group="A01",
+                    registered=10,
+                    capacity=80,
+                    slots=(WorkspaceSlot(day=2, start=5, end=6, room="B4-201", campus="CS1"),),
+                ),
+            ),
+        }
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            allowed_prefixes=("A",),
+            max_workload=3,
+            prefer_retake_over_hard_specialty=False,
+            assume_current_term_passed=True,
+        ),
+    )
+    # CO3005 (workload 5/5) must still be excluded even when prefer_retake_over_hard_specialty=False.
+    excluded = {e["code"]: e["reason"] for e in res["excluded"]}
+    assert "CO3005" in excluded and "vượt ngưỡng" in excluded["CO3005"]
+    # MT1005 (4 TC, already earned with C) in active must NOT be double-counted into active_credits.
+    # active non-earned = CO2003(4)+CO2007(4)+MT2013(4)+CO2011(3)+CO2001(3) = 18 TC (not 22 TC).
+    assert res["standing"]["active_credits"] == 18

@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="__CSRF_TOKEN__">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 17l5 5 9-10' stroke='%23ffffff' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <title>HCMUT DKMH Planner — Xếp lịch Bách Khoa dễ dàng</title>
+  <title>Lịch Bách Khoa — Xếp lịch ĐKMH gọn nhẹ</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Navigation Bar -->
+    <!-- Minimal Calm Topbar (4 elements) -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="17" rx="4"></rect>
               <line x1="8" y1="2" x2="8" y2="6"></line>
               <line x1="16" y1="2" x2="16" y2="6"></line>
@@ -23,28 +23,26 @@
               <path d="M9 15.5l2.2 2.2 4-4"></path>
             </svg>
           </span>
-          <div class="brand-text">
-            <span class="brand-name">HCMUT DKMH Planner</span>
-            <span class="brand-sub" id="headerProgram">Trợ lý chọn môn &amp; xếp lịch tự động</span>
-          </div>
+          <span class="brand-name">Lịch Bách Khoa</span>
         </div>
+        <span class="term-pill mono" id="headerTermPill" hidden>HK262</span>
+      </div>
 
-        <span class="ro-badge" id="roBadge" title="Khóa 100% chế độ chỉ đọc — không bao giờ tự gửi lệnh đăng ký hoặc hủy lớp">
+      <div class="topbar-actions">
+        <span class="ro-badge" id="roBadge" title="Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
             <path d="M9 12l2 2 4-4"></path>
           </svg>
-          <span id="roBadgeText">An toàn Chỉ đọc</span>
+          <span>Chỉ đọc</span>
         </span>
-      </div>
 
-      <div class="topbar-actions">
         <!-- Student Profile Pill (opens popover) -->
         <div class="popover-anchor" id="profileAnchor" hidden>
           <button type="button" class="profile-pill" id="btnProfile" aria-expanded="false" aria-haspopup="dialog">
             <span class="profile-dot" aria-hidden="true"></span>
-            <span id="profileSummary">Hồ sơ học vụ</span>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <span id="profileSummary">Hồ sơ</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
               <polyline points="6 9 12 15 18 9"></polyline>
             </svg>
           </button>
@@ -52,7 +50,7 @@
           <div class="popover-card profile-popover" id="profilePopover" hidden role="dialog" aria-labelledby="profilePopTitle">
             <div class="pop-head">
               <div>
-                <h3 id="profilePopTitle">Hồ sơ học vụ của bạn</h3>
+                <h3 id="profilePopTitle">Hồ sơ học vụ</h3>
                 <span class="muted" id="popProgramMeta">--</span>
               </div>
               <button type="button" class="icon-btn" id="btnCloseProfile" aria-label="Đóng hồ sơ">
@@ -65,7 +63,7 @@
                 <span class="stat-value mono" id="metricEarned">--</span>
               </div>
               <div class="stat-box">
-                <span class="stat-label">Đang học kỳ này</span>
+                <span class="stat-label">Đang học</span>
                 <span class="stat-value mono" id="metricActive">--</span>
               </div>
               <div class="stat-box is-blue">
@@ -73,20 +71,19 @@
                 <span class="stat-value mono" id="metricProjected">--</span>
               </div>
               <div class="stat-box">
-                <span class="stat-label">Đã đăng ký Đợt 1</span>
+                <span class="stat-label">Đã ĐK Đợt 1</span>
                 <span class="stat-value mono" id="metricD1">--</span>
               </div>
             </div>
             <div class="pop-gates" id="standingGates"></div>
+            <div class="pop-audit muted mono" id="popAuditLine"></div>
             <div class="pop-d1" id="popD1Wrap" hidden>
-              <div class="pop-subhead">Các môn Đợt 1 hiện tại</div>
+              <div class="pop-subhead">Môn Đợt 1 hiện tại</div>
               <ul class="d1-list" id="d1CourseList"></ul>
             </div>
           </div>
         </div>
 
-        <button type="button" class="btn btn-secondary" id="btnLoadCache" hidden>Nạp lại bản quét</button>
-        <button type="button" class="btn btn-ghost" id="btnLoadDemo">Xem dữ liệu mẫu</button>
         <button type="button" class="btn btn-primary" id="btnOpenLogin">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
@@ -120,37 +117,37 @@
     <!-- Friendly Welcome Landing View -->
     <main class="landing" id="landingView">
       <div class="landing-card">
-        <span class="pill pill-emerald">Khóa 100% Chỉ đọc · Không tự bấm ĐKMH</span>
-        <h1>Xếp thời khóa biểu Bách Khoa gọn nhẹ trong vài giây</h1>
+        <span class="pill pill-emerald">100% Chỉ đọc · Không tự bấm ĐKMH</span>
+        <h1>Xếp thời khóa biểu Bách Khoa trong vài giây</h1>
         <p class="landing-lead">
-          Đăng nhập MyBK một lần để tự động quét Chương trình đào tạo, TKB hiện tại, Đợt 1 và các lớp còn chỗ ở Đợt 2.
-          Hệ thống tự kiểm tra tiên quyết, cổng tín chỉ và gợi ý lịch đẹp nhất — bạn chỉ việc chọn và tải Excel.
+          Đăng nhập MyBK một lần để tự quét điểm, môn đang học và lớp còn chỗ.
+          Xem ngay lịch tuần trực quan, chọn môn bạn thích và tải file Excel.
         </p>
 
         <div class="landing-actions">
           <button type="button" class="btn btn-primary btn-lg" id="btnLandingLogin">
-            Đăng nhập MyBK &amp; Tự quét ngay
+            Đăng nhập MyBK &amp; Quét ngay
           </button>
           <button type="button" class="btn btn-secondary btn-lg" id="btnLandingCache" hidden>
             Mở bản quét gần nhất
           </button>
           <button type="button" class="btn btn-ghost btn-lg" id="btnLandingDemo">
-            Dùng thử dữ liệu mẫu (Offline)
+            Xem dữ liệu mẫu
           </button>
         </div>
 
         <div class="landing-features">
           <div class="feature-card">
-            <div class="feature-title">1. Thấy ngay lịch tuần trực quan</div>
-            <div class="feature-desc">Bấm vào từng phương án gợi ý bên trái, thời khóa biểu Thứ 2 – Thứ 6 cập nhật tức thì bên phải.</div>
+            <div class="feature-title">1. Thấy lịch tuần ngay lập tức</div>
+            <div class="feature-desc">Bấm chọn phương án bên trái, thời khóa biểu Thứ 2 – Thứ 6 đổi ngay bên phải.</div>
           </div>
           <div class="feature-card">
-            <div class="feature-title">2. Ghim hoặc bỏ môn ngay trên lịch</div>
-            <div class="feature-desc">Thấy môn nào không thích trên lịch? Bấm trực tiếp vào ô môn đó để bỏ hoặc giữ cố định.</div>
+            <div class="feature-title">2. Bấm vào môn để ghim hoặc bỏ</div>
+            <div class="feature-desc">Bấm trực tiếp vào bất kỳ ô môn nào trên lịch để xem phòng học, giữ cố định hoặc loại bỏ.</div>
           </div>
           <div class="feature-card">
-            <div class="feature-title">3. Bảo mật SSO &amp; Hướng dẫn bấm Đ2</div>
-            <div class="feature-desc">Mật khẩu chỉ nằm tạm trong RAM, có sẵn thứ tự bấm Đợt 2 từng bước để không bị rớt chỗ Đợt 1.</div>
+            <div class="feature-title">3. An toàn tuyệt đối</div>
+            <div class="feature-desc">Mật khẩu chỉ giữ tạm trong RAM, có hướng dẫn bấm Đợt 2 từng bước để không mất chỗ Đợt 1.</div>
           </div>
         </div>
       </div>
@@ -158,72 +155,58 @@
 
     <!-- Main Calendar-First Workspace -->
     <div class="workspace-wrap" id="workbenchView" hidden>
-      <!-- Single Compact Quick Filter Bar -->
+      <!-- Single Calm Filter Strip (5 controls) -->
       <section class="filter-bar" aria-label="Bộ lọc nhanh">
         <div class="filter-controls">
-          <label class="inline-field">
-            <span>Hướng học</span>
-            <select id="selFocus">
-              <option value="data">Data &amp; AI (F.1/F.5)</option>
-              <option value="ai">Trí tuệ nhân tạo (F.5)</option>
-              <option value="se">Phần mềm (F.2)</option>
-              <option value="security">An ninh mạng (F.4)</option>
-              <option value="cs">KHMT tổng hợp (F.3)</option>
-              <option value="no_specialty">Chưa chọn CN</option>
-              <option value="all">Tất cả môn</option>
-            </select>
-          </label>
+          <select id="selFocus" aria-label="Hướng chuyên ngành">
+            <option value="data">Hướng: Data &amp; AI</option>
+            <option value="ai">Hướng: Trí tuệ nhân tạo</option>
+            <option value="se">Hướng: Phần mềm</option>
+            <option value="security">Hướng: An ninh mạng</option>
+            <option value="cs">Hướng: KHMT tổng hợp</option>
+            <option value="no_specialty">Chưa chọn chuyên ngành</option>
+            <option value="all">Tất cả môn</option>
+          </select>
 
-          <div class="inline-field">
-            <span>Tín chỉ</span>
-            <div class="tc-range">
-              <input type="number" id="inpMinTc" min="0" max="25" value="14" class="mono" aria-label="Tín chỉ tối thiểu">
-              <span>–</span>
-              <input type="number" id="inpMaxTc" min="1" max="25" value="18" class="mono" aria-label="Tín chỉ tối đa">
-            </div>
+          <div class="tc-group" aria-label="Khung tín chỉ">
+            <input type="number" id="inpMinTc" min="0" max="25" value="14" class="mono" aria-label="Tín chỉ tối thiểu">
+            <span class="tc-sep">–</span>
+            <input type="number" id="inpMaxTc" min="1" max="25" value="18" class="mono" aria-label="Tín chỉ tối đa">
+            <span class="tc-unit">TC</span>
           </div>
 
-          <label class="inline-field">
-            <span>Độ nặng</span>
-            <select id="selMaxWorkload">
-              <option value="2">Nhẹ</option>
-              <option value="3" selected>Vừa sức</option>
-              <option value="4">Khá nặng</option>
-              <option value="5">Mọi mức</option>
-            </select>
-          </label>
+          <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
+            <option value="2">Độ nặng: Nhẹ</option>
+            <option value="3" selected>Độ nặng: Vừa sức</option>
+            <option value="4">Độ nặng: Khá nặng</option>
+            <option value="5">Độ nặng: Mọi mức</option>
+          </select>
 
-          <label class="inline-field inline-field-sm">
+          <label class="prefix-group">
             <span>Lớp</span>
-            <input type="text" id="inpPrefixes" value="A" placeholder="A" class="mono" aria-label="Nhóm lớp ưu tiên">
+            <input type="text" id="inpPrefixes" value="A" placeholder="A" class="mono" aria-label="Nhóm lớp">
           </label>
         </div>
 
-        <div class="quick-pills" role="group" aria-label="Bật tắt nhanh">
-          <button type="button" class="toggle-pill is-on" id="pillExcludeProjects" aria-pressed="true">Bỏ Đồ án 1 TC</button>
-          <button type="button" class="toggle-pill is-on" id="pillAllowRetake" aria-pressed="true">Học cải thiện</button>
-          <button type="button" class="toggle-pill" id="pillKeepD1" aria-pressed="false">Giữ nguyên Đ1</button>
-          <button type="button" class="toggle-pill" id="pillNoGt2" aria-pressed="false">Bỏ Giải tích 2</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btnOpenSettings">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
-              <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
-              <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
-              <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
-              <line x1="17" y1="16" x2="23" y2="16"></line>
-            </svg>
-            Tùy chỉnh
-          </button>
-        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnOpenSettings">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+            <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+            <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
+            <line x1="17" y1="16" x2="23" y2="16"></line>
+          </svg>
+          <span>Lọc thêm</span>
+        </button>
       </section>
 
-      <!-- Main Split Canvas: Left Plan/Course Picker + Right Hero Calendar Stage -->
+      <!-- Main Split Canvas -->
       <div class="main-split">
         <!-- Left Panel -->
-        <aside class="left-rail" aria-label="Danh sách lịch gợi ý và chọn môn">
+        <aside class="left-rail" aria-label="Lịch gợi ý và chọn môn">
           <div class="rail-mode-tabs" role="tablist">
             <button type="button" class="rail-tab is-active" id="railTabPlans" data-rail="plans" role="tab" aria-selected="true">
-              Gợi ý lịch <span class="count-pill mono" id="countClusters">0</span>
+              Gợi ý <span class="count-pill mono" id="countClusters">0</span>
             </button>
             <button type="button" class="rail-tab" id="railTabCourses" data-rail="courses" role="tab" aria-selected="false">
               Chọn môn <span class="count-pill mono" id="countCandidates">0</span>
@@ -243,7 +226,7 @@
           <div class="rail-body" id="railPlansPane">
             <div class="rail-tools">
               <div class="credit-pills" id="creditFilterChips"></div>
-              <input type="search" id="inpClusterSearch" placeholder="Tìm nhanh môn (vd: khai phá, MT1005)..." aria-label="Tìm trong danh sách lịch">
+              <input type="search" id="inpClusterSearch" placeholder="Tìm tên môn..." aria-label="Tìm trong danh sách lịch">
             </div>
             <div class="rail-scroll" id="clusterList"></div>
           </div>
@@ -257,58 +240,71 @@
                 <button type="button" class="credit-chip" data-cand-role="retake">Cải thiện</button>
                 <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
               </div>
-              <input type="search" id="inpCandidateSearch" placeholder="Tìm mã hoặc tên môn..." aria-label="Tìm môn để ghim hoặc bỏ">
+              <input type="search" id="inpCandidateSearch" placeholder="Tìm môn..." aria-label="Tìm môn để ghim hoặc bỏ">
             </div>
             <div class="rail-scroll" id="courseCardsList"></div>
           </div>
         </aside>
 
-        <!-- Right Stage: Live Timetable Front-and-Center -->
-        <main class="stage" aria-label="Thời khóa biểu và hướng dẫn đăng ký">
+        <!-- Right Hero Stage -->
+        <main class="stage" aria-label="Thời khóa biểu">
           <div class="stage-bar">
             <div class="stage-bar-left">
-              <div class="plan-stepper" id="planStepper">
-                <button type="button" class="step-arrow" id="btnPrevPlan" aria-label="Phương án trước" title="Phương án trước ([)">‹</button>
+              <div class="plan-stepper">
+                <button type="button" class="step-arrow" id="btnPrevPlan" aria-label="Phương án trước">‹</button>
                 <span class="mono" id="planRankLabel">#1 / 0</span>
-                <button type="button" class="step-arrow" id="btnNextPlan" aria-label="Phương án tiếp" title="Phương án tiếp (])">›</button>
+                <button type="button" class="step-arrow" id="btnNextPlan" aria-label="Phương án tiếp">›</button>
               </div>
-              <div class="stage-plan-meta" id="stagePlanMeta"></div>
+              <span class="pill pill-blue mono" id="stageTcBadge">0 TC</span>
+
+              <!-- Compact Clickable Lunch / KN Alerts Pill -->
+              <div class="popover-anchor" id="alertsAnchor" hidden>
+                <button type="button" class="pill pill-btn pill-amber" id="btnPlanAlerts" aria-expanded="false" aria-haspopup="dialog">
+                  ⚠ Lưu ý
+                </button>
+                <div class="popover-card alerts-popover" id="alertsPopover" hidden role="dialog" aria-label="Lưu ý cho lịch này">
+                  <div class="pop-head">
+                    <h3>Lưu ý cho lịch này</h3>
+                    <button type="button" class="icon-btn" id="btnCloseAlerts" aria-label="Đóng lưu ý">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
+                  </div>
+                  <div class="alerts-pop-body" id="alertsPopBody"></div>
+                </div>
+              </div>
+
               <span class="solving-pill" id="solvingPill" hidden>
                 <span class="spinner spinner-sm" aria-hidden="true"></span>
-                Đang xếp lịch...
+                Đang xếp...
               </span>
             </div>
 
             <div class="stage-bar-right">
-              <div class="view-switch" role="tablist" aria-label="Chế độ xem bên phải">
+              <div class="view-switch" role="tablist" aria-label="Chế độ xem">
                 <button type="button" class="view-btn is-active" data-view="calendar" role="tab" aria-selected="true">Lịch tuần</button>
                 <button type="button" class="view-btn" data-view="steps" role="tab" aria-selected="false">Cách bấm Đ2</button>
                 <button type="button" class="view-btn" data-view="excluded" role="tab" aria-selected="false">Môn bị loại</button>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv" disabled>Tải CSV lịch này</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="btnExportAllCsv" disabled title="Xuất tất cả phương án gợi ý">Tất cả CSV</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv" disabled>Tải Excel</button>
             </div>
           </div>
 
           <div class="stage-scroll" id="stageScroll">
-            <!-- Friendly Infeasible / Error Recovery -->
+            <!-- Friendly Infeasible Recovery -->
             <div class="recovery-card" id="solveErrorBanner" hidden></div>
 
-            <!-- View 1: Live Weekly Calendar (Default!) -->
+            <!-- View 1: Pure, Airy Weekly Calendar -->
             <section class="stage-view" id="viewCalendar">
-              <div class="calendar-summary-strip" id="calendarSummaryStrip"></div>
-              <div class="lunch-alerts" id="lunchAlerts"></div>
-
               <div class="calendar-card">
-                <div class="calendar-legend-row">
-                  <span class="calendar-hint">Bấm trực tiếp vào một môn trên lịch để xem phòng học, sĩ số hoặc Ghim / Bỏ môn đó.</span>
+                <div class="calendar-key-row">
                   <div class="legend">
-                    <span class="leg-item"><span class="dot dot-d1"></span>Đ1 giữ nguyên</span>
-                    <span class="leg-item"><span class="dot dot-swap"></span>Đ1 đổi nhóm</span>
-                    <span class="leg-item"><span class="dot dot-focus"></span>Môn trọng tâm</span>
-                    <span class="leg-item"><span class="dot dot-retake"></span>Học cải thiện</span>
-                    <span class="leg-item"><span class="dot dot-light"></span>Môn nhẹ</span>
+                    <span class="leg-item"><span class="dot dot-d1"></span>Đ1 cũ</span>
+                    <span class="leg-item"><span class="dot dot-swap"></span>Đổi Đ1</span>
+                    <span class="leg-item"><span class="dot dot-focus"></span>Mới</span>
+                    <span class="leg-item"><span class="dot dot-retake"></span>Cải thiện</span>
+                    <span class="leg-item"><span class="dot dot-light"></span>Nhẹ</span>
                   </div>
+                  <span class="idle-chip mono" id="stageIdleChip"></span>
                 </div>
                 <div class="table-wrap">
                   <table class="timetable-grid" id="timetableGrid"></table>
@@ -321,13 +317,14 @@
               <div class="card-block">
                 <div class="card-block-head">
                   <div>
-                    <h2>Thứ tự bấm trên MyBK Đợt 2 (an toàn, không mất chỗ Đợt 1)</h2>
-                    <p class="muted">Làm theo đúng thứ tự từ Bước 1 trở đi và đánh dấu vào ô sau khi hoàn tất từng môn.</p>
+                    <h2>Thứ tự bấm Đợt 2 an toàn</h2>
+                    <p class="muted">Làm lần lượt từ Bước 1 để không mất chỗ Đợt 1.</p>
                   </div>
                   <div class="card-block-actions">
-                    <span class="pill pill-emerald mono" id="stepProgressBadge" hidden>Đã bấm 0/0</span>
-                    <button type="button" class="btn btn-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại dấu</button>
-                    <button type="button" class="btn btn-primary btn-sm" id="btnExportPlanCsv2">Tải Excel (.csv)</button>
+                    <span class="pill pill-emerald mono" id="stepProgressBadge" hidden>0/0</span>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnExportAllCsv" disabled>CSV tất cả lịch</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btnExportPlanCsv2">Tải Excel lịch này</button>
                   </div>
                 </div>
                 <div class="table-wrap">
@@ -339,10 +336,10 @@
                         <th>Thao tác</th>
                         <th>Môn học</th>
                         <th>TC</th>
-                        <th>Nhóm Đ1 → Đ2</th>
+                        <th>Nhóm</th>
                         <th>Sĩ số</th>
                         <th>Lịch học</th>
-                        <th>Hướng dẫn</th>
+                        <th>Ghi chú</th>
                       </tr>
                     </thead>
                     <tbody id="stepsTableBody"></tbody>
@@ -351,25 +348,19 @@
               </div>
             </section>
 
-            <!-- View 3: Why Courses Were Excluded & Conflicts -->
+            <!-- View 3: Excluded Courses & Conflicts -->
             <section class="stage-view" id="viewExcluded" hidden>
               <div class="card-block" id="conflictsSection">
                 <div class="card-block-head">
-                  <div>
-                    <h2>Cặp môn trùng lịch hoặc xung đột đổi nhóm</h2>
-                    <p class="muted">Các cặp môn này không thể cùng có mặt trong 1 thời khóa biểu với bộ lọc hiện tại.</p>
-                  </div>
+                  <h2>Cặp môn trùng lịch</h2>
                 </div>
                 <div class="conflict-grid" id="conflictList"></div>
               </div>
 
               <div class="card-block">
                 <div class="card-block-head">
-                  <div>
-                    <h2>Các môn đã bị loại &amp; lý do</h2>
-                    <p class="muted">Kiểm tra nếu bạn thắc mắc vì sao một môn chưa hiện trong gợi ý (vd: thiếu tiên quyết, chưa đủ TCTL, full chỗ...).</p>
-                  </div>
-                  <input type="search" id="inpExcludedSearch" class="compact-search" placeholder="Tìm mã hoặc tên môn..." aria-label="Tìm môn bị loại">
+                  <h2>Môn bị loại &amp; lý do</h2>
+                  <input type="search" id="inpExcludedSearch" class="compact-search" placeholder="Tìm môn..." aria-label="Tìm môn bị loại">
                 </div>
                 <div class="table-wrap">
                   <table class="data-table">
@@ -378,7 +369,7 @@
                         <th>Mã môn</th>
                         <th>Tên môn học</th>
                         <th>TC</th>
-                        <th>Lý do chưa chọn được</th>
+                        <th>Lý do</th>
                       </tr>
                     </thead>
                     <tbody id="excludedTableBody"></tbody>
@@ -391,11 +382,11 @@
       </div>
     </div>
 
-    <!-- Course Click Popover (when clicking a block directly on the weekly timetable) -->
+    <!-- Course Click Popover -->
     <div class="course-popover" id="coursePopover" hidden role="dialog" aria-labelledby="cpTitle">
       <div class="cp-head">
         <div>
-          <span class="pill pill-neutral mono" id="cpRoleBadge">--</span>
+          <span class="pill pill-neutral" id="cpRoleBadge">--</span>
           <h3 id="cpTitle">--</h3>
           <div class="muted mono" id="cpSub">--</div>
         </div>
@@ -407,23 +398,44 @@
       <div class="cp-actions" id="cpActions"></div>
     </div>
 
-    <!-- Advanced Settings Slide-Over Drawer -->
+    <!-- Slide-Over Filter Drawer (Hay dùng + Quy chế nâng cao) -->
     <div class="drawer-backdrop" id="settingsDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="drawer-panel">
         <div class="drawer-head">
           <div>
-            <h2 id="settingsTitle">Tùy chỉnh quy chế nâng cao</h2>
-            <p class="muted">Điều chỉnh sâu hơn nếu cần; mọi thay đổi tự động xếp lại lịch ngay.</p>
+            <h2 id="settingsTitle">Lọc thêm &amp; Quy chế</h2>
+            <p class="muted">Mọi thay đổi tự động xếp lại lịch ngay.</p>
           </div>
-          <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="Đóng bảng tùy chỉnh">
+          <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="Đóng bảng lọc">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
 
         <form class="drawer-body" id="advancedForm">
+          <div class="drawer-section-label">Hay dùng</div>
+          <div class="drawer-toggles">
+            <label class="toggle-item">
+              <input type="checkbox" id="chkExcludeProjects" checked>
+              <span>Bỏ toàn bộ môn Đồ án 1 TC (E.1 / E.2)</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkAllowRetake" checked>
+              <span>Cho phép học cải thiện (≤ C+)</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkKeepD1">
+              <span>Giữ nguyên 100% lớp Đợt 1 (không đổi nhóm)</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="chkNoGt2">
+              <span>Bỏ Giải tích 2 (MT1005)</span>
+            </label>
+          </div>
+
+          <div class="drawer-section-label">Quy chế nâng cao</div>
           <div class="drawer-row-2">
             <label class="drawer-field">
-              <span>Đổi nhóm Đợt 1 tối đa</span>
+              <span>Đổi Đ1 tối đa</span>
               <input type="number" id="inpMaxD1Edits" min="0" max="6" value="2" class="mono">
             </label>
             <label class="drawer-field">
@@ -434,54 +446,50 @@
 
           <div class="drawer-toggles">
             <label class="toggle-item">
-              <input type="checkbox" id="chkAllowD1Edits" checked>
-              <span>Cho phép đổi nhóm lớp các môn đã đăng ký Đợt 1 để mở giờ đẹp hơn</span>
-            </label>
-            <label class="toggle-item">
               <input type="checkbox" id="chkPreferRetake" checked>
-              <span>Ưu tiên học cải thiện (≤ C+) thay cho môn chuyên ngành nặng</span>
+              <span>Ưu tiên học cải thiện thay môn chuyên ngành nặng</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkExcludeFull" checked>
-              <span>Ẩn các lớp đã hết chỗ (đủ sĩ số)</span>
+              <span>Ẩn lớp đã hết chỗ</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkAssumePassed" checked>
-              <span>Giả định đậu hết các môn đang học kỳ hiện tại khi tính TCTL</span>
+              <span>Giả định đậu hết môn kỳ hiện tại</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkEnforceTctl" checked>
-              <span>Áp dụng cổng tín chỉ tích lũy HCMUT (mở khóa 3xxx / 4xxx)</span>
+              <span>Áp dụng cổng TCTL (3xxx / 4xxx)</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkExcludeUnmetKn" checked>
-              <span>Ẩn các môn chuyên ngành hổng nền tảng (chưa học môn khuyến nghị)</span>
+              <span>Ẩn chuyên ngành thiếu môn nền (KN)</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkExcludePolSkip" checked>
-              <span>Không cho học nhảy cóc chuỗi Chính trị (SP1037 / SP1039)</span>
+              <span>Không nhảy cóc chuỗi Chính trị</span>
             </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkForbidSwitch">
-              <span>Cấm chuyển cơ sở CS1 ↔ CS2 trong cùng một ngày</span>
+              <span>Cấm chuyển CS1 ↔ CS2 trong ngày</span>
             </label>
           </div>
         </form>
 
         <div class="drawer-foot">
-          <button type="button" class="btn btn-ghost" id="btnResetFilters">Khôi phục mặc định</button>
+          <button type="button" class="btn btn-ghost" id="btnResetFilters">Mặc định</button>
           <button type="button" class="btn btn-primary" id="btnDoneSettings">Xong</button>
         </div>
       </div>
     </div>
 
-    <!-- Friendly MyBK Login Modal -->
+    <!-- MyBK Login & Source Modal -->
     <div class="modal-backdrop" id="loginModal" hidden role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
       <div class="modal-card">
         <div class="modal-head">
           <div>
-            <h2 id="loginModalTitle">Đăng nhập &amp; Quét MyBK tự động</h2>
-            <p class="muted">100% chỉ đọc trên máy bạn (127.0.0.1). Không lưu mật khẩu ra đĩa.</p>
+            <h2 id="loginModalTitle">Đăng nhập &amp; Quét MyBK</h2>
+            <p class="muted">100% chỉ đọc trên máy bạn. Không lưu mật khẩu ra đĩa.</p>
           </div>
           <button type="button" class="icon-btn" id="btnCloseModal" aria-label="Đóng hộp thoại">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -490,48 +498,52 @@
 
         <div class="mode-switch" role="tablist">
           <button type="button" class="mode-btn is-active" data-mode="credentials" role="tab" aria-selected="true">
-            Nhập trực tiếp tại đây
+            Nhập trực tiếp
           </button>
           <button type="button" class="mode-btn" data-mode="interactive" role="tab" aria-selected="false">
-            Tự gõ trên cửa sổ Edge
+            Mở cửa sổ Edge
           </button>
         </div>
 
         <form id="loginForm" class="login-form">
           <div id="credFields">
             <div class="field-group">
-              <label for="inpMybkUser">Tên đăng nhập MyBK (không gồm @hcmut.edu.vn)</label>
+              <label for="inpMybkUser">Tài khoản MyBK (không gồm @hcmut.edu.vn)</label>
               <input type="text" id="inpMybkUser" autocomplete="username" placeholder="vd: ten.nguyen123">
             </div>
             <div class="field-group">
               <label for="inpMybkPass">Mật khẩu SSO</label>
               <div class="pass-wrap">
-                <input type="password" id="inpMybkPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM lúc đăng nhập">
+                <input type="password" id="inpMybkPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM">
                 <button type="button" class="pass-toggle" id="btnTogglePass" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
               </div>
             </div>
             <label class="toggle-item">
               <input type="checkbox" id="chkHeadless">
-              <span>Chạy ẩn cửa sổ trình duyệt Edge khi quét</span>
+              <span>Chạy ẩn cửa sổ Edge khi quét</span>
             </label>
           </div>
 
           <div id="interactiveNote" class="info-box" hidden>
-            Cửa sổ Edge sẽ mở trang đăng nhập chính thức <strong>sso.hcmut.edu.vn</strong> (dùng được 2FA). Sau khi đăng nhập xong, công cụ tự quét CTĐT, TKB và ĐKMH.
+            Mở trình duyệt Edge vào trang <strong>sso.hcmut.edu.vn</strong> (hỗ trợ 2FA). Sau khi vào MyBK, công cụ tự quét CTĐT, TKB và ĐKMH.
           </div>
 
           <div class="field-group">
-            <label for="inpDotHint">Đợt đăng ký muốn quét (bỏ trống để tự chọn đợt đang mở)</label>
+            <label for="inpDotHint">Đợt đăng ký (bỏ trống để tự chọn đợt đang mở)</label>
             <input type="text" id="inpDotHint" placeholder="vd: HK262_D2" class="mono">
           </div>
 
           <div class="alert alert-danger" id="loginFormError" hidden></div>
 
-          <div class="modal-foot">
-            <button type="button" class="btn btn-ghost" id="btnCancelModal">Hủy</button>
-            <button type="submit" class="btn btn-primary" id="btnStartScan">
-              Bắt đầu đăng nhập &amp; quét
-            </button>
+          <div class="modal-foot modal-foot-split">
+            <div class="modal-alt-links">
+              <button type="button" class="text-btn" id="btnLoadCache" hidden>Nạp bản quét gần nhất</button>
+              <button type="button" class="text-btn" id="btnLoadDemo">Dữ liệu mẫu</button>
+            </div>
+            <div class="modal-foot-btns">
+              <button type="button" class="btn btn-ghost" id="btnCancelModal">Hủy</button>
+              <button type="submit" class="btn btn-primary" id="btnStartScan">Quét ngay</button>
+            </div>
           </div>
         </form>
       </div>

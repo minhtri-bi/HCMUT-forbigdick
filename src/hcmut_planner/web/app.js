@@ -1,4 +1,4 @@
-/* HCMUT DKMH Planner — Calendar-First Student Schedule Builder */
+/* Lịch Bách Khoa — Minimal, Calm, Calendar-First Client */
 
 (() => {
   const CSRF = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
@@ -23,9 +23,9 @@
   const ROLE_NAMES = {
     d1_keep: "Đợt 1 giữ nguyên",
     d1_swap: "Đợt 1 đổi nhóm",
-    focus: "Môn trọng tâm mới (Đ2)",
-    retake: "Học cải thiện (Đ2)",
-    light: "Môn nhẹ / đại cương (Đ2)",
+    focus: "Môn mới (Đ2)",
+    retake: "Học cải thiện",
+    light: "Môn nhẹ",
   };
 
   const state = {
@@ -34,8 +34,8 @@
     workspaceMeta: null,
     filter: null,
     result: null,
-    railMode: "plans", // "plans" | "courses"
-    stageView: "calendar", // "calendar" | "steps" | "excluded"
+    railMode: "plans",
+    stageView: "calendar",
     creditFilter: "ALL",
     clusterQuery: "",
     candidateRoleFilter: "all",
@@ -71,8 +71,8 @@
   }
 
   function formatYearVi(level) {
-    const map = { SV_N1: "SV Năm 1", SV_N2: "SV Năm 2", SV_N3: "SV Năm 3", SV_N4: "SV Năm 4" };
-    return map[level] || level || "Sinh viên";
+    const map = { SV_N1: "Năm 1", SV_N2: "Năm 2", SV_N3: "Năm 3", SV_N4: "Năm 4" };
+    return map[level] || level || "SV";
   }
 
   function friendlyWorkload(w) {
@@ -165,23 +165,10 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast(`Đã tải xuống tệp ${fname}`);
+    showToast(`Đã tải xuống ${fname}`);
   }
 
-  /* ---- Filter Form <-> State ---- */
-  function syncQuickPillsFromState(flt) {
-    const togglePill = (id, on) => {
-      const el = $(id);
-      if (!el) return;
-      el.classList.toggle("is-on", Boolean(on));
-      el.setAttribute("aria-pressed", String(Boolean(on)));
-    };
-    togglePill("pillExcludeProjects", flt.exclude_projects);
-    togglePill("pillAllowRetake", flt.allow_retake);
-    togglePill("pillKeepD1", !flt.allow_d1_edits || flt.max_d1_edits === 0);
-    togglePill("pillNoGt2", state.excludedCodes.has("MT1005"));
-  }
-
+  /* ---- Filter Controls <-> State ---- */
   function applyFilterToControls(flt) {
     if (!flt) return;
     $("selFocus").value = flt.focus_track || "data";
@@ -192,7 +179,9 @@
     $("inpMaxD1Edits").value = flt.max_d1_edits ?? 2;
     $("inpMinGap").value = flt.min_gap_periods ?? 2;
 
-    $("chkAllowD1Edits").checked = Boolean(flt.allow_d1_edits);
+    $("chkExcludeProjects").checked = Boolean(flt.exclude_projects);
+    $("chkAllowRetake").checked = Boolean(flt.allow_retake);
+    $("chkKeepD1").checked = !flt.allow_d1_edits || flt.max_d1_edits === 0;
     $("chkPreferRetake").checked = Boolean(flt.prefer_retake_over_hard_specialty);
     $("chkExcludeFull").checked = Boolean(flt.exclude_full);
     $("chkAssumePassed").checked = Boolean(flt.assume_current_term_passed);
@@ -203,7 +192,7 @@
 
     state.pinnedCodes = new Set(flt.pinned_codes || []);
     state.excludedCodes = new Set(flt.excluded_codes || []);
-    syncQuickPillsFromState(flt);
+    $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
     renderPinChips();
   }
 
@@ -212,20 +201,23 @@
       .value.split(",")
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean);
-    const excludeProjects = $("pillExcludeProjects").classList.contains("is-on");
-    const allowRetake = $("pillAllowRetake").classList.contains("is-on");
+    const keepD1 = $("chkKeepD1").checked;
+    const minTc = Number($("inpMinTc").value);
+    const maxTc = Number($("inpMaxTc").value);
+    const safeMin = Number.isFinite(minTc) ? minTc : 14;
+    const safeMax = Number.isFinite(maxTc) ? maxTc : 18;
     return {
       focus_track: $("selFocus").value,
-      min_credits: Number($("inpMinTc").value) || 14,
-      max_credits: Number($("inpMaxTc").value) || 18,
+      min_credits: Math.min(safeMin, safeMax),
+      max_credits: Math.max(1, safeMax, safeMin),
       allowed_prefixes: prefixes.length ? prefixes : ["A"],
       max_workload: Number($("selMaxWorkload").value) || 3,
-      max_d1_edits: Number($("inpMaxD1Edits").value) || 0,
+      allow_d1_edits: !keepD1,
+      max_d1_edits: keepD1 ? 0 : Math.max(1, Number($("inpMaxD1Edits").value) || 2),
       min_gap_periods: Number($("inpMinGap").value) || 2,
-      exclude_projects: excludeProjects,
-      allow_retake: allowRetake,
+      exclude_projects: $("chkExcludeProjects").checked,
+      allow_retake: $("chkAllowRetake").checked,
       prefer_retake_over_hard_specialty: $("chkPreferRetake").checked,
-      allow_d1_edits: $("chkAllowD1Edits").checked,
       exclude_full: $("chkExcludeFull").checked,
       assume_current_term_passed: $("chkAssumePassed").checked,
       enforce_tctl_gate: $("chkEnforceTctl").checked,
@@ -303,6 +295,7 @@
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
       $("profileAnchor").hidden = true;
+      $("headerTermPill").hidden = true;
       return;
     }
 
@@ -315,19 +308,23 @@
     const st = res.standing;
 
     if (meta) {
-      $("headerProgram").textContent = `${meta.dot_dk_name || meta.term} · ${meta.program_name || "HCMUT"}`;
+      const termLabel = (meta.dot_dk_name || meta.term || "HK262").replace("_", " ");
+      $("headerTermPill").hidden = false;
+      $("headerTermPill").textContent = termLabel;
       $("popProgramMeta").textContent = `${meta.dot_dk_name || meta.term} · ${meta.program_name || "HCMUT"}`;
       const audit = meta.scan_audit;
       if (audit && audit.allowed_requests > 0) {
-        $("roBadgeText").textContent = `Chỉ đọc (${audit.allowed_requests} đọc / ${audit.blocked_requests} chặn)`;
+        const msg = `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${audit.blocked_requests} bị chặn`;
+        $("roBadge").title = msg;
+        $("popAuditLine").textContent = msg;
       } else {
-        $("roBadgeText").textContent = "An toàn Chỉ đọc";
+        $("roBadge").title = "Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH";
+        $("popAuditLine").textContent = "Chế độ 100% chỉ đọc cục bộ";
       }
     }
 
-    // Student Profile Pill & Popover
-    const yearLabel = formatYearVi(st.year_level);
-    $("profileSummary").textContent = `${yearLabel} · ${st.projected_tctl} TC · Đ1: ${res.summary.d1_count} môn`;
+    // Compact Profile Pill & Popover
+    $("profileSummary").textContent = `${formatYearVi(st.year_level)} · ${st.projected_tctl} TC`;
     $("metricEarned").textContent = `${st.earned_credits} TC`;
     $("metricActive").textContent = `+${st.active_credits} TC`;
     $("metricProjected").textContent = `${st.projected_tctl} TC`;
@@ -337,13 +334,13 @@
     if (st.gpa_4 != null) gatePills.push(`<span class="pill pill-blue mono">GPA ${st.gpa_4.toFixed(2)}/4</span>`);
     gatePills.push(
       st.unlocks_3xxx
-        ? `<span class="pill pill-emerald">Mở môn 3xxx (≥55 TC)</span>`
-        : `<span class="pill pill-amber">Chưa mở 3xxx (&lt;55 TC)</span>`
+        ? `<span class="pill pill-emerald">Mở 3xxx</span>`
+        : `<span class="pill pill-amber">Khóa 3xxx</span>`
     );
     gatePills.push(
       st.unlocks_4xxx
-        ? `<span class="pill pill-emerald">Mở môn 4xxx (≥85 TC)</span>`
-        : `<span class="pill pill-neutral">Chưa mở 4xxx (&lt;85 TC)</span>`
+        ? `<span class="pill pill-emerald">Mở 4xxx</span>`
+        : `<span class="pill pill-neutral">Chưa mở 4xxx</span>`
     );
     $("standingGates").innerHTML = gatePills.join("");
 
@@ -359,7 +356,6 @@
       $("popD1Wrap").hidden = true;
     }
 
-    // Rail counts
     $("countClusters").textContent = String(res.clusters.length);
     $("countCandidates").textContent = String(res.candidates.length);
 
@@ -374,7 +370,6 @@
     renderSelectedPlanStage();
     renderExcludedView();
 
-    // Rail & Stage views sync
     $("railTabPlans").classList.toggle("is-active", state.railMode === "plans");
     $("railTabCourses").classList.toggle("is-active", state.railMode === "courses");
     $("railPlansPane").hidden = state.railMode !== "plans";
@@ -397,22 +392,22 @@
     if (res.pin_errors && res.pin_errors.length) {
       box.hidden = false;
       box.innerHTML = `
-        <div><strong>Có môn bạn đang ghim chưa xếp được vào lịch:</strong> ${escapeHtml(res.pin_errors.join(" ; "))}</div>
+        <div><strong>Môn đang ghim không xếp được:</strong> ${escapeHtml(res.pin_errors.join(" ; "))}</div>
         <div class="recovery-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="clearpins">Bỏ bớt môn ghim &amp; xếp lại</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Đặt lại bộ lọc</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="clearpins">Bỏ môn ghim</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Đặt lại</button>
         </div>`;
       return;
     }
     if (!res.clusters.length) {
       box.hidden = false;
       box.innerHTML = `
-        <div><strong>Chưa tìm được lịch phù hợp với điều kiện lọc hiện tại.</strong> Thử nới nhẹ một điều kiện bên dưới:</div>
+        <div><strong>Chưa tìm được lịch phù hợp.</strong> Thử nới nhẹ một điều kiện:</div>
         <div class="recovery-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Cho phép môn Khá nặng (4/5)</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi tối đa 3 lớp Đợt 1</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tạm bỏ giới hạn cổng TCTL</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Đặt lại mặc định</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Độ nặng Khá nặng</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi 3 lớp Đ1</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tắt cổng TCTL</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Mặc định</button>
         </div>`;
       return;
     }
@@ -428,7 +423,7 @@
     const ordered = Object.entries(counts).sort((a, b) => Number(b[0]) - Number(a[0]));
     for (const [tc, cnt] of ordered) {
       chips.push(
-        `<button type="button" class="credit-chip ${state.creditFilter === tc ? "is-active" : ""}" data-tc="${tc}">${tc} TC (${cnt})</button>`
+        `<button type="button" class="credit-chip ${state.creditFilter === tc ? "is-active" : ""}" data-tc="${tc}">${tc} TC</button>`
       );
     }
     $("creditFilterChips").innerHTML = chips.join("");
@@ -450,7 +445,7 @@
     const listEl = $("clusterList");
     const filtered = getFilteredClusters();
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="empty-state">Không có phương án nào khớp từ khóa đang tìm.</div>`;
+      listEl.innerHTML = `<div class="empty-state">Không có lịch khớp từ khóa.</div>`;
       return;
     }
 
@@ -459,23 +454,22 @@
         const isSel = cl.rank === state.selectedRank;
         const editBadge = cl.d1_edits_count
           ? `<span class="pill pill-amber">Đổi ${cl.d1_edits_count} Đ1</span>`
-          : `<span class="pill pill-emerald">Giữ nguyên Đ1</span>`;
-        const retakeBadge = cl.has_retake
-          ? `<span class="pill pill-blue">Cải thiện</span>`
-          : "";
-        const tightBadge = cl.tight_warnings.length
-          ? `<span class="pill pill-amber">Sát chỗ</span>`
-          : "";
+          : `<span class="pill pill-emerald">Giữ Đ1</span>`;
 
         const itemsHtml = cl.added_courses
-          .map(
-            (c) => `
-              <li>
+          .map((c) => {
+            const dotCls = c.is_retake ? "is-retake" : c.focus_score >= 2 ? "is-focus" : "is-light";
+            return `
+              <li title="${escapeHtml(`${c.name} (${c.code} · ${c.group} · ${c.credits} TC)`)}">
+                <span class="c-dot ${dotCls}" aria-hidden="true"></span>
                 <span class="plan-course-name">${escapeHtml(c.name)}</span>
-                <span class="plan-course-meta mono">${escapeHtml(c.code)} · ${escapeHtml(c.group)} · ${c.credits}TC</span>
-              </li>`
-          )
+              </li>`;
+          })
           .join("");
+
+        const tightLine = cl.tight_warnings.length
+          ? `<div class="plan-tight-note">⚠ Sát chỗ (${cl.tight_warnings.length} lớp)</div>`
+          : "";
 
         return `
           <article class="plan-card ${isSel ? "is-selected" : ""}" data-select-rank="${cl.rank}">
@@ -484,13 +478,10 @@
                 <span class="plan-rank mono">#${cl.rank}</span>
                 <span class="plan-tc mono">${cl.total_credits} TC</span>
               </div>
-              <div class="chip-wrap">${retakeBadge}${editBadge}${tightBadge}</div>
+              ${editBadge}
             </div>
             <ul class="plan-courses-ul">${itemsHtml}</ul>
-            <div class="plan-card-foot">
-              <span>${escapeHtml(cl.specialty)}</span>
-              <span class="mono">Chờ ${cl.idle_periods} tiết · Nặng ≤ ${cl.max_workload}/5</span>
-            </div>
+            ${tightLine}
           </article>`;
       })
       .join("");
@@ -514,7 +505,7 @@
 
     const listEl = $("courseCardsList");
     if (!cands.length) {
-      listEl.innerHTML = `<div class="empty-state">Không tìm thấy môn phù hợp bộ lọc này.</div>`;
+      listEl.innerHTML = `<div class="empty-state">Không có môn phù hợp.</div>`;
       return;
     }
 
@@ -522,13 +513,12 @@
       .map((c) => {
         const isPinned = state.pinnedCodes.has(c.code);
         const roleTag = c.is_retake
-          ? `<span class="pill pill-blue">Cải thiện (${escapeHtml(c.retake_grade || "")})</span>`
+          ? `<span class="pill pill-blue">Cải thiện</span>`
           : c.focus_score >= 2
           ? `<span class="pill pill-emerald">Nên học</span>`
-          : `<span class="pill pill-neutral">${friendlyWorkload(c.workload)}</span>`;
-        const openSummary = c.open_sections.map((s) => `${s.group} (${s.seats})`).join(" · ");
+          : "";
         return `
-          <div class="pick-card ${isPinned ? "is-pinned" : ""}">
+          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(c.reason)}">
             <div class="pick-top">
               <div>
                 <div class="pick-name">${escapeHtml(c.name)}</div>
@@ -536,13 +526,11 @@
               </div>
               ${roleTag}
             </div>
-            <div class="pick-reason">${escapeHtml(c.reason)}</div>
-            <div class="pick-meta mono">Lớp mở: ${escapeHtml(openSummary)}</div>
             <div class="pick-actions">
               <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">
-                ${isPinned ? "★ Đã ghim" : "★ Bắt buộc"}
+                ${isPinned ? "★ Đã ghim" : "★ Ghim"}
               </button>
-              <button type="button" class="btn btn-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">✕ Bỏ qua</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">✕ Bỏ</button>
             </div>
           </div>`;
       })
@@ -556,9 +544,9 @@
       $("planRankLabel").textContent = "0 / 0";
       $("btnPrevPlan").disabled = true;
       $("btnNextPlan").disabled = true;
-      $("stagePlanMeta").innerHTML = "";
-      $("calendarSummaryStrip").innerHTML = "";
-      $("lunchAlerts").innerHTML = "";
+      $("stageTcBadge").textContent = "0 TC";
+      $("alertsAnchor").hidden = true;
+      $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
       return;
@@ -568,33 +556,30 @@
     $("planRankLabel").textContent = `#${plan.rank} / ${clusters.length}`;
     $("btnPrevPlan").disabled = idx <= 0;
     $("btnNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
+    $("stageTcBadge").textContent = `${plan.total_credits} TC`;
+    $("stageIdleChip").textContent = `Chờ ${plan.idle_periods} tiết${plan.campus_switches ? ` · Chuyển CS ${plan.campus_switches}` : ""}`;
 
-    $("stagePlanMeta").innerHTML = `
-      <span class="pill pill-blue mono">${plan.total_credits} TC</span>
-      <span class="pill pill-neutral">${escapeHtml(plan.specialty)}</span>
-      <span class="pill ${plan.d1_edits_count ? "pill-amber" : "pill-emerald"}">${plan.d1_edits_count ? `Đổi ${plan.d1_edits_count} Đ1` : "Giữ nguyên Đ1"}</span>
-      ${plan.kn_warnings.length ? `<span class="pill pill-amber">${plan.kn_warnings.length} lưu ý KN</span>` : ""}
-    `;
-
-    const summaryItems = plan.added_courses
-      .map((c) => `<strong>${escapeHtml(c.name)}</strong> (${escapeHtml(c.code)} · ${escapeHtml(c.group)})`)
-      .join(" + ");
-    $("calendarSummaryStrip").innerHTML = `
-      <div>Môn thêm mới kỳ này: ${summaryItems || "Giữ nguyên Đợt 1"}</div>
-      <div class="mono">Chờ trống: ${plan.idle_periods} tiết · Chuyển CS: ${plan.campus_switches} lần</div>
-    `;
-
-    // Alerts (Lunch + Soft KN)
+    // Compact Alerts Pill + Popover
     const alerts = [];
     for (const tip of plan.lunch_tips || []) {
-      alerts.push(`<div class="alert alert-amber"><strong>Lưu ý giờ trưa:</strong> ${escapeHtml(tip)}</div>`);
+      alerts.push(`<div class="alert alert-amber"><strong>Giờ ăn trưa:</strong> ${escapeHtml(tip)}</div>`);
     }
     if (plan.kn_warnings && plan.kn_warnings.length) {
       alerts.push(
-        `<div class="alert alert-amber"><strong>Lưu ý môn học trước (khuyến nghị):</strong> ${escapeHtml(plan.kn_warnings.join(" ; "))}</div>`
+        `<div class="alert alert-amber"><strong>Khuyến nghị học trước:</strong> ${escapeHtml(plan.kn_warnings.join(" ; "))}</div>`
       );
     }
-    $("lunchAlerts").innerHTML = alerts.join("");
+    if (alerts.length) {
+      $("alertsAnchor").hidden = false;
+      const hasLunch = Boolean(plan.lunch_tips && plan.lunch_tips.length);
+      $("btnPlanAlerts").textContent = hasLunch
+        ? `⚠ Liền trưa (${alerts.length})`
+        : `⚠ Lưu ý (${alerts.length})`;
+      $("alertsPopBody").innerHTML = alerts.join("");
+    } else {
+      $("alertsAnchor").hidden = true;
+      $("alertsPopover").hidden = true;
+    }
 
     renderMergedTimetable(plan);
     renderD2StepsChecklist(plan);
@@ -666,6 +651,7 @@
             for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
             const pLabel = s === e ? `T${s}` : `T${s}–${e}`;
             const payloadAttr = escapeHtml(JSON.stringify(it));
+            const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
             rowsHtml += `
               <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
                 <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(it.name)} (${formatClock(s, e)})">
@@ -674,7 +660,7 @@
                     <span>${escapeHtml(it.room || it.campus)}</span>
                   </div>
                   <div class="slot-title">${escapeHtml(it.name)}</div>
-                  <div class="slot-sub mono">${escapeHtml(it.code)} · ${escapeHtml(it.group)} · ${escapeHtml(it.campus)}</div>
+                  <div class="slot-sub mono"><span>${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span>${cs2Badge}</div>
                 </button>
               </td>`;
             continue;
@@ -691,7 +677,7 @@
                   <span>${escapeHtml(it.room || it.campus)}</span>
                 </div>
                 <div class="slot-title">${escapeHtml(it.name)}</div>
-                <div class="slot-sub mono">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</div>
+                <div class="slot-sub mono"><span>${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span></div>
               </button>`;
           })
           .join("");
@@ -710,7 +696,7 @@
       const done = actionable.filter((s, i) => Boolean(curMap[`${s.code}__${i}`])).length;
       if (actionable.length) {
         $("stepProgressBadge").hidden = false;
-        $("stepProgressBadge").textContent = `Đã bấm ${done}/${actionable.length}`;
+        $("stepProgressBadge").textContent = `${done}/${actionable.length} bước`;
         $("btnResetChecks").hidden = done === 0;
       } else {
         $("stepProgressBadge").hidden = true;
@@ -738,7 +724,7 @@
             <td class="col-check">
               ${
                 stepKey
-                  ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu xong ${escapeHtml(st.step)} ${escapeHtml(st.code)}">`
+                  ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu ${escapeHtml(st.step)}">`
                   : `<span class="muted">—</span>`
               }
             </td>
@@ -767,7 +753,7 @@
     $("btnResetChecks").onclick = () => {
       writeStepChecks(plan, {});
       renderD2StepsChecklist(plan);
-      showToast("Đã đặt lại dấu checklist Đợt 2");
+      showToast("Đã đặt lại dấu checklist");
     };
   }
 
@@ -801,7 +787,7 @@
       .join("");
   }
 
-  /* ---- Course Block Popover on Calendar ---- */
+  /* ---- Course Click Popover ---- */
   function openCoursePopover(slot, anchorEl) {
     const pop = $("coursePopover");
     const clock1 = PERIOD_TIMES[slot.start]?.[0] || "";
@@ -810,25 +796,23 @@
 
     $("cpRoleBadge").textContent = ROLE_NAMES[slot.role] || slot.role;
     $("cpTitle").textContent = slot.name;
-    $("cpSub").textContent = `${slot.code} · Nhóm ${slot.group} · ${slot.credits} tín chỉ`;
+    $("cpSub").textContent = `${slot.code} · Nhóm ${slot.group} · ${slot.credits} TC`;
     $("cpMeta").innerHTML = `
-      <div><strong>Thời gian:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
-      <div><strong>Phòng / Cơ sở:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
+      <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
+      <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
       ${slot.weeks ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>` : ""}
     `;
 
     const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
     if (isD1) {
-      $("cpActions").innerHTML = `
-        <span class="muted">Môn đã đăng ký ở Đợt 1. Bạn có thể tắt/bật đổi nhóm ở thanh lọc phía trên.</span>
-      `;
+      $("cpActions").innerHTML = `<span class="muted">Môn đã đăng ký Đợt 1.</span>`;
     } else {
       const isPinned = state.pinnedCodes.has(slot.code);
       $("cpActions").innerHTML = `
         <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" id="cpBtnPin">
-          ${isPinned ? "★ Bỏ ghim môn này" : "★ Ghim bắt buộc môn này"}
+          ${isPinned ? "★ Bỏ ghim" : "★ Ghim môn này"}
         </button>
-        <button type="button" class="btn btn-ghost btn-sm" id="cpBtnExclude">✕ Bỏ môn này khỏi lịch</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="cpBtnExclude">✕ Bỏ môn này</button>
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
@@ -837,20 +821,19 @@
         } else {
           state.pinnedCodes.add(slot.code);
           state.excludedCodes.delete(slot.code);
-          showToast(`Đã ghim ${slot.code} — đang xếp lại lịch`);
+          showToast(`Đã ghim ${slot.code}`);
         }
         closeCoursePopover();
         renderPinChips();
-        syncQuickPillsFromState(readFilterFromControls());
         runSolve();
       });
       $("cpBtnExclude")?.addEventListener("click", () => {
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
-        showToast(`Đã bỏ ${slot.code} — đang xếp lại lịch`);
+        $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
+        showToast(`Đã bỏ ${slot.code}`);
         closeCoursePopover();
         renderPinChips();
-        syncQuickPillsFromState(readFilterFromControls());
         runSolve();
       });
     }
@@ -858,7 +841,7 @@
     pop.hidden = false;
     const rect = anchorEl.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
-    let left = Math.min(window.innerWidth - popRect.width - 14, Math.max(14, rect.left));
+    const left = Math.min(window.innerWidth - popRect.width - 14, Math.max(14, rect.left));
     let top = rect.bottom + 8;
     if (top + popRect.height > window.innerHeight - 14) {
       top = Math.max(14, rect.top - popRect.height - 8);
@@ -920,8 +903,9 @@
       state.creditFilter = "ALL";
       state.clusterQuery = "";
       state.selectedRank = 1;
+      closeModal($("loginModal"), false);
       await refreshState();
-      showToast(source === "demo" ? "Đã nạp dữ liệu mẫu" : "Đã nạp bản quét MyBK gần nhất");
+      showToast(source === "demo" ? "Đã mở dữ liệu mẫu" : "Đã nạp bản quét gần nhất");
     } catch (err) {
       showToast(`Không thể nạp dữ liệu: ${err.message}`, "error");
     }
@@ -934,7 +918,7 @@
     banner.classList.toggle("is-error", isErr);
     $("scanSpinner").hidden = isErr || scan.status === "done";
     $("scanMessage").textContent = isErr ? `Lỗi quét MyBK: ${scan.error}` : scan.message || "Đang quét MyBK...";
-    $("scanAuditMeta").textContent = `Chỉ đọc 100%: ${scan.allowed_requests || 0} cho phép · ${scan.blocked_requests || 0} bị chặn`;
+    $("scanAuditMeta").textContent = `Chỉ đọc: ${scan.allowed_requests || 0} cho phép · ${scan.blocked_requests || 0} bị chặn`;
     const pct = Math.max(0, Math.min(100, Number(scan.percent || 0)));
     $("scanProgressBar").style.width = `${pct}%`;
     $("scanPct").textContent = `${pct}%`;
@@ -950,7 +934,7 @@
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
           await refreshState();
-          showToast("Quét MyBK hoàn tất (100% chỉ đọc)");
+          showToast("Quét MyBK hoàn tất");
           setTimeout(() => {
             $("scanBanner").hidden = true;
           }, 3500);
@@ -1040,6 +1024,10 @@
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
     }
+    if (!$("alertsPopover").hidden && !e.target.closest("#alertsAnchor")) {
+      $("alertsPopover").hidden = true;
+      $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+    }
     if (!$("coursePopover").hidden && !e.target.closest("#coursePopover") && !e.target.closest("[data-slot]")) {
       closeCoursePopover();
     }
@@ -1074,6 +1062,10 @@
         $("profilePopover").hidden = true;
         $("btnProfile").setAttribute("aria-expanded", "false");
       }
+      if (!$("alertsPopover").hidden) {
+        $("alertsPopover").hidden = true;
+        $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+      }
       return;
     }
 
@@ -1101,7 +1093,7 @@
     renderApp();
   });
 
-  // Topbar & Popovers
+  // Popovers & Modals
   $("btnProfile").addEventListener("click", () => {
     const open = $("profilePopover").hidden;
     $("profilePopover").hidden = !open;
@@ -1110,6 +1102,16 @@
   $("btnCloseProfile").addEventListener("click", () => {
     $("profilePopover").hidden = true;
     $("btnProfile").setAttribute("aria-expanded", "false");
+  });
+
+  $("btnPlanAlerts").addEventListener("click", () => {
+    const open = $("alertsPopover").hidden;
+    $("alertsPopover").hidden = !open;
+    $("btnPlanAlerts").setAttribute("aria-expanded", String(open));
+  });
+  $("btnCloseAlerts").addEventListener("click", () => {
+    $("alertsPopover").hidden = true;
+    $("btnPlanAlerts").setAttribute("aria-expanded", "false");
   });
 
   $("btnOpenSettings").addEventListener("click", (e) => {
@@ -1202,47 +1204,33 @@
   $("btnLoadDemo").addEventListener("click", () => loadWorkspace("demo"));
   $("btnLandingDemo").addEventListener("click", () => loadWorkspace("demo"));
 
-  // Quick Filter Bar Auto-Solve
+  // Filter Bar & Drawer Auto-Solve
   $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
   $("selMaxWorkload").addEventListener("change", () => scheduleAutoSolve(0));
   $("inpMinTc").addEventListener("input", () => scheduleAutoSolve(300));
   $("inpMaxTc").addEventListener("input", () => scheduleAutoSolve(300));
   $("inpPrefixes").addEventListener("input", () => scheduleAutoSolve(350));
 
-  $("pillExcludeProjects").addEventListener("click", (e) => {
-    const on = !e.currentTarget.classList.contains("is-on");
-    e.currentTarget.classList.toggle("is-on", on);
-    scheduleAutoSolve(0);
-  });
-  $("pillAllowRetake").addEventListener("click", (e) => {
-    const on = !e.currentTarget.classList.contains("is-on");
-    e.currentTarget.classList.toggle("is-on", on);
-    scheduleAutoSolve(0);
-  });
-  $("pillKeepD1").addEventListener("click", (e) => {
-    const on = !e.currentTarget.classList.contains("is-on");
-    e.currentTarget.classList.toggle("is-on", on);
-    $("chkAllowD1Edits").checked = !on;
-    $("inpMaxD1Edits").value = on ? 0 : 2;
-    scheduleAutoSolve(0);
-  });
-  $("pillNoGt2").addEventListener("click", (e) => {
-    const nextOn = !e.currentTarget.classList.contains("is-on");
-    if (nextOn) {
+  $("chkNoGt2").addEventListener("change", (e) => {
+    if (e.target.checked) {
       state.excludedCodes.add("MT1005");
       state.pinnedCodes.delete("MT1005");
     } else {
       state.excludedCodes.delete("MT1005");
     }
-    e.currentTarget.classList.toggle("is-on", nextOn);
     renderPinChips();
     scheduleAutoSolve(0);
   });
 
-  // Settings Drawer Auto-Solve
-  $("advancedForm").addEventListener("change", () => scheduleAutoSolve(0));
+  $("advancedForm").addEventListener("change", (e) => {
+    if (e.target.id === "chkNoGt2") return;
+    if (e.target.id === "chkKeepD1") {
+      $("inpMaxD1Edits").value = e.target.checked ? 0 : 2;
+    }
+    scheduleAutoSolve(0);
+  });
   $("inpMaxD1Edits").addEventListener("input", () => {
-    $("chkAllowD1Edits").checked = Number($("inpMaxD1Edits").value) > 0;
+    $("chkKeepD1").checked = Number($("inpMaxD1Edits").value) === 0;
     scheduleAutoSolve(300);
   });
   $("inpMinGap").addEventListener("input", () => scheduleAutoSolve(300));
@@ -1251,7 +1239,7 @@
     closeModal($("settingsDrawer"), false);
   });
 
-  // Left Rail Switching & Selection
+  // Left Rail Controls
   document.querySelectorAll(".rail-tab").forEach((b) => {
     b.addEventListener("click", () => {
       state.railMode = b.dataset.rail;
@@ -1305,7 +1293,7 @@
       } else {
         state.pinnedCodes.add(code);
         state.excludedCodes.delete(code);
-        showToast(`Đã ghim ${code} — đang cập nhật lịch`);
+        showToast(`Đã ghim ${code}`);
       }
       renderPinChips();
       runSolve();
@@ -1316,9 +1304,9 @@
       const code = excBtn.dataset.addExclude;
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
-      showToast(`Đã bỏ qua ${code} — đang cập nhật lịch`);
+      $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
+      showToast(`Đã bỏ ${code}`);
       renderPinChips();
-      syncQuickPillsFromState(readFilterFromControls());
       runSolve();
     }
   });
@@ -1334,8 +1322,8 @@
     const unex = e.target.closest("[data-unexclude]");
     if (unex) {
       state.excludedCodes.delete(unex.dataset.unexclude);
+      $("chkNoGt2").checked = state.excludedCodes.has("MT1005");
       renderPinChips();
-      syncQuickPillsFromState(readFilterFromControls());
       runSolve();
     }
   });
@@ -1343,8 +1331,8 @@
   $("btnClearPins").addEventListener("click", () => {
     state.pinnedCodes.clear();
     state.excludedCodes.clear();
+    $("chkNoGt2").checked = false;
     renderPinChips();
-    syncQuickPillsFromState(readFilterFromControls());
     runSolve();
   });
 
@@ -1363,10 +1351,9 @@
     const block = e.target.closest("[data-slot]");
     if (!block) return;
     try {
-      const slot = JSON.parse(block.dataset.slot);
-      openCoursePopover(slot, block);
+      openCoursePopover(JSON.parse(block.dataset.slot), block);
     } catch {
-      // Ignore parse error.
+      // Ignore parse errors.
     }
   });
 

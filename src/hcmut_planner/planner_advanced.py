@@ -8,10 +8,10 @@ import re
 from collections import defaultdict
 from itertools import combinations
 from time import monotonic
-from typing import Any
+from typing import Any, Self
 
 from ortools.sat.python import cp_model
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .hcmut_rules import (
     AcademicStanding,
@@ -154,6 +154,12 @@ class InteractiveFilter(_Base):
     excluded_codes: tuple[str, ...] = ()
     max_clusters: int = Field(default=60, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
+
+    @model_validator(mode="after")
+    def _validate_credit_bounds(self) -> Self:
+        if self.min_credits > self.max_credits:
+            raise ValueError("Số tín chỉ tối thiểu không được lớn hơn tối đa.")
+        return self
 
 
 def workspace_from_snapshot(snapshot: Snapshot, label: str = "demo") -> WorkspaceData:
@@ -493,7 +499,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
 
     computed_active = sum(
         courses_by_code[c].credits
-        for c in active_set
+        for c in (active_set - earned_codes)
         if c in courses_by_code and "K" not in courses_by_code[c].groups
     )
     standing: AcademicStanding = evaluate_standing(
@@ -527,9 +533,11 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     usable_sections: dict[str, list[WorkspaceSection]] = {}
     eligible_new_codes: list[str] = []
     d1_original_sec: dict[str, WorkspaceSection | None] = {}
-    d1_credits = sum(courses_by_code[c].credits for c in d1_map)
+    d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
 
     for code, cur_grp in d1_map.items():
+        if code not in courses_by_code:
+            continue
         all_secs = sections_by_code.get(code, [])
         orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
         d1_original_sec[code] = orig
@@ -633,14 +641,9 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         if flt.exclude_political_skip and assessment.is_political_skip and code not in pinned_set:
             excluded_reasons[code] = f"Nhảy cóc chuỗi Chính trị (chưa học môn trước của {code})"
             continue
-        if (
-            flt.prefer_retake_over_hard_specialty
-            and not is_retake
-            and assessment.workload > flt.max_workload
-            and code not in pinned_set
-        ):
+        if not is_retake and assessment.workload > flt.max_workload and code not in pinned_set:
             excluded_reasons[code] = (
-                f"Độ nặng {assessment.workload}/5 vượt ngưỡng ({flt.max_workload}/5) — ưu tiên nhẹ/cải thiện"
+                f"Độ nặng {assessment.workload}/5 vượt ngưỡng ({flt.max_workload}/5)"
             )
             continue
         if (
@@ -937,6 +940,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
 
             d1_edits = []
             for code, cur_grp in d1_map.items():
+                if code not in chosen_d1 or code not in courses_by_code:
+                    continue
                 s = chosen_d1[code]
                 if s.group != cur_grp and s.label != cur_grp:
                     d1_edits.append(
