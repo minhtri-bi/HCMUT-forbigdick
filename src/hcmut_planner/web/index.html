@@ -4,32 +4,32 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="__CSRF_TOKEN__">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d3b66'/%3E%3Cpath d='M9 17l5 5 9-10' stroke='%23ffffff' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <title>HCMUT DKMH Planner — Tự quét MyBK & Tối ưu CP-SAT</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23141413'/%3E%3Cpath d='M9 17l5 5 9-10' stroke='%23c96442' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <title>HCMUT DKMH Planner — Tự quét MyBK &amp; Tối ưu CP-SAT</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Header -->
+    <!-- Seamless Integrated Topbar -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="18" rx="3"></rect>
-              <line x1="16" y1="2" x2="16" y2="6"></line>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="17" rx="3"></rect>
               <line x1="8" y1="2" x2="8" y2="6"></line>
-              <line x1="3" y1="10" x2="21" y2="10"></line>
-              <path d="M9 16l2 2 4-4"></path>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="3" y1="9.5" x2="21" y2="9.5"></line>
+              <path d="M8.5 15.5l2.5 2.5 4.5-4.5"></path>
             </svg>
           </span>
           <div class="brand-text">
             <span class="brand-name">HCMUT DKMH Planner</span>
-            <span class="brand-sub" id="headerProgram">Trợ lý xếp lịch CP-SAT đối chiếu quy chế Bách Khoa</span>
+            <span class="brand-sub" id="headerProgram">Xếp lịch CP-SAT đối chiếu quy chế Bách Khoa</span>
           </div>
         </div>
         <span class="ro-badge" id="roBadge" title="Khóa chặt 100% chế độ chỉ đọc trên mọi thao tác ĐKMH">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
             <path d="M9 12l2 2 4-4"></path>
           </svg>
@@ -39,38 +39,45 @@
 
       <div class="topbar-actions">
         <button type="button" class="btn btn-secondary" id="btnLoadCache" hidden>
-          Nạp bản quét gần nhất
+          Bản quét gần nhất
         </button>
         <button type="button" class="btn btn-ghost" id="btnLoadDemo">
-          Dữ liệu mẫu
+          Mẫu offline
         </button>
-        <button type="button" class="btn btn-secondary" id="btnExportAllCsv" disabled>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button type="button" class="btn btn-secondary" id="btnExportAllCsv" disabled title="Xuất danh sách cụm môn ra tệp CSV chuẩn Excel">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="7 10 12 15 17 10"></polyline>
             <line x1="12" y1="15" x2="12" y2="3"></line>
           </svg>
-          Xuất CSV cụm môn
+          Xuất CSV
+        </button>
+        <button type="button" class="icon-btn" id="btnShortcuts" aria-label="Phím tắt bàn phím" title="Phím tắt bàn phím (?)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5"></circle>
+            <path d="M9.5 9a2.5 2.5 0 0 1 5 .8c0 1.7-2.5 2.1-2.5 3.7"></path>
+            <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"></circle>
+          </svg>
         </button>
         <button type="button" class="btn btn-primary" id="btnOpenLogin">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
             <polyline points="10 17 15 12 10 7"></polyline>
             <line x1="15" y1="12" x2="3" y2="12"></line>
           </svg>
-          Đăng nhập &amp; Quét MyBK
+          Quét MyBK
         </button>
       </div>
     </header>
 
-    <!-- Live Scan Banner (visible while scanning or on scan error) -->
+    <!-- Live Scan Banner -->
     <section class="scan-banner" id="scanBanner" hidden aria-live="polite">
       <div class="scan-banner-inner">
         <div class="scan-banner-info">
           <span class="spinner" id="scanSpinner" aria-hidden="true"></span>
           <div>
             <div class="scan-title" id="scanMessage">Đang kết nối MyBK...</div>
-            <div class="scan-meta" id="scanAuditMeta">Chỉ đọc: 0 yêu cầu cho phép • 0 bị chặn</div>
+            <div class="scan-meta mono" id="scanAuditMeta">Chỉ đọc: 0 cho phép • 0 bị chặn</div>
           </div>
         </div>
         <div class="scan-progress-wrap">
@@ -82,18 +89,17 @@
       </div>
     </section>
 
-    <!-- Empty Landing View (shown before any workspace is loaded) -->
+    <!-- Asymmetric Editorial Landing View -->
     <main class="landing" id="landingView">
-      <div class="landing-card">
-        <div class="landing-head">
-          <span class="pill pill-emerald">Khóa 100% Chỉ đọc • Không gửi lệnh đăng ký</span>
-          <h1>Đăng nhập MyBK một lần, tự quét toàn bộ và tối ưu lịch CP-SAT</h1>
-          <p class="landing-lead">
-            Công cụ tự động đọc Chương trình đào tạo, Thời khóa biểu kỳ hiện tại, kết quả Đợt 1 và lịch lớp mở Đợt 2
-            ngay trên máy cục bộ của bạn — đối chiếu quy chế tín chỉ tích lũy (SV_N1–N4), tiên quyết (TQ/KN),
-            lọc độ nặng theo chuyên ngành và xuất lịch chuẩn Excel.
-          </p>
+      <div class="landing-frame">
+        <div class="landing-eyebrow">
+          <span class="pill pill-teal">Khóa chặt 100% Chỉ đọc • Chạy cục bộ 127.0.0.1</span>
         </div>
+        <h1 class="landing-title">Đăng nhập MyBK một lần, quét sạch dữ liệu và tối ưu lịch CP-SAT</h1>
+        <p class="landing-lead">
+          Tự động đọc Chương trình đào tạo, Thời khóa biểu hiện hành, kết quả Đợt 1 và danh sách lớp mở Đợt 2.
+          Đối chiếu cổng TCTL (SV_N1–N4), phân tách tiên quyết cứng với khuyến nghị mềm và xuất thứ tự thao tác an toàn.
+        </p>
 
         <div class="landing-actions">
           <button type="button" class="btn btn-primary btn-lg" id="btnLandingLogin">
@@ -109,53 +115,62 @@
 
         <div class="landing-facts">
           <div class="fact-item">
-            <span class="fact-label">Bảo mật thông tin</span>
-            <span class="fact-val">Tài khoản chỉ nằm tạm trong RAM lúc xác thực SSO, xóa ngay lập tức và không lưu ra ổ đĩa.</span>
+            <span class="fact-kicker mono">01 · BẢO MẬT SSO</span>
+            <span class="fact-title">Chỉ giữ tạm trong RAM</span>
+            <span class="fact-val">Tài khoản chỉ phục vụ phiên xác thực SSO tức thời, tự xóa khỏi bộ nhớ và không bao giờ ghi ra đĩa.</span>
           </div>
           <div class="fact-item">
-            <span class="fact-label">An toàn ĐKMH</span>
-            <span class="fact-val">Chỉ cho phép đúng 8 endpoint đọc đã kiểm chứng; mọi yêu cầu ghi hoặc đổi lớp bị chặn ở tầng mạng.</span>
+            <span class="fact-kicker mono">02 · AN TOÀN ĐKMH</span>
+            <span class="fact-title">8 endpoint đọc duy nhất</span>
+            <span class="fact-val">Mọi yêu cầu đăng ký, hủy lớp hoặc sửa nhóm trên ĐKMH bị chặn cứng ngay tại tầng mạng trình duyệt.</span>
           </div>
           <div class="fact-item">
-            <span class="fact-label">Chuẩn quy chế HCMUT</span>
-            <span class="fact-val">Tự tính TCTL dự kiến, phân tách TQ cứng với KN mềm, bỏ Đồ án 1 TC và ưu tiên học cải thiện thay môn quá nặng.</span>
+            <span class="fact-kicker mono">03 · CHUẨN BÁCH KHOA</span>
+            <span class="fact-title">CP-SAT + Quy chế HK262</span>
+            <span class="fact-val">Lọc Đồ án 1 TC, thay môn chuyên ngành nặng bằng học cải thiện, cảnh báo giờ trưa và xuất CSV chuẩn Excel.</span>
           </div>
         </div>
       </div>
     </main>
 
-    <!-- Main 2-Pane Workbench -->
+    <!-- Main 2-Pane Independent Scroll Workbench -->
     <div class="workbench" id="workbenchView" hidden>
-      <!-- Left Filter Rail -->
-      <aside class="sidebar" aria-label="Bộ lọc và hồ sơ học vụ">
+      <!-- Left Rail: Academic Passport + Solver Config + Sticky CTA Footer -->
+      <aside class="sidebar" aria-label="Hồ sơ học vụ và cấu hình CP-SAT">
         <div class="sidebar-scroll">
-          <!-- Academic Standing Summary -->
-          <section class="panel standing-panel">
+          <!-- Academic Passport -->
+          <section class="panel passport-card">
             <div class="panel-head">
               <h2>Hồ sơ học vụ</h2>
-              <span class="pill pill-navy mono" id="standingYearBadge">SV_N3</span>
-            </div>
-            <div class="standing-grid">
-              <div class="metric">
-                <span class="metric-label">TCTL hiện tại</span>
-                <span class="metric-value mono" id="metricEarned">--</span>
-              </div>
-              <div class="metric">
-                <span class="metric-label">Đang học</span>
-                <span class="metric-value mono" id="metricActive">--</span>
-              </div>
-              <div class="metric metric-highlight">
-                <span class="metric-label">TCTL dự kiến</span>
-                <span class="metric-value mono" id="metricProjected">--</span>
-              </div>
-              <div class="metric">
-                <span class="metric-label">Đợt 1 đã ĐK</span>
-                <span class="metric-value mono" id="metricD1">--</span>
+              <div class="passport-badges">
+                <span class="pill pill-neutral mono" id="metricGpa" hidden>--</span>
+                <span class="pill pill-ink mono" id="standingYearBadge">SV_N3</span>
               </div>
             </div>
+
+            <div class="ledger-grid">
+              <div class="ledger-cell">
+                <span class="ledger-label">TCTL hiện tại</span>
+                <span class="ledger-val mono" id="metricEarned">--</span>
+              </div>
+              <div class="ledger-cell">
+                <span class="ledger-label">Đang học</span>
+                <span class="ledger-val mono" id="metricActive">--</span>
+              </div>
+              <div class="ledger-cell is-accent">
+                <span class="ledger-label">TCTL dự kiến</span>
+                <span class="ledger-val mono" id="metricProjected">--</span>
+              </div>
+              <div class="ledger-cell">
+                <span class="ledger-label">Đợt 1 đã ĐK</span>
+                <span class="ledger-val mono" id="metricD1">--</span>
+              </div>
+            </div>
+
             <div class="standing-gates" id="standingGates"></div>
+
             <details class="d1-details" id="d1Details">
-              <summary>Xem danh sách môn Đợt 1 đã đăng ký</summary>
+              <summary>Môn Đợt 1 đã đăng ký</summary>
               <ul class="d1-list" id="d1CourseList"></ul>
             </details>
           </section>
@@ -163,8 +178,17 @@
           <!-- Solver Controls -->
           <form class="panel filter-panel" id="filterForm">
             <div class="panel-head">
-              <h2>Tùy chỉnh giải CP-SAT</h2>
+              <h2>Chiến lược CP-SAT</h2>
               <button type="button" class="link-btn" id="btnResetFilters">Mặc định</button>
+            </div>
+
+            <div class="preset-block">
+              <span class="field-caption">Mẫu nhanh HCMUT</span>
+              <div class="preset-row" role="group" aria-label="Mẫu chiến lược nhanh">
+                <button type="button" class="preset-btn" data-preset="data_retake">Data + Cải thiện</button>
+                <button type="button" class="preset-btn" data-preset="data_no_gt2">Bỏ GT2</button>
+                <button type="button" class="preset-btn" data-preset="keep_d1">Giữ Đ1</button>
+              </div>
             </div>
 
             <div class="field-group">
@@ -213,7 +237,7 @@
                 <input type="number" id="inpMaxD1Edits" min="0" max="6" value="2" class="mono">
               </div>
               <div class="field-group">
-                <label for="inpMinGap">Nghỉ chuyển CS (tiết)</label>
+                <label for="inpMinGap">Nghỉ chuyển CS</label>
                 <input type="number" id="inpMinGap" min="0" max="8" value="2" class="mono">
               </div>
             </div>
@@ -221,112 +245,143 @@
             <div class="toggle-list">
               <label class="toggle-item">
                 <input type="checkbox" id="chkExcludeProjects" checked>
-                <span>Bỏ toàn bộ môn Đồ án 1 TC (E.1/E.2)</span>
+                <span>Bỏ toàn bộ Đồ án 1 TC (E.1/E.2)</span>
               </label>
               <label class="toggle-item">
                 <input type="checkbox" id="chkAllowRetake" checked>
                 <span>Cho phép học cải thiện (≤ C+)</span>
               </label>
               <label class="toggle-item">
-                <input type="checkbox" id="chkPreferRetake" checked>
-                <span>Thay chuyên ngành nặng bằng học cải thiện</span>
-              </label>
-              <label class="toggle-item">
                 <input type="checkbox" id="chkAllowD1Edits" checked>
-                <span>Cho phép đổi nhóm các môn Đợt 1</span>
-              </label>
-              <label class="toggle-item">
-                <input type="checkbox" id="chkExcludeFull" checked>
-                <span>Loại các lớp đã đủ sĩ số (full)</span>
-              </label>
-              <label class="toggle-item">
-                <input type="checkbox" id="chkAssumePassed" checked>
-                <span>Giả định qua hết môn học kỳ hiện tại</span>
-              </label>
-              <label class="toggle-item">
-                <input type="checkbox" id="chkEnforceTctl" checked>
-                <span>Áp dụng cổng TCTL HCMUT (SV_N3/N4)</span>
-              </label>
-              <label class="toggle-item">
-                <input type="checkbox" id="chkExcludeUnmetKn" checked>
-                <span>Ẩn chuyên ngành hổng nền (thiếu KN)</span>
-              </label>
-              <label class="toggle-item">
-                <input type="checkbox" id="chkExcludePolSkip" checked>
-                <span>Ẩn nhảy cóc chuỗi Chính trị (SP1037/SP1039)</span>
-              </label>
-              <label class="toggle-item">
-                <input type="checkbox" id="chkForbidSwitch">
-                <span>Cấm chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
+                <span>Cho phép đổi nhóm Đợt 1</span>
               </label>
             </div>
 
-            <!-- Quick Pin / Exclude tags -->
+            <!-- Progressive Disclosure for Secondary Regulations -->
+            <details class="adv-disclosure" id="advDisclosure">
+              <summary>
+                <span>Quy chế nâng cao</span>
+                <span class="pill pill-neutral mono" id="advActiveCount">6/7 bật</span>
+              </summary>
+              <div class="adv-toggle-list">
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkPreferRetake" checked>
+                  <span>Thay chuyên ngành nặng bằng học cải thiện</span>
+                </label>
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkExcludeFull" checked>
+                  <span>Loại các lớp đã đủ sĩ số (full)</span>
+                </label>
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkAssumePassed" checked>
+                  <span>Giả định qua hết môn học kỳ hiện tại</span>
+                </label>
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkEnforceTctl" checked>
+                  <span>Áp dụng cổng TCTL HCMUT (SV_N3/N4)</span>
+                </label>
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkExcludeUnmetKn" checked>
+                  <span>Ẩn chuyên ngành hổng nền (thiếu KN)</span>
+                </label>
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkExcludePolSkip" checked>
+                  <span>Ẩn nhảy cóc chuỗi Chính trị (SP1037/SP1039)</span>
+                </label>
+                <label class="toggle-item">
+                  <input type="checkbox" id="chkForbidSwitch">
+                  <span>Cấm chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
+                </label>
+              </div>
+            </details>
+
+            <!-- Pinned / Excluded tray -->
             <div class="pin-box" id="pinBox" hidden>
               <div class="pin-box-label">Môn đang ghim / loại trừ</div>
               <div class="chip-wrap" id="pinChips"></div>
             </div>
-
-            <button type="submit" class="btn btn-primary btn-block" id="btnSolve">
-              Giải lại CP-SAT ngay
-            </button>
           </form>
+        </div>
+
+        <!-- Sticky CTA Footer (Always Visible Above the Fold) -->
+        <div class="sidebar-foot">
+          <div class="dirty-hint" id="dirtyHint" hidden>
+            <span class="dirty-dot" aria-hidden="true"></span>
+            <span>Có bộ lọc mới chưa giải</span>
+          </div>
+          <button type="submit" form="filterForm" class="btn btn-primary btn-block" id="btnSolve">
+            Giải lại CP-SAT
+          </button>
         </div>
       </aside>
 
-      <!-- Right Main Content Area -->
+      <!-- Right Main Workspace -->
       <main class="workspace">
-        <!-- Workspace Sub-nav Tabs -->
         <div class="workspace-bar">
           <nav class="tabs" role="tablist" aria-label="Chế độ xem kết quả">
             <button type="button" class="tab is-active" role="tab" aria-selected="true" data-tab="clusters" id="tabBtnClusters">
-              Cụm môn tối ưu <span class="tab-count mono" id="countClusters">0</span>
+              Cụm môn tối ưu <span class="tab-count mono" id="countClusters">0</span> <kbd class="tab-kbd">1</kbd>
             </button>
             <button type="button" class="tab" role="tab" aria-selected="false" data-tab="schedule" id="tabBtnSchedule">
-              Lịch học &amp; Thao tác Đ2
+              Lịch &amp; Thao tác Đ2 <kbd class="tab-kbd">2</kbd>
             </button>
             <button type="button" class="tab" role="tab" aria-selected="false" data-tab="audit" id="tabBtnAudit">
-              Đánh giá môn &amp; Xung đột <span class="tab-count mono" id="countCandidates">0</span>
+              Đánh giá &amp; Xung đột <span class="tab-count mono" id="countCandidates">0</span> <kbd class="tab-kbd">3</kbd>
             </button>
           </nav>
 
-          <div class="status-inline" id="solveStatusInline">
+          <div class="status-inline">
+            <span class="solving-pill" id="solvingPill" hidden>
+              <span class="spinner spinner-sm" aria-hidden="true"></span>
+              Đang tối ưu CP-SAT...
+            </span>
             <span class="mono" id="solveTermTag"></span>
           </div>
         </div>
 
-        <div class="workspace-scroll">
-          <!-- Error / Infeasible Banner -->
+        <div class="workspace-scroll" id="workspaceScroll">
+          <!-- Error / Infeasible Recovery Card -->
           <div class="alert alert-danger" id="solveErrorBanner" hidden></div>
 
-          <!-- TAB 1: Clusters List -->
+          <!-- TAB 1: Ranked Optimal Clusters -->
           <section class="tab-pane is-active" id="paneClusters" role="tabpanel">
             <div class="toolbar-row">
               <div class="credit-chips" id="creditFilterChips" role="group" aria-label="Lọc theo tổng tín chỉ"></div>
-              <div class="search-inline">
-                <input type="search" id="inpClusterSearch" placeholder="Tìm theo tên môn hoặc mã môn (vd: khai phá, MT1005)..." aria-label="Tìm cụm môn">
+              <div class="search-wrap">
+                <input type="search" id="inpClusterSearch" placeholder="Tìm theo tên hoặc mã môn (vd: khai phá, MT1005)..." aria-label="Tìm cụm môn">
+                <kbd class="search-kbd" aria-hidden="true">/</kbd>
               </div>
             </div>
+
+            <div class="active-filter-bar" id="activeFilterBar" hidden></div>
 
             <div class="cluster-list" id="clusterList"></div>
           </section>
 
-          <!-- TAB 2: Selected Plan Timetable + Safe D2 Steps -->
+          <!-- TAB 2: Selected Plan Timetable + Safe D2 Checklist -->
           <section class="tab-pane" id="paneSchedule" role="tabpanel" hidden>
             <div class="plan-header-card" id="selectedPlanHeader"></div>
             <div class="lunch-alerts" id="lunchAlerts"></div>
 
             <div class="section-block">
               <div class="section-head">
-                <h3>Thứ tự thao tác Đợt 2 an toàn (không mất chỗ Đợt 1)</h3>
-                <button type="button" class="btn btn-primary btn-sm" id="btnExportPlanCsv">
-                  Tải CSV kế hoạch này (Excel)
-                </button>
+                <div>
+                  <h3>Thứ tự thao tác Đợt 2 an toàn (không mất chỗ Đợt 1)</h3>
+                  <span class="muted">Đánh dấu từng bước khi thao tác trực tiếp trên cổng ĐKMH MyBK</span>
+                </div>
+                <div class="section-actions">
+                  <span class="pill pill-teal mono" id="stepProgressBadge" hidden>Đã xong 0/0</span>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại dấu</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnExportPlanCsv">
+                    Tải CSV kế hoạch (Excel)
+                  </button>
+                </div>
               </div>
               <div class="table-wrap">
                 <table class="data-table" id="stepsTable">
                   <thead>
                     <tr>
+                      <th class="col-check">Xong</th>
                       <th>Thứ tự</th>
                       <th>Thao tác</th>
                       <th>Môn học</th>
@@ -359,20 +414,31 @@
             </div>
           </section>
 
-          <!-- TAB 3: Course Assessments, Pairwise Conflicts & Excluded -->
+          <!-- TAB 3: Audit, Pairwise Conflicts & Candidates -->
           <section class="tab-pane" id="paneAudit" role="tabpanel" hidden>
             <div class="section-block" id="conflictsSection">
               <div class="section-head">
-                <h3>Chứng minh xung đột cặp môn (CP-SAT)</h3>
-                <span class="muted">Các cặp môn không thể học chung trong bộ lọc hiện tại</span>
+                <h3><span class="sec-num mono">01</span> Chứng minh xung đột cặp môn (CP-SAT)</h3>
+                <span class="muted">Các cặp môn không thể xếp chung trong bộ lọc hiện tại</span>
               </div>
               <div class="conflict-grid" id="conflictList"></div>
             </div>
 
             <div class="section-block">
               <div class="section-head">
-                <h3>Đánh giá môn ứng viên khả thi (nhấn Ghim / Loại để giải lại)</h3>
+                <div>
+                  <h3><span class="sec-num mono">02</span> Đánh giá môn ứng viên khả thi</h3>
+                  <span class="muted">Nhấn Ghim để bắt buộc có mặt hoặc Loại để đẩy khỏi nghiệm</span>
+                </div>
                 <input type="search" id="inpCandidateSearch" class="compact-search" placeholder="Lọc môn ứng viên..." aria-label="Lọc môn ứng viên">
+              </div>
+              <div class="audit-subbar">
+                <div class="credit-chips" id="candidateRoleChips" role="group" aria-label="Lọc vai trò ứng viên">
+                  <button type="button" class="credit-chip is-active" data-cand-role="all">Tất cả</button>
+                  <button type="button" class="credit-chip" data-cand-role="focus">Trọng tâm</button>
+                  <button type="button" class="credit-chip" data-cand-role="retake">Cải thiện</button>
+                  <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
+                </div>
               </div>
               <div class="table-wrap">
                 <table class="data-table">
@@ -393,7 +459,7 @@
 
             <div class="section-block">
               <div class="section-head">
-                <h3>Môn bị loại theo quy chế HCMUT &amp; bộ lọc</h3>
+                <h3><span class="sec-num mono">03</span> Môn bị loại theo quy chế HCMUT &amp; bộ lọc</h3>
                 <input type="search" id="inpExcludedSearch" class="compact-search" placeholder="Tìm môn bị loại..." aria-label="Tìm môn bị loại">
               </div>
               <div class="table-wrap">
@@ -452,13 +518,13 @@
             </div>
             <label class="toggle-item">
               <input type="checkbox" id="chkHeadless">
-              <span>Chạy ẩn cửa sổ trình duyệt Edge (tắt nếu muốn xem trực tiếp quá trình quét)</span>
+              <span>Chạy ẩn cửa sổ Edge (tắt nếu muốn xem trực tiếp quá trình quét)</span>
             </label>
           </div>
 
           <div id="interactiveNote" class="info-box" hidden>
-            Trình duyệt Microsoft Edge cô lập sẽ mở trực tiếp trang đăng nhập <strong>sso.hcmut.edu.vn</strong>.
-            Bạn tự gõ tài khoản (hỗ trợ cả 2FA) — ngay khi vào được MyBK, công cụ sẽ tự động quét CTĐT, TKB và ĐKMH ở chế độ chỉ đọc.
+            Trình duyệt Microsoft Edge cô lập sẽ mở trực tiếp trang <strong>sso.hcmut.edu.vn</strong>.
+            Bạn tự gõ tài khoản (hỗ trợ cả 2FA) — ngay khi vào được MyBK, công cụ sẽ tự quét CTĐT, TKB và ĐKMH ở chế độ chỉ đọc.
           </div>
 
           <div class="field-group">
@@ -477,6 +543,36 @@
         </form>
       </div>
     </div>
+
+    <!-- Keyboard Shortcuts Modal -->
+    <div class="modal-backdrop" id="shortcutsModal" hidden role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-head">
+          <div>
+            <h2 id="shortcutsModalTitle">Phím tắt thao tác nhanh</h2>
+            <p class="muted">Dùng bàn phím để so sánh cụm môn và mở thời khóa biểu nhanh hơn.</p>
+          </div>
+          <button type="button" class="icon-btn" id="btnCloseShortcuts" aria-label="Đóng hướng dẫn phím tắt">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="shortcut-list">
+          <div class="shortcut-row"><span>Chuyển 3 tab (Cụm / Lịch / Đánh giá)</span><span class="kbd-group"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span></div>
+          <div class="shortcut-row"><span>Tìm kiếm môn học / cụm môn</span><kbd>/</kbd></div>
+          <div class="shortcut-row"><span>Chọn cụm kế tiếp / trước đó</span><span class="kbd-group"><kbd>J</kbd><kbd>K</kbd></span></div>
+          <div class="shortcut-row"><span>Mở thời khóa biểu cụm đang chọn</span><kbd>Enter</kbd></div>
+          <div class="shortcut-row"><span>Chuyển nhanh giữa các phương án trong Lịch</span><span class="kbd-group"><kbd>[</kbd><kbd>]</kbd></span></div>
+          <div class="shortcut-row"><span>Mở hoặc đóng bảng phím tắt này</span><kbd>?</kbd></div>
+          <div class="shortcut-row"><span>Đóng hộp thoại / bỏ focus ô tìm kiếm</span><kbd>Esc</kbd></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Non-intrusive Toast Region -->
+    <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
   <script src="/static/app.js"></script>

@@ -519,6 +519,21 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
             csv_bytes = resp.read()
         assert csv_bytes.startswith(b"\xef\xbb\xbf")
         assert "Thứ tự bấm" in csv_bytes.decode("utf-8-sig")
+
+        # 5. Static CSS / JS contract & offline safety checks
+        with urlopen(f"{base}/static/styles.css") as resp:
+            assert resp.status == 200
+            css_text = resp.read().decode("utf-8")
+        assert "font-style: italic" not in css_text
+        assert "transition: all" not in css_text
+        assert "http://" not in css_text and "https://" not in css_text
+        assert "prefers-reduced-motion" in css_text
+        assert "scroll-padding-top" in css_text
+
+        with urlopen(f"{base}/static/app.js") as resp:
+            assert resp.status == 200
+            js_text = resp.read().decode("utf-8")
+        assert "shortcutsModal" in js_text and "syncUrlHash" in js_text
     finally:
         server.shutdown()
         th.join()
