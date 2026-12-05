@@ -18,7 +18,9 @@ COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/src /app/src
 COPY --from=builder /app/pyproject.toml /app/README.md /app/
 
-RUN /app/.venv/bin/playwright install --with-deps chromium \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 ca-certificates \
+    && DEBIAN_FRONTEND=noninteractive /app/.venv/bin/playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/* /root/.cache \
     && useradd -r -u 1001 -m appuser \
