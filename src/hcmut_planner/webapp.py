@@ -387,6 +387,12 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class _LocalHTTPServer(ThreadingHTTPServer):
+    """Disable SO_REUSEADDR so Windows cannot dual-bind a new server behind a stale one."""
+
+    allow_reuse_address = False
+
+
 def create_server(
     *,
     host: str = "127.0.0.1",
@@ -408,7 +414,23 @@ def create_server(
             state.load_workspace(ws, save_cache=False)
         except (OSError, ValueError) as exc:
             logger.warning("Could not preload cached workspace: %s", exc)
-    server = ThreadingHTTPServer((host, port), make_handler(state))
+    handler = make_handler(state)
+    if port == 0:
+        server: ThreadingHTTPServer = _LocalHTTPServer((host, 0), handler)
+    else:
+        server_bound: ThreadingHTTPServer | None = None
+        last_err: OSError | None = None
+        for candidate_port in range(port, min(port + 20, 65535)):
+            try:
+                server_bound = _LocalHTTPServer((host, candidate_port), handler)
+                break
+            except OSError as exc:
+                last_err = exc
+        if server_bound is None:
+            raise OSError(
+                f"Không thể mở cổng từ {port} đến {port + 19} (đang bị chiếm bởi phiên cũ)."
+            ) from last_err
+        server = server_bound
     return server, state
 
 

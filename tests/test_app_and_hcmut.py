@@ -464,7 +464,14 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
         create_server(host="0.0.0.0", port=0, root_dir=tmp_path)
 
     server, _state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    assert server.allow_reuse_address is False
     port = server.server_address[1]
+    # A second server requesting the same occupied port must automatically pick a different port.
+    server2, _state2 = create_server(host="127.0.0.1", port=port, root_dir=tmp_path)
+    try:
+        assert server2.server_address[1] != port
+    finally:
+        server2.server_close()
     base = f"http://127.0.0.1:{port}"
     th = threading.Thread(target=server.serve_forever, daemon=True)
     th.start()
