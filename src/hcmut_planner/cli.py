@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from enum import Enum
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 import yaml
@@ -21,6 +21,7 @@ from .exporter import export_all
 from .models import Pin, Profile, Snapshot
 from .solver import solve
 from .tables import Source, load_records
+from .webapp import run_web_server
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 console = Console(markup=False, highlight=False)
@@ -230,6 +231,28 @@ def assemble(
             pe or [],
         )
         _save(out, snap.model_dump(mode="json"))
+
+
+@app.command()
+def web(
+    port: Annotated[int, typer.Option(min=0, max=65535, help="Local port on 127.0.0.1")] = 8765,
+    no_browser: Annotated[
+        bool, typer.Option("--no-browser", help="Do not auto-open browser")
+    ] = False,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", help="Optional cached WorkspaceData JSON to preload"),
+    ] = None,
+):
+    """Launch the interactive local Web UI with built-in read-only MyBK SSO auto-scan."""
+    with _errors():
+        run_web_server(
+            host="127.0.0.1",
+            port=port,
+            open_browser=not no_browser,
+            root_dir=Path.cwd(),
+            preload_workspace=workspace,
+        )
 
 
 if __name__ == "__main__":

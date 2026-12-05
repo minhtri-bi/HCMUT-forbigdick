@@ -8,9 +8,17 @@ Use Python 3.12+ and `uv`. Run in this checkout:
 
 ```powershell
 uv sync --locked
+uv run --locked hcmut-plan web
 uv run --locked hcmut-plan demo --out outputs/demo
 uv run --locked hcmut-plan --help
 ```
+
+### Interactive Local Web App (`hcmut-plan web`)
+
+Launch the localhost-only (`127.0.0.1`) interactive planner UI with `hcmut-plan web`:
+
+- **Built-in Read-Only MyBK Auto-Scan**: Sign in directly on the local tool (credentials stay transiently in RAM only during CAS login, cleared immediately, never written to disk/logs) **or** sign in manually inside an isolated Edge window. All DKMH traffic is restricted to an exact positive allowlist of 8 verified read-only `.action` endpoints; every mutation or unknown endpoint is aborted at the Playwright route layer.
+- **HCMUT Academic Rules & CP-SAT Workbench**: Automatically computes projected `TCTL` (`SV_N1`–`SV_N4`) assuming current-term pass, separates hard `TQ` prerequisites from advisory `KN` warnings, excludes 1-TC project courses (`E.1`/`E.2`) on toggle, ranks plans by specialty focus (e.g., Data/AI `F.1`/`F.5`) and workload while replacing heavy/unmet-KN specialties with `<= C+` grade-improvement retakes, detects pairwise clashes, builds safe step-by-step D2 registration checklists (including flexible D1 group swaps and lunch-break warnings), and exports UTF-8 BOM Excel CSVs.
 
 The demo uses **synthetic** courses, grades and sections. Each successful run writes two Excel-compatible UTF-8 BOM CSVs per schedule. Choose a **new** output directory each time; an earlier result is never replaced. The grid preserves overlapping cells from different weeks as separate lines. Display hours follow the example timetable convention, not a verified university bell schedule; period numbers and source week labels govern the plan.
 

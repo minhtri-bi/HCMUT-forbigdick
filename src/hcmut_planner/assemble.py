@@ -44,6 +44,9 @@ def build_snapshot(
     for item in catalog["courses"]:
         code = item["code"]
         member = {r["group"] for r in memberships.get(code, [])}
+        if member == {"K"}:
+            excluded.add(code)
+            continue
         pe = member & {"J.1", "J.2"}
         if pe:
             if code not in pe_choices:

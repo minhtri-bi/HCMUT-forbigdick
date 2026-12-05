@@ -1,10 +1,10 @@
-# HK262 offering; target_semester is curriculum semester 6 for the 2024 CS cohort.
+# HK262 offering; adjust target_semester (e.g., 4 for K25, 6 for K24) and allowed_prefixes ([A] for DHNB, [L] for standard).
 offering_term: HK262
-target_semester: 6
+target_semester: 4
 credits: {min: 14, max: 18}
 assume_current_term_passed: true
-grade_improvement: false
-allowed_prefixes: [L]
+grade_improvement: true
+allowed_prefixes: [A]
 custom_regex: null
 per_course_prefix_override: {}
 custom_mandatory_courses: []

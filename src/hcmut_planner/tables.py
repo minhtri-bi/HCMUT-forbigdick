@@ -10,7 +10,7 @@ from typing import Any, Literal
 from bs4 import BeautifulSoup
 from pydantic import TypeAdapter
 
-from .models import Grade, Section, Slot
+from .models import Campus, Grade, Section, Slot
 
 Source = Literal["grades", "active", "sections"]
 
@@ -60,11 +60,25 @@ def _columns(headers: list[str], source: Source) -> dict[str, int] | None:
     return columns
 
 
+def parse_week_mask(mask: str) -> tuple[int, ...]:
+    """Decode compact MyBK DKMH week mask like '123--6789-12345678------------'."""
+    cleaned = mask.strip()
+    if not cleaned:
+        return ()
+    if not re.fullmatch(r"[0-9-]+", cleaned) or "-" not in cleaned:
+        return _weeks(cleaned)
+    weeks = tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
+    return weeks
+
+
 def _weeks(value: str) -> tuple[int, ...]:
     if not value:
         return ()
+    stripped = value.strip()
+    if re.fullmatch(r"[0-9-]{8,}", stripped) and "--" in stripped:
+        return parse_week_mask(stripped)
     values: set[int] = set()
-    for part in re.split(r"[,;\s]+", value.strip()):
+    for part in re.split(r"[,;\s]+", stripped):
         match = re.fullmatch(r"(\d+)(?:[-–](\d+))?", part)
         if not match:
             raise ValueError("unrecognized week notation; review week numbers")
@@ -75,15 +89,49 @@ def _weeks(value: str) -> tuple[int, ...]:
     return tuple(sorted(values))
 
 
-def campus(label: str, room: str) -> str:
-    mapping = {"1": "CS1", "cs1": "CS1", "2": "CS2", "cs2": "CS2", "online": "ONLINE"}
+def campus(label: str, room: str) -> Campus:
+    mapping: dict[str, Campus] = {
+        "1": "CS1",
+        "cs1": "CS1",
+        "2": "CS2",
+        "cs2": "CS2",
+        "online": "ONLINE",
+    }
     if label:
         return mapping.get(norm(label), "UNKNOWN")
     if re.fullmatch(r"H[1236][- .]\w+", room.upper()):
         return "CS2"
-    if re.fullmatch(r"[ABC][1-9][- .]\w+", room.upper()):
+    if re.fullmatch(r"[ABC]\d{1,2}[- .]\w+", room.upper()):
         return "CS1"
     return "UNKNOWN"
+
+
+def normalize_mybk_grade(
+    letter: str | None, score: str | float | None
+) -> tuple[str | None, float | None]:
+    """Normalize MyBK CTĐT special numeric codes (12=MT, 21=DT, 13/15/17/--=ungraded)."""
+    clean_letter = (letter or "").strip().upper() or None
+    if clean_letter in {"--", "-", "N/A"}:
+        clean_letter = None
+    if score is None:
+        return clean_letter, None
+    raw_score = str(score).strip().replace(",", ".")
+    if raw_score in {"", "--", "-", "N/A"}:
+        return clean_letter, None
+    try:
+        numeric = float(raw_score)
+    except ValueError:
+        upper = raw_score.upper()
+        if upper in {"MT", "DT", "RT", "CH", "VT", "A+", "A", "B+", "B", "C+", "C", "D+", "D", "F"}:
+            return clean_letter or upper, None
+        raise ValueError(f"invalid score value: {score!r}") from None
+    if numeric == 12.0:
+        return clean_letter or "MT", None
+    if numeric == 21.0:
+        return clean_letter or "DT", None
+    if numeric in {13.0, 15.0, 17.0} or numeric > 10.0:
+        return clean_letter, None
+    return clean_letter, numeric
 
 
 def rows_to_records(rows: list[dict[str, str]], source: Source) -> list[Any]:
@@ -103,12 +151,13 @@ def rows_to_records(rows: list[dict[str, str]], source: Source) -> list[Any]:
                 attendance = row.get("attempted", "").lower()
                 if attendance not in {"", "false", "true", "0", "1"}:
                     raise ValueError("invalid attempted flag")
+                letter_norm, score_norm = normalize_mybk_grade(row.get("letter"), row.get("score"))
                 grades.append(
                     Grade.model_validate(
                         {
                             "code": code,
-                            "letter": row.get("letter") or None,
-                            "score": row.get("score", "").replace(",", ".") or None,
+                            "letter": letter_norm,
+                            "score": score_norm,
                             "attempted": attendance in {"true", "1"},
                         }
                     )

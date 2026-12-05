@@ -1,0 +1,515 @@
+"""Unit and integration tests for HCMUT rules, interactive CP-SAT solver, MyBK scanner, and web UI."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from hcmut_planner.assemble import build_snapshot
+from hcmut_planner.hcmut_rules import (
+    assess_course,
+    check_tctl_gate,
+    evaluate_standing,
+    is_project_course,
+)
+from hcmut_planner.models import Grade, Rule
+from hcmut_planner.mybk_scanner import (
+    ALLOWED_DKMH_POST,
+    is_request_allowed_readonly,
+    parse_dkmh_ketqua_html,
+    parse_dkmh_sections_html,
+    parse_mybk_ctdt_tables,
+    parse_mybk_tkb_tables,
+)
+from hcmut_planner.planner_advanced import (
+    InteractiveFilter,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+    export_clusters_csv,
+    export_plan_detail_csv,
+    solve_interactive,
+)
+from hcmut_planner.tables import campus, normalize_mybk_grade, parse_tables, parse_week_mask
+from hcmut_planner.webapp import create_server
+
+
+def test_tables_handles_b10_b11_campus_and_mybk_special_grade_codes():
+    assert campus("", "B10-205") == "CS1"
+    assert campus("", "B11-101") == "CS1"
+    assert campus("", "C10-302") == "CS1"
+    assert campus("", "H6-201") == "CS2"
+
+    assert normalize_mybk_grade(None, "12") == ("MT", None)
+    assert normalize_mybk_grade(None, "21") == ("DT", None)
+    assert normalize_mybk_grade("--", "13") == (None, None)
+    assert normalize_mybk_grade("C", "6.0") == ("C", 6.0)
+
+    header = ["Mã MH", "Điểm số", "Điểm chữ"]
+    rows = [
+        ["LA1003", "12", "--"],
+        ["MI1003", "21", ""],
+        ["MT1005", "6.0", "C"],
+    ]
+    parsed = parse_tables([[header, *rows]], "grades")
+    assert parsed == [
+        {"code": "LA1003", "letter": "MT", "score": None, "attempted": False},
+        {"code": "MI1003", "letter": "DT", "score": None, "attempted": False},
+        {"code": "MT1005", "letter": "C", "score": 6.0, "attempted": False},
+    ]
+
+    assert parse_week_mask("123--678---") == (1, 2, 3, 6, 7, 8)
+
+
+def test_assemble_drops_group_k_activity_courses():
+    cat = {
+        "courses": [
+            {"code": "CO2017", "name": "Hệ điều hành", "credits": 3},
+            {"code": "SA0002", "name": "Hoạt động công tác xã hội", "credits": 0},
+        ],
+        "blocks": {},
+        "groups": {},
+        "memberships": {
+            "CO2017": [{"group": "C"}],
+            "SA0002": [{"group": "K"}],
+        },
+    }
+    snap = build_snapshot(cat, {"mandatory_terms": {"CO2017": 4}}, [], [], [], "262", None, [], [])
+    assert [c.code for c in snap.courses] == ["CO2017"]
+
+
+def test_hcmut_tctl_standing_and_course_assessment():
+    st_n3 = evaluate_standing(earned_credits=42, active_credits=18, assume_current_term_passed=True)
+    assert st_n3.projected_tctl == 60
+    assert st_n3.year_level == "SV_N3"
+    assert st_n3.unlocks_3xxx and not st_n3.unlocks_4xxx
+    assert check_tctl_gate("CO3029", st_n3) is None
+    assert check_tctl_gate("CO3335", st_n3) is not None
+    assert check_tctl_gate("CO4029", st_n3) is not None
+    assert check_tctl_gate("CO4337", st_n3) is not None
+    assert check_tctl_gate("CO4031", st_n3) is not None
+
+    st_n2 = evaluate_standing(
+        earned_credits=42, active_credits=18, assume_current_term_passed=False
+    )
+    assert st_n2.projected_tctl == 42
+    assert st_n2.year_level == "SV_N2"
+    assert check_tctl_gate("CO3029", st_n2) is not None
+
+    assert is_project_course("CO3101", "Đồ án Tổng hợp - hướng CNPM", 1, ("E.1",))
+    assert not is_project_course("CO3029", "Khai phá Dữ liệu", 3, ("F.1", "F.3", "F.5"))
+
+    a_skip = assess_course(
+        "SP1037",
+        "Tư tưởng Hồ Chí Minh",
+        2,
+        ("B.1",),
+        is_retake=False,
+        unmet_kn_codes=("SP1039",),
+        active_or_d1_codes={"SP1033"},
+        earned_codes={"SP1031"},
+    )
+    assert a_skip.is_political_skip
+
+    a_conc = assess_course(
+        "SP1035",
+        "Chủ nghĩa Xã hội Khoa học",
+        2,
+        ("B.1",),
+        is_retake=False,
+        unmet_kn_codes=("SP1033",),
+        active_or_d1_codes={"SP1033"},
+        earned_codes={"SP1031"},
+    )
+    assert not a_conc.is_political_skip
+
+
+def _sample_hk262_workspace() -> WorkspaceData:
+    courses = (
+        WorkspaceCourse(code="CO2003", name="Cấu trúc Dữ liệu và Giải thuật", credits=4),
+        WorkspaceCourse(code="CO2007", name="Kiến trúc Máy tính", credits=4),
+        WorkspaceCourse(code="MT2013", name="Xác suất và Thống kê", credits=4),
+        WorkspaceCourse(code="CO2011", name="Mô hình hóa Toán học", credits=3),
+        WorkspaceCourse(code="CO2001", name="Kỹ năng Chuyên nghiệp cho Kỹ sư", credits=3),
+        WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),
+        WorkspaceCourse(code="CO2039", name="Lập trình Nâng cao", credits=3),
+        WorkspaceCourse(
+            code="SP1033", name="Kinh tế Chính trị Mác - Lênin", credits=2, groups=("B.1",)
+        ),
+        WorkspaceCourse(code="LA2025", name="Tiếng Nhật - Kiến thức ngôn ngữ 4", credits=0),
+        WorkspaceCourse(
+            code="CO3029", name="Khai phá Dữ liệu", credits=3, groups=("F.1", "F.3", "F.5")
+        ),
+        WorkspaceCourse(
+            code="CO3135",
+            name="Lập trình cho Trí tuệ nhân tạo và Khoa học dữ liệu",
+            credits=3,
+            groups=("F.2", "F.3", "F.5"),
+            rules=(
+                Rule(kind="prerequisite", code="CO1027"),
+                Rule(kind="prerequisite", code="CO2003"),
+            ),
+        ),
+        WorkspaceCourse(
+            code="CO3133",
+            name="Học sâu và Ứng dụng",
+            credits=3,
+            groups=("F.3", "F.5"),
+            rules=(Rule(kind="recommended", code="CO3061"),),
+        ),
+        WorkspaceCourse(
+            code="CO3101", name="Đồ án Tổng hợp - hướng CNPM", credits=1, groups=("E.1",)
+        ),
+        WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4, groups=("A",)),
+        WorkspaceCourse(
+            code="IM1023", name="Quản lý Sản xuất cho Kỹ sư", credits=3, groups=("B.2.3",)
+        ),
+        WorkspaceCourse(code="IM1013", name="Kinh tế học Đại cương", credits=3, groups=("B.2.3",)),
+    )
+    sections = (
+        WorkspaceSection(
+            code="CO2017",
+            group="A01_A01",
+            registered=24,
+            capacity=40,
+            slots=(
+                WorkspaceSlot(day=2, start=8, end=12, room="C6-508", campus="CS1"),
+                WorkspaceSlot(day=6, start=11, end=12, room="B1-301", campus="CS1"),
+            ),
+        ),
+        WorkspaceSection(
+            code="CO2039",
+            group="A01_A02",
+            registered=25,
+            capacity=40,
+            slots=(
+                WorkspaceSlot(day=4, start=5, end=6, room="B1-303", campus="CS1"),
+                WorkspaceSlot(day=5, start=8, end=12, room="C6-508", campus="CS1"),
+            ),
+        ),
+        WorkspaceSection(
+            code="CO2039",
+            group="A01_A01",
+            registered=23,
+            capacity=40,
+            slots=(
+                WorkspaceSlot(day=3, start=8, end=12, room="C6-508", campus="CS1"),
+                WorkspaceSlot(day=4, start=5, end=6, room="B1-303", campus="CS1"),
+            ),
+        ),
+        WorkspaceSection(
+            code="SP1033",
+            group="A02",
+            registered=74,
+            capacity=80,
+            slots=(WorkspaceSlot(day=6, start=8, end=9, room="C6-401", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="LA2025",
+            group="A02",
+            registered=16,
+            capacity=25,
+            slots=(
+                WorkspaceSlot(day=3, start=2, end=4, room="B10-205", campus="CS1"),
+                WorkspaceSlot(day=4, start=2, end=4, room="B10-205", campus="CS1"),
+            ),
+        ),
+        WorkspaceSection(
+            code="LA2025",
+            group="A03",
+            registered=24,
+            capacity=47,
+            slots=(
+                WorkspaceSlot(day=3, start=8, end=10, room="B9-203", campus="CS1"),
+                WorkspaceSlot(day=4, start=8, end=10, room="B9-203", campus="CS1"),
+            ),
+        ),
+        WorkspaceSection(
+            code="CO3029",
+            group="A01",
+            registered=9,
+            capacity=80,
+            slots=(WorkspaceSlot(day=5, start=8, end=9, room="C6-401", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="CO3135",
+            group="A01",
+            registered=23,
+            capacity=80,
+            slots=(WorkspaceSlot(day=3, start=4, end=5, room="B6-306", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="CO3133",
+            group="A01",
+            registered=35,
+            capacity=70,
+            slots=(WorkspaceSlot(day=6, start=7, end=8, room="B4-305", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="CO3101",
+            group="A01",
+            registered=4,
+            capacity=500,
+            slots=(WorkspaceSlot(day=2, start=2, end=2, room="B4-101", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="MT1005",
+            group="A01",
+            registered=64,
+            capacity=80,
+            slots=(WorkspaceSlot(day=2, start=2, end=4, room="C4-501", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="MT1005",
+            group="A02",
+            registered=67,
+            capacity=80,
+            slots=(WorkspaceSlot(day=4, start=7, end=9, room="B6-301", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="IM1023",
+            group="A02",
+            registered=17,
+            capacity=80,
+            slots=(WorkspaceSlot(day=4, start=10, end=11, room="B4-501", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="IM1013",
+            group="A01",
+            registered=4,
+            capacity=80,
+            slots=(WorkspaceSlot(day=3, start=11, end=12, room="C5-503", campus="CS1"),),
+        ),
+    )
+    return WorkspaceData(
+        term="HK262",
+        dot_dk_name="HK262_D2",
+        active_term="HK261",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        detected_prefix="A",
+        earned_credits=42,
+        gpa_4=2.8,
+        gpa_10=7.12,
+        courses=courses,
+        grades=(
+            Grade(code="CO1027", letter="B+", score=8.0, attempted=True),
+            Grade(code="MT1005", letter="C", score=6.0, attempted=True),
+        ),
+        active=("CO2003", "CO2007", "MT2013", "CO2011", "CO2001"),
+        registered_d1={
+            "CO2017": "A01_A01",
+            "CO2039": "A01_A02",
+            "SP1033": "A02",
+            "LA2025": "A02",
+        },
+        sections=sections,
+    )
+
+
+def test_interactive_solver_data_light_retake_and_pairwise_conflict():
+    ws = _sample_hk262_workspace()
+    flt = InteractiveFilter(
+        min_credits=14,
+        max_credits=18,
+        allowed_prefixes=("A",),
+        focus_track="data",
+        max_workload=3,
+        exclude_projects=True,
+        allow_retake=True,
+        prefer_retake_over_hard_specialty=True,
+        exclude_unmet_kn_specialty=True,
+    )
+    res = solve_interactive(ws, flt)
+    assert res["status"] == "OPTIMAL"
+    assert res["standing"]["year_level"] == "SV_N3"
+
+    # CO3101 (project) and CO3133 (unmet KN CO3061) must be excluded.
+    excluded_codes = {e["code"] for e in res["excluded"]}
+    assert "CO3101" in excluded_codes
+    assert "CO3133" in excluded_codes
+
+    # Top clusters must reach 18 TC using Data Core (CO3029 or CO3135) + MT1005 retake + light IM.
+    top_sets = [{c["code"] for c in cl["added_courses"]} for cl in res["clusters"][:2]]
+    assert {"CO3029", "MT1005", "IM1023"} in top_sets
+    assert {"CO3135", "MT1005", "IM1013"} in top_sets
+
+    # Pairwise diagnostics must prove CO3029 x CO3135 conflict in Class A.
+    pairs = {frozenset((cf["code_a"], cf["code_b"])) for cf in res["pairwise_conflicts"]}
+    assert frozenset(("CO3029", "CO3135")) in pairs
+
+    # Check safe D2 action ordering on the CO3029 plan: CO3029 must come AFTER CO2039 swap.
+    p_co3029 = next(
+        cl
+        for cl in res["clusters"]
+        if {c["code"] for c in cl["added_courses"]} == {"CO3029", "MT1005", "IM1023"}
+    )
+    step_codes = [s["code"] for s in p_co3029["steps"] if s["step"].startswith("Bước")]
+    assert step_codes.index("CO2039") < step_codes.index("CO3029")
+    assert step_codes.index("MT1005") < step_codes.index("CO2039")
+
+    # Export CSVs must have UTF-8 BOM and full Vietnamese course names.
+    plan_csv = export_plan_detail_csv(p_co3029, "HK262")
+    assert plan_csv.startswith(b"\xef\xbb\xbf")
+    text = plan_csv.decode("utf-8-sig")
+    assert "Khai phá Dữ liệu" in text
+    assert "Giải tích 2" in text
+
+    cl_csv = export_clusters_csv(res)
+    assert cl_csv.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.reader(io.StringIO(cl_csv.decode("utf-8-sig"))))
+    assert len(rows) >= 3
+
+
+def test_mybk_readonly_policy_blocks_all_mutations():
+    assert is_request_allowed_readonly("POST", "https://sso.hcmut.edu.vn/cas/login")
+    assert is_request_allowed_readonly(
+        "GET", "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
+    )
+    for ep in ALLOWED_DKMH_POST:
+        assert is_request_allowed_readonly("POST", f"https://mybk.hcmut.edu.vn{ep}")
+
+    # Every mutation / unknown DKMH / non-HTTPS / write to MyBK SPA must be blocked!
+    for method, url in [
+        ("POST", "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHoc.action"),
+        ("POST", "https://mybk.hcmut.edu.vn/dkmh/xoaKetQuaDangKy.action"),
+        ("POST", "https://mybk.hcmut.edu.vn/dkmh/hieuChinhDangKy.action"),
+        ("POST", "https://mybk.hcmut.edu.vn/dkmh/doiNhomLop.action"),
+        ("GET", "https://mybk.hcmut.edu.vn/dkmh/xoaKetQuaDangKy.action"),
+        ("POST", "https://mybk.hcmut.edu.vn/api/dang-ky"),
+        ("DELETE", "https://mybk.hcmut.edu.vn/app/sinh-vien/tkb"),
+        ("GET", "http://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"),
+    ]:
+        assert not is_request_allowed_readonly(method, url), f"Should block {method} {url}"
+
+
+def test_mybk_html_parsers_extract_real_hcmut_structures():
+    sec_html = """
+    <table class="gridTable">
+      <tr>
+        <td class="item_list">A01_A01</td>
+        <td class="item_list">23/40</td>
+        <td class="item_list">V</td>
+        <td class="item_list">A01</td>
+        <td class="item_list">GV</td>
+        <td class="item_list">A01</td>
+        <td class="item_list">GV2</td>
+        <td class="item_list">80</td>
+        <td class="item_list">Chọn</td>
+      </tr>
+      <tr>
+        <td></td>
+        <td colspan="7">
+          <table class="table">
+            <tr><th>Thứ</th><th>Tiết</th><th>Phòng</th><th>CS</th><th>BT</th><th>Tuần</th></tr>
+            <tr><td>Thứ 3</td><td>- - - - - - - 8 9 10 11 12</td><td>C6-508</td><td>CS1</td><td></td><td>------7---1---5</td></tr>
+            <tr><td>Thứ 4</td><td>- - - - 5 6</td><td>B1-303</td><td>CS1</td><td></td><td>123--6789</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+    """
+    secs = parse_dkmh_sections_html("CO2039", sec_html)
+    assert len(secs) == 1
+    assert secs[0].group == "A01_A01"
+    assert secs[0].registered == 23 and secs[0].capacity == 40
+    assert [(sl.day, sl.start, sl.end, sl.room, sl.campus) for sl in secs[0].slots] == [
+        (3, 8, 12, "C6-508", "CS1"),
+        (4, 5, 6, "B1-303", "CS1"),
+    ]
+
+    kq_html = """
+    <div class="panel panel-default">
+      <div class="panel-heading"><h4 class="panel-title">SP1033 - K/tế Chính Trị</h4></div>
+      <div class="panel-body"><table><tr><th>Nhóm</th><th>DK</th></tr><tr><td>A02</td><td>74/80</td></tr></table></div>
+    </div>
+    """
+    assert parse_dkmh_ketqua_html(kq_html) == {"SP1033": "A02"}
+
+    ctdt = parse_mybk_ctdt_tables(
+        "Chương trình đào tạo: Khoa học Máy tính\nSố tín chỉ tích lũy: 42\nGPA: 2.80",
+        [
+            [
+                ["1", "MT1005", "Giải tích 2", "6.0", "C", "4"],
+                ["2", "LA1003", "Anh văn 1", "12", "--", "2"],
+            ]
+        ],
+    )
+    assert ctdt["earned_credits"] == 42
+    assert ctdt["gpa_4"] == 2.8
+    assert ctdt["grades"]["MT1005"].letter == "C"
+    assert ctdt["grades"]["LA1003"].letter == "MT"
+
+    tkb = parse_mybk_tkb_tables(
+        "Học kỳ 20261",
+        [[["CO2007", "Kiến trúc Máy tính", "A01_A01"], ["CO2003", "CTDL & GT", "A01_A02"]]],
+    )
+    assert tkb["active_term"] == "20261"
+    assert tkb["active"] == ["CO2007", "CO2003"]
+    assert tkb["detected_prefix"] == "A"
+
+
+def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        create_server(host="0.0.0.0", port=0, root_dir=tmp_path)
+
+    server, _state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        # 1. GET / returns HTML with CSRF token
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        # 2. POST without CSRF must be rejected (403)
+        req_bad = Request(
+            f"{base}/api/workspace/load",
+            data=b'{"source":"demo"}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc:
+            urlopen(req_bad)
+        assert exc.value.code == 403
+
+        # 3. POST /api/workspace/load with custom HK262 workspace + valid CSRF
+        ws = _sample_hk262_workspace()
+        req_load = Request(
+            f"{base}/api/workspace/load",
+            data=json.dumps({"source": "json", "workspace": ws.model_dump(mode="json")}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_load) as resp:
+            loaded = json.loads(resp.read().decode("utf-8"))
+        assert loaded["ok"] and len(loaded["result"]["clusters"]) >= 2
+
+        # 4. POST /api/export/plan.csv returns UTF-8 BOM CSV
+        req_csv = Request(
+            f"{base}/api/export/plan.csv",
+            data=b'{"rank":1}',
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_csv) as resp:
+            csv_bytes = resp.read()
+        assert csv_bytes.startswith(b"\xef\xbb\xbf")
+        assert "Thứ tự bấm" in csv_bytes.decode("utf-8-sig")
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
