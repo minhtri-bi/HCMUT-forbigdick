@@ -27,6 +27,7 @@ from .hcmut_rules import (
     evaluate_standing,
     focus_relevance,
     is_management_b23,
+    pe_part,
 )
 from .models import Campus, Grade, Rule, Snapshot
 from .tables import campus as detect_campus
@@ -568,6 +569,14 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         for c in (effective_passed | set(d1_map))
     )
 
+    # Check which Physical Education parts (J.1 / J.2 / J.3) are already completed or registered.
+    pe_done_parts: set[int] = set()
+    for c in effective_passed | set(d1_map):
+        c_obj = courses_by_code.get(c)
+        part = pe_part(c, c_obj.name if c_obj else "", c_obj.groups if c_obj else ())
+        if part is not None:
+            pe_done_parts.add(part)
+
     sections_by_code: dict[str, list[WorkspaceSection]] = defaultdict(list)
     for sec in workspace.sections:
         sections_by_code[sec.code.upper()].append(sec)
@@ -641,6 +650,17 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         # Check B.2.3 already satisfied
         if not is_retake and b23_done and is_management_b23(code, course.groups):
             excluded_reasons[code] = "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)"
+            continue
+
+        # Check PE part (J.1 / J.2 / J.3) already completed (any 1 sport satisfies the whole part)
+        course_pe_part = pe_part(code, course.name, course.groups)
+        if (
+            not is_retake
+            and course_pe_part is not None
+            and course_pe_part in pe_done_parts
+            and code not in pinned_set
+        ):
+            excluded_reasons[code] = f"Đã hoàn thành Giáo dục Thể chất (Học phần {course_pe_part})"
             continue
 
         # Check HCMUT TCTL gate (skip for retakes or pinned)
@@ -796,6 +816,16 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         if len(b23_vars) > 1:
             model.add(sum(b23_vars) <= 1)
 
+        # Max 1 Physical Education sport per part (J.1 / J.2 / J.3)
+        for part in (1, 2, 3):
+            pe_vars = [
+                take_var[c]
+                for c in extra_codes
+                if pe_part(c, courses_by_code[c].name, courses_by_code[c].groups) == part
+            ]
+            if len(pe_vars) > 1:
+                model.add(sum(pe_vars) <= 1)
+
         # Pairwise time & campus-travel conflicts
         cell_map: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
         day_entries: dict[int, list[tuple[str, cp_model.IntVar, WorkspaceSlot]]] = defaultdict(list)
@@ -892,6 +922,15 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         for code in eligible_new_codes:
             c_obj = courses_by_code[code]
             a = assessments[code]
+            if c_obj.credits == 0 and a.tier == 2 and code not in pinned_set:
+                # Avoid auto-stuffing 0-credit optional courses for free points (or duplicate
+                # enumeration clusters); only uncompleted PE graduation parts remain auto-eligible.
+                if pe_part(code, c_obj.name, c_obj.groups) is not None:
+                    course_scores.append(45 * take_var[code])
+                else:
+                    model.add(take_var[code] == 0)
+                continue
+
             rel = focus_relevance(a, flt.focus_track)
             score = c_obj.credits * 60  # Credit-weighted base (beats trivial 1-TC spam!)
             score += rel * 75

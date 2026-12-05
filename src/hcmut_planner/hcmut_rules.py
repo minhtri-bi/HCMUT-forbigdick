@@ -312,6 +312,69 @@ def is_management_b23(code: str, groups: tuple[str, ...]) -> bool:
     return code.upper() in {"IM1013", "IM1023", "IM1025", "IM1027", "IM1031", "ME1019"}
 
 
+# Standard HCMUT Physical Education (Giáo dục Thể chất — Block J) part codes.
+_PE_PART1_CODES = frozenset(
+    {
+        "PE1001",
+        "PE1009",
+        "PE1011",
+        "PE1013",
+        "PE1015",
+        "PE1017",
+        "PE1019",
+        "PE1021",
+        "PE1023",
+        "PE1025",
+        "PE1027",
+        "PE1053",
+        "PE1057",
+        "PE1061",
+    }
+)
+_PE_PART2_CODES = frozenset(
+    {
+        "PE1002",
+        "PE1033",
+        "PE1035",
+        "PE1037",
+        "PE1039",
+        "PE1041",
+        "PE1043",
+        "PE1045",
+        "PE1047",
+        "PE1049",
+        "PE1051",
+        "PE1055",
+        "PE1059",
+        "PE1063",
+    }
+)
+_PE_PART3_CODES = frozenset({"PE1003"})
+
+
+def pe_part(code: str, name: str, groups: tuple[str, ...]) -> int | None:
+    """Return HCMUT Physical Education part number (1, 2, or 3) if the course is PE."""
+    upper = code.upper()
+    if not upper.startswith("PE") and not any(g == "J" or g.startswith("J.") for g in groups):
+        return None
+    if "J.1" in groups:
+        return 1
+    if "J.2" in groups:
+        return 2
+    if "J.3" in groups:
+        return 3
+    m = re.search(r"(?:hoc\s+phan|hp|phan)\s*([123])\b", fold_vi(name))
+    if m:
+        return int(m.group(1))
+    if upper in _PE_PART1_CODES:
+        return 1
+    if upper in _PE_PART2_CODES:
+        return 2
+    if upper in _PE_PART3_CODES:
+        return 3
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class CourseAssessment:
     code: str
@@ -438,7 +501,11 @@ def assess_course(
         factors.append(f"{credits} TC (+0đ)")
 
     # Criterion 2: Academic level / depth (0..3)
-    if upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups) or "B.1" in groups:
+    if upper.startswith(("PE", "MI")):
+        factors.append("Giáo dục thể chất / Quốc phòng (+0đ)")
+    elif (
+        upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups) or "B.1" in groups
+    ):
         factors.append("Đại cương xã hội / quản lý (+0đ)")
     elif upper.startswith(("MT", "PH", "CH")):
         raw_score += 1
@@ -461,6 +528,8 @@ def assess_course(
         lab_pts, lab_note = _CURATED_LAB_POINTS[upper]
         raw_score += lab_pts
         factors.append(lab_note)
+    elif upper.startswith(("PE", "MI")):
+        factors.append("Thực hành thể chất / điều kiện tốt nghiệp (+0đ)")
     elif upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups):
         factors.append("Chủ yếu lý thuyết (+0đ)")
     elif has_lab_subgroup:

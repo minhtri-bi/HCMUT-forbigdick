@@ -23,7 +23,7 @@
   const ROLE_NAMES = {
     d1_keep: "Đợt 1 giữ nguyên",
     d1_swap: "Đợt 1 đổi nhóm",
-    focus: "Môn mới (Đ2)",
+    focus: "Môn mới (Đợt 2)",
     retake: "Học cải thiện",
     light: "Môn nhẹ",
   };
@@ -475,7 +475,7 @@
         <div><strong>Chưa tìm được lịch phù hợp.</strong> Thử nới nhẹ một điều kiện:</div>
         <div class="recovery-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Độ nặng Khá nặng</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi 3 lớp Đ1</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi 3 lớp Đợt 1</button>
           <button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tắt cổng TCTL</button>
           <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Mặc định</button>
         </div>`;
@@ -523,8 +523,8 @@
       .map((cl) => {
         const isSel = cl.rank === state.selectedRank;
         const editBadge = cl.d1_edits_count
-          ? `<span class="pill pill-amber">Đổi ${cl.d1_edits_count} Đ1</span>`
-          : `<span class="pill pill-emerald">Giữ Đ1</span>`;
+          ? `<span class="pill pill-amber" title="Cần đổi nhóm lớp của môn đã đăng ký Đợt 1">Đổi ${cl.d1_edits_count} Đợt 1</span>`
+          : `<span class="pill pill-emerald" title="Giữ nguyên toàn bộ lớp đã đăng ký ở Đợt 1">Giữ Đợt 1</span>`;
 
         const itemsHtml = cl.added_courses
           .map((c) => {

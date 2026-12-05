@@ -20,6 +20,7 @@ from hcmut_planner.hcmut_rules import (
     check_tctl_gate,
     evaluate_standing,
     is_project_course,
+    pe_part,
 )
 from hcmut_planner.models import Grade, Rule
 from hcmut_planner.mybk_scanner import (
@@ -819,3 +820,119 @@ def test_tier2_flexible_modes_retake_threshold_and_max_retakes():
     assert sample_c["tier"] in (1, 2)
     assert isinstance(sample_c["workload_score"], int)
     assert len(sample_c["workload_factors"]) >= 2
+
+
+def test_pe_block_completion_and_zero_credit_anti_stuffing():
+    # Detects PE parts from both J.1/J.2 groups and fallback code/name when catalog group is missing
+    assert pe_part("PE1023", "Võ (Vovinam, Karate, Taewondo) (Học phần 1)", ()) == 1
+    assert pe_part("PE1047", "Võ (Vovinam, Karate, Taewondo) (Học phần 2)", ()) == 2
+    assert pe_part("PE1041", "Cầu lông (Học phần 2)", ("J.2",)) == 2
+    assert pe_part("CO3029", "Khai phá Dữ liệu", ("F.1",)) is None
+
+    ws_base = _sample_hk262_workspace()
+    pe_courses = (
+        WorkspaceCourse(code="PE1023", name="Võ (Học phần 1)", credits=0, groups=()),
+        WorkspaceCourse(code="PE1041", name="Cầu lông (Học phần 2)", credits=0, groups=("J.2",)),
+        WorkspaceCourse(code="PE1035", name="Bóng chuyền (Học phần 2)", credits=0, groups=("J.2",)),
+        WorkspaceCourse(code="PE1039", name="Bóng rổ (Học phần 2)", credits=0, groups=("J.2",)),
+        WorkspaceCourse(code="PE1047", name="Võ (Học phần 2)", credits=0, groups=()),
+        WorkspaceCourse(code="SP1043", name="Văn hóa Nhật", credits=0, groups=()),
+    )
+    pe_sections = (
+        WorkspaceSection(
+            code="PE1035",
+            group="CC03",
+            registered=10,
+            capacity=40,
+            slots=(WorkspaceSlot(day=4, start=10, end=12, room="B12-SAN1", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="PE1039",
+            group="CC02",
+            registered=10,
+            capacity=40,
+            slots=(WorkspaceSlot(day=3, start=10, end=12, room="B12-SAN1", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="PE1047",
+            group="CC02",
+            registered=10,
+            capacity=40,
+            slots=(WorkspaceSlot(day=2, start=5, end=6, room="B12-SAN1", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="SP1043",
+            group="A01",
+            registered=7,
+            capacity=60,
+            slots=(WorkspaceSlot(day=6, start=2, end=3, room="A4-411", campus="CS1"),),
+        ),
+    )
+
+    # Case A: Student already passed PE1023 (HP1) & PE1041 (HP2) -> all other PE HP2 must be excluded,
+    # and 0-credit unpinned SP1043 must NOT be auto-stuffed into plans.
+    ws_done = ws_base.model_copy(
+        update={
+            "courses": (*ws_base.courses, *pe_courses),
+            "sections": (*ws_base.sections, *pe_sections),
+            "grades": (
+                *ws_base.grades,
+                Grade(code="PE1023", letter="B", score=7.0, attempted=True),
+                Grade(code="PE1041", letter="C", score=6.0, attempted=True),
+            ),
+        }
+    )
+    res_done = solve_interactive(
+        ws_done,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=(),
+            max_workload=3,
+            focus_track="data",
+        ),
+    )
+    excl_map = {e["code"]: e["reason"] for e in res_done["excluded"]}
+    for pe_code in ("PE1035", "PE1039", "PE1047"):
+        assert pe_code in excl_map and "Học phần 2" in excl_map[pe_code]
+    assert all(
+        not c["code"].startswith("PE") for cl in res_done["clusters"] for c in cl["added_courses"]
+    )
+    # SP1043 (0 TC) stays selectable in candidates, but is not auto-stuffed when unpinned
+    assert any(c["code"] == "SP1043" for c in res_done["candidates"])
+    assert all(c["code"] != "SP1043" for cl in res_done["clusters"] for c in cl["added_courses"])
+    # Pinning SP1043 explicitly still works!
+    res_pin = solve_interactive(
+        ws_done,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=(),
+            max_workload=3,
+            pinned_codes=("SP1043",),
+        ),
+    )
+    assert any(c["code"] == "SP1043" for c in res_pin["clusters"][0]["added_courses"])
+
+    # Case B: Student has NOT passed PE Part 2 yet -> solver picks at most 1 PE Part 2 sport per plan
+    ws_todo = ws_base.model_copy(
+        update={
+            "courses": (*ws_base.courses, *pe_courses),
+            "sections": (*ws_base.sections, *pe_sections),
+        }
+    )
+    res_todo = solve_interactive(
+        ws_todo,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=(),
+            max_workload=3,
+            focus_track="data",
+        ),
+    )
+    for cl in res_todo["clusters"]:
+        pe2_count = sum(
+            1 for c in cl["added_courses"] if c["code"] in {"PE1035", "PE1039", "PE1047"}
+        )
+        assert pe2_count <= 1
