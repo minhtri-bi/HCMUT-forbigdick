@@ -17,6 +17,70 @@ from typing import Any, Literal
 from unicodedata import combining, normalize
 
 FocusTrack = Literal["data", "ai", "se", "security", "cs", "no_specialty", "all"]
+Tier2Mode = Literal["balanced", "prefer_new", "prefer_retake", "new_only", "retake_only"]
+RetakeThreshold = Literal["C+", "C", "D+", "D"]
+
+# Transparent 5-criterion HCMUT Workload Rubric (0-10 raw points -> 1..5 level).
+WORKLOAD_RUBRIC: tuple[dict[str, str], ...] = (
+    {
+        "criterion": "1. Quy mô tín chỉ & giờ học",
+        "range": "0 đến +2 điểm",
+        "detail": "≤ 2 TC (+0đ); 3 TC (+1đ); ≥ 4 TC hoặc học ≥ 5 tiết/tuần (+2đ).",
+    },
+    {
+        "criterion": "2. Cấp độ & độ sâu học phần",
+        "range": "0 đến +3 điểm",
+        "detail": "Quản lý/Chính trị/Ngoại ngữ (+0đ); Toán/KHTN đại cương (+1đ); Cơ sở ngành năm 2 hoặc Chuyên ngành năm 3 (+2đ); Chuyên ngành nâng cao năm 4 (+3đ).",
+    },
+    {
+        "criterion": "3. Thực hành / BTL / Lab",
+        "range": "0 đến +2 điểm",
+        "detail": "Chủ yếu lý thuyết (+0đ); Có BTL/bài tập nhóm vừa (+1đ); Nặng Lab/BTL/Code/Toán chuyên sâu hoặc tách lớp TN (+2đ; môn lõi cực nặng như Compiler +3đ).",
+    },
+    {
+        "criterion": "4. Độ hổng nền tảng (KN)",
+        "range": "0 đến +2 điểm",
+        "detail": "Đủ toàn bộ tiên quyết & khuyến nghị (+0đ); Môn KN đang học song hành kỳ này (+1đ); Chưa học môn KN nền tảng của chuyên ngành (+2đ).",
+    },
+    {
+        "criterion": "5. Độ quen thuộc (Học cải thiện)",
+        "range": "-2 đến 0 điểm",
+        "detail": "Môn mới hoàn toàn (+0đ); Học cải thiện — đã nắm cấu trúc đề/BTL (-2đ, tối thiểu mức 1/5).",
+    },
+)
+
+WORKLOAD_SCALE: tuple[dict[str, str], ...] = (
+    {
+        "level": "1/5",
+        "score": "0 – 1đ",
+        "label": "Rất nhẹ",
+        "example": "Quản lý B.2.3, Lý luận Chính trị",
+    },
+    {
+        "level": "2/5",
+        "score": "2 – 3đ",
+        "label": "Nhẹ",
+        "example": "Học cải thiện, chuyên ngành nhập môn nhẹ",
+    },
+    {
+        "level": "3/5",
+        "score": "4 – 5đ",
+        "label": "Vừa sức",
+        "example": "Chuyên ngành 3 TC đã vững nền tảng",
+    },
+    {
+        "level": "4/5",
+        "score": "6 – 7đ",
+        "label": "Khá nặng",
+        "example": "Môn 4 TC nặng BTL/Lab, AI/ML/Hệ thống",
+    },
+    {
+        "level": "5/5",
+        "score": "≥ 8đ",
+        "label": "Rất nặng",
+        "example": "Môn lõi cực nặng BTL hoặc thiếu KN nền",
+    },
+)
 
 # Official HCMUT class-group prefixes across programs/faculties.
 HCMUT_CLASS_PREFIXES: dict[str, str] = {
@@ -251,8 +315,12 @@ def is_management_b23(code: str, groups: tuple[str, ...]) -> bool:
 @dataclass(frozen=True, slots=True)
 class CourseAssessment:
     code: str
-    workload: int  # 1 (Rất nhẹ) .. 5 (Rất nặng / hổng nền)
+    workload: int  # 1 (Rất nhẹ) .. 5 (Rất nặng / quá tải)
     workload_label: str
+    workload_score: int  # 0..10 raw rubric points
+    workload_factors: tuple[str, ...]
+    tier: Literal[1, 2]  # 1 = Bắt buộc; 2 = Tự chọn mới & Học cải thiện (cùng tầng)
+    tier_label: str
     reason: str
     is_project: bool
     is_retake: bool
@@ -264,11 +332,53 @@ class CourseAssessment:
 
 _WORKLOAD_LABELS = {
     1: "Rất nhẹ",
-    2: "Nhẹ–vừa",
+    2: "Nhẹ",
     3: "Vừa sức",
     4: "Khá nặng",
-    5: "Rất nặng / hổng nền",
+    5: "Rất nặng",
 }
+
+# Verified practical/BTL intensity calibrations (0..3) for curated KHMT courses.
+_CURATED_LAB_POINTS: dict[str, tuple[int, str]] = {
+    "CO3135": (0, "Nhập môn Python/AI nhẹ (+0đ)"),
+    "CO3027": (0, "Thiên lý thuyết Thương mại ĐT (+0đ)"),
+    "CO3011": (0, "Quản lý dự án nhẹ code (+0đ)"),
+    "CO3029": (1, "BTL Khai phá Dữ liệu vừa sức (+1đ)"),
+    "CO3061": (1, "BTL Nhập môn AI vừa sức (+1đ)"),
+    "CO3017": (1, "BTL Kiến trúc phần mềm vừa (+1đ)"),
+    "CO3065": (1, "BTL CNPM nâng cao vừa (+1đ)"),
+    "CO3045": (2, "Tốn giờ làm BTL Game (+2đ)"),
+    "CO3057": (3, "Nặng BTL Thị giác máy tính/CV (+3đ)"),
+    "CO3117": (3, "Nặng toán tối ưu & BTL Học máy (+3đ)"),
+    "CO3137": (3, "Nặng hạ tầng/Lab Big Data (+3đ)"),
+    "CO3085": (3, "Nặng mô hình & BTL NLP (+3đ)"),
+    "CO3151": (3, "Nặng thực hành/Lab mạng (+3đ)"),
+    "CO3033": (3, "Nặng thực hành bảo mật (+3đ)"),
+    "CO3021": (3, "Chuyên sâu DBMS & BTL lớn (+3đ)"),
+    "CO3133": (3, "Nặng mô hình Deep Learning (+3đ)"),
+    "CO3005": (4, "BTL Compiler/PPL cực nặng (+4đ)"),
+    "CO2013": (2, "Cơ sở ngành có Lab/BTL CSDL (+2đ)"),
+    "CO2017": (3, "Lab/BTL Hệ điều hành nặng (+3đ)"),
+    "CO2039": (3, "Lab/BTL Lập trình nâng cao (+3đ)"),
+    "MT1005": (1, "Toán giải tích có bài tập (+1đ)"),
+    "PH1003": (2, "Vật lý đại cương nặng bài tập (+2đ)"),
+    "IM1025": (0, "Quản lý dự án lý thuyết nhẹ (+0đ)"),
+    "IM1023": (0, "Quản lý sản xuất nhẹ (+0đ)"),
+    "IM1013": (0, "Kinh tế đại cương nhẹ (+0đ)"),
+    "IM1031": (0, "Khởi nghiệp nhẹ (+0đ)"),
+}
+
+
+def _score_to_workload_level(raw_score: int) -> int:
+    if raw_score <= 1:
+        return 1
+    if raw_score <= 3:
+        return 2
+    if raw_score <= 5:
+        return 3
+    if raw_score <= 7:
+        return 4
+    return 5
 
 
 def assess_course(
@@ -281,8 +391,11 @@ def assess_course(
     unmet_kn_codes: tuple[str, ...],
     active_or_d1_codes: set[str],
     earned_codes: set[str],
+    mandatory_term: int | None = None,
+    target_semester: int = 4,
+    has_lab_subgroup: bool = False,
 ) -> CourseAssessment:
-    """Assess course difficulty, project status, KN risks, and specialty focus tags."""
+    """Assess course tier (1=Mandatory, 2=Elective/Retake), transparent rubric workload, and tags."""
     upper = code.upper()
     spec_groups = tuple(sorted(g for g in groups if g.startswith("F.")))
     project = is_project_course(upper, name, credits, groups)
@@ -291,25 +404,102 @@ def assess_course(
     pol_skip = False
     if upper in POLITICAL_CHAIN:
         prev = POLITICAL_CHAIN[upper]
-        # Taking SP1035 alongside SP1033 (concurrent in D1) is normal; jumping over a missing
-        # non-active prerequisite (like SP1037 without SP1039) is flagged as political_skip.
         if prev not in earned_codes and prev not in active_or_d1_codes:
             pol_skip = True
 
     unmet_kn_spec = bool(unmet_kn_codes) and (bool(spec_groups) or upper.startswith(("CO3", "CO4")))
+    concurrent_kn = bool(unmet_kn_codes) and all(c in active_or_d1_codes for c in unmet_kn_codes)
 
+    # 1. Unified 2-Tier Classification (Tier 1 = Mandatory; Tier 2 = Elective & Retake on SAME tier)
+    is_mandatory_group = any(g in {"A", "B.1", "C", "D"} for g in groups) and not spec_groups
+    is_due_mandatory = mandatory_term is not None and mandatory_term <= target_semester
+    if is_retake:
+        tier: Literal[1, 2] = 2
+        tier_label = "Tầng 2 · Cải thiện"
+    elif is_due_mandatory or is_mandatory_group:
+        tier = 1
+        tier_label = "Tầng 1 · Bắt buộc"
+    else:
+        tier = 2
+        tier_label = "Tầng 2 · Tự chọn"
+
+    # 2. Transparent 5-Criterion Workload Rubric (0..10 raw points -> 1..5 level)
+    factors: list[str] = []
+    raw_score = 0
+
+    # Criterion 1: Credit volume (0..2)
+    if credits >= 4:
+        raw_score += 2
+        factors.append(f"{credits} TC (+2đ)")
+    elif credits == 3:
+        raw_score += 1
+        factors.append("3 TC (+1đ)")
+    else:
+        factors.append(f"{credits} TC (+0đ)")
+
+    # Criterion 2: Academic level / depth (0..3)
+    if upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups) or "B.1" in groups:
+        factors.append("Đại cương xã hội / quản lý (+0đ)")
+    elif upper.startswith(("MT", "PH", "CH")):
+        raw_score += 1
+        factors.append("Toán / KHTN đại cương (+1đ)")
+    elif re.fullmatch(r"[A-Z]{2}4\d{3}", upper):
+        raw_score += 3
+        factors.append("Chuyên ngành nâng cao năm 4 (+3đ)")
+    elif re.fullmatch(r"[A-Z]{2}3\d{3}", upper):
+        raw_score += 2
+        factors.append("Chuyên ngành năm 3 (+2đ)")
+    elif re.fullmatch(r"[A-Z]{2}2\d{3}", upper):
+        raw_score += 2
+        factors.append("Cơ sở ngành năm 2 (+2đ)")
+    else:
+        raw_score += 1
+        factors.append("Học phần cơ sở (+1đ)")
+
+    # Criterion 3: Practical / BTL / Lab load (0..3)
+    if upper in _CURATED_LAB_POINTS:
+        lab_pts, lab_note = _CURATED_LAB_POINTS[upper]
+        raw_score += lab_pts
+        factors.append(lab_note)
+    elif upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups):
+        factors.append("Chủ yếu lý thuyết (+0đ)")
+    elif has_lab_subgroup:
+        raw_score += 2
+        factors.append("Có nhóm thực hành / Lab riêng (+2đ)")
+    elif re.fullmatch(r"[A-Z]{2}[34]\d{3}", upper):
+        raw_score += 1
+        factors.append("Có BTL / bài tập chuyên ngành (+1đ)")
+    else:
+        raw_score += 1
+        factors.append("Bài tập định kỳ vừa (+1đ)")
+
+    # Criterion 4: Foundation / KN gap (0..2)
+    if unmet_kn_spec and not is_retake:
+        if concurrent_kn:
+            raw_score += 1
+            factors.append(f"KN {', '.join(unmet_kn_codes)} học song hành (+1đ)")
+        else:
+            raw_score += 2
+            factors.append(f"Thiếu KN nền {', '.join(unmet_kn_codes)} (+2đ)")
+
+    # Criterion 5: Familiarity adjustment for retakes (-2..0)
+    if is_retake:
+        raw_score -= 2
+        factors.append("Học cải thiện — đã quen môn (-2đ)")
+
+    clamped_score = max(0, min(10, raw_score))
+    base_w = _score_to_workload_level(clamped_score)
+
+    # Focus tags & plain-Vietnamese summary reason
     if upper in _CURATED_COURSE_META:
-        base_w, tags, reason = _CURATED_COURSE_META[upper]
+        _legacy_w, tags, reason = _CURATED_COURSE_META[upper]
         if is_retake:
-            base_w = min(base_w, 2)
             reason = (
-                f"Học cải thiện ({credits}TC) — đã học rồi nên nhẹ đầu hơn môn mới & kéo GPA mạnh"
+                f"Học cải thiện ({credits}TC) — đã học rồi nên nhẹ đầu hơn môn mới & kéo GPA tốt"
             )
         elif unmet_kn_spec:
-            base_w = max(base_w, 5)
             reason = f"Chưa học môn khuyến nghị ({', '.join(unmet_kn_codes)}) — rủi ro hổng nền"
     else:
-        # Generic HCMUT fallback heuristic for any other department/major.
         folded = fold_vi(name)
         tags_list: list[str] = []
         if any(k in folded for k in ("du lieu", "data", "khai pha", "thong ke", "co so du lieu")):
@@ -333,32 +523,29 @@ def assess_course(
                 tags_list.append("cs")
 
         if is_retake:
-            base_w = 2
             tags_list.append("retake")
-            reason = f"Học cải thiện ({credits}TC) — nhẹ hơn môn chuyên ngành mới, tăng GPA"
+            reason = f"Học cải thiện ({credits}TC) — đã quen cấu trúc môn, tăng GPA"
         elif upper.startswith(("SP", "IM")) or is_management_b23(upper, groups):
-            base_w = 1
             tags_list.append("light")
-            reason = "Môn đại cương / quản lý — tải nhẹ, cân bằng tốt với môn lập trình"
+            reason = "Môn đại cương / quản lý — tải nhẹ, dễ cân bằng lịch"
+        elif unmet_kn_spec:
+            reason = f"Thiếu môn khuyến nghị ({', '.join(unmet_kn_codes)}) — rủi ro hổng nền"
         elif re.fullmatch(r"[A-Z]{2}4\d{3}", upper):
-            base_w = 4
             reason = "Môn chuyên ngành nâng cao năm 4"
         elif re.fullmatch(r"[A-Z]{2}3\d{3}", upper):
-            base_w = 3
             reason = "Môn chuyên ngành năm 3"
         else:
-            base_w = 3 if credits >= 3 else 2
             reason = "Môn cơ sở / đại cương"
-
-        if unmet_kn_spec:
-            base_w = min(5, base_w + 2)
-            reason = f"Thiếu môn khuyến nghị ({', '.join(unmet_kn_codes)}) — rủi ro hổng nền"
         tags = tuple(dict.fromkeys(tags_list))
 
     return CourseAssessment(
         code=upper,
         workload=base_w,
         workload_label=_WORKLOAD_LABELS[base_w],
+        workload_score=clamped_score,
+        workload_factors=tuple(factors),
+        tier=tier,
+        tier_label=tier_label,
         reason=reason,
         is_project=project,
         is_retake=is_retake,

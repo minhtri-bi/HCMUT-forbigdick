@@ -175,12 +175,29 @@
             <span class="tc-unit">TC</span>
           </div>
 
-          <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
-            <option value="2">Độ nặng: Nhẹ</option>
-            <option value="3" selected>Độ nặng: Vừa sức</option>
-            <option value="4">Độ nặng: Khá nặng</option>
-            <option value="5">Độ nặng: Mọi mức</option>
-          </select>
+          <div class="workload-wrap popover-anchor" id="rubricAnchor">
+            <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
+              <option value="2">Độ nặng: Nhẹ</option>
+              <option value="3" selected>Độ nặng: Vừa sức</option>
+              <option value="4">Độ nặng: Khá nặng</option>
+              <option value="5">Độ nặng: Mọi mức</option>
+            </select>
+            <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
+
+            <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
+              <div class="pop-head">
+                <div>
+                  <h3 id="rubricPopTitle">Rubric chấm độ nặng (1 – 5)</h3>
+                  <span class="muted">Tổng điểm 5 tiêu chí (0–10đ) quy đổi sang 5 mức</span>
+                </div>
+                <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
+              <div class="rubric-list" id="rubricCriteriaList"></div>
+              <div class="rubric-scale" id="rubricScaleList"></div>
+            </div>
+          </div>
 
           <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
             <option value="A">Lớp A · ĐHNB</option>
@@ -235,8 +252,9 @@
             <div class="rail-tools">
               <div class="credit-pills" id="candidateRoleChips">
                 <button type="button" class="credit-chip is-active" data-cand-role="all">Tất cả</button>
-                <button type="button" class="credit-chip" data-cand-role="focus">Nên học</button>
-                <button type="button" class="credit-chip" data-cand-role="retake">Cải thiện</button>
+                <button type="button" class="credit-chip" data-cand-role="tier1">Tầng 1 · Bắt buộc</button>
+                <button type="button" class="credit-chip" data-cand-role="elective">Tầng 2 · Tự chọn</button>
+                <button type="button" class="credit-chip" data-cand-role="retake">Tầng 2 · Cải thiện</button>
                 <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
               </div>
               <input type="search" id="inpCandidateSearch" placeholder="Tìm môn..." aria-label="Tìm môn để ghim hoặc bỏ">
@@ -411,12 +429,41 @@
         </div>
 
         <form class="drawer-body" id="advancedForm">
+          <div class="drawer-section-label">Tầng 2 · Tự chọn &amp; Học cải thiện (cùng tầng)</div>
+          <label class="drawer-field">
+            <span>Cách phối hợp Tầng 2</span>
+            <select id="selTier2Mode">
+              <option value="balanced">Cân bằng (Tự chọn = Cải thiện)</option>
+              <option value="prefer_new">Ưu tiên môn tự chọn mới</option>
+              <option value="prefer_retake">Ưu tiên học cải thiện (kéo GPA)</option>
+              <option value="new_only">Chỉ học môn mới (tắt cải thiện)</option>
+              <option value="retake_only">Chỉ tập trung học cải thiện</option>
+            </select>
+          </label>
+
+          <div class="drawer-row-2" id="retakeSubRow">
+            <label class="drawer-field">
+              <span>Cải thiện từ điểm</span>
+              <select id="selRetakeMinGrade">
+                <option value="C+">≤ C+ (dưới B)</option>
+                <option value="C">≤ C (từ C trở xuống)</option>
+                <option value="D+">≤ D+</option>
+                <option value="D">Chỉ điểm D</option>
+              </select>
+            </label>
+            <label class="drawer-field">
+              <span>Số môn cải thiện</span>
+              <select id="selMaxRetakes">
+                <option value="">Không giới hạn</option>
+                <option value="1">Tối đa 1 môn</option>
+                <option value="2">Tối đa 2 môn</option>
+                <option value="3">Tối đa 3 môn</option>
+              </select>
+            </label>
+          </div>
+
           <div class="drawer-section-label">Tùy chọn chính</div>
           <div class="drawer-toggles">
-            <label class="toggle-item">
-              <input type="checkbox" id="chkAllowRetake" checked>
-              <span>Cho phép học cải thiện (≤ C+)</span>
-            </label>
             <label class="toggle-item">
               <input type="checkbox" id="chkExcludeProjects" checked>
               <span>Ẩn các môn Đồ án</span>

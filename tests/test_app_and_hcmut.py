@@ -14,6 +14,8 @@ import pytest
 
 from hcmut_planner.assemble import build_snapshot
 from hcmut_planner.hcmut_rules import (
+    WORKLOAD_RUBRIC,
+    WORKLOAD_SCALE,
     assess_course,
     check_tctl_gate,
     evaluate_standing,
@@ -609,3 +611,211 @@ def test_solver_enforces_max_workload_without_retake_pref_and_no_double_count_ac
     # MT1005 (4 TC, already earned with C) in active must NOT be double-counted into active_credits.
     # active non-earned = CO2003(4)+CO2007(4)+MT2013(4)+CO2011(3)+CO2001(3) = 18 TC (not 22 TC).
     assert res["standing"]["active_credits"] == 18
+
+
+def test_workload_rubric_scoring_and_unified_two_tier_classification():
+    assert len(WORKLOAD_RUBRIC) == 5
+    assert [s["level"] for s in WORKLOAD_SCALE] == ["1/5", "2/5", "3/5", "4/5", "5/5"]
+
+    a_im = assess_course(
+        "IM1025",
+        "Quản lý Dự án cho Kỹ sư",
+        3,
+        ("B.2.3",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    assert a_im.workload == 1 and a_im.tier == 2 and a_im.tier_label == "Tầng 2 · Tự chọn"
+    assert a_im.workload_score <= 1 and len(a_im.workload_factors) >= 2
+
+    a_sp = assess_course(
+        "SP1035",
+        "Chủ nghĩa Xã hội Khoa học",
+        2,
+        ("B.1",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        mandatory_term=4,
+        target_semester=4,
+    )
+    assert a_sp.workload == 1 and a_sp.tier == 1 and a_sp.tier_label == "Tầng 1 · Bắt buộc"
+
+    a_retake = assess_course(
+        "MT1005",
+        "Giải tích 2",
+        4,
+        ("A",),
+        is_retake=True,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes={"MT1005"},
+    )
+    assert (
+        a_retake.workload == 2
+        and a_retake.tier == 2
+        and a_retake.tier_label == "Tầng 2 · Cải thiện"
+    )
+    assert any("-2đ" in f for f in a_retake.workload_factors)
+
+    a_data = assess_course(
+        "CO3029",
+        "Khai phá Dữ liệu",
+        3,
+        ("F.1", "F.3", "F.5"),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    assert a_data.workload == 3 and a_data.tier == 2
+
+    a_compiler = assess_course(
+        "CO3005",
+        "Nguyên lý Ngôn ngữ Lập trình",
+        4,
+        ("C",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    assert a_compiler.workload == 5 and a_compiler.tier == 1
+
+    a_gap = assess_course(
+        "CO3133",
+        "Học sâu và Ứng dụng",
+        3,
+        ("F.3", "F.5"),
+        is_retake=False,
+        unmet_kn_codes=("CO3061",),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    assert a_gap.workload == 5
+    assert any("+2đ" in f and "KN" in f for f in a_gap.workload_factors)
+
+
+def test_tier2_flexible_modes_retake_threshold_and_max_retakes():
+    ws_base = _sample_hk262_workspace()
+    # Add one Tier-1 mandatory course (SP1035) alongside Tier-2 electives and MT1005 retake
+    ws = ws_base.model_copy(
+        update={
+            "courses": (
+                *ws_base.courses,
+                WorkspaceCourse(
+                    code="SP1035",
+                    name="Chủ nghĩa Xã hội Khoa học",
+                    credits=2,
+                    groups=("B.1",),
+                    mandatory_term=4,
+                ),
+            ),
+            "sections": (
+                *ws_base.sections,
+                WorkspaceSection(
+                    code="SP1035",
+                    group="A03",
+                    registered=50,
+                    capacity=80,
+                    slots=(WorkspaceSlot(day=5, start=2, end=3, room="C6-402", campus="CS1"),),
+                ),
+            ),
+        }
+    )
+
+    # 1. new_only excludes MT1005 retake while returning rubric metadata
+    r_new = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=10,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            tier2_mode="new_only",
+        ),
+    )
+    assert len(r_new["workload_rubric"]) == 5 and len(r_new["workload_scale"]) == 5
+    assert all(c["code"] != "MT1005" for cl in r_new["clusters"] for c in cl["added_courses"])
+    assert any(e["code"] == "MT1005" for e in r_new["excluded"])
+
+    # 2. retake_only keeps Tier-1 mandatory (SP1035) and retake (MT1005), excludes Tier-2 electives
+    r_ret = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=10,
+            max_credits=16,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            tier2_mode="retake_only",
+        ),
+    )
+    cand_codes = {c["code"] for c in r_ret["candidates"]}
+    assert "SP1035" in cand_codes and "MT1005" in cand_codes
+    assert "CO3029" not in cand_codes and "IM1023" not in cand_codes
+
+    # 3. prefer_new vs prefer_retake shifts top pick when choosing 1 Tier-2 course (d1=8TC, cap=12TC)
+    r_pnew = solve_interactive(
+        ws_base,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            focus_track="all",
+            tier2_mode="prefer_new",
+            max_d1_edits=0,
+        ),
+    )
+    r_pret = solve_interactive(
+        ws_base,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            focus_track="all",
+            tier2_mode="prefer_retake",
+            max_d1_edits=0,
+        ),
+    )
+    assert r_pnew["clusters"][0]["added_courses"][0]["is_retake"] is False
+    assert r_pret["clusters"][0]["added_courses"][0]["code"] == "MT1005"
+
+    # 4. retake_min_grade="D+" filters out C-graded MT1005
+    r_dplus = solve_interactive(
+        ws_base,
+        InteractiveFilter(
+            min_credits=10,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            tier2_mode="balanced",
+            retake_min_grade="D+",
+        ),
+    )
+    assert all(c["code"] != "MT1005" for c in r_dplus["candidates"])
+
+    # 5. max_retakes=0 caps retakes at 0 even in balanced mode
+    r_zero = solve_interactive(
+        ws_base,
+        InteractiveFilter(
+            min_credits=10,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            tier2_mode="balanced",
+            max_retakes=0,
+        ),
+    )
+    assert all(
+        sum(1 for c in cl["added_courses"] if c["is_retake"]) == 0 for cl in r_zero["clusters"]
+    )
+    # Every added course exposes tier, workload_score, and workload_factors
+    sample_c = r_zero["clusters"][0]["added_courses"][0]
+    assert sample_c["tier"] in (1, 2)
+    assert isinstance(sample_c["workload_score"], int)
+    assert len(sample_c["workload_factors"]) >= 2

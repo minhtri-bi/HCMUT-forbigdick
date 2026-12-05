@@ -15,9 +15,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .hcmut_rules import (
     HCMUT_CLASS_PREFIXES,
+    WORKLOAD_RUBRIC,
+    WORKLOAD_SCALE,
     AcademicStanding,
     CourseAssessment,
     FocusTrack,
+    RetakeThreshold,
+    Tier2Mode,
     assess_course,
     check_tctl_gate,
     evaluate_standing,
@@ -52,6 +56,18 @@ _PASS_LETTERS = {"A+", "A", "B+", "B"}
 _EXEMPT_LETTERS = {"MT", "DT"}
 _IMPROVABLE_LETTERS = {"C+", "C", "D+", "D"}
 _IMPROVE_WEIGHT = {"D": 40, "D+": 32, "C": 24, "C+": 14}
+_RETAKE_THRESHOLDS: dict[str, set[str]] = {
+    "C+": {"C+", "C", "D+", "D"},
+    "C": {"C", "D+", "D"},
+    "D+": {"D+", "D"},
+    "D": {"D"},
+}
+_RETAKE_SCORE_CEILING: dict[str, float] = {
+    "C+": 7.0,
+    "C": 6.5,
+    "D+": 5.5,
+    "D": 5.0,
+}
 
 
 class _Base(BaseModel):
@@ -143,8 +159,11 @@ class InteractiveFilter(_Base):
     enforce_tctl_gate: bool = True
     exclude_projects: bool = True
     exclude_full: bool = True
+    tier2_mode: Tier2Mode = "balanced"
+    retake_min_grade: RetakeThreshold = "C+"
+    max_retakes: int | None = Field(default=None, ge=0, le=6)
     allow_retake: bool = True
-    prefer_retake_over_hard_specialty: bool = True
+    prefer_retake_over_hard_specialty: bool = False
     exclude_unmet_kn_specialty: bool = True
     exclude_political_skip: bool = True
     focus_track: FocusTrack = "data"
@@ -233,8 +252,10 @@ def workspace_from_snapshot(snapshot: Snapshot, label: str = "demo") -> Workspac
     )
 
 
-def _grade_kind(grade: Grade) -> tuple[str, int]:
+def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple[str, int]:
     """Classify grade into ('passed'|'exempt'|'improvable'|'failed'|'ungraded', bonus)."""
+    allowed_letters = _RETAKE_THRESHOLDS.get(retake_min_grade, _IMPROVABLE_LETTERS)
+    score_ceil = _RETAKE_SCORE_CEILING.get(retake_min_grade, 7.0)
     if grade.letter:
         lt = grade.letter.upper()
         if lt in _PASS_LETTERS:
@@ -242,7 +263,9 @@ def _grade_kind(grade: Grade) -> tuple[str, int]:
         if lt in _EXEMPT_LETTERS:
             return "exempt", 0
         if lt in _IMPROVABLE_LETTERS:
-            return "improvable", _IMPROVE_WEIGHT[lt]
+            if lt in allowed_letters:
+                return "improvable", _IMPROVE_WEIGHT[lt]
+            return "passed", 0
         if lt == "F":
             return "failed", 0
         return "ungraded", 0
@@ -251,7 +274,9 @@ def _grade_kind(grade: Grade) -> tuple[str, int]:
     if grade.score >= 7.0:
         return "passed", 0
     if grade.score >= 4.0:
-        return "improvable", max(10, round(40 * (7.0 - grade.score) / 3.0))
+        if grade.score < score_ceil:
+            return "improvable", max(10, round(40 * (7.0 - grade.score) / 3.0))
+        return "passed", 0
     return "failed", 0
 
 
@@ -496,11 +521,15 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     pinned_set = {c.upper() for c in flt.pinned_codes}
     excluded_user = {c.upper() for c in flt.excluded_codes}
 
+    eff_tier2_mode: Tier2Mode = (
+        "new_only" if (not flt.allow_retake and flt.tier2_mode == "balanced") else flt.tier2_mode
+    )
+
     earned_codes: set[str] = set()
     improvable: dict[str, tuple[Grade, int]] = {}
     computed_earned = 0
     for code, grade in grades_by_code.items():
-        kind, bonus = _grade_kind(grade)
+        kind, bonus = _grade_kind(grade, flt.retake_min_grade)
         c_obj = courses_by_code.get(code)
         c_credits = c_obj.credits if c_obj else 0
         c_groups = c_obj.groups if c_obj else ()
@@ -604,9 +633,9 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             g = grades_by_code[code]
             excluded_reasons[code] = f"Đã đạt (điểm {g.letter or g.score})"
             continue
-        if is_retake and not flt.allow_retake:
+        if is_retake and eff_tier2_mode == "new_only":
             g = grades_by_code[code]
-            excluded_reasons[code] = f"Đã qua ({g.letter or g.score}) — đang tắt học cải thiện"
+            excluded_reasons[code] = f"Đã qua ({g.letter or g.score}) — đang chọn chỉ học môn mới"
             continue
 
         # Check B.2.3 already satisfied
@@ -634,6 +663,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             excluded_reasons[code] = "; ".join(tq_blockers)
             continue
 
+        raw_secs_for_lab = sections_by_code.get(code, ())
         assessment = assess_course(
             code,
             course.name,
@@ -643,8 +673,20 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             unmet_kn_codes=tuple(unmet_kn),
             active_or_d1_codes=active_set | set(d1_map),
             earned_codes=earned_codes,
+            mandatory_term=course.mandatory_term,
+            target_semester=workspace.target_semester,
+            has_lab_subgroup=any("_" in s.group for s in raw_secs_for_lab),
         )
         assessments[code] = assessment
+
+        if (
+            eff_tier2_mode == "retake_only"
+            and assessment.tier == 2
+            and not is_retake
+            and code not in pinned_set
+        ):
+            excluded_reasons[code] = "Đang chọn Tầng 2 chỉ học cải thiện"
+            continue
 
         if flt.exclude_projects and assessment.is_project and code not in pinned_set:
             excluded_reasons[code] = "Môn Đồ án 1 TC (đang bật chế độ bỏ Đồ án)"
@@ -838,27 +880,43 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         model.add(total_tc_expr >= flt.min_credits)
         model.add(total_tc_expr <= flt.max_credits)
 
-        # Credit-weighted, focus-aware, light-workload, retake-friendly objective (zero course-count bias!)
+        # Optional cap on maximum retake courses in one term
+        if flt.max_retakes is not None:
+            retake_vars = [take_var[c] for c in eligible_new_codes if assessments[c].is_retake]
+            if retake_vars:
+                model.add(sum(retake_vars) <= flt.max_retakes)
+
+        # Unified 2-Tier Objective:
+        # Tier 1 (Mandatory due/core) > Tier 2 (Elective new & Retake on the SAME tier, flexible mode).
         course_scores: list[cp_model.LinearExprT] = []
         for code in eligible_new_codes:
             c_obj = courses_by_code[code]
             a = assessments[code]
             rel = focus_relevance(a, flt.focus_track)
             score = c_obj.credits * 60  # Credit-weighted base (beats trivial 1-TC spam!)
-            # Focus boost
-            score += rel * 95
-            # Retake preference when replacing hard specialty
-            if a.is_retake:
-                _, grade_bonus = improvable[code]
-                score += (160 if flt.prefer_retake_over_hard_specialty else 40) + grade_bonus
-            # Mandatory backlog priority
-            if (
-                c_obj.mandatory_term is not None
-                and c_obj.mandatory_term <= workspace.target_semester
-            ):
-                score += 80
-            # Light workload preference
-            score -= (a.workload - 1) * 35
+            score += rel * 75
+
+            if a.tier == 1:
+                score += 320  # Tier 1: Mandatory courses always lead Tier 2
+            else:
+                # Tier 2: Non-mandatory electives and retakes share the exact same tier!
+                score += 90
+                if a.is_retake:
+                    _, grade_bonus = improvable[code]
+                    if eff_tier2_mode == "prefer_retake":
+                        score += 120 + grade_bonus
+                    elif eff_tier2_mode == "prefer_new":
+                        score += 0
+                    elif eff_tier2_mode == "balanced":
+                        # Equal tier: gentle bonus only for lower grades (or legacy prefer flag)
+                        score += grade_bonus + (25 if flt.prefer_retake_over_hard_specialty else 0)
+                    else:
+                        score += grade_bonus
+                elif eff_tier2_mode == "prefer_new":
+                    score += 120
+
+            # Light workload preference (rubric level 1..5)
+            score -= (a.workload - 1) * 32
             # Soft KN penalty
             if a.is_unmet_kn_specialty:
                 score -= 180
@@ -1062,6 +1120,10 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "tight": s.is_tight,
                         "workload": a.workload,
                         "workload_label": a.workload_label,
+                        "workload_score": a.workload_score,
+                        "workload_factors": list(a.workload_factors),
+                        "tier": a.tier,
+                        "tier_label": a.tier_label,
                         "is_retake": a.is_retake,
                         "focus_score": focus_relevance(a, flt.focus_track),
                         "specialty_groups": list(a.specialty_groups),
@@ -1139,13 +1201,13 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                     }
                 )
 
-    # Candidate assessment summary table for UI Audit tab
+    # Candidate assessment summary table for UI picker (Tier 1 Mandatory first, then Tier 2 unified)
     candidate_table = []
     for code in sorted(
         eligible_new_codes,
         key=lambda c: (
+            assessments[c].tier,
             -focus_relevance(assessments[c], flt.focus_track),
-            -int(assessments[c].is_retake),
             assessments[c].workload,
             c,
         ),
@@ -1158,8 +1220,12 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 "code": code,
                 "name": c_obj.name,
                 "credits": c_obj.credits,
+                "tier": a.tier,
+                "tier_label": a.tier_label,
                 "workload": a.workload,
                 "workload_label": a.workload_label,
+                "workload_score": a.workload_score,
+                "workload_factors": list(a.workload_factors),
                 "reason": a.reason,
                 "is_retake": a.is_retake,
                 "retake_grade": (
@@ -1202,6 +1268,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     return {
         "status": status_label,
         "pin_errors": pin_errors,
+        "workload_rubric": list(WORKLOAD_RUBRIC),
+        "workload_scale": list(WORKLOAD_SCALE),
         "standing": {
             "earned_credits": standing.earned_credits,
             "active_credits": standing.active_credits,

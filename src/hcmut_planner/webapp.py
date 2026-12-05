@@ -122,7 +122,9 @@ class AppState:
                 allowed_prefixes=default_pref,
                 focus_track="data" if has_data_courses else "all",
                 max_workload=3 if has_data_courses else 5,
-                prefer_retake_over_hard_specialty=True,
+                tier2_mode="balanced",
+                retake_min_grade="C+",
+                max_retakes=None,
                 exclude_projects=True,
             )
             if save_cache:

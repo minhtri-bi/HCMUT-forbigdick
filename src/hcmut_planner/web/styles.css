@@ -668,6 +668,95 @@ select {
   color: var(--ink-muted);
 }
 
+.workload-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rubric-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rubric-btn:hover {
+    background: var(--blue-soft);
+    border-color: #93c5fd;
+    color: var(--blue-ink);
+  }
+}
+
+.rubric-popover {
+  left: 0;
+  right: auto;
+  width: 440px;
+}
+
+.rubric-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.rubric-item {
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  font-size: 12px;
+}
+
+.rubric-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+
+.rubric-scale {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.scale-box {
+  background: var(--surface-muted);
+  border-radius: 6px;
+  padding: 5px 6px;
+  text-align: center;
+  font-size: 11px;
+}
+
+.scale-box strong {
+  display: block;
+  color: var(--ink);
+}
+
+.cp-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
 /* Main Split Canvas */
 .main-split {
   flex: 1;

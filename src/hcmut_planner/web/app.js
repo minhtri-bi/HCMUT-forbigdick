@@ -190,6 +190,13 @@
   }
 
   /* ---- Filter Controls <-> State ---- */
+  function syncRetakeSubRow() {
+    const mode = $("selTier2Mode")?.value || "balanced";
+    if ($("retakeSubRow")) {
+      $("retakeSubRow").hidden = mode === "new_only";
+    }
+  }
+
   function applyFilterToControls(flt) {
     if (!flt) return;
     $("selFocus").value = flt.focus_track || "data";
@@ -204,7 +211,14 @@
     $("inpMaxD1Edits").value = flt.max_d1_edits ?? 2;
     $("inpMinGap").value = flt.min_gap_periods ?? 2;
 
-    $("chkAllowRetake").checked = Boolean(flt.allow_retake);
+    const effTier2 = !flt.allow_retake && (!flt.tier2_mode || flt.tier2_mode === "balanced")
+      ? "new_only"
+      : flt.tier2_mode || "balanced";
+    $("selTier2Mode").value = effTier2;
+    $("selRetakeMinGrade").value = flt.retake_min_grade || "C+";
+    $("selMaxRetakes").value = flt.max_retakes != null ? String(flt.max_retakes) : "";
+    syncRetakeSubRow();
+
     $("chkExcludeProjects").checked = Boolean(flt.exclude_projects);
     $("chkKeepD1").checked = !flt.allow_d1_edits || flt.max_d1_edits === 0;
     $("chkForbidSwitch").checked = Boolean(flt.forbid_same_day_switch);
@@ -222,7 +236,10 @@
   function readFilterFromControls() {
     const prefVal = ($("selPrefix")?.value || "").trim().toUpperCase();
     const keepD1 = $("chkKeepD1").checked;
-    const allowRetake = $("chkAllowRetake").checked;
+    const tier2Mode = $("selTier2Mode")?.value || "balanced";
+    const retakeMinGrade = $("selRetakeMinGrade")?.value || "C+";
+    const maxRetakesRaw = $("selMaxRetakes")?.value ?? "";
+    const maxRetakes = maxRetakesRaw === "" ? null : Number(maxRetakesRaw);
     const strictRules = $("chkStrictRules").checked;
     const minTc = Number($("inpMinTc").value);
     const maxTc = Number($("inpMaxTc").value);
@@ -238,8 +255,11 @@
       max_d1_edits: keepD1 ? 0 : Math.max(1, Number($("inpMaxD1Edits").value) || 2),
       min_gap_periods: Number($("inpMinGap").value) || 2,
       exclude_projects: $("chkExcludeProjects").checked,
-      allow_retake: allowRetake,
-      prefer_retake_over_hard_specialty: allowRetake,
+      tier2_mode: tier2Mode,
+      retake_min_grade: retakeMinGrade,
+      max_retakes: maxRetakes,
+      allow_retake: tier2Mode !== "new_only",
+      prefer_retake_over_hard_specialty: tier2Mode === "prefer_retake",
       exclude_full: $("chkExcludeFull").checked,
       assume_current_term_passed: $("chkAssumePassed").checked,
       enforce_tctl_gate: strictRules,
@@ -386,6 +406,7 @@
     }
 
     renderRecoveryBanner(res);
+    renderRubricPopover(res);
     renderCreditChips();
     renderPlansRail();
     renderCoursePickerRail();
@@ -407,6 +428,33 @@
     $("viewExcluded").hidden = state.stageView !== "excluded";
 
     syncUrlHash();
+  }
+
+  function renderRubricPopover(res) {
+    const criteria = res.workload_rubric || [];
+    const scale = res.workload_scale || [];
+    $("rubricCriteriaList").innerHTML = criteria
+      .map(
+        (item) => `
+          <div class="rubric-item">
+            <div class="rubric-item-head">
+              <span>${escapeHtml(item.criterion)}</span>
+              <span class="pill pill-neutral mono">${escapeHtml(item.range)}</span>
+            </div>
+            <div class="muted">${escapeHtml(item.detail)}</div>
+          </div>`
+      )
+      .join("");
+    $("rubricScaleList").innerHTML = scale
+      .map(
+        (sc) => `
+          <div class="scale-box">
+            <strong class="mono">${escapeHtml(sc.level)}</strong>
+            <div>${escapeHtml(sc.label)}</div>
+            <div class="muted mono">${escapeHtml(sc.score)}</div>
+          </div>`
+      )
+      .join("");
   }
 
   function renderRecoveryBanner(res) {
@@ -518,7 +566,8 @@
 
     const qC = foldVi(state.candidateQuery);
     const cands = (res.candidates || []).filter((c) => {
-      if (state.candidateRoleFilter === "focus" && c.focus_score < 2) return false;
+      if (state.candidateRoleFilter === "tier1" && c.tier !== 1) return false;
+      if (state.candidateRoleFilter === "elective" && (c.tier !== 2 || c.is_retake)) return false;
       if (state.candidateRoleFilter === "retake" && !c.is_retake) return false;
       if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) return false;
       if (!qC) return true;
@@ -534,19 +583,21 @@
     listEl.innerHTML = cands
       .map((c) => {
         const isPinned = state.pinnedCodes.has(c.code);
-        const roleTag = c.is_retake
-          ? `<span class="pill pill-blue">Cải thiện</span>`
-          : c.focus_score >= 2
-          ? `<span class="pill pill-emerald">Nên học</span>`
-          : "";
+        const tierBadge =
+          c.tier === 1
+            ? `<span class="pill pill-amber">Bắt buộc</span>`
+            : c.is_retake
+            ? `<span class="pill pill-blue">Cải thiện</span>`
+            : `<span class="pill pill-emerald">Tự chọn</span>`;
+        const factorsTip = (c.workload_factors || []).join(" · ");
         return `
-          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(c.reason)}">
+          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}`)}">
             <div class="pick-top">
               <div>
                 <div class="pick-name">${escapeHtml(c.name)}</div>
-                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC · ${friendlyWorkload(c.workload)}</div>
+                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC · ${c.workload}/5 ${friendlyWorkload(c.workload)}</div>
               </div>
-              ${roleTag}
+              ${tierBadge}
             </div>
             <div class="pick-actions">
               <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">
@@ -816,12 +867,25 @@
     const clock2 = PERIOD_TIMES[slot.end]?.[1] || "";
     const dayStr = slot.day === 8 ? "Chủ nhật" : `Thứ ${slot.day}`;
 
-    $("cpRoleBadge").textContent = ROLE_NAMES[slot.role] || slot.role;
+    const clusters = state.result?.clusters || [];
+    const curPlan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
+    const courseMeta =
+      curPlan?.added_courses?.find((c) => c.code === slot.code) ||
+      state.result?.candidates?.find((c) => c.code === slot.code);
+
+    $("cpRoleBadge").textContent = courseMeta?.tier_label || ROLE_NAMES[slot.role] || slot.role;
     $("cpTitle").textContent = slot.name;
     $("cpSub").textContent = `${slot.code} · Nhóm ${slot.group} · ${slot.credits} TC`;
+    const factorsHtml =
+      courseMeta && courseMeta.workload_factors?.length
+        ? `<div><strong>Độ nặng:</strong> ${courseMeta.workload}/5 (${escapeHtml(courseMeta.workload_label)} · ${courseMeta.workload_score}đ)<div class="cp-factors">${courseMeta.workload_factors
+            .map((f) => `<span class="pill pill-neutral mono">${escapeHtml(f)}</span>`)
+            .join("")}</div></div>`
+        : "";
     $("cpMeta").innerHTML = `
       <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
       <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
+      ${factorsHtml}
       ${slot.weeks ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>` : ""}
     `;
 
@@ -1024,8 +1088,11 @@
       max_d1_edits: 2,
       min_gap_periods: 2,
       exclude_projects: true,
+      tier2_mode: "balanced",
+      retake_min_grade: "C+",
+      max_retakes: null,
       allow_retake: true,
-      prefer_retake_over_hard_specialty: true,
+      prefer_retake_over_hard_specialty: false,
       allow_d1_edits: true,
       exclude_full: true,
       assume_current_term_passed: true,
@@ -1048,6 +1115,10 @@
     if (!$("alertsPopover").hidden && !e.target.closest("#alertsAnchor")) {
       $("alertsPopover").hidden = true;
       $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+    }
+    if (!$("rubricPopover").hidden && !e.target.closest("#rubricAnchor")) {
+      $("rubricPopover").hidden = true;
+      $("btnRubric").setAttribute("aria-expanded", "false");
     }
     if (!$("coursePopover").hidden && !e.target.closest("#coursePopover") && !e.target.closest("[data-slot]")) {
       closeCoursePopover();
@@ -1086,6 +1157,10 @@
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
         $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+      }
+      if (!$("rubricPopover").hidden) {
+        $("rubricPopover").hidden = true;
+        $("btnRubric").setAttribute("aria-expanded", "false");
       }
       return;
     }
@@ -1133,6 +1208,16 @@
   $("btnCloseAlerts").addEventListener("click", () => {
     $("alertsPopover").hidden = true;
     $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+  });
+
+  $("btnRubric").addEventListener("click", () => {
+    const open = $("rubricPopover").hidden;
+    $("rubricPopover").hidden = !open;
+    $("btnRubric").setAttribute("aria-expanded", String(open));
+  });
+  $("btnCloseRubric").addEventListener("click", () => {
+    $("rubricPopover").hidden = true;
+    $("btnRubric").setAttribute("aria-expanded", "false");
   });
 
   $("btnOpenSettings").addEventListener("click", (e) => {
@@ -1235,6 +1320,9 @@
   $("advancedForm").addEventListener("change", (e) => {
     if (e.target.id === "chkKeepD1") {
       $("inpMaxD1Edits").value = e.target.checked ? 0 : 2;
+    }
+    if (e.target.id === "selTier2Mode") {
+      syncRetakeSubRow();
     }
     scheduleAutoSolve(0);
   });
