@@ -1530,6 +1530,27 @@ select {
   cursor: pointer;
 }
 
+.data-table tr.is-step-next td {
+  background: var(--blue-soft);
+}
+
+.step-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+.btn-xs {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+
 tr.is-step-done td {
   background: #f0fdf4;
   opacity: 0.72;

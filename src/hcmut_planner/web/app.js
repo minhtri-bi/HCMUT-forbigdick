@@ -784,6 +784,8 @@
     $("timetableGrid").innerHTML = rowsHtml;
   }
 
+  const MYBK_DKMH_URL = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action";
+
   function renderD2StepsChecklist(plan) {
     const checksMap = readStepChecks(plan);
     const actionable = plan.steps.filter((s) => String(s.step).startsWith("Bước"));
@@ -798,14 +800,28 @@
         $("btnResetChecks").hidden = true;
       }
     };
+    const updateNextHighlight = (curMap) => {
+      const firstKey = actionable
+        .map((s, i) => `${s.code}__${i}`)
+        .find((k) => !curMap[k]);
+      $("stepsTableBody")
+        .querySelectorAll("tr[data-row-step-key]")
+        .forEach((tr) => {
+          tr.classList.toggle("is-step-next", Boolean(firstKey && tr.dataset.rowStepKey === firstKey));
+        });
+    };
     updateBadge(checksMap);
 
     let actionIndex = 0;
+    const firstPendingKey = actionable
+      .map((s, i) => `${s.code}__${i}`)
+      .find((k) => !checksMap[k]);
     $("stepsTableBody").innerHTML = plan.steps
       .map((st) => {
         const isActionable = String(st.step).startsWith("Bước");
         const stepKey = isActionable ? `${st.code}__${actionIndex++}` : null;
         const isDone = Boolean(stepKey && checksMap[stepKey]);
+        const isNext = Boolean(stepKey && firstPendingKey && stepKey === firstPendingKey);
         const badgeCls =
           st.action === "ĐỔI NHÓM Đ1"
             ? "pill-amber"
@@ -814,8 +830,18 @@
             : "pill-neutral";
         const transition =
           st.action === "ĐỔI NHÓM Đ1" ? `${st.from_group} → ${st.to_group}` : st.to_group;
+        const needsManualCare = st.action === "ĐỔI NHÓM Đ1" || st.tight;
+        const quickCell = isActionable
+          ? `<div class="step-quick-actions">
+               <button type="button" class="btn btn-secondary btn-xs" data-copy-code="${escapeHtml(st.code)}" title="Copy mã môn để dán vào ô tìm kiếm trên MyBK ĐKMH">Copy mã</button>
+               <a href="${MYBK_DKMH_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" title="Mở trang ĐKMH MyBK trong tab mới">${needsManualCare ? "Tự bấm ĐKMH ↗" : "Mở ĐKMH ↗"}</a>
+             </div>`
+          : `<span class="muted">—</span>`;
+        const rowCls = [isDone ? "is-step-done" : "", isNext ? "is-step-next" : ""]
+          .filter(Boolean)
+          .join(" ");
         return `
-          <tr class="${isDone ? "is-step-done" : ""}">
+          <tr class="${rowCls}"${stepKey ? ` data-row-step-key="${escapeHtml(stepKey)}"` : ""}>
             <td class="col-check">
               ${
                 stepKey
@@ -831,6 +857,7 @@
             <td class="mono">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
             <td class="mono">${escapeHtml(st.schedule)}</td>
             <td>${escapeHtml(st.note)}</td>
+            <td>${quickCell}</td>
           </tr>`;
       })
       .join("");
@@ -843,6 +870,22 @@
       writeStepChecks(plan, cur);
       cb.closest("tr")?.classList.toggle("is-step-done", cb.checked);
       updateBadge(cur);
+      updateNextHighlight(cur);
+    };
+
+    $("stepsTableBody").onclick = (e) => {
+      const btn = e.target.closest("[data-copy-code]");
+      if (!btn) return;
+      const code = btn.dataset.copyCode;
+      if (!code) return;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(code)
+          .then(() => showToast(`Đã copy mã ${code} — dán vào ô tìm kiếm trên MyBK ĐKMH`))
+          .catch(() => showToast(`Mã môn: ${code}`));
+      } else {
+        showToast(`Mã môn: ${code}`);
+      }
     };
 
     $("btnResetChecks").onclick = () => {
