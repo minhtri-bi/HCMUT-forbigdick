@@ -28,6 +28,34 @@
     light: "Môn nhẹ",
   };
 
+  const QUICK_PRESETS = {
+    light: {
+      max_workload: 2,
+      tier2_mode: "balanced",
+      min_credits: 14,
+      max_credits: 16,
+      forbid_same_day_switch: true,
+      label: "Nhẹ nhàng (≤ mức 2 · 14–16 TC)",
+    },
+    balanced: {
+      max_workload: 3,
+      tier2_mode: "balanced",
+      min_credits: 14,
+      max_credits: 18,
+      forbid_same_day_switch: false,
+      label: "Cân bằng (≤ mức 3 · 14–18 TC)",
+    },
+    gpa: {
+      max_workload: 3,
+      tier2_mode: "prefer_retake",
+      retake_min_grade: "C+",
+      min_credits: 14,
+      max_credits: 18,
+      forbid_same_day_switch: false,
+      label: "Kéo GPA (ưu tiên cải thiện ≤ C+)",
+    },
+  };
+
   const state = {
     hasWorkspace: false,
     hasCache: false,
@@ -98,6 +126,9 @@
   function showToast(message, type = "info") {
     const region = $("toastRegion");
     if (!region) return;
+    if (type !== "error") {
+      region.querySelectorAll(".toast:not(.is-error)").forEach((el) => el.remove());
+    }
     const toast = document.createElement("div");
     toast.className = `toast ${type === "error" ? "is-error" : ""}`;
     toast.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="toast-close" aria-label="Đóng">×</button>`;
@@ -106,7 +137,7 @@
     if (type !== "error") {
       setTimeout(() => {
         if (toast.isConnected) toast.remove();
-      }, 3000);
+      }, 2200);
     }
   }
 
@@ -208,6 +239,31 @@
     }
   }
 
+  function syncPresetChips(flt) {
+    if (!flt) return;
+    const maxW = Number(flt.max_workload ?? 3);
+    const forbidSwitch = Boolean(flt.forbid_same_day_switch);
+    const effTier2 =
+      !flt.allow_retake && (!flt.tier2_mode || flt.tier2_mode === "balanced")
+        ? "new_only"
+        : flt.tier2_mode || "balanced";
+
+    let activePreset = null;
+    if (maxW <= 2 && forbidSwitch) {
+      activePreset = "light";
+    } else if (effTier2 === "prefer_retake" || effTier2 === "retake_only") {
+      activePreset = "gpa";
+    } else if (maxW === 3 && effTier2 === "balanced" && !forbidSwitch) {
+      activePreset = "balanced";
+    }
+
+    document.querySelectorAll("#quickPresets [data-preset]").forEach((btn) => {
+      const on = btn.dataset.preset === activePreset;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
   function applyFilterToControls(flt) {
     if (!flt) return;
     $("selFocus").value = flt.focus_track || "data";
@@ -242,6 +298,7 @@
     state.pinnedCodes = new Set(flt.pinned_codes || []);
     state.excludedCodes = new Set(flt.excluded_codes || []);
     renderPinChips();
+    syncPresetChips(flt);
   }
 
   function readFilterFromControls() {
@@ -499,9 +556,16 @@
         ? "100% chỉ đọc trong phiên RAM riêng. Không lưu mật khẩu hay dữ liệu ra đĩa."
         : "100% chỉ đọc trên máy bạn. Không lưu mật khẩu ra đĩa.";
     }
+    if ($("sessionLiveDot")) {
+      $("sessionLiveDot").hidden = !(Boolean(state.hasMybkSession) && !demoMode);
+    }
     if ($("btnOpenLogin")) {
       const spanTxt = $("btnOpenLogin").querySelector(".btn-login-text");
       if (spanTxt) spanTxt.textContent = demoMode ? "Nguồn dữ liệu" : "Quét MyBK";
+      $("btnOpenLogin").title =
+        state.hasMybkSession && !demoMode
+          ? "Đang giữ phiên MyBK trong RAM — bấm để quét lại 1 chạm"
+          : "";
     }
 
     // Embedded Direct MyBK Sign-In Card on Landing Screen
@@ -1929,8 +1993,35 @@
   $("btnLandingUploadJson")?.addEventListener("click", () => $("inpJsonUpload")?.click());
 
   // Filter Bar & Drawer Auto-Solve
+  $("quickPresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-preset]");
+    if (!btn) return;
+    const preset = QUICK_PRESETS[btn.dataset.preset];
+    if (!preset) return;
+    const cur = readFilterFromControls();
+    const nextFlt = {
+      ...cur,
+      max_workload: preset.max_workload,
+      tier2_mode: preset.tier2_mode,
+      min_credits: preset.min_credits,
+      max_credits: preset.max_credits,
+      forbid_same_day_switch: preset.forbid_same_day_switch,
+      allow_retake: preset.tier2_mode !== "new_only",
+      prefer_retake_over_hard_specialty: preset.tier2_mode === "prefer_retake",
+    };
+    if (preset.retake_min_grade) {
+      nextFlt.retake_min_grade = preset.retake_min_grade;
+    }
+    applyFilterToControls(nextFlt);
+    scheduleAutoSolve(0);
+    showToast("Đã chọn chế độ: " + preset.label);
+  });
+
   $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
-  $("selMaxWorkload").addEventListener("change", () => scheduleAutoSolve(0));
+  $("selMaxWorkload").addEventListener("change", () => {
+    syncPresetChips(readFilterFromControls());
+    scheduleAutoSolve(0);
+  });
   $("selPrefix").addEventListener("change", () => scheduleAutoSolve(0));
   $("inpMinTc").addEventListener("input", () => scheduleAutoSolve(300));
   $("inpMaxTc").addEventListener("input", () => scheduleAutoSolve(300));
@@ -1942,6 +2033,7 @@
     if (e.target.id === "selTier2Mode") {
       syncRetakeSubRow();
     }
+    syncPresetChips(readFilterFromControls());
     scheduleAutoSolve(0);
   });
   $("inpMaxD1Edits").addEventListener("input", () => {
