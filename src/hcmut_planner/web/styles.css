@@ -1351,7 +1351,36 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+}
+
+.slot-code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slot-meta-right {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.week-tag {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.week-tag.is-late {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.12);
+  font-weight: 700;
+  opacity: 1;
 }
 
 .cs2-tag {

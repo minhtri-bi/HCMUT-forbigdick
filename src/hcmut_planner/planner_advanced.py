@@ -1038,6 +1038,10 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 else:
                     role = "light"
                 for sl in sec.slots:
+                    parsed_weeks = sl.weeks or (
+                        parse_week_mask(sl.weeks_raw) if sl.weeks_raw else ()
+                    )
+                    start_week = min(parsed_weeks) if parsed_weeks else None
                     item = {
                         "code": course.code,
                         "name": course.name,
@@ -1049,6 +1053,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "room": sl.room,
                         "campus": sl.campus,
                         "weeks": sl.weeks_raw,
+                        "start_week": start_week,
+                        "week_list": list(parsed_weeks),
                         "role": role,
                     }
                     day_items[sl.day].append(item)

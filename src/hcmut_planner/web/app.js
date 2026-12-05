@@ -694,6 +694,18 @@
       return t1 && t2 ? `${t1}–${t2}` : "";
     };
 
+    const renderSlotFooter = (it) => {
+      const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
+      const startWeek = Number(it.start_week);
+      let weekBadge = "";
+      if (Number.isInteger(startWeek) && startWeek > 0) {
+        const weekList = Array.isArray(it.week_list) && it.week_list.length ? ` (${it.week_list.join(", ")})` : "";
+        const weekTitle = `Bắt đầu học từ Tuần ${startWeek}${weekList}`;
+        weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">Tuần ${startWeek}</span>`;
+      }
+      return `<div class="slot-sub mono"><span class="slot-code">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span><span class="slot-meta-right">${cs2Badge}${weekBadge}</span></div>`;
+    };
+
     const headerCells = days.map((d) => `<th>${d === 8 ? "Chủ nhật" : `Thứ ${d}`}</th>`).join("");
     let rowsHtml = `<thead><tr><th class="col-period">Tiết</th>${headerCells}</tr></thead><tbody>`;
 
@@ -724,7 +736,6 @@
             for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
             const pLabel = s === e ? `T${s}` : `T${s}–${e}`;
             const payloadAttr = escapeHtml(JSON.stringify(it));
-            const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
             rowsHtml += `
               <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
                 <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(it.name)} (${formatClock(s, e)})">
@@ -733,7 +744,7 @@
                     <span>${escapeHtml(it.room || it.campus)}</span>
                   </div>
                   <div class="slot-title">${escapeHtml(it.name)}</div>
-                  <div class="slot-sub mono"><span>${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span>${cs2Badge}</div>
+                  ${renderSlotFooter(it)}
                 </button>
               </td>`;
             continue;
@@ -750,7 +761,7 @@
                   <span>${escapeHtml(it.room || it.campus)}</span>
                 </div>
                 <div class="slot-title">${escapeHtml(it.name)}</div>
-                <div class="slot-sub mono"><span>${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span></div>
+                ${renderSlotFooter(it)}
               </button>`;
           })
           .join("");
@@ -882,11 +893,22 @@
             .map((f) => `<span class="pill pill-neutral mono">${escapeHtml(f)}</span>`)
             .join("")}</div></div>`
         : "";
+    const startWeek = Number(slot.start_week);
+    const weeksHtml =
+      Number.isInteger(startWeek) && startWeek > 0
+        ? `<div><strong>Tuần học:</strong> Bắt đầu Tuần ${startWeek}${
+            Array.isArray(slot.week_list) && slot.week_list.length
+              ? ` <span class="muted">(${slot.week_list.join(", ")})</span>`
+              : ""
+          }</div>`
+        : slot.weeks
+          ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>`
+          : "";
     $("cpMeta").innerHTML = `
       <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
       <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
       ${factorsHtml}
-      ${slot.weeks ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>` : ""}
+      ${weeksHtml}
     `;
 
     const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";

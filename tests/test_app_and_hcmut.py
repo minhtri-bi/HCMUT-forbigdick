@@ -1033,3 +1033,43 @@ def test_zero_credit_courses_never_evaluated_as_retake():
     assert "MT1005" in {c.course.code for c in aud.candidates}
     assert "LA1053" not in {c.course.code for c in aud.candidates}
     assert "not eligible for grade improvement" in aud.excluded["LA1053"]
+
+
+def test_timetable_slots_expose_parsed_start_week():
+    ws_base = _sample_hk262_workspace()
+    # Attach real MyBK week masks to CO2017 (LT week 1, Lab week 11)
+    updated_secs = []
+    for sec in ws_base.sections:
+        if sec.code == "CO2017" and sec.group == "A01_A01":
+            sl0, sl1 = sec.slots[0], sec.slots[1]
+            updated_secs.append(
+                sec.model_copy(
+                    update={
+                        "slots": (
+                            sl0.model_copy(
+                                update={"weeks_raw": "----------1-3-5-7-------------", "weeks": ()}
+                            ),
+                            sl1.model_copy(
+                                update={"weeks_raw": "123--6789-12345678------------", "weeks": ()}
+                            ),
+                        )
+                    }
+                )
+            )
+        else:
+            updated_secs.append(sec)
+    ws = ws_base.model_copy(update={"sections": tuple(updated_secs)})
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(min_credits=14, max_credits=18, allowed_prefixes=("A",), max_workload=3),
+    )
+    all_items = [
+        it
+        for day_list in res["clusters"][0]["day_schedule"].values()
+        for it in day_list
+        if it["code"] == "CO2017"
+    ]
+    start_weeks = sorted(it["start_week"] for it in all_items)
+    assert start_weeks == [1, 11]
+    lab_item = next(it for it in all_items if it["start_week"] == 11)
+    assert lab_item["week_list"] == [11, 13, 15, 17]
