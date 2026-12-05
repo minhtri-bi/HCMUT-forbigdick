@@ -2,9 +2,20 @@
 
 An offline schedule recommender, not a registration client. A plan is conditional on its input term, effective grades, offered sections and last-known seat counts. It does not reserve a seat.
 
-## Start
+## Start (1-command quickstart after `git clone`)
 
-Use Python 3.12+ and `uv`. Run in this checkout:
+```bash
+git clone https://github.com/minhtri-bi/HCMUT-forbigdick.git
+cd HCMUT-forbigdick
+```
+
+- **Windows (CMD)**: `lemmecum` *(PowerShell: `.\lemmecum`, or double-click `lemmecum.cmd` / `Chay-Lich-Bach-Khoa.bat`)*
+- **macOS / Linux / Git Bash**: `./lemmecum`
+- **With `uv` directly**: `uv run --locked lemmecum`
+
+The launcher checks for `uv` (offering the official installer if missing), syncs the locked Python 3.12 environment automatically, and opens the 100% read-only local planner on `http://127.0.0.1:8765`.
+
+Other CLI commands:
 
 ```powershell
 uv sync --locked

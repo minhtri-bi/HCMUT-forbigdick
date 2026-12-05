@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+UV_BIN=""
+if command -v uv >/dev/null 2>&1; then
+  UV_BIN="$(command -v uv)"
+elif [ -x "$HOME/.local/bin/uv" ]; then
+  UV_BIN="$HOME/.local/bin/uv"
+elif [ -x "$HOME/.cargo/bin/uv" ]; then
+  UV_BIN="$HOME/.cargo/bin/uv"
+fi
+
+if [ -z "$UV_BIN" ]; then
+  echo '[!] Chua tim thay cong cu "uv".'
+  read -r -p "Cai uv ngay bang installer chinh thuc cua Astral? [y/N]: " ans
+  case "$ans" in
+    [yY]|[yY][eE][sS])
+      curl -LsSf https://astral.sh/uv/install.sh | sh
+      export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+      UV_BIN="$(command -v uv || true)"
+      ;;
+    *)
+      echo '    Cai uv 1 lan bang: curl -LsSf https://astral.sh/uv/install.sh | sh'
+      exit 1
+      ;;
+  esac
+fi
+
+if [ -z "$UV_BIN" ]; then
+  echo "[!] Khong tim thay uv sau khi cai. Hay mo lai terminal roi chay lai: ./lemmecum"
+  exit 1
+fi
+
+is_help=0
+for arg in "$@"; do
+  if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
+    is_help=1
+  fi
+done
+
+OS_NAME="$(uname -s 2>/dev/null || echo Unknown)"
+if [ "$is_help" -eq 0 ] && [ "$OS_NAME" = "Darwin" -o "$OS_NAME" = "Linux" ]; then
+  PW_CACHE="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+  MAC_CACHE="$HOME/Library/Caches/ms-playwright"
+  if ! ls "$PW_CACHE"/chromium* >/dev/null 2>&1 && ! ls "$MAC_CACHE"/chromium* >/dev/null 2>&1; then
+    echo "Dang tai Chrome Headless Shell cho lan chay dau tien..."
+    "$UV_BIN" run --locked playwright install --only-shell chromium
+  fi
+fi
+
+echo "Dang khoi dong Lich Bach Khoa (100% Chi doc tren 127.0.0.1)..."
+exec "$UV_BIN" run --locked hcmut-plan web "$@"

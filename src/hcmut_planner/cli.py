@@ -283,5 +283,10 @@ def web(
         )
 
 
+def quick_web() -> None:
+    """One-command shortcut (`lemmecum`) that launches the local web UI directly."""
+    typer.run(web)
+
+
 if __name__ == "__main__":
     app()
