@@ -50,7 +50,7 @@
     gpa: {
       max_workload: 3,
       tier2_mode: "prefer_retake",
-      rank_mode: "balanced",
+      rank_mode: "gpa_boost",
       retake_min_grade: "C+",
       min_credits: 14,
       max_credits: 18,
@@ -247,17 +247,21 @@
     if (!flt) return;
     const maxW = Number(flt.max_workload ?? 3);
     const forbidSwitch = Boolean(flt.forbid_same_day_switch);
+    const rankMode = flt.rank_mode || "balanced";
     const effTier2 =
       !flt.allow_retake && (!flt.tier2_mode || flt.tier2_mode === "balanced")
         ? "new_only"
         : flt.tier2_mode || "balanced";
 
     let activePreset = null;
-    if (maxW <= 2 && forbidSwitch) {
-      activePreset = "light";
-    } else if (effTier2 === "prefer_retake" || effTier2 === "retake_only") {
+    if (
+      rankMode === "gpa_boost" ||
+      ((effTier2 === "prefer_retake" || effTier2 === "retake_only") && rankMode === "balanced")
+    ) {
       activePreset = "gpa";
-    } else if (maxW === 3 && effTier2 === "balanced" && !forbidSwitch) {
+    } else if (maxW <= 2 && forbidSwitch && (rankMode === "light_load" || rankMode === "balanced")) {
+      activePreset = "light";
+    } else if (maxW === 3 && effTier2 === "balanced" && !forbidSwitch && rankMode === "balanced") {
       activePreset = "balanced";
     }
 
@@ -631,6 +635,7 @@
   function renderRubricPopover(res) {
     const criteria = res.workload_rubric || [];
     const scale = res.workload_scale || [];
+    const ranking = res.plan_ranking_rubric || [];
     $("rubricCriteriaList").innerHTML = criteria
       .map(
         (item) => `
@@ -653,6 +658,26 @@
           </div>`
       )
       .join("");
+    if ($("rubricRankingList")) {
+      $("rubricRankingList").innerHTML = ranking.length
+        ? ranking
+            .map((item) => {
+              const maxVal = Number(item.max_score ?? 0);
+              const maxStr = Number.isInteger(maxVal)
+                ? String(maxVal)
+                : maxVal.toFixed(1).replace(/\.0$/, "");
+              return `
+                <div class="rubric-item">
+                  <div class="rubric-item-head">
+                    <span>${escapeHtml(item.label || item.key || "")}</span>
+                    <span class="pill pill-blue mono">${escapeHtml(maxStr)}đ</span>
+                  </div>
+                  ${item.detail ? `<div class="muted">${escapeHtml(item.detail)}</div>` : ""}
+                </div>`;
+            })
+            .join("")
+        : `<div class="empty-state">Chưa có dữ liệu rubric xếp lịch cho phương án này.</div>`;
+    }
   }
 
   function renderRecoveryBanner(res) {
@@ -745,16 +770,22 @@
           scorePillHtml = `<span class="plan-score-pill ${scCls} mono" title="${escapeHtml(scTip)}">${Math.round(sc)}đ</span>`;
         }
 
+        const termLoad = cl.term_avg_workload ?? cl.avg_workload;
         const avgLoadHtml =
-          cl.avg_workload != null
-            ? `<span class="plan-load-chip mono">Độ nặng ${escapeHtml(cl.avg_workload)}/5</span>`
+          termLoad != null
+            ? `<span class="plan-load-chip mono" title="Độ nặng trung bình toàn học kỳ (gồm Đợt 1 &amp; Đợt 2)">Tải kỳ ${escapeHtml(termLoad)}/5</span>`
+            : "";
+        const freeDays = Number(cl.free_weekdays);
+        const freeChipHtml =
+          Number.isFinite(freeDays) && freeDays >= 1
+            ? `<span class="plan-free-chip mono" title="Ngày trống trong tuần (Thứ 2–6) để làm BTL / tự học / đi làm">Trống ${freeDays} ngày</span>`
             : "";
         const tightNote = cl.tight_warnings?.length
           ? `<span class="plan-tight-note">⚠ Sát chỗ (${cl.tight_warnings.length} lớp)</span>`
           : "";
         const footHtml =
-          avgLoadHtml || tightNote
-            ? `<div class="plan-card-foot">${avgLoadHtml}${tightNote}</div>`
+          avgLoadHtml || freeChipHtml || tightNote
+            ? `<div class="plan-card-foot">${avgLoadHtml}${freeChipHtml}${tightNote}</div>`
             : "";
 
         return `
@@ -811,12 +842,15 @@
           : `<span class="pill pill-emerald">Tự chọn</span>`;
         const factorsTip = (c.workload_factors || []).join(" · ");
         const catMeta = c.catalog ? ` · ${escapeHtml(c.catalog)}` : "";
+        const unlocksList = Array.isArray(c.unlocks_codes) ? c.unlocks_codes : [];
+        const unlocksMeta = unlocksList.length ? ` · Mở ${unlocksList.length} môn sau` : "";
+        const unlocksTip = unlocksList.length ? ` | Mở khóa kỳ sau: ${unlocksList.join(", ")}` : "";
         return `
-          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.catalog_full ? `[${c.catalog_full}] ` : ""}${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}`)}">
+          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.catalog_full ? `[${c.catalog_full}] ` : ""}${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}${unlocksTip}`)}">
             <div class="pick-top">
               <div>
                 <div class="pick-name">${escapeHtml(c.name)}</div>
-                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC${catMeta} · ${c.workload}/5 ${friendlyWorkload(c.workload)}</div>
+                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC${catMeta} · ${c.workload}/5 ${friendlyWorkload(c.workload)}${unlocksMeta}</div>
               </div>
               ${tierBadge}
             </div>
@@ -856,7 +890,7 @@
     $("stageTcBadge").textContent = `${plan.total_credits} TC`;
     $("stageIdleChip").textContent = `Chờ ${plan.idle_periods} tiết${plan.campus_switches ? ` · Chuyển CS ${plan.campus_switches}` : ""}`;
 
-    // Plan Ranking Rubric Score Pill + 6-Criteria Breakdown Popover
+    // Plan Ranking Rubric Score Pill + 8-Criteria Breakdown Popover
     const scoreAnchor = $("scoreAnchor");
     const btnPlanScore = $("btnPlanScore");
     if (scoreAnchor && btnPlanScore) {
@@ -869,7 +903,7 @@
         btnPlanScore.classList.remove("pill-emerald", "pill-blue", "pill-amber");
         btnPlanScore.classList.add(sc >= 85 ? "pill-emerald" : sc >= 74 ? "pill-blue" : "pill-amber");
         if ($("scorePopSub")) {
-          $("scorePopSub").textContent = `Phương án #${plan.rank} · ${plan.rubric_summary || "Thang 100 điểm theo 6 tiêu chí"}`;
+          $("scorePopSub").textContent = `Phương án #${plan.rank} · ${plan.rubric_summary || "Thang 100 điểm theo 8 tiêu chí thực tế"}`;
         }
         const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
         if ($("scoreBreakdownList")) {
@@ -1480,8 +1514,18 @@
       slot.catalog_full || slot.catalog
         ? `<div><strong>Khối kiến thức:</strong> ${escapeHtml(slot.catalog_full || slot.catalog)}</div>`
         : "";
+    const unlocks =
+      Array.isArray(slot.unlocks_codes) && slot.unlocks_codes.length
+        ? slot.unlocks_codes
+        : Array.isArray(courseMeta?.unlocks_codes) && courseMeta.unlocks_codes.length
+          ? courseMeta.unlocks_codes
+          : [];
+    const unlocksLine = unlocks.length
+      ? `<div class="cp-unlocks"><strong>Mở khóa kỳ sau:</strong> <span class="mono">${escapeHtml(unlocks.join(", "))}</span></div>`
+      : "";
     $("cpMeta").innerHTML = `
       ${catLine}
+      ${unlocksLine}
       <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
       <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
       ${factorsHtml}
@@ -1911,6 +1955,18 @@
     $("rubricPopover").hidden = true;
     $("btnRubric").setAttribute("aria-expanded", "false");
   });
+  $("rubricPopover")?.addEventListener("click", (e) => {
+    const tabBtn = e.target.closest("[data-rubric-tab]");
+    if (!tabBtn) return;
+    const activeTab = tabBtn.dataset.rubricTab;
+    $("rubricPopover").querySelectorAll("[data-rubric-tab]").forEach((btn) => {
+      const on = btn.dataset.rubricTab === activeTab;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    if ($("rubricWorkloadPane")) $("rubricWorkloadPane").hidden = activeTab !== "workload";
+    if ($("rubricRankingPane")) $("rubricRankingPane").hidden = activeTab !== "ranking";
+  });
 
   $("btnOpenSettings").addEventListener("click", (e) => {
     openModal($("settingsDrawer"), e.currentTarget, $("btnCloseSettings"));
@@ -2142,7 +2198,10 @@
   });
 
   $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
-  $("selRankMode")?.addEventListener("change", () => scheduleAutoSolve(0));
+  $("selRankMode")?.addEventListener("change", () => {
+    syncPresetChips(readFilterFromControls());
+    scheduleAutoSolve(0);
+  });
   $("selMaxWorkload").addEventListener("change", () => {
     syncPresetChips(readFilterFromControls());
     scheduleAutoSolve(0);

@@ -338,15 +338,24 @@
               <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
                 <div class="pop-head">
                   <div>
-                    <h3 id="rubricPopTitle">Rubric chấm độ nặng (1 – 5)</h3>
-                    <span class="muted">Tổng điểm 5 tiêu chí (0–10đ) quy đổi sang 5 mức</span>
+                    <h3 id="rubricPopTitle">Hệ thống Rubric đánh giá</h3>
+                    <span class="muted">Minh bạch 5 tiêu chí độ nặng &amp; 8 tiêu chí xếp lịch (100đ)</span>
                   </div>
                   <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                   </button>
                 </div>
-                <div class="rubric-list" id="rubricCriteriaList"></div>
-                <div class="rubric-scale" id="rubricScaleList"></div>
+                <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
+                  <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true">Độ nặng môn (1–5)</button>
+                  <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false">Xếp lịch (8 tiêu chí)</button>
+                </div>
+                <div id="rubricWorkloadPane">
+                  <div class="rubric-list" id="rubricCriteriaList"></div>
+                  <div class="rubric-scale" id="rubricScaleList"></div>
+                </div>
+                <div id="rubricRankingPane" hidden>
+                  <div class="rubric-list" id="rubricRankingList"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -399,10 +408,12 @@
               <div class="rank-mode-row">
                 <label for="selRankMode" class="rank-mode-label">Xếp theo</label>
                 <select id="selRankMode" aria-label="Tiêu chí xếp hạng phương án">
-                  <option value="balanced">Hợp lý nhất (Rubric 100đ)</option>
-                  <option value="max_credits">Đủ tín chỉ tối đa (vd 18 TC)</option>
-                  <option value="keep_d1">Ít đổi Đợt 1 &amp; thoáng chỗ</option>
-                  <option value="light_load">Nhẹ nhàng &amp; lịch gọn</option>
+                  <option value="balanced">Hợp lý nhất (8 tiêu chí · 100đ)</option>
+                  <option value="max_credits">Đua tiến độ (Đủ TC &amp; Mở khóa)</option>
+                  <option value="keep_d1">An toàn ĐKMH (Giữ Đ1 &amp; Thoáng chỗ)</option>
+                  <option value="light_load">Nhẹ nhàng &amp; Lịch gọn</option>
+                  <option value="gpa_boost">Kéo GPA tối đa (Cải thiện hiệu quả)</option>
+                  <option value="free_days">Gom ngày học (Dư ngày trống BTL)</option>
                 </select>
               </div>
               <div class="credit-pills" id="creditFilterChips"></div>
@@ -447,7 +458,7 @@
                   <div class="pop-head">
                     <div>
                       <h3 id="scorePopTitle">Rubric xếp hạng phương án</h3>
-                      <span class="muted" id="scorePopSub">Thang 100 điểm theo 6 tiêu chí</span>
+                      <span class="muted" id="scorePopSub">Thang 100 điểm theo 8 tiêu chí thực tế</span>
                     </div>
                     <button type="button" class="icon-btn" id="btnCloseScore" aria-label="Đóng bảng điểm rubric">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>

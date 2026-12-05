@@ -15,7 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .hcmut_rules import (
     HCMUT_CLASS_PREFIXES,
+    PLAN_RANKING_LABELS,
     PLAN_RANKING_WEIGHTS,
+    POLITICAL_CHAIN,
     WORKLOAD_RUBRIC,
     WORKLOAD_SCALE,
     AcademicStanding,
@@ -76,6 +78,30 @@ _RETAKE_SCORE_CEILING: dict[str, float] = {
     "D+": 5.5,
     "D": 5.0,
 }
+_LETTER_GPA4: dict[str, float] = {
+    "A+": 4.0,
+    "A": 4.0,
+    "B+": 3.5,
+    "B": 3.0,
+    "C+": 2.5,
+    "C": 2.0,
+    "D+": 1.5,
+    "D": 1.0,
+    "F": 0.0,
+}
+
+
+def _grade_to_gpa4(grade: Grade | None) -> float:
+    """Convert an HCMUT Grade (letter or 10-point score) into 4.0-scale GPA."""
+    if grade is None:
+        return 0.0
+    if grade.letter:
+        lt = grade.letter.strip().upper()
+        if lt in _LETTER_GPA4:
+            return _LETTER_GPA4[lt]
+    if grade.score is not None:
+        return max(0.0, min(4.0, round(grade.score / 10.0 * 4.0, 2)))
+    return 0.0
 
 
 class _Base(BaseModel):
@@ -535,8 +561,9 @@ def score_plan_rubric(
     max_possible_credits: int,
     eligible_tier1_count: int = 0,
     eligible_credit_t1_count: int | None = None,
+    eligible_unlock_count: int | None = None,
 ) -> tuple[float, str, list[dict[str, Any]], str]:
-    """Score one cluster on the transparent 6-criterion 100-point Plan Ranking Rubric."""
+    """Score one cluster on the transparent 8-criterion 100-point Plan Ranking Rubric."""
     weights = PLAN_RANKING_WEIGHTS.get(flt.rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
     rubric_defs = {item["key"]: item for item in build_plan_ranking_rubric(flt.rank_mode)}
 
@@ -545,13 +572,24 @@ def score_plan_rubric(
     edits = int(cluster.get("d1_edits_count", 0))
     avg_w = float(cluster.get("avg_workload", 1.0))
     max_w = int(cluster.get("max_workload", 1))
+    term_avg_w = float(cluster.get("term_avg_workload", avg_w))
+    added_heavy_cnt = sum(1 for c in added if int(c.get("workload", 1)) >= 4)
+    heavy_btl_count = int(cluster.get("heavy_btl_count", added_heavy_cnt))
     focus_hits = int(cluster.get("focus_hits", 0))
     has_retake = bool(cluster.get("has_retake", False))
+    gpa_lev = float(cluster.get("gpa_leverage_points", 0.0))
     kn_cnt = len(cluster.get("kn_warnings", ()))
     tight_warnings = list(cluster.get("tight_warnings", ()))
     lunch_cnt = len(cluster.get("lunch_tips", ()))
     switches = int(cluster.get("campus_switches", 0))
     idle = int(cluster.get("idle_periods", 0))
+    specialty = str(cluster.get("specialty", "Không khóa CN"))
+    unlocks_total = int(
+        cluster.get(
+            "unlocks_total",
+            len({u for c in added if not c.get("is_retake") for u in c.get("unlocks_codes", ())}),
+        )
+    )
 
     # 1. credits_progress (W1)
     w_credits = weights["credits_progress"]
@@ -589,8 +627,52 @@ def score_plan_rubric(
     else:
         credits_detail = f"Đạt {total_credits}/{target_tc} TC mục tiêu"
 
-    # 2. d1_stability (W2)
+    # 2. curriculum_unlock (W2)
+    w_unlock = weights["curriculum_unlock"]
+    is_cross_spec = specialty == "Liên chuyên ngành"
+    has_cohesive_spec = (
+        not is_cross_spec
+        and specialty not in {"", "Không khóa CN"}
+        and (any(bool(c.get("specialty_groups")) for c in added) or "F." in specialty)
+    )
+    if unlocks_total >= 3:
+        unlock_ratio = 1.0
+    elif unlocks_total == 2:
+        unlock_ratio = 0.88
+    elif unlocks_total == 1:
+        unlock_ratio = 0.72
+    elif eligible_unlock_count == 0:
+        unlock_ratio = 0.85
+    else:
+        unlock_ratio = 0.45
+
+    if is_cross_spec:
+        unlock_ratio -= 0.35
+    elif has_cohesive_spec:
+        unlock_ratio += 0.15
+    unlock_ratio = max(0.0, min(1.0, unlock_ratio))
+    unlock_score = round(w_unlock * unlock_ratio, 1)
+
+    unlock_part = (
+        f"Mở khóa {unlocks_total} môn kỳ sau"
+        if unlocks_total > 0
+        else (
+            "Kỳ này không có môn mở khóa thêm"
+            if eligible_unlock_count == 0
+            else "Chưa mở khóa thêm môn kỳ sau"
+        )
+    )
+    if is_cross_spec:
+        spec_part = "Phân tán Liên chuyên ngành"
+    elif has_cohesive_spec:
+        spec_part = f"Đồng nhất chuyên ngành {specialty}"
+    else:
+        spec_part = "Chưa khóa chuyên ngành F"
+    unlock_detail = f"{unlock_part} · {spec_part}"
+
+    # 3. d1_stability (W3) — strict in keep_d1; gentler for 1 safe swap in other modes
     w_d1 = weights["d1_stability"]
+    strict_d1 = flt.rank_mode == "keep_d1"
     if not has_d1:
         d1_ratio = 1.0
         d1_detail = "Không có lớp Đợt 1 cần đổi"
@@ -598,78 +680,113 @@ def score_plan_rubric(
         d1_ratio = 1.0
         d1_detail = "Giữ nguyên toàn bộ lớp Đợt 1"
     elif edits == 1:
-        d1_ratio = 0.50
+        d1_ratio = 0.45 if strict_d1 else 0.72
         d1_detail = "Cần đổi 1 nhóm Đợt 1"
     elif edits == 2:
-        d1_ratio = 0.20
+        d1_ratio = 0.15 if strict_d1 else 0.35
         d1_detail = "Cần đổi 2 nhóm Đợt 1"
     else:
         d1_ratio = 0.0
         d1_detail = f"Đổi quá nhiều lớp Đợt 1 ({edits} nhóm)"
     d1_score = round(w_d1 * d1_ratio, 1)
 
-    # 3. workload_balance (W3)
+    # 4. workload_balance (W4) — whole-term survivability (D1 + added)
     w_work = weights["workload_balance"]
-    heavy_cnt = sum(1 for c in added if int(c.get("workload", 1)) >= 4)
     if flt.rank_mode == "light_load" or flt.max_workload <= 2:
-        work_ratio = 1.0 if avg_w <= 1.8 else max(0.15, 1.0 - 0.28 * (avg_w - 1.8))
+        avg_part = 1.0 if avg_w <= 1.8 else max(0.15, 1.0 - 0.28 * (avg_w - 1.8))
+        term_part = 1.0 if term_avg_w <= 2.3 else max(0.15, 1.0 - 0.26 * (term_avg_w - 2.3))
+        work_ratio = 0.55 * avg_part + 0.45 * term_part
         work_ratio -= 0.15 * kn_cnt
-        work_ratio -= 0.20 * heavy_cnt
+        work_ratio -= 0.18 * added_heavy_cnt
+        work_ratio -= 0.22 * max(0, heavy_btl_count - 2)
     else:
         work_ratio = 1.0
+        if term_avg_w > 2.8:
+            work_ratio -= 0.24 * (term_avg_w - 2.8)
         if avg_w > 2.6:
-            work_ratio -= 0.25 * (avg_w - 2.6)
-        elif avg_w < 1.35 and focus_hits == 0 and t1_hits == 0:
-            work_ratio -= 0.14
+            work_ratio -= 0.18 * (avg_w - 2.6)
+        elif avg_w < 1.35 and focus_hits == 0 and t1_hits == 0 and not has_retake:
+            work_ratio -= 0.12
         if max_w > min(3, flt.max_workload):
-            work_ratio -= 0.10
+            work_ratio -= 0.08
         work_ratio -= 0.12 * kn_cnt
-        work_ratio -= 0.15 * max(0, heavy_cnt - 1)
+        work_ratio -= 0.22 * max(0, heavy_btl_count - 2)
     work_ratio = max(0.0, min(1.0, work_ratio))
     work_score = round(w_work * work_ratio, 1)
-    work_detail = (
-        f"Tải TB {avg_w:.1f}/5 (max {max_w}/5) · {kn_cnt} cảnh báo KN"
-        if kn_cnt
-        else f"Tải TB {avg_w:.1f}/5 (max {max_w}/5) · 0 hổng KN"
-    )
+    kn_txt = f"{kn_cnt} cảnh báo KN" if kn_cnt else "0 hổng KN"
+    work_detail = f"Cả kỳ TB {term_avg_w:.1f}/5 · {heavy_btl_count} môn nặng BTL (Đ1+Đ2) · {kn_txt}"
 
-    # 4. academic_fit (W4)
+    # 5. academic_fit (W5) — focus track, Tier-2 preference & GPA leverage
     w_fit = weights["academic_fit"]
     eff_tier2_mode: Tier2Mode = (
         "new_only" if (not flt.allow_retake and flt.tier2_mode == "balanced") else flt.tier2_mode
     )
     max_focus = max((int(c.get("focus_score", 0)) for c in added), default=0)
+    core_focus_hits = sum(1 for c in added if int(c.get("focus_score", 0)) >= 3)
     retake_only_added = bool(added) and all(bool(c.get("is_retake")) for c in added)
-    if eff_tier2_mode in {"prefer_retake", "retake_only"}:
-        if has_retake:
-            fit_ratio = 1.0
-            fit_detail = "Khớp ưu tiên học cải thiện kéo GPA"
-        else:
-            fit_ratio = 0.20
-            fit_detail = "Chưa có môn cải thiện theo chế độ ưu tiên"
-    elif eff_tier2_mode in {"prefer_new", "new_only"}:
+    if eff_tier2_mode in {"prefer_new", "new_only"}:
         if retake_only_added:
             fit_ratio = 0.20
             fit_detail = "Chỉ gồm môn cải thiện (đang ưu tiên môn mới)"
-        else:
-            fit_ratio = 0.80 + 0.20 * min(1.0, focus_hits)
+        elif flt.focus_track not in {"all", "no_specialty"}:
+            focus_bonus = (
+                0.20
+                if max_focus >= 3
+                else (0.14 if max_focus == 2 else (0.07 if max_focus == 1 else 0.0))
+            )
+            fit_ratio = 0.80 + focus_bonus
             fit_detail = (
                 f"Ưu tiên môn mới ({focus_hits} môn đúng hướng)"
                 if focus_hits
                 else "Ưu tiên môn mới đúng mục tiêu"
             )
-    elif flt.focus_track not in {"all", "no_specialty"}:
-        if focus_hits >= 2:
-            fit_ratio = 1.0
-            fit_detail = f"Khớp mạnh định hướng ({focus_hits} môn đúng hướng)"
-        elif focus_hits == 1:
-            fit_ratio = 0.92 if max_focus >= 3 else 0.85
-            fit_detail = "Có 1 môn đúng định hướng chuyên ngành"
-        elif max_focus >= 1:
-            fit_ratio = 0.65
-            fit_detail = "Có môn liên quan gần định hướng"
         else:
-            fit_ratio = 0.40 + (0.20 if (has_retake or t1_hits > 0) else 0.0)
+            fit_ratio = 0.85 + 0.15 * min(1.0, focus_hits)
+            fit_detail = (
+                f"Ưu tiên môn mới ({focus_hits} môn đúng hướng)"
+                if focus_hits
+                else "Ưu tiên môn mới đúng mục tiêu"
+            )
+    elif flt.rank_mode == "gpa_boost" or eff_tier2_mode in {"prefer_retake", "retake_only"}:
+        has_track_pref = flt.focus_track not in {"all", "no_specialty"}
+        focus_tie = (
+            0.12
+            if max_focus >= 3
+            else (0.07 if max_focus == 2 else (0.02 if max_focus == 1 else 0.0))
+        )
+        if gpa_lev >= 8.0:
+            fit_ratio = min(1.0, 0.88 + focus_tie) if has_track_pref else 1.0
+            fit_detail = f"Đòn bẩy GPA rất cao (+{gpa_lev:.1f} điểm·TC cải thiện)"
+        elif gpa_lev >= 5.0:
+            fit_ratio = min(0.88, 0.76 + focus_tie) if has_track_pref else 0.88
+            fit_detail = f"Đòn bẩy GPA tốt (+{gpa_lev:.1f} điểm·TC cải thiện)"
+        elif gpa_lev > 0.0:
+            fit_ratio = min(0.72, 0.60 + focus_tie) if has_track_pref else 0.72
+            fit_detail = f"Đòn bẩy GPA vừa (+{gpa_lev:.1f} điểm·TC cải thiện)"
+        elif has_retake:
+            fit_ratio = 0.72
+            fit_detail = "Có môn học cải thiện kéo GPA"
+        else:
+            fit_ratio = 0.18
+            fit_detail = "Chưa có môn cải thiện theo mục tiêu kéo GPA"
+    elif flt.focus_track not in {"all", "no_specialty"}:
+        if focus_hits >= 2 and core_focus_hits >= 1:
+            fit_ratio = 1.0
+            fit_detail = f"Khớp rất mạnh định hướng ({focus_hits} môn, gồm môn lõi)"
+        elif core_focus_hits >= 1:
+            fit_ratio = 0.96
+            fit_detail = "Có môn lõi đúng định hướng chuyên ngành (3/3)"
+        elif focus_hits >= 2:
+            fit_ratio = 0.90
+            fit_detail = f"Khớp mạnh định hướng ({focus_hits} môn đúng hướng)"
+        elif max_focus == 2:
+            fit_ratio = 0.76
+            fit_detail = "Có môn đúng định hướng chuyên ngành (2/3)"
+        elif max_focus == 1:
+            fit_ratio = 0.32
+            fit_detail = "Chỉ có môn liên quan nhẹ với định hướng (1/3)"
+        else:
+            fit_ratio = 0.18 + (0.08 if t1_hits > 0 else 0.0)
             fit_detail = "Thiên môn nền / đại cương (chưa có môn đúng hướng)"
     else:
         fit_ratio = 0.70 + 0.15 * min(1, t1_hits) + 0.15 * min(1, int(has_retake) + focus_hits)
@@ -677,7 +794,7 @@ def score_plan_rubric(
     fit_ratio = max(0.0, min(1.0, fit_ratio))
     fit_score = round(w_fit * fit_ratio, 1)
 
-    # 5. seat_safety (W5)
+    # 6. seat_safety (W6)
     w_seat = weights["seat_safety"]
     full_cnt = sum(1 for w in tight_warnings if "ĐÃ ĐẦY" in w)
     tight_cnt = len(tight_warnings) - full_cnt
@@ -698,9 +815,9 @@ def score_plan_rubric(
         seat_detail = f"Có {tight_cnt} lớp sát chỗ — rủi ro cạnh tranh cao"
     seat_score = round(w_seat * seat_ratio, 1)
 
-    # 6. schedule_quality (W6)
+    # 7. schedule_quality (W7)
     w_sched = weights["schedule_quality"]
-    sched_ratio = max(0.0, 1.0 - 0.35 * switches - 0.15 * lunch_cnt - 0.025 * max(0, idle - 4))
+    sched_ratio = max(0.0, 1.0 - 0.35 * switches - 0.18 * lunch_cnt - 0.025 * max(0, idle - 4))
     sched_score = round(w_sched * sched_ratio, 1)
     sched_parts = [
         f"{switches} ngày chuyển CS" if switches else "0 chuyển CS",
@@ -709,6 +826,48 @@ def score_plan_rubric(
     ]
     sched_detail = " · ".join(sched_parts)
 
+    # 8. weekly_rhythm (W8)
+    w_rhythm = weights["weekly_rhythm"]
+    study_days = int(cluster.get("study_days", 4))
+    free_weekdays = int(cluster.get("free_weekdays", max(0, 5 - study_days)))
+    max_daily_periods = int(cluster.get("max_daily_periods", 6))
+    has_saturday = bool(cluster.get("has_saturday", False))
+    early_late_count = int(cluster.get("early_late_count", 0))
+
+    if flt.rank_mode == "free_days":
+        if free_weekdays >= 2:
+            rhythm_ratio = 1.0
+        elif free_weekdays == 1:
+            rhythm_ratio = 0.92
+        else:
+            rhythm_ratio = 0.35
+        if has_saturday:
+            rhythm_ratio -= 0.18
+        rhythm_ratio -= 0.06 * max(0, max_daily_periods - 10)
+    else:
+        if free_weekdays >= 2:
+            rhythm_ratio = 1.0
+        elif free_weekdays == 1:
+            rhythm_ratio = 0.86
+        else:
+            rhythm_ratio = 0.58
+        if has_saturday:
+            rhythm_ratio -= 0.16
+        rhythm_ratio -= 0.12 * max(0, max_daily_periods - 7)
+    rhythm_ratio -= 0.10 * early_late_count
+    rhythm_ratio = max(0.0, min(1.0, rhythm_ratio))
+    rhythm_score = round(w_rhythm * rhythm_ratio, 1)
+
+    sat_txt = "có học T7" if has_saturday else "không học T7"
+    rhythm_parts = [
+        f"Học {study_days} ngày (trống {free_weekdays} ngày T2–T6)",
+        f"max {max_daily_periods} tiết/ngày",
+        sat_txt,
+    ]
+    if early_late_count > 0:
+        rhythm_parts.append(f"{early_late_count} ca sớm/tối")
+    rhythm_detail = " · ".join(rhythm_parts)
+
     breakdown: list[dict[str, Any]] = [
         {
             "key": "credits_progress",
@@ -716,6 +875,13 @@ def score_plan_rubric(
             "score": credits_score,
             "max_score": w_credits,
             "detail": credits_detail,
+        },
+        {
+            "key": "curriculum_unlock",
+            "label": rubric_defs["curriculum_unlock"]["label"],
+            "score": unlock_score,
+            "max_score": w_unlock,
+            "detail": unlock_detail,
         },
         {
             "key": "d1_stability",
@@ -752,23 +918,38 @@ def score_plan_rubric(
             "max_score": w_sched,
             "detail": sched_detail,
         },
+        {
+            "key": "weekly_rhythm",
+            "label": rubric_defs["weekly_rhythm"]["label"],
+            "score": rhythm_score,
+            "max_score": w_rhythm,
+            "detail": rhythm_detail,
+        },
     ]
 
     rubric_score = round(min(100.0, sum(float(b["score"]) for b in breakdown)), 1)
     grade = _rubric_grade(rubric_score)
 
     summary_parts = [f"{total_credits} TC"]
-    if has_d1:
+    if flt.rank_mode == "free_days":
+        summary_parts.append(f"Học {study_days} ngày (trống {free_weekdays})")
+    elif flt.rank_mode == "gpa_boost" and gpa_lev > 0:
+        summary_parts.append(f"GPA +{gpa_lev:.1f}")
+    elif has_d1:
         summary_parts.append("Giữ Đ1" if edits == 0 else f"Đổi {edits} Đ1")
     else:
-        summary_parts.append(f"Tải {avg_w:.1f}/5")
+        summary_parts.append(f"Tải {term_avg_w:.1f}/5")
     if full_cnt > 0:
         summary_parts.append("Có lớp đầy")
+    elif heavy_btl_count >= 3:
+        summary_parts.append(f"{heavy_btl_count} môn nặng BTL")
     elif tight_cnt > 0:
         summary_parts.append(f"{tight_cnt} lớp sát chỗ")
     elif switches > 0:
         summary_parts.append(f"Chuyển CS {switches} ngày")
-    elif flt.rank_mode == "light_load" or avg_w <= 1.8:
+    elif unlocks_total > 0 and flt.rank_mode == "max_credits":
+        summary_parts.append(f"Mở khóa {unlocks_total} môn")
+    elif flt.rank_mode == "light_load" or term_avg_w <= 2.2:
         summary_parts.append("Nhẹ tải")
     else:
         summary_parts.append("Thoáng chỗ")
@@ -864,6 +1045,27 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     for sec in workspace.sections:
         sections_by_code[sec.code.upper()].append(sec)
 
+    # Precompute downstream prerequisite/recommended unlock map (targets not yet earned)
+    unlocks_sets: dict[str, set[str]] = defaultdict(set)
+    for c_code, c_obj in courses_by_code.items():
+        if c_code in earned_codes:
+            continue
+        for rule in c_obj.rules:
+            if rule.kind in {"prerequisite", "prior", "recommended"}:
+                req = rule.code.upper()
+                if req != c_code:
+                    unlocks_sets[req].add(c_code)
+    for downstream, prereq in POLITICAL_CHAIN.items():
+        if downstream not in earned_codes:
+            unlocks_sets[prereq].add(downstream)
+    unlocks_by_code: dict[str, tuple[str, ...]] = {
+        c_code: tuple(sorted(targets)) for c_code, targets in unlocks_sets.items()
+    }
+
+    def _min_weekly_periods(secs: list[WorkspaceSection]) -> int:
+        totals = [sum(sl.end - sl.start + 1 for sl in s.slots) for s in secs if s.slots]
+        return min(totals) if totals else 0
+
     prefixes_cf = tuple(p.strip().casefold() for p in flt.allowed_prefixes if p.strip())
 
     # Audit every course
@@ -896,6 +1098,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 matched = [orig]
             usable_sections[code] = _dedup_identical_sections(code, matched, cur_grp)
         c_obj = courses_by_code[code]
+        d1_secs_for_periods = usable_sections.get(code, []) or all_secs
+        d1_weekly_periods = _min_weekly_periods(d1_secs_for_periods) if c_obj.credits > 0 else 0
         assessments[code] = assess_course(
             code,
             c_obj.name,
@@ -905,6 +1109,11 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             unmet_kn_codes=(),
             active_or_d1_codes=active_set | set(d1_map),
             earned_codes=earned_codes,
+            mandatory_term=c_obj.mandatory_term,
+            target_semester=workspace.target_semester,
+            has_lab_subgroup=any("_" in s.group for s in all_secs),
+            weekly_periods=d1_weekly_periods,
+            unlocks_codes=unlocks_by_code.get(code, ()),
         )
 
     for code, course in sorted(courses_by_code.items()):
@@ -971,7 +1180,17 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             excluded_reasons[code] = "; ".join(tq_blockers)
             continue
 
-        raw_secs_for_lab = sections_by_code.get(code, ())
+        raw_secs_for_course = sections_by_code.get(code, [])
+        pref_secs_for_course = [
+            s
+            for s in raw_secs_for_course
+            if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
+        ]
+        open_secs_for_course = [
+            s for s in pref_secs_for_course if not flt.exclude_full or not s.is_full
+        ]
+        secs_for_periods = open_secs_for_course or pref_secs_for_course or raw_secs_for_course
+        min_weekly_periods = _min_weekly_periods(secs_for_periods) if course.credits > 0 else 0
         assessment = assess_course(
             code,
             course.name,
@@ -983,8 +1202,10 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             earned_codes=earned_codes,
             mandatory_term=course.mandatory_term,
             target_semester=workspace.target_semester,
-            has_lab_subgroup=any("_" in s.group for s in raw_secs_for_lab),
+            has_lab_subgroup=any("_" in s.group for s in raw_secs_for_course),
             is_failed_retake=(code in failed_codes),
+            weekly_periods=min_weekly_periods,
+            unlocks_codes=unlocks_by_code.get(code, ()),
         )
         assessments[code] = assessment
 
@@ -1051,6 +1272,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     # Build base CP-SAT model helper
     def _build_cp_model(
         extra_codes: list[str],
+        *,
+        track_days: bool = False,
     ) -> tuple[
         cp_model.CpModel,
         dict[str, cp_model.IntVar],
@@ -1058,6 +1281,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         list[cp_model.IntVar],
         list[cp_model.IntVar],
         list[cp_model.IntVar],
+        dict[int, cp_model.IntVar],
     ]:
         model = cp_model.CpModel()
         take_var: dict[str, cp_model.IntVar] = {}
@@ -1180,7 +1404,16 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                     model.add(gap_v >= en_v - st_v + 1 - sum(b for _, b in occ))
                     idle_vars.append(gap_v)
 
-        return model, take_var, sec_vars, d1_edit_flags, switch_flags, idle_vars
+        day_used_vars: dict[int, cp_model.IntVar] = {}
+        if track_days:
+            for day in range(2, 8):
+                day_sec_vs = list({id(v): v for _, v, _ in day_entries.get(day, ())}.values())
+                if day_sec_vs:
+                    used_d = model.new_bool_var(f"used_d{day}")
+                    model.add_max_equality(used_d, day_sec_vs)
+                    day_used_vars[day] = used_d
+
+        return model, take_var, sec_vars, d1_edit_flags, switch_flags, idle_vars, day_used_vars
 
     # Solve ranked unique clusters using per-cluster optimal cuts (fast & never redundant!)
     clusters_out: list[dict[str, Any]] = []
@@ -1190,9 +1423,15 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     if not pin_errors and (
         eligible_new_codes or (flt.min_credits <= d1_credits <= flt.max_credits)
     ):
-        model, take_var, sec_vars, d1_edit_flags, switch_flags, idle_vars = _build_cp_model(
-            eligible_new_codes
-        )
+        (
+            model,
+            take_var,
+            sec_vars,
+            d1_edit_flags,
+            switch_flags,
+            idle_vars,
+            day_used_vars,
+        ) = _build_cp_model(eligible_new_codes, track_days=(flt.rank_mode == "free_days"))
         total_tc_expr = d1_credits + sum(
             courses_by_code[c].credits * take_var[c] for c in eligible_new_codes
         )
@@ -1207,12 +1446,19 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
 
         # Unified 2-Tier Objective:
         # Tier 1 Mandatory (credits > 0) > Unpassed/Failed 0-credit courses > Tier 2 (Elective & Retake).
-        credit_weight = 110 if flt.rank_mode == "max_credits" else 75
-        workload_penalty = 52 if flt.rank_mode == "light_load" else 30
+        credit_weight = (
+            110 if flt.rank_mode == "max_credits" else (55 if flt.rank_mode == "free_days" else 75)
+        )
+        workload_penalty = (
+            52 if flt.rank_mode == "light_load" else (40 if flt.rank_mode == "gpa_boost" else 30)
+        )
         tight_penalty = -42 if flt.rank_mode == "keep_d1" else -28
-        d1_edit_penalty = -135 if flt.rank_mode == "keep_d1" else -85
-        switch_penalty = -95 if flt.rank_mode == "light_load" else -65
-        idle_penalty = -9 if flt.rank_mode == "light_load" else -5
+        d1_edit_penalty = (
+            -135 if flt.rank_mode == "keep_d1" else (-45 if flt.rank_mode == "free_days" else -85)
+        )
+        switch_penalty = -95 if flt.rank_mode in {"light_load", "free_days"} else -65
+        idle_penalty = -9 if flt.rank_mode in {"light_load", "free_days"} else -5
+        unlock_w = 45 if flt.rank_mode == "max_credits" else 26
 
         course_scores: list[cp_model.LinearExprT] = []
         for code in eligible_new_codes:
@@ -1236,6 +1482,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             rel = focus_relevance(a, flt.focus_track)
             score = c_obj.credits * credit_weight  # Credit-weighted base (beats trivial 1-TC spam!)
             score += rel * 75
+            if not a.is_retake and a.unlocks_codes:
+                score += unlock_w * min(3, len(a.unlocks_codes))
 
             if a.tier == 1:
                 score += 480  # Tier 1: Credit-bearing mandatory courses always lead (~600-720+ pts)
@@ -1244,7 +1492,9 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 score += 90
                 if a.is_retake:
                     _, grade_bonus = improvable[code]
-                    if eff_tier2_mode == "prefer_retake":
+                    if flt.rank_mode == "gpa_boost" and eff_tier2_mode != "prefer_new":
+                        score += 160 + int(c_obj.credits * grade_bonus * 0.65)
+                    elif eff_tier2_mode == "prefer_retake":
                         score += 120 + grade_bonus
                     elif eff_tier2_mode == "prefer_new":
                         score += 0
@@ -1282,6 +1532,9 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             terms.append(switch_penalty * v)
         for gv in idle_vars:
             terms.append(idle_penalty * gv)
+        if flt.rank_mode == "free_days":
+            for day, used_d in day_used_vars.items():
+                terms.append((-460 if day == 7 else -380) * used_d)
 
         model.maximize(cp_model.LinearExpr.sum(terms))
 
@@ -1354,6 +1607,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "start_week": start_week,
                         "week_list": list(parsed_weeks),
                         "role": role,
+                        "unlocks_codes": list(a.unlocks_codes),
                     }
                     day_items[sl.day].append(item)
                     for p in range(sl.start, sl.end + 1):
@@ -1366,6 +1620,16 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                     idle_total += (max(ps) - min(ps) + 1) - len(ps)
             switches_total = sum(
                 1 for d in day_items if {"CS1", "CS2"} <= {x["campus"] for x in day_items[d]}
+            )
+            study_days = sum(1 for ps in day_periods.values() if ps)
+            free_weekdays = sum(1 for d in range(2, 7) if not day_periods.get(d))
+            max_daily_periods = max((len(ps) for ps in day_periods.values()), default=0)
+            has_saturday = bool(day_periods.get(7))
+            early_late_count = sum(
+                1
+                for items in day_items.values()
+                for it in items
+                if int(it["start"]) <= 1 or int(it["end"]) >= 13
             )
 
             d1_edits = []
@@ -1440,10 +1704,38 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 if chosen_add
                 else 1.0
             )
+            term_credit_assessments = [
+                assessments[c.code]
+                for c, _s in all_chosen
+                if c.credits > 0 and c.code in assessments
+            ]
+            term_avg_w = (
+                round(
+                    sum(a.workload for a in term_credit_assessments) / len(term_credit_assessments),
+                    1,
+                )
+                if term_credit_assessments
+                else avg_w
+            )
+            heavy_btl_count = sum(1 for a in term_credit_assessments if a.workload >= 4)
             focus_hits = sum(
                 1 for _, _, a in chosen_add if focus_relevance(a, flt.focus_track) >= 2
             )
             retake_hits = [c.code for c, _, a in chosen_add if a.is_retake]
+            unlocks_total = len(
+                {u for _, _, a in chosen_add if not a.is_retake for u in a.unlocks_codes}
+            )
+            gpa_leverage_points = round(
+                sum(
+                    (
+                        c.credits * max(0.0, 4.0 - _grade_to_gpa4(grades_by_code.get(c.code)))
+                        for c, _s, a in chosen_add
+                        if a.is_retake and c.credits > 0
+                    ),
+                    0.0,
+                ),
+                1,
+            )
 
             return {
                 "rank": rank_idx,
@@ -1456,6 +1748,15 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 "retake_codes": retake_hits,
                 "max_workload": max_w,
                 "avg_workload": avg_w,
+                "term_avg_workload": term_avg_w,
+                "heavy_btl_count": heavy_btl_count,
+                "study_days": study_days,
+                "free_weekdays": free_weekdays,
+                "max_daily_periods": max_daily_periods,
+                "has_saturday": has_saturday,
+                "early_late_count": early_late_count,
+                "unlocks_total": unlocks_total,
+                "gpa_leverage_points": gpa_leverage_points,
                 "specialty": spec_str,
                 "d1_edits_count": len(d1_edits),
                 "d1_edits": d1_edits,
@@ -1486,6 +1787,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "is_failed_retake": a.is_failed_retake,
                         "focus_score": focus_relevance(a, flt.focus_track),
                         "specialty_groups": list(a.specialty_groups),
+                        "unlocks_codes": list(a.unlocks_codes),
                         "reason": a.reason,
                     }
                     for c, s, a in chosen_add
@@ -1542,6 +1844,11 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             for c in eligible_new_codes
             if assessments[c].tier == 1 and courses_by_code[c].credits > 0
         )
+        eligible_unlock_count = sum(
+            1
+            for c in eligible_new_codes
+            if not assessments[c].is_retake and assessments[c].unlocks_codes
+        )
         for cl in clusters_out:
             r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
                 cl,
@@ -1550,6 +1857,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 max_possible_credits=max_possible_credits,
                 eligible_tier1_count=eligible_tier1_count,
                 eligible_credit_t1_count=eligible_credit_t1_count,
+                eligible_unlock_count=eligible_unlock_count,
             )
             cl["rubric_score"] = r_score
             cl["rubric_grade"] = r_grade
@@ -1564,6 +1872,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 c["d1_edits_count"],
                 len(c["tight_warnings"]),
                 c["idle_periods"],
+                c["term_avg_workload"],
                 c["cluster_id"],
             )
         )
@@ -1584,7 +1893,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
     pairwise_conflicts: list[dict[str, Any]] = []
     if len(diag_pool) >= 2:
         for c1, c2 in combinations(diag_pool, 2):
-            m_pair, tv_pair, _, _, _, _ = _build_cp_model([c1, c2])
+            m_pair, tv_pair, _, _, _, _, _ = _build_cp_model([c1, c2])
             m_pair.add(tv_pair[c1] == 1)
             m_pair.add(tv_pair[c2] == 1)
             p_solver = cp_model.CpSolver()
@@ -1644,6 +1953,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                 ),
                 "focus_score": focus_relevance(a, flt.focus_track),
                 "specialty_groups": list(a.specialty_groups),
+                "unlocks_codes": list(a.unlocks_codes),
                 "pinned": code in pinned_set,
                 "open_sections": [
                     {
@@ -1679,6 +1989,7 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         "pin_errors": pin_errors,
         "rank_mode": flt.rank_mode,
         "plan_ranking_rubric": build_plan_ranking_rubric(flt.rank_mode),
+        "plan_ranking_modes": [{"id": k, "label": v} for k, v in PLAN_RANKING_LABELS.items()],
         "workload_rubric": list(WORKLOAD_RUBRIC),
         "workload_scale": list(WORKLOAD_SCALE),
         "standing": {

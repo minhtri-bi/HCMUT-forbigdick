@@ -30,6 +30,7 @@ from hcmut_planner.hcmut_rules import (
     check_tctl_gate,
     course_catalog_label,
     evaluate_standing,
+    focus_relevance,
     is_project_course,
     is_retake_eligible_course,
     load_local_khmt_enrichment,
@@ -1834,18 +1835,20 @@ def test_single_login_ram_session_reuse_and_expiry_safety(
 
 
 def test_plan_ranking_rubric_modes_and_meaningful_ordering():
-    valid_modes = ("balanced", "max_credits", "keep_d1", "light_load")
+    valid_modes = ("balanced", "max_credits", "keep_d1", "light_load", "gpa_boost", "free_days")
     expected_keys = [
         "credits_progress",
+        "curriculum_unlock",
         "d1_stability",
         "workload_balance",
         "academic_fit",
         "seat_safety",
         "schedule_quality",
+        "weekly_rhythm",
     ]
     valid_grades = {"Rất đẹp", "Tốt", "Khá", "Cân nhắc"}
 
-    # e) InteractiveFilter accepts all 4 rank_mode values and rejects invalid values
+    # e) InteractiveFilter accepts all 6 rank_mode values and rejects invalid values
     for mode in valid_modes:
         assert sum(PLAN_RANKING_WEIGHTS[mode].values()) == 100
         assert PLAN_RANKING_LABELS.get(mode)
@@ -1858,7 +1861,7 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
     with pytest.raises(ValidationError):
         InteractiveFilter.model_validate({"rank_mode": "invalid_mode"})
 
-    # a) Every returned cluster has valid rubric metadata across all 4 modes
+    # a) Every returned cluster has valid 8-criterion rubric metadata & whole-term metrics across all 6 modes
     ws = _sample_hk262_workspace()
     for mode in valid_modes:
         res = solve_interactive(
@@ -1875,7 +1878,13 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
         assert res["rank_mode"] == mode
         assert [item["key"] for item in res["plan_ranking_rubric"]] == expected_keys
         assert sum(item["max_score"] for item in res["plan_ranking_rubric"]) == 100
+        assert res["plan_ranking_modes"] == [
+            {"id": k, "label": v} for k, v in PLAN_RANKING_LABELS.items()
+        ]
         assert len(res["clusters"]) >= 2
+
+        for cand in res["candidates"]:
+            assert isinstance(cand["unlocks_codes"], list)
 
         prev_score = 101.0
         for idx, cl in enumerate(res["clusters"], start=1):
@@ -1889,6 +1898,20 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
             assert [b["key"] for b in bd] == expected_keys
             assert all(0.0 <= b["score"] <= b["max_score"] for b in bd)
             assert abs(sum(b["score"] for b in bd) - cl["rubric_score"]) <= 0.1 + 1e-9
+            assert isinstance(cl["term_avg_workload"], float)
+            assert isinstance(cl["heavy_btl_count"], int) and cl["heavy_btl_count"] >= 2
+            assert isinstance(cl["study_days"], int) and cl["study_days"] >= 1
+            assert isinstance(cl["free_weekdays"], int) and 0 <= cl["free_weekdays"] <= 5
+            assert isinstance(cl["max_daily_periods"], int)
+            assert isinstance(cl["has_saturday"], bool)
+            assert isinstance(cl["early_late_count"], int)
+            assert isinstance(cl["unlocks_total"], int)
+            assert isinstance(cl["gpa_leverage_points"], float)
+            for c_item in cl["added_courses"]:
+                assert isinstance(c_item["unlocks_codes"], list)
+            for day_list in cl["day_schedule"].values():
+                for slot in day_list:
+                    assert isinstance(slot["unlocks_codes"], list)
 
     # b) Under balanced and keep_d1, a 0-D1-swap / 0-tight plan strictly beats a 1-D1-swap / 3-tight plan
     base_cluster = {
@@ -1896,6 +1919,16 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
         "d1_edits_count": 0,
         "avg_workload": 2.0,
         "max_workload": 3,
+        "term_avg_workload": 2.3,
+        "heavy_btl_count": 2,
+        "study_days": 4,
+        "free_weekdays": 1,
+        "max_daily_periods": 6,
+        "has_saturday": False,
+        "early_late_count": 0,
+        "unlocks_total": 1,
+        "gpa_leverage_points": 0.0,
+        "specialty": "F.1/F.3/F.5",
         "focus_hits": 1,
         "has_retake": False,
         "kn_warnings": [],
@@ -1912,6 +1945,8 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
                 "is_retake": False,
                 "is_failed_retake": False,
                 "focus_score": 3,
+                "specialty_groups": ["F.1", "F.3", "F.5"],
+                "unlocks_codes": ["CO4029"],
             },
             {
                 "code": "IM1023",
@@ -1921,6 +1956,8 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
                 "is_retake": False,
                 "is_failed_retake": False,
                 "focus_score": 0,
+                "specialty_groups": [],
+                "unlocks_codes": [],
             },
         ],
     }
@@ -1999,6 +2036,8 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
         **base_cluster,
         "avg_workload": 1.5,
         "max_workload": 2,
+        "term_avg_workload": 2.1,
+        "heavy_btl_count": 2,
         "campus_switches": 0,
         "lunch_tips": [],
         "idle_periods": 2,
@@ -2027,6 +2066,8 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
         **base_cluster,
         "avg_workload": 3.5,
         "max_workload": 4,
+        "term_avg_workload": 3.5,
+        "heavy_btl_count": 3,
         "campus_switches": 1,
         "lunch_tips": ["Thứ 4 học liền qua trưa (Tiết 6 → Tiết 7)."],
         "idle_periods": 10,
@@ -2062,6 +2103,223 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
     assert s_light > s_heavy
     assert bd_l_map["workload_balance"] > bd_h_map["workload_balance"]
     assert bd_l_map["schedule_quality"] > bd_h_map["schedule_quality"]
+
+    # f) Whole-term heavy BTL stacking (heavy_btl_count including D1) penalizes workload_balance
+    flt_bal = InteractiveFilter(
+        min_credits=14, max_credits=18, max_workload=4, rank_mode="balanced"
+    )
+    btl_safe = {**base_cluster, "term_avg_workload": 2.5, "heavy_btl_count": 2}
+    btl_stacked = {**base_cluster, "term_avg_workload": 2.5, "heavy_btl_count": 4}
+    _, _, bd_safe, _ = score_plan_rubric(btl_safe, flt_bal, has_d1=True, max_possible_credits=18)
+    _, _, bd_stacked, _ = score_plan_rubric(
+        btl_stacked, flt_bal, has_d1=True, max_possible_credits=18
+    )
+    w_safe = next(b for b in bd_safe if b["key"] == "workload_balance")
+    w_stacked = next(b for b in bd_stacked if b["key"] == "workload_balance")
+    assert w_safe["score"] > w_stacked["score"]
+    assert "2 môn nặng BTL (Đ1+Đ2)" in w_safe["detail"]
+    assert "4 môn nặng BTL (Đ1+Đ2)" in w_stacked["detail"]
+
+    # g) weekly_rhythm favors 4-day free-weekday schedule over 6-day Saturday marathon
+    flt_free = InteractiveFilter(min_credits=14, max_credits=18, rank_mode="free_days")
+    rhythm_compact = {
+        **base_cluster,
+        "study_days": 4,
+        "free_weekdays": 1,
+        "max_daily_periods": 6,
+        "has_saturday": False,
+        "early_late_count": 0,
+    }
+    rhythm_marathon = {
+        **base_cluster,
+        "study_days": 6,
+        "free_weekdays": 0,
+        "max_daily_periods": 10,
+        "has_saturday": True,
+        "early_late_count": 2,
+    }
+    s_comp, _, bd_comp, _ = score_plan_rubric(
+        rhythm_compact, flt_free, has_d1=True, max_possible_credits=18
+    )
+    s_mar, _, bd_mar, _ = score_plan_rubric(
+        rhythm_marathon, flt_free, has_d1=True, max_possible_credits=18
+    )
+    r_comp = next(b for b in bd_comp if b["key"] == "weekly_rhythm")
+    r_mar = next(b for b in bd_mar if b["key"] == "weekly_rhythm")
+    assert s_comp > s_mar
+    assert r_comp["score"] > r_mar["score"]
+    assert "không học T7" in r_comp["detail"]
+    assert "có học T7" in r_mar["detail"]
+
+    # h) curriculum_unlock rewards downstream unlocks & cohesive F-specialty over "Liên chuyên ngành"
+    unlock_good = {
+        **base_cluster,
+        "unlocks_total": 2,
+        "specialty": "F.1/F.3/F.5",
+    }
+    unlock_scattered = {
+        **base_cluster,
+        "unlocks_total": 0,
+        "specialty": "Liên chuyên ngành",
+    }
+    _, _, bd_ug, _ = score_plan_rubric(unlock_good, flt_bal, has_d1=True, max_possible_credits=18)
+    _, _, bd_us, _ = score_plan_rubric(
+        unlock_scattered, flt_bal, has_d1=True, max_possible_credits=18
+    )
+    u_good = next(b for b in bd_ug if b["key"] == "curriculum_unlock")
+    u_scat = next(b for b in bd_us if b["key"] == "curriculum_unlock")
+    assert u_good["score"] > u_scat["score"]
+    assert "Mở khóa 2 môn" in u_good["detail"]
+    assert "Liên chuyên ngành" in u_scat["detail"]
+
+    # i) gpa_boost rewards 4-TC C/D retake leverage (8.0) over 2-TC C+ (3.0)
+    flt_gpa = InteractiveFilter(min_credits=14, max_credits=18, rank_mode="gpa_boost")
+    gpa_high = {
+        **base_cluster,
+        "has_retake": True,
+        "gpa_leverage_points": 8.0,
+    }
+    gpa_low = {
+        **base_cluster,
+        "has_retake": True,
+        "gpa_leverage_points": 3.0,
+    }
+    s_gh, _, bd_gh, _ = score_plan_rubric(gpa_high, flt_gpa, has_d1=True, max_possible_credits=18)
+    s_gl, _, bd_gl, _ = score_plan_rubric(gpa_low, flt_gpa, has_d1=True, max_possible_credits=18)
+    f_gh = next(b for b in bd_gh if b["key"] == "academic_fit")
+    f_gl = next(b for b in bd_gl if b["key"] == "academic_fit")
+    assert s_gh > s_gl
+    assert f_gh["score"] > f_gl["score"]
+
+    # j) focus_track="data" scores CO3029/CO3135 at 3 vs CO3027 at 1
+    a_co3029 = assess_course(
+        "CO3029",
+        "Khai phá Dữ liệu",
+        3,
+        ("F.1", "F.3", "F.5"),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    a_co3135 = assess_course(
+        "CO3135",
+        "Lập trình cho Trí tuệ nhân tạo và Khoa học dữ liệu",
+        3,
+        ("F.2", "F.3", "F.5"),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    a_co3027 = assess_course(
+        "CO3027",
+        "Thương mại điện tử",
+        3,
+        ("F.1", "F.3"),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    assert focus_relevance(a_co3029, "data") == 3
+    assert focus_relevance(a_co3135, "data") == 3
+    assert focus_relevance(a_co3027, "data") == 1
+    # Math retakes and B.2.3 management must not spoof specialty focus_score=2 under Data & AI
+    a_mt = assess_course(
+        "MT1005",
+        "Giải tích 2",
+        4,
+        ("A",),
+        is_retake=True,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes={"MT1005"},
+    )
+    a_im25 = assess_course(
+        "IM1025",
+        "Quản lý Dự án cho Kỹ sư",
+        3,
+        ("B.2.3",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+    assert focus_relevance(a_mt, "data") == 0
+    assert focus_relevance(a_im25, "data") == 0
+
+    # k) assess_course(..., weekly_periods=6) triggers the +2đ weekly-periods rule cleanly
+    a_periods = assess_course(
+        "CO3029",
+        "Khai phá Dữ liệu",
+        3,
+        ("F.1", "F.3", "F.5"),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        weekly_periods=6,
+    )
+    assert a_periods.workload_score == a_co3029.workload_score + 1
+    assert any("6 tiết/tuần (+2đ)" in f for f in a_periods.workload_factors)
+
+    # l) End-to-end solver verifies gpa_boost leverage (8.0 for 4-TC C), unlock propagation, and free_days speed
+    res_gpa = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            focus_track="data",
+            max_workload=3,
+            rank_mode="gpa_boost",
+        ),
+    )
+    assert res_gpa["clusters"][0]["has_retake"] is True
+    assert res_gpa["clusters"][0]["gpa_leverage_points"] == 8.0
+    sp1033_slots = [
+        sl
+        for day_list in res_gpa["clusters"][0]["day_schedule"].values()
+        for sl in day_list
+        if sl["code"] == "SP1033"
+    ]
+    assert sp1033_slots and "SP1035" in sp1033_slots[0]["unlocks_codes"]
+
+    t0 = time.monotonic()
+    # Add an alternate non-Monday section for CO2017 so free_days can free Monday via 1 safe D1 swap
+    ws_free = ws.model_copy(
+        update={
+            "sections": (
+                *ws.sections,
+                WorkspaceSection(
+                    code="CO2017",
+                    group="A01_A02",
+                    registered=30,
+                    capacity=40,
+                    slots=(
+                        WorkspaceSlot(day=3, start=8, end=12, room="C6-508", campus="CS1"),
+                        WorkspaceSlot(day=6, start=11, end=12, room="B1-301", campus="CS1"),
+                    ),
+                ),
+            )
+        }
+    )
+    res_free = solve_interactive(
+        ws_free,
+        InteractiveFilter(
+            min_credits=14,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            focus_track="data",
+            max_workload=3,
+            rank_mode="free_days",
+        ),
+    )
+    assert (time.monotonic() - t0) < 2.0
+    assert res_free["clusters"]
+    assert res_free["clusters"][0]["free_weekdays"] >= 1
+    assert res_free["clusters"][0]["study_days"] <= 4
 
 
 def test_course_catalog_extraction_and_timetable_badge():

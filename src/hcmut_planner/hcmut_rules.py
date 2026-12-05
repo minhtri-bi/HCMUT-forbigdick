@@ -20,48 +20,78 @@ from unicodedata import combining, normalize
 FocusTrack = Literal["data", "ai", "se", "security", "cs", "no_specialty", "all"]
 Tier2Mode = Literal["balanced", "prefer_new", "prefer_retake", "new_only", "retake_only"]
 RetakeThreshold = Literal["C+", "C", "D+", "D"]
-RankMode = Literal["balanced", "max_credits", "keep_d1", "light_load"]
+RankMode = Literal["balanced", "max_credits", "keep_d1", "light_load", "gpa_boost", "free_days"]
 
 PLAN_RANKING_WEIGHTS: dict[RankMode, dict[str, int]] = {
     "balanced": {
-        "credits_progress": 25,
-        "d1_stability": 22,
-        "workload_balance": 20,
-        "academic_fit": 15,
-        "seat_safety": 10,
-        "schedule_quality": 8,
-    },
-    "max_credits": {
-        "credits_progress": 38,
+        "credits_progress": 18,
+        "curriculum_unlock": 12,
         "d1_stability": 18,
         "workload_balance": 16,
         "academic_fit": 12,
-        "seat_safety": 10,
+        "seat_safety": 8,
+        "schedule_quality": 8,
+        "weekly_rhythm": 8,
+    },
+    "max_credits": {
+        "credits_progress": 28,
+        "curriculum_unlock": 16,
+        "d1_stability": 14,
+        "workload_balance": 12,
+        "academic_fit": 10,
+        "seat_safety": 8,
         "schedule_quality": 6,
+        "weekly_rhythm": 6,
     },
     "keep_d1": {
-        "credits_progress": 18,
-        "d1_stability": 34,
-        "workload_balance": 14,
-        "academic_fit": 8,
-        "seat_safety": 20,
+        "credits_progress": 14,
+        "curriculum_unlock": 8,
+        "d1_stability": 30,
+        "workload_balance": 12,
+        "academic_fit": 6,
+        "seat_safety": 18,
         "schedule_quality": 6,
+        "weekly_rhythm": 6,
     },
     "light_load": {
-        "credits_progress": 14,
-        "d1_stability": 18,
-        "workload_balance": 32,
-        "academic_fit": 6,
-        "seat_safety": 10,
-        "schedule_quality": 20,
+        "credits_progress": 10,
+        "curriculum_unlock": 5,
+        "d1_stability": 14,
+        "workload_balance": 26,
+        "academic_fit": 5,
+        "seat_safety": 8,
+        "schedule_quality": 14,
+        "weekly_rhythm": 18,
+    },
+    "gpa_boost": {
+        "credits_progress": 12,
+        "curriculum_unlock": 4,
+        "d1_stability": 14,
+        "workload_balance": 20,
+        "academic_fit": 28,
+        "seat_safety": 8,
+        "schedule_quality": 6,
+        "weekly_rhythm": 8,
+    },
+    "free_days": {
+        "credits_progress": 10,
+        "curriculum_unlock": 5,
+        "d1_stability": 14,
+        "workload_balance": 14,
+        "academic_fit": 5,
+        "seat_safety": 8,
+        "schedule_quality": 16,
+        "weekly_rhythm": 28,
     },
 }
 
 PLAN_RANKING_LABELS: dict[RankMode, str] = {
-    "balanced": "Hợp lý nhất (Rubric 100đ)",
-    "max_credits": "Đủ tín chỉ tối đa",
-    "keep_d1": "Ít đổi Đợt 1 & thoáng chỗ",
-    "light_load": "Nhẹ nhàng & lịch gọn",
+    "balanced": "Hợp lý nhất (8 tiêu chí · 100đ)",
+    "max_credits": "Đua tiến độ (Đủ TC & Mở khóa)",
+    "keep_d1": "An toàn ĐKMH (Giữ Đ1 & Thoáng chỗ)",
+    "light_load": "Nhẹ nhàng & Lịch gọn",
+    "gpa_boost": "Kéo GPA tối đa (Cải thiện hiệu quả)",
+    "free_days": "Gom ngày học (Dư ngày trống BTL)",
 }
 
 _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
@@ -71,19 +101,24 @@ _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
         "Đạt sát trần tín chỉ mục tiêu và ưu tiên bao gồm các môn Tầng 1 bắt buộc / học lại chưa qua.",
     ),
     (
+        "curriculum_unlock",
+        "Mở khóa lộ trình & gắn kết CN",
+        "Ưu tiên môn mở khóa tiên quyết/khuyến nghị cho các kỳ sau và giữ các môn chuyên ngành F đồng nhất, tránh phân tán Liên chuyên ngành.",
+    ),
+    (
         "d1_stability",
         "Độ ổn định Đợt 1",
         "Giữ nguyên tối đa các nhóm lớp đã đăng ký ở Đợt 1, giảm rủi ro phải bấm đổi nhóm mất chỗ.",
     ),
     (
         "workload_balance",
-        "Cân bằng tải học & nền tảng KN",
-        "Cân đối độ nặng trung bình vừa sức, tránh dồn nhiều môn nặng hoặc thiếu môn khuyến nghị (KN).",
+        "Sức chịu tải cả kỳ (Đ1 + Đ2)",
+        "Cân đối độ nặng trung bình toàn học kỳ (tính cả Đợt 1 + Đợt 2), tránh chồng ≥ 3 môn nặng BTL/Lab cùng kỳ và tránh hổng nền KN.",
     ),
     (
         "academic_fit",
-        "Độ khớp mục tiêu học tập",
-        "Khớp định hướng chuyên ngành và ưu tiên Tầng 2 (môn mới / học cải thiện) bạn đang chọn.",
+        "Độ khớp mục tiêu & đòn bẩy GPA",
+        "Khớp định hướng chuyên ngành, chế độ Tầng 2 (môn mới / cải thiện) và ưu tiên môn cải thiện có đòn bẩy kéo GPA cao.",
     ),
     (
         "seat_safety",
@@ -92,14 +127,19 @@ _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "schedule_quality",
-        "Chất lượng thời khóa biểu",
-        "Hạn chế chuyển cơ sở (CS1 ↔ CS2) trong ngày, học liền qua trưa (Tiết 6 → 7) và nhiều tiết chờ.",
+        "Chất lượng di chuyển & nghỉ trưa",
+        "Hạn chế chuyển cơ sở (CS1 ↔ CS2) trong ngày, tránh học liền qua trưa (Tiết 6 → 7) và giảm tiết chờ trống vô ích.",
+    ),
+    (
+        "weekly_rhythm",
+        "Nhịp tuần & ngày trống làm BTL",
+        "Gom lịch gọn để dư ngày trống T2–T6 làm BTL/tự học, hạn chế học Thứ 7, tránh ngày quá tải (> 7 tiết/ngày) và né ca Tiết 1 / tối muộn.",
     ),
 )
 
 
 def build_plan_ranking_rubric(rank_mode: RankMode = "balanced") -> list[dict[str, Any]]:
-    """Return the 6-criterion 100-point plan ranking rubric with active weights for rank_mode."""
+    """Return the 8-criterion 100-point plan ranking rubric with active weights for rank_mode."""
     weights = PLAN_RANKING_WEIGHTS.get(rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
     return [
         {
@@ -301,7 +341,7 @@ _CURATED_COURSE_META: dict[str, tuple[int, tuple[str, ...], str]] = {
     # Light Management (B.2.3)
     "IM1025": (
         1,
-        ("light", "data", "se", "cs", "ai"),
+        ("light",),
         "Rất nhẹ, rất hợp kỹ năng quản lý dự án công nghệ",
     ),
     "IM1023": (1, ("light",), "Rất nhẹ, dọn gọn khối Quản lý B.2.3 (3 TC)"),
@@ -315,7 +355,7 @@ _CURATED_COURSE_META: dict[str, tuple[int, tuple[str, ...], str]] = {
     # Math / Science retakes
     "MT1005": (
         2,
-        ("data", "ai", "retake"),
+        ("retake",),
         "Giải tích 2 (4TC) — học cải thiện nhẹ đầu hơn môn mới, kéo GPA mạnh & ôn toán nền ML/Data",
     ),
     "PH1003": (3, ("retake",), "Vật lý 1 (4TC) — học cải thiện kéo GPA"),
@@ -524,6 +564,7 @@ class CourseAssessment:
     specialty_groups: tuple[str, ...]
     focus_tags: tuple[str, ...]
     is_failed_retake: bool = False
+    unlocks_codes: tuple[str, ...] = ()
 
 
 _WORKLOAD_LABELS = {
@@ -591,6 +632,8 @@ def assess_course(
     target_semester: int = 4,
     has_lab_subgroup: bool = False,
     is_failed_retake: bool = False,
+    weekly_periods: int = 0,
+    unlocks_codes: tuple[str, ...] = (),
 ) -> CourseAssessment:
     """Assess course tier (1=Mandatory, 2=Elective/Retake), transparent rubric workload, and tags."""
     upper = code.upper()
@@ -632,10 +675,13 @@ def assess_course(
     factors: list[str] = []
     raw_score = 0
 
-    # Criterion 1: Credit volume (0..2)
+    # Criterion 1: Credit volume & weekly contact hours (0..2)
     if credits >= 4:
         raw_score += 2
         factors.append(f"{credits} TC (+2đ)")
+    elif credits > 0 and weekly_periods >= 5:
+        raw_score += 2
+        factors.append(f"{credits} TC · {weekly_periods} tiết/tuần (+2đ)")
     elif credits == 3:
         raw_score += 1
         factors.append("3 TC (+1đ)")
@@ -769,6 +815,7 @@ def assess_course(
         specialty_groups=spec_groups,
         focus_tags=tags,
         is_failed_retake=is_failed_retake,
+        unlocks_codes=tuple(sorted({c.strip().upper() for c in unlocks_codes if c.strip()})),
     )
 
 
@@ -781,6 +828,8 @@ def focus_relevance(assessment: CourseAssessment, focus: FocusTrack) -> int:
     if focus == "data":
         if assessment.code in {"CO3135", "CO3029"}:
             return 3
+        if assessment.code == "CO3027":
+            return 1
         if "data" in assessment.focus_tags and not assessment.is_unmet_kn_specialty:
             return 2
         if "F.1" in assessment.specialty_groups or "ai" in assessment.focus_tags:
