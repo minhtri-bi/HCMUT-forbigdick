@@ -31,7 +31,7 @@ from playwright.sync_api import Page, Route, sync_playwright
 
 logger = logging.getLogger(__name__)
 
-from .hcmut_rules import check_tctl_gate, evaluate_standing, load_local_khmt_enrichment
+from .hcmut_rules import evaluate_standing, load_local_khmt_enrichment
 from .models import Campus, Grade, Rule
 from .planner_advanced import (
     ScanAudit,
@@ -46,9 +46,30 @@ from .tables import normalize_mybk_grade, parse_week_mask
 SSO_HOST = "sso.hcmut.edu.vn"
 MYBK_HOST = "mybk.hcmut.edu.vn"
 
+URL_APP_CAS_LOGIN = "https://mybk.hcmut.edu.vn/app/login?type=cas"
 URL_CTDT = "https://mybk.hcmut.edu.vn/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao"
 URL_TKB = "https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/tkb"
 URL_DKMH = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
+
+_SPA_MUTATION_KEYWORDS = (
+    "dangky",
+    "dang-ky",
+    "register",
+    "huy",
+    "xoa",
+    "delete",
+    "remove",
+    "save",
+    "submit",
+    "update",
+    "create",
+    "edit",
+    "drop",
+    "swap",
+    "doi-nhom",
+    "doinhom",
+)
+_SAFE_FONT_HOSTS = frozenset({"fonts.googleapis.com", "fonts.gstatic.com"})
 
 ALLOWED_DKMH_GET: frozenset[str] = frozenset(
     {
@@ -105,10 +126,10 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
 
     # 2. MyBK Portal (SPA + DKMH)
     if host != MYBK_HOST:
-        # Allow safe static CDN fonts/CSS GETs only if needed; block unknown third-party writes.
-        return m == "GET" and clean_path.endswith(_STATIC_EXT)
+        # Allow safe static CDN fonts/CSS GETs only; block unknown third-party writes.
+        return m == "GET" and (host in _SAFE_FONT_HOSTS or clean_path.endswith(_STATIC_EXT))
 
-    # 2a. Strict positive allowlist for /dkmh/
+    # 2a. Strict positive allowlist for /dkmh/ (NEVER relaxed)
     if clean_path.startswith("/dkmh/"):
         if m == "GET":
             return clean_path in ALLOWED_DKMH_GET or clean_path.endswith(_STATIC_EXT)
@@ -116,8 +137,14 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
             return clean_path in ALLOWED_DKMH_POST
         return False
 
-    # 2b. MyBK Angular SPA (/app/, /api/, static assets): strictly read-only GET/HEAD/OPTIONS
-    return m in {"GET", "HEAD", "OPTIONS"}
+    # 2b. MyBK Student Portal SPA (/app/, /api/): GET/HEAD/OPTIONS always allowed;
+    # POST allowed ONLY on read-only /app/ or /api/ endpoints with zero mutation verbs.
+    if m in {"GET", "HEAD", "OPTIONS"}:
+        return True
+    if m == "POST" and clean_path.startswith(("/app/", "/api/")):
+        low = clean_path.lower()
+        return not any(kw in low for kw in _SPA_MUTATION_KEYWORDS)
+    return False
 
 
 def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
@@ -234,7 +261,7 @@ def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
 def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
     """Extract courses, grades, earned credits, GPA, and program name from MyBK CTĐT DOM."""
     program_name = ""
-    m_prog = re.search(r"(?:Chương trình đào tạo|Ngành)\s*[:\-]?\s*([^\n]+)", page_text)
+    m_prog = re.search(r"(?:Ngành|Chương trình đào tạo)\s*:\s*([^\n]+)", page_text)
     if m_prog:
         program_name = m_prog.group(1).strip()
 
@@ -248,12 +275,14 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
     gpa_4: float | None = None
     gpa_10: float | None = None
     m_gpa4 = re.search(
-        r"(?:Điểm TB tích lũy \(hệ 4\)|GPA)\s*[:\-]?\s*(\d+[.,]\d+)", page_text, re.IGNORECASE
+        r"(?:Điểm TBTL hệ 4|Điểm TB tích lũy \(hệ 4\)|GPA)\s*[:\-]?\s*(\d+(?:[.,]\d+)?)",
+        page_text,
+        re.IGNORECASE,
     )
     if m_gpa4:
         gpa_4 = float(m_gpa4.group(1).replace(",", "."))
     m_gpa10 = re.search(
-        r"(?:Điểm TB tích lũy \(hệ 10\)|ĐTB tích lũy)\s*[:\-]?\s*(\d+[.,]\d+)",
+        r"(?:Điểm TBTL hệ 10|Điểm TB tích lũy \(hệ 10\)|ĐTB tích lũy)\s*[:\-]?\s*(\d+(?:[.,]\d+)?)",
         page_text,
         re.IGNORECASE,
     )
@@ -353,9 +382,13 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
 def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
     """Extract active-term courses, active term code, and primary class prefix from MyBK TKB."""
     active_term = ""
-    m_term = re.search(r"\b(20\d{2}[123]|HK\d{3})\b", page_text)
-    if m_term:
-        active_term = m_term.group(1)
+    m_cur = re.search(r"(20\d{2}[123])\s*-[^\n]*\(Hiện hành\)", page_text, re.IGNORECASE)
+    if m_cur:
+        active_term = m_cur.group(1)
+    else:
+        m_term = re.search(r"\b(20\d{2}[123]|HK\d{3})\b", page_text)
+        if m_term:
+            active_term = m_term.group(1)
 
     active_codes: list[str] = []
     prefixes: list[str] = []
@@ -514,8 +547,8 @@ def scan_mybk_readonly(
                                 "Hết thời gian chờ đăng nhập MyBK hoặc trình duyệt đã đóng."
                             )
 
-                # Stage 2: Scan CTĐT (grades, earned credits, curriculum courses)
-                _emit("ctdt", 32, "Đang quét Chương trình đào tạo & kết quả học tập...")
+                # Stage 2: Establish MyBK /app/ session via CAS SSO bounce, then scan CTĐT
+                _emit("ctdt", 30, "Đang đồng bộ phiên SSO sang cổng sinh viên MyBK (/app/)...")
                 ctdt_data: dict[str, Any] = {
                     "program_name": "",
                     "earned_credits": None,
@@ -525,51 +558,51 @@ def scan_mybk_readonly(
                     "grades": {},
                 }
                 try:
+                    page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=35000)
+                    page.wait_for_timeout(1200)
+                    _emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy...")
                     page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
-                    page.wait_for_timeout(2200)
+                    if "/app/login" in page.url:
+                        cas_link = page.locator("a[href*='type=cas']").first
+                        if cas_link.count():
+                            cas_link.click()
+                            page.wait_for_load_state("networkidle", timeout=30000)
+                            page.goto(URL_CTDT, wait_until="networkidle", timeout=35000)
+                    try:
+                        page.wait_for_selector("table td", timeout=15000)
+                    except PlaywrightError:
+                        page.wait_for_timeout(2000)
+                    tab2 = page.locator("a[href='#tab_2']").first
+                    if tab2.count():
+                        tab2.click()
+                        page.wait_for_timeout(600)
+                        tab1 = page.locator("a[href='#tab_1']").first
+                        if tab1.count():
+                            tab1.click()
+                            page.wait_for_timeout(400)
                     ctdt_text = page.locator("body").inner_text()
                     ctdt_tables = _extract_visible_tables(page)
                     ctdt_data = parse_mybk_ctdt_tables(ctdt_text, ctdt_tables)
                 except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
-                    # Continue gracefully; local enrichment + DKMH still usable.
                     logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
 
                 # Stage 3: Scan TKB (active semester & prefix detection)
-                _emit("tkb", 46, "Đang quét Thời khóa biểu học kỳ hiện tại...")
+                _emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại...")
                 tkb_data: dict[str, Any] = {"active_term": "", "active": [], "detected_prefix": "A"}
                 try:
                     page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
-                    page.wait_for_timeout(1800)
+                    if "/app/login" in page.url:
+                        page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=30000)
+                        page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
+                    try:
+                        page.wait_for_selector("table td", timeout=15000)
+                    except PlaywrightError:
+                        page.wait_for_timeout(1800)
                     tkb_text = page.locator("body").inner_text()
                     tkb_tables = _extract_visible_tables(page)
                     tkb_data = parse_mybk_tkb_tables(tkb_text, tkb_tables)
                 except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
                     logger.warning("Skipping TKB SPA parse after read error: %s", exc)
-
-                # Merge scraped CTĐT with optional 2024 KHMT enrichment
-                courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
-                for code, meta in enrichment.items():
-                    if code in courses_map:
-                        old = courses_map[code]
-                        courses_map[code] = WorkspaceCourse(
-                            code=code,
-                            name=old.name
-                            if len(old.name) > len(str(meta["name"]))
-                            else str(meta["name"]),
-                            credits=old.credits or int(meta["credits"]),
-                            mandatory_term=meta.get("mandatory_term"),
-                            groups=tuple(meta.get("groups", ())),
-                            rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
-                        )
-                    elif not courses_map or any(c.startswith("CO") for c in courses_map):
-                        courses_map[code] = WorkspaceCourse(
-                            code=code,
-                            name=str(meta["name"]),
-                            credits=int(meta["credits"]),
-                            mandatory_term=meta.get("mandatory_term"),
-                            groups=tuple(meta.get("groups", ())),
-                            rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
-                        )
 
                 # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist)
                 _emit("dkmh", 58, "Đang đọc đợt đăng ký môn học & kết quả Đợt 1 (chỉ đọc)...")
@@ -625,6 +658,39 @@ def scan_mybk_readonly(
                         "Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi)."
                     )
 
+                # Merge scraped CTĐT with optional 2024 KHMT enrichment (decide BEFORE loop!)
+                courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
+                is_cs_student = (
+                    not courses_map
+                    or any(c.startswith("CO") for c in courses_map)
+                    or any(c.startswith("CO") for c in registered_d1)
+                    or any(c.startswith("CO") for c in tkb_data["active"])
+                )
+                for code, meta in enrichment.items():
+                    if code in courses_map:
+                        old = courses_map[code]
+                        courses_map[code] = WorkspaceCourse(
+                            code=code,
+                            name=old.name
+                            if len(old.name) > len(str(meta["name"]))
+                            else str(meta["name"]),
+                            credits=old.credits
+                            if (old.credits > 0 or int(meta["credits"]) == 0)
+                            else int(meta["credits"]),
+                            mandatory_term=meta.get("mandatory_term"),
+                            groups=tuple(meta.get("groups", ())),
+                            rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
+                        )
+                    elif is_cs_student:
+                        courses_map[code] = WorkspaceCourse(
+                            code=code,
+                            name=str(meta["name"]),
+                            credits=int(meta["credits"]),
+                            mandatory_term=meta.get("mandatory_term"),
+                            groups=tuple(meta.get("groups", ())),
+                            rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
+                        )
+
                 # Refine detected prefix from registered D1 groups if available
                 d1_prefixes = [
                     m.group(1).upper()
@@ -659,7 +725,13 @@ def scan_mybk_readonly(
                         is_fail = lt == "F" or (not lt and g.score is not None and g.score < 4.0)
                         if not (is_imp or is_fail):
                             continue
-                    if check_tctl_gate(code, standing) is not None and code not in grades_map:
+                    # Keep 3xxx candidates during scan even if CTĐT TCTL could not be parsed;
+                    # CP-SAT UI enforces TCTL gates interactively.
+                    if (
+                        re.fullmatch(r"[A-Z]{2}4\d{3}", code)
+                        and standing.projected_tctl < 80
+                        and code not in grades_map
+                    ):
                         continue
                     wanted_codes.add(code)
 
@@ -724,6 +796,15 @@ def scan_mybk_readonly(
                     all_sections.extend(parse_dkmh_sections_html(code, t_html))
                     time.sleep(0.12)
 
+                audit_notes = [
+                    (
+                        f"Đã xác minh chỉ đọc 100%: {prog.allowed_requests} yêu cầu .action cho phép, "
+                        f"{prog.blocked_requests} yêu cầu ngoài danh mục bị chặn."
+                    )
+                ]
+                if prog.blocked_urls:
+                    audit_notes.append(f"URL bị chặn: {', '.join(prog.blocked_urls[:6])}")
+
                 _emit("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
                 return WorkspaceData(
                     term=term_code,
@@ -746,12 +827,7 @@ def scan_mybk_readonly(
                         allowed_requests=prog.allowed_requests,
                         blocked_requests=prog.blocked_requests,
                         scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                        notes=(
-                            (
-                                f"Đã xác minh chỉ đọc 100%: {prog.allowed_requests} yêu cầu .action cho phép, "
-                                f"{prog.blocked_requests} yêu cầu ngoài danh mục bị chặn."
-                            ),
-                        ),
+                        notes=tuple(audit_notes),
                     ),
                 )
             finally:

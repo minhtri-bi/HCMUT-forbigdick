@@ -434,7 +434,8 @@ def test_mybk_html_parsers_extract_real_hcmut_structures():
     assert parse_dkmh_ketqua_html(kq_html) == {"SP1033": "A02"}
 
     ctdt = parse_mybk_ctdt_tables(
-        "Chương trình đào tạo: Khoa học Máy tính\nSố tín chỉ tích lũy: 42\nGPA: 2.80",
+        "Ngành: Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024\n"
+        "Số tín chỉ tích lũy: 42/113\nĐiểm TBTL hệ 10: 7.12/10\nĐiểm TBTL hệ 4: 2.8/4.0",
         [
             [
                 ["1", "MT1005", "Giải tích 2", "6.0", "C", "4"],
@@ -442,13 +443,15 @@ def test_mybk_html_parsers_extract_real_hcmut_structures():
             ]
         ],
     )
+    assert ctdt["program_name"] == "Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024"
     assert ctdt["earned_credits"] == 42
     assert ctdt["gpa_4"] == 2.8
+    assert ctdt["gpa_10"] == 7.12
     assert ctdt["grades"]["MT1005"].letter == "C"
     assert ctdt["grades"]["LA1003"].letter == "MT"
 
     tkb = parse_mybk_tkb_tables(
-        "Học kỳ 20261",
+        "20272 - Học kỳ 2\n20261 - Học kỳ 1 Năm học 2026 - 2027(Hiện hành)\n20252 - Học kỳ 2",
         [[["CO2007", "Kiến trúc Máy tính", "A01_A01"], ["CO2003", "CTDL & GT", "A01_A02"]]],
     )
     assert tkb["active_term"] == "20261"
