@@ -3,7 +3,22 @@
 import re
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def canonical_term(value: str) -> str:
+    """Normalize common MyBK labels without inventing an offering term."""
+    if not isinstance(value, str):
+        raise TypeError("term must be a string")
+    compact = re.sub(r"[\s_-]+", "", value.strip().upper())
+    if re.fullmatch(r"\d{3}", compact):
+        return f"HK{compact}"
+    if re.fullmatch(r"HK\d{3}", compact):
+        return compact
+    if not compact:
+        raise ValueError("term must not be empty")
+    return value.strip()
+
 
 Code = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,19}$")]
 Text = Annotated[str, Field(min_length=1)]
@@ -65,6 +80,12 @@ class Section(Model):
 class Snapshot(Model):
     schema_version: Literal[1]
     term: Text  # Target offering term identifier, not curriculum semester number.
+
+    @field_validator("term", mode="before")
+    @classmethod
+    def normalize_term(cls, value: str) -> str:
+        return canonical_term(value)
+
     courses: tuple[Course, ...]
     grades: tuple[Grade, ...]  # Authoritative effective grade per course, not attempts.
     active: tuple[Code, ...]
@@ -107,6 +128,12 @@ class Pin(Model):
 class Profile(Model):
     target_semester: Annotated[int, Field(gt=0)] = 5
     offering_term: Text  # Refuse to silently use cached sections from another term.
+
+    @field_validator("offering_term", mode="before")
+    @classmethod
+    def normalize_offering_term(cls, value: str) -> str:
+        return canonical_term(value)
+
     credits: CreditRange = CreditRange()
     assume_current_term_passed: bool = True
     grade_improvement: bool = True

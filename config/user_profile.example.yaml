@@ -1,16 +1,14 @@
-# Synthetic offering identifier; replace it with your verified registration term.
-offering_term: DEMO-ONLY
-target_semester: 5
+# Offering term and curriculum semester are different fields.
+# HK262 is the 2026-2027 semester-2 offering for the 2024 cohort.
+offering_term: HK262
+target_semester: 6
 credits: {min: 14, max: 18}
 assume_current_term_passed: true
-grade_improvement: true
+grade_improvement: false
 allowed_prefixes: [L]
 custom_regex: null
 per_course_prefix_override: {}
-custom_mandatory_courses:
-  - query: JP102
-    hard_required: false
-    prefix_override: [CC]
+custom_mandatory_courses: []
 min_gap_periods: 2
 forbid_same_day_switch: false
 same_day_switch_penalty: 40

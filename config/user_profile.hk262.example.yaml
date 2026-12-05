@@ -1,0 +1,17 @@
+# HK262 offering; target_semester is curriculum semester 6 for the 2024 CS cohort.
+offering_term: HK262
+target_semester: 6
+credits: {min: 14, max: 18}
+assume_current_term_passed: true
+grade_improvement: false
+allowed_prefixes: [L]
+custom_regex: null
+per_course_prefix_override: {}
+custom_mandatory_courses: []
+min_gap_periods: 2
+forbid_same_day_switch: false
+same_day_switch_penalty: 40
+conflict_mode: collapsed_week
+capacity_policy: warn_and_penalize
+top_k: 5
+time_limit_seconds: 15

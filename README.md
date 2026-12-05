@@ -18,6 +18,8 @@ If Excel opens the Text Import Wizard, select **Delimited**, **65001: Unicode (U
 
 ## Make a real snapshot
 
+For the current task, use `config/user_profile.hk262.example.yaml`. `HK262` is the offering term; `target_semester: 6` is the curriculum semester. The planner canonicalizes `262`, `HK-262`, and `HK262` to one term, but it never treats an offering term as a curriculum semester.
+
 1. Download the public [2024 CS catalog](https://drive.google.com/file/d/1H5xt_kvNvykE2kRbvEzP9zqsi0Qq8Pyu/view) and [semester roadmap](https://drive.google.com/file/d/1aY6sPCFx1p7DK9IcSSZRQmmrobUI_4Oq/view). They describe the curriculum, **not** live offerings or a student's results.
 2. Extract both in the project root:
 

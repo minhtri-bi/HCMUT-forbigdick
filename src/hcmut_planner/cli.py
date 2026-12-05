@@ -46,7 +46,10 @@ def _save(out: Path, obj: Any) -> None:
 def _run(snapshot: Snapshot, profile: Profile, out: Path) -> None:
     audited = audit(snapshot, profile)
     result = solve(snapshot, profile, audited)
-    console.print(f"{result.status} | {snapshot.term} | {len(result.plans)} plan(s)")
+    console.print(
+        f"{result.status} | offering {snapshot.term} | curriculum semester "
+        f"{profile.target_semester} | {len(result.plans)} plan(s)"
+    )
     for code, reason in sorted((audited.excluded | result.excluded).items()):
         console.print(f"Excluded {code}: {reason}")
     if not result.plans:
