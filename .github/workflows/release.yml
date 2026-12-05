@@ -49,8 +49,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $notes = @"
-          ## Lịch Bách Khoa — Production Release $tag
+          $notes = @'
+          ## Lịch Bách Khoa — Production Release __TAG__
 
           - **Mobile-First Phone UX (`<= 768px`)**: Bottom navigation bar (`Lịch` / `Gợi ý` / `Chọn môn` / `Đợt 2`), native Day-Tab Agenda view, collapsible filter strip, bottom sheets, stacked mobile registration cards, and desktop split view preserved.
           - **100% Read-Only MyBK Auto-Scanner**: Auto-detects the latest `<semester>_<round>` DKMH dot across semesters, strictly locked to 8 read-only endpoints.
@@ -60,6 +60,7 @@ jobs:
           ### Cách chạy nhanh trên Windows
           1. Tải `hcmut-dkmh-planner-windows.zip` bên dưới và giải nén.
           2. Bấm đúp `Chay-Lich-Bach-Khoa.bat` (cần cài sẵn `uv`).
-          "@
+          '@.Replace("__TAG__", $tag)
+          Set-Content -Path "dist\release-notes.md" -Value $notes -Encoding utf8
           $files = @(Get-ChildItem -Path "dist\*" -Include "*.whl", "*.tar.gz", "*.zip" | ForEach-Object { $_.FullName })
-          gh release create $tag $files --title "Lịch Bách Khoa $tag" --notes $notes
+          gh release create $tag $files --title "Lịch Bách Khoa $tag" --notes-file "dist\release-notes.md"
