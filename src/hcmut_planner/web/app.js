@@ -69,6 +69,7 @@
     result: null,
     railMode: "plans",
     stageView: "calendar",
+    lastPlannerView: "calendar",
     mobileTab: "calendar",
     mobileDay: "ALL",
     mobileCalendarGrid: false,
@@ -173,6 +174,9 @@
     const params = new URLSearchParams(raw);
     const view = params.get("view");
     state.stageView = view && ["calendar", "steps", "excluded", "gpa"].includes(view) ? view : "calendar";
+    if (state.stageView !== "gpa") {
+      state.lastPlannerView = state.stageView;
+    }
     if (state.stageView === "gpa") state.mobileTab = "gpa";
     else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
     else if (state.mobileTab === "gpa") state.mobileTab = "calendar";
@@ -225,6 +229,21 @@
   }
 
   /* ---- Populate Official HCMUT Prefix Select ---- */
+  function abbreviatePrefixLabel(rawLabel) {
+    const clean = String(rawLabel || "").replace(/\s*\([^)]*\)/g, "").trim();
+    if (!clean) return "";
+    const low = foldVi(clean);
+    if (low.includes("nhat")) return "ĐHNB";
+    if (low.includes("tai nang")) return "KSTN";
+    if (low.includes("chat luong cao") || low === "clc") return "CLC";
+    if (low.includes("tien tien")) return "TT";
+    if (low.includes("tieng anh")) return "CTTA";
+    if (low.includes("chuyen tiep") || low.includes("quoc te") || low.includes("lien ket")) return "CTQT";
+    if (low.includes("viet phap") || low.includes("pfiev")) return "PFIEV";
+    if (low.includes("chuan") || low.includes("dai tra")) return "Đại trà";
+    return clean;
+  }
+
   function renderPrefixOptions(selectedPrefix) {
     const sel = $("selPrefix");
     if (!sel) return;
@@ -233,7 +252,7 @@
     const opts = [];
     for (const item of avail) {
       seen.add(item.code);
-      const shortLabel = String(item.label || "").replace(/\s*\([^)]*\)/g, "").trim() || item.label;
+      const shortLabel = abbreviatePrefixLabel(item.label) || item.code;
       opts.push(
         `<option value="${escapeHtml(item.code)}">Lớp ${escapeHtml(item.code)} · ${escapeHtml(shortLabel)} (${item.count})</option>`
       );
@@ -428,6 +447,8 @@
     document.body.classList.toggle("is-landing", isLanding);
 
     if (isLanding) {
+      document.body.classList.remove("is-gpa-mode");
+      document.body.dataset.appMode = "landing";
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
       $("profileAnchor").hidden = true;
@@ -435,6 +456,22 @@
       if ($("headerDotWindow")) $("headerDotWindow").hidden = true;
       applyDeploymentModeUi();
       return;
+    }
+
+    const isGpaMode = state.stageView === "gpa";
+    if (!isGpaMode) {
+      state.lastPlannerView = state.stageView;
+    }
+    document.body.classList.toggle("is-gpa-mode", isGpaMode);
+    document.body.dataset.appMode = isGpaMode ? "gpa" : "planner";
+
+    if ($("btnModePlanner")) {
+      $("btnModePlanner").classList.toggle("is-active", !isGpaMode);
+      $("btnModePlanner").setAttribute("aria-selected", String(!isGpaMode));
+    }
+    if ($("btnTabGpa")) {
+      $("btnTabGpa").classList.toggle("is-active", isGpaMode);
+      $("btnTabGpa").setAttribute("aria-selected", String(isGpaMode));
     }
 
     $("landingView").hidden = true;
@@ -480,7 +517,7 @@
     $("metricD1").textContent = `${res.summary.d1_count} môn · ${res.summary.d1_credits} TC`;
 
     const gatePills = [];
-    if (st.gpa_4 != null) gatePills.push(`<span class="pill pill-blue mono">GPA ${st.gpa_4.toFixed(2)}/4</span>`);
+    if (st.gpa_4 != null) gatePills.push(`<span class="pill pill-blue num">GPA ${st.gpa_4.toFixed(2)}/4</span>`);
     gatePills.push(
       st.unlocks_3xxx
         ? `<span class="pill pill-emerald">Mở 3xxx</span>`
@@ -498,7 +535,7 @@
       $("d1CourseList").innerHTML = res.d1_courses
         .map(
           (c) =>
-            `<li><span>${escapeHtml(c.name)} <strong class="mono">(${escapeHtml(c.code)})</strong></span><span class="mono">${escapeHtml(c.group)} · ${c.credits}TC</span></li>`
+            `<li><span>${escapeHtml(c.name)} <strong class="mono">(${escapeHtml(c.code)})</strong></span><span class="num"><span class="mono">${escapeHtml(c.group)}</span> · ${c.credits} TC</span></li>`
         )
         .join("");
     } else {
@@ -655,7 +692,7 @@
           <div class="rubric-item">
             <div class="rubric-item-head">
               <span>${escapeHtml(item.criterion)}</span>
-              <span class="pill pill-neutral mono">${escapeHtml(item.range)}</span>
+              <span class="pill pill-neutral num">${escapeHtml(item.range)}</span>
             </div>
             <div class="muted">${escapeHtml(item.detail)}</div>
           </div>`
@@ -665,9 +702,9 @@
       .map(
         (sc) => `
           <div class="scale-box">
-            <strong class="mono">${escapeHtml(sc.level)}</strong>
+            <strong class="num">${escapeHtml(sc.level)}</strong>
             <div>${escapeHtml(sc.label)}</div>
-            <div class="muted mono">${escapeHtml(sc.score)}</div>
+            <div class="muted num">${escapeHtml(sc.score)}</div>
           </div>`
       )
       .join("");
@@ -683,7 +720,7 @@
                 <div class="rubric-item">
                   <div class="rubric-item-head">
                     <span>${escapeHtml(item.label || item.key || "")}</span>
-                    <span class="pill pill-blue mono">${escapeHtml(maxStr)}đ</span>
+                    <span class="pill pill-blue num">${escapeHtml(maxStr)}đ</span>
                   </div>
                   ${item.detail ? `<div class="muted">${escapeHtml(item.detail)}</div>` : ""}
                 </div>`;
@@ -780,18 +817,18 @@
           const scTip = cl.rubric_grade
             ? `Điểm Rubric: ${sc.toFixed(1)}/100 (${cl.rubric_grade})`
             : `Điểm Rubric: ${sc.toFixed(1)}/100`;
-          scorePillHtml = `<span class="plan-score-pill ${scCls} mono" title="${escapeHtml(scTip)}">${Math.round(sc)}đ</span>`;
+          scorePillHtml = `<span class="plan-score-pill ${scCls} num" title="${escapeHtml(scTip)}">${Math.round(sc)}đ</span>`;
         }
 
         const termLoad = cl.term_avg_workload ?? cl.avg_workload;
         const avgLoadHtml =
           termLoad != null
-            ? `<span class="plan-load-chip mono" title="Độ nặng trung bình toàn học kỳ (gồm Đợt 1 &amp; Đợt 2)">Tải kỳ ${escapeHtml(termLoad)}/5</span>`
+            ? `<span class="plan-load-chip num" title="Độ nặng trung bình toàn học kỳ (gồm Đợt 1 &amp; Đợt 2)">Tải kỳ ${escapeHtml(termLoad)}/5</span>`
             : "";
         const freeDays = Number(cl.free_weekdays);
         const freeChipHtml =
           Number.isFinite(freeDays) && freeDays >= 1
-            ? `<span class="plan-free-chip mono" title="Ngày trống trong tuần (Thứ 2–6) để làm BTL / tự học / đi làm">Trống ${freeDays} ngày</span>`
+            ? `<span class="plan-free-chip num" title="Ngày trống trong tuần (Thứ 2–6) để làm BTL / tự học / đi làm">Trống ${freeDays} ngày</span>`
             : "";
         const tightNote = cl.tight_warnings?.length
           ? `<span class="plan-tight-note">⚠ Sát chỗ (${cl.tight_warnings.length} lớp)</span>`
@@ -805,8 +842,8 @@
           <article class="plan-card ${isSel ? "is-selected" : ""}" data-select-rank="${cl.rank}">
             <div class="plan-card-head">
               <div class="plan-card-title">
-                <span class="plan-rank mono">#${cl.rank}</span>
-                <span class="plan-tc mono">${cl.total_credits} TC</span>
+                <span class="plan-rank num">#${cl.rank}</span>
+                <span class="plan-tc num">${cl.total_credits} TC</span>
                 ${scorePillHtml}
               </div>
               ${editBadge}
@@ -863,7 +900,7 @@
             <div class="pick-top">
               <div>
                 <div class="pick-name">${escapeHtml(c.name)}</div>
-                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC${catMeta} · ${c.workload}/5 ${friendlyWorkload(c.workload)}${unlocksMeta}</div>
+                <div class="pick-meta num"><span class="mono">${escapeHtml(c.code)}</span> · ${c.credits} TC${catMeta} · ${c.workload}/5 ${friendlyWorkload(c.workload)}${unlocksMeta}</div>
               </div>
               ${tierBadge}
             </div>
@@ -932,7 +969,7 @@
                 <div class="score-bar-item">
                   <div class="score-bar-head">
                     <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
-                    <span class="score-bar-val mono">${valStr}/${maxStr}đ</span>
+                    <span class="score-bar-val num">${valStr}/${maxStr}đ</span>
                   </div>
                   <div class="score-bar-track" aria-hidden="true">
                     <div class="score-bar-fill ${fillCls}" style="width: ${pct.toFixed(1)}%"></div>
@@ -1105,9 +1142,10 @@
       if (Number.isInteger(startWeek) && startWeek > 0) {
         const weekList = Array.isArray(it.week_list) && it.week_list.length ? ` (${it.week_list.join(", ")})` : "";
         const weekTitle = `Bắt đầu học từ Tuần ${startWeek}${weekList}`;
-        weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">Tuần ${startWeek}</span>`;
+        weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">T${startWeek}</span>`;
       }
-      return `<div class="slot-sub mono"><span class="slot-code">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span><span class="slot-meta-right">${cs2Badge}${weekBadge}</span></div>`;
+      const codeGroup = it.group ? `${it.code} ${it.group}` : `${it.code}`;
+      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${cs2Badge}${weekBadge}</span></div>`;
     };
 
     const headerCells = days.map((d) => `<th>${d === 8 ? "Chủ nhật" : `Thứ ${d}`}</th>`).join("");
@@ -1267,7 +1305,7 @@
         <div class="reg-window-main">
           <span class="pill ${pillCls}">${escapeHtml(statusBadge || dotName)}</span>
           <span>Lịch mở <strong>${escapeHtml(dotName)}</strong>:</span>
-          <span class="reg-window-dates mono">${escapeHtml(rangeTxt)}</span>
+          <span class="reg-window-dates num">${escapeHtml(rangeTxt)}</span>
         </div>
         ${noteStr ? `<span class="reg-window-note">${escapeHtml(noteStr)}</span>` : ""}
       `;
@@ -1349,13 +1387,13 @@
                   : `<span class="muted">—</span>`
               }
             </td>
-            <td class="mono" data-label="Bước"><strong>${escapeHtml(st.step)}</strong></td>
+            <td class="num" data-label="Bước"><strong>${escapeHtml(st.step)}</strong></td>
             <td data-label="Thao tác"><span class="pill ${badgeCls}">${escapeHtml(st.action)}</span></td>
             <td data-label="Môn học"><strong>${escapeHtml(st.name)}</strong> <span class="mono muted">(${escapeHtml(st.code)})</span></td>
-            <td class="mono" data-label="Tín chỉ">${st.credits}</td>
+            <td class="num" data-label="Tín chỉ">${st.credits}</td>
             <td class="mono" data-label="Nhóm">${escapeHtml(transition)}</td>
-            <td class="mono" data-label="Sĩ số">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
-            <td class="mono" data-label="Lịch học">${escapeHtml(st.schedule)}</td>
+            <td class="num" data-label="Sĩ số">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
+            <td class="num" data-label="Lịch học">${escapeHtml(st.schedule)}</td>
             <td data-label="Ghi chú">${escapeHtml(st.note)}</td>
             <td data-label="Hỗ trợ">${quickCell}</td>
           </tr>`;
@@ -2158,20 +2196,20 @@
     if (ev.status === "weight_mismatch") {
       return {
         tone: "amber",
-        html: `Tổng trọng số hiện là <strong class="mono">${formatWeightNum(ev.weightSum)}%</strong> (cần đúng 100%)`,
+        html: `Tổng trọng số hiện là <strong class="num">${formatWeightNum(ev.weightSum)}%</strong> (cần đúng 100%)`,
       };
     }
     if (ev.status === "invalid_score") {
       return {
         tone: "rose",
-        html: `Điểm thành phần phải nằm trong khoảng <strong class="mono">0 – 10</strong>`,
+        html: `Điểm thành phần phải nằm trong khoảng <strong class="num">0 – 10</strong>`,
       };
     }
     if (ev.status === "completed") {
       const tone = ev.gpa4 >= 3.5 ? "emerald" : ev.gpa4 >= 3.0 ? "blue" : ev.gpa4 >= 2.0 ? "amber" : "rose";
       return {
         tone,
-        html: `Tổng kết: <strong class="mono">${ev.final10.toFixed(1)}</strong> · Hạng <strong class="mono">${escapeHtml(ev.letter)}</strong> (<span class="mono">${ev.gpa4.toFixed(1)}/4.0</span>)`,
+        html: `Tổng kết <strong class="num">${ev.final10.toFixed(1)}</strong> · <strong class="num">${escapeHtml(ev.letter)}</strong> (<span class="num">${ev.gpa4.toFixed(1)}/4.0</span>)`,
       };
     }
     const tgt = course.targetLetter || "B+";
@@ -2179,26 +2217,31 @@
     if (out.kind === "guaranteed") {
       return {
         tone: "emerald",
-        html: `Đã chắc chắn đạt <strong class="mono">${escapeHtml(tgt)}</strong> (kể cả 0đ phần còn lại — lưu ý điều kiện điểm liệt CK)`,
+        html: `Đã chắc chắn đạt <strong class="num">${escapeHtml(tgt)}</strong> (lưu ý điểm liệt cuối kỳ)`,
       };
     }
     if (out.kind === "impossible") {
       return {
         tone: "rose",
-        html: `Không khả thi cho <strong class="mono">${escapeHtml(tgt)}</strong> — tối đa <strong class="mono">${out.maxFinal10.toFixed(1)} (${escapeHtml(out.maxLetter)})</strong>`,
+        html: `Không khả thi cho <strong class="num">${escapeHtml(tgt)}</strong> — tối đa <strong class="num">${out.maxFinal10.toFixed(1)} (${escapeHtml(out.maxLetter)})</strong>`,
+      };
+    }
+    if (ev.blankWeight >= 99.99) {
+      return {
+        tone: out.tone,
+        html: `Cần tổng kết ≥ <strong class="num">${out.required.toFixed(1)}</strong> để đạt <strong class="num">${escapeHtml(tgt)}</strong>`,
       };
     }
     if (ev.blankComps.length === 1) {
       const b = ev.blankComps[0];
       return {
         tone: out.tone,
-        html: `Cần <strong>${escapeHtml(b.name)}</strong> (<span class="mono">${formatWeightNum(b.weight)}%</span>) ≥ <strong class="mono">${out.required.toFixed(2)} / 10</strong> để đạt <strong class="mono">${escapeHtml(tgt)}</strong>`,
+        html: `<strong>${escapeHtml(b.name)}</strong> cần ≥ <strong class="num">${out.required.toFixed(1)}</strong> để đạt <strong class="num">${escapeHtml(tgt)}</strong>`,
       };
     }
-    const names = ev.blankComps.map((b) => b.name).join(" + ");
     return {
       tone: out.tone,
-      html: `TB phần còn lại (<strong>${escapeHtml(names)}</strong> · <span class="mono">${formatWeightNum(ev.blankWeight)}%</span>) ≥ <strong class="mono">${out.required.toFixed(2)} / 10</strong> để đạt <strong class="mono">${escapeHtml(tgt)}</strong>`,
+      html: `Phần còn lại (<span class="num">${formatWeightNum(ev.blankWeight)}%</span>) cần TB ≥ <strong class="num">${out.required.toFixed(1)}</strong> để đạt <strong class="num">${escapeHtml(tgt)}</strong>`,
     };
   }
 
@@ -2209,15 +2252,15 @@
         const hit = ev.final10 >= (GPA_CUTOFFS[letter] ?? 0) - 1e-9;
         return `
           <button type="button" class="gpa-matrix-pill ${hit ? "is-emerald" : "is-rose"} ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
-            <span class="gpa-matrix-letter mono">${escapeHtml(letter)}</span>
-            <span class="gpa-matrix-val mono">${hit ? "Đạt" : "—"}</span>
+            <span class="gpa-matrix-letter num">${escapeHtml(letter)}</span>
+            <span class="gpa-matrix-val num">${hit ? "Đạt" : "—"}</span>
           </button>`;
       }
       if (ev.status !== "pending") {
         return `
           <button type="button" class="gpa-matrix-pill ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
-            <span class="gpa-matrix-letter mono">${escapeHtml(letter)}</span>
-            <span class="gpa-matrix-val mono">--</span>
+            <span class="gpa-matrix-letter num">${escapeHtml(letter)}</span>
+            <span class="gpa-matrix-val num">--</span>
           </button>`;
       }
       const m = ev.matrix[letter];
@@ -2229,8 +2272,8 @@
             : `≥ ${m.required.toFixed(1)}`;
       return `
         <button type="button" class="gpa-matrix-pill is-${m.tone} ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
-          <span class="gpa-matrix-letter mono">${escapeHtml(letter)}</span>
-          <span class="gpa-matrix-val mono">${valText}</span>
+          <span class="gpa-matrix-letter num">${escapeHtml(letter)}</span>
+          <span class="gpa-matrix-val num">${valText}</span>
         </button>`;
     }).join("");
   }
@@ -2248,7 +2291,7 @@
 
     const weightOk = Math.abs(ev.weightSum - 100) <= 0.01;
     if (pillEl) {
-      pillEl.textContent = `Tổng: ${formatWeightNum(ev.weightSum)}%`;
+      pillEl.textContent = `${formatWeightNum(ev.weightSum)}%`;
       pillEl.classList.remove("pill-emerald", "pill-amber", "pill-crimson");
       pillEl.classList.add(weightOk ? "pill-emerald" : ev.weightSum > 100 ? "pill-crimson" : "pill-amber");
     }
@@ -2267,23 +2310,81 @@
     card.classList.toggle("is-excluded", !course.included);
   }
 
+  function updateGpaScaleTrackInPlace(p) {
+    const curPct = Math.max(0, Math.min(100, (p.curGpa4 / 4) * 100));
+    const projPct = Math.max(0, Math.min(100, (p.projGpa4 / 4) * 100));
+    const targetPct = Math.max(0, Math.min(100, (p.targetCum / 4) * 100));
+
+    const curBar = $("gpaTrackCurBar");
+    const projBar = $("gpaTrackProjBar");
+    const curDot = $("gpaTrackCurDot");
+    const projDot = $("gpaTrackProjDot");
+    const projTag = $("gpaTrackProjTag");
+    const targetPin = $("gpaTrackTargetPin");
+    const targetCap = $("gpaTrackTargetCap");
+
+    if (curBar) {
+      curBar.style.width = `${curPct.toFixed(2)}%`;
+    }
+    if (projBar) {
+      const isGain = p.deltaGpa4 > 0.005;
+      const isDrop = p.deltaGpa4 < -0.005;
+      const leftPct = Math.min(curPct, projPct);
+      const spanPct = Math.abs(projPct - curPct);
+      projBar.style.left = `${leftPct.toFixed(2)}%`;
+      projBar.style.width = `${spanPct.toFixed(2)}%`;
+      projBar.classList.toggle("is-gain", isGain);
+      projBar.classList.toggle("is-drop", isDrop);
+    }
+    if (curDot) {
+      curDot.style.left = `${curPct.toFixed(2)}%`;
+      curDot.title = `GPA hiện tại: ${p.curGpa4.toFixed(2)} / 4.0`;
+    }
+    if (projDot) {
+      const isGain = p.deltaGpa4 > 0.005;
+      const isDrop = p.deltaGpa4 < -0.005;
+      projDot.style.left = `${projPct.toFixed(2)}%`;
+      projDot.title = `GPA dự kiến: ${p.projGpa4.toFixed(2)} / 4.0`;
+      projDot.classList.toggle("is-gain", isGain);
+      projDot.classList.toggle("is-drop", isDrop);
+      projDot.classList.toggle("is-align-right", projPct >= 88);
+      projDot.classList.toggle("is-align-left", projPct <= 12);
+    }
+    if (projTag) {
+      projTag.textContent = p.projGpa4.toFixed(2);
+    }
+    if (targetPin) {
+      targetPin.style.left = `${targetPct.toFixed(2)}%`;
+      targetPin.classList.toggle("is-reached", p.projGpa4 >= p.targetCum - 1e-9);
+      targetPin.classList.toggle("is-align-right", targetPct >= 84);
+      targetPin.classList.toggle("is-align-left", targetPct <= 16);
+    }
+    if (targetCap) {
+      targetCap.textContent = `Mục tiêu ${p.targetCum.toFixed(2)}`;
+    }
+    document.querySelectorAll("#gpaScaleTrackBand [data-track-target]").forEach((btn) => {
+      const val = Number(btn.dataset.trackTarget);
+      btn.classList.toggle("is-active", Math.abs(val - p.targetCum) < 0.005);
+    });
+  }
+
   function updateGpaSummaryInPlace() {
     if (!$("viewGpa")) return;
     const p = computeGpaProjection();
     const cur = p.cur;
     const curClassLabel = cur.classification || p.curClass.label;
 
-    // Card 1: Current GPA
+    // Ledger Col 1: Current GPA
     if ($("gpaCur4")) $("gpaCur4").textContent = p.curGpa4.toFixed(2);
     if ($("gpaCurMybk")) {
       if (cur.mybk_gpa_4 != null && Number.isFinite(Number(cur.mybk_gpa_4))) {
         $("gpaCurMybk").hidden = false;
-        $("gpaCurMybk").textContent = `(MyBK: ${Number(cur.mybk_gpa_4).toFixed(1)})`;
+        $("gpaCurMybk").textContent = `MyBK ${Number(cur.mybk_gpa_4).toFixed(1)}`;
       } else {
         $("gpaCurMybk").hidden = true;
       }
     }
-    if ($("gpaCur10")) $("gpaCur10").textContent = `Hệ 10: ${p.curGpa10.toFixed(2)} / 10`;
+    if ($("gpaCur10")) $("gpaCur10").textContent = `Hệ 10: ${p.curGpa10.toFixed(2)}`;
     if ($("gpaCurCredits")) {
       const exemptPart = cur.exempt_credits ? ` · ${cur.exempt_credits} TC miễn` : "";
       $("gpaCurCredits").textContent = `${p.baseGpaCredits} TC tính GPA / ${cur.earned_credits ?? p.baseGpaCredits} TC tích lũy${exemptPart}`;
@@ -2297,18 +2398,18 @@
       const nextG4 = cur.next_tier_gpa4 ?? p.curClass.nextThreshold;
       if (nextLabel && nextG4 != null) {
         const gap = Math.max(0, Number(nextG4) - p.curGpa4);
-        $("gpaCurGap").textContent = `Còn thiếu +${gap.toFixed(2)} để lên hạng ${nextLabel} (${Number(nextG4).toFixed(2)})`;
+        $("gpaCurGap").textContent = `Thiếu +${gap.toFixed(2)} lên ${nextLabel} (${Number(nextG4).toFixed(2)})`;
       } else {
-        $("gpaCurGap").textContent = "Đang ở mức cao nhất (Xuất sắc ≥ 3.60)";
+        $("gpaCurGap").textContent = "Đang ở mức Xuất sắc (≥ 3.60)";
       }
     }
 
-    // Card 2: Projected GPA
+    // Ledger Col 2: Projected GPA
     if ($("gpaProj4")) $("gpaProj4").textContent = p.projGpa4.toFixed(2);
     if ($("gpaProjDeltaPill")) {
       const sign = p.deltaGpa4 >= 0 ? "+" : "";
       $("gpaProjDeltaPill").textContent = `${sign}${p.deltaGpa4.toFixed(2)}`;
-      $("gpaProjDeltaPill").className = `pill mono ${
+      $("gpaProjDeltaPill").className = `pill num ${
         p.deltaGpa4 > 0.005 ? "pill-emerald" : p.deltaGpa4 < -0.005 ? "pill-crimson" : "pill-neutral"
       }`;
     }
@@ -2320,13 +2421,13 @@
         $("gpaRankUpPill").hidden = true;
       }
     }
-    if ($("gpaProj10")) $("gpaProj10").textContent = `Hệ 10 dự kiến: ${p.projGpa10.toFixed(2)} / 10`;
+    if ($("gpaProj10")) $("gpaProj10").textContent = `Hệ 10: ${p.projGpa10.toFixed(2)}`;
     if ($("gpaProjCredits")) $("gpaProjCredits").textContent = `Tổng ${p.projGpaCredits} TC tính GPA`;
     if ($("gpaProjBreakdown")) {
-      $("gpaProjBreakdown").textContent = `Tính ${p.activeIncludedCount} môn đang học (${p.activeIncludedCredits} TC) + ${p.selectedRetakeCount} môn cải thiện`;
+      $("gpaProjBreakdown").textContent = `${p.activeIncludedCount} môn đang học (${p.activeIncludedCredits} TC) + ${p.selectedRetakeCount} môn cải thiện`;
     }
 
-    // Card 3: Target Cumulative GPA Reverse-Solver Verdict
+    // Ledger Col 3: Target Cumulative GPA Reverse-Solver Verdict
     document.querySelectorAll("#gpaTargetPresets [data-gpa-target]").forEach((btn) => {
       const val = Number(btn.dataset.gpaTarget);
       btn.classList.toggle("is-active", Math.abs(val - p.targetCum) < 0.005);
@@ -2338,22 +2439,22 @@
       if (p.pendingTotalCredits <= 0) {
         if (p.projGpa4 >= p.targetCum - 1e-9) {
           verdictEl.classList.add("is-emerald");
-          verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)}! (Dự kiến ${p.projGpa4.toFixed(2)} / 4.0)`;
+          verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)} (dự kiến ${p.projGpa4.toFixed(2)})`;
         } else {
           verdictEl.classList.add("is-amber");
-          verdictEl.textContent = `Chưa đạt mục tiêu (dự kiến ${p.projGpa4.toFixed(2)} / 4.0) — hãy thêm môn hoặc chọn cải thiện bên dưới.`;
+          verdictEl.textContent = `Dự kiến ${p.projGpa4.toFixed(2)} — thêm môn hoặc chọn cải thiện bên phải.`;
         }
       } else if (p.requiredTermAvg <= 1e-9) {
         verdictEl.classList.add("is-emerald");
-        verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)}!`;
+        verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)}.`;
       } else if (p.requiredTermAvg <= 4.0 + 1e-9) {
         const tone = p.requiredTermAvg <= 3.0 ? "is-emerald" : p.requiredTermAvg <= 3.6 ? "is-blue" : "is-amber";
         verdictEl.classList.add(tone);
         const band = describeRequiredTermBand(p.requiredTermAvg);
-        verdictEl.textContent = `Cần TB ${p.requiredTermAvg.toFixed(2)} / 4.0 (${band}) cho ${p.pendingTotalCredits} TC đang học`;
+        verdictEl.textContent = `Cần TB ${p.requiredTermAvg.toFixed(2)} (${band}) cho ${p.pendingTotalCredits} TC đang học`;
       } else {
         verdictEl.classList.add("is-rose");
-        verdictEl.textContent = `Không đủ chỉ với kỳ này (tối đa ${p.maxPossibleGpa4.toFixed(2)} nếu full A — nên kết hợp cải thiện môn điểm thấp bên dưới)`;
+        verdictEl.textContent = `Kỳ này tối đa ${p.maxPossibleGpa4.toFixed(2)} nếu full A — hãy kết hợp cải thiện.`;
       }
     }
 
@@ -2362,14 +2463,15 @@
     }
 
     if ($("gpaActiveSubtitle")) {
-      $("gpaActiveSubtitle").textContent = `${p.activeIncludedCount} môn đang tính (${p.activeIncludedCredits} TC) · Mặc định 3 thành phần (BTL 20% · GK 30% · CK 50%), tối đa 10 cột điểm.`;
+      $("gpaActiveSubtitle").textContent = `${p.activeIncludedCount} môn đang tính (${p.activeIncludedCredits} TC) · Tùy chỉnh tối đa 10 cột điểm.`;
     }
 
     if ($("gpaRetakeSummaryPill")) {
       const sign = p.retakeOnlyDelta4 >= 0 ? "+" : "";
-      $("gpaRetakeSummaryPill").textContent = `${p.selectedRetakeCount} môn chọn · ${sign}${p.retakeOnlyDelta4.toFixed(2)} GPA4`;
+      $("gpaRetakeSummaryPill").textContent = `${p.selectedRetakeCount} môn chọn · ${sign}${p.retakeOnlyDelta4.toFixed(2)}`;
     }
 
+    updateGpaScaleTrackInPlace(p);
     syncGpaRetakeRowsInPlace(p.activeCodeSet);
   }
 
@@ -2384,8 +2486,9 @@
       if (pinBtn) {
         const pinned = state.pinnedCodes.has(code);
         pinBtn.textContent = pinned ? "★ Đã ghim" : "Ghim học lại";
+        pinBtn.classList.toggle("is-pinned", pinned);
         pinBtn.classList.toggle("btn-primary", pinned);
-        pinBtn.classList.toggle("btn-secondary", !pinned);
+        pinBtn.classList.toggle("btn-ghost", !pinned);
       }
     });
   }
@@ -2451,6 +2554,12 @@
           (l) => `<option value="${escapeHtml(l)}" ${course.targetLetter === l ? "selected" : ""}>${escapeHtml(l)}</option>`
         ).join("");
 
+        const metaParts = [];
+        if (course.code) metaParts.push(`<span class="mono">${escapeHtml(course.code)}</span>`);
+        metaParts.push(`<span class="num">${course.credits} TC</span>`);
+        if (course.catalog) metaParts.push(`<span>${escapeHtml(course.catalog)}</span>`);
+        if (course.is_retake) metaParts.push(`<span class="gpa-inline-flag is-amber">Cải thiện</span>`);
+
         const titleHtml = course.is_custom
           ? `<div class="gpa-custom-fields">
                <input type="text" class="gpa-custom-name-inp" data-custom-field="name" value="${escapeHtml(course.name)}" placeholder="Tên môn tùy chỉnh" aria-label="Tên môn tùy chỉnh">
@@ -2460,12 +2569,7 @@
                </label>
              </div>`
           : `<div class="gpa-course-name">${escapeHtml(course.name)}</div>
-             <div class="gpa-course-meta">
-               ${course.code ? `<span class="mono">${escapeHtml(course.code)}</span>` : ""}
-               <span class="mono">${course.credits} TC</span>
-               ${course.catalog ? `<span class="pill pill-neutral">${escapeHtml(course.catalog)}</span>` : ""}
-               ${course.is_retake ? `<span class="pill pill-amber">Học cải thiện</span>` : ""}
-             </div>`;
+             <div class="gpa-course-meta">${metaParts.join('<span class="gpa-meta-sep" aria-hidden="true">·</span>')}</div>`;
 
         const compRowsHtml = course.components
           .map((cm, idx) => {
@@ -2485,7 +2589,7 @@
         const canAddComp = course.components.length < 10;
 
         return `
-          <article class="gpa-course-card ${course.included ? "" : "is-excluded"}" data-gpa-course-id="${escapeHtml(course.id)}">
+          <article class="gpa-course-sheet gpa-course-card ${course.included ? "" : "is-excluded"}" data-gpa-course-id="${escapeHtml(course.id)}">
             <div class="gpa-course-head">
               <div class="gpa-course-title-wrap">
                 <input type="checkbox" class="gpa-course-include" data-course-include ${course.included ? "checked" : ""} aria-label="Tính môn ${escapeHtml(course.name)} vào GPA dự kiến">
@@ -2494,7 +2598,7 @@
               <div class="gpa-course-head-right">
                 <label class="gpa-target-select-wrap">
                   <span>Mục tiêu</span>
-                  <select class="gpa-target-select mono" data-course-target aria-label="Mục tiêu điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
+                  <select class="gpa-target-select num" data-course-target aria-label="Mục tiêu điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
                 </label>
                 ${
                   canDeleteCourse
@@ -2506,12 +2610,12 @@
 
             <div class="gpa-weight-bar">
               <div class="gpa-weight-presets">
-                <button type="button" class="gpa-weight-preset mono" data-weight-preset="20/30/50">20/30/50</button>
-                <button type="button" class="gpa-weight-preset mono" data-weight-preset="10/20/20/50">10/20/20/50</button>
-                <button type="button" class="gpa-weight-preset mono" data-weight-preset="30/70">30/70</button>
+                <button type="button" class="gpa-weight-preset num" data-weight-preset="20/30/50">20/30/50</button>
+                <button type="button" class="gpa-weight-preset num" data-weight-preset="10/20/20/50">10/20/20/50</button>
+                <button type="button" class="gpa-weight-preset num" data-weight-preset="30/70">30/70</button>
               </div>
               <div class="gpa-weight-status">
-                <span class="pill ${weightPillCls} mono" data-weight-pill>Tổng: ${formatWeightNum(ev.weightSum)}%</span>
+                <span class="pill ${weightPillCls} num" data-weight-pill>${formatWeightNum(ev.weightSum)}%</span>
                 <button type="button" class="btn btn-secondary btn-xs" data-auto-fill-weight ${weightOk ? "hidden" : ""}>Bù 100%</button>
               </div>
             </div>
@@ -2529,7 +2633,7 @@
             <div class="gpa-course-foot">
               <div class="gpa-course-foot-top">
                 <button type="button" class="btn btn-ghost btn-xs" data-add-comp ${canAddComp ? "" : "disabled"}>+ Thêm thành phần</button>
-                <span class="muted mono">${course.components.length}/10 cột</span>
+                <span class="muted num">${course.components.length}/10 cột</span>
               </div>
               <div class="gpa-course-result is-${formattedRes.tone}" data-course-result>${formattedRes.html}</div>
               <div class="gpa-course-matrix" data-course-matrix>${matrixHtml}</div>
@@ -2539,18 +2643,25 @@
       .join("");
   }
 
-  function formatRetakeImpactText(cand, targetLetter, baseGpaCredits, curGpa4) {
+  function formatRetakeImpactInfo(cand, targetLetter, baseGpaCredits, curGpa4) {
     const proj = cand.projections?.[targetLetter];
     if (proj && proj.delta_gpa4 != null && proj.projected_gpa4 != null) {
       const d = Number(proj.delta_gpa4);
       const p4 = Number(proj.projected_gpa4);
-      return `+${d.toFixed(2)} GPA4 · → ${p4.toFixed(2)}`;
+      return {
+        text: `+${d.toFixed(2)}`,
+        title: `GPA tích lũy tăng +${d.toFixed(2)} lên ${p4.toFixed(2)} / 4.0`,
+      };
     }
     const tc = Math.max(0, Number(cand.credits) || 0);
     const tgt4 = GPA_LETTER_4[targetLetter] ?? 4.0;
     const cur4 = Number(cand.current_gpa4 ?? 0);
     const d = baseGpaCredits > 0 ? (tc * Math.max(0, tgt4 - cur4)) / baseGpaCredits : 0;
-    return `+${d.toFixed(2)} GPA4 · → ${(curGpa4 + d).toFixed(2)}`;
+    const nextGpa = curGpa4 + d;
+    return {
+      text: `+${d.toFixed(2)}`,
+      title: `GPA tích lũy tăng +${d.toFixed(2)} lên ${nextGpa.toFixed(2)} / 4.0`,
+    };
   }
 
   function renderGpaRetakesList() {
@@ -2582,51 +2693,54 @@
         const targetOpts = allowed
           .map((l) => `<option value="${escapeHtml(l)}" ${sel.targetLetter === l ? "selected" : ""}>→ ${escapeHtml(l)}</option>`)
           .join("");
-        const impactText = formatRetakeImpactText(cand, sel.targetLetter, p.baseGpaCredits, p.curGpa4);
+        const impact = formatRetakeImpactInfo(cand, sel.targetLetter, p.baseGpaCredits, p.curGpa4);
         const curScoreStr =
           cand.current_score != null && Number.isFinite(Number(cand.current_score))
             ? Number(cand.current_score).toFixed(1)
             : "--";
-        const gradeTone =
+        const gradeCls =
           cand.current_letter === "F"
-            ? "pill-crimson"
+            ? "is-rose"
             : ["D", "D+", "C"].includes(cand.current_letter)
-              ? "pill-amber"
-              : "pill-neutral";
-        const prioTone =
-          cand.priority === "must_retake" || cand.current_letter === "F"
-            ? "pill-crimson"
-            : cand.priority === "high"
-              ? "pill-amber"
-              : "pill-blue";
+              ? "is-amber"
+              : "is-neutral";
         const isDup = p.activeCodeSet.has(code);
         const isPinned = state.pinnedCodes.has(code);
+        const detailTip = [
+          cand.priority_label || "",
+          cand.catalog ? `Khối ${cand.catalog}` : "",
+          cand.workload != null ? `Độ nặng ${cand.workload}/5` : "",
+          cand.open_in_term ? `Đang mở lớp ${termTag}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
 
         return `
-          <div class="gpa-retake-row ${sel.selected ? "is-selected" : ""}" data-retake-code="${escapeHtml(code)}">
-            <div class="gpa-retake-left">
+          <div class="gpa-retake-row ${sel.selected ? "is-selected" : ""}" data-retake-code="${escapeHtml(code)}" title="${escapeHtml(detailTip)}">
+            <div class="gpa-retake-top">
               <input type="checkbox" class="gpa-retake-check" data-retake-toggle="${escapeHtml(code)}" ${sel.selected ? "checked" : ""} aria-label="Chọn cải thiện môn ${escapeHtml(cand.name)}">
               <div class="gpa-retake-info">
                 <div class="gpa-retake-name-line">
                   <span class="gpa-retake-name">${escapeHtml(cand.name)}</span>
-                  <span class="pill ${gradeTone} mono">${escapeHtml(cand.current_letter)} · ${curScoreStr}</span>
-                  ${cand.priority_label ? `<span class="pill ${prioTone}">${escapeHtml(cand.priority_label)}</span>` : ""}
-                  <span class="pill pill-neutral" data-retake-dup ${isDup ? "" : "hidden"}>Đã tính ở mục Đang học</span>
+                  <span class="gpa-retake-grade ${gradeCls} num">${escapeHtml(cand.current_letter)} · ${curScoreStr}</span>
                 </div>
-                <div class="gpa-retake-badges">
-                  <span class="mono">${escapeHtml(code)} · ${cand.credits} TC</span>
-                  ${cand.catalog ? `<span class="pill pill-neutral">${escapeHtml(cand.catalog)}</span>` : ""}
-                  ${cand.open_in_term ? `<span class="pill pill-emerald">Đang mở ${escapeHtml(termTag)}</span>` : ""}
-                  ${cand.workload != null ? `<span class="pill pill-neutral mono">Tải ${cand.workload}/5</span>` : ""}
+                <div class="gpa-retake-meta">
+                  <span class="mono">${escapeHtml(code)}</span>
+                  <span class="gpa-meta-sep" aria-hidden="true">·</span>
+                  <span class="num">${cand.credits} TC</span>
+                  ${cand.open_in_term ? `<span class="gpa-meta-sep" aria-hidden="true">·</span><span class="gpa-open-dot">Mở ${escapeHtml(termTag)}</span>` : ""}
+                  <span class="gpa-retake-dup" data-retake-dup ${isDup ? "" : "hidden"}>· Đã ở kỳ này</span>
                 </div>
               </div>
             </div>
-            <div class="gpa-retake-right">
-              <select class="gpa-retake-target-sel mono" data-retake-target="${escapeHtml(code)}" aria-label="Mục tiêu cải thiện môn ${escapeHtml(cand.name)}">${targetOpts}</select>
-              <span class="gpa-retake-impact mono" data-retake-impact>${impactText}</span>
+            <div class="gpa-retake-actions">
+              <div class="gpa-retake-calc">
+                <select class="gpa-retake-target-sel num" data-retake-target="${escapeHtml(code)}" aria-label="Mục tiêu cải thiện môn ${escapeHtml(cand.name)}">${targetOpts}</select>
+                <span class="gpa-retake-impact num" data-retake-impact title="${escapeHtml(impact.title)}">${impact.text}</span>
+              </div>
               ${
                 cand.open_in_term
-                  ? `<button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-xs" data-pin-retake="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "Ghim học lại"}</button>`
+                  ? `<button type="button" class="btn ${isPinned ? "btn-primary is-pinned" : "btn-ghost"} btn-xs gpa-retake-pin-btn" data-pin-retake="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "Ghim học lại"}</button>`
                   : ""
               }
             </div>
@@ -2643,9 +2757,9 @@
       .map(
         (row) => `
           <tr>
-            <td class="mono"><strong>${escapeHtml(row.letter)}</strong></td>
-            <td class="mono">${Number(row.min_score).toFixed(1)} – ${Number(row.max_score).toFixed(1)}</td>
-            <td class="mono">${Number(row.gpa4).toFixed(1)}</td>
+            <td class="num"><strong>${escapeHtml(row.letter)}</strong></td>
+            <td class="num">${Number(row.min_score).toFixed(1)} – ${Number(row.max_score).toFixed(1)}</td>
+            <td class="num">${Number(row.gpa4).toFixed(1)}</td>
             <td>${escapeHtml(row.label || "")}</td>
           </tr>`
       )
@@ -3146,7 +3260,7 @@
     if (active && (["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName) || active.isContentEditable)) {
       return;
     }
-    if (!state.hasWorkspace || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!state.hasWorkspace || state.stageView === "gpa" || e.ctrlKey || e.metaKey || e.altKey) return;
 
     if (e.key === "/") {
       e.preventDefault();
@@ -3305,6 +3419,7 @@
 
   $("headerDotWindow")?.addEventListener("click", () => {
     state.stageView = "steps";
+    state.lastPlannerView = "steps";
     state.mobileTab = "steps";
     renderApp();
   });
@@ -3564,13 +3679,20 @@
     if (!btn) return;
     const tab = btn.dataset.mobileTab;
     state.mobileTab = tab;
-    if (tab === "plans") state.railMode = "plans";
-    else if (tab === "courses") state.railMode = "courses";
-    else if (tab === "calendar") state.stageView = "calendar";
-    else if (tab === "steps") {
+    if (tab === "plans") {
+      state.railMode = "plans";
+      if (state.stageView === "gpa") state.stageView = state.lastPlannerView || "calendar";
+    } else if (tab === "courses") {
+      state.railMode = "courses";
+      if (state.stageView === "gpa") state.stageView = state.lastPlannerView || "calendar";
+    } else if (tab === "calendar") {
+      state.stageView = "calendar";
+      state.lastPlannerView = "calendar";
+    } else if (tab === "steps") {
       if (state.stageView !== "steps" && state.stageView !== "excluded") {
         state.stageView = "steps";
       }
+      state.lastPlannerView = state.stageView;
     } else if (tab === "gpa") {
       state.stageView = "gpa";
     }
@@ -3706,15 +3828,50 @@
     runSolve();
   });
 
-  // Stage Controls & Calendar Popover
+  // Topbar Primary Mode Switcher & Stage Sub-Views
+  $("btnModePlanner")?.addEventListener("click", () => {
+    const nextView = state.lastPlannerView || "calendar";
+    state.stageView = ["calendar", "steps", "excluded"].includes(nextView) ? nextView : "calendar";
+    state.mobileTab = state.stageView === "calendar" ? "calendar" : "steps";
+    renderApp();
+  });
+
   document.querySelectorAll(".view-btn").forEach((b) => {
     b.addEventListener("click", () => {
-      state.stageView = b.dataset.view;
+      const nextView = b.dataset.view;
+      if (!nextView) return;
+      state.stageView = nextView;
+      if (state.stageView !== "gpa") {
+        state.lastPlannerView = state.stageView;
+      }
       if (state.stageView === "gpa") state.mobileTab = "gpa";
       else if (state.stageView === "calendar") state.mobileTab = "calendar";
       else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
       renderApp();
     });
+  });
+
+  $("gpaScaleTrackBand")?.addEventListener("click", (e) => {
+    const milestoneBtn = e.target.closest("[data-track-target]");
+    if (milestoneBtn) {
+      const val = Number(milestoneBtn.dataset.trackTarget);
+      if (!Number.isFinite(val)) return;
+      state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, val));
+      if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+    if (e.target.closest("#gpaTrackTargetPin")) {
+      const cycle = [3.0, 3.2, 3.6];
+      const cur = Number(state.gpa.targetCumGpa4) || 3.2;
+      const idx = cycle.findIndex((v) => Math.abs(v - cur) < 0.01);
+      const nextVal = cycle[(idx + 1) % cycle.length];
+      state.gpa.targetCumGpa4 = nextVal;
+      if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = nextVal.toFixed(2);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
   });
 
   // GPA Studio Interactive Bindings (Focus-Preserving In-Place Updates)
@@ -4091,7 +4248,9 @@
       const p = computeGpaProjection();
       const impactEl = targetSel.closest("[data-retake-code]")?.querySelector("[data-retake-impact]");
       if (impactEl && cand) {
-        impactEl.textContent = formatRetakeImpactText(cand, targetSel.value, p.baseGpaCredits, p.curGpa4);
+        const info = formatRetakeImpactInfo(cand, targetSel.value, p.baseGpaCredits, p.curGpa4);
+        impactEl.textContent = info.text;
+        impactEl.title = info.title;
       }
       updateGpaSummaryInPlace();
       saveGpaStateToStorage();
@@ -4103,12 +4262,18 @@
     if (!pinBtn) return;
     const code = pinBtn.dataset.pinRetake;
     if (!code) return;
-    state.pinnedCodes.add(code);
-    state.excludedCodes.delete(code);
+    const wasPinned = state.pinnedCodes.has(code);
+    if (wasPinned) {
+      state.pinnedCodes.delete(code);
+      showToast(`Đã bỏ ghim ${code}`);
+    } else {
+      state.pinnedCodes.add(code);
+      state.excludedCodes.delete(code);
+      showToast(`Đã ghim ${code} vào lịch ĐKMH`);
+    }
     renderPinChips();
     syncGpaRetakeRowsInPlace(computeGpaProjection().activeCodeSet);
     runSolve();
-    showToast(`Đã ghim ${code} vào lịch ĐKMH`);
   });
 
   $("btnPrevPlan").addEventListener("click", () => stepSelectedPlan(-1));
