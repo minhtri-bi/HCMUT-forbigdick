@@ -119,42 +119,156 @@
       </div>
     </section>
 
-    <!-- Friendly Welcome Landing View -->
+    <!-- High-Craft Editorial Welcome & Direct MyBK Sign-In View -->
     <main class="landing" id="landingView">
-      <div class="landing-card">
-        <span class="pill pill-emerald">100% Chỉ đọc · Không tự bấm ĐKMH</span>
-        <h1>Xếp thời khóa biểu Bách Khoa trong vài giây</h1>
-        <p class="landing-lead">
-          Đăng nhập MyBK một lần để tự quét điểm, môn đang học và lớp còn chỗ.
-          Xem ngay lịch tuần trực quan, chọn môn bạn thích và tải file Excel.
-        </p>
+      <div class="landing-grid">
+        <header class="landing-hero-head">
+          <div class="landing-eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>HCMUT · Không tự bấm ĐKMH</span>
+          </div>
+          <h1 class="landing-title">
+            Xếp lịch Bách Khoa<br><span class="hero-accent">chuẩn từng tiết</span>, trọn học kỳ.
+          </h1>
+          <p class="landing-lead">
+            Tự động nhận diện kỳ &amp; đợt đăng ký mới nhất, quét CTĐT, điểm tích lũy và lớp còn chỗ để ghép lịch học tối ưu.
+          </p>
+        </header>
 
-        <div class="landing-actions">
-          <button type="button" class="btn btn-primary btn-lg" id="btnLandingLogin">
-            Đăng nhập MyBK &amp; Quét ngay
-          </button>
-          <button type="button" class="btn btn-secondary btn-lg" id="btnLandingCache" hidden>
-            Mở bản quét gần nhất
-          </button>
-          <button type="button" class="btn btn-ghost btn-lg" id="btnLandingUploadJson">
-            Nạp file JSON
-          </button>
-        </div>
+        <section class="landing-auth-card" id="landingLoginCard" aria-labelledby="landingCardTitle">
+          <div class="auth-card-head">
+            <div class="auth-card-title-row">
+              <h2 id="landingCardTitle">Đăng nhập MyBK</h2>
+              <span class="auth-sso-pill mono">SSO · HCMUT</span>
+            </div>
+            <p class="muted" id="landingCardLead">Phiên RAM cô lập · Tự xóa sau 30 phút không hoạt động.</p>
+          </div>
 
-        <div class="landing-features">
-          <div class="feature-card">
-            <div class="feature-title">1. Thấy lịch tuần ngay lập tức</div>
-            <div class="feature-desc">Bấm chọn phương án bên trái, thời khóa biểu Thứ 2 – Thứ 6 đổi ngay bên phải.</div>
+          <div class="mode-switch" id="landingModeSwitch" role="tablist" aria-label="Phương thức quét MyBK">
+            <button type="button" class="mode-btn is-active" data-landing-mode="credentials" role="tab" aria-selected="true">
+              Nhập trực tiếp
+            </button>
+            <button type="button" class="mode-btn" data-landing-mode="interactive" role="tab" aria-selected="false">
+              Mở cửa sổ Edge
+            </button>
           </div>
-          <div class="feature-card">
-            <div class="feature-title">2. Bấm vào môn để ghim hoặc bỏ</div>
-            <div class="feature-desc">Bấm trực tiếp vào bất kỳ ô môn nào trên lịch để xem phòng học, giữ cố định hoặc loại bỏ.</div>
+
+          <form id="landingLoginForm" class="landing-form" novalidate>
+            <div id="landingCredFields">
+              <div class="field-group">
+                <label for="inpLandingUser">Tài khoản MyBK <span class="label-hint">(không @hcmut.edu.vn)</span></label>
+                <input type="text" id="inpLandingUser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="vd: ten.nguyen123">
+              </div>
+              <div class="field-group">
+                <label for="inpLandingPass">Mật khẩu SSO</label>
+                <div class="pass-wrap">
+                  <input type="password" id="inpLandingPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM">
+                  <button type="button" class="pass-toggle" id="btnLandingTogglePass" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
+                </div>
+              </div>
+              <label class="toggle-item landing-headless-toggle">
+                <input type="checkbox" id="chkLandingHeadless">
+                <span>Chạy ẩn cửa sổ Edge khi quét</span>
+              </label>
+            </div>
+
+            <div id="landingInteractiveNote" class="info-box" hidden>
+              Mở trình duyệt Edge vào <strong>sso.hcmut.edu.vn</strong> (hỗ trợ 2FA). Sau khi đăng nhập, công cụ tự quét CTĐT, TKB và ĐKMH.
+            </div>
+
+            <details class="landing-advanced" id="landingAdvancedDot">
+              <summary>
+                <span class="adv-summary-label">Chọn đợt đăng ký <span class="muted">(tự chọn mới nhất)</span></span>
+              </summary>
+              <div class="field-group landing-dot-field">
+                <label for="inpLandingDotHint">Mã kỳ &amp; đợt ĐKMH</label>
+                <input type="text" id="inpLandingDotHint" list="dotHintList" placeholder="vd: HK262_D2, HK271_D1" class="mono">
+              </div>
+            </details>
+
+            <div id="landingPublicDemoNote" class="info-box" hidden>
+              <strong>Chế độ Demo công khai:</strong> Máy chủ công khai chỉ nhận file <code>workspace.json</code> cục bộ. Hãy chạy app trên máy cá nhân để quét trực tiếp MyBK.
+            </div>
+
+            <div class="alert alert-danger" id="landingFormError" hidden role="alert"></div>
+
+            <button type="submit" class="btn btn-primary landing-submit-btn" id="btnLandingSubmit">
+              <span>Đăng nhập &amp; Quét MyBK</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+              </svg>
+            </button>
+          </form>
+
+          <div class="auth-privacy-strip" id="landingCloudStrip" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <path d="M9 12l2 2 4-4"></path>
+            </svg>
+            <span>Cookie <code class="mono">HttpOnly</code> riêng · Chỉ giữ trong RAM · Không lưu đĩa</span>
           </div>
-          <div class="feature-card">
-            <div class="feature-title">3. An toàn tuyệt đối</div>
-            <div class="feature-desc">Mật khẩu chỉ giữ tạm trong RAM, có hướng dẫn bấm Đợt 2 từng bước để không mất chỗ Đợt 1.</div>
+
+          <div class="auth-card-foot">
+            <button type="button" class="text-btn" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
+            <button type="button" class="text-btn" id="btnLandingUploadJson">Nạp file workspace.json</button>
           </div>
-        </div>
+        </section>
+
+        <section class="landing-specs" aria-label="Tính năng chính">
+          <div class="spec-row">
+            <span class="spec-icon spec-icon-blue" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="17" rx="3"></rect>
+                <line x1="8" y1="2" x2="8" y2="6"></line>
+                <line x1="16" y1="2" x2="16" y2="6"></line>
+                <line x1="3" y1="10" x2="21" y2="10"></line>
+                <path d="M9 15l2 2 4-4"></path>
+              </svg>
+            </span>
+            <div class="spec-body">
+              <div class="spec-title">Tự nhận diện kỳ &amp; đợt ĐKMH mới nhất</div>
+              <div class="spec-desc">Hỗ trợ mọi đợt <span class="mono">HK262_D2</span>, <span class="mono">HK271_D1</span>... Tự ưu tiên môn bắt buộc và môn 0 TC chưa qua.</div>
+            </div>
+          </div>
+
+          <div class="spec-row">
+            <span class="spec-icon spec-icon-amber" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
+                <line x1="17" y1="16" x2="23" y2="16"></line>
+              </svg>
+            </span>
+            <div class="spec-body">
+              <div class="spec-title">Tối ưu 2 tầng &amp; chấm độ nặng 5 tiêu chí</div>
+              <div class="spec-desc">Thang <span class="mono">1/5–5/5</span> rõ từng yếu tố, hiển thị tuần bắt đầu trên ô môn, giữ chỗ Đợt 1 và cảnh báo chuyển cơ sở.</div>
+            </div>
+          </div>
+
+          <div class="spec-row">
+            <span class="spec-icon spec-icon-emerald" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="M9 12l2 2 4-4"></path>
+              </svg>
+            </span>
+            <div class="spec-body">
+              <div class="spec-title">Khóa cứng 100% chỉ đọc trên 8 endpoint MyBK</div>
+              <div class="spec-desc">Tuyệt đối không tự bấm đăng ký hay đổi nhóm; có checklist từng bước &amp; copy mã môn 1 chạm cho Đợt 2.</div>
+            </div>
+          </div>
+
+          <div class="landing-footnote mono">
+            <span>Lịch Bách Khoa</span>
+            <span aria-hidden="true">·</span>
+            <span>CS1 Lý Thường Kiệt &amp; CS2 Dĩ An</span>
+            <span aria-hidden="true">·</span>
+            <span>Xuất Excel UTF-8</span>
+          </div>
+        </section>
       </div>
     </main>
 

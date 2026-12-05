@@ -52,6 +52,7 @@
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
     loginMode: "credentials",
+    landingLoginMode: "credentials",
     scanPollTimer: null,
     solveDebounceTimer: null,
     isSolving: false,
@@ -340,7 +341,10 @@
     $("btnExportPlanCsv").disabled = !hasClusters;
     $("btnExportAllCsv").disabled = !hasClusters;
 
-    if (!state.hasWorkspace || !state.result) {
+    const isLanding = !state.hasWorkspace || !state.result;
+    document.body.classList.toggle("is-landing", isLanding);
+
+    if (isLanding) {
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
       $("profileAnchor").hidden = true;
@@ -459,6 +463,9 @@
     if (!allowInteractive && state.loginMode !== "credentials") {
       state.loginMode = "credentials";
     }
+    if (!allowInteractive && state.landingLoginMode !== "credentials") {
+      state.landingLoginMode = "credentials";
+    }
 
     const modeSwitch = document.querySelector("#loginModal .mode-switch");
     if (modeSwitch) modeSwitch.hidden = demoMode || !allowInteractive;
@@ -483,6 +490,29 @@
     if ($("btnOpenLogin")) {
       const spanTxt = $("btnOpenLogin").querySelector(".btn-login-text");
       if (spanTxt) spanTxt.textContent = demoMode ? "Nguồn dữ liệu" : "Quét MyBK";
+    }
+
+    // Embedded Direct MyBK Sign-In Card on Landing Screen
+    if ($("landingModeSwitch")) $("landingModeSwitch").hidden = demoMode || !allowInteractive;
+    if ($("landingCredFields")) {
+      $("landingCredFields").hidden = demoMode || state.landingLoginMode !== "credentials";
+    }
+    if ($("landingInteractiveNote")) {
+      $("landingInteractiveNote").hidden =
+        demoMode || !allowInteractive || state.landingLoginMode !== "interactive";
+    }
+    const landingHeadless = $("chkLandingHeadless")?.closest(".toggle-item");
+    if (landingHeadless) landingHeadless.hidden = !allowInteractive;
+    if ($("landingAdvancedDot")) $("landingAdvancedDot").hidden = demoMode;
+    if ($("btnLandingSubmit")) $("btnLandingSubmit").hidden = demoMode;
+    if ($("landingPublicDemoNote")) $("landingPublicDemoNote").hidden = !demoMode;
+    if ($("landingCloudStrip")) $("landingCloudStrip").hidden = !cloudMode;
+    if ($("landingCardLead")) {
+      $("landingCardLead").textContent = demoMode
+        ? "Nạp file workspace.json từ máy bạn để xem lịch."
+        : cloudMode
+          ? "Phiên RAM cô lập · Tự xóa sau 30 phút không hoạt động."
+          : "Chạy cục bộ 100% chỉ đọc trên máy bạn · Không lưu mật khẩu.";
     }
   }
 
@@ -1500,31 +1530,28 @@
       state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
     );
   });
-  $("btnLandingLogin").addEventListener("click", (e) => {
-    $("loginFormError").hidden = true;
-    openModal(
-      $("loginModal"),
-      e.currentTarget,
-      state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
-    );
-  });
   $("btnCloseModal").addEventListener("click", () => closeModal($("loginModal"), true));
   $("btnCancelModal").addEventListener("click", () => closeModal($("loginModal"), true));
   $("loginModal").addEventListener("click", (e) => {
     if (e.target === $("loginModal")) closeModal($("loginModal"), true);
   });
 
-  $("btnTogglePass").addEventListener("click", () => {
-    const inp = $("inpMybkPass");
-    const isPass = inp.type === "password";
-    inp.type = isPass ? "text" : "password";
-    $("btnTogglePass").textContent = isPass ? "Ẩn" : "Hiện";
-  });
+  function wirePassToggle(btnId, inputId) {
+    $(btnId)?.addEventListener("click", () => {
+      const inp = $(inputId);
+      if (!inp) return;
+      const isPass = inp.type === "password";
+      inp.type = isPass ? "text" : "password";
+      $(btnId).textContent = isPass ? "Ẩn" : "Hiện";
+    });
+  }
+  wirePassToggle("btnTogglePass", "inpMybkPass");
+  wirePassToggle("btnLandingTogglePass", "inpLandingPass");
 
-  document.querySelectorAll(".mode-btn").forEach((b) => {
+  document.querySelectorAll("#loginModal .mode-btn").forEach((b) => {
     b.addEventListener("click", () => {
       state.loginMode = b.dataset.mode;
-      document.querySelectorAll(".mode-btn").forEach((m) => {
+      document.querySelectorAll("#loginModal .mode-btn").forEach((m) => {
         const on = m.dataset.mode === state.loginMode;
         m.classList.toggle("is-active", on);
         m.setAttribute("aria-selected", String(on));
@@ -1534,26 +1561,50 @@
     });
   });
 
-  $("loginForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const errEl = $("loginFormError");
-    errEl.hidden = true;
+  document.querySelectorAll("#landingModeSwitch [data-landing-mode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.landingLoginMode = b.dataset.landingMode;
+      document.querySelectorAll("#landingModeSwitch [data-landing-mode]").forEach((m) => {
+        const on = m.dataset.landingMode === state.landingLoginMode;
+        m.classList.toggle("is-active", on);
+        m.setAttribute("aria-selected", String(on));
+      });
+      $("landingCredFields").hidden = state.landingLoginMode !== "credentials";
+      $("landingInteractiveNote").hidden = state.landingLoginMode !== "interactive";
+    });
+  });
+
+  async function submitMybkScan({
+    mode,
+    username,
+    password,
+    headless,
+    targetDotHint,
+    errorEl,
+    passInputEl,
+    submitBtnEl,
+    closeLoginModal,
+  }) {
+    if (errorEl) errorEl.hidden = true;
     const payload = {
-      mode: state.allowInteractiveBrowser ? state.loginMode : "credentials",
-      username: $("inpMybkUser").value.trim(),
-      password: $("inpMybkPass").value,
-      headless: state.allowInteractiveBrowser ? $("chkHeadless").checked : true,
-      target_dot_hint: $("inpDotHint").value.trim(),
+      mode: state.allowInteractiveBrowser ? mode : "credentials",
+      username: username.trim(),
+      password,
+      headless: state.allowInteractiveBrowser ? Boolean(headless) : true,
+      target_dot_hint: (targetDotHint || "").trim(),
     };
     if (payload.mode === "credentials" && (!payload.username || !payload.password)) {
-      errEl.hidden = false;
-      errEl.textContent = "Vui lòng nhập đầy đủ tài khoản và mật khẩu MyBK.";
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = "Vui lòng nhập đầy đủ tài khoản và mật khẩu MyBK.";
+      }
       return;
     }
+    if (submitBtnEl) submitBtnEl.disabled = true;
     try {
       await apiPost("/api/scan/start", payload);
-      $("inpMybkPass").value = "";
-      closeModal($("loginModal"), false);
+      if (passInputEl) passInputEl.value = "";
+      if (closeLoginModal) closeModal($("loginModal"), false);
       showScanBanner({
         status: "running",
         percent: 5,
@@ -1563,9 +1614,43 @@
       });
       startScanPolling();
     } catch (err) {
-      errEl.hidden = false;
-      errEl.textContent = err.message;
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = err.message;
+      }
+    } finally {
+      if (submitBtnEl) submitBtnEl.disabled = false;
     }
+  }
+
+  $("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await submitMybkScan({
+      mode: state.loginMode,
+      username: $("inpMybkUser").value,
+      password: $("inpMybkPass").value,
+      headless: $("chkHeadless").checked,
+      targetDotHint: $("inpDotHint").value,
+      errorEl: $("loginFormError"),
+      passInputEl: $("inpMybkPass"),
+      submitBtnEl: $("btnStartScan"),
+      closeLoginModal: true,
+    });
+  });
+
+  $("landingLoginForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await submitMybkScan({
+      mode: state.landingLoginMode,
+      username: $("inpLandingUser").value,
+      password: $("inpLandingPass").value,
+      headless: $("chkLandingHeadless")?.checked,
+      targetDotHint: $("inpLandingDotHint")?.value || "",
+      errorEl: $("landingFormError"),
+      passInputEl: $("inpLandingPass"),
+      submitBtnEl: $("btnLandingSubmit"),
+      closeLoginModal: false,
+    });
   });
 
   $("btnLoadCache").addEventListener("click", () => loadWorkspace("cache"));

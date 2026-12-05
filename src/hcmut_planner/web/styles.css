@@ -64,6 +64,15 @@ body {
   outline-offset: 2px;
 }
 
+::selection {
+  background: rgba(37, 99, 235, 0.16);
+  color: #061b31;
+}
+
+body.is-landing #btnOpenLogin {
+  display: none;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -547,76 +556,369 @@ select {
   }
 }
 
-/* Landing View */
+/* High-Craft Editorial Landing & Direct MyBK Sign-In */
 .landing {
+  position: relative;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 48px 24px;
+  padding: 40px 28px 48px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
+  background: var(--bg);
 }
 
-.landing-card {
+.landing::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    radial-gradient(circle at 86% 14%, rgba(37, 99, 235, 0.055), transparent 44%),
+    radial-gradient(circle at 12% 88%, rgba(5, 150, 105, 0.045), transparent 42%),
+    linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+}
+
+.landing-grid {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  max-width: 840px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-  padding: 36px;
+  max-width: 1060px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  grid-template-areas:
+    "head auth"
+    "specs auth";
+  column-gap: 56px;
+  row-gap: 28px;
+  align-items: start;
 }
 
-.landing-card h1 {
-  margin: 14px 0 10px;
-  font-size: clamp(24px, 3vw, 32px);
-  line-height: 1.25;
-  color: var(--ink);
+.landing-hero-head {
+  grid-area: head;
+  padding-top: 8px;
+}
+
+.landing-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.eyebrow-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--emerald);
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.16);
+  flex-shrink: 0;
+}
+
+.landing-title {
+  margin: 18px 0 12px;
+  font-size: clamp(29px, 3.3vw, 42px);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
   font-weight: 700;
+  color: #061b31;
+  text-wrap: balance;
+}
+
+.hero-accent {
+  color: var(--blue-hover);
 }
 
 .landing-lead {
   margin: 0;
   color: var(--ink-secondary);
   font-size: 15px;
-  line-height: 1.6;
-  max-width: 60ch;
+  line-height: 1.58;
+  max-width: 52ch;
+  text-wrap: pretty;
 }
 
-.landing-actions {
+.landing-specs {
+  grid-area: specs;
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 22px;
+  flex-direction: column;
+  border-top: 1px solid #e5edf5;
 }
 
-.landing-features {
-  margin-top: 28px;
-  padding-top: 22px;
-  border-top: 1px solid var(--border);
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.spec-row {
+  display: flex;
+  align-items: flex-start;
   gap: 14px;
+  padding: 15px 0;
+  border-bottom: 1px solid #e5edf5;
 }
 
-.feature-card {
-  background: var(--surface-hover);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 14px;
+.spec-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
-.feature-title {
-  font-weight: 700;
+.spec-icon-blue {
+  background: var(--blue-soft);
+  color: var(--blue-hover);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.14);
+}
+
+.spec-icon-amber {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.22);
+}
+
+.spec-icon-emerald {
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+  box-shadow: inset 0 0 0 1px rgba(5, 150, 105, 0.18);
+}
+
+.spec-body {
+  min-width: 0;
+}
+
+.spec-title {
   font-size: 13.5px;
-  color: var(--ink);
-  margin-bottom: 4px;
+  font-weight: 700;
+  color: #061b31;
+  line-height: 1.35;
+  margin-bottom: 3px;
 }
 
-.feature-desc {
+.spec-desc {
   font-size: 12.5px;
   color: var(--ink-secondary);
   line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.landing-footnote {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* Elevated Direct MyBK Sign-In Card (Cal + Stripe shadow stack) */
+.landing-auth-card {
+  grid-area: auth;
+  align-self: start;
+  margin-top: 38px;
+  width: 100%;
+  max-width: 440px;
+  justify-self: end;
+  background: var(--surface);
+  border-radius: 18px;
+  padding: 26px 26px 20px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 1px rgba(15, 23, 42, 0.075),
+    0 4px 10px -2px rgba(15, 23, 42, 0.05),
+    0 24px 48px -18px rgba(15, 38, 86, 0.16);
+}
+
+.auth-card-head {
+  margin-bottom: 18px;
+}
+
+.auth-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.auth-card-head h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #061b31;
+}
+
+.auth-sso-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  border: 1px solid #bfdbfe;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.label-hint {
+  font-weight: 400;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+}
+
+.adv-summary-label {
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.landing-form .field-group {
+  margin-bottom: 13px;
+}
+
+.landing-form input[type="text"],
+.landing-form input[type="password"] {
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid #d5e0ec;
+  border-radius: 10px;
+  background: #fcfdff;
+  font-size: 14px;
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out, background-color 140ms ease-out;
+}
+
+.landing-form .pass-wrap input {
+  padding-right: 54px;
+}
+
+.landing-form input[type="text"]:focus,
+.landing-form input[type="password"]:focus {
+  outline: none;
+  background: var(--surface);
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.landing-headless-toggle {
+  margin: 2px 0 12px;
+}
+
+.landing-advanced {
+  margin: 4px 0 14px;
+  border-radius: 10px;
+  background: var(--surface-hover);
+  border: 1px solid #e5edf5;
+  padding: 8px 11px;
+}
+
+.landing-advanced summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.landing-advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+.landing-advanced summary::after {
+  content: "+";
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.landing-advanced[open] summary::after {
+  content: "−";
+}
+
+.landing-dot-field {
+  margin-top: 10px;
+  margin-bottom: 2px !important;
+}
+
+.landing-submit-btn {
+  width: 100%;
+  height: 44px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  background: var(--blue);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 2px 6px rgba(37, 99, 235, 0.25);
+  transition: background-color 140ms ease-out, box-shadow 140ms ease-out, transform 110ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .landing-submit-btn:hover:not(:disabled) {
+    background: var(--blue-hover);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.26),
+      0 6px 16px -4px rgba(29, 78, 216, 0.36);
+  }
+}
+
+.auth-privacy-strip {
+  margin-top: 14px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #f4f9f7;
+  border: 1px solid #d1fae5;
+  color: var(--emerald-ink);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.35;
+}
+
+.auth-privacy-strip svg {
+  flex-shrink: 0;
+}
+
+.auth-card-foot {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #e5edf5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.auth-card-foot .text-btn {
+  padding: 4px 2px;
+  font-size: 12.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-submit-btn,
+  .landing-form input[type="text"],
+  .landing-form input[type="password"] {
+    transition: none;
+  }
 }
 
 /* Single Calm Filter Strip */
@@ -1880,13 +2182,26 @@ tr.is-step-done td {
     padding: 9px 14px;
   }
   .landing {
-    padding: 20px 14px;
+    padding: 20px 16px 32px;
+    align-items: flex-start;
   }
-  .landing-card {
-    padding: 24px 18px;
+  .landing-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "head"
+      "auth"
+      "specs";
+    row-gap: 20px;
+    max-width: 560px;
   }
-  .landing-features {
-    grid-template-columns: 1fr;
+  .landing-hero-head {
+    padding-top: 0;
+  }
+  .landing-auth-card {
+    margin-top: 0;
+    max-width: 100%;
+    justify-self: stretch;
+    padding: 22px 20px 18px;
   }
   .filter-bar {
     padding: 9px 14px;
@@ -1954,6 +2269,49 @@ tr.is-step-done td {
     padding: 6px 9px;
     font-size: 11.5px;
     white-space: nowrap;
+  }
+
+  /* Compact First-Fold Landing on Phones: Hero + Direct Sign-In Card Above the Fold */
+  .landing {
+    padding: 16px 14px 28px;
+  }
+  .landing-grid {
+    row-gap: 14px;
+  }
+  .landing-eyebrow {
+    font-size: 11.5px;
+    padding: 4px 10px;
+  }
+  .landing-title {
+    margin: 10px 0 6px;
+    font-size: 25px;
+    line-height: 1.16;
+  }
+  .landing-lead {
+    font-size: 13.5px;
+    line-height: 1.48;
+  }
+  .landing-auth-card {
+    padding: 18px 16px 16px;
+    border-radius: 16px;
+  }
+  .auth-card-head {
+    margin-bottom: 14px;
+  }
+  .auth-card-head h2 {
+    font-size: 17px;
+  }
+  .landing-form input[type="text"],
+  .landing-form input[type="password"] {
+    height: 44px;
+    font-size: 16px;
+  }
+  .landing-submit-btn {
+    height: 46px;
+    font-size: 14.5px;
+  }
+  .spec-row {
+    padding: 13px 0;
   }
 
   /* Collapsible 1-Row Mobile Filter Strip */
