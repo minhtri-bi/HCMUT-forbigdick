@@ -27,6 +27,7 @@ from .hcmut_rules import (
     assess_course,
     build_plan_ranking_rubric,
     check_tctl_gate,
+    course_catalog_label,
     evaluate_standing,
     focus_relevance,
     is_management_b23,
@@ -126,6 +127,7 @@ class WorkspaceCourse(_Base):
     mandatory_term: int | None = None
     groups: tuple[str, ...] = ()
     rules: tuple[Rule, ...] = ()
+    catalog: str = ""
 
 
 class ScanAudit(_Base):
@@ -1315,6 +1317,9 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
             grid_rows: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
             for course, sec in all_chosen:
                 a = assessments[course.code]
+                cat_short, cat_full = course_catalog_label(
+                    course.code, course.name, course.groups, course.catalog
+                )
                 if course.code in d1_map:
                     orig_grp = d1_map[course.code]
                     role = (
@@ -1337,6 +1342,8 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "code": course.code,
                         "name": course.name,
                         "credits": course.credits,
+                        "catalog": cat_short,
+                        "catalog_full": cat_full,
                         "group": sec.label,
                         "day": sl.day,
                         "start": sl.start,
@@ -1462,6 +1469,10 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
                         "code": c.code,
                         "name": c.name,
                         "credits": c.credits,
+                        "catalog": course_catalog_label(c.code, c.name, c.groups, c.catalog)[0],
+                        "catalog_full": course_catalog_label(c.code, c.name, c.groups, c.catalog)[
+                            1
+                        ],
                         "group": s.label,
                         "seats": f"{s.registered}/{s.capacity}" if s.capacity is not None else "?",
                         "tight": s.is_tight,
@@ -1607,11 +1618,16 @@ def solve_interactive(workspace: WorkspaceData, flt: InteractiveFilter) -> dict[
         c_obj = courses_by_code[code]
         a = assessments[code]
         secs = usable_sections[code]
+        cand_cat_short, cand_cat_full = course_catalog_label(
+            c_obj.code, c_obj.name, c_obj.groups, c_obj.catalog
+        )
         candidate_table.append(
             {
                 "code": code,
                 "name": c_obj.name,
                 "credits": c_obj.credits,
+                "catalog": cand_cat_short,
+                "catalog_full": cand_cat_full,
                 "tier": a.tier,
                 "tier_label": a.tier_label,
                 "workload": a.workload,

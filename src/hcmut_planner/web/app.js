@@ -788,7 +788,9 @@
       if (state.candidateRoleFilter === "retake" && !c.is_retake) return false;
       if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) return false;
       if (!qC) return true;
-      return foldVi(`${c.code} ${c.name} ${c.reason}`).includes(qC);
+      return foldVi(
+        `${c.code} ${c.name} ${c.catalog || ""} ${c.catalog_full || ""} ${c.reason}`
+      ).includes(qC);
     });
 
     const listEl = $("courseCardsList");
@@ -808,12 +810,13 @@
           ? `<span class="pill pill-blue">Cải thiện</span>`
           : `<span class="pill pill-emerald">Tự chọn</span>`;
         const factorsTip = (c.workload_factors || []).join(" · ");
+        const catMeta = c.catalog ? ` · ${escapeHtml(c.catalog)}` : "";
         return `
-          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}`)}">
+          <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.catalog_full ? `[${c.catalog_full}] ` : ""}${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}`)}">
             <div class="pick-top">
               <div>
                 <div class="pick-name">${escapeHtml(c.name)}</div>
-                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC · ${c.workload}/5 ${friendlyWorkload(c.workload)}</div>
+                <div class="pick-meta mono">${escapeHtml(c.code)} · ${c.credits} TC${catMeta} · ${c.workload}/5 ${friendlyWorkload(c.workload)}</div>
               </div>
               ${tierBadge}
             </div>
@@ -981,6 +984,7 @@
                 ? `<span class="week-tag${startWeek > 1 ? " is-late" : ""}">Tuần ${startWeek}</span>`
                 : "";
             const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
+            const catBadge = it.catalog ? `<span class="week-tag">${escapeHtml(it.catalog)}</span>` : "";
             const payloadAttr = escapeHtml(JSON.stringify(it));
             return `
               <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}">
@@ -991,7 +995,7 @@
                 <div class="agenda-card-title">${escapeHtml(it.name)}</div>
                 <div class="agenda-card-foot mono">
                   <span class="slot-code">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span>
-                  <span class="slot-meta-right">${cs2Badge}${weekBadge}</span>
+                  <span class="slot-meta-right">${catBadge}${cs2Badge}${weekBadge}</span>
                 </div>
               </button>`;
           })
@@ -1088,13 +1092,17 @@
           if (cleanSpan) {
             for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
             const pLabel = s === e ? `T${s}` : `T${s}–${e}`;
+            const catText = it.catalog || pLabel;
+            const catFull = it.catalog_full || catText;
             const payloadAttr = escapeHtml(JSON.stringify(it));
+            const clockStr = formatClock(s, e);
+            const tipStr = `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})`;
             rowsHtml += `
               <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
-                <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(it.name)} (${formatClock(s, e)})">
-                  <div class="slot-top mono">
-                    <span>${pLabel}</span>
-                    <span>${escapeHtml(it.room || it.campus)}</span>
+                <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
+                  <div class="slot-top">
+                    <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
+                    <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
                   </div>
                   <div class="slot-title">${escapeHtml(it.name)}</div>
                   ${renderSlotFooter(it)}
@@ -1106,12 +1114,17 @@
 
         const cellHtml = allAtP
           .map((it) => {
+            const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
+            const catText = it.catalog || pLabel;
+            const catFull = it.catalog_full || catText;
             const payloadAttr = escapeHtml(JSON.stringify(it));
+            const clockStr = formatClock(Number(it.start), Number(it.end));
+            const tipStr = `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})`;
             return `
-              <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}">
-                <div class="slot-top mono">
-                  <span>T${it.start}–${it.end}</span>
-                  <span>${escapeHtml(it.room || it.campus)}</span>
+              <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
+                <div class="slot-top">
+                  <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
+                  <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
                 </div>
                 <div class="slot-title">${escapeHtml(it.name)}</div>
                 ${renderSlotFooter(it)}
@@ -1463,7 +1476,12 @@
         : slot.weeks
           ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>`
           : "";
+    const catLine =
+      slot.catalog_full || slot.catalog
+        ? `<div><strong>Khối kiến thức:</strong> ${escapeHtml(slot.catalog_full || slot.catalog)}</div>`
+        : "";
     $("cpMeta").innerHTML = `
+      ${catLine}
       <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
       <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
       ${factorsHtml}

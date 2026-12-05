@@ -501,26 +501,47 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
     courses: dict[str, WorkspaceCourse] = {}
     grades: dict[str, Grade] = {}
 
+    header_noise = {"stt", "mã môn học", "mã mh", "tên môn học", "điểm số", "điểm chữ", "tín chỉ"}
     for table in tables:
+        current_catalog = ""
         for row in table:
-            if len(row) < 3:
+            non_empty = [c.strip() for c in row if c.strip()]
+            if not non_empty:
                 continue
             code_idx = -1
             code = ""
-            for idx, cell in enumerate(row[:4]):
-                m = _COURSE_CODE_RE.fullmatch(cell.strip().upper())
-                if m:
-                    code_idx = idx
-                    code = m.group(1)
-                    break
-            if code_idx < 0:
+            if len(row) >= 3:
                 for idx, cell in enumerate(row[:4]):
-                    m = _COURSE_CODE_RE.search(cell.strip().upper())
+                    m = _COURSE_CODE_RE.fullmatch(cell.strip().upper())
                     if m:
                         code_idx = idx
                         code = m.group(1)
                         break
+                if code_idx < 0:
+                    for idx, cell in enumerate(row[:4]):
+                        m = _COURSE_CODE_RE.search(cell.strip().upper())
+                        if m:
+                            code_idx = idx
+                            code = m.group(1)
+                            break
             if code_idx < 0:
+                first_cell = non_empty[0]
+                first_low = first_cell.lower()
+                row_low = " ".join(non_empty).lower()
+                is_col_header = first_low in header_noise or (
+                    "mã môn học" in row_low and "tên môn học" in row_low
+                )
+                if (
+                    not is_col_header
+                    and len(first_cell) >= 2
+                    and not re.fullmatch(r"[\d\s./\-–]+", first_cell)
+                    and (
+                        "khối kiến thức" in row_low
+                        or any(re.fullmatch(r"\d+\s*/\s*\d+", c) for c in non_empty[1:])
+                        or len(non_empty) <= 4
+                    )
+                ):
+                    current_catalog = first_cell
                 continue
             name = row[code_idx + 1].strip() if code_idx + 1 < len(row) else code
             # Inspect remaining cells for score, letter grade, credits
@@ -580,16 +601,19 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
             if prev is not None:
                 merged_name = prev.name if len(prev.name) >= len(name or "") else (name or code)
                 merged_credits = credits_val if credits_val > 0 else prev.credits
+                merged_catalog = prev.catalog or current_catalog
                 courses[code] = WorkspaceCourse(
                     code=code,
                     name=merged_name or code,
                     credits=merged_credits,
+                    catalog=merged_catalog,
                 )
             else:
                 courses[code] = WorkspaceCourse(
                     code=code,
                     name=name or code,
                     credits=credits_val,
+                    catalog=current_catalog,
                 )
             if score_raw is not None or letter_raw is not None:
                 try:
@@ -1544,6 +1568,7 @@ def scan_mybk_readonly(
                             mandatory_term=meta.get("mandatory_term"),
                             groups=tuple(meta.get("groups", ())),
                             rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
+                            catalog=old.catalog,
                         )
                     elif is_cs_student:
                         courses_map[code] = WorkspaceCourse(

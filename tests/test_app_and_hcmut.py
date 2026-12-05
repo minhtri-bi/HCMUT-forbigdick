@@ -28,6 +28,7 @@ from hcmut_planner.hcmut_rules import (
     assess_course,
     build_plan_ranking_rubric,
     check_tctl_gate,
+    course_catalog_label,
     evaluate_standing,
     is_project_course,
     is_retake_eligible_course,
@@ -2061,3 +2062,55 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
     assert s_light > s_heavy
     assert bd_l_map["workload_balance"] > bd_h_map["workload_balance"]
     assert bd_l_map["schedule_quality"] > bd_h_map["schedule_quality"]
+
+
+def test_course_catalog_extraction_and_timetable_badge():
+    # 1. MyBK CTĐT section header rows map cleanly onto WorkspaceCourse.catalog
+    ctdt = parse_mybk_ctdt_tables(
+        "Ngành: Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024\nSố tín chỉ tích lũy: 42",
+        [
+            [
+                ["Stt", "Mã môn học", "Tên môn học", "Điểm số", "Điểm chữ", "Tín chỉ"],
+                ["Kỹ năng bổ trợ", "", "", "Khối kiến thức Bắt buộc"],
+                ["1", "SP1041", "Kỹ năng mềm", "--", "--", "0"],
+                ["Tiếng Nhật", "", "", "Khối kiến thức Bắt buộc"],
+                ["1", "LA1045", "Tiếng Nhật 1", "--", "--", "0"],
+                ["Văn hóa Nhật", "", "", "Khối kiến thức Bắt buộc"],
+                ["1", "SP1043", "Văn hóa Nhật", "--", "--", "0"],
+                ["Toán", "15/22", "", "Khối kiến thức Bắt buộc"],
+                ["1", "MT1005", "Giải tích 2", "6", "C", "4"],
+                ["Kinh tế - Chính trị - Xã hội - Luật", "5/13", "", "Khối kiến thức Bắt buộc"],
+                ["1", "SP1035", "Chủ nghĩa Xã hội Khoa học", "--", "--", "2"],
+            ]
+        ],
+    )
+    assert ctdt["courses"]["SP1041"].catalog == "Kỹ năng bổ trợ"
+    assert ctdt["courses"]["LA1045"].catalog == "Tiếng Nhật"
+    assert ctdt["courses"]["SP1043"].catalog == "Văn hóa Nhật"
+    assert ctdt["courses"]["MT1005"].catalog == "Toán"
+    assert ctdt["courses"]["SP1035"].catalog == "Kinh tế - Chính trị - Xã hội - Luật"
+
+    # 2. Short badge normalization works for both live scraped headers and fallback codes
+    assert course_catalog_label("SP1041", "Kỹ năng mềm", (), "Kỹ năng bổ trợ")[0] == "Kỹ năng"
+    assert course_catalog_label("LA2025", "Tiếng Nhật - Kiến thức ngôn ngữ 4")[0] == "Tiếng Nhật"
+    assert course_catalog_label("SP1043", "Văn hóa Nhật")[0] == "Văn hóa Nhật"
+    assert course_catalog_label("MT1005", "Giải tích 2")[0] == "Toán"
+    assert course_catalog_label("SP1035", "CNXHKH", ("B.1",))[0] == "Chính trị · XH"
+    assert course_catalog_label("IM1025", "Quản lý Dự án cho Kỹ sư", ("B.2.3",))[0] == "Quản lý"
+    assert course_catalog_label("CO2017", "Hệ điều hành")[0] == "Bắt buộc ngành"
+    assert course_catalog_label("CO2039", "Lập trình Nâng cao")[0] == "Cơ sở ngành"
+    assert course_catalog_label("CO3029", "Khai phá Dữ liệu", ("F.1",))[0] == "CN F.1"
+
+    # 3. solve_interactive emits catalog & catalog_full on day_schedule, added_courses, and candidates
+    ws = _sample_hk262_workspace()
+    res = solve_interactive(ws, InteractiveFilter(min_credits=10, max_credits=18))
+    assert res["clusters"]
+    top = res["clusters"][0]
+    for day_list in top["day_schedule"].values():
+        for slot in day_list:
+            assert slot["catalog"]
+            assert slot["catalog_full"]
+    for c in top["added_courses"]:
+        assert c["catalog"] and c["catalog_full"]
+    for cand in res["candidates"]:
+        assert cand["catalog"] and cand["catalog_full"]

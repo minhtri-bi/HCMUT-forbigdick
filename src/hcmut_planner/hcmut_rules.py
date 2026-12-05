@@ -805,6 +805,130 @@ def focus_relevance(assessment: CourseAssessment, focus: FocusTrack) -> int:
     return 0
 
 
+_JAPANESE_CODES = frozenset(
+    {
+        "LA1045",
+        "LA1047",
+        "LA2017",
+        "LA2019",
+        "LA2021",
+        "LA2023",
+        "LA2025",
+        "LA2027",
+        "LA3025",
+        "LA3027",
+        "LA4007",
+        "LA4009",
+    }
+)
+_POLITICAL_CODES = frozenset({"SP1007", "SP1031", "SP1033", "SP1035", "SP1037", "SP1039"})
+_MAJOR_MANDATORY_CODES = frozenset({"CO2017", "CO3001", "CO3005", "CO3093"})
+_MAJOR_FOUNDATION_CODES = frozenset({"CO1023", "CO1027", "CO2003", "CO2007", "CO2013", "CO2039"})
+
+
+def course_catalog_label(
+    code: str,
+    name: str,
+    groups: tuple[str, ...] = (),
+    raw_catalog: str = "",
+) -> tuple[str, str]:
+    """Return (short_badge, full_catalog_name) from MyBK CTĐT header or HCMUT rules."""
+    code_u = code.strip().upper()
+    name_f = fold_vi(name)
+    f_groups = sorted(g for g in groups if g in SPECIALTY_LABELS)
+    raw = " ".join(raw_catalog.split()).strip()
+
+    if raw:
+        rf = fold_vi(raw)
+        if "hoc phan tot nghiep" in rf or "tot nghiep" in rf:
+            return ("Tốt nghiệp", raw)
+        if "ky nang bo tro" in rf or "ky nang mem" in rf:
+            return ("Kỹ năng", raw)
+        if "tieng nhat" in rf:
+            return ("Tiếng Nhật", raw)
+        if "van hoa nhat" in rf:
+            return ("Văn hóa Nhật", raw)
+        if rf == "toan" or rf.startswith("toan "):
+            return ("Toán", raw)
+        if "khoa hoc tu nhien" in rf:
+            return ("KHTN", raw)
+        if "chinh tri" in rf or "phap luat" in rf or "xa hoi" in rf:
+            return ("Chính trị · XH", raw)
+        if "ngoai ngu" in rf:
+            return ("Ngoại ngữ", raw)
+        if "nhap mon" in rf:
+            return ("Nhập môn", raw)
+        if "quoc phong" in rf:
+            return ("GDQP", raw)
+        if "the chat" in rf:
+            return ("Thể chất", raw)
+        if "quan ly" in rf or "khoi nghiep" in rf:
+            return ("Quản lý", raw)
+        if "con nguoi va moi truong" in rf or "ky nang nghe nghiep" in rf:
+            return ("Kỹ năng NN", raw)
+        if "bat buoc co so nganh" in rf or "co so nganh" in rf:
+            return ("Cơ sở ngành", raw)
+        if "bat buoc nganh" in rf:
+            return ("Bắt buộc ngành", raw)
+        if "tu chon nganh" in rf:
+            return ("TC ngành", raw)
+        if "chuyen nganh" in rf:
+            if len(f_groups) == 1:
+                return (f"CN {f_groups[0]}", raw)
+            return ("Chuyên ngành", raw)
+        if "tu chon bo sung" in rf or "tu do" in rf:
+            return ("Tự chọn TD", raw)
+        short = raw if len(raw) <= 16 else raw[:15].rstrip() + "…"
+        return (short, raw)
+
+    # Smart fallback for cached JSON / demo / programs without CTĐT section headers
+    if "tieng nhat" in name_f or code_u in _JAPANESE_CODES:
+        return ("Tiếng Nhật", "Tiếng Nhật")
+    if code_u == "SP1043" or "van hoa nhat" in name_f:
+        return ("Văn hóa Nhật", "Văn hóa Nhật")
+    if code_u == "SP1041" or "ky nang mem" in name_f:
+        return ("Kỹ năng", "Kỹ năng bổ trợ")
+    if code_u == "CO2001" or "ky nang chuyen nghiep" in name_f:
+        return ("Kỹ năng NN", "Kỹ năng nghề nghiệp chuyên nghiệp")
+    if code_u.startswith("LA") or "B.2" in groups:
+        return ("Ngoại ngữ", "Ngoại ngữ")
+    if code_u in _POLITICAL_CODES or "B.1" in groups:
+        return ("Chính trị · XH", "Kinh tế - Chính trị - Xã hội - Luật")
+    if is_management_b23(code_u, groups):
+        return ("Quản lý", "Kiến thức quản lý / khởi nghiệp")
+    if pe_part(code_u, name, groups) is not None or code_u.startswith("PE"):
+        return ("Thể chất", "Giáo dục thể chất")
+    if code_u.startswith("MI"):
+        return ("GDQP", "Giáo dục quốc phòng")
+    if code_u == "CO1005":
+        return ("Nhập môn", "Nhập môn")
+    if code_u.startswith("MT") or code_u in {"CO1007", "CO2011"}:
+        return ("Toán", "Toán")
+    if code_u.startswith(("PH", "CH")):
+        return ("KHTN", "Khoa học Tự nhiên")
+    if code_u in {"CO3335", "CO4029", "CO4337"} or "H" in groups:
+        return ("Tốt nghiệp", "Học phần tốt nghiệp")
+    if is_project_course(code_u, name, 1, groups) or "E.1" in groups or "E.2" in groups:
+        return ("Đồ án", "Tự chọn ngành / Đồ án")
+    if f_groups:
+        if len(f_groups) == 1:
+            return (f"CN {f_groups[0]}", SPECIALTY_LABELS[f_groups[0]])
+        if len(f_groups) == 2:
+            return (f"CN {'/'.join(f_groups)}", f"Chuyên ngành {' / '.join(f_groups)}")
+        return ("Chuyên ngành", f"Tự chọn chuyên ngành ({'/'.join(f_groups)})")
+    if code_u in _MAJOR_MANDATORY_CODES or "C" in groups:
+        return ("Bắt buộc ngành", "Bắt buộc ngành")
+    if (
+        code_u in _MAJOR_FOUNDATION_CODES
+        or "D" in groups
+        or re.fullmatch(r"[A-Z]{2}[12]\d{3}", code_u)
+    ):
+        return ("Cơ sở ngành", "Bắt buộc cơ sở ngành")
+    if re.fullmatch(r"[A-Z]{2}[34]\d{3}", code_u):
+        return ("Chuyên ngành", "Chuyên ngành")
+    return ("Tự chọn", "Khối kiến thức khác")
+
+
 def _load_bundled_khmt_enrichment() -> dict[str, dict[str, Any]]:
     """Load packaged public 2024 KHMT curriculum metadata (zero student data)."""
     try:
