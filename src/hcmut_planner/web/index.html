@@ -265,131 +265,26 @@
     <div class="workspace-wrap" id="workbenchView" hidden>
       <!-- Main Split Canvas -->
       <div class="main-split">
-        <!-- Compact 2-Row Sidebar Filter Card (grid-area: filter; collapsible popover on desktop, inline on <= 980px) -->
-        <section class="filter-bar" id="filterBar" aria-label="Bộ lọc nhanh">
-          <div class="quick-presets" id="quickPresets" role="group" aria-label="Chế độ gợi ý nhanh">
-            <button type="button" class="preset-chip" data-preset="light" aria-pressed="false">Nhẹ nhàng</button>
-            <button type="button" class="preset-chip is-active" data-preset="balanced" aria-pressed="true">Cân bằng</button>
-            <button type="button" class="preset-chip" data-preset="gpa" aria-pressed="false">Kéo GPA</button>
-          </div>
-
-          <div class="filter-summary-row">
-            <button type="button" class="filter-summary-toggle" id="btnMobileFilterToggle" aria-expanded="false" aria-controls="filterControlsPanel" title="Chỉnh hướng học, tín chỉ, độ nặng và hệ lớp">
-              <span class="filter-summary-text num" id="mobileFilterSummary">Data &amp; AI · 14–18 TC</span>
-              <svg class="filter-summary-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
-                <polyline points="6 9 12 15 18 9"></polyline>
+        <!-- Unified 1-Row Filter Trigger (grid-area: filter; opens #settingsDrawer) -->
+        <section class="filter-bar" id="filterBar" aria-label="Bộ lọc xếp lịch">
+          <button type="button" class="unified-filter-trigger" id="btnOpenSettings" aria-haspopup="dialog" aria-controls="settingsDrawer" title="Mở bộ lọc xếp lịch">
+            <span class="uft-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
+                <line x1="17" y1="16" x2="23" y2="16"></line>
               </svg>
-            </button>
-
-            <div class="filter-summary-actions">
-              <button type="button" class="rubric-btn mobile-only-rubric" id="btnMobileRubric" aria-label="Xem rubric độ nặng" title="Cách chấm độ nặng &amp; xếp lịch">?</button>
-              <button type="button" class="btn btn-secondary btn-sm filter-suggest-btn" id="btnSmartSuggest" hidden aria-expanded="false" aria-haspopup="dialog" aria-label="Đề xuất bộ lọc theo hồ sơ học tập" title="Đề xuất bộ lọc thông minh theo tiến độ học tập">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
-                  <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path>
-                </svg>
-                <span class="suggest-dot" aria-hidden="true"></span>
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm filter-more-btn" id="btnOpenSettings" aria-label="Mở lọc thêm">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
-                  <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
-                  <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
-                  <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
-                  <line x1="17" y1="16" x2="23" y2="16"></line>
-                </svg>
-                <span>Lọc</span>
-                <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Collapsible Quick Filters Panel (floating glass popover on desktop > 980px; inline expandable grid on <= 980px) -->
-          <div class="filter-controls" id="filterControlsPanel" role="region" aria-label="Tùy chỉnh bộ lọc nhanh">
-            <div class="filter-controls-head">
-              <span class="filter-controls-title">Tùy chỉnh nhanh</span>
-              <button type="button" class="icon-btn" id="btnCloseFilterPanel" aria-label="Thu gọn bộ lọc nhanh">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-              </button>
-            </div>
-            <div class="filter-controls-grid">
-              <div class="filter-field is-full">
-                <span class="filter-label">Hướng</span>
-                <select id="selFocus" aria-label="Định hướng ưu tiên">
-                  <option value="all">Tất cả môn</option>
-                  <option value="no_specialty">Chưa khóa chuyên ngành</option>
-                  <option value="data">Data &amp; AI</option>
-                  <option value="ai">Trí tuệ nhân tạo</option>
-                  <option value="se">Công nghệ Phần mềm</option>
-                  <option value="security">An ninh mạng</option>
-                  <option value="cs">KHMT tổng hợp</option>
-                </select>
-              </div>
-
-              <div class="filter-field">
-                <span class="filter-label">Tín chỉ</span>
-                <div class="tc-group" aria-label="Khung tín chỉ">
-                  <input type="number" id="inpMinTc" min="0" max="25" value="14" class="mono" aria-label="Tín chỉ tối thiểu">
-                  <span class="tc-sep">–</span>
-                  <input type="number" id="inpMaxTc" min="1" max="25" value="18" class="mono" aria-label="Tín chỉ tối đa">
-                  <span class="tc-unit">TC</span>
-                </div>
-              </div>
-
-              <div class="filter-field">
-                <span class="filter-label">Độ nặng</span>
-                <div class="workload-wrap" id="rubricAnchor">
-                  <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
-                    <option value="2">Nhẹ (≤ 2)</option>
-                    <option value="3" selected>Vừa sức (≤ 3)</option>
-                    <option value="4">Khá nặng (≤ 4)</option>
-                    <option value="5">Mọi mức</option>
-                  </select>
-                  <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
-                </div>
-              </div>
-
-              <div class="filter-field is-full">
-                <span class="filter-label">Hệ lớp</span>
-                <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
-                  <option value="A">Lớp A · ĐHNB</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <!-- Rubric Popover (direct child of #filterBar so it works cleanly whether quick-filter panel is open or closed, on desktop & mobile) -->
-          <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
-            <div class="pop-head">
-              <div>
-                <h3 id="rubricPopTitle">Hệ thống Rubric &amp; Tiến độ CTĐT</h3>
-                <span class="muted">Minh bạch 6 tiêu chí độ nặng, 10 tiêu chí xếp lịch (100đ) &amp; tiến độ khối kiến thức</span>
-              </div>
-              <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-              </button>
-            </div>
-            <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
-              <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true" aria-controls="rubricWorkloadPane">Độ nặng (6 tiêu chí)</button>
-              <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false" aria-controls="rubricRankingPane">Xếp lịch (10 tiêu chí)</button>
-              <button type="button" class="rubric-tab" data-rubric-tab="health" role="tab" aria-selected="false" aria-controls="rubricHealthPane">Tiến độ CTĐT</button>
-            </div>
-            <div id="rubricWorkloadPane" role="tabpanel">
-              <div class="rubric-list" id="rubricCriteriaList"></div>
-              <div class="rubric-scale" id="rubricScaleList"></div>
-            </div>
-            <div id="rubricRankingPane" role="tabpanel" hidden>
-              <div class="rubric-list" id="rubricRankingList"></div>
-            </div>
-            <div id="rubricHealthPane" role="tabpanel" hidden>
-              <div class="rubric-health-body" id="rubricHealthContent"></div>
-            </div>
-          </div>
-
-          <!-- On-Demand Smart Profile Recommendation Popover -->
-          <div class="popover-card smart-profile-popover" id="smartProfilePopover" hidden role="dialog" aria-label="Đề xuất bộ lọc theo hồ sơ">
-            <div class="smart-profile-strip" id="smartProfileStrip"></div>
-          </div>
+              <span class="uft-title">Bộ lọc</span>
+              <span class="suggest-dot uft-suggest-dot" id="filterSuggestDot" hidden aria-hidden="true"></span>
+              <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
+            </span>
+            <span class="uft-summary num" id="mobileFilterSummary">Data &amp; AI · 14–18 TC</span>
+            <svg class="uft-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
         </section>
 
         <!-- Left Panel -->
@@ -415,24 +310,12 @@
           <!-- Mode 1: Plans List -->
           <div class="rail-body" id="railPlansPane">
             <div class="rail-tools">
-              <div class="rail-search-sort">
-                <div class="rail-search-wrap">
-                  <svg class="rail-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="11" cy="11" r="8"></circle>
-                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                  </svg>
-                  <input type="search" id="inpClusterSearch" placeholder="Tìm môn..." aria-label="Tìm trong danh sách phương án">
-                </div>
-                <select id="selRankMode" aria-label="Cách xếp hạng phương án" title="Cách xếp hạng phương án">
-                  <option value="balanced">Hợp lý nhất</option>
-                  <option value="on_track">Đúng tiến độ</option>
-                  <option value="max_credits">Ưu tiên đủ TC</option>
-                  <option value="keep_d1">Giữ Đợt 1</option>
-                  <option value="light_load">Nhẹ &amp; gọn lịch</option>
-                  <option value="gpa_boost">Tối ưu kéo GPA</option>
-                  <option value="free_days">Gom ngày trống</option>
-                  <option value="exam_safe">An toàn thi cử</option>
-                </select>
+              <div class="rail-search-wrap">
+                <svg class="rail-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="search" id="inpClusterSearch" placeholder="Tìm mã hoặc tên môn..." aria-label="Tìm trong danh sách phương án">
               </div>
               <div class="credit-pills" id="creditFilterChips"></div>
             </div>
@@ -1099,12 +982,12 @@
       <div class="cp-actions" id="cpActions"></div>
     </div>
 
-    <!-- Slide-Over Filter Drawer (Lọc thêm — 8-Principle Liquid Glass Redesign) -->
+    <!-- Unified Slide-Over Filter Drawer (ONE single Bộ lọc surface) -->
     <div class="drawer-backdrop" id="settingsDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="drawer-panel">
         <div class="drawer-head">
           <div>
-            <h2 id="settingsTitle">Lọc thêm</h2>
+            <h2 id="settingsTitle">Bộ lọc</h2>
             <p class="muted">Tự động xếp lại lịch ngay khi bạn chọn.</p>
           </div>
           <button type="button" class="icon-btn drawer-close-btn" id="btnCloseSettings" aria-label="Đóng bảng lọc">
@@ -1121,132 +1004,231 @@
         </div>
 
         <form class="drawer-body" id="advancedForm">
-          <!-- Group 1: Phối hợp môn mới & cải thiện -->
-          <section class="drawer-group" aria-labelledby="drawerGrp1Title">
+          <!-- Section 1: Mục tiêu & Gợi ý (always expanded) -->
+          <section class="drawer-group" aria-labelledby="drawerGrpGoalTitle">
             <div class="drawer-group-head">
-              <h3 class="drawer-group-title" id="drawerGrp1Title">Phối hợp môn mới &amp; cải thiện</h3>
+              <h3 class="drawer-group-title" id="drawerGrpGoalTitle">Mục tiêu &amp; Gợi ý</h3>
             </div>
 
-            <select id="selTier2Mode" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cách phối hợp môn mới và cải thiện">
-              <option value="balanced">Cân bằng (Tự chọn = Cải thiện)</option>
-              <option value="prefer_new">Ưu tiên môn tự chọn mới</option>
-              <option value="prefer_retake">Ưu tiên học cải thiện (kéo GPA)</option>
-              <option value="new_only">Chỉ học môn mới (tắt cải thiện)</option>
-              <option value="retake_only">Chỉ tập trung học cải thiện</option>
-            </select>
-
-            <div class="seg-group is-wrap" data-sync-select="selTier2Mode" role="group" aria-label="Cách phối hợp môn mới và cải thiện">
-              <button type="button" class="seg-btn is-active" data-val="balanced" aria-pressed="true">Cân bằng</button>
-              <button type="button" class="seg-btn" data-val="prefer_new" aria-pressed="false">Ưu tiên mới</button>
-              <button type="button" class="seg-btn" data-val="prefer_retake" aria-pressed="false">Ưu tiên cải thiện</button>
-              <button type="button" class="seg-btn" data-val="new_only" aria-pressed="false">Chỉ môn mới</button>
-              <button type="button" class="seg-btn" data-val="retake_only" aria-pressed="false">Chỉ cải thiện</button>
+            <div class="drawer-smart-wrap" id="drawerSmartSection" hidden>
+              <div class="smart-profile-strip" id="smartProfileStrip"></div>
             </div>
-            <p class="drawer-inline-hint" id="tier2ModeHint">Kết hợp hài hòa giữa môn tự chọn mới và môn học cải thiện điểm.</p>
 
-            <div class="drawer-subpanel" id="retakeSubRow">
-              <div class="drawer-sub-field">
-                <span class="drawer-sub-label">Cải thiện từ điểm</span>
-                <select id="selRetakeMinGrade" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cải thiện từ điểm">
-                  <option value="C+">≤ C+ (dưới B)</option>
-                  <option value="C">≤ C (từ C trở xuống)</option>
-                  <option value="D+">≤ D+</option>
-                  <option value="D">Chỉ điểm D</option>
-                </select>
-                <div class="seg-group is-grid-4" data-sync-select="selRetakeMinGrade" role="group" aria-label="Cải thiện từ điểm">
-                  <button type="button" class="seg-btn is-active" data-val="C+" aria-pressed="true">≤ C+</button>
-                  <button type="button" class="seg-btn" data-val="C" aria-pressed="false">≤ C</button>
-                  <button type="button" class="seg-btn" data-val="D+" aria-pressed="false">≤ D+</button>
-                  <button type="button" class="seg-btn" data-val="D" aria-pressed="false">Chỉ D</button>
-                </div>
-              </div>
+            <div class="quick-presets" id="quickPresets" role="group" aria-label="Chế độ gợi ý nhanh">
+              <button type="button" class="preset-chip" data-preset="light" aria-pressed="false">Nhẹ nhàng</button>
+              <button type="button" class="preset-chip is-active" data-preset="balanced" aria-pressed="true">Cân bằng</button>
+              <button type="button" class="preset-chip" data-preset="gpa" aria-pressed="false">Kéo GPA</button>
+            </div>
 
-              <div class="drawer-sub-field">
-                <span class="drawer-sub-label">Số môn cải thiện</span>
-                <select id="selMaxRetakes" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Số môn cải thiện tối đa">
-                  <option value="">Không giới hạn</option>
-                  <option value="1">Tối đa 1 môn</option>
-                  <option value="2">Tối đa 2 môn</option>
-                  <option value="3">Tối đa 3 môn</option>
-                </select>
-                <div class="seg-group is-grid-retakes" data-sync-select="selMaxRetakes" role="group" aria-label="Số môn cải thiện tối đa">
-                  <button type="button" class="seg-btn is-active" data-val="" aria-pressed="true">Không giới hạn</button>
-                  <button type="button" class="seg-btn num" data-val="1" aria-pressed="false">1</button>
-                  <button type="button" class="seg-btn num" data-val="2" aria-pressed="false">2</button>
-                  <button type="button" class="seg-btn num" data-val="3" aria-pressed="false">3</button>
-                </div>
-              </div>
+            <div class="filter-field">
+              <label class="filter-label" for="selRankMode">Ưu tiên xếp hạng</label>
+              <select id="selRankMode" aria-label="Ưu tiên xếp hạng phương án">
+                <option value="balanced">Hợp lý nhất</option>
+                <option value="on_track">Đúng tiến độ</option>
+                <option value="max_credits">Ưu tiên đủ TC</option>
+                <option value="keep_d1">Giữ Đợt 1</option>
+                <option value="light_load">Nhẹ &amp; gọn lịch</option>
+                <option value="gpa_boost">Tối ưu kéo GPA</option>
+                <option value="free_days">Gom ngày trống</option>
+                <option value="exam_safe">An toàn thi cử</option>
+              </select>
             </div>
           </section>
 
-          <!-- Group 2: Lịch học & di chuyển -->
-          <section class="drawer-group" aria-labelledby="drawerGrp2Title">
+          <!-- Section 2: Điều kiện cơ bản (always expanded) -->
+          <section class="drawer-group" aria-labelledby="drawerGrpBasicTitle">
             <div class="drawer-group-head">
-              <h3 class="drawer-group-title" id="drawerGrp2Title">Lịch học &amp; di chuyển</h3>
+              <h3 class="drawer-group-title" id="drawerGrpBasicTitle">Điều kiện cơ bản</h3>
             </div>
 
-            <div class="drawer-toggles">
-              <label class="ui-switch-card">
-                <span class="ui-switch-copy">
-                  <span class="ui-switch-title">Giữ nguyên các lớp Đợt 1</span>
-                  <span class="ui-switch-desc">Khóa cứng nhóm lớp đã đăng ký Đợt 1, chỉ ghép thêm môn mới.</span>
-                </span>
-                <input type="checkbox" class="ui-switch-input" id="chkKeepD1">
-                <span class="ui-switch-track" aria-hidden="true"></span>
-              </label>
-
-              <label class="ui-switch-card">
-                <span class="ui-switch-copy">
-                  <span class="ui-switch-title">Không chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
-                  <span class="ui-switch-desc">Tránh di chuyển giữa Lý Thường Kiệt và Dĩ An trong cùng 1 ngày.</span>
-                </span>
-                <input type="checkbox" class="ui-switch-input" id="chkForbidSwitch">
-                <span class="ui-switch-track" aria-hidden="true"></span>
-              </label>
-
-              <label class="ui-switch-card">
-                <span class="ui-switch-copy">
-                  <span class="ui-switch-title">Ẩn các môn Đồ án</span>
-                  <span class="ui-switch-desc">Tạm bỏ các môn Đồ án tổng hợp / chuyên ngành khỏi danh sách gợi ý.</span>
-                </span>
-                <input type="checkbox" class="ui-switch-input" id="chkExcludeProjects" checked>
-                <span class="ui-switch-track" aria-hidden="true"></span>
-              </label>
+            <div class="filter-field">
+              <label class="filter-label" for="selFocus">Định hướng</label>
+              <select id="selFocus" aria-label="Định hướng ưu tiên">
+                <option value="all">Tất cả môn</option>
+                <option value="no_specialty">Chưa khóa chuyên ngành</option>
+                <option value="data">Data &amp; AI</option>
+                <option value="ai">Trí tuệ nhân tạo</option>
+                <option value="se">Công nghệ Phần mềm</option>
+                <option value="security">An ninh mạng</option>
+                <option value="cs">KHMT tổng hợp</option>
+              </select>
             </div>
 
-            <div class="drawer-steppers">
-              <div class="stepper-row" id="stepperMaxD1Edits">
-                <div class="stepper-copy">
-                  <label class="stepper-title" for="inpMaxD1Edits">Số lớp Đợt 1 được đổi tối đa</label>
-                  <span class="stepper-hint" id="hintMaxD1Edits">Tối đa số môn Đợt 1 được đổi nhóm để tránh trùng lịch.</span>
-                </div>
-                <div class="ui-stepper" data-stepper-for="inpMaxD1Edits">
-                  <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số lớp Đợt 1 được đổi">−</button>
-                  <input type="number" id="inpMaxD1Edits" class="stepper-input mono" min="0" max="6" value="2">
-                  <button type="button" class="stepper-btn" data-step="1" aria-label="Tăng số lớp Đợt 1 được đổi">+</button>
+            <div class="drawer-basic-grid">
+              <div class="filter-field">
+                <span class="filter-label">Tín chỉ</span>
+                <div class="tc-group" aria-label="Khung tín chỉ">
+                  <input type="number" id="inpMinTc" min="0" max="25" value="14" class="mono" aria-label="Tín chỉ tối thiểu">
+                  <span class="tc-sep">–</span>
+                  <input type="number" id="inpMaxTc" min="1" max="25" value="18" class="mono" aria-label="Tín chỉ tối đa">
+                  <span class="tc-unit">TC</span>
                 </div>
               </div>
 
-              <div class="stepper-row" id="stepperMinGap">
-                <div class="stepper-copy">
-                  <label class="stepper-title" for="inpMinGap">Tiết nghỉ khi chuyển cơ sở</label>
-                  <span class="stepper-hint" id="hintMinGap">Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.</span>
-                </div>
-                <div class="ui-stepper" data-stepper-for="inpMinGap">
-                  <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số tiết nghỉ chuyển cơ sở">−</button>
-                  <input type="number" id="inpMinGap" class="stepper-input mono" min="0" max="8" value="2">
-                  <button type="button" class="stepper-btn" data-step="1" aria-label="Tăng số tiết nghỉ chuyển cơ sở">+</button>
+              <div class="filter-field">
+                <label class="filter-label" for="selMaxWorkload">Độ nặng</label>
+                <div class="workload-wrap" id="rubricAnchor">
+                  <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
+                    <option value="2">Nhẹ (≤ 2)</option>
+                    <option value="3" selected>Vừa sức (≤ 3)</option>
+                    <option value="4">Khá nặng (≤ 4)</option>
+                    <option value="5">Mọi mức</option>
+                  </select>
+                  <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
                 </div>
               </div>
+            </div>
+
+            <div class="filter-field">
+              <label class="filter-label" for="selPrefix">Hệ lớp</label>
+              <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
+                <option value="A">Lớp A · ĐHNB</option>
+              </select>
             </div>
           </section>
 
-          <!-- Group 3: Quy chế học vụ (Nâng cao — Progressive Disclosure) -->
+          <!-- Section 3a: Môn mới & Cải thiện (Collapsible Accordion) -->
+          <details class="drawer-advanced-group" id="drawerTier2Details">
+            <summary class="drawer-advanced-summary">
+              <span class="drawer-adv-title-wrap">
+                <span class="drawer-adv-title">Môn mới &amp; Cải thiện</span>
+                <span class="drawer-adv-sub">Tự chọn mới &amp; học cải thiện GPA</span>
+              </span>
+              <span class="drawer-adv-right">
+                <span class="pill drawer-acc-pill" id="drawerTier2SummaryPill">Cân bằng</span>
+                <svg class="drawer-adv-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </span>
+            </summary>
+            <div class="drawer-advanced-body">
+              <select id="selTier2Mode" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cách phối hợp môn mới và cải thiện">
+                <option value="balanced">Cân bằng (Tự chọn = Cải thiện)</option>
+                <option value="prefer_new">Ưu tiên môn tự chọn mới</option>
+                <option value="prefer_retake">Ưu tiên học cải thiện (kéo GPA)</option>
+                <option value="new_only">Chỉ học môn mới (tắt cải thiện)</option>
+                <option value="retake_only">Chỉ tập trung học cải thiện</option>
+              </select>
+
+              <div class="seg-group is-wrap" data-sync-select="selTier2Mode" role="group" aria-label="Cách phối hợp môn mới và cải thiện">
+                <button type="button" class="seg-btn is-active" data-val="balanced" aria-pressed="true">Cân bằng</button>
+                <button type="button" class="seg-btn" data-val="prefer_new" aria-pressed="false">Ưu tiên mới</button>
+                <button type="button" class="seg-btn" data-val="prefer_retake" aria-pressed="false">Ưu tiên cải thiện</button>
+                <button type="button" class="seg-btn" data-val="new_only" aria-pressed="false">Chỉ môn mới</button>
+                <button type="button" class="seg-btn" data-val="retake_only" aria-pressed="false">Chỉ cải thiện</button>
+              </div>
+              <p class="drawer-inline-hint" id="tier2ModeHint">Kết hợp hài hòa giữa môn tự chọn mới và môn học cải thiện điểm.</p>
+
+              <div class="drawer-subpanel" id="retakeSubRow">
+                <div class="drawer-sub-field">
+                  <span class="drawer-sub-label">Cải thiện từ điểm</span>
+                  <select id="selRetakeMinGrade" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cải thiện từ điểm">
+                    <option value="C+">≤ C+ (dưới B)</option>
+                    <option value="C">≤ C (từ C trở xuống)</option>
+                    <option value="D+">≤ D+</option>
+                    <option value="D">Chỉ điểm D</option>
+                  </select>
+                  <div class="seg-group is-grid-4" data-sync-select="selRetakeMinGrade" role="group" aria-label="Cải thiện từ điểm">
+                    <button type="button" class="seg-btn is-active" data-val="C+" aria-pressed="true">≤ C+</button>
+                    <button type="button" class="seg-btn" data-val="C" aria-pressed="false">≤ C</button>
+                    <button type="button" class="seg-btn" data-val="D+" aria-pressed="false">≤ D+</button>
+                    <button type="button" class="seg-btn" data-val="D" aria-pressed="false">Chỉ D</button>
+                  </div>
+                </div>
+
+                <div class="drawer-sub-field">
+                  <span class="drawer-sub-label">Số môn cải thiện</span>
+                  <select id="selMaxRetakes" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Số môn cải thiện tối đa">
+                    <option value="">Không giới hạn</option>
+                    <option value="1">Tối đa 1 môn</option>
+                    <option value="2">Tối đa 2 môn</option>
+                    <option value="3">Tối đa 3 môn</option>
+                  </select>
+                  <div class="seg-group is-grid-retakes" data-sync-select="selMaxRetakes" role="group" aria-label="Số môn cải thiện tối đa">
+                    <button type="button" class="seg-btn is-active" data-val="" aria-pressed="true">Không giới hạn</button>
+                    <button type="button" class="seg-btn num" data-val="1" aria-pressed="false">1</button>
+                    <button type="button" class="seg-btn num" data-val="2" aria-pressed="false">2</button>
+                    <button type="button" class="seg-btn num" data-val="3" aria-pressed="false">3</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <!-- Section 3b: Lịch học & Di chuyển (Collapsible Accordion) -->
+          <details class="drawer-advanced-group" id="drawerScheduleDetails">
+            <summary class="drawer-advanced-summary">
+              <span class="drawer-adv-title-wrap">
+                <span class="drawer-adv-title">Lịch học &amp; Di chuyển</span>
+                <span class="drawer-adv-sub">Giữ Đợt 1, chuyển cơ sở &amp; đồ án</span>
+              </span>
+              <span class="drawer-adv-right">
+                <span class="pill drawer-acc-pill" id="drawerScheduleSummaryPill">Đổi ≤ 2 Đ1</span>
+                <svg class="drawer-adv-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </span>
+            </summary>
+            <div class="drawer-advanced-body">
+              <div class="drawer-toggles">
+                <label class="ui-switch-card">
+                  <span class="ui-switch-copy">
+                    <span class="ui-switch-title">Giữ nguyên các lớp Đợt 1</span>
+                    <span class="ui-switch-desc">Khóa cứng nhóm lớp đã đăng ký Đợt 1, chỉ ghép thêm môn mới.</span>
+                  </span>
+                  <input type="checkbox" class="ui-switch-input" id="chkKeepD1">
+                  <span class="ui-switch-track" aria-hidden="true"></span>
+                </label>
+
+                <label class="ui-switch-card">
+                  <span class="ui-switch-copy">
+                    <span class="ui-switch-title">Không chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
+                    <span class="ui-switch-desc">Tránh di chuyển giữa Lý Thường Kiệt và Dĩ An trong cùng 1 ngày.</span>
+                  </span>
+                  <input type="checkbox" class="ui-switch-input" id="chkForbidSwitch">
+                  <span class="ui-switch-track" aria-hidden="true"></span>
+                </label>
+
+                <label class="ui-switch-card">
+                  <span class="ui-switch-copy">
+                    <span class="ui-switch-title">Ẩn các môn Đồ án</span>
+                    <span class="ui-switch-desc">Tạm bỏ các môn Đồ án tổng hợp / chuyên ngành khỏi danh sách gợi ý.</span>
+                  </span>
+                  <input type="checkbox" class="ui-switch-input" id="chkExcludeProjects" checked>
+                  <span class="ui-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+
+              <div class="drawer-steppers">
+                <div class="stepper-row" id="stepperMaxD1Edits">
+                  <div class="stepper-copy">
+                    <label class="stepper-title" for="inpMaxD1Edits">Số lớp Đợt 1 được đổi tối đa</label>
+                    <span class="stepper-hint" id="hintMaxD1Edits">Tối đa số môn Đợt 1 được đổi nhóm để tránh trùng lịch.</span>
+                  </div>
+                  <div class="ui-stepper" data-stepper-for="inpMaxD1Edits">
+                    <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số lớp Đợt 1 được đổi">−</button>
+                    <input type="number" id="inpMaxD1Edits" class="stepper-input mono" min="0" max="6" value="2">
+                    <button type="button" class="stepper-btn" data-step="1" aria-label="Tăng số lớp Đợt 1 được đổi">+</button>
+                  </div>
+                </div>
+
+                <div class="stepper-row" id="stepperMinGap">
+                  <div class="stepper-copy">
+                    <label class="stepper-title" for="inpMinGap">Tiết nghỉ khi chuyển cơ sở</label>
+                    <span class="stepper-hint" id="hintMinGap">Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.</span>
+                  </div>
+                  <div class="ui-stepper" data-stepper-for="inpMinGap">
+                    <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số tiết nghỉ chuyển cơ sở">−</button>
+                    <input type="number" id="inpMinGap" class="stepper-input mono" min="0" max="8" value="2">
+                    <button type="button" class="stepper-btn" data-step="1" aria-label="Tăng số tiết nghỉ chuyển cơ sở">+</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <!-- Section 3c: Quy chế học vụ (Collapsible Accordion) -->
           <details class="drawer-advanced-group" id="drawerAdvancedDetails">
             <summary class="drawer-advanced-summary">
               <span class="drawer-adv-title-wrap">
                 <span class="drawer-adv-title">Quy chế học vụ</span>
-                <span class="drawer-adv-sub">Mở lớp, điều kiện tiên quyết &amp; tín chỉ tích lũy</span>
+                <span class="drawer-adv-sub">Mở lớp, tiên quyết, TCTL &amp; Tiếng Nhật ĐHNB</span>
               </span>
               <span class="drawer-adv-right">
                 <span class="pill pill-emerald" id="drawerAdvSummaryPill">Chuẩn Bách Khoa</span>
@@ -1288,6 +1270,34 @@
           <button type="button" class="btn btn-danger-ghost" id="btnResetFilters">Đặt lại mặc định</button>
           <button type="button" class="btn btn-primary drawer-done-btn" id="btnDoneSettings">Xem lịch</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Top-Level Rubric Popover (renders cleanly above #settingsDrawer when opened from #btnRubric) -->
+    <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
+      <div class="pop-head">
+        <div>
+          <h3 id="rubricPopTitle">Hệ thống Rubric &amp; Tiến độ CTĐT</h3>
+          <span class="muted">Minh bạch 6 tiêu chí độ nặng, 10 tiêu chí xếp lịch (100đ) &amp; tiến độ khối kiến thức</span>
+        </div>
+        <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
+        <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true" aria-controls="rubricWorkloadPane">Độ nặng (6 tiêu chí)</button>
+        <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false" aria-controls="rubricRankingPane">Xếp lịch (10 tiêu chí)</button>
+        <button type="button" class="rubric-tab" data-rubric-tab="health" role="tab" aria-selected="false" aria-controls="rubricHealthPane">Tiến độ CTĐT</button>
+      </div>
+      <div id="rubricWorkloadPane" role="tabpanel">
+        <div class="rubric-list" id="rubricCriteriaList"></div>
+        <div class="rubric-scale" id="rubricScaleList"></div>
+      </div>
+      <div id="rubricRankingPane" role="tabpanel" hidden>
+        <div class="rubric-list" id="rubricRankingList"></div>
+      </div>
+      <div id="rubricHealthPane" role="tabpanel" hidden>
+        <div class="rubric-health-body" id="rubricHealthContent"></div>
       </div>
     </div>
 

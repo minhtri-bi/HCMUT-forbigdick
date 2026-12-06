@@ -570,9 +570,15 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
         assert m_csrf is not None
         csrf = m_csrf.group(1)
         assert 'id="btnThemeToggle"' in html
-        assert 'id="btnSmartSuggest"' in html
-        assert 'id="smartProfilePopover"' in html
         assert 'id="smartProfileStrip"' in html
+        assert 'id="btnOpenSettings"' in html
+        assert 'id="settingsDrawer"' in html
+        assert 'id="drawerTier2Details"' in html
+        assert 'id="drawerScheduleDetails"' in html
+        assert 'id="drawerAdvancedDetails"' in html
+        assert 'id="btnSmartSuggest"' not in html
+        assert 'id="smartProfilePopover"' not in html
+        assert 'id="filterControlsPanel"' not in html
         assert 'id="btnTabBkalendar"' in html
         assert 'id="viewBkalendar"' in html
         assert 'id="btnScanCurrentTkb"' in html

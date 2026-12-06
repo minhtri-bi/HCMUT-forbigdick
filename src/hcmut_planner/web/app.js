@@ -76,6 +76,14 @@
     retake_only: "Tập trung học cải thiện bên cạnh các môn bắt buộc trong kỳ.",
   };
 
+  const TIER2_MODE_LABELS = {
+    balanced: "Cân bằng",
+    prefer_new: "Ưu tiên mới",
+    prefer_retake: "Ưu tiên cải thiện",
+    new_only: "Chỉ môn mới",
+    retake_only: "Chỉ cải thiện",
+  };
+
   const QUICK_PRESETS = {
     light: {
       max_workload: 2,
@@ -123,7 +131,6 @@
     mobileTab: "calendar",
     mobileDay: "ALL",
     mobileCalendarGrid: false,
-    mobileFiltersOpen: false,
     publicDemo: false,
     cloudMode: false,
     allowInteractiveBrowser: true,
@@ -621,7 +628,7 @@
     // 3. Nielsen Error Prevention on Stepper Rows
     const keepD1 = Boolean($("chkKeepD1")?.checked);
     const inpD1 = $("inpMaxD1Edits");
-    const rowD1 = $("stepperMaxD1Edits");
+    const rowD1 = $("stepperMaxD1Edits") || $("stepperMaxD1");
     const hintD1 = $("hintMaxD1Edits");
     if (rowD1) rowD1.classList.toggle("is-disabled", keepD1);
     if (inpD1) inpD1.disabled = keepD1;
@@ -653,14 +660,37 @@
         : "Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.";
     }
 
-    // 4. Live override count badge, advanced pill, and reset button state
-    const { advCount, drawerCount } = computeFilterOverrides(cur);
+    // 4. Live override count badge, section summary pills, suggest dot, and reset button state
+    const { g1, g2, advCount, drawerCount } = computeFilterOverrides(cur);
     const deskBadge = $("settingsActiveCount");
     if (deskBadge) {
       deskBadge.hidden = drawerCount === 0;
       deskBadge.textContent = String(drawerCount);
     }
     $("btnOpenSettings")?.classList.toggle("has-active-filters", drawerCount > 0);
+
+    const tier2Pill = $("drawerTier2SummaryPill");
+    if (tier2Pill) {
+      tier2Pill.classList.toggle("pill-blue", g1 > 0);
+      tier2Pill.textContent = TIER2_MODE_LABELS[tier2Val] || TIER2_MODE_LABELS.balanced;
+    }
+
+    const schedPill = $("drawerScheduleSummaryPill");
+    if (schedPill) {
+      schedPill.classList.toggle("pill-blue", g2 > 0);
+      if (g2 === 0) {
+        schedPill.textContent = "Mặc định";
+      } else {
+        const excludeProjects = $("chkExcludeProjects")
+          ? Boolean($("chkExcludeProjects").checked)
+          : true;
+        const parts = [keepD1 ? "Giữ Đ1" : `Đổi ≤ ${d1Val} Đ1`];
+        if (forbidSwitch) parts.push("Cấm CS");
+        else if (gapVal !== 2) parts.push(`Cách ${gapVal} tiết`);
+        if (!excludeProjects) parts.push("Gồm ĐA");
+        schedPill.textContent = parts.join(" · ");
+      }
+    }
 
     const advPill = $("drawerAdvSummaryPill");
     if (advPill) {
@@ -672,6 +702,13 @@
         advPill.classList.add("pill-amber");
         advPill.textContent = `Đã chỉnh ${advCount}`;
       }
+    }
+
+    const sp = state.result?.student_profile || null;
+    if ($("filterSuggestDot")) {
+      const recPatch = sp?.recommended_preset?.filter_patch;
+      const isRecApplied = Boolean(recPatch && filterMatchesPatch(cur, recPatch));
+      $("filterSuggestDot").hidden = !sp || isRecApplied;
     }
 
     const resetBtn = $("btnResetFilters");
@@ -930,8 +967,9 @@
       $("profileAnchor").hidden = true;
       $("headerTermPill").hidden = true;
       if ($("headerDotWindow")) $("headerDotWindow").hidden = true;
-      closeSmartProfilePopover();
-      if ($("btnSmartSuggest")) $("btnSmartSuggest").hidden = true;
+      closeRubricPopover();
+      if ($("drawerSmartSection")) $("drawerSmartSection").hidden = true;
+      if ($("filterSuggestDot")) $("filterSuggestDot").hidden = true;
       if ($("smartProfileStrip")) $("smartProfileStrip").hidden = true;
       applyDeploymentModeUi();
       return;
@@ -1236,8 +1274,8 @@
 
   function updateFilterSummary() {
     const summaryEl = $("mobileFilterSummary");
-    const toggleEl = $("btnMobileFilterToggle");
-    if (!summaryEl && !toggleEl) return;
+    const triggerEl = $("btnOpenSettings");
+    if (!summaryEl && !triggerEl) return;
 
     const focusMap = {
       "Tất cả môn": "Tất cả",
@@ -1267,8 +1305,8 @@
     if (summaryEl) {
       summaryEl.textContent = `${shortFocus} · ${minTc}–${maxTc} TC`;
     }
-    if (toggleEl) {
-      toggleEl.title = `Tùy chỉnh nhanh: ${cleanFocus} · ${minTc}–${maxTc} TC · Độ nặng ${wFull} · ${prefFull}`;
+    if (triggerEl) {
+      triggerEl.title = `Bộ lọc: ${cleanFocus} · ${minTc}–${maxTc} TC · Độ nặng ${wFull} · ${prefFull}`;
     }
   }
 
@@ -1280,11 +1318,6 @@
       if (on) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
     });
-
-    const fb = $("filterBar");
-    if (fb) fb.classList.toggle("is-expanded", state.mobileFiltersOpen);
-    const ft = $("btnMobileFilterToggle");
-    if (ft) ft.setAttribute("aria-expanded", String(state.mobileFiltersOpen));
 
     updateFilterSummary();
     applyDeploymentModeUi();
@@ -2105,8 +2138,10 @@
     }
 
     applyFilterToControls(nextFlt);
+    state.filter = nextFlt;
+    renderSmartProfileStrip(state.result?.student_profile || null);
     showToast(`Đã áp dụng bộ ĐKMH: ${preset.title || "Đề xuất"}`);
-    runSolve();
+    scheduleAutoSolve(0);
   }
 
   const SMART_ALT_SHORT_LABELS = {
@@ -2148,20 +2183,17 @@
     return { text, tip: semTip };
   }
 
-  function closeSmartProfilePopover() {
-    if ($("smartProfilePopover")) $("smartProfilePopover").hidden = true;
-    $("btnSmartSuggest")?.setAttribute("aria-expanded", "false");
-  }
-
   function renderSmartProfileStrip(studentProfile) {
-    const btnSuggest = $("btnSmartSuggest");
+    const sectionEl = $("drawerSmartSection");
+    const dotEl = $("filterSuggestDot");
     const stripEl = $("smartProfileStrip");
-    if (btnSuggest) {
-      btnSuggest.hidden = !studentProfile;
+    if (sectionEl) {
+      sectionEl.hidden = !studentProfile;
     }
     if (!studentProfile) {
-      closeSmartProfilePopover();
+      if (dotEl) dotEl.hidden = true;
       if (stripEl) {
+        stripEl.hidden = true;
         stripEl.innerHTML = "";
       }
       return false;
@@ -2177,33 +2209,36 @@
 
     const curFlt = state.filter || readFilterFromControls();
     const isRecApplied = Boolean(rec?.filter_patch && filterMatchesPatch(curFlt, rec.filter_patch));
-    if (btnSuggest) {
-      btnSuggest.classList.toggle("is-applied", isRecApplied);
+    if (dotEl) {
+      dotEl.hidden = !studentProfile || isRecApplied;
     }
 
     if (!stripEl) return false;
 
-    const badges = [];
+    const metaParts = [];
     if (cls.prefix) {
       const shortCls = abbreviatePrefixLabel(cls.label) || cls.label || "";
-      const clsTxt = `Lớp ${cls.prefix}${shortCls ? ` · ${shortCls}` : ""}`;
-      badges.push(
-        `<span class="pill pill-blue" title="${escapeHtml(cls.reason || clsTxt)}">${escapeHtml(clsTxt)}</span>`
-      );
-    }
-    if (prog.major) {
-      const majorTip = [prog.faculty, prog.applicable_label || prog.cohort, prog.reason]
-        .filter(Boolean)
-        .join(" · ");
-      badges.push(
-        `<span class="smart-meta-chip" title="${escapeHtml(majorTip)}">${escapeHtml(prog.major)}</span>`
-      );
+      metaParts.push(`Lớp ${cls.prefix}${shortCls ? ` · ${shortCls}` : ""}`);
     }
     const semInfo = formatSemesterProgressSummary(progSum);
     if (semInfo.text) {
-      const tipAttr = semInfo.tip ? ` title="${escapeHtml(semInfo.tip)}"` : "";
-      badges.push(`<span class="smart-meta-chip num"${tipAttr}>${escapeHtml(semInfo.text)}</span>`);
+      metaParts.push(semInfo.text);
     }
+    if (!metaParts.length && prog.major) {
+      metaParts.push(prog.major);
+    }
+    const metaTip = [
+      cls.reason,
+      prog.faculty,
+      prog.major,
+      prog.applicable_label || prog.cohort,
+      semInfo.tip,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const metaHtml = metaParts.length
+      ? `<div class="smart-strip-meta num" title="${escapeHtml(metaTip)}">${escapeHtml(metaParts.join(" · "))}</div>`
+      : "";
 
     const rationaleHtml = rec
       ? `<div class="smart-strip-rationale"><strong>${escapeHtml(rec.title || "")}</strong>${rec.rationale ? ` — ${escapeHtml(rec.rationale)}` : ""}</div>`
@@ -2213,7 +2248,7 @@
     if (rec && rec.filter_patch) {
       recBtnHtml = isRecApplied
         ? `<button type="button" class="btn btn-xs smart-apply-btn is-applied" id="btnApplySmartPreset" aria-pressed="true" title="Bộ lọc hiện tại đã khớp đề xuất này">✓ Đang áp dụng</button>`
-        : `<button type="button" class="btn btn-primary btn-xs smart-apply-btn" id="btnApplySmartPreset" aria-pressed="false" title="${escapeHtml(rec.rationale || rec.title || "Áp dụng bộ lọc đề xuất")}">Áp dụng bộ lọc</button>`;
+        : `<button type="button" class="btn btn-primary btn-xs smart-apply-btn" id="btnApplySmartPreset" aria-pressed="false" title="${escapeHtml(rec.rationale || rec.title || "Áp dụng bộ lọc đề xuất")}">Áp dụng đề xuất</button>`;
     }
 
     const altBtnsHtml = alts
@@ -2228,11 +2263,7 @@
 
     stripEl.hidden = false;
     stripEl.innerHTML = `
-      <div class="pop-head">
-        <h3>Gợi ý theo hồ sơ</h3>
-        <button type="button" class="icon-btn" id="btnCloseSmartSuggest" aria-label="Đóng gợi ý hồ sơ">×</button>
-      </div>
-      <div class="smart-strip-badges">${badges.join("")}</div>
+      ${metaHtml}
       ${rationaleHtml}
       <div class="smart-strip-actions">
         ${recBtnHtml}
@@ -4470,9 +4501,17 @@
     if (focusTarget) focusTarget.focus();
   }
 
+  function closeRubricPopover() {
+    if ($("rubricPopover")) $("rubricPopover").hidden = true;
+    $("btnRubric")?.setAttribute("aria-expanded", "false");
+  }
+
   function closeModal(modalEl, restoreFocus = true) {
     if (!modalEl || modalEl.hidden) return;
     modalEl.hidden = true;
+    if (modalEl === $("settingsDrawer")) {
+      closeRubricPopover();
+    }
     if (modalEl === $("loginModal")) {
       $("inpMybkPass").value = "";
       state.forceAccountSwitch = false;
@@ -4554,29 +4593,12 @@
       $("btnExportMenu")?.setAttribute("aria-expanded", "false");
     }
     if (
+      $("rubricPopover") &&
       !$("rubricPopover").hidden &&
       !e.target.closest("#rubricPopover") &&
-      !e.target.closest("#btnRubric") &&
-      !e.target.closest("#btnMobileRubric")
+      !e.target.closest("#btnRubric")
     ) {
-      $("rubricPopover").hidden = true;
-      $("btnRubric").setAttribute("aria-expanded", "false");
-    }
-    if (
-      $("smartProfilePopover") &&
-      !$("smartProfilePopover").hidden &&
-      !e.target.closest("#smartProfilePopover") &&
-      !e.target.closest("#btnSmartSuggest")
-    ) {
-      closeSmartProfilePopover();
-    }
-    if (
-      state.mobileFiltersOpen &&
-      window.innerWidth > 980 &&
-      !e.target.closest("#filterBar")
-    ) {
-      state.mobileFiltersOpen = false;
-      applyMobileState();
+      closeRubricPopover();
     }
     if (
       !$("coursePopover").hidden &&
@@ -4591,11 +4613,28 @@
     if (state.activeModal) {
       if (e.key === "Escape") {
         e.preventDefault();
+        if (
+          state.activeModal === $("settingsDrawer") &&
+          $("rubricPopover") &&
+          !$("rubricPopover").hidden
+        ) {
+          closeRubricPopover();
+          $("btnRubric")?.focus();
+          return;
+        }
         closeModal(state.activeModal, true);
         return;
       }
       if (e.key === "Tab") {
-        const focusables = getFocusable(state.activeModal);
+        const rubricPop = $("rubricPopover");
+        const trapRoot =
+          state.activeModal === $("settingsDrawer") &&
+          rubricPop &&
+          !rubricPop.hidden &&
+          rubricPop.contains(document.activeElement)
+            ? rubricPop
+            : state.activeModal;
+        const focusables = getFocusable(trapRoot);
         if (!focusables.length) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
@@ -4628,16 +4667,8 @@
         $("exportMenuPopover").hidden = true;
         $("btnExportMenu")?.setAttribute("aria-expanded", "false");
       }
-      if (!$("rubricPopover").hidden) {
-        $("rubricPopover").hidden = true;
-        $("btnRubric").setAttribute("aria-expanded", "false");
-      }
-      if ($("smartProfilePopover") && !$("smartProfilePopover").hidden) {
-        closeSmartProfilePopover();
-      }
-      if (state.mobileFiltersOpen && window.innerWidth > 980) {
-        state.mobileFiltersOpen = false;
-        applyMobileState();
+      if ($("rubricPopover") && !$("rubricPopover").hidden) {
+        closeRubricPopover();
       }
       return;
     }
@@ -4652,9 +4683,7 @@
       ($("scorePopover") && !$("scorePopover").hidden) ||
       ($("exportMenuPopover") && !$("exportMenuPopover").hidden) ||
       ($("rubricPopover") && !$("rubricPopover").hidden) ||
-      ($("smartProfilePopover") && !$("smartProfilePopover").hidden) ||
-      ($("coursePopover") && !$("coursePopover").hidden) ||
-      (state.mobileFiltersOpen && window.innerWidth > 980);
+      ($("coursePopover") && !$("coursePopover").hidden);
     if (anyPopoverOpen) return;
     if (
       !state.hasWorkspace ||
@@ -4697,7 +4726,6 @@
   // Popovers & Modals
   $("btnProfile").addEventListener("click", () => {
     const open = $("profilePopover").hidden;
-    if (open) closeSmartProfilePopover();
     $("profilePopover").hidden = !open;
     $("btnProfile").setAttribute("aria-expanded", String(open));
   });
@@ -4785,15 +4813,18 @@
     $("btnPlanScore")?.setAttribute("aria-expanded", "false");
   });
 
-  $("btnRubric").addEventListener("click", () => {
-    const open = $("rubricPopover").hidden;
-    if (open) closeSmartProfilePopover();
-    $("rubricPopover").hidden = !open;
+  $("btnRubric")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("rubricPopover");
+    if (!pop) return;
+    const open = pop.hidden;
+    pop.hidden = !open;
     $("btnRubric").setAttribute("aria-expanded", String(open));
   });
-  $("btnCloseRubric").addEventListener("click", () => {
-    $("rubricPopover").hidden = true;
-    $("btnRubric").setAttribute("aria-expanded", "false");
+  $("btnCloseRubric")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeRubricPopover();
+    $("btnRubric")?.focus();
   });
   $("rubricPopover")?.addEventListener("click", (e) => {
     const tabBtn = e.target.closest("[data-rubric-tab]");
@@ -5480,52 +5511,9 @@
     }
   });
 
-  $("btnSmartSuggest")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const pop = $("smartProfilePopover");
-    if (!pop) return;
-    const open = pop.hidden;
-    if (open) {
-      if ($("rubricPopover") && !$("rubricPopover").hidden) {
-        $("rubricPopover").hidden = true;
-        $("btnRubric")?.setAttribute("aria-expanded", "false");
-      }
-      if ($("profilePopover") && !$("profilePopover").hidden) {
-        $("profilePopover").hidden = true;
-        $("btnProfile")?.setAttribute("aria-expanded", "false");
-      }
-      if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
-        $("exportMenuPopover").hidden = true;
-        $("btnExportMenu")?.setAttribute("aria-expanded", "false");
-      }
-      if ($("scorePopover") && !$("scorePopover").hidden) {
-        $("scorePopover").hidden = true;
-        $("btnPlanScore")?.setAttribute("aria-expanded", "false");
-      }
-      if ($("alertsPopover") && !$("alertsPopover").hidden) {
-        $("alertsPopover").hidden = true;
-        $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
-      }
-      if ($("coursePopover") && !$("coursePopover").hidden) {
-        closeCoursePopover();
-      }
-      if (state.mobileFiltersOpen && window.innerWidth > 980) {
-        state.mobileFiltersOpen = false;
-        applyMobileState();
-      }
-    }
-    pop.hidden = !open;
-    $("btnSmartSuggest").setAttribute("aria-expanded", String(open));
-  });
-
   $("smartProfileStrip")?.addEventListener("click", (e) => {
-    if (e.target.closest("#btnCloseSmartSuggest") || e.target.closest("#btnDismissSmartProfile")) {
-      closeSmartProfilePopover();
-      return;
-    }
     if (e.target.closest("#btnApplySmartPreset")) {
       const rec = state.result?.student_profile?.recommended_preset;
-      closeSmartProfilePopover();
       if (rec) applySmartPreset(rec);
       return;
     }
@@ -5538,7 +5526,6 @@
         ...(Array.isArray(sp?.alternative_presets) ? sp.alternative_presets : []),
       ];
       const match = allPresets.find((p) => String(p.id) === String(presetId));
-      closeSmartProfilePopover();
       if (match) applySmartPreset(match);
     }
   });
@@ -5549,6 +5536,12 @@
   $("btnCloseSettings").addEventListener("click", () => closeModal($("settingsDrawer"), true));
   $("btnDoneSettings").addEventListener("click", () => closeModal($("settingsDrawer"), true));
   $("settingsDrawer").addEventListener("click", (e) => {
+    if ($("rubricPopover") && !$("rubricPopover").hidden) {
+      if (!e.target.closest("#btnRubric")) {
+        closeRubricPopover();
+      }
+      return;
+    }
     if (e.target === $("settingsDrawer")) closeModal($("settingsDrawer"), true);
   });
 
@@ -5860,6 +5853,9 @@
   });
 
   $("advancedForm").addEventListener("change", (e) => {
+    if (["selFocus", "selRankMode", "selMaxWorkload", "selPrefix"].includes(e.target.id)) {
+      return;
+    }
     if (e.target.id === "chkKeepD1") {
       $("inpMaxD1Edits").value = e.target.checked ? "0" : "2";
     }
@@ -5868,6 +5864,7 @@
     }
     const flt = readFilterFromControls();
     syncPresetChips(flt);
+    updateFilterSummary();
     syncDrawerUi(flt);
     scheduleAutoSolve(0);
   });
@@ -5979,26 +5976,6 @@
     closeCoursePopover();
     renderApp();
     window.scrollTo({ top: 0, behavior: "auto" });
-  });
-
-  $("btnMobileFilterToggle")?.addEventListener("click", () => {
-    state.mobileFiltersOpen = !state.mobileFiltersOpen;
-    applyMobileState();
-  });
-
-  $("btnCloseFilterPanel")?.addEventListener("click", () => {
-    state.mobileFiltersOpen = false;
-    applyMobileState();
-    $("btnMobileFilterToggle")?.focus();
-  });
-
-  $("btnMobileRubric")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const pop = $("rubricPopover");
-    const open = pop.hidden;
-    if (open) closeSmartProfilePopover();
-    pop.hidden = !open;
-    $("btnRubric")?.setAttribute("aria-expanded", String(open));
   });
 
   $("mobileDayTabs")?.addEventListener("click", (e) => {
@@ -7445,10 +7422,8 @@
         $("btnProfile")?.setAttribute("aria-expanded", "false");
       }
       if ($("rubricPopover") && !$("rubricPopover").hidden) {
-        $("rubricPopover").hidden = true;
-        $("btnRubric")?.setAttribute("aria-expanded", "false");
+        closeRubricPopover();
       }
-      closeSmartProfilePopover();
       if ($("coursePopover") && !$("coursePopover").hidden) {
         closeCoursePopover();
       }
