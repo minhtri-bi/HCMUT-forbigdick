@@ -26,7 +26,6 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from playwright.sync_api import Error as PlaywrightError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
@@ -60,6 +59,7 @@ from .hcmut_rules import (
 from .models import Snapshot
 from .mybk_scanner import (
     ScanProgress,
+    _is_playwright_error,
     has_valid_mybk_cookies,
     ping_mybk_session_readonly,
     scan_mybk_readonly,
@@ -464,9 +464,13 @@ class AppState:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
                         self.scan_status = "done"
-            except (ValueError, RuntimeError, OSError, PlaywrightError) as exc:
+            except Exception as exc:
                 u = ""
                 p = ""
+                if not isinstance(
+                    exc, (ValueError, RuntimeError, OSError)
+                ) and not _is_playwright_error(exc):
+                    raise
                 with self.lock:
                     if "SESSION_EXPIRED" in str(exc):
                         self.mybk_storage_state = None
@@ -511,9 +515,9 @@ class SessionManager:
         self.ttl_seconds = ttl_seconds
         self.max_sessions = max_sessions
         try:
-            max_scans = max(1, int(os.environ.get("HCMUT_MAX_CONCURRENT_SCANS", "1")))
+            max_scans = max(1, int(os.environ.get("HCMUT_MAX_CONCURRENT_SCANS", "4")))
         except ValueError:
-            max_scans = 1
+            max_scans = 4
         self.scan_semaphore = threading.Semaphore(max_scans)
         self._lock = threading.Lock()
         self.sessions: dict[str, AppState] = {}
@@ -643,6 +647,7 @@ def _build_calendar_bundle_for_state(
         raise ValueError(
             "Định dạng thời gian mở ĐKMH không hợp lệ (hãy dùng dạng DD/MM/YYYY HH:MM)."
         )
+    bundle["selected_rank"] = chosen_plan.get("rank") if isinstance(chosen_plan, dict) else None
     return bundle
 
 
@@ -1203,6 +1208,7 @@ def make_handler(
                                 "excluded_holiday_weeks": bundle["excluded_holiday_weeks"],
                                 "events": clean_events,
                                 "dkmh_reminder": bundle["dkmh_reminder"],
+                                "selected_rank": bundle.get("selected_rank"),
                             },
                             sess_headers,
                         )
@@ -1231,7 +1237,9 @@ def make_handler(
                 )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, sess_headers)
-            except (OSError, RuntimeError, PlaywrightError) as exc:
+            except Exception as exc:
+                if not isinstance(exc, (OSError, RuntimeError)) and not _is_playwright_error(exc):
+                    raise
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Lỗi xử lý: {exc}"}, sess_headers
                 )

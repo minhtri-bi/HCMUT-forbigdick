@@ -184,6 +184,7 @@
       userEditedDkmhStart: false,
       userEditedDkmhEnd: false,
       preview: null,
+      previewKey: "",
       loading: false,
       pushing: false,
       previewTimer: null,
@@ -1140,6 +1141,7 @@
     renderPlansRail();
     renderCoursePickerRail();
     renderSelectedPlanStage();
+    syncSelectedPlanReminders({ refreshPreview: false });
     renderExcludedView();
     syncGpaStudioWithWorkspace();
 
@@ -2419,14 +2421,45 @@
     );
   }
 
-  function buildFallbackDkmhGcalUrl(meta) {
-    const startDt = parseViDateTime(meta?.dot_start || "");
+  function getSelectedPlan() {
+    const clusters = state.result?.clusters || [];
+    if (!clusters.length) return null;
+    return clusters.find((c) => c.rank === state.selectedRank) || clusters[0] || null;
+  }
+
+  function parseViDateTimeHcm(raw, defaultHour = 8, defaultMinute = 0) {
+    if (!raw) return null;
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(String(raw).trim());
+    if (!m) return null;
+    const dd = Number(m[1]);
+    const mm = Number(m[2]);
+    const yyyy = Number(m[3]);
+    const hh = m[4] !== undefined ? Number(m[4]) : defaultHour;
+    const mi = m[5] !== undefined ? Number(m[5]) : defaultMinute;
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || hh < 0 || hh > 23 || mi < 0 || mi > 59) {
+      return null;
+    }
+    const utcMs = Date.UTC(yyyy, mm - 1, dd, hh - 7, mi, 0);
+    const dt = new Date(utcMs);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  function formatViDateTimeHcm(dt) {
+    const vn = new Date(dt.getTime() + 7 * 3600 * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(vn.getUTCDate())}/${pad(vn.getUTCMonth() + 1)}/${vn.getUTCFullYear()} ${pad(vn.getUTCHours())}:${pad(vn.getUTCMinutes())}`;
+  }
+
+  function buildDkmhGcalUrlForPlan(meta, plan, customStart = "", customEnd = "") {
+    const rawStart = String(customStart || meta?.dot_start || "").trim();
+    const rawEnd = String(customEnd || meta?.dot_end || "").trim();
+    const startDt = parseViDateTimeHcm(rawStart, 8, 0);
     if (!startDt) return "https://calendar.google.com/calendar/render?action=TEMPLATE";
-    const parsedEnd = parseViDateTime(meta?.dot_end || "");
+    const parsedEnd = rawEnd ? parseViDateTimeHcm(rawEnd, 17, 0) : null;
     const startVn = new Date(startDt.getTime() + 7 * 3600 * 1000);
     const endVn = parsedEnd ? new Date(parsedEnd.getTime() + 7 * 3600 * 1000) : null;
     const sameVnDay =
-      endVn &&
+      Boolean(endVn) &&
       startVn.getUTCFullYear() === endVn.getUTCFullYear() &&
       startVn.getUTCMonth() === endVn.getUTCMonth() &&
       startVn.getUTCDate() === endVn.getUTCDate();
@@ -2435,15 +2468,50 @@
       parsedEnd && sameVnDay && diffMs > 0 && diffMs <= 6 * 3600 * 1000
         ? parsedEnd
         : new Date(startDt.getTime() + 3600 * 1000);
-    const label = (meta?.dot_dk_name || meta?.term || "ĐKMH").trim();
+
+    const roundLabel = String(meta?.dot_dk_name || meta?.term || "HCMUT").trim() || "HCMUT";
+    const startLabel = formatViDateTimeHcm(startDt);
+    const endLabel =
+      parsedEnd && parsedEnd.getTime() > startDt.getTime() ? formatViDateTimeHcm(parsedEnd) : "";
+
+    const descLines = [
+      `Đợt đăng ký: ${roundLabel}`,
+      endLabel ? `Thời gian mở: ${startLabel} → ${endLabel}` : `Thời gian mở: ${startLabel}`,
+      `Cổng ĐKMH: ${MYBK_DKMH_URL}`,
+      "Nhắc tự động: Trước 1 ngày · 1 tiếng · 15 phút.",
+    ];
+
+    if (plan && Array.isArray(plan.steps) && plan.steps.length) {
+      descLines.push("");
+      const rankNum = plan.rank != null ? plan.rank : state.selectedRank || 1;
+      const tcPart = plan.total_credits != null ? ` (${plan.total_credits} TC)` : "";
+      descLines.push(`Phương án đang chọn: Phương án #${rankNum}${tcPart}`);
+      descLines.push("Danh sách thao tác dự kiến:");
+      const shown = plan.steps.slice(0, 12);
+      let idx = 0;
+      for (const st of shown) {
+        if (!st || typeof st !== "object") continue;
+        const code = String(st.code || "").trim();
+        if (!code) continue;
+        idx += 1;
+        const grp = String(st.group || st.to_group || "").trim();
+        const act = String(st.action_label || st.action || "Đăng ký").trim();
+        descLines.push(grp ? `${idx}. ${act}: ${code} (${grp})` : `${idx}. ${act}: ${code}`);
+      }
+    }
+
     const params = new URLSearchParams({
       action: "TEMPLATE",
-      text: `Mở ĐKMH ${label} — BK Plan`,
+      text: `Mở ĐKMH ${roundLabel} — BK Plan`,
       dates: `${formatGcalUtcStamp(startDt)}/${formatGcalUtcStamp(endDt)}`,
       location: MYBK_DKMH_URL,
-      details: `Nhắc giờ mở đăng ký môn học ${label} trên MyBK (${MYBK_DKMH_URL})`,
+      details: descLines.join("\n"),
     });
     return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  }
+
+  function buildFallbackDkmhGcalUrl(meta) {
+    return buildDkmhGcalUrlForPlan(meta, getSelectedPlan());
   }
 
   function renderRegistrationWindow(meta) {
@@ -2502,7 +2570,7 @@
     if (startStr || endStr) {
       const rangeTxt =
         startStr && endStr ? `${startStr} → ${endStr}` : startStr || endStr;
-      const gcalHref = state.dkmhGoogleUrl || buildFallbackDkmhGcalUrl(meta);
+      const gcalHref = buildDkmhGcalUrlForPlan(meta, getSelectedPlan());
       const quickActionsHtml = startStr
         ? `<div class="reg-window-actions">
              <a id="btnDkmhGcalQuick" class="btn btn-secondary btn-xs reg-window-btn" href="${escapeHtml(gcalHref)}" target="_blank" rel="noopener noreferrer" title="Thêm sự kiện nhắc giờ mở ĐKMH vào Google Calendar">Đặt nhắc Google Calendar ↗</a>
@@ -4452,6 +4520,7 @@
         state.creditFilter = "ALL";
         applyFilterToControls(data.filter);
         renderApp();
+        syncSelectedPlanReminders({ refreshPreview: true });
         pulsePlanRank();
       }
     } catch (err) {
@@ -4615,6 +4684,7 @@
     state.selectedRank = nextRank;
     renderPlansRail();
     renderSelectedPlanStage();
+    syncSelectedPlanReminders({ refreshPreview: true });
     if (changed) pulsePlanRank();
     syncUrlHash();
     document.querySelector(`[data-select-rank="${state.selectedRank}"]`)?.scrollIntoView({ block: "nearest" });
@@ -6009,11 +6079,13 @@
       state.mobileTab = "calendar";
       state.stageView = "calendar";
       renderApp();
+      syncSelectedPlanReminders({ refreshPreview: true });
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
     renderPlansRail();
     renderSelectedPlanStage();
+    syncSelectedPlanReminders({ refreshPreview: true });
     syncUrlHash();
   });
 
@@ -6785,6 +6857,55 @@
     };
   }
 
+  function computeCalPayloadKey(overrides = {}) {
+    const payload = buildCalendarExportPayload(overrides);
+    const clusters = state.result?.clusters || [];
+    const plan =
+      clusters.find((c) => c.rank === payload.rank) ||
+      getSelectedPlan();
+    const stepsSig = (plan?.steps || [])
+      .map((s) => `${s.code || ""}:${s.group || s.to_group || ""}:${s.action_label || s.action || ""}`)
+      .join("|");
+    return JSON.stringify({
+      payload,
+      planRank: plan?.rank ?? null,
+      planCredits: plan?.total_credits ?? null,
+      stepsSig,
+    });
+  }
+
+  function syncSelectedPlanReminders({ refreshPreview = true } = {}) {
+    state.calExport.preview = null;
+    state.calExport.previewKey = "";
+
+    const meta = state.workspaceMeta;
+    const plan = getSelectedPlan();
+
+    const quickGcal = $("btnDkmhGcalQuick");
+    if (quickGcal && meta && (meta.dot_start || "").trim()) {
+      quickGcal.href = buildDkmhGcalUrlForPlan(meta, plan);
+    }
+
+    if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+      syncExportMenuPopover();
+    } else if ($("btnQuickExportDkmhGcal") && meta && (meta.dot_start || "").trim()) {
+      $("btnQuickExportDkmhGcal").href = buildDkmhGcalUrlForPlan(meta, plan);
+    }
+
+    if (state.calExport.source === "plan") {
+      applyBkalAutoDefaults(false);
+    }
+    syncCalendarModalUi();
+
+    if (
+      refreshPreview &&
+      state.stageView === "bkalendar" &&
+      (state.calExport.source === "plan" || state.calExport.source === "dkmh_window")
+    ) {
+      scheduleCalendarPreview(80);
+    }
+  }
+
   function formatCalEventTimeRange(startIso, endIso) {
     if (!startIso) return "";
     const s = new Date(startIso);
@@ -6899,8 +7020,7 @@
 
   function syncCalendarModalUi() {
     const src = state.calExport.source;
-    const clusters = state.result?.clusters || [];
-    const plan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
+    const plan = getSelectedPlan();
 
     document.querySelectorAll("#calSourceTabs [data-cal-source]").forEach((btn) => {
       const on = btn.dataset.calSource === src;
@@ -6955,14 +7075,25 @@
     const startStr = (meta?.dot_start || "").trim();
     const endStr = (meta?.dot_end || "").trim();
     if ($("calDkmhTitle")) $("calDkmhTitle").textContent = dotName;
+    if ($("calDkmhPlanBadge")) {
+      $("calDkmhPlanBadge").textContent = plan
+        ? `Đồng bộ thao tác: Phương án #${plan.rank} · ${plan.total_credits} TC · ${plan.steps?.length || 0} môn`
+        : "Chưa có phương án — chỉ nhắc giờ mở ĐKMH";
+    }
     if ($("calDkmhRange")) {
       $("calDkmhRange").textContent = startStr
         ? `${startStr}${endStr ? ` → ${endStr}` : ""}`
         : "";
     }
 
-    const previewDkmhUrl = state.calExport.preview?.dkmh_reminder?.google_url;
-    const gcalHref = previewDkmhUrl || state.dkmhGoogleUrl || buildFallbackDkmhGcalUrl(meta);
+    const curKey = computeCalPayloadKey();
+    const freshPreviewDkmhUrl =
+      state.calExport.previewKey === curKey
+        ? state.calExport.preview?.dkmh_reminder?.google_url
+        : "";
+    const gcalHref =
+      freshPreviewDkmhUrl ||
+      buildDkmhGcalUrlForPlan(meta, plan, $("inpDkmhStart")?.value || "", $("inpDkmhEnd")?.value || "");
     if ($("btnCalDkmhGcal")) {
       $("btnCalDkmhGcal").href = gcalHref;
     }
@@ -7209,12 +7340,15 @@
     const errEl = $("calPreviewError");
     const sumEl = $("calPreviewSummary");
     if (errEl) errEl.hidden = true;
-    const payload = buildCalendarExportPayload(sourceOverride ? { source: sourceOverride } : {});
+    const overrides = sourceOverride ? { source: sourceOverride } : {};
+    const payload = buildCalendarExportPayload(overrides);
+    const reqKey = computeCalPayloadKey(overrides);
     if (
       (payload.source === "current_tkb" && state.currentTkbCount <= 0) ||
       (payload.source === "paste" && !payload.raw_paste.trim())
     ) {
       state.calExport.preview = null;
+      state.calExport.previewKey = "";
       renderCalendarPreview(null);
       return null;
     }
@@ -7222,12 +7356,17 @@
     state.calExport.loading = true;
     try {
       const data = await apiPost("/api/calendar/preview", payload);
+      if (computeCalPayloadKey(overrides) !== reqKey) {
+        return null;
+      }
       state.calExport.preview = data;
+      state.calExport.previewKey = reqKey;
       renderCalendarPreview(data);
       syncCalendarModalUi();
       return data;
     } catch (err) {
       state.calExport.preview = null;
+      state.calExport.previewKey = "";
       if (errEl) {
         errEl.hidden = false;
         errEl.textContent = err.message || "Không thể tạo xem trước lịch.";
@@ -7314,8 +7453,14 @@
     state.calExport.pushing = true;
     if (pushBtn) pushBtn.disabled = true;
     try {
+      const wantKey = computeCalPayloadKey();
       let preview = state.calExport.preview;
-      if (!preview || !Array.isArray(preview.events) || !preview.events.length) {
+      if (
+        !preview ||
+        state.calExport.previewKey !== wantKey ||
+        !Array.isArray(preview.events) ||
+        !preview.events.length
+      ) {
         preview = await refreshCalendarPreview();
       }
       const events = Array.isArray(preview?.events) ? preview.events : [];
@@ -7403,8 +7548,17 @@
       showToast(doneMsg);
     } catch (err) {
       const msg = err?.message || "Không thể đẩy lên Google Calendar.";
-      setCalGapiStatus(`Lỗi Google Calendar API: ${msg}`, "error");
-      showToast(msg, "error");
+      const isOAuthBlock = /access_denied|403|popup.*closed|chưa hoàn tất|bị đóng|bị trình duyệt chặn/i.test(msg);
+      if (isOAuthBlock) {
+        setCalGapiStatus(
+          `Không thể đăng nhập Google OAuth (${msg}). Ứng dụng Google OAuth có thể đang ở chế độ Testing — cần Publish hoặc thêm Test user tại Google Cloud Console → Google Auth Platform → Audience. Bạn có thể dùng Tải .ics → Nhập .ics ↗ hoặc nút GG ↗ (hoạt động ngay cho mọi tài khoản).`,
+          "error"
+        );
+        showToast("Google OAuth bị từ chối hoặc đóng — hãy dùng Tải .ics → Nhập .ics ↗ hoặc GG ↗.", "error");
+      } else {
+        setCalGapiStatus(`Lỗi Google Calendar API: ${msg}`, "error");
+        showToast(msg, "error");
+      }
     } finally {
       state.calExport.pushing = false;
       if (pushBtn) pushBtn.disabled = false;
@@ -7443,10 +7597,9 @@
   }
 
   function syncExportMenuPopover() {
+    const plan = getSelectedPlan();
     const planLabelEl = $("exportMenuPlanLabel");
     if (planLabelEl) {
-      const clusters = state.result?.clusters || [];
-      const plan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
       planLabelEl.textContent = plan
         ? `Phương án #${plan.rank} · ${plan.total_credits} TC`
         : "Phương án đang chọn";
@@ -7456,7 +7609,7 @@
       const dotStart = (state.workspaceMeta?.dot_start || "").trim();
       if (dotStart) {
         dkmhLink.hidden = false;
-        dkmhLink.href = state.dkmhGoogleUrl || buildFallbackDkmhGcalUrl(state.workspaceMeta);
+        dkmhLink.href = buildDkmhGcalUrlForPlan(state.workspaceMeta, plan);
         if ($("exportMenuDkmhSub")) {
           $("exportMenuDkmhSub").textContent = `${dotStart} · Google Calendar`;
         }
@@ -7535,7 +7688,10 @@
   $("regWindowBanner")?.addEventListener("click", (e) => {
     const icsBtn = e.target.closest("#btnDkmhIcsQuick");
     if (!icsBtn) return;
-    downloadCalendarIcs({ source: "dkmh_window", include_dkmh_window: true }, icsBtn);
+    downloadCalendarIcs(
+      { source: "dkmh_window", include_dkmh_window: true, rank: state.selectedRank },
+      icsBtn
+    );
   });
 
   $("calSourceTabs")?.addEventListener("click", (e) => {
@@ -7619,10 +7775,14 @@
   });
   $("inpDkmhStart")?.addEventListener("input", (e) => {
     state.calExport.userEditedDkmhStart = Boolean(e.target.value.trim());
+    state.calExport.previewKey = "";
+    syncCalendarModalUi();
     scheduleCalendarPreview(300);
   });
   $("inpDkmhEnd")?.addEventListener("input", (e) => {
     state.calExport.userEditedDkmhEnd = Boolean(e.target.value.trim());
+    state.calExport.previewKey = "";
+    syncCalendarModalUi();
     scheduleCalendarPreview(300);
   });
   $("selCalReminder")?.addEventListener("change", () => refreshCalendarPreview());

@@ -996,8 +996,17 @@ def build_dkmh_window_event(
     ]
     if isinstance(plan, dict):
         steps = plan.get("steps")
-        if isinstance(steps, list) and steps:
+        rank_val = plan.get("rank")
+        tc_val = plan.get("total_credits")
+        has_steps = isinstance(steps, list) and bool(steps)
+        if rank_val is not None or has_steps:
             desc_lines.append("")
+        if rank_val is not None:
+            if tc_val is not None:
+                desc_lines.append(f"Phương án đang chọn: Phương án #{rank_val} ({tc_val} TC)")
+            else:
+                desc_lines.append(f"Phương án đang chọn: Phương án #{rank_val}")
+        if has_steps:
             desc_lines.append("Danh sách thao tác dự kiến:")
             for idx, st in enumerate(steps[:12], 1):
                 if not isinstance(st, dict):

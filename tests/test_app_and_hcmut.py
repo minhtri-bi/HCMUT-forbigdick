@@ -5934,3 +5934,693 @@ def test_day_schedule_exposes_seat_counts_and_seats_left():
     assert slots_by_code["IM1023"]["registered"] == 45
     assert slots_by_code["IM1023"]["capacity"] == 40
     assert slots_by_code["IM1023"]["seats_left"] == 0
+
+
+def test_pure_http_allowlist_for_app_and_api_endpoints():
+    """Exact positive read-only allowlist covers /app/, /api/, /dkmh/, and CAS login only."""
+    check = mybk_scanner._is_http_client_request_allowed
+
+    # Allowed exact /app/ GETs
+    for path in mybk_scanner.ALLOWED_MYBK_APP_GET:
+        assert check("GET", f"https://mybk.hcmut.edu.vn{path}") is True
+        assert check("POST", f"https://mybk.hcmut.edu.vn{path}") is False
+        assert check("GET", f"http://mybk.hcmut.edu.vn{path}") is False
+
+    # Allowed exact /api/ GETs & POSTs
+    for path in mybk_scanner.ALLOWED_MYBK_API_GET:
+        assert check("GET", f"https://mybk.hcmut.edu.vn{path}?semesterYear=20261") is True
+        assert check("POST", f"https://mybk.hcmut.edu.vn{path}") is False
+        assert check("GET", f"http://mybk.hcmut.edu.vn{path}") is False
+
+    for path in mybk_scanner.ALLOWED_MYBK_API_POST:
+        assert check("POST", f"https://mybk.hcmut.edu.vn{path}") is True
+        assert check("GET", f"https://mybk.hcmut.edu.vn{path}") is False
+        assert check("POST", f"http://mybk.hcmut.edu.vn{path}") is False
+
+    # Allowed CAS login GET & POST only
+    assert (
+        check(
+            "GET",
+            "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+        )
+        is True
+    )
+    assert check("POST", "https://sso.hcmut.edu.vn/cas/login") is True
+    assert check("POST", "https://sso.hcmut.edu.vn/cas/logout") is False
+    assert check("POST", "http://sso.hcmut.edu.vn/cas/login") is False
+
+    # Blocked unlisted / mutation / refresh endpoints
+    blocked_cases = [
+        ("POST", "https://mybk.hcmut.edu.vn/api/share/ket-qua-hoc-tap/refreshGrades"),
+        ("POST", "https://mybk.hcmut.edu.vn/api/share/ket-qua-hoc-tap/refreshCurriculum"),
+        ("GET", "https://mybk.hcmut.edu.vn/api/v1/student/refreshGrades"),
+        ("GET", "https://mybk.hcmut.edu.vn/api/v1/student/unlisted"),
+        ("POST", "https://mybk.hcmut.edu.vn/api/v1/student/update"),
+        ("GET", "https://mybk.hcmut.edu.vn/app/admin"),
+        ("POST", "https://mybk.hcmut.edu.vn/app/login"),
+        ("POST", "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHoc.action"),
+        ("GET", "https://evil.example.com/api/v1/student/get-student-info"),
+    ]
+    prog = ScanProgress()
+    client = _ReadOnlyHttpClient({"cookies": [], "origins": []}, prog=prog)
+    try:
+        for method, url in blocked_cases:
+            assert check(method, url) is False, f"Expected blocked: {method} {url}"
+            with pytest.raises(ValueError, match="chỉ đọc"):
+                client.request(method, url)
+        assert prog.blocked_requests == len(blocked_cases)
+    finally:
+        client.close()
+
+
+def _make_full_pure_http_mybk_opener(
+    jar: CookieJar,
+    prog: ScanProgress,
+    *,
+    expected_user: str = "sv2510001",
+    expected_pass: str = "secret_pw",
+    include_hid_token: bool = True,
+    ctdt_api_pending: bool = False,
+    calls_log: list[tuple[str, str]],
+):
+    """Offline mocked HTTPS opener simulating CAS SSO + /app/ + /api/ + HTML fallback + /dkmh/."""
+    valid_tgc: set[str] = {"TGC-LIVE-1"}
+    valid_jsess: set[str] = {"JSESS-LIVE-1"}
+    valid_app_sess: set[str] = {"APP-LIVE-1"}
+    token_val = "jwt-mock-token-999"
+
+    cas_form_html = (
+        '<form id="fm1" action="/cas/login" method="post">'
+        '<input type="hidden" name="lt" value="LT-123"/>'
+        '<input type="hidden" name="execution" value="e1s1"/>'
+        '<input type="hidden" name="_eventId" value="submit"/>'
+        '<input name="username"/><input name="password" type="password"/></form>'
+    )
+    cas_err_html = '<div id="msg" class="errors">Sai mật khẩu.</div>' + cas_form_html
+    app_html_with_token = (
+        f'<html><body><input type="hidden" id="hid_Token" value="{token_val}"/></body></html>'
+    )
+    app_html_no_token = "<html><body><div>MyBK Portal</div></body></html>"
+    ctdt_html_fallback = (
+        "<html><body>"
+        "<p>Ngành: Khoa học Máy tính - DH_MT_7480101_2024</p>"
+        "<p>Lớp sinh viên: MT24KH01</p>"
+        "<p>Số tín chỉ tích lũy: 52</p>"
+        "<p>Điểm TBTL hệ 4: 3.35</p>"
+        "<p>Điểm TBTL hệ 10: 8.10</p>"
+        "<table>"
+        "<tr><th>Mã MH</th><th>Tên môn học</th><th>Điểm số</th><th>Điểm chữ</th><th>Số TC</th></tr>"
+        "<tr><td>CO1005</td><td>Nhập môn điện toán</td><td>8.5</td><td>A</td><td>3</td></tr>"
+        "<tr><td>CO2017</td><td>Hệ điều hành</td><td>6.0</td><td>C</td><td>3</td></tr>"
+        "<tr><td>CO3029</td><td>Khai phá dữ liệu</td><td>--</td><td>--</td><td>3</td></tr>"
+        "</table></body></html>"
+    )
+    tkb_html_fallback = (
+        "<html><body>"
+        "<p>20261 - Học kỳ 1 năm 2026-2027 (Hiện hành)</p>"
+        "<p>Lớp sinh viên: MT24KH01</p>"
+        "<table>"
+        "<tr><th>Học kỳ</th><th>Mã MH</th><th>Tên môn học</th><th>Số TC</th><th>TC HP</th>"
+        "<th>Nhóm-Tổ</th><th>Thứ</th><th>Tiết</th><th>Giờ học</th><th>Phòng</th><th>CS</th><th>Tuần học</th></tr>"
+        "<tr><td>20261</td><td>CO2013</td><td>Hệ cơ sở dữ liệu</td><td>4</td><td>4</td>"
+        "<td>A01</td><td>Thứ 3</td><td>2-4</td><td>07:00 - 09:50</td><td>H6-202</td><td>CS2</td>"
+        "<td>1|2|3|4|5|6|7|8|9|10|11|12|13|14|15</td></tr>"
+        "</table></body></html>"
+    )
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    lich_html = "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>"
+    ketqua_html = (
+        '<div class="panel"><div class="panel-title">CO2017 - Hệ điều hành</div>'
+        "<table><tr><td>A01</td><td>3</td></tr></table></div>"
+    )
+    search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>Hệ điều hành</td><td>3</td></tr>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1002)'><td>2</td><td>CO3029</td><td>Khai phá dữ liệu</td><td>3</td></tr>"
+        "</table>"
+    )
+    sec_co2017 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>32/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    sec_co3029 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>50/80</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 4</td><td>7-9</td><td>H6-302</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    def _resp(
+        url: str,
+        status: int,
+        body: str,
+        *,
+        ctype: str = "text/html; charset=utf-8",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else ("Found" if status == 302 else "Error")
+        return r
+
+    def _json_resp(url: str, payload: object):
+        return _resp(
+            url,
+            200,
+            json.dumps(payload, ensure_ascii=False),
+            ctype="application/json; charset=utf-8",
+        )
+
+    def _parse_cookies(req: Request) -> dict[str, str]:
+        raw = req.get_header("Cookie") or ""
+        out: dict[str, str] = {}
+        for part in raw.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
+    class _FakeFullHttpsHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            url = req.full_url
+            method = req.get_method().upper()
+            parts = mybk_scanner.urlsplit(url)
+            calls_log.append((method, parts.path))
+            ck = _parse_cookies(req)
+            body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
+
+            if parts.netloc == "sso.hcmut.edu.vn" and parts.path == "/cas/login":
+                if method == "POST":
+                    if (
+                        f"username={expected_user}" in body_str
+                        and f"password={expected_pass}" in body_str
+                        and "lt=LT-123" in body_str
+                    ):
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                ("Set-Cookie", "TGC=TGC-LIVE-1; Path=/cas; HttpOnly; Secure"),
+                                ("Location", f"{URL_DKMH}?ticket=ST-CAS-1"),
+                            ],
+                        )
+                    return _resp(url, 200, cas_err_html)
+                if ck.get("TGC") in valid_tgc:
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[("Location", f"{URL_DKMH}?ticket=ST-CAS-1")],
+                    )
+                return _resp(url, 200, cas_form_html)
+
+            if parts.netloc == "mybk.hcmut.edu.vn" and parts.path == "/app/login":
+                if ck.get("TGC") not in valid_tgc and ck.get("JSESSIONID") not in valid_jsess:
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[("Location", "https://sso.hcmut.edu.vn/cas/login")],
+                    )
+                return _resp(
+                    url,
+                    200,
+                    app_html_with_token if include_hid_token else app_html_no_token,
+                    extra_headers=[("Set-Cookie", "MYBK_APP=APP-LIVE-1; Path=/; HttpOnly; Secure")],
+                )
+
+            if parts.path == "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao":
+                return _resp(url, 200, ctdt_html_fallback)
+
+            if parts.path == "/app/he-thong-quan-ly/sinh-vien/tkb":
+                return _resp(url, 200, tkb_html_fallback)
+
+            if parts.path.startswith("/api/"):
+                auth_hdr = req.get_header("Authorization") or ""
+                if auth_hdr != f"Bearer {token_val}" or ck.get("MYBK_APP") not in valid_app_sess:
+                    return _resp(url, 401, '{"code": "401"}', ctype="application/json")
+                if parts.path == "/api/v1/student/get-student-info":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": {"id": 9901, "code": "2510001", "classCode": "MT25KH01"},
+                        },
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": {
+                                "tenctdt": "Khoa học Máy tính - DH_MT_7480101_2024",
+                                "sotctl": "60/128",
+                                "tbtlhe4": 3.45,
+                                "tbtlhe10": 8.2,
+                            },
+                        },
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2":
+                    if ctdt_api_pending:
+                        return _json_resp(url, {"code": "200", "data": [{"msg": "pending"}]})
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "mamonhoc": "CO1005",
+                                    "tenmonhoc": "Nhập môn điện toán",
+                                    "sotc": 3,
+                                    "diemchu": "A",
+                                    "diemso": 8.6,
+                                    "tenkhoikienthuc": "Cơ sở ngành",
+                                    "khoikienthucbatbuoc": True,
+                                },
+                                {
+                                    "mamonhoc": "CO2017",
+                                    "tenmonhoc": "Hệ điều hành",
+                                    "sotc": 3,
+                                    "diemchu": "C",
+                                    "diemso": 6.0,
+                                    "tenkhoikienthuc": "Cơ sở ngành",
+                                    "khoikienthucbatbuoc": True,
+                                },
+                                {
+                                    "mamonhoc": "CO3029",
+                                    "tenmonhoc": "Khai phá dữ liệu",
+                                    "sotc": 3,
+                                    "diemchu": "",
+                                    "diemso": None,
+                                    "tenkhoikienthuc": "Chuyên ngành",
+                                    "khoikienthucbatbuoc": False,
+                                },
+                            ],
+                        },
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "maMonHoc": "MT1003",
+                                    "tenMonHoc": "Giải tích 1",
+                                    "soTinChi": 4,
+                                    "diemChu": "B+",
+                                    "diemSo": 8.1,
+                                    "diemDat": True,
+                                    "maHocKy": "20241",
+                                }
+                            ],
+                        },
+                    )
+                if parts.path == "/api/v1/semester-year/short":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": [
+                                {"semesterYear": "20252", "isCurrent": False},
+                                {"semesterYear": "20261", "isCurrent": True},
+                            ],
+                        },
+                    )
+                if parts.path == "/api/v1/student/schedule":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "subject": {
+                                        "code": "CO2013",
+                                        "nameVi": "Hệ cơ sở dữ liệu",
+                                        "numOfCredits": 4,
+                                    },
+                                    "classGroup": "A01",
+                                    "dayOfWeek": 3,
+                                    "startTime": "07:00",
+                                    "endTime": "09:50",
+                                    "startLesson": 2,
+                                    "numOfLesson": 3,
+                                    "room": {
+                                        "code": "H6-202",
+                                        "building": {"campus": {"code": "CS2"}},
+                                    },
+                                    "weekSeriesDisplay": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15",
+                                }
+                            ],
+                        },
+                    )
+
+            if parts.path == "/dkmh/dangKyMonHocForm.action":
+                if "ticket=ST-CAS-1" in parts.query:
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[
+                            ("Set-Cookie", "JSESSIONID=JSESS-LIVE-1; Path=/; HttpOnly; Secure"),
+                            ("Location", URL_DKMH),
+                        ],
+                    )
+                if ck.get("JSESSIONID") not in valid_jsess:
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[
+                            (
+                                "Location",
+                                "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+                            )
+                        ],
+                    )
+                return _resp(url, 200, form_html)
+
+            if ck.get("JSESSIONID") not in valid_jsess:
+                return _resp(
+                    url,
+                    302,
+                    "",
+                    extra_headers=[("Location", "https://sso.hcmut.edu.vn/cas/login")],
+                )
+            if parts.path == "/dkmh/getDanhSachDotDK.action":
+                return _resp(url, 200, dot_html)
+            if parts.path == "/dkmh/ketQuaDangKyView.action":
+                return _resp(url, 200, "<div>ok</div>")
+            if parts.path == "/dkmh/getLichDangKy.action":
+                return _resp(url, 200, lich_html)
+            if parts.path == "/dkmh/getDanhSachMonHocDangKy.action":
+                return _resp(url, 200, "<div>ok</div>")
+            if parts.path == "/dkmh/getKetQuaDangKy.action":
+                return _resp(url, 200, ketqua_html)
+            if parts.path == "/dkmh/searchMonHocDangKy.action":
+                return _resp(url, 200, search_html)
+            if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                if "monHocId=1001" in body_str:
+                    return _resp(url, 200, sec_co2017)
+                if "monHocId=1002" in body_str:
+                    return _resp(url, 200, sec_co3029)
+            return _resp(url, 404, "not found")
+
+    return build_opener(
+        HTTPCookieProcessor(jar),
+        _ReadOnlyRedirectHandler(prog=prog),
+        _FakeFullHttpsHandler(),
+    )
+
+
+def test_pure_http_full_scan_credentials_session_and_tkb_only_zero_playwright(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Credentials, session, and tkb_only scans run 100% over pure HTTP with 0 Playwright."""
+
+    def _forbid_playwright():
+        raise AssertionError("Playwright must NEVER be launched for credentials/session HTTP scans")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    calls: list[tuple[str, str]] = []
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+        c._opener = _make_full_pure_http_mybk_opener(c.jar, prog or ScanProgress(), calls_log=calls)
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    # 1. Full credentials scan
+    sess_out: dict[str, object] = {}
+    ws_cred = scan_mybk_readonly(
+        mode="credentials",
+        username="sv2510001",
+        password="secret_pw",
+        session_out=sess_out,
+    )
+    assert ws_cred.scan_audit.source_mode == "mybk_live_credentials"
+    assert ws_cred.scan_audit.read_only_verified is True
+    assert ws_cred.scan_audit.blocked_requests == 0
+    assert any("HTTP trực tiếp (0 Chromium)" in n for n in ws_cred.scan_audit.notes)
+    assert ws_cred.student_class == "MT25KH01"
+    assert ws_cred.gpa_4 == pytest.approx(3.45)
+    assert ws_cred.gpa_10 == pytest.approx(8.2)
+    assert ws_cred.active_term == "20261"
+    assert "CO2013" in ws_cred.active
+    assert len(ws_cred.current_tkb_rows) == 1
+    assert ws_cred.current_tkb_rows[0].room == "H6-202"
+    grades_by_code = {g.code: g for g in ws_cred.grades}
+    assert grades_by_code["CO1005"].letter == "A"
+    assert grades_by_code["MT1003"].letter == "B+"
+    assert any(s.code == "CO2017" and s.registered == 32 for s in ws_cred.sections)
+    assert any(s.code == "CO3029" and s.registered == 50 for s in ws_cred.sections)
+    assert has_valid_mybk_cookies(sess_out)
+
+    # 2. Full session scan reusing captured RAM cookies
+    sess_out2: dict[str, object] = {}
+    ws_sess = scan_mybk_readonly(
+        mode="session",
+        storage_state=sess_out,
+        session_out=sess_out2,
+    )
+    assert ws_sess.scan_audit.source_mode == "mybk_live_session"
+    assert ws_sess.student_class == "MT25KH01"
+    assert len(ws_sess.current_tkb_rows) == 1
+    assert any(s.code == "CO2017" for s in ws_sess.sections)
+
+    # 3. TKB-only scan via pure HTTP
+    ws_tkb = scan_mybk_readonly(
+        mode="session",
+        storage_state=sess_out,
+        tkb_only=True,
+    )
+    assert ws_tkb.scan_audit.source_mode == "mybk_tkb_session"
+    assert any("HTTP trực tiếp (0 Chromium)" in n for n in ws_tkb.scan_audit.notes)
+    assert ws_tkb.active_term == "20261"
+    assert len(ws_tkb.current_tkb_rows) == 1
+    assert ws_tkb.current_tkb_rows[0].code == "CO2013"
+
+    # 4. Bad credentials raises clear Vietnamese SSO error without leaking password
+    with pytest.raises(ValueError, match="Sai mật khẩu"):
+        scan_mybk_readonly(mode="credentials", username="sv2510001", password="wrong_password")
+
+
+def test_pure_http_html_fallback_when_hid_token_missing_or_ctdt_api_pending(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Falls back cleanly to server-rendered HTML when hid_Token is absent or CTĐT API is pending."""
+
+    def _forbid_playwright():
+        raise AssertionError("Playwright must not be launched on HTML fallback")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    real_client_cls = _ReadOnlyHttpClient
+
+    # Case A: hid_Token missing on /app/ -> falls back to GET URL_CTDT & GET URL_TKB
+    calls_a: list[tuple[str, str]] = []
+
+    def _patched_no_token(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+        c._opener = _make_full_pure_http_mybk_opener(
+            c.jar, prog or ScanProgress(), include_hid_token=False, calls_log=calls_a
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_no_token)
+    ws_a = scan_mybk_readonly(mode="credentials", username="sv2510001", password="secret_pw")
+    paths_a = [p for _m, p in calls_a]
+    assert "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao" in paths_a
+    assert "/app/he-thong-quan-ly/sinh-vien/tkb" in paths_a
+    assert ws_a.student_class == "MT24KH01"
+    assert any(g.code == "CO1005" and g.letter == "A" for g in ws_a.grades)
+    assert len(ws_a.current_tkb_rows) == 1
+    assert ws_a.current_tkb_rows[0].code == "CO2013"
+
+    # Case B: hid_Token present, but CTĐT API returns [{"msg": "pending"}] -> triggers HTML CTĐT fallback
+    calls_b: list[tuple[str, str]] = []
+
+    def _patched_pending(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+        c._opener = _make_full_pure_http_mybk_opener(
+            c.jar,
+            prog or ScanProgress(),
+            include_hid_token=True,
+            ctdt_api_pending=True,
+            calls_log=calls_b,
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_pending)
+    ws_b = scan_mybk_readonly(mode="credentials", username="sv2510001", password="secret_pw")
+    paths_b = [p for _m, p in calls_b]
+    assert "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2" in paths_b
+    assert "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao" in paths_b
+    assert any(g.code == "CO1005" and g.letter == "A" for g in ws_b.grades)
+    assert ws_b.gpa_4 == pytest.approx(3.35)
+
+
+def test_dkmh_reminder_sync_selected_rank_preview_and_ics(tmp_path: Path):
+    """DKMH reminder preview and .ics export sync with the selected plan rank (rank #2 vs #1)."""
+    ws = _sample_hk262_workspace().model_copy(
+        update={
+            "dot_dk_name": "HK262_D2",
+            "dot_start": "12/12/2026 08:00",
+            "dot_end": "15/12/2026 17:00",
+        }
+    )
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    state.load_workspace(ws, save_cache=False)
+    plan_1 = {
+        "rank": 1,
+        "total_credits": 12,
+        "day_schedule": {
+            "2": [
+                {
+                    "code": "CO2017",
+                    "name": "Hệ điều hành",
+                    "credits": 3,
+                    "group": "A01",
+                    "day": 2,
+                    "start": 2,
+                    "end": 4,
+                    "room": "H6-201",
+                    "campus": "CS2",
+                    "weeks": "1|2|3",
+                }
+            ]
+        },
+        "steps": [{"action": "ĐĂNG KÝ MỚI", "code": "CO2017", "group": "A01", "note": "Ưu tiên 1"}],
+    }
+    plan_2 = {
+        "rank": 2,
+        "total_credits": 15,
+        "day_schedule": {
+            "4": [
+                {
+                    "code": "CO3029",
+                    "name": "Khai phá dữ liệu",
+                    "credits": 3,
+                    "group": "A02",
+                    "day": 4,
+                    "start": 7,
+                    "end": 9,
+                    "room": "H6-302",
+                    "campus": "CS2",
+                    "weeks": "1|2|3",
+                }
+            ]
+        },
+        "steps": [
+            {
+                "action": "ĐĂNG KÝ MỚI",
+                "code": "CO3029",
+                "group": "A02",
+                "note": "Phương án dự phòng",
+            }
+        ],
+    }
+    with state.lock:
+        state.last_result = {"clusters": [plan_1, plan_2]}
+
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+
+        def _post(path: str, payload: dict[str, object]) -> bytes:
+            req = Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": state.csrf_token,
+                },
+                method="POST",
+            )
+            with urlopen(req, timeout=5) as resp:
+                return resp.read()
+
+        # 1. source="dkmh_window" with rank=2 vs rank=1
+        prev_r2 = json.loads(
+            _post("/api/calendar/preview", {"source": "dkmh_window", "rank": 2}).decode("utf-8")
+        )
+        assert prev_r2["ok"] is True
+        assert prev_r2["selected_rank"] == 2
+        desc_r2 = prev_r2["dkmh_reminder"]["gapi_event"]["description"]
+        assert "Phương án đang chọn: Phương án #2 (15 TC)" in desc_r2
+        assert "1. ĐĂNG KÝ MỚI: CO3029 (A02)" in desc_r2
+        assert "CO2017 (A01)" not in desc_r2
+        ev_r2 = next(ev for ev in prev_r2["events"] if ev["is_dkmh_reminder"])
+        assert "Phương án đang chọn: Phương án #2 (15 TC)" in ev_r2["description"]
+
+        prev_r1 = json.loads(
+            _post("/api/calendar/preview", {"source": "dkmh_window", "rank": 1}).decode("utf-8")
+        )
+        assert prev_r1["selected_rank"] == 1
+        desc_r1 = prev_r1["dkmh_reminder"]["gapi_event"]["description"]
+        assert "Phương án đang chọn: Phương án #1 (12 TC)" in desc_r1
+        assert "1. ĐĂNG KÝ MỚI: CO2017 (A01)" in desc_r1
+        assert "CO3029 (A02)" not in desc_r1
+
+        # 2. source="plan" with rank=2 and include_dkmh_window=True
+        prev_plan_r2 = json.loads(
+            _post(
+                "/api/calendar/preview",
+                {"source": "plan", "rank": 2, "include_dkmh_window": True},
+            ).decode("utf-8")
+        )
+        assert prev_plan_r2["selected_rank"] == 2
+        desc_plan_r2 = prev_plan_r2["dkmh_reminder"]["gapi_event"]["description"]
+        assert "Phương án đang chọn: Phương án #2 (15 TC)" in desc_plan_r2
+        assert "1. ĐĂNG KÝ MỚI: CO3029 (A02)" in desc_plan_r2
+
+        # 3. .ics export for both source="dkmh_window" and source="plan" with rank=2
+        ics_dkmh = _post("/api/export/calendar.ics", {"source": "dkmh_window", "rank": 2}).decode(
+            "utf-8"
+        )
+        unfolded_dkmh = ics_dkmh.replace("\r\n ", "")
+        assert "Phương án #2 (15 TC)" in unfolded_dkmh
+        assert "1. ĐĂNG KÝ MỚI: CO3029 (A02)" in unfolded_dkmh
+        assert "CO2017 (A01)" not in unfolded_dkmh
+
+        ics_plan = _post(
+            "/api/export/calendar.ics",
+            {"source": "plan", "rank": 2, "include_dkmh_window": True},
+        ).decode("utf-8")
+        unfolded_plan = ics_plan.replace("\r\n ", "")
+        assert "Phương án #2 (15 TC)" in unfolded_plan
+        assert "1. ĐĂNG KÝ MỚI: CO3029 (A02)" in unfolded_plan
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_session_manager_defaults_max_concurrent_scans_to_four(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Cloud SessionManager allows 4 concurrent pure-HTTP scans by default."""
+    monkeypatch.delenv("HCMUT_MAX_CONCURRENT_SCANS", raising=False)
+    mgr = webapp.SessionManager(root_dir=tmp_path, cloud_mode=True, public_demo=False)
+    acquired = [mgr.scan_semaphore.acquire(blocking=False) for _ in range(5)]
+    try:
+        assert acquired == [True, True, True, True, False]
+    finally:
+        for ok in acquired:
+            if ok:
+                mgr.scan_semaphore.release()
