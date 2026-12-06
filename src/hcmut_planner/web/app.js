@@ -119,8 +119,15 @@
     hasCache: false,
     hasMybkSession: false,
     mybkSessionAgeSeconds: null,
+    studentName: "",
     forceAccountSwitch: false,
     loginContext: "default",
+    scanScreenMode: "hidden",
+    scanAutoEnterTimer: null,
+    scanNameBlurTimer: null,
+    scanScreenRenderedName: "",
+    lastScanMeta: null,
+    lastScanError: "",
     workspaceMeta: null,
     filter: null,
     result: null,
@@ -957,6 +964,18 @@
     }
   }
 
+  function updateHeaderStudentGreeting() {
+    const greetingEl = $("headerStudentGreeting");
+    const nameEl = $("headerStudentName");
+    if (!greetingEl || !nameEl) return;
+    const isLanding = !state.hasWorkspace || !state.result;
+    const isScanning = state.scanScreenMode !== "hidden";
+    const cleanName = String(state.studentName || "").trim();
+    nameEl.textContent = cleanName;
+    greetingEl.hidden = isLanding || isScanning || !cleanName;
+    greetingEl.title = cleanName ? `Xin chào, ${cleanName}` : "";
+  }
+
   /* ---- Master Render ---- */
   function renderApp() {
     $("btnLoadCache").hidden = !state.hasCache;
@@ -967,6 +986,7 @@
 
     const isLanding = !state.hasWorkspace || !state.result;
     document.body.classList.toggle("is-landing", isLanding);
+    updateHeaderStudentGreeting();
 
     if (isLanding) {
       document.body.classList.remove("is-gpa-mode", "is-bkalendar-mode");
@@ -4386,8 +4406,10 @@
   function handleSessionExpired(onlyCodes = [], tkbOnly = false) {
     state.hasMybkSession = false;
     state.mybkSessionAgeSeconds = null;
+    state.studentName = "";
     state.forceAccountSwitch = true;
     state.loginContext = "session_expired";
+    updateHeaderStudentGreeting();
     if ($("scanBanner")) {
       $("scanBanner").hidden = true;
       $("scanBanner").classList.remove("is-error");
@@ -4461,6 +4483,11 @@
       state.mybkSessionAgeSeconds =
         data.mybk_session_age_seconds != null ? Number(data.mybk_session_age_seconds) : null;
     }
+    if (data.student_name !== undefined) {
+      state.studentName = String(data.student_name || "").trim();
+    } else if (data.scan && data.scan.student_name) {
+      state.studentName = String(data.scan.student_name || "").trim();
+    }
     if (state.hasMybkSession && !state.lastSessionPingAt) {
       state.lastSessionPingAt = Date.now();
     }
@@ -4497,7 +4524,7 @@
       initBkalendarViewState();
     }
     if (data.scan && data.scan.status === "running") {
-      showScanBanner(data.scan);
+      renderScanScreen("running", data.scan);
       startScanPolling();
     }
   }
@@ -4564,23 +4591,261 @@
     }
   }
 
-  function showScanBanner(scan) {
-    const banner = $("scanBanner");
-    banner.hidden = false;
-    const isErr = scan.status === "error";
-    banner.classList.toggle("is-error", isErr);
-    $("scanSpinner").hidden = isErr || scan.status === "done";
-    $("scanMessage").textContent = isErr ? `Lỗi quét MyBK: ${scan.error}` : scan.message || "Đang quét MyBK...";
-    const blockedCount = Number(scan.blocked_requests || 0);
-    const blockedUrls = Array.isArray(scan.blocked_urls) ? scan.blocked_urls.filter(Boolean) : [];
+  function computeScanStepsState(mode, scan, meta) {
+    const isTkbOnly = Boolean(meta?.tkbOnly);
+    const isQuickOnly = Array.isArray(meta?.onlyCodes) && meta.onlyCodes.length > 0;
+    const states = { auth: "", profile: "", tkb: "", dkmh: "" };
+
+    if (mode === "done") {
+      states.auth = "is-done";
+      states.profile = isQuickOnly ? "is-skipped" : "is-done";
+      states.tkb = isQuickOnly ? "is-skipped" : "is-done";
+      states.dkmh = isTkbOnly ? "is-skipped" : "is-done";
+      return states;
+    }
+
+    const stage = String(scan?.stage || "").toLowerCase();
+    const pct = Math.max(0, Math.min(100, Number(scan?.percent || 0)));
+    let idx = 0;
+    if (/dkmh|dot|course|search|quick|solve|save|seat/.test(stage)) {
+      idx = 3;
+    } else if (/tkb|schedule|calendar/.test(stage)) {
+      idx = 2;
+    } else if (/profile|ctdt|grade|curriculum|app|info/.test(stage)) {
+      idx = 1;
+    } else if (/login|auth|sso|start|init/.test(stage)) {
+      idx = 0;
+    } else if (pct >= 65) {
+      idx = 3;
+    } else if (pct >= 48) {
+      idx = 2;
+    } else if (pct >= 24) {
+      idx = 1;
+    } else {
+      idx = 0;
+    }
+
+    if (isTkbOnly && idx > 2) idx = 2;
+    if (isQuickOnly && idx > 0) idx = 3;
+
+    const activeClass = mode === "error" ? "is-error" : "is-active";
+    const order = ["auth", "profile", "tkb", "dkmh"];
+    order.forEach((key, i) => {
+      if (isTkbOnly && key === "dkmh") {
+        states[key] = "is-skipped";
+      } else if (isQuickOnly && (key === "profile" || key === "tkb")) {
+        states[key] = "is-skipped";
+      } else if (i < idx) {
+        states[key] = "is-done";
+      } else if (i === idx) {
+        states[key] = activeClass;
+      }
+    });
+    return states;
+  }
+
+  function formatScanAuditText(scan) {
+    const allowed = Math.max(0, Number(scan?.allowed_requests || 0));
+    const blockedCount = Math.max(0, Number(scan?.blocked_requests || 0));
+    const blockedUrls = Array.isArray(scan?.blocked_urls) ? scan.blocked_urls.filter(Boolean) : [];
     const blockedPreview =
       blockedCount > 0 && blockedUrls.length
         ? ` (${blockedUrls.slice(0, 2).join(", ")}${blockedUrls.length > 2 ? ` +${blockedUrls.length - 2}` : ""})`
         : "";
-    $("scanAuditMeta").textContent = `Chỉ đọc: ${scan.allowed_requests || 0} cho phép · ${blockedCount} bị chặn${blockedPreview}`;
-    const pct = Math.max(0, Math.min(100, Number(scan.percent || 0)));
-    $("scanProgressBar").style.width = `${pct}%`;
-    $("scanPct").textContent = `${pct}%`;
+    return `Chỉ đọc 100% · ${allowed} yêu cầu cho phép · ${blockedCount} bị chặn${blockedPreview}`;
+  }
+
+  function renderScanScreen(mode, scan = null) {
+    const screen = $("scanScreen");
+    if (!screen) return;
+
+    if (mode !== "done" && state.scanAutoEnterTimer) {
+      clearTimeout(state.scanAutoEnterTimer);
+      state.scanAutoEnterTimer = null;
+    }
+
+    state.scanScreenMode = mode;
+    const isVisible = mode !== "hidden";
+    document.body.classList.toggle("is-scanning", isVisible);
+    screen.hidden = !isVisible;
+    if ($("scanBanner")) {
+      $("scanBanner").hidden = true;
+      $("scanBanner").classList.remove("is-error");
+    }
+
+    if (!isVisible) {
+      state.scanScreenRenderedName = "";
+      updateHeaderStudentGreeting();
+      return;
+    }
+
+    const incomingName = String(scan?.student_name || "").trim();
+    if (incomingName) {
+      state.studentName = incomingName;
+    }
+    const displayName = String(incomingName || state.studentName || "").trim();
+    const meta = state.lastScanMeta || {
+      tkbOnly: Boolean(state.activeScanTkbOnly),
+      onlyCodes: state.activeScanOnlyCodes || [],
+    };
+    const rawErr = String(scan?.error || "").trim();
+    const isSessionExpired = rawErr.includes("SESSION_EXPIRED");
+    if (mode === "error") {
+      state.lastScanError = rawErr;
+    } else if (mode === "running") {
+      state.lastScanError = "";
+    }
+
+    screen.dataset.scanState = mode;
+
+    // 1. Badge
+    const badgeEl = $("scanScreenBadge");
+    if (badgeEl) {
+      badgeEl.textContent =
+        mode === "done"
+          ? "Hoàn tất đồng bộ"
+          : mode === "error"
+            ? "Quét MyBK gặp sự cố"
+            : "Đang đồng bộ MyBK";
+    }
+
+    // 2. Primary Headline (strict .textContent only + smooth 200ms blur crossfade when name arrives)
+    const titleEl = $("scanScreenTitle");
+    const prefixEl = $("scanScreenTitlePrefix");
+    const nameEl = $("scanScreenTitleName");
+    const suffixEl = $("scanScreenTitleSuffix");
+    if (titleEl && prefixEl && nameEl && suffixEl) {
+      const nameJustArrived =
+        mode === "running" && displayName && displayName !== state.scanScreenRenderedName;
+      if (nameJustArrived) {
+        if (state.scanNameBlurTimer) clearTimeout(state.scanNameBlurTimer);
+        titleEl.classList.add("is-name-updating");
+        state.scanNameBlurTimer = setTimeout(() => {
+          titleEl.classList.remove("is-name-updating");
+          state.scanNameBlurTimer = null;
+        }, 200);
+      }
+      state.scanScreenRenderedName = displayName;
+
+      if (mode === "done") {
+        prefixEl.textContent = displayName ? "Hoàn tất rồi, " : "Quét MyBK hoàn tất!";
+        nameEl.textContent = displayName;
+        suffixEl.textContent = displayName ? "!" : "";
+      } else if (mode === "error") {
+        prefixEl.textContent = displayName ? "Rất tiếc, " : "Không thể hoàn tất quét MyBK";
+        nameEl.textContent = displayName;
+        suffixEl.textContent = displayName ? " — chưa thể hoàn tất" : "";
+      } else {
+        prefixEl.textContent = displayName ? "Đợi một chút nhé, " : "Đợi một chút nhé…";
+        nameEl.textContent = displayName;
+        suffixEl.textContent = "";
+      }
+    }
+
+    // 3. Subtitle (.textContent only)
+    const subtitleEl = $("scanScreenSubtitle");
+    if (subtitleEl) {
+      if (mode === "done") {
+        subtitleEl.textContent = meta.tkbOnly
+          ? "Thời khóa biểu hiện tại đã sẵn sàng trong BKalendar."
+          : Array.isArray(meta.onlyCodes) && meta.onlyCodes.length
+            ? "Đã cập nhật sĩ số lớp mở mới nhất từ MyBK."
+            : "CTĐT, điểm tích lũy và lớp mở đã sẵn sàng để xếp lịch.";
+      } else if (mode === "error") {
+        subtitleEl.textContent = isSessionExpired
+          ? "Phiên MyBK đã hết hạn — hãy đăng nhập lại để tiếp tục quét."
+          : "Quá trình đồng bộ tạm dừng. Bạn có thể thử quét lại hoặc quay về màn hình trước.";
+      } else {
+        subtitleEl.textContent = scan?.message || "Đang kết nối an toàn tới cổng MyBK...";
+      }
+    }
+
+    // 4. GPU-only progress bar (scaleX, hidden in error state)
+    const progWrap = $("scanScreenProgressWrap");
+    const progFill = $("scanScreenProgressFill");
+    const progPct = $("scanScreenPct");
+    const pct = mode === "done" ? 100 : Math.max(0, Math.min(100, Number(scan?.percent || 5)));
+    if (progWrap) progWrap.hidden = mode === "error";
+    if (progFill) progFill.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
+    if (progPct) progPct.textContent = `${Math.round(pct)}%`;
+
+    // 5. 4-step pipeline tracker
+    const stepsWrap = $("scanScreenSteps");
+    if (stepsWrap) {
+      const stepStates = computeScanStepsState(mode, scan, meta);
+      stepsWrap.querySelectorAll(".scan-step[data-scan-step]").forEach((li) => {
+        const key = li.dataset.scanStep;
+        li.classList.remove("is-active", "is-done", "is-error", "is-skipped");
+        if (stepStates[key]) li.classList.add(stepStates[key]);
+      });
+    }
+
+    // 6. Recessed error callout (strict .textContent only)
+    const errBox = $("scanScreenErrorBox");
+    if (errBox) {
+      errBox.hidden = mode !== "error";
+      errBox.textContent =
+        mode === "error"
+          ? isSessionExpired
+            ? "Phiên đăng nhập MyBK đã hết hạn hoặc bị đóng từ cổng trường (SESSION_EXPIRED)."
+            : rawErr || "Không thể kết nối tới cổng MyBK. Vui lòng thử lại sau ít giây."
+          : "";
+    }
+
+    // 7. Read-only security telemetry strip
+    const auditEl = $("scanScreenAudit");
+    if (auditEl) {
+      auditEl.textContent = formatScanAuditText(scan);
+    }
+
+    // 8. Action footer
+    if ($("scanScreenRunningCaption")) $("scanScreenRunningCaption").hidden = mode !== "running";
+    if ($("scanScreenDoneActions")) $("scanScreenDoneActions").hidden = mode !== "done";
+    if ($("scanScreenErrorActions")) $("scanScreenErrorActions").hidden = mode !== "error";
+
+    if ($("btnScanEnterNow")) {
+      $("btnScanEnterNow").textContent = meta.tkbOnly
+        ? "Mở BKalendar ngay →"
+        : "Vào bảng xếp lịch ngay →";
+    }
+    if ($("btnScanRetry")) {
+      const needsRelogin = isSessionExpired || !state.hasMybkSession || state.publicDemo;
+      $("btnScanRetry").textContent = needsRelogin ? "Đăng nhập lại MyBK" : "Thử quét lại";
+    }
+
+    updateHeaderStudentGreeting();
+  }
+
+  function enterWorkspaceFromScanScreen(wasTkbOnly = false) {
+    if (state.scanAutoEnterTimer) {
+      clearTimeout(state.scanAutoEnterTimer);
+      state.scanAutoEnterTimer = null;
+    }
+    renderScanScreen("hidden");
+    if (wasTkbOnly) {
+      state.stageView = "bkalendar";
+      state.mobileTab = "bkalendar";
+      state.calExport.source = "current_tkb";
+      state.calExport.pasteExpanded = false;
+    }
+    renderApp();
+    if (wasTkbOnly) {
+      applyBkalAutoDefaults(true);
+      syncCalendarModalUi();
+      showToast("Đã quét xong TKB hiện tại từ MyBK");
+    } else if (state.hasWorkspace) {
+      showToast("Quét MyBK hoàn tất");
+    }
+  }
+
+  function showScanBanner(scan) {
+    const mode =
+      scan?.status === "error"
+        ? "error"
+        : scan?.status === "done"
+          ? "done"
+          : "running";
+    renderScanScreen(mode, scan);
   }
 
   function startScanPolling() {
@@ -4588,7 +4853,9 @@
     state.scanPollTimer = setInterval(async () => {
       try {
         const scan = await apiGet("/api/scan/status");
-        showScanBanner(scan);
+        if (scan.student_name) {
+          state.studentName = String(scan.student_name).trim();
+        }
         if (scan.status === "done") {
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
@@ -4601,6 +4868,7 @@
           state.lastSessionPingAt = Date.now();
           state.gpa.initializedKey = null;
           state.smartProfileDismissed = false;
+          renderScanScreen("done", { ...scan, percent: 100 });
           await refreshState();
           applyBkalAutoDefaults(true);
           if (wasTkbOnly) {
@@ -4608,33 +4876,47 @@
             state.mobileTab = "bkalendar";
             state.calExport.source = "current_tkb";
             state.calExport.pasteExpanded = false;
-            renderApp();
-            applyBkalAutoDefaults(true);
             syncCalendarModalUi();
             await refreshCalendarPreview("current_tkb");
-            showToast("Đã quét xong TKB hiện tại từ MyBK");
-          } else {
-            showToast("Quét MyBK hoàn tất");
           }
-          setTimeout(() => {
-            $("scanBanner").hidden = true;
-          }, 3500);
+          if (state.scanScreenMode === "done") {
+            renderScanScreen("done", {
+              ...scan,
+              percent: 100,
+              student_name: state.studentName || scan.student_name || "",
+            });
+            state.scanAutoEnterTimer = setTimeout(() => {
+              enterWorkspaceFromScanScreen(wasTkbOnly);
+            }, 1100);
+          }
         } else if (scan.status === "error") {
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
-          const wasTkbOnly = Boolean(state.activeScanTkbOnly);
-          const retryCodes = state.activeScanOnlyCodes.length
-            ? [...state.activeScanOnlyCodes]
-            : [...state.quickRefreshCodes];
           state.activeScanOnlyCodes = [];
           state.activeScanTkbOnly = false;
           if (String(scan.error || "").includes("SESSION_EXPIRED")) {
-            handleSessionExpired(retryCodes, wasTkbOnly);
+            state.hasMybkSession = false;
+            state.mybkSessionAgeSeconds = null;
+            state.studentName = "";
+            state.forceAccountSwitch = true;
+            state.loginContext = "session_expired";
+            applyDeploymentModeUi();
           }
+          renderScanScreen("error", scan);
+        } else {
+          renderScanScreen("running", scan);
         }
-      } catch {
+      } catch (err) {
         clearInterval(state.scanPollTimer);
         state.scanPollTimer = null;
+        renderScanScreen("error", {
+          status: "error",
+          stage: "error",
+          error: err?.message || "Mất kết nối tới máy chủ khi đang đồng bộ MyBK.",
+          allowed_requests: 0,
+          blocked_requests: 0,
+          blocked_urls: [],
+        });
       }
     }, 800);
   }
@@ -4898,10 +5180,12 @@
       const data = await apiPost("/api/session/logout_mybk", {});
       state.hasMybkSession = Boolean(data.has_mybk_session);
       state.mybkSessionAgeSeconds = null;
+      state.studentName = "";
       state.forceAccountSwitch = false;
       state.loginContext = "default";
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
+      updateHeaderStudentGreeting();
       applyDeploymentModeUi();
       showToast("Đã đăng xuất phiên MyBK — lịch hiện tại vẫn được giữ");
     } catch (err) {
@@ -4916,6 +5200,7 @@
         csrfToken = data.csrf_token;
         document.querySelector('meta[name="csrf-token"]')?.setAttribute("content", csrfToken);
       }
+      state.studentName = "";
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.selectedRank = 1;
@@ -4923,6 +5208,7 @@
       state.smartProfileDismissed = false;
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
+      renderScanScreen("hidden");
       await refreshState();
       showToast("Đã xóa sạch dữ liệu phiên khỏi RAM");
     } catch (err) {
@@ -5832,32 +6118,52 @@
     if (submitBtnEl) submitBtnEl.disabled = true;
     state.activeScanOnlyCodes = normalizedOnlyCodes;
     state.activeScanTkbOnly = Boolean(tkbOnly);
+    state.lastScanMeta = {
+      mode: resolvedMode,
+      targetDotHint: payload.target_dot_hint,
+      onlyCodes: normalizedOnlyCodes,
+      tkbOnly: Boolean(tkbOnly),
+    };
+    if (closeLoginModal) closeModal($("loginModal"), false);
+    renderScanScreen("running", {
+      status: "running",
+      stage: "login",
+      percent: 5,
+      message: tkbOnly
+        ? "Đang khởi chạy quét nhanh TKB hiện tại từ MyBK..."
+        : normalizedOnlyCodes.length
+          ? `Đang kiểm tra nhanh sĩ số cho ${normalizedOnlyCodes.length} môn...`
+          : "Đang khởi chạy phiên quét MyBK chỉ đọc...",
+      allowed_requests: 0,
+      blocked_requests: 0,
+      blocked_urls: [],
+      student_name: state.studentName,
+    });
     try {
       await apiPost("/api/scan/start", payload);
       if (passInputEl) passInputEl.value = "";
-      if (closeLoginModal) closeModal($("loginModal"), false);
-      showScanBanner({
-        status: "running",
-        percent: 5,
-        message: tkbOnly
-          ? "Đang khởi chạy quét nhanh TKB hiện tại từ MyBK..."
-          : "Đang khởi chạy phiên quét MyBK chỉ đọc...",
-        allowed_requests: 0,
-        blocked_requests: 0,
-      });
       startScanPolling();
     } catch (err) {
-      const wasTkbOnly = Boolean(state.activeScanTkbOnly);
+      if (passInputEl) passInputEl.value = "";
       state.activeScanOnlyCodes = [];
       state.activeScanTkbOnly = false;
-      if (String(err.message || "").includes("SESSION_EXPIRED")) {
-        handleSessionExpired(normalizedOnlyCodes, wasTkbOnly);
-      } else if (errorEl) {
-        errorEl.hidden = false;
-        errorEl.textContent = err.message;
-      } else {
-        showToast(`Lỗi quét MyBK: ${err.message}`, "error");
+      const errMsg = String(err?.message || "Không thể khởi chạy phiên quét MyBK.");
+      if (errMsg.includes("SESSION_EXPIRED")) {
+        state.hasMybkSession = false;
+        state.mybkSessionAgeSeconds = null;
+        state.studentName = "";
+        state.forceAccountSwitch = true;
+        state.loginContext = "session_expired";
+        applyDeploymentModeUi();
       }
+      renderScanScreen("error", {
+        status: "error",
+        stage: "login",
+        error: errMsg,
+        allowed_requests: 0,
+        blocked_requests: 0,
+        blocked_urls: [],
+      });
     } finally {
       if (submitBtnEl) submitBtnEl.disabled = false;
     }
@@ -5913,6 +6219,52 @@
   $("btnLoadCache").addEventListener("click", () => loadWorkspace("cache"));
   $("btnLandingCache").addEventListener("click", () => loadWorkspace("cache"));
   $("btnLandingUploadJson")?.addEventListener("click", () => $("inpJsonUpload")?.click());
+
+  $("btnScanEnterNow")?.addEventListener("click", () => {
+    enterWorkspaceFromScanScreen(Boolean(state.lastScanMeta?.tkbOnly));
+  });
+
+  $("btnScanRetry")?.addEventListener("click", async () => {
+    const meta = state.lastScanMeta || {};
+    const lastErr = String(state.lastScanError || "");
+    const needsRelogin =
+      lastErr.includes("SESSION_EXPIRED") || !state.hasMybkSession || state.publicDemo;
+    if (!needsRelogin) {
+      await submitMybkScan({
+        mode: "session",
+        username: "",
+        password: "",
+        headless: true,
+        targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
+        onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
+        tkbOnly: Boolean(meta.tkbOnly),
+        submitBtnEl: $("btnScanRetry"),
+        closeLoginModal: false,
+      });
+      return;
+    }
+    renderScanScreen("hidden");
+    if (state.hasWorkspace && state.result) {
+      handleSessionExpired(
+        Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
+        Boolean(meta.tkbOnly)
+      );
+    } else {
+      renderApp();
+      if ($("landingFormError")) $("landingFormError").hidden = true;
+      const userVal = String($("inpLandingUser")?.value || "").trim();
+      if (userVal) {
+        $("inpLandingPass")?.focus();
+      } else {
+        $("inpLandingUser")?.focus();
+      }
+    }
+  });
+
+  $("btnScanBack")?.addEventListener("click", () => {
+    renderScanScreen("hidden");
+    renderApp();
+  });
 
   // Filter Bar & Drawer Auto-Solve
   $("quickPresets")?.addEventListener("click", (e) => {

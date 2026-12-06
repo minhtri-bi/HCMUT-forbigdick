@@ -837,6 +837,7 @@ class ScanProgress:
     allowed_requests: int = 0
     blocked_requests: int = 0
     blocked_urls: list[str] = field(default_factory=list)
+    student_name: str = field(default="", repr=False)
 
 
 _SESSION_EXPIRED_MSG = "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
@@ -1770,6 +1771,44 @@ def _extract_student_profile_from_info(
     return student_id, student_code, student_class, major_name
 
 
+def _extract_student_name_from_info(student_info: dict[str, Any]) -> str:
+    """Extract sanitized display name from MyBK ``get-student-info`` (RAM-only, never MSSV)."""
+    if not isinstance(student_info, dict):
+        return ""
+
+    def _clean(raw: Any) -> str:
+        if raw is None or isinstance(raw, (bool, dict, list)):
+            return ""
+        text = str(raw)
+        text = re.sub(r"<[^>]*>", " ", text)
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text
+
+    last_name = _clean(student_info.get("lastName"))
+    first_name = _clean(student_info.get("firstName"))
+    if last_name or first_name:
+        candidate = f"{last_name} {first_name}".strip()
+    else:
+        candidate = ""
+        for key in ("fullName", "hoVaTen", "hoTen", "studentName", "name"):
+            val = _clean(student_info.get(key))
+            if val:
+                candidate = val
+                break
+
+    if not candidate or re.fullmatch(r"\d+", candidate):
+        return ""
+    id_tokens = {
+        _clean(student_info.get(k)).lower()
+        for k in ("code", "mssv", "maSv", "maSV", "studentCode", "username", "userName")
+        if _clean(student_info.get(k))
+    }
+    if candidate.lower() in id_tokens:
+        return ""
+    return candidate[:80].rstrip()
+
+
 def _is_diem_dat_passed(val: Any) -> bool:
     """Return True strictly when MyBK ``diemdat`` / ``diemDat`` indicates passed (``1`` / ``"1"`` / True)."""
     if isinstance(val, bool):
@@ -2275,6 +2314,7 @@ def _fetch_ctdt_and_tkb_via_http(
     username: str = "",
     password: str = "",
     initial_app_response: tuple[int, str, str] | None = None,
+    prog: ScanProgress | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Fetch MyBK CTĐT and TKB via pure HTTP (Layer A: JSON API; Layer B: HTML fallback)."""
     ctdt_data: dict[str, Any] = {
@@ -2467,6 +2507,10 @@ def _fetch_ctdt_and_tkb_via_http(
                 student_id, student_code, student_class, fallback_prog_name = (
                     _extract_student_profile_from_info(student_info)
                 )
+                student_name = _extract_student_name_from_info(student_info)
+                if student_name and prog is not None:
+                    prog.student_name = student_name
+                emit("profile", 30, "Đã nhận diện tài khoản MyBK — đang tải CTĐT & bảng điểm...")
                 if student_class:
                     ctdt_data["student_class"] = student_class
                     tkb_data["student_class"] = student_class
@@ -3809,6 +3853,7 @@ def _scan_mybk_via_http(
             username=username,
             password=password,
             initial_app_response=initial_app_response,
+            prog=prog,
         )
         # Immediately scrub credentials once Stage 1 + Stage 2 /app/ CAS handshake complete.
         username = ""

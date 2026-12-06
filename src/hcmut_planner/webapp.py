@@ -194,6 +194,7 @@ class AppState:
     scan_error: str = ""
     mybk_storage_state: dict[str, Any] | None = field(default=None, repr=False)
     mybk_session_updated_at: float | None = field(default=None, repr=False)
+    student_name: str = field(default="", repr=False)
     last_ping_at: float = field(default=0.0, repr=False)
     cookie_issued_at: float = field(default_factory=monotonic, repr=False)
     catalog_overlay: dict[str, Any] = field(default_factory=empty_overlay, repr=False)
@@ -294,12 +295,16 @@ class AppState:
             self.last_result = None
             self.mybk_storage_state = None
             self.mybk_session_updated_at = None
+            self.student_name = ""
+            self.scan_progress.student_name = ""
             self.last_ping_at = 0.0
 
     def logout_mybk(self) -> None:
         with self.lock:
             self.mybk_storage_state = None
             self.mybk_session_updated_at = None
+            self.student_name = ""
+            self.scan_progress.student_name = ""
             self.last_ping_at = 0.0
 
     def ping_mybk_session(self, *, min_interval_seconds: float = 60.0) -> dict[str, Any]:
@@ -308,6 +313,8 @@ class AppState:
             if not self.has_mybk_session():
                 self.mybk_storage_state = None
                 self.mybk_session_updated_at = None
+                self.student_name = ""
+                self.scan_progress.student_name = ""
                 return {
                     "ok": True,
                     "has_mybk_session": False,
@@ -341,6 +348,8 @@ class AppState:
                 elif status == "expired":
                     self.mybk_storage_state = None
                     self.mybk_session_updated_at = None
+                    self.student_name = ""
+                    self.scan_progress.student_name = ""
             has_sess = self.has_mybk_session()
             age = self.mybk_session_age_seconds()
         return {
@@ -385,6 +394,8 @@ class AppState:
             if mode == "session" and not has_valid_mybk_cookies(saved_storage_state):
                 self.mybk_storage_state = None
                 self.mybk_session_updated_at = None
+                self.student_name = ""
+                self.scan_progress.student_name = ""
                 raise ValueError(
                     "SESSION_EXPIRED: Phiên MyBK đã hết hạn hoặc chưa đăng nhập, vui lòng đăng nhập lại."
                 )
@@ -393,7 +404,10 @@ class AppState:
             self.scan_status = "running"
             self.scan_error = ""
             self.scan_progress = ScanProgress(
-                stage="starting", percent=2, message="Đang chuẩn bị phiên quét chỉ đọc..."
+                stage="starting",
+                percent=2,
+                message="Đang chuẩn bị phiên quét chỉ đọc...",
+                student_name=self.student_name,
             )
 
         sem = self.scan_semaphore
@@ -405,6 +419,9 @@ class AppState:
 
                 def _on_prog(pr: ScanProgress) -> None:
                     with self.lock:
+                        if pr.student_name:
+                            self.student_name = pr.student_name
+                        eff_name = pr.student_name or self.student_name
                         self.scan_progress = ScanProgress(
                             stage=pr.stage,
                             percent=pr.percent,
@@ -412,6 +429,7 @@ class AppState:
                             allowed_requests=pr.allowed_requests,
                             blocked_requests=pr.blocked_requests,
                             blocked_urls=list(pr.blocked_urls),
+                            student_name=eff_name,
                         )
 
                 if sem is not None:
@@ -421,6 +439,7 @@ class AppState:
                                 stage="queued",
                                 percent=3,
                                 message="Đang chờ lượt quét (hệ thống đang phục vụ 1 phiên khác)...",
+                                student_name=self.student_name,
                             )
                         sem.acquire()
                     acquired = True
@@ -475,6 +494,8 @@ class AppState:
                     if "SESSION_EXPIRED" in str(exc):
                         self.mybk_storage_state = None
                         self.mybk_session_updated_at = None
+                        self.student_name = ""
+                        self.scan_progress.student_name = ""
                     elif fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                         self.mybk_storage_state = fresh_session_box
                         self.mybk_session_updated_at = monotonic()
@@ -835,6 +856,7 @@ def make_handler(
                         "has_cache": cur_state.has_cache(),
                         "has_mybk_session": cur_state.has_mybk_session(),
                         "mybk_session_age_seconds": cur_state.mybk_session_age_seconds(),
+                        "student_name": cur_state.student_name,
                         "has_current_tkb": bool(ws is not None and ws.current_tkb_rows),
                         "current_tkb_count": len(ws.current_tkb_rows) if ws is not None else 0,
                         "active_term": ws.active_term if ws is not None else "",
@@ -881,6 +903,8 @@ def make_handler(
                             "allowed_requests": cur_state.scan_progress.allowed_requests,
                             "blocked_requests": cur_state.scan_progress.blocked_requests,
                             "blocked_urls": list(cur_state.scan_progress.blocked_urls),
+                            "student_name": cur_state.scan_progress.student_name
+                            or cur_state.student_name,
                             "error": cur_state.scan_error,
                         },
                     }
@@ -897,6 +921,8 @@ def make_handler(
                         "allowed_requests": cur_state.scan_progress.allowed_requests,
                         "blocked_requests": cur_state.scan_progress.blocked_requests,
                         "blocked_urls": cur_state.scan_progress.blocked_urls,
+                        "student_name": cur_state.scan_progress.student_name
+                        or cur_state.student_name,
                         "error": cur_state.scan_error,
                     }
                 self._send_json(HTTPStatus.OK, payload, sess_headers)

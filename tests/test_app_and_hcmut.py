@@ -8313,3 +8313,451 @@ def test_ctdt_post_mssv_json_body_study_schema_and_zero_pii_notes(
         {"id": 9, "maSv": "2551999", "class": {"code": "mt25vn02"}, "major": {"nameVi": "KHMT"}}
     )
     assert (sid, scode, scls, smaj) == ("9", "2551999", "MT25VN02", "KHMT")
+
+
+def test_extract_student_name_from_info_variants_and_sanitization():
+    fn = mybk_scanner._extract_student_name_from_info
+
+    # lastName + firstName priority & whitespace normalization
+    assert fn({"lastName": "Nguyễn   Văn", "firstName": "An"}) == "Nguyễn Văn An"
+    assert fn({"lastName": "  Trần\tThị ", "firstName": "  Bình  "}) == "Trần Thị Bình"
+    # Fallback fullName / hoVaTen / hoTen / studentName / name + HTML/control sanitization
+    assert fn({"fullName": "<b>Trần</b> Thị\n\tBình"}) == "Trần Thị Bình"
+    assert fn({"hoVaTen": "Phạm\x00Quốc\x1fDũng"}) == "Phạm Quốc Dũng"
+    assert fn({"hoTen": "Lê Minh C"}) == "Lê Minh C"
+    assert fn({"studentName": "Võ Thị D"}) == "Võ Thị D"
+    assert fn({"name": "Hoàng E"}) == "Hoàng E"
+    # Cap at 80 chars
+    long_name = "A" * 120
+    assert fn({"name": long_name}) == "A" * 80
+    # Never fall back to MSSV, numeric string, or username
+    assert fn({"code": "2551926"}) == ""
+    assert fn({"code": "2551926", "name": "2551926"}) == ""
+    assert fn({"maSv": "2551926", "fullName": "2551926"}) == ""
+    assert fn({"username": "an.nguyen", "fullName": "an.nguyen"}) == ""
+    assert fn({"userName": "AN.NGUYEN", "name": "an.nguyen"}) == ""
+    assert fn({"fullName": "2551926"}) == ""
+    assert fn({}) == ""
+
+
+def test_early_student_name_streaming_before_ctdt_and_dkmh_zero_pii_notes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from typing import Any
+    from urllib.parse import urlparse
+
+    from hcmut_planner.mybk_scanner import (
+        _ReadOnlyHttpClient,
+        _ReadOnlyRedirectHandler,
+        scan_mybk_readonly,
+    )
+
+    bearer_tok = "eyJhbGciOiJIUzI1NiJ9.e30.early_name_test_sig"
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    search_html = "<table><tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>Hệ điều hành</td><td>3</td></tr></table>"
+    sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>20/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    timeline: list[tuple[str, str]] = []
+    progress_events: list[tuple[str, int, str]] = []
+
+    def _on_progress(pr: mybk_scanner.ScanProgress) -> None:
+        progress_events.append((pr.stage, pr.percent, pr.student_name))
+        if pr.stage == "profile" and pr.student_name:
+            timeline.append(("progress_profile_name", pr.student_name))
+
+    def _resp(url: str, status: int, body: bytes | str, content_type: str = "text/html") -> Any:
+        raw = body.encode("utf-8") if isinstance(body, str) else body
+        hdrs = HTTPMessage()
+        hdrs.add_header("Content-Type", content_type)
+        r = addinfourl(io.BytesIO(raw), hdrs, url, code=status)
+        r.msg = "OK"
+        return r
+
+    def _json_resp(url: str, payload: Any) -> Any:
+        return _resp(url, 200, json.dumps(payload), content_type="application/json; charset=utf-8")
+
+    orig_cls = _ReadOnlyHttpClient
+
+    def _patched_client(
+        storage_state: dict[str, Any] | None = None,
+        prog: Any = None,
+        timeout: float = 20.0,
+    ) -> Any:
+        c = orig_cls(storage_state=storage_state, prog=prog, timeout=timeout)
+
+        class _EarlyNameHandler(HTTPSHandler):
+            def https_open(self, req: Any) -> Any:
+                url = req.full_url
+                parts = urlparse(url)
+                method = (req.get_method() or "GET").upper()
+                if parts.path == "/app/login":
+                    return _resp(
+                        url,
+                        200,
+                        f'<html><body><input id="hid_Token" value="{bearer_tok}"/></body></html>',
+                    )
+                if parts.path == "/api/v1/student/get-student-info":
+                    timeline.append(("http_student_info", parts.path))
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": {
+                                "id": 123,
+                                "code": "2551926",
+                                "lastName": "Nguyễn Văn",
+                                "firstName": "An",
+                                "classCode": "MT25VN01",
+                            },
+                        },
+                    )
+                if method == "POST" and parts.path.startswith("/api/share/ket-qua-hoc-tap/"):
+                    timeline.append(("http_ctdt_post", parts.path))
+                    return _json_resp(url, {"code": "200", "data": []})
+                if parts.path == "/api/v1/semester-year/short":
+                    return _json_resp(
+                        url, {"code": "200", "data": [{"semesterYear": "20261", "isCurrent": True}]}
+                    )
+                if parts.path == "/api/v1/student/schedule":
+                    return _json_resp(url, {"code": "200", "data": []})
+                if parts.path == "/app/he-thong-quan-ly/sinh-vien/tkb":
+                    return _resp(url, 200, "<html><body></body></html>")
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    return _resp(url, 200, form_html)
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    timeline.append(("http_dkmh_dot", parts.path))
+                    return _resp(url, 200, dot_html)
+                if parts.path in {
+                    "/dkmh/ketQuaDangKyView.action",
+                    "/dkmh/getDanhSachMonHocDangKy.action",
+                    "/dkmh/getKetQuaDangKy.action",
+                }:
+                    return _resp(url, 200, "<div>ok</div>")
+                if parts.path == "/dkmh/getLichDangKy.action":
+                    return _resp(url, 200, "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>")
+                if parts.path == "/dkmh/searchMonHocDangKy.action":
+                    return _resp(url, 200, search_html)
+                if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                    return _resp(url, 200, sec_html)
+                return _resp(url, 404, "not found")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _EarlyNameHandler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    ws = scan_mybk_readonly(
+        mode="session",
+        storage_state={"cookies": [{"name": "TGC", "value": "live_tgc"}], "origins": []},
+        progress_cb=_on_progress,
+    )
+
+    # 1. Early profile progress callback emitted with student_name BEFORE any CTĐT POST & BEFORE DKMH
+    idx_info = next(i for i, (k, _) in enumerate(timeline) if k == "http_student_info")
+    idx_prog = next(
+        i
+        for i, (k, v) in enumerate(timeline)
+        if k == "progress_profile_name" and v == "Nguyễn Văn An"
+    )
+    idx_first_ctdt = next(i for i, (k, _) in enumerate(timeline) if k == "http_ctdt_post")
+    idx_dkmh = next(i for i, (k, _) in enumerate(timeline) if k == "http_dkmh_dot")
+    assert idx_info < idx_prog < idx_first_ctdt < idx_dkmh
+
+    # 2. student_name persists on subsequent progress callbacks through done
+    done_events = [ev for ev in progress_events if ev[0] == "done"]
+    assert done_events and done_events[-1][2] == "Nguyễn Văn An"
+    assert any(
+        st == "profile" and pct == 30 and nm == "Nguyễn Văn An" for st, pct, nm in progress_events
+    )
+
+    # 3. Zero PII in ScanAudit.notes
+    notes_joined = " ".join(ws.scan_audit.notes)
+    assert "Nguyễn Văn An" not in notes_joined
+    assert "2551926" not in notes_joined
+
+
+def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from typing import Any
+
+    # --- Part A: Local server lifecycle (RAM-only, pre-seed, logout, SESSION_EXPIRED, clear) ---
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        scan_behavior: dict[str, Any] = {"mode": "ok", "name": "Nguyễn Văn An", "gate": None}
+
+        def _fake_scan(**kwargs: Any) -> WorkspaceData:
+            cb = kwargs.get("progress_cb")
+            if scan_behavior["mode"] == "expired":
+                raise ValueError("SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại.")
+            if cb is not None:
+                cb(
+                    mybk_scanner.ScanProgress(
+                        stage="profile",
+                        percent=30,
+                        message="Đã nhận diện tài khoản MyBK — đang tải CTĐT & bảng điểm...",
+                        student_name=scan_behavior["name"],
+                    )
+                )
+            gate = scan_behavior.get("gate")
+            if gate is not None:
+                gate.wait(timeout=3.0)
+            session_out = kwargs.get("session_out")
+            if isinstance(session_out, dict):
+                session_out.update(
+                    {
+                        "cookies": [
+                            {
+                                "name": "JSESSIONID",
+                                "value": "ram_only_sid_val",
+                                "domain": "mybk.hcmut.edu.vn",
+                            }
+                        ],
+                        "origins": [],
+                    }
+                )
+            if cb is not None:
+                cb(
+                    mybk_scanner.ScanProgress(
+                        stage="done",
+                        percent=100,
+                        message="Hoàn tất!",
+                        student_name=scan_behavior["name"],
+                    )
+                )
+            return _sample_hk262_workspace()
+
+        monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan)
+
+        # 1. Start scan & wait for completion
+        req_start = Request(
+            f"{base}/api/scan/start",
+            data=json.dumps(
+                {"mode": "credentials", "username": "an.nguyen", "password": "pw"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_start) as resp:
+            assert resp.status == 202
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with urlopen(f"{base}/api/scan/status") as resp:
+                s_stat = json.loads(resp.read().decode("utf-8"))
+            if s_stat["status"] == "done":
+                break
+            time.sleep(0.02)
+
+        assert s_stat["status"] == "done"
+        assert s_stat["student_name"] == "Nguyễn Văn An"
+
+        with urlopen(f"{base}/api/state") as resp:
+            st_json = json.loads(resp.read().decode("utf-8"))
+        assert st_json["student_name"] == "Nguyễn Văn An"
+        assert st_json["scan"]["student_name"] == "Nguyễn Văn An"
+
+        # 2. Strictly RAM-only: NOT in repr(st) and NOT in latest_workspace.json on disk
+        assert "Nguyễn Văn An" not in repr(st)
+        cache_path = tmp_path / "data" / "cache" / "latest_workspace.json"
+        assert cache_path.exists()
+        assert "Nguyễn Văn An" not in cache_path.read_text(encoding="utf-8")
+
+        # 3. Repeat/quick scan pre-seeds scan_progress.student_name immediately at 0ms
+        gate = threading.Event()
+        scan_behavior["gate"] = gate
+        scan_behavior["name"] = ""  # simulate quick scan before profile callback arrives
+        req_quick = Request(
+            f"{base}/api/scan/start",
+            data=json.dumps({"mode": "session", "only_codes": ["CO2017"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_quick) as resp:
+            assert resp.status == 202
+        with urlopen(f"{base}/api/scan/status") as resp:
+            quick_stat = json.loads(resp.read().decode("utf-8"))
+        assert quick_stat["student_name"] == "Nguyễn Văn An"
+        gate.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with urlopen(f"{base}/api/scan/status") as resp:
+                quick_done = json.loads(resp.read().decode("utf-8"))
+            if quick_done["status"] == "done":
+                break
+            time.sleep(0.02)
+        assert quick_done["student_name"] == "Nguyễn Văn An"
+        scan_behavior["gate"] = None
+
+        # 4. POST /api/session/logout_mybk wipes student_name while preserving workspace
+        with urlopen(
+            Request(
+                f"{base}/api/session/logout_mybk",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            assert resp.status == 200
+        with urlopen(f"{base}/api/state") as resp:
+            after_logout = json.loads(resp.read().decode("utf-8"))
+        assert after_logout["student_name"] == ""
+        assert after_logout["scan"]["student_name"] == ""
+        assert after_logout["has_workspace"] is True
+        with urlopen(f"{base}/api/scan/status") as resp:
+            assert json.loads(resp.read().decode("utf-8"))["student_name"] == ""
+
+        # 5. SESSION_EXPIRED error wipes student_name in both /api/state and /api/scan/status
+        st.mybk_storage_state = {
+            "cookies": [
+                {"name": "JSESSIONID", "value": "stale_sid", "domain": "mybk.hcmut.edu.vn"}
+            ],
+            "origins": [],
+        }
+        st.student_name = "Nguyễn Văn An"
+        scan_behavior["mode"] = "expired"
+        with urlopen(
+            Request(
+                f"{base}/api/scan/start",
+                data=json.dumps({"mode": "session"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            assert resp.status == 202
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with urlopen(f"{base}/api/scan/status") as resp:
+                exp_stat = json.loads(resp.read().decode("utf-8"))
+            if exp_stat["status"] == "error":
+                break
+            time.sleep(0.02)
+        assert exp_stat["status"] == "error"
+        assert exp_stat["student_name"] == ""
+        with urlopen(f"{base}/api/state") as resp:
+            after_exp = json.loads(resp.read().decode("utf-8"))
+        assert after_exp["student_name"] == ""
+        assert after_exp["scan"]["student_name"] == ""
+
+        # 6. POST /api/session/clear wipes student_name
+        st.student_name = "Nguyễn Văn An"
+        with urlopen(
+            Request(
+                f"{base}/api/session/clear",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            assert resp.status == 200
+        with urlopen(f"{base}/api/state") as resp:
+            after_clear = json.loads(resp.read().decode("utf-8"))
+        assert after_clear["student_name"] == ""
+        assert after_clear["scan"]["student_name"] == ""
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # --- Part B: Cloud mode strict per-session student_name isolation ---
+    c_server, _ = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, cloud_mode=True)
+    c_port = c_server.server_address[1]
+    c_base = f"http://127.0.0.1:{c_port}"
+    c_th = threading.Thread(target=c_server.serve_forever, daemon=True)
+    c_th.start()
+    try:
+        jar_a, jar_b = CookieJar(), CookieJar()
+        client_a = build_opener(HTTPCookieProcessor(jar_a))
+        client_b = build_opener(HTTPCookieProcessor(jar_b))
+
+        with client_a.open(f"{c_base}/") as resp_a:
+            html_a = resp_a.read().decode("utf-8")
+        with client_b.open(f"{c_base}/") as resp_b:
+            html_b = resp_b.read().decode("utf-8")
+
+        m_a = re.search(r'name="csrf-token" content="([^"]+)"', html_a)
+        m_b = re.search(r'name="csrf-token" content="([^"]+)"', html_b)
+        assert m_a is not None and m_b is not None
+        csrf_a = m_a.group(1)
+
+        def _fake_cloud_scan(**kwargs: Any) -> WorkspaceData:
+            cb = kwargs.get("progress_cb")
+            if cb is not None:
+                cb(
+                    mybk_scanner.ScanProgress(
+                        stage="profile",
+                        percent=30,
+                        message="profile",
+                        student_name="Trần Thị Cloud A",
+                    )
+                )
+                cb(
+                    mybk_scanner.ScanProgress(
+                        stage="done",
+                        percent=100,
+                        message="done",
+                        student_name="Trần Thị Cloud A",
+                    )
+                )
+            return _sample_hk262_workspace()
+
+        monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_cloud_scan)
+
+        req_a = Request(
+            f"{c_base}/api/scan/start",
+            data=json.dumps({"mode": "credentials", "username": "a", "password": "pw"}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_a},
+            method="POST",
+        )
+        with client_a.open(req_a) as resp:
+            assert resp.status == 202
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with client_a.open(f"{c_base}/api/scan/status") as resp:
+                sa = json.loads(resp.read().decode("utf-8"))
+            if sa["status"] == "done":
+                break
+            time.sleep(0.02)
+
+        with client_a.open(f"{c_base}/api/state") as resp:
+            state_a = json.loads(resp.read().decode("utf-8"))
+        with client_b.open(f"{c_base}/api/state") as resp:
+            state_b = json.loads(resp.read().decode("utf-8"))
+        with client_b.open(f"{c_base}/api/scan/status") as resp:
+            scan_b = json.loads(resp.read().decode("utf-8"))
+
+        assert state_a["student_name"] == "Trần Thị Cloud A"
+        assert state_a["scan"]["student_name"] == "Trần Thị Cloud A"
+        assert state_b["student_name"] == ""
+        assert state_b["scan"]["student_name"] == ""
+        assert scan_b["student_name"] == ""
+    finally:
+        c_server.shutdown()
+        c_server.server_close()

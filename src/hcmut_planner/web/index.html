@@ -26,6 +26,10 @@
           </span>
           <span class="brand-name">BK Plan</span>
         </div>
+        <span class="topbar-greeting" id="headerStudentGreeting" hidden>
+          <span class="topbar-greeting-prefix">Xin chào,</span>
+          <strong class="topbar-greeting-name" id="headerStudentName"></strong>
+        </span>
         <span class="term-pill num" id="headerTermPill" hidden>HK262</span>
         <button type="button" class="dot-window-pill num" id="headerDotWindow" hidden title="Xem lịch mở đăng ký &amp; Trợ lý ĐKMH"></button>
       </div>
@@ -118,6 +122,104 @@
         </button>
       </div>
     </header>
+
+    <!-- Custom 3-State Full-Page MyBK Sync Screen (running / done / error) -->
+    <section class="scan-screen" id="scanScreen" hidden aria-live="polite" data-scan-state="running">
+      <div class="scan-screen-card" role="status">
+        <div class="scan-emblem" aria-hidden="true">
+          <span class="scan-emblem-layer is-running">
+            <svg class="scan-orbit-svg" viewBox="0 0 84 84" width="84" height="84" fill="none">
+              <circle class="scan-orbit-track" cx="42" cy="42" r="36" stroke="currentColor" stroke-width="2.4" opacity="0.16"></circle>
+              <circle class="scan-orbit-arc scan-orbit-outer" cx="42" cy="42" r="36" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="68 158"></circle>
+              <circle class="scan-orbit-arc scan-orbit-inner" cx="42" cy="42" r="28" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="36 140" opacity="0.58"></circle>
+            </svg>
+            <span class="scan-emblem-core is-cobalt">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="M9 12l2 2 4-4"></path>
+              </svg>
+            </span>
+          </span>
+
+          <span class="scan-emblem-layer is-done">
+            <span class="scan-emblem-medallion is-emerald">
+              <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
+                <path class="scan-check-path" d="M9.5 18.5L15.5 24.5L27 12.5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path>
+              </svg>
+            </span>
+          </span>
+
+          <span class="scan-emblem-layer is-error">
+            <span class="scan-emblem-medallion is-rose">
+              <svg viewBox="0 0 36 36" width="36" height="36" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="11" x2="18" y2="20"></line>
+                <circle cx="18" cy="25.5" r="1.5" fill="currentColor" stroke="none"></circle>
+              </svg>
+            </span>
+          </span>
+        </div>
+
+        <span class="scan-screen-badge" id="scanScreenBadge">Đang đồng bộ MyBK</span>
+
+        <h2 class="scan-screen-title" id="scanScreenTitle">
+          <span id="scanScreenTitlePrefix">Đợi một chút nhé…</span><span class="scan-screen-title-name" id="scanScreenTitleName"></span><span id="scanScreenTitleSuffix"></span>
+        </h2>
+
+        <p class="scan-screen-subtitle" id="scanScreenSubtitle">Đang kết nối an toàn tới cổng MyBK...</p>
+
+        <div class="scan-progress-wrap scan-screen-progress" id="scanScreenProgressWrap">
+          <div class="scan-screen-progress-track">
+            <div class="scan-screen-progress-fill" id="scanScreenProgressFill"></div>
+          </div>
+          <span class="scan-screen-pct num" id="scanScreenPct">5%</span>
+        </div>
+
+        <ol class="scan-screen-steps" id="scanScreenSteps" aria-label="Tiến trình quét MyBK">
+          <li class="scan-step is-active" data-scan-step="auth">
+            <span class="scan-step-dot" aria-hidden="true"></span>
+            <span class="scan-step-label">Xác thực SSO</span>
+          </li>
+          <li class="scan-step" data-scan-step="profile">
+            <span class="scan-step-dot" aria-hidden="true"></span>
+            <span class="scan-step-label">Hồ sơ &amp; CTĐT</span>
+          </li>
+          <li class="scan-step" data-scan-step="tkb">
+            <span class="scan-step-dot" aria-hidden="true"></span>
+            <span class="scan-step-label">Lịch học TKB</span>
+          </li>
+          <li class="scan-step" data-scan-step="dkmh">
+            <span class="scan-step-dot" aria-hidden="true"></span>
+            <span class="scan-step-label">Lớp mở ĐKMH</span>
+          </li>
+        </ol>
+
+        <div class="scan-screen-error-box" id="scanScreenErrorBox" hidden role="alert"></div>
+
+        <div class="scan-screen-audit num" id="scanScreenAudit">
+          Chỉ đọc 100% · 0 yêu cầu cho phép · 0 bị chặn
+        </div>
+
+        <div class="scan-screen-actions" id="scanScreenActions">
+          <p class="scan-screen-caption" id="scanScreenRunningCaption">
+            Phiên RAM cô lập · Không ghi dữ liệu lên MyBK
+          </p>
+          <div class="scan-screen-done-actions" id="scanScreenDoneActions" hidden>
+            <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanEnterNow">
+              Vào bảng xếp lịch ngay →
+            </button>
+            <span class="scan-screen-auto-note">Tự động mở sau giây lát...</span>
+          </div>
+          <div class="scan-screen-error-actions" id="scanScreenErrorActions" hidden>
+            <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanRetry">
+              Thử quét lại
+            </button>
+            <button type="button" class="btn btn-secondary scan-screen-btn-back" id="btnScanBack">
+              Quay lại
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- Live Scan Progress Banner -->
     <section class="scan-banner" id="scanBanner" hidden aria-live="polite">
