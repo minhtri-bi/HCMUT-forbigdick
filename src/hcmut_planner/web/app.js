@@ -28,6 +28,14 @@
     light: "Môn nhẹ",
   };
 
+  const TIER2_MODE_HINTS = {
+    balanced: "Kết hợp hài hòa giữa môn tự chọn mới và môn học cải thiện điểm.",
+    prefer_new: "Ưu tiên đi tiến độ môn mới, chỉ thêm môn cải thiện nếu còn trống lịch.",
+    prefer_retake: "Ưu tiên xếp môn cải thiện (điểm thấp, nhiều TC) để kéo GPA nhanh.",
+    new_only: "Chỉ xếp môn mới theo CTĐT, tạm ẩn toàn bộ môn học cải thiện.",
+    retake_only: "Tập trung học cải thiện bên cạnh các môn bắt buộc trong kỳ.",
+  };
+
   const QUICK_PRESETS = {
     light: {
       max_workload: 2,
@@ -91,6 +99,7 @@
     scanPollTimer: null,
     solveDebounceTimer: null,
     isSolving: false,
+    pendingSolve: false,
     activeModal: null,
     modalTrigger: null,
     gpa: {
@@ -302,6 +311,198 @@
     });
   }
 
+  function computeFilterOverrides(flt) {
+    const f = flt || {};
+    const tier2 =
+      !f.allow_retake && (!f.tier2_mode || f.tier2_mode === "balanced")
+        ? "new_only"
+        : f.tier2_mode || "balanced";
+    const retakeMin = f.retake_min_grade || "C+";
+    const maxRetakes =
+      f.max_retakes != null && f.max_retakes !== "" ? String(f.max_retakes) : "";
+    const keepD1 = !f.allow_d1_edits || Number(f.max_d1_edits) === 0;
+    const maxD1 = Number.isFinite(Number(f.max_d1_edits)) ? Number(f.max_d1_edits) : 2;
+    const forbidSwitch = Boolean(f.forbid_same_day_switch);
+    const minGap = Number.isFinite(Number(f.min_gap_periods)) ? Number(f.min_gap_periods) : 2;
+    const excludeProjects = f.exclude_projects !== undefined ? Boolean(f.exclude_projects) : true;
+    const excludeFull = f.exclude_full !== undefined ? Boolean(f.exclude_full) : true;
+    const assumePassed =
+      f.assume_current_term_passed !== undefined ? Boolean(f.assume_current_term_passed) : true;
+    const strictRules = Boolean(
+      f.enforce_tctl_gate || f.exclude_unmet_kn_specialty || f.exclude_political_skip
+    );
+
+    const g1 =
+      (tier2 !== "balanced" ? 1 : 0) +
+      (tier2 !== "new_only" && retakeMin !== "C+" ? 1 : 0) +
+      (tier2 !== "new_only" && maxRetakes !== "" ? 1 : 0);
+    const g2 =
+      (keepD1 ? 1 : maxD1 !== 2 ? 1 : 0) +
+      (forbidSwitch ? 1 : minGap !== 2 ? 1 : 0) +
+      (!excludeProjects ? 1 : 0);
+    const advCount = (!excludeFull ? 1 : 0) + (!assumePassed ? 1 : 0) + (!strictRules ? 1 : 0);
+    return { g1, g2, advCount, drawerCount: g1 + g2 + advCount };
+  }
+
+  function syncDrawerUi(flt) {
+    const cur = flt || readFilterFromControls();
+
+    // 1. Two-way sync segmented button groups from native <select> values
+    document.querySelectorAll("#advancedForm [data-sync-select]").forEach((group) => {
+      const selEl = $(group.dataset.syncSelect);
+      if (!selEl) return;
+      const val = selEl.value;
+      group.querySelectorAll(".seg-btn").forEach((btn) => {
+        const on = btn.dataset.val === val;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", String(on));
+      });
+    });
+
+    // 2. Dynamic 1-line hint & conditional retake subpanel
+    const tier2Val = $("selTier2Mode")?.value || "balanced";
+    if ($("tier2ModeHint")) {
+      $("tier2ModeHint").textContent = TIER2_MODE_HINTS[tier2Val] || TIER2_MODE_HINTS.balanced;
+    }
+    syncRetakeSubRow();
+
+    // 3. Nielsen Error Prevention on Stepper Rows
+    const keepD1 = Boolean($("chkKeepD1")?.checked);
+    const inpD1 = $("inpMaxD1Edits");
+    const rowD1 = $("stepperMaxD1Edits");
+    const hintD1 = $("hintMaxD1Edits");
+    if (rowD1) rowD1.classList.toggle("is-disabled", keepD1);
+    if (inpD1) inpD1.disabled = keepD1;
+    const d1Val = Number(inpD1?.value ?? 2);
+    document.querySelectorAll('[data-stepper-for="inpMaxD1Edits"] .stepper-btn').forEach((btn) => {
+      const step = Number(btn.dataset.step);
+      btn.disabled = keepD1 || (step < 0 ? d1Val <= 0 : d1Val >= 6);
+    });
+    if (hintD1) {
+      hintD1.textContent = keepD1
+        ? "Đang khóa ở 0 (Giữ Đợt 1)"
+        : "Tối đa số môn Đợt 1 được đổi nhóm để tránh trùng lịch.";
+    }
+
+    const forbidSwitch = Boolean($("chkForbidSwitch")?.checked);
+    const inpGap = $("inpMinGap");
+    const rowGap = $("stepperMinGap");
+    const hintGap = $("hintMinGap");
+    if (rowGap) rowGap.classList.toggle("is-disabled", forbidSwitch);
+    if (inpGap) inpGap.disabled = forbidSwitch;
+    const gapVal = Number(inpGap?.value ?? 2);
+    document.querySelectorAll('[data-stepper-for="inpMinGap"] .stepper-btn').forEach((btn) => {
+      const step = Number(btn.dataset.step);
+      btn.disabled = forbidSwitch || (step < 0 ? gapVal <= 0 : gapVal >= 8);
+    });
+    if (hintGap) {
+      hintGap.textContent = forbidSwitch
+        ? "Không cần (Cấm chuyển CS)"
+        : "Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.";
+    }
+
+    // 4. Live override count badges, advanced pill, and reset button state
+    const { advCount, drawerCount } = computeFilterOverrides(cur);
+    const deskBadge = $("settingsActiveCount");
+    const mobBadge = $("mobSettingsActiveCount");
+    if (deskBadge) {
+      deskBadge.hidden = drawerCount === 0;
+      deskBadge.textContent = String(drawerCount);
+    }
+    if (mobBadge) {
+      mobBadge.hidden = drawerCount === 0;
+      mobBadge.textContent = String(drawerCount);
+    }
+    $("btnOpenSettings")?.classList.toggle("has-active-filters", drawerCount > 0);
+    $("btnMobileSettings")?.classList.toggle("has-active-filters", drawerCount > 0);
+
+    const advPill = $("drawerAdvSummaryPill");
+    if (advPill) {
+      advPill.classList.remove("pill-emerald", "pill-amber");
+      if (advCount === 0) {
+        advPill.classList.add("pill-emerald");
+        advPill.textContent = "Chuẩn Bách Khoa";
+      } else {
+        advPill.classList.add("pill-amber");
+        advPill.textContent = `Đã chỉnh ${advCount}`;
+      }
+    }
+
+    const resetBtn = $("btnResetFilters");
+    if (resetBtn) {
+      const defaultPref = String(state.workspaceMeta?.detected_prefix || "A").toUpperCase();
+      const curPref = ($("selPrefix")?.value || "").trim().toUpperCase();
+      const isCoreDefault =
+        ($("selFocus")?.value || "data") === "data" &&
+        Number($("inpMinTc")?.value) === 14 &&
+        Number($("inpMaxTc")?.value) === 18 &&
+        Number($("selMaxWorkload")?.value) === 3 &&
+        ($("selRankMode")?.value || "balanced") === "balanced" &&
+        curPref === defaultPref;
+      resetBtn.disabled =
+        drawerCount === 0 &&
+        isCoreDefault &&
+        state.pinnedCodes.size === 0 &&
+        state.excludedCodes.size === 0;
+    }
+  }
+
+  function updateDrawerLiveStatus() {
+    const statusEl = $("drawerLiveStatus");
+    const textEl = $("drawerLiveStatusText");
+    const relaxBtn = $("btnDrawerRelax");
+    const doneBtn = $("btnDoneSettings");
+    if (!statusEl || !textEl) return;
+
+    statusEl.classList.remove("is-solving", "is-ok", "is-empty");
+    if (state.isSolving) {
+      statusEl.classList.add("is-solving");
+      textEl.textContent = "Đang xếp lại phương án...";
+      if (relaxBtn) relaxBtn.hidden = true;
+      if (doneBtn) doneBtn.textContent = "Đang xếp lịch...";
+      return;
+    }
+
+    const clusters = state.result?.clusters || [];
+    const n = clusters.length;
+    const hasPinErr = Boolean(state.result?.pin_errors?.length);
+    if (n > 0 && !hasPinErr) {
+      statusEl.classList.add("is-ok");
+      textEl.textContent = `✓ ${n} phương án phù hợp`;
+      if (relaxBtn) relaxBtn.hidden = true;
+      if (doneBtn) doneBtn.textContent = `Xem ${n} lịch`;
+      return;
+    }
+
+    statusEl.classList.add("is-empty");
+    textEl.textContent = hasPinErr ? "Môn đang ghim không xếp được" : "Không tìm thấy lịch phù hợp";
+    if (relaxBtn) {
+      relaxBtn.hidden = false;
+      if ($("chkKeepD1")?.checked) {
+        relaxBtn.textContent = "Cho đổi lớp Đợt 1";
+        relaxBtn.dataset.relax = "allow_d1";
+      } else if ($("chkForbidSwitch")?.checked) {
+        relaxBtn.textContent = "Bỏ cấm chuyển CS";
+        relaxBtn.dataset.relax = "allow_switch";
+      } else if (Number($("selMaxWorkload")?.value) < 4) {
+        relaxBtn.textContent = "Nới độ nặng ≤ 4";
+        relaxBtn.dataset.relax = "workload4";
+      } else {
+        relaxBtn.textContent = "Đặt lại mặc định";
+        relaxBtn.dataset.relax = "reset";
+      }
+    }
+    if (doneBtn) doneBtn.textContent = "Đóng (0 lịch)";
+  }
+
+  function pulsePlanRank() {
+    const el = $("planRankLabel");
+    if (!el) return;
+    el.classList.remove("is-updated");
+    void el.offsetWidth;
+    el.classList.add("is-updated");
+  }
+
   function applyFilterToControls(flt) {
     if (!flt) return;
     $("selFocus").value = flt.focus_track || "data";
@@ -340,6 +541,7 @@
     state.excludedCodes = new Set(flt.excluded_codes || []);
     renderPinChips();
     syncPresetChips(flt);
+    syncDrawerUi(flt);
   }
 
   function readFilterFromControls() {
@@ -354,6 +556,10 @@
     const maxTc = Number($("inpMaxTc").value);
     const safeMin = Number.isFinite(minTc) ? minTc : 14;
     const safeMax = Number.isFinite(maxTc) ? maxTc : 18;
+    const rawEdits = Number($("inpMaxD1Edits").value);
+    const safeEdits = Number.isFinite(rawEdits) ? Math.max(1, Math.min(6, Math.round(rawEdits))) : 2;
+    const rawGap = Number($("inpMinGap").value);
+    const minGap = Number.isFinite(rawGap) ? Math.max(0, Math.min(8, Math.round(rawGap))) : 2;
     return {
       focus_track: $("selFocus").value,
       rank_mode: $("selRankMode")?.value || "balanced",
@@ -362,8 +568,8 @@
       allowed_prefixes: prefVal ? [prefVal] : [],
       max_workload: Number($("selMaxWorkload").value) || 3,
       allow_d1_edits: !keepD1,
-      max_d1_edits: keepD1 ? 0 : Math.max(1, Number($("inpMaxD1Edits").value) || 2),
-      min_gap_periods: Number($("inpMinGap").value) || 2,
+      max_d1_edits: keepD1 ? 0 : safeEdits,
+      min_gap_periods: minGap,
       exclude_projects: $("chkExcludeProjects").checked,
       tier2_mode: tier2Mode,
       retake_min_grade: retakeMinGrade,
@@ -402,12 +608,16 @@
   }
 
   function scheduleAutoSolve(delayMs = 0) {
-    if (state.solveDebounceTimer) clearTimeout(state.solveDebounceTimer);
+    if (state.solveDebounceTimer) {
+      clearTimeout(state.solveDebounceTimer);
+      state.solveDebounceTimer = null;
+    }
     if (delayMs <= 0) {
       runSolve();
       return;
     }
     state.solveDebounceTimer = setTimeout(() => {
+      state.solveDebounceTimer = null;
       runSolve();
     }, delayMs);
   }
@@ -576,6 +786,8 @@
     if ($("viewGpa")) $("viewGpa").hidden = state.stageView !== "gpa";
 
     applyMobileState();
+    syncDrawerUi(state.filter || readFilterFromControls());
+    updateDrawerLiveStatus();
     syncUrlHash();
   }
 
@@ -603,7 +815,7 @@
       $("interactiveNote").hidden =
         demoMode || useSavedSession || !allowInteractive || state.loginMode !== "interactive";
     }
-    const headlessToggle = $("chkHeadless")?.closest(".toggle-item");
+    const headlessToggle = $("chkHeadless")?.closest(".ui-switch-inline, .toggle-item");
     if (headlessToggle) headlessToggle.hidden = !allowInteractive;
     if ($("inpDotHint")?.closest(".field-group")) {
       $("inpDotHint").closest(".field-group").hidden = demoMode;
@@ -639,7 +851,7 @@
       $("landingInteractiveNote").hidden =
         demoMode || !allowInteractive || state.landingLoginMode !== "interactive";
     }
-    const landingHeadless = $("chkLandingHeadless")?.closest(".toggle-item");
+    const landingHeadless = $("chkLandingHeadless")?.closest(".ui-switch-inline, .toggle-item");
     if (landingHeadless) landingHeadless.hidden = !allowInteractive;
     if ($("landingAdvancedDot")) $("landingAdvancedDot").hidden = demoMode;
     if ($("btnLandingSubmit")) $("btnLandingSubmit").hidden = demoMode;
@@ -908,7 +1120,7 @@
               <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">
                 ${isPinned ? "★ Đã ghim" : "★ Ghim"}
               </button>
-              <button type="button" class="btn btn-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">✕ Bỏ</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">✕ Bỏ</button>
             </div>
           </div>`;
       })
@@ -2933,7 +3145,7 @@
         <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" id="cpBtnPin">
           ${isPinned ? "★ Bỏ ghim" : "★ Ghim môn này"}
         </button>
-        <button type="button" class="btn btn-ghost btn-sm" id="cpBtnExclude">✕ Bỏ môn này</button>
+        <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnExclude">✕ Bỏ môn này</button>
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
@@ -3028,18 +3240,26 @@
   }
 
   async function runSolve() {
-    if (state.isSolving) return;
+    if (state.isSolving) {
+      state.pendingSolve = true;
+      return;
+    }
     state.isSolving = true;
+    state.pendingSolve = false;
     $("solvingPill").hidden = false;
     $("stageScroll").classList.add("is-busy");
+    updateDrawerLiveStatus();
     try {
       const flt = readFilterFromControls();
       const data = await apiPost("/api/solve", flt);
-      state.filter = data.filter;
-      state.result = data.result;
-      state.creditFilter = "ALL";
-      applyFilterToControls(data.filter);
-      renderApp();
+      if (!state.pendingSolve && !state.solveDebounceTimer) {
+        state.filter = data.filter;
+        state.result = data.result;
+        state.creditFilter = "ALL";
+        applyFilterToControls(data.filter);
+        renderApp();
+        pulsePlanRank();
+      }
     } catch (err) {
       $("solveErrorBanner").hidden = false;
       $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
@@ -3048,6 +3268,11 @@
       state.isSolving = false;
       $("solvingPill").hidden = true;
       $("stageScroll").classList.remove("is-busy");
+      updateDrawerLiveStatus();
+      if (state.pendingSolve) {
+        state.pendingSolve = false;
+        runSolve();
+      }
     }
   }
 
@@ -3152,9 +3377,12 @@
     if (!clusters.length) return;
     const idx = clusters.findIndex((c) => c.rank === state.selectedRank);
     const nextIdx = Math.max(0, Math.min(clusters.length - 1, (idx < 0 ? 0 : idx) + delta));
-    state.selectedRank = clusters[nextIdx].rank;
+    const nextRank = clusters[nextIdx].rank;
+    const changed = nextRank !== state.selectedRank;
+    state.selectedRank = nextRank;
     renderPlansRail();
     renderSelectedPlanStage();
+    if (changed) pulsePlanRank();
     syncUrlHash();
     document.querySelector(`[data-select-rank="${state.selectedRank}"]`)?.scrollIntoView({ block: "nearest" });
   }
@@ -3260,15 +3488,22 @@
     if (active && (["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName) || active.isContentEditable)) {
       return;
     }
+    const anyPopoverOpen =
+      ($("profilePopover") && !$("profilePopover").hidden) ||
+      ($("alertsPopover") && !$("alertsPopover").hidden) ||
+      ($("scorePopover") && !$("scorePopover").hidden) ||
+      ($("rubricPopover") && !$("rubricPopover").hidden) ||
+      ($("coursePopover") && !$("coursePopover").hidden);
+    if (anyPopoverOpen) return;
     if (!state.hasWorkspace || state.stageView === "gpa" || e.ctrlKey || e.metaKey || e.altKey) return;
 
     if (e.key === "/") {
       e.preventDefault();
       (state.railMode === "courses" ? $("inpCandidateSearch") : $("inpClusterSearch"))?.focus();
-    } else if (e.key === "[" || e.key === "ArrowUp") {
+    } else if (e.key === "ArrowLeft" || e.key === "[" || e.key === "ArrowUp") {
       e.preventDefault();
       stepSelectedPlan(-1);
-    } else if (e.key === "]" || e.key === "ArrowDown") {
+    } else if (e.key === "ArrowRight" || e.key === "]" || e.key === "ArrowDown") {
       e.preventDefault();
       stepSelectedPlan(1);
     }
@@ -3601,37 +3836,115 @@
     showToast("Đã chọn chế độ: " + preset.label);
   });
 
-  $("selFocus").addEventListener("change", () => scheduleAutoSolve(0));
+  $("selFocus").addEventListener("change", () => {
+    syncDrawerUi(readFilterFromControls());
+    scheduleAutoSolve(0);
+  });
   $("selRankMode")?.addEventListener("change", () => {
-    syncPresetChips(readFilterFromControls());
+    const flt = readFilterFromControls();
+    syncPresetChips(flt);
+    syncDrawerUi(flt);
     scheduleAutoSolve(0);
   });
   $("selMaxWorkload").addEventListener("change", () => {
-    syncPresetChips(readFilterFromControls());
+    const flt = readFilterFromControls();
+    syncPresetChips(flt);
+    syncDrawerUi(flt);
     scheduleAutoSolve(0);
   });
-  $("selPrefix").addEventListener("change", () => scheduleAutoSolve(0));
-  $("inpMinTc").addEventListener("input", () => scheduleAutoSolve(300));
-  $("inpMaxTc").addEventListener("input", () => scheduleAutoSolve(300));
+  $("selPrefix").addEventListener("change", () => {
+    syncDrawerUi(readFilterFromControls());
+    scheduleAutoSolve(0);
+  });
+  $("inpMinTc").addEventListener("input", () => {
+    syncDrawerUi(readFilterFromControls());
+    scheduleAutoSolve(300);
+  });
+  $("inpMaxTc").addEventListener("input", () => {
+    syncDrawerUi(readFilterFromControls());
+    scheduleAutoSolve(300);
+  });
+
+  $("advancedForm").addEventListener("click", (e) => {
+    const segBtn = e.target.closest("[data-sync-select] .seg-btn");
+    if (segBtn) {
+      const group = segBtn.closest("[data-sync-select]");
+      const selEl = group ? $(group.dataset.syncSelect) : null;
+      if (!selEl) return;
+      const nextVal = segBtn.dataset.val ?? "";
+      if (selEl.value !== nextVal) {
+        selEl.value = nextVal;
+        selEl.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        syncDrawerUi(readFilterFromControls());
+      }
+      return;
+    }
+
+    const stepBtn = e.target.closest("[data-stepper-for] .stepper-btn");
+    if (stepBtn && !stepBtn.disabled) {
+      const wrap = stepBtn.closest("[data-stepper-for]");
+      const inp = wrap ? $(wrap.dataset.stepperFor) : null;
+      if (!inp || inp.disabled) return;
+      const delta = Number(stepBtn.dataset.step) || 0;
+      const minVal = inp.min !== "" ? Number(inp.min) : 0;
+      const maxVal = inp.max !== "" ? Number(inp.max) : 99;
+      const curVal = Number.isFinite(Number(inp.value)) ? Number(inp.value) : minVal;
+      const nextVal = Math.max(minVal, Math.min(maxVal, Math.round(curVal + delta)));
+      inp.value = String(nextVal);
+      if (inp.id === "inpMaxD1Edits" && nextVal === 0) {
+        $("chkKeepD1").checked = true;
+      }
+      const flt = readFilterFromControls();
+      syncPresetChips(flt);
+      syncDrawerUi(flt);
+      scheduleAutoSolve(120);
+    }
+  });
 
   $("advancedForm").addEventListener("change", (e) => {
     if (e.target.id === "chkKeepD1") {
-      $("inpMaxD1Edits").value = e.target.checked ? 0 : 2;
+      $("inpMaxD1Edits").value = e.target.checked ? "0" : "2";
     }
     if (e.target.id === "selTier2Mode") {
       syncRetakeSubRow();
     }
-    syncPresetChips(readFilterFromControls());
+    const flt = readFilterFromControls();
+    syncPresetChips(flt);
+    syncDrawerUi(flt);
     scheduleAutoSolve(0);
   });
   $("inpMaxD1Edits").addEventListener("input", () => {
     $("chkKeepD1").checked = Number($("inpMaxD1Edits").value) === 0;
+    syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(300);
   });
-  $("inpMinGap").addEventListener("input", () => scheduleAutoSolve(300));
+  $("inpMinGap").addEventListener("input", () => {
+    syncDrawerUi(readFilterFromControls());
+    scheduleAutoSolve(300);
+  });
+  $("btnDrawerRelax")?.addEventListener("click", (e) => {
+    const action = e.currentTarget.dataset.relax || "reset";
+    if (action === "reset") {
+      resetToDefaultFilter();
+      showToast("Đã đặt lại bộ lọc mặc định");
+      return;
+    }
+    const cur = readFilterFromControls();
+    if (action === "allow_d1") {
+      cur.allow_d1_edits = true;
+      cur.max_d1_edits = 2;
+    } else if (action === "allow_switch") {
+      cur.forbid_same_day_switch = false;
+    } else if (action === "workload4") {
+      cur.max_workload = 4;
+    }
+    applyFilterToControls(cur);
+    runSolve();
+  });
   $("btnResetFilters").addEventListener("click", () => {
     resetToDefaultFilter();
-    closeModal($("settingsDrawer"), false);
+    showToast("Đã đặt lại bộ lọc mặc định");
   });
 
   // Left Rail Controls
@@ -3715,7 +4028,7 @@
   });
 
   $("btnMobileSettings")?.addEventListener("click", (e) => {
-    openModal($("settingsDrawer"), e.currentTarget, $("selTier2Mode"));
+    openModal($("settingsDrawer"), e.currentTarget, $("btnCloseSettings"));
   });
 
   $("mobileDayTabs")?.addEventListener("click", (e) => {

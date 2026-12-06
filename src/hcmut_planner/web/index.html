@@ -94,7 +94,7 @@
               <button type="button" class="btn btn-secondary btn-sm pop-gpa-btn" id="btnOpenGpaFromProfile">Mở Tính GPA</button>
             </div>
             <div class="pop-foot" id="cloudSessionFoot" hidden>
-              <button type="button" class="btn btn-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
             </div>
           </div>
         </div>
@@ -171,9 +171,10 @@
                   <button type="button" class="pass-toggle" id="btnLandingTogglePass" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
                 </div>
               </div>
-              <label class="toggle-item landing-headless-toggle">
-                <input type="checkbox" id="chkLandingHeadless">
-                <span>Chạy ẩn cửa sổ Edge khi quét</span>
+              <label class="ui-switch-inline toggle-item landing-headless-toggle">
+                <input type="checkbox" class="ui-switch-input" id="chkLandingHeadless">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label">Chạy ẩn cửa sổ Edge khi quét</span>
               </label>
             </div>
 
@@ -256,7 +257,10 @@
           </button>
           <div class="mobile-filter-actions">
             <button type="button" class="rubric-btn" id="btnMobileRubric" aria-label="Xem rubric độ nặng">?</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btnMobileSettings" aria-label="Mở lọc thêm">Lọc thêm</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnMobileSettings" aria-label="Mở lọc thêm">
+              <span>Lọc thêm</span>
+              <span class="filter-count-badge num" id="mobSettingsActiveCount" hidden>0</span>
+            </button>
           </div>
         </div>
         <div class="quick-presets" id="quickPresets" role="group" aria-label="Chế độ gợi ý nhanh">
@@ -264,6 +268,7 @@
           <button type="button" class="preset-chip is-active" data-preset="balanced" aria-pressed="true">Cân bằng</button>
           <button type="button" class="preset-chip" data-preset="gpa" aria-pressed="false">Kéo GPA</button>
         </div>
+        <span class="bar-divider filter-divider" aria-hidden="true"></span>
         <div class="filter-controls">
           <div class="filter-field">
             <span class="filter-label">Hướng</span>
@@ -341,6 +346,7 @@
             <line x1="17" y1="16" x2="23" y2="16"></line>
           </svg>
           <span>Lọc thêm</span>
+          <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
         </button>
       </section>
 
@@ -407,9 +413,9 @@
           <div class="stage-bar">
             <div class="stage-bar-left">
               <div class="plan-stepper">
-                <button type="button" class="step-arrow" id="btnPrevPlan" aria-label="Phương án trước">‹</button>
+                <button type="button" class="step-arrow" id="btnPrevPlan" aria-label="Phương án trước" title="Phương án trước (←)">‹</button>
                 <span class="num" id="planRankLabel">#1 / 0</span>
-                <button type="button" class="step-arrow" id="btnNextPlan" aria-label="Phương án tiếp">›</button>
+                <button type="button" class="step-arrow" id="btnNextPlan" aria-label="Phương án tiếp" title="Phương án tiếp theo (→)">›</button>
               </div>
               <span class="pill pill-blue num" id="stageTcBadge">0 TC</span>
 
@@ -454,6 +460,8 @@
               </span>
             </div>
 
+            <span class="bar-divider stage-divider" aria-hidden="true"></span>
+
             <div class="stage-bar-right">
               <div class="view-switch" role="tablist" aria-label="Chế độ xem lịch">
                 <button type="button" class="view-btn is-active" data-view="calendar" role="tab" aria-selected="true">Lịch tuần</button>
@@ -496,19 +504,25 @@
             <!-- View 2: Step-by-Step Safe DKMH Assistant & Live Registration Window -->
             <section class="stage-view" id="viewSteps" hidden>
               <div class="card-block">
-                <div class="card-block-head">
-                  <div>
-                    <h2>Trợ lý đăng ký môn &amp; thứ tự bấm an toàn</h2>
-                    <p class="muted">Làm lần lượt từ Bước 1 (thêm môn mới trước, đổi nhóm Đợt 1 sau) để không mất chỗ Đợt 1.</p>
-                  </div>
-                  <div class="card-block-actions">
+                <div class="card-block-head steps-card-head">
+                  <div class="steps-head-top">
+                    <div>
+                      <h2>Trợ lý đăng ký môn &amp; thứ tự bấm an toàn</h2>
+                      <p class="muted">Làm lần lượt từ Bước 1 (thêm môn mới trước, đổi nhóm Đợt 1 sau) để không mất chỗ Đợt 1.</p>
+                    </div>
                     <span class="pill pill-emerald num" id="stepProgressBadge" hidden>0/0</span>
-                    <button type="button" class="btn btn-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btnCopyAllCodes">Copy tất cả mã</button>
-                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnQuickSeatCheck">Kiểm tra nhanh sĩ số</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btnExportAllCsv" disabled>CSV tất cả lịch</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv2">Tải Excel lịch này</button>
-                    <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="btnOpenMybkDkmh">Mở trang ĐKMH ↗</a>
+                  </div>
+                  <div class="steps-action-bar">
+                    <div class="steps-actions-primary">
+                      <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary" id="btnOpenMybkDkmh">Mở trang ĐKMH ↗</a>
+                      <button type="button" class="btn btn-secondary btn-glass-accent is-accent" id="btnQuickSeatCheck">Kiểm tra nhanh sĩ số</button>
+                    </div>
+                    <div class="steps-actions-secondary">
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnCopyAllCodes">Copy mã</button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv2">Tải Excel</button>
+                      <button type="button" class="btn btn-ghost btn-sm" id="btnExportAllCsv" disabled>CSV tất cả</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại</button>
+                    </div>
                   </div>
                 </div>
                 <div class="reg-window-banner" id="regWindowBanner"></div>
@@ -677,7 +691,7 @@
                         <button type="button" class="btn btn-secondary btn-sm" id="btnAddSelectedGpaCourse">+ Thêm môn</button>
                       </div>
                       <button type="button" class="btn btn-secondary btn-sm" id="btnAddCustomGpaCourse">+ Môn tùy chỉnh</button>
-                      <button type="button" class="btn btn-ghost btn-sm" id="btnResetGpaState">Đặt lại</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="btnResetGpaState">Đặt lại</button>
                     </div>
                   </div>
                   <div class="gpa-active-sheets" id="gpaActiveList"></div>
@@ -692,11 +706,12 @@
                     </div>
                     <div class="gpa-retake-controls">
                       <span class="pill pill-blue num" id="gpaRetakeSummaryPill">0 môn chọn · +0.00</span>
-                      <label class="gpa-inline-check">
-                        <input type="checkbox" id="chkGpaShowB">
-                        <span>Hiện cả môn điểm B</span>
+                      <label class="ui-switch-inline gpa-inline-check">
+                        <input type="checkbox" class="ui-switch-input" id="chkGpaShowB">
+                        <span class="ui-switch-track" aria-hidden="true"></span>
+                        <span class="ui-switch-label">Hiện cả môn điểm B</span>
                       </label>
-                      <button type="button" class="btn btn-ghost btn-sm" id="btnClearGpaRetakes">Bỏ chọn hết</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearGpaRetakes">Bỏ chọn hết</button>
                     </div>
                   </div>
                   <div class="gpa-retake-list" id="gpaRetakeList"></div>
@@ -791,100 +806,194 @@
       <div class="cp-actions" id="cpActions"></div>
     </div>
 
-    <!-- Slide-Over Filter Drawer (Hay dùng + Quy chế nâng cao) -->
+    <!-- Slide-Over Filter Drawer (Lọc thêm — 8-Principle Liquid Glass Redesign) -->
     <div class="drawer-backdrop" id="settingsDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="drawer-panel">
         <div class="drawer-head">
           <div>
-            <h2 id="settingsTitle">Lọc thêm &amp; Quy chế</h2>
-            <p class="muted">Mọi thay đổi tự động xếp lại lịch ngay.</p>
+            <h2 id="settingsTitle">Lọc thêm</h2>
+            <p class="muted">Tự động xếp lại lịch ngay khi bạn chọn.</p>
           </div>
-          <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="Đóng bảng lọc">
+          <button type="button" class="icon-btn drawer-close-btn" id="btnCloseSettings" aria-label="Đóng bảng lọc">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
 
+        <div class="drawer-live-status is-ok" id="drawerLiveStatus" role="status" aria-live="polite">
+          <span class="drawer-status-main">
+            <span class="drawer-status-dot" aria-hidden="true"></span>
+            <span id="drawerLiveStatusText">Đang tải phương án...</span>
+          </span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btnDrawerRelax" hidden>Nới điều kiện</button>
+        </div>
+
         <form class="drawer-body" id="advancedForm">
-          <div class="drawer-section-label">Tầng 2 · Tự chọn &amp; Học cải thiện (cùng tầng)</div>
-          <label class="drawer-field">
-            <span>Cách phối hợp Tầng 2</span>
-            <select id="selTier2Mode">
+          <!-- Group 1: Phối hợp môn mới & cải thiện -->
+          <section class="drawer-group" aria-labelledby="drawerGrp1Title">
+            <div class="drawer-group-head">
+              <h3 class="drawer-group-title" id="drawerGrp1Title">Phối hợp môn mới &amp; cải thiện</h3>
+            </div>
+
+            <select id="selTier2Mode" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cách phối hợp môn mới và cải thiện">
               <option value="balanced">Cân bằng (Tự chọn = Cải thiện)</option>
               <option value="prefer_new">Ưu tiên môn tự chọn mới</option>
               <option value="prefer_retake">Ưu tiên học cải thiện (kéo GPA)</option>
               <option value="new_only">Chỉ học môn mới (tắt cải thiện)</option>
               <option value="retake_only">Chỉ tập trung học cải thiện</option>
             </select>
-          </label>
 
-          <div class="drawer-row-2" id="retakeSubRow">
-            <label class="drawer-field">
-              <span>Cải thiện từ điểm</span>
-              <select id="selRetakeMinGrade">
-                <option value="C+">≤ C+ (dưới B)</option>
-                <option value="C">≤ C (từ C trở xuống)</option>
-                <option value="D+">≤ D+</option>
-                <option value="D">Chỉ điểm D</option>
-              </select>
-            </label>
-            <label class="drawer-field">
-              <span>Số môn cải thiện</span>
-              <select id="selMaxRetakes">
-                <option value="">Không giới hạn</option>
-                <option value="1">Tối đa 1 môn</option>
-                <option value="2">Tối đa 2 môn</option>
-                <option value="3">Tối đa 3 môn</option>
-              </select>
-            </label>
-          </div>
+            <div class="seg-group is-wrap" data-sync-select="selTier2Mode" role="group" aria-label="Cách phối hợp môn mới và cải thiện">
+              <button type="button" class="seg-btn is-active" data-val="balanced" aria-pressed="true">Cân bằng</button>
+              <button type="button" class="seg-btn" data-val="prefer_new" aria-pressed="false">Ưu tiên mới</button>
+              <button type="button" class="seg-btn" data-val="prefer_retake" aria-pressed="false">Ưu tiên cải thiện</button>
+              <button type="button" class="seg-btn" data-val="new_only" aria-pressed="false">Chỉ môn mới</button>
+              <button type="button" class="seg-btn" data-val="retake_only" aria-pressed="false">Chỉ cải thiện</button>
+            </div>
+            <p class="drawer-inline-hint" id="tier2ModeHint">Kết hợp hài hòa giữa môn tự chọn mới và môn học cải thiện điểm.</p>
 
-          <div class="drawer-section-label">Tùy chọn chính</div>
-          <div class="drawer-toggles">
-            <label class="toggle-item">
-              <input type="checkbox" id="chkExcludeProjects" checked>
-              <span>Ẩn các môn Đồ án</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkKeepD1">
-              <span>Giữ nguyên các lớp Đợt 1 (không đổi nhóm)</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkForbidSwitch">
-              <span>Không chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
-            </label>
-          </div>
+            <div class="drawer-subpanel" id="retakeSubRow">
+              <div class="drawer-sub-field">
+                <span class="drawer-sub-label">Cải thiện từ điểm</span>
+                <select id="selRetakeMinGrade" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cải thiện từ điểm">
+                  <option value="C+">≤ C+ (dưới B)</option>
+                  <option value="C">≤ C (từ C trở xuống)</option>
+                  <option value="D+">≤ D+</option>
+                  <option value="D">Chỉ điểm D</option>
+                </select>
+                <div class="seg-group is-grid-4" data-sync-select="selRetakeMinGrade" role="group" aria-label="Cải thiện từ điểm">
+                  <button type="button" class="seg-btn is-active" data-val="C+" aria-pressed="true">≤ C+</button>
+                  <button type="button" class="seg-btn" data-val="C" aria-pressed="false">≤ C</button>
+                  <button type="button" class="seg-btn" data-val="D+" aria-pressed="false">≤ D+</button>
+                  <button type="button" class="seg-btn" data-val="D" aria-pressed="false">Chỉ D</button>
+                </div>
+              </div>
 
-          <div class="drawer-section-label">Quy chế &amp; lớp mở</div>
-          <div class="drawer-row-2">
-            <label class="drawer-field">
-              <span>Đổi Đ1 tối đa</span>
-              <input type="number" id="inpMaxD1Edits" min="0" max="6" value="2" class="mono">
-            </label>
-            <label class="drawer-field">
-              <span>Nghỉ chuyển CS (tiết)</span>
-              <input type="number" id="inpMinGap" min="0" max="8" value="2" class="mono">
-            </label>
-          </div>
+              <div class="drawer-sub-field">
+                <span class="drawer-sub-label">Số môn cải thiện</span>
+                <select id="selMaxRetakes" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Số môn cải thiện tối đa">
+                  <option value="">Không giới hạn</option>
+                  <option value="1">Tối đa 1 môn</option>
+                  <option value="2">Tối đa 2 môn</option>
+                  <option value="3">Tối đa 3 môn</option>
+                </select>
+                <div class="seg-group is-grid-retakes" data-sync-select="selMaxRetakes" role="group" aria-label="Số môn cải thiện tối đa">
+                  <button type="button" class="seg-btn is-active" data-val="" aria-pressed="true">Không giới hạn</button>
+                  <button type="button" class="seg-btn num" data-val="1" aria-pressed="false">1</button>
+                  <button type="button" class="seg-btn num" data-val="2" aria-pressed="false">2</button>
+                  <button type="button" class="seg-btn num" data-val="3" aria-pressed="false">3</button>
+                </div>
+              </div>
+            </div>
+          </section>
 
-          <div class="drawer-toggles">
-            <label class="toggle-item">
-              <input type="checkbox" id="chkExcludeFull" checked>
-              <span>Ẩn lớp đã hết chỗ</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkAssumePassed" checked>
-              <span>Giả định đậu các môn đang học kỳ này</span>
-            </label>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkStrictRules" checked>
-              <span>Áp dụng chặt quy chế mở môn &amp; thứ tự học trước</span>
-            </label>
-          </div>
+          <!-- Group 2: Lịch học & di chuyển -->
+          <section class="drawer-group" aria-labelledby="drawerGrp2Title">
+            <div class="drawer-group-head">
+              <h3 class="drawer-group-title" id="drawerGrp2Title">Lịch học &amp; di chuyển</h3>
+            </div>
+
+            <div class="drawer-toggles">
+              <label class="ui-switch-card">
+                <span class="ui-switch-copy">
+                  <span class="ui-switch-title">Giữ nguyên các lớp Đợt 1</span>
+                  <span class="ui-switch-desc">Khóa cứng nhóm lớp đã đăng ký Đợt 1, chỉ ghép thêm môn mới.</span>
+                </span>
+                <input type="checkbox" class="ui-switch-input" id="chkKeepD1">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+              </label>
+
+              <label class="ui-switch-card">
+                <span class="ui-switch-copy">
+                  <span class="ui-switch-title">Không chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
+                  <span class="ui-switch-desc">Tránh di chuyển giữa Lý Thường Kiệt và Dĩ An trong cùng 1 ngày.</span>
+                </span>
+                <input type="checkbox" class="ui-switch-input" id="chkForbidSwitch">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+              </label>
+
+              <label class="ui-switch-card">
+                <span class="ui-switch-copy">
+                  <span class="ui-switch-title">Ẩn các môn Đồ án</span>
+                  <span class="ui-switch-desc">Tạm bỏ các môn Đồ án tổng hợp / chuyên ngành khỏi danh sách gợi ý.</span>
+                </span>
+                <input type="checkbox" class="ui-switch-input" id="chkExcludeProjects" checked>
+                <span class="ui-switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <div class="drawer-steppers">
+              <div class="stepper-row" id="stepperMaxD1Edits">
+                <div class="stepper-copy">
+                  <label class="stepper-title" for="inpMaxD1Edits">Số lớp Đợt 1 được đổi tối đa</label>
+                  <span class="stepper-hint" id="hintMaxD1Edits">Tối đa số môn Đợt 1 được đổi nhóm để tránh trùng lịch.</span>
+                </div>
+                <div class="ui-stepper" data-stepper-for="inpMaxD1Edits">
+                  <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số lớp Đợt 1 được đổi">−</button>
+                  <input type="number" id="inpMaxD1Edits" class="stepper-input mono" min="0" max="6" value="2">
+                  <button type="button" class="stepper-btn" data-step="1" aria-label="Tăng số lớp Đợt 1 được đổi">+</button>
+                </div>
+              </div>
+
+              <div class="stepper-row" id="stepperMinGap">
+                <div class="stepper-copy">
+                  <label class="stepper-title" for="inpMinGap">Tiết nghỉ khi chuyển cơ sở</label>
+                  <span class="stepper-hint" id="hintMinGap">Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.</span>
+                </div>
+                <div class="ui-stepper" data-stepper-for="inpMinGap">
+                  <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số tiết nghỉ chuyển cơ sở">−</button>
+                  <input type="number" id="inpMinGap" class="stepper-input mono" min="0" max="8" value="2">
+                  <button type="button" class="stepper-btn" data-step="1" aria-label="Tăng số tiết nghỉ chuyển cơ sở">+</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Group 3: Quy chế học vụ (Nâng cao — Progressive Disclosure) -->
+          <details class="drawer-advanced-group" id="drawerAdvancedDetails">
+            <summary class="drawer-advanced-summary">
+              <span class="drawer-adv-title-wrap">
+                <span class="drawer-adv-title">Quy chế học vụ</span>
+                <span class="drawer-adv-sub">Mở lớp, điều kiện tiên quyết &amp; tín chỉ tích lũy</span>
+              </span>
+              <span class="drawer-adv-right">
+                <span class="pill pill-emerald" id="drawerAdvSummaryPill">Chuẩn Bách Khoa</span>
+                <svg class="drawer-adv-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </span>
+            </summary>
+            <div class="drawer-advanced-body">
+              <label class="ui-switch-card">
+                <span class="ui-switch-copy">
+                  <span class="ui-switch-title">Chỉ lấy lớp còn chỗ</span>
+                  <span class="ui-switch-desc">Tự động loại bỏ các nhóm lớp đã đủ sĩ số trên MyBK.</span>
+                </span>
+                <input type="checkbox" class="ui-switch-input" id="chkExcludeFull" checked>
+                <span class="ui-switch-track" aria-hidden="true"></span>
+              </label>
+
+              <label class="ui-switch-card">
+                <span class="ui-switch-copy">
+                  <span class="ui-switch-title">Tính đậu môn đang học kỳ này</span>
+                  <span class="ui-switch-desc">Cộng trước tín chỉ kỳ hiện tại để mở môn 3xxx và môn tiên quyết.</span>
+                </span>
+                <input type="checkbox" class="ui-switch-input" id="chkAssumePassed" checked>
+                <span class="ui-switch-track" aria-hidden="true"></span>
+              </label>
+
+              <label class="ui-switch-card">
+                <span class="ui-switch-copy">
+                  <span class="ui-switch-title">Áp dụng chuẩn quy chế Bách Khoa</span>
+                  <span class="ui-switch-desc">Kiểm tra cổng tín chỉ tích lũy, thứ tự môn chính trị và học trước.</span>
+                </span>
+                <input type="checkbox" class="ui-switch-input" id="chkStrictRules" checked>
+                <span class="ui-switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </details>
         </form>
 
         <div class="drawer-foot">
-          <button type="button" class="btn btn-ghost" id="btnResetFilters">Mặc định</button>
-          <button type="button" class="btn btn-primary" id="btnDoneSettings">Xong</button>
+          <button type="button" class="btn btn-danger-ghost" id="btnResetFilters">Đặt lại mặc định</button>
+          <button type="button" class="btn btn-primary drawer-done-btn" id="btnDoneSettings">Xem lịch</button>
         </div>
       </div>
     </div>
@@ -935,9 +1044,10 @@
                 <button type="button" class="pass-toggle" id="btnTogglePass" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
               </div>
             </div>
-            <label class="toggle-item">
-              <input type="checkbox" id="chkHeadless">
-              <span>Chạy ẩn cửa sổ Edge khi quét</span>
+            <label class="ui-switch-inline toggle-item">
+              <input type="checkbox" class="ui-switch-input" id="chkHeadless">
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Chạy ẩn cửa sổ Edge khi quét</span>
             </label>
           </div>
 
