@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#ecf2f9">
+  <meta name="theme-color" content="#dce4f0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="csrf-token" content="__CSRF_TOKEN__">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B4EA2'/%3E%3Cpath d='M9 17l5 5 9-10' stroke='%23ffffff' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <title>Lịch Bách Khoa — Xếp lịch ĐKMH gọn nhẹ</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
+  <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -17,15 +17,14 @@
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="17" rx="4"></rect>
-              <line x1="8" y1="2" x2="8" y2="6"></line>
-              <line x1="16" y1="2" x2="16" y2="6"></line>
-              <line x1="3" y1="10" x2="21" y2="10"></line>
-              <path d="M9 15.5l2.2 2.2 4-4"></path>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="30" height="30" fill="none" aria-hidden="true">
+              <rect x="6" y="6" width="8" height="8" rx="2" fill="#FFFFFF"></rect>
+              <rect x="6" y="16" width="8" height="10" rx="2" fill="#FFFFFF"></rect>
+              <rect x="16" y="18" width="10" height="8" rx="2" fill="#FFFFFF"></rect>
+              <path d="M17.5 14.5L24.5 7.5M18.5 7.5H24.5V13.5" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
             </svg>
           </span>
-          <span class="brand-name">Lịch Bách Khoa</span>
+          <span class="brand-name">BK Plan</span>
         </div>
         <span class="term-pill num" id="headerTermPill" hidden>HK262</span>
         <button type="button" class="dot-window-pill num" id="headerDotWindow" hidden title="Xem lịch mở đăng ký &amp; Trợ lý ĐKMH"></button>
@@ -35,16 +34,23 @@
       <nav class="workspace-mode-switch" id="workspaceModeSwitch" role="tablist" aria-label="Chế độ làm việc">
         <button type="button" class="workspace-mode-btn is-active" id="btnModePlanner" data-app-mode-btn="planner" role="tab" aria-selected="true">Xếp lịch</button>
         <button type="button" class="workspace-mode-btn view-btn" id="btnTabGpa" data-view="gpa" data-app-mode-btn="gpa" role="tab" aria-selected="false">Tính GPA</button>
+        <button type="button" class="workspace-mode-btn view-btn" id="btnTabBkalendar" data-view="bkalendar" data-app-mode-btn="bkalendar" role="tab" aria-selected="false">BKalendar</button>
       </nav>
 
       <div class="topbar-actions">
-        <span class="ro-badge" id="roBadge" title="Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH">
+        <span class="ro-badge" id="roBadge" title="Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH" aria-label="Khóa 100% chế độ chỉ đọc">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
             <path d="M9 12l2 2 4-4"></path>
           </svg>
           <span>Chỉ đọc</span>
         </span>
+
+        <!-- Light Calm / Soft Dark Liquid Glass Toggle -->
+        <button type="button" class="icon-btn theme-toggle-btn" id="btnThemeToggle" aria-label="Chuyển giao diện Sáng / Tối" aria-pressed="false" title="Chuyển Sáng dịu / Tối Liquid Glass">
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
 
         <!-- Student Profile Pill (opens popover) -->
         <div class="popover-anchor" id="profileAnchor" hidden>
@@ -57,44 +63,46 @@
           </button>
 
           <div class="popover-card profile-popover" id="profilePopover" hidden role="dialog" aria-labelledby="profilePopTitle">
-            <div class="pop-head">
-              <div>
+            <div class="pop-head profile-pop-head">
+              <div class="profile-pop-ident">
                 <h3 id="profilePopTitle">Hồ sơ học vụ</h3>
-                <span class="muted" id="popProgramMeta">--</span>
+                <p class="muted profile-pop-sub" id="popProgramMeta">--</p>
               </div>
               <button type="button" class="icon-btn" id="btnCloseProfile" aria-label="Đóng hồ sơ">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               </button>
             </div>
-            <div class="profile-stats">
-              <div class="stat-box">
-                <span class="stat-label">Đã tích lũy</span>
-                <span class="stat-value num" id="metricEarned">--</span>
+
+            <div class="profile-kpi-strip" aria-label="Tóm tắt tiến độ học tập">
+              <div class="profile-kpi">
+                <span class="profile-kpi-label">GPA</span>
+                <strong class="profile-kpi-val num" id="metricGpa">--</strong>
               </div>
-              <div class="stat-box">
-                <span class="stat-label">Đang học</span>
-                <span class="stat-value num" id="metricActive">--</span>
+              <div class="profile-kpi">
+                <span class="profile-kpi-label">TCTL dự kiến</span>
+                <strong class="profile-kpi-val num" id="metricProjected">--</strong>
+                <span class="profile-kpi-sub num" id="metricCreditSplit"></span>
               </div>
-              <div class="stat-box is-blue">
-                <span class="stat-label">TCTL dự kiến</span>
-                <span class="stat-value num" id="metricProjected">--</span>
-              </div>
-              <div class="stat-box">
-                <span class="stat-label">Đã ĐK Đợt 1</span>
-                <span class="stat-value num" id="metricD1">--</span>
+              <div class="profile-kpi">
+                <span class="profile-kpi-label">Học phần</span>
+                <strong class="profile-kpi-val" id="metricUnlockLevel">--</strong>
               </div>
             </div>
-            <div class="pop-gates" id="standingGates"></div>
-            <div class="pop-audit muted" id="popAuditLine"></div>
-            <div class="pop-d1" id="popD1Wrap" hidden>
-              <div class="pop-subhead">Môn Đợt 1 hiện tại</div>
+
+            <details class="pop-d1-details" id="popD1Wrap" hidden>
+              <summary class="pop-d1-summary">
+                <span>Đợt 1 hiện tại</span>
+                <span class="pop-d1-meta num" id="metricD1">0 môn · 0 TC</span>
+              </summary>
               <ul class="d1-list" id="d1CourseList"></ul>
-            </div>
-            <div class="pop-gpa-row">
-              <button type="button" class="btn btn-secondary btn-sm pop-gpa-btn" id="btnOpenGpaFromProfile">Mở Tính GPA</button>
-            </div>
-            <div class="pop-foot" id="cloudSessionFoot" hidden>
-              <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
+            </details>
+
+            <div class="profile-pop-actions">
+              <button type="button" class="btn btn-secondary btn-sm profile-catalog-btn" id="btnOpenCatalogPop">Đổi ngành mẫu (68 ngành)</button>
+              <div class="pop-foot" id="cloudSessionFoot" hidden>
+                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnLogoutMybk" hidden>Đăng xuất phiên MyBK</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
+              </div>
             </div>
           </div>
         </div>
@@ -138,6 +146,15 @@
           <p class="landing-lead">
             Quét CTĐT, điểm tích lũy và lớp còn chỗ từ MyBK để gợi ý phương án học ít trùng, giữ chỗ Đợt 1 và tính GPA.
           </p>
+          <div class="landing-actions">
+            <button type="button" class="btn btn-secondary" id="btnOpenCatalogLanding">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+              </svg>
+              <span>Thử 68 ngành Bách Khoa</span>
+            </button>
+          </div>
         </header>
 
         <section class="landing-auth-card" id="landingLoginCard" aria-labelledby="landingCardTitle">
@@ -224,8 +241,8 @@
           </div>
 
           <div class="spec-row">
-            <div class="spec-title">Chấm điểm minh bạch theo 8 tiêu chí</div>
-            <div class="spec-desc">Rõ độ nặng 1–5, tuần bắt đầu và cảnh báo chuyển CS1–CS2 trong ngày.</div>
+            <div class="spec-title">Chấm điểm minh bạch theo 10 tiêu chí</div>
+            <div class="spec-desc">Rõ độ nặng 1–5 (6 tiêu chí), tuần bắt đầu, tiến độ CTĐT và cảnh báo chuyển CS1–CS2.</div>
           </div>
 
           <div class="spec-row">
@@ -244,119 +261,142 @@
       </div>
     </main>
 
-    <!-- Main Calendar-First Workspace -->
+    <!-- Main Calendar-First Workspace (2-Tier Architecture: Sidebar Filter Deck + Hero Stage) -->
     <div class="workspace-wrap" id="workbenchView" hidden>
-      <!-- Single Calm Filter Strip (5 controls on desktop, collapsible 1-row bar on phone) -->
-      <section class="filter-bar" id="filterBar" aria-label="Bộ lọc nhanh">
-        <div class="mobile-filter-strip">
-          <button type="button" class="mobile-filter-toggle" id="btnMobileFilterToggle" aria-expanded="false">
-            <span class="mobile-filter-summary" id="mobileFilterSummary">Data &amp; AI · 14–18 TC</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-              <polyline points="6 9 12 15 18 9"></polyline>
-            </svg>
-          </button>
-          <div class="mobile-filter-actions">
-            <button type="button" class="rubric-btn" id="btnMobileRubric" aria-label="Xem rubric độ nặng">?</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btnMobileSettings" aria-label="Mở lọc thêm">
-              <span>Lọc thêm</span>
-              <span class="filter-count-badge num" id="mobSettingsActiveCount" hidden>0</span>
-            </button>
-          </div>
-        </div>
-        <div class="quick-presets" id="quickPresets" role="group" aria-label="Chế độ gợi ý nhanh">
-          <button type="button" class="preset-chip" data-preset="light" aria-pressed="false">Nhẹ nhàng</button>
-          <button type="button" class="preset-chip is-active" data-preset="balanced" aria-pressed="true">Cân bằng</button>
-          <button type="button" class="preset-chip" data-preset="gpa" aria-pressed="false">Kéo GPA</button>
-        </div>
-        <span class="bar-divider filter-divider" aria-hidden="true"></span>
-        <div class="filter-controls">
-          <div class="filter-field">
-            <span class="filter-label">Hướng</span>
-            <select id="selFocus" aria-label="Định hướng ưu tiên">
-              <option value="all">Tất cả môn</option>
-              <option value="no_specialty">Chưa khóa chuyên ngành</option>
-              <option value="data">Data &amp; AI</option>
-              <option value="ai">Trí tuệ nhân tạo</option>
-              <option value="se">Công nghệ Phần mềm</option>
-              <option value="security">An ninh mạng</option>
-              <option value="cs">KHMT tổng hợp</option>
-            </select>
+      <!-- Main Split Canvas -->
+      <div class="main-split">
+        <!-- Compact 2-Row Sidebar Filter Card (grid-area: filter; collapsible popover on desktop, inline on <= 980px) -->
+        <section class="filter-bar" id="filterBar" aria-label="Bộ lọc nhanh">
+          <div class="quick-presets" id="quickPresets" role="group" aria-label="Chế độ gợi ý nhanh">
+            <button type="button" class="preset-chip" data-preset="light" aria-pressed="false">Nhẹ nhàng</button>
+            <button type="button" class="preset-chip is-active" data-preset="balanced" aria-pressed="true">Cân bằng</button>
+            <button type="button" class="preset-chip" data-preset="gpa" aria-pressed="false">Kéo GPA</button>
           </div>
 
-          <div class="filter-field">
-            <span class="filter-label">Tín chỉ</span>
-            <div class="tc-group" aria-label="Khung tín chỉ">
-              <input type="number" id="inpMinTc" min="0" max="25" value="14" class="mono" aria-label="Tín chỉ tối thiểu">
-              <span class="tc-sep">–</span>
-              <input type="number" id="inpMaxTc" min="1" max="25" value="18" class="mono" aria-label="Tín chỉ tối đa">
-              <span class="tc-unit">TC</span>
+          <div class="filter-summary-row">
+            <button type="button" class="filter-summary-toggle" id="btnMobileFilterToggle" aria-expanded="false" aria-controls="filterControlsPanel" title="Chỉnh hướng học, tín chỉ, độ nặng và hệ lớp">
+              <span class="filter-summary-text num" id="mobileFilterSummary">Data &amp; AI · 14–18 TC</span>
+              <svg class="filter-summary-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+
+            <div class="filter-summary-actions">
+              <button type="button" class="rubric-btn mobile-only-rubric" id="btnMobileRubric" aria-label="Xem rubric độ nặng" title="Cách chấm độ nặng &amp; xếp lịch">?</button>
+              <button type="button" class="btn btn-secondary btn-sm filter-suggest-btn" id="btnSmartSuggest" hidden aria-expanded="false" aria-haspopup="dialog" aria-label="Đề xuất bộ lọc theo hồ sơ học tập" title="Đề xuất bộ lọc thông minh theo tiến độ học tập">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+                  <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path>
+                </svg>
+                <span class="suggest-dot" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm filter-more-btn" id="btnOpenSettings" aria-label="Mở lọc thêm">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                  <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                  <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                  <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
+                  <line x1="17" y1="16" x2="23" y2="16"></line>
+                </svg>
+                <span>Lọc</span>
+                <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
+              </button>
             </div>
           </div>
 
-          <div class="filter-field">
-            <span class="filter-label">Độ nặng</span>
-            <div class="workload-wrap popover-anchor" id="rubricAnchor">
-              <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
-                <option value="2">Nhẹ (≤ 2)</option>
-                <option value="3" selected>Vừa sức (≤ 3)</option>
-                <option value="4">Khá nặng (≤ 4)</option>
-                <option value="5">Mọi mức</option>
-              </select>
-              <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
+          <!-- Collapsible Quick Filters Panel (floating glass popover on desktop > 980px; inline expandable grid on <= 980px) -->
+          <div class="filter-controls" id="filterControlsPanel" role="region" aria-label="Tùy chỉnh bộ lọc nhanh">
+            <div class="filter-controls-head">
+              <span class="filter-controls-title">Tùy chỉnh nhanh</span>
+              <button type="button" class="icon-btn" id="btnCloseFilterPanel" aria-label="Thu gọn bộ lọc nhanh">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="filter-controls-grid">
+              <div class="filter-field is-full">
+                <span class="filter-label">Hướng</span>
+                <select id="selFocus" aria-label="Định hướng ưu tiên">
+                  <option value="all">Tất cả môn</option>
+                  <option value="no_specialty">Chưa khóa chuyên ngành</option>
+                  <option value="data">Data &amp; AI</option>
+                  <option value="ai">Trí tuệ nhân tạo</option>
+                  <option value="se">Công nghệ Phần mềm</option>
+                  <option value="security">An ninh mạng</option>
+                  <option value="cs">KHMT tổng hợp</option>
+                </select>
+              </div>
 
-              <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
-                <div class="pop-head">
-                  <div>
-                    <h3 id="rubricPopTitle">Hệ thống Rubric đánh giá</h3>
-                    <span class="muted">Minh bạch 5 tiêu chí độ nặng &amp; 8 tiêu chí xếp lịch (100đ)</span>
-                  </div>
-                  <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                  </button>
+              <div class="filter-field">
+                <span class="filter-label">Tín chỉ</span>
+                <div class="tc-group" aria-label="Khung tín chỉ">
+                  <input type="number" id="inpMinTc" min="0" max="25" value="14" class="mono" aria-label="Tín chỉ tối thiểu">
+                  <span class="tc-sep">–</span>
+                  <input type="number" id="inpMaxTc" min="1" max="25" value="18" class="mono" aria-label="Tín chỉ tối đa">
+                  <span class="tc-unit">TC</span>
                 </div>
-                <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
-                  <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true">Độ nặng môn (1–5)</button>
-                  <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false">Xếp lịch (8 tiêu chí)</button>
+              </div>
+
+              <div class="filter-field">
+                <span class="filter-label">Độ nặng</span>
+                <div class="workload-wrap" id="rubricAnchor">
+                  <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
+                    <option value="2">Nhẹ (≤ 2)</option>
+                    <option value="3" selected>Vừa sức (≤ 3)</option>
+                    <option value="4">Khá nặng (≤ 4)</option>
+                    <option value="5">Mọi mức</option>
+                  </select>
+                  <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
                 </div>
-                <div id="rubricWorkloadPane">
-                  <div class="rubric-list" id="rubricCriteriaList"></div>
-                  <div class="rubric-scale" id="rubricScaleList"></div>
-                </div>
-                <div id="rubricRankingPane" hidden>
-                  <div class="rubric-list" id="rubricRankingList"></div>
-                </div>
+              </div>
+
+              <div class="filter-field is-full">
+                <span class="filter-label">Hệ lớp</span>
+                <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
+                  <option value="A">Lớp A · ĐHNB</option>
+                </select>
               </div>
             </div>
           </div>
 
-          <div class="filter-field">
-            <span class="filter-label">Hệ lớp</span>
-            <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
-              <option value="A">Lớp A · ĐHNB</option>
-            </select>
+          <!-- Rubric Popover (direct child of #filterBar so it works cleanly whether quick-filter panel is open or closed, on desktop & mobile) -->
+          <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
+            <div class="pop-head">
+              <div>
+                <h3 id="rubricPopTitle">Hệ thống Rubric &amp; Tiến độ CTĐT</h3>
+                <span class="muted">Minh bạch 6 tiêu chí độ nặng, 10 tiêu chí xếp lịch (100đ) &amp; tiến độ khối kiến thức</span>
+              </div>
+              <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
+              <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true" aria-controls="rubricWorkloadPane">Độ nặng (6 tiêu chí)</button>
+              <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false" aria-controls="rubricRankingPane">Xếp lịch (10 tiêu chí)</button>
+              <button type="button" class="rubric-tab" data-rubric-tab="health" role="tab" aria-selected="false" aria-controls="rubricHealthPane">Tiến độ CTĐT</button>
+            </div>
+            <div id="rubricWorkloadPane" role="tabpanel">
+              <div class="rubric-list" id="rubricCriteriaList"></div>
+              <div class="rubric-scale" id="rubricScaleList"></div>
+            </div>
+            <div id="rubricRankingPane" role="tabpanel" hidden>
+              <div class="rubric-list" id="rubricRankingList"></div>
+            </div>
+            <div id="rubricHealthPane" role="tabpanel" hidden>
+              <div class="rubric-health-body" id="rubricHealthContent"></div>
+            </div>
           </div>
-        </div>
 
-        <button type="button" class="btn btn-secondary btn-sm" id="btnOpenSettings">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
-            <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
-            <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
-            <line x1="17" y1="16" x2="23" y2="16"></line>
-          </svg>
-          <span>Lọc thêm</span>
-          <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
-        </button>
-      </section>
+          <!-- On-Demand Smart Profile Recommendation Popover -->
+          <div class="popover-card smart-profile-popover" id="smartProfilePopover" hidden role="dialog" aria-label="Đề xuất bộ lọc theo hồ sơ">
+            <div class="smart-profile-strip" id="smartProfileStrip"></div>
+          </div>
+        </section>
 
-      <!-- Main Split Canvas -->
-      <div class="main-split">
         <!-- Left Panel -->
-        <aside class="left-rail" aria-label="Lịch gợi ý và chọn môn">
+        <aside class="left-rail" aria-label="Phương án và chọn môn">
           <div class="rail-mode-tabs" role="tablist">
             <button type="button" class="rail-tab is-active" id="railTabPlans" data-rail="plans" role="tab" aria-selected="true">
-              Gợi ý <span class="count-pill num" id="countClusters">0</span>
+              Phương án <span class="count-pill num" id="countClusters">0</span>
             </button>
             <button type="button" class="rail-tab" id="railTabCourses" data-rail="courses" role="tab" aria-selected="false">
               Chọn môn <span class="count-pill num" id="countCandidates">0</span>
@@ -375,19 +415,26 @@
           <!-- Mode 1: Plans List -->
           <div class="rail-body" id="railPlansPane">
             <div class="rail-tools">
-              <div class="rank-mode-row">
-                <label for="selRankMode" class="rank-mode-label">Xếp theo</label>
-                <select id="selRankMode" aria-label="Tiêu chí xếp hạng phương án">
-                  <option value="balanced">Hợp lý nhất (8 tiêu chí · 100đ)</option>
-                  <option value="max_credits">Đua tiến độ (Đủ TC &amp; Mở khóa)</option>
-                  <option value="keep_d1">An toàn ĐKMH (Giữ Đ1 &amp; Thoáng chỗ)</option>
-                  <option value="light_load">Nhẹ nhàng &amp; Lịch gọn</option>
-                  <option value="gpa_boost">Kéo GPA tối đa (Cải thiện hiệu quả)</option>
-                  <option value="free_days">Gom ngày học (Dư ngày trống BTL)</option>
+              <div class="rail-search-sort">
+                <div class="rail-search-wrap">
+                  <svg class="rail-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <input type="search" id="inpClusterSearch" placeholder="Tìm môn..." aria-label="Tìm trong danh sách phương án">
+                </div>
+                <select id="selRankMode" aria-label="Cách xếp hạng phương án" title="Cách xếp hạng phương án">
+                  <option value="balanced">Hợp lý nhất</option>
+                  <option value="on_track">Đúng tiến độ</option>
+                  <option value="max_credits">Ưu tiên đủ TC</option>
+                  <option value="keep_d1">Giữ Đợt 1</option>
+                  <option value="light_load">Nhẹ &amp; gọn lịch</option>
+                  <option value="gpa_boost">Tối ưu kéo GPA</option>
+                  <option value="free_days">Gom ngày trống</option>
+                  <option value="exam_safe">An toàn thi cử</option>
                 </select>
               </div>
               <div class="credit-pills" id="creditFilterChips"></div>
-              <input type="search" id="inpClusterSearch" placeholder="Tìm tên môn..." aria-label="Tìm trong danh sách lịch">
             </div>
             <div class="rail-scroll" id="clusterList"></div>
           </div>
@@ -395,14 +442,20 @@
           <!-- Mode 2: Interactive Course Picker -->
           <div class="rail-body" id="railCoursesPane" hidden>
             <div class="rail-tools">
+              <div class="rail-search-wrap">
+                <svg class="rail-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="search" id="inpCandidateSearch" placeholder="Tìm mã hoặc tên môn..." aria-label="Tìm môn để ghim hoặc bỏ">
+              </div>
               <div class="credit-pills" id="candidateRoleChips">
                 <button type="button" class="credit-chip is-active" data-cand-role="all">Tất cả</button>
-                <button type="button" class="credit-chip" data-cand-role="tier1">Tầng 1 · Bắt buộc</button>
-                <button type="button" class="credit-chip" data-cand-role="elective">Tầng 2 · Tự chọn</button>
-                <button type="button" class="credit-chip" data-cand-role="retake">Tầng 2 · Cải thiện</button>
+                <button type="button" class="credit-chip" data-cand-role="tier1">Bắt buộc</button>
+                <button type="button" class="credit-chip" data-cand-role="elective">Tự chọn</button>
+                <button type="button" class="credit-chip" data-cand-role="retake">Cải thiện</button>
                 <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
               </div>
-              <input type="search" id="inpCandidateSearch" placeholder="Tìm môn..." aria-label="Tìm môn để ghim hoặc bỏ">
             </div>
             <div class="rail-scroll" id="courseCardsList"></div>
           </div>
@@ -417,7 +470,7 @@
                 <span class="num" id="planRankLabel">#1 / 0</span>
                 <button type="button" class="step-arrow" id="btnNextPlan" aria-label="Phương án tiếp" title="Phương án tiếp theo (→)">›</button>
               </div>
-              <span class="pill pill-blue num" id="stageTcBadge">0 TC</span>
+              <span class="stage-tc-metric num" id="stageTcBadge">0 TC</span>
 
               <!-- Plan Ranking Rubric Score Pill + Breakdown Popover -->
               <div class="popover-anchor" id="scoreAnchor" hidden>
@@ -428,7 +481,7 @@
                   <div class="pop-head">
                     <div>
                       <h3 id="scorePopTitle">Rubric xếp hạng phương án</h3>
-                      <span class="muted" id="scorePopSub">Thang 100 điểm theo 8 tiêu chí thực tế</span>
+                      <span class="muted" id="scorePopSub">Thang 100 điểm · 10 tiêu chí thực tế</span>
                     </div>
                     <button type="button" class="icon-btn" id="btnCloseScore" aria-label="Đóng bảng điểm rubric">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -470,7 +523,61 @@
                 </button>
                 <button type="button" class="view-btn" data-view="excluded" role="tab" aria-selected="false">Môn bị loại</button>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv" disabled>Tải Excel</button>
+              <div class="popover-anchor export-menu-anchor" id="exportMenuAnchor">
+                <button type="button" class="btn btn-secondary btn-sm stage-export-btn export-menu-trigger" id="btnExportMenu" aria-expanded="false" aria-haspopup="dialog" title="Xuất .ics hoặc thêm vào Google Calendar (BKalendar)">
+                  <span>Xuất lịch</span>
+                  <svg class="export-menu-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
+                </button>
+                <div class="popover-card export-menu-popover" id="exportMenuPopover" hidden role="dialog" aria-label="Chọn kiểu xuất lịch">
+                  <div class="export-menu-head" id="exportMenuPlanLabel">Phương án đang chọn</div>
+                  <div class="export-menu-list">
+                    <button type="button" class="export-menu-item" id="btnQuickExportIcs">
+                      <span class="export-menu-icon is-blue" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                          <polyline points="7 10 12 15 17 10"></polyline>
+                          <line x1="12" y1="15" x2="12" y2="3"></line>
+                        </svg>
+                      </span>
+                      <span class="export-menu-copy">
+                        <strong class="export-menu-title">Tải file .ics</strong>
+                        <span class="export-menu-sub">Chuẩn BKalendar · lọc tuần nghỉ lễ</span>
+                      </span>
+                    </button>
+                    <button type="button" class="export-menu-item" id="btnQuickExportGcal">
+                      <span class="export-menu-icon is-emerald" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                          <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+                          <line x1="16" y1="2" x2="16" y2="6"></line>
+                          <line x1="8" y1="2" x2="8" y2="6"></line>
+                          <line x1="3" y1="10" x2="21" y2="10"></line>
+                        </svg>
+                      </span>
+                      <span class="export-menu-copy">
+                        <strong class="export-menu-title">Thêm vào Google Calendar</strong>
+                        <span class="export-menu-sub">Đẩy trực tiếp vào lịch Google</span>
+                      </span>
+                    </button>
+                    <a class="export-menu-item" id="btnQuickExportDkmhGcal" href="https://calendar.google.com/calendar/render?action=TEMPLATE" target="_blank" rel="noopener noreferrer" hidden>
+                      <span class="export-menu-icon is-amber" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                        </svg>
+                      </span>
+                      <span class="export-menu-copy">
+                        <strong class="export-menu-title">Đặt nhắc ngày mở ĐKMH ↗</strong>
+                        <span class="export-menu-sub num" id="exportMenuDkmhSub">Mở Google Calendar</span>
+                      </span>
+                    </a>
+                  </div>
+                  <div class="export-menu-foot">
+                    <button type="button" class="export-menu-foot-btn" id="btnOpenCalendarModal">TKB MyBK &amp; tùy chỉnh ở BKalendar →</button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -498,6 +605,10 @@
                 <div class="table-wrap">
                   <table class="timetable-grid" id="timetableGrid"></table>
                 </div>
+                <div class="calendar-foot-bar" id="planDock" hidden aria-label="Tóm tắt phương án">
+                  <div class="plan-vitals num" id="planVitals"></div>
+                  <button type="button" class="btn btn-ghost btn-xs plan-dock-cta" id="btnDockOpenSteps" hidden>Trợ lý ĐKMH →</button>
+                </div>
               </div>
             </section>
 
@@ -515,12 +626,15 @@
                   <div class="steps-action-bar">
                     <div class="steps-actions-primary">
                       <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary" id="btnOpenMybkDkmh">Mở trang ĐKMH ↗</a>
-                      <button type="button" class="btn btn-secondary btn-glass-accent is-accent" id="btnQuickSeatCheck">Kiểm tra nhanh sĩ số</button>
+                      <button type="button" class="btn btn-secondary btn-glass-accent is-accent" id="btnQuickSeatCheck">
+                        <span class="session-live-dot" id="quickSeatLiveDot" hidden aria-hidden="true"></span>
+                        <span id="quickSeatLabel">Kiểm tra nhanh sĩ số</span>
+                      </button>
                     </div>
                     <div class="steps-actions-secondary">
                       <button type="button" class="btn btn-secondary btn-sm" id="btnCopyAllCodes">Copy mã</button>
                       <button type="button" class="btn btn-secondary btn-sm" id="btnExportPlanCsv2">Tải Excel</button>
-                      <button type="button" class="btn btn-ghost btn-sm" id="btnExportAllCsv" disabled>CSV tất cả</button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnExportAllCsv" disabled>CSV tất cả</button>
                       <button type="button" class="btn btn-danger-ghost btn-sm" id="btnResetChecks" hidden>Đặt lại</button>
                     </div>
                   </div>
@@ -611,15 +725,14 @@
                       <span class="pill pill-emerald" id="gpaRankUpPill" hidden></span>
                     </div>
                     <div class="gpa-kpi-sub num" id="gpaProj10">Hệ 10: --</div>
-                    <div class="gpa-kpi-meta num" id="gpaProjCredits">Tổng -- TC tính GPA</div>
-                    <div class="gpa-kpi-note" id="gpaProjBreakdown">Kết hợp môn đang học và cải thiện đã chọn</div>
+                    <div class="gpa-kpi-meta num" id="gpaProjCredits">Tổng -- TC</div>
+                    <div class="gpa-kpi-note" id="gpaProjBreakdown" hidden></div>
                   </article>
 
                   <!-- Col 3: Target Cumulative GPA Reverse-Solver -->
                   <article class="gpa-ledger-col is-target" id="gpaTargetCard">
                     <div class="gpa-kpi-head">
                       <label class="gpa-kpi-label" for="inpGpaTargetCum">Mục tiêu tích lũy</label>
-                      <span class="gpa-target-unit">Thang 4.0</span>
                     </div>
                     <div class="gpa-target-input-row">
                       <input type="number" id="inpGpaTargetCum" class="mono gpa-target-input" min="0" max="4" step="0.05" value="3.20" aria-label="Mục tiêu GPA tích lũy thang 4.0">
@@ -660,7 +773,7 @@
                         <span class="gpa-track-dot-tag num" id="gpaTrackProjTag">0.00</span>
                       </div>
                       <button type="button" class="gpa-track-target-pin" id="gpaTrackTargetPin" style="left: 80%" title="Nhấn để chuyển nhanh mốc mục tiêu (3.00 / 3.20 / 3.60)">
-                        <span class="gpa-track-target-cap num" id="gpaTrackTargetCap">Mục tiêu 3.20</span>
+                        <span class="gpa-track-target-cap num" id="gpaTrackTargetCap">3.20</span>
                       </button>
                     </div>
                     <div class="gpa-track-axis num">
@@ -680,17 +793,21 @@
                 <section class="gpa-pane gpa-active-panel gpa-section" id="gpaActiveSection" aria-labelledby="gpaActiveHeading">
                   <div class="gpa-pane-head">
                     <div>
-                      <h2 id="gpaActiveHeading">Điểm thành phần kỳ này</h2>
-                      <p class="muted" id="gpaActiveSubtitle">Tùy chỉnh tối đa 10 cột điểm cho mỗi môn.</p>
+                      <h2 id="gpaActiveHeading">Điểm kỳ này</h2>
+                      <p class="muted num" id="gpaActiveSubtitle">0 môn · 0 TC</p>
                     </div>
                     <div class="gpa-toolbar">
+                      <div class="seg-group gpa-mode-switch" id="gpaCalcModeSwitch" role="group" aria-label="Chế độ nhập điểm môn học">
+                        <button type="button" class="seg-btn is-active" data-gpa-calc-mode="components" aria-pressed="true">Thành phần</button>
+                        <button type="button" class="seg-btn" data-gpa-calc-mode="manual" aria-pressed="false">Nhập điểm tay</button>
+                      </div>
                       <div class="gpa-add-group">
                         <select id="selAddGpaCourse" class="gpa-add-select" aria-label="Chọn môn để thêm vào bảng tính GPA">
-                          <option value="">Chọn môn để thêm...</option>
+                          <option value="">Thêm môn...</option>
                         </select>
-                        <button type="button" class="btn btn-secondary btn-sm" id="btnAddSelectedGpaCourse">+ Thêm môn</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnAddSelectedGpaCourse">+ Thêm</button>
                       </div>
-                      <button type="button" class="btn btn-secondary btn-sm" id="btnAddCustomGpaCourse">+ Môn tùy chỉnh</button>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnAddCustomGpaCourse">+ Tùy chỉnh</button>
                       <button type="button" class="btn btn-danger-ghost btn-sm" id="btnResetGpaState">Đặt lại</button>
                     </div>
                   </div>
@@ -701,17 +818,16 @@
                 <aside class="gpa-pane gpa-retake-panel gpa-section" id="gpaRetakeSection" aria-labelledby="gpaRetakeHeading">
                   <div class="gpa-pane-head">
                     <div>
-                      <h2 id="gpaRetakeHeading">Chiến lược cải thiện</h2>
-                      <p class="muted">Chọn môn muốn học lại để cộng trực tiếp vào GPA dự kiến.</p>
+                      <h2 id="gpaRetakeHeading">Học cải thiện</h2>
                     </div>
                     <div class="gpa-retake-controls">
-                      <span class="pill pill-blue num" id="gpaRetakeSummaryPill">0 môn chọn · +0.00</span>
+                      <span class="pill pill-blue num" id="gpaRetakeSummaryPill" hidden>0 môn · +0.00</span>
                       <label class="ui-switch-inline gpa-inline-check">
                         <input type="checkbox" class="ui-switch-input" id="chkGpaShowB">
                         <span class="ui-switch-track" aria-hidden="true"></span>
-                        <span class="ui-switch-label">Hiện cả môn điểm B</span>
+                        <span class="ui-switch-label">Gồm điểm B</span>
                       </label>
-                      <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearGpaRetakes">Bỏ chọn hết</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearGpaRetakes" hidden>Bỏ chọn</button>
                     </div>
                   </div>
                   <div class="gpa-retake-list" id="gpaRetakeList"></div>
@@ -721,8 +837,8 @@
               <!-- Collapsible Official HCMUT Grading Scale -->
               <details class="gpa-scale-details">
                 <summary class="gpa-scale-summary">
-                  <span>Thang điểm quy đổi chính thức ĐH Bách Khoa TP.HCM (10 ↔ Chữ ↔ 4.0)</span>
-                  <span class="muted">Làm tròn nửa-lên 1 chữ số thập phân</span>
+                  <span>Thang điểm Bách Khoa (10 ↔ Chữ ↔ 4.0)</span>
+                  <span class="muted">Làm tròn 0.5 lên</span>
                 </summary>
                 <div class="gpa-scale-body">
                   <div class="table-wrap">
@@ -740,6 +856,172 @@
                   </div>
                 </div>
               </details>
+            </section>
+
+            <!-- View 5: Dedicated Full-Canvas BKalendar Studio -->
+            <section class="stage-view" id="viewBkalendar" hidden aria-label="BKalendar — Đồng bộ Thời khóa biểu và Google Calendar">
+              <header class="bkal-hero">
+                <div class="bkal-hero-title-row">
+                  <h2>BKalendar</h2>
+                  <span class="pill pill-blue" id="bkalHeroMeta">.ics · Google Calendar</span>
+                </div>
+                <a class="bkal-credit-card" id="bkalUpstreamLink" href="https://github.com/bkalendar/bkalendar.github.io" target="_blank" rel="noopener noreferrer" title="Kho mã nguồn gốc BKalendar (MIT)">
+                  <span class="bkal-credit-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
+                    </svg>
+                  </span>
+                  <span class="bkal-credit-repo mono">bkalendar/bkalendar.github.io ↗</span>
+                  <span class="bkal-credit-tag">MIT</span>
+                </a>
+              </header>
+
+              <div class="cal-source-tabs bkal-source-tabs" id="calSourceTabs" role="tablist" aria-label="Chọn nguồn lịch xuất">
+                <button type="button" class="cal-source-tab is-active" id="tabCalCurrentTkb" data-cal-source="current_tkb" role="tab" aria-selected="true">
+                  TKB MyBK
+                </button>
+                <button type="button" class="cal-source-tab" id="tabCalPlan" data-cal-source="plan" role="tab" aria-selected="false">
+                  Phương án
+                </button>
+                <button type="button" class="cal-source-tab" id="tabCalDkmh" data-cal-source="dkmh_window" role="tab" aria-selected="false">
+                  Nhắc ĐKMH
+                </button>
+              </div>
+
+              <div class="bkal-studio-grid">
+                <!-- Left Column: Minimalist Config & Export Actions -->
+                <section class="bkal-pane bkal-config-pane" aria-label="Cấu hình xuất lịch">
+                  <!-- Source 1: Current TKB + Optional Manual Paste -->
+                  <div class="cal-source-pane" id="calPaneCurrentTkb">
+                    <div class="cal-status-bar">
+                      <span class="cal-status-text num" id="calCurrentTkbStatus">Chưa quét TKB</span>
+                      <div class="cal-status-actions">
+                        <button type="button" class="btn btn-primary btn-xs" id="btnScanCurrentTkb">Quét TKB MyBK</button>
+                        <button type="button" class="text-btn bkal-paste-link" id="btnToggleCalPaste" aria-expanded="false">Dán tay</button>
+                      </div>
+                    </div>
+                    <div class="cal-paste-wrap" id="calPasteWrap" hidden>
+                      <textarea id="inpCalPaste" class="cal-paste-area mono" rows="3" placeholder="Dán bảng TKB MyBK (Ctrl+A → Ctrl+V)..." spellcheck="false" aria-label="Dán bảng TKB MyBK"></textarea>
+                      <div class="cal-paste-actions">
+                        <button type="button" class="btn btn-primary btn-xs" id="btnParseCalPaste">Phân tích</button>
+                        <button type="button" class="btn btn-secondary btn-xs" id="btnClearCalPaste">Xóa</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Source 2: Active Selected Plan -->
+                  <div class="cal-source-pane" id="calPanePlan" hidden>
+                    <div class="cal-status-bar">
+                      <span class="cal-status-text num" id="calPlanStatus">Chưa có phương án</span>
+                    </div>
+                  </div>
+
+                  <!-- Source 3: Self-Contained DKMH Reminder -->
+                  <div class="cal-source-pane" id="calPaneDkmh" hidden>
+                    <div class="cal-dkmh-card">
+                      <div class="cal-dkmh-head">
+                        <strong id="calDkmhTitle">HK262_D2</strong>
+                        <span class="pill pill-blue num">-1 ngày · -1h · -15p</span>
+                      </div>
+                      <span class="muted num" id="calDkmhRange" hidden></span>
+                      <div class="cal-dkmh-inputs">
+                        <div class="field-group">
+                          <label for="inpDkmhStart">Bắt đầu</label>
+                          <input type="text" id="inpDkmhStart" class="mono" placeholder="DD/MM/YYYY HH:MM" autocomplete="off">
+                        </div>
+                        <div class="field-group">
+                          <label for="inpDkmhEnd">Kết thúc</label>
+                          <input type="text" id="inpDkmhEnd" class="mono" placeholder="DD/MM/YYYY HH:MM" autocomplete="off">
+                        </div>
+                      </div>
+                      <div class="cal-dkmh-quick-actions">
+                        <a class="btn btn-primary btn-sm" id="btnCalDkmhGcal" href="https://calendar.google.com/calendar/render?action=TEMPLATE" target="_blank" rel="noopener noreferrer">
+                          Thêm Google Calendar ↗
+                        </a>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnCalDkmhIcs">Tải .ics</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Timetable-Only Controls (hidden on Nhắc ĐKMH tab) -->
+                  <div class="bkal-timetable-controls" id="bkalTimetableControls">
+                    <div class="cal-options-grid">
+                      <div class="field-group">
+                        <label for="inpCalName">Tên lịch</label>
+                        <input type="text" id="inpCalName" maxlength="120" placeholder="vd: TKB HK262">
+                      </div>
+                      <div class="field-group">
+                        <label for="inpCalSemester">Học kỳ</label>
+                        <input type="text" id="inpCalSemester" maxlength="32" class="mono" placeholder="vd: 252, 262">
+                      </div>
+                      <div class="field-group">
+                        <label for="selCalReminder">Nhắc trước</label>
+                        <select id="selCalReminder" aria-label="Thời gian nhắc trước buổi học">
+                          <option value="0">Không nhắc</option>
+                          <option value="10">10 phút</option>
+                          <option value="15" selected>15 phút</option>
+                          <option value="30">30 phút</option>
+                          <option value="60">60 phút</option>
+                        </select>
+                      </div>
+                      <div class="field-group">
+                        <span class="cal-field-label">Màu</span>
+                        <div class="seg-group cal-color-switch" id="calColorModeSwitch" role="group" aria-label="Chế độ màu lịch">
+                          <button type="button" class="seg-btn is-active" data-cal-color="rainbow" aria-pressed="true">Bảy sắc</button>
+                          <button type="button" class="seg-btn" data-cal-color="mono" aria-pressed="false">Tối giản</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="cal-include-row" id="calIncludeDkmhWrap">
+                      <label class="ui-switch-inline">
+                        <input type="checkbox" class="ui-switch-input" id="chkCalIncludeDkmh" checked>
+                        <span class="ui-switch-track" aria-hidden="true"></span>
+                        <span class="ui-switch-label">Kèm nhắc ĐKMH</span>
+                      </label>
+                    </div>
+
+                    <div class="bkal-action-bar">
+                      <button type="button" class="btn btn-primary" id="btnDownloadCalIcs">Tải .ics</button>
+                      <a class="btn btn-secondary" id="btnImportGcalLink" href="https://calendar.google.com/calendar/u/0/r/settings/export" target="_blank" rel="noopener noreferrer" title="Mở trang Nhập lịch Google Calendar để tải lên file .ics">
+                        Nhập Google ↗
+                      </a>
+                      <button type="button" class="btn btn-secondary btn-glass-accent" id="btnPushGcalApi">
+                        Đẩy Google API
+                      </button>
+                    </div>
+
+                    <details class="cal-gapi-details" id="calGapiConfigWrap">
+                      <summary class="cal-gapi-summary">
+                        <span>Google API (OAuth Client ID)</span>
+                      </summary>
+                      <div class="cal-gapi-body">
+                        <p class="muted">Lưu cục bộ trong trình duyệt để đẩy trực tiếp 1 chạm.</p>
+                        <div class="field-group">
+                          <input type="text" id="inpGcalClientId" class="mono" placeholder="xxxxxxxxxxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false" aria-label="Google OAuth Web Client ID">
+                        </div>
+                      </div>
+                    </details>
+                    <div class="cal-gapi-status" id="calGapiStatus" hidden role="status" aria-live="polite"></div>
+                  </div>
+                </section>
+
+                <!-- Right Column: Visual Weekly Timetable Grid + Event List -->
+                <aside class="bkal-pane bkal-preview-pane" aria-label="Xem trước thời khóa biểu">
+                  <div class="cal-preview-head bkal-preview-head">
+                    <div class="seg-group bkal-view-switch" id="bkalPreviewViewSwitch" role="tablist" aria-label="Kiểu xem trước">
+                      <button type="button" class="seg-btn is-active" data-bkal-view="grid" role="tab" aria-selected="true">Lưới tuần</button>
+                      <button type="button" class="seg-btn" data-bkal-view="list" role="tab" aria-selected="false">Danh sách</button>
+                    </div>
+                    <span class="cal-preview-summary num" id="calPreviewSummary"></span>
+                  </div>
+                  <div class="alert alert-danger" id="calPreviewError" hidden role="alert"></div>
+                  <div class="bkal-week-grid-wrap" id="bkalWeekGridWrap">
+                    <table class="bkal-week-grid" id="bkalWeekGrid"></table>
+                  </div>
+                  <div class="cal-preview-list" id="calPreviewList" hidden aria-live="polite"></div>
+                </aside>
+              </div>
             </section>
           </div>
         </main>
@@ -786,6 +1068,17 @@
             <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
           </svg>
           <span>GPA</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mobile-tab="bkalendar">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="17" rx="3"></rect>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+            <path d="M12 13v5"></path>
+            <polyline points="9.5 15.5 12 18 14.5 15.5"></polyline>
+          </svg>
+          <span>BKalendar</span>
         </button>
       </nav>
     </div>
@@ -982,7 +1275,7 @@
               <label class="ui-switch-card">
                 <span class="ui-switch-copy">
                   <span class="ui-switch-title">Áp dụng chuẩn quy chế Bách Khoa</span>
-                  <span class="ui-switch-desc">Kiểm tra cổng tín chỉ tích lũy, thứ tự môn chính trị và học trước.</span>
+                  <span class="ui-switch-desc">Kiểm tra cổng TCTL, thứ tự chính trị, học trước và nhóm Tiếng Nhật ĐHNB (KHMT: A01–A02; ngành khác: A03–A04).</span>
                 </span>
                 <input type="checkbox" class="ui-switch-input" id="chkStrictRules" checked>
                 <span class="ui-switch-track" aria-hidden="true"></span>
@@ -1021,6 +1314,7 @@
         </div>
 
         <form id="loginForm" class="login-form">
+          <div id="loginContextBanner" class="info-box" hidden></div>
           <div id="quickRefreshBanner" class="info-box info-box-emerald" hidden></div>
           <div id="savedSessionBox" class="saved-session-box" hidden>
             <div class="saved-session-copy">
@@ -1083,6 +1377,86 @@
             </div>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- All-13-Faculties / 68-Majors Program Explorer Modal -->
+    <div class="modal-backdrop" id="programCatalogModal" hidden role="dialog" aria-modal="true" aria-labelledby="catalogModalTitle">
+      <div class="modal-card catalog-modal-card">
+        <div class="modal-head catalog-modal-head">
+          <div class="catalog-head-copy">
+            <div class="catalog-title-row">
+              <h2 id="catalogModalTitle">Chọn ngành &amp; khóa CTĐT Bách Khoa</h2>
+              <span class="pill pill-blue num" id="catalogMetaBadge">13 Khoa · 68 ngành</span>
+              <button type="button" class="btn btn-secondary btn-xs catalog-sync-btn" id="btnCheckCatalogUpdates">
+                Kiểm tra CTĐT mới từ HCMUT
+              </button>
+            </div>
+            <p class="muted" id="catalogModalLead">Thử xếp lịch mẫu theo CTĐT chính thức của từng Khoa, Ngành và Học kỳ.</p>
+          </div>
+          <button type="button" class="icon-btn" id="btnCloseCatalogModal" aria-label="Đóng hộp thoại chọn ngành">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+
+        <div class="catalog-modal-body">
+          <div class="catalog-updates-panel" id="catalogUpdatesPanel" hidden aria-live="polite"></div>
+
+          <div class="catalog-search-row">
+            <div class="field-group catalog-search-field">
+              <label for="inpCatalogSearch">Tìm khoa hoặc ngành học</label>
+              <input type="search" id="inpCatalogSearch" placeholder="vd: Cơ khí, Điện, Hóa, KHMT, Quản lý Công nghiệp..." autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field-group catalog-faculty-field">
+              <label for="selCatalogFaculty">Khoa / Đơn vị</label>
+              <select id="selCatalogFaculty" aria-label="Lọc theo Khoa">
+                <option value="ALL">Tất cả 13 Khoa</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="catalog-major-wrap">
+            <div class="catalog-major-head">
+              <span class="catalog-section-label">Ngành đào tạo</span>
+              <span class="muted num" id="catalogMajorCount">Đang tải...</span>
+            </div>
+            <div class="catalog-major-list" id="catalogMajorList" role="listbox" aria-label="Danh sách ngành Bách Khoa">
+              <div class="empty-state">Đang tải danh mục ngành Bách Khoa...</div>
+            </div>
+          </div>
+
+          <div class="catalog-controls-grid">
+            <div class="field-group">
+              <label for="selCatalogCohort">Khóa CTĐT</label>
+              <select id="selCatalogCohort" aria-label="Chọn khóa CTĐT" disabled>
+                <option value="">Chọn ngành trước</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="selCatalogSemester">Học kỳ mẫu</label>
+              <select id="selCatalogSemester" aria-label="Chọn học kỳ mẫu">
+                <option value="1">HK 1 (Năm 1 · Kỳ 1)</option>
+                <option value="2">HK 2 (Năm 1 · Kỳ 2)</option>
+                <option value="3">HK 3 (Năm 2 · Kỳ 1)</option>
+                <option value="4" selected>HK 4 (Năm 2 · Kỳ 2)</option>
+                <option value="5">HK 5 (Năm 3 · Kỳ 1)</option>
+                <option value="6">HK 6 (Năm 3 · Kỳ 2)</option>
+                <option value="7">HK 7 (Năm 4 · Kỳ 1)</option>
+                <option value="8">HK 8 (Năm 4 · Kỳ 2)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="alert alert-danger" id="catalogError" hidden role="alert"></div>
+        </div>
+
+        <div class="modal-foot modal-foot-split catalog-modal-foot">
+          <span class="muted catalog-selected-summary" id="catalogSelectedSummary">Chọn một ngành và khóa CTĐT</span>
+          <div class="modal-foot-btns">
+            <button type="button" class="btn btn-ghost" id="btnCancelCatalogModal">Hủy</button>
+            <button type="button" class="btn btn-primary" id="btnLoadProgramDemo" disabled>Tải lịch mẫu ngành này</button>
+          </div>
+        </div>
       </div>
     </div>
 

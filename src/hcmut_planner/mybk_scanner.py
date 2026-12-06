@@ -23,9 +23,13 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from http.client import HTTPMessage
+from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
-from typing import Any, Literal
-from urllib.parse import urlsplit
+from typing import IO, Any, Literal
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 from bs4 import BeautifulSoup
 from playwright.sync_api import Error as PlaywrightError
@@ -33,7 +37,19 @@ from playwright.sync_api import Page, Route, sync_playwright
 
 logger = logging.getLogger(__name__)
 
-from .hcmut_rules import evaluate_standing, load_local_khmt_enrichment, reconcile_earned_credits
+from .calendar_export import (
+    TkbCalendarRow,
+    extract_tkb_rows_from_json,
+    parse_tkb_rows_from_tables,
+)
+from .curriculum_catalog import build_program_enrichment, match_program_for_workspace
+from .hcmut_rules import (
+    detect_class_prefix_from_progress,
+    evaluate_standing,
+    infer_student_semesters,
+    load_local_khmt_enrichment,
+    reconcile_earned_credits,
+)
 from .models import Campus, Grade, Rule
 from .planner_advanced import (
     ScanAudit,
@@ -467,12 +483,27 @@ def select_latest_dkmh_dot(
     return max(pool, key=lambda d: d["sort_key"])
 
 
+_STUDENT_CLASS_LABEL_RE = re.compile(
+    r"(?:Lớp\s*(?:sinh\s*viên|SV|hành\s*chính)?|Mã\s*lớp)\s*[:\-]\s*([A-Z]{2,4}\d{2}[A-Z0-9_-]{0,10})",
+    re.IGNORECASE,
+)
+
+
+def _extract_student_class(page_text: str) -> str:
+    """Extract HCMUT student class code (e.g. MT25KH01, DD24TD1, CK23CD1) from MyBK page text."""
+    if not page_text:
+        return ""
+    m = _STUDENT_CLASS_LABEL_RE.search(page_text)
+    return m.group(1).strip().upper() if m else ""
+
+
 def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
     """Extract courses, grades, earned credits, GPA, and program name from MyBK CTĐT DOM."""
     program_name = ""
     m_prog = re.search(r"(?:Ngành|Chương trình đào tạo)\s*:\s*([^\n]+)", page_text)
     if m_prog:
         program_name = m_prog.group(1).strip()
+    student_class = _extract_student_class(page_text)
 
     earned_credits: int | None = None
     m_tc = re.search(
@@ -625,6 +656,7 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
 
     return {
         "program_name": program_name,
+        "student_class": student_class,
         "earned_credits": earned_credits,
         "gpa_4": gpa_4,
         "gpa_10": gpa_10,
@@ -635,6 +667,7 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
 
 def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
     """Extract active-term courses, credits, active term code, and primary prefix from MyBK TKB."""
+    student_class = _extract_student_class(page_text)
     active_term = ""
     m_cur = re.search(r"(20\d{2}[123])\s*-[^\n]*\(Hiện hành\)", page_text, re.IGNORECASE)
     if m_cur:
@@ -705,12 +738,15 @@ def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict
                 if m_grp:
                     prefixes.append(m_grp.group(1))
 
-    detected_prefix = Counter(prefixes).most_common(1)[0][0] if prefixes else "A"
+    detected_prefix = Counter(prefixes).most_common(1)[0][0] if prefixes else ""
+    tkb_rows = parse_tkb_rows_from_tables(page_text, tables, semester_hint=active_term)
     return {
         "active_term": active_term,
+        "student_class": student_class,
         "active": active_codes,
         "active_courses": active_courses,
         "detected_prefix": detected_prefix,
+        "tkb_rows": tkb_rows,
     }
 
 
@@ -724,22 +760,429 @@ class ScanProgress:
     blocked_urls: list[str] = field(default_factory=list)
 
 
+_SESSION_EXPIRED_MSG = "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
+
+
+def _is_hcmut_cookie_domain(domain: str) -> bool:
+    clean = domain.strip().lstrip(".").lower()
+    return clean == "hcmut.edu.vn" or clean.endswith(".hcmut.edu.vn")
+
+
+def has_valid_mybk_cookies(storage_state: Any, now: float | None = None) -> bool:
+    """Return True if RAM storage_state contains at least one unexpired MyBK/HCMUT cookie."""
+    if not isinstance(storage_state, dict):
+        return False
+    cookies = storage_state.get("cookies")
+    if not isinstance(cookies, list) or not cookies:
+        return False
+    now_ts = time.time() if now is None else float(now)
+    for item in cookies:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        value = item.get("value")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(value, str) or not value.strip():
+            continue
+        expires = item.get("expires")
+        if (
+            isinstance(expires, (int, float))
+            and not isinstance(expires, bool)
+            and expires > 0
+            and expires <= now_ts
+        ):
+            continue
+        domain = item.get("domain")
+        if isinstance(domain, str) and domain.strip() and not _is_hcmut_cookie_domain(domain):
+            continue
+        return True
+    return False
+
+
+def _cookiejar_from_storage_state(
+    storage_state: dict[str, Any] | None,
+    now: float | None = None,
+) -> CookieJar:
+    """Hydrate a RAM-only ``CookieJar`` from a Playwright ``storage_state`` dict."""
+    jar = CookieJar()
+    if not isinstance(storage_state, dict):
+        return jar
+    cookies = storage_state.get("cookies")
+    if not isinstance(cookies, list):
+        return jar
+    now_ts = time.time() if now is None else float(now)
+    for item in cookies:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        value = item.get("value")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(value, str) or not value.strip():
+            continue
+        raw_exp = item.get("expires")
+        expires_int: int | None = None
+        discard = True
+        if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) and raw_exp > 0:
+            if raw_exp <= now_ts:
+                continue
+            expires_int = int(raw_exp)
+            discard = False
+        raw_domain = str(item.get("domain") or "").strip()
+        if raw_domain and not _is_hcmut_cookie_domain(raw_domain):
+            continue
+        eff_domain = raw_domain or MYBK_HOST
+        is_dot = eff_domain.startswith(".")
+        path = str(item.get("path") or "/").strip() or "/"
+        rest: dict[str, str] = {"HttpOnly": ""} if item.get("httpOnly") else {}
+        ck = Cookie(
+            version=0,
+            name=name,
+            value=value,
+            port=None,
+            port_specified=False,
+            domain=eff_domain,
+            domain_specified=is_dot,
+            domain_initial_dot=is_dot,
+            path=path,
+            path_specified=True,
+            secure=bool(item.get("secure", False)),
+            expires=expires_int,
+            discard=discard,
+            comment=None,
+            comment_url=None,
+            rest=rest,
+            rfc2109=False,
+        )
+        jar.set_cookie(ck)
+    return jar
+
+
+def _merge_cookiejar_into_storage_state(
+    base_state: dict[str, Any] | None,
+    jar: CookieJar,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Merge refreshed cookies from a RAM ``CookieJar`` back into a Playwright storage_state dict."""
+    now_ts = time.time() if now is None else float(now)
+    origins: list[Any] = []
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    if isinstance(base_state, dict):
+        raw_origins = base_state.get("origins")
+        if isinstance(raw_origins, list):
+            origins = list(raw_origins)
+        raw_cookies = base_state.get("cookies")
+        if isinstance(raw_cookies, list):
+            for item in raw_cookies:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                value = item.get("value")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if not isinstance(value, str) or not value.strip():
+                    continue
+                exp = item.get("expires")
+                if (
+                    isinstance(exp, (int, float))
+                    and not isinstance(exp, bool)
+                    and exp > 0
+                    and exp <= now_ts
+                ):
+                    continue
+                raw_dom = str(item.get("domain") or "").strip()
+                if raw_dom and not _is_hcmut_cookie_domain(raw_dom):
+                    continue
+                key = (raw_dom or MYBK_HOST, str(item.get("path") or "/") or "/", name)
+                merged[key] = dict(item)
+
+    for ck in jar:
+        dom = ck.domain or MYBK_HOST
+        if not _is_hcmut_cookie_domain(dom):
+            continue
+        path = ck.path or "/"
+        key = (dom, path, ck.name)
+        if ck.expires is not None and ck.expires > 0 and ck.expires <= now_ts:
+            merged.pop(key, None)
+            continue
+        if ck.value is None or not str(ck.value).strip():
+            merged.pop(key, None)
+            continue
+        prev = merged.get(key, {})
+        http_only = bool(ck.has_nonstandard_attr("HttpOnly") or prev.get("httpOnly", False))
+        merged[key] = {
+            "name": ck.name,
+            "value": str(ck.value),
+            "domain": dom,
+            "path": path,
+            "expires": float(ck.expires) if (ck.expires is not None and ck.expires > 0) else -1,
+            "httpOnly": http_only,
+            "secure": bool(ck.secure),
+            "sameSite": prev.get("sameSite", "Lax"),
+        }
+
+    return {"cookies": list(merged.values()), "origins": origins}
+
+
+def _is_http_client_request_allowed(method: str, url: str) -> bool:
+    """Strict read-only gate for the stdlib HTTP client (MYBK /dkmh/ allowlist + SSO /cas/ GET)."""
+    if not is_request_allowed_readonly(method, url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = parts.netloc.lower()
+    m = method.upper()
+    clean_path = parts.path.split(";", 1)[0]
+    if host == SSO_HOST:
+        return m == "GET" and clean_path.startswith("/cas/")
+    if host != MYBK_HOST:
+        return False
+    if clean_path.startswith("/dkmh/"):
+        if m == "GET":
+            return clean_path in ALLOWED_DKMH_GET
+        if m == "POST":
+            return clean_path in ALLOWED_DKMH_POST
+    return False
+
+
+def _is_sso_login_response(final_url: str, html: str, status: int = 200) -> bool:
+    """Return True if an HTTP or fetch response indicates CAS/MyBK session expiry."""
+    if status in {401, 403}:
+        return True
+    try:
+        host = urlsplit(final_url).netloc.lower()
+    except ValueError:
+        host = ""
+    if host == SSO_HOST or SSO_HOST in host:
+        return True
+    low = html.lower()
+    if "/cas/login" in low and (
+        'name="password"' in low or "name='password'" in low or 'id="fm1"' in low
+    ):
+        return True
+    return ('name="username"' in low or "name='username'" in low) and (
+        'name="password"' in low or "name='password'" in low
+    )
+
+
+class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
+    """Redirect handler that enforces the strict read-only MyBK/CAS policy on every hop."""
+
+    def __init__(self, prog: ScanProgress | None = None) -> None:
+        super().__init__()
+        self.prog = prog
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> Request | None:
+        resolved = urljoin(req.full_url, newurl)
+        orig_method = req.get_method().upper()
+        next_method = "GET" if code in (301, 302, 303) else orig_method
+        if not _is_http_client_request_allowed(next_method, resolved):
+            if self.prog is not None:
+                self.prog.blocked_requests += 1
+                if len(self.prog.blocked_urls) < 25:
+                    self.prog.blocked_urls.append(f"{next_method} {urlsplit(resolved).path}")
+            raise ValueError(f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {next_method} {resolved}")
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is None:
+            return None
+        actual_method = new_req.get_method().upper()
+        actual_url = new_req.full_url
+        if not _is_http_client_request_allowed(actual_method, actual_url):
+            if self.prog is not None:
+                self.prog.blocked_requests += 1
+                if len(self.prog.blocked_urls) < 25:
+                    self.prog.blocked_urls.append(f"{actual_method} {urlsplit(actual_url).path}")
+            raise ValueError(
+                f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {actual_method} {actual_url}"
+            )
+        if self.prog is not None and urlsplit(actual_url).path.split(";", 1)[0].endswith(".action"):
+            self.prog.allowed_requests += 1
+        return new_req
+
+
+class _ReadOnlyHttpClient:
+    """Guarded stdlib urllib HTTP client enforcing the exact MyBK read-only allowlist."""
+
+    def __init__(
+        self,
+        storage_state: dict[str, Any] | None,
+        *,
+        prog: ScanProgress | None = None,
+        timeout: float = 15.0,
+        opener: Any | None = None,
+    ) -> None:
+        self.base_state = storage_state
+        self.prog = prog
+        self.timeout = timeout
+        self.jar = _cookiejar_from_storage_state(storage_state)
+        self.redirect_handler = _ReadOnlyRedirectHandler(prog=prog)
+        self._opener = (
+            opener
+            if opener is not None
+            else build_opener(HTTPCookieProcessor(self.jar), self.redirect_handler)
+        )
+
+    def _check_allowed(self, method: str, url: str) -> None:
+        if not _is_http_client_request_allowed(method, url):
+            if self.prog is not None:
+                self.prog.blocked_requests += 1
+                if len(self.prog.blocked_urls) < 25:
+                    self.prog.blocked_urls.append(f"{method.upper()} {urlsplit(url).path}")
+            raise ValueError(f"Chặn yêu cầu ngoài danh mục chỉ đọc: {method.upper()} {url}")
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        data: dict[str, str] | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, str, str]:
+        m = method.upper()
+        self._check_allowed(m, url)
+        req_headers: dict[str, str] = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HCMUT-DKMH-Planner/1.0",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+        payload: bytes | None = None
+        if m == "POST":
+            payload = urlencode(data or {}).encode("utf-8")
+            req_headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+            req_headers["X-Requested-With"] = "XMLHttpRequest"
+            req_headers["Origin"] = f"https://{MYBK_HOST}"
+            req_headers["Referer"] = URL_DKMH
+        if headers:
+            req_headers.update(headers)
+        if self.prog is not None and urlsplit(url).path.split(";", 1)[0].endswith(".action"):
+            self.prog.allowed_requests += 1
+        req = Request(url, data=payload, headers=req_headers, method=m)
+        with self._opener.open(req, timeout=self.timeout) as resp:
+            raw = resp.read()
+            final_url = str(resp.geturl() or url)
+            status = int(getattr(resp, "status", 200) or 200)
+        return status, final_url, raw.decode("utf-8", errors="replace")
+
+    def get(self, url: str) -> tuple[int, str, str]:
+        return self.request("GET", url)
+
+    def post_dkmh(self, action: str, data: dict[str, str]) -> tuple[int, str, str]:
+        return self.request("POST", urljoin(URL_DKMH, action), data=data)
+
+    def export_storage_state(self) -> dict[str, Any]:
+        return _merge_cookiejar_into_storage_state(self.base_state, self.jar)
+
+
+def _extract_hocky_ids(form_page_html: str) -> list[str]:
+    """Extract sorted descending numeric hocKyId candidates from DKMH form HTML."""
+    hocky_matches = re.findall(
+        r"ketQuaDangKyView\s*\(\s*this\s*,\s*(\d+)\s*\)"
+        r"|getDanhSachDotDK\s*\(\s*this\s*,\s*(\d+)\s*\)"
+        r"|hocKyId['\"]?\s*[:=]\s*['\"]?(\d+)"
+        r"|data-hocky-id=['\"]?(\d+)",
+        form_page_html,
+    )
+    hocky_ids = list(
+        dict.fromkeys(next((g for g in groups if g), "") for groups in hocky_matches if any(groups))
+    )
+    hocky_ids.sort(key=lambda x: int(x) if x.isdigit() else 0, reverse=True)
+    return hocky_ids or ["710"]
+
+
+def _parse_dkmh_search_quick_ids(search_html: str, quick_codes: tuple[str, ...]) -> dict[str, str]:
+    """Extract {course_code: monHocId} for requested quick_codes from searchMonHocDangKy HTML."""
+    found: dict[str, str] = {}
+    soup = BeautifulSoup(search_html, "html.parser")
+    for tr in soup.find_all("tr"):
+        onclick = str(tr.get("onclick") or "")
+        m = re.search(r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*(\d+)\s*\)", onclick)
+        if not m:
+            continue
+        mh_id = m.group(1)
+        for td in tr.find_all("td"):
+            cell = td.get_text(" ", strip=True).upper()
+            if cell in quick_codes:
+                found[cell] = mh_id
+                break
+    return found
+
+
+def _wait_for_sso_redirect_settle(page: Page, *, max_wait_s: float = 4.0) -> None:
+    """Wait briefly for CAS silent-ticket 302 redirects to finish bouncing back to MyBK."""
+    try:
+        page.wait_for_load_state("networkidle", timeout=int(max_wait_s * 1000))
+    except PlaywrightError:
+        pass
+    deadline = time.monotonic() + max_wait_s
+    while time.monotonic() < deadline and not page.is_closed():
+        if MYBK_HOST in page.url and SSO_HOST not in page.url:
+            return
+        try:
+            if SSO_HOST in page.url and page.locator("input[name='password'], #password").count():
+                return
+        except PlaywrightError:
+            pass
+        page.wait_for_timeout(250)
+
+
 def _ajax_post(page: Page, action: str, data: dict[str, str]) -> str:
-    return str(
-        page.evaluate(
+    try:
+        res = page.evaluate(
             """async ([action, params]) => {
                 const body = new URLSearchParams(params).toString();
-                const res = await fetch(action, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-                    body,
-                    credentials: 'same-origin'
-                });
-                return await res.text();
+                try {
+                    const res = await fetch(action, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                        body,
+                        credentials: 'same-origin'
+                    });
+                    const text = await res.text();
+                    return {
+                        ok: true,
+                        status: res.status,
+                        url: res.url || '',
+                        redirected: Boolean(res.redirected),
+                        text
+                    };
+                } catch (err) {
+                    return {
+                        ok: false,
+                        error: String(err && err.name ? err.name + ': ' + err.message : err)
+                    };
+                }
             }""",
             [action, data],
         )
-    )
+    except PlaywrightError as exc:
+        if "TypeError" in str(exc) or "Failed to fetch" in str(exc):
+            raise ValueError(_SESSION_EXPIRED_MSG) from exc
+        raise
+    if not isinstance(res, dict):
+        return str(res)
+    if not res.get("ok"):
+        err_str = str(res.get("error") or "")
+        if "TypeError" in err_str or "Failed to fetch" in err_str or "CORS" in err_str:
+            raise ValueError(_SESSION_EXPIRED_MSG)
+        raise RuntimeError(f"Lỗi gọi DKMH {action}: {err_str}")
+    status = int(res.get("status") or 200)
+    final_url = str(res.get("url") or "")
+    text = str(res.get("text") or "")
+    if _is_sso_login_response(final_url, text, status):
+        raise ValueError(_SESSION_EXPIRED_MSG)
+    return text
 
 
 def _extract_all_tables(page: Page) -> list[list[list[str]]]:
@@ -1086,6 +1529,253 @@ def _launch_browser(pw: Any, *, headless: bool) -> Any:
     return pw.chromium.launch(headless=headless, args=list(_LOW_MEM_CHROMIUM_ARGS))
 
 
+def ping_mybk_session_readonly(
+    storage_state: dict[str, Any] | None,
+    *,
+    timeout: float = 10.0,
+    client: _ReadOnlyHttpClient | None = None,
+) -> tuple[Literal["alive", "expired", "transient_error"], dict[str, Any] | None]:
+    """Check and warm a RAM MyBK session via a single guarded GET URL_DKMH (0 Playwright)."""
+    if not has_valid_mybk_cookies(storage_state):
+        return "expired", None
+    http = client or _ReadOnlyHttpClient(storage_state, timeout=timeout)
+    try:
+        status, final_url, html = http.get(URL_DKMH)
+    except HTTPError as exc:
+        if exc.code in {401, 403}:
+            return "expired", None
+        return "transient_error", storage_state
+    except (URLError, TimeoutError, OSError, ValueError):
+        return "transient_error", storage_state
+
+    if _is_sso_login_response(final_url, html, status):
+        return "expired", None
+    merged = http.export_storage_state()
+    if not has_valid_mybk_cookies(merged):
+        return "expired", None
+    return "alive", merged
+
+
+def _quick_refresh_dkmh_via_http(
+    *,
+    quick_codes: tuple[str, ...],
+    existing_workspace: WorkspaceData,
+    storage_state: dict[str, Any],
+    target_dot_hint: str = "",
+    session_out: dict[str, Any] | None = None,
+    prog: ScanProgress | None = None,
+    emit: Callable[[str, int, str], None] | None = None,
+    client: _ReadOnlyHttpClient | None = None,
+) -> WorkspaceData:
+    """Fast 0-Playwright read-only DKMH quick seat refresh using guarded stdlib HTTP + CAS TGC."""
+    if not has_valid_mybk_cookies(storage_state):
+        raise ValueError(_SESSION_EXPIRED_MSG)
+
+    eff_prog = prog if prog is not None else ScanProgress()
+
+    def _emit_local(stage: str, pct: int, msg: str) -> None:
+        if emit is not None:
+            emit(stage, pct, msg)
+        else:
+            eff_prog.stage = stage
+            eff_prog.percent = pct
+            eff_prog.message = msg
+
+    _emit_local(
+        "dkmh",
+        15,
+        f"Đang kiểm tra nhanh sĩ số {len(quick_codes)} môn qua HTTP chỉ đọc...",
+    )
+    http = client or _ReadOnlyHttpClient(storage_state, prog=eff_prog, timeout=15.0)
+    reauth_ctx: dict[str, str] = {"hk_id": "", "dot_id": ""}
+
+    def _ensure_dkmh_form() -> str:
+        try:
+            status, final_url, html = http.get(URL_DKMH)
+        except HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise ValueError(_SESSION_EXPIRED_MSG) from exc
+            raise
+        if _is_sso_login_response(final_url, html, status):
+            raise ValueError(_SESSION_EXPIRED_MSG)
+        return html
+
+    def _post_with_retry(action: str, data: dict[str, str]) -> str:
+        def _call() -> tuple[int, str, str]:
+            try:
+                return http.post_dkmh(action, data)
+            except HTTPError as exc:
+                if exc.code in {401, 403}:
+                    return exc.code, str(exc.url or URL_DKMH), ""
+                raise
+
+        status, final_url, html = _call()
+        if _is_sso_login_response(final_url, html, status):
+            _ensure_dkmh_form()
+            if reauth_ctx["hk_id"] and action not in {
+                "getDanhSachDotDK.action",
+                "ketQuaDangKyView.action",
+            }:
+                http.post_dkmh("ketQuaDangKyView.action", {"hocKyId": reauth_ctx["hk_id"]})
+            if reauth_ctx["dot_id"] and action in {
+                "getKetQuaDangKy.action",
+                "searchMonHocDangKy.action",
+                "getThongTinNhomLopMonHoc.action",
+            }:
+                http.post_dkmh("getDanhSachMonHocDangKy.action", {"dotDKId": reauth_ctx["dot_id"]})
+            status, final_url, html = _call()
+            if _is_sso_login_response(final_url, html, status):
+                raise ValueError(_SESSION_EXPIRED_MSG)
+        return html
+
+    form_page_html = _ensure_dkmh_form()
+    eff_dot_hint = target_dot_hint or existing_workspace.dot_dk_name or ""
+    semester_map = parse_dkmh_semester_map(form_page_html)
+    hocky_ids = _extract_hocky_ids(form_page_html)
+
+    hint_term = _normalize_optional_term(eff_dot_hint) or _normalize_optional_term(
+        existing_workspace.term
+    )
+    preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
+
+    all_dots: list[dict[str, Any]] = []
+    chosen_dot: dict[str, Any] | None = None
+    if preferred_hk_id:
+        dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": preferred_hk_id})
+        all_dots.extend(parse_dkmh_dot_list_html(preferred_hk_id, dot_list_html))
+        chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+
+    if chosen_dot is None:
+        for hk_id in hocky_ids[:8]:
+            if hk_id == preferred_hk_id:
+                continue
+            dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+            all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+        chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+        if chosen_dot is None and all_dots:
+            chosen_dot = select_latest_dkmh_dot(all_dots, "")
+
+    if chosen_dot is None:
+        if target_dot_hint and all_dots:
+            avail_str = ", ".join(
+                dict.fromkeys(
+                    d["dot_code"]
+                    for d in sorted(all_dots, key=lambda x: x["sort_key"], reverse=True)
+                )
+            )
+            raise ValueError(
+                f"Không tìm thấy đợt '{target_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
+            )
+        raise ValueError(
+            "Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi)."
+        )
+
+    discovered_dots = tuple(
+        dict.fromkeys(
+            d["dot_code"] for d in sorted(all_dots, key=lambda x: x["sort_key"], reverse=True)
+        )
+    )
+    available_dots = tuple(dict.fromkeys((*discovered_dots, *existing_workspace.available_dots)))
+    selected_hk_id = str(chosen_dot["hoc_ky_id"])
+    selected_dot_id = str(chosen_dot["dot_id"])
+    selected_hv_id = str(chosen_dot["hv_id"])
+    dot_dk_name = str(chosen_dot["dot_code"])
+    term_code = str(chosen_dot["term_code"])
+
+    _emit_local("dkmh", 35, f"Đang đọc dữ liệu đợt {dot_dk_name} (chỉ đọc)...")
+    _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+    reauth_ctx["hk_id"] = selected_hk_id
+
+    lich_dk_html = _post_with_retry(
+        "getLichDangKy.action",
+        {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
+    )
+    dot_start, dot_end = parse_dkmh_schedule_window(lich_dk_html)
+    if not dot_start and not dot_end:
+        dot_start, dot_end = parse_dkmh_schedule_window(str(chosen_dot.get("label", "")))
+    dot_is_open = bool(chosen_dot.get("is_open", False))
+    dot_status_note = str(chosen_dot.get("reason") or "").strip()
+
+    _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+    reauth_ctx["dot_id"] = selected_dot_id
+
+    ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
+    registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+
+    q_prefixes = sorted({c[:4] for c in quick_codes if len(c) >= 4})
+    _emit_local(
+        "dkmh_search",
+        55,
+        f"Đang quét nhanh sĩ số {len(quick_codes)} môn trong {dot_dk_name}...",
+    )
+    q_found: dict[str, str] = {}
+    for pref in q_prefixes[:12]:
+        s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+        q_found.update(_parse_dkmh_search_quick_ids(s_html, quick_codes))
+
+    refreshed_sections: list[WorkspaceSection] = []
+    refreshed_codes: set[str] = set()
+    q_to_fetch = sorted(q_found)
+    total_q = max(1, len(q_to_fetch))
+    for idx_q, code in enumerate(q_to_fetch, 1):
+        _emit_local(
+            "dkmh_sections",
+            65 + int(30 * idx_q / total_q),
+            f"Đang cập nhật sĩ số {code} ({idx_q}/{len(q_to_fetch)})...",
+        )
+        t_html = _post_with_retry("getThongTinNhomLopMonHoc.action", {"monHocId": q_found[code]})
+        parsed_secs = parse_dkmh_sections_html(code, t_html)
+        refreshed_sections.extend(parsed_secs)
+        refreshed_codes.add(code)
+
+    merged_sections = [
+        s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes
+    ]
+    merged_sections.extend(refreshed_sections)
+    q_notes = (
+        (
+            f"Quét nhanh sĩ số chỉ đọc 100% (HTTP trực tiếp): {eff_prog.allowed_requests} yêu cầu .action, "
+            f"{eff_prog.blocked_requests} bị chặn."
+        ),
+        (
+            f"Đã cập nhật mới sĩ số cho {len(refreshed_codes)}/{len(quick_codes)} môn "
+            f"({len(refreshed_sections)} nhóm lớp) trong {dot_dk_name}."
+        ),
+    )
+
+    if session_out is not None:
+        fresh_state = http.export_storage_state()
+        session_out.clear()
+        session_out.update(fresh_state)
+
+    _emit_local(
+        "done",
+        100,
+        f"Đã cập nhật nhanh sĩ số {len(refreshed_codes)} môn trong {dot_dk_name}.",
+    )
+    return existing_workspace.model_copy(
+        update={
+            "term": term_code,
+            "dot_dk_name": dot_dk_name,
+            "available_dots": available_dots or existing_workspace.available_dots,
+            "dot_start": dot_start or existing_workspace.dot_start,
+            "dot_end": dot_end or existing_workspace.dot_end,
+            "dot_is_open": dot_is_open,
+            "dot_status_note": dot_status_note,
+            "registered_d1": registered_d1 or existing_workspace.registered_d1,
+            "sections": tuple(merged_sections),
+            "scan_audit": ScanAudit(
+                source_mode="mybk_quick_session",
+                read_only_verified=True,
+                allowed_requests=eff_prog.allowed_requests,
+                blocked_requests=eff_prog.blocked_requests,
+                scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                notes=q_notes,
+            ),
+        }
+    )
+
+
 def scan_mybk_readonly(
     *,
     mode: Literal["credentials", "interactive", "session"],
@@ -1100,6 +1790,7 @@ def scan_mybk_readonly(
     session_out: dict[str, Any] | None = None,
     progress_cb: Callable[[ScanProgress], None] | None = None,
     timeout_seconds: int = 180,
+    tkb_only: bool = False,
 ) -> WorkspaceData:
     """Log into MyBK (transient RAM creds, interactive Edge, or RAM session) and perform 100% read-only scan."""
     prog = ScanProgress()
@@ -1108,7 +1799,7 @@ def scan_mybk_readonly(
             c.strip().upper() for c in only_codes if _COURSE_CODE_RE.fullmatch(c.strip().upper())
         )
     )
-    is_quick_refresh = bool(quick_codes and existing_workspace is not None)
+    is_quick_refresh = bool((not tkb_only) and quick_codes and existing_workspace is not None)
 
     def _emit(stage: str, pct: int, msg: str) -> None:
         prog.stage = stage
@@ -1119,6 +1810,23 @@ def scan_mybk_readonly(
 
     if mode == "credentials" and (not username.strip() or not password):
         raise ValueError("Vui lòng nhập đầy đủ tài khoản và mật khẩu MyBK.")
+
+    if (
+        not tkb_only
+        and mode == "session"
+        and is_quick_refresh
+        and storage_state
+        and existing_workspace is not None
+    ):
+        return _quick_refresh_dkmh_via_http(
+            quick_codes=quick_codes,
+            existing_workspace=existing_workspace,
+            storage_state=storage_state,
+            target_dot_hint=target_dot_hint,
+            session_out=session_out,
+            prog=prog,
+            emit=_emit,
+        )
 
     # Never allow headless in interactive mode (user must see browser to log in);
     # session mode runs headless just like credentials mode.
@@ -1173,13 +1881,11 @@ def scan_mybk_readonly(
                 # Stage 1: Authenticate via SSO on DKMH entry (cleanest CAS redirect)
                 _emit("login", 12, "Đang mở cổng đăng nhập SSO HCMUT...")
                 page.goto(URL_DKMH, wait_until="domcontentloaded", timeout=30000)
-                time.sleep(1.0)
+                _wait_for_sso_redirect_settle(page, max_wait_s=4.0)
 
                 if SSO_HOST in page.url:
                     if mode == "session":
-                        raise ValueError(
-                            "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
-                        )
+                        raise ValueError(_SESSION_EXPIRED_MSG)
                     if mode == "credentials":
                         _emit("login", 18, "Đang xác thực tài khoản SSO (chỉ giữ trong RAM)...")
                         page.fill("input[name='username'], #username", username.strip())
@@ -1188,8 +1894,7 @@ def scan_mybk_readonly(
                         username = ""
                         password = ""
                         page.click("input[type='submit'], button[type='submit']")
-                        page.wait_for_load_state("networkidle", timeout=30000)
-                        time.sleep(1.0)
+                        _wait_for_sso_redirect_settle(page, max_wait_s=4.0)
                         if SSO_HOST in page.url:
                             err_el = page.locator(".errors, #msg, .alert-danger").first
                             err_txt = err_el.inner_text().strip() if err_el.count() else ""
@@ -1212,9 +1917,14 @@ def scan_mybk_readonly(
                                 "Hết thời gian chờ đăng nhập MyBK hoặc trình duyệt đã đóng."
                             )
 
+                # Capture authenticated RAM cookies immediately so any later transient error
+                # never discards a fresh SSO login.
+                _snapshot_storage_state()
+
                 # Stage 2: Establish MyBK /app/ session via CAS SSO bounce, then scan CTĐT
                 ctdt_data: dict[str, Any] = {
                     "program_name": "",
+                    "student_class": "",
                     "earned_credits": None,
                     "gpa_4": None,
                     "gpa_10": None,
@@ -1223,11 +1933,13 @@ def scan_mybk_readonly(
                 }
                 tkb_data: dict[str, Any] = {
                     "active_term": "",
+                    "student_class": "",
                     "active": [],
                     "active_courses": {},
-                    "detected_prefix": "A",
+                    "detected_prefix": "",
+                    "tkb_rows": [],
                 }
-                if not is_quick_refresh:
+                if not is_quick_refresh and not tkb_only:
                     _emit("ctdt", 30, "Đang đồng bộ phiên SSO sang cổng sinh viên MyBK (/app/)...")
                     try:
                         page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=35000)
@@ -1277,6 +1989,7 @@ def scan_mybk_readonly(
                             raise
                         logger.warning("Skipping CTĐT SPA parse after read error: %s", exc)
 
+                if not is_quick_refresh or tkb_only:
                     # Stage 3: Scan TKB (active semester & prefix detection — 3-layer capture)
                     _emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại...")
                     tkb_json_payloads: list[Any] = []
@@ -1297,9 +2010,15 @@ def scan_mybk_readonly(
                     page.on("response", _on_tkb_response)
                     try:
                         page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
+                        if mode == "session" and SSO_HOST in page.url:
+                            raise ValueError(_SESSION_EXPIRED_MSG)
                         if "/app/login" in page.url:
                             page.goto(URL_APP_CAS_LOGIN, wait_until="networkidle", timeout=30000)
+                            if mode == "session" and SSO_HOST in page.url:
+                                raise ValueError(_SESSION_EXPIRED_MSG)
                             page.goto(URL_TKB, wait_until="networkidle", timeout=35000)
+                            if mode == "session" and SSO_HOST in page.url:
+                                raise ValueError(_SESSION_EXPIRED_MSG)
                         _wait_for_course_code_in_dom(page, timeout_ms=15000)
                         page.wait_for_timeout(500)
                         tkb_text, tkb_tables = _expand_tkb_page_and_collect_tables(page)
@@ -1315,13 +2034,88 @@ def scan_mybk_readonly(
                                 prev_p = tkb_data["active_courses"].get(jc)
                                 if prev_p is None or (prev_p[1] == 0 and jtc > 0):
                                     tkb_data["active_courses"][jc] = (jname or jc, jtc)
+                            j_rows = extract_tkb_rows_from_json(
+                                tkb_json_payloads, tkb_data["active_term"]
+                            )
+                            if j_rows:
+                                existing_rows: list[TkbCalendarRow] = list(
+                                    tkb_data.get("tkb_rows") or ()
+                                )
+                                seen_row_keys = {
+                                    (
+                                        r.code,
+                                        r.group,
+                                        r.weekday,
+                                        r.start_hm,
+                                        r.end_hm,
+                                        r.room,
+                                        r.weeks,
+                                    )
+                                    for r in existing_rows
+                                }
+                                for jr in j_rows:
+                                    k = (
+                                        jr.code,
+                                        jr.group,
+                                        jr.weekday,
+                                        jr.start_hm,
+                                        jr.end_hm,
+                                        jr.room,
+                                        jr.weeks,
+                                    )
+                                    if k not in seen_row_keys:
+                                        seen_row_keys.add(k)
+                                        existing_rows.append(jr)
+                                tkb_data["tkb_rows"] = existing_rows
                     except (PlaywrightError, ValueError, TimeoutError, OSError) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
                         logger.warning("Skipping TKB SPA parse after read error: %s", exc)
                     finally:
                         try:
                             page.remove_listener("response", _on_tkb_response)
                         except (PlaywrightError, ValueError, AttributeError) as exc:
                             logger.debug("Ignoring response listener cleanup error: %s", exc)
+
+                if tkb_only:
+                    _snapshot_storage_state()
+                    tkb_rows_out = tuple(tkb_data.get("tkb_rows") or ())
+                    if not tkb_rows_out:
+                        raise ValueError(
+                            "Không tìm thấy buổi học nào trên trang Thời khóa biểu MyBK."
+                        )
+                    _emit(
+                        "done",
+                        100,
+                        f"Đã quét {len(tkb_rows_out)} buổi học từ TKB MyBK ({tkb_data['active_term'] or 'kỳ hiện tại'}).",
+                    )
+                    if existing_workspace is not None:
+                        return existing_workspace.model_copy(
+                            update={
+                                "current_tkb_rows": tkb_rows_out,
+                                "active_term": tkb_data["active_term"]
+                                or existing_workspace.active_term,
+                                "active": (
+                                    tuple(tkb_data["active"])
+                                    if tkb_data["active"]
+                                    else existing_workspace.active
+                                ),
+                            }
+                        )
+                    eff_term = tkb_data["active_term"] or "HK261"
+                    return WorkspaceData(
+                        term=eff_term,
+                        active_term=eff_term,
+                        active=tuple(tkb_data["active"]),
+                        current_tkb_rows=tkb_rows_out,
+                        scan_audit=ScanAudit(
+                            source_mode=f"mybk_tkb_{mode}",
+                            read_only_verified=True,
+                            allowed_requests=prog.allowed_requests,
+                            blocked_requests=prog.blocked_requests,
+                            scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                        ),
+                    )
 
                 # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist)
                 _emit(
@@ -1331,46 +2125,54 @@ def scan_mybk_readonly(
                     if is_quick_refresh
                     else "Đang kiểm tra các đợt đăng ký môn học gần nhất (chỉ đọc)...",
                 )
-                page.goto(URL_DKMH, wait_until="networkidle", timeout=30000)
-                time.sleep(0.8)
+                cur_url_parts = urlsplit(page.url)
+                already_on_dkmh = (
+                    cur_url_parts.netloc.lower() == MYBK_HOST
+                    and cur_url_parts.path.split(";", 1)[0] == "/dkmh/dangKyMonHocForm.action"
+                )
+                if not already_on_dkmh:
+                    page.goto(URL_DKMH, wait_until="domcontentloaded", timeout=30000)
+                    _wait_for_sso_redirect_settle(page, max_wait_s=3.0)
                 if mode == "session" and SSO_HOST in page.url:
-                    raise ValueError(
-                        "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
-                    )
+                    raise ValueError(_SESSION_EXPIRED_MSG)
                 form_page_html = page.content()
 
                 # Discover all hocKyId entries dynamically from the DKMH page
-                hocky_matches = re.findall(
-                    r"ketQuaDangKyView\s*\(\s*this\s*,\s*(\d+)\s*\)"
-                    r"|getDanhSachDotDK\s*\(\s*this\s*,\s*(\d+)\s*\)"
-                    r"|hocKyId['\"]?\s*[:=]\s*['\"]?(\d+)"
-                    r"|data-hocky-id=['\"]?(\d+)",
-                    form_page_html,
-                )
-                hocky_ids = list(
-                    dict.fromkeys(
-                        next((g for g in groups if g), "")
-                        for groups in hocky_matches
-                        if any(groups)
-                    )
-                )
-                hocky_ids.sort(key=lambda x: int(x) if x.isdigit() else 0, reverse=True)
-                if not hocky_ids:
-                    hocky_ids = ["710"]
-
-                all_dots: list[dict[str, Any]] = []
-                for hk_id in hocky_ids[:8]:
-                    dot_list_html = _ajax_post(page, "getDanhSachDotDK.action", {"hocKyId": hk_id})
-                    all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+                hocky_ids = _extract_hocky_ids(form_page_html)
+                semester_map = parse_dkmh_semester_map(form_page_html)
 
                 eff_dot_hint = target_dot_hint or (
                     existing_workspace.dot_dk_name
                     if is_quick_refresh and existing_workspace is not None
                     else ""
                 )
-                chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
-                if chosen_dot is None and is_quick_refresh and all_dots:
-                    chosen_dot = select_latest_dkmh_dot(all_dots, "")
+
+                all_dots: list[dict[str, Any]] = []
+                chosen_dot: dict[str, Any] | None = None
+                preferred_hk_id = ""
+                if is_quick_refresh and existing_workspace is not None:
+                    hint_term = _normalize_optional_term(eff_dot_hint) or _normalize_optional_term(
+                        existing_workspace.term
+                    )
+                    preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
+                    if preferred_hk_id:
+                        dot_list_html = _ajax_post(
+                            page, "getDanhSachDotDK.action", {"hocKyId": preferred_hk_id}
+                        )
+                        all_dots.extend(parse_dkmh_dot_list_html(preferred_hk_id, dot_list_html))
+                        chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+
+                if chosen_dot is None:
+                    for hk_id in hocky_ids[:8]:
+                        if hk_id == preferred_hk_id:
+                            continue
+                        dot_list_html = _ajax_post(
+                            page, "getDanhSachDotDK.action", {"hocKyId": hk_id}
+                        )
+                        all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+                    chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+                    if chosen_dot is None and is_quick_refresh and all_dots:
+                        chosen_dot = select_latest_dkmh_dot(all_dots, "")
                 if chosen_dot is None:
                     if target_dot_hint and all_dots:
                         avail_str = ", ".join(
@@ -1405,7 +2207,6 @@ def scan_mybk_readonly(
                 )
                 # Layer 3 active-course cross-check: read complete unpaginated registration list
                 # for active_term (e.g. HK261) via already-allowlisted ketQuaDangKyView.action.
-                semester_map = parse_dkmh_semester_map(form_page_html)
                 active_term_canon = _normalize_optional_term(tkb_data.get("active_term"))
                 active_hk_id = semester_map.get(active_term_canon, "")
                 if (
@@ -1456,20 +2257,7 @@ def scan_mybk_readonly(
                     q_found: dict[str, str] = {}
                     for pref in q_prefixes[:12]:
                         s_html = _ajax_post(page, "searchMonHocDangKy.action", {"msmh": pref})
-                        soup = BeautifulSoup(s_html, "html.parser")
-                        for tr in soup.find_all("tr"):
-                            onclick = str(tr.get("onclick") or "")
-                            m = re.search(
-                                r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*(\d+)\s*\)", onclick
-                            )
-                            if not m:
-                                continue
-                            mh_id = m.group(1)
-                            for td in tr.find_all("td"):
-                                cell = td.get_text(" ", strip=True).upper()
-                                if cell in quick_codes:
-                                    q_found[cell] = mh_id
-                                    break
+                        q_found.update(_parse_dkmh_search_quick_ids(s_html, quick_codes))
                         time.sleep(0.1)
 
                     refreshed_sections: list[WorkspaceSection] = []
@@ -1534,7 +2322,7 @@ def scan_mybk_readonly(
                         }
                     )
 
-                # Merge scraped CTĐT + TKB active course credits + optional 2024 KHMT enrichment
+                # Merge scraped CTĐT + TKB active course credits + universal 13-faculty catalog enrichment
                 courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
                 for act_code, (act_name, act_tc) in tkb_data.get("active_courses", {}).items():
                     if act_code not in courses_map:
@@ -1545,62 +2333,133 @@ def scan_mybk_readonly(
                         prev_c = courses_map[act_code]
                         courses_map[act_code] = prev_c.model_copy(update={"credits": act_tc})
 
-                prog_low = (ctdt_data.get("program_name") or "").lower()
+                prog_raw_name = ctdt_data.get("program_name") or ""
+                detected_student_class = str(
+                    tkb_data.get("student_class") or ctdt_data.get("student_class") or ""
+                ).strip()
                 all_seen_codes = set(courses_map) | set(registered_d1) | set(tkb_data["active"])
-                cs_major_codes = sum(
-                    1 for c in all_seen_codes if re.fullmatch(r"CO[23]\d{3}", c.upper())
+                matched_prog = match_program_for_workspace(
+                    prog_raw_name,
+                    all_seen_codes,
+                    student_class=detected_student_class,
                 )
-                is_cs_student = (
-                    any(k in prog_low for k in ("khoa học máy tính", "khmt", "7480101", "_mt_"))
-                    or cs_major_codes >= 2
-                )
-                for code, meta in enrichment.items():
-                    if code in courses_map:
-                        old = courses_map[code]
-                        courses_map[code] = WorkspaceCourse(
-                            code=code,
-                            name=old.name
-                            if len(old.name) > len(str(meta["name"]))
-                            else str(meta["name"]),
-                            credits=old.credits
-                            if (old.credits > 0 or int(meta["credits"]) == 0)
-                            else int(meta["credits"]),
-                            mandatory_term=meta.get("mandatory_term"),
-                            groups=tuple(meta.get("groups", ())),
-                            rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
-                            catalog=old.catalog,
-                        )
-                    elif is_cs_student:
-                        courses_map[code] = WorkspaceCourse(
-                            code=code,
-                            name=str(meta["name"]),
-                            credits=int(meta["credits"]),
-                            mandatory_term=meta.get("mandatory_term"),
-                            groups=tuple(meta.get("groups", ())),
-                            rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
-                        )
+                matched_program_id = ""
+                matched_faculty_name = ""
+                matched_cohort_year: int | None = None
+                matched_primary_prefixes: list[str] = []
+                matched_prog_note = ""
 
-                # Refine detected prefix from registered D1 groups if available
-                d1_prefixes = [
-                    m.group(1).upper()
-                    for grp in registered_d1.values()
-                    if (m := re.match(r"^([A-Za-z]+)", grp)) is not None
-                ]
-                detected_prefix = (
-                    Counter(d1_prefixes).most_common(1)[0][0]
-                    if d1_prefixes
-                    else tkb_data["detected_prefix"]
+                if matched_prog is not None:
+                    prog_enr = build_program_enrichment(matched_prog)
+                    matched_program_id = str(prog_enr.get("program_id") or "")
+                    matched_faculty_name = str(prog_enr.get("faculty") or "")
+                    raw_cy = prog_enr.get("cohort_year")
+                    matched_cohort_year = int(raw_cy) if raw_cy else None
+                    matched_primary_prefixes = list(prog_enr.get("primary_prefixes") or [])
+                    matched_prog_note = (
+                        f"Khớp CTĐT chính thức: {prog_enr['major']} "
+                        f"({prog_enr['cohort']} · {prog_enr['faculty']})."
+                    )
+                    for code, meta in prog_enr["courses"].items():
+                        valid_rules = tuple(
+                            Rule.model_validate(r)
+                            for r in meta.get("rules", ())
+                            if re.fullmatch(r"^[A-Z][A-Z0-9_]{1,19}$", str(r.get("code", "")))
+                        )
+                        if code in courses_map:
+                            old = courses_map[code]
+                            courses_map[code] = WorkspaceCourse(
+                                code=code,
+                                name=old.name
+                                if len(old.name) > len(str(meta["name"]))
+                                else str(meta["name"]),
+                                credits=old.credits
+                                if (old.credits > 0 or int(meta["credits"]) == 0)
+                                else int(meta["credits"]),
+                                mandatory_term=meta.get("mandatory_term"),
+                                groups=tuple(meta.get("groups", ())),
+                                rules=valid_rules,
+                                catalog=old.catalog,
+                                canonical_category=str(meta.get("category") or ""),
+                                is_mandatory=bool(meta.get("mandatory", False)),
+                            )
+                        else:
+                            courses_map[code] = WorkspaceCourse(
+                                code=code,
+                                name=str(meta["name"]),
+                                credits=int(meta["credits"]),
+                                mandatory_term=meta.get("mandatory_term"),
+                                groups=tuple(meta.get("groups", ())),
+                                rules=valid_rules,
+                                canonical_category=str(meta.get("category") or ""),
+                                is_mandatory=bool(meta.get("mandatory", False)),
+                            )
+                else:
+                    prog_low = prog_raw_name.lower()
+                    cs_major_codes = sum(
+                        1 for c in all_seen_codes if re.fullmatch(r"CO[23]\d{3}", c.upper())
+                    )
+                    is_cs_student = (
+                        any(k in prog_low for k in ("khoa học máy tính", "khmt", "7480101", "_mt_"))
+                        or cs_major_codes >= 2
+                    )
+                    for code, meta in enrichment.items():
+                        if code in courses_map:
+                            old = courses_map[code]
+                            courses_map[code] = WorkspaceCourse(
+                                code=code,
+                                name=old.name
+                                if len(old.name) > len(str(meta["name"]))
+                                else str(meta["name"]),
+                                credits=old.credits
+                                if (old.credits > 0 or int(meta["credits"]) == 0)
+                                else int(meta["credits"]),
+                                mandatory_term=meta.get("mandatory_term"),
+                                groups=tuple(meta.get("groups", ())),
+                                rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
+                                catalog=old.catalog,
+                            )
+                        elif is_cs_student:
+                            courses_map[code] = WorkspaceCourse(
+                                code=code,
+                                name=str(meta["name"]),
+                                credits=int(meta["credits"]),
+                                mandatory_term=meta.get("mandatory_term"),
+                                groups=tuple(meta.get("groups", ())),
+                                rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
+                            )
+
+                # Multi-signal HCMUT class prefix detection (never blindly defaults to 'A')
+                matched_faculty_id = (
+                    str(matched_prog.get("faculty_id") or "") if matched_prog is not None else ""
+                )
+                detected_prefix = str(
+                    detect_class_prefix_from_progress(
+                        registered_d1=registered_d1,
+                        course_codes=all_seen_codes,
+                        course_names=[c.name for c in courses_map.values()],
+                        program_name=prog_raw_name,
+                        student_class=detected_student_class,
+                        faculty_id=matched_faculty_id,
+                        fallback_prefix=str(tkb_data.get("detected_prefix") or ""),
+                    )["prefix"]
                 )
 
                 # Determine dynamic 4-char search prefixes from student's eligible/unfinished/retake/D1 courses
                 grades_map: dict[str, Grade] = ctdt_data["grades"]
                 active_set = set(tkb_data["active"])
                 passed_letters = {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"}
+
+                def _is_grad_cond(c_obj: WorkspaceCourse) -> bool:
+                    if c_obj.canonical_category == "grad_condition":
+                        return True
+                    return (not c_obj.canonical_category) and ("K" in c_obj.groups)
+
                 computed_ctdt_earned = sum(
                     courses_map[c].credits
                     for c, g in grades_map.items()
                     if c in courses_map
-                    and "K" not in courses_map[c].groups
+                    and not _is_grad_cond(courses_map[c])
                     and (
                         (g.letter or "").upper() in passed_letters
                         or (not g.letter and g.score is not None and g.score >= 4.0)
@@ -1617,13 +2476,13 @@ def scan_mybk_readonly(
                 active_est = sum(
                     courses_map[c].credits
                     for c in active_set
-                    if c in courses_map and "K" not in courses_map[c].groups
+                    if c in courses_map and not _is_grad_cond(courses_map[c])
                 )
                 standing = evaluate_standing(earned_est, active_est, True)
 
                 wanted_codes: set[str] = set(registered_d1)
                 for code, c_obj in courses_map.items():
-                    if code in active_set or "K" in c_obj.groups:
+                    if code in active_set or _is_grad_cond(c_obj):
                         continue
                     g = grades_map.get(code)
                     if g is not None:
@@ -1654,7 +2513,16 @@ def scan_mybk_readonly(
                 else:
                     search_prefixes = sorted({c[:4] for c in wanted_codes if len(c) >= 4})
                 if not search_prefixes:
-                    search_prefixes = ["CO20", "CO30", "CO31", "SP10", "IM10", "MT10", "LA20"]
+                    if matched_primary_prefixes:
+                        search_prefixes = [
+                            *(f"{p}20" for p in matched_primary_prefixes[:2]),
+                            *(f"{p}30" for p in matched_primary_prefixes[:2]),
+                            "SP10",
+                            "IM10",
+                            "MT10",
+                        ]
+                    else:
+                        search_prefixes = ["CO20", "CO30", "CO31", "SP10", "IM10", "MT10", "LA20"]
 
                 _emit(
                     "dkmh_search",
@@ -1745,10 +2613,25 @@ def scan_mybk_readonly(
                         f"ĐKMH {len(to_fetch)} môn ({len(all_sections)} nhóm lớp)."
                     ),
                 ]
+                if matched_prog_note:
+                    audit_notes.append(matched_prog_note)
                 if tctl_fix_note:
                     audit_notes.append(tctl_fix_note)
                 if prog.blocked_urls:
                     audit_notes.append(f"URL bị chặn: {', '.join(prog.blocked_urls[:6])}")
+
+                _, inferred_target_sem = infer_student_semesters(
+                    courses_by_code=courses_map,
+                    active_codes=active_set,
+                    registered_d1=registered_d1,
+                    earned_credits=standing.earned_credits,
+                    active_credits=standing.active_credits,
+                    term=term_code,
+                    active_term=tkb_data["active_term"],
+                    target_semester=None,
+                    program_name=ctdt_data["program_name"] or "",
+                    student_class=detected_student_class,
+                )
 
                 _emit("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
                 _snapshot_storage_state()
@@ -1762,8 +2645,12 @@ def scan_mybk_readonly(
                     dot_status_note=dot_status_note,
                     active_term=tkb_data["active_term"],
                     program_name=ctdt_data["program_name"] or "Chương trình đào tạo HCMUT",
+                    program_id=matched_program_id,
+                    faculty_name=matched_faculty_name,
+                    cohort_year=matched_cohort_year,
+                    student_class=detected_student_class,
                     detected_prefix=detected_prefix,
-                    target_semester=4,
+                    target_semester=inferred_target_sem,
                     earned_credits=reconciled_earned,
                     gpa_4=ctdt_data["gpa_4"],
                     gpa_10=ctdt_data["gpa_10"],
@@ -1772,6 +2659,7 @@ def scan_mybk_readonly(
                     active=tuple(tkb_data["active"]),
                     registered_d1=registered_d1,
                     sections=tuple(all_sections),
+                    current_tkb_rows=tuple(tkb_data.get("tkb_rows") or ()),
                     scan_audit=ScanAudit(
                         source_mode=f"mybk_live_{mode}",
                         read_only_verified=True,

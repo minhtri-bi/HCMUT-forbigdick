@@ -1,7 +1,47 @@
-/* Lịch Bách Khoa — Minimal, Calm, Calendar-First Client */
+/* BK Plan — Minimal, Calm, Calendar-First Client */
 
 (() => {
+  const THEME_STORAGE_KEY = "bkplan_theme";
+
+  function getStoredTheme() {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  }
+
+  function applyTheme(theme, persist = false) {
+    const nextTheme = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = nextTheme;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute("content", nextTheme === "dark" ? "#0b111e" : "#dce4f0");
+    }
+    const toggleBtn = document.getElementById("btnThemeToggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-pressed", String(nextTheme === "dark"));
+      toggleBtn.title =
+        nextTheme === "dark" ? "Chuyển sang Sáng dịu" : "Chuyển sang Tối Liquid Glass";
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    return nextTheme;
+  }
+
+  applyTheme(getStoredTheme(), false);
+
   let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  const SESSION_KEEPALIVE_MS = 480000;
+  const GCAL_CLIENT_ID_STORAGE_KEY = "bkplan_gcal_client_id";
+  const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
+  const CSRF_RELOAD_MESSAGE =
+    "Phiên trình duyệt đã cũ sau khi khởi động lại app — nhấn F5 để tải lại trang.";
 
   const PERIOD_TIMES = {
     1: ["06:00", "06:50"],
@@ -71,7 +111,9 @@
     hasWorkspace: false,
     hasCache: false,
     hasMybkSession: false,
+    mybkSessionAgeSeconds: null,
     forceAccountSwitch: false,
+    loginContext: "default",
     workspaceMeta: null,
     filter: null,
     result: null,
@@ -96,14 +138,53 @@
     loginMode: "credentials",
     landingLoginMode: "credentials",
     quickRefreshCodes: [],
+    activeScanOnlyCodes: [],
+    tkbOnlyScan: false,
+    activeScanTkbOnly: false,
     scanPollTimer: null,
+    sessionKeepAliveTimer: null,
+    lastSessionPingAt: 0,
+    isPingingSession: false,
     solveDebounceTimer: null,
     isSolving: false,
     pendingSolve: false,
     activeModal: null,
     modalTrigger: null,
+    catalogPrograms: null,
+    catalogLoading: false,
+    catalogFacultyId: "ALL",
+    catalogQuery: "",
+    catalogMajorKey: null,
+    catalogSemesterTouched: false,
+    catalogUpdatesResult: null,
+    catalogUpdatesChecking: false,
+    catalogUpdatesError: null,
+    catalogUpdatesFetchingKeys: new Set(),
+    smartProfileDismissed: false,
+    smartProfileWorkspaceKey: null,
+    hasCurrentTkb: false,
+    currentTkbCount: 0,
+    activeTerm: "",
+    googleClientId: "",
+    dkmhGoogleUrl: "",
+    calExport: {
+      source: "current_tkb",
+      pasteExpanded: false,
+      colorMode: "rainbow",
+      previewView: "grid",
+      userEditedName: false,
+      userEditedSemester: false,
+      userEditedDkmhStart: false,
+      userEditedDkmhEnd: false,
+      preview: null,
+      loading: false,
+      pushing: false,
+      previewTimer: null,
+      gsiLoadPromise: null,
+    },
     gpa: {
       initializedKey: null,
+      calcMode: "components",
       targetCumGpa4: 3.2,
       activeCourses: [],
       retakeSelections: {},
@@ -147,7 +228,12 @@
   function showToast(message, type = "info") {
     const region = $("toastRegion");
     if (!region) return;
-    if (type !== "error") {
+    if (type === "error") {
+      const existing = Array.from(region.querySelectorAll(".toast.is-error span")).some(
+        (el) => el.textContent === String(message)
+      );
+      if (existing) return;
+    } else {
       region.querySelectorAll(".toast:not(.is-error)").forEach((el) => el.remove());
     }
     const toast = document.createElement("div");
@@ -182,13 +268,17 @@
     if (!raw) return;
     const params = new URLSearchParams(raw);
     const view = params.get("view");
-    state.stageView = view && ["calendar", "steps", "excluded", "gpa"].includes(view) ? view : "calendar";
-    if (state.stageView !== "gpa") {
+    state.stageView =
+      view && ["calendar", "steps", "excluded", "gpa", "bkalendar"].includes(view)
+        ? view
+        : "calendar";
+    if (!["gpa", "bkalendar"].includes(state.stageView)) {
       state.lastPlannerView = state.stageView;
     }
     if (state.stageView === "gpa") state.mobileTab = "gpa";
+    else if (state.stageView === "bkalendar") state.mobileTab = "bkalendar";
     else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
-    else if (state.mobileTab === "gpa") state.mobileTab = "calendar";
+    else if (state.mobileTab === "gpa" || state.mobileTab === "bkalendar") state.mobileTab = "calendar";
     const rank = Number(params.get("rank") || "1");
     if (Number.isFinite(rank) && rank >= 1) state.selectedRank = rank;
     state.creditFilter = params.get("tc") || "ALL";
@@ -214,12 +304,30 @@
       body: JSON.stringify(payload),
     });
     const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("text/csv")) {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (contentType.includes("text/csv") || contentType.includes("text/calendar")) {
+      if (!res.ok) {
+        if (res.status === 403) {
+          showToast(CSRF_RELOAD_MESSAGE, "error");
+          throw new Error(CSRF_RELOAD_MESSAGE);
+        }
+        throw new Error(`HTTP ${res.status}`);
+      }
       return { blob: await res.blob(), disposition: res.headers.get("content-disposition") || "" };
     }
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok) {
+      const rawErr = String(data.error || "");
+      if (res.status === 403 && (!rawErr || /csrf|token|forbidden/i.test(rawErr))) {
+        showToast(CSRF_RELOAD_MESSAGE, "error");
+        throw new Error(CSRF_RELOAD_MESSAGE);
+      }
+      throw new Error(rawErr || `HTTP ${res.status}`);
+    }
     return data;
   }
 
@@ -272,6 +380,140 @@
     opts.push(`<option value="">Tất cả nhóm lớp</option>`);
     sel.innerHTML = opts.join("");
     sel.value = selectedPrefix ?? "";
+  }
+
+  function getDefaultFocusTrack() {
+    const tracks = state.result?.focus_tracks;
+    if (Array.isArray(tracks) && tracks.length) {
+      if (tracks.some((t) => t.id === "data")) return "data";
+      if (tracks.some((t) => t.id === "all")) return "all";
+      return String(tracks[0].id || "all");
+    }
+    const sel = $("selFocus");
+    if (sel) {
+      const vals = Array.from(sel.options).map((o) => o.value);
+      if (vals.includes("data")) return "data";
+      if (vals.includes("all")) return "all";
+      if (vals.length) return vals[0];
+    }
+    return "all";
+  }
+
+  function renderFocusTrackOptions(focusTracks, preferredValue) {
+    const sel = $("selFocus");
+    if (!sel) return;
+    if (!Array.isArray(focusTracks) || !focusTracks.length) {
+      if (preferredValue && Array.from(sel.options).some((o) => o.value === preferredValue)) {
+        sel.value = preferredValue;
+      }
+      return;
+    }
+    const prevValue = sel.value;
+    const validIds = new Set(focusTracks.map((t) => String(t.id)));
+    sel.innerHTML = focusTracks
+      .map(
+        (t) =>
+          `<option value="${escapeHtml(String(t.id))}">${escapeHtml(String(t.label || t.id))}</option>`
+      )
+      .join("");
+    const resFilterTrack = state.result?.filter?.focus_track;
+    let nextVal;
+    if (preferredValue && validIds.has(String(preferredValue))) {
+      nextVal = String(preferredValue);
+    } else if (prevValue && validIds.has(String(prevValue))) {
+      nextVal = String(prevValue);
+    } else if (resFilterTrack && validIds.has(String(resFilterTrack))) {
+      nextVal = String(resFilterTrack);
+    } else if (validIds.has("all")) {
+      nextVal = "all";
+    } else {
+      nextVal = String(focusTracks[0].id);
+    }
+    sel.value = nextVal;
+  }
+
+  const COMPACT_RANK_MODE_LABELS = {
+    balanced: "Hợp lý nhất",
+    on_track: "Đúng tiến độ",
+    max_credits: "Ưu tiên đủ TC",
+    keep_d1: "Giữ Đợt 1",
+    light_load: "Nhẹ & gọn lịch",
+    gpa_boost: "Tối ưu kéo GPA",
+    free_days: "Gom ngày trống",
+    exam_safe: "An toàn thi cử",
+  };
+
+  function renderRankModeOptions(modes, preferredValue) {
+    const sel = $("selRankMode");
+    if (!sel) return;
+    if (!Array.isArray(modes) || !modes.length) {
+      if (preferredValue && Array.from(sel.options).some((o) => o.value === preferredValue)) {
+        sel.value = preferredValue;
+      }
+      return;
+    }
+    const prevValue = sel.value;
+    const validIds = new Set(modes.map((m) => String(m.id)));
+    sel.innerHTML = modes
+      .map((m) => {
+        const id = String(m.id);
+        const rawLabel = String(m.label || id).trim();
+        const shortLabel =
+          COMPACT_RANK_MODE_LABELS[id] ||
+          rawLabel.replace(/\s*\([^)]*\)\s*$/g, "").trim() ||
+          rawLabel;
+        const fullTip = String(m.description || m.label || shortLabel).trim();
+        const tipAttr = fullTip ? ` title="${escapeHtml(fullTip)}"` : "";
+        return `<option value="${escapeHtml(id)}"${tipAttr}>${escapeHtml(shortLabel)}</option>`;
+      })
+      .join("");
+    let nextVal;
+    if (preferredValue && validIds.has(String(preferredValue))) {
+      nextVal = String(preferredValue);
+    } else if (prevValue && validIds.has(String(prevValue))) {
+      nextVal = String(prevValue);
+    } else if (validIds.has("balanced")) {
+      nextVal = "balanced";
+    } else {
+      nextVal = String(modes[0].id);
+    }
+    sel.value = nextVal;
+    const activeOpt = sel.selectedOptions[0];
+    if (activeOpt?.title) sel.title = activeOpt.title;
+  }
+
+  function formatCohortLabel(rawCohort) {
+    const s = String(rawCohort ?? "").trim();
+    if (!s) return "";
+    if (/^k\d{2,4}/i.test(s)) return s.toUpperCase();
+    if (/^\d{4}$/.test(s)) return `K${s}`;
+    return s;
+  }
+
+  function formatProgramMetaSummary(facultyName, programName, cohortRaw) {
+    const fac = String(facultyName || "").trim();
+    const major = String(programName || "HCMUT").trim();
+    const cohortLabel = formatCohortLabel(cohortRaw);
+    const majorFold = foldVi(major);
+
+    const parts = [];
+    if (fac && !majorFold.includes(foldVi(fac))) {
+      parts.push(fac);
+    }
+    if (major) {
+      parts.push(major);
+    }
+    if (cohortLabel) {
+      const yearMatch = /\b(20\d{2})\b/.exec(String(cohortRaw ?? ""));
+      const hasYearInMajor = Boolean(
+        yearMatch && new RegExp(`(?:^|[^0-9])${yearMatch[1]}(?:$|[^0-9])`).test(major)
+      );
+      const hasCohortInMajor = majorFold.includes(foldVi(cohortLabel)) || hasYearInMajor;
+      if (!hasCohortInMajor) {
+        parts.push(cohortLabel);
+      }
+    }
+    return parts.join(" · ");
   }
 
   /* ---- Filter Controls <-> State ---- */
@@ -328,9 +570,19 @@
     const excludeFull = f.exclude_full !== undefined ? Boolean(f.exclude_full) : true;
     const assumePassed =
       f.assume_current_term_passed !== undefined ? Boolean(f.assume_current_term_passed) : true;
-    const strictRules = Boolean(
-      f.enforce_tctl_gate || f.exclude_unmet_kn_specialty || f.exclude_political_skip
-    );
+    const hasStrictField =
+      f.enforce_tctl_gate !== undefined ||
+      f.exclude_unmet_kn_specialty !== undefined ||
+      f.exclude_political_skip !== undefined ||
+      f.enforce_dhnb_japanese_groups !== undefined;
+    const strictRules = hasStrictField
+      ? Boolean(
+          f.enforce_tctl_gate ||
+            f.exclude_unmet_kn_specialty ||
+            f.exclude_political_skip ||
+            f.enforce_dhnb_japanese_groups
+        )
+      : true;
 
     const g1 =
       (tier2 !== "balanced" ? 1 : 0) +
@@ -401,20 +653,14 @@
         : "Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.";
     }
 
-    // 4. Live override count badges, advanced pill, and reset button state
+    // 4. Live override count badge, advanced pill, and reset button state
     const { advCount, drawerCount } = computeFilterOverrides(cur);
     const deskBadge = $("settingsActiveCount");
-    const mobBadge = $("mobSettingsActiveCount");
     if (deskBadge) {
       deskBadge.hidden = drawerCount === 0;
       deskBadge.textContent = String(drawerCount);
     }
-    if (mobBadge) {
-      mobBadge.hidden = drawerCount === 0;
-      mobBadge.textContent = String(drawerCount);
-    }
     $("btnOpenSettings")?.classList.toggle("has-active-filters", drawerCount > 0);
-    $("btnMobileSettings")?.classList.toggle("has-active-filters", drawerCount > 0);
 
     const advPill = $("drawerAdvSummaryPill");
     if (advPill) {
@@ -432,8 +678,9 @@
     if (resetBtn) {
       const defaultPref = String(state.workspaceMeta?.detected_prefix || "A").toUpperCase();
       const curPref = ($("selPrefix")?.value || "").trim().toUpperCase();
+      const defaultFocus = getDefaultFocusTrack();
       const isCoreDefault =
-        ($("selFocus")?.value || "data") === "data" &&
+        ($("selFocus")?.value || defaultFocus) === defaultFocus &&
         Number($("inpMinTc")?.value) === 14 &&
         Number($("inpMaxTc")?.value) === 18 &&
         Number($("selMaxWorkload")?.value) === 3 &&
@@ -505,12 +752,26 @@
 
   function applyFilterToControls(flt) {
     if (!flt) return;
-    $("selFocus").value = flt.focus_track || "data";
+    if (Array.isArray(state.result?.focus_tracks) && state.result.focus_tracks.length) {
+      renderFocusTrackOptions(state.result.focus_tracks, flt.focus_track);
+    } else {
+      const defFocus = getDefaultFocusTrack();
+      const targetFocus = flt.focus_track || defFocus;
+      if (Array.from($("selFocus").options).some((o) => o.value === targetFocus)) {
+        $("selFocus").value = targetFocus;
+      } else {
+        $("selFocus").value = defFocus;
+      }
+    }
     $("inpMinTc").value = flt.min_credits ?? 14;
     $("inpMaxTc").value = flt.max_credits ?? 18;
     $("selMaxWorkload").value = String(flt.max_workload ?? 3);
     if ($("selRankMode")) {
-      $("selRankMode").value = flt.rank_mode || "balanced";
+      if (Array.isArray(state.result?.plan_ranking_modes) && state.result.plan_ranking_modes.length) {
+        renderRankModeOptions(state.result.plan_ranking_modes, flt.rank_mode || "balanced");
+      } else {
+        $("selRankMode").value = flt.rank_mode || "balanced";
+      }
     }
     const chosenPref =
       Array.isArray(flt.allowed_prefixes) && flt.allowed_prefixes.length
@@ -534,7 +795,10 @@
     $("chkExcludeFull").checked = Boolean(flt.exclude_full);
     $("chkAssumePassed").checked = Boolean(flt.assume_current_term_passed);
     $("chkStrictRules").checked = Boolean(
-      flt.enforce_tctl_gate || flt.exclude_unmet_kn_specialty || flt.exclude_political_skip
+      flt.enforce_tctl_gate ||
+        flt.exclude_unmet_kn_specialty ||
+        flt.exclude_political_skip ||
+        flt.enforce_dhnb_japanese_groups
     );
 
     state.pinnedCodes = new Set(flt.pinned_codes || []);
@@ -542,6 +806,7 @@
     renderPinChips();
     syncPresetChips(flt);
     syncDrawerUi(flt);
+    updateFilterSummary();
   }
 
   function readFilterFromControls() {
@@ -581,6 +846,7 @@
       enforce_tctl_gate: strictRules,
       exclude_unmet_kn_specialty: strictRules,
       exclude_political_skip: strictRules,
+      enforce_dhnb_japanese_groups: strictRules,
       forbid_same_day_switch: $("chkForbidSwitch").checked,
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
@@ -650,38 +916,48 @@
     $("btnLoadCache").hidden = !state.hasCache;
     $("btnLandingCache").hidden = !state.hasCache;
     const hasClusters = Boolean(state.result && state.result.clusters?.length);
-    $("btnExportPlanCsv").disabled = !hasClusters;
+    if ($("btnExportPlanCsv")) $("btnExportPlanCsv").disabled = !hasClusters;
     $("btnExportAllCsv").disabled = !hasClusters;
 
     const isLanding = !state.hasWorkspace || !state.result;
     document.body.classList.toggle("is-landing", isLanding);
 
     if (isLanding) {
-      document.body.classList.remove("is-gpa-mode");
+      document.body.classList.remove("is-gpa-mode", "is-bkalendar-mode");
       document.body.dataset.appMode = "landing";
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
       $("profileAnchor").hidden = true;
       $("headerTermPill").hidden = true;
       if ($("headerDotWindow")) $("headerDotWindow").hidden = true;
+      closeSmartProfilePopover();
+      if ($("btnSmartSuggest")) $("btnSmartSuggest").hidden = true;
+      if ($("smartProfileStrip")) $("smartProfileStrip").hidden = true;
       applyDeploymentModeUi();
       return;
     }
 
     const isGpaMode = state.stageView === "gpa";
-    if (!isGpaMode) {
+    const isBkalMode = state.stageView === "bkalendar";
+    const isPlannerMode = !isGpaMode && !isBkalMode;
+    if (isPlannerMode) {
       state.lastPlannerView = state.stageView;
     }
     document.body.classList.toggle("is-gpa-mode", isGpaMode);
-    document.body.dataset.appMode = isGpaMode ? "gpa" : "planner";
+    document.body.classList.toggle("is-bkalendar-mode", isBkalMode);
+    document.body.dataset.appMode = isGpaMode ? "gpa" : isBkalMode ? "bkalendar" : "planner";
 
     if ($("btnModePlanner")) {
-      $("btnModePlanner").classList.toggle("is-active", !isGpaMode);
-      $("btnModePlanner").setAttribute("aria-selected", String(!isGpaMode));
+      $("btnModePlanner").classList.toggle("is-active", isPlannerMode);
+      $("btnModePlanner").setAttribute("aria-selected", String(isPlannerMode));
     }
     if ($("btnTabGpa")) {
       $("btnTabGpa").classList.toggle("is-active", isGpaMode);
       $("btnTabGpa").setAttribute("aria-selected", String(isGpaMode));
+    }
+    if ($("btnTabBkalendar")) {
+      $("btnTabBkalendar").classList.toggle("is-active", isBkalMode);
+      $("btnTabBkalendar").setAttribute("aria-selected", String(isBkalMode));
     }
 
     $("landingView").hidden = true;
@@ -691,6 +967,13 @@
     const meta = state.workspaceMeta;
     const res = state.result;
     const st = res.standing;
+
+    if (Array.isArray(res.focus_tracks) && res.focus_tracks.length) {
+      renderFocusTrackOptions(res.focus_tracks, state.filter?.focus_track);
+    }
+    if (Array.isArray(res.plan_ranking_modes) && res.plan_ranking_modes.length) {
+      renderRankModeOptions(res.plan_ranking_modes, state.filter?.rank_mode);
+    }
 
     if (meta) {
       const termLabel = (meta.dot_dk_name || meta.term || "HK262").replace("_", " ");
@@ -707,49 +990,92 @@
           .map((d) => `<option value="${escapeHtml(d)}"></option>`)
           .join("");
       }
-      $("popProgramMeta").textContent = `${meta.dot_dk_name || meta.term} · ${meta.program_name || "HCMUT"}`;
       const audit = meta.scan_audit;
-      if (audit && audit.allowed_requests > 0) {
-        const msg = `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${audit.blocked_requests} bị chặn`;
-        $("roBadge").title = msg;
-        $("popAuditLine").textContent = msg;
-      } else {
-        $("roBadge").title = "Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH";
-        $("popAuditLine").textContent = "Chế độ 100% chỉ đọc cục bộ";
+      if ($("roBadge")) {
+        $("roBadge").title =
+          audit && audit.allowed_requests > 0
+            ? `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${audit.blocked_requests} bị chặn`
+            : "Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH";
       }
     }
 
     // Compact Profile Pill & Popover
-    $("profileSummary").textContent = `${formatYearVi(st.year_level)} · ${st.projected_tctl} TC`;
-    $("metricEarned").textContent = `${st.earned_credits} TC`;
-    $("metricActive").textContent = `+${st.active_credits} TC`;
-    $("metricProjected").textContent = `${st.projected_tctl} TC`;
-    $("metricD1").textContent = `${res.summary.d1_count} môn · ${res.summary.d1_credits} TC`;
+    const sp = res.student_profile || null;
+    const health = res.curriculum_health || null;
+    const cls = sp?.class_detection || {};
+    const prog = sp?.program_detection || {};
+    const facName = String(meta?.faculty_name || health?.faculty || prog.faculty || "").trim();
+    const rawMajorName = String(meta?.program_name || health?.major || prog.major || "HCMUT").trim();
+    const cohortRaw = meta?.cohort_year ?? health?.cohort ?? prog.cohort ?? "";
+    const fullMetaTip = formatProgramMetaSummary(facName, rawMajorName, cohortRaw);
 
-    const gatePills = [];
-    if (st.gpa_4 != null) gatePills.push(`<span class="pill pill-blue num">GPA ${st.gpa_4.toFixed(2)}/4</span>`);
-    gatePills.push(
-      st.unlocks_3xxx
-        ? `<span class="pill pill-emerald">Mở 3xxx</span>`
-        : `<span class="pill pill-amber">Khóa 3xxx</span>`
-    );
-    gatePills.push(
-      st.unlocks_4xxx
-        ? `<span class="pill pill-emerald">Mở 4xxx</span>`
-        : `<span class="pill pill-neutral">Chưa mở 4xxx</span>`
-    );
-    $("standingGates").innerHTML = gatePills.join("");
+    if ($("profileSummary")) {
+      $("profileSummary").textContent = `${formatYearVi(st.year_level)} · ${st.projected_tctl} TC`;
+    }
+    if ($("profilePopTitle")) {
+      const cleanMajorTitle = String(prog.major || health?.major || "Hồ sơ học vụ").trim();
+      $("profilePopTitle").textContent = cleanMajorTitle;
+      $("profilePopTitle").title = fullMetaTip || cleanMajorTitle;
+    }
+    if ($("popProgramMeta")) {
+      const subParts = [];
+      if (cls.prefix) {
+        const shortLbl = abbreviatePrefixLabel(cls.label) || cls.label || "";
+        subParts.push(`Lớp ${cls.prefix}${shortLbl ? ` · ${shortLbl}` : ""}`);
+      }
+      const semInfo = formatSemesterProgressSummary(sp?.progress_summary);
+      if (semInfo.text) {
+        subParts.push(semInfo.text);
+      }
+      const fallbackSub = String(meta?.dot_dk_name || meta?.term || "").trim();
+      $("popProgramMeta").textContent = subParts.length ? subParts.join(" · ") : fallbackSub;
+      $("popProgramMeta").title = [cls.reason, semInfo.tip].filter(Boolean).join(" · ");
+    }
+    if ($("metricGpa")) {
+      const hasGpa = st.gpa_4 != null && Number.isFinite(Number(st.gpa_4));
+      $("metricGpa").textContent = hasGpa ? `${Number(st.gpa_4).toFixed(2)}/4` : "--";
+      $("metricGpa").classList.toggle("is-accent", hasGpa);
+    }
+    if ($("metricProjected")) {
+      $("metricProjected").textContent = `${st.projected_tctl} TC`;
+      $("metricProjected").classList.add("is-accent");
+    }
+    if ($("metricCreditSplit")) {
+      $("metricCreditSplit").textContent = `${st.earned_credits} + ${st.active_credits}`;
+    }
+    if ($("metricUnlockLevel")) {
+      const unlockLabel = st.unlocks_4xxx ? "Mở 4xxx" : st.unlocks_3xxx ? "Mở 3xxx" : "Cơ sở";
+      $("metricUnlockLevel").textContent = unlockLabel;
+      $("metricUnlockLevel").classList.toggle("is-emerald", Boolean(st.unlocks_3xxx || st.unlocks_4xxx));
+    }
 
-    if (res.d1_courses && res.d1_courses.length) {
-      $("popD1Wrap").hidden = false;
-      $("d1CourseList").innerHTML = res.d1_courses
-        .map(
-          (c) =>
-            `<li><span>${escapeHtml(c.name)} <strong class="mono">(${escapeHtml(c.code)})</strong></span><span class="num"><span class="mono">${escapeHtml(c.group)}</span> · ${c.credits} TC</span></li>`
-        )
-        .join("");
-    } else {
-      $("popD1Wrap").hidden = true;
+    const wsProfileKey = `${meta?.program_id || meta?.program_name || ""}|${meta?.dot_dk_name || meta?.term || ""}|${st?.earned_credits ?? ""}|${st?.active_credits ?? ""}`;
+    const workspaceChanged = state.smartProfileWorkspaceKey !== wsProfileKey;
+    if (workspaceChanged) {
+      state.smartProfileWorkspaceKey = wsProfileKey;
+      state.smartProfileDismissed = false;
+    }
+
+    const d1Wrap = $("popD1Wrap");
+    if (d1Wrap) {
+      if (workspaceChanged) d1Wrap.open = false;
+      if (res.d1_courses && res.d1_courses.length) {
+        d1Wrap.hidden = false;
+        if ($("metricD1")) {
+          $("metricD1").textContent = `${res.summary.d1_count} môn · ${res.summary.d1_credits} TC ▾`;
+        }
+        if ($("d1CourseList")) {
+          $("d1CourseList").innerHTML = res.d1_courses
+            .map(
+              (c) =>
+                `<li><span>${escapeHtml(c.name)} <strong class="mono">(${escapeHtml(c.code)})</strong></span><span class="num"><span class="mono">${escapeHtml(c.group)}</span> · ${c.credits} TC</span></li>`
+            )
+            .join("");
+        }
+      } else {
+        d1Wrap.hidden = true;
+        d1Wrap.open = false;
+      }
     }
 
     $("countClusters").textContent = String(res.clusters.length);
@@ -762,6 +1088,7 @@
     }
 
     renderRecoveryBanner(res);
+    renderSmartProfileStrip(isPlannerMode ? res.student_profile : null);
     renderRubricPopover(res);
     renderCreditChips();
     renderPlansRail();
@@ -783,7 +1110,8 @@
     $("viewCalendar").hidden = state.stageView !== "calendar";
     $("viewSteps").hidden = state.stageView !== "steps";
     $("viewExcluded").hidden = state.stageView !== "excluded";
-    if ($("viewGpa")) $("viewGpa").hidden = state.stageView !== "gpa";
+    if ($("viewGpa")) $("viewGpa").hidden = !isGpaMode;
+    if ($("viewBkalendar")) $("viewBkalendar").hidden = !isBkalMode;
 
     applyMobileState();
     syncDrawerUi(state.filter || readFilterFromControls());
@@ -821,10 +1149,50 @@
       $("inpDotHint").closest(".field-group").hidden = demoMode;
     }
     if ($("btnStartScan")) $("btnStartScan").hidden = demoMode || useSavedSession;
-    if ($("btnQuickSeatCheck")) $("btnQuickSeatCheck").hidden = demoMode;
+    const quickSeatBtn = $("btnQuickSeatCheck");
+    if (quickSeatBtn) {
+      quickSeatBtn.hidden = demoMode;
+      const isLiveSession = Boolean(state.hasMybkSession) && !demoMode;
+      quickSeatBtn.classList.toggle("has-live-session", isLiveSession);
+      if ($("quickSeatLiveDot")) $("quickSeatLiveDot").hidden = !isLiveSession;
+      const labelText = isLiveSession
+        ? "Kiểm tra nhanh sĩ số (~1s)"
+        : "Kiểm tra sĩ số (đăng nhập 1 lần)";
+      if ($("quickSeatLabel")) $("quickSeatLabel").textContent = labelText;
+      else quickSeatBtn.textContent = labelText;
+      quickSeatBtn.title = isLiveSession
+        ? "Phiên MyBK đang hoạt động trong RAM — kiểm tra lại sĩ số ~1 giây không cần mở trình duyệt"
+        : "Đang xem bản lưu cục bộ — đăng nhập MyBK 1 lần trong phiên mở app để kiểm tra sĩ số";
+    }
     if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
     if ($("cloudPrivacyNote")) $("cloudPrivacyNote").hidden = !cloudMode;
-    if ($("cloudSessionFoot")) $("cloudSessionFoot").hidden = !cloudMode && !demoMode;
+    const showLocalMybkLogout = !cloudMode && !demoMode && Boolean(state.hasMybkSession);
+    if ($("btnLogoutMybk")) $("btnLogoutMybk").hidden = !showLocalMybkLogout;
+    if ($("btnClearSession")) $("btnClearSession").hidden = !cloudMode && !demoMode;
+    if ($("cloudSessionFoot")) $("cloudSessionFoot").hidden = !cloudMode && !demoMode && !showLocalMybkLogout;
+
+    const ctxBanner = $("loginContextBanner");
+    if (ctxBanner) {
+      if (useSavedSession || demoMode) {
+        ctxBanner.hidden = true;
+      } else if (state.loginContext === "session_expired") {
+        ctxBanner.hidden = false;
+        ctxBanner.className = "info-box info-box-amber";
+        ctxBanner.innerHTML =
+          "<strong>Phiên MyBK đã hết hạn</strong> — đăng nhập lại để tiếp tục.";
+      } else if (
+        state.loginContext === "local_cache_quick" ||
+        (!cloudMode && state.hasWorkspace && !state.hasMybkSession)
+      ) {
+        ctxBanner.hidden = false;
+        ctxBanner.className = "info-box";
+        ctxBanner.innerHTML =
+          "<strong>Đang xem bản lưu cục bộ</strong> — chỉ cần đăng nhập MyBK 1 lần trong phiên mở app.";
+      } else {
+        ctxBanner.hidden = true;
+      }
+    }
+
     if ($("loginModalLead")) {
       $("loginModalLead").textContent = cloudMode
         ? "100% chỉ đọc trong phiên RAM riêng. Không lưu mật khẩu hay dữ liệu ra đĩa."
@@ -866,6 +1234,44 @@
     }
   }
 
+  function updateFilterSummary() {
+    const summaryEl = $("mobileFilterSummary");
+    const toggleEl = $("btnMobileFilterToggle");
+    if (!summaryEl && !toggleEl) return;
+
+    const focusMap = {
+      "Tất cả môn": "Tất cả",
+      "Chưa khóa chuyên ngành": "Chưa khóa CN",
+      "Công nghệ Phần mềm": "CNPM",
+      "Trí tuệ nhân tạo": "AI",
+      "An ninh mạng": "An ninh",
+      "KHMT tổng hợp": "KHMT",
+      "Data & AI": "Data & AI",
+      "Dữ liệu & AI": "Dữ liệu & AI",
+    };
+    const focusOpt = $("selFocus")?.selectedOptions[0]?.textContent?.trim() || "Tất cả môn";
+    const cleanFocus = focusOpt.replace(/^Hướng:\s*|^Ưu tiên:\s*/i, "");
+    const strippedFocus = cleanFocus.replace(/\s*\([^)]*\)\s*$/g, "").trim() || cleanFocus;
+    const mappedFocus = focusMap[strippedFocus] || focusMap[cleanFocus] || strippedFocus;
+    const shortFocus =
+      mappedFocus.length > 16 ? `${mappedFocus.slice(0, 15).trimEnd()}…` : mappedFocus;
+    const minTc = $("inpMinTc")?.value || "14";
+    const maxTc = $("inpMaxTc")?.value || "18";
+    const maxW = Number($("selMaxWorkload")?.value || "3");
+    const wLabel = maxW >= 5 ? "Mọi mức" : `≤ ${maxW}`;
+    const wFull = $("selMaxWorkload")?.selectedOptions[0]?.textContent?.trim() || wLabel;
+    const prefVal = ($("selPrefix")?.value || "").trim();
+    const prefLabel = prefVal ? `Lớp ${prefVal}` : "Mọi lớp";
+    const prefFull = $("selPrefix")?.selectedOptions[0]?.textContent?.trim() || prefLabel;
+
+    if (summaryEl) {
+      summaryEl.textContent = `${shortFocus} · ${minTc}–${maxTc} TC`;
+    }
+    if (toggleEl) {
+      toggleEl.title = `Tùy chỉnh nhanh: ${cleanFocus} · ${minTc}–${maxTc} TC · Độ nặng ${wFull} · ${prefFull}`;
+    }
+  }
+
   function applyMobileState() {
     document.body.dataset.mobileTab = state.mobileTab;
     document.querySelectorAll(".mobile-nav-btn").forEach((b) => {
@@ -880,18 +1286,134 @@
     const ft = $("btnMobileFilterToggle");
     if (ft) ft.setAttribute("aria-expanded", String(state.mobileFiltersOpen));
 
-    const summaryEl = $("mobileFilterSummary");
-    if (summaryEl) {
-      const focusOpt = $("selFocus").selectedOptions[0]?.textContent || "Tất cả";
-      const shortFocus = focusOpt.replace(/^Hướng:\s*|^Ưu tiên:\s*/i, "");
-      const minTc = $("inpMinTc").value || "14";
-      const maxTc = $("inpMaxTc").value || "18";
-      const prefVal = $("selPrefix").value || "Tất cả";
-      const prefLabel = prefVal === "Tất cả" ? "Mọi lớp" : `Lớp ${prefVal}`;
-      summaryEl.textContent = `${shortFocus} · ${minTc}–${maxTc} TC · ${prefLabel}`;
+    updateFilterSummary();
+    applyDeploymentModeUi();
+  }
+
+  function renderCurriculumHealth(health) {
+    const container = $("rubricHealthContent");
+    if (!container) return;
+    if (!health || typeof health !== "object") {
+      container.innerHTML = `<div class="empty-state">Chưa có dữ liệu tiến độ CTĐT cho workspace này.</div>`;
+      return;
     }
 
-    applyDeploymentModeUi();
+    const faculty = String(health.faculty || state.workspaceMeta?.faculty_name || "").trim();
+    const major = String(health.major || state.workspaceMeta?.program_name || "HCMUT").trim();
+    const cohortRaw = health.cohort ?? state.workspaceMeta?.cohort_year ?? "";
+    const summaryTitle =
+      formatProgramMetaSummary(faculty, major, cohortRaw) || "Chương trình đào tạo Bách Khoa";
+
+    const totalReq = Math.max(0, Number(health.total_credits_required ?? 0));
+    const earned = Math.max(0, Number(health.earned_credits ?? 0));
+    const active = Math.max(0, Number(health.active_credits ?? 0));
+    const projTctl = Math.max(0, Number(health.projected_tctl ?? earned + active));
+    const overallPct = totalReq > 0 ? Math.max(0, Math.min(100, (projTctl / totalReq) * 100)) : 0;
+
+    let html = `
+      <div class="health-summary">
+        <div class="health-summary-title">${escapeHtml(summaryTitle)}</div>
+        <div class="health-summary-metrics num">
+          <span>TCTL dự kiến: <strong>${projTctl}${totalReq > 0 ? ` / ${totalReq} TC` : " TC"}</strong>${totalReq > 0 ? ` (${Math.round(overallPct)}%)` : ""}</span>
+          <span class="muted">Đã tích lũy ${earned} + Đang học ${active} TC</span>
+        </div>
+        ${
+          totalReq > 0
+            ? `<div class="health-bar-track" aria-hidden="true"><div class="health-bar-fill${overallPct >= 100 ? " is-done" : ""}" style="width: ${overallPct.toFixed(1)}%"></div></div>`
+            : ""
+        }
+      </div>`;
+
+    const blocks = Array.isArray(health.blocks) ? health.blocks : [];
+    if (blocks.length) {
+      const blocksHtml = blocks
+        .map((b) => {
+          const bEarned = Number(b.earned ?? 0);
+          const bActive = Number(b.active ?? 0);
+          const bPlanned = Number(b.planned ?? 0);
+          const bReq = Math.max(0, Number(b.required ?? 0));
+          const doneTc = bEarned + bActive;
+          const pct = Number.isFinite(Number(b.pct))
+            ? Math.max(0, Math.min(100, Number(b.pct)))
+            : bReq > 0
+              ? Math.max(0, Math.min(100, (doneTc / bReq) * 100))
+              : 0;
+          const plannedNote = bPlanned > 0 ? ` (+${bPlanned} dự kiến)` : "";
+          const tcLabel = bReq > 0 ? `${doneTc}/${bReq} TC${plannedNote} · ${Math.round(pct)}%` : `${doneTc} TC${plannedNote}`;
+          return `
+            <div class="health-block-item">
+              <div class="health-block-head">
+                <span class="health-block-label">${escapeHtml(b.label || b.category || "Khối kiến thức")}</span>
+                <span class="health-block-tc num">${escapeHtml(tcLabel)}</span>
+              </div>
+              <div class="health-bar-track" aria-hidden="true">
+                <div class="health-bar-fill${pct >= 100 ? " is-done" : ""}" style="width: ${pct.toFixed(1)}%"></div>
+              </div>
+            </div>`;
+        })
+        .join("");
+      html += `
+        <div class="health-section">
+          <div class="health-section-title">Khối kiến thức CTĐT</div>
+          <div class="health-blocks">${blocksHtml}</div>
+        </div>`;
+    }
+
+    const gates = Array.isArray(health.tctl_gates) ? health.tctl_gates : [];
+    if (gates.length) {
+      const gatesHtml = gates
+        .map((g) => {
+          const unlocked = Boolean(g.unlocked);
+          const reqTc = Number(g.required_tc ?? 0);
+          const curTc = Number(g.current_tc ?? projTctl);
+          const label = g.name || g.code || "Cổng TCTL";
+          const tip = `${g.code ? `${g.code} · ` : ""}${label}: ${curTc}/${reqTc} TC`;
+          return unlocked
+            ? `<span class="health-pill pill-emerald num" title="${escapeHtml(tip)}">✓ ${escapeHtml(label)} (${reqTc} TC)</span>`
+            : `<span class="health-pill pill-neutral num" title="${escapeHtml(tip)}">Khóa · ${escapeHtml(label)} (cần ${reqTc} TC)</span>`;
+        })
+        .join("");
+      html += `
+        <div class="health-section">
+          <div class="health-section-title">Cổng TCTL &amp; Tốt nghiệp</div>
+          <div class="health-pill-list">${gatesHtml}</div>
+        </div>`;
+    }
+
+    const overdue = Array.isArray(health.overdue_courses) ? health.overdue_courses : [];
+    if (overdue.length) {
+      const overdueHtml = overdue
+        .map((c) => {
+          const termTxt = c.mandatory_term != null ? ` · HK${c.mandatory_term}` : "";
+          const tcTxt = c.credits != null ? ` · ${c.credits} TC` : "";
+          return `<span class="health-pill pill-amber num" title="${escapeHtml(`${c.code} - ${c.name}`)}"><strong class="mono">${escapeHtml(c.code)}</strong> ${escapeHtml(c.name)}${escapeHtml(termTxt)}${escapeHtml(tcTxt)}</span>`;
+        })
+        .join("");
+      html += `
+        <div class="health-section">
+          <div class="health-section-title">Môn trễ kế hoạch (KHGD)</div>
+          <div class="health-pill-list">${overdueHtml}</div>
+        </div>`;
+    }
+
+    const bottlenecks = Array.isArray(health.bottlenecks) ? health.bottlenecks : [];
+    if (bottlenecks.length) {
+      const bnHtml = bottlenecks
+        .map((b) => {
+          const cnt = Number(b.unlocks_tq_count ?? (Array.isArray(b.unlocks_codes) ? b.unlocks_codes.length : 0));
+          const codesStr = Array.isArray(b.unlocks_codes) && b.unlocks_codes.length ? b.unlocks_codes.join(", ") : "";
+          const tip = codesStr ? `Mở khóa TQ/HT: ${codesStr}` : `${b.code} - ${b.name}`;
+          return `<span class="health-pill pill-blue num" title="${escapeHtml(tip)}"><strong class="mono">${escapeHtml(b.code)}</strong> ${escapeHtml(b.name)}${cnt > 0 ? ` (+${cnt})` : ""}</span>`;
+        })
+        .join("");
+      html += `
+        <div class="health-section">
+          <div class="health-section-title">Nút thắt mở khóa (TQ/HT)</div>
+          <div class="health-pill-list">${bnHtml}</div>
+        </div>`;
+    }
+
+    container.innerHTML = html;
   }
 
   function renderRubricPopover(res) {
@@ -913,10 +1435,11 @@
     $("rubricScaleList").innerHTML = scale
       .map(
         (sc) => `
-          <div class="scale-box">
+          <div class="scale-box" title="${escapeHtml(sc.example ? `${sc.label} (${sc.score}): ${sc.example}` : `${sc.label} (${sc.score})`)}">
             <strong class="num">${escapeHtml(sc.level)}</strong>
             <div>${escapeHtml(sc.label)}</div>
             <div class="muted num">${escapeHtml(sc.score)}</div>
+            ${sc.example ? `<div class="scale-example">${escapeHtml(sc.example)}</div>` : ""}
           </div>`
       )
       .join("");
@@ -925,14 +1448,18 @@
         ? ranking
             .map((item) => {
               const maxVal = Number(item.max_score ?? 0);
+              const isInactive = item.active === false;
               const maxStr = Number.isInteger(maxVal)
                 ? String(maxVal)
                 : maxVal.toFixed(1).replace(/\.0$/, "");
+              const badgeHtml = isInactive
+                ? `<span class="pill pill-neutral" title="Chưa áp dụng — trọng số đã được tự động phân bổ vào các tiêu chí hoạt động để tổng đúng 100đ">Tự phân bổ</span>`
+                : `<span class="pill pill-blue num">${escapeHtml(maxStr)}đ</span>`;
               return `
-                <div class="rubric-item">
+                <div class="rubric-item${isInactive ? " is-inactive" : ""}">
                   <div class="rubric-item-head">
                     <span>${escapeHtml(item.label || item.key || "")}</span>
-                    <span class="pill pill-blue num">${escapeHtml(maxStr)}đ</span>
+                    ${badgeHtml}
                   </div>
                   ${item.detail ? `<div class="muted">${escapeHtml(item.detail)}</div>` : ""}
                 </div>`;
@@ -940,6 +1467,7 @@
             .join("")
         : `<div class="empty-state">Chưa có dữ liệu rubric xếp lịch cho phương án này.</div>`;
     }
+    renderCurriculumHealth(res.curriculum_health);
   }
 
   function renderRecoveryBanner(res) {
@@ -971,17 +1499,24 @@
 
   function renderCreditChips() {
     const counts = state.result?.summary?.credit_counts || {};
-    const total = state.result?.clusters?.length || 0;
-    const chips = [
-      `<button type="button" class="credit-chip ${state.creditFilter === "ALL" ? "is-active" : ""}" data-tc="ALL">Tất cả (${total})</button>`,
-    ];
     const ordered = Object.entries(counts).sort((a, b) => Number(b[0]) - Number(a[0]));
+    const container = $("creditFilterChips");
+    if (!container) return;
+    if (ordered.length <= 1 && state.creditFilter === "ALL") {
+      container.hidden = true;
+      container.innerHTML = "";
+      return;
+    }
+    container.hidden = false;
+    const chips = [
+      `<button type="button" class="credit-chip ${state.creditFilter === "ALL" ? "is-active" : ""}" data-tc="ALL">Tất cả</button>`,
+    ];
     for (const [tc, cnt] of ordered) {
       chips.push(
         `<button type="button" class="credit-chip ${state.creditFilter === tc ? "is-active" : ""}" data-tc="${tc}">${tc} TC</button>`
       );
     }
-    $("creditFilterChips").innerHTML = chips.join("");
+    container.innerHTML = chips.join("");
   }
 
   function getFilteredClusters() {
@@ -1008,8 +1543,8 @@
       .map((cl) => {
         const isSel = cl.rank === state.selectedRank;
         const editBadge = cl.d1_edits_count
-          ? `<span class="pill pill-amber" title="Cần đổi nhóm lớp của môn đã đăng ký Đợt 1">Đổi ${cl.d1_edits_count} Đợt 1</span>`
-          : `<span class="pill pill-emerald" title="Giữ nguyên toàn bộ lớp đã đăng ký ở Đợt 1">Giữ Đợt 1</span>`;
+          ? `<span class="pill pill-amber" title="Cần đổi nhóm lớp của môn đã đăng ký Đợt 1">Đổi ${cl.d1_edits_count} Đ1</span>`
+          : `<span class="pill pill-neutral" title="Giữ nguyên toàn bộ lớp đã đăng ký ở Đợt 1">Giữ Đ1</span>`;
 
         const itemsHtml = cl.added_courses
           .map((c) => {
@@ -1033,22 +1568,20 @@
         }
 
         const termLoad = cl.term_avg_workload ?? cl.avg_workload;
-        const avgLoadHtml =
-          termLoad != null
-            ? `<span class="plan-load-chip num" title="Độ nặng trung bình toàn học kỳ (gồm Đợt 1 &amp; Đợt 2)">Tải kỳ ${escapeHtml(termLoad)}/5</span>`
-            : "";
-        const freeDays = Number(cl.free_weekdays);
-        const freeChipHtml =
-          Number.isFinite(freeDays) && freeDays >= 1
-            ? `<span class="plan-free-chip num" title="Ngày trống trong tuần (Thứ 2–6) để làm BTL / tự học / đi làm">Trống ${freeDays} ngày</span>`
-            : "";
-        const tightNote = cl.tight_warnings?.length
-          ? `<span class="plan-tight-note">⚠ Sát chỗ (${cl.tight_warnings.length} lớp)</span>`
+        const footParts = [];
+        if (termLoad != null) {
+          footParts.push(
+            `<span class="plan-load-chip num" title="Độ nặng trung bình toàn học kỳ">Tải ${escapeHtml(termLoad)}/5</span>`
+          );
+        }
+        if (cl.tight_warnings?.length) {
+          footParts.push(
+            `<span class="plan-tight-note" title="Có ${cl.tight_warnings.length} lớp sát chỗ">· Sát chỗ</span>`
+          );
+        }
+        const footHtml = footParts.length
+          ? `<div class="plan-card-foot">${footParts.join("")}</div>`
           : "";
-        const footHtml =
-          avgLoadHtml || freeChipHtml || tightNote
-            ? `<div class="plan-card-foot">${avgLoadHtml}${freeChipHtml}${tightNote}</div>`
-            : "";
 
         return `
           <article class="plan-card ${isSel ? "is-selected" : ""}" data-select-rank="${cl.rank}">
@@ -1142,6 +1675,7 @@
       $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
+      renderPlanDock(null);
       return;
     }
 
@@ -1164,15 +1698,43 @@
         btnPlanScore.textContent = `${scDisplay}/100đ${gradeSuffix}`;
         btnPlanScore.classList.remove("pill-emerald", "pill-blue", "pill-amber");
         btnPlanScore.classList.add(sc >= 85 ? "pill-emerald" : sc >= 74 ? "pill-blue" : "pill-amber");
-        if ($("scorePopSub")) {
-          $("scorePopSub").textContent = `Phương án #${plan.rank} · ${plan.rubric_summary || "Thang 100 điểm theo 8 tiêu chí thực tế"}`;
-        }
         const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
+        if ($("scorePopSub")) {
+          const activeItems = breakdown.filter(
+            (it) => it.active !== false && Number(it.max_score ?? 0) > 0
+          );
+          const inactiveItems = breakdown.filter(
+            (it) => it.active === false && Number(it.max_score ?? 0) === 0
+          );
+          if (inactiveItems.length > 0 && activeItems.length > 0) {
+            const noD1 = inactiveItems.some((it) => it.key === "d1_stability");
+            const suffix = noD1
+              ? "chưa có Đ1"
+              : `${inactiveItems.length} tiêu chí tự phân bổ`;
+            $("scorePopSub").textContent = `Phương án #${plan.rank} · ${activeItems.length} tiêu chí hoạt động · 100đ (${suffix})`;
+          } else {
+            const totalCrit = breakdown.length || 10;
+            $("scorePopSub").textContent = `Phương án #${plan.rank} · Thang 100 điểm · ${totalCrit} tiêu chí thực tế`;
+          }
+        }
         if ($("scoreBreakdownList")) {
           $("scoreBreakdownList").innerHTML = breakdown
             .map((item) => {
+              const rawMax = Number(item.max_score ?? 0);
+              const isInactive = item.active === false && rawMax === 0;
+              if (isInactive) {
+                return `
+                  <div class="score-bar-item is-inactive">
+                    <div class="score-bar-head">
+                      <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
+                      <span class="pill pill-neutral">Tự phân bổ</span>
+                    </div>
+                    <div class="score-bar-track" aria-hidden="true"></div>
+                    ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                  </div>`;
+              }
               const val = Number(item.score ?? 0);
-              const maxVal = Math.max(1, Number(item.max_score ?? 1));
+              const maxVal = Math.max(0.1, rawMax || 1);
               const pct = Math.max(0, Math.min(100, (val / maxVal) * 100));
               const fillCls = pct >= 85 ? "is-great" : pct >= 65 ? "is-good" : "is-fair";
               const valStr = Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, "");
@@ -1223,6 +1785,7 @@
     renderMergedTimetable(plan);
     renderMobileAgenda(plan);
     renderD2StepsChecklist(plan);
+    renderPlanDock(plan);
   }
 
   function renderMobileAgenda(plan) {
@@ -1396,7 +1959,7 @@
             const tipStr = `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})`;
             rowsHtml += `
               <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
-                <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
+                <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
                   <div class="slot-top">
                     <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
                     <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
@@ -1418,7 +1981,7 @@
             const clockStr = formatClock(Number(it.start), Number(it.end));
             const tipStr = `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})`;
             return `
-              <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
+              <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
                 <div class="slot-top">
                   <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
                   <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
@@ -1434,6 +1997,303 @@
     }
     rowsHtml += `</tbody>`;
     $("timetableGrid").innerHTML = rowsHtml;
+  }
+
+  function filterMatchesPatch(currentFilter, patch) {
+    if (!currentFilter || !patch || typeof patch !== "object") return false;
+    const cur = currentFilter;
+
+    if (Array.isArray(patch.allowed_prefixes)) {
+      const curPref = (Array.isArray(cur.allowed_prefixes) ? cur.allowed_prefixes : [])
+        .map((p) => String(p || "").trim().toUpperCase())
+        .filter(Boolean)
+        .sort()
+        .join(",");
+      const patPref = patch.allowed_prefixes
+        .map((p) => String(p || "").trim().toUpperCase())
+        .filter(Boolean)
+        .sort()
+        .join(",");
+      if (curPref !== patPref) return false;
+    }
+
+    if (patch.focus_track !== undefined) {
+      const selOpts = $("selFocus")
+        ? Array.from($("selFocus").options).map((o) => String(o.value))
+        : [];
+      const targetTrack =
+        !selOpts.length || selOpts.includes(String(patch.focus_track))
+          ? String(patch.focus_track)
+          : selOpts.includes("all")
+            ? "all"
+            : selOpts[0];
+      if (String(cur.focus_track || "") !== targetTrack) return false;
+    }
+
+    if (patch.rank_mode !== undefined && String(cur.rank_mode || "balanced") !== String(patch.rank_mode)) {
+      return false;
+    }
+    if (patch.min_credits !== undefined && Number(cur.min_credits) !== Number(patch.min_credits)) {
+      return false;
+    }
+    if (patch.max_credits !== undefined && Number(cur.max_credits) !== Number(patch.max_credits)) {
+      return false;
+    }
+    if (patch.max_workload !== undefined && Number(cur.max_workload) !== Number(patch.max_workload)) {
+      return false;
+    }
+    if (patch.tier2_mode !== undefined) {
+      const curTier2 =
+        !cur.allow_retake && (!cur.tier2_mode || cur.tier2_mode === "balanced")
+          ? "new_only"
+          : cur.tier2_mode || "balanced";
+      if (String(curTier2) !== String(patch.tier2_mode)) return false;
+    }
+    if (patch.allow_retake !== undefined) {
+      const curAllowRetake = cur.tier2_mode === "new_only" ? false : Boolean(cur.allow_retake);
+      if (curAllowRetake !== Boolean(patch.allow_retake)) return false;
+    }
+    if (
+      patch.retake_min_grade !== undefined &&
+      patch.tier2_mode !== "new_only" &&
+      patch.allow_retake !== false
+    ) {
+      if (String(cur.retake_min_grade || "C+") !== String(patch.retake_min_grade)) return false;
+    }
+    if (patch.max_d1_edits !== undefined) {
+      const curMaxD1 = cur.allow_d1_edits === false ? 0 : Number(cur.max_d1_edits ?? 2);
+      if (curMaxD1 !== Number(patch.max_d1_edits)) return false;
+    }
+    return true;
+  }
+
+  function applySmartPreset(preset) {
+    if (!preset || !preset.filter_patch) return;
+    const patch = preset.filter_patch;
+    const cur = readFilterFromControls();
+    const nextFlt = { ...cur };
+
+    if (Array.isArray(patch.allowed_prefixes)) {
+      nextFlt.allowed_prefixes = patch.allowed_prefixes
+        .map((p) => String(p || "").trim().toUpperCase())
+        .filter(Boolean);
+    }
+    if (patch.focus_track !== undefined) nextFlt.focus_track = String(patch.focus_track);
+    if (patch.rank_mode !== undefined) nextFlt.rank_mode = String(patch.rank_mode);
+    if (patch.min_credits !== undefined) nextFlt.min_credits = Number(patch.min_credits);
+    if (patch.max_credits !== undefined) nextFlt.max_credits = Number(patch.max_credits);
+    if (patch.max_workload !== undefined) nextFlt.max_workload = Number(patch.max_workload);
+    if (patch.tier2_mode !== undefined) {
+      nextFlt.tier2_mode = String(patch.tier2_mode);
+      nextFlt.prefer_retake_over_hard_specialty = nextFlt.tier2_mode === "prefer_retake";
+    }
+    if (patch.allow_retake !== undefined) {
+      nextFlt.allow_retake = Boolean(patch.allow_retake);
+      if (!nextFlt.allow_retake && (!patch.tier2_mode || patch.tier2_mode === "balanced")) {
+        nextFlt.tier2_mode = "new_only";
+      }
+    } else if (patch.tier2_mode !== undefined) {
+      nextFlt.allow_retake = nextFlt.tier2_mode !== "new_only";
+    }
+    if (patch.retake_min_grade !== undefined) {
+      nextFlt.retake_min_grade = String(patch.retake_min_grade);
+    }
+    if (patch.max_d1_edits !== undefined) {
+      const d1Edits = Math.max(0, Math.min(6, Math.round(Number(patch.max_d1_edits))));
+      nextFlt.max_d1_edits = d1Edits;
+      nextFlt.allow_d1_edits = d1Edits > 0;
+    }
+
+    applyFilterToControls(nextFlt);
+    showToast(`Đã áp dụng bộ ĐKMH: ${preset.title || "Đề xuất"}`);
+    runSolve();
+  }
+
+  const SMART_ALT_SHORT_LABELS = {
+    gpa_boost_plan: "Kéo GPA",
+    exam_safe_balance: "Chống ngợp Lab",
+    d2_safe_keep: "Giữ Đợt 1",
+    on_track_recovery: "Gỡ môn chốt",
+    balanced_progress: "Cân bằng",
+  };
+
+  function formatSemesterProgressSummary(progSum) {
+    if (
+      !progSum ||
+      (progSum.current_semester == null &&
+        progSum.effective_semester == null &&
+        !progSum.pace_status)
+    ) {
+      return { text: "", tip: "" };
+    }
+    const curSem = progSum.current_semester != null ? Number(progSum.current_semester) : null;
+    const effSem = progSum.effective_semester != null ? Number(progSum.effective_semester) : null;
+    const activeTermTxt = progSum.active_term ? ` (${String(progSum.active_term).trim()})` : "";
+    const planTermTxt = progSum.planning_term ? ` (${String(progSum.planning_term).trim()})` : "";
+    let semLabel = "";
+    let semTip = "";
+    if (curSem != null && effSem != null && curSem < effSem) {
+      semLabel = `Đang HK ${curSem} → Xếp HK ${effSem}`;
+      semTip = `Đang học HK ${curSem}${activeTermTxt} · Đang xếp lịch ĐKMH cho HK ${effSem}${planTermTxt}`;
+    } else if (curSem != null && (effSem == null || curSem === effSem)) {
+      semLabel = `Đang HK ${curSem}`;
+      semTip = `Đang học học kỳ ${curSem}`;
+    } else if (effSem != null) {
+      semLabel = `Xếp HK ${effSem}`;
+      semTip = `Đang xếp lịch ĐKMH cho HK ${effSem}${planTermTxt}`;
+    }
+    const text = [semLabel, progSum.pace_status ? String(progSum.pace_status) : ""]
+      .filter(Boolean)
+      .join(" · ");
+    return { text, tip: semTip };
+  }
+
+  function closeSmartProfilePopover() {
+    if ($("smartProfilePopover")) $("smartProfilePopover").hidden = true;
+    $("btnSmartSuggest")?.setAttribute("aria-expanded", "false");
+  }
+
+  function renderSmartProfileStrip(studentProfile) {
+    const btnSuggest = $("btnSmartSuggest");
+    const stripEl = $("smartProfileStrip");
+    if (btnSuggest) {
+      btnSuggest.hidden = !studentProfile;
+    }
+    if (!studentProfile) {
+      closeSmartProfilePopover();
+      if (stripEl) {
+        stripEl.innerHTML = "";
+      }
+      return false;
+    }
+
+    const prog = studentProfile.program_detection || {};
+    const cls = studentProfile.class_detection || {};
+    const progSum = studentProfile.progress_summary || {};
+    const rec = studentProfile.recommended_preset || null;
+    const alts = Array.isArray(studentProfile.alternative_presets)
+      ? studentProfile.alternative_presets.slice(0, 2)
+      : [];
+
+    const curFlt = state.filter || readFilterFromControls();
+    const isRecApplied = Boolean(rec?.filter_patch && filterMatchesPatch(curFlt, rec.filter_patch));
+    if (btnSuggest) {
+      btnSuggest.classList.toggle("is-applied", isRecApplied);
+    }
+
+    if (!stripEl) return false;
+
+    const badges = [];
+    if (cls.prefix) {
+      const shortCls = abbreviatePrefixLabel(cls.label) || cls.label || "";
+      const clsTxt = `Lớp ${cls.prefix}${shortCls ? ` · ${shortCls}` : ""}`;
+      badges.push(
+        `<span class="pill pill-blue" title="${escapeHtml(cls.reason || clsTxt)}">${escapeHtml(clsTxt)}</span>`
+      );
+    }
+    if (prog.major) {
+      const majorTip = [prog.faculty, prog.applicable_label || prog.cohort, prog.reason]
+        .filter(Boolean)
+        .join(" · ");
+      badges.push(
+        `<span class="smart-meta-chip" title="${escapeHtml(majorTip)}">${escapeHtml(prog.major)}</span>`
+      );
+    }
+    const semInfo = formatSemesterProgressSummary(progSum);
+    if (semInfo.text) {
+      const tipAttr = semInfo.tip ? ` title="${escapeHtml(semInfo.tip)}"` : "";
+      badges.push(`<span class="smart-meta-chip num"${tipAttr}>${escapeHtml(semInfo.text)}</span>`);
+    }
+
+    const rationaleHtml = rec
+      ? `<div class="smart-strip-rationale"><strong>${escapeHtml(rec.title || "")}</strong>${rec.rationale ? ` — ${escapeHtml(rec.rationale)}` : ""}</div>`
+      : "";
+
+    let recBtnHtml = "";
+    if (rec && rec.filter_patch) {
+      recBtnHtml = isRecApplied
+        ? `<button type="button" class="btn btn-xs smart-apply-btn is-applied" id="btnApplySmartPreset" aria-pressed="true" title="Bộ lọc hiện tại đã khớp đề xuất này">✓ Đang áp dụng</button>`
+        : `<button type="button" class="btn btn-primary btn-xs smart-apply-btn" id="btnApplySmartPreset" aria-pressed="false" title="${escapeHtml(rec.rationale || rec.title || "Áp dụng bộ lọc đề xuất")}">Áp dụng bộ lọc</button>`;
+    }
+
+    const altBtnsHtml = alts
+      .map((alt) => {
+        const altId = String(alt.id || "");
+        const altApplied = alt.filter_patch ? filterMatchesPatch(curFlt, alt.filter_patch) : false;
+        const shortLabel = SMART_ALT_SHORT_LABELS[altId] || alt.title || altId;
+        const fullTip = [alt.title, alt.rationale].filter(Boolean).join(" — ");
+        return `<button type="button" class="btn btn-secondary btn-xs smart-alt-btn${altApplied ? " is-applied" : ""}" data-smart-preset="${escapeHtml(altId)}" title="${escapeHtml(fullTip)}">${escapeHtml(shortLabel)}</button>`;
+      })
+      .join("");
+
+    stripEl.hidden = false;
+    stripEl.innerHTML = `
+      <div class="pop-head">
+        <h3>Gợi ý theo hồ sơ</h3>
+        <button type="button" class="icon-btn" id="btnCloseSmartSuggest" aria-label="Đóng gợi ý hồ sơ">×</button>
+      </div>
+      <div class="smart-strip-badges">${badges.join("")}</div>
+      ${rationaleHtml}
+      <div class="smart-strip-actions">
+        ${recBtnHtml}
+        ${altBtnsHtml}
+      </div>`;
+    return true;
+  }
+
+  function renderPlanDock(plan) {
+    const dock = $("planDock");
+    const vitalsEl = $("planVitals");
+    const ctaBtn = $("btnDockOpenSteps");
+    if (!dock || !vitalsEl) return;
+
+    if (!plan) {
+      vitalsEl.innerHTML = "";
+      if (ctaBtn) ctaBtn.hidden = true;
+      dock.hidden = true;
+      return;
+    }
+
+    dock.hidden = false;
+    const steps = Array.isArray(plan.steps) ? plan.steps : [];
+    const items = [];
+
+    const studyDays = Number(plan.study_days ?? 0);
+    const maxDaily = Number(plan.max_daily_periods ?? 0);
+    const earlyLate = Number(plan.early_late_count ?? 0);
+    const rhythmTip = `Tối đa ${maxDaily} tiết/ngày${earlyLate > 0 ? ` · ${earlyLate} tiết sớm/trễ` : ""}`;
+    items.push(`<span class="vital-text" title="${escapeHtml(rhythmTip)}">${studyDays} ngày</span>`);
+
+    const termLoad = plan.term_avg_workload != null ? plan.term_avg_workload : plan.avg_workload;
+    const heavyBtl = Number(plan.heavy_btl_count ?? 0);
+    if (termLoad != null) {
+      const heavyTxt = heavyBtl > 0 ? ` (${heavyBtl} nặng)` : "";
+      items.push(`<span class="vital-text">Tải ${escapeHtml(termLoad)}/5${escapeHtml(heavyTxt)}</span>`);
+    }
+
+    const tightCount = Array.isArray(plan.tight_warnings) ? plan.tight_warnings.length : 0;
+    if (tightCount > 0) {
+      items.push(`<span class="vital-text is-warn">${tightCount} lớp sát chỗ</span>`);
+    } else {
+      items.push(`<span class="vital-text">Thoáng chỗ</span>`);
+    }
+
+    const d1EditsCount = Number(plan.d1_edits_count ?? 0);
+    const d1Credits = Number(plan.d1_credits ?? 0);
+    if (d1EditsCount > 0) {
+      items.push(`<span class="vital-text">Đổi ${d1EditsCount} Đ1</span>`);
+    } else if (d1Credits > 0) {
+      items.push(`<span class="vital-text">Giữ nguyên Đ1</span>`);
+    }
+
+    vitalsEl.innerHTML = items.join(`<span class="vital-sep" aria-hidden="true">·</span>`);
+
+    const actionSteps = steps.filter((s) => String(s.step).startsWith("Bước")).length;
+    if (ctaBtn) {
+      ctaBtn.hidden = false;
+      ctaBtn.textContent =
+        actionSteps > 0 ? `Mở Trợ lý (${actionSteps} bước) →` : "Trợ lý ĐKMH →";
+    }
   }
 
   const MYBK_DKMH_URL = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action";
@@ -1455,6 +2315,32 @@
     if (days > 0) return `${days} ngày ${hours} giờ`;
     if (hours > 0) return `${hours} giờ ${mins} phút`;
     return `${mins} phút`;
+  }
+
+  function formatGcalUtcStamp(dt) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return (
+      `${dt.getUTCFullYear()}${pad(dt.getUTCMonth() + 1)}${pad(dt.getUTCDate())}` +
+      `T${pad(dt.getUTCHours())}${pad(dt.getUTCMinutes())}${pad(dt.getUTCSeconds())}Z`
+    );
+  }
+
+  function buildFallbackDkmhGcalUrl(meta) {
+    const startDt = parseViDateTime(meta?.dot_start || "");
+    if (!startDt) return "https://calendar.google.com/calendar/render?action=TEMPLATE";
+    let endDt = parseViDateTime(meta?.dot_end || "");
+    if (!endDt || endDt.getTime() <= startDt.getTime()) {
+      endDt = new Date(startDt.getTime() + 2 * 3600 * 1000);
+    }
+    const label = (meta?.dot_dk_name || meta?.term || "ĐKMH").trim();
+    const params = new URLSearchParams({
+      action: "TEMPLATE",
+      text: `Mở ĐKMH ${label} — BK Plan`,
+      dates: `${formatGcalUtcStamp(startDt)}/${formatGcalUtcStamp(endDt)}`,
+      location: MYBK_DKMH_URL,
+      details: `Nhắc giờ mở đăng ký môn học ${label} trên MyBK (${MYBK_DKMH_URL})`,
+    });
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
   }
 
   function renderRegistrationWindow(meta) {
@@ -1513,6 +2399,13 @@
     if (startStr || endStr) {
       const rangeTxt =
         startStr && endStr ? `${startStr} → ${endStr}` : startStr || endStr;
+      const gcalHref = state.dkmhGoogleUrl || buildFallbackDkmhGcalUrl(meta);
+      const quickActionsHtml = startStr
+        ? `<div class="reg-window-actions">
+             <a id="btnDkmhGcalQuick" class="btn btn-secondary btn-xs reg-window-btn" href="${escapeHtml(gcalHref)}" target="_blank" rel="noopener noreferrer" title="Thêm sự kiện nhắc giờ mở ĐKMH vào Google Calendar">Đặt nhắc Google Calendar ↗</a>
+             <button type="button" class="btn btn-secondary btn-xs reg-window-btn" id="btnDkmhIcsQuick" title="Tải file .ics nhắc giờ mở ĐKMH (3 mức nhắc: 1 ngày · 1 giờ · 15 phút)">.ics</button>
+           </div>`
+        : "";
       banner.innerHTML = `
         <div class="reg-window-main">
           <span class="pill ${pillCls}">${escapeHtml(statusBadge || dotName)}</span>
@@ -1520,6 +2413,7 @@
           <span class="reg-window-dates num">${escapeHtml(rangeTxt)}</span>
         </div>
         ${noteStr ? `<span class="reg-window-note">${escapeHtml(noteStr)}</span>` : ""}
+        ${quickActionsHtml}
       `;
     } else {
       banner.innerHTML = `
@@ -1694,8 +2588,9 @@
         const bannerEl = $("quickRefreshBanner");
         if (bannerEl) {
           bannerEl.hidden = false;
-          bannerEl.innerHTML = `<strong>Kiểm tra nhanh sĩ số (100% Chỉ đọc · ~5 giây):</strong> chỉ quét lại sĩ số &amp; ngày mở ĐK cho <strong>${codes.length} môn</strong> trong Phương án #${plan.rank}: <span class="mono">${escapeHtml(codes.join(", "))}</span>`;
+          bannerEl.innerHTML = `<strong>Kiểm tra nhanh sĩ số (100% Chỉ đọc):</strong> chỉ quét lại sĩ số &amp; ngày mở ĐK cho <strong>${codes.length} môn</strong> trong Phương án #${plan.rank}: <span class="mono">${escapeHtml(codes.join(", "))}</span>`;
         }
+        state.loginContext = "local_cache_quick";
         if ($("inpDotHint") && state.workspaceMeta?.dot_dk_name) {
           $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
         }
@@ -1756,10 +2651,9 @@
     { letter: "F", min_score: 0.0, max_score: 3.9, gpa4: 0.0, label: "Kém (Không đạt)" },
   ];
 
-  const GPA_TARGET_LETTERS = ["D", "D+", "C", "C+", "B", "B+", "A", "A+"];
+  const GPA_TARGET_LETTERS = ["F", "D", "D+", "C", "C+", "B", "B+", "A", "A+"];
   const GPA_AUTO_STEPS = ["D", "D+", "C", "C+", "B", "B+", "A"];
   const GPA_RETAKE_LETTERS = ["B", "B+", "A", "A+"];
-  const GPA_MATRIX_LETTERS = ["B", "B+", "A", "A+"];
 
   const GPA_CUTOFFS = {
     "A+": 9.5,
@@ -1889,7 +2783,7 @@
   function getGpaStorageKey() {
     const meta = state.workspaceMeta || {};
     const prog =
-      String(meta.program_code || meta.program_name || "hcmut")
+      String(meta.program_id || meta.program_code || meta.program_name || "hcmut")
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "_")
@@ -1987,6 +2881,7 @@
       prior_score: c.prior_score != null ? Number(c.prior_score) : null,
       included: true,
       targetLetter: "B+",
+      manualScore: null,
       components: cloneDefaultComponents(c.default_components),
     }));
     const retakeSelections = {};
@@ -1999,6 +2894,7 @@
       };
     }
     return {
+      calcMode: "components",
       targetCumGpa4: Math.max(0, Math.min(4, defaultTarget)),
       activeCourses,
       retakeSelections,
@@ -2010,6 +2906,7 @@
     if (!state.gpa.initializedKey) return;
     try {
       const payload = {
+        calcMode: state.gpa.calcMode,
         targetCumGpa4: state.gpa.targetCumGpa4,
         showBRetakes: state.gpa.showBRetakes,
         retakeSelections: state.gpa.retakeSelections,
@@ -2026,6 +2923,7 @@
           prior_score: c.prior_score,
           included: c.included,
           targetLetter: c.targetLetter,
+          manualScore: c.manualScore,
           components: c.components.map((cm) => ({
             name: cm.name,
             weight: cm.weight,
@@ -2052,6 +2950,9 @@
     }
 
     if (restored && typeof restored === "object") {
+      if (restored.calcMode === "manual" || restored.calcMode === "components") {
+        def.calcMode = restored.calcMode;
+      }
       if (Number.isFinite(Number(restored.targetCumGpa4))) {
         def.targetCumGpa4 = Math.max(0, Math.min(4, Number(restored.targetCumGpa4)));
       }
@@ -2092,6 +2993,10 @@
             prior_score: c.prior_score != null && Number.isFinite(Number(c.prior_score)) ? Number(c.prior_score) : null,
             included: c.included !== false,
             targetLetter: GPA_TARGET_LETTERS.includes(c.targetLetter) ? c.targetLetter : "B+",
+            manualScore:
+              c.manualScore !== null && c.manualScore !== undefined && c.manualScore !== "" && Number.isFinite(Number(c.manualScore))
+                ? Number(c.manualScore)
+                : null,
             components: cloneDefaultComponents(c.components),
           }));
         if (validCourses.length || def.activeCourses.length === 0) {
@@ -2101,6 +3006,7 @@
     }
 
     state.gpa.initializedKey = storageKey;
+    state.gpa.calcMode = def.calcMode;
     state.gpa.targetCumGpa4 = def.targetCumGpa4;
     state.gpa.activeCourses = def.activeCourses;
     state.gpa.retakeSelections = def.retakeSelections;
@@ -2135,6 +3041,46 @@
     }
 
     const roundedWeightSum = Math.round(weightSum * 100) / 100;
+
+    // 1. Direct manual 10-point score takes immediate precedence in both modes
+    const hasManual =
+      course.manualScore !== null && course.manualScore !== undefined && course.manualScore !== "";
+    if (hasManual) {
+      const sc = Number(course.manualScore);
+      if (!Number.isFinite(sc) || sc < 0 || sc > 10) {
+        return {
+          status: "invalid_manual",
+          isManual: true,
+          isCompleted: false,
+          weightSum: roundedWeightSum,
+        };
+      }
+      const final10 = roundHalfUp1(sc);
+      const grade = scoreToHcmutGrade(final10);
+      return {
+        status: "manual",
+        isManual: true,
+        isCompleted: true,
+        weightSum: roundedWeightSum,
+        rawManual: sc,
+        final10,
+        letter: grade.letter,
+        gpa4: grade.gpa4,
+        label: grade.label,
+      };
+    }
+
+    // 2. Manual mode with blank manualScore: cleanly use selected letter grade without weight warnings
+    if (state.gpa.calcMode === "manual") {
+      return {
+        status: "manual_blank",
+        isManual: true,
+        isCompleted: false,
+        weightSum: roundedWeightSum,
+      };
+    }
+
+    // 3. Weighted component mode
     const weightOk = Math.abs(roundedWeightSum - 100) <= 0.01;
 
     if (!weightOk) {
@@ -2142,7 +3088,6 @@
         status: "weight_mismatch",
         weightSum: roundedWeightSum,
         isCompleted: false,
-        matrix: {},
       };
     }
 
@@ -2151,7 +3096,6 @@
         status: "invalid_score",
         weightSum: roundedWeightSum,
         isCompleted: false,
-        matrix: {},
       };
     }
 
@@ -2166,7 +3110,6 @@
         letter: grade.letter,
         gpa4: grade.gpa4,
         label: grade.label,
-        matrix: {},
       };
     }
 
@@ -2195,11 +3138,6 @@
       return { kind: "needed", required: req, tone };
     };
 
-    const matrix = {};
-    for (const l of GPA_MATRIX_LETTERS) {
-      matrix[l] = calcForLetter(l);
-    }
-
     return {
       status: "pending",
       weightSum: roundedWeightSum,
@@ -2210,7 +3148,6 @@
       maxFinal10,
       maxLetter: maxGrade.letter,
       targetOutcome: calcForLetter(course.targetLetter || "B+"),
-      matrix,
       calcForLetter,
     };
   }
@@ -2404,90 +3341,115 @@
     return "cỡ A";
   }
 
+  function formatManualBadgeInfo(course, ev) {
+    if (ev.status === "manual" || ev.status === "completed") {
+      const tone = ev.gpa4 >= 3.5 ? "emerald" : ev.gpa4 >= 3.0 ? "blue" : ev.gpa4 >= 1.0 ? "amber" : "rose";
+      return {
+        hidden: false,
+        tone,
+        text: `${ev.final10.toFixed(1)} · ${ev.letter} (${ev.gpa4.toFixed(1)})`,
+        title: `Làm tròn 0.5 lên → ${ev.final10.toFixed(1)} (${ev.letter} · ${ev.gpa4.toFixed(1)}/4.0)`,
+      };
+    }
+    if (ev.status === "invalid_manual") {
+      return {
+        hidden: false,
+        tone: "rose",
+        text: "0–10",
+        title: "Điểm hệ 10 phải từ 0 đến 10",
+      };
+    }
+    return {
+      hidden: true,
+      tone: "muted",
+      text: "",
+      title: "",
+    };
+  }
+
   function formatCourseResultHtml(course, ev) {
+    if (ev.status === "manual" || ev.status === "manual_blank") {
+      return { hidden: true, tone: "blue", html: "" };
+    }
+    if (ev.status === "invalid_manual") {
+      return {
+        hidden: false,
+        tone: "rose",
+        html: `Điểm nhập tay: <strong class="num">0 – 10</strong>`,
+      };
+    }
     if (ev.status === "weight_mismatch") {
       return {
+        hidden: false,
         tone: "amber",
-        html: `Tổng trọng số hiện là <strong class="num">${formatWeightNum(ev.weightSum)}%</strong> (cần đúng 100%)`,
+        html: `Trọng số <strong class="num">${formatWeightNum(ev.weightSum)}%</strong> (cần 100%)`,
       };
     }
     if (ev.status === "invalid_score") {
       return {
+        hidden: false,
         tone: "rose",
-        html: `Điểm thành phần phải nằm trong khoảng <strong class="num">0 – 10</strong>`,
+        html: `Điểm cột: <strong class="num">0 – 10</strong>`,
       };
     }
     if (ev.status === "completed") {
-      const tone = ev.gpa4 >= 3.5 ? "emerald" : ev.gpa4 >= 3.0 ? "blue" : ev.gpa4 >= 2.0 ? "amber" : "rose";
+      const tone = ev.gpa4 >= 3.5 ? "emerald" : ev.gpa4 >= 3.0 ? "blue" : ev.gpa4 >= 1.0 ? "amber" : "rose";
       return {
+        hidden: false,
         tone,
-        html: `Tổng kết <strong class="num">${ev.final10.toFixed(1)}</strong> · <strong class="num">${escapeHtml(ev.letter)}</strong> (<span class="num">${ev.gpa4.toFixed(1)}/4.0</span>)`,
+        html: `Tổng kết <strong class="num">${ev.final10.toFixed(1)}</strong> · <strong class="num">${escapeHtml(ev.letter)}</strong> (<span class="num">${ev.gpa4.toFixed(1)}</span>)`,
       };
     }
     const tgt = course.targetLetter || "B+";
     const out = ev.targetOutcome;
     if (out.kind === "guaranteed") {
       return {
+        hidden: false,
         tone: "emerald",
-        html: `Đã chắc chắn đạt <strong class="num">${escapeHtml(tgt)}</strong> (lưu ý điểm liệt cuối kỳ)`,
+        html: `Đã chắc <strong class="num">${escapeHtml(tgt)}</strong>`,
       };
     }
     if (out.kind === "impossible") {
       return {
+        hidden: false,
         tone: "rose",
-        html: `Không khả thi cho <strong class="num">${escapeHtml(tgt)}</strong> — tối đa <strong class="num">${out.maxFinal10.toFixed(1)} (${escapeHtml(out.maxLetter)})</strong>`,
+        html: `Tối đa <strong class="num">${out.maxFinal10.toFixed(1)} (${escapeHtml(out.maxLetter)})</strong>`,
       };
     }
     if (ev.blankWeight >= 99.99) {
       return {
+        hidden: false,
         tone: out.tone,
-        html: `Cần tổng kết ≥ <strong class="num">${out.required.toFixed(1)}</strong> để đạt <strong class="num">${escapeHtml(tgt)}</strong>`,
+        html: `Cần ≥ <strong class="num">${out.required.toFixed(1)}</strong> → <strong class="num">${escapeHtml(tgt)}</strong>`,
       };
     }
     if (ev.blankComps.length === 1) {
       const b = ev.blankComps[0];
       return {
+        hidden: false,
         tone: out.tone,
-        html: `<strong>${escapeHtml(b.name)}</strong> cần ≥ <strong class="num">${out.required.toFixed(1)}</strong> để đạt <strong class="num">${escapeHtml(tgt)}</strong>`,
+        html: `<strong>${escapeHtml(b.name)}</strong> ≥ <strong class="num">${out.required.toFixed(1)}</strong> → <strong class="num">${escapeHtml(tgt)}</strong>`,
       };
     }
     return {
+      hidden: false,
       tone: out.tone,
-      html: `Phần còn lại (<span class="num">${formatWeightNum(ev.blankWeight)}%</span>) cần TB ≥ <strong class="num">${out.required.toFixed(1)}</strong> để đạt <strong class="num">${escapeHtml(tgt)}</strong>`,
+      html: `Còn lại (<span class="num">${formatWeightNum(ev.blankWeight)}%</span>) ≥ <strong class="num">${out.required.toFixed(1)}</strong> → <strong class="num">${escapeHtml(tgt)}</strong>`,
     };
   }
 
-  function formatCourseMatrixHtml(course, ev) {
-    return GPA_MATRIX_LETTERS.map((letter) => {
-      const activeCls = course.targetLetter === letter ? "is-active" : "";
-      if (ev.status === "completed") {
-        const hit = ev.final10 >= (GPA_CUTOFFS[letter] ?? 0) - 1e-9;
-        return `
-          <button type="button" class="gpa-matrix-pill ${hit ? "is-emerald" : "is-rose"} ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
-            <span class="gpa-matrix-letter num">${escapeHtml(letter)}</span>
-            <span class="gpa-matrix-val num">${hit ? "Đạt" : "—"}</span>
-          </button>`;
-      }
-      if (ev.status !== "pending") {
-        return `
-          <button type="button" class="gpa-matrix-pill ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
-            <span class="gpa-matrix-letter num">${escapeHtml(letter)}</span>
-            <span class="gpa-matrix-val num">--</span>
-          </button>`;
-      }
-      const m = ev.matrix[letter];
-      const valText =
-        m.kind === "guaranteed"
-          ? "Chắc"
-          : m.kind === "impossible"
-            ? "Khó"
-            : `≥ ${m.required.toFixed(1)}`;
-      return `
-        <button type="button" class="gpa-matrix-pill is-${m.tone} ${activeCls}" data-matrix-letter="${escapeHtml(letter)}" title="Đặt mục tiêu ${escapeHtml(letter)}">
-          <span class="gpa-matrix-letter num">${escapeHtml(letter)}</span>
-          <span class="gpa-matrix-val num">${valText}</span>
-        </button>`;
-    }).join("");
+  function syncGpaCalcModeUi() {
+    const isManual = state.gpa.calcMode === "manual";
+    const section = $("gpaActiveSection");
+    if (section) section.classList.toggle("is-manual-mode", isManual);
+    document.querySelectorAll("#gpaCalcModeSwitch [data-gpa-calc-mode]").forEach((btn) => {
+      const on = btn.dataset.gpaCalcMode === state.gpa.calcMode;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+    if ($("gpaActiveHeading")) {
+      $("gpaActiveHeading").textContent = "Điểm kỳ này";
+    }
   }
 
   function updateGpaCourseCardInPlace(courseId) {
@@ -2499,7 +3461,21 @@
     const pillEl = card.querySelector("[data-weight-pill]");
     const autoBtn = card.querySelector("[data-auto-fill-weight]");
     const resEl = card.querySelector("[data-course-result]");
-    const matEl = card.querySelector("[data-course-matrix]");
+    const targetSel = card.querySelector("[data-course-target]");
+    const manualBar = card.querySelector("[data-manual-bar]");
+    const manualArrow = card.querySelector("[data-manual-arrow]");
+    const manualBadge = card.querySelector("[data-manual-badge]");
+    const clearManualBtn = card.querySelector("[data-clear-manual]");
+
+    if (ev.isCompleted && ev.letter) {
+      course.targetLetter = ev.letter;
+      if (targetSel && document.activeElement !== targetSel) {
+        targetSel.value = ev.letter;
+      }
+    }
+    if (targetSel) {
+      targetSel.title = ev.isCompleted ? "Điểm chữ đã quy đổi" : "Mục tiêu điểm chữ";
+    }
 
     const weightOk = Math.abs(ev.weightSum - 100) <= 0.01;
     if (pillEl) {
@@ -2512,13 +3488,31 @@
     }
     if (resEl) {
       const formatted = formatCourseResultHtml(course, ev);
+      resEl.hidden = Boolean(formatted.hidden);
       resEl.classList.remove("is-emerald", "is-blue", "is-amber", "is-rose");
       resEl.classList.add(`is-${formatted.tone}`);
       resEl.innerHTML = formatted.html;
     }
-    if (matEl) {
-      matEl.innerHTML = formatCourseMatrixHtml(course, ev);
+
+    const hasManual =
+      course.manualScore !== null && course.manualScore !== undefined && course.manualScore !== "";
+    const badge = formatManualBadgeInfo(course, ev);
+    if (manualBar) {
+      manualBar.classList.toggle("has-value", hasManual);
     }
+    if (manualArrow) {
+      manualArrow.hidden = Boolean(badge.hidden);
+    }
+    if (manualBadge) {
+      manualBadge.hidden = Boolean(badge.hidden);
+      manualBadge.className = `gpa-manual-badge is-${badge.tone} num`;
+      manualBadge.textContent = badge.text;
+      manualBadge.title = badge.title;
+    }
+    if (clearManualBtn) {
+      clearManualBtn.hidden = !hasManual;
+    }
+
     card.classList.toggle("is-excluded", !course.included);
   }
 
@@ -2572,7 +3566,7 @@
       targetPin.classList.toggle("is-align-left", targetPct <= 16);
     }
     if (targetCap) {
-      targetCap.textContent = `Mục tiêu ${p.targetCum.toFixed(2)}`;
+      targetCap.textContent = p.targetCum.toFixed(2);
     }
     document.querySelectorAll("#gpaScaleTrackBand [data-track-target]").forEach((btn) => {
       const val = Number(btn.dataset.trackTarget);
@@ -2598,8 +3592,8 @@
     }
     if ($("gpaCur10")) $("gpaCur10").textContent = `Hệ 10: ${p.curGpa10.toFixed(2)}`;
     if ($("gpaCurCredits")) {
-      const exemptPart = cur.exempt_credits ? ` · ${cur.exempt_credits} TC miễn` : "";
-      $("gpaCurCredits").textContent = `${p.baseGpaCredits} TC tính GPA / ${cur.earned_credits ?? p.baseGpaCredits} TC tích lũy${exemptPart}`;
+      const exemptPart = cur.exempt_credits ? ` · ${cur.exempt_credits} miễn` : "";
+      $("gpaCurCredits").textContent = `${p.baseGpaCredits} TC GPA · ${cur.earned_credits ?? p.baseGpaCredits} TCTL${exemptPart}`;
     }
     if ($("gpaCurClassPill")) {
       $("gpaCurClassPill").textContent = curClassLabel;
@@ -2610,9 +3604,9 @@
       const nextG4 = cur.next_tier_gpa4 ?? p.curClass.nextThreshold;
       if (nextLabel && nextG4 != null) {
         const gap = Math.max(0, Number(nextG4) - p.curGpa4);
-        $("gpaCurGap").textContent = `Thiếu +${gap.toFixed(2)} lên ${nextLabel} (${Number(nextG4).toFixed(2)})`;
+        $("gpaCurGap").textContent = `+${gap.toFixed(2)} → ${nextLabel} (${Number(nextG4).toFixed(2)})`;
       } else {
-        $("gpaCurGap").textContent = "Đang ở mức Xuất sắc (≥ 3.60)";
+        $("gpaCurGap").textContent = "Xuất sắc (≥ 3.60)";
       }
     }
 
@@ -2634,9 +3628,12 @@
       }
     }
     if ($("gpaProj10")) $("gpaProj10").textContent = `Hệ 10: ${p.projGpa10.toFixed(2)}`;
-    if ($("gpaProjCredits")) $("gpaProjCredits").textContent = `Tổng ${p.projGpaCredits} TC tính GPA`;
+    if ($("gpaProjCredits")) {
+      const retakePart = p.selectedRetakeCount ? ` + ${p.selectedRetakeCount} cải thiện` : "";
+      $("gpaProjCredits").textContent = `${p.projGpaCredits} TC · ${p.activeIncludedCount} môn (${p.activeIncludedCredits} TC)${retakePart}`;
+    }
     if ($("gpaProjBreakdown")) {
-      $("gpaProjBreakdown").textContent = `${p.activeIncludedCount} môn đang học (${p.activeIncludedCredits} TC) + ${p.selectedRetakeCount} môn cải thiện`;
+      $("gpaProjBreakdown").hidden = true;
     }
 
     // Ledger Col 3: Target Cumulative GPA Reverse-Solver Verdict
@@ -2651,22 +3648,22 @@
       if (p.pendingTotalCredits <= 0) {
         if (p.projGpa4 >= p.targetCum - 1e-9) {
           verdictEl.classList.add("is-emerald");
-          verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)} (dự kiến ${p.projGpa4.toFixed(2)})`;
+          verdictEl.textContent = `Đạt mục tiêu ${p.targetCum.toFixed(2)}`;
         } else {
           verdictEl.classList.add("is-amber");
-          verdictEl.textContent = `Dự kiến ${p.projGpa4.toFixed(2)} — thêm môn hoặc chọn cải thiện bên phải.`;
+          verdictEl.textContent = `Dự kiến ${p.projGpa4.toFixed(2)} — cần thêm cải thiện`;
         }
       } else if (p.requiredTermAvg <= 1e-9) {
         verdictEl.classList.add("is-emerald");
-        verdictEl.textContent = `Đã đạt mục tiêu ${p.targetCum.toFixed(2)}.`;
+        verdictEl.textContent = `Đạt mục tiêu ${p.targetCum.toFixed(2)}`;
       } else if (p.requiredTermAvg <= 4.0 + 1e-9) {
         const tone = p.requiredTermAvg <= 3.0 ? "is-emerald" : p.requiredTermAvg <= 3.6 ? "is-blue" : "is-amber";
         verdictEl.classList.add(tone);
         const band = describeRequiredTermBand(p.requiredTermAvg);
-        verdictEl.textContent = `Cần TB ${p.requiredTermAvg.toFixed(2)} (${band}) cho ${p.pendingTotalCredits} TC đang học`;
+        verdictEl.textContent = `Cần TB ${p.requiredTermAvg.toFixed(2)} (${band}) / ${p.pendingTotalCredits} TC`;
       } else {
         verdictEl.classList.add("is-rose");
-        verdictEl.textContent = `Kỳ này tối đa ${p.maxPossibleGpa4.toFixed(2)} nếu full A — hãy kết hợp cải thiện.`;
+        verdictEl.textContent = `Tối đa ${p.maxPossibleGpa4.toFixed(2)} nếu full A — cần cải thiện`;
       }
     }
 
@@ -2675,12 +3672,16 @@
     }
 
     if ($("gpaActiveSubtitle")) {
-      $("gpaActiveSubtitle").textContent = `${p.activeIncludedCount} môn đang tính (${p.activeIncludedCredits} TC) · Tùy chỉnh tối đa 10 cột điểm.`;
+      $("gpaActiveSubtitle").textContent = `${p.activeIncludedCount} môn · ${p.activeIncludedCredits} TC`;
     }
 
     if ($("gpaRetakeSummaryPill")) {
       const sign = p.retakeOnlyDelta4 >= 0 ? "+" : "";
-      $("gpaRetakeSummaryPill").textContent = `${p.selectedRetakeCount} môn chọn · ${sign}${p.retakeOnlyDelta4.toFixed(2)}`;
+      $("gpaRetakeSummaryPill").hidden = p.selectedRetakeCount === 0;
+      $("gpaRetakeSummaryPill").textContent = `${p.selectedRetakeCount} môn · ${sign}${p.retakeOnlyDelta4.toFixed(2)}`;
+    }
+    if ($("btnClearGpaRetakes")) {
+      $("btnClearGpaRetakes").hidden = p.selectedRetakeCount === 0;
     }
 
     updateGpaScaleTrackInPlace(p);
@@ -2734,7 +3735,7 @@
       );
     }
 
-    const parts = [`<option value="">Chọn môn để thêm...</option>`];
+    const parts = [`<option value="">Thêm môn...</option>`];
     if (d1Opts.length) {
       parts.push(`<optgroup label="Môn đã ĐK Đợt 1">${d1Opts.join("")}</optgroup>`);
     }
@@ -2760,10 +3761,14 @@
         const weightOk = Math.abs(ev.weightSum - 100) <= 0.01;
         const weightPillCls = weightOk ? "pill-emerald" : ev.weightSum > 100 ? "pill-crimson" : "pill-amber";
         const formattedRes = formatCourseResultHtml(course, ev);
-        const matrixHtml = formatCourseMatrixHtml(course, ev);
+        const manualBadge = formatManualBadgeInfo(course, ev);
+        const hasManual =
+          course.manualScore !== null && course.manualScore !== undefined && course.manualScore !== "";
+        const manualValStr = hasManual ? String(course.manualScore) : "";
+        const effTarget = ev.isCompleted && ev.letter ? ev.letter : course.targetLetter || "B+";
 
         const targetOpts = GPA_TARGET_LETTERS.map(
-          (l) => `<option value="${escapeHtml(l)}" ${course.targetLetter === l ? "selected" : ""}>${escapeHtml(l)}</option>`
+          (l) => `<option value="${escapeHtml(l)}" ${effTarget === l ? "selected" : ""}>${escapeHtml(l)}</option>`
         ).join("");
 
         const metaParts = [];
@@ -2789,9 +3794,9 @@
             const disRemove = course.components.length <= 1 ? "disabled" : "";
             return `
               <div class="gpa-comp-row" data-comp-id="${escapeHtml(cm.id)}">
-                <input type="text" class="gpa-comp-name-inp" data-comp-field="name" value="${escapeHtml(cm.name)}" placeholder="Thành phần ${idx + 1}" aria-label="Tên thành phần điểm">
+                <input type="text" class="gpa-comp-name-inp" data-comp-field="name" value="${escapeHtml(cm.name)}" placeholder="Cột ${idx + 1}" aria-label="Tên thành phần điểm">
                 <input type="number" class="gpa-comp-weight-inp mono" data-comp-field="weight" min="0" max="100" step="1" value="${formatWeightNum(cm.weight)}" placeholder="%" aria-label="Trọng số phần trăm">
-                <input type="number" class="gpa-comp-score-inp mono" data-comp-field="score" min="0" max="10" step="0.1" value="${escapeHtml(scoreVal)}" placeholder="Chưa thi" aria-label="Điểm thang 10">
+                <input type="number" class="gpa-comp-score-inp mono" data-comp-field="score" min="0" max="10" step="0.1" value="${escapeHtml(scoreVal)}" placeholder="--" aria-label="Điểm thang 10">
                 <button type="button" class="gpa-comp-remove" data-remove-comp="${escapeHtml(cm.id)}" ${disRemove} aria-label="Xóa thành phần">×</button>
               </div>`;
           })
@@ -2808,10 +3813,7 @@
                 <div class="gpa-course-info">${titleHtml}</div>
               </div>
               <div class="gpa-course-head-right">
-                <label class="gpa-target-select-wrap">
-                  <span>Mục tiêu</span>
-                  <select class="gpa-target-select num" data-course-target aria-label="Mục tiêu điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
-                </label>
+                <select class="gpa-target-select num" data-course-target title="${ev.isCompleted ? "Điểm chữ đã quy đổi" : "Mục tiêu điểm chữ"}" aria-label="Điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
                 ${
                   canDeleteCourse
                     ? `<button type="button" class="icon-btn" data-remove-course="${escapeHtml(course.id)}" aria-label="Xóa môn khỏi bảng tính" title="Xóa môn">×</button>`
@@ -2834,9 +3836,9 @@
 
             <div class="gpa-comp-table">
               <div class="gpa-comp-head">
-                <span>Thành phần</span>
-                <span>Trọng số %</span>
-                <span>Điểm (0–10)</span>
+                <span>Cột điểm</span>
+                <span>%</span>
+                <span>Điểm</span>
                 <span></span>
               </div>
               ${compRowsHtml}
@@ -2844,11 +3846,17 @@
 
             <div class="gpa-course-foot">
               <div class="gpa-course-foot-top">
-                <button type="button" class="btn btn-ghost btn-xs" data-add-comp ${canAddComp ? "" : "disabled"}>+ Thêm thành phần</button>
-                <span class="muted num">${course.components.length}/10 cột</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-add-comp ${canAddComp ? "" : "disabled"}>+ Thêm</button>
+                ${course.components.length >= 8 ? `<span class="muted num">${course.components.length}/10</span>` : ""}
               </div>
-              <div class="gpa-course-result is-${formattedRes.tone}" data-course-result>${formattedRes.html}</div>
-              <div class="gpa-course-matrix" data-course-matrix>${matrixHtml}</div>
+              <div class="gpa-course-result is-${formattedRes.tone}" data-course-result ${formattedRes.hidden ? "hidden" : ""}>${formattedRes.html}</div>
+              <div class="gpa-manual-bar ${hasManual ? "has-value" : ""}" data-manual-bar>
+                <label class="gpa-manual-label" for="inpManual_${escapeHtml(course.id)}">Điểm tay</label>
+                <input type="number" id="inpManual_${escapeHtml(course.id)}" class="gpa-manual-score-inp mono" data-manual-score min="0" max="10" step="0.1" value="${escapeHtml(manualValStr)}" placeholder="0–10" aria-label="Nhập điểm hệ 10 môn ${escapeHtml(course.name)}">
+                <span class="gpa-manual-arrow" data-manual-arrow ${manualBadge.hidden ? "hidden" : ""} aria-hidden="true">→</span>
+                <span class="gpa-manual-badge is-${manualBadge.tone} num" data-manual-badge ${manualBadge.hidden ? "hidden" : ""} title="${escapeHtml(manualBadge.title)}">${escapeHtml(manualBadge.text)}</span>
+                <button type="button" class="gpa-manual-clear" data-clear-manual ${hasManual ? "" : "hidden"} aria-label="Xóa điểm nhập tay" title="Xóa điểm nhập tay">×</button>
+              </div>
             </div>
           </article>`;
       })
@@ -2987,6 +3995,7 @@
       $("chkGpaShowB").checked = state.gpa.showBRetakes;
     }
     renderGpaAddCourseSelect();
+    syncGpaCalcModeUi();
     renderGpaActiveCoursesList();
     renderGpaRetakesList();
     renderGpaScaleTable();
@@ -3192,17 +4201,34 @@
   }
 
   /* ---- API Flows ---- */
-  function handleSessionExpired(onlyCodes = []) {
+  function handleSessionExpired(onlyCodes = [], tkbOnly = false) {
     state.hasMybkSession = false;
+    state.mybkSessionAgeSeconds = null;
     state.forceAccountSwitch = true;
+    state.loginContext = "session_expired";
+    if ($("scanBanner")) {
+      $("scanBanner").hidden = true;
+      $("scanBanner").classList.remove("is-error");
+    }
     applyDeploymentModeUi();
     showToast("Phiên MyBK đã hết hạn — vui lòng đăng nhập lại", "error");
-    if (Array.isArray(onlyCodes) && onlyCodes.length) {
-      state.quickRefreshCodes = onlyCodes;
+    const retryCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
+    if (tkbOnly) {
+      state.tkbOnlyScan = true;
+      state.quickRefreshCodes = [];
       const bannerEl = $("quickRefreshBanner");
       if (bannerEl) {
         bannerEl.hidden = false;
-        bannerEl.innerHTML = `<strong>Kiểm tra nhanh sĩ số (100% Chỉ đọc · ~5 giây):</strong> chỉ quét lại sĩ số &amp; ngày mở ĐK cho <strong>${onlyCodes.length} môn</strong>: <span class="mono">${escapeHtml(onlyCodes.join(", "))}</span>`;
+        bannerEl.innerHTML =
+          "<strong>Quét nhanh TKB kỳ hiện tại (100% Chỉ đọc):</strong> sẽ tự chạy lại quét Thời khóa biểu MyBK và hiển thị trực tiếp trong BKalendar sau khi đăng nhập.";
+      }
+    } else if (retryCodes.length) {
+      state.tkbOnlyScan = false;
+      state.quickRefreshCodes = retryCodes;
+      const bannerEl = $("quickRefreshBanner");
+      if (bannerEl) {
+        bannerEl.hidden = false;
+        bannerEl.innerHTML = `<strong>Kiểm tra nhanh sĩ số (100% Chỉ đọc):</strong> sẽ tự chạy lại kiểm tra sĩ số cho <strong>${retryCodes.length} môn</strong> sau khi đăng nhập: <span class="mono">${escapeHtml(retryCodes.join(", "))}</span>`;
       }
       if ($("inpDotHint") && !($("inpDotHint").value || "").trim() && state.workspaceMeta?.dot_dk_name) {
         $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
@@ -3219,24 +4245,84 @@
     }
   }
 
-  async function refreshState() {
-    const data = await apiGet("/api/state");
-    state.hasWorkspace = data.has_workspace;
-    state.hasCache = data.has_cache;
-    state.hasMybkSession = Boolean(data.has_mybk_session);
-    state.publicDemo = Boolean(data.public_demo);
-    state.cloudMode = Boolean(data.cloud_mode);
-    state.allowInteractiveBrowser = data.allow_interactive_browser !== false;
-    state.workspaceMeta = data.workspace_meta;
-    state.filter = data.filter;
-    state.result = data.result;
-    if (data.filter) applyFilterToControls(data.filter);
-    applyHashToState();
+  async function pingMybkSessionIfActive(forceCheck = false) {
+    if (document.visibilityState !== "visible") return;
+    if (!state.hasMybkSession || state.publicDemo) return;
+    if (state.scanPollTimer || state.isPingingSession) return;
+    const now = Date.now();
+    if (!forceCheck && state.lastSessionPingAt && now - state.lastSessionPingAt < SESSION_KEEPALIVE_MS) {
+      return;
+    }
+    state.isPingingSession = true;
+    state.lastSessionPingAt = now;
+    try {
+      const data = await apiPost("/api/session/ping", {});
+      state.hasMybkSession = Boolean(data.has_mybk_session);
+      state.mybkSessionAgeSeconds =
+        data.mybk_session_age_seconds != null ? Number(data.mybk_session_age_seconds) : null;
+      applyDeploymentModeUi();
+    } catch {
+      // Ignore transient network errors during background keep-alive.
+    } finally {
+      state.isPingingSession = false;
+    }
+  }
+
+  function applyStatePayload(data, { applyHash = true } = {}) {
+    if (!data || typeof data !== "object") return;
+    if (data.has_workspace !== undefined) state.hasWorkspace = Boolean(data.has_workspace);
+    if (data.has_cache !== undefined) state.hasCache = Boolean(data.has_cache);
+    if (data.has_mybk_session !== undefined) {
+      state.hasMybkSession = Boolean(data.has_mybk_session);
+    }
+    if (data.mybk_session_age_seconds !== undefined) {
+      state.mybkSessionAgeSeconds =
+        data.mybk_session_age_seconds != null ? Number(data.mybk_session_age_seconds) : null;
+    }
+    if (state.hasMybkSession && !state.lastSessionPingAt) {
+      state.lastSessionPingAt = Date.now();
+    }
+    if (data.public_demo !== undefined) state.publicDemo = Boolean(data.public_demo);
+    if (data.cloud_mode !== undefined) state.cloudMode = Boolean(data.cloud_mode);
+    if (data.allow_interactive_browser !== undefined) {
+      state.allowInteractiveBrowser = data.allow_interactive_browser !== false;
+    }
+    if (data.has_current_tkb !== undefined) state.hasCurrentTkb = Boolean(data.has_current_tkb);
+    if (data.current_tkb_count !== undefined) {
+      state.currentTkbCount = Math.max(0, Number(data.current_tkb_count) || 0);
+    }
+    if (data.active_term !== undefined) state.activeTerm = String(data.active_term || "").trim();
+    if (data.google_client_id !== undefined) {
+      state.googleClientId = String(data.google_client_id || "").trim();
+    }
+    if (data.dkmh_google_url !== undefined) {
+      state.dkmhGoogleUrl = String(data.dkmh_google_url || "").trim();
+    }
+    const rawMeta = data.workspace_meta ? { ...data.workspace_meta } : null;
+    if (rawMeta) {
+      if (data.program_id && !rawMeta.program_id) rawMeta.program_id = data.program_id;
+      if (data.faculty_name && !rawMeta.faculty_name) rawMeta.faculty_name = data.faculty_name;
+      if (data.cohort_year != null && rawMeta.cohort_year == null) rawMeta.cohort_year = data.cohort_year;
+      if (data.program_name && !rawMeta.program_name) rawMeta.program_name = data.program_name;
+    }
+    if (data.workspace_meta !== undefined) state.workspaceMeta = rawMeta;
+    if (data.result !== undefined) state.result = data.result;
+    if (data.filter !== undefined) state.filter = data.filter;
+    if (state.filter) applyFilterToControls(state.filter);
+    if (applyHash) applyHashToState();
     renderApp();
+    if (state.hasWorkspace && state.stageView === "bkalendar") {
+      initBkalendarViewState();
+    }
     if (data.scan && data.scan.status === "running") {
       showScanBanner(data.scan);
       startScanPolling();
     }
+  }
+
+  async function refreshState() {
+    const data = await apiGet("/api/state");
+    applyStatePayload(data, { applyHash: true });
   }
 
   async function runSolve() {
@@ -3285,8 +4371,10 @@
       state.clusterQuery = "";
       state.selectedRank = 1;
       state.gpa.initializedKey = null;
+      state.smartProfileDismissed = false;
       closeModal($("loginModal"), false);
       await refreshState();
+      applyBkalAutoDefaults(true);
       showToast(source === "demo" ? "Đã nạp dữ liệu" : "Đã nạp bản quét gần nhất");
     } catch (err) {
       showToast(`Không thể nạp dữ liệu: ${err.message}`, "error");
@@ -3315,18 +4403,44 @@
         if (scan.status === "done") {
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
+          const wasTkbOnly = Boolean(state.activeScanTkbOnly);
+          state.activeScanOnlyCodes = [];
           state.quickRefreshCodes = [];
+          state.activeScanTkbOnly = false;
+          state.tkbOnlyScan = false;
+          state.loginContext = "default";
+          state.lastSessionPingAt = Date.now();
           state.gpa.initializedKey = null;
+          state.smartProfileDismissed = false;
           await refreshState();
-          showToast("Quét MyBK hoàn tất");
+          applyBkalAutoDefaults(true);
+          if (wasTkbOnly) {
+            state.stageView = "bkalendar";
+            state.mobileTab = "bkalendar";
+            state.calExport.source = "current_tkb";
+            state.calExport.pasteExpanded = false;
+            renderApp();
+            applyBkalAutoDefaults(true);
+            syncCalendarModalUi();
+            await refreshCalendarPreview("current_tkb");
+            showToast("Đã quét xong TKB hiện tại từ MyBK");
+          } else {
+            showToast("Quét MyBK hoàn tất");
+          }
           setTimeout(() => {
             $("scanBanner").hidden = true;
           }, 3500);
         } else if (scan.status === "error") {
           clearInterval(state.scanPollTimer);
           state.scanPollTimer = null;
+          const wasTkbOnly = Boolean(state.activeScanTkbOnly);
+          const retryCodes = state.activeScanOnlyCodes.length
+            ? [...state.activeScanOnlyCodes]
+            : [...state.quickRefreshCodes];
+          state.activeScanOnlyCodes = [];
+          state.activeScanTkbOnly = false;
           if (String(scan.error || "").includes("SESSION_EXPIRED")) {
-            handleSessionExpired(state.quickRefreshCodes);
+            handleSessionExpired(retryCodes, wasTkbOnly);
           }
         }
       } catch {
@@ -3362,8 +4476,11 @@
     if (modalEl === $("loginModal")) {
       $("inpMybkPass").value = "";
       state.forceAccountSwitch = false;
+      state.loginContext = "default";
       state.quickRefreshCodes = [];
+      state.tkbOnlyScan = false;
       if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
+      if ($("loginContextBanner")) $("loginContextBanner").hidden = true;
     }
     if (state.activeModal === modalEl) state.activeModal = null;
     if (restoreFocus && state.modalTrigger && typeof state.modalTrigger.focus === "function") {
@@ -3390,7 +4507,7 @@
   function resetToDefaultFilter() {
     const pref = state.workspaceMeta?.detected_prefix || "A";
     applyFilterToControls({
-      focus_track: "data",
+      focus_track: getDefaultFocusTrack(),
       rank_mode: "balanced",
       min_credits: 14,
       max_credits: 18,
@@ -3410,6 +4527,7 @@
       enforce_tctl_gate: true,
       exclude_unmet_kn_specialty: true,
       exclude_political_skip: true,
+      enforce_dhnb_japanese_groups: true,
       forbid_same_day_switch: false,
       pinned_codes: [],
       excluded_codes: [],
@@ -3431,11 +4549,40 @@
       $("scorePopover").hidden = true;
       $("btnPlanScore")?.setAttribute("aria-expanded", "false");
     }
-    if (!$("rubricPopover").hidden && !e.target.closest("#rubricAnchor")) {
+    if ($("exportMenuPopover") && !$("exportMenuPopover").hidden && !e.target.closest("#exportMenuAnchor")) {
+      $("exportMenuPopover").hidden = true;
+      $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    }
+    if (
+      !$("rubricPopover").hidden &&
+      !e.target.closest("#rubricPopover") &&
+      !e.target.closest("#btnRubric") &&
+      !e.target.closest("#btnMobileRubric")
+    ) {
       $("rubricPopover").hidden = true;
       $("btnRubric").setAttribute("aria-expanded", "false");
     }
-    if (!$("coursePopover").hidden && !e.target.closest("#coursePopover") && !e.target.closest("[data-slot]")) {
+    if (
+      $("smartProfilePopover") &&
+      !$("smartProfilePopover").hidden &&
+      !e.target.closest("#smartProfilePopover") &&
+      !e.target.closest("#btnSmartSuggest")
+    ) {
+      closeSmartProfilePopover();
+    }
+    if (
+      state.mobileFiltersOpen &&
+      window.innerWidth > 980 &&
+      !e.target.closest("#filterBar")
+    ) {
+      state.mobileFiltersOpen = false;
+      applyMobileState();
+    }
+    if (
+      !$("coursePopover").hidden &&
+      !e.target.closest("#coursePopover") &&
+      !e.target.closest("[data-slot]")
+    ) {
       closeCoursePopover();
     }
   });
@@ -3477,9 +4624,20 @@
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
       }
+      if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+        $("exportMenuPopover").hidden = true;
+        $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+      }
       if (!$("rubricPopover").hidden) {
         $("rubricPopover").hidden = true;
         $("btnRubric").setAttribute("aria-expanded", "false");
+      }
+      if ($("smartProfilePopover") && !$("smartProfilePopover").hidden) {
+        closeSmartProfilePopover();
+      }
+      if (state.mobileFiltersOpen && window.innerWidth > 980) {
+        state.mobileFiltersOpen = false;
+        applyMobileState();
       }
       return;
     }
@@ -3492,10 +4650,22 @@
       ($("profilePopover") && !$("profilePopover").hidden) ||
       ($("alertsPopover") && !$("alertsPopover").hidden) ||
       ($("scorePopover") && !$("scorePopover").hidden) ||
+      ($("exportMenuPopover") && !$("exportMenuPopover").hidden) ||
       ($("rubricPopover") && !$("rubricPopover").hidden) ||
-      ($("coursePopover") && !$("coursePopover").hidden);
+      ($("smartProfilePopover") && !$("smartProfilePopover").hidden) ||
+      ($("coursePopover") && !$("coursePopover").hidden) ||
+      (state.mobileFiltersOpen && window.innerWidth > 980);
     if (anyPopoverOpen) return;
-    if (!state.hasWorkspace || state.stageView === "gpa" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (
+      !state.hasWorkspace ||
+      state.stageView === "gpa" ||
+      state.stageView === "bkalendar" ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
 
     if (e.key === "/") {
       e.preventDefault();
@@ -3513,11 +4683,21 @@
     if (!state.hasWorkspace) return;
     applyHashToState();
     renderApp();
+    if (state.stageView === "bkalendar") {
+      initBkalendarViewState();
+    }
+  });
+
+  // Theme Toggle (Light Calm Glass <-> Soft Dark Liquid Glass)
+  $("btnThemeToggle")?.addEventListener("click", () => {
+    const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    applyTheme(cur === "dark" ? "light" : "dark", true);
   });
 
   // Popovers & Modals
   $("btnProfile").addEventListener("click", () => {
     const open = $("profilePopover").hidden;
+    if (open) closeSmartProfilePopover();
     $("profilePopover").hidden = !open;
     $("btnProfile").setAttribute("aria-expanded", String(open));
   });
@@ -3526,12 +4706,20 @@
     $("btnProfile").setAttribute("aria-expanded", "false");
   });
 
-  $("btnOpenGpaFromProfile")?.addEventListener("click", () => {
-    $("profilePopover").hidden = true;
-    $("btnProfile").setAttribute("aria-expanded", "false");
-    state.stageView = "gpa";
-    state.mobileTab = "gpa";
-    renderApp();
+  $("btnLogoutMybk")?.addEventListener("click", async () => {
+    try {
+      const data = await apiPost("/api/session/logout_mybk", {});
+      state.hasMybkSession = Boolean(data.has_mybk_session);
+      state.mybkSessionAgeSeconds = null;
+      state.forceAccountSwitch = false;
+      state.loginContext = "default";
+      $("profilePopover").hidden = true;
+      $("btnProfile").setAttribute("aria-expanded", "false");
+      applyDeploymentModeUi();
+      showToast("Đã đăng xuất phiên MyBK — lịch hiện tại vẫn được giữ");
+    } catch (err) {
+      showToast(`Không thể đăng xuất phiên MyBK: ${err.message}`, "error");
+    }
   });
 
   $("btnClearSession")?.addEventListener("click", async () => {
@@ -3545,6 +4733,7 @@
       state.excludedCodes.clear();
       state.selectedRank = 1;
       state.gpa.initializedKey = null;
+      state.smartProfileDismissed = false;
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
       await refreshState();
@@ -3556,9 +4745,15 @@
 
   $("btnPlanAlerts").addEventListener("click", () => {
     const open = $("alertsPopover").hidden;
-    if (open && $("scorePopover") && !$("scorePopover").hidden) {
-      $("scorePopover").hidden = true;
-      $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+    if (open) {
+      if ($("scorePopover") && !$("scorePopover").hidden) {
+        $("scorePopover").hidden = true;
+        $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+        $("exportMenuPopover").hidden = true;
+        $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+      }
     }
     $("alertsPopover").hidden = !open;
     $("btnPlanAlerts").setAttribute("aria-expanded", String(open));
@@ -3572,9 +4767,15 @@
     const pop = $("scorePopover");
     if (!pop) return;
     const open = pop.hidden;
-    if (open && !$("alertsPopover").hidden) {
-      $("alertsPopover").hidden = true;
-      $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+    if (open) {
+      if (!$("alertsPopover").hidden) {
+        $("alertsPopover").hidden = true;
+        $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+      }
+      if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+        $("exportMenuPopover").hidden = true;
+        $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+      }
     }
     pop.hidden = !open;
     $("btnPlanScore").setAttribute("aria-expanded", String(open));
@@ -3586,6 +4787,7 @@
 
   $("btnRubric").addEventListener("click", () => {
     const open = $("rubricPopover").hidden;
+    if (open) closeSmartProfilePopover();
     $("rubricPopover").hidden = !open;
     $("btnRubric").setAttribute("aria-expanded", String(open));
   });
@@ -3604,6 +4806,741 @@
     });
     if ($("rubricWorkloadPane")) $("rubricWorkloadPane").hidden = activeTab !== "workload";
     if ($("rubricRankingPane")) $("rubricRankingPane").hidden = activeTab !== "ranking";
+    if ($("rubricHealthPane")) $("rubricHealthPane").hidden = activeTab !== "health";
+  });
+
+  /* ---- All-13-Faculties / 68-Majors Program Explorer Modal ---- */
+  function getCatalogEntries() {
+    const faculties = Array.isArray(state.catalogPrograms?.faculties)
+      ? state.catalogPrograms.faculties
+      : [];
+    const entries = [];
+    for (const fac of faculties) {
+      const majors = Array.isArray(fac.majors) ? fac.majors : [];
+      for (const maj of majors) {
+        const cohorts = Array.isArray(maj.cohorts)
+          ? [...maj.cohorts].sort((a, b) => Number(b.cohort_year || 0) - Number(a.cohort_year || 0))
+          : [];
+        entries.push({
+          facultyId: String(fac.id ?? ""),
+          facultyName: String(fac.name ?? ""),
+          majorId: String(maj.id ?? ""),
+          majorKey: `${String(fac.id ?? "")}::${String(maj.id ?? "")}`,
+          majorName: String(maj.name ?? ""),
+          cohorts,
+        });
+      }
+    }
+    return entries;
+  }
+
+  function getFilteredCatalogEntries() {
+    const all = getCatalogEntries();
+    const facFilter = state.catalogFacultyId || "ALL";
+    const q = foldVi(state.catalogQuery).trim();
+    return all.filter((entry) => {
+      if (facFilter !== "ALL" && entry.facultyId !== facFilter) return false;
+      if (!q) return true;
+      const hay = foldVi(
+        `${entry.facultyName} ${entry.majorName} ${entry.majorId} ${entry.cohorts
+          .map(
+            (c) =>
+              `${c.cohort || ""} ${c.cohort_year || ""} ${c.applicable_label || ""} ${c.k_range || ""} ${c.birth_years || ""} ${c.start_term || ""} ${c.program_id || ""}`
+          )
+          .join(" ")}`
+      );
+      return hay.includes(q);
+    });
+  }
+
+  function pickDefaultCatalogCohort(cohorts) {
+    if (!Array.isArray(cohorts) || !cohorts.length) return null;
+    const exact2024 = cohorts.find((c) => Number(c.cohort_year) === 2024);
+    if (exact2024) return exact2024;
+    const le2025 = cohorts.filter(
+      (c) => Number.isFinite(Number(c.cohort_year)) && Number(c.cohort_year) > 0 && Number(c.cohort_year) <= 2025
+    );
+    if (le2025.length) {
+      le2025.sort((a, b) => Number(b.cohort_year) - Number(a.cohort_year));
+      return le2025[0];
+    }
+    return cohorts[0];
+  }
+
+  function suggestedSemesterForCohortYear(cohortYear) {
+    const y = Number(cohortYear);
+    if (!Number.isFinite(y) || y <= 0) return 4;
+    if (y >= 2026) return 2;
+    if (y === 2025 || y === 2024) return 4;
+    if (y === 2023) return 6;
+    return 7;
+  }
+
+  function applySuggestedSemesterForCohort(cohortObj) {
+    if (state.catalogSemesterTouched) return;
+    const semSel = $("selCatalogSemester");
+    if (!semSel || !cohortObj) return;
+    const suggested = String(suggestedSemesterForCohortYear(cohortObj.cohort_year));
+    if (Array.from(semSel.options).some((o) => o.value === suggested)) {
+      semSel.value = suggested;
+    }
+  }
+
+  function updateCatalogSelectionSummary() {
+    const sumEl = $("catalogSelectedSummary");
+    const cohortSel = $("selCatalogCohort");
+    const loadBtn = $("btnLoadProgramDemo");
+    const entries = getCatalogEntries();
+    const chosen = entries.find((e) => e.majorKey === state.catalogMajorKey);
+    const programId = cohortSel?.value || "";
+    const semVal = $("selCatalogSemester")?.value || "4";
+
+    if (!chosen || !programId) {
+      if (sumEl) {
+        sumEl.textContent = "Chọn một ngành và khóa CTĐT";
+        sumEl.title = "";
+      }
+      if (loadBtn) loadBtn.disabled = true;
+      return;
+    }
+    const cohortObj = chosen.cohorts.find((c) => String(c.program_id) === programId);
+    const cohortText = formatCohortLabel(cohortObj?.cohort || cohortObj?.cohort_year || "");
+    if (sumEl) {
+      let summaryText = "";
+      if (cohortObj && (cohortObj.k_range || cohortObj.birth_years || cohortObj.start_term)) {
+        const rangeDetail = [
+          cohortObj.birth_years ? String(cohortObj.birth_years).trim() : "",
+          cohortObj.start_term ? `từ ${String(cohortObj.start_term).trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const applyHead = cohortObj.k_range
+          ? `Áp dụng: ${cohortObj.k_range}${rangeDetail ? ` (${rangeDetail})` : ""}`
+          : `Áp dụng: ${rangeDetail}`;
+        const statParts = [applyHead];
+        if (cohortObj.courses_count != null) statParts.push(`${cohortObj.courses_count} môn`);
+        if (cohortObj.total_credits != null) statParts.push(`${cohortObj.total_credits} TC`);
+        summaryText = statParts.join(" · ");
+      } else {
+        const fallbackParts = [
+          chosen.majorName,
+          cohortObj?.applicable_label || cohortText,
+          cohortObj?.courses_count != null ? `${cohortObj.courses_count} môn` : "",
+          cohortObj?.total_credits != null ? `${cohortObj.total_credits} TC` : "",
+          `HK ${semVal}`,
+        ].filter(Boolean);
+        summaryText = fallbackParts.join(" · ");
+      }
+      sumEl.textContent = summaryText;
+      sumEl.title = summaryText;
+    }
+    if (loadBtn) loadBtn.disabled = false;
+  }
+
+  function renderCatalogCohortSelect() {
+    const sel = $("selCatalogCohort");
+    if (!sel) return;
+    const entries = getCatalogEntries();
+    const chosen = entries.find((e) => e.majorKey === state.catalogMajorKey);
+    if (!chosen || !chosen.cohorts.length) {
+      sel.innerHTML = `<option value="">Chọn ngành trước</option>`;
+      sel.disabled = true;
+      updateCatalogSelectionSummary();
+      return;
+    }
+
+    const activeProgId = String(state.workspaceMeta?.program_id || "");
+    const prevVal = sel.value;
+    sel.disabled = false;
+    sel.innerHTML = chosen.cohorts
+      .map((c) => {
+        const baseLabel =
+          String(c.applicable_label || "").trim() ||
+          String(c.cohort || "").trim() ||
+          formatCohortLabel(c.cohort_year || c.program_id);
+        const tcPart = c.total_credits != null ? ` · ${c.total_credits} TC` : "";
+        return `<option value="${escapeHtml(String(c.program_id))}">${escapeHtml(baseLabel)}${escapeHtml(tcPart)}</option>`;
+      })
+      .join("");
+
+    const validIds = new Set(chosen.cohorts.map((c) => String(c.program_id)));
+    if (prevVal && validIds.has(prevVal)) {
+      sel.value = prevVal;
+    } else if (activeProgId && validIds.has(activeProgId)) {
+      sel.value = activeProgId;
+    } else {
+      const defCohort = pickDefaultCatalogCohort(chosen.cohorts);
+      sel.value = String((defCohort || chosen.cohorts[0]).program_id);
+    }
+    const selectedCohort = chosen.cohorts.find((c) => String(c.program_id) === sel.value);
+    applySuggestedSemesterForCohort(selectedCohort);
+    updateCatalogSelectionSummary();
+  }
+
+  function renderCatalogMajorList() {
+    const listEl = $("catalogMajorList");
+    const countEl = $("catalogMajorCount");
+    if (!listEl) return;
+
+    const filtered = getFilteredCatalogEntries();
+    const showFacName = (state.catalogFacultyId || "ALL") === "ALL";
+    if (countEl) {
+      countEl.textContent = `${filtered.length} ngành`;
+    }
+
+    if (!filtered.length) {
+      state.catalogMajorKey = null;
+      listEl.innerHTML = `<div class="empty-state">Không tìm thấy ngành khớp từ khóa.</div>`;
+      renderCatalogCohortSelect();
+      return;
+    }
+
+    if (!filtered.some((e) => e.majorKey === state.catalogMajorKey)) {
+      state.catalogMajorKey = filtered[0].majorKey;
+    }
+
+    listEl.innerHTML = filtered
+      .map((entry) => {
+        const isSel = entry.majorKey === state.catalogMajorKey;
+        const latest = entry.cohorts[0];
+        const metaParts = [];
+        if (entry.cohorts.length) metaParts.push(`${entry.cohorts.length} khóa`);
+        if (latest?.total_credits != null) metaParts.push(`${latest.total_credits} TC`);
+        return `
+          <button type="button" class="catalog-major-item${isSel ? " is-selected" : ""}" data-catalog-major="${escapeHtml(entry.majorKey)}" role="option" aria-selected="${isSel ? "true" : "false"}">
+            <span class="catalog-major-main">
+              <span class="catalog-major-name">${escapeHtml(entry.majorName)}</span>
+              ${showFacName && entry.facultyName ? `<span class="catalog-major-fac">${escapeHtml(entry.facultyName)}</span>` : ""}
+            </span>
+            <span class="catalog-major-meta num">${escapeHtml(metaParts.join(" · "))}</span>
+          </button>`;
+      })
+      .join("");
+
+    renderCatalogCohortSelect();
+  }
+
+  function updateCatalogMetaBadge(metaOverride = null) {
+    const badgeEl = $("catalogMetaBadge");
+    if (!badgeEl) return;
+    const faculties = Array.isArray(state.catalogPrograms?.faculties)
+      ? state.catalogPrograms.faculties
+      : [];
+    const meta = { ...(state.catalogPrograms?.meta || {}), ...(metaOverride || {}) };
+    const totalFac = meta.total_faculties ?? meta.faculties_count ?? faculties.length;
+    const totalMaj =
+      meta.total_majors ??
+      meta.majors_count ??
+      faculties.reduce((acc, f) => acc + (f.majors?.length || 0), 0);
+    const overlayCount = Number(meta.overlay_count ?? 0);
+    if (totalFac > 0 && totalMaj > 0) {
+      badgeEl.textContent =
+        overlayCount > 0
+          ? `${totalFac} Khoa · ${totalMaj} ngành (+${overlayCount} mới)`
+          : `${totalFac} Khoa · ${totalMaj} ngành`;
+    }
+  }
+
+  function renderCatalogFacultySelect() {
+    const sel = $("selCatalogFaculty");
+    if (!sel) return;
+    const faculties = Array.isArray(state.catalogPrograms?.faculties)
+      ? state.catalogPrograms.faculties
+      : [];
+    const meta = state.catalogPrograms?.meta || {};
+    const totalFac = meta.total_faculties ?? meta.faculties_count ?? faculties.length;
+    const totalMaj =
+      meta.total_majors ??
+      meta.majors_count ??
+      faculties.reduce((acc, f) => acc + (f.majors?.length || 0), 0);
+
+    updateCatalogMetaBadge(meta);
+
+    const opts = [
+      `<option value="ALL">Tất cả ${totalFac} Khoa (${totalMaj} ngành)</option>`,
+      ...faculties.map(
+        (f) =>
+          `<option value="${escapeHtml(String(f.id))}">${escapeHtml(String(f.name))} (${Array.isArray(f.majors) ? f.majors.length : 0} ngành)</option>`
+      ),
+    ];
+    sel.innerHTML = opts.join("");
+    const validFacIds = new Set(["ALL", ...faculties.map((f) => String(f.id))]);
+    if (!validFacIds.has(state.catalogFacultyId)) {
+      state.catalogFacultyId = "ALL";
+    }
+    sel.value = state.catalogFacultyId;
+  }
+
+  function catalogUpdateKindBadge(kind) {
+    if (kind === "new_major") return `<span class="pill pill-emerald">Ngành mới</span>`;
+    if (kind === "new_cohort") return `<span class="pill pill-blue">Khóa mới</span>`;
+    return `<span class="pill pill-amber">Cập nhật PDF</span>`;
+  }
+
+  function renderCatalogUpdatesPanel() {
+    const panel = $("catalogUpdatesPanel");
+    if (!panel) return;
+    panel.classList.remove("is-uptodate", "is-error");
+
+    if (state.catalogUpdatesChecking) {
+      panel.hidden = false;
+      panel.innerHTML = `
+        <div class="catalog-updates-head">
+          <span class="catalog-updates-status">
+            <span class="spinner spinner-sm" aria-hidden="true"></span>
+            <span>Đang kiểm tra CTĐT mới trên hcmut.edu.vn...</span>
+          </span>
+        </div>`;
+      return;
+    }
+
+    if (state.catalogUpdatesError) {
+      panel.hidden = false;
+      panel.classList.add("is-error");
+      panel.innerHTML = `
+        <div class="catalog-updates-head">
+          <span class="catalog-updates-status">Không thể kiểm tra hcmut.edu.vn: ${escapeHtml(state.catalogUpdatesError)}</span>
+          <button type="button" class="icon-btn" data-close-updates aria-label="Đóng thông báo cập nhật">×</button>
+        </div>`;
+      return;
+    }
+
+    const res = state.catalogUpdatesResult;
+    if (!res) {
+      panel.hidden = true;
+      panel.innerHTML = "";
+      return;
+    }
+
+    const updates = Array.isArray(res.updates) ? res.updates : [];
+    const upToDate = Number(res.up_to_date_count ?? 0);
+
+    if (!updates.length) {
+      panel.hidden = false;
+      panel.classList.add("is-uptodate");
+      panel.innerHTML = `
+        <div class="catalog-updates-head">
+          <span class="catalog-updates-status num">✓ Đã khớp mới nhất với hcmut.edu.vn (${upToDate} CTĐT)</span>
+          <button type="button" class="icon-btn" data-close-updates aria-label="Đóng thông báo cập nhật">×</button>
+        </div>`;
+      return;
+    }
+
+    const isDemo = Boolean(state.publicDemo);
+    const demoTip = "Chế độ Demo chỉ cho kiểm tra danh sách, chạy cục bộ để tải thêm CTĐT";
+    const anyFetching = state.catalogUpdatesFetchingKeys.size > 0;
+    const fetchAllLabel = anyFetching
+      ? "Đang tải..."
+      : updates.length > 8
+        ? "Tải tất cả mới (8 đầu)"
+        : "Tải tất cả mới";
+
+    const itemsHtml = updates
+      .map((item) => {
+        const key = String(item.key || "");
+        const fetchingItem = state.catalogUpdatesFetchingKeys.has(key);
+        const labelParts = [item.faculty, item.major, item.cohort].filter(Boolean);
+        return `
+          <div class="catalog-update-item">
+            <div class="catalog-update-info">
+              ${catalogUpdateKindBadge(item.kind)}
+              <span class="catalog-update-label">${escapeHtml(labelParts.join(" · "))}</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" data-fetch-key="${escapeHtml(key)}"${isDemo || fetchingItem || anyFetching ? " disabled" : ""}${isDemo ? ` title="${escapeHtml(demoTip)}"` : ""}>
+              ${fetchingItem ? "Đang tải..." : "Tải ngay"}
+            </button>
+          </div>`;
+      })
+      .join("");
+
+    panel.hidden = false;
+    panel.innerHTML = `
+      <div class="catalog-updates-head">
+        <span class="catalog-updates-status num">Phát hiện ${updates.length} CTĐT mới / cập nhật trên hcmut.edu.vn</span>
+        <div class="catalog-updates-head-actions">
+          <button type="button" class="btn btn-primary btn-xs" id="btnFetchAllUpdates"${isDemo || anyFetching ? " disabled" : ""}${isDemo ? ` title="${escapeHtml(demoTip)}"` : ""}>${escapeHtml(fetchAllLabel)}</button>
+          <button type="button" class="icon-btn" data-close-updates aria-label="Đóng danh sách cập nhật">×</button>
+        </div>
+      </div>
+      ${isDemo ? `<div class="catalog-updates-demo-note">${escapeHtml(demoTip)}.</div>` : ""}
+      <div class="catalog-updates-list">${itemsHtml}</div>`;
+  }
+
+  async function checkCatalogUpdatesFromHcmut() {
+    if (state.catalogUpdatesChecking) return;
+    const btn = $("btnCheckCatalogUpdates");
+    state.catalogUpdatesChecking = true;
+    state.catalogUpdatesError = null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Đang kiểm tra hcmut.edu.vn...";
+    }
+    renderCatalogUpdatesPanel();
+
+    try {
+      const data = await apiPost("/api/catalog/check_updates", {});
+      state.catalogUpdatesResult = data;
+    } catch (err) {
+      state.catalogUpdatesError = err.message || "Lỗi kết nối";
+    } finally {
+      state.catalogUpdatesChecking = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Kiểm tra CTĐT mới từ HCMUT";
+      }
+      renderCatalogUpdatesPanel();
+    }
+  }
+
+  async function fetchCatalogUpdateKeys(rawKeys) {
+    if (state.publicDemo) {
+      showToast("Chế độ Demo chỉ cho kiểm tra danh sách, chạy cục bộ để tải thêm CTĐT");
+      return;
+    }
+    const keys = (Array.isArray(rawKeys) ? rawKeys : [])
+      .map((k) => String(k || "").trim())
+      .filter(Boolean)
+      .slice(0, 8);
+    if (!keys.length || state.catalogUpdatesFetchingKeys.size > 0) return;
+
+    keys.forEach((k) => state.catalogUpdatesFetchingKeys.add(k));
+    renderCatalogUpdatesPanel();
+
+    try {
+      const data = await apiPost("/api/catalog/fetch_updates", { keys });
+      const ingested = Array.isArray(data.ingested) ? data.ingested : [];
+      const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+
+      if (state.catalogUpdatesResult && Array.isArray(state.catalogUpdatesResult.updates)) {
+        const fetchedSet = new Set(keys);
+        const skippedKeys = new Set(
+          skipped.map((s) => (typeof s === "string" ? s : String(s?.key || "")))
+        );
+        const removedCount = state.catalogUpdatesResult.updates.filter(
+          (u) => fetchedSet.has(String(u.key)) && !skippedKeys.has(String(u.key))
+        ).length;
+        state.catalogUpdatesResult.updates = state.catalogUpdatesResult.updates.filter(
+          (u) => !fetchedSet.has(String(u.key)) || skippedKeys.has(String(u.key))
+        );
+        state.catalogUpdatesResult.up_to_date_count =
+          Number(state.catalogUpdatesResult.up_to_date_count ?? 0) + removedCount;
+      }
+
+      state.catalogPrograms = null;
+      if (ingested.length > 0) {
+        state.catalogFacultyId = "ALL";
+        state.catalogQuery = "";
+        if ($("inpCatalogSearch")) $("inpCatalogSearch").value = "";
+      }
+      await ensureCatalogLoaded();
+      if (data.meta) updateCatalogMetaBadge(data.meta);
+
+      if (ingested.length > 0) {
+        const firstNewId = String(ingested[0].program_id || "");
+        if (firstNewId) {
+          const match = getCatalogEntries().find((e) =>
+            e.cohorts.some((c) => String(c.program_id) === firstNewId)
+          );
+          if (match) {
+            state.catalogMajorKey = match.majorKey;
+            renderCatalogMajorList();
+            if ($("selCatalogCohort")) {
+              $("selCatalogCohort").value = firstNewId;
+              const cohortObj = match.cohorts.find((c) => String(c.program_id) === firstNewId);
+              applySuggestedSemesterForCohort(cohortObj);
+              updateCatalogSelectionSummary();
+            }
+            $("catalogMajorList")
+              ?.querySelector(".catalog-major-item.is-selected")
+              ?.scrollIntoView({ block: "nearest" });
+          }
+        }
+        showToast(`Đã tải ${ingested.length} CTĐT mới từ HCMUT`);
+      } else if (skipped.length > 0) {
+        showToast(`Không tải được CTĐT mới (${skipped.length} mục bỏ qua)`, "error");
+      }
+    } catch (err) {
+      showToast(`Lỗi tải CTĐT từ HCMUT: ${err.message}`, "error");
+    } finally {
+      state.catalogUpdatesFetchingKeys.clear();
+      renderCatalogUpdatesPanel();
+    }
+  }
+
+  async function ensureCatalogLoaded() {
+    const errEl = $("catalogError");
+    if (errEl) errEl.hidden = true;
+
+    if (state.catalogPrograms) {
+      renderCatalogFacultySelect();
+      renderCatalogMajorList();
+      return;
+    }
+    if (state.catalogLoading) return;
+    state.catalogLoading = true;
+    if ($("catalogMajorList")) {
+      $("catalogMajorList").innerHTML = `<div class="empty-state">Đang tải danh mục ngành Bách Khoa...</div>`;
+    }
+    if ($("catalogMajorCount")) $("catalogMajorCount").textContent = "Đang tải...";
+    if ($("btnLoadProgramDemo")) $("btnLoadProgramDemo").disabled = true;
+
+    try {
+      const data = await apiGet("/api/catalog/programs");
+      if (!data || !Array.isArray(data.faculties)) {
+        throw new Error("Danh mục CTĐT không hợp lệ.");
+      }
+      state.catalogPrograms = data;
+
+      // Preselect active workspace program if present
+      const activeProgId = String(state.workspaceMeta?.program_id || "");
+      if (activeProgId) {
+        const match = getCatalogEntries().find((e) =>
+          e.cohorts.some((c) => String(c.program_id) === activeProgId)
+        );
+        if (match) {
+          state.catalogMajorKey = match.majorKey;
+        }
+      }
+
+      renderCatalogFacultySelect();
+      renderCatalogMajorList();
+    } catch (err) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = `Không thể tải danh mục ngành: ${err.message}`;
+      }
+      if ($("catalogMajorList")) {
+        $("catalogMajorList").innerHTML = `<div class="empty-state">Không tải được danh mục ngành. Vui lòng thử lại.</div>`;
+      }
+      if ($("catalogMajorCount")) $("catalogMajorCount").textContent = "0 ngành";
+    } finally {
+      state.catalogLoading = false;
+    }
+  }
+
+  function openProgramCatalogModal(triggerEl) {
+    if ($("profilePopover") && !$("profilePopover").hidden) {
+      $("profilePopover").hidden = true;
+      $("btnProfile")?.setAttribute("aria-expanded", "false");
+    }
+    state.catalogSemesterTouched = false;
+    if ($("catalogError")) $("catalogError").hidden = true;
+    openModal($("programCatalogModal"), triggerEl, $("inpCatalogSearch"));
+    ensureCatalogLoaded();
+  }
+
+  async function loadSelectedProgramDemo() {
+    const programId = $("selCatalogCohort")?.value || "";
+    const targetSemester = Number($("selCatalogSemester")?.value) || 4;
+    const errEl = $("catalogError");
+    const loadBtn = $("btnLoadProgramDemo");
+    if (!programId) return;
+
+    if (errEl) errEl.hidden = true;
+    if (loadBtn) {
+      loadBtn.disabled = true;
+      loadBtn.textContent = "Đang tải lịch mẫu...";
+    }
+
+    try {
+      const data = await apiPost("/api/workspace/load", {
+        source: "program_demo",
+        program_id: programId,
+        target_semester: targetSemester,
+      });
+
+      const entries = getCatalogEntries();
+      const chosen = entries.find((e) => e.majorKey === state.catalogMajorKey);
+      const cohortObj = chosen?.cohorts.find((c) => String(c.program_id) === programId);
+      const majorLabel = chosen?.majorName || data?.state?.program_name || "ngành đã chọn";
+      const cohortLabel = formatCohortLabel(
+        cohortObj?.cohort || cohortObj?.cohort_year || data?.state?.cohort_year || ""
+      );
+
+      state.creditFilter = "ALL";
+      state.clusterQuery = "";
+      if ($("inpClusterSearch")) $("inpClusterSearch").value = "";
+      state.selectedRank = 1;
+      state.pinnedCodes.clear();
+      state.excludedCodes.clear();
+      state.gpa.initializedKey = null;
+      state.smartProfileDismissed = false;
+      state.stageView = "calendar";
+      state.lastPlannerView = "calendar";
+      state.mobileTab = "calendar";
+
+      closeModal($("programCatalogModal"), false);
+
+      if (data && data.state && typeof data.state === "object" && data.state.workspace_meta) {
+        const mergedState = {
+          ...data.state,
+          result: data.result ?? data.state.result,
+          filter: data.state.filter ?? data.filter,
+          has_workspace: data.state.has_workspace ?? true,
+        };
+        applyStatePayload(mergedState, { applyHash: false });
+      } else {
+        await refreshState();
+      }
+      applyBkalAutoDefaults(true);
+
+      const detailParts = [cohortLabel, `HK ${targetSemester}`].filter(Boolean);
+      showToast(`Đã tải lịch mẫu ${majorLabel} (${detailParts.join(" · ")})`);
+    } catch (err) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = `Không thể tải lịch mẫu: ${err.message}`;
+      } else {
+        showToast(`Không thể tải lịch mẫu: ${err.message}`, "error");
+      }
+    } finally {
+      if (loadBtn) {
+        loadBtn.textContent = "Tải lịch mẫu ngành này";
+        updateCatalogSelectionSummary();
+      }
+    }
+  }
+
+  $("btnOpenCatalogLanding")?.addEventListener("click", (e) => {
+    openProgramCatalogModal(e.currentTarget);
+  });
+  $("btnOpenCatalogPop")?.addEventListener("click", (e) => {
+    openProgramCatalogModal(e.currentTarget);
+  });
+  $("btnCloseCatalogModal")?.addEventListener("click", () => {
+    closeModal($("programCatalogModal"), true);
+  });
+  $("btnCancelCatalogModal")?.addEventListener("click", () => {
+    closeModal($("programCatalogModal"), true);
+  });
+  $("programCatalogModal")?.addEventListener("click", (e) => {
+    if (e.target === $("programCatalogModal")) {
+      closeModal($("programCatalogModal"), true);
+    }
+  });
+  $("inpCatalogSearch")?.addEventListener("input", (e) => {
+    state.catalogQuery = e.target.value || "";
+    renderCatalogMajorList();
+  });
+  $("selCatalogFaculty")?.addEventListener("change", (e) => {
+    state.catalogFacultyId = e.target.value || "ALL";
+    renderCatalogMajorList();
+  });
+  $("catalogMajorList")?.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-catalog-major]");
+    if (!item) return;
+    const nextKey = item.dataset.catalogMajor;
+    if (!nextKey) return;
+    state.catalogMajorKey = nextKey;
+    $("catalogMajorList")
+      .querySelectorAll("[data-catalog-major]")
+      .forEach((btn) => {
+        const on = btn.dataset.catalogMajor === nextKey;
+        btn.classList.toggle("is-selected", on);
+        btn.setAttribute("aria-selected", String(on));
+      });
+    renderCatalogCohortSelect();
+  });
+  $("selCatalogCohort")?.addEventListener("change", () => {
+    const entries = getCatalogEntries();
+    const chosen = entries.find((e) => e.majorKey === state.catalogMajorKey);
+    const progId = $("selCatalogCohort")?.value || "";
+    const cohortObj = chosen?.cohorts.find((c) => String(c.program_id) === progId);
+    applySuggestedSemesterForCohort(cohortObj);
+    updateCatalogSelectionSummary();
+  });
+  $("selCatalogSemester")?.addEventListener("change", () => {
+    state.catalogSemesterTouched = true;
+    updateCatalogSelectionSummary();
+  });
+  $("btnLoadProgramDemo")?.addEventListener("click", loadSelectedProgramDemo);
+
+  $("btnCheckCatalogUpdates")?.addEventListener("click", () => {
+    checkCatalogUpdatesFromHcmut();
+  });
+  $("catalogUpdatesPanel")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-close-updates]")) {
+      state.catalogUpdatesResult = null;
+      state.catalogUpdatesError = null;
+      renderCatalogUpdatesPanel();
+      return;
+    }
+    const fetchAllBtn = e.target.closest("#btnFetchAllUpdates");
+    if (fetchAllBtn) {
+      const updates = Array.isArray(state.catalogUpdatesResult?.updates)
+        ? state.catalogUpdatesResult.updates
+        : [];
+      fetchCatalogUpdateKeys(updates.slice(0, 8).map((u) => u.key));
+      return;
+    }
+    const itemBtn = e.target.closest("[data-fetch-key]");
+    if (itemBtn) {
+      const key = itemBtn.dataset.fetchKey;
+      if (key) fetchCatalogUpdateKeys([key]);
+    }
+  });
+
+  $("btnSmartSuggest")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("smartProfilePopover");
+    if (!pop) return;
+    const open = pop.hidden;
+    if (open) {
+      if ($("rubricPopover") && !$("rubricPopover").hidden) {
+        $("rubricPopover").hidden = true;
+        $("btnRubric")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("profilePopover") && !$("profilePopover").hidden) {
+        $("profilePopover").hidden = true;
+        $("btnProfile")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+        $("exportMenuPopover").hidden = true;
+        $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("scorePopover") && !$("scorePopover").hidden) {
+        $("scorePopover").hidden = true;
+        $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("alertsPopover") && !$("alertsPopover").hidden) {
+        $("alertsPopover").hidden = true;
+        $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("coursePopover") && !$("coursePopover").hidden) {
+        closeCoursePopover();
+      }
+      if (state.mobileFiltersOpen && window.innerWidth > 980) {
+        state.mobileFiltersOpen = false;
+        applyMobileState();
+      }
+    }
+    pop.hidden = !open;
+    $("btnSmartSuggest").setAttribute("aria-expanded", String(open));
+  });
+
+  $("smartProfileStrip")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btnCloseSmartSuggest") || e.target.closest("#btnDismissSmartProfile")) {
+      closeSmartProfilePopover();
+      return;
+    }
+    if (e.target.closest("#btnApplySmartPreset")) {
+      const rec = state.result?.student_profile?.recommended_preset;
+      closeSmartProfilePopover();
+      if (rec) applySmartPreset(rec);
+      return;
+    }
+    const altBtn = e.target.closest("[data-smart-preset]");
+    if (altBtn) {
+      const presetId = altBtn.dataset.smartPreset;
+      const sp = state.result?.student_profile;
+      const allPresets = [
+        ...(sp?.recommended_preset ? [sp.recommended_preset] : []),
+        ...(Array.isArray(sp?.alternative_presets) ? sp.alternative_presets : []),
+      ];
+      const match = allPresets.find((p) => String(p.id) === String(presetId));
+      closeSmartProfilePopover();
+      if (match) applySmartPreset(match);
+    }
   });
 
   $("btnOpenSettings").addEventListener("click", (e) => {
@@ -3617,7 +5554,9 @@
 
   $("btnOpenLogin").addEventListener("click", (e) => {
     state.forceAccountSwitch = false;
+    state.loginContext = "default";
     state.quickRefreshCodes = [];
+    state.tkbOnlyScan = false;
     if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
     $("loginFormError").hidden = true;
     applyDeploymentModeUi();
@@ -3640,6 +5579,7 @@
       headless: true,
       targetDotHint: $("inpDotHint").value,
       onlyCodes: state.quickRefreshCodes,
+      tkbOnly: state.tkbOnlyScan,
       errorEl: $("loginFormError"),
       submitBtnEl: $("btnRescanWithSession"),
       closeLoginModal: true,
@@ -3709,6 +5649,7 @@
     headless,
     targetDotHint,
     onlyCodes,
+    tkbOnly = false,
     errorEl,
     passInputEl,
     submitBtnEl,
@@ -3717,15 +5658,17 @@
     if (errorEl) errorEl.hidden = true;
     const resolvedMode =
       mode === "session" ? "session" : state.allowInteractiveBrowser ? mode : "credentials";
+    const normalizedOnlyCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
     const payload = {
       mode: resolvedMode,
       username: (username || "").trim(),
       password: password || "",
       headless: state.allowInteractiveBrowser ? Boolean(headless) : true,
       target_dot_hint: (targetDotHint || "").trim(),
+      tkb_only: Boolean(tkbOnly),
     };
-    if (Array.isArray(onlyCodes) && onlyCodes.length) {
-      payload.only_codes = onlyCodes;
+    if (normalizedOnlyCodes.length) {
+      payload.only_codes = normalizedOnlyCodes;
     }
     if (payload.mode === "credentials" && (!payload.username || !payload.password)) {
       if (errorEl) {
@@ -3735,6 +5678,8 @@
       return;
     }
     if (submitBtnEl) submitBtnEl.disabled = true;
+    state.activeScanOnlyCodes = normalizedOnlyCodes;
+    state.activeScanTkbOnly = Boolean(tkbOnly);
     try {
       await apiPost("/api/scan/start", payload);
       if (passInputEl) passInputEl.value = "";
@@ -3742,14 +5687,19 @@
       showScanBanner({
         status: "running",
         percent: 5,
-        message: "Đang khởi chạy phiên quét MyBK chỉ đọc...",
+        message: tkbOnly
+          ? "Đang khởi chạy quét nhanh TKB hiện tại từ MyBK..."
+          : "Đang khởi chạy phiên quét MyBK chỉ đọc...",
         allowed_requests: 0,
         blocked_requests: 0,
       });
       startScanPolling();
     } catch (err) {
+      const wasTkbOnly = Boolean(state.activeScanTkbOnly);
+      state.activeScanOnlyCodes = [];
+      state.activeScanTkbOnly = false;
       if (String(err.message || "").includes("SESSION_EXPIRED")) {
-        handleSessionExpired(onlyCodes);
+        handleSessionExpired(normalizedOnlyCodes, wasTkbOnly);
       } else if (errorEl) {
         errorEl.hidden = false;
         errorEl.textContent = err.message;
@@ -3771,6 +5721,7 @@
         headless: true,
         targetDotHint: $("inpDotHint").value,
         onlyCodes: state.quickRefreshCodes,
+        tkbOnly: state.tkbOnlyScan,
         errorEl: $("loginFormError"),
         submitBtnEl: $("btnRescanWithSession"),
         closeLoginModal: true,
@@ -3784,6 +5735,7 @@
       headless: $("chkHeadless").checked,
       targetDotHint: $("inpDotHint").value,
       onlyCodes: state.quickRefreshCodes,
+      tkbOnly: state.tkbOnlyScan,
       errorEl: $("loginFormError"),
       passInputEl: $("inpMybkPass"),
       submitBtnEl: $("btnStartScan"),
@@ -3837,6 +5789,7 @@
   });
 
   $("selFocus").addEventListener("change", () => {
+    updateFilterSummary();
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(0);
   });
@@ -3849,18 +5802,22 @@
   $("selMaxWorkload").addEventListener("change", () => {
     const flt = readFilterFromControls();
     syncPresetChips(flt);
+    updateFilterSummary();
     syncDrawerUi(flt);
     scheduleAutoSolve(0);
   });
   $("selPrefix").addEventListener("change", () => {
+    updateFilterSummary();
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(0);
   });
   $("inpMinTc").addEventListener("input", () => {
+    updateFilterSummary();
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(300);
   });
   $("inpMaxTc").addEventListener("input", () => {
+    updateFilterSummary();
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(300);
   });
@@ -3991,13 +5948,23 @@
     const btn = e.target.closest("[data-mobile-tab]");
     if (!btn) return;
     const tab = btn.dataset.mobileTab;
+    if (tab === "bkalendar") {
+      closeCoursePopover();
+      openBkalendarView();
+      window.scrollTo({ top: 0, behavior: "auto" });
+      return;
+    }
     state.mobileTab = tab;
     if (tab === "plans") {
       state.railMode = "plans";
-      if (state.stageView === "gpa") state.stageView = state.lastPlannerView || "calendar";
+      if (state.stageView === "gpa" || state.stageView === "bkalendar") {
+        state.stageView = state.lastPlannerView || "calendar";
+      }
     } else if (tab === "courses") {
       state.railMode = "courses";
-      if (state.stageView === "gpa") state.stageView = state.lastPlannerView || "calendar";
+      if (state.stageView === "gpa" || state.stageView === "bkalendar") {
+        state.stageView = state.lastPlannerView || "calendar";
+      }
     } else if (tab === "calendar") {
       state.stageView = "calendar";
       state.lastPlannerView = "calendar";
@@ -4019,16 +5986,19 @@
     applyMobileState();
   });
 
+  $("btnCloseFilterPanel")?.addEventListener("click", () => {
+    state.mobileFiltersOpen = false;
+    applyMobileState();
+    $("btnMobileFilterToggle")?.focus();
+  });
+
   $("btnMobileRubric")?.addEventListener("click", (e) => {
     e.stopPropagation();
     const pop = $("rubricPopover");
     const open = pop.hidden;
+    if (open) closeSmartProfilePopover();
     pop.hidden = !open;
     $("btnRubric")?.setAttribute("aria-expanded", String(open));
-  });
-
-  $("btnMobileSettings")?.addEventListener("click", (e) => {
-    openModal($("settingsDrawer"), e.currentTarget, $("btnCloseSettings"));
   });
 
   $("mobileDayTabs")?.addEventListener("click", (e) => {
@@ -4069,8 +6039,10 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.gpa.initializedKey = null;
+      state.smartProfileDismissed = false;
       closeModal($("loginModal"), false);
       await refreshState();
+      applyBkalAutoDefaults(true);
       showToast(`Đã nạp dữ liệu từ ${file.name}`);
     } catch (err) {
       showToast(err.message || "File JSON không đúng định dạng WorkspaceData", true);
@@ -4153,8 +6125,12 @@
     b.addEventListener("click", () => {
       const nextView = b.dataset.view;
       if (!nextView) return;
+      if (nextView === "bkalendar") {
+        openBkalendarView();
+        return;
+      }
       state.stageView = nextView;
-      if (state.stageView !== "gpa") {
+      if (state.stageView !== "gpa" && state.stageView !== "bkalendar") {
         state.lastPlannerView = state.stageView;
       }
       if (state.stageView === "gpa") state.mobileTab = "gpa";
@@ -4274,6 +6250,7 @@
       prior_score: priorScore,
       included: true,
       targetLetter: "B+",
+      manualScore: null,
       components: cloneDefaultComponents(src.default_components),
     });
 
@@ -4300,6 +6277,7 @@
       prior_score: null,
       included: true,
       targetLetter: "B+",
+      manualScore: null,
       components: cloneDefaultComponents(null),
     });
     renderGpaActiveCoursesList();
@@ -4319,12 +6297,39 @@
     showToast("Đã đặt lại Công cụ Tính GPA về mặc định");
   });
 
+  $("gpaCalcModeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gpa-calc-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.gpaCalcMode === "manual" ? "manual" : "components";
+    if (state.gpa.calcMode === nextMode) return;
+    state.gpa.calcMode = nextMode;
+    syncGpaCalcModeUi();
+    for (const c of state.gpa.activeCourses) {
+      updateGpaCourseCardInPlace(c.id);
+    }
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
   $("gpaActiveList")?.addEventListener("input", (e) => {
     const card = e.target.closest("[data-gpa-course-id]");
     if (!card) return;
     const courseId = card.dataset.gpaCourseId;
     const course = state.gpa.activeCourses.find((c) => c.id === courseId);
     if (!course) return;
+
+    if (e.target.matches("[data-manual-score]")) {
+      const raw = e.target.value.trim();
+      const parsed = raw === "" ? null : Number(raw);
+      course.manualScore = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+      if (course.manualScore !== null && course.manualScore >= 0 && course.manualScore <= 10) {
+        course.targetLetter = scoreToHcmutGrade(course.manualScore).letter;
+      }
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
 
     const customField = e.target.dataset.customField;
     if (customField === "name") {
@@ -4352,9 +6357,19 @@
     } else if (compField === "weight") {
       const raw = e.target.value;
       comp.weight = raw === "" ? 0 : Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 0;
+      if (course.manualScore !== null) {
+        course.manualScore = null;
+        const mInp = card.querySelector("[data-manual-score]");
+        if (mInp) mInp.value = "";
+      }
     } else if (compField === "score") {
       const raw = e.target.value.trim();
       comp.score = raw === "" ? null : Number.isFinite(Number(raw)) ? Number(raw) : null;
+      if (course.manualScore !== null) {
+        course.manualScore = null;
+        const mInp = card.querySelector("[data-manual-score]");
+        if (mInp) mInp.value = "";
+      }
     }
 
     // Focus-safe in-place update: NEVER rebuild <input> DOM nodes here!
@@ -4379,6 +6394,11 @@
     }
     if (e.target.matches("[data-course-target]")) {
       course.targetLetter = e.target.value;
+      if (course.manualScore !== null) {
+        course.manualScore = null;
+        const mInp = card.querySelector("[data-manual-score]");
+        if (mInp) mInp.value = "";
+      }
       updateGpaCourseCardInPlace(courseId);
       updateGpaSummaryInPlace();
       saveGpaStateToStorage();
@@ -4493,13 +6513,11 @@
       return;
     }
 
-    const matrixBtn = e.target.closest("[data-matrix-letter]");
-    if (matrixBtn) {
-      const letter = matrixBtn.dataset.matrixLetter;
-      if (!GPA_TARGET_LETTERS.includes(letter)) return;
-      course.targetLetter = letter;
-      const sel = card.querySelector("[data-course-target]");
-      if (sel) sel.value = letter;
+    const clearManualBtn = e.target.closest("[data-clear-manual]");
+    if (clearManualBtn) {
+      course.manualScore = null;
+      const mInp = card.querySelector("[data-manual-score]");
+      if (mInp) mInp.value = "";
       updateGpaCourseCardInPlace(courseId);
       updateGpaSummaryInPlace();
       saveGpaStateToStorage();
@@ -4602,6 +6620,13 @@
     }
   });
 
+  $("btnDockOpenSteps")?.addEventListener("click", () => {
+    state.stageView = "steps";
+    state.lastPlannerView = "steps";
+    state.mobileTab = "steps";
+    renderApp();
+  });
+
   $("btnCloseCoursePop").addEventListener("click", closeCoursePopover);
 
   $("solveErrorBanner").addEventListener("click", (e) => {
@@ -4621,6 +6646,7 @@
       cur.enforce_tctl_gate = false;
       cur.exclude_unmet_kn_specialty = false;
       cur.exclude_political_skip = false;
+      cur.enforce_dhnb_japanese_groups = false;
     } else if (action === "clearpins") cur.pinned_codes = [];
     applyFilterToControls(cur);
     runSolve();
@@ -4638,11 +6664,965 @@
     downloadCsvBlob(blob, `hcmut_plan_${state.selectedRank}.csv`, disposition);
   }
 
-  $("btnExportPlanCsv").addEventListener("click", handleExportPlan);
-  $("btnExportPlanCsv2").addEventListener("click", handleExportPlan);
+  $("btnExportPlanCsv")?.addEventListener("click", handleExportPlan);
+  $("btnExportPlanCsv2")?.addEventListener("click", handleExportPlan);
   $("btnExportAllCsv").addEventListener("click", async () => {
     const { blob, disposition } = await apiPost("/api/export/clusters.csv", {});
     downloadCsvBlob(blob, "hcmut_clusters.csv", disposition);
+  });
+
+  /* ---- BKalendar Timetable & Google Calendar Export Modal ---- */
+  function getStoredGcalClientId() {
+    try {
+      return String(localStorage.getItem(GCAL_CLIENT_ID_STORAGE_KEY) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function setStoredGcalClientId(val) {
+    try {
+      const clean = String(val || "").trim();
+      if (clean) localStorage.setItem(GCAL_CLIENT_ID_STORAGE_KEY, clean);
+      else localStorage.removeItem(GCAL_CLIENT_ID_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function getEffectiveGcalClientId() {
+    const inputVal = String($("inpGcalClientId")?.value || "").trim();
+    return (inputVal || state.googleClientId || getStoredGcalClientId()).trim();
+  }
+
+  function setCalGapiStatus(message, tone = "info") {
+    const el = $("calGapiStatus");
+    if (!el) return;
+    if (!message) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "cal-gapi-status";
+      return;
+    }
+    el.hidden = false;
+    el.textContent = message;
+    el.className =
+      tone === "done"
+        ? "cal-gapi-status is-done"
+        : tone === "error"
+          ? "cal-gapi-status is-error"
+          : "cal-gapi-status";
+  }
+
+  function buildCalendarExportPayload(overrides = {}) {
+    const uiSource = overrides.source ?? state.calExport.source;
+    const rawPaste = String($("inpCalPaste")?.value || "");
+    const effectiveSource =
+      uiSource === "paste"
+        ? "paste"
+        : uiSource === "current_tkb" && state.calExport.pasteExpanded && rawPaste.trim()
+          ? "paste"
+          : uiSource;
+    const reminderVal = Number(overrides.reminder_minutes ?? $("selCalReminder")?.value ?? 15);
+    const safeReminder = Number.isFinite(reminderVal)
+      ? Math.max(0, Math.min(1440, Math.round(reminderVal)))
+      : 15;
+    const rankVal = Number(overrides.rank ?? state.selectedRank ?? 1);
+    const safeRank = Number.isFinite(rankVal) ? Math.max(1, Math.min(200, Math.round(rankVal))) : 1;
+
+    return {
+      source: effectiveSource,
+      rank: safeRank,
+      raw_paste: effectiveSource === "paste" ? rawPaste.slice(0, 120000) : "",
+      semester: String(overrides.semester ?? $("inpCalSemester")?.value ?? "").trim().slice(0, 32),
+      include_dkmh_window:
+        overrides.include_dkmh_window !== undefined
+          ? Boolean(overrides.include_dkmh_window)
+          : effectiveSource === "dkmh_window"
+            ? true
+            : Boolean($("chkCalIncludeDkmh")?.checked),
+      reminder_minutes: safeReminder,
+      color_mode: state.calExport.colorMode === "mono" ? "mono" : "rainbow",
+      calendar_name: String(overrides.calendar_name ?? $("inpCalName")?.value ?? "").trim().slice(0, 120),
+      custom_dkmh_start: String(overrides.custom_dkmh_start ?? $("inpDkmhStart")?.value ?? "").trim().slice(0, 40),
+      custom_dkmh_end: String(overrides.custom_dkmh_end ?? $("inpDkmhEnd")?.value ?? "").trim().slice(0, 40),
+    };
+  }
+
+  function formatCalEventTimeRange(startIso, endIso) {
+    if (!startIso) return "";
+    const s = new Date(startIso);
+    const e = endIso ? new Date(endIso) : null;
+    if (Number.isNaN(s.getTime())) return String(startIso);
+    const dayNames = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+    const pad = (n) => String(n).padStart(2, "0");
+    // Render in GMT+7 (Vietnam / HCMUT) regardless of host timezone
+    const sVn = new Date(s.getTime() + 7 * 3600 * 1000);
+    const dayLbl = dayNames[sVn.getUTCDay()] || "";
+    const dateStr = `${pad(sVn.getUTCDate())}/${pad(sVn.getUTCMonth() + 1)}/${sVn.getUTCFullYear()}`;
+    const t1 = `${pad(sVn.getUTCHours())}:${pad(sVn.getUTCMinutes())}`;
+    if (e && !Number.isNaN(e.getTime())) {
+      const eVn = new Date(e.getTime() + 7 * 3600 * 1000);
+      const t2 = `${pad(eVn.getUTCHours())}:${pad(eVn.getUTCMinutes())}`;
+      return `${dayLbl} · ${t1}–${t2} (${dateStr})`;
+    }
+    return `${dayLbl} · ${t1} (${dateStr})`;
+  }
+
+  function formatTermShort(raw) {
+    const clean = String(raw || "").trim().toUpperCase();
+    if (!clean) return "";
+    if (/^HK\d{3}$/.test(clean)) return clean;
+    const m4 = /^20(\d{2})([123])$/.exec(clean);
+    if (m4) return `HK${m4[1]}${m4[2]}`;
+    const m3 = /^(\d{2})([123])$/.exec(clean);
+    if (m3) return `HK${m3[1]}${m3[2]}`;
+    return clean;
+  }
+
+  function applyBkalAutoDefaults(force = false) {
+    if (force) {
+      state.calExport.userEditedName = false;
+      state.calExport.userEditedSemester = false;
+      state.calExport.userEditedDkmhStart = false;
+      state.calExport.userEditedDkmhEnd = false;
+    }
+    const src = state.calExport.source;
+    const meta = state.workspaceMeta;
+    const clusters = state.result?.clusters || [];
+    const plan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
+
+    let defaultName = "TKB Bách Khoa";
+    let defaultSem = state.activeTerm || meta?.term || "";
+    if (src === "current_tkb") {
+      const termShort = formatTermShort(state.activeTerm || meta?.term);
+      defaultName = termShort ? `TKB Bách Khoa ${termShort}` : "TKB Bách Khoa";
+      defaultSem = state.activeTerm || meta?.term || "";
+    } else if (src === "plan") {
+      const termShort = formatTermShort(meta?.term);
+      defaultName = `TKB Phương án #${plan?.rank || 1}${termShort ? ` · ${termShort}` : ""}`;
+      defaultSem = meta?.term || "";
+    } else if (src === "dkmh_window") {
+      const dotName = (meta?.dot_dk_name || meta?.term || "").trim();
+      defaultName = dotName ? `Mở ĐKMH ${dotName}` : "Mở ĐKMH";
+      defaultSem = meta?.term || "";
+    }
+
+    if ($("inpCalName") && (force || !state.calExport.userEditedName)) {
+      $("inpCalName").value = defaultName;
+    }
+    if ($("inpCalSemester") && (force || !state.calExport.userEditedSemester)) {
+      $("inpCalSemester").value = defaultSem;
+    }
+    if ($("inpDkmhStart") && (force || !state.calExport.userEditedDkmhStart)) {
+      $("inpDkmhStart").value = (meta?.dot_start || "").trim();
+    }
+    if ($("inpDkmhEnd") && (force || !state.calExport.userEditedDkmhEnd)) {
+      $("inpDkmhEnd").value = (meta?.dot_end || "").trim();
+    }
+  }
+
+  async function triggerCurrentTkbScan(triggerBtn = null) {
+    if (state.publicDemo) {
+      showToast("Bản demo công khai chỉ hỗ trợ dán tay hoặc xem Phương án.");
+      state.calExport.pasteExpanded = true;
+      syncCalendarModalUi();
+      $("inpCalPaste")?.focus();
+      return;
+    }
+    if (state.hasMybkSession && !state.publicDemo) {
+      await submitMybkScan({
+        mode: "session",
+        username: "",
+        password: "",
+        headless: true,
+        targetDotHint: state.workspaceMeta?.dot_dk_name || "",
+        onlyCodes: [],
+        tkbOnly: true,
+        submitBtnEl: triggerBtn,
+        closeLoginModal: false,
+      });
+      return;
+    }
+    state.tkbOnlyScan = true;
+    state.quickRefreshCodes = [];
+    const bannerEl = $("quickRefreshBanner");
+    if (bannerEl) {
+      bannerEl.hidden = false;
+      bannerEl.innerHTML =
+        "<strong>Quét nhanh TKB kỳ hiện tại (100% Chỉ đọc):</strong> tự động lấy Thời khóa biểu MyBK và hiển thị trực tiếp trong BKalendar.";
+    }
+    if ($("loginFormError")) $("loginFormError").hidden = true;
+    applyDeploymentModeUi();
+    openModal(
+      $("loginModal"),
+      triggerBtn || $("btnScanCurrentTkb"),
+      state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
+    );
+  }
+
+  function syncCalendarModalUi() {
+    const src = state.calExport.source;
+    const clusters = state.result?.clusters || [];
+    const plan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
+
+    document.querySelectorAll("#calSourceTabs [data-cal-source]").forEach((btn) => {
+      const on = btn.dataset.calSource === src;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    if ($("tabCalPlan")) {
+      $("tabCalPlan").textContent = plan ? `Phương án #${plan.rank}` : "Phương án";
+    }
+
+    if ($("calPaneCurrentTkb")) $("calPaneCurrentTkb").hidden = src !== "current_tkb";
+    if ($("calPanePlan")) $("calPanePlan").hidden = src !== "plan";
+    if ($("calPaneDkmh")) $("calPaneDkmh").hidden = src !== "dkmh_window";
+    if ($("bkalTimetableControls")) $("bkalTimetableControls").hidden = src === "dkmh_window";
+    if ($("calIncludeDkmhWrap")) $("calIncludeDkmhWrap").hidden = src === "dkmh_window";
+
+    const showPaste = Boolean(state.calExport.pasteExpanded);
+    if ($("calPasteWrap")) $("calPasteWrap").hidden = !showPaste;
+    if ($("btnToggleCalPaste")) {
+      $("btnToggleCalPaste").setAttribute("aria-expanded", String(showPaste));
+      $("btnToggleCalPaste").textContent = showPaste ? "Ẩn dán tay" : "Dán tay";
+    }
+
+    if ($("calCurrentTkbStatus")) {
+      const termShort = formatTermShort(state.activeTerm || state.workspaceMeta?.term);
+      $("calCurrentTkbStatus").textContent =
+        state.currentTkbCount > 0
+          ? `${termShort || "MyBK"} · ${state.currentTkbCount} buổi`
+          : "Chưa quét TKB kỳ này";
+    }
+    if ($("btnScanCurrentTkb")) {
+      $("btnScanCurrentTkb").textContent = state.currentTkbCount > 0 ? "Quét lại" : "Quét TKB MyBK";
+    }
+
+    if ($("calPlanStatus")) {
+      if (plan) {
+        const courseCount = Array.isArray(plan.steps) ? plan.steps.length : 0;
+        $("calPlanStatus").textContent = `Phương án #${plan.rank} · ${plan.total_credits} TC · ${courseCount} môn`;
+      } else {
+        $("calPlanStatus").textContent = "Chưa có phương án";
+      }
+    }
+
+    const meta = state.workspaceMeta;
+    const dotName = meta?.dot_dk_name || meta?.term || "ĐKMH";
+    const startStr = (meta?.dot_start || "").trim();
+    const endStr = (meta?.dot_end || "").trim();
+    if ($("calDkmhTitle")) $("calDkmhTitle").textContent = dotName;
+    if ($("calDkmhRange")) {
+      $("calDkmhRange").textContent = startStr
+        ? `${startStr}${endStr ? ` → ${endStr}` : ""}`
+        : "";
+    }
+
+    const previewDkmhUrl = state.calExport.preview?.dkmh_reminder?.google_url;
+    const gcalHref = previewDkmhUrl || state.dkmhGoogleUrl || buildFallbackDkmhGcalUrl(meta);
+    if ($("btnCalDkmhGcal")) {
+      $("btnCalDkmhGcal").href = gcalHref;
+    }
+
+    document.querySelectorAll("#calColorModeSwitch [data-cal-color]").forEach((btn) => {
+      const on = btn.dataset.calColor === state.calExport.colorMode;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    const isDkmh = src === "dkmh_window";
+    if ($("bkalPreviewViewSwitch")) {
+      $("bkalPreviewViewSwitch").hidden = isDkmh;
+      document.querySelectorAll("#bkalPreviewViewSwitch [data-bkal-view]").forEach((btn) => {
+        const on = btn.dataset.bkalView === state.calExport.previewView;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-selected", String(on));
+      });
+    }
+    const showGrid = !isDkmh && state.calExport.previewView === "grid";
+    if ($("bkalWeekGridWrap")) $("bkalWeekGridWrap").hidden = !showGrid;
+    if ($("calPreviewList")) $("calPreviewList").hidden = showGrid;
+  }
+
+  function buildBkalEmptyScanHtml() {
+    const hasPlans = Boolean(state.result?.clusters?.length);
+    return `
+      <div class="bkal-empty-scan">
+        <p class="muted">Chưa có TKB hiện tại từ MyBK</p>
+        <button type="button" class="btn btn-primary btn-sm" id="btnScanCurrentTkbEmpty">Quét TKB MyBK ngay</button>
+        ${hasPlans ? `<button type="button" class="text-btn" data-bkal-switch-plan="1">Xem lịch Phương án →</button>` : ""}
+      </div>`;
+  }
+
+  function renderBkalWeekGrid(preview) {
+    const wrap = $("bkalWeekGridWrap");
+    if (!wrap) return;
+
+    if (!preview && state.calExport.source === "current_tkb" && state.currentTkbCount <= 0) {
+      wrap.innerHTML = buildBkalEmptyScanHtml();
+      return;
+    }
+    if (!preview) {
+      wrap.innerHTML = `<div class="empty-state">Chưa có dữ liệu xem trước.</div>`;
+      return;
+    }
+
+    const courseEvents = (Array.isArray(preview.events) ? preview.events : []).filter(
+      (ev) =>
+        !ev.is_dkmh_reminder &&
+        Number(ev.weekday) >= 2 &&
+        Number(ev.weekday) <= 8 &&
+        Number(ev.start_period) >= 1 &&
+        Number(ev.end_period) >= 1
+    );
+    if (!courseEvents.length) {
+      wrap.innerHTML = `<div class="empty-state">Chưa có buổi học nào để hiển thị trên lưới tuần.</div>`;
+      return;
+    }
+
+    const days = [2, 3, 4, 5, 6];
+    if (courseEvents.some((ev) => Number(ev.weekday) === 7)) days.push(7);
+    if (courseEvents.some((ev) => Number(ev.weekday) === 8)) days.push(8);
+
+    let minStart = 16;
+    let maxEnd = 1;
+    const byDayStart = new Map();
+    const byDayPeriod = new Map();
+    for (const ev of courseEvents) {
+      const d = Number(ev.weekday);
+      const s = Math.max(1, Math.min(16, Number(ev.start_period)));
+      const e = Math.max(s, Math.min(16, Number(ev.end_period)));
+      if (s < minStart) minStart = s;
+      if (e > maxEnd) maxEnd = e;
+      const sKey = `${d}_${s}`;
+      if (!byDayStart.has(sKey)) byDayStart.set(sKey, []);
+      byDayStart.get(sKey).push(ev);
+      for (let p = s; p <= e; p++) {
+        const pKey = `${d}_${p}`;
+        if (!byDayPeriod.has(pKey)) byDayPeriod.set(pKey, []);
+        byDayPeriod.get(pKey).push(ev);
+      }
+    }
+
+    const startP = Math.max(1, Math.min(2, minStart));
+    const endP = Math.min(16, Math.max(12, maxEnd));
+    const covered = new Set();
+
+    const renderGridCard = (ev) => {
+      const colorNum = Math.max(1, Math.min(11, Number(ev.colorId) || 9));
+      const titleText = ev.name || ev.summary || ev.code || "Môn học";
+      const codeGroup = [ev.code, ev.group].filter(Boolean).join(" · ");
+      const roomLoc = ev.room || ev.campus || ev.location || "";
+      const pLabel =
+        Number(ev.start_period) === Number(ev.end_period)
+          ? `T${ev.start_period}`
+          : `T${ev.start_period}–${ev.end_period}`;
+      const timeTip = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
+      const weeksTip = ev.weeks_count ? `${ev.weeks_count} tuần` : "";
+      const tip = [
+        `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
+        `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
+        timeTip,
+        weeksTip,
+        "Nhấn để mở trên Google Calendar",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return `
+        <a class="bkal-grid-card is-gcal-${colorNum}" href="${escapeHtml(ev.google_url || "#")}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tip)}">
+          <span class="bkal-grid-head">
+            <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
+            <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
+          </span>
+          ${codeGroup ? `<span class="bkal-grid-meta mono">${escapeHtml(codeGroup)}</span>` : ""}
+          ${roomLoc ? `<span class="bkal-grid-meta">${escapeHtml(roomLoc)}</span>` : ""}
+        </a>`;
+    };
+
+    const headerCells = days.map((d) => `<th>${d === 8 ? "CN" : `Thứ ${d}`}</th>`).join("");
+    let rowsHtml = `<thead><tr><th class="col-period">Tiết</th>${headerCells}</tr></thead><tbody>`;
+    for (let p = startP; p <= endP; p++) {
+      rowsHtml += `<tr class="${p === 6 ? "is-lunch-after" : ""}"><td class="col-period mono">T${p}</td>`;
+      for (const d of days) {
+        if (covered.has(`${d}_${p}`)) continue;
+        const starters = byDayStart.get(`${d}_${p}`) || [];
+        const allAtP = byDayPeriod.get(`${d}_${p}`) || [];
+        if (starters.length === 1 && allAtP.length === 1) {
+          const ev = starters[0];
+          const s = Math.max(startP, Number(ev.start_period));
+          const e = Math.min(endP, Number(ev.end_period));
+          const span = Math.max(1, e - s + 1);
+          let cleanSpan = true;
+          for (let q = p + 1; q <= e; q++) {
+            const atQ = byDayPeriod.get(`${d}_${q}`) || [];
+            if (atQ.length > 1 || (byDayStart.get(`${d}_${q}`) || []).length > 0) {
+              cleanSpan = false;
+              break;
+            }
+          }
+          if (cleanSpan) {
+            for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
+            rowsHtml += `<td rowspan="${span}" class="${span > 1 ? "bkal-cell-merged" : ""}">${renderGridCard(ev)}</td>`;
+            continue;
+          }
+        }
+        rowsHtml += `<td>${allAtP.map(renderGridCard).join("")}</td>`;
+      }
+      rowsHtml += `</tr>`;
+    }
+    rowsHtml += `</tbody>`;
+    wrap.innerHTML = `<table class="bkal-week-grid" id="bkalWeekGrid">${rowsHtml}</table>`;
+  }
+
+  function renderCalendarPreview(preview) {
+    const sumEl = $("calPreviewSummary");
+    const listEl = $("calPreviewList");
+    if (!sumEl || !listEl) return;
+
+    const src = state.calExport.source;
+    const isDkmh = src === "dkmh_window";
+    const showGrid = !isDkmh && state.calExport.previewView === "grid";
+    if ($("bkalWeekGridWrap")) $("bkalWeekGridWrap").hidden = !showGrid;
+    listEl.hidden = showGrid;
+
+    renderBkalWeekGrid(preview);
+
+    if (!preview) {
+      sumEl.textContent = "";
+      if (src === "current_tkb" && state.currentTkbCount <= 0) {
+        listEl.innerHTML = buildBkalEmptyScanHtml();
+      } else {
+        listEl.innerHTML = `<div class="empty-state">Chưa có dữ liệu xem trước.</div>`;
+      }
+      return;
+    }
+
+    const events = Array.isArray(preview.events) ? preview.events : [];
+    const courseEvents = events.filter((ev) => !ev.is_dkmh_reminder);
+    const holidays = Number(preview.excluded_holiday_weeks || 0);
+    const parts = [];
+    if (isDkmh) {
+      parts.push(`${events.length} nhắc nhở`);
+    } else {
+      parts.push(`${courseEvents.length || Number(preview.event_count ?? events.length)} buổi`);
+      if (holidays > 0) parts.push(`Lọc ${holidays} tuần nghỉ`);
+    }
+    sumEl.textContent = parts.join(" · ");
+
+    if ($("btnCalDkmhGcal") && preview.dkmh_reminder?.google_url) {
+      $("btnCalDkmhGcal").href = preview.dkmh_reminder.google_url;
+    }
+
+    if (!events.length) {
+      listEl.innerHTML = `<div class="empty-state">Chưa tìm thấy sự kiện nào.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = events
+      .map((ev) => {
+        const colorNum = Math.max(1, Math.min(11, Number(ev.colorId) || 9));
+        const isDkmhEv = Boolean(ev.is_dkmh_reminder);
+        const recArr = Array.isArray(ev.recurrence) ? ev.recurrence : [];
+        const hasRrule = recArr.some((r) => String(r).toUpperCase().startsWith("RRULE"));
+        const exdateCount = recArr.filter((r) => String(r).toUpperCase().startsWith("EXDATE")).length;
+        const badges = [];
+        if (isDkmhEv) {
+          badges.push(`<span class="cal-ev-badge is-dkmh">Nhắc ĐKMH</span>`);
+        } else {
+          if (hasRrule) badges.push(`<span class="cal-ev-badge">Lặp tuần</span>`);
+          if (exdateCount > 0) {
+            badges.push(`<span class="cal-ev-badge is-holiday">Trừ ${exdateCount} tuần nghỉ</span>`);
+          }
+        }
+        const timeStr = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
+        const locStr = ev.location ? ` · ${ev.location}` : "";
+        const ggBtn = ev.google_url
+          ? `<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="${escapeHtml(ev.google_url)}" target="_blank" rel="noopener noreferrer" title="Thêm nhanh sự kiện này vào Google Calendar">GG ↗</a>`
+          : "";
+        return `
+          <div class="cal-ev-row${isDkmhEv ? " is-dkmh" : ""}">
+            <div class="cal-ev-main">
+              <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
+              <div class="cal-ev-copy">
+                <div class="cal-ev-title-line">
+                  <span class="cal-ev-summary">${escapeHtml(ev.summary || "Sự kiện")}</span>
+                  ${badges.join("")}
+                </div>
+                <div class="cal-ev-meta num">${escapeHtml(`${timeStr}${locStr}`)}</div>
+              </div>
+            </div>
+            ${ggBtn}
+          </div>`;
+      })
+      .join("");
+  }
+
+  async function refreshCalendarPreview(sourceOverride = null) {
+    const errEl = $("calPreviewError");
+    const sumEl = $("calPreviewSummary");
+    if (errEl) errEl.hidden = true;
+    const payload = buildCalendarExportPayload(sourceOverride ? { source: sourceOverride } : {});
+    if (
+      (payload.source === "current_tkb" && state.currentTkbCount <= 0) ||
+      (payload.source === "paste" && !payload.raw_paste.trim())
+    ) {
+      state.calExport.preview = null;
+      renderCalendarPreview(null);
+      return null;
+    }
+    if (sumEl) sumEl.textContent = "Đang phân tích lịch...";
+    state.calExport.loading = true;
+    try {
+      const data = await apiPost("/api/calendar/preview", payload);
+      state.calExport.preview = data;
+      renderCalendarPreview(data);
+      syncCalendarModalUi();
+      return data;
+    } catch (err) {
+      state.calExport.preview = null;
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = err.message || "Không thể tạo xem trước lịch.";
+      }
+      if (sumEl) sumEl.textContent = "Lỗi xem trước";
+      if ($("bkalWeekGridWrap")) {
+        $("bkalWeekGridWrap").innerHTML = `<div class="empty-state">Chưa thể tạo xem trước — kiểm tra lại nguồn dữ liệu.</div>`;
+      }
+      if ($("calPreviewList")) {
+        $("calPreviewList").innerHTML = `<div class="empty-state">Chưa thể tạo xem trước — kiểm tra lại nguồn dữ liệu.</div>`;
+      }
+      return null;
+    } finally {
+      state.calExport.loading = false;
+    }
+  }
+
+  function scheduleCalendarPreview(delayMs = 240) {
+    if (state.calExport.previewTimer) clearTimeout(state.calExport.previewTimer);
+    state.calExport.previewTimer = setTimeout(() => {
+      state.calExport.previewTimer = null;
+      refreshCalendarPreview();
+    }, delayMs);
+  }
+
+  async function downloadCalendarIcs(overrides = {}, triggerBtn = null) {
+    const payload = buildCalendarExportPayload(overrides);
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const { blob, disposition } = await apiPost("/api/export/calendar.ics", payload);
+      downloadCsvBlob(blob, "BKPlan_TKB.ics", disposition);
+    } catch (err) {
+      showToast(`Không thể xuất file .ics: ${err.message}`, "error");
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  function loadGoogleGsiScript() {
+    if (window.google?.accounts?.oauth2?.initTokenClient) {
+      return Promise.resolve();
+    }
+    if (state.calExport.gsiLoadPromise) {
+      return state.calExport.gsiLoadPromise;
+    }
+    state.calExport.gsiLoadPromise = new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${GCAL_GSI_SCRIPT_URL}"]`);
+      if (existing) {
+        existing.addEventListener("load", () => resolve(), { once: true });
+        existing.addEventListener("error", () => reject(new Error("Không thể tải Google Identity Services.")), {
+          once: true,
+        });
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = GCAL_GSI_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      script.onload = () => {
+        if (window.google?.accounts?.oauth2?.initTokenClient) resolve();
+        else reject(new Error("Google Identity Services chưa sẵn sàng."));
+      };
+      script.onerror = () => {
+        state.calExport.gsiLoadPromise = null;
+        reject(new Error("Không thể tải thư viện Google OAuth (kiểm tra kết nối mạng)."));
+      };
+      document.head.appendChild(script);
+    });
+    return state.calExport.gsiLoadPromise;
+  }
+
+  async function pushToGoogleCalendarApi() {
+    if (state.calExport.pushing) return;
+    const clientId = getEffectiveGcalClientId();
+    if (!clientId) {
+      if ($("calGapiConfigWrap")) $("calGapiConfigWrap").open = true;
+      $("inpGcalClientId")?.focus();
+      setCalGapiStatus(
+        "Nhập Google OAuth Web Client ID bên trên để đẩy thẳng (hoặc dùng Tải file .ics → Nhập vào Google Calendar ↗ không cần OAuth).",
+        "info"
+      );
+      return;
+    }
+    if (!state.googleClientId && $("inpGcalClientId")?.value) {
+      setStoredGcalClientId($("inpGcalClientId").value);
+    }
+
+    const pushBtn = $("btnPushGcalApi");
+    state.calExport.pushing = true;
+    if (pushBtn) pushBtn.disabled = true;
+    try {
+      let preview = state.calExport.preview;
+      if (!preview || !Array.isArray(preview.events) || !preview.events.length) {
+        preview = await refreshCalendarPreview();
+      }
+      const events = Array.isArray(preview?.events) ? preview.events : [];
+      if (!events.length) {
+        setCalGapiStatus("Chưa có sự kiện nào để đẩy lên Google Calendar.", "error");
+        return;
+      }
+
+      setCalGapiStatus("Đang tải Google OAuth...", "info");
+      await loadGoogleGsiScript();
+
+      setCalGapiStatus("Đang yêu cầu quyền ghi Google Calendar...", "info");
+      const accessToken = await new Promise((resolve, reject) => {
+        const tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: "https://www.googleapis.com/auth/calendar",
+          callback: (resp) => {
+            if (resp && resp.access_token) resolve(resp.access_token);
+            else {
+              reject(
+                new Error(
+                  resp?.error_description || resp?.error || "Không nhận được token từ Google Calendar."
+                )
+              );
+            }
+          },
+          error_callback: (err) => {
+            reject(new Error(err?.message || "Cửa sổ đăng nhập Google bị đóng hoặc bị trình duyệt chặn."));
+          },
+        });
+        tokenClient.requestAccessToken({ prompt: "consent" });
+      });
+
+      const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
+      setCalGapiStatus(`Đang tạo lịch "${calSummary}" trên Google Calendar...`, "info");
+      const createRes = await fetch("https://www.googleapis.com/calendar/v3/calendars", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          summary: calSummary,
+          timeZone: "Asia/Ho_Chi_Minh",
+        }),
+      });
+      const calData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok || !calData.id) {
+        throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+      }
+
+      let inserted = 0;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        setCalGapiStatus(`Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`, "info");
+        const evBody = ev.gapi_event || {
+          summary: ev.summary,
+          location: ev.location || "",
+          description: ev.description || "",
+          start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
+          end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
+        };
+        const insRes = await fetch(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calData.id)}/events`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(evBody),
+          }
+        );
+        if (!insRes.ok) {
+          const insErr = await insRes.json().catch(() => ({}));
+          throw new Error(
+            insErr?.error?.message || `Lỗi thêm sự kiện #${i + 1} (HTTP ${insRes.status})`
+          );
+        }
+        inserted += 1;
+      }
+
+      const doneMsg = `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
+      setCalGapiStatus(doneMsg, "done");
+      showToast(doneMsg);
+    } catch (err) {
+      const msg = err?.message || "Không thể đẩy lên Google Calendar.";
+      setCalGapiStatus(`Lỗi Google Calendar API: ${msg}`, "error");
+      showToast(msg, "error");
+    } finally {
+      state.calExport.pushing = false;
+      if (pushBtn) pushBtn.disabled = false;
+    }
+  }
+
+  function initBkalendarViewState(preferredSource = null) {
+    const hasPlans = Boolean(state.result?.clusters?.length);
+    const defaultSrc =
+      preferredSource ||
+      (state.currentTkbCount > 0 ? "current_tkb" : hasPlans ? "plan" : "current_tkb");
+    state.calExport.source = defaultSrc;
+    state.calExport.pasteExpanded = false;
+    applyBkalAutoDefaults(false);
+    if ($("inpGcalClientId")) {
+      $("inpGcalClientId").value = state.googleClientId || getStoredGcalClientId();
+    }
+    if ($("calPreviewError")) $("calPreviewError").hidden = true;
+    setCalGapiStatus("");
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  }
+
+  function openBkalendarView(preferredSource = null) {
+    state.stageView = "bkalendar";
+    state.mobileTab = "bkalendar";
+    syncUrlHash();
+    renderApp();
+    initBkalendarViewState(preferredSource);
+    const stageScroll = $("stageScroll");
+    if (stageScroll) {
+      stageScroll.scrollTop = 0;
+    }
+  }
+
+  function closeExportMenuPopover() {
+    if ($("exportMenuPopover")) $("exportMenuPopover").hidden = true;
+    $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+  }
+
+  function syncExportMenuPopover() {
+    const planLabelEl = $("exportMenuPlanLabel");
+    if (planLabelEl) {
+      const clusters = state.result?.clusters || [];
+      const plan = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
+      planLabelEl.textContent = plan
+        ? `Phương án #${plan.rank} · ${plan.total_credits} TC`
+        : "Phương án đang chọn";
+    }
+    const dkmhLink = $("btnQuickExportDkmhGcal");
+    if (dkmhLink) {
+      const dotStart = (state.workspaceMeta?.dot_start || "").trim();
+      if (dotStart) {
+        dkmhLink.hidden = false;
+        dkmhLink.href = state.dkmhGoogleUrl || buildFallbackDkmhGcalUrl(state.workspaceMeta);
+        if ($("exportMenuDkmhSub")) {
+          $("exportMenuDkmhSub").textContent = `${dotStart} · Google Calendar`;
+        }
+      } else {
+        dkmhLink.hidden = true;
+      }
+    }
+  }
+
+  $("btnExportMenu")?.addEventListener("click", () => {
+    const pop = $("exportMenuPopover");
+    if (!pop) return;
+    const open = pop.hidden;
+    if (open) {
+      if ($("scorePopover") && !$("scorePopover").hidden) {
+        $("scorePopover").hidden = true;
+        $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("alertsPopover") && !$("alertsPopover").hidden) {
+        $("alertsPopover").hidden = true;
+        $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("profilePopover") && !$("profilePopover").hidden) {
+        $("profilePopover").hidden = true;
+        $("btnProfile")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("rubricPopover") && !$("rubricPopover").hidden) {
+        $("rubricPopover").hidden = true;
+        $("btnRubric")?.setAttribute("aria-expanded", "false");
+      }
+      closeSmartProfilePopover();
+      if ($("coursePopover") && !$("coursePopover").hidden) {
+        closeCoursePopover();
+      }
+      syncExportMenuPopover();
+    }
+    pop.hidden = !open;
+    $("btnExportMenu").setAttribute("aria-expanded", String(open));
+  });
+
+  $("btnQuickExportIcs")?.addEventListener("click", () => {
+    closeExportMenuPopover();
+    const hasPlan = Boolean(state.result?.clusters?.length);
+    if (!hasPlan) {
+      showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
+      return;
+    }
+    downloadCalendarIcs({ source: "plan" }, $("btnExportMenu"));
+  });
+
+  $("btnQuickExportGcal")?.addEventListener("click", async () => {
+    closeExportMenuPopover();
+    const hasPlan = Boolean(state.result?.clusters?.length);
+    if (!hasPlan) {
+      showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
+      return;
+    }
+    const clientId = getEffectiveGcalClientId();
+    if (clientId) {
+      state.calExport.source = "plan";
+      state.calExport.pasteExpanded = false;
+      showToast("Đang kết nối Google Calendar...");
+      const preview = await refreshCalendarPreview("plan");
+      if (preview && Array.isArray(preview.events) && preview.events.length) {
+        await pushToGoogleCalendarApi();
+      }
+      return;
+    }
+    openBkalendarView("plan");
+    if ($("calGapiConfigWrap")) $("calGapiConfigWrap").open = true;
+    $("btnImportGcalLink")?.focus();
+  });
+
+  $("btnOpenCalendarModal")?.addEventListener("click", () => {
+    closeExportMenuPopover();
+    openBkalendarView();
+  });
+
+  $("regWindowBanner")?.addEventListener("click", (e) => {
+    const icsBtn = e.target.closest("#btnDkmhIcsQuick");
+    if (!icsBtn) return;
+    downloadCalendarIcs({ source: "dkmh_window", include_dkmh_window: true }, icsBtn);
+  });
+
+  $("calSourceTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-source]");
+    if (!btn) return;
+    const nextSrc = btn.dataset.calSource;
+    if (!nextSrc || state.calExport.source === nextSrc) return;
+    state.calExport.source = nextSrc;
+    applyBkalAutoDefaults(false);
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  });
+
+  $("btnScanCurrentTkb")?.addEventListener("click", (e) => {
+    triggerCurrentTkbScan(e.currentTarget);
+  });
+
+  function handleBkalEmptyPreviewAction(e) {
+    const scanBtn = e.target.closest("#btnScanCurrentTkbEmpty");
+    if (scanBtn) {
+      triggerCurrentTkbScan(scanBtn);
+      return;
+    }
+    const switchPlanBtn = e.target.closest("[data-bkal-switch-plan]");
+    if (switchPlanBtn) {
+      state.calExport.source = "plan";
+      applyBkalAutoDefaults(false);
+      syncCalendarModalUi();
+      refreshCalendarPreview();
+    }
+  }
+  $("bkalWeekGridWrap")?.addEventListener("click", handleBkalEmptyPreviewAction);
+  $("calPreviewList")?.addEventListener("click", handleBkalEmptyPreviewAction);
+
+  $("bkalPreviewViewSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-bkal-view]");
+    if (!btn) return;
+    const nextView = btn.dataset.bkalView === "list" ? "list" : "grid";
+    if (state.calExport.previewView === nextView) return;
+    state.calExport.previewView = nextView;
+    syncCalendarModalUi();
+    renderCalendarPreview(state.calExport.preview);
+  });
+
+  $("btnToggleCalPaste")?.addEventListener("click", () => {
+    state.calExport.pasteExpanded = !state.calExport.pasteExpanded;
+    syncCalendarModalUi();
+    if (state.calExport.pasteExpanded) $("inpCalPaste")?.focus();
+  });
+
+  $("btnParseCalPaste")?.addEventListener("click", () => {
+    const raw = String($("inpCalPaste")?.value || "").trim();
+    if (!raw) {
+      if ($("calPreviewError")) {
+        $("calPreviewError").hidden = false;
+        $("calPreviewError").textContent = "Hãy dán bảng Thời khóa biểu từ MyBK (Ctrl+A → Ctrl+V) vào ô trên trước.";
+      }
+      $("inpCalPaste")?.focus();
+      return;
+    }
+    state.calExport.pasteExpanded = true;
+    refreshCalendarPreview("paste");
+  });
+
+  $("btnClearCalPaste")?.addEventListener("click", () => {
+    if ($("inpCalPaste")) $("inpCalPaste").value = "";
+    refreshCalendarPreview();
+  });
+
+  $("btnCalDkmhIcs")?.addEventListener("click", (e) => {
+    downloadCalendarIcs({ source: "dkmh_window", include_dkmh_window: true }, e.currentTarget);
+  });
+
+  $("inpCalName")?.addEventListener("input", (e) => {
+    state.calExport.userEditedName = Boolean(e.target.value.trim());
+    scheduleCalendarPreview(260);
+  });
+  $("inpCalSemester")?.addEventListener("input", (e) => {
+    state.calExport.userEditedSemester = Boolean(e.target.value.trim());
+    scheduleCalendarPreview(260);
+  });
+  $("inpDkmhStart")?.addEventListener("input", (e) => {
+    state.calExport.userEditedDkmhStart = Boolean(e.target.value.trim());
+    scheduleCalendarPreview(300);
+  });
+  $("inpDkmhEnd")?.addEventListener("input", (e) => {
+    state.calExport.userEditedDkmhEnd = Boolean(e.target.value.trim());
+    scheduleCalendarPreview(300);
+  });
+  $("selCalReminder")?.addEventListener("change", () => refreshCalendarPreview());
+  $("chkCalIncludeDkmh")?.addEventListener("change", () => refreshCalendarPreview());
+
+  $("calColorModeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-color]");
+    if (!btn) return;
+    const nextMode = btn.dataset.calColor === "mono" ? "mono" : "rainbow";
+    if (state.calExport.colorMode === nextMode) return;
+    state.calExport.colorMode = nextMode;
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  });
+
+  $("inpGcalClientId")?.addEventListener("change", (e) => {
+    setStoredGcalClientId(e.target.value);
+  });
+
+  $("btnDownloadCalIcs")?.addEventListener("click", (e) => {
+    downloadCalendarIcs({}, e.currentTarget);
+  });
+
+  $("btnPushGcalApi")?.addEventListener("click", () => {
+    pushToGoogleCalendarApi();
+  });
+
+  // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
+  state.sessionKeepAliveTimer = setInterval(() => {
+    pingMybkSessionIfActive(false);
+  }, SESSION_KEEPALIVE_MS);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      pingMybkSessionIfActive(false);
+    }
   });
 
   // Boot

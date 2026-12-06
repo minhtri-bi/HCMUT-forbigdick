@@ -8,17 +8,50 @@ import json
 import re
 import threading
 import time
+from http.client import HTTPMessage
 from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
+from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener, urlopen
+from urllib.response import addinfourl
 
 import pytest
 from pydantic import ValidationError
 
-from hcmut_planner import webapp
+from hcmut_planner import curriculum_catalog, mybk_scanner, webapp
 from hcmut_planner.assemble import build_snapshot
+from hcmut_planner.calendar_export import (
+    TkbCalendarRow,
+    build_calendar_export_bundle,
+    build_dkmh_window_event,
+    date_of_index,
+    extract_tkb_rows_from_json,
+    format_ical_calendar,
+    parse_bkalendar_paste,
+    parse_semester_number,
+    parse_week_pipe_string,
+    period_to_hm,
+    resolve_start_monday_utc,
+    safe_ics_filename,
+)
 from hcmut_planner.cli import _default_local_root
+from hcmut_planner.curriculum_catalog import (
+    _safe_https_fetch,
+    build_demo_workspace_for_program,
+    check_hcmut_page_updates,
+    clear_catalog_caches,
+    describe_cohort_applicability,
+    empty_overlay,
+    fetch_and_ingest_hcmut_updates,
+    get_program_by_id,
+    infer_intake_year,
+    infer_target_semester_for_intake,
+    list_faculties_and_programs,
+    load_hcmut_catalog,
+    load_local_overlay,
+    match_program_for_workspace,
+    save_local_overlay,
+)
 from hcmut_planner.engine import audit as audit_snapshot
 from hcmut_planner.gpa_engine import (
     HCMUT_GRADE_SCALE,
@@ -39,20 +72,34 @@ from hcmut_planner.hcmut_rules import (
     build_plan_ranking_rubric,
     check_tctl_gate,
     course_catalog_label,
+    detect_class_prefix_from_progress,
+    effective_plan_ranking_weights,
     evaluate_standing,
     focus_relevance,
+    is_japanese_language_course,
+    is_management_b23,
     is_project_course,
     is_retake_eligible_course,
     load_local_khmt_enrichment,
     pe_part,
     reconcile_earned_credits,
+    resolve_dhnb_japanese_groups,
+    section_matches_dhnb_japanese_rule,
 )
 from hcmut_planner.models import Course, Grade, Profile, Rule, Snapshot
 from hcmut_planner.mybk_scanner import (
     ALLOWED_DKMH_POST,
+    URL_DKMH,
+    ScanProgress,
+    _cookiejar_from_storage_state,
     _expand_sparse_search_prefixes,
+    _merge_cookiejar_into_storage_state,
+    _quick_refresh_dkmh_via_http,
+    _ReadOnlyHttpClient,
+    _ReadOnlyRedirectHandler,
     extract_active_from_tkb_json,
     extract_dot_dk_code,
+    has_valid_mybk_cookies,
     is_request_allowed_readonly,
     parse_dkmh_dot_list_html,
     parse_dkmh_ketqua_html,
@@ -63,6 +110,8 @@ from hcmut_planner.mybk_scanner import (
     parse_dot_dk_key,
     parse_mybk_ctdt_tables,
     parse_mybk_tkb_tables,
+    ping_mybk_session_readonly,
+    scan_mybk_readonly,
     select_latest_dkmh_dot,
 )
 from hcmut_planner.planner_advanced import (
@@ -262,7 +311,7 @@ def _sample_hk262_workspace() -> WorkspaceData:
         ),
         WorkspaceSection(
             code="LA2025",
-            group="A03",
+            group="A01",
             registered=24,
             capacity=47,
             slots=(
@@ -514,12 +563,27 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
     th = threading.Thread(target=server.serve_forever, daemon=True)
     th.start()
     try:
-        # 1. GET / returns HTML with CSRF token
+        # 1. GET / returns HTML with CSRF token and BKalendar studio + top ribbon structure
         with urlopen(f"{base}/") as resp:
             html = resp.read().decode("utf-8")
         m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
         assert m_csrf is not None
         csrf = m_csrf.group(1)
+        assert 'id="btnThemeToggle"' in html
+        assert 'id="btnSmartSuggest"' in html
+        assert 'id="smartProfilePopover"' in html
+        assert 'id="smartProfileStrip"' in html
+        assert 'id="btnTabBkalendar"' in html
+        assert 'id="viewBkalendar"' in html
+        assert 'id="btnScanCurrentTkb"' in html
+        assert 'id="bkalWeekGrid"' in html
+        assert 'id="bkalPreviewViewSwitch"' in html
+        assert 'id="bkalTimetableControls"' in html
+        assert 'id="bkalUpstreamLink"' in html
+        assert "https://github.com/bkalendar/bkalendar.github.io" in html
+        assert 'id="planRosterGrid"' not in html
+        assert 'id="calendarExportModal"' not in html
+        assert "bkal-footer-credit" not in html
 
         # 2. POST without CSRF must be rejected (403)
         req_bad = Request(
@@ -566,7 +630,9 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
         assert "transition: all" not in css_text
         assert "http://" not in css_text and "https://" not in css_text
         assert "prefers-reduced-motion" in css_text
+        assert "prefers-reduced-transparency" in css_text
         assert "scroll-padding-top" in css_text
+        assert 'data-theme="dark"' in css_text
 
         with urlopen(f"{base}/static/app.js") as resp:
             assert resp.status == 200
@@ -650,7 +716,7 @@ def test_solver_enforces_max_workload_without_retake_pref_and_no_double_count_ac
 
 
 def test_workload_rubric_scoring_and_unified_two_tier_classification():
-    assert len(WORKLOAD_RUBRIC) == 5
+    assert len(WORKLOAD_RUBRIC) == 6
     assert [s["level"] for s in WORKLOAD_SCALE] == ["1/5", "2/5", "3/5", "4/5", "5/5"]
 
     a_im = assess_course(
@@ -774,7 +840,7 @@ def test_tier2_flexible_modes_retake_threshold_and_max_retakes():
             tier2_mode="new_only",
         ),
     )
-    assert len(r_new["workload_rubric"]) == 5 and len(r_new["workload_scale"]) == 5
+    assert len(r_new["workload_rubric"]) == 6 and len(r_new["workload_scale"]) == 5
     assert all(c["code"] != "MT1005" for cl in r_new["clusters"] for c in cl["added_courses"])
     assert any(e["code"] == "MT1005" for e in r_new["excluded"])
 
@@ -1845,10 +1911,21 @@ def test_single_login_ram_session_reuse_and_expiry_safety(
 
 
 def test_plan_ranking_rubric_modes_and_meaningful_ordering():
-    valid_modes = ("balanced", "max_credits", "keep_d1", "light_load", "gpa_boost", "free_days")
+    valid_modes = (
+        "balanced",
+        "on_track",
+        "max_credits",
+        "keep_d1",
+        "light_load",
+        "gpa_boost",
+        "free_days",
+        "exam_safe",
+    )
     expected_keys = [
         "credits_progress",
+        "roadmap_timing",
         "curriculum_unlock",
+        "block_quota_fit",
         "d1_stability",
         "workload_balance",
         "academic_fit",
@@ -1858,13 +1935,14 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
     ]
     valid_grades = {"Rất đẹp", "Tốt", "Khá", "Cân nhắc"}
 
-    # e) InteractiveFilter accepts all 6 rank_mode values and rejects invalid values
+    # e) InteractiveFilter accepts all 8 rank_mode values and rejects invalid values
     for mode in valid_modes:
         assert sum(PLAN_RANKING_WEIGHTS[mode].values()) == 100
         assert PLAN_RANKING_LABELS.get(mode)
         rubric = build_plan_ranking_rubric(mode)
         assert [item["key"] for item in rubric] == expected_keys
         assert sum(item["max_score"] for item in rubric) == 100
+        assert all(item["active"] is True for item in rubric)
         flt_ok = InteractiveFilter(rank_mode=mode)
         assert flt_ok.rank_mode == mode
 
@@ -2811,3 +2889,2762 @@ def test_gpa_summary_exposed_via_solve_and_webapp_api(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_has_valid_mybk_cookies_and_cookiejar_merge_edge_cases():
+    now = 1_750_000_000.0
+    assert has_valid_mybk_cookies(None, now=now) is False
+    assert has_valid_mybk_cookies({}, now=now) is False
+    assert has_valid_mybk_cookies({"cookies": [], "origins": []}, now=now) is False
+    assert has_valid_mybk_cookies({"cookies": "bad"}, now=now) is False
+    assert has_valid_mybk_cookies({"cookies": [{"name": "", "value": "x"}]}, now=now) is False
+    assert (
+        has_valid_mybk_cookies({"cookies": [{"name": "JSESSIONID", "value": " "}]}, now=now)
+        is False
+    )
+
+    # Session cookies (-1, 0, omitted) and future expiry are valid; past expiry is invalid
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "expires": now - 10}]}, now=now
+        )
+        is False
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "expires": now}]}, now=now
+        )
+        is False
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "expires": -1}]}, now=now
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "expires": 0}]}, now=now
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "expires": now + 600}]}, now=now
+        )
+        is True
+    )
+    # Boolean expires must not be treated as numeric epoch=1
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "expires": True}]}, now=now
+        )
+        is True
+    )
+
+    # Domain checks: omitted/empty accepted for compat; HCMUT domains accepted; foreign domains rejected
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "secret_cookie_val"}]}, now=now
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "domain": ""}]}, now=now
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "JSESSIONID", "value": "v1", "domain": "mybk.hcmut.edu.vn"}]},
+            now=now,
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "TGC", "value": "t1", "domain": ".hcmut.edu.vn"}]}, now=now
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "TGC", "value": "t1", "domain": "sso.hcmut.edu.vn"}]}, now=now
+        )
+        is True
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "SID", "value": "v1", "domain": "example.com"}]}, now=now
+        )
+        is False
+    )
+    assert (
+        has_valid_mybk_cookies(
+            {"cookies": [{"name": "SID", "value": "v1", "domain": "evilhcmut.edu.vn"}]}, now=now
+        )
+        is False
+    )
+
+    # CookieJar round-trip filters expired cookies and preserves origins
+    base_state = {
+        "cookies": [
+            {
+                "name": "TGC",
+                "value": "tgc_live",
+                "domain": "sso.hcmut.edu.vn",
+                "path": "/cas",
+                "expires": now + 3600,
+                "httpOnly": True,
+                "secure": True,
+                "sameSite": "Strict",
+            },
+            {
+                "name": "OLD",
+                "value": "expired_val",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "expires": now - 5,
+            },
+        ],
+        "origins": [{"origin": "https://mybk.hcmut.edu.vn", "localStorage": []}],
+    }
+    jar = _cookiejar_from_storage_state(base_state, now=now)
+    assert [c.name for c in jar] == ["TGC"]
+    merged = _merge_cookiejar_into_storage_state(base_state, jar, now=now)
+    assert merged["origins"] == base_state["origins"]
+    assert [c["name"] for c in merged["cookies"]] == ["TGC"]
+    assert merged["cookies"][0]["sameSite"] == "Strict"
+    assert merged["cookies"][0]["httpOnly"] is True
+
+
+def test_readonly_redirect_handler_and_http_client_security_gates():
+    prog = ScanProgress()
+    handler = _ReadOnlyRedirectHandler(prog=prog)
+    base_req = Request(URL_DKMH, method="GET")
+    empty_headers = HTTPMessage()
+    fp = io.BytesIO(b"")
+
+    # 1. Blocks HTTPS -> HTTP downgrade
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            base_req,
+            fp,
+            302,
+            "Found",
+            empty_headers,
+            "http://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action",
+        )
+    assert prog.blocked_requests == 1
+
+    # 2. Blocks mutation / unlisted DKMH endpoint (both GET and POST 307)
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            base_req,
+            fp,
+            302,
+            "Found",
+            empty_headers,
+            "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHoc.action",
+        )
+    post_req = Request(
+        "https://mybk.hcmut.edu.vn/dkmh/searchMonHocDangKy.action", data=b"msmh=CO20", method="POST"
+    )
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            post_req,
+            fp,
+            307,
+            "Temporary Redirect",
+            empty_headers,
+            "https://mybk.hcmut.edu.vn/dkmh/huyDangKy.action",
+        )
+    assert prog.blocked_requests == 3
+
+    # 3. Blocks third-party host (even static asset extension)
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            base_req,
+            fp,
+            302,
+            "Found",
+            empty_headers,
+            "https://evil.example.com/leak.css",
+        )
+    assert prog.blocked_requests == 4
+
+    # 4. Allows exact CAS 302 round-trip: URL_DKMH -> /cas/login -> URL_DKMH?ticket=ST-1 -> URL_DKMH
+    r1 = handler.redirect_request(
+        base_req,
+        fp,
+        302,
+        "Found",
+        empty_headers,
+        "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+    )
+    assert r1 is not None and r1.get_method() == "GET"
+
+    r2 = handler.redirect_request(
+        r1,
+        fp,
+        302,
+        "Found",
+        empty_headers,
+        f"{URL_DKMH}?ticket=ST-12345",
+    )
+    assert r2 is not None and r2.full_url.startswith(URL_DKMH)
+    assert prog.allowed_requests == 1
+
+    r3 = handler.redirect_request(r2, fp, 302, "Found", empty_headers, URL_DKMH)
+    assert r3 is not None and r3.full_url == URL_DKMH
+    assert prog.allowed_requests == 2
+
+    # 5. Initial request guard on _ReadOnlyHttpClient blocks unlisted POST & HTTP downgrade
+    client_prog = ScanProgress()
+    client = _ReadOnlyHttpClient(
+        {"cookies": [{"name": "JSESSIONID", "value": "ok"}], "origins": []}, prog=client_prog
+    )
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        client.post_dkmh("dangKyMonHoc.action", {"monHocId": "1"})
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        client.get("http://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action")
+    assert client_prog.blocked_requests == 2
+
+
+def _make_fake_mybk_opener(
+    jar: CookieJar,
+    prog: ScanProgress,
+    *,
+    valid_jsess: set[str],
+    valid_tgc: set[str],
+    next_jsess_seq: list[str],
+    fail_search_once: bool = False,
+    fail_search_always: bool = False,
+    calls_log: list[tuple[str, str]],
+):
+    """Build a real urllib OpenerDirector backed by an in-memory MyBK + CAS HTTPS stub."""
+    search_hits = {"n": 0}
+    form_html = (
+        "<table>"
+        "<tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr>"
+        "<tr onclick='getDanhSachDotDK(this, 700)'><td>Học kỳ 1 (HK261)</td></tr>"
+        "</table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    lich_html = "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>"
+    ketqua_html = (
+        '<div class="panel"><div class="panel-title">CO2017 - Hệ điều hành</div>'
+        "<table><tr><td>A01</td><td>3</td></tr></table></div>"
+    )
+    search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>HĐH</td></tr>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1002)'><td>2</td><td>CO3029</td><td>DM</td></tr>"
+        "</table>"
+    )
+    sec_co2017 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>39/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    sec_co3029 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>77/80</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 4</td><td>7-9</td><td>H6-302</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    cas_login_html = (
+        '<form id="fm1" action="/cas/login" method="post">'
+        '<input name="username"/><input name="password" type="password"/></form>'
+    )
+
+    def _resp(url: str, status: int, body: str, extra_headers: list[tuple[str, str]] | None = None):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = "text/html; charset=utf-8"
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else ("Found" if status == 302 else "Error")
+        return r
+
+    def _parse_cookies(req: Request) -> dict[str, str]:
+        raw = req.get_header("Cookie") or ""
+        out: dict[str, str] = {}
+        for part in raw.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
+    class _FakeHttpsHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            url = req.full_url
+            method = req.get_method().upper()
+            parts = mybk_scanner.urlsplit(url)
+            calls_log.append((method, parts.path))
+            ck = _parse_cookies(req)
+
+            if parts.netloc == "sso.hcmut.edu.vn" and parts.path == "/cas/login":
+                if ck.get("TGC") in valid_tgc:
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        [("Location", f"{URL_DKMH}?ticket=ST-MOCK-99")],
+                    )
+                return _resp(url, 200, cas_login_html)
+
+            if (
+                parts.netloc == "mybk.hcmut.edu.vn"
+                and parts.path == "/dkmh/dangKyMonHocForm.action"
+            ):
+                if "ticket=ST-MOCK-99" in parts.query:
+                    minted = next_jsess_seq.pop(0)
+                    valid_jsess.add(minted)
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        [
+                            (
+                                "Set-Cookie",
+                                f"JSESSIONID={minted}; Path=/; HttpOnly; Secure",
+                            ),
+                            ("Location", URL_DKMH),
+                        ],
+                    )
+                if ck.get("JSESSIONID") not in valid_jsess:
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        [
+                            (
+                                "Location",
+                                "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+                            )
+                        ],
+                    )
+                return _resp(url, 200, form_html)
+
+            # All POST /dkmh/*.action require valid JSESSIONID
+            if ck.get("JSESSIONID") not in valid_jsess:
+                return _resp(
+                    url,
+                    302,
+                    "",
+                    [("Location", "https://sso.hcmut.edu.vn/cas/login?service=dkmh")],
+                )
+
+            body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
+            if parts.path == "/dkmh/getDanhSachDotDK.action":
+                return _resp(url, 200, dot_html)
+            if parts.path == "/dkmh/ketQuaDangKyView.action":
+                return _resp(url, 200, "<div>ok</div>")
+            if parts.path == "/dkmh/getLichDangKy.action":
+                return _resp(url, 200, lich_html)
+            if parts.path == "/dkmh/getDanhSachMonHocDangKy.action":
+                return _resp(url, 200, "<div>ok</div>")
+            if parts.path == "/dkmh/getKetQuaDangKy.action":
+                return _resp(url, 200, ketqua_html)
+            if parts.path == "/dkmh/searchMonHocDangKy.action":
+                search_hits["n"] += 1
+                if fail_search_always or (fail_search_once and search_hits["n"] == 1):
+                    valid_jsess.clear()
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        [("Location", "https://sso.hcmut.edu.vn/cas/login?service=dkmh")],
+                    )
+                return _resp(url, 200, search_html)
+            if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                if "monHocId=1001" in body_str:
+                    return _resp(url, 200, sec_co2017)
+                if "monHocId=1002" in body_str:
+                    return _resp(url, 200, sec_co3029)
+            return _resp(url, 404, "not found")
+
+    return build_opener(
+        HTTPCookieProcessor(jar), _ReadOnlyRedirectHandler(prog=prog), _FakeHttpsHandler()
+    )
+
+
+def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    ws = _sample_hk262_workspace().model_copy(update={"dot_dk_name": "HK262_D2"})
+
+    # Fail loudly if Playwright is ever launched during HTTP quick refresh
+    def _forbid_playwright():
+        raise AssertionError("Playwright must not be launched for session HTTP quick refresh")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    # Case 1: Valid JSESSIONID -> 0 Playwright launches, 1 getDanhSachDotDK call, updates seats
+    calls1: list[tuple[str, str]] = []
+    state1 = {
+        "cookies": [
+            {
+                "name": "JSESSIONID",
+                "value": "jsess_live_1",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "httpOnly": True,
+                "secure": True,
+                "expires": -1,
+            }
+        ],
+        "origins": [
+            {"origin": "https://mybk.hcmut.edu.vn", "localStorage": [{"name": "k", "value": "v"}]}
+        ],
+    }
+
+    def _patched_client_1(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = _ReadOnlyHttpClient(storage_state, prog=prog, timeout=timeout)
+        c._opener = _make_fake_mybk_opener(
+            c.jar,
+            prog or ScanProgress(),
+            valid_jsess={"jsess_live_1"},
+            valid_tgc=set(),
+            next_jsess_seq=[],
+            calls_log=calls1,
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client_1)
+    sess_out1: dict[str, object] = {}
+    ws1 = scan_mybk_readonly(
+        mode="session",
+        only_codes=("CO2017", "CO3029"),
+        existing_workspace=ws,
+        storage_state=state1,
+        session_out=sess_out1,
+    )
+    dot_calls_1 = [p for _m, p in calls1 if p == "/dkmh/getDanhSachDotDK.action"]
+    assert len(dot_calls_1) == 1
+    assert ws1.scan_audit.source_mode == "mybk_quick_session"
+    assert ws1.scan_audit.allowed_requests >= 7
+    assert ws1.scan_audit.blocked_requests == 0
+    sec_map1 = {(s.code, s.group): (s.registered, s.capacity) for s in ws1.sections}
+    assert sec_map1[("CO2017", "A01")] == (39, 40)
+    assert sec_map1[("CO3029", "A01")] == (77, 80)
+    # Untouched courses from existing workspace are preserved
+    assert any(s.code == "CO3135" for s in ws1.sections)
+    assert sess_out1["origins"] == state1["origins"]
+
+    # Case 2: Expired JSESSIONID + valid TGC -> silent CAS 302 mints fresh JSESSIONID
+    calls2: list[tuple[str, str]] = []
+    state2 = {
+        "cookies": [
+            {
+                "name": "JSESSIONID",
+                "value": "jsess_expired",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "secure": True,
+                "expires": -1,
+            },
+            {
+                "name": "TGC",
+                "value": "tgc_valid_abc",
+                "domain": "sso.hcmut.edu.vn",
+                "path": "/cas",
+                "httpOnly": True,
+                "secure": True,
+                "expires": -1,
+            },
+        ],
+        "origins": [{"origin": "https://mybk.hcmut.edu.vn", "localStorage": []}],
+    }
+    prog2 = ScanProgress()
+    c2 = _ReadOnlyHttpClient(state2, prog=prog2)
+    c2._opener = _make_fake_mybk_opener(
+        c2.jar,
+        prog2,
+        valid_jsess=set(),
+        valid_tgc={"tgc_valid_abc"},
+        next_jsess_seq=["jsess_minted_2"],
+        calls_log=calls2,
+    )
+    sess_out2: dict[str, object] = {}
+    ws2 = _quick_refresh_dkmh_via_http(
+        quick_codes=("CO2017",),
+        existing_workspace=ws,
+        storage_state=state2,
+        session_out=sess_out2,
+        prog=prog2,
+        client=c2,
+    )
+    assert ("GET", "/cas/login") in calls2
+    assert any(
+        c["name"] == "JSESSIONID" and c["value"] == "jsess_minted_2"
+        for c in sess_out2["cookies"]  # type: ignore[index]
+    )
+    assert sess_out2["origins"] == state2["origins"]
+    assert ws2.scan_audit.blocked_requests == 0
+
+    # Case 3: Expired JSESSIONID + expired TGC -> raises SESSION_EXPIRED immediately
+    calls3: list[tuple[str, str]] = []
+    prog3 = ScanProgress()
+    c3 = _ReadOnlyHttpClient(state2, prog=prog3)
+    c3._opener = _make_fake_mybk_opener(
+        c3.jar,
+        prog3,
+        valid_jsess=set(),
+        valid_tgc=set(),
+        next_jsess_seq=[],
+        calls_log=calls3,
+    )
+    with pytest.raises(ValueError, match="SESSION_EXPIRED"):
+        _quick_refresh_dkmh_via_http(
+            quick_codes=("CO2017",),
+            existing_workspace=ws,
+            storage_state=state2,
+            prog=prog3,
+            client=c3,
+        )
+
+    # Case 4a: Mid-AJAX SSO redirect with valid TGC -> 1 silent GET URL_DKMH re-auth retry succeeds
+    calls4a: list[tuple[str, str]] = []
+    prog4a = ScanProgress()
+    state4 = {
+        "cookies": [
+            {
+                "name": "JSESSIONID",
+                "value": "jsess_initial_4",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "secure": True,
+                "expires": -1,
+            },
+            {
+                "name": "TGC",
+                "value": "tgc_valid_4",
+                "domain": "sso.hcmut.edu.vn",
+                "path": "/cas",
+                "secure": True,
+                "expires": -1,
+            },
+        ],
+        "origins": [],
+    }
+    c4a = _ReadOnlyHttpClient(state4, prog=prog4a)
+    c4a._opener = _make_fake_mybk_opener(
+        c4a.jar,
+        prog4a,
+        valid_jsess={"jsess_initial_4"},
+        valid_tgc={"tgc_valid_4"},
+        next_jsess_seq=["jsess_retried_4"],
+        fail_search_once=True,
+        calls_log=calls4a,
+    )
+    sess_out4a: dict[str, object] = {}
+    _quick_refresh_dkmh_via_http(
+        quick_codes=("CO2017",),
+        existing_workspace=ws,
+        storage_state=state4,
+        session_out=sess_out4a,
+        prog=prog4a,
+        client=c4a,
+    )
+    assert ("GET", "/cas/login") in calls4a
+    assert any(
+        c["name"] == "JSESSIONID" and c["value"] == "jsess_retried_4"
+        for c in sess_out4a["cookies"]  # type: ignore[index]
+    )
+
+    # Case 4b: Mid-AJAX SSO redirect with expired TGC -> raises SESSION_EXPIRED
+    calls4b: list[tuple[str, str]] = []
+    prog4b = ScanProgress()
+    c4b = _ReadOnlyHttpClient(state4, prog=prog4b)
+    c4b._opener = _make_fake_mybk_opener(
+        c4b.jar,
+        prog4b,
+        valid_jsess={"jsess_initial_4"},
+        valid_tgc=set(),
+        next_jsess_seq=[],
+        fail_search_always=True,
+        calls_log=calls4b,
+    )
+    with pytest.raises(ValueError, match="SESSION_EXPIRED"):
+        _quick_refresh_dkmh_via_http(
+            quick_codes=("CO2017",),
+            existing_workspace=ws,
+            storage_state=state4,
+            prog=prog4b,
+            client=c4b,
+        )
+
+    # ping_mybk_session_readonly: alive, expired, transient_error
+    ping_calls: list[tuple[str, str]] = []
+    c_ping = _ReadOnlyHttpClient(state2)
+    c_ping._opener = _make_fake_mybk_opener(
+        c_ping.jar,
+        ScanProgress(),
+        valid_jsess=set(),
+        valid_tgc={"tgc_valid_abc"},
+        next_jsess_seq=["jsess_ping_ok"],
+        calls_log=ping_calls,
+    )
+    p_status, p_merged = ping_mybk_session_readonly(state2, client=c_ping)
+    assert p_status == "alive"
+    assert p_merged is not None
+    assert any(c["value"] == "jsess_ping_ok" for c in p_merged["cookies"])
+
+    class _BoomOpener:
+        def open(self, _req, timeout=10.0):
+            raise TimeoutError("simulated timeout")
+
+    c_err = _ReadOnlyHttpClient(state1, opener=_BoomOpener())
+    err_status, err_state = ping_mybk_session_readonly(state1, client=c_err)
+    assert err_status == "transient_error"
+    assert err_state is state1
+
+
+def test_session_ping_logout_cloud_sliding_cookie_and_single_instance_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        # Load a workspace first so we can verify logout_mybk preserves it
+        ws = _sample_hk262_workspace()
+        st.load_workspace(ws, save_cache=False)
+
+        # 1. POST /api/session/ping enforces CSRF (403) and extra="forbid" (400)
+        with pytest.raises(HTTPError) as exc_csrf:
+            urlopen(Request(f"{base}/api/session/ping", data=b"{}", method="POST"))
+        assert exc_csrf.value.code == 403
+
+        with pytest.raises(HTTPError) as exc_extra:
+            urlopen(
+                Request(
+                    f"{base}/api/session/ping",
+                    data=b'{"unexpected":1}',
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_extra.value.code == 400
+
+        # 2. Seed valid RAM session and test alive / rate-limit / transient / running-skip / expired
+        secret_tok = "ultra_secret_jsession_999"
+        st.mybk_storage_state = {
+            "cookies": [{"name": "JSESSIONID", "value": secret_tok, "domain": "mybk.hcmut.edu.vn"}],
+            "origins": [],
+        }
+        assert secret_tok not in repr(st)
+
+        ping_behavior = {"mode": "alive", "calls": 0}
+
+        def _fake_ping(storage):
+            ping_behavior["calls"] += 1
+            if ping_behavior["mode"] == "alive":
+                return (
+                    "alive",
+                    {
+                        "cookies": [
+                            {
+                                "name": "JSESSIONID",
+                                "value": "ultra_secret_jsession_refreshed",
+                                "domain": "mybk.hcmut.edu.vn",
+                            }
+                        ],
+                        "origins": [],
+                    },
+                )
+            if ping_behavior["mode"] == "transient_error":
+                return ("transient_error", storage)
+            return ("expired", None)
+
+        monkeypatch.setattr(webapp, "ping_mybk_session_readonly", _fake_ping)
+
+        # Empty body is accepted
+        req_ping = Request(
+            f"{base}/api/session/ping",
+            data=b"",
+            headers={"X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_ping) as resp:
+            raw_ping = resp.read().decode("utf-8")
+        assert secret_tok not in raw_ping
+        assert "ultra_secret_jsession_refreshed" not in raw_ping
+        p1 = json.loads(raw_ping)
+        assert p1["ok"] is True
+        assert p1["has_mybk_session"] is True
+        assert p1["refreshed"] is True
+        assert isinstance(p1["mybk_session_age_seconds"], int)
+        assert ping_behavior["calls"] == 1
+
+        # GET /api/state exposes mybk_session_age_seconds with zero secret leakage
+        with urlopen(f"{base}/api/state") as resp:
+            raw_state = resp.read().decode("utf-8")
+        assert "ultra_secret_jsession_refreshed" not in raw_state
+        st_json = json.loads(raw_state)
+        assert st_json["has_mybk_session"] is True
+        assert isinstance(st_json["mybk_session_age_seconds"], int)
+
+        # Rate limit (<60s) skips network ping cleanly
+        with urlopen(
+            Request(
+                f"{base}/api/session/ping",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            p2 = json.loads(resp.read().decode("utf-8"))
+        assert p2["has_mybk_session"] is True
+        assert p2["refreshed"] is False
+        assert ping_behavior["calls"] == 1
+
+        # Skip cleanly while scan_status == "running"
+        st.last_ping_at -= 120.0
+        st.scan_status = "running"
+        with urlopen(
+            Request(
+                f"{base}/api/session/ping",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            p_run = json.loads(resp.read().decode("utf-8"))
+        assert p_run["has_mybk_session"] is True
+        assert p_run["refreshed"] is False
+        assert ping_behavior["calls"] == 1
+        st.scan_status = "idle"
+
+        # Transient error preserves cookies
+        ping_behavior["mode"] = "transient_error"
+        st.last_ping_at -= 120.0
+        with urlopen(
+            Request(
+                f"{base}/api/session/ping",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            p_tr = json.loads(resp.read().decode("utf-8"))
+        assert p_tr["has_mybk_session"] is True
+        assert p_tr["refreshed"] is False
+        assert st.mybk_storage_state is not None
+        assert ping_behavior["calls"] == 2
+
+        # Expired wipes cookies
+        ping_behavior["mode"] = "expired"
+        st.last_ping_at -= 120.0
+        with urlopen(
+            Request(
+                f"{base}/api/session/ping",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            p_exp = json.loads(resp.read().decode("utf-8"))
+        assert p_exp["has_mybk_session"] is False
+        assert p_exp["refreshed"] is False
+        assert p_exp["mybk_session_age_seconds"] is None
+        assert st.mybk_storage_state is None
+
+        # 3. POST /api/session/logout_mybk clears ONLY MyBK session and preserves workspace
+        st.mybk_storage_state = {
+            "cookies": [{"name": "JSESSIONID", "value": "to_clear"}],
+            "origins": [],
+        }
+        st.mybk_session_updated_at = time.monotonic()
+        with pytest.raises(HTTPError) as exc_logout_bad:
+            urlopen(
+                Request(
+                    f"{base}/api/session/logout_mybk",
+                    data=b'{"bad":true}',
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_logout_bad.value.code == 400
+
+        with urlopen(
+            Request(
+                f"{base}/api/session/logout_mybk",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp:
+            logout_res = json.loads(resp.read().decode("utf-8"))
+        assert logout_res == {"ok": True, "has_mybk_session": False}
+        assert st.mybk_storage_state is None
+        assert st.mybk_session_updated_at is None
+        assert st.workspace is not None
+        assert st.last_result is not None
+
+        # 4. run_web_server() single-instance probe reuses this running local server
+        assert webapp._probe_existing_local_server("127.0.0.1", port) is True
+        opened_urls: list[str] = []
+        monkeypatch.setattr(webapp.webbrowser, "open", lambda u: opened_urls.append(u) or True)
+
+        def _forbid_create_server(**_kwargs):
+            raise AssertionError("create_server should not be called when local server is healthy")
+
+        monkeypatch.setattr(webapp, "create_server", _forbid_create_server)
+        webapp.run_web_server(host="127.0.0.1", port=port, open_browser=True)
+        assert opened_urls == [f"http://127.0.0.1:{port}"]
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+    # 5. Cloud sliding Set-Cookie re-emission after >= 300s
+    monkeypatch.undo()
+    cloud_srv, _cloud_st = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, cloud_mode=True)
+    cloud_port = cloud_srv.server_address[1]
+    cloud_base = f"http://127.0.0.1:{cloud_port}"
+    cloud_th = threading.Thread(target=cloud_srv.serve_forever, daemon=True)
+    cloud_th.start()
+    try:
+        # Local probe must reject cloud-mode server
+        assert webapp._probe_existing_local_server("127.0.0.1", cloud_port) is False
+
+        jar = CookieJar()
+        opener = build_opener(HTTPCookieProcessor(jar))
+        with opener.open(f"{cloud_base}/") as r_init:
+            sc_init = r_init.headers.get("Set-Cookie", "")
+        assert "hcmut_sid=" in sc_init and "Max-Age=1800" in sc_init
+
+        # Immediate follow-up (<300s) does NOT re-emit Set-Cookie
+        with opener.open(f"{cloud_base}/api/state") as r_mid:
+            assert r_mid.headers.get("Set-Cookie") is None
+
+        # Age cookie_issued_at past 300s via clock advance -> Set-Cookie re-emits Max-Age=1800
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(webapp, "monotonic", lambda: real_monotonic() + 305.0)
+        with opener.open(f"{cloud_base}/api/state") as r_slide:
+            sc_slide = r_slide.headers.get("Set-Cookie", "")
+        assert "hcmut_sid=" in sc_slide
+        assert "Max-Age=1800" in sc_slide
+        assert "HttpOnly" in sc_slide
+    finally:
+        cloud_srv.shutdown()
+        cloud_th.join()
+        cloud_srv.server_close()
+
+
+def test_all_13_faculties_catalog_coverage_and_multi_faculty_matching():
+    cat = load_hcmut_catalog()
+    meta = cat["meta"]
+    assert meta["faculties_count"] == 13
+    assert meta["majors_count"] == 68
+    assert meta["programs_count"] == 318
+    assert meta["unique_courses_count"] >= 2000
+    assert 2019 not in meta["cohorts"]
+    assert min(meta["cohorts"]) >= 2020 and max(meta["cohorts"]) <= 2027
+
+    tree = list_faculties_and_programs(cat)
+    assert len(tree["faculties"]) == 13
+    assert sum(len(f["majors"]) for f in tree["faculties"]) == 68
+
+    # Verify matching across CK, EE, XD, CH, IM, PFIEV (VP), CTTT (TT), and KHMT
+    match_cases = [
+        ("Kỹ thuật Cơ khí 2024", ["ME2003", "ME2009", "ME3005"], "ck"),
+        ("Kỹ thuật Điện - Điện tử 2024", ["EE2003", "EE2005", "EE3011"], "ee"),
+        ("Kỹ thuật Xây dựng 2024", ["CI2003", "CI2007", "CI3011"], "xd"),
+        ("Kỹ thuật Hóa học 2024", ["CH2003", "CH2007", "CH3005"], "ch"),
+        ("Quản lý Công nghiệp 2024", ["IM2001", "IM3001", "IM3011"], "im"),
+        ("Việt Pháp (PFIEV) Hệ thống năng lượng 2024", ["EE2003", "ME2003"], "vp"),
+        (
+            "Chương trình Tiên tiến Vi mạch - Hệ thống phần cứng 2024",
+            ["EE2401", "EE2405"],
+            "tt",
+        ),
+        ("Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024", ["CO2003", "CO2017", "CO3029"], "cse"),
+    ]
+    for prog_name, codes, expected_fac in match_cases:
+        matched = match_program_for_workspace(prog_name, codes, catalog=cat)
+        assert matched is not None, f"Failed to match {prog_name}"
+        assert matched["faculty_id"] == expected_fac, (
+            f"Expected {expected_fac} for {prog_name}, got {matched['faculty_id']}"
+        )
+
+
+def test_universal_multi_faculty_rules_qlcn_im_fix_and_6_criterion_workload():
+    # 1. QLCN IM2xxx/IM3xxx/IM4xxx are NEVER general management B.2.3
+    assert not is_management_b23(
+        "IM3001", (), canonical_category="major_core", primary_prefixes=("IM",)
+    )
+    assert not is_management_b23("IM3001", ("B.2.3",), primary_prefixes=("IM",))
+    assert not is_management_b23("IM2005", (), primary_prefixes=("IM",))
+    assert not is_management_b23("IM4011", (), primary_prefixes=("IM",))
+    # For non-IM faculties, IM1023/IM1025 ARE general management B.2.3
+    assert is_management_b23("IM1023", ("B.2.3",), primary_prefixes=("CO",))
+    assert is_management_b23(
+        "IM1025", (), canonical_category="management", primary_prefixes=("ME",)
+    )
+
+    # 2. QLCN IM3xxx workload is scored as a real Year-3 major course (>= 3/5), NOT 1/5 general ed!
+    a_im_major = assess_course(
+        "IM3011",
+        "Quản trị Vận hành Nâng cao",
+        3,
+        ("D",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="major_core",
+        primary_prefixes=("IM",),
+        prereq_tq_ht_count=2,
+    )
+    assert a_im_major.workload >= 3
+    assert a_im_major.workload_score >= 5
+    assert any("TQ/HT" in f and "+1đ" in f for f in a_im_major.workload_factors)
+
+    # 3. Non-CS Lab/Project/Graduation intensity (Cơ khí, Điện, Hóa)
+    a_me_proj = assess_course(
+        "ME3015",
+        "Đồ án Thiết kế Máy",
+        3,
+        ("D",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="major_core",
+        primary_prefixes=("ME",),
+    )
+    assert a_me_proj.workload >= 3
+    assert any("+2đ" in f for f in a_me_proj.workload_factors)
+
+    a_ch_cap = assess_course(
+        "CH4337",
+        "Đồ án Tốt nghiệp Kỹ thuật Hóa học",
+        4,
+        ("H",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="graduation",
+        primary_prefixes=("CH",),
+    )
+    assert a_ch_cap.workload == 5
+    assert any("+3đ" in f for f in a_ch_cap.workload_factors)
+
+    # 4. Universal retake eligibility across all faculties
+    assert not is_retake_eligible_course("SK1001", "Kỹ năng mềm", 1, (), canonical_category="")
+    assert not is_retake_eligible_course("SA0002", "Hoạt động SV", 1, ())
+    assert not is_retake_eligible_course("PE1001", "Thể chất 1", 1, ())
+    assert not is_retake_eligible_course("MI1003", "Quốc phòng", 4, ())
+    assert not is_retake_eligible_course(
+        "XX1001", "Điều kiện tốt nghiệp", 2, (), canonical_category="grad_condition"
+    )
+    # Non-KHMT faculty where block 'I' holds a real credit-bearing major course
+    assert is_retake_eligible_course(
+        "ME3005", "Công nghệ Chế tạo Máy", 3, ("I",), canonical_category="major_core"
+    )
+
+    # 5. Universal TCTL gates: program_tctl_gates -> COURSE_TCTL_GATES -> generic graduation -> SV_N3/SV_N4
+    st_82 = evaluate_standing(earned_credits=82, active_credits=0)
+    assert check_tctl_gate("EE4337", st_82, program_tctl_gates={"EE4337": 95}) is not None
+    assert check_tctl_gate("EE4337", st_82, program_tctl_gates={"EE4337": 80}) is None
+    assert check_tctl_gate("ME4999", st_82, name="Đồ án Tốt nghiệp Cơ khí") is not None
+    assert check_tctl_gate("ME4888", st_82, name="Đồ án Chuyên ngành Cơ khí") is not None
+    st_75 = evaluate_standing(earned_credits=75, active_credits=0)
+    assert check_tctl_gate("CI3999", st_75, name="Thực tập ngoài trường") is not None
+    assert check_tctl_gate("CI3999", st_82, name="Thực tập ngoài trường") is None
+
+    # 6. course_catalog_label prioritizes track_labels and canonical_category
+    short_t, full_t = course_catalog_label(
+        "EE3101",
+        "Hệ thống Điện tử Công suất",
+        ("D.1",),
+        "",
+        canonical_category="major_elective",
+        track_labels={"D.1": "Điện tử Công suất"},
+    )
+    assert short_t == "CN D.1" and full_t == "Điện tử Công suất"
+    short_c, _ = course_catalog_label(
+        "ME2003", "Cơ lý thuyết", (), "major_foundation", canonical_category="major_foundation"
+    )
+    assert short_c == "Cơ sở ngành"
+
+
+def test_dynamic_d1_redistribution_roadmap_tq_priority_seat_safety_and_curriculum_health():
+    # 1. has_d1=False redistributes d1_stability proportionally across all 9 criteria -> EXACT 100
+    all_modes = (
+        "balanced",
+        "on_track",
+        "max_credits",
+        "keep_d1",
+        "light_load",
+        "gpa_boost",
+        "free_days",
+        "exam_safe",
+    )
+    for mode in all_modes:
+        w_no_d1 = effective_plan_ranking_weights(mode, has_d1=False)
+        assert w_no_d1["d1_stability"] == 0
+        assert sum(w_no_d1.values()) == 100
+        rubric_no_d1 = build_plan_ranking_rubric(mode, has_d1=False, has_tracks=False)
+        assert sum(item["max_score"] for item in rubric_no_d1) == 100
+        d1_item = next(item for item in rubric_no_d1 if item["key"] == "d1_stability")
+        assert d1_item["active"] is False and d1_item["max_score"] == 0
+        unlock_item = next(item for item in rubric_no_d1 if item["key"] == "curriculum_unlock")
+        assert "chuyên ngành F" not in unlock_item["detail"]
+
+    # 2. score_plan_rubric with has_d1=False, has_tracks=False
+    base_cl = {
+        "total_credits": 16,
+        "d1_edits_count": 0,
+        "avg_workload": 2.4,
+        "max_workload": 3,
+        "term_avg_workload": 2.4,
+        "heavy_btl_count": 0,
+        "study_days": 4,
+        "free_weekdays": 1,
+        "max_daily_periods": 6,
+        "has_saturday": False,
+        "early_late_count": 0,
+        "unlocks_total": 2,
+        "unlocks_tq_total": 2,
+        "unlocks_kn_total": 0,
+        "overdue_taken_count": 1,
+        "on_term_taken_count": 1,
+        "future_elective_count": 0,
+        "block_needed_hits": 2,
+        "block_overfill_count": 0,
+        "section_seats": [[40, 80], [30, 80]],
+        "gpa_leverage_points": 0.0,
+        "specialty": "Không khóa CN",
+        "focus_hits": 0,
+        "has_retake": False,
+        "kn_warnings": [],
+        "tight_warnings": [],
+        "lunch_tips": [],
+        "campus_switches": 0,
+        "idle_periods": 2,
+        "added_courses": [
+            {"code": "ME2003", "credits": 3, "tier": 1, "workload": 3, "is_retake": False},
+            {"code": "ME2005", "credits": 3, "tier": 1, "workload": 2, "is_retake": False},
+        ],
+    }
+    flt_on_track = InteractiveFilter(min_credits=12, max_credits=18, rank_mode="on_track")
+    s_nod1, _, bd_nod1, _ = score_plan_rubric(
+        base_cl,
+        flt_on_track,
+        has_d1=False,
+        has_tracks=False,
+        max_possible_credits=16,
+        eligible_overdue_count=1,
+        eligible_on_term_count=1,
+    )
+    assert sum(b["max_score"] for b in bd_nod1) == 100
+    d1_row = next(b for b in bd_nod1 if b["key"] == "d1_stability")
+    assert d1_row["active"] is False and d1_row["max_score"] == 0 and d1_row["score"] == 0.0
+    unlock_row = next(b for b in bd_nod1 if b["key"] == "curriculum_unlock")
+    assert "chuyên ngành F" not in unlock_row["detail"]
+    assert s_nod1 > 75.0
+
+    # 3. Overdue KHGD + TQ/HT priority + block_quota_fit overfill penalty
+    skipped_overdue_cl = {
+        **base_cl,
+        "overdue_taken_count": 0,
+        "on_term_taken_count": 0,
+        "future_elective_count": 2,
+        "unlocks_total": 2,
+        "unlocks_tq_total": 0,
+        "unlocks_kn_total": 2,
+        "block_needed_hits": 1,
+        "block_overfill_count": 1,
+    }
+    s_good, _, bd_good, _ = score_plan_rubric(
+        base_cl,
+        flt_on_track,
+        has_d1=True,
+        has_tracks=False,
+        max_possible_credits=16,
+        eligible_overdue_count=1,
+        eligible_on_term_count=1,
+    )
+    s_bad, _, bd_bad, _ = score_plan_rubric(
+        skipped_overdue_cl,
+        flt_on_track,
+        has_d1=True,
+        has_tracks=False,
+        max_possible_credits=16,
+        eligible_overdue_count=1,
+        eligible_on_term_count=1,
+    )
+    g_map = {b["key"]: b["score"] for b in bd_good}
+    b_map = {b["key"]: b["score"] for b in bd_bad}
+    assert s_good > s_bad
+    assert g_map["roadmap_timing"] > b_map["roadmap_timing"]
+    assert g_map["curriculum_unlock"] > b_map["curriculum_unlock"]
+    assert g_map["block_quota_fit"] > b_map["block_quota_fit"]
+
+    # 4. seat_safety: 18/20 (2 seats left, 10%) MUST score strictly worse than 110/120 (10 seats left, 8.3%)
+    cl_small_tight = {
+        **base_cl,
+        "section_seats": [[18, 20]],
+        "tight_warnings": ["ME2003 L01 sát chỗ (18/20)"],
+    }
+    cl_large_10left = {
+        **base_cl,
+        "section_seats": [[110, 120]],
+        "tight_warnings": ["ME2003 L02 sát chỗ (110/120)"],
+    }
+    flt_bal = InteractiveFilter(min_credits=12, max_credits=18, rank_mode="balanced")
+    _, _, bd_18_20, _ = score_plan_rubric(
+        cl_small_tight, flt_bal, has_d1=True, max_possible_credits=16
+    )
+    _, _, bd_110_120, _ = score_plan_rubric(
+        cl_large_10left, flt_bal, has_d1=True, max_possible_credits=16
+    )
+    seat_18_20 = next(b["score"] for b in bd_18_20 if b["key"] == "seat_safety")
+    seat_110_120 = next(b["score"] for b in bd_110_120 if b["key"] == "seat_safety")
+    assert seat_18_20 < seat_110_120
+
+    # 5. Dynamic focus tracks validation & relevance
+    flt_dyn = InteractiveFilter(focus_track="track:D.1.2")
+    assert flt_dyn.focus_track == "track:D.1.2"
+    with pytest.raises(ValidationError):
+        InteractiveFilter(focus_track="track:bad space!")
+    with pytest.raises(ValidationError):
+        InteractiveFilter(focus_track="unknown_track")
+
+    a_dyn = assess_course(
+        "IU3061",
+        "Bảo trì Hệ thống Công nghiệp",
+        3,
+        ("D.1.2",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        track_ids=("D.1.2",),
+    )
+    assert focus_relevance(a_dyn, "track:D.1.2") == 3
+    assert focus_relevance(a_dyn, "track:D.1.3") == 0
+
+    # 6. Rubric 3: evaluate_curriculum_health exact shape on real non-CS program demo
+    ws_ck = build_demo_workspace_for_program("ck__ky_thuat_co_khi__2024", target_semester=4)
+    res_ck = solve_interactive(
+        ws_ck,
+        InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("L",), max_workload=5),
+    )
+    assert res_ck["clusters"]
+    ch = res_ck["curriculum_health"]
+    expected_ch_keys = {
+        "faculty",
+        "major",
+        "cohort",
+        "total_credits_required",
+        "earned_credits",
+        "active_credits",
+        "projected_tctl",
+        "blocks",
+        "overdue_courses",
+        "bottlenecks",
+        "tctl_gates",
+    }
+    assert expected_ch_keys.issubset(set(ch.keys()))
+    assert "cơ khí" in ch["faculty"].lower()
+    assert len(ch["blocks"]) >= 3
+    assert any(g["code"] == "SV_N3" for g in ch["tctl_gates"])
+    assert any(g["code"] == "SV_N4" for g in ch["tctl_gates"])
+    # Dynamic focus_tracks for Cơ khí must NOT contain KHMT's 'data' track
+    ck_track_ids = [t["id"] for t in res_ck["focus_tracks"]]
+    assert "all" in ck_track_ids and "data" not in ck_track_ids
+
+
+def test_webapp_catalog_programs_and_program_demo_load_endpoints(tmp_path: Path):
+    server, _state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        # 1. GET /api/catalog/programs returns all 13 faculties & 68 majors
+        with urlopen(f"{base}/api/catalog/programs") as resp:
+            assert resp.status == 200
+            cat_payload = json.loads(resp.read().decode("utf-8"))
+        assert cat_payload["ok"] is True
+        assert cat_payload["meta"]["faculties_count"] == 13
+        assert cat_payload["meta"]["majors_count"] == 68
+        assert len(cat_payload["faculties"]) == 13
+        first_cohort = cat_payload["faculties"][0]["majors"][0]["cohorts"][0]
+        assert {
+            "program_id",
+            "cohort",
+            "cohort_year",
+            "total_credits",
+            "courses_count",
+            "tracks_count",
+        }.issubset(set(first_cohort.keys()))
+
+        # 2. POST /api/workspace/load with source="program_demo" across non-CS faculties
+        for pid in ("im__quan_ly_cong_nghiep__2026", "ee__ky_thuat_dien__2024"):
+            req_demo = Request(
+                f"{base}/api/workspace/load",
+                data=json.dumps(
+                    {"source": "program_demo", "program_id": pid, "target_semester": 4}
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+            with urlopen(req_demo) as resp:
+                assert resp.status == 200
+                loaded = json.loads(resp.read().decode("utf-8"))
+            assert loaded["ok"] is True
+            assert loaded["filter"]["focus_track"] == "all"
+            assert loaded["filter"]["allowed_prefixes"] == ["L"]
+            res = loaded["result"]
+            assert len(res["workload_rubric"]) == 6
+            assert len(res["plan_ranking_rubric"]) == 10
+            assert len(res["plan_ranking_modes"]) == 8
+            assert "curriculum_health" in res
+            assert "focus_tracks" in res
+            assert len(res["clusters"]) >= 1
+
+            # GET /api/state exposes program_id, faculty_name, cohort_year
+            with urlopen(f"{base}/api/state") as resp:
+                st_data = json.loads(resp.read().decode("utf-8"))
+            wmeta = st_data["workspace_meta"]
+            assert wmeta["program_id"] == pid
+            assert wmeta["faculty_name"]
+            assert isinstance(wmeta["cohort_year"], int) and wmeta["cohort_year"] >= 2019
+
+        # 3. POST /api/solve accepts new rank modes (on_track, exam_safe) & dynamic focus_track,
+        #    while strictly rejecting extra fields (extra="forbid") and invalid focus_track
+        for mode in ("on_track", "exam_safe"):
+            req_solve = Request(
+                f"{base}/api/solve",
+                data=json.dumps(
+                    {
+                        "min_credits": 10,
+                        "max_credits": 18,
+                        "allowed_prefixes": ["L"],
+                        "max_workload": 5,
+                        "rank_mode": mode,
+                        "focus_track": "all",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+            with urlopen(req_solve) as resp:
+                solved = json.loads(resp.read().decode("utf-8"))
+            assert solved["ok"] is True
+            assert solved["result"]["rank_mode"] == mode
+
+        for bad_endpoint, bad_payload in [
+            ("/api/workspace/load", {"source": "program_demo", "program_id": ""}),
+            ("/api/workspace/load", {"source": "program_demo", "program_id": "nonexistent__2099"}),
+            ("/api/solve", {"min_credits": 12, "max_credits": 18, "unknown_extra": 1}),
+            ("/api/solve", {"min_credits": 12, "max_credits": 18, "focus_track": "bad_track"}),
+        ]:
+            req_bad = Request(
+                f"{base}{bad_endpoint}",
+                data=json.dumps(bad_payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+            with pytest.raises(HTTPError) as exc_bad:
+                urlopen(req_bad)
+            assert exc_bad.value.code == 400
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_cohort_pruning_2020_plus_floor_matching_and_intake_semester():
+    # 1. Catalog & hierarchy contain ONLY cohorts 2020..2027 (2019 absent), 13 faculties, 68 majors, 318 programs
+    cat = load_hcmut_catalog()
+    tree = list_faculties_and_programs(cat)
+    meta = tree["meta"]
+    assert meta["faculties_count"] == 13 and meta["total_faculties"] == 13
+    assert meta["majors_count"] == 68 and meta["total_majors"] == 68
+    assert meta["programs_count"] == 318 and meta["total_program_versions"] == 318
+    assert meta["unique_courses_count"] == meta["total_unique_courses"] >= 2000
+
+    all_cohort_years: set[int] = set()
+    total_cohorts = 0
+    for fac in tree["faculties"]:
+        for maj in fac["majors"]:
+            for coh in maj["cohorts"]:
+                total_cohorts += 1
+                cy = int(coh["cohort_year"])
+                all_cohort_years.add(cy)
+                assert 2020 <= cy <= 2027
+                assert coh["applicable_label"]
+                assert coh["k_range"]
+                assert coh["birth_years"]
+                assert coh["start_term"].startswith("HK")
+    assert total_cohorts == 318
+    assert 2019 not in all_cohort_years
+
+    # 2. describe_cohort_applicability exact labels for Từ 2024 (when 2026 exists) and Từ 2026
+    d24 = describe_cohort_applicability(2024, "Từ 2024", [2026, 2024, 2023, 2022, 2021, 2020])
+    assert d24["k_range"] == "K24–K25"
+    assert d24["birth_years"] == "2k6–2k7"
+    assert d24["start_term"] == "HK241"
+    assert "K24–K25" in d24["applicable_label"] and "2k6–2k7" in d24["applicable_label"]
+
+    d26 = describe_cohort_applicability(2026, "Từ 2026", [2026, 2024, 2023, 2022, 2021, 2020])
+    assert d26["k_range"] == "K26+"
+    assert d26["birth_years"] == "2k8+"
+    assert d26["start_term"] == "HK261"
+    assert "K26+" in d26["applicable_label"] and "2k8+" in d26["applicable_label"]
+
+    # 3. Asymmetric floor cohort matching: K25 -> Từ 2024 (NEVER 2026), K26 -> Từ 2026, K23 -> 2023
+    khmt_codes = ["CO2003", "CO2017", "CO3029"]
+    ee_codes = ["EE2003", "EE2005", "EE3011"]
+
+    m_k25_name = match_program_for_workspace(
+        "Khoa học Máy tính - DH_MT_KHMT_2025", khmt_codes, catalog=cat
+    )
+    assert m_k25_name is not None and m_k25_name["cohort_year"] == 2024
+
+    m_k25_cls = match_program_for_workspace(
+        "Khoa học Máy tính", khmt_codes, student_class="MT25KH01", catalog=cat
+    )
+    assert m_k25_cls is not None and m_k25_cls["cohort_year"] == 2024
+
+    m_ee25_cls = match_program_for_workspace(
+        "Kỹ thuật Điện", ee_codes, student_class="DD25TD1", catalog=cat
+    )
+    assert m_ee25_cls is not None and m_ee25_cls["cohort_year"] == 2024
+
+    m_k26_name = match_program_for_workspace(
+        "Khoa học Máy tính - DH_MT_KHMT_2026", khmt_codes, catalog=cat
+    )
+    assert m_k26_name is not None and m_k26_name["cohort_year"] == 2026
+
+    m_k26_cls = match_program_for_workspace(
+        "Khoa học Máy tính", khmt_codes, student_class="MT26KH01", catalog=cat
+    )
+    assert m_k26_cls is not None and m_k26_cls["cohort_year"] == 2026
+
+    m_k23 = match_program_for_workspace("Khoa học Máy tính K23", khmt_codes, catalog=cat)
+    assert m_k23 is not None and m_k23["cohort_year"] == 2023
+
+    # 4. infer_intake_year & infer_target_semester_for_intake exact mapping
+    assert infer_intake_year("Khoa học Máy tính", "MT25KH01") == 2025
+    assert infer_intake_year("", "DD26TD1") == 2026
+    assert infer_target_semester_for_intake("HK262", 2026) == 2
+    assert infer_target_semester_for_intake("HK262", 2025) == 4
+    assert infer_target_semester_for_intake("HK262", 2024) == 6
+    assert infer_target_semester_for_intake("HK262", 2023) == 8
+
+    # 5. End-to-end student_class forwarding in solve_interactive() & MyBK parsers
+    ctdt_parsed = parse_mybk_ctdt_tables(
+        "Ngành: Khoa học Máy tính\nLớp: MT25KH01\nSố tín chỉ tích lũy: 42",
+        [],
+    )
+    assert ctdt_parsed["student_class"] == "MT25KH01"
+    tkb_parsed = parse_mybk_tkb_tables(
+        "20261 - Học kỳ 1(Hiện hành)\nLớp sinh viên: DD25TD1",
+        [],
+    )
+    assert tkb_parsed["student_class"] == "DD25TD1"
+
+    ws_k25 = _sample_hk262_workspace().model_copy(
+        update={
+            "program_name": "Khoa học Máy tính",
+            "program_id": "",
+            "cohort_year": None,
+            "student_class": "MT25KH01",
+        }
+    )
+    res_k25 = solve_interactive(
+        ws_k25, InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("A",))
+    )
+    assert res_k25["summary"]["cohort_year"] == 2024
+    assert res_k25["summary"]["program_id"].endswith("__2024")
+
+
+def test_four_tier_curricula_storage_and_lazy_loaders():
+    pkg_dir = Path(curriculum_catalog.__file__).resolve().parent
+    curricula_dir = pkg_dir / "curricula"
+    assert (curricula_dir / "index.json").is_file()
+    assert (curricula_dir / "courses.json.gz").is_file()
+    shards = sorted((curricula_dir / "faculties").glob("*.json.gz"))
+    assert len(shards) == 13
+    assert not (pkg_dir / "hcmut_curricula.json.gz").exists()
+
+    clear_catalog_caches()
+    tree = list_faculties_and_programs()
+    assert tree["meta"]["storage_mode"] == "tiered_4layer"
+    assert tree["meta"]["overlay_count"] == 0
+    assert tree["meta"]["faculties_count"] == 13
+    assert tree["meta"]["majors_count"] == 68
+    assert tree["meta"]["programs_count"] == 318
+
+    prog_ck = get_program_by_id("ck__ky_thuat_co_khi__2024")
+    assert prog_ck is not None
+    assert prog_ck["faculty_id"] == "ck"
+    assert prog_ck["cohort_year"] == 2024
+    assert len(prog_ck["courses"]) >= 30
+
+
+def test_catalog_auto_diff_live_fetch_ssrf_and_webapp_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 1. Strict HTTPS SSRF allowlist rejects arbitrary hosts & HTTP downgrade
+    with pytest.raises(ValueError):
+        _safe_https_fetch("https://evil.example.com/curriculum.pdf")
+    with pytest.raises(ValueError):
+        _safe_https_fetch("http://hcmut.edu.vn/bai-viet/chuong-trinh-dao-tao-tu-khoa-2019")
+
+    # 2. Mocked remote index diff classifies new_major, new_cohort, and updated_pdf
+    base_idx = list_faculties_and_programs()
+    sample_coh = base_idx["faculties"][0]["majors"][0]["cohorts"][0]
+    sample_fac = base_idx["faculties"][0]
+    sample_maj = base_idx["faculties"][0]["majors"][0]
+    mock_remote = {
+        "source_url": "https://hcmut.edu.vn/bai-viet/chuong-trinh-dao-tao-tu-khoa-2019",
+        "chunk_url": "https://hcmut.edu.vn/js/home/mock.js",
+        "rows": [
+            {
+                "key": "cse__khoa_hoc_luong_tu__2027",
+                "faculty_id": "cse",
+                "faculty": "Khoa Khoa học và Kỹ thuật Máy tính",
+                "major": "Khoa học Lượng tử",
+                "cohort": "Từ 2027",
+                "cohort_year": 2027,
+                "file_ids": {"combined": "1AbCdEfGhIjKlMnOpQrStUvWxYz01"},
+            },
+            {
+                "key": f"{sample_fac['id']}__{sample_maj['id'].split('__', 1)[-1]}__2028",
+                "faculty_id": sample_fac["id"],
+                "faculty": sample_fac["name"],
+                "major": sample_maj["name"],
+                "cohort": "Từ 2028",
+                "cohort_year": 2028,
+                "file_ids": {"combined": "1ZyXwVuTsRqPoNmLkJiHgFeDcBa02"},
+            },
+            {
+                "key": sample_coh["program_id"],
+                "faculty_id": sample_fac["id"],
+                "faculty": sample_fac["name"],
+                "major": sample_maj["name"],
+                "cohort": sample_coh["cohort"],
+                "cohort_year": sample_coh["cohort_year"],
+                "file_ids": {"combined": "1UpdatedFileIdMock000000000003"},
+            },
+        ],
+    }
+    diff = check_hcmut_page_updates(
+        min_cohort=2020, overlay=empty_overlay(), remote_index=mock_remote
+    )
+    by_key = {u["key"]: u["kind"] for u in diff["updates"]}
+    assert by_key["cse__khoa_hoc_luong_tu__2027"] == "new_major"
+    assert (
+        by_key[f"{sample_fac['id']}__{sample_maj['id'].split('__', 1)[-1]}__2028"] == "new_cohort"
+    )
+    assert by_key[sample_coh["program_id"]] == "updated_pdf"
+
+    # 3. Mocked PDF ingestion into Tier 3 overlay (local atomic save + cloud RAM-only)
+    monkeypatch.setattr(
+        curriculum_catalog,
+        "_download_drive_pdf_bytes_safe",
+        lambda fid, **_kw: b"%PDF-1.4\n%mock-pdf-bytes\n",
+    )
+    monkeypatch.setattr(
+        curriculum_catalog,
+        "parse_curriculum_pdf",
+        lambda _buf, **_kw: {
+            "status": "ok",
+            "program_code": "2027_MT_KHLT",
+            "total_credits": 132,
+            "mandatory_terms": {"CO1005": 1, "CO2003": 3, "CO3999": 5},
+            "block_quotas": {},
+            "tracks": [],
+            "tctl_gates": {},
+            "courses": {
+                "CO1005": {
+                    "name": "Nhập môn Điện toán",
+                    "credits": 3,
+                    "groups": ["C"],
+                    "cat": "intro",
+                    "mandatory": True,
+                    "rules": [],
+                },
+                "CO2003": {
+                    "name": "Cấu trúc Dữ liệu và Giải thuật",
+                    "credits": 4,
+                    "groups": ["C"],
+                    "cat": "major_foundation",
+                    "mandatory": True,
+                    "rules": [],
+                },
+                "CO3999": {
+                    "name": "Tính toán Lượng tử Ứng dụng",
+                    "credits": 3,
+                    "groups": ["D"],
+                    "cat": "major_core",
+                    "mandatory": True,
+                    "rules": [["CO2003", "TQ"]],
+                },
+            },
+        },
+    )
+    ov_updated, sync_res = fetch_and_ingest_hcmut_updates(
+        ["cse__khoa_hoc_luong_tu__2027"],
+        min_cohort=2020,
+        overlay=empty_overlay(),
+        raw_pdf_cache_dir=None,
+        remote_index=mock_remote,
+    )
+    assert len(sync_res["ingested"]) == 1
+    assert sync_res["meta"]["overlay_count"] == 1
+    assert get_program_by_id("cse__khoa_hoc_luong_tu__2027", overlay=ov_updated) is not None
+
+    # Local atomic disk persistence round-trip
+    local_root = tmp_path / "local_overlay_test"
+    save_local_overlay(local_root, ov_updated)
+    reloaded = load_local_overlay(local_root)
+    assert "cse__khoa_hoc_luong_tu__2027" in reloaded["programs"]
+
+    # 4. Webapp endpoints: CSRF, extra="forbid", rate limit, public_demo 403, local persist vs cloud RAM-only
+    monkeypatch.setattr(curriculum_catalog, "fetch_remote_hcmut_index", lambda **_kw: mock_remote)
+
+    # Local server
+    srv, _st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path / "srv_local")
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as r:
+            m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', r.read().decode("utf-8"))
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        # Missing CSRF -> 403
+        for ep in ("/api/catalog/check_updates", "/api/catalog/fetch_updates"):
+            with pytest.raises(HTTPError) as exc:
+                urlopen(Request(f"{base}{ep}", data=b"{}", method="POST"))
+            assert exc.value.code == 403
+
+        # extra="forbid" -> 400
+        with pytest.raises(HTTPError) as exc_ex:
+            urlopen(
+                Request(
+                    f"{base}/api/catalog/check_updates",
+                    data=b'{"bad":1}',
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_ex.value.code == 400
+
+        with pytest.raises(HTTPError) as exc_ex2:
+            urlopen(
+                Request(
+                    f"{base}/api/catalog/fetch_updates",
+                    data=b'{"keys":["k"],"bad":1}',
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_ex2.value.code == 400
+
+        # Valid check_updates -> 200; immediate repeat -> 429 rate-limited
+        with urlopen(
+            Request(
+                f"{base}/api/catalog/check_updates",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as r_chk:
+            chk_data = json.loads(r_chk.read().decode("utf-8"))
+        assert chk_data["ok"] is True
+        assert len(chk_data["updates"]) == 3
+
+        with pytest.raises(HTTPError) as exc_rl:
+            urlopen(
+                Request(
+                    f"{base}/api/catalog/check_updates",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_rl.value.code == 429
+
+        # Valid fetch_updates -> 200, persists local overlay & surfaces program_id in /api/catalog/programs
+        with urlopen(
+            Request(
+                f"{base}/api/catalog/fetch_updates",
+                data=json.dumps({"keys": ["cse__khoa_hoc_luong_tu__2027"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as r_fet:
+            fet_data = json.loads(r_fet.read().decode("utf-8"))
+        assert fet_data["ok"] is True
+        assert fet_data["ingested"][0]["program_id"] == "cse__khoa_hoc_luong_tu__2027"
+        assert fet_data["meta"]["overlay_count"] == 1
+        assert (tmp_path / "srv_local" / "data" / "cache" / "curricula_overlay.json.gz").is_file()
+
+        with urlopen(f"{base}/api/catalog/programs") as r_progs:
+            progs_after = json.loads(r_progs.read().decode("utf-8"))
+        assert progs_after["meta"]["overlay_count"] == 1
+    finally:
+        srv.shutdown()
+        th.join()
+        srv.server_close()
+
+    # Cloud mode: fetch_updates stays strictly RAM-only (0 disk writes!)
+    cloud_root = tmp_path / "srv_cloud"
+    srv_c, _ = create_server(host="0.0.0.0", port=0, root_dir=cloud_root, cloud_mode=True)
+    base_c = f"http://127.0.0.1:{srv_c.server_address[1]}"
+    th_c = threading.Thread(target=srv_c.serve_forever, daemon=True)
+    th_c.start()
+    try:
+        jar = CookieJar()
+        op = build_opener(HTTPCookieProcessor(jar))
+        with op.open(f"{base_c}/") as rc:
+            m_c = re.search(r'name="csrf-token" content="([^"]+)"', rc.read().decode("utf-8"))
+        assert m_c is not None
+        csrf_c = m_c.group(1)
+        with op.open(
+            Request(
+                f"{base_c}/api/catalog/fetch_updates",
+                data=json.dumps({"keys": ["cse__khoa_hoc_luong_tu__2027"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_c},
+                method="POST",
+            )
+        ) as r_fc:
+            fc_data = json.loads(r_fc.read().decode("utf-8"))
+        assert fc_data["ok"] is True and fc_data["meta"]["overlay_count"] == 1
+        assert not (cloud_root / "data" / "cache" / "curricula_overlay.json.gz").exists()
+    finally:
+        srv_c.shutdown()
+        th_c.join()
+        srv_c.server_close()
+
+    # Public demo mode: fetch_updates returns 403
+    srv_d, _ = create_server(
+        host="0.0.0.0", port=0, root_dir=tmp_path / "srv_demo", public_demo=True
+    )
+    base_d = f"http://127.0.0.1:{srv_d.server_address[1]}"
+    th_d = threading.Thread(target=srv_d.serve_forever, daemon=True)
+    th_d.start()
+    try:
+        jar_d = CookieJar()
+        op_d = build_opener(HTTPCookieProcessor(jar_d))
+        with op_d.open(f"{base_d}/") as rd:
+            m_d = re.search(r'name="csrf-token" content="([^"]+)"', rd.read().decode("utf-8"))
+        assert m_d is not None
+        csrf_d = m_d.group(1)
+        with pytest.raises(HTTPError) as exc_pd:
+            op_d.open(
+                Request(
+                    f"{base_d}/api/catalog/fetch_updates",
+                    data=json.dumps({"keys": ["cse__khoa_hoc_luong_tu__2027"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_d},
+                    method="POST",
+                )
+            )
+        assert exc_pd.value.code == 403
+    finally:
+        srv_d.shutdown()
+        th_d.join()
+        srv_d.server_close()
+
+
+def test_smart_learning_progress_inference_class_prefix_and_presets(tmp_path: Path):
+    # 1. Multi-signal class prefix detection (NEVER blindly defaults to 'A'!)
+    d_jp = detect_class_prefix_from_progress(
+        course_codes=["LA1045", "SP1043", "CO2003"],
+        program_name="Khoa học Máy tính",
+        section_groups=["A01", "L01"],
+    )
+    assert d_jp["prefix"] == "A"
+    assert d_jp["available_in_sections"] is True
+    assert d_jp["recommended_prefixes"] == ["A"]
+
+    d_vp = detect_class_prefix_from_progress(
+        program_name="Việt Pháp (PFIEV) Hệ thống năng lượng",
+        faculty_id="vp",
+        section_groups=["VP01", "L01"],
+    )
+    assert d_vp["prefix"] == "VP" and d_vp["recommended_prefixes"] == ["VP"]
+
+    d_tt = detect_class_prefix_from_progress(
+        program_name="Chương trình Tiên tiến Vi mạch - Hệ thống phần cứng",
+        faculty_id="tt",
+        section_groups=["TT01"],
+    )
+    assert d_tt["prefix"] == "TT" and d_tt["recommended_prefixes"] == ["TT"]
+
+    d_cc = detect_class_prefix_from_progress(
+        program_name="Khoa học Máy tính (Chương trình CLC / OISP)",
+        section_groups=["CC01", "CC02"],
+    )
+    assert d_cc["prefix"] == "CC" and d_cc["recommended_prefixes"] == ["CC"]
+
+    d_me = detect_class_prefix_from_progress(
+        course_codes=["ME2003", "ME2009", "MT1003"],
+        program_name="Kỹ thuật Cơ khí 2024",
+        faculty_id="ck",
+        section_groups=["L01", "L02"],
+    )
+    assert d_me["prefix"] == "L" and d_me["recommended_prefixes"] == ["L"]
+
+    # 2. Strategy recommendations: low GPA -> gpa_boost_plan; failed/overdue -> on_track_recovery; heavy D1 -> exam_safe_balance
+    ws_base = _sample_hk262_workspace()
+
+    # Low GPA (2.40) + retakeable MT1005 (C, 4TC), no failed/overdue/bottleneck -> gpa_boost_plan
+    ws_low_gpa = ws_base.model_copy(
+        update={
+            "gpa_4": 2.40,
+            "registered_d1": {"SP1033": "A02"},
+            "grades": (
+                Grade(code="CO1027", letter="B+", score=8.0, attempted=True),
+                Grade(code="MT1005", letter="C", score=5.8, attempted=True),
+            ),
+        }
+    )
+    flt_explicit = InteractiveFilter(
+        min_credits=10, max_credits=18, allowed_prefixes=("A",), rank_mode="balanced"
+    )
+    res_low = solve_interactive(ws_low_gpa, flt_explicit)
+    # Caller's explicit filter must NOT be mutated
+    assert flt_explicit.rank_mode == "balanced"
+    sp_low = res_low["student_profile"]
+    assert sp_low["recommended_preset"]["id"] == "gpa_boost_plan"
+    assert sp_low["recommended_preset"]["filter_patch"]["rank_mode"] == "gpa_boost"
+    assert sp_low["recommended_preset"]["filter_patch"]["retake_min_grade"] == "C"
+    assert len(sp_low["alternative_presets"]) == 2
+    expected_patch_keys = {
+        "allowed_prefixes",
+        "focus_track",
+        "rank_mode",
+        "min_credits",
+        "max_credits",
+        "max_workload",
+        "tier2_mode",
+        "allow_retake",
+        "retake_min_grade",
+        "max_d1_edits",
+    }
+    assert expected_patch_keys == set(sp_low["recommended_preset"]["filter_patch"].keys())
+
+    # Failed course -> on_track_recovery
+    ws_fail = ws_base.model_copy(
+        update={
+            "gpa_4": 3.10,
+            "grades": (
+                *ws_base.grades,
+                Grade(code="CO2003", letter="F", score=2.5, attempted=True),
+            ),
+            "active": ("CO2007", "MT2013"),
+        }
+    )
+    res_fail = solve_interactive(
+        ws_fail, InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("A",))
+    )
+    assert res_fail["student_profile"]["recommended_preset"]["id"] == "on_track_recovery"
+    assert res_fail["student_profile"]["progress_summary"]["failed_count"] >= 1
+
+    # Heavy D1 (CO2017 + CO2039 both workload >= 4), good GPA, 0 failed/overdue -> exam_safe_balance
+    ws_heavy_d1 = ws_base.model_copy(
+        update={
+            "gpa_4": 3.35,
+            "target_semester": 2,  # ensures no overdue courses
+            "grades": (Grade(code="CO1027", letter="A", score=9.0, attempted=True),),
+        }
+    )
+    res_heavy = solve_interactive(
+        ws_heavy_d1, InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("A",))
+    )
+    assert res_heavy["student_profile"]["progress_summary"]["d1_heavy_count"] >= 2
+    assert res_heavy["student_profile"]["recommended_preset"]["id"] == "exam_safe_balance"
+    assert res_heavy["student_profile"]["recommended_preset"]["filter_patch"]["rank_mode"] == (
+        "exam_safe"
+    )
+
+    # 3. Exposed via POST /api/solve in webapp
+    srv, _ = create_server(host="127.0.0.1", port=0, root_dir=tmp_path / "srv_prof")
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as r:
+            m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', r.read().decode("utf-8"))
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+        with urlopen(
+            Request(
+                f"{base}/api/workspace/load",
+                data=json.dumps(
+                    {
+                        "source": "program_demo",
+                        "program_id": "ck__ky_thuat_co_khi__2024",
+                        "target_semester": 4,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as r_ld:
+            ld = json.loads(r_ld.read().decode("utf-8"))
+        assert "student_profile" in ld["result"]
+        assert ld["result"]["student_profile"]["class_detection"]["prefix"] == "L"
+
+        with urlopen(
+            Request(
+                f"{base}/api/solve",
+                data=json.dumps(
+                    {
+                        "min_credits": 10,
+                        "max_credits": 18,
+                        "allowed_prefixes": ["L"],
+                        "max_workload": 5,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as r_sv:
+            sv = json.loads(r_sv.read().decode("utf-8"))
+        assert sv["ok"] is True
+        prof = sv["result"]["student_profile"]
+        assert prof["program_detection"]["program_id"] == "ck__ky_thuat_co_khi__2024"
+        assert prof["class_detection"]["prefix"] == "L"
+        assert prof["recommended_preset"]["id"] in {
+            "on_track_recovery",
+            "gpa_boost_plan",
+            "exam_safe_balance",
+            "d2_safe_keep",
+            "balanced_progress",
+        }
+    finally:
+        srv.shutdown()
+        th.join()
+        srv.server_close()
+
+
+def test_bkalendar_iso_week_resolver_paste_parser_and_dkmh_window_ics():
+    # 1. period_to_hm & parse_semester_number
+    assert period_to_hm(2, 4) == ((7, 0), (9, 50))
+    assert period_to_hm(10, 12) == ((15, 0), (17, 50))
+    assert parse_semester_number("HK262") == 262
+    assert parse_semester_number("20262") == 262
+    assert parse_semester_number("262") == 262
+    assert parse_semester_number("Học kỳ 2 Năm học 2025 - 2026") == 252
+
+    # 2. HK1 year rollover (49 -> 03, semester 201)
+    row_hk1 = TkbCalendarRow(
+        semester="20201",
+        code="MT1003",
+        name="Giải tích 1",
+        credits=4,
+        group="L25",
+        weekday=3,
+        start_hm=(7, 0),
+        end_hm=(9, 50),
+        room="H1-304",
+        campus="BK-DAn",
+        weeks=parse_week_pipe_string("--|--|--|42|43|44|--|--|--|--|49|50|--|52|53|01|02|03|"),
+    )
+    mon_hk1 = resolve_start_monday_utc(201, [row_hk1])
+    assert mon_hk1.strftime("%Y-%m-%d") == "2020-09-21"
+    # Index 15 is ISO week 1 of 2021 (Tue 2021-01-05 07:00 GMT+7 = 00:00 UTC)
+    dt_w1 = date_of_index(15, (7, 0), mon_hk1, 3)
+    assert dt_w1.strftime("%Y-%m-%dT%H:%M:%SZ") == "2021-01-05T00:00:00Z"
+
+    # 3. HK2 late (--|09|...|16|--|18|19|) -> holiday week 17 EXDATE; early HK2 (weekOfIndex0 >= 26)
+    row_hk2_late = TkbCalendarRow(
+        semester="20232",
+        code="CH1003",
+        name="Hóa đại cương",
+        credits=3,
+        group="L14",
+        weekday=6,
+        start_hm=(15, 0),
+        end_hm=(17, 50),
+        room="H2-301",
+        campus="BK-CS2",
+        weeks=parse_week_pipe_string("--|09|10|11|12|13|14|15|16|--|18|19|"),
+    )
+    mon_hk2_late = resolve_start_monday_utc(232, [row_hk2_late])
+    assert mon_hk2_late.strftime("%Y-%m-%d") == "2024-02-19"
+    bundle_late = build_calendar_export_bundle(
+        rows=[row_hk2_late],
+        semester=232,
+        include_dkmh_window=False,
+    )
+    assert bundle_late["excluded_holiday_weeks"] == 1
+    ev_late = bundle_late["events"][0]
+    assert any(
+        r.startswith("RRULE:FREQ=WEEKLY;UNTIL=20240510T080000Z") for r in ev_late["recurrence"]
+    )
+    assert "EXDATE;TZID=Asia/Ho_Chi_Minh:20240426T150000" in ev_late["recurrence"]
+
+    row_hk2_early = TkbCalendarRow(
+        semester="20232",
+        code="CO2003",
+        name="CTDL & GT",
+        weekday=2,
+        start_hm=(7, 0),
+        end_hm=(9, 50),
+        weeks=(51, 52),
+    )
+    assert resolve_start_monday_utc(232, [row_hk2_early]).strftime("%Y-%m-%d") == "2023-12-18"
+
+    # HK3 & synthetic 1..15 fallback
+    row_hk3 = TkbCalendarRow(
+        semester="20253",
+        code="MT1005",
+        name="Giải tích 2",
+        weekday=4,
+        start_hm=(7, 0),
+        end_hm=(9, 50),
+        weeks=(25, 26, 27),
+    )
+    assert resolve_start_monday_utc(253, [row_hk3]).strftime("%Y-%m-%d") == "2026-06-15"
+
+    row_synth_hk1 = TkbCalendarRow(
+        semester="HK261",
+        code="CO2017",
+        name="Hệ điều hành",
+        weekday=2,
+        start_hm=(7, 0),
+        end_hm=(9, 50),
+        weeks=tuple(range(1, 16)),
+    )
+    assert resolve_start_monday_utc(261, [row_synth_hk1]).strftime("%Y-%m-%d") == "2026-08-31"
+
+    # Single-week event produces NO RRULE and NO EXDATE
+    row_single = TkbCalendarRow(
+        semester="20232",
+        code="CO2017",
+        name="Thực hành 1 buổi",
+        weekday=3,
+        start_hm=(13, 0),
+        end_hm=(15, 50),
+        weeks=(None, None, 10, None),
+    )
+    bundle_single = build_calendar_export_bundle(
+        rows=[row_single], semester=232, include_dkmh_window=False
+    )
+    assert bundle_single["events"][0]["recurrence"] == []
+    assert bundle_single["excluded_holiday_weeks"] == 0
+
+    # 4. parse_bkalendar_paste (Student 2024+ 12-col with CN -> 8, '--' skip row, holiday EXDATE)
+    paste_2024 = (
+        "20232 - Học kỳ 2 Năm học 2023 - 2024(Hiện hành)\n"
+        "HỌC KỲ\tMÃ MH\tTÊN MÔN HỌC\tTÍN CHỈ\tTC HỌC PHÍ\tNHÓM - TỔ\tTHỨ\tTIẾT\tGIỜ HỌC\tPHÒNG\tCƠ SỞ\tTUẦN HỌC\n"
+        "20232\tSA0001\tSinh hoạt Sinh viên\t0\t0\tL45\t--\t--\t--\tCS-DiAn\tBK-DAn\t02|03|--|05|\n"
+        "20232\tCH1003\tHóa đại cương\t3\t3\tL14\t6\t10 - 12\t15:00 - 17:50\tH2-301\tBK-CS2\t--|09|10|11|--|13|\n"
+        "20232\tPE1033\tBóng đá\t0\t0\tL10\tCN\t2 - 4\t7:00 - 9:50\tSAN1\tBK-DAn\t--|09|10|\n"
+        "Trình bày từ dòng 1 đến 3 / 3 dòng"
+    )
+    sem_p, rows_p = parse_bkalendar_paste(paste_2024)
+    assert sem_p == 232
+    assert len(rows_p) == 2
+    assert rows_p[0].code == "CH1003" and rows_p[0].weekday == 6
+    assert rows_p[0].weeks == (None, 9, 10, 11, None, 13)
+    assert rows_p[1].code == "PE1033" and rows_p[1].weekday == 8
+
+    # parse_mybk_tkb_tables populates tkb_rows + extract_tkb_rows_from_json supplements JSON rows
+    dom_tbl = [
+        [
+            "HỌC KỲ",
+            "MÃ MH",
+            "TÊN MÔN HỌC",
+            "TÍN CHỈ",
+            "TC HỌC PHÍ",
+            "NHÓM - TỔ",
+            "THỨ",
+            "TIẾT",
+            "GIỜ HỌC",
+            "PHÒNG",
+            "CƠ SỞ",
+            "TUẦN HỌC",
+        ],
+        [
+            "20252",
+            "CO2017",
+            "Hệ điều hành",
+            "3",
+            "3",
+            "L01",
+            "2",
+            "2 - 4",
+            "7:00 - 9:50",
+            "H6-201",
+            "BK-CS2",
+            "02|03|04|--|06|",
+        ],
+    ]
+    parsed_dom = parse_mybk_tkb_tables("20252 - Học kỳ 2 Năm học 2025 - 2026(Hiện hành)", [dom_tbl])
+    assert len(parsed_dom["tkb_rows"]) == 1
+    assert parsed_dom["tkb_rows"][0].code == "CO2017"
+    assert parsed_dom["tkb_rows"][0].weeks == (2, 3, 4, None, 6)
+
+    json_rows = extract_tkb_rows_from_json(
+        [
+            {
+                "hocKy": "20252",
+                "maMonHoc": "CO3029",
+                "tenMonHoc": "Khai phá dữ liệu",
+                "soTinChi": 3,
+                "nhomTo": "A01",
+                "thu": "4",
+                "tiet": "7-9",
+                "phong": "H6-302",
+                "coSo": "CS2",
+                "tuanHoc": "02|03|--|05|",
+            }
+        ],
+        "20252",
+    )
+    assert len(json_rows) == 1
+    assert json_rows[0].code == "CO3029" and json_rows[0].start_hm == (12, 0)
+
+    # 5. build_dkmh_window_event -> 3 VALARM triggers, Google Calendar URL, RFC 5545 \r\n .ics
+    dkmh_ev = build_dkmh_window_event(
+        "HK262_D2",
+        "08/12/2026 10:00",
+        "10/12/2026 15:00",
+        plan={"steps": [{"code": "CO3029", "group": "A01", "action_label": "Đăng ký mới"}]},
+        term="HK262",
+    )
+    assert dkmh_ev is not None
+    assert dkmh_ev["summary"] == "Mở ĐKMH HK262_D2 — BK Plan"
+    assert dkmh_ev["alarm_minutes"] == [1440, 60, 15]
+    assert dkmh_ev["google_url"].startswith(
+        "https://calendar.google.com/calendar/render?action=TEMPLATE"
+    )
+    assert "CO3029" in dkmh_ev["description"]
+    ics_bytes = format_ical_calendar([dkmh_ev], calendar_name="Nhắc ĐKMH HK262")
+    ics_text = ics_bytes.decode("utf-8")
+    assert "\r\n" in ics_text
+    assert "BEGIN:VTIMEZONE\r\nTZID:Asia/Ho_Chi_Minh" in ics_text
+    assert "DTSTART;TZID=Asia/Ho_Chi_Minh:20261208T100000" in ics_text
+    assert "DTEND;TZID=Asia/Ho_Chi_Minh:20261210T150000" in ics_text
+    assert "TRIGGER:-P1D" in ics_text
+    assert "TRIGGER:-PT1H" in ics_text
+    assert "TRIGGER:-PT15M" in ics_text
+    assert safe_ics_filename("Nhắc ĐKMH HK262") == "BKPlan_Nhac_DKMH_HK262.ics"
+    assert safe_ics_filename("đợt đăng ký") == "BKPlan_dot_dang_ky.ics"
+
+
+def test_webapp_calendar_preview_export_ics_and_state_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HCMUT_GOOGLE_CLIENT_ID", "test-client-123.apps.googleusercontent.com")
+    tkb_row = TkbCalendarRow(
+        semester="20252",
+        code="CO2017",
+        name="Hệ điều hành",
+        credits=3,
+        group="L01",
+        weekday=2,
+        start_hm=(7, 0),
+        end_hm=(9, 50),
+        periods="2-4",
+        room="H6-201",
+        campus="BK-CS2",
+        weeks=(None, 9, 10, 11, None, 13),
+    )
+    ws = _sample_hk262_workspace().model_copy(
+        update={
+            "active_term": "20252",
+            "dot_dk_name": "HK262_D2",
+            "dot_start": "08/12/2026 10:00",
+            "dot_end": "10/12/2026 15:00",
+            "current_tkb_rows": (tkb_row,),
+        }
+    )
+    ws_file = tmp_path / "ws_cal.json"
+    ws_file.write_text(ws.model_dump_json(), encoding="utf-8")
+
+    srv, _st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, preload_workspace=ws_file)
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as r:
+            m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', r.read().decode("utf-8"))
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        # 1. GET /api/state exposes calendar & Google Client ID fields
+        with urlopen(f"{base}/api/state") as r_st:
+            st_data = json.loads(r_st.read().decode("utf-8"))
+        assert st_data["has_current_tkb"] is True
+        assert st_data["current_tkb_count"] == 1
+        assert st_data["active_term"] == "20252"
+        assert st_data["google_client_id"] == "test-client-123.apps.googleusercontent.com"
+        assert st_data["dkmh_google_url"].startswith(
+            "https://calendar.google.com/calendar/render?action=TEMPLATE"
+        )
+
+        # 2. CSRF (403) and extra="forbid" (400) enforced on calendar endpoints
+        with pytest.raises(HTTPError) as exc_csrf:
+            urlopen(Request(f"{base}/api/calendar/preview", data=b"{}", method="POST"))
+        assert exc_csrf.value.code == 403
+
+        with pytest.raises(HTTPError) as exc_extra:
+            urlopen(
+                Request(
+                    f"{base}/api/calendar/preview",
+                    data=b'{"source":"current_tkb","bogus_field":1}',
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_extra.value.code == 400
+
+        # 3. Preview all 4 sources: current_tkb, plan, paste, dkmh_window
+        paste_sample = (
+            "20232 - Học kỳ 2 Năm học 2023 - 2024\n"
+            "HỌC KỲ\tMÃ MH\tTÊN MÔN HỌC\tTÍN CHỈ\tTC HỌC PHÍ\tNHÓM - TỔ\tTHỨ\tTIẾT\tGIỜ HỌC\tPHÒNG\tCƠ SỞ\tTUẦN HỌC\n"
+            "20232\tCH1003\tHóa đại cương\t3\t3\tL14\t6\t10 - 12\t15:00 - 17:50\tH2-301\tBK-CS2\t--|09|10|--|12|\n"
+        )
+        for payload in (
+            {"source": "current_tkb", "include_dkmh_window": True, "color_mode": "rainbow"},
+            {"source": "plan", "rank": 1, "include_dkmh_window": False, "color_mode": "mono"},
+            {"source": "paste", "raw_paste": paste_sample, "include_dkmh_window": False},
+            {
+                "source": "dkmh_window",
+                "custom_dkmh_start": "08/12/2026 10:00",
+                "custom_dkmh_end": "10/12/2026 15:00",
+            },
+        ):
+            with urlopen(
+                Request(
+                    f"{base}/api/calendar/preview",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            ) as resp:
+                prev = json.loads(resp.read().decode("utf-8"))
+            assert prev["ok"] is True
+            assert prev["event_count"] == len(prev["events"]) >= 1
+            assert prev["start_monday"]
+            ev0 = prev["events"][0]
+            assert set(ev0.keys()) == {
+                "summary",
+                "location",
+                "description",
+                "start_iso",
+                "end_iso",
+                "recurrence",
+                "colorId",
+                "is_dkmh_reminder",
+                "google_url",
+                "gapi_event",
+                "code",
+                "name",
+                "group",
+                "room",
+                "campus",
+                "weekday",
+                "start_period",
+                "end_period",
+                "periods",
+                "weeks_count",
+            }
+            if not ev0["is_dkmh_reminder"]:
+                assert ev0["weekday"] in range(2, 9)
+                assert isinstance(ev0["start_period"], int)
+                assert isinstance(ev0["end_period"], int)
+                assert 1 <= ev0["start_period"] <= ev0["end_period"] <= 16
+                assert ev0["code"]
+                assert ev0["weeks_count"] >= 1
+
+        # 4. POST /api/export/calendar.ics returns RFC 5545 text/calendar with VTIMEZONE, RRULE, EXDATE, VALARM
+        with urlopen(
+            Request(
+                f"{base}/api/export/calendar.ics",
+                data=json.dumps(
+                    {
+                        "source": "current_tkb",
+                        "include_dkmh_window": True,
+                        "reminder_minutes": 15,
+                        "calendar_name": "TKB HK252",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp_ics:
+            ctype = resp_ics.headers.get("Content-Type", "")
+            disp = resp_ics.headers.get("Content-Disposition", "")
+            ics_raw = resp_ics.read().decode("utf-8")
+        assert ctype.startswith("text/calendar")
+        assert 'filename="BKPlan_' in disp and disp.endswith('.ics"')
+        assert "\r\n" in ics_raw
+        assert "BEGIN:VTIMEZONE" in ics_raw
+        assert "RRULE:FREQ=WEEKLY;UNTIL=" in ics_raw
+        assert "EXDATE;TZID=Asia/Ho_Chi_Minh:" in ics_raw
+        assert "BEGIN:VALARM" in ics_raw
+        assert "TRIGGER:-P1D" in ics_raw
+        assert "TRIGGER:-PT1H" in ics_raw
+        assert "TRIGGER:-PT15M" in ics_raw
+    finally:
+        srv.shutdown()
+        th.join()
+        srv.server_close()
+
+
+def test_semester_inference_no_false_hk6_tre_ky_chuan() -> None:
+    """Verify CTĐT edition year `_2024` never triggers false HK 6 / Trễ kỳ chuẩn."""
+    from hcmut_planner.curriculum_catalog import (
+        build_demo_workspace_for_program,
+        infer_intake_year,
+        infer_student_intake_year,
+        infer_target_semester_for_intake,
+    )
+    from hcmut_planner.hcmut_rules import infer_student_semesters
+
+    # (1) infer_student_intake_year vs infer_intake_year + 5-digit MyBK term parsing
+    assert (
+        infer_student_intake_year(
+            student_class="",
+            program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        )
+        is None
+    )
+    assert (
+        infer_student_intake_year(
+            student_class="",
+            program_name="Kỹ thuật Cơ khí (Từ 2024)",
+        )
+        is None
+    )
+    assert (
+        infer_intake_year(
+            program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+            student_class="",
+        )
+        == 2024
+    )
+    assert (
+        infer_student_intake_year(
+            student_class="MT25KH01",
+            program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        )
+        == 2025
+    )
+    assert (
+        infer_intake_year(
+            program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+            student_class="MT25KH01",
+        )
+        == 2025
+    )
+    assert infer_student_intake_year(student_class="", program_name="KHMT K25") == 2025
+    assert infer_target_semester_for_intake("20261", 2025) == 3
+    assert infer_target_semester_for_intake("HK262", 2025) == 4
+    assert infer_target_semester_for_intake("20261", 2024) == 5
+    assert infer_target_semester_for_intake("HK262", 2024) == 6
+
+    # (2) Real HK 3 student (IELTS-exempted ~60 TC projected, active 20261 -> planning HK262)
+    ws_base = _sample_hk262_workspace()
+    courses_extra = list(ws_base.courses)
+    existing_codes = {c.code for c in courses_extra}
+    hk3_additions = [
+        WorkspaceCourse(
+            code="CO2011",
+            name="Mô hình hóa Toán học",
+            credits=3,
+            groups=("A",),
+            mandatory_term=3,
+        ),
+        WorkspaceCourse(
+            code="CO2001",
+            name="Kỹ năng Chuyên nghiệp cho Kỹ sư",
+            credits=3,
+            groups=("A",),
+            mandatory_term=6,
+        ),
+        WorkspaceCourse(
+            code="SP1033",
+            name="Kinh tế chính trị Mác - Lênin",
+            credits=2,
+            groups=("B1",),
+            mandatory_term=4,
+        ),
+    ]
+    for item in hk3_additions:
+        if item.code not in existing_codes:
+            courses_extra.append(item)
+            existing_codes.add(item.code)
+
+    # Mark HK 1-2 courses as earned so overdue_count == 0
+    hk12_passed = tuple(
+        Grade(code=c.code, letter="A", score=8.5, attempted=True)
+        for c in courses_extra
+        if c.mandatory_term in (1, 2)
+    )
+    ws_hk3 = ws_base.model_copy(
+        update={
+            "program_name": "Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+            "student_class": "",
+            "term": "HK262",
+            "active_term": "20261",
+            "target_semester": 4,
+            "earned_credits": 42,
+            "gpa_4": 3.40,
+            "courses": tuple(courses_extra),
+            "grades": hk12_passed,
+            "active": ("CO2003", "CO2007", "CO2011", "CO2001", "MT2013"),
+            "registered_d1": {
+                "CO2017": "A01",
+                "CO2039": "A01",
+                "SP1033": "A01",
+            },
+        }
+    )
+    res_hk3 = solve_interactive(
+        ws_hk3,
+        InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("A",)),
+    )
+    ps_hk3 = res_hk3["student_profile"]["progress_summary"]
+    assert ps_hk3["current_semester"] == 3
+    assert ps_hk3["effective_semester"] == 4
+    assert ps_hk3["active_term"] == "20261"
+    assert ps_hk3["planning_term"] == "HK262"
+    assert ps_hk3["pace_status"] == "Đúng tiến độ"
+    all_presets_hk3 = [
+        res_hk3["student_profile"]["recommended_preset"],
+        *res_hk3["student_profile"]["alternative_presets"],
+    ]
+    bal_presets = [p for p in all_presets_hk3 if p["id"] == "balanced_progress"]
+    assert bal_presets and "đang HK 3, xếp HK 4" in bal_presets[0]["rationale"]
+
+    # (3) Explicit student_class="MT24KH01" on HK262 / 20261 -> current=5, effective=6
+    ws_k24 = ws_hk3.model_copy(update={"student_class": "MT24KH01"})
+    res_k24 = solve_interactive(
+        ws_k24,
+        InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("A",)),
+    )
+    ps_k24 = res_k24["student_profile"]["progress_summary"]
+    assert ps_k24["current_semester"] == 5
+    assert ps_k24["effective_semester"] == 6
+
+    c_sem, p_sem = infer_student_semesters(
+        courses_by_code={c.code: c for c in ws_k24.courses},
+        active_codes=ws_k24.active,
+        registered_d1=ws_k24.registered_d1,
+        earned_credits=42,
+        active_credits=18,
+        term="HK262",
+        active_term="20261",
+        target_semester=None,
+        program_name=ws_k24.program_name,
+        student_class="MT24KH01",
+    )
+    assert (c_sem, p_sem) == (5, 6)
+
+    # (4) program_demo (active=(), target_semester=4, program_name="... (Từ 2024)")
+    ws_demo = build_demo_workspace_for_program("ck__ky_thuat_co_khi__2024", target_semester=4)
+    assert "(Từ 2024)" in ws_demo.program_name
+    assert ws_demo.active == ()
+    res_demo = solve_interactive(
+        ws_demo,
+        InteractiveFilter(min_credits=10, max_credits=18, allowed_prefixes=("L",)),
+    )
+    ps_demo = res_demo["student_profile"]["progress_summary"]
+    assert ps_demo["current_semester"] is None
+    assert ps_demo["effective_semester"] == 4
+
+
+def test_tkb_only_scan_request_and_app_state_preserves_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify tkb_only=True validates and merges TKB rows without wiping sections or grades."""
+    req = webapp.ScanStartRequest(mode="session", tkb_only=True)
+    assert req.mode == "session"
+    assert req.tkb_only is True
+
+    ws_existing = _sample_hk262_workspace()
+    orig_sections = ws_existing.sections
+    orig_grades = ws_existing.grades
+    assert len(orig_sections) > 0
+    assert len(orig_grades) > 0
+
+    st = webapp.AppState(root_dir=tmp_path)
+    st.load_workspace(ws_existing, save_cache=False)
+    st.mybk_storage_state = {
+        "cookies": [
+            {
+                "name": "JSESSIONID",
+                "value": "valid-tkb-session",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "expires": -1,
+            }
+        ],
+        "origins": [],
+    }
+
+    scanned_row = TkbCalendarRow(
+        semester="20261",
+        code="CO2003",
+        name="Cấu trúc dữ liệu và giải thuật",
+        credits=4,
+        group="A01",
+        weekday=3,
+        start_hm=(7, 0),
+        end_hm=(9, 50),
+        periods="2-4",
+        room="B4-301",
+        campus="CS1",
+        weeks=(35, 36, 37, None, 39),
+    )
+    captured: dict[str, object] = {}
+
+    def _fake_scan_mybk_readonly(**kwargs):
+        captured.update(kwargs)
+        existing_ws = kwargs["existing_workspace"]
+        assert existing_ws is not None
+        assert kwargs["tkb_only"] is True
+        return existing_ws.model_copy(
+            update={
+                "current_tkb_rows": (scanned_row,),
+                "active_term": "20261",
+            }
+        )
+
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan_mybk_readonly)
+
+    st.start_scan(mode="session", tkb_only=True)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        with st.lock:
+            if st.scan_status != "running":
+                break
+        time.sleep(0.02)
+
+    with st.lock:
+        assert st.scan_status == "done"
+        assert st.scan_error == ""
+        assert st.workspace is not None
+        assert st.workspace.current_tkb_rows == (scanned_row,)
+        assert st.workspace.active_term == "20261"
+        assert st.workspace.sections == orig_sections
+        assert st.workspace.grades == orig_grades
+    assert captured.get("tkb_only") is True
+    assert captured.get("mode") == "session"
+
+
+def test_dhnb_japanese_group_rules_unit_and_solver_end_to_end():
+    # 1. is_japanese_language_course
+    assert is_japanese_language_course("LA2025", "Tiếng Nhật 3") is True
+    assert is_japanese_language_course("LA2027", "Tiếng Nhật 4") is True
+    assert is_japanese_language_course("LA1045", "Tiếng Nhật 1") is True
+    assert is_japanese_language_course("JP102", "Japanese 2") is True
+    assert is_japanese_language_course("ZZ9999", "Tiếng Nhật 5") is True
+    assert is_japanese_language_course("SP1043", "Văn hóa Nhật Bản") is False
+    assert is_japanese_language_course("LA1003", "Anh văn 1") is False
+    assert is_japanese_language_course("CO2017", "Hệ điều hành") is False
+
+    # 2. resolve_dhnb_japanese_groups + section_matches_dhnb_japanese_rule
+    r_khmt_code = resolve_dhnb_japanese_groups(
+        allowed_prefixes=("A",), program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024"
+    )
+    assert r_khmt_code is not None and r_khmt_code["allowed_groups"] == ("A01", "A02")
+    r_khmt_pid = resolve_dhnb_japanese_groups(
+        allowed_prefixes=("A",), program_id="cse__khoa_hoc_may_tinh__2024"
+    )
+    assert r_khmt_pid is not None and r_khmt_pid["allowed_groups"] == ("A01", "A02")
+    r_khmt_cls = resolve_dhnb_japanese_groups(allowed_prefixes=("A",), student_class="MT24KHM1")
+    assert r_khmt_cls is not None and r_khmt_cls["allowed_groups"] == ("A01", "A02")
+
+    assert section_matches_dhnb_japanese_rule("A01", ("A01", "A02")) is True
+    assert section_matches_dhnb_japanese_rule("A01_A01", ("A01", "A02")) is True
+    assert section_matches_dhnb_japanese_rule("a02", ("A01", "A02")) is True
+    assert section_matches_dhnb_japanese_rule("a2", ("A01", "A02")) is True
+    assert section_matches_dhnb_japanese_rule("A03", ("A01", "A02")) is False
+    assert section_matches_dhnb_japanese_rule("A04_A01", ("A01", "A02")) is False
+    assert section_matches_dhnb_japanese_rule("L01", ("A01", "A02")) is True
+
+    # Other ĐHNB majors -> (A03, A04), including KTMT & Khoa Môi trường (mt__*)
+    for kw in (
+        {"program_id": "cse__ky_thuat_may_tinh__2024"},
+        {"program_name": "Kỹ thuật Máy tính - DH_DHNB_7480106_2024"},
+        {"program_id": "eee__ky_thuat_dien__2024", "program_name": "Kỹ thuật Điện ĐHNB"},
+        {"program_id": "ck__ky_thuat_co_khi__2024", "program_name": "Kỹ thuật Cơ khí ĐHNB"},
+        {"program_id": "mt__ky_thuat_moi_truong__2024", "program_name": "Kỹ thuật Môi trường ĐHNB"},
+    ):
+        r_other = resolve_dhnb_japanese_groups(allowed_prefixes=("A",), **kw)
+        assert r_other is not None and r_other["allowed_groups"] == ("A03", "A04")
+
+    # Non-ĐHNB prefixes -> None
+    assert (
+        resolve_dhnb_japanese_groups(
+            allowed_prefixes=("L",), program_id="cse__khoa_hoc_may_tinh__2024"
+        )
+        is None
+    )
+    assert (
+        resolve_dhnb_japanese_groups(
+            allowed_prefixes=("CC",), program_id="cse__khoa_hoc_may_tinh__2024"
+        )
+        is None
+    )
+
+    def _slot(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="H6-201", campus="CS2")
+
+    # 3. End-to-end solve_interactive: KHMTDHNB schedules only A01/A02 for LA2025, allows CO2017 A03
+    ws_khmt = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        courses=(
+            WorkspaceCourse(code="LA2025", name="Tiếng Nhật 3", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="LA2025", group="A01", registered=15, capacity=40, slots=(_slot(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A03", registered=10, capacity=40, slots=(_slot(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A04", registered=10, capacity=40, slots=(_slot(4, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="CO2017", group="A03", registered=20, capacity=60, slots=(_slot(5, 2, 4),)
+            ),
+        ),
+    )
+    flt_a = InteractiveFilter(min_credits=3, max_credits=9, allowed_prefixes=("A",), max_workload=5)
+    res_khmt = solve_interactive(ws_khmt, flt_a)
+    assert res_khmt["summary"]["dhnb_japanese_rule"]["allowed_groups"] == ["A01", "A02"]
+    la_groups_khmt = {
+        st["to_group"]
+        for cl in res_khmt["clusters"]
+        for st in cl["steps"]
+        if st["code"] == "LA2025"
+    }
+    assert la_groups_khmt == {"A01"}
+    co_groups_khmt = {
+        st["to_group"]
+        for cl in res_khmt["clusters"]
+        for st in cl["steps"]
+        if st["code"] == "CO2017"
+    }
+    assert "A03" in co_groups_khmt
+
+    # KHMTDHNB excludes LA2025 with A01, A02 reason when only A03/A04 exist
+    ws_khmt_only_34 = ws_khmt.model_copy(
+        update={
+            "sections": tuple(
+                s for s in ws_khmt.sections if not (s.code == "LA2025" and s.group == "A01")
+            )
+        }
+    )
+    res_khmt_excl = solve_interactive(ws_khmt_only_34, flt_a)
+    excl_map_khmt = {e["code"]: e["reason"] for e in res_khmt_excl["excluded"]}
+    assert "LA2025" in excl_map_khmt
+    assert "A01, A02" in excl_map_khmt["LA2025"]
+
+    # 4. Other ĐHNB (Điện - Điện tử ĐHNB) schedules only A03/A04 for LA2025, allows EE2003 A01
+    ws_ee = WorkspaceData(
+        term="HK262",
+        program_name="Kỹ thuật Điện - DH_DHNB_2024",
+        program_id="eee__ky_thuat_dien__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        courses=(
+            WorkspaceCourse(code="LA2025", name="Tiếng Nhật 3", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="EE2003", name="Mạch điện 1", credits=3, mandatory_term=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="LA2025", group="A01", registered=15, capacity=40, slots=(_slot(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A02", registered=15, capacity=40, slots=(_slot(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A03", registered=12, capacity=40, slots=(_slot(4, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="EE2003", group="A01", registered=20, capacity=60, slots=(_slot(5, 2, 4),)
+            ),
+        ),
+    )
+    res_ee = solve_interactive(ws_ee, flt_a)
+    assert res_ee["summary"]["dhnb_japanese_rule"]["allowed_groups"] == ["A03", "A04"]
+    la_groups_ee = {
+        st["to_group"] for cl in res_ee["clusters"] for st in cl["steps"] if st["code"] == "LA2025"
+    }
+    assert la_groups_ee == {"A03"}
+    ee_groups = {
+        st["to_group"] for cl in res_ee["clusters"] for st in cl["steps"] if st["code"] == "EE2003"
+    }
+    assert "A01" in ee_groups
+
+    # Other ĐHNB excludes LA2025 with A03, A04 reason when only A01/A02 exist
+    ws_ee_only_12 = ws_ee.model_copy(
+        update={
+            "sections": tuple(
+                s for s in ws_ee.sections if not (s.code == "LA2025" and s.group == "A03")
+            )
+        }
+    )
+    res_ee_excl = solve_interactive(ws_ee_only_12, flt_a)
+    excl_map_ee = {e["code"]: e["reason"] for e in res_ee_excl["excluded"]}
+    assert "LA2025" in excl_map_ee
+    assert "A03, A04" in excl_map_ee["LA2025"]
+
+    # 5. D1 behavior:
+    # 5a. KHMTDHNB with D1 LA2025: A02 never swaps to A03/A04 even when allow_d1_edits=True
+    ws_khmt_d1 = ws_khmt.model_copy(
+        update={
+            "registered_d1": {"LA2025": "A02"},
+            "sections": (
+                WorkspaceSection(
+                    code="LA2025", group="A02", registered=20, capacity=40, slots=(_slot(2, 2, 4),)
+                ),
+                WorkspaceSection(
+                    code="LA2025", group="A03", registered=10, capacity=40, slots=(_slot(3, 2, 4),)
+                ),
+                WorkspaceSection(
+                    code="LA2025", group="A04", registered=10, capacity=40, slots=(_slot(4, 2, 4),)
+                ),
+                WorkspaceSection(
+                    code="CO2017", group="A03", registered=20, capacity=60, slots=(_slot(5, 2, 4),)
+                ),
+            ),
+        }
+    )
+    res_khmt_d1 = solve_interactive(
+        ws_khmt_d1,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=9,
+            allowed_prefixes=("A",),
+            allow_d1_edits=True,
+            max_workload=5,
+        ),
+    )
+    for cl in res_khmt_d1["clusters"]:
+        for st in cl["steps"]:
+            if st["code"] == "LA2025":
+                assert st["to_group"] == "A02"
+
+    # 5b. Other ĐHNB (KTMT ĐHNB) with D1 LA2025: A02 swaps to A03/A04 when allow_d1_edits=True,
+    #     or emits mismatch warning when allow_d1_edits=False
+    ws_ktmt_d1 = WorkspaceData(
+        term="HK262",
+        program_name="Kỹ thuật Máy tính - DH_DHNB_7480106_2024",
+        program_id="cse__ky_thuat_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        registered_d1={"LA2025": "A02"},
+        courses=(
+            WorkspaceCourse(code="LA2025", name="Tiếng Nhật 3", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="LA2025", group="A02", registered=20, capacity=40, slots=(_slot(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A03", registered=12, capacity=40, slots=(_slot(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A04", registered=12, capacity=40, slots=(_slot(4, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=20, capacity=60, slots=(_slot(5, 2, 4),)
+            ),
+        ),
+    )
+    res_ktmt_swap = solve_interactive(
+        ws_ktmt_d1,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=9,
+            allowed_prefixes=("A",),
+            allow_d1_edits=True,
+            max_workload=5,
+        ),
+    )
+    ktmt_la_groups = {
+        st["to_group"]
+        for cl in res_ktmt_swap["clusters"]
+        for st in cl["steps"]
+        if st["code"] == "LA2025"
+    }
+    assert ktmt_la_groups <= {"A03", "A04"} and len(ktmt_la_groups) >= 1
+
+    res_ktmt_keep = solve_interactive(
+        ws_ktmt_d1,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=9,
+            allowed_prefixes=("A",),
+            allow_d1_edits=False,
+            max_workload=5,
+        ),
+    )
+    assert res_ktmt_keep["clusters"]
+    assert any(
+        "lệch quy tắc Tiếng Nhật" in w for w in res_ktmt_keep["clusters"][0]["tight_warnings"]
+    )
+
+    # 6. enforce_dhnb_japanese_groups=False lifts the restriction cleanly
+    res_lifted = solve_interactive(
+        ws_khmt_only_34,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=9,
+            allowed_prefixes=("A",),
+            enforce_dhnb_japanese_groups=False,
+            max_workload=5,
+        ),
+    )
+    assert res_lifted["summary"]["dhnb_japanese_rule"] is None
+    lifted_la_groups = {
+        st["to_group"]
+        for cl in res_lifted["clusters"]
+        for st in cl["steps"]
+        if st["code"] == "LA2025"
+    }
+    assert lifted_la_groups & {"A03", "A04"}

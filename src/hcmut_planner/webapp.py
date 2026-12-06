@@ -22,16 +22,48 @@ from importlib.resources import files
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal, Self
+from urllib.error import URLError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import Error as PlaywrightError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
 
-from .hcmut_rules import summarize_workspace_prefixes
+from .calendar_export import (
+    TkbCalendarRow,
+    build_calendar_export_bundle,
+    build_dkmh_window_event,
+    format_ical_calendar,
+    parse_bkalendar_paste,
+    parse_semester_number,
+    rows_from_selected_plan,
+    safe_ics_filename,
+)
+from .curriculum_catalog import (
+    build_demo_workspace_for_program,
+    check_hcmut_page_updates,
+    empty_overlay,
+    fetch_and_ingest_hcmut_updates,
+    get_program_by_id,
+    list_faculties_and_programs,
+    load_local_overlay,
+    match_program_for_workspace,
+    save_local_overlay,
+)
+from .hcmut_rules import (
+    HCMUT_CLASS_PREFIXES,
+    detect_class_prefix_from_progress,
+    summarize_workspace_prefixes,
+)
 from .models import Snapshot
-from .mybk_scanner import ScanProgress, scan_mybk_readonly
+from .mybk_scanner import (
+    ScanProgress,
+    has_valid_mybk_cookies,
+    ping_mybk_session_readonly,
+    scan_mybk_readonly,
+)
 from .planner_advanced import (
     InteractiveFilter,
     WorkspaceData,
@@ -62,6 +94,7 @@ class ScanStartRequest(_RequestDto):
     headless: StrictBool = True
     target_dot_hint: str = ""
     only_codes: list[str] = Field(default_factory=list, max_length=20)
+    tkb_only: StrictBool = False
 
     @model_validator(mode="after")
     def _validate_credentials(self) -> Self:
@@ -77,18 +110,55 @@ class ScanStartRequest(_RequestDto):
 
 
 class WorkspaceLoadRequest(_RequestDto):
-    source: Literal["cache", "demo", "json"] = "cache"
+    source: Literal["cache", "demo", "json", "program_demo"] = "cache"
     workspace: WorkspaceData | None = None
+    program_id: str = ""
+    target_semester: int = Field(default=4, ge=1, le=8)
 
     @model_validator(mode="after")
     def _validate_workspace_payload(self) -> Self:
         if self.source == "json" and self.workspace is None:
             raise ValueError("Thiếu dữ liệu workspace khi nạp từ nguồn JSON.")
+        if self.source == "program_demo" and not self.program_id:
+            raise ValueError("Thiếu mã chương trình đào tạo (program_id).")
         return self
+
+
+class SolveRequest(InteractiveFilter):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
 class ExportPlanRequest(_RequestDto):
     rank: int = Field(default=1, ge=1, le=500)
+
+
+class CalendarExportRequest(_RequestDto):
+    source: Literal["current_tkb", "plan", "paste", "dkmh_window"] = "current_tkb"
+    rank: int = Field(default=1, ge=1, le=200)
+    raw_paste: str = Field(default="", max_length=120_000)
+    semester: str = Field(default="", max_length=32)
+    include_dkmh_window: StrictBool = True
+    reminder_minutes: int = Field(default=15, ge=0, le=1440)
+    color_mode: Literal["rainbow", "mono"] = "rainbow"
+    calendar_name: str = Field(default="", max_length=120)
+    custom_dkmh_start: str = Field(default="", max_length=40)
+    custom_dkmh_end: str = Field(default="", max_length=40)
+
+
+class EmptyRequest(_RequestDto):
+    pass
+
+
+class CatalogFetchRequest(_RequestDto):
+    keys: list[str] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def _validate_keys(self) -> Self:
+        cleaned = list(dict.fromkeys(k.strip() for k in self.keys if k.strip()))
+        if not cleaned:
+            raise ValueError("Danh sách mã CTĐT cần tải không được để trống.")
+        self.keys = cleaned
+        return self
 
 
 def _format_validation_error(exc: ValidationError) -> str:
@@ -119,6 +189,11 @@ class AppState:
     scan_progress: ScanProgress = field(default_factory=ScanProgress)
     scan_error: str = ""
     mybk_storage_state: dict[str, Any] | None = field(default=None, repr=False)
+    mybk_session_updated_at: float | None = field(default=None, repr=False)
+    last_ping_at: float = field(default=0.0, repr=False)
+    cookie_issued_at: float = field(default_factory=monotonic, repr=False)
+    catalog_overlay: dict[str, Any] = field(default_factory=empty_overlay, repr=False)
+    last_catalog_check_at: float = field(default=0.0, repr=False)
 
     @property
     def is_ephemeral(self) -> bool:
@@ -132,13 +207,66 @@ class AppState:
         return (not self.is_ephemeral) and self.cache_path.exists()
 
     def has_mybk_session(self) -> bool:
-        return bool(self.mybk_storage_state)
+        return has_valid_mybk_cookies(self.mybk_storage_state)
+
+    def mybk_session_age_seconds(self) -> int | None:
+        if not self.has_mybk_session() or self.mybk_session_updated_at is None:
+            return None
+        return max(0, int(monotonic() - self.mybk_session_updated_at))
 
     def load_workspace(self, ws: WorkspaceData, *, save_cache: bool = False) -> dict[str, Any]:
         with self.lock:
+            overlay = self.catalog_overlay
+            # Attach matched program_id / faculty_name / cohort_year lazily via Tier 0/1/2/3
+            matched_fac_id = ""
+            if not ws.program_id or not ws.faculty_name:
+                prog = (
+                    get_program_by_id(ws.program_id, overlay=overlay)
+                    if ws.program_id
+                    else match_program_for_workspace(
+                        ws.program_name,
+                        [c.code for c in ws.courses] + list(ws.registered_d1),
+                        preferred_cohort=ws.cohort_year,
+                        student_class=ws.student_class,
+                        overlay=overlay,
+                    )
+                )
+                if prog is not None:
+                    matched_fac_id = str(prog.get("faculty_id") or "")
+                    ws = ws.model_copy(
+                        update={
+                            "program_id": ws.program_id or str(prog.get("id") or ""),
+                            "faculty_name": ws.faculty_name or str(prog.get("faculty") or ""),
+                            "cohort_year": (
+                                ws.cohort_year
+                                if ws.cohort_year is not None
+                                else (int(prog["cohort_year"]) if prog.get("cohort_year") else None)
+                            ),
+                        }
+                    )
             self.workspace = ws
-            # Align default filter prefix with workspace's detected prefix.
-            default_pref = (ws.detected_prefix,) if ws.detected_prefix else ("A",)
+            # Align default filter prefix with workspace's detected prefix, falling back smartly
+            # via multi-signal detection if detected_prefix is missing or absent from open sections.
+            det_pref = ws.detected_prefix.strip().upper() if ws.detected_prefix else ""
+            avail_prefixes = {
+                p["code"] for p in summarize_workspace_prefixes(s.group for s in ws.sections)
+            }
+            if det_pref in HCMUT_CLASS_PREFIXES and (
+                not avail_prefixes or det_pref in avail_prefixes
+            ):
+                default_pref: tuple[str, ...] = (det_pref,)
+            else:
+                inferred_cls = detect_class_prefix_from_progress(
+                    registered_d1=ws.registered_d1,
+                    course_codes=[c.code for c in ws.courses] + list(ws.registered_d1),
+                    course_names=[c.name for c in ws.courses],
+                    program_name=ws.program_name,
+                    student_class=ws.student_class,
+                    faculty_id=matched_fac_id,
+                    section_groups=[s.group for s in ws.sections],
+                    fallback_prefix=det_pref,
+                )
+                default_pref = tuple(inferred_cls["recommended_prefixes"])
             has_data_courses = any(c.code in {"CO3135", "CO3029"} for c in ws.courses)
             self.last_filter = InteractiveFilter(
                 allowed_prefixes=default_pref,
@@ -152,7 +280,7 @@ class AppState:
             if save_cache and not self.is_ephemeral:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 self.cache_path.write_text(ws.model_dump_json(indent=2), encoding="utf-8")
-            res = solve_interactive(ws, self.last_filter)
+            res = solve_interactive(ws, self.last_filter, catalog_overlay=overlay)
             self.last_result = res
             return res
 
@@ -161,14 +289,71 @@ class AppState:
             self.workspace = None
             self.last_result = None
             self.mybk_storage_state = None
+            self.mybk_session_updated_at = None
+            self.last_ping_at = 0.0
+
+    def logout_mybk(self) -> None:
+        with self.lock:
+            self.mybk_storage_state = None
+            self.mybk_session_updated_at = None
+            self.last_ping_at = 0.0
+
+    def ping_mybk_session(self, *, min_interval_seconds: float = 60.0) -> dict[str, Any]:
+        now = monotonic()
+        with self.lock:
+            if not self.has_mybk_session():
+                self.mybk_storage_state = None
+                self.mybk_session_updated_at = None
+                return {
+                    "ok": True,
+                    "has_mybk_session": False,
+                    "refreshed": False,
+                    "mybk_session_age_seconds": None,
+                }
+            if self.scan_status == "running":
+                return {
+                    "ok": True,
+                    "has_mybk_session": True,
+                    "refreshed": False,
+                    "mybk_session_age_seconds": self.mybk_session_age_seconds(),
+                }
+            if self.last_ping_at > 0.0 and (now - self.last_ping_at) < min_interval_seconds:
+                return {
+                    "ok": True,
+                    "has_mybk_session": True,
+                    "refreshed": False,
+                    "mybk_session_age_seconds": self.mybk_session_age_seconds(),
+                }
+            storage_snapshot = self.mybk_storage_state
+            self.last_ping_at = now
+
+        status, updated_state = ping_mybk_session_readonly(storage_snapshot)
+        finished_at = monotonic()
+        with self.lock:
+            if self.mybk_storage_state is storage_snapshot:
+                if status == "alive" and updated_state is not None:
+                    self.mybk_storage_state = updated_state
+                    self.mybk_session_updated_at = finished_at
+                elif status == "expired":
+                    self.mybk_storage_state = None
+                    self.mybk_session_updated_at = None
+            has_sess = self.has_mybk_session()
+            age = self.mybk_session_age_seconds()
+        return {
+            "ok": True,
+            "has_mybk_session": has_sess,
+            "refreshed": status == "alive" and has_sess,
+            "mybk_session_age_seconds": age,
+        }
 
     def run_solve(self, flt: InteractiveFilter) -> dict[str, Any]:
         with self.lock:
             if self.workspace is None:
                 raise ValueError("Chưa nạp dữ liệu MyBK.")
             ws = self.workspace
+            overlay = self.catalog_overlay
             self.last_filter = flt
-        res = solve_interactive(ws, flt)
+        res = solve_interactive(ws, flt, catalog_overlay=overlay)
         with self.lock:
             self.last_result = res
         return res
@@ -182,6 +367,7 @@ class AppState:
         headless: bool = True,
         target_dot_hint: str = "",
         only_codes: tuple[str, ...] = (),
+        tkb_only: bool = False,
     ) -> None:
         if self.cloud_mode and mode == "interactive":
             raise ValueError(
@@ -192,12 +378,14 @@ class AppState:
             if self.scan_status == "running":
                 raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
             saved_storage_state = self.mybk_storage_state if mode == "session" else None
-            if mode == "session" and not saved_storage_state:
+            if mode == "session" and not has_valid_mybk_cookies(saved_storage_state):
+                self.mybk_storage_state = None
+                self.mybk_session_updated_at = None
                 raise ValueError(
                     "SESSION_EXPIRED: Phiên MyBK đã hết hạn hoặc chưa đăng nhập, vui lòng đăng nhập lại."
                 )
-            existing_ws = self.workspace if only_codes else None
-            existing_flt = self.last_filter if only_codes else None
+            existing_ws = self.workspace if (only_codes or tkb_only) else None
+            existing_flt = self.last_filter if (only_codes or tkb_only) else None
             self.scan_status = "running"
             self.scan_error = ""
             self.scan_progress = ScanProgress(
@@ -245,6 +433,7 @@ class AppState:
                     storage_state=saved_storage_state,
                     session_out=fresh_session_box,
                     progress_cb=_on_prog,
+                    tkb_only=tkb_only,
                 )
                 u = ""
                 p = ""
@@ -253,12 +442,14 @@ class AppState:
                         self.workspace = ws
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
+                            self.mybk_session_updated_at = monotonic()
                         if not self.is_ephemeral:
                             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                             self.cache_path.write_text(
                                 ws.model_dump_json(indent=2), encoding="utf-8"
                             )
-                    res = solve_interactive(ws, existing_flt)
+                        overlay_snap = self.catalog_overlay
+                    res = solve_interactive(ws, existing_flt, catalog_overlay=overlay_snap)
                     with self.lock:
                         self.last_result = res
                         self.scan_status = "done"
@@ -267,6 +458,7 @@ class AppState:
                     with self.lock:
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
+                            self.mybk_session_updated_at = monotonic()
                         self.scan_status = "done"
             except (ValueError, RuntimeError, OSError, PlaywrightError) as exc:
                 u = ""
@@ -274,6 +466,10 @@ class AppState:
                 with self.lock:
                     if "SESSION_EXPIRED" in str(exc):
                         self.mybk_storage_state = None
+                        self.mybk_session_updated_at = None
+                    elif fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
+                        self.mybk_storage_state = fresh_session_box
+                        self.mybk_session_updated_at = monotonic()
                     self.scan_status = "error"
                     self.scan_error = str(exc)
             finally:
@@ -359,6 +555,7 @@ class SessionManager:
             new_sid = secrets.token_urlsafe(24)
             st = self._new_state()
             st.last_seen = now
+            st.cookie_issued_at = now
             self.sessions[new_sid] = st
             return new_sid, st, True
 
@@ -367,6 +564,7 @@ class SessionManager:
         with self._lock:
             st = self._new_state()
             st.last_seen = now
+            st.cookie_issued_at = now
             self.sessions[sid] = st
             return st
 
@@ -374,6 +572,73 @@ class SessionManager:
         with self._lock:
             self._evict_locked(monotonic())
             return len(self.sessions)
+
+
+def _build_calendar_bundle_for_state(
+    cur_state: AppState, req: CalendarExportRequest
+) -> dict[str, Any]:
+    """Resolve schedule source + DKMH window for calendar preview and .ics export."""
+    with cur_state.lock:
+        ws = cur_state.workspace
+        res = cur_state.last_result
+
+    chosen_plan: dict[str, Any] | None = None
+    if isinstance(res, dict) and res.get("clusters"):
+        chosen_plan = next(
+            (c for c in res["clusters"] if c.get("rank") == req.rank),
+            res["clusters"][0],
+        )
+
+    dot_dk_name = ws.dot_dk_name if ws is not None else ""
+    dot_start = req.custom_dkmh_start or (ws.dot_start if ws is not None else "")
+    dot_end = req.custom_dkmh_end or (ws.dot_end if ws is not None else "")
+
+    rows: list[TkbCalendarRow] = []
+    if req.source == "paste":
+        sem_num, rows = parse_bkalendar_paste(req.raw_paste, semester_hint=req.semester)
+    elif req.source == "current_tkb":
+        if ws is None or not ws.current_tkb_rows:
+            raise ValueError(
+                "Chưa có Thời khóa biểu hiện tại từ MyBK. Hãy quét MyBK hoặc dán thủ công từ trang TKB MyBK."
+            )
+        rows = list(ws.current_tkb_rows)
+        sem_hint = req.semester or ws.active_term or (rows[0].semester if rows else "") or ws.term
+        sem_num = parse_semester_number(sem_hint)
+    elif req.source == "plan":
+        if chosen_plan is None:
+            raise ValueError("Chưa có phương án xếp lịch nào để xuất.")
+        term_str = req.semester or (ws.term if ws is not None else "HK262")
+        rows = rows_from_selected_plan(chosen_plan, term=term_str)
+        if not rows:
+            raise ValueError("Phương án hiện tại chưa có lịch học để xuất.")
+        sem_num = parse_semester_number(term_str)
+    else:
+        if not dot_start:
+            raise ValueError(
+                "Chưa có thời gian mở đợt ĐKMH. Hãy nhập ngày giờ bắt đầu (DD/MM/YYYY HH:MM)."
+            )
+        sem_num = parse_semester_number(
+            req.semester or (ws.term if ws is not None else "") or dot_dk_name
+        )
+
+    bundle = build_calendar_export_bundle(
+        rows=rows,
+        semester=sem_num,
+        calendar_name=req.calendar_name,
+        reminder_minutes=req.reminder_minutes,
+        color_mode=req.color_mode,
+        include_dkmh_window=req.include_dkmh_window,
+        dot_dk_name=dot_dk_name,
+        dot_start=dot_start,
+        dot_end=dot_end,
+        plan=chosen_plan,
+        dkmh_only=(req.source == "dkmh_window"),
+    )
+    if req.source == "dkmh_window" and not bundle["dkmh_reminder"]["available"]:
+        raise ValueError(
+            "Định dạng thời gian mở ĐKMH không hợp lệ (hãy dùng dạng DD/MM/YYYY HH:MM)."
+        )
+    return bundle
 
 
 def make_handler(
@@ -400,7 +665,17 @@ def make_handler(
                     sid_in = morsel.value
             sid, cur_state, is_new = sessions.get_or_create(sid_in)
             headers: dict[str, str] = {}
-            if is_new:
+            now = monotonic()
+            should_emit_cookie = is_new
+            if not should_emit_cookie:
+                with cur_state.lock:
+                    if (now - cur_state.cookie_issued_at) >= 300.0:
+                        cur_state.cookie_issued_at = now
+                        should_emit_cookie = True
+            else:
+                with cur_state.lock:
+                    cur_state.cookie_issued_at = now
+            if should_emit_cookie:
                 is_https = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
                 max_age = max(60, int(sessions.ttl_seconds))
                 cookie_val = (
@@ -509,13 +784,52 @@ def make_handler(
                 self._send_bytes(HTTPStatus.OK, html.encode("utf-8"), _MIME[".html"], sess_headers)
                 return
 
+            if path == "/api/catalog/programs":
+                with cur_state.lock:
+                    overlay_snap = cur_state.catalog_overlay
+                catalog_tree = list_faculties_and_programs(overlay=overlay_snap)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "meta": catalog_tree["meta"],
+                        "faculties": catalog_tree["faculties"],
+                    },
+                    sess_headers,
+                )
+                return
+
             if path == "/api/state":
                 with cur_state.lock:
                     ws = cur_state.workspace
+                    res_snap = cur_state.last_result
+                    top_plan = (
+                        res_snap["clusters"][0]
+                        if isinstance(res_snap, dict) and res_snap.get("clusters")
+                        else None
+                    )
+                    dkmh_ev = (
+                        build_dkmh_window_event(
+                            ws.dot_dk_name,
+                            ws.dot_start,
+                            ws.dot_end,
+                            plan=top_plan,
+                            term=ws.term,
+                        )
+                        if ws is not None and ws.dot_start
+                        else None
+                    )
+                    dkmh_google_url = str(dkmh_ev["google_url"]) if dkmh_ev is not None else ""
                     payload = {
                         "has_workspace": ws is not None,
                         "has_cache": cur_state.has_cache(),
                         "has_mybk_session": cur_state.has_mybk_session(),
+                        "mybk_session_age_seconds": cur_state.mybk_session_age_seconds(),
+                        "has_current_tkb": bool(ws is not None and ws.current_tkb_rows),
+                        "current_tkb_count": len(ws.current_tkb_rows) if ws is not None else 0,
+                        "active_term": ws.active_term if ws is not None else "",
+                        "google_client_id": os.environ.get("HCMUT_GOOGLE_CLIENT_ID", "").strip(),
+                        "dkmh_google_url": dkmh_google_url,
                         "public_demo": cur_state.public_demo,
                         "cloud_mode": cur_state.cloud_mode,
                         "allow_interactive_browser": not cur_state.cloud_mode,
@@ -530,6 +844,9 @@ def make_handler(
                                 "dot_status_note": ws.dot_status_note,
                                 "active_term": ws.active_term,
                                 "program_name": ws.program_name,
+                                "program_id": ws.program_id,
+                                "faculty_name": ws.faculty_name,
+                                "cohort_year": ws.cohort_year,
                                 "detected_prefix": ws.detected_prefix,
                                 "available_prefixes": summarize_workspace_prefixes(
                                     s.group for s in ws.sections
@@ -600,6 +917,22 @@ def make_handler(
                         )
                     return
 
+                if path == "/api/session/ping":
+                    EmptyRequest.model_validate(body)
+                    ping_res = cur_state.ping_mybk_session()
+                    self._send_json(HTTPStatus.OK, ping_res, sess_headers)
+                    return
+
+                if path == "/api/session/logout_mybk":
+                    EmptyRequest.model_validate(body)
+                    cur_state.logout_mybk()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "has_mybk_session": False},
+                        sess_headers,
+                    )
+                    return
+
                 if path == "/api/scan/start":
                     if cur_state.public_demo:
                         self._send_json(
@@ -621,14 +954,130 @@ def make_handler(
                         headless=req_scan.headless,
                         target_dot_hint=req_scan.target_dot_hint,
                         only_codes=tuple(req_scan.only_codes),
+                        tkb_only=req_scan.tkb_only,
                     )
                     self._send_json(HTTPStatus.ACCEPTED, {"status": "running"}, sess_headers)
+                    return
+
+                if path == "/api/catalog/check_updates":
+                    EmptyRequest.model_validate(body)
+                    now = monotonic()
+                    with cur_state.lock:
+                        if (
+                            cur_state.last_catalog_check_at > 0.0
+                            and (now - cur_state.last_catalog_check_at) < 15.0
+                        ):
+                            wait_s = max(1, int(15.0 - (now - cur_state.last_catalog_check_at)))
+                            self._send_json(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                {
+                                    "error": (
+                                        f"Vui lòng chờ {wait_s} giây trước khi kiểm tra CTĐT mới lại."
+                                    )
+                                },
+                                sess_headers,
+                            )
+                            return
+                        cur_state.last_catalog_check_at = now
+                        overlay_snap = cur_state.catalog_overlay
+                    diff = check_hcmut_page_updates(min_cohort=2020, overlay=overlay_snap)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "checked_at": diff["checked_at"],
+                            "total_remote_programs": diff["total_remote_programs"],
+                            "up_to_date_count": diff["up_to_date_count"],
+                            "updates": diff["updates"],
+                        },
+                        sess_headers,
+                    )
+                    return
+
+                if path == "/api/catalog/fetch_updates":
+                    if cur_state.public_demo:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {
+                                "error": (
+                                    "Chế độ Demo công khai chỉ cho phép kiểm tra danh sách, "
+                                    "hãy chạy cục bộ để tải thêm CTĐT mới."
+                                )
+                            },
+                            sess_headers,
+                        )
+                        return
+                    req_fetch = CatalogFetchRequest.model_validate(body)
+                    with cur_state.lock:
+                        overlay_snap = cur_state.catalog_overlay
+                    raw_cache_dir = (
+                        None
+                        if cur_state.is_ephemeral
+                        else (cur_state.root_dir / "data" / "hcmut_pdfs_raw")
+                    )
+                    updated_overlay, sync_summary = fetch_and_ingest_hcmut_updates(
+                        req_fetch.keys,
+                        min_cohort=2020,
+                        overlay=overlay_snap,
+                        raw_pdf_cache_dir=raw_cache_dir,
+                        max_items=8,
+                    )
+                    with cur_state.lock:
+                        cur_state.catalog_overlay = updated_overlay
+                    if not cur_state.is_ephemeral:
+                        save_local_overlay(cur_state.root_dir, updated_overlay)
+                    ingested_out = [
+                        {
+                            "program_id": str(item.get("program_id") or item.get("key") or ""),
+                            "faculty": str(item.get("faculty") or ""),
+                            "major": str(item.get("major") or ""),
+                            "cohort": str(item.get("cohort") or ""),
+                            "courses_count": int(item.get("courses_count") or 0),
+                        }
+                        for item in sync_summary.get("ingested", ())
+                    ]
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "ingested": ingested_out,
+                            "skipped": list(sync_summary.get("skipped", ())),
+                            "meta": sync_summary.get("meta", {}),
+                        },
+                        sess_headers,
+                    )
                     return
 
                 if path == "/api/workspace/load":
                     req_load = WorkspaceLoadRequest.model_validate(body)
                     if req_load.source == "demo":
                         ws = _load_demo_workspace()
+                    elif req_load.source == "program_demo":
+                        with cur_state.lock:
+                            overlay_snap = cur_state.catalog_overlay
+                        try:
+                            ws = build_demo_workspace_for_program(
+                                req_load.program_id,
+                                target_semester=req_load.target_semester,
+                                overlay=overlay_snap,
+                            )
+                        except KeyError as exc:
+                            raise ValueError(
+                                f"Không tìm thấy chương trình đào tạo '{req_load.program_id}'."
+                            ) from exc
+                        prog_meta = get_program_by_id(req_load.program_id, overlay=overlay_snap)
+                        if prog_meta is not None:
+                            ws = ws.model_copy(
+                                update={
+                                    "program_id": str(prog_meta.get("id") or req_load.program_id),
+                                    "faculty_name": str(prog_meta.get("faculty") or ""),
+                                    "cohort_year": (
+                                        int(prog_meta["cohort_year"])
+                                        if prog_meta.get("cohort_year")
+                                        else None
+                                    ),
+                                }
+                            )
                     elif req_load.source == "cache":
                         if cur_state.is_ephemeral or not cur_state.cache_path.exists():
                             raise ValueError(
@@ -657,7 +1106,7 @@ def make_handler(
                     return
 
                 if path == "/api/solve":
-                    flt = InteractiveFilter.model_validate(body)
+                    flt = SolveRequest.model_validate(body)
                     result = cur_state.run_solve(flt)
                     self._send_json(
                         HTTPStatus.OK,
@@ -704,6 +1153,65 @@ def make_handler(
                     )
                     return
 
+                if path in {"/api/calendar/preview", "/api/export/calendar.ics"}:
+                    req_cal = CalendarExportRequest.model_validate(body)
+                    bundle = _build_calendar_bundle_for_state(cur_state, req_cal)
+                    if path == "/api/calendar/preview":
+                        clean_events = [
+                            {
+                                "summary": ev["summary"],
+                                "location": ev["location"],
+                                "description": ev["description"],
+                                "start_iso": ev["start_iso"],
+                                "end_iso": ev["end_iso"],
+                                "recurrence": ev["recurrence"],
+                                "colorId": ev["colorId"],
+                                "is_dkmh_reminder": ev["is_dkmh_reminder"],
+                                "google_url": ev["google_url"],
+                                "gapi_event": ev["gapi_event"],
+                                "code": ev.get("code", ""),
+                                "name": ev.get("name", ev["summary"]),
+                                "group": ev.get("group", ""),
+                                "room": ev.get("room", ""),
+                                "campus": ev.get("campus", ""),
+                                "weekday": ev.get("weekday"),
+                                "start_period": ev.get("start_period"),
+                                "end_period": ev.get("end_period"),
+                                "periods": ev.get("periods", ""),
+                                "weeks_count": ev.get("weeks_count", 1),
+                            }
+                            for ev in bundle["events"]
+                        ]
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "calendar_name": bundle["calendar_name"],
+                                "semester": bundle["semester"],
+                                "start_monday": bundle["start_monday"],
+                                "event_count": bundle["event_count"],
+                                "excluded_holiday_weeks": bundle["excluded_holiday_weeks"],
+                                "events": clean_events,
+                                "dkmh_reminder": bundle["dkmh_reminder"],
+                            },
+                            sess_headers,
+                        )
+                        return
+                    ics_bytes = format_ical_calendar(
+                        bundle["events"], calendar_name=bundle["calendar_name"]
+                    )
+                    fname = safe_ics_filename(bundle["calendar_name"] or bundle["semester"])
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        ics_bytes,
+                        "text/calendar; charset=utf-8",
+                        {
+                            **sess_headers,
+                            "Content-Disposition": f'attachment; filename="{fname}"',
+                        },
+                    )
+                    return
+
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."}, sess_headers
                 )
@@ -745,6 +1253,8 @@ def create_server(
         raise ValueError("Chỉ cho phép chạy máy chủ cục bộ trên 127.0.0.1 / localhost để bảo mật.")
     root = (root_dir or Path.cwd()).resolve()
     state = AppState(root_dir=root, public_demo=is_public_demo, cloud_mode=is_cloud_mode)
+    if not state.is_ephemeral:
+        state.catalog_overlay = load_local_overlay(root)
     sessions: SessionManager | None = None
     if is_public_demo:
         state.load_workspace(_load_demo_workspace(), save_cache=False)
@@ -780,6 +1290,22 @@ def create_server(
     return server, state
 
 
+def _probe_existing_local_server(host: str, port: int, timeout: float = 0.5) -> bool:
+    """Return True if an existing local HCMUT Planner server is already healthy on host:port."""
+    if port <= 0 or host not in {"127.0.0.1", "localhost"}:
+        return False
+    url = f"http://{host}:{port}/health"
+    try:
+        req = Request(url, headers={"Accept": "application/json"}, method="GET")
+        with urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", HTTPStatus.OK) != HTTPStatus.OK:
+                return False
+            data = json.loads(resp.read(4096).decode("utf-8", errors="replace"))
+        return isinstance(data, dict) and data.get("status") == "ok" and data.get("mode") == "local"
+    except (URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
 def run_web_server(
     *,
     host: str = "127.0.0.1",
@@ -791,6 +1317,25 @@ def run_web_server(
     cloud_mode: bool = False,
 ) -> None:
     """Start the HCMUT Planner web UI and block until interrupted."""
+    is_public_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
+    is_cloud_mode = (not is_public_demo) and (
+        cloud_mode or os.environ.get("HCMUT_CLOUD_MODE") == "1"
+    )
+    if (
+        not is_public_demo
+        and not is_cloud_mode
+        and port > 0
+        and _probe_existing_local_server(host, port)
+    ):
+        url = f"http://{host}:{port}"
+        print(
+            f"Phát hiện HCMUT DKMH Planner đang chạy sẵn tại {url} — tái sử dụng phiên hiện tại.",
+            flush=True,
+        )
+        if open_browser:
+            webbrowser.open(url)
+        return
+
     server, _state = create_server(
         host=host,
         port=port,

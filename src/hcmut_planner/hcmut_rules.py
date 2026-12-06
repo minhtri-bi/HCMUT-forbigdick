@@ -1,97 +1,190 @@
-"""HCMUT academic standing, TCTL gates, and course workload/focus intelligence.
+"""Universal multi-faculty HCMUT rules and 3-Layer HCMUT Rubric Suite.
 
-Works generically for any HCMUT program scraped from MyBK CTĐT, and automatically
-enriches Computer Science (2024_MT_KHMT) courses with verified specialty blocks
-(F.1-F.5), strict prerequisite/recommended tags, and workload assessments when available.
+Works across all 13 HCMUT faculties, 68 majors, and 2019-2027 cohorts using
+canonical semantic categories, dynamic program tracks, KHGD roadmap timing,
+and prerequisite/corequisite graphs while preserving verified KHMT enrichments.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections import Counter
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
 from unicodedata import combining, normalize
 
-FocusTrack = Literal["data", "ai", "se", "security", "cs", "no_specialty", "all"]
+from .curriculum_catalog import infer_student_intake_year, infer_target_semester_for_intake
+
+FocusTrack = str
+LEGACY_FOCUS_TRACKS: tuple[str, ...] = (
+    "all",
+    "no_specialty",
+    "data",
+    "ai",
+    "se",
+    "security",
+    "cs",
+)
+_DYNAMIC_TRACK_RE = re.compile(r"^track:[A-Za-z0-9._-]{1,32}$")
+
 Tier2Mode = Literal["balanced", "prefer_new", "prefer_retake", "new_only", "retake_only"]
 RetakeThreshold = Literal["C+", "C", "D+", "D"]
-RankMode = Literal["balanced", "max_credits", "keep_d1", "light_load", "gpa_boost", "free_days"]
+RankMode = Literal[
+    "balanced",
+    "on_track",
+    "max_credits",
+    "keep_d1",
+    "light_load",
+    "gpa_boost",
+    "free_days",
+    "exam_safe",
+]
 
+CANONICAL_CATEGORY_LABELS: dict[str, tuple[str, str]] = {
+    "math_science": ("Toán & KHTN", "Toán và Khoa học Tự nhiên"),
+    "political_law": ("Chính trị · XH", "Kinh tế - Chính trị - Xã hội - Luật"),
+    "foreign_lang": ("Ngoại ngữ", "Ngoại ngữ"),
+    "management": ("Quản lý", "Kiến thức quản lý / khởi nghiệp"),
+    "soft_skills_env": ("Kỹ năng · MT", "Kỹ năng chuyên nghiệp & Môi trường"),
+    "intro": ("Nhập môn", "Nhập môn ngành / kỹ thuật"),
+    "pe": ("Thể chất", "Giáo dục thể chất"),
+    "defense": ("GDQP", "Giáo dục quốc phòng"),
+    "major_foundation": ("Cơ sở ngành", "Kiến thức cơ sở ngành"),
+    "major_core": ("Bắt buộc ngành", "Kiến thức bắt buộc ngành"),
+    "major_elective": ("TC chuyên ngành", "Tự chọn ngành / chuyên ngành"),
+    "free_elective": ("Tự chọn TD", "Tự chọn tự do / bổ sung"),
+    "graduation": ("Tốt nghiệp", "Học phần tốt nghiệp & Thực tập"),
+    "grad_condition": ("ĐK tốt nghiệp", "Điều kiện tốt nghiệp / Chứng chỉ"),
+}
+
+_BLOCK_DISPLAY_ORDER: tuple[str, ...] = (
+    "math_science",
+    "political_law",
+    "foreign_lang",
+    "management",
+    "soft_skills_env",
+    "intro",
+    "major_foundation",
+    "major_core",
+    "major_elective",
+    "free_elective",
+    "graduation",
+)
+
+# Rubric 2: 10-Criterion 100-Point Plan Ranking Rubric across 8 student goals.
+# Every mode's weights sum to EXACTLY 100.
 PLAN_RANKING_WEIGHTS: dict[RankMode, dict[str, int]] = {
     "balanced": {
-        "credits_progress": 18,
-        "curriculum_unlock": 12,
-        "d1_stability": 18,
-        "workload_balance": 16,
-        "academic_fit": 12,
+        "credits_progress": 15,
+        "roadmap_timing": 8,
+        "curriculum_unlock": 10,
+        "block_quota_fit": 6,
+        "d1_stability": 14,
+        "workload_balance": 14,
+        "academic_fit": 11,
         "seat_safety": 8,
-        "schedule_quality": 8,
-        "weekly_rhythm": 8,
+        "schedule_quality": 7,
+        "weekly_rhythm": 7,
+    },
+    "on_track": {
+        "credits_progress": 16,
+        "roadmap_timing": 18,
+        "curriculum_unlock": 16,
+        "block_quota_fit": 10,
+        "d1_stability": 10,
+        "workload_balance": 10,
+        "academic_fit": 6,
+        "seat_safety": 5,
+        "schedule_quality": 5,
+        "weekly_rhythm": 4,
     },
     "max_credits": {
-        "credits_progress": 28,
-        "curriculum_unlock": 16,
-        "d1_stability": 14,
-        "workload_balance": 12,
-        "academic_fit": 10,
-        "seat_safety": 8,
-        "schedule_quality": 6,
-        "weekly_rhythm": 6,
+        "credits_progress": 24,
+        "roadmap_timing": 10,
+        "curriculum_unlock": 14,
+        "block_quota_fit": 8,
+        "d1_stability": 12,
+        "workload_balance": 10,
+        "academic_fit": 8,
+        "seat_safety": 6,
+        "schedule_quality": 4,
+        "weekly_rhythm": 4,
     },
     "keep_d1": {
-        "credits_progress": 14,
-        "curriculum_unlock": 8,
-        "d1_stability": 30,
-        "workload_balance": 12,
+        "credits_progress": 12,
+        "roadmap_timing": 5,
+        "curriculum_unlock": 6,
+        "block_quota_fit": 4,
+        "d1_stability": 28,
+        "workload_balance": 10,
         "academic_fit": 6,
-        "seat_safety": 18,
+        "seat_safety": 17,
         "schedule_quality": 6,
         "weekly_rhythm": 6,
     },
     "light_load": {
-        "credits_progress": 10,
-        "curriculum_unlock": 5,
-        "d1_stability": 14,
-        "workload_balance": 26,
-        "academic_fit": 5,
+        "credits_progress": 8,
+        "roadmap_timing": 4,
+        "curriculum_unlock": 4,
+        "block_quota_fit": 4,
+        "d1_stability": 12,
+        "workload_balance": 24,
+        "academic_fit": 6,
         "seat_safety": 8,
         "schedule_quality": 14,
-        "weekly_rhythm": 18,
+        "weekly_rhythm": 16,
     },
     "gpa_boost": {
-        "credits_progress": 12,
+        "credits_progress": 10,
+        "roadmap_timing": 4,
         "curriculum_unlock": 4,
-        "d1_stability": 14,
-        "workload_balance": 20,
+        "block_quota_fit": 4,
+        "d1_stability": 12,
+        "workload_balance": 18,
         "academic_fit": 28,
         "seat_safety": 8,
         "schedule_quality": 6,
-        "weekly_rhythm": 8,
+        "weekly_rhythm": 6,
     },
     "free_days": {
-        "credits_progress": 10,
-        "curriculum_unlock": 5,
-        "d1_stability": 14,
-        "workload_balance": 14,
-        "academic_fit": 5,
+        "credits_progress": 8,
+        "roadmap_timing": 4,
+        "curriculum_unlock": 4,
+        "block_quota_fit": 4,
+        "d1_stability": 12,
+        "workload_balance": 12,
+        "academic_fit": 6,
         "seat_safety": 8,
-        "schedule_quality": 16,
+        "schedule_quality": 14,
         "weekly_rhythm": 28,
+    },
+    "exam_safe": {
+        "credits_progress": 10,
+        "roadmap_timing": 6,
+        "curriculum_unlock": 6,
+        "block_quota_fit": 4,
+        "d1_stability": 10,
+        "workload_balance": 28,
+        "academic_fit": 6,
+        "seat_safety": 6,
+        "schedule_quality": 10,
+        "weekly_rhythm": 14,
     },
 }
 
 PLAN_RANKING_LABELS: dict[RankMode, str] = {
-    "balanced": "Hợp lý nhất (8 tiêu chí · 100đ)",
+    "balanced": "Hợp lý nhất (10 tiêu chí · 100đ)",
+    "on_track": "Đúng tiến độ ra trường (KHGD & Tiên quyết)",
     "max_credits": "Đua tiến độ (Đủ TC & Mở khóa)",
     "keep_d1": "An toàn ĐKMH (Giữ Đ1 & Thoáng chỗ)",
     "light_load": "Nhẹ nhàng & Lịch gọn",
     "gpa_boost": "Kéo GPA tối đa (Cải thiện hiệu quả)",
     "free_days": "Gom ngày học (Dư ngày trống BTL)",
+    "exam_safe": "Chống ngợp Đồ án / Lab (Tránh chồng môn nặng)",
 }
 
 _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
@@ -101,9 +194,19 @@ _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
         "Đạt sát trần tín chỉ mục tiêu và ưu tiên bao gồm các môn Tầng 1 bắt buộc / học lại chưa qua.",
     ),
     (
+        "roadmap_timing",
+        "Đúng tiến độ KHGD (môn trễ / đúng kỳ)",
+        "Ưu tiên dứt điểm các học phần bắt buộc bị trễ hoặc đến hạn trong Kế hoạch giảng dạy (KHGD), tránh bỏ sót môn nền để học tự chọn kỳ quá xa.",
+    ),
+    (
         "curriculum_unlock",
-        "Mở khóa lộ trình & gắn kết CN",
-        "Ưu tiên môn mở khóa tiên quyết/khuyến nghị cho các kỳ sau và giữ các môn chuyên ngành F đồng nhất, tránh phân tán Liên chuyên ngành.",
+        "Mở khóa tiên quyết (TQ/HT/KN) & gắn kết CN",
+        "Ưu tiên học phần mở khóa chuỗi Tiên quyết (TQ) / Học trước (HT) / Khuyến nghị (KN) cho các kỳ sau và giữ các môn định hướng chuyên ngành đồng nhất.",
+    ),
+    (
+        "block_quota_fit",
+        "Định mức khối kiến thức CTĐT",
+        "Ưu tiên lấp đủ các khối kiến thức CTĐT còn thiếu tín chỉ và hạn chế đăng ký dư tín chỉ ở các khối tự chọn đã hoàn thành định mức.",
     ),
     (
         "d1_stability",
@@ -113,17 +216,17 @@ _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
     (
         "workload_balance",
         "Sức chịu tải cả kỳ (Đ1 + Đ2)",
-        "Cân đối độ nặng trung bình toàn học kỳ (tính cả Đợt 1 + Đợt 2), tránh chồng ≥ 3 môn nặng BTL/Lab cùng kỳ và tránh hổng nền KN.",
+        "Cân đối độ nặng trung bình toàn học kỳ (tính cả Đợt 1 + Đợt 2), tránh chồng ≥ 3 môn nặng Lab/Xưởng/Đồ án/BTL cùng kỳ và tránh hổng nền TQ/HT/KN.",
     ),
     (
         "academic_fit",
         "Độ khớp mục tiêu & đòn bẩy GPA",
-        "Khớp định hướng chuyên ngành, chế độ Tầng 2 (môn mới / cải thiện) và ưu tiên môn cải thiện có đòn bẩy kéo GPA cao.",
+        "Khớp định hướng chuyên ngành của CTĐT, chế độ Tầng 2 (môn mới / cải thiện) và ưu tiên môn cải thiện có đòn bẩy kéo GPA cao.",
     ),
     (
         "seat_safety",
         "An toàn sĩ số lớp",
-        "Ưu tiên nhóm lớp còn nhiều chỗ trống, tránh các lớp sát chỗ (≤ 10 suất) hoặc đã đầy.",
+        "Ưu tiên nhóm lớp còn nhiều suất trống (kết hợp tỷ lệ trống và số suất thực còn lại), tránh lớp đầy hoặc còn ít suất cạnh tranh cao.",
     ),
     (
         "schedule_quality",
@@ -132,52 +235,143 @@ _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "weekly_rhythm",
-        "Nhịp tuần & ngày trống làm BTL",
-        "Gom lịch gọn để dư ngày trống T2–T6 làm BTL/tự học, hạn chế học Thứ 7, tránh ngày quá tải (> 7 tiết/ngày) và né ca Tiết 1 / tối muộn.",
+        "Nhịp tuần & ngày trống làm BTL / Đồ án",
+        "Gom lịch gọn để dư ngày trống T2–T6 làm Đồ án/BTL/tự học, hạn chế học Thứ 7, tránh ngày quá tải (> 7 tiết/ngày) và né ca Tiết 1 / tối muộn.",
     ),
 )
 
 
-def build_plan_ranking_rubric(rank_mode: RankMode = "balanced") -> list[dict[str, Any]]:
-    """Return the 8-criterion 100-point plan ranking rubric with active weights for rank_mode."""
-    weights = PLAN_RANKING_WEIGHTS.get(rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
-    return [
-        {
-            "key": key,
-            "label": label,
-            "max_score": weights[key],
-            "detail": detail,
-        }
-        for key, label, detail in _PLAN_RANKING_CRITERIA
-    ]
+def validate_focus_track(value: str) -> str:
+    """Validate legacy KHMT focus tracks or dynamic `track:<block_id>` identifiers."""
+    cleaned = value.strip()
+    if cleaned in LEGACY_FOCUS_TRACKS or _DYNAMIC_TRACK_RE.fullmatch(cleaned):
+        return cleaned
+    raise ValueError(
+        f"Định hướng chuyên ngành '{cleaned}' không hợp lệ (nhận các mã chuẩn hoặc dạng 'track:<mã_nhóm>')."
+    )
 
 
-# Transparent 5-criterion HCMUT Workload Rubric (0-10 raw points -> 1..5 level).
+def effective_plan_ranking_weights(
+    rank_mode: RankMode = "balanced",
+    *,
+    has_d1: bool = True,
+) -> dict[str, int]:
+    """Return active 10-criterion weights summing to EXACTLY 100.
+
+    When `has_d1=False`, `d1_stability` becomes 0 and its weight is proportionally
+    redistributed across the remaining 9 criteria using largest-remainder rounding.
+    """
+    base = PLAN_RANKING_WEIGHTS.get(rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
+    if has_d1:
+        return dict(base)
+
+    d1_w = base["d1_stability"]
+    others = [k for k in base if k != "d1_stability"]
+    other_sum = sum(base[k] for k in others)
+    if other_sum <= 0:
+        return dict(base)
+
+    floors: dict[str, int] = {}
+    remainders: list[tuple[float, int, int, str]] = []
+    for idx, key in enumerate(others):
+        exact = base[key] + d1_w * (base[key] / other_sum)
+        fl = int(exact)
+        floors[key] = fl
+        remainders.append((exact - fl, base[key], -idx, key))
+
+    deficit = 100 - sum(floors.values())
+    remainders.sort(reverse=True)
+    for _, _, _, key in remainders[: max(0, deficit)]:
+        floors[key] += 1
+
+    out: dict[str, int] = {}
+    for key in base:
+        out[key] = 0 if key == "d1_stability" else floors[key]
+    return out
+
+
+def build_plan_ranking_rubric(
+    rank_mode: RankMode = "balanced",
+    *,
+    has_d1: bool = True,
+    has_tracks: bool = True,
+) -> list[dict[str, Any]]:
+    """Return the 10-criterion 100-point plan ranking rubric with active weights & context notes."""
+    weights = effective_plan_ranking_weights(rank_mode, has_d1=has_d1)
+    items: list[dict[str, Any]] = []
+    for key, label, detail in _PLAN_RANKING_CRITERIA:
+        active = True
+        eff_label = label
+        eff_detail = detail
+        if key == "d1_stability" and not has_d1:
+            active = False
+            eff_detail = (
+                "Chưa có môn đăng ký Đợt 1 — trọng số Đ1 được tự phân bổ đều theo tỷ lệ "
+                "sang 9 tiêu chí còn lại để tổng thang điểm vẫn đúng 100đ."
+            )
+        elif key == "curriculum_unlock" and not has_tracks:
+            eff_label = "Mở khóa tiên quyết (TQ / HT / KN)"
+            eff_detail = (
+                "Ưu tiên học phần mở khóa chuỗi Tiên quyết (TQ), Học trước (HT) và "
+                "Khuyến nghị (KN) cho các học kỳ tiếp theo."
+            )
+        items.append(
+            {
+                "key": key,
+                "label": eff_label,
+                "max_score": weights[key],
+                "active": active,
+                "detail": eff_detail,
+            }
+        )
+    return items
+
+
+# Rubric 1: Universal 6-Criterion HCMUT Course Workload Rubric (0-10 raw points -> 1..5 level).
 WORKLOAD_RUBRIC: tuple[dict[str, str], ...] = (
     {
-        "criterion": "1. Quy mô tín chỉ & giờ học",
+        "criterion": "1. Quy mô tín chỉ & mật độ tiết/tuần",
         "range": "0 đến +2 điểm",
         "detail": "≤ 2 TC (+0đ); 3 TC (+1đ); ≥ 4 TC hoặc học ≥ 5 tiết/tuần (+2đ).",
     },
     {
-        "criterion": "2. Cấp độ & độ sâu học phần",
+        "criterion": "2. Bậc học phần & Khối kiến thức",
         "range": "0 đến +3 điểm",
-        "detail": "Quản lý/Chính trị/Ngoại ngữ (+0đ); Toán/KHTN đại cương (+1đ); Cơ sở ngành năm 2 hoặc Chuyên ngành năm 3 (+2đ); Chuyên ngành nâng cao năm 4 (+3đ).",
+        "detail": (
+            "Thể chất/GDQP/Chính trị/Ngoại ngữ/Quản lý đại cương/Nhập môn (+0đ); "
+            "Toán & KHTN (+1đ); Cơ sở ngành (2xxx) hoặc Chuyên ngành năm 3 (3xxx) (+2đ); "
+            "Học phần nâng cao năm 4 (4xxx) / Tốt nghiệp (+3đ)."
+        ),
     },
     {
-        "criterion": "3. Thực hành / BTL / Lab",
+        "criterion": "3. Cường độ Thực hành / Lab / Xưởng / Đồ án / BTL",
         "range": "0 đến +3 điểm",
-        "detail": "Chủ yếu lý thuyết (+0đ); Có BTL/bài tập vừa (+1đ); Tách nhóm Lab/TN riêng hoặc tốn giờ BTL (+2đ); Nặng Lab/BTL/Code/Toán chuyên sâu (+3đ); môn lõi cực nặng như Compiler (+4đ).",
+        "detail": (
+            "Lý thuyết đại cương (+0đ); Môn 3xxx/4xxx có BTL/bài tập (+1đ); "
+            "Tách nhóm Lab/TN riêng hoặc Thí nghiệm/Thực tập/Xưởng/Đồ án môn học/Thiết kế (+2đ); "
+            "Đồ án Tốt nghiệp / Luận văn / Đồ án Chuyên ngành hoặc BTL nặng (+3đ; ngoại lệ đặc thù như CO3005 +4đ)."
+        ),
     },
     {
-        "criterion": "4. Độ hổng nền tảng (KN)",
+        "criterion": "4. Độ hổng nền tảng (TQ / HT / KN)",
         "range": "0 đến +2 điểm",
-        "detail": "Đủ toàn bộ tiên quyết & khuyến nghị (+0đ); Môn KN đang học song hành kỳ này (+1đ); Chưa học môn KN nền tảng của chuyên ngành (+2đ).",
+        "detail": (
+            "Đủ toàn bộ Tiên quyết/Học trước/Khuyến nghị (+0đ); "
+            "Học song hành môn KN/HT cùng kỳ (+1đ); "
+            "Chưa học môn nền KN/HT của học phần 3xxx/4xxx/chuyên ngành (+2đ)."
+        ),
     },
     {
-        "criterion": "5. Độ quen thuộc (Học cải thiện)",
+        "criterion": "5. Độ sâu tiên quyết & hệ số mở khóa",
+        "range": "0 đến +1 điểm",
+        "detail": (
+            "Có ≥ 2 học phần Tiên quyết/Học trước (TQ/HT) hoặc là môn chốt mở khóa ≥ 2 học phần kỳ sau (+1đ)."
+        ),
+    },
+    {
+        "criterion": "6. Độ quen thuộc (Học cải thiện)",
         "range": "-2 đến 0 điểm",
-        "detail": "Môn mới hoàn toàn (+0đ); Học cải thiện — đã nắm cấu trúc đề/BTL (-2đ, tối thiểu mức 1/5).",
+        "detail": "Môn mới hoàn toàn (+0đ); Học cải thiện — đã nắm cấu trúc đề/BTL/TN (-2đ, tối thiểu mức 1/5).",
     },
 )
 
@@ -186,31 +380,31 @@ WORKLOAD_SCALE: tuple[dict[str, str], ...] = (
         "level": "1/5",
         "score": "0 – 1đ",
         "label": "Rất nhẹ",
-        "example": "Quản lý B.2.3, Lý luận Chính trị",
+        "example": "Chính trị (SP1033), Quản lý đại cương (IM1023), Ngoại ngữ",
     },
     {
         "level": "2/5",
         "score": "2 – 3đ",
         "label": "Nhẹ",
-        "example": "Học cải thiện, chuyên ngành nhập môn nhẹ",
+        "example": "Học cải thiện (MT1005), Toán/KHTN đại cương, Nhập môn ngành",
     },
     {
         "level": "3/5",
         "score": "4 – 5đ",
         "label": "Vừa sức",
-        "example": "Chuyên ngành 3 TC đã vững nền tảng",
+        "example": "Cơ sở/Chuyên ngành 3 TC (QLCN IM3xxx, KHMT CO3029, Xây dựng CI2xxx)",
     },
     {
         "level": "4/5",
         "score": "6 – 7đ",
         "label": "Khá nặng",
-        "example": "Môn 4 TC nặng BTL/Lab, AI/ML/Hệ thống",
+        "example": "Môn 4 TC có Lab/Xưởng/Đồ án môn học (Cơ khí ME, Điện EE, Hóa CH, KHMT)",
     },
     {
         "level": "5/5",
         "score": "≥ 8đ",
         "label": "Rất nặng",
-        "example": "Môn lõi cực nặng BTL hoặc thiếu KN nền",
+        "example": "Đồ án Tốt nghiệp/Chuyên ngành, Compiler (CO3005), môn 4xxx thiếu nền KN",
     },
 )
 
@@ -253,14 +447,14 @@ YEAR_THRESHOLDS = (
     ("SV_N1", 0),
 )
 
-# Specific HCMUT graduation/internship minimum accumulated credits.
+# Specific HCMUT graduation/internship minimum accumulated credits (verified KHMT defaults).
 COURSE_TCTL_GATES: dict[str, tuple[int, str]] = {
     "CO3335": (83, "Thực tập ngoài trường yêu cầu ≥ 83 TC tích lũy"),
     "CO4029": (89, "Đồ án Chuyên ngành yêu cầu ≥ 89 TC tích lũy"),
     "CO4337": (105, "Đồ án Tốt nghiệp yêu cầu ≥ 105 TC tích lũy"),
 }
 
-# Political theory standard HCMUT progression (Ministry of Education / CTĐT 2024).
+# Political theory standard HCMUT progression (Ministry of Education / CTĐT).
 POLITICAL_CHAIN: dict[str, str] = {
     "SP1033": "SP1031",
     "SP1035": "SP1033",
@@ -276,8 +470,8 @@ SPECIALTY_LABELS: dict[str, str] = {
     "F.5": "Trí tuệ nhân tạo (F.5)",
 }
 
-# Curated workload (1=Rất nhẹ .. 5=Rất nặng/hổng nền) and domain tags for 2024 KHMT.
-# Used as enrichment; unknown courses fall back cleanly to code-level heuristics.
+# Curated workload and domain tags for verified 2024 KHMT courses.
+# Unknown courses across all 13 faculties use the universal 6-criterion rubric cleanly.
 _CURATED_COURSE_META: dict[str, tuple[int, tuple[str, ...], str]] = {
     # Data & AI core
     "CO3135": (
@@ -356,7 +550,7 @@ _CURATED_COURSE_META: dict[str, tuple[int, tuple[str, ...], str]] = {
     "MT1005": (
         2,
         ("retake",),
-        "Giải tích 2 (4TC) — học cải thiện nhẹ đầu hơn môn mới, kéo GPA mạnh & ôn toán nền ML/Data",
+        "Giải tích 2 (4TC) — học cải thiện nhẹ đầu hơn môn mới, kéo GPA mạnh & ôn toán nền",
     ),
     "PH1003": (3, ("retake",), "Vật lý 1 (4TC) — học cải thiện kéo GPA"),
 }
@@ -434,14 +628,68 @@ def reconcile_earned_credits(
     return (header_earned, None)
 
 
-def check_tctl_gate(code: str, standing: AcademicStanding) -> str | None:
+def check_tctl_gate(
+    code: str,
+    standing: AcademicStanding,
+    *,
+    program_tctl_gates: dict[str, int] | None = None,
+    canonical_category: str = "",
+    name: str = "",
+) -> str | None:
     """Return a Vietnamese blocking reason if projected TCTL is insufficient for this course."""
-    upper = code.upper()
+    upper = code.strip().upper()
+
+    if program_tctl_gates and upper in program_tctl_gates:
+        req = int(program_tctl_gates[upper])
+        if standing.projected_tctl < req:
+            return (
+                f"Học phần {upper} yêu cầu ≥ {req} TC tích lũy theo CTĐT "
+                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+            )
+        return None
+
     if upper in COURSE_TCTL_GATES:
         req, msg = COURSE_TCTL_GATES[upper]
         if standing.projected_tctl < req:
             return f"{msg} (dự kiến hiện có {standing.projected_tctl} TC)"
         return None
+
+    nf = fold_vi(name)
+    if any(
+        k in nf
+        for k in (
+            "do an tot nghiep",
+            "luan van tot nghiep",
+            "khoa luan tot nghiep",
+            "capstone",
+        )
+    ):
+        if standing.projected_tctl < 100:
+            return (
+                f"Đồ án / Luận văn Tốt nghiệp ({upper}) yêu cầu ≥ 100 TC tích lũy "
+                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+            )
+        return None
+    if "do an chuyen nganh" in nf:
+        if standing.projected_tctl < 85:
+            return (
+                f"Đồ án Chuyên ngành ({upper}) yêu cầu ≥ 85 TC tích lũy "
+                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+            )
+        return None
+    if any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
+        if standing.projected_tctl < 80:
+            return (
+                f"Thực tập ngoài trường ({upper}) yêu cầu ≥ 80 TC tích lũy "
+                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+            )
+        return None
+    if canonical_category == "graduation" and standing.projected_tctl < 85:
+        return (
+            f"Học phần tốt nghiệp ({upper}) yêu cầu ≥ 85 TC tích lũy "
+            f"(dự kiến hiện có {standing.projected_tctl} TC)"
+        )
+
     if re.fullmatch(r"[A-Z]{2}4\d{3}", upper) and not standing.unlocks_4xxx:
         return (
             f"Môn năm 4 ({upper}) yêu cầu bậc SV_N4 (≥ 85 TC tích lũy; "
@@ -465,11 +713,27 @@ def is_project_course(code: str, name: str, credits: int, groups: tuple[str, ...
     return code.upper() in {"CO3009", "CO3099", "CO3101", "CO3103", "CO3105", "CO3107", "CO3109"}
 
 
-def is_management_b23(code: str, groups: tuple[str, ...]) -> bool:
-    """Detect HCMUT B.2.3 General Management elective (max 1 course / 3 TC needed)."""
+def is_management_b23(
+    code: str,
+    groups: tuple[str, ...] = (),
+    *,
+    canonical_category: str = "",
+    primary_prefixes: Iterable[str] = (),
+) -> bool:
+    """Detect HCMUT B.2.3 General Management elective (max 1 course / 3 TC needed).
+
+    Protects Khoa Quản lý Công nghiệp (`"IM"` in `primary_prefixes`) so `IM2xxx`/`IM3xxx`/`IM4xxx`
+    major courses are NEVER misclassified as general management B.2.3.
+    """
+    upper = code.strip().upper()
+    prefs = {p.strip().upper() for p in primary_prefixes if p and p.strip()}
+    if "IM" in prefs and re.fullmatch(r"IM[234]\d{3}", upper):
+        return False
+    if canonical_category:
+        return canonical_category == "management"
     if "B.2.3" in groups:
         return True
-    return code.upper() in {"IM1013", "IM1023", "IM1025", "IM1027", "IM1031", "ME1019"}
+    return upper in {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
 
 
 # Standard HCMUT Physical Education (Giáo dục Thể chất — Block J) part codes.
@@ -535,16 +799,27 @@ def pe_part(code: str, name: str, groups: tuple[str, ...]) -> int | None:
     return None
 
 
-def is_retake_eligible_course(code: str, name: str, credits: int, groups: tuple[str, ...]) -> bool:
-    """Return False for 0-credit or non-GPA courses (PE, Quốc phòng, K) that never warrant retake."""
+def is_retake_eligible_course(
+    code: str,
+    name: str,
+    credits: int,
+    groups: tuple[str, ...] = (),
+    *,
+    canonical_category: str = "",
+) -> bool:
+    """Return False for 0-credit or non-GPA courses (PE, Quốc phòng, K, SA/SK) across all faculties."""
     if credits <= 0:
         return False
-    upper = code.upper()
+    if canonical_category in {"pe", "defense", "grad_condition"}:
+        return False
+    upper = code.strip().upper()
+    if upper.startswith(("SK", "SA", "PE", "MI", "ENG_")):
+        return False
     if pe_part(upper, name, groups) is not None:
         return False
-    if upper.startswith(("MI", "SA")):
-        return False
-    return not any(g in {"I", "J", "K"} or g.startswith("J.") for g in groups)
+    return not (
+        not canonical_category and any(g in {"I", "J", "K"} or g.startswith("J.") for g in groups)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,6 +840,8 @@ class CourseAssessment:
     focus_tags: tuple[str, ...]
     is_failed_retake: bool = False
     unlocks_codes: tuple[str, ...] = ()
+    unlocks_tq_codes: tuple[str, ...] = ()
+    canonical_category: str = ""
 
 
 _WORKLOAD_LABELS = {
@@ -618,6 +895,60 @@ def _score_to_workload_level(raw_score: int) -> int:
     return 5
 
 
+def _infer_fallback_category(
+    code: str,
+    name: str,
+    groups: tuple[str, ...],
+    primary_prefixes: Iterable[str],
+) -> str:
+    """Infer a canonical category when program enrichment did not attach one."""
+    upper = code.strip().upper()
+    nf = fold_vi(name)
+    prefs = {p.strip().upper() for p in primary_prefixes if p and p.strip()}
+    if upper.startswith("PE") or pe_part(upper, name, groups) is not None:
+        return "pe"
+    if upper.startswith("MI") or ("I" in groups and not prefs):
+        return "defense"
+    if upper.startswith(("SA", "ENG_")) or ("K" in groups and not prefs):
+        return "grad_condition"
+    if upper.startswith("SK"):
+        return "soft_skills_env"
+    if any(
+        k in nf
+        for k in (
+            "do an tot nghiep",
+            "luan van tot nghiep",
+            "khoa luan tot nghiep",
+            "do an chuyen nganh",
+            "thuc tap ngoai truong",
+            "thuc tap tot nghiep",
+            "capstone",
+        )
+    ):
+        return "graduation"
+    if upper.startswith("LA"):
+        return "foreign_lang"
+    if upper in _POLITICAL_CODES or "B.1" in groups:
+        return "political_law"
+    if is_management_b23(upper, groups, primary_prefixes=prefs):
+        return "management"
+    if any(k in nf for k in ("con nguoi va moi truong", "ky nang chuyen nghiep", "ky nang mem")):
+        return "soft_skills_env"
+    if any(k in nf for k in ("nhap mon ve ky thuat", "nhap mon dien toan", "nhap mon nganh")):
+        return "intro"
+    if upper.startswith("MT") or (
+        upper.startswith(("PH", "CH")) and upper[:2] not in prefs and upper[2:3] == "1"
+    ):
+        return "math_science"
+    if any(g.startswith("F.") for g in groups):
+        return "major_elective"
+    if re.fullmatch(r"[A-Z]{2}[34]\d{3}", upper):
+        return "major_core"
+    if re.fullmatch(r"[A-Z]{2}2\d{3}", upper):
+        return "major_foundation"
+    return "major_foundation"
+
+
 def assess_course(
     code: str,
     name: str,
@@ -634,10 +965,25 @@ def assess_course(
     is_failed_retake: bool = False,
     weekly_periods: int = 0,
     unlocks_codes: tuple[str, ...] = (),
+    unlocks_tq_codes: tuple[str, ...] = (),
+    prereq_tq_ht_count: int = 0,
+    canonical_category: str = "",
+    primary_prefixes: Iterable[str] = (),
+    track_ids: Iterable[str] = (),
+    is_mandatory_flag: bool | None = None,
 ) -> CourseAssessment:
-    """Assess course tier (1=Mandatory, 2=Elective/Retake), transparent rubric workload, and tags."""
-    upper = code.upper()
-    spec_groups = tuple(sorted(g for g in groups if g.startswith("F.")))
+    """Assess course tier (1=Mandatory, 2=Elective/Retake), 6-criterion universal workload, and tags."""
+    upper = code.strip().upper()
+    prefs = tuple(sorted({p.strip().upper() for p in primary_prefixes if p and p.strip()}))
+    eff_cat = canonical_category or _infer_fallback_category(upper, name, groups, prefs)
+    # Protect QLCN IM2xxx-4xxx major courses even if caller didn't pass canonical_category
+    is_im_major = "IM" in prefs and bool(re.fullmatch(r"IM[234]\d{3}", upper))
+    if is_im_major and eff_cat == "management":
+        eff_cat = "major_core" if re.fullmatch(r"IM[34]\d{3}", upper) else "major_foundation"
+
+    track_set = {t.strip() for t in track_ids if t and t.strip()}
+    f_groups = {g for g in groups if g.startswith("F.")}
+    spec_groups = tuple(sorted(track_set | f_groups))
     project = is_project_course(upper, name, credits, groups)
 
     # Detect political theory jump-ahead vs concurrent study.
@@ -647,17 +993,45 @@ def assess_course(
         if prev not in earned_codes and prev not in active_or_d1_codes:
             pol_skip = True
 
-    unmet_kn_spec = bool(unmet_kn_codes) and (bool(spec_groups) or upper.startswith(("CO3", "CO4")))
+    is_upper_or_major = (
+        bool(spec_groups)
+        or bool(re.fullmatch(r"[A-Z]{2}[34]\d{3}", upper))
+        or eff_cat in {"major_core", "major_elective", "graduation"}
+    )
+    unmet_kn_spec = bool(unmet_kn_codes) and is_upper_or_major
     concurrent_kn = bool(unmet_kn_codes) and all(c in active_or_d1_codes for c in unmet_kn_codes)
 
     # 1. Unified 2-Tier Classification (Tier 1 = Mandatory / Failed; Tier 2 = Elective & GPA Retake)
     effective_retake = (
         is_retake
         and not is_failed_retake
-        and is_retake_eligible_course(upper, name, credits, groups)
+        and is_retake_eligible_course(upper, name, credits, groups, canonical_category=eff_cat)
     )
-    is_mandatory_group = any(g in {"A", "B.1", "C", "D", "I"} for g in groups) and not spec_groups
-    is_due_mandatory = mandatory_term is not None and mandatory_term <= target_semester
+    if is_mandatory_flag is not None:
+        is_mandatory_group = is_mandatory_flag and not spec_groups
+    elif canonical_category:
+        is_mandatory_group = (
+            eff_cat
+            in {
+                "math_science",
+                "political_law",
+                "foreign_lang",
+                "intro",
+                "major_foundation",
+                "major_core",
+                "graduation",
+            }
+            and not spec_groups
+        )
+    else:
+        is_mandatory_group = (
+            any(g in {"A", "B.1", "C", "D", "I"} for g in groups) and not spec_groups
+        )
+    is_due_mandatory = (
+        mandatory_term is not None
+        and mandatory_term <= target_semester
+        and eff_cat not in {"major_elective", "free_elective", "management"}
+    )
     if is_failed_retake:
         tier: Literal[1, 2] = 1
         tier_label = "Tầng 1 · Học lại (chưa qua)"
@@ -671,11 +1045,20 @@ def assess_course(
         tier = 2
         tier_label = "Tầng 2 · Tự chọn"
 
-    # 2. Transparent 5-Criterion Workload Rubric (0..10 raw points -> 1..5 level)
+    # 2. Universal 6-Criterion Workload Rubric (0..10 raw points -> 1..5 level)
     factors: list[str] = []
     raw_score = 0
+    nf = fold_vi(name)
+    is_light_gened_cat = eff_cat in {
+        "political_law",
+        "foreign_lang",
+        "management",
+        "soft_skills_env",
+        "intro",
+    }
+    is_noncredit_cat = eff_cat in {"pe", "defense", "grad_condition"}
 
-    # Criterion 1: Credit volume & weekly contact hours (0..2)
+    # Criterion 1: Credit volume & weekly contact hours (0..+2)
     if credits >= 4:
         raw_score += 2
         factors.append(f"{credits} TC (+2đ)")
@@ -688,58 +1071,108 @@ def assess_course(
     else:
         factors.append(f"{credits} TC (+0đ)")
 
-    # Criterion 2: Academic level / depth (0..3)
-    if upper.startswith(("PE", "MI")):
-        factors.append("Giáo dục thể chất / Quốc phòng (+0đ)")
-    elif (
-        upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups) or "B.1" in groups
-    ):
-        factors.append("Đại cương xã hội / quản lý (+0đ)")
-    elif upper.startswith(("MT", "PH", "CH")):
+    # Criterion 2: Academic level & canonical knowledge block (0..+3)
+    if is_noncredit_cat:
+        factors.append("Thể chất / GDQP / Điều kiện tốt nghiệp (+0đ)")
+    elif is_light_gened_cat and not is_im_major:
+        factors.append("Đại cương xã hội / ngoại ngữ / quản lý / nhập môn (+0đ)")
+    elif eff_cat == "math_science":
         raw_score += 1
-        factors.append("Toán / KHTN đại cương (+1đ)")
-    elif re.fullmatch(r"[A-Z]{2}4\d{3}", upper):
+        factors.append("Toán & KHTN đại cương (+1đ)")
+    elif eff_cat == "graduation" or re.fullmatch(r"[A-Z]{2}4\d{3}", upper):
         raw_score += 3
-        factors.append("Chuyên ngành nâng cao năm 4 (+3đ)")
-    elif re.fullmatch(r"[A-Z]{2}3\d{3}", upper):
+        factors.append(
+            "Học phần tốt nghiệp / năm 4 (+3đ)"
+            if eff_cat == "graduation"
+            else "Học phần nâng cao năm 4 (+3đ)"
+        )
+    elif re.fullmatch(r"[A-Z]{2}3\d{3}", upper) or eff_cat in {"major_core", "major_elective"}:
         raw_score += 2
-        factors.append("Chuyên ngành năm 3 (+2đ)")
-    elif re.fullmatch(r"[A-Z]{2}2\d{3}", upper):
+        factors.append("Chuyên ngành / Bắt buộc ngành năm 3 (+2đ)")
+    elif eff_cat == "major_foundation" or re.fullmatch(r"[A-Z]{2}2\d{3}", upper):
         raw_score += 2
         factors.append("Cơ sở ngành năm 2 (+2đ)")
     else:
         raw_score += 1
         factors.append("Học phần cơ sở (+1đ)")
 
-    # Criterion 3: Practical / BTL / Lab load (0..3)
-    if upper in _CURATED_LAB_POINTS:
+    # Criterion 3: Practical / Lab / Workshop / Project / BTL intensity (0..+3, curated +4)
+    is_grad_proj = eff_cat == "graduation" or any(
+        k in nf
+        for k in (
+            "do an tot nghiep",
+            "luan van tot nghiep",
+            "khoa luan tot nghiep",
+            "do an chuyen nganh",
+            "capstone",
+        )
+    )
+    is_lab_or_proj_name = any(
+        k in nf
+        for k in (
+            "thi nghiem",
+            "thuc tap",
+            "thuc hanh",
+            "xuong",
+            "do an mon hoc",
+            "do an thiet ke",
+            "thiet ke",
+            "do an ",
+        )
+    )
+    if upper in _CURATED_LAB_POINTS and not is_im_major:
         lab_pts, lab_note = _CURATED_LAB_POINTS[upper]
         raw_score += lab_pts
         factors.append(lab_note)
-    elif upper.startswith(("PE", "MI")):
+    elif is_noncredit_cat:
         factors.append("Thực hành thể chất / điều kiện tốt nghiệp (+0đ)")
-    elif upper.startswith(("SP", "IM", "LA")) or is_management_b23(upper, groups):
+    elif is_light_gened_cat and not is_im_major:
         factors.append("Chủ yếu lý thuyết (+0đ)")
-    elif has_lab_subgroup:
+    elif is_grad_proj:
+        raw_score += 3
+        factors.append("Đồ án Tốt nghiệp / Luận văn / Đồ án Chuyên ngành (+3đ)")
+    elif has_lab_subgroup or is_lab_or_proj_name:
         raw_score += 2
-        factors.append("Có nhóm thực hành / Lab riêng (+2đ)")
-    elif re.fullmatch(r"[A-Z]{2}[34]\d{3}", upper):
+        factors.append(
+            "Có nhóm Lab / Thực hành riêng (+2đ)"
+            if has_lab_subgroup
+            else "Có Thí nghiệm / Thực tập / Xưởng / Đồ án (+2đ)"
+        )
+    elif re.fullmatch(r"[A-Z]{2}[34]\d{3}", upper) or eff_cat in {"major_core", "major_elective"}:
         raw_score += 1
         factors.append("Có BTL / bài tập chuyên ngành (+1đ)")
     else:
-        raw_score += 1
-        factors.append("Bài tập định kỳ vừa (+1đ)")
+        factors.append("Lý thuyết / bài tập cơ bản (+0đ)")
 
-    # Criterion 4: Foundation / KN gap (0..2)
+    # Criterion 4: Foundation gap (TQ / HT / KN) (0..+2)
     if unmet_kn_spec and not effective_retake:
         if concurrent_kn:
             raw_score += 1
-            factors.append(f"KN {', '.join(unmet_kn_codes)} học song hành (+1đ)")
+            factors.append(f"Học song hành KN/HT {', '.join(unmet_kn_codes)} (+1đ)")
         else:
             raw_score += 2
-            factors.append(f"Thiếu KN nền {', '.join(unmet_kn_codes)} (+2đ)")
+            factors.append(f"Thiếu nền KN/HT {', '.join(unmet_kn_codes)} (+2đ)")
 
-    # Criterion 5: Familiarity adjustment for retakes (-2..0)
+    # Criterion 5: Prerequisite depth & downstream unlock centrality (0..+1)
+    clean_unlocks = tuple(sorted({c.strip().upper() for c in unlocks_codes if c.strip()}))
+    clean_unlocks_tq = tuple(sorted({c.strip().upper() for c in unlocks_tq_codes if c.strip()}))
+    if (
+        credits > 0
+        and not is_noncredit_cat
+        and not (is_light_gened_cat and not is_im_major)
+        and (prereq_tq_ht_count >= 2 or len(clean_unlocks) >= 2)
+    ):
+        raw_score += 1
+        if prereq_tq_ht_count >= 2 and len(clean_unlocks) >= 2:
+            factors.append(
+                f"Chuỗi {prereq_tq_ht_count} TQ/HT & mở khóa {len(clean_unlocks)} môn (+1đ)"
+            )
+        elif prereq_tq_ht_count >= 2:
+            factors.append(f"Chuỗi tiên quyết sâu ({prereq_tq_ht_count} TQ/HT) (+1đ)")
+        else:
+            factors.append(f"Môn chốt mở khóa {len(clean_unlocks)} học phần (+1đ)")
+
+    # Criterion 6: Familiarity adjustment for retakes (-2..0)
     if effective_retake:
         raw_score -= 2
         factors.append("Học cải thiện — đã quen môn (-2đ)")
@@ -748,7 +1181,7 @@ def assess_course(
     base_w = _score_to_workload_level(clamped_score)
 
     # Focus tags & plain-Vietnamese summary reason
-    if upper in _CURATED_COURSE_META:
+    if upper in _CURATED_COURSE_META and not is_im_major:
         _legacy_w, tags, reason = _CURATED_COURSE_META[upper]
         if is_failed_retake:
             reason = "Chưa qua môn — cần đăng ký học lại để đủ điều kiện tốt nghiệp"
@@ -759,15 +1192,14 @@ def assess_course(
         elif unmet_kn_spec:
             reason = f"Chưa học môn khuyến nghị ({', '.join(unmet_kn_codes)}) — rủi ro hổng nền"
     else:
-        folded = fold_vi(name)
         tags_list: list[str] = []
-        if any(k in folded for k in ("du lieu", "data", "khai pha", "thong ke", "co so du lieu")):
+        if any(k in nf for k in ("du lieu", "data", "khai pha", "thong ke", "co so du lieu")):
             tags_list.append("data")
-        if any(k in folded for k in ("tri tue nhan tao", "hoc may", "hoc sau", "thi giac", "nlp")):
+        if any(k in nf for k in ("tri tue nhan tao", "hoc may", "hoc sau", "thi giac", "nlp")):
             tags_list.append("ai")
-        if any(k in folded for k in ("phan mem", "kien truc", "kiem thu", "web")):
+        if any(k in nf for k in ("phan mem", "kien truc", "kiem thu", "web")):
             tags_list.append("se")
-        if any(k in folded for k in ("bao mat", "an ninh", "mat ma", "mang")):
+        if any(k in nf for k in ("bao mat", "an ninh", "mat ma", "mang")):
             tags_list.append("security")
         if spec_groups:
             if "F.1" in spec_groups and "data" not in tags_list:
@@ -786,15 +1218,19 @@ def assess_course(
         elif effective_retake:
             tags_list.append("retake")
             reason = f"Học cải thiện ({credits}TC) — đã quen cấu trúc môn, tăng GPA"
-        elif upper.startswith(("SP", "IM")) or is_management_b23(upper, groups):
+        elif is_light_gened_cat and not is_im_major:
             tags_list.append("light")
             reason = "Môn đại cương / quản lý — tải nhẹ, dễ cân bằng lịch"
         elif unmet_kn_spec:
             reason = f"Thiếu môn khuyến nghị ({', '.join(unmet_kn_codes)}) — rủi ro hổng nền"
+        elif eff_cat == "graduation":
+            reason = "Học phần tốt nghiệp / Thực tập cuối khóa"
         elif re.fullmatch(r"[A-Z]{2}4\d{3}", upper):
             reason = "Môn chuyên ngành nâng cao năm 4"
         elif re.fullmatch(r"[A-Z]{2}3\d{3}", upper):
             reason = "Môn chuyên ngành năm 3"
+        elif eff_cat == "major_foundation":
+            reason = "Môn cơ sở ngành"
         else:
             reason = "Môn cơ sở / đại cương"
         tags = tuple(dict.fromkeys(tags_list))
@@ -815,16 +1251,85 @@ def assess_course(
         specialty_groups=spec_groups,
         focus_tags=tags,
         is_failed_retake=is_failed_retake,
-        unlocks_codes=tuple(sorted({c.strip().upper() for c in unlocks_codes if c.strip()})),
+        unlocks_codes=clean_unlocks,
+        unlocks_tq_codes=clean_unlocks_tq,
+        canonical_category=eff_cat,
     )
 
 
+def _sanitize_track_slug(track_id: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", track_id.strip()).strip("_")
+    return cleaned[:32]
+
+
+def build_program_focus_tracks(
+    program: dict[str, Any] | None = None,
+    *,
+    courses_by_code: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Build dynamic focus-track options `[{id, label}]` for ANY HCMUT major."""
+    is_khmt = False
+    if program is not None:
+        pid = str(program.get("id") or program.get("program_id") or "")
+        tracks = program.get("tracks") or []
+        track_ids = {str(t.get("id") or "") for t in tracks if isinstance(t, dict)}
+        if (program.get("faculty_id") == "cse" and "khoa_hoc_may_tinh" in pid) or {
+            "F.1",
+            "F.2",
+            "F.5",
+        }.issubset(track_ids):
+            is_khmt = True
+    elif courses_by_code and any(c in courses_by_code for c in ("CO3029", "CO3135")):
+        is_khmt = True
+
+    if is_khmt:
+        return [
+            {"id": "all", "label": "Tất cả định hướng"},
+            {"id": "data", "label": "Dữ liệu & AI (F.1 / Data)"},
+            {"id": "ai", "label": "Trí tuệ nhân tạo (F.5 / AI)"},
+            {"id": "se", "label": "Công nghệ Phần mềm (F.2 / SE)"},
+            {"id": "security", "label": "An ninh hệ thống & mạng (F.4)"},
+            {"id": "cs", "label": "KHMT tổng hợp (F.3)"},
+            {"id": "no_specialty", "label": "Chưa khóa chuyên ngành (ẩn nhóm F)"},
+        ]
+
+    options: list[dict[str, str]] = [{"id": "all", "label": "Tất cả định hướng"}]
+    seen_ids: set[str] = {"all"}
+    if program is not None:
+        for t in program.get("tracks") or []:
+            if not isinstance(t, dict):
+                continue
+            raw_tid = str(t.get("id") or "").strip()
+            slug = _sanitize_track_slug(raw_tid)
+            if not slug:
+                continue
+            opt_id = f"track:{slug}"
+            if opt_id in seen_ids:
+                continue
+            seen_ids.add(opt_id)
+            raw_lbl = str(t.get("label") or raw_tid).strip()
+            label = raw_lbl if raw_tid in raw_lbl else f"{raw_lbl} ({raw_tid})"
+            options.append({"id": opt_id, "label": label})
+
+    if len(options) > 1:
+        options.append(
+            {"id": "no_specialty", "label": "Chưa khóa chuyên ngành (ẩn tự chọn định hướng)"}
+        )
+    return options
+
+
 def focus_relevance(assessment: CourseAssessment, focus: FocusTrack) -> int:
-    """Return 0..3 relevance score of a course for the chosen focus track."""
+    """Return 0..3 relevance score of a course for either legacy or dynamic `track:<id>` focus."""
     if focus == "all":
         return 1
     if focus == "no_specialty":
         return 2 if not assessment.specialty_groups else 0
+    if focus.startswith("track:"):
+        target_slug = focus.removeprefix("track:")
+        norm_groups = {_sanitize_track_slug(g) for g in assessment.specialty_groups}
+        if target_slug in norm_groups or target_slug in assessment.specialty_groups:
+            return 1 if assessment.is_unmet_kn_specialty else 3
+        return 0
     if focus == "data":
         if assessment.code in {"CO3135", "CO3029"}:
             return 3
@@ -870,9 +1375,128 @@ _JAPANESE_CODES = frozenset(
         "LA4009",
     }
 )
-_POLITICAL_CODES = frozenset({"SP1007", "SP1031", "SP1033", "SP1035", "SP1037", "SP1039"})
+_POLITICAL_CODES = frozenset({"SP1007", "SP1031", "SP1033", "SP1035", "SP1037", "SP1039", "SP1073"})
 _MAJOR_MANDATORY_CODES = frozenset({"CO2017", "CO3001", "CO3005", "CO3093"})
 _MAJOR_FOUNDATION_CODES = frozenset({"CO1023", "CO1027", "CO2003", "CO2007", "CO2013", "CO2039"})
+
+JAPANESE_LANGUAGE_CODES: frozenset[str] = _JAPANESE_CODES | frozenset(
+    {"LA1053", "LA1055", "LA1057"}
+)
+
+
+def is_japanese_language_course(code: str, name: str = "", raw_catalog: str = "") -> bool:
+    """Return True iff the course is a Japanese language course (never SP1043 Văn hóa Nhật)."""
+    code_u = (code or "").strip().upper()
+    if code_u in JAPANESE_LANGUAGE_CODES:
+        return True
+    if code_u and re.fullmatch(r"JP\d+[A-Z0-9]*", code_u):
+        return True
+    if "tieng nhat" in fold_vi(name or ""):
+        return True
+    return "tieng nhat" in fold_vi(raw_catalog or "")
+
+
+def is_khmt_major(
+    *,
+    program_name: str = "",
+    program_id: str = "",
+    major_name: str = "",
+    student_class: str = "",
+    primary_prefixes: Iterable[str] = (),
+) -> bool:
+    """Return True iff the student's major is Khoa học Máy tính (KHMT), never KTMT or Môi trường."""
+    pid_low = (program_id or "").strip().lower()
+    major_f = fold_vi(major_name or "")
+    prog_f = fold_vi(program_name or "")
+    prog_u = (program_name or "").strip().upper()
+    cls_u = (student_class or "").strip().upper()
+    prog_tokens = set(re.findall(r"[a-z0-9]+", prog_f))
+
+    if (
+        pid_low.startswith("cse__ky_thuat_may_tinh")
+        or "ky thuat may tinh" in f"{major_f} {prog_f}"
+        or "7480106" in prog_u
+        or "ktmt" in prog_tokens
+    ):
+        return False
+
+    if (
+        pid_low.startswith("cse__khoa_hoc_may_tinh")
+        or "khoa hoc may tinh" in major_f
+        or "khoa hoc may tinh" in prog_f
+        or "7480101" in prog_u
+        or "khmtdhnb" in prog_f.replace(" ", "")
+        or "khmt" in prog_tokens
+        or bool(re.search(r"KHM", cls_u))
+    ):
+        return True
+
+    if not pid_low and not major_f and not prog_f:
+        return "CO" in {p.strip().upper() for p in primary_prefixes if p and p.strip()}
+    return False
+
+
+def normalize_section_base_group(group: str) -> str:
+    """Normalize section group token (e.g. ``A01_A01`` -> ``A01``, ``a2`` -> ``A02``)."""
+    raw = (group or "").strip().upper()
+    if not raw:
+        return ""
+    token = re.split(r"[\s_/]+", raw, maxsplit=1)[0]
+    m = re.fullmatch(r"A0?(\d+)", token)
+    if m:
+        return f"A{int(m.group(1)):02d}"
+    return token
+
+
+def resolve_dhnb_japanese_groups(
+    *,
+    allowed_prefixes: Iterable[str],
+    detected_prefix: str = "",
+    program_name: str = "",
+    program_id: str = "",
+    major_name: str = "",
+    student_class: str = "",
+    primary_prefixes: Iterable[str] = (),
+) -> dict[str, Any] | None:
+    """Resolve HCMUT ĐHNB Japanese course group policy (KHMT: A01-A02; other majors: A03-A04)."""
+    prefixes_u = {p.strip().upper() for p in allowed_prefixes if p and p.strip()}
+    detected_is_dhnb = (
+        (detected_prefix or "").strip().upper() == "A"
+        or any(k in fold_vi(program_name or "") for k in ("dhnb", "dinh huong nhat", "nhat ban"))
+        or bool(re.search(r"NB\d*$", (student_class or "").strip().upper()))
+    )
+    if not ("A" in prefixes_u or (not prefixes_u and detected_is_dhnb)):
+        return None
+
+    if is_khmt_major(
+        program_name=program_name,
+        program_id=program_id,
+        major_name=major_name,
+        student_class=student_class,
+        primary_prefixes=primary_prefixes,
+    ):
+        return {
+            "active": True,
+            "is_khmt": True,
+            "allowed_groups": ("A01", "A02"),
+            "cohort_label": "KHMT ĐHNB",
+            "reason": "KHMT ĐHNB chỉ đăng ký Tiếng Nhật nhóm A01, A02",
+        }
+    return {
+        "active": True,
+        "is_khmt": False,
+        "allowed_groups": ("A03", "A04"),
+        "cohort_label": "ĐHNB ngoài KHMT",
+        "reason": "Các ngành ĐHNB khác chỉ đăng ký Tiếng Nhật nhóm A03, A04",
+    }
+
+
+def section_matches_dhnb_japanese_rule(group: str, allowed_groups: Iterable[str]) -> bool:
+    """Return True if a section group conforms to the ĐHNB Japanese group allowlist."""
+    base = normalize_section_base_group(group)
+    if not base.startswith("A"):
+        return True
+    return base in {normalize_section_base_group(g) for g in allowed_groups}
 
 
 def course_catalog_label(
@@ -880,13 +1504,39 @@ def course_catalog_label(
     name: str,
     groups: tuple[str, ...] = (),
     raw_catalog: str = "",
+    *,
+    canonical_category: str = "",
+    track_labels: dict[str, str] | None = None,
 ) -> tuple[str, str]:
-    """Return (short_badge, full_catalog_name) from MyBK CTĐT header or HCMUT rules."""
+    """Return (short_badge, full_catalog_name) prioritizing program tracks & canonical categories."""
     code_u = code.strip().upper()
     name_f = fold_vi(name)
-    f_groups = sorted(g for g in groups if g in SPECIALTY_LABELS)
     raw = " ".join(raw_catalog.split()).strip()
+    eff_cat = canonical_category.strip()
 
+    # Demo workspaces store canonical keys directly in `raw_catalog`; normalize cleanly.
+    if raw in CANONICAL_CATEGORY_LABELS:
+        if not eff_cat:
+            eff_cat = raw
+        raw = ""
+
+    # 1. Program track labels (works for any faculty's tracks, including KHMT F.1..F.5)
+    if track_labels:
+        matched_tracks = sorted(g for g in groups if g in track_labels)
+        if matched_tracks:
+            if len(matched_tracks) == 1:
+                tid = matched_tracks[0]
+                return (f"CN {tid}", track_labels[tid])
+            if len(matched_tracks) == 2:
+                return (
+                    f"CN {'/'.join(matched_tracks)}",
+                    f"Chuyên ngành {' / '.join(matched_tracks)}",
+                )
+            return ("Chuyên ngành", f"Tự chọn chuyên ngành ({'/'.join(matched_tracks)})")
+
+    f_groups = sorted(g for g in groups if g in SPECIALTY_LABELS)
+
+    # 2. Live scraped MyBK CTĐT section header (human Vietnamese label)
     if raw:
         rf = fold_vi(raw)
         if "hoc phan tot nghiep" in rf or "tot nghiep" in rf:
@@ -930,7 +1580,26 @@ def course_catalog_label(
         short = raw if len(raw) <= 16 else raw[:15].rstrip() + "…"
         return (short, raw)
 
-    # Smart fallback for cached JSON / demo / programs without CTĐT section headers
+    # 3. Canonical category from universal catalog
+    if eff_cat in CANONICAL_CATEGORY_LABELS:
+        if eff_cat == "foreign_lang" and ("tieng nhat" in name_f or code_u in _JAPANESE_CODES):
+            return ("Tiếng Nhật", "Tiếng Nhật")
+        if eff_cat == "math_science":
+            if code_u.startswith("MT"):
+                return ("Toán", "Toán")
+            if code_u.startswith(("PH", "CH")):
+                return ("KHTN", "Khoa học Tự nhiên")
+        if eff_cat == "major_elective" and f_groups:
+            if len(f_groups) == 1:
+                return (f"CN {f_groups[0]}", SPECIALTY_LABELS[f_groups[0]])
+            if len(f_groups) == 2:
+                return (f"CN {'/'.join(f_groups)}", f"Chuyên ngành {' / '.join(f_groups)}")
+            return ("Chuyên ngành", f"Tự chọn chuyên ngành ({'/'.join(f_groups)})")
+        if eff_cat == "major_elective" and is_project_course(code_u, name, 1, groups):
+            return ("Đồ án", "Tự chọn ngành / Đồ án")
+        return CANONICAL_CATEGORY_LABELS[eff_cat]
+
+    # 4. Smart legacy fallback for cached JSON / demo / programs without CTĐT section headers
     if "tieng nhat" in name_f or code_u in _JAPANESE_CODES:
         return ("Tiếng Nhật", "Tiếng Nhật")
     if code_u == "SP1043" or "van hoa nhat" in name_f:
@@ -976,6 +1645,911 @@ def course_catalog_label(
     if re.fullmatch(r"[A-Z]{2}[34]\d{3}", code_u):
         return ("Chuyên ngành", "Chuyên ngành")
     return ("Tự chọn", "Khối kiến thức khác")
+
+
+# ---------------------------------------------------------------------------
+# Rubric 3: Curriculum Progress & Graduation Gates Health Evaluator
+# ---------------------------------------------------------------------------
+
+
+def compute_canonical_block_quotas(
+    program: dict[str, Any] | None,
+    courses_by_code: dict[str, Any],
+    *,
+    primary_prefixes: Iterable[str] = (),
+) -> dict[str, int]:
+    """Compute non-double-counted required credits per canonical category for a program."""
+    required: dict[str, int] = defaultdict(int)
+    if program and isinstance(program.get("block_quotas"), dict):
+        quotas: dict[str, dict[str, Any]] = program["block_quotas"]
+        tracks = program.get("tracks") or []
+        track_ids = {str(t.get("id") or "") for t in tracks if isinstance(t, dict)}
+        non_track_ids = [bid for bid in quotas if bid not in track_ids]
+
+        # Skip parent container blocks whose dot-children are also listed (except track parents).
+        parent_of_tracks: set[str] = set()
+        for tid in track_ids:
+            if "." in tid:
+                parent_of_tracks.add(tid.split(".", 1)[0])
+
+        for bid in non_track_ids:
+            if any(other != bid and other.startswith(f"{bid}.") for other in non_track_ids):
+                continue
+            info = quotas[bid]
+            cr = int(info.get("credits") or 0)
+            if cr <= 0:
+                continue
+            cat = str(info.get("cat") or "major_foundation")
+            if bid in parent_of_tracks and cat == "major_core":
+                cat = "major_elective"
+            if cat in {"pe", "defense", "grad_condition"}:
+                continue
+            required[cat] += cr
+
+        # If tracks exist without a parent quota block, count max track requirement once.
+        unparented_tracks = [
+            int(t.get("credits") or 0)
+            for t in tracks
+            if isinstance(t, dict)
+            and str(t.get("id") or "") not in non_track_ids
+            and (
+                "." not in str(t.get("id") or "")
+                or str(t.get("id") or "").split(".", 1)[0] not in quotas
+            )
+            and int(t.get("credits") or 0) > 0
+        ]
+        if unparented_tracks and required.get("major_elective", 0) == 0:
+            required["major_elective"] += max(unparented_tracks)
+
+    # Supplement missing categories from mandatory course credits in workspace/program.
+    mandatory_sums: dict[str, int] = defaultdict(int)
+    for c in courses_by_code.values():
+        cr = int(getattr(c, "credits", 0) or 0)
+        if cr <= 0:
+            continue
+        cat = getattr(c, "canonical_category", "") or _infer_fallback_category(
+            getattr(c, "code", ""),
+            getattr(c, "name", ""),
+            getattr(c, "groups", ()),
+            primary_prefixes,
+        )
+        if cat in {"pe", "defense", "grad_condition"}:
+            continue
+        is_mand = getattr(c, "is_mandatory", None)
+        if is_mand is True or (
+            is_mand is None and cat not in {"major_elective", "free_elective", "management"}
+        ):
+            mandatory_sums[cat] += cr
+
+    for cat, msum in mandatory_sums.items():
+        if required.get(cat, 0) == 0 and msum > 0:
+            required[cat] = msum
+    # Ensure management B.2.3 defaults to 3 TC when management courses exist and no quota parsed.
+    if required.get("management", 0) == 0 and any(
+        (getattr(c, "canonical_category", "") == "management")
+        or is_management_b23(
+            getattr(c, "code", ""),
+            getattr(c, "groups", ()),
+            primary_prefixes=primary_prefixes,
+        )
+        for c in courses_by_code.values()
+    ):
+        required["management"] = 3
+
+    return dict(required)
+
+
+def evaluate_curriculum_health(
+    program: dict[str, Any] | None,
+    courses_by_code: dict[str, Any],
+    *,
+    earned_codes: set[str],
+    active_codes: set[str],
+    planned_codes: set[str],
+    standing: AcademicStanding,
+    target_semester: int = 4,
+    program_name: str = "",
+    faculty_name: str = "",
+    cohort_year: int | None = None,
+    primary_prefixes: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Rubric 3: Evaluate Curriculum Progress, Overdue KHGD, TQ/HT Bottlenecks & TCTL Gates."""
+    faculty_str = (
+        str(program.get("faculty") or "")
+        if program
+        else (faculty_name or "Đại học Bách Khoa TP.HCM")
+    )
+    major_str = str(program.get("major") or "") if program else (program_name or "CTĐT HCMUT")
+    cohort_str = (
+        str(program.get("cohort") or "")
+        if program
+        else (f"Khóa {cohort_year}" if cohort_year else "")
+    )
+    total_req = int(program.get("total_credits") or 0) if program else 0
+    if total_req <= 0:
+        total_req = 128
+
+    prefs = tuple(primary_prefixes) or (
+        tuple(program.get("primary_prefixes", ())) if program else ()
+    )
+    quotas = compute_canonical_block_quotas(program, courses_by_code, primary_prefixes=prefs)
+
+    earned_by_cat: dict[str, int] = defaultdict(int)
+    active_by_cat: dict[str, int] = defaultdict(int)
+    planned_by_cat: dict[str, int] = defaultdict(int)
+
+    for code, c in courses_by_code.items():
+        cr = int(getattr(c, "credits", 0) or 0)
+        if cr <= 0:
+            continue
+        cat = getattr(c, "canonical_category", "") or _infer_fallback_category(
+            code,
+            getattr(c, "name", ""),
+            getattr(c, "groups", ()),
+            prefs,
+        )
+        if cat in {"pe", "defense", "grad_condition"}:
+            continue
+        if code in earned_codes:
+            earned_by_cat[cat] += cr
+        elif code in active_codes:
+            active_by_cat[cat] += cr
+        elif code in planned_codes:
+            planned_by_cat[cat] += cr
+
+    blocks: list[dict[str, Any]] = []
+    for cat in _BLOCK_DISPLAY_ORDER:
+        req = quotas.get(cat, 0)
+        e_cr = earned_by_cat.get(cat, 0)
+        a_cr = active_by_cat.get(cat, 0)
+        p_cr = planned_by_cat.get(cat, 0)
+        if req <= 0 and (e_cr + a_cr + p_cr) <= 0:
+            continue
+        label = CANONICAL_CATEGORY_LABELS.get(cat, (cat, cat))[0]
+        pct = (
+            round(min(100.0, 100.0 * (e_cr + a_cr) / req), 1)
+            if req > 0
+            else (100.0 if (e_cr + a_cr) > 0 else 0.0)
+        )
+        blocks.append(
+            {
+                "category": cat,
+                "label": label,
+                "earned": e_cr,
+                "active": a_cr,
+                "planned": p_cr,
+                "required": req,
+                "pct": pct,
+            }
+        )
+
+    # Overdue mandatory KHGD courses (mandatory_term < target_semester and not earned/active)
+    done_or_active = earned_codes | active_codes
+    overdue_courses: list[dict[str, Any]] = []
+    for code, c in courses_by_code.items():
+        if code in done_or_active:
+            continue
+        cr = int(getattr(c, "credits", 0) or 0)
+        m_term = getattr(c, "mandatory_term", None)
+        if cr <= 0 or m_term is None or m_term >= target_semester:
+            continue
+        cat = getattr(c, "canonical_category", "") or _infer_fallback_category(
+            code, getattr(c, "name", ""), getattr(c, "groups", ()), prefs
+        )
+        is_mand = getattr(c, "is_mandatory", None)
+        if is_mand is False or cat in {
+            "major_elective",
+            "free_elective",
+            "management",
+            "pe",
+            "defense",
+            "grad_condition",
+        }:
+            continue
+        overdue_courses.append(
+            {
+                "code": code,
+                "name": getattr(c, "name", code),
+                "mandatory_term": int(m_term),
+                "credits": cr,
+            }
+        )
+    overdue_courses.sort(key=lambda x: (x["mandatory_term"], x["code"]))
+    overdue_courses = overdue_courses[:12]
+
+    # Downstream TQ/HT bottleneck courses (uncompleted courses blocking >=1 uncompleted course via TQ/HT)
+    tq_unlocks: dict[str, set[str]] = defaultdict(set)
+    for code, c in courses_by_code.items():
+        if code in earned_codes:
+            continue
+        for rule in getattr(c, "rules", ()):
+            kind = getattr(rule, "kind", "")
+            req_code = str(getattr(rule, "code", "")).upper()
+            if kind in {"prerequisite", "prior"} and req_code and req_code != code:
+                tq_unlocks[req_code].add(code)
+
+    bottlenecks: list[dict[str, Any]] = []
+    for req_code, targets in tq_unlocks.items():
+        if req_code in done_or_active or req_code not in courses_by_code:
+            continue
+        c_obj = courses_by_code[req_code]
+        if int(getattr(c_obj, "credits", 0) or 0) <= 0:
+            continue
+        sorted_targets = sorted(targets)
+        bottlenecks.append(
+            {
+                "code": req_code,
+                "name": getattr(c_obj, "name", req_code),
+                "unlocks_tq_count": len(sorted_targets),
+                "unlocks_codes": sorted_targets,
+            }
+        )
+    bottlenecks.sort(
+        key=lambda x: (
+            -x["unlocks_tq_count"],
+            getattr(courses_by_code.get(x["code"]), "mandatory_term", None) or 99,
+            x["code"],
+        )
+    )
+    bottlenecks = bottlenecks[:8]
+
+    # Graduation & academic standing TCTL gates
+    gates_map: dict[str, tuple[str, int]] = {
+        "SV_N3": ("Bậc Năm 3 (mở môn 3xxx)", 55),
+        "SV_N4": ("Bậc Năm 4 (mở môn 4xxx)", 85),
+    }
+    prog_gates = (program.get("tctl_gates") or {}) if program else {}
+    for g_code, req_tc in prog_gates.items():
+        gu = str(g_code).upper()
+        g_name = (
+            getattr(courses_by_code[gu], "name", gu) if gu in courses_by_code else f"Học phần {gu}"
+        )
+        gates_map[gu] = (g_name, int(req_tc))
+
+    for code, c in courses_by_code.items():
+        if code in gates_map:
+            continue
+        if code in COURSE_TCTL_GATES:
+            req_tc, _ = COURSE_TCTL_GATES[code]
+            gates_map[code] = (getattr(c, "name", code), req_tc)
+            continue
+        nf = fold_vi(getattr(c, "name", ""))
+        if any(
+            k in nf
+            for k in (
+                "do an tot nghiep",
+                "luan van tot nghiep",
+                "khoa luan tot nghiep",
+                "capstone",
+            )
+        ):
+            gates_map[code] = (getattr(c, "name", code), 100)
+        elif "do an chuyen nganh" in nf:
+            gates_map[code] = (getattr(c, "name", code), 85)
+        elif any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
+            gates_map[code] = (getattr(c, "name", code), 80)
+
+    tctl_gates = [
+        {
+            "code": g_code,
+            "name": g_name,
+            "required_tc": req_tc,
+            "current_tc": standing.projected_tctl,
+            "unlocked": standing.projected_tctl >= req_tc,
+        }
+        for g_code, (g_name, req_tc) in sorted(gates_map.items(), key=lambda kv: (kv[1][1], kv[0]))
+    ]
+
+    return {
+        "faculty": faculty_str,
+        "major": major_str,
+        "cohort": cohort_str,
+        "total_credits_required": total_req,
+        "earned_credits": standing.earned_credits,
+        "active_credits": standing.active_credits,
+        "projected_tctl": standing.projected_tctl,
+        "blocks": blocks,
+        "overdue_courses": overdue_courses,
+        "bottlenecks": bottlenecks,
+        "tctl_gates": tctl_gates,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Smart Student Profile & Registration Recommender
+# ---------------------------------------------------------------------------
+
+_JP_DETECT_CODES = _JAPANESE_CODES | frozenset({"SP1043", "LA1053", "LA1055", "LA1057"})
+_GEN_ED_CODE_PREFIXES = frozenset(
+    {"MT", "PH", "CH", "SP", "LA", "PE", "MI", "SA", "SK", "EN", "IM"}
+)
+
+
+def detect_class_prefix_from_progress(
+    *,
+    registered_d1: Mapping[str, str] | None = None,
+    course_codes: Iterable[str] = (),
+    course_names: Iterable[str] = (),
+    program_name: str = "",
+    student_class: str = "",
+    faculty_id: str = "",
+    section_groups: Iterable[str] = (),
+    fallback_prefix: str = "",
+) -> dict[str, Any]:
+    """Multi-signal HCMUT class-type & prefix detection (A/L/CC/VP/TT/TN/CN/DT).
+
+    Never blindly defaults to 'A'; works cleanly even with zero D1 registrations by
+    inspecting course history (Japanese/French/etc.), program qualifiers, and open sections.
+    """
+    open_counts: Counter[str] = Counter()
+    for grp in section_groups:
+        m = re.match(r"^([A-Za-z]+)", str(grp).strip())
+        if m:
+            pref = m.group(1).upper()
+            if pref in HCMUT_CLASS_PREFIXES:
+                open_counts[pref] += 1
+
+    d1_counts: Counter[str] = Counter()
+    for grp in (registered_d1 or {}).values():
+        m = re.match(r"^([A-Za-z]+)", str(grp).strip())
+        if m:
+            pref = m.group(1).upper()
+            if pref in HCMUT_CLASS_PREFIXES:
+                d1_counts[pref] += 1
+
+    folded_prog = fold_vi(program_name or "")
+    upper_cls = (student_class or "").strip().upper()
+    upper_codes = {str(c).strip().upper() for c in course_codes if str(c).strip()}
+    folded_names = " ".join(fold_vi(str(n)) for n in course_names if n)
+    fac_low = (faculty_id or "").strip().lower()
+    fb_pref = (fallback_prefix or "").strip().upper()
+
+    prefix = "L"
+    confidence = 78
+    reason = "Chương trình tiêu chuẩn / Đại trà HCMUT → nhóm lớp L"
+
+    if d1_counts:
+        top_d1, top_cnt = d1_counts.most_common(1)[0]
+        total_d1 = sum(d1_counts.values())
+        prefix = top_d1
+        confidence = 96 if top_cnt == total_d1 else 88
+        reason = (
+            f"Phát hiện trực tiếp từ {top_cnt}/{total_d1} môn đã đăng ký Đợt 1 (nhóm {top_d1}*)"
+        )
+    elif (
+        bool(upper_codes & _JP_DETECT_CODES)
+        or "tieng nhat" in folded_names
+        or "van hoa nhat" in folded_names
+        or any(k in folded_prog for k in ("dhnb", "dinh huong nhat", "nhat ban"))
+        or bool(re.search(r"NB\d*$", upper_cls))
+    ):
+        prefix = "A"
+        confidence = 94
+        reason = "Phát hiện học phần Tiếng Nhật / Văn hóa Nhật hoặc hệ ĐHNB → nhóm lớp A"
+    elif (
+        fac_low == "vp"
+        or any(k in folded_prog for k in ("viet phap", "pfiev", "_vp_"))
+        or bool(re.search(r"(?:^|[\s_-])VP\d", upper_cls))
+        or "phap van" in folded_names
+        or "tieng phap" in folded_names
+    ):
+        prefix = "VP"
+        confidence = 94
+        reason = "Chương trình Kỹ sư chất lượng cao Việt - Pháp (PFIEV) → nhóm lớp VP"
+    elif (
+        fac_low == "tt"
+        or any(k in folded_prog for k in ("tien tien", "cttt", "_tt_"))
+        or bool(re.search(r"(?:^|[\s_-])TT\d", upper_cls))
+    ):
+        prefix = "TT"
+        confidence = 92
+        reason = "Chương trình Tiên tiến (CTTT) → nhóm lớp TT"
+    elif any(
+        k in folded_prog
+        for k in ("chat luong cao", "clc", "oisp", "giang day bang tieng anh", "_cc_", "dh_cc")
+    ) or bool(re.search(r"(?:^|[\s_-])CC\d", upper_cls)):
+        prefix = "CC"
+        confidence = 90
+        reason = "Chương trình Giảng dạy bằng Tiếng Anh / CLC (OISP) → nhóm lớp CC"
+    elif any(k in folded_prog for k in ("tai nang", "kstn", "_tn_")) or bool(
+        re.search(r"(?:^|[\s_-])TN\d", upper_cls)
+    ):
+        prefix = "TN"
+        confidence = 90
+        reason = "Chương trình Kỹ sư Tài năng (KSTN) → nhóm lớp TN"
+    elif any(k in folded_prog for k in ("dao tao quoc te", "_dt_")):
+        prefix = "DT"
+        confidence = 86
+        reason = "Chương trình Đào tạo Quốc tế → nhóm lớp DT"
+    elif any(k in folded_prog for k in ("quoc te", "cu nhan", "_cn_")):
+        prefix = "CN"
+        confidence = 84
+        reason = "Chương trình Cử nhân / Quốc tế → nhóm lớp CN"
+    elif fb_pref in HCMUT_CLASS_PREFIXES:
+        prefix = fb_pref
+        confidence = 82
+        reason = f"Nhận diện từ nhóm lớp Thời khóa biểu hiện hành ({fb_pref}*)"
+
+    if open_counts:
+        available = open_counts.get(prefix, 0) > 0
+        if available:
+            recommended_prefixes = [prefix]
+        else:
+            top_open, top_open_cnt = open_counts.most_common(1)[0]
+            total_open = sum(open_counts.values())
+            if len(open_counts) == 1 or (top_open_cnt / total_open >= 0.70):
+                recommended_prefixes = [top_open]
+            else:
+                recommended_prefixes = []
+    else:
+        available = False
+        recommended_prefixes = []
+
+    return {
+        "prefix": prefix,
+        "label": HCMUT_CLASS_PREFIXES.get(prefix, prefix),
+        "confidence_pct": confidence,
+        "reason": reason,
+        "available_in_sections": available,
+        "recommended_prefixes": recommended_prefixes,
+    }
+
+
+def _parse_term_pair(term: str) -> tuple[int, int] | None:
+    """Parse an HCMUT term token such as ``20261``, ``HK262``, or ``261`` into ``(year, sem)``."""
+    compact = re.sub(r"[\s_-]+", "", (term or "").strip().upper())
+    if not compact:
+        return None
+    m4 = re.search(r"(?:HK)?(20\d{2})([123])", compact)
+    if m4:
+        return int(m4.group(1)), int(m4.group(2))
+    m2 = re.search(r"(?:HK)?(\d{2})([123])", compact)
+    if m2:
+        return 2000 + int(m2.group(1)), int(m2.group(2))
+    return None
+
+
+def _term_step_ahead(active_term: str, planning_term: str, has_active_courses: bool) -> int:
+    """Return 1 when ``planning_term`` is at least one main term ahead of ``active_term``."""
+    ap = _parse_term_pair(active_term)
+    pp = _parse_term_pair(planning_term)
+    if ap is not None and pp is not None:
+        ay, as_ = ap
+        py, ps = pp
+        delta = (py - ay) * 2 + (min(2, ps) - min(2, as_))
+        return 1 if delta >= 1 else 0
+    return 1 if has_active_courses else 0
+
+
+def infer_student_semesters(
+    *,
+    courses_by_code: Mapping[str, Any],
+    active_codes: Iterable[str],
+    registered_d1: Iterable[str] | Mapping[str, str],
+    earned_credits: int,
+    active_credits: int,
+    term: str = "HK262",
+    active_term: str = "",
+    target_semester: int | None = 4,
+    program_name: str = "",
+    student_class: str = "",
+) -> tuple[int | None, int]:
+    """Infer ``(current_semester, planning_semester)`` without misreading CTĐT edition years."""
+    active_set = {str(c).strip().upper() for c in active_codes if str(c).strip()}
+    if isinstance(registered_d1, Mapping):
+        d1_set = {str(c).strip().upper() for c in registered_d1 if str(c).strip()}
+    else:
+        d1_set = {str(c).strip().upper() for c in registered_d1 if str(c).strip()}
+
+    verified_intake = infer_student_intake_year(
+        student_class=student_class,
+        program_name=program_name,
+    )
+    step_ahead = _term_step_ahead(active_term, term, bool(active_set))
+
+    def _lower_median_term(codes: set[str]) -> int | None:
+        terms: list[int] = []
+        for code in codes:
+            course_obj = courses_by_code.get(code)
+            if course_obj is None:
+                continue
+            cr = int(getattr(course_obj, "credits", 0) or 0)
+            mt = getattr(course_obj, "mandatory_term", None)
+            if cr > 0 and mt is not None:
+                terms.append(int(mt))
+        if not terms:
+            return None
+        terms.sort()
+        return terms[(len(terms) - 1) // 2]
+
+    active_sem = _lower_median_term(active_set)
+    d1_sem = _lower_median_term(d1_set)
+
+    if verified_intake is not None:
+        planning_sem = infer_target_semester_for_intake(term, verified_intake)
+        if _parse_term_pair(active_term) is not None:
+            current_sem: int | None = infer_target_semester_for_intake(active_term, verified_intake)
+        elif active_set and step_ahead == 1 and planning_sem > 1:
+            current_sem = planning_sem - 1
+        else:
+            current_sem = active_sem
+        return current_sem, planning_sem
+
+    if active_sem is not None:
+        current_sem = max(1, min(8, active_sem))
+        planning_sem = max(1, min(8, current_sem + step_ahead))
+        return current_sem, planning_sem
+
+    if target_semester is not None and 1 <= int(target_semester) <= 8:
+        planning_sem = int(target_semester)
+        current_sem = (
+            planning_sem - 1 if (active_set and step_ahead == 1 and planning_sem > 1) else None
+        )
+        return current_sem, planning_sem
+
+    if d1_sem is not None:
+        planning_sem = max(1, min(8, d1_sem))
+        current_sem = (
+            planning_sem - 1 if (active_set and step_ahead == 1 and planning_sem > 1) else None
+        )
+        return current_sem, planning_sem
+
+    planning_sem = max(1, min(8, round((int(earned_credits) + int(active_credits)) / 16.5) + 1))
+    current_sem = (
+        planning_sem - 1 if (active_set and step_ahead == 1 and planning_sem > 1) else None
+    )
+    return current_sem, planning_sem
+
+
+def infer_student_registration_profile(
+    *,
+    program: dict[str, Any] | None,
+    applicable_label: str = "",
+    courses_by_code: Mapping[str, Any],
+    assessments: Mapping[str, CourseAssessment],
+    standing: AcademicStanding,
+    curriculum_health: Mapping[str, Any],
+    earned_codes: set[str],
+    active_codes: set[str],
+    failed_codes: set[str],
+    improvable: Mapping[str, Any],
+    registered_d1: Mapping[str, str],
+    section_groups: Iterable[str],
+    term: str = "HK262",
+    active_term: str = "",
+    target_semester: int = 4,
+    program_name: str = "",
+    student_class: str = "",
+    detected_prefix: str = "",
+    focus_tracks: Iterable[Mapping[str, str]] = (),
+) -> dict[str, Any]:
+    """Infer comprehensive student academic profile and 1-click recommended registration presets."""
+    # 1. Program detection confidence & explanation
+    prog_id = str(program.get("program_id") or program.get("id") or "") if program else ""
+    fac_id = str(program.get("faculty_id") or "") if program else ""
+    fac_name = (
+        str(program.get("faculty") or "")
+        if program
+        else str(curriculum_health.get("faculty") or "")
+    )
+    maj_name = (
+        str(program.get("major") or "")
+        if program
+        else (program_name or str(curriculum_health.get("major") or "CTĐT HCMUT"))
+    )
+    coh_label = (
+        str(program.get("cohort") or "") if program else str(curriculum_health.get("cohort") or "")
+    )
+    raw_cy = program.get("cohort_year") if program else None
+    coh_year = int(raw_cy) if raw_cy else None
+    eff_app_label = applicable_label or coh_label or (f"Khóa {coh_year}" if coh_year else "")
+
+    history_codes = earned_codes | active_codes | set(registered_d1)
+    student_all_codes = history_codes | set(courses_by_code)
+    if program is not None:
+        prog_courses_map = program.get("courses") or {}
+        primary_prefs = list(program.get("primary_prefixes") or [])
+        major_student_codes = {
+            c
+            for c in student_all_codes
+            if re.fullmatch(r"[A-Z]{2}\d{4}", c)
+            and (c[:2] in primary_prefs or c[:2] not in _GEN_ED_CODE_PREFIXES)
+        }
+        matched_major_cnt = sum(1 for c in major_student_codes if c in prog_courses_map)
+        total_major_cnt = len(major_student_codes)
+        overlap = (matched_major_cnt / total_major_cnt) if total_major_cnt > 0 else 0.0
+        pcode = str(program.get("program_code") or "").upper()
+        exact_code_hit = bool(pcode and pcode in (program_name or "").upper())
+        if exact_code_hit:
+            prog_conf = 98
+        elif total_major_cnt > 0:
+            prog_conf = max(68, min(97, round(58 + 39 * overlap)))
+        else:
+            prog_conf = 75
+        pref_tag = f"{primary_prefs[0]}*" if primary_prefs else "chuyên ngành"
+        if total_major_cnt > 0:
+            prog_reason = (
+                f"Khớp {matched_major_cnt}/{total_major_cnt} môn {pref_tag} · {eff_app_label}"
+                if eff_app_label
+                else f"Khớp {matched_major_cnt}/{total_major_cnt} môn {pref_tag}"
+            )
+        else:
+            prog_reason = f"Khớp CTĐT {maj_name}" + (f" · {eff_app_label}" if eff_app_label else "")
+    else:
+        prog_conf = 0
+        prog_reason = "Chưa khớp CTĐT trong danh mục 13 Khoa — đang áp dụng luật chung HCMUT"
+
+    program_detection = {
+        "program_id": prog_id,
+        "faculty": fac_name,
+        "major": maj_name,
+        "cohort": coh_label,
+        "cohort_year": coh_year,
+        "applicable_label": eff_app_label,
+        "confidence_pct": prog_conf,
+        "reason": prog_reason,
+    }
+
+    # 2. Multi-signal class prefix detection
+    class_detection = detect_class_prefix_from_progress(
+        registered_d1=registered_d1,
+        course_codes=student_all_codes,
+        course_names=[getattr(c, "name", "") for c in courses_by_code.values()],
+        program_name=program_name,
+        student_class=student_class,
+        faculty_id=fac_id,
+        section_groups=section_groups,
+        fallback_prefix=(detected_prefix if detected_prefix != "A" else ""),
+    )
+
+    # 3. Learning progress summary
+    current_semester, effective_semester = infer_student_semesters(
+        courses_by_code=courses_by_code,
+        active_codes=active_codes,
+        registered_d1=registered_d1,
+        earned_credits=standing.earned_credits,
+        active_credits=standing.active_credits,
+        term=term,
+        active_term=active_term,
+        target_semester=target_semester,
+        program_name=program_name,
+        student_class=student_class,
+    )
+
+    failed_count = len(failed_codes)
+    overdue_count = len(curriculum_health.get("overdue_courses") or ())
+    bottleneck_count = len(curriculum_health.get("bottlenecks") or ())
+    retake_leverage_count = sum(
+        1
+        for code in improvable
+        if code in courses_by_code and int(getattr(courses_by_code[code], "credits", 0) or 0) >= 3
+    )
+    if retake_leverage_count == 0 and improvable:
+        retake_leverage_count = len(improvable)
+    d1_heavy_count = sum(
+        1 for code in registered_d1 if code in assessments and assessments[code].workload >= 4
+    )
+
+    expected_tc = max(0, (effective_semester - 1) * 16)
+    if (
+        failed_count > 0
+        or overdue_count >= 2
+        or (expected_tc >= 32 and standing.projected_tctl < expected_tc - 10)
+    ):
+        pace_status = "Trễ kỳ chuẩn"
+    elif expected_tc >= 16 and standing.projected_tctl >= expected_tc + 15 and overdue_count == 0:
+        pace_status = "Học vượt"
+    else:
+        pace_status = "Đúng tiến độ"
+
+    progress_summary = {
+        "current_semester": current_semester,
+        "effective_semester": effective_semester,
+        "active_term": active_term,
+        "planning_term": term,
+        "pace_status": pace_status,
+        "earned_credits": standing.earned_credits,
+        "active_credits": standing.active_credits,
+        "projected_tctl": standing.projected_tctl,
+        "gpa_4": standing.gpa_4,
+        "failed_count": failed_count,
+        "overdue_count": overdue_count,
+        "bottleneck_count": bottleneck_count,
+        "retake_leverage_count": retake_leverage_count,
+        "d1_heavy_count": d1_heavy_count,
+    }
+
+    # 4. Inferred focus track from actual completed/enrolled/offered courses
+    valid_track_ids = [str(t.get("id") or "") for t in focus_tracks if t.get("id")]
+    inferred_focus_track = "all"
+    has_khmt_tracks = "data" in valid_track_ids
+    if has_khmt_tracks:
+        khmt_map = {"F.1": "data", "F.5": "ai", "F.2": "se", "F.4": "security", "F.3": "cs"}
+        hist_track_votes: Counter[str] = Counter()
+        for code in history_codes:
+            c_obj = courses_by_code.get(code)
+            if c_obj is None:
+                continue
+            for grp in getattr(c_obj, "groups", ()):
+                if grp in khmt_map:
+                    hist_track_votes[khmt_map[grp]] += 1
+        if hist_track_votes:
+            inferred_focus_track = hist_track_votes.most_common(1)[0][0]
+        elif any(c in courses_by_code for c in ("CO3029", "CO3135")):
+            inferred_focus_track = "data"
+    elif program and program.get("tracks"):
+        track_votes: Counter[str] = Counter()
+        for t in program["tracks"]:
+            if not isinstance(t, dict) or not t.get("id"):
+                continue
+            slug = _sanitize_track_slug(str(t["id"]))
+            opt_id = f"track:{slug}"
+            if valid_track_ids and opt_id not in valid_track_ids:
+                continue
+            t_codes = {str(c).upper() for c in t.get("codes", ())}
+            hits = len(history_codes & t_codes)
+            if hits > 0:
+                track_votes[opt_id] += hits
+        if track_votes:
+            inferred_focus_track = track_votes.most_common(1)[0][0]
+
+    # 5. Build 5 strategy presets and select 1 recommended + 2 alternatives
+    rec_prefs = list(class_detection["recommended_prefixes"])
+    gpa_4 = standing.gpa_4
+    gpa_retake_thresh = "C" if (gpa_4 is not None and gpa_4 < 2.5) else "C+"
+
+    presets: dict[str, dict[str, Any]] = {
+        "on_track_recovery": {
+            "id": "on_track_recovery",
+            "title": "Bám sát KHGD & gỡ môn chốt",
+            "badge": "Ưu tiên tiến độ",
+            "rationale": (
+                f"Có {failed_count} môn chưa qua, {overdue_count} môn trễ KHGD, "
+                f"{bottleneck_count} môn chốt TQ/HT — nên dứt điểm sớm để không kẹt đồ án."
+            ),
+            "filter_patch": {
+                "allowed_prefixes": rec_prefs,
+                "focus_track": inferred_focus_track,
+                "rank_mode": "on_track",
+                "min_credits": 14,
+                "max_credits": 18,
+                "max_workload": 4,
+                "tier2_mode": "prefer_new",
+                "allow_retake": True,
+                "retake_min_grade": "C+",
+                "max_d1_edits": 2,
+            },
+        },
+        "gpa_boost_plan": {
+            "id": "gpa_boost_plan",
+            "title": "Kéo GPA bằng cải thiện trọng tâm",
+            "badge": "Tăng GPA",
+            "rationale": (
+                f"GPA {gpa_4:.2f}/4.0 với {retake_leverage_count} môn cải thiện đòn bẩy cao "
+                f"— ưu tiên cải thiện từ {gpa_retake_thresh} trở xuống."
+                if gpa_4 is not None
+                else "Tận dụng môn cải thiện đòn bẩy cao để nâng nhanh GPA tích lũy."
+            ),
+            "filter_patch": {
+                "allowed_prefixes": rec_prefs,
+                "focus_track": inferred_focus_track,
+                "rank_mode": "gpa_boost",
+                "min_credits": 14,
+                "max_credits": 17,
+                "max_workload": 3,
+                "tier2_mode": "prefer_retake",
+                "allow_retake": True,
+                "retake_min_grade": gpa_retake_thresh,
+                "max_d1_edits": 2,
+            },
+        },
+        "exam_safe_balance": {
+            "id": "exam_safe_balance",
+            "title": "Chống ngợp Đồ án / Lab",
+            "badge": "An toàn tải",
+            "rationale": (
+                f"Đợt 1 đã có {d1_heavy_count} môn nặng (≥ 4/5) — giữ tổng TC vừa phải "
+                "và né chồng thêm môn nặng Lab/BTL."
+                if d1_heavy_count > 0
+                else "Ưu tiên lịch vừa sức, tránh chồng nhiều môn nặng Lab/Đồ án cùng kỳ."
+            ),
+            "filter_patch": {
+                "allowed_prefixes": rec_prefs,
+                "focus_track": inferred_focus_track,
+                "rank_mode": "exam_safe",
+                "min_credits": 12,
+                "max_credits": 16,
+                "max_workload": 2 if d1_heavy_count >= 3 else 3,
+                "tier2_mode": "balanced",
+                "allow_retake": True,
+                "retake_min_grade": "C+",
+                "max_d1_edits": 1,
+            },
+        },
+        "d2_safe_keep": {
+            "id": "d2_safe_keep",
+            "title": "Giữ chắc lớp Đợt 1",
+            "badge": "An toàn ĐKMH",
+            "rationale": (
+                f"Đã giữ {len(registered_d1)} môn Đợt 1 — hạn chế tối đa đổi nhóm (≤ 1 lần) "
+                "và chọn lớp còn nhiều suất trống."
+                if registered_d1
+                else "Ưu tiên lớp thoáng chỗ và giữ ổn định lịch đăng ký."
+            ),
+            "filter_patch": {
+                "allowed_prefixes": rec_prefs,
+                "focus_track": inferred_focus_track,
+                "rank_mode": "keep_d1",
+                "min_credits": 14,
+                "max_credits": 18,
+                "max_workload": 3,
+                "tier2_mode": "balanced",
+                "allow_retake": True,
+                "retake_min_grade": "C+",
+                "max_d1_edits": 1,
+            },
+        },
+        "balanced_progress": {
+            "id": "balanced_progress",
+            "title": "Cân bằng 10 tiêu chí HCMUT",
+            "badge": "Đề xuất chuẩn",
+            "rationale": (
+                f"Tiến độ {pace_status.lower()} ("
+                + (
+                    f"đang HK {current_semester}, xếp HK {effective_semester}"
+                    if current_semester is not None and current_semester < effective_semester
+                    else f"HK {effective_semester}"
+                )
+                + ") — cân bằng tín chỉ, mở khóa tiên quyết, tải BTL và ngày trống hợp lý."
+            ),
+            "filter_patch": {
+                "allowed_prefixes": rec_prefs,
+                "focus_track": inferred_focus_track,
+                "rank_mode": "balanced",
+                "min_credits": 14,
+                "max_credits": 18,
+                "max_workload": 3 if has_khmt_tracks else 4,
+                "tier2_mode": "balanced",
+                "allow_retake": True,
+                "retake_min_grade": "C+",
+                "max_d1_edits": 2,
+            },
+        },
+    }
+
+    triggered: list[str] = []
+    if failed_count > 0 or overdue_count >= 2 or bottleneck_count >= 2:
+        triggered.append("on_track_recovery")
+    if gpa_4 is not None and gpa_4 < 2.85 and retake_leverage_count >= 1:
+        triggered.append("gpa_boost_plan")
+    if d1_heavy_count >= 2:
+        triggered.append("exam_safe_balance")
+    if len(registered_d1) >= 3:
+        triggered.append("d2_safe_keep")
+
+    primary_id = triggered[0] if triggered else "balanced_progress"
+    alt_candidates = [
+        pid
+        for pid in [
+            *triggered[1:],
+            "balanced_progress",
+            "exam_safe_balance",
+            "d2_safe_keep",
+            "gpa_boost_plan",
+            "on_track_recovery",
+        ]
+        if pid != primary_id
+    ]
+    alt_ids = list(dict.fromkeys(alt_candidates))[:2]
+
+    return {
+        "program_detection": program_detection,
+        "class_detection": class_detection,
+        "progress_summary": progress_summary,
+        "inferred_focus_track": inferred_focus_track,
+        "recommended_preset": presets[primary_id],
+        "alternative_presets": [presets[aid] for aid in alt_ids],
+    }
 
 
 def _load_bundled_khmt_enrichment() -> dict[str, dict[str, Any]]:
