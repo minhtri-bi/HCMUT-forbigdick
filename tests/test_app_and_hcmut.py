@@ -7579,24 +7579,85 @@ def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
         assert seen_bodies[1][0] == b"{}"
         assert "application/json" in seen_bodies[1][1].lower()
 
-    # Non-400/415 (e.g. 500) must NOT retry
-    calls_500 = {"n": 0}
+    # With student_code: sends JSON-encoded MSSV first, then falls back to b"" and b"{}" on 400/415
+    mssv_bodies: list[tuple[bytes, str]] = []
+    client_mssv = _ReadOnlyHttpClient({"cookies": [], "origins": []})
+
+    class _MssvFallbackHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            raw = req.data if isinstance(req.data, bytes) else b""
+            ctype = req.get_header("Content-type") or ""
+            mssv_bodies.append((raw, ctype))
+            if len(mssv_bodies) < 3:
+                raise HTTPError(req.full_url, 400, "Bad Request", HTTPMessage(), None)
+            hdrs = HTTPMessage()
+            hdrs["Content-Type"] = "application/json; charset=utf-8"
+            r = addinfourl(
+                io.BytesIO(json.dumps({"code": "200", "data": {"ok": "fallback"}}).encode("utf-8")),
+                hdrs,
+                req.full_url,
+                code=200,
+            )
+            r.msg = "OK"
+            return r
+
+    client_mssv._opener = build_opener(_MssvFallbackHandler())
+    try:
+        res_m = mybk_scanner._post_mybk_api_json(
+            client_mssv,
+            mybk_scanner.URL_API_CTDT_COURSES,
+            bearer_token="tok",
+            student_code="2551926",
+        )
+    finally:
+        client_mssv.close()
+    assert res_m == {"ok": "fallback"}
+    assert [b for b, _ in mssv_bodies] == [b'"2551926"', b"", b"{}"]
+    assert "application/json" in mssv_bodies[0][1].lower()
+
+    # Transient HTTP 500 retries ONCE with the SAME body (never switches to {})
+    calls_500: list[bytes] = []
     client_500 = _ReadOnlyHttpClient({"cookies": [], "origins": []})
 
     class _Err500Handler(HTTPSHandler):
         def https_open(self, req: Request):
-            calls_500["n"] += 1
+            calls_500.append(req.data if isinstance(req.data, bytes) else b"")
             raise HTTPError(req.full_url, 500, "Server Error", HTTPMessage(), None)
 
     client_500._opener = build_opener(_Err500Handler())
     try:
         with pytest.raises(HTTPError):
             mybk_scanner._post_mybk_api_json(
-                client_500, mybk_scanner.URL_API_CTDT_COURSES, bearer_token="tok"
+                client_500,
+                mybk_scanner.URL_API_CTDT_COURSES,
+                bearer_token="tok",
+                student_code="2551926",
             )
     finally:
         client_500.close()
-    assert calls_500["n"] == 1
+    assert calls_500 == [b'"2551926"', b'"2551926"']
+
+    # HTTP 401/403 must NEVER retry and raises SESSION_EXPIRED immediately
+    calls_401 = {"n": 0}
+    client_401 = _ReadOnlyHttpClient({"cookies": [], "origins": []})
+
+    class _Err401Handler(HTTPSHandler):
+        def https_open(self, req: Request):
+            calls_401["n"] += 1
+            raise HTTPError(req.full_url, 401, "Unauthorized", HTTPMessage(), None)
+
+    client_401._opener = build_opener(_Err401Handler())
+    try:
+        with pytest.raises(ValueError, match="SESSION_EXPIRED"):
+            mybk_scanner._post_mybk_api_json(
+                client_401,
+                mybk_scanner.URL_API_CTDT_COURSES,
+                bearer_token="tok",
+                student_code="2551926",
+            )
+    finally:
+        client_401.close()
+    assert calls_401["n"] == 1
 
 
 def test_tkb_only_credentials_authenticates_directly_via_app_with_zero_dkmh_requests(
@@ -7970,3 +8031,285 @@ def test_quick_refresh_dkmh_home_fallback_and_sequential_search_retry(
     sec_map = {(s.code, s.group): (s.registered, s.capacity) for s in ws_out.sections}
     assert sec_map[("CO2017", "A01")] == (38, 40)
     assert sec_map[("CO3029", "A01")] == (75, 80)
+
+
+def test_ctdt_post_mssv_json_body_study_schema_and_zero_pii_notes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """All 4 CTĐT/grades POSTs send JSON-encoded MSSV bytes b'\"2551926\"', parse study.json schema, and emit zero-PII notes."""
+
+    def _forbid_playwright():
+        raise AssertionError("Playwright must not be launched")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    bearer_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIyNTUxOTI2In0.mock_sig_987654"
+    post_log: list[tuple[str, str, bytes, str, str]] = []
+
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    search_html = "<table><tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>Hệ điều hành</td><td>3</td></tr></table>"
+    sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>20/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    def _resp(
+        url: str,
+        status: int,
+        body: str,
+        *,
+        ctype: str = "text/html; charset=utf-8",
+    ):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK"
+        return r
+
+    def _json_resp(url: str, payload: object):
+        return _resp(
+            url,
+            200,
+            json.dumps(payload, ensure_ascii=False),
+            ctype="application/json; charset=utf-8",
+        )
+
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+
+        class _StudyJsonHandler(HTTPSHandler):
+            def https_open(self, req: Request):
+                url = req.full_url
+                method = req.get_method().upper()
+                parts = mybk_scanner.urlsplit(url)
+                raw_body = req.data if isinstance(req.data, bytes) else b""
+                ctype_in = req.get_header("Content-type") or ""
+                auth_in = req.get_header("Authorization") or ""
+
+                if parts.path == "/app/login":
+                    return _resp(
+                        url,
+                        200,
+                        f'<html><body><input id="hid_Token" value="{bearer_tok}"/></body></html>',
+                    )
+                if parts.path == "/api/v1/student/get-student-info":
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": {
+                                "id": 12345,
+                                "code": "2551926",
+                                "classCode": "MT25VN01",
+                                "fullName": "Nguyen Van Test",
+                            },
+                        },
+                    )
+                if parts.path.startswith("/api/share/ket-qua-hoc-tap/") and method == "POST":
+                    post_log.append((parts.path, parts.query, raw_body, ctype_in, auth_in))
+                    if parts.path == "/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2":
+                        return _json_resp(
+                            url,
+                            {
+                                "code": "200",
+                                "data": {
+                                    "tenctdt": "Khoa học Máy tính - DH_MT_7480101_2024",
+                                    "tenkhoa": "Khoa học và Kỹ thuật Máy tính",
+                                    "namapdung": "2024",
+                                    "mactdt": "DH_MT_7480101_2024",
+                                    "sotctl": "50/132",
+                                    "tbtlhe10": "7.30/10",
+                                    "tbtlhe4": "--",
+                                },
+                            },
+                        )
+                    if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2":
+                        return _json_resp(
+                            url,
+                            {
+                                "code": "200",
+                                "data": [
+                                    # Sentinel row without mamonhoc must be safely ignored
+                                    {"msg": "processing"},
+                                    {
+                                        "mamonhoc": "CO1005",
+                                        "tenmonhoc": "Nhập môn điện toán",
+                                        "sotc": 3,
+                                        "diemso": 13,
+                                        "diemchu": "MT",
+                                        "diemdat": "1",
+                                        "hieuluc": "1",
+                                        "tamdat": "0",
+                                        "tenkhoikienthuc": "Cơ sở ngành",
+                                        "khoikienthucbatbuoc": True,
+                                    },
+                                    {
+                                        "mamonhoc": "PH1003",
+                                        "tenmonhoc": "Vật lý 1",
+                                        "sotc": 4,
+                                        "diemso": 13,
+                                        "diemchu": "",
+                                        "diemdat": "-1",
+                                    },
+                                    {
+                                        "mamonhoc": "MT1003",
+                                        "tenmonhoc": "Giải tích 1",
+                                        "sotc": 4,
+                                        "diemso": 8.5,
+                                        "diemchu": "A",
+                                        "diemdat": "1",
+                                    },
+                                    {
+                                        "mamonhoc": "CO2017",
+                                        "tenmonhoc": "Hệ điều hành",
+                                        "sotc": 3,
+                                        "diemso": "--",
+                                        "diemchu": "--",
+                                        "diemdat": "0",
+                                    },
+                                ],
+                            },
+                        )
+                    if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2":
+                        if "BANGDIEM_HOCKY" in parts.query:
+                            return _json_resp(
+                                url,
+                                {
+                                    "code": "200",
+                                    "data": [
+                                        {
+                                            "maNamHocHocKy": "20252",
+                                            "namHocHocKyTen": "HK2 2025-2026",
+                                            "diemTBTLHocKy": "7.80",
+                                            "diemTBTLChung": "7.30",
+                                            "soTCTLHocKy": 16,
+                                            "soTCTLChung": 50,
+                                        }
+                                    ],
+                                },
+                            )
+                        return _json_resp(
+                            url,
+                            {
+                                "code": "200",
+                                "data": [
+                                    {
+                                        "maHocKy": "20241",
+                                        "maMonHoc": "MT1003",
+                                        "tenMonHoc": "Giải tích 1",
+                                        "soTinChi": 4,
+                                        "diemSo": 8.5,
+                                        "diemChu": "A",
+                                        "diemDat": "1",
+                                        "nhomTo": "L01",
+                                    },
+                                    {
+                                        # Failed/unpassed row with diemDat="-1" must NOT overwrite passed A!
+                                        "maHocKy": "20242",
+                                        "maMonHoc": "MT1003",
+                                        "tenMonHoc": "Giải tích 1",
+                                        "soTinChi": 4,
+                                        "diemSo": 17,
+                                        "diemChu": "RT",
+                                        "diemDat": "-1",
+                                        "nhomTo": "L02",
+                                    },
+                                ],
+                            },
+                        )
+                if parts.path == "/api/v1/semester-year/short":
+                    return _json_resp(
+                        url, {"code": "200", "data": [{"semesterYear": "20261", "isCurrent": True}]}
+                    )
+                if parts.path == "/api/v1/student/schedule":
+                    return _json_resp(url, {"code": "200", "data": []})
+                if parts.path == "/app/he-thong-quan-ly/sinh-vien/tkb":
+                    return _resp(url, 200, "<html><body></body></html>")
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    return _resp(url, 200, form_html)
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    return _resp(url, 200, dot_html)
+                if parts.path in {
+                    "/dkmh/ketQuaDangKyView.action",
+                    "/dkmh/getDanhSachMonHocDangKy.action",
+                    "/dkmh/getKetQuaDangKy.action",
+                }:
+                    return _resp(url, 200, "<div>ok</div>")
+                if parts.path == "/dkmh/getLichDangKy.action":
+                    return _resp(url, 200, "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>")
+                if parts.path == "/dkmh/searchMonHocDangKy.action":
+                    return _resp(url, 200, search_html)
+                if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                    return _resp(url, 200, sec_html)
+                return _resp(url, 404, "not found")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _StudyJsonHandler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    ws = scan_mybk_readonly(
+        mode="session",
+        storage_state={"cookies": [{"name": "TGC", "value": "live_tgc"}], "origins": []},
+    )
+
+    # 1. Verify all 4 POST /api/share/ket-qua-hoc-tap/.../v2 calls sent exact UTF-8 JSON MSSV bytes
+    assert len(post_log) == 4
+    expected_endpoints = [
+        ("/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2", "tuychon=VIEWONLINE"),
+        ("/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2", ""),
+        ("/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2", "tuychon=BANGDIEM_MONHOC"),
+        ("/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2", "tuychon=BANGDIEM_HOCKY"),
+    ]
+    for (p, q, raw_b, ct, auth), (exp_p, exp_q) in zip(post_log, expected_endpoints, strict=True):
+        assert p == exp_p
+        assert q == exp_q
+        assert raw_b == b'"2551926"'
+        assert "application/json" in ct.lower()
+        assert "utf-8" in ct.lower()
+        assert auth == f"Bearer {bearer_tok}"
+
+    # 2. Verify study.json fields parsed faithfully (fraction strings, special scores >10, diemdat)
+    assert ws.program_name == "Khoa học Máy tính - DH_MT_7480101_2024"
+    assert ws.student_class == "MT25VN01"
+    assert ws.earned_credits == 50
+    assert ws.gpa_10 == pytest.approx(7.30)
+    assert ws.gpa_4 is None
+    grades_map = {g.code: g for g in ws.grades}
+    assert grades_map["CO1005"].letter == "MT"
+    assert grades_map["CO1005"].score is None
+    assert grades_map["PH1003"].letter == "VT"
+    assert grades_map["PH1003"].score is None
+    assert grades_map["MT1003"].letter == "A"
+    assert grades_map["MT1003"].score == pytest.approx(8.5)
+    assert "CO2017" not in grades_map
+    assert any(c.code == "CO2017" for c in ws.courses)
+
+    # 3. Verify zero-PII diagnostic note in ScanAudit.notes
+    notes_joined = " ".join(ws.scan_audit.notes)
+    assert "mssv=ok" in notes_joined
+    assert "ctdt_info=ok" in notes_joined
+    assert "2551926" not in notes_joined
+    assert "Nguyen Van Test" not in notes_joined
+    assert "MT25VN01" not in notes_joined
+    assert bearer_tok not in notes_joined
+
+    # 4. Verify nested class.code and maSv extraction helper
+    sid, scode, scls, smaj = mybk_scanner._extract_student_profile_from_info(
+        {"id": 9, "maSv": "2551999", "class": {"code": "mt25vn02"}, "major": {"nameVi": "KHMT"}}
+    )
+    assert (sid, scode, scls, smaj) == ("9", "2551999", "MT25VN02", "KHMT")

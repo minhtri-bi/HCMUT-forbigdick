@@ -1354,6 +1354,7 @@ class _ReadOnlyHttpClient:
         self._prog_lock = threading.RLock()
         self._opener_lock = threading.RLock()
         self.redirect_handler = _ReadOnlyRedirectHandler(prog=prog, lock=self._prog_lock)
+        self.last_api_code: str = ""
         self._keep_alive_handler: _KeepAliveHTTPSHandler | None = None
         if opener is not None:
             self._opener = opener
@@ -1462,9 +1463,10 @@ class _ReadOnlyHttpClient:
         url: str,
         *,
         bearer_token: str = "",
-        body: dict[str, Any] | None = None,
+        body: Any = None,
     ) -> Any:
         """Call a read-only allowlisted MyBK JSON API endpoint and unwrap ``{code, data}``."""
+        self.last_api_code = ""
         m = method.upper()
         req_headers: dict[str, str] = {
             "Accept": "application/json, text/plain, */*",
@@ -1476,7 +1478,7 @@ class _ReadOnlyHttpClient:
         if m == "POST":
             if body is not None:
                 payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                req_headers["Content-Type"] = "application/json; charset=UTF-8"
+                req_headers["Content-Type"] = "application/json; charset=utf-8"
             else:
                 payload_bytes = b""
             req_headers["Origin"] = f"https://{MYBK_HOST}"
@@ -1500,12 +1502,12 @@ class _ReadOnlyHttpClient:
         parsed = json.loads(stripped)
         if isinstance(parsed, dict) and "code" in parsed:
             code_str = str(parsed.get("code") or "").strip()
+            self.last_api_code = code_str
             if code_str in {"401", "403"}:
                 raise ValueError(_SESSION_EXPIRED_MSG)
-            if code_str == "404":
-                return None
-            if code_str in {"200", "204"} and "data" in parsed:
-                return parsed["data"]
+            if code_str in {"200", "204"}:
+                return parsed.get("data") if "data" in parsed else None
+            return None
         return parsed
 
     def export_storage_state(self) -> dict[str, Any]:
@@ -1639,14 +1641,42 @@ def _post_mybk_api_json(
     url: str,
     *,
     bearer_token: str,
+    student_code: str = "",
 ) -> Any:
-    """POST a read-only MyBK API with empty body first, retrying once with ``{}`` on 400/415."""
-    try:
-        return http.request_json("POST", url, bearer_token=bearer_token, body=None)
-    except HTTPError as exc:
-        if exc.code in {400, 415}:
-            return http.request_json("POST", url, bearer_token=bearer_token, body={})
-        raise
+    """POST a read-only MyBK API with JSON-encoded MSSV string body (falling back on 400/415) and 1 transient 5xx/timeout retry."""
+    clean_mssv = student_code.strip()
+    candidate_bodies: list[Any] = [clean_mssv, None, {}] if clean_mssv else [None, {}]
+
+    def _call_with_transient_retry(body_val: Any) -> Any:
+        for attempt in range(2):
+            try:
+                return http.request_json("POST", url, bearer_token=bearer_token, body=body_val)
+            except HTTPError as exc:
+                if exc.code >= 500 and attempt == 0:
+                    if not http.is_custom_opener:
+                        time.sleep(0.25)
+                    continue
+                raise
+            except (URLError, TimeoutError):
+                if attempt == 0:
+                    if not http.is_custom_opener:
+                        time.sleep(0.25)
+                    continue
+                raise
+        return None
+
+    last_4xx: HTTPError | None = None
+    for idx, body_val in enumerate(candidate_bodies):
+        try:
+            return _call_with_transient_retry(body_val)
+        except HTTPError as exc:
+            if exc.code in {400, 415} and idx + 1 < len(candidate_bodies):
+                last_4xx = exc
+                continue
+            raise
+    if last_4xx is not None:
+        raise last_4xx
+    return None
 
 
 def _extract_tables_from_html(html: str) -> tuple[str, list[list[list[str]]]]:
@@ -1686,12 +1716,116 @@ def _parse_float_opt(val: Any) -> float | None:
     if isinstance(val, (int, float)):
         return float(val)
     s = str(val).strip().replace(",", ".")
-    if not s or s in {"--", "-"}:
+    if not s or s in {"--", "-", "N/A", "n/a"}:
+        return None
+    m = re.match(r"(\d+(?:\.\d+)?)(?:\s*/\s*\d+(?:\.\d+)?)?", s)
+    if not m:
         return None
     try:
-        return float(s)
+        return float(m.group(1))
     except ValueError:
         return None
+
+
+def _extract_student_profile_from_info(
+    student_info: Any,
+) -> tuple[str, str, str, str]:
+    """Extract ``(student_id, student_code, student_class, major_name)`` from MyBK student info."""
+    if not isinstance(student_info, dict):
+        return "", "", "", ""
+    raw_sid = student_info.get("id") or student_info.get("studentId") or student_info.get("svId")
+    student_id = str(raw_sid).strip() if raw_sid is not None else ""
+    student_code = str(
+        student_info.get("code")
+        or student_info.get("mssv")
+        or student_info.get("maSv")
+        or student_info.get("maSV")
+        or student_info.get("studentCode")
+        or ""
+    ).strip()
+
+    raw_class = (
+        student_info.get("classCode") or student_info.get("maLop") or student_info.get("lop") or ""
+    )
+    if not str(raw_class).strip():
+        nested_class = student_info.get("class")
+        if isinstance(nested_class, dict):
+            raw_class = nested_class.get("code") or nested_class.get("name") or ""
+    if not str(raw_class).strip():
+        nested_lop = student_info.get("lopHoc")
+        if isinstance(nested_lop, dict):
+            raw_class = nested_lop.get("maLop") or nested_lop.get("code") or ""
+    student_class = str(raw_class).strip().upper()
+
+    raw_major = student_info.get("majorName") or student_info.get("tenNganh") or ""
+    if not str(raw_major).strip():
+        nested_major = student_info.get("major")
+        if isinstance(nested_major, dict):
+            raw_major = nested_major.get("nameVi") or nested_major.get("name") or ""
+    if not str(raw_major).strip():
+        nested_nganh = student_info.get("nganh")
+        if isinstance(nested_nganh, dict):
+            raw_major = nested_nganh.get("tenNganh") or nested_nganh.get("name") or ""
+    major_name = str(raw_major).strip()
+    return student_id, student_code, student_class, major_name
+
+
+def _is_diem_dat_passed(val: Any) -> bool:
+    """Return True strictly when MyBK ``diemdat`` / ``diemDat`` indicates passed (``1`` / ``"1"`` / True)."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val == 1
+    return str(val or "").strip().lower() in {"1", "true", "dat", "đạt"}
+
+
+_HCMUT_SPECIAL_SCORE_CODES: dict[float, str] = {
+    12.0: "MT",
+    13.0: "VT",
+    17.0: "RT",
+    21.0: "DT",
+}
+
+
+def _normalize_ctdt_api_grade(
+    letter_val: Any,
+    score_val: Any,
+) -> tuple[str | None, float | None]:
+    """Normalize MyBK CTĐT/grades JSON letter & score, guarding special codes > 10 (12/13/17/21)."""
+    letter_str = str(letter_val).strip() if letter_val is not None else ""
+    score_str = str(score_val).strip() if score_val is not None else ""
+    if letter_str in {"", "--", "-", "N/A", "n/a"}:
+        letter_str = ""
+    if score_str in {"", "--", "-", "N/A", "n/a"}:
+        score_str = ""
+    if not letter_str and not score_str:
+        return None, None
+
+    if score_str:
+        try:
+            num_score = float(score_str.replace(",", "."))
+        except ValueError:
+            num_score = None
+        if num_score is not None and num_score > 10.0:
+            mapped_letter = _HCMUT_SPECIAL_SCORE_CODES.get(num_score)
+            clean_lt = (
+                (letter_str.upper() or mapped_letter) if (letter_str or mapped_letter) else None
+            )
+            return clean_lt, None
+
+    lt_n, sc_n = normalize_mybk_grade(letter_str or None, score_str or None)
+    if sc_n is not None and sc_n > 10.0:
+        sc_n = None
+    return lt_n or None, sc_n
+
+
+def _is_ctdt_sentinel_row(row: dict[str, Any]) -> bool:
+    """Return True if a curriculum row is a MyBK status sentinel (``msg != 'done'`` with no course code)."""
+    msg = str(row.get("msg") or "").strip().lower()
+    if not msg or msg == "done":
+        return False
+    has_code = any(str(row.get(k) or "").strip() for k in ("mamonhoc", "maMonHoc", "ma_mh", "code"))
+    return not has_code
 
 
 def _flatten_grade_items(raw: Any) -> list[dict[str, Any]]:
@@ -1737,17 +1871,13 @@ def parse_mybk_ctdt_api_json(
     elif isinstance(ctdt_info, list) and ctdt_info and isinstance(ctdt_info[0], dict):
         c_info = ctdt_info[0]
 
-    student_class = (
-        str(s_info.get("classCode") or s_info.get("maLop") or s_info.get("lop") or "")
-        .strip()
-        .upper()
-    )
+    _, _, student_class, fallback_major = _extract_student_profile_from_info(s_info)
     program_name = str(
         c_info.get("tenctdt")
         or c_info.get("tenCtdt")
         or c_info.get("programName")
-        or s_info.get("majorName")
-        or s_info.get("tenNganh")
+        or c_info.get("mactdt")
+        or fallback_major
         or ""
     ).strip()
     earned_credits = _parse_int_opt(
@@ -1769,15 +1899,9 @@ def parse_mybk_ctdt_api_json(
     courses: dict[str, WorkspaceCourse] = {}
     grades: dict[str, Grade] = {}
 
-    ctdt_rows_ready = True
-    if isinstance(ctdt_rows, list) and ctdt_rows and isinstance(ctdt_rows[0], dict):
-        first_msg = str(ctdt_rows[0].get("msg") or "").strip().lower()
-        if first_msg and first_msg != "done":
-            ctdt_rows_ready = False
-
-    if ctdt_rows_ready and isinstance(ctdt_rows, list):
+    if isinstance(ctdt_rows, list):
         for row in ctdt_rows:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or _is_ctdt_sentinel_row(row):
                 continue
             raw_code = str(
                 row.get("mamonhoc")
@@ -1838,24 +1962,17 @@ def parse_mybk_ctdt_api_json(
                 row.get("diemchu") if row.get("diemchu") is not None else row.get("diemChu")
             )
             score_val = row.get("diemso") if row.get("diemso") is not None else row.get("diemSo")
-            letter_str = str(letter_val).strip() if letter_val is not None else ""
-            score_str = str(score_val).strip() if score_val is not None else ""
-            if letter_str in {"", "--", "-"}:
-                letter_str = ""
-            if score_str in {"", "--", "-"}:
-                score_str = ""
-            if letter_str or score_str:
-                try:
-                    lt_n, sc_n = normalize_mybk_grade(letter_str or None, score_str or None)
-                    if lt_n is not None or sc_n is not None:
-                        grades[code] = Grade(
-                            code=code,
-                            letter=lt_n or None,
-                            score=sc_n,
-                            attempted=True,
-                        )
-                except ValueError:
-                    pass
+            try:
+                lt_n, sc_n = _normalize_ctdt_api_grade(letter_val, score_val)
+                if lt_n is not None or sc_n is not None:
+                    grades[code] = Grade(
+                        code=code,
+                        letter=lt_n,
+                        score=sc_n,
+                        attempted=True,
+                    )
+            except ValueError:
+                pass
 
     flat_grades = _flatten_grade_items(grade_rows)
     flat_grades.sort(key=lambda item: str(item.get("maHocKy") or item.get("mahocky") or ""))
@@ -1885,27 +2002,23 @@ def parse_mybk_ctdt_api_json(
 
         letter_val = row.get("diemChu") if row.get("diemChu") is not None else row.get("diemchu")
         score_val = row.get("diemSo") if row.get("diemSo") is not None else row.get("diemso")
-        letter_str = str(letter_val).strip() if letter_val is not None else ""
-        score_str = str(score_val).strip() if score_val is not None else ""
-        if letter_str in {"", "--", "-"}:
-            letter_str = ""
-        if score_str in {"", "--", "-"}:
-            score_str = ""
-        if letter_str or score_str:
-            try:
-                lt_n, sc_n = normalize_mybk_grade(letter_str or None, score_str or None)
-                if lt_n is not None or sc_n is not None:
-                    prev_g = grades.get(code)
-                    diem_dat = bool(row.get("diemDat") or row.get("diemdat"))
-                    if prev_g is None or (prev_g.letter is None and lt_n is not None) or diem_dat:
-                        grades[code] = Grade(
-                            code=code,
-                            letter=lt_n or None,
-                            score=sc_n,
-                            attempted=True,
-                        )
-            except ValueError:
-                pass
+        try:
+            lt_n, sc_n = _normalize_ctdt_api_grade(letter_val, score_val)
+            if lt_n is not None or sc_n is not None:
+                prev_g = grades.get(code)
+                diem_dat_raw = (
+                    row.get("diemDat") if row.get("diemDat") is not None else row.get("diemdat")
+                )
+                diem_dat = _is_diem_dat_passed(diem_dat_raw)
+                if prev_g is None or (prev_g.letter is None and lt_n is not None) or diem_dat:
+                    grades[code] = Grade(
+                        code=code,
+                        letter=lt_n,
+                        score=sc_n,
+                        attempted=True,
+                    )
+        except ValueError:
+            pass
 
     # Fallback earned_credits / GPA from BANGDIEM_HOCKY term summaries (latest non-null term)
     term_items: list[dict[str, Any]] = []
@@ -2329,8 +2442,13 @@ def _fetch_ctdt_and_tkb_via_http(
     # Layer A: Isolated structured JSON API calls with Bearer hid_Token
     student_info: Any = None
     student_id = ""
+    student_code = ""
     student_class = ""
     fallback_prog_name = ""
+    ctdt_info_status = "skip"
+    ctdt_rows_status = "skip"
+    grades_status = "skip"
+    terms_status = "skip"
     if hid_token:
         try:
             raw_student_info = http.request_json(
@@ -2346,34 +2464,22 @@ def _fetch_ctdt_and_tkb_via_http(
                 student_info = raw_student_info
             if isinstance(student_info, dict):
                 info_status = "ok"
-                raw_sid = (
-                    student_info.get("id")
-                    or student_info.get("studentId")
-                    or student_info.get("svId")
+                student_id, student_code, student_class, fallback_prog_name = (
+                    _extract_student_profile_from_info(student_info)
                 )
-                student_id = str(raw_sid).strip() if raw_sid is not None else ""
-                student_class = (
-                    str(
-                        student_info.get("classCode")
-                        or student_info.get("maLop")
-                        or student_info.get("lop")
-                        or ""
-                    )
-                    .strip()
-                    .upper()
-                )
-                fallback_prog_name = str(
-                    student_info.get("majorName") or student_info.get("tenNganh") or ""
-                ).strip()
                 if student_class:
                     ctdt_data["student_class"] = student_class
                     tkb_data["student_class"] = student_class
                 if fallback_prog_name:
                     ctdt_data["program_name"] = fallback_prog_name
             else:
-                info_status = "err"
+                info_status = f"code={http.last_api_code}" if http.last_api_code else "err"
+        except HTTPError as exc:
+            if "SESSION_EXPIRED" in str(exc):
+                raise
+            info_status = f"http={exc.code}"
+            logger.warning("MyBK student-info API HTTP %s; continuing isolated calls", exc.code)
         except (
-            HTTPError,
             URLError,
             TimeoutError,
             OSError,
@@ -2387,68 +2493,47 @@ def _fetch_ctdt_and_tkb_via_http(
 
         if need_ctdt:
             emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy (HTTP API)...")
-            ctdt_info: Any = None
-            ctdt_rows: Any = None
-            grade_rows: Any = None
-            grade_terms: Any = None
 
-            try:
-                ctdt_info = _post_mybk_api_json(http, URL_API_CTDT_INFO, bearer_token=hid_token)
-            except (
-                HTTPError,
-                URLError,
-                TimeoutError,
-                OSError,
-                ValueError,
-                json.JSONDecodeError,
-            ) as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                logger.warning("MyBK CTĐT info API read error: %s", exc)
+            def _isolated_post(url: str, label: str) -> tuple[Any, str]:
+                try:
+                    data_val = _post_mybk_api_json(
+                        http,
+                        url,
+                        bearer_token=hid_token,
+                        student_code=student_code,
+                    )
+                except HTTPError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    logger.warning("MyBK %s API HTTP %s", label, exc.code)
+                    return None, f"http={exc.code}"
+                except (
+                    URLError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                    json.JSONDecodeError,
+                ) as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    logger.warning("MyBK %s API read error: %s", label, exc)
+                    return None, "err"
+                if (
+                    data_val is None
+                    and http.last_api_code
+                    and http.last_api_code not in {"200", "204"}
+                ):
+                    return None, f"code={http.last_api_code}"
+                if data_val is None:
+                    return None, "empty"
+                return data_val, "ok"
 
-            try:
-                ctdt_rows = _post_mybk_api_json(http, URL_API_CTDT_COURSES, bearer_token=hid_token)
-            except (
-                HTTPError,
-                URLError,
-                TimeoutError,
-                OSError,
-                ValueError,
-                json.JSONDecodeError,
-            ) as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                logger.warning("MyBK CTĐT courses API read error: %s", exc)
-
-            try:
-                grade_rows = _post_mybk_api_json(http, URL_API_CTDT_GRADES, bearer_token=hid_token)
-            except (
-                HTTPError,
-                URLError,
-                TimeoutError,
-                OSError,
-                ValueError,
-                json.JSONDecodeError,
-            ) as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                logger.warning("MyBK CTĐT grades API read error: %s", exc)
-
-            try:
-                grade_terms = _post_mybk_api_json(
-                    http, URL_API_CTDT_GRADES_TERMS, bearer_token=hid_token
-                )
-            except (
-                HTTPError,
-                URLError,
-                TimeoutError,
-                OSError,
-                ValueError,
-                json.JSONDecodeError,
-            ) as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                logger.warning("MyBK CTĐT term summary API read error: %s", exc)
+            ctdt_info, ctdt_info_status = _isolated_post(URL_API_CTDT_INFO, "CTĐT info")
+            ctdt_rows, ctdt_rows_status = _isolated_post(URL_API_CTDT_COURSES, "CTĐT courses")
+            grade_rows, grades_status = _isolated_post(URL_API_CTDT_GRADES, "CTĐT grades")
+            grade_terms, terms_status = _isolated_post(
+                URL_API_CTDT_GRADES_TERMS, "CTĐT term summary"
+            )
 
             if isinstance(grade_terms, list):
                 terms_count = len(grade_terms)
@@ -2456,13 +2541,12 @@ def _fetch_ctdt_and_tkb_via_http(
                 terms_count = 1
 
             if isinstance(ctdt_rows, list) and ctdt_rows:
-                first_item = ctdt_rows[0]
-                first_msg = (
-                    str(first_item.get("msg") or "").strip().lower()
-                    if isinstance(first_item, dict)
-                    else ""
-                )
-                ctdt_rows_ready = not (first_msg and first_msg != "done")
+                real_course_rows = [
+                    r for r in ctdt_rows if isinstance(r, dict) and not _is_ctdt_sentinel_row(r)
+                ]
+                ctdt_rows_ready = bool(real_course_rows)
+                if not real_course_rows and ctdt_rows_status == "ok":
+                    ctdt_rows_status = "pending"
 
             ctdt_data = parse_mybk_ctdt_api_json(
                 student_info, ctdt_info, ctdt_rows, grade_rows, grade_terms
@@ -2608,9 +2692,10 @@ def _fetch_ctdt_and_tkb_via_http(
 
     diag_note = (
         f"MyBK /app/: path={app_landing_path}, token={'ok' if hid_token else 'none'}, "
-        f"info={info_status}, ctdt={len(ctdt_data['courses'])}, "
-        f"grades={len(ctdt_data['grades'])}, terms={terms_count}, "
-        f"tkb={len(tkb_data['tkb_rows'])}"
+        f"info={info_status}, mssv={'ok' if student_code else 'none'}, "
+        f"ctdt_info={ctdt_info_status}, ctdt={len(ctdt_data['courses'])}({ctdt_rows_status}), "
+        f"grades={len(ctdt_data['grades'])}({grades_status}), "
+        f"terms={terms_count}({terms_status}), tkb={len(tkb_data['tkb_rows'])}"
     )
     return ctdt_data, tkb_data, diag_note
 
