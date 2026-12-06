@@ -8761,3 +8761,375 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
     finally:
         c_server.shutdown()
         c_server.server_close()
+
+
+def test_excluded_categories_and_pairwise_conflict_details():
+    valid_categories = {
+        "user_hidden",
+        "filtered",
+        "no_section",
+        "prereq_gate",
+        "active",
+        "completed",
+        "grad_cond",
+    }
+    valid_kinds = {"direct_overlap", "d1_limit", "campus_gap", "schedule_conflict"}
+
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="HK262_D2",
+        detected_prefix="A",
+        earned_credits=60,
+        courses=(
+            # D1 course (can only stay at T5 P2-4)
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),
+            # 3 eligible 1xxx courses (0 prereq/TCTL gates) generating direct_overlap & campus_gap
+            WorkspaceCourse(code="PH1003", name="Vật lý 1", credits=4),
+            WorkspaceCourse(code="MT1007", name="Đại số tuyến tính", credits=3),
+            WorkspaceCourse(code="CH1003", name="Hóa đại cương", credits=3),
+            # 7 excluded categories:
+            WorkspaceCourse(code="CO3045", name="Lập trình game", credits=3),  # user_hidden
+            WorkspaceCourse(
+                code="CO3098", name="Đồ án Tổng hợp thử nghiệm", credits=1
+            ),  # filtered (project)
+            WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4),  # no_section
+            WorkspaceCourse(
+                code="CO3051",
+                name="Môn thiếu tiên quyết",
+                credits=3,
+                rules=(Rule(kind="prerequisite", code="CO9999"),),
+            ),  # prereq_gate
+            WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3),  # active
+            WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4),  # completed
+            WorkspaceCourse(
+                code="ENG_GC",
+                name="Điều kiện Ngoại ngữ tốt nghiệp",
+                credits=0,
+                canonical_category="grad_condition",
+            ),  # grad_cond
+        ),
+        grades=(Grade(code="MT1003", letter="A", score=9.0, attempted=True),),
+        active=("CO2039",),
+        registered_d1={"CO2017": "A01"},
+        sections=(
+            # D1 CO2017: A01 at T5 P2-4 (CS2)
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=20,
+                capacity=40,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            # PH1003: T3 P2-4 CS1 -> directly overlaps MT1007 (T3 P2-4 CS1) and campus-gaps CH1003 (T3 P5-7 CS2, gap=0)
+            WorkspaceSection(
+                code="PH1003",
+                group="A01",
+                registered=15,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-101", campus="CS1"),),
+            ),
+            # MT1007: T3 P2-4 CS1 (direct_overlap with PH1003)
+            WorkspaceSection(
+                code="MT1007",
+                group="A01",
+                registered=15,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-102", campus="CS1"),),
+            ),
+            # CH1003: T3 P5-7 CS2 (campus_gap with PH1003 & MT1007 because CS1->CS2 gap=0 < min_gap=2)
+            WorkspaceSection(
+                code="CH1003",
+                group="A01",
+                registered=15,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=5, end=7, room="H6-101", campus="CS2"),),
+            ),
+            # CO3045 & CO3098 have open sections so they hit user_hidden / filtered rather than no_section
+            WorkspaceSection(
+                code="CO3045",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=6, start=2, end=4, room="H6-102", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO3098",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="H6-103", campus="CS2"),),
+            ),
+        ),
+    )
+
+    flt = InteractiveFilter(
+        allowed_prefixes=("A",),
+        excluded_codes=("CO3045",),
+        exclude_projects=True,
+        exclude_unmet_kn_specialty=False,
+        min_gap_periods=2,
+        max_workload=5,
+    )
+    res = solve_interactive(ws, flt)
+
+    ex_by_code = {item["code"]: item for item in res["excluded"]}
+    assert ex_by_code, "Expected excluded courses"
+    for item in res["excluded"]:
+        assert {"code", "name", "credits", "reason", "category"} <= set(item.keys())
+        assert item["category"] in valid_categories
+
+    assert ex_by_code["CO3045"]["category"] == "user_hidden"
+    assert ex_by_code["CO3098"]["category"] == "filtered"
+    assert ex_by_code["MT1005"]["category"] == "no_section"
+    assert ex_by_code["CO3051"]["category"] == "prereq_gate"
+    assert ex_by_code["CO2039"]["category"] == "active"
+    assert ex_by_code["MT1003"]["category"] == "completed"
+    assert ex_by_code["ENG_GC"]["category"] == "grad_cond"
+
+    # Verify pairwise_conflicts carry exact kind + concise detail alongside legacy keys
+    cf_map = {tuple(sorted((cf["code_a"], cf["code_b"]))): cf for cf in res["pairwise_conflicts"]}
+    assert ("MT1007", "PH1003") in cf_map
+    assert ("CH1003", "PH1003") in cf_map
+    for cf in res["pairwise_conflicts"]:
+        assert {"code_a", "name_a", "code_b", "name_b", "reason", "kind", "detail"} <= set(
+            cf.keys()
+        )
+        assert cf["kind"] in valid_kinds
+        assert isinstance(cf["detail"], str) and len(cf["detail"].strip()) >= 4
+
+    assert cf_map[("MT1007", "PH1003")]["kind"] == "direct_overlap"
+    assert "T3" in cf_map[("MT1007", "PH1003")]["detail"]
+    assert "2–4" in cf_map[("MT1007", "PH1003")]["detail"]
+    assert cf_map[("CH1003", "PH1003")]["kind"] == "campus_gap"
+    assert "CS1–CS2" in cf_map[("CH1003", "PH1003")]["detail"]
+
+    # Also verify d1_limit kind when two mutually compatible courses compete for D1 slots
+    ws_d1 = WorkspaceData(
+        term="HK262",
+        dot_dk_name="HK262_D2",
+        detected_prefix="A",
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),
+            WorkspaceCourse(code="PH1003", name="Vật lý 1", credits=4),
+            WorkspaceCourse(code="MT1007", name="Đại số tuyến tính", credits=3),
+        ),
+        registered_d1={"CO2017": "A01"},
+        sections=(
+            # D1 CO2017 can be at T2 P2-4 (A01) or T4 P2-4 (A02)
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=20,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02",
+                registered=20,
+                capacity=40,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            # PH1003 at T2 P2-4 and MT1007 at T4 P2-4: mutually compatible, but together leave CO2017 with 0 slots!
+            WorkspaceSection(
+                code="PH1003",
+                group="A01",
+                registered=15,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="MT1007",
+                group="A01",
+                registered=15,
+                capacity=40,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="H6-203", campus="CS2"),),
+            ),
+        ),
+    )
+    res_d1 = solve_interactive(
+        ws_d1,
+        InteractiveFilter(
+            allowed_prefixes=("A",),
+            allow_d1_edits=True,
+            max_d1_edits=1,
+            exclude_unmet_kn_specialty=False,
+        ),
+    )
+    assert len(res_d1["pairwise_conflicts"]) == 1
+    assert res_d1["pairwise_conflicts"][0]["kind"] == "d1_limit"
+    assert res_d1["pairwise_conflicts"][0]["detail"] == "Vượt giới hạn đổi Đ1"
+
+
+def test_dkmh_search_prefixes_not_truncated_at_22_including_sp10(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from typing import Any
+    from urllib.parse import parse_qs, urlparse
+
+    from hcmut_planner.mybk_scanner import (
+        _ReadOnlyHttpClient,
+        _ReadOnlyRedirectHandler,
+        scan_mybk_readonly,
+    )
+
+    # 26 distinct 4-char prefixes alphabetically from AA10..SP10 (old [:22] cap would drop SP10!)
+    prefixes_26 = [
+        "AA10",
+        "AB10",
+        "AC10",
+        "AD10",
+        "AE10",
+        "AF10",
+        "AG10",
+        "AH10",
+        "AI10",
+        "AJ10",
+        "AK10",
+        "AL10",
+        "AM10",
+        "AN10",
+        "AO10",
+        "AP10",
+        "AQ10",
+        "AR10",
+        "AS10",
+        "AT10",
+        "AU10",
+        "AV10",
+        "CH10",
+        "PH10",
+        "SK20",
+        "SP10",
+    ]
+    ctdt_rows = [
+        {
+            "mamonhoc": f"{pref}03" if pref != "SP10" else "SP1035",
+            "tenmonhoc": "Chủ nghĩa xã hội khoa học" if pref == "SP10" else f"Môn {pref}",
+            "sotc": 3,
+            "diemchu": "",
+            "diemso": "",
+        }
+        for pref in prefixes_26
+    ]
+    bearer_tok = "eyJhbGciOiJIUzI1NiJ9.e30.prefix_cap_test"
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    sp_search_html = (
+        "<table><tr onclick='getThongTinNhomLopMonHoc(this, 2035)'>"
+        "<td>1</td><td>SP1035</td><td>Chủ nghĩa xã hội khoa học</td><td>2</td></tr></table>"
+    )
+    sp_sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>25/60</td><td>2</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 4</td><td>7-8</td><td>H6-301</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    searched_msmh: list[str] = []
+
+    def _resp(url: str, status: int, body: str, ctype: str = "text/html; charset=utf-8") -> Any:
+        hdrs = HTTPMessage()
+        hdrs.add_header("Content-Type", ctype)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK"
+        return r
+
+    orig_cls = _ReadOnlyHttpClient
+
+    def _patched_client(
+        storage_state: dict[str, Any] | None = None,
+        prog: Any = None,
+        timeout: float = 20.0,
+    ) -> Any:
+        c = orig_cls(storage_state=storage_state, prog=prog, timeout=timeout)
+
+        class _PrefixCapHandler(HTTPSHandler):
+            def https_open(self, req: Any) -> Any:
+                url = req.full_url
+                parts = urlparse(url)
+                method = (req.get_method() or "GET").upper()
+                body_str = req.data.decode("utf-8", errors="ignore") if req.data else ""
+                if parts.path == "/app/login":
+                    return _resp(
+                        url,
+                        200,
+                        f'<html><body><input id="hid_Token" value="{bearer_tok}"/></body></html>',
+                    )
+                if parts.path == "/api/v1/student/get-student-info":
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps({"code": "200", "data": {"id": 1, "code": "2551926"}}),
+                        "application/json; charset=utf-8",
+                    )
+                if (
+                    method == "POST"
+                    and parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2"
+                ):
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps({"code": "200", "data": ctdt_rows}),
+                        "application/json; charset=utf-8",
+                    )
+                if method == "POST" and parts.path.startswith("/api/share/ket-qua-hoc-tap/"):
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps({"code": "200", "data": []}),
+                        "application/json; charset=utf-8",
+                    )
+                if parts.path in {"/api/v1/semester-year/short", "/api/v1/student/schedule"}:
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps({"code": "200", "data": []}),
+                        "application/json; charset=utf-8",
+                    )
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    return _resp(url, 200, form_html)
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    return _resp(url, 200, dot_html)
+                if parts.path in {
+                    "/dkmh/ketQuaDangKyView.action",
+                    "/dkmh/getDanhSachMonHocDangKy.action",
+                    "/dkmh/getKetQuaDangKy.action",
+                }:
+                    return _resp(url, 200, "<div>ok</div>")
+                if parts.path == "/dkmh/getLichDangKy.action":
+                    return _resp(url, 200, "<div>12/12/2026 08:00 - 15/12/2026 17:00</div>")
+                if parts.path == "/dkmh/searchMonHocDangKy.action":
+                    msmh = parse_qs(body_str).get("msmh", [""])[0]
+                    searched_msmh.append(msmh)
+                    if msmh == "SP10":
+                        return _resp(url, 200, sp_search_html)
+                    return _resp(url, 200, "<table></table>")
+                if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                    return _resp(url, 200, sp_sec_html)
+                return _resp(url, 404, "not found")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _PrefixCapHandler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    ws = scan_mybk_readonly(
+        mode="session",
+        storage_state={"cookies": [{"name": "TGC", "value": "live_tgc"}], "origins": []},
+    )
+
+    assert len(set(searched_msmh)) >= 26
+    for pref in ("CH10", "PH10", "SK20", "SP10"):
+        assert pref in searched_msmh
+    assert any(s.code == "SP1035" for s in ws.sections)

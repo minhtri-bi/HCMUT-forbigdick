@@ -4031,7 +4031,9 @@ def _scan_mybk_via_http(
         standing = enriched["standing"]
         wanted_codes: set[str] = enriched["wanted_codes"]
         is_sparse_ctdt = bool(enriched["is_sparse_ctdt"])
-        search_prefixes: list[str] = list(enriched["search_prefixes"])[:22]
+        wanted_prefixes = sorted({c[:4] for c in wanted_codes if len(c) >= 4})
+        raw_prefixes = list(enriched["search_prefixes"])
+        search_prefixes: list[str] = list(dict.fromkeys([*wanted_prefixes, *raw_prefixes]))[:60]
 
         _emit_safe(
             "dkmh_search",

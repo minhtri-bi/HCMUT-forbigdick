@@ -145,6 +145,9 @@
     candidateRoleFilter: "all",
     candidateQuery: "",
     excludedQuery: "",
+    excludedCategory: "all",
+    conflictsCollapsed: false,
+    conflictsExpandedAll: false,
     selectedRank: 1,
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
@@ -224,6 +227,130 @@
       .replaceAll("đ", "d")
       .normalize("NFKD")
       .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  const VI_DIACRITIC_RE =
+    /[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/i;
+
+  function splitUnicodeWords(text) {
+    return String(text ?? "")
+      .normalize("NFC")
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean);
+  }
+
+  function matchesCourseSearch(rawQuery, item) {
+    const qNorm = String(rawQuery ?? "").trim().normalize("NFC").toLowerCase();
+    if (!qNorm) return 1;
+    const tokens = qNorm.split(/\s+/).filter(Boolean);
+    if (!tokens.length) return 1;
+
+    const code = String(item?.code ?? "").trim().normalize("NFC").toLowerCase();
+    const nameRaw = String(item?.name ?? "").trim().normalize("NFC").toLowerCase();
+    const nameFold = foldVi(nameRaw);
+    const nameWords = splitUnicodeWords(nameRaw);
+    const nameWordsFold = nameWords.map((w) => foldVi(w));
+
+    let totalScore = 0;
+    for (const tok of tokens) {
+      const tokFold = foldVi(tok);
+      const hasDiacritic = VI_DIACRITIC_RE.test(tok);
+      let tokScore = 0;
+
+      if (!hasDiacritic && code) {
+        if (code === tokFold) tokScore = Math.max(tokScore, 120);
+        else if (code.startsWith(tokFold)) tokScore = Math.max(tokScore, 95);
+        else if (code.includes(tokFold)) tokScore = Math.max(tokScore, 75);
+      }
+
+      if (hasDiacritic) {
+        if (nameWords[0]?.startsWith(tok)) {
+          tokScore = Math.max(tokScore, 85);
+        } else if (nameWords.some((w) => w.startsWith(tok))) {
+          tokScore = Math.max(tokScore, 60);
+        }
+      } else {
+        if (nameWordsFold[0]?.startsWith(tokFold)) {
+          tokScore = Math.max(tokScore, 80);
+        } else if (nameWordsFold.some((w) => w.startsWith(tokFold))) {
+          tokScore = Math.max(tokScore, 55);
+        }
+      }
+
+      if (tokScore === 0) return 0;
+      totalScore += tokScore;
+    }
+
+    if (tokens.length > 1) {
+      const qHasDiac = VI_DIACRITIC_RE.test(qNorm);
+      if (qHasDiac ? nameRaw.startsWith(qNorm) : nameFold.startsWith(foldVi(qNorm))) {
+        totalScore += 40;
+      } else if (qHasDiac ? nameRaw.includes(qNorm) : nameFold.includes(foldVi(qNorm))) {
+        totalScore += 20;
+      }
+    }
+    return totalScore;
+  }
+
+  const EXCLUDED_CATEGORY_ORDER = [
+    "user_hidden",
+    "filtered",
+    "no_section",
+    "prereq_gate",
+    "active",
+    "completed",
+    "grad_cond",
+  ];
+
+  const EXCLUDED_CATEGORY_LABELS = {
+    all: "Tất cả",
+    user_hidden: "Đã ẩn bởi bạn",
+    filtered: "Bộ lọc hiện tại",
+    no_section: "Không mở / Full",
+    prereq_gate: "Tiên quyết / TCTL",
+    active: "Đang học",
+    completed: "Đã đạt / Xong",
+    grad_cond: "Điều kiện TN",
+  };
+
+  function inferExcludedCategory(item) {
+    const rawCat = String(item?.category || "").trim();
+    if (EXCLUDED_CATEGORY_ORDER.includes(rawCat)) return rawCat;
+    const code = String(item?.code || "").trim();
+    if (code && state.excludedCodes.has(code)) return "user_hidden";
+    const r = foldVi(item?.reason || "");
+    if (r.includes("lua chon cua ban") || r.includes("da loai tru")) return "user_hidden";
+    if (r.includes("dang hoc")) return "active";
+    if (
+      r.includes("da dat") ||
+      r.includes("da qua") ||
+      r.includes("da hoan thanh") ||
+      r.includes("da du")
+    ) {
+      return "completed";
+    }
+    if (
+      r.includes("tien quyet") ||
+      r.includes("tctl") ||
+      r.includes("tin chi tich luy") ||
+      r.includes("bac sv") ||
+      r.includes("sv_n")
+    ) {
+      return "prereq_gate";
+    }
+    if (
+      r.includes("khong mo lop") ||
+      r.includes("khong co lop") ||
+      r.includes("du si so") ||
+      r.includes("full")
+    ) {
+      return "no_section";
+    }
+    if (r.includes("tot nghiep") || r.includes("cong tac xa hoi") || r.includes("sinh hoat")) {
+      return "grad_cond";
+    }
+    return "filtered";
   }
 
   function formatYearVi(level) {
@@ -1676,17 +1803,20 @@
       b.classList.toggle("is-active", b.dataset.candRole === state.candidateRoleFilter);
     });
 
-    const qC = foldVi(state.candidateQuery);
-    const cands = (res.candidates || []).filter((c) => {
-      if (state.candidateRoleFilter === "tier1" && c.tier !== 1) return false;
-      if (state.candidateRoleFilter === "elective" && (c.tier !== 2 || c.is_retake)) return false;
-      if (state.candidateRoleFilter === "retake" && !c.is_retake) return false;
-      if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) return false;
-      if (!qC) return true;
-      return foldVi(
-        `${c.code} ${c.name} ${c.catalog || ""} ${c.catalog_full || ""} ${c.reason}`
-      ).includes(qC);
-    });
+    const qRaw = String(state.candidateQuery || "").trim();
+    const matchedCands = [];
+    for (const c of res.candidates || []) {
+      if (state.candidateRoleFilter === "tier1" && c.tier !== 1) continue;
+      if (state.candidateRoleFilter === "elective" && (c.tier !== 2 || c.is_retake)) continue;
+      if (state.candidateRoleFilter === "retake" && !c.is_retake) continue;
+      if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) continue;
+      const score = qRaw ? matchesCourseSearch(qRaw, c) : 1;
+      if (score > 0) matchedCands.push({ item: c, score });
+    }
+    if (qRaw) {
+      matchedCands.sort((a, b) => b.score - a.score);
+    }
+    const cands = matchedCands.map((entry) => entry.item);
 
     const listEl = $("courseCardsList");
     if (!cands.length) {
@@ -2805,31 +2935,230 @@
   function renderExcludedView() {
     const res = state.result;
     if (!res) return;
-    const conflicts = res.pairwise_conflicts || [];
-    $("conflictsSection").hidden = conflicts.length === 0;
-    const renderCf = (cf) => `
-      <div class="conflict-card">
-        <div class="conflict-pair">${escapeHtml(cf.name_a)} (${escapeHtml(cf.code_a)}) × ${escapeHtml(cf.name_b)} (${escapeHtml(cf.code_b)})</div>
-        <div>${escapeHtml(cf.reason)}</div>
-      </div>`;
-    $("conflictList").innerHTML = conflicts.slice(0, 8).map(renderCf).join("");
 
-    const qE = foldVi(state.excludedQuery);
-    const excl = (res.excluded || []).filter((e) => {
-      if (!qE) return true;
-      return foldVi(`${e.code} ${e.name} ${e.reason}`).includes(qE);
-    });
-    $("excludedTableBody").innerHTML = excl
-      .map(
-        (e) => `
-          <tr>
-            <td class="mono"><strong>${escapeHtml(e.code)}</strong></td>
-            <td>${escapeHtml(e.name)}</td>
-            <td class="mono">${e.credits}</td>
-            <td>${escapeHtml(e.reason)}</td>
-          </tr>`
-      )
-      .join("");
+    // 1. Compact Collapsible Pairwise Conflicts Section
+    const conflicts = Array.isArray(res.pairwise_conflicts) ? res.pairwise_conflicts : [];
+    const conflictsSection = $("conflictsSection");
+    if (conflictsSection) {
+      conflictsSection.hidden = conflicts.length === 0;
+    }
+    if ($("conflictCountBadge")) {
+      $("conflictCountBadge").textContent = `${conflicts.length} cặp`;
+    }
+    const toggleBtn = $("btnToggleConflicts");
+    const expandBtn = $("btnExpandAllConflicts");
+    const conflictList = $("conflictList");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", String(!state.conflictsCollapsed));
+    }
+    if (expandBtn) {
+      const showExpand = !state.conflictsCollapsed && conflicts.length > 6;
+      expandBtn.hidden = !showExpand;
+      if (showExpand) {
+        expandBtn.textContent = state.conflictsExpandedAll
+          ? "Thu gọn (6)"
+          : `Xem tất cả (${conflicts.length})`;
+      }
+    }
+    if (conflictList) {
+      conflictList.hidden = state.conflictsCollapsed;
+      if (!state.conflictsCollapsed) {
+        const visibleConflicts = state.conflictsExpandedAll ? conflicts : conflicts.slice(0, 6);
+        conflictList.innerHTML = visibleConflicts
+          .map((cf) => {
+            const detailText = String(cf.detail || "Trùng lịch / đổi Đ1").trim();
+            const kindClass =
+              cf.kind === "d1_limit"
+                ? "is-d1_limit"
+                : cf.kind === "campus_gap"
+                  ? "is-campus_gap"
+                  : "";
+            const fullTip = `${cf.name_a} (${cf.code_a}) × ${cf.name_b} (${cf.code_b}) — ${cf.reason || detailText}`;
+            return `
+              <div class="conflict-chip" title="${escapeHtml(fullTip)}">
+                <div class="conflict-chip-pair">
+                  <span class="conflict-chip-side">
+                    <span class="conflict-chip-code mono">${escapeHtml(cf.code_a)}</span>
+                    <span class="conflict-chip-name">${escapeHtml(cf.name_a)}</span>
+                  </span>
+                  <span class="conflict-chip-x" aria-hidden="true">×</span>
+                  <span class="conflict-chip-side">
+                    <span class="conflict-chip-code mono">${escapeHtml(cf.code_b)}</span>
+                    <span class="conflict-chip-name">${escapeHtml(cf.name_b)}</span>
+                  </span>
+                </div>
+                <span class="conflict-chip-detail ${kindClass}">${escapeHtml(detailText)}</span>
+              </div>`;
+          })
+          .join("");
+      }
+    }
+
+    // 2. Categorized Excluded Courses + Smart Vietnamese Search
+    const rawExcl = Array.isArray(res.excluded) ? res.excluded : [];
+    const qRaw = String(state.excludedQuery || "").trim();
+    if ($("btnClearExcludedSearch")) {
+      $("btnClearExcludedSearch").hidden = !qRaw;
+    }
+
+    const enriched = rawExcl.map((item) => ({
+      item,
+      cat: inferExcludedCategory(item),
+      score: qRaw ? matchesCourseSearch(qRaw, item) : 1,
+    }));
+
+    const searchMatched = qRaw ? enriched.filter((e) => e.score > 0) : enriched;
+    const catCounts = {};
+    for (const entry of searchMatched) {
+      catCounts[entry.cat] = (catCounts[entry.cat] || 0) + 1;
+    }
+
+    // Reset active category if it now has 0 items when no search query is set
+    if (
+      state.excludedCategory !== "all" &&
+      !qRaw &&
+      !catCounts[state.excludedCategory]
+    ) {
+      state.excludedCategory = "all";
+    }
+
+    const chipsEl = $("excludedCategoryChips");
+    if (chipsEl) {
+      const chipKeys = ["all", ...EXCLUDED_CATEGORY_ORDER.filter((k) => (catCounts[k] || 0) > 0)];
+      if (state.excludedCategory !== "all" && !chipKeys.includes(state.excludedCategory)) {
+        chipKeys.push(state.excludedCategory);
+      }
+      chipsEl.innerHTML = chipKeys
+        .map((key) => {
+          const cnt = key === "all" ? searchMatched.length : catCounts[key] || 0;
+          const active = state.excludedCategory === key;
+          return `
+            <button type="button" class="excluded-cat-chip ${active ? "is-active" : ""}" data-excl-cat="${escapeHtml(key)}" role="tab" aria-selected="${String(active)}">
+              <span>${escapeHtml(EXCLUDED_CATEGORY_LABELS[key] || key)}</span>
+              <span class="excluded-cat-chip-cnt num">${cnt}</span>
+            </button>`;
+        })
+        .join("");
+    }
+
+    const visibleEntries = searchMatched.filter(
+      (e) => state.excludedCategory === "all" || e.cat === state.excludedCategory
+    );
+    if (qRaw) {
+      visibleEntries.sort((a, b) => b.score - a.score);
+    }
+
+    if ($("excludedCountBadge")) {
+      $("excludedCountBadge").textContent =
+        visibleEntries.length === rawExcl.length
+          ? `${rawExcl.length} môn`
+          : `${visibleEntries.length} / ${rawExcl.length} môn`;
+    }
+
+    // 3. Smart Cross-Search Callout (Eligible Candidates + D1 Courses)
+    const crossBanner = $("excludedCrossMatchBanner");
+    const crossTitle = $("excludedCrossMatchTitle");
+    const crossList = $("excludedCrossMatchList");
+    let crossTotal = 0;
+    if (crossBanner && crossTitle && crossList) {
+      if (qRaw) {
+        const candHits = (res.candidates || [])
+          .map((c) => ({ item: c, score: matchesCourseSearch(qRaw, c) }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 6);
+        const d1Hits = (res.d1_courses || [])
+          .map((c) => ({ item: c, score: matchesCourseSearch(qRaw, c) }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 6);
+        crossTotal = candHits.length + d1Hits.length;
+        if (crossTotal > 0) {
+          crossBanner.hidden = false;
+          crossTitle.textContent = `Không bị loại — tìm thấy ${crossTotal} môn đang mở / đã đăng ký:`;
+          const candHtml = candHits
+            .map(
+              ({ item: c }) => `
+                <button type="button" class="cross-match-chip is-candidate" data-jump-candidate="${escapeHtml(c.code)}">
+                  <span class="mono cross-match-code">${escapeHtml(c.code)}</span>
+                  <span>${escapeHtml(c.name)} (${Number(c.credits) || 0} TC)</span>
+                  <span class="cross-match-tag">Đủ điều kiện — mở ở Chọn môn →</span>
+                </button>`
+            )
+            .join("");
+          const d1Html = d1Hits
+            .map(
+              ({ item: c }) => `
+                <span class="cross-match-chip is-d1">
+                  <span class="mono cross-match-code">${escapeHtml(c.code)}</span>
+                  <span>${escapeHtml(c.name)} (${Number(c.credits) || 0} TC)</span>
+                  <span class="cross-match-tag">Đã ĐK Đợt 1</span>
+                </span>`
+            )
+            .join("");
+          crossList.innerHTML = candHtml + d1Html;
+        } else {
+          crossBanner.hidden = true;
+          crossList.innerHTML = "";
+        }
+      } else {
+        crossBanner.hidden = true;
+        crossList.innerHTML = "";
+      }
+    }
+
+    // 4. Table Rows + Empty State
+    const tableWrap = $("excludedTableWrap");
+    const emptyState = $("excludedEmptyState");
+    const emptyTitle = $("excludedEmptyTitle");
+    const emptySub = $("excludedEmptySub");
+    const tbody = $("excludedTableBody");
+
+    if (!visibleEntries.length) {
+      if (tableWrap) tableWrap.hidden = true;
+      if (tbody) tbody.innerHTML = "";
+      if (emptyState) emptyState.hidden = false;
+      if (emptyTitle) {
+        emptyTitle.textContent = qRaw
+          ? `Không có môn bị loại nào khớp "${qRaw}".`
+          : "Không có môn bị loại nào trong nhóm này.";
+      }
+      if (emptySub) {
+        if (crossTotal > 0) {
+          emptySub.hidden = false;
+          emptySub.textContent = `Môn bạn tìm đang mở hoặc đã ĐK Đợt 1 — xem thẻ gợi ý ngay phía trên.`;
+        } else {
+          emptySub.hidden = true;
+          emptySub.textContent = "";
+        }
+      }
+      return;
+    }
+
+    if (tableWrap) tableWrap.hidden = false;
+    if (emptyState) emptyState.hidden = true;
+    if (tbody) {
+      tbody.innerHTML = visibleEntries
+        .map(({ item: e, cat }) => {
+          const isUserHidden = cat === "user_hidden" || state.excludedCodes.has(e.code);
+          const unhideBtn = isUserHidden
+            ? `<button type="button" class="excluded-unhide-btn" data-unhide-code="${escapeHtml(e.code)}">Bỏ ẩn</button>`
+            : "";
+          return `
+            <tr>
+              <td class="mono"><strong>${escapeHtml(e.code)}</strong></td>
+              <td>${escapeHtml(e.name)}</td>
+              <td class="num"><span class="excluded-tc-pill">${Number(e.credits) || 0}</span></td>
+              <td>
+                <div class="excluded-reason-cell">
+                  <span class="excluded-reason-pill is-${escapeHtml(cat)}">${escapeHtml(e.reason)}</span>
+                  ${unhideBtn}
+                </div>
+              </td>
+            </tr>`;
+        })
+        .join("");
+    }
   }
 
   /* ========================================================================
@@ -7144,6 +7473,68 @@
 
   $("inpExcludedSearch").addEventListener("input", (e) => {
     state.excludedQuery = e.target.value;
+    renderExcludedView();
+  });
+
+  $("btnClearExcludedSearch")?.addEventListener("click", () => {
+    state.excludedQuery = "";
+    if ($("inpExcludedSearch")) {
+      $("inpExcludedSearch").value = "";
+      $("inpExcludedSearch").focus();
+    }
+    renderExcludedView();
+  });
+
+  $("btnToggleConflicts")?.addEventListener("click", () => {
+    state.conflictsCollapsed = !state.conflictsCollapsed;
+    renderExcludedView();
+  });
+
+  $("btnExpandAllConflicts")?.addEventListener("click", () => {
+    state.conflictsExpandedAll = !state.conflictsExpandedAll;
+    renderExcludedView();
+  });
+
+  $("excludedCategoryChips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-excl-cat]");
+    if (!btn) return;
+    state.excludedCategory = btn.dataset.exclCat || "all";
+    renderExcludedView();
+  });
+
+  $("excludedCrossMatchList")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-jump-candidate]");
+    if (!btn) return;
+    const code = btn.dataset.jumpCandidate || "";
+    if (!code) return;
+    state.railMode = "courses";
+    state.candidateRoleFilter = "all";
+    state.candidateQuery = code;
+    if (window.innerWidth <= 768) {
+      state.mobileTab = "courses";
+    }
+    if ($("inpCandidateSearch")) {
+      $("inpCandidateSearch").value = code;
+    }
+    renderApp();
+    $("inpCandidateSearch")?.focus();
+    $("railCoursesPane")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+
+  $("excludedTableBody")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-unhide-code]");
+    if (!btn) return;
+    const code = btn.dataset.unhideCode || "";
+    if (!code) return;
+    state.excludedCodes.delete(code);
+    showToast(`Đã bỏ ẩn môn ${code}`);
+    runSolve();
+  });
+
+  $("btnResetExcludedFilters")?.addEventListener("click", () => {
+    state.excludedQuery = "";
+    state.excludedCategory = "all";
+    if ($("inpExcludedSearch")) $("inpExcludedSearch").value = "";
     renderExcludedView();
   });
 

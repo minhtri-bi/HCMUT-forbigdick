@@ -1471,7 +1471,13 @@ def solve_interactive(
 
     # Audit every course
     excluded_reasons: dict[str, str] = {}
+    excluded_categories: dict[str, str] = {}
     assessments: dict[str, CourseAssessment] = {}
+
+    def _exclude(c_code: str, category: str, reason: str) -> None:
+        excluded_reasons[c_code] = reason
+        excluded_categories[c_code] = category
+
     usable_sections: dict[str, list[WorkspaceSection]] = {}
     eligible_new_codes: list[str] = []
     d1_original_sec: dict[str, WorkspaceSection | None] = {}
@@ -1530,28 +1536,38 @@ def solve_interactive(
         if code in d1_map:
             continue
         if _is_noncredit_grad_condition(course):
-            excluded_reasons[code] = "Điều kiện tốt nghiệp / hoạt động sinh viên (không tính TC)"
+            _exclude(
+                code,
+                "grad_cond",
+                "Điều kiện tốt nghiệp / hoạt động sinh viên (không tính TC)",
+            )
             continue
         if code in active_set:
-            excluded_reasons[code] = "Đang học trong học kỳ hiện tại"
+            _exclude(code, "active", "Đang học trong học kỳ hiện tại")
             continue
         if code in excluded_user:
-            excluded_reasons[code] = "Đã loại trừ theo lựa chọn của bạn"
+            _exclude(code, "user_hidden", "Đã loại trừ theo lựa chọn của bạn")
             continue
 
         is_retake = code in improvable
         if code in earned_codes and not is_retake:
             g = grades_by_code[code]
             if code in non_gpa_passed:
-                excluded_reasons[code] = (
-                    f"Đã đạt (điểm {g.letter or g.score}) — môn 0 TC không tính GPA nên không xét học cải thiện"
+                _exclude(
+                    code,
+                    "completed",
+                    f"Đã đạt (điểm {g.letter or g.score}) — môn 0 TC không tính GPA nên không xét học cải thiện",
                 )
             else:
-                excluded_reasons[code] = f"Đã đạt (điểm {g.letter or g.score})"
+                _exclude(code, "completed", f"Đã đạt (điểm {g.letter or g.score})")
             continue
         if is_retake and eff_tier2_mode == "new_only":
             g = grades_by_code[code]
-            excluded_reasons[code] = f"Đã qua ({g.letter or g.score}) — đang chọn chỉ học môn mới"
+            _exclude(
+                code,
+                "completed",
+                f"Đã qua ({g.letter or g.score}) — đang chọn chỉ học môn mới",
+            )
             continue
 
         # Check B.2.3 general management already satisfied (protects QLCN IM2xxx-4xxx!)
@@ -1565,7 +1581,7 @@ def solve_interactive(
                 primary_prefixes=primary_prefixes,
             )
         ):
-            excluded_reasons[code] = "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)"
+            _exclude(code, "completed", "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)")
             continue
 
         # Check PE part (J.1 / J.2 / J.3) already completed (any 1 sport satisfies the whole part)
@@ -1576,7 +1592,11 @@ def solve_interactive(
             and course_pe_part in pe_done_parts
             and code not in pinned_set
         ):
-            excluded_reasons[code] = f"Đã hoàn thành Giáo dục Thể chất (Học phần {course_pe_part})"
+            _exclude(
+                code,
+                "completed",
+                f"Đã hoàn thành Giáo dục Thể chất (Học phần {course_pe_part})",
+            )
             continue
 
         # Check HCMUT TCTL gate (program-specific + universal graduation + SV_N3/SV_N4)
@@ -1589,7 +1609,7 @@ def solve_interactive(
                 name=course.name,
             )
             if gate_msg:
-                excluded_reasons[code] = gate_msg
+                _exclude(code, "prereq_gate", gate_msg)
                 continue
 
         # Check strict prerequisites (TQ) & recommended (KN)
@@ -1602,7 +1622,7 @@ def solve_interactive(
             elif rule.kind == "recommended" and target not in earned_codes:
                 unmet_kn.append(target)
         if tq_blockers and code not in pinned_set:
-            excluded_reasons[code] = "; ".join(tq_blockers)
+            _exclude(code, "prereq_gate", "; ".join(tq_blockers))
             continue
 
         raw_secs_for_course = sections_by_code.get(code, [])
@@ -1644,25 +1664,35 @@ def solve_interactive(
             and not is_retake
             and code not in pinned_set
         ):
-            excluded_reasons[code] = "Đang chọn Tầng 2 chỉ học cải thiện"
+            _exclude(code, "filtered", "Đang chọn Tầng 2 chỉ học cải thiện")
             continue
 
         if flt.exclude_projects and assessment.is_project and code not in pinned_set:
-            excluded_reasons[code] = "Môn Đồ án 1 TC (đang bật chế độ bỏ Đồ án)"
+            _exclude(code, "filtered", "Môn Đồ án 1 TC (đang bật chế độ bỏ Đồ án)")
             continue
         if (
             flt.exclude_unmet_kn_specialty
             and assessment.is_unmet_kn_specialty
             and code not in pinned_set
         ):
-            excluded_reasons[code] = f"Chuyên ngành hổng nền (chưa học KN {', '.join(unmet_kn)})"
+            _exclude(
+                code,
+                "filtered",
+                f"Chuyên ngành hổng nền (chưa học KN {', '.join(unmet_kn)})",
+            )
             continue
         if flt.exclude_political_skip and assessment.is_political_skip and code not in pinned_set:
-            excluded_reasons[code] = f"Nhảy cóc chuỗi Chính trị (chưa học môn trước của {code})"
+            _exclude(
+                code,
+                "filtered",
+                f"Nhảy cóc chuỗi Chính trị (chưa học môn trước của {code})",
+            )
             continue
         if not is_retake and assessment.workload > flt.max_workload and code not in pinned_set:
-            excluded_reasons[code] = (
-                f"Độ nặng {assessment.workload}/5 vượt ngưỡng ({flt.max_workload}/5)"
+            _exclude(
+                code,
+                "filtered",
+                f"Độ nặng {assessment.workload}/5 vượt ngưỡng ({flt.max_workload}/5)",
             )
             continue
         if (
@@ -1670,21 +1700,27 @@ def solve_interactive(
             and assessment.specialty_groups
             and code not in pinned_set
         ):
-            excluded_reasons[code] = (
-                "Thuộc khối chuyên ngành định hướng (đang lọc Chưa khóa chuyên ngành)"
+            _exclude(
+                code,
+                "filtered",
+                "Thuộc khối chuyên ngành định hướng (đang lọc Chưa khóa chuyên ngành)",
             )
             continue
 
         # Filter live sections by prefix & capacity
         raw_secs = sections_by_code.get(code, [])
         if not raw_secs:
-            excluded_reasons[code] = "Không mở lớp trong đợt đăng ký này"
+            _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này")
             continue
         prefix_secs = [
             s for s in raw_secs if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
         ]
         if not prefix_secs:
-            excluded_reasons[code] = f"Không có lớp thuộc nhóm {', '.join(flt.allowed_prefixes)}"
+            _exclude(
+                code,
+                "no_section",
+                f"Không có lớp thuộc nhóm {', '.join(flt.allowed_prefixes)}",
+            )
             continue
         if dhnb_jp_rule is not None and is_japanese_language_course(
             course.code, course.name, course.catalog
@@ -1695,16 +1731,18 @@ def solve_interactive(
                 if section_matches_dhnb_japanese_rule(s.group, dhnb_jp_rule["allowed_groups"])
             ]
             if not pref_secs:
-                excluded_reasons[code] = (
+                _exclude(
+                    code,
+                    "no_section",
                     f"Không có lớp Tiếng Nhật nhóm {', '.join(dhnb_jp_rule['allowed_groups'])} "
-                    f"({dhnb_jp_rule['cohort_label']})"
+                    f"({dhnb_jp_rule['cohort_label']})",
                 )
                 continue
         else:
             pref_secs = prefix_secs
         open_secs = [s for s in pref_secs if not flt.exclude_full or not s.is_full]
         if not open_secs:
-            excluded_reasons[code] = "Tất cả lớp phù hợp đã đủ sĩ số (full)"
+            _exclude(code, "no_section", "Tất cả lớp phù hợp đã đủ sĩ số (full)")
             continue
         usable_sections[code] = _dedup_identical_sections(code, open_secs, None)
         eligible_new_codes.append(code)
@@ -2487,6 +2525,62 @@ def solve_interactive(
             c,
         ),
     )[:8]
+
+    def _diagnose_pair_conflict(c1: str, c2: str) -> tuple[str, str]:
+        secs1 = usable_sections.get(c1, ())
+        secs2 = usable_sections.get(c2, ())
+        if not secs1 or not secs2:
+            return "schedule_conflict", "Trùng khung giờ / đổi Đ1"
+
+        has_compatible_pair = False
+        overlap_slots: list[tuple[int, int, int]] = []
+        has_campus_only = False
+        for s1 in secs1:
+            for s2 in secs2:
+                pair_overlap: tuple[int, int, int] | None = None
+                pair_campus = False
+                for sl1 in s1.slots:
+                    for sl2 in s2.slots:
+                        if sl1.day != sl2.day:
+                            continue
+                        ov_s = max(sl1.start, sl2.start)
+                        ov_e = min(sl1.end, sl2.end)
+                        if ov_s <= ov_e:
+                            pair_overlap = (sl1.day, ov_s, ov_e)
+                            break
+                        gap = ov_s - ov_e - 1
+                        if {sl1.campus, sl2.campus} == _PHYSICAL_CAMPUSES and (
+                            flt.forbid_same_day_switch or gap < flt.min_gap_periods
+                        ):
+                            pair_campus = True
+                    if pair_overlap is not None:
+                        break
+                if pair_overlap is not None:
+                    overlap_slots.append(pair_overlap)
+                elif pair_campus:
+                    has_campus_only = True
+                else:
+                    has_compatible_pair = True
+                    break
+            if has_compatible_pair:
+                break
+
+        if not has_compatible_pair:
+            if overlap_slots:
+                d_ov, s_ov, e_ov = overlap_slots[0]
+                day_lbl = "CN" if d_ov == 8 else f"T{d_ov}"
+                p_lbl = f"tiết {s_ov}" if s_ov == e_ov else f"tiết {s_ov}–{e_ov}"
+                return "direct_overlap", f"Trùng tiết {day_lbl} ({p_lbl})"
+            if has_campus_only:
+                return "campus_gap", "Xung đột chuyển CS1–CS2"
+            return "schedule_conflict", "Trùng khung giờ / đổi Đ1"
+
+        if d1_map:
+            if not flt.allow_d1_edits or flt.max_d1_edits == 0:
+                return "d1_limit", "Trùng lịch lớp Đợt 1"
+            return "d1_limit", "Vượt giới hạn đổi Đ1"
+        return "schedule_conflict", "Trùng khung giờ / đổi Đ1"
+
     pairwise_conflicts: list[dict[str, Any]] = []
     if len(diag_pool) >= 2:
         for c1, c2 in combinations(diag_pool, 2):
@@ -2498,12 +2592,15 @@ def solve_interactive(
             p_solver.parameters.max_time_in_seconds = 0.5
             pst = p_solver.solve(m_pair)
             if pst == cp_model.INFEASIBLE:
+                cf_kind, cf_detail = _diagnose_pair_conflict(c1, c2)
                 pairwise_conflicts.append(
                     {
                         "code_a": c1,
                         "name_a": courses_by_code[c1].name,
                         "code_b": c2,
                         "name_b": courses_by_code[c2].name,
+                        "kind": cf_kind,
+                        "detail": cf_detail,
                         "reason": (
                             f"Trùng khung tiết hoặc vượt giới hạn đổi Đ1 trong nhóm {', '.join(flt.allowed_prefixes)}"
                         ),
@@ -2579,6 +2676,7 @@ def solve_interactive(
             "name": courses_by_code[code].name if code in courses_by_code else code,
             "credits": courses_by_code[code].credits if code in courses_by_code else 0,
             "reason": reason,
+            "category": excluded_categories.get(code, "filtered"),
         }
         for code, reason in sorted(excluded_reasons.items())
     ]

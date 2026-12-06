@@ -746,20 +746,46 @@
 
             <!-- View 3: Excluded Courses & Conflicts -->
             <section class="stage-view" id="viewExcluded" hidden>
-              <div class="card-block" id="conflictsSection">
-                <div class="card-block-head">
-                  <h2>Cặp môn trùng lịch</h2>
+              <div class="card-block conflicts-card" id="conflictsSection">
+                <div class="conflicts-head">
+                  <div class="conflicts-head-left">
+                    <h2>Cặp môn trùng lịch</h2>
+                    <span class="conflict-count-pill num" id="conflictCountBadge">0 cặp</span>
+                    <span class="conflicts-shared-note">Không thể học cùng lúc trong phương án hiện tại</span>
+                  </div>
+                  <div class="conflicts-head-actions">
+                    <button type="button" class="text-btn conflicts-expand-btn" id="btnExpandAllConflicts" hidden>Xem tất cả</button>
+                    <button type="button" class="icon-btn conflicts-toggle-btn" id="btnToggleConflicts" aria-expanded="true" aria-controls="conflictList" title="Thu gọn hoặc mở rộng cặp môn trùng lịch">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="6 9 12 15 18 9"></polyline>
+                      </svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="conflict-grid" id="conflictList"></div>
               </div>
 
-              <div class="card-block">
-                <div class="card-block-head">
-                  <h2>Môn bị loại &amp; lý do</h2>
-                  <input type="search" id="inpExcludedSearch" class="compact-search" placeholder="Tìm môn..." aria-label="Tìm môn bị loại">
+              <div class="card-block excluded-card">
+                <div class="excluded-toolbar">
+                  <div class="excluded-title-wrap">
+                    <h2>Môn bị loại</h2>
+                    <span class="excluded-count-badge num" id="excludedCountBadge">0 môn</span>
+                  </div>
+                  <div class="excluded-search-wrap">
+                    <input type="search" id="inpExcludedSearch" class="compact-search excluded-search-input" placeholder="Tìm mã hoặc tên môn (VD: CH1003, Hóa đại cương)..." aria-label="Tìm môn bị loại">
+                    <button type="button" class="excluded-search-clear" id="btnClearExcludedSearch" hidden aria-label="Xóa từ khóa tìm kiếm" title="Xóa từ khóa">✕</button>
+                  </div>
                 </div>
-                <div class="table-wrap">
-                  <table class="data-table">
+
+                <div class="excluded-cat-chips" id="excludedCategoryChips" role="tablist" aria-label="Lọc theo nhóm lý do loại"></div>
+
+                <div class="excluded-cross-banner" id="excludedCrossMatchBanner" hidden aria-live="polite">
+                  <div class="excluded-cross-head" id="excludedCrossMatchTitle"></div>
+                  <div class="excluded-cross-chips" id="excludedCrossMatchList"></div>
+                </div>
+
+                <div class="table-wrap excluded-table-wrap" id="excludedTableWrap">
+                  <table class="data-table excluded-table">
                     <thead>
                       <tr>
                         <th>Mã môn</th>
@@ -770,6 +796,12 @@
                     </thead>
                     <tbody id="excludedTableBody"></tbody>
                   </table>
+                </div>
+
+                <div class="empty-state excluded-empty-state" id="excludedEmptyState" hidden>
+                  <p class="excluded-empty-title" id="excludedEmptyTitle">Không có môn bị loại nào khớp bộ lọc.</p>
+                  <p class="excluded-empty-sub" id="excludedEmptySub" hidden></p>
+                  <button type="button" class="btn btn-secondary btn-sm excluded-reset-btn" id="btnResetExcludedFilters">Xóa từ khóa / bộ lọc</button>
                 </div>
               </div>
             </section>
