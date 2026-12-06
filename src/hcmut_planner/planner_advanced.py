@@ -78,18 +78,22 @@ PERIOD_TIMES: dict[int, str] = {
 }
 
 _PHYSICAL_CAMPUSES = {"CS1", "CS2"}
-_PASS_LETTERS = {"A+", "A", "B+", "B"}
+_PASS_LETTERS = {"A+", "A"}
 _EXEMPT_LETTERS = {"MT", "DT"}
-_IMPROVABLE_LETTERS = {"C+", "C", "D+", "D"}
+_IMPROVABLE_LETTERS = {"B+", "B", "C+", "C", "D+", "D"}
 _FAIL_LETTERS = {"F", "KD", "KĐ", "RT", "CT", "V", "VT"}
-_IMPROVE_WEIGHT = {"D": 40, "D+": 32, "C": 24, "C+": 14}
+_IMPROVE_WEIGHT = {"D": 40, "D+": 32, "C": 24, "C+": 14, "B": 8, "B+": 4}
 _RETAKE_THRESHOLDS: dict[str, set[str]] = {
+    "B+": {"B+", "B", "C+", "C", "D+", "D"},
+    "B": {"B", "C+", "C", "D+", "D"},
     "C+": {"C+", "C", "D+", "D"},
     "C": {"C", "D+", "D"},
     "D+": {"D+", "D"},
     "D": {"D"},
 }
 _RETAKE_SCORE_CEILING: dict[str, float] = {
+    "B+": 8.5,
+    "B": 8.0,
     "C+": 7.0,
     "C": 6.5,
     "D+": 5.5,
@@ -324,7 +328,7 @@ def workspace_from_snapshot(snapshot: Snapshot, label: str = "demo") -> Workspac
 
 def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple[str, int]:
     """Classify grade into ('passed'|'exempt'|'improvable'|'failed'|'ungraded', bonus)."""
-    allowed_letters = _RETAKE_THRESHOLDS.get(retake_min_grade, _IMPROVABLE_LETTERS)
+    allowed_letters = _RETAKE_THRESHOLDS.get(retake_min_grade, _RETAKE_THRESHOLDS["C+"])
     score_ceil = _RETAKE_SCORE_CEILING.get(retake_min_grade, 7.0)
     if grade.letter:
         lt = grade.letter.upper()
@@ -341,11 +345,11 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
         return "ungraded", 0
     if grade.score is None:
         return "ungraded", 0
-    if grade.score >= 7.0:
+    if grade.score >= 8.5:
         return "passed", 0
     if grade.score >= 4.0:
         if grade.score < score_ceil:
-            return "improvable", max(10, round(40 * (7.0 - grade.score) / 3.0))
+            return "improvable", max(4, round(40 * (8.5 - grade.score) / 4.5))
         return "passed", 0
     return "failed", 0
 

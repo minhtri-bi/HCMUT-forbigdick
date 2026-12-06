@@ -32,7 +32,7 @@ LEGACY_FOCUS_TRACKS: tuple[str, ...] = (
 _DYNAMIC_TRACK_RE = re.compile(r"^track:[A-Za-z0-9._-]{1,32}$")
 
 Tier2Mode = Literal["balanced", "prefer_new", "prefer_retake", "new_only", "retake_only"]
-RetakeThreshold = Literal["C+", "C", "D+", "D"]
+RetakeThreshold = Literal["B+", "B", "C+", "C", "D+", "D"]
 RankMode = Literal[
     "balanced",
     "on_track",

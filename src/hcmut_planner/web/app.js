@@ -672,7 +672,15 @@
     const tier2Pill = $("drawerTier2SummaryPill");
     if (tier2Pill) {
       tier2Pill.classList.toggle("pill-blue", g1 > 0);
-      tier2Pill.textContent = TIER2_MODE_LABELS[tier2Val] || TIER2_MODE_LABELS.balanced;
+      const baseTier2 = TIER2_MODE_LABELS[tier2Val] || TIER2_MODE_LABELS.balanced;
+      const retakeMin = $("selRetakeMinGrade")?.value || cur.retake_min_grade || "C+";
+      const retakeSuffix =
+        tier2Val !== "new_only" && retakeMin !== "C+"
+          ? retakeMin === "D"
+            ? " · Chỉ D"
+            : ` · ≤ ${retakeMin}`
+          : "";
+      tier2Pill.textContent = `${baseTier2}${retakeSuffix}`;
     }
 
     const schedPill = $("drawerScheduleSummaryPill");

@@ -120,6 +120,7 @@ from hcmut_planner.planner_advanced import (
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
+    _grade_kind,
     export_clusters_csv,
     export_plan_detail_csv,
     score_plan_rubric,
@@ -5654,3 +5655,128 @@ def test_dhnb_japanese_group_rules_unit_and_solver_end_to_end():
         if st["code"] == "LA2025"
     }
     assert lifted_la_groups & {"A03", "A04"}
+
+
+def test_retake_min_grade_supports_b_and_b_plus_thresholds():
+    # 1. Unit tests for _grade_kind across letter grades B, B+, A
+    g_b = Grade(code="MT1003", letter="B", score=7.5, attempted=True)
+    g_bp = Grade(code="MT1005", letter="B+", score=8.2, attempted=True)
+    g_a = Grade(code="PH1003", letter="A", score=8.6, attempted=True)
+
+    # Default "C+": B, B+, A are all passed
+    assert _grade_kind(g_b, "C+") == ("passed", 0)
+    assert _grade_kind(g_bp, "C+") == ("passed", 0)
+    assert _grade_kind(g_a, "C+") == ("passed", 0)
+
+    # "B": B is improvable (bonus 8), B+ and A are passed
+    assert _grade_kind(g_b, "B") == ("improvable", 8)
+    assert _grade_kind(g_bp, "B") == ("passed", 0)
+    assert _grade_kind(g_a, "B") == ("passed", 0)
+
+    # "B+": B (bonus 8) and B+ (bonus 4) are improvable, A is passed
+    assert _grade_kind(g_b, "B+") == ("improvable", 8)
+    assert _grade_kind(g_bp, "B+") == ("improvable", 4)
+    assert _grade_kind(g_a, "B+") == ("passed", 0)
+
+    # Numeric-only grades (letter=None) follow score ceilings 7.0 / 8.0 / 8.5
+    n_b = Grade(code="MT1003", letter=None, score=7.5, attempted=True)
+    n_bp = Grade(code="MT1005", letter=None, score=8.2, attempted=True)
+    n_a = Grade(code="PH1003", letter=None, score=8.6, attempted=True)
+
+    assert _grade_kind(n_b, "C+") == ("passed", 0)
+    assert _grade_kind(n_bp, "C+") == ("passed", 0)
+    assert _grade_kind(n_a, "C+") == ("passed", 0)
+
+    kind_nb_b, bonus_nb_b = _grade_kind(n_b, "B")
+    assert kind_nb_b == "improvable" and bonus_nb_b >= 4
+    assert _grade_kind(n_bp, "B") == ("passed", 0)
+    assert _grade_kind(n_a, "B") == ("passed", 0)
+
+    kind_nb_bp, bonus_nb_bp = _grade_kind(n_b, "B+")
+    kind_nbp_bp, bonus_nbp_bp = _grade_kind(n_bp, "B+")
+    assert kind_nb_bp == "improvable" and bonus_nb_bp >= 4
+    assert kind_nbp_bp == "improvable" and bonus_nbp_bp >= 4
+    assert _grade_kind(n_a, "B+") == ("passed", 0)
+
+    # 2. End-to-end solve_interactive() with B, B+, and A graded courses
+    def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="H6-201", campus="CS2")
+
+    ws = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        courses=(
+            WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4, mandatory_term=1),
+            WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4, mandatory_term=2),
+            WorkspaceCourse(code="PH1003", name="Vật lý 1", credits=4, mandatory_term=1),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        ),
+        grades=(g_b, g_bp, g_a),
+        sections=(
+            WorkspaceSection(
+                code="MT1003", group="A01", registered=15, capacity=60, slots=(_sl(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="MT1005", group="A01", registered=15, capacity=60, slots=(_sl(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="PH1003", group="A01", registered=15, capacity=60, slots=(_sl(4, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=15, capacity=60, slots=(_sl(5, 2, 4),)
+            ),
+        ),
+    )
+
+    # Default "C+": excludes B, B+, A
+    res_cp = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=15,
+            allowed_prefixes=("A",),
+            retake_min_grade="C+",
+            max_workload=5,
+        ),
+    )
+    cand_cp = {c["code"]: c for c in res_cp["candidates"]}
+    excl_cp = {e["code"] for e in res_cp["excluded"]}
+    assert "MT1003" in excl_cp and "MT1005" in excl_cp and "PH1003" in excl_cp
+    assert "MT1003" not in cand_cp and "MT1005" not in cand_cp
+
+    # "B": includes B (MT1003) as retake candidate, excludes B+ (MT1005) and A (PH1003)
+    res_b = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=15,
+            allowed_prefixes=("A",),
+            retake_min_grade="B",
+            max_workload=5,
+        ),
+    )
+    cand_b = {c["code"]: c for c in res_b["candidates"]}
+    excl_b = {e["code"] for e in res_b["excluded"]}
+    assert "MT1003" in cand_b and cand_b["MT1003"]["is_retake"] is True
+    assert "MT1005" in excl_b and "PH1003" in excl_b
+
+    # "B+": includes both B (MT1003) and B+ (MT1005) as retake candidates, excludes A (PH1003)
+    res_bp = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=15,
+            allowed_prefixes=("A",),
+            retake_min_grade="B+",
+            max_workload=5,
+        ),
+    )
+    cand_bp = {c["code"]: c for c in res_bp["candidates"]}
+    excl_bp = {e["code"] for e in res_bp["excluded"]}
+    assert "MT1003" in cand_bp and cand_bp["MT1003"]["is_retake"] is True
+    assert "MT1005" in cand_bp and cand_bp["MT1005"]["is_retake"] is True
+    assert "PH1003" in excl_bp and "PH1003" not in cand_bp

@@ -1121,12 +1121,16 @@
                 <div class="drawer-sub-field">
                   <span class="drawer-sub-label">Cải thiện từ điểm</span>
                   <select id="selRetakeMinGrade" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cải thiện từ điểm">
-                    <option value="C+">≤ C+ (dưới B)</option>
+                    <option value="B+">≤ B+ (dưới A)</option>
+                    <option value="B">≤ B (dưới B+)</option>
+                    <option value="C+" selected>≤ C+ (dưới B)</option>
                     <option value="C">≤ C (từ C trở xuống)</option>
                     <option value="D+">≤ D+</option>
                     <option value="D">Chỉ điểm D</option>
                   </select>
-                  <div class="seg-group is-grid-4" data-sync-select="selRetakeMinGrade" role="group" aria-label="Cải thiện từ điểm">
+                  <div class="seg-group is-grid-3" data-sync-select="selRetakeMinGrade" role="group" aria-label="Cải thiện từ điểm">
+                    <button type="button" class="seg-btn" data-val="B+" aria-pressed="false">≤ B+</button>
+                    <button type="button" class="seg-btn" data-val="B" aria-pressed="false">≤ B</button>
                     <button type="button" class="seg-btn is-active" data-val="C+" aria-pressed="true">≤ C+</button>
                     <button type="button" class="seg-btn" data-val="C" aria-pressed="false">≤ C</button>
                     <button type="button" class="seg-btn" data-val="D+" aria-pressed="false">≤ D+</button>

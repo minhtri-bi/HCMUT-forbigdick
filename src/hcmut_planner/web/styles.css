@@ -1376,6 +1376,11 @@ body:not(.is-landing) #btnOpenLogin {
   flex: 1 1 30%;
 }
 
+.seg-group.is-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .seg-group.is-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
