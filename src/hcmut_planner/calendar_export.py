@@ -15,7 +15,7 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 from urllib.parse import urlencode
 
@@ -964,18 +964,33 @@ def build_dkmh_window_event(
     start_hcm = parse_vn_datetime(dot_start, default_hour=8, default_minute=0)
     if start_hcm is None:
         return None
-    end_hcm = parse_vn_datetime(dot_end, default_hour=17, default_minute=0) if dot_end else None
-    if end_hcm is None or end_hcm <= start_hcm:
-        end_hcm = start_hcm + timedelta(hours=2)
+    window_end_hcm = (
+        parse_vn_datetime(dot_end, default_hour=17, default_minute=0) if dot_end else None
+    )
 
     round_label = (dot_dk_name or term or "HCMUT").strip()
     title = f"Mở ĐKMH {round_label} — BK Plan"
     start_label = start_hcm.strftime("%d/%m/%Y %H:%M")
-    end_label = end_hcm.strftime("%d/%m/%Y %H:%M")
+    end_label = (
+        window_end_hcm.strftime("%d/%m/%Y %H:%M")
+        if window_end_hcm is not None and window_end_hcm > start_hcm
+        else ""
+    )
+
+    if (
+        window_end_hcm is not None
+        and window_end_hcm.date() == start_hcm.date()
+        and timedelta(0) < (window_end_hcm - start_hcm) <= timedelta(hours=6)
+    ):
+        event_end_hcm = window_end_hcm
+    else:
+        event_end_hcm = start_hcm + timedelta(hours=1)
 
     desc_lines = [
         f"Đợt đăng ký: {round_label}",
-        f"Thời gian mở: {start_label} → {end_label}",
+        f"Thời gian mở: {start_label} → {end_label}"
+        if end_label
+        else f"Thời gian mở: {start_label}",
         f"Cổng ĐKMH: {URL_DKMH_FORM}",
         "Nhắc tự động: Trước 1 ngày · 1 tiếng · 15 phút.",
     ]
@@ -1000,7 +1015,7 @@ def build_dkmh_window_event(
     google_url = build_google_calendar_template_url(
         summary=title,
         start_dt=start_hcm,
-        end_dt=end_hcm,
+        end_dt=event_end_hcm,
         location=URL_DKMH_FORM,
         description=description,
     )
@@ -1009,7 +1024,7 @@ def build_dkmh_window_event(
         "location": URL_DKMH_FORM,
         "description": description,
         "start": {"dateTime": format_hcm_iso(start_hcm), "timeZone": ASIA_HO_CHI_MINH},
-        "end": {"dateTime": format_hcm_iso(end_hcm), "timeZone": ASIA_HO_CHI_MINH},
+        "end": {"dateTime": format_hcm_iso(event_end_hcm), "timeZone": ASIA_HO_CHI_MINH},
         "colorId": _DKMH_REMINDER_COLOR_ID,
         "recurrence": [],
         "reminders": {
@@ -1022,7 +1037,7 @@ def build_dkmh_window_event(
         "location": URL_DKMH_FORM,
         "description": description,
         "start_iso": format_hcm_iso(start_hcm),
-        "end_iso": format_hcm_iso(end_hcm),
+        "end_iso": format_hcm_iso(event_end_hcm),
         "recurrence": [],
         "colorId": _DKMH_REMINDER_COLOR_ID,
         "is_dkmh_reminder": True,
@@ -1189,6 +1204,8 @@ def build_calendar_export_bundle(
     dot_end: str = "",
     plan: dict[str, Any] | None = None,
     dkmh_only: bool = False,
+    single_week_current: bool = False,
+    reference_date: date | None = None,
 ) -> dict[str, Any]:
     """Assemble full calendar preview payload (events, Google URLs, GAPI payloads, DKMH reminder)."""
     sem_label = format_semester_label(semester)
@@ -1197,8 +1214,22 @@ def build_calendar_export_bundle(
         if dkmh_only
         else f"TKB {sem_label} — BK Plan"
     )
-    start_monday_utc = resolve_start_monday_utc(semester, rows)
-    start_monday_str = start_monday_utc.strftime("%Y-%m-%d")
+    use_single_week = bool(single_week_current and not dkmh_only)
+    if use_single_week:
+        ref_hcm = reference_date or datetime.now(_HCM_TZ).date()
+        current_monday = ref_hcm - timedelta(days=ref_hcm.weekday())
+        start_monday_utc = datetime(
+            current_monday.year, current_monday.month, current_monday.day, tzinfo=UTC
+        )
+        start_monday_str = current_monday.strftime("%Y-%m-%d")
+        week_range_label = (
+            f"{current_monday.strftime('%d/%m')}–"
+            f"{(current_monday + timedelta(days=6)).strftime('%d/%m/%Y')}"
+        )
+    else:
+        start_monday_utc = resolve_start_monday_utc(semester, rows)
+        start_monday_str = start_monday_utc.strftime("%Y-%m-%d")
+        week_range_label = ""
 
     events: list[dict[str, Any]] = []
     excluded_holiday_weeks = 0
@@ -1208,7 +1239,10 @@ def build_calendar_export_bundle(
         for row in rows:
             if _is_row_unresolvable(row):
                 continue
-            first_idx, recurrence, ex_count = _build_recurrence_lines(row, start_monday_utc)
+            if use_single_week:
+                first_idx, recurrence, ex_count = 0, [], 0
+            else:
+                first_idx, recurrence, ex_count = _build_recurrence_lines(row, start_monday_utc)
             excluded_holiday_weeks += ex_count
 
             start_utc = date_of_index(first_idx, row.start_hm, start_monday_utc, row.weekday)
@@ -1227,7 +1261,9 @@ def build_calendar_export_bundle(
             if row.campus and row.campus != "UNKNOWN":
                 desc_lines.append(f"Cơ sở: {row.campus}")
             active_w = [str(w) for w in row.weeks if w is not None]
-            if active_w:
+            if use_single_week:
+                desc_lines.append(f"Xem thử 1 tuần (Tuần hiện tại: {week_range_label})")
+            elif active_w:
                 desc_lines.append(f"Tuần học ({len(active_w)} buổi): {', '.join(active_w)}")
             description = "\n".join(desc_lines)
 
@@ -1287,7 +1323,7 @@ def build_calendar_export_bundle(
                     "start_period": start_p,
                     "end_period": end_p,
                     "periods": row.periods or f"{start_p}-{end_p}",
-                    "weeks_count": len(active_w),
+                    "weeks_count": 1 if use_single_week else len(active_w),
                 }
             )
 
@@ -1324,6 +1360,8 @@ def build_calendar_export_bundle(
         "calendar_name": cal_name,
         "semester": sem_label,
         "start_monday": start_monday_str,
+        "single_week_current": use_single_week,
+        "week_range_label": week_range_label,
         "event_count": len(events),
         "excluded_holiday_weeks": excluded_holiday_weeks,
         "events": events,

@@ -856,6 +856,14 @@
                       </div>
                     </div>
 
+                    <div class="field-group cal-plan-scope-wrap" id="calPlanScopeWrap" hidden>
+                      <span class="cal-field-label">Phạm vi xuất</span>
+                      <div class="seg-group cal-scope-switch" id="calPlanScopeSwitch" role="group" aria-label="Phạm vi xuất phương án">
+                        <button type="button" class="seg-btn is-active" data-cal-scope="current_week" aria-pressed="true">Tuần này (1 tuần)</button>
+                        <button type="button" class="seg-btn" data-cal-scope="full_semester" aria-pressed="false">Cả học kỳ</button>
+                      </div>
+                    </div>
+
                     <div class="cal-include-row" id="calIncludeDkmhWrap">
                       <label class="ui-switch-inline">
                         <input type="checkbox" class="ui-switch-input" id="chkCalIncludeDkmh" checked>
@@ -883,6 +891,12 @@
                         <div class="field-group">
                           <input type="text" id="inpGcalClientId" class="mono" placeholder="xxxxxxxxxxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false" aria-label="Google OAuth Web Client ID">
                         </div>
+                        <div class="cal-gapi-origin-row">
+                          <span class="muted">Origin:</span>
+                          <code class="mono cal-gapi-origin-code" id="calGapiOriginText"></code>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btnCopyGapiOrigin">Chép</button>
+                        </div>
+                        <p class="muted cal-gapi-help">Tạo miễn phí Web Client ID tại <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Google Cloud Console ↗</a> (chọn Web application và dán Origin trên), sau đó bấm Đẩy Google API để đăng nhập tài khoản Google và thêm thẳng không cần .ics.</p>
                       </div>
                     </details>
                     <div class="cal-gapi-status" id="calGapiStatus" hidden role="status" aria-live="polite"></div>

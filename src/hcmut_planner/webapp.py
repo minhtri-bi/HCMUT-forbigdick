@@ -143,6 +143,7 @@ class CalendarExportRequest(_RequestDto):
     calendar_name: str = Field(default="", max_length=120)
     custom_dkmh_start: str = Field(default="", max_length=40)
     custom_dkmh_end: str = Field(default="", max_length=40)
+    plan_scope: Literal["current_week", "full_semester"] = "current_week"
 
 
 class EmptyRequest(_RequestDto):
@@ -633,6 +634,7 @@ def _build_calendar_bundle_for_state(
         dot_end=dot_end,
         plan=chosen_plan,
         dkmh_only=(req.source == "dkmh_window"),
+        single_week_current=(req.source == "plan" and req.plan_scope == "current_week"),
     )
     if req.source == "dkmh_window" and not bundle["dkmh_reminder"]["available"]:
         raise ValueError(
@@ -1189,6 +1191,8 @@ def make_handler(
                                 "calendar_name": bundle["calendar_name"],
                                 "semester": bundle["semester"],
                                 "start_monday": bundle["start_monday"],
+                                "single_week_current": bundle["single_week_current"],
+                                "week_range_label": bundle["week_range_label"],
                                 "event_count": bundle["event_count"],
                                 "excluded_holiday_weeks": bundle["excluded_holiday_weeks"],
                                 "events": clean_events,

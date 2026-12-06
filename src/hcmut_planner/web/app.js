@@ -176,6 +176,7 @@
     dkmhGoogleUrl: "",
     calExport: {
       source: "current_tkb",
+      planScope: "current_week",
       pasteExpanded: false,
       colorMode: "rainbow",
       previewView: "grid",
@@ -2422,10 +2423,19 @@
   function buildFallbackDkmhGcalUrl(meta) {
     const startDt = parseViDateTime(meta?.dot_start || "");
     if (!startDt) return "https://calendar.google.com/calendar/render?action=TEMPLATE";
-    let endDt = parseViDateTime(meta?.dot_end || "");
-    if (!endDt || endDt.getTime() <= startDt.getTime()) {
-      endDt = new Date(startDt.getTime() + 2 * 3600 * 1000);
-    }
+    const parsedEnd = parseViDateTime(meta?.dot_end || "");
+    const startVn = new Date(startDt.getTime() + 7 * 3600 * 1000);
+    const endVn = parsedEnd ? new Date(parsedEnd.getTime() + 7 * 3600 * 1000) : null;
+    const sameVnDay =
+      endVn &&
+      startVn.getUTCFullYear() === endVn.getUTCFullYear() &&
+      startVn.getUTCMonth() === endVn.getUTCMonth() &&
+      startVn.getUTCDate() === endVn.getUTCDate();
+    const diffMs = parsedEnd ? parsedEnd.getTime() - startDt.getTime() : 0;
+    const endDt =
+      parsedEnd && sameVnDay && diffMs > 0 && diffMs <= 6 * 3600 * 1000
+        ? parsedEnd
+        : new Date(startDt.getTime() + 3600 * 1000);
     const label = (meta?.dot_dk_name || meta?.term || "ĐKMH").trim();
     const params = new URLSearchParams({
       action: "TEMPLATE",
@@ -6777,6 +6787,7 @@
 
     return {
       source: effectiveSource,
+      plan_scope: overrides.plan_scope || state.calExport.planScope || "current_week",
       rank: safeRank,
       raw_paste: effectiveSource === "paste" ? rawPaste.slice(0, 120000) : "",
       semester: String(overrides.semester ?? $("inpCalSemester")?.value ?? "").trim().slice(0, 32),
@@ -6924,7 +6935,16 @@
     if ($("calPanePlan")) $("calPanePlan").hidden = src !== "plan";
     if ($("calPaneDkmh")) $("calPaneDkmh").hidden = src !== "dkmh_window";
     if ($("bkalTimetableControls")) $("bkalTimetableControls").hidden = src === "dkmh_window";
+    if ($("calPlanScopeWrap")) $("calPlanScopeWrap").hidden = src !== "plan";
+    document.querySelectorAll("#calPlanScopeSwitch [data-cal-scope]").forEach((btn) => {
+      const on = btn.dataset.calScope === (state.calExport.planScope || "current_week");
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
     if ($("calIncludeDkmhWrap")) $("calIncludeDkmhWrap").hidden = src === "dkmh_window";
+    if ($("calGapiOriginText")) {
+      $("calGapiOriginText").textContent = window.location.origin;
+    }
 
     const showPaste = Boolean(state.calExport.pasteExpanded);
     if ($("calPasteWrap")) $("calPasteWrap").hidden = !showPaste;
@@ -7145,12 +7165,17 @@
 
     const events = Array.isArray(preview.events) ? preview.events : [];
     const courseEvents = events.filter((ev) => !ev.is_dkmh_reminder);
+    const courseCount = courseEvents.length || Number(preview.event_count ?? events.length);
     const holidays = Number(preview.excluded_holiday_weeks || 0);
     const parts = [];
     if (isDkmh) {
       parts.push(`${events.length} nhắc nhở`);
+    } else if (preview.single_week_current) {
+      const rangeLbl = preview.week_range_label || preview.start_monday || "";
+      parts.push(`${courseCount} buổi`);
+      parts.push(rangeLbl ? `Tuần này (${rangeLbl})` : "Tuần này");
     } else {
-      parts.push(`${courseEvents.length || Number(preview.event_count ?? events.length)} buổi`);
+      parts.push(`${courseCount} buổi`);
       if (holidays > 0) parts.push(`Lọc ${holidays} tuần nghỉ`);
     }
     sumEl.textContent = parts.join(" · ");
@@ -7349,7 +7374,7 @@
             reject(new Error(err?.message || "Cửa sổ đăng nhập Google bị đóng hoặc bị trình duyệt chặn."));
           },
         });
-        tokenClient.requestAccessToken({ prompt: "consent" });
+        tokenClient.requestAccessToken({ prompt: "select_account" });
       });
 
       const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
@@ -7635,6 +7660,42 @@
   $("selCalReminder")?.addEventListener("change", () => refreshCalendarPreview());
   $("chkCalIncludeDkmh")?.addEventListener("change", () => refreshCalendarPreview());
 
+  function copyText(text, successMsg = "Đã sao chép") {
+    const val = String(text ?? "");
+    if (!val) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(val)
+        .then(() => showToast(successMsg))
+        .catch(() => showToast("Không thể truy cập clipboard", "error"));
+      return;
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast(successMsg);
+    } catch {
+      showToast("Không thể truy cập clipboard", "error");
+    }
+  }
+
+  $("calPlanScopeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-scope]");
+    if (!btn) return;
+    const nextScope = btn.dataset.calScope === "full_semester" ? "full_semester" : "current_week";
+    if (state.calExport.planScope === nextScope) return;
+    state.calExport.planScope = nextScope;
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  });
+
   $("calColorModeSwitch")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-cal-color]");
     if (!btn) return;
@@ -7644,6 +7705,14 @@
     syncCalendarModalUi();
     refreshCalendarPreview();
   });
+
+  $("btnCopyGapiOrigin")?.addEventListener("click", () => {
+    copyText(window.location.origin, "Đã sao chép Origin cho Google Cloud OAuth");
+  });
+
+  if ($("calGapiOriginText")) {
+    $("calGapiOriginText").textContent = window.location.origin;
+  }
 
   $("inpGcalClientId")?.addEventListener("change", (e) => {
     setStoredGcalClientId(e.target.value);

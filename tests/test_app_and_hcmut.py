@@ -4953,18 +4953,33 @@ def test_bkalendar_iso_week_resolver_paste_parser_and_dkmh_window_ics():
     assert dkmh_ev["google_url"].startswith(
         "https://calendar.google.com/calendar/render?action=TEMPLATE"
     )
+    assert "20261208T030000Z%2F20261208T040000Z" in dkmh_ev["google_url"]
+    assert dkmh_ev["end_label"] == "10/12/2026 15:00"
+    assert "10/12/2026 15:00" in dkmh_ev["description"]
     assert "CO3029" in dkmh_ev["description"]
     ics_bytes = format_ical_calendar([dkmh_ev], calendar_name="Nhắc ĐKMH HK262")
     ics_text = ics_bytes.decode("utf-8")
     assert "\r\n" in ics_text
     assert "BEGIN:VTIMEZONE\r\nTZID:Asia/Ho_Chi_Minh" in ics_text
     assert "DTSTART;TZID=Asia/Ho_Chi_Minh:20261208T100000" in ics_text
-    assert "DTEND;TZID=Asia/Ho_Chi_Minh:20261210T150000" in ics_text
+    assert "DTEND;TZID=Asia/Ho_Chi_Minh:20261208T110000" in ics_text
     assert "TRIGGER:-P1D" in ics_text
     assert "TRIGGER:-PT1H" in ics_text
     assert "TRIGGER:-PT15M" in ics_text
     assert safe_ics_filename("Nhắc ĐKMH HK262") == "BKPlan_Nhac_DKMH_HK262.ics"
     assert safe_ics_filename("đợt đăng ký") == "BKPlan_dot_dang_ky.ics"
+
+    # Same-day short window (<= 6h) preserves exact end clock time
+    dkmh_short = build_dkmh_window_event(
+        "HK262_D2",
+        "08/12/2026 10:00",
+        "08/12/2026 12:00",
+        term="HK262",
+    )
+    assert dkmh_short is not None
+    assert dkmh_short["end_iso"] == "2026-12-08T12:00:00+07:00"
+    ics_short = format_ical_calendar([dkmh_short], calendar_name="Nhắc ĐKMH").decode("utf-8")
+    assert "DTEND;TZID=Asia/Ho_Chi_Minh:20261208T120000" in ics_short
 
 
 def test_webapp_calendar_preview_export_ics_and_state_contract(
@@ -5122,6 +5137,84 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
         assert "TRIGGER:-P1D" in ics_raw
         assert "TRIGGER:-PT1H" in ics_raw
         assert "TRIGGER:-PT15M" in ics_raw
+
+        # 5. source="plan" defaults to plan_scope="current_week" (1-week preview, 0 RRULE),
+        #    while plan_scope="full_semester" restores RRULE and current_tkb stays full semester.
+        with urlopen(
+            Request(
+                f"{base}/api/calendar/preview",
+                data=json.dumps({"source": "plan", "rank": 1, "include_dkmh_window": False}).encode(
+                    "utf-8"
+                ),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp_plan_wk:
+            prev_plan_wk = json.loads(resp_plan_wk.read().decode("utf-8"))
+        assert prev_plan_wk["single_week_current"] is True
+        assert prev_plan_wk["week_range_label"]
+        assert prev_plan_wk["excluded_holiday_weeks"] == 0
+        wk_start = time.strptime(prev_plan_wk["start_monday"], "%Y-%m-%d")
+        assert wk_start.tm_wday == 0  # Monday
+        for ev in prev_plan_wk["events"]:
+            assert ev["recurrence"] == []
+            assert ev["weeks_count"] == 1
+            assert "Xem thử 1 tuần" in ev["description"]
+            ev_date = ev["start_iso"][:10]
+            assert prev_plan_wk["start_monday"] <= ev_date
+
+        with urlopen(
+            Request(
+                f"{base}/api/export/calendar.ics",
+                data=json.dumps({"source": "plan", "rank": 1, "include_dkmh_window": False}).encode(
+                    "utf-8"
+                ),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp_plan_ics:
+            plan_wk_ics = resp_plan_ics.read().decode("utf-8")
+        assert "RRULE:" not in plan_wk_ics
+
+        with urlopen(
+            Request(
+                f"{base}/api/calendar/preview",
+                data=json.dumps(
+                    {
+                        "source": "plan",
+                        "rank": 1,
+                        "include_dkmh_window": False,
+                        "plan_scope": "full_semester",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp_plan_full:
+            prev_plan_full = json.loads(resp_plan_full.read().decode("utf-8"))
+        assert prev_plan_full["single_week_current"] is False
+        assert prev_plan_full["week_range_label"] == ""
+        assert any(
+            any(r.startswith("RRULE:") for r in ev["recurrence"]) for ev in prev_plan_full["events"]
+        )
+
+        with urlopen(
+            Request(
+                f"{base}/api/calendar/preview",
+                data=json.dumps(
+                    {
+                        "source": "current_tkb",
+                        "include_dkmh_window": False,
+                        "plan_scope": "current_week",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+        ) as resp_tkb_prev:
+            prev_tkb = json.loads(resp_tkb_prev.read().decode("utf-8"))
+        assert prev_tkb["single_week_current"] is False
+        assert prev_tkb["week_range_label"] == ""
     finally:
         srv.shutdown()
         th.join()
