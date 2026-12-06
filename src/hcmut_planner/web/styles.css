@@ -3199,7 +3199,7 @@ body.is-gpa-mode .main-split {
 
 body.is-gpa-mode .stage {
   width: 100%;
-  max-width: 1160px;
+  max-width: 1520px;
   margin: 0 auto;
 }
 
@@ -3208,7 +3208,7 @@ body.is-gpa-mode .stage::before {
 }
 
 body.is-gpa-mode .stage-scroll {
-  padding: 2px 2px 28px;
+  padding: 2px 2px 20px;
 }
 
 body.is-gpa-mode .stage-scroll.is-busy {
@@ -3217,11 +3217,11 @@ body.is-gpa-mode .stage-scroll.is-busy {
 
 #viewGpa {
   width: 100%;
-  max-width: 1160px;
+  max-width: 1520px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 /* Unified Glass Academic Ledger (Single Hero Plane) */
@@ -3237,14 +3237,14 @@ body.is-gpa-mode .stage-scroll.is-busy {
 
 .gpa-ledger-cols {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.18fr);
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.95fr) minmax(0, 1.38fr);
 }
 
 .gpa-ledger-col {
-  padding: 18px 20px 16px;
+  padding: 12px 16px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -3265,14 +3265,14 @@ body.is-gpa-mode .stage-scroll.is-busy {
 
 .gpa-kpi-label {
   font-family: var(--font-display);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-secondary);
   letter-spacing: -0.005em;
 }
 
 .gpa-target-unit {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ink-muted);
 }
@@ -3282,12 +3282,12 @@ body.is-gpa-mode .stage-scroll.is-busy {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .gpa-big-num {
   font-family: var(--font-display);
-  font-size: 34px;
+  font-size: 28px;
   font-weight: 700;
   line-height: 1.04;
   letter-spacing: -0.03em;
@@ -3300,13 +3300,13 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-big-denom {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-muted);
 }
 
 .gpa-mybk-tag {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ink-muted);
   padding: 1px 7px;
@@ -3315,37 +3315,39 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-kpi-sub {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink-secondary);
+  line-height: 1.32;
 }
 
 .gpa-kpi-meta {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-muted);
+  line-height: 1.32;
 }
 
 .gpa-kpi-note {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-secondary);
-  line-height: 1.42;
-  margin-top: 2px;
+  line-height: 1.32;
+  margin-top: 0;
 }
 
 .gpa-target-input-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 3px;
+  gap: 6px;
+  margin-top: 1px;
 }
 
 .gpa-target-input {
-  width: 78px !important;
-  flex: 0 0 78px;
-  height: 34px;
-  padding: 4px 8px;
-  font-size: 15px;
+  width: 72px !important;
+  flex: 0 0 72px;
+  height: 30px;
+  padding: 3px 7px;
+  font-size: 14px;
   font-weight: 700;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -3361,7 +3363,7 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-preset-chip {
-  padding: 4px 9px;
+  padding: 3px 8px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--hairline-strong);
   background: rgba(255, 255, 255, 0.78);
@@ -3392,16 +3394,27 @@ body.is-gpa-mode .stage-scroll.is-busy {
   color: #ffffff;
 }
 
+.gpa-target-bottom-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 3px;
+}
+
 .gpa-target-verdict {
-  padding: 7px 10px;
+  padding: 5px 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--hairline);
   background: var(--glass-well);
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.42;
-  margin-top: 3px;
+  line-height: 1.35;
+  margin-top: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .gpa-target-verdict.is-emerald {
@@ -3430,23 +3443,26 @@ body.is-gpa-mode .stage-scroll.is-busy {
 
 .gpa-target-actions {
   display: flex;
-  align-items: center;
-  margin-top: auto;
-  padding-top: 4px;
+  align-items: stretch;
+  flex-shrink: 0;
+  margin-top: 0;
+  padding-top: 0;
 }
 
 .gpa-target-actions .btn {
-  width: 100%;
+  width: auto;
+  white-space: nowrap;
+  padding: 5px 11px;
 }
 
 /* Interactive HCMUT 4.0 Scale Progress Track (Ledger Bottom Band) */
 .gpa-scale-track-band {
   border-top: 1px solid var(--hairline);
   background: rgba(244, 248, 253, 0.58);
-  padding: 12px 20px 16px;
+  padding: 8px 16px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .gpa-track-head {
@@ -3502,7 +3518,7 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-track-canvas {
-  padding: 54px 8px 22px;
+  padding: 46px 8px 20px;
 }
 
 .gpa-track-rail {
@@ -3720,12 +3736,11 @@ body.is-gpa-mode .stage-scroll.is-busy {
   }
 }
 
-/* Asymmetric 2-Column Editorial Studio Body */
+/* Full-Width Horizontal Multi-Column Studio Body */
 .gpa-studio-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
-  gap: 16px;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .gpa-pane {
@@ -3735,28 +3750,29 @@ body.is-gpa-mode .stage-scroll.is-busy {
   border: 1px solid var(--glass-border-strong);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-sm);
-  padding: 18px 20px;
+  padding: 14px 16px;
   min-width: 0;
 }
 
 .gpa-retake-panel {
-  position: sticky;
-  top: 12px;
-  align-self: start;
+  position: static;
 }
 
 .gpa-pane-head {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
-  padding-bottom: 14px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--hairline);
 }
 
 .gpa-pane-head h2 {
-  margin: 0 0 2px;
+  margin: 0 0 1px;
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--ink);
@@ -3765,9 +3781,9 @@ body.is-gpa-mode .stage-scroll.is-busy {
 .gpa-toolbar {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .gpa-add-group {
@@ -3779,39 +3795,37 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-add-select {
-  width: 215px;
-  min-width: 165px;
-  max-width: 260px;
-  height: 31px;
-  padding: 4px 8px;
+  width: 210px;
+  min-width: 160px;
+  max-width: 250px;
+  height: 30px;
+  padding: 3px 8px;
   font-size: 12px;
 }
 
 #btnResetGpaState {
-  margin-left: auto;
+  margin-left: 0;
 }
 
-/* Clean Architectural Course Sheets (Hairline-Separated, Zero Card-in-Card Nesting) */
+/* Horizontal 3-Column Active Course Grid */
 .gpa-active-sheets {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+  align-items: stretch;
 }
 
 .gpa-course-sheet {
-  padding: 16px 0;
+  padding: 11px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.56);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 6px;
   min-width: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
-}
-
-.gpa-course-sheet + .gpa-course-sheet {
-  border-top: 1px solid var(--hairline-strong);
-}
-
-.gpa-course-sheet:last-child {
-  padding-bottom: 4px;
+  transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .gpa-course-sheet.is-excluded {
@@ -3822,20 +3836,20 @@ body.is-gpa-mode .stage-scroll.is-busy {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .gpa-course-title-wrap {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
 .gpa-course-include {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   margin-top: 2px;
   flex-shrink: 0;
   accent-color: var(--accent);
@@ -3849,19 +3863,19 @@ body.is-gpa-mode .stage-scroll.is-busy {
 
 .gpa-course-name {
   font-family: var(--font-display);
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--ink);
-  line-height: 1.3;
+  line-height: 1.28;
 }
 
 .gpa-course-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 2px;
-  font-size: 12px;
+  gap: 4px;
+  margin-top: 1px;
+  font-size: 11.5px;
   color: var(--ink-muted);
 }
 
@@ -3889,11 +3903,11 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-custom-name-inp {
-  flex: 1 1 160px;
-  min-width: 120px;
-  height: 30px;
-  padding: 4px 8px;
-  font-size: 13px;
+  flex: 1 1 140px;
+  min-width: 110px;
+  height: 28px;
+  padding: 3px 7px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
@@ -3907,63 +3921,63 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-custom-tc-inp {
-  width: 56px !important;
-  height: 30px;
-  padding: 4px 6px;
-  font-size: 12.5px;
+  width: 52px !important;
+  height: 28px;
+  padding: 3px 5px;
+  font-size: 12px;
   text-align: center;
 }
 
 .gpa-course-head-right {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
 .gpa-target-select-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: 4px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-muted);
 }
 
 .gpa-target-select {
   width: auto !important;
-  min-width: 64px;
-  height: 30px;
-  padding: 3px 8px;
-  font-size: 12.5px;
+  min-width: 58px;
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 12px;
   font-weight: 700;
 }
 
-/* Lightweight Inline Weight Presets (No Recessed Well Box) */
+/* Lightweight Inline Weight Presets */
 .gpa-weight-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 2px 0;
+  gap: 5px;
+  padding: 1px 0;
 }
 
 .gpa-weight-presets {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .gpa-weight-preset {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--hairline-strong);
-  background: rgba(255, 255, 255, 0.64);
+  background: rgba(255, 255, 255, 0.72);
   color: var(--ink-secondary);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
@@ -3984,37 +3998,37 @@ body.is-gpa-mode .stage-scroll.is-busy {
 .gpa-weight-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 /* Flexible Component Rows */
 .gpa-comp-table {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .gpa-comp-head,
 .gpa-comp-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 90px 28px;
-  gap: 7px;
+  grid-template-columns: minmax(0, 1fr) 56px 76px 24px;
+  gap: 5px;
   align-items: center;
 }
 
 .gpa-comp-head {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--ink-muted);
   padding: 0 2px;
 }
 
 .gpa-comp-row input {
-  height: 32px;
-  padding: 4px 8px;
-  font-size: 12.5px;
+  height: 28px;
+  padding: 3px 7px;
+  font-size: 12px;
   min-width: 0;
-  background: rgba(255, 255, 255, 0.76);
+  background: rgba(255, 255, 255, 0.82);
 }
 
 .gpa-comp-weight-inp,
@@ -4024,13 +4038,13 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-comp-remove {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
@@ -4054,7 +4068,8 @@ body.is-gpa-mode .stage-scroll.is-busy {
 .gpa-course-foot {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  margin-top: auto;
   padding-top: 2px;
 }
 
@@ -4062,19 +4077,19 @@ body.is-gpa-mode .stage-scroll.is-busy {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .gpa-course-result {
-  padding: 7px 10px;
+  padding: 5px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--hairline);
   background: var(--glass-well);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .gpa-course-result.is-emerald {
@@ -4104,18 +4119,18 @@ body.is-gpa-mode .stage-scroll.is-busy {
 .gpa-course-matrix {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
 
 .gpa-matrix-pill {
   border: 1px solid var(--hairline);
-  background: rgba(255, 255, 255, 0.72);
-  border-radius: 9px;
-  padding: 5px 7px;
+  background: rgba(255, 255, 255, 0.78);
+  border-radius: 8px;
+  padding: 4px 5px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 3px;
   font-family: inherit;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
@@ -4131,13 +4146,13 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-matrix-letter {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink);
 }
 
 .gpa-matrix-val {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ink-secondary);
 }
@@ -4147,7 +4162,7 @@ body.is-gpa-mode .stage-scroll.is-busy {
 .gpa-matrix-pill.is-amber .gpa-matrix-val { color: var(--amber-ink); }
 .gpa-matrix-pill.is-rose .gpa-matrix-val { color: var(--rose-ink); }
 
-/* Right Column: Restrained Retake Strategy Rows (Max 2 Visual Cues per Row) */
+/* Horizontal Multi-Column Retake Strategy Grid (Max 2 Visual Cues per Row) */
 .gpa-retake-controls {
   display: flex;
   align-items: center;
@@ -4173,25 +4188,26 @@ body.is-gpa-mode .stage-scroll.is-busy {
 }
 
 .gpa-retake-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 10px;
+  padding-top: 10px;
 }
 
 .gpa-retake-row {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 6px;
-  border-radius: var(--radius-sm);
-  transition: background-color var(--dur-fast) var(--ease-out);
-}
-
-.gpa-retake-row + .gpa-retake-row {
-  border-top: 1px solid var(--hairline);
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.56);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .gpa-retake-row.is-selected {
   background: rgba(11, 78, 162, 0.065);
+  border-color: var(--accent-border);
 }
 
 .gpa-retake-top {
@@ -4390,14 +4406,28 @@ body.is-gpa-mode .stage-scroll.is-busy {
   }
 }
 
-/* GPA Asymmetric 2-Column Collapse at <= 1040px */
-@media (max-width: 1040px) {
-  .gpa-studio-columns {
+/* GPA Horizontal Multi-Column Breakpoints */
+@media (max-width: 1199px) {
+  .gpa-active-sheets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1119px) {
+  .gpa-retake-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 819px) {
+  .gpa-active-sheets {
     grid-template-columns: minmax(0, 1fr);
   }
+}
 
-  .gpa-retake-panel {
-    position: static;
+@media (max-width: 759px) {
+  .gpa-retake-list {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -4823,14 +4853,30 @@ body.is-gpa-mode .stage-scroll.is-busy {
     display: none;
   }
 
+  .gpa-target-bottom-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .gpa-target-actions .btn {
+    width: 100%;
+  }
+
   .gpa-pane {
-    padding: 14px 13px;
+    padding: 13px 12px;
     border-radius: 18px;
+  }
+
+  .gpa-pane-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
   }
 
   .gpa-toolbar,
   .gpa-add-group {
     width: 100%;
+    justify-content: flex-start;
   }
 
   .gpa-add-group {
@@ -4849,7 +4895,7 @@ body.is-gpa-mode .stage-scroll.is-busy {
   }
 
   .gpa-course-sheet {
-    padding: 13px 0;
+    padding: 11px 11px;
   }
 
   .gpa-course-head {
