@@ -1829,6 +1829,53 @@
     renderPlanDock(plan);
   }
 
+  function getSlotSeatStats(it) {
+    if (!it || it.role === "d1_keep") return null;
+    if ((it.capacity == null || it.registered == null) && it.seats_left == null) return null;
+    const cap = it.capacity != null ? Number(it.capacity) : null;
+    const reg = it.registered != null ? Number(it.registered) : null;
+    const left =
+      it.seats_left != null
+        ? Math.max(0, Number(it.seats_left))
+        : cap != null && reg != null
+          ? Math.max(0, cap - reg)
+          : null;
+    if (left == null || !Number.isFinite(left)) return null;
+    const safeCap = cap != null && Number.isFinite(cap) ? cap : 0;
+    const safeReg = reg != null && Number.isFinite(reg) ? reg : 0;
+    const remPct = safeCap > 0 ? left / safeCap : 0;
+    const fillPct = safeCap > 0 ? Math.min(100, Math.round((safeReg / safeCap) * 100)) : 0;
+    let lvl = 4;
+    if (left >= 25 || (safeCap > 0 && remPct >= 0.45 && left >= 15)) {
+      lvl = 0;
+    } else if (left >= 13 || (safeCap > 0 && remPct >= 0.25 && left >= 10)) {
+      lvl = 1;
+    } else if (left >= 7) {
+      lvl = 2;
+    } else if (left >= 3) {
+      lvl = 3;
+    }
+    return {
+      cap: safeCap,
+      reg: safeReg,
+      left,
+      remPct,
+      fillPct,
+      lvl,
+      hasCapReg: cap != null && reg != null && Number.isFinite(cap) && Number.isFinite(reg),
+    };
+  }
+
+  function renderSlotSeatBadge(it) {
+    const st = getSlotSeatStats(it);
+    if (!st) return "";
+    const label = st.left <= 0 ? "Hết" : `Còn ${st.left}`;
+    const seatTitle = st.hasCapReg
+      ? `Còn ${st.left} chỗ trống (${st.reg}/${st.cap} đã ĐK · ${st.fillPct}% đầy)`
+      : `Còn ${st.left} chỗ trống`;
+    return `<span class="seat-tag seat-lvl-${st.lvl} num" title="${escapeHtml(seatTitle)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(label)}</span>`;
+  }
+
   function renderMobileAgenda(plan) {
     const tabsEl = $("mobileDayTabs");
     const listEl = $("mobileAgendaList");
@@ -1883,6 +1930,7 @@
               Number.isInteger(startWeek) && startWeek > 0
                 ? `<span class="week-tag${startWeek > 1 ? " is-late" : ""}">Tuần ${startWeek}</span>`
                 : "";
+            const seatBadge = renderSlotSeatBadge(it);
             const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
             const catBadge = it.catalog ? `<span class="week-tag">${escapeHtml(it.catalog)}</span>` : "";
             const payloadAttr = escapeHtml(JSON.stringify(it));
@@ -1895,7 +1943,7 @@
                 <div class="agenda-card-title">${escapeHtml(it.name)}</div>
                 <div class="agenda-card-foot mono">
                   <span class="slot-code">${escapeHtml(it.code)} · ${escapeHtml(it.group)}</span>
-                  <span class="slot-meta-right">${catBadge}${cs2Badge}${weekBadge}</span>
+                  <span class="slot-meta-right">${seatBadge}${catBadge}${cs2Badge}${weekBadge}</span>
                 </div>
               </button>`;
           })
@@ -1952,6 +2000,7 @@
     };
 
     const renderSlotFooter = (it) => {
+      const seatBadge = renderSlotSeatBadge(it);
       const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
       const startWeek = Number(it.start_week);
       let weekBadge = "";
@@ -1961,7 +2010,13 @@
         weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">T${startWeek}</span>`;
       }
       const codeGroup = it.group ? `${it.code} ${it.group}` : `${it.code}`;
-      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${cs2Badge}${weekBadge}</span></div>`;
+      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${seatBadge}${cs2Badge}${weekBadge}</span></div>`;
+    };
+
+    const formatSlotTip = (it, catFull, pLabel, clockStr) => {
+      const st = getSlotSeatStats(it);
+      const seatSuffix = st && st.hasCapReg ? ` · Còn ${st.left}/${st.cap} chỗ` : "";
+      return `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})${seatSuffix}`;
     };
 
     const headerCells = days.map((d) => `<th>${d === 8 ? "Chủ nhật" : `Thứ ${d}`}</th>`).join("");
@@ -1997,7 +2052,7 @@
             const catFull = it.catalog_full || catText;
             const payloadAttr = escapeHtml(JSON.stringify(it));
             const clockStr = formatClock(s, e);
-            const tipStr = `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})`;
+            const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
             rowsHtml += `
               <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
                 <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
@@ -2020,7 +2075,7 @@
             const catFull = it.catalog_full || catText;
             const payloadAttr = escapeHtml(JSON.stringify(it));
             const clockStr = formatClock(Number(it.start), Number(it.end));
-            const tipStr = `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})`;
+            const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
             return `
               <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
                 <div class="slot-top">
@@ -4175,11 +4230,16 @@
     const unlocksLine = unlocks.length
       ? `<div class="cp-unlocks"><strong>Mở khóa kỳ sau:</strong> <span class="mono">${escapeHtml(unlocks.join(", "))}</span></div>`
       : "";
+    const seatLine =
+      slot.role !== "d1_keep" && slot.capacity != null && slot.registered != null
+        ? `<div><strong>Chỗ trống:</strong> ${renderSlotSeatBadge(slot)} <span class="muted mono">(${slot.registered}/${slot.capacity} đã ĐK)</span></div>`
+        : "";
     $("cpMeta").innerHTML = `
       ${catLine}
       ${unlocksLine}
       <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
       <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
+      ${seatLine}
       ${factorsHtml}
       ${weeksHtml}
     `;

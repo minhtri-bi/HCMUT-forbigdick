@@ -5780,3 +5780,58 @@ def test_retake_min_grade_supports_b_and_b_plus_thresholds():
     assert "MT1003" in cand_bp and cand_bp["MT1003"]["is_retake"] is True
     assert "MT1005" in cand_bp and cand_bp["MT1005"]["is_retake"] is True
     assert "PH1003" in excl_bp and "PH1003" not in cand_bp
+
+
+def test_day_schedule_exposes_seat_counts_and_seats_left():
+    def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="H6-201", campus="CS2")
+
+    ws = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="IM1023", name="Quản lý dự án", credits=3, mandatory_term=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=15, capacity=40, slots=(_sl(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="CO2039", group="A01", registered=None, capacity=None, slots=(_sl(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="IM1023", group="A01", registered=45, capacity=40, slots=(_sl(4, 2, 4),)
+            ),
+        ),
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=9,
+            max_credits=9,
+            allowed_prefixes=("A",),
+            exclude_full=False,
+            max_workload=5,
+        ),
+    )
+    assert res["clusters"]
+    slots_by_code = {
+        it["code"]: it for items in res["clusters"][0]["day_schedule"].values() for it in items
+    }
+    assert slots_by_code["CO2017"]["registered"] == 15
+    assert slots_by_code["CO2017"]["capacity"] == 40
+    assert slots_by_code["CO2017"]["seats_left"] == 25
+
+    assert slots_by_code["CO2039"]["registered"] is None
+    assert slots_by_code["CO2039"]["capacity"] is None
+    assert slots_by_code["CO2039"]["seats_left"] is None
+
+    assert slots_by_code["IM1023"]["registered"] == 45
+    assert slots_by_code["IM1023"]["capacity"] == 40
+    assert slots_by_code["IM1023"]["seats_left"] == 0

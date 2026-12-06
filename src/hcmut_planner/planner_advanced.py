@@ -2117,6 +2117,13 @@ def solve_interactive(
                         "week_list": list(parsed_weeks),
                         "role": role,
                         "unlocks_codes": list(a.unlocks_codes),
+                        "registered": sec.registered,
+                        "capacity": sec.capacity,
+                        "seats_left": (
+                            max(0, sec.capacity - sec.registered)
+                            if sec.capacity is not None and sec.registered is not None
+                            else None
+                        ),
                     }
                     day_items[sl.day].append(item)
                     for p in range(sl.start, sl.end + 1):
