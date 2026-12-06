@@ -129,6 +129,7 @@
 
   /* Strong Ease-Out Motion */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --dur-fast: 140ms;
   --dur-mid: 190ms;
   --dur-sheet: 210ms;
@@ -463,6 +464,17 @@ body.is-scanning .topbar {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.36),
     0 3px 10px -2px rgba(11, 78, 162, 0.38);
+  transition: transform 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .brand:hover .brand-mark {
+    transform: scale(1.06) rotate(-3deg);
+  }
+}
+
+.brand:active .brand-mark {
+  transform: scale(0.95);
 }
 
 .brand-mark svg {
@@ -490,6 +502,16 @@ body.is-scanning .topbar {
   white-space: nowrap;
   font-size: 12.5px;
   line-height: 1.2;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+}
+
+@starting-style {
+  .topbar-greeting {
+    opacity: 0;
+    transform: translateY(3px);
+  }
 }
 
 .topbar-greeting::before {
@@ -697,6 +719,15 @@ body:not(.is-landing) #roBadge {
   background: var(--btn-sec-bg);
   color: var(--ink-secondary);
   box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  transition: transform 180ms var(--ease-out), background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+
+.theme-toggle-btn svg {
+  transition: transform 180ms var(--ease-out);
+}
+
+.theme-toggle-btn:active {
+  transform: scale(0.93);
 }
 
 .theme-toggle-btn .icon-sun {
@@ -716,6 +747,10 @@ html[data-theme="dark"] .theme-toggle-btn .icon-sun {
     background: var(--btn-sec-hover);
     border-color: var(--accent-border);
     color: var(--ink);
+  }
+
+  .theme-toggle-btn:hover svg {
+    transform: rotate(18deg) scale(1.08);
   }
 }
 
@@ -1809,9 +1844,110 @@ select:focus {
   }
 }
 
-@keyframes scanOrbitSpin {
+@keyframes scanBlockRise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes scanOrbitClockwise {
+  from {
+    transform: rotate(0deg);
+  }
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes scanOrbitCounter {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes scanCoreBreathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.94;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+}
+
+@keyframes scanDonePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes scanDonePulse {
+  from {
+    opacity: 0.5;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.38);
+  }
+}
+
+@keyframes scanErrorShake {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.95) translateX(0);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1) translateX(-3px);
+  }
+  50% {
+    transform: scale(1) translateX(3px);
+  }
+  75% {
+    transform: scale(1) translateX(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateX(0);
+  }
+}
+
+@keyframes scanProgressSheen {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes scanBeaconPulse {
+  from {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.1);
   }
 }
 
@@ -1885,10 +2021,33 @@ select:focus {
   animation: scanCardIn 240ms var(--ease-out) both;
 }
 
+/* Non-uniform staggered entrance for #scanScreen inner blocks */
+.scan-screen:not([hidden]) .scan-emblem {
+  animation: scanBlockRise 220ms var(--ease-out) 0ms both;
+}
+
+.scan-screen:not([hidden]) .scan-screen-badge,
+.scan-screen:not([hidden]) .scan-screen-title {
+  animation: scanBlockRise 220ms var(--ease-out) 35ms both;
+}
+
+.scan-screen:not([hidden]) .scan-screen-subtitle,
+.scan-screen:not([hidden]) .scan-screen-progress {
+  animation: scanBlockRise 220ms var(--ease-out) 65ms both;
+}
+
+.scan-screen:not([hidden]) .scan-screen-steps,
+.scan-screen:not([hidden]) .scan-screen-audit,
+.scan-screen:not([hidden]) .scan-screen-actions {
+  animation: scanBlockRise 220ms var(--ease-out) 95ms both;
+}
+
 .scan-emblem {
   position: relative;
-  width: 84px;
-  height: 84px;
+  width: 88px;
+  height: 88px;
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
   margin-bottom: 2px;
 }
@@ -1896,9 +2055,8 @@ select:focus {
 .scan-emblem-layer {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   opacity: 0;
   transform: scale(0.96);
   pointer-events: none;
@@ -1912,26 +2070,38 @@ select:focus {
   transform: scale(1);
 }
 
-.scan-orbit-svg {
+.scan-orbit-ring-outer {
   position: absolute;
   inset: 0;
-  width: 84px;
-  height: 84px;
+  width: 88px;
+  height: 88px;
   color: var(--accent);
+  transform-origin: 50% 50%;
+  will-change: transform;
+  animation: scanOrbitClockwise 1.15s linear infinite;
 }
 
-.scan-orbit-outer {
-  transform-origin: 42px 42px;
-  animation: scanOrbitSpin 0.85s linear infinite;
+.scan-orbit-ring-outer svg,
+.scan-orbit-ring-inner svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-.scan-orbit-inner {
-  transform-origin: 42px 42px;
-  animation: scanOrbitSpin 1.55s linear infinite reverse;
+.scan-orbit-ring-inner {
+  position: absolute;
+  inset: 10px;
+  width: 68px;
+  height: 68px;
+  color: #38bdf8;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  animation: scanOrbitCounter 2.1s linear infinite;
 }
 
 .scan-emblem-core {
   position: relative;
+  z-index: 1;
   width: 44px;
   height: 44px;
   border-radius: 14px;
@@ -1943,13 +2113,33 @@ select:focus {
     0 6px 16px -4px rgba(0, 102, 220, 0.34);
 }
 
+.scan-screen[data-scan-state="running"] .scan-emblem-core {
+  animation: scanCoreBreathe 2.2s var(--ease-in-out) infinite;
+}
+
 .scan-emblem-core.is-cobalt {
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
   color: var(--accent-ink);
 }
 
+.scan-done-pulse-ring {
+  position: absolute;
+  width: 66px;
+  height: 66px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--emerald);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.scan-screen[data-scan-state="done"] .scan-done-pulse-ring {
+  animation: scanDonePulse 640ms var(--ease-out) 40ms forwards;
+}
+
 .scan-emblem-medallion {
+  position: relative;
+  z-index: 1;
   width: 66px;
   height: 66px;
   border-radius: var(--radius-pill);
@@ -1967,6 +2157,10 @@ select:focus {
     0 12px 28px -8px rgba(12, 124, 89, 0.34);
 }
 
+.scan-screen[data-scan-state="done"] .scan-emblem-medallion.is-emerald {
+  animation: scanDonePop 300ms var(--ease-out) both;
+}
+
 .scan-emblem-medallion.is-rose {
   background: var(--rose-soft);
   border: 1px solid var(--rose-border);
@@ -1974,6 +2168,10 @@ select:focus {
   box-shadow:
     inset 0 1px 0 var(--specular-rim-soft),
     0 12px 28px -8px rgba(200, 40, 72, 0.32);
+}
+
+.scan-screen[data-scan-state="error"] .scan-emblem-medallion.is-rose {
+  animation: scanErrorShake 280ms var(--ease-out) both;
 }
 
 .scan-check-path {
@@ -2060,12 +2258,29 @@ select:focus {
 }
 
 .scan-screen-progress-track {
+  position: relative;
   flex: 1;
   height: 8px;
   border-radius: var(--radius-pill);
   background: var(--glass-well);
   border: 1px solid var(--hairline);
   overflow: hidden;
+}
+
+.scan-screen[data-scan-state="running"] .scan-screen-progress-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
+  pointer-events: none;
+  will-change: transform;
+  animation: scanProgressSheen 1.6s linear infinite;
+}
+
+.scan-screen[data-scan-state="done"] .scan-screen-progress-track::after {
+  display: none;
 }
 
 .scan-screen-progress-fill {
@@ -2123,6 +2338,7 @@ select:focus {
 }
 
 .scan-step-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-pill);
@@ -2147,6 +2363,17 @@ select:focus {
 .scan-step.is-active .scan-step-dot {
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.scan-step.is-active .scan-step-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: scanBeaconPulse 1.5s var(--ease-out) infinite;
 }
 
 .scan-step.is-done {
@@ -2335,13 +2562,47 @@ select:focus {
   max-width: 100%;
 }
 
+@keyframes landingBeaconPulse {
+  from {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+@keyframes landingCardRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .landing-eyebrow-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-pill);
   background: var(--emerald-live);
   box-shadow: 0 0 0 3px var(--emerald-soft);
   flex-shrink: 0;
+}
+
+.landing-eyebrow-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--emerald-live);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: landingBeaconPulse 2.2s var(--ease-out) infinite;
 }
 
 .landing-title {
@@ -2422,6 +2683,15 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: transform 200ms var(--ease-out), border-color 180ms var(--ease-out), box-shadow 200ms var(--ease-out);
+  animation: landingCardRise 240ms var(--ease-out) 40ms both;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .landing-preview-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent-border);
+  }
 }
 
 .landing-preview-bar {
@@ -2672,6 +2942,23 @@ select:focus {
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-sm);
   min-width: 0;
+  transition: transform 200ms var(--ease-out), border-color 180ms var(--ease-out), box-shadow 200ms var(--ease-out);
+  animation: landingCardRise 240ms var(--ease-out) 80ms both;
+}
+
+.bento-card:nth-child(2) {
+  animation-delay: 115ms;
+}
+
+.bento-card:nth-child(3) {
+  animation-delay: 150ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bento-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent-border);
+  }
 }
 
 .bento-icon {
@@ -3922,6 +4209,19 @@ select:focus {
   flex-direction: column;
   gap: 7px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 3px rgba(15, 29, 50, 0.05);
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+
+.pick-card:active {
+  transform: scale(0.985);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pick-card:hover:not(.is-pinned) {
+    transform: translateY(-1px);
+    border-color: var(--accent-border);
+    background: var(--card-bg-hover);
+  }
 }
 
 .pick-card.is-pinned {
@@ -4361,6 +4661,21 @@ select:focus {
   color: var(--accent-ink);
   font-size: 12px;
   font-weight: 600;
+}
+
+@keyframes stageViewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.stage-view:not([hidden]) {
+  animation: stageViewEnter 180ms var(--ease-out) both;
 }
 
 .stage-scroll {
@@ -5388,6 +5703,19 @@ select:focus {
   background: var(--glass-recessed);
   border: 1px solid var(--rose-border);
   min-width: 0;
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+
+.conflict-chip:active {
+  transform: scale(0.985);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .conflict-chip:hover {
+    transform: translateY(-1px);
+    background: var(--card-bg-hover);
+    border-color: var(--rose);
+  }
 }
 
 .conflict-chip-pair {
@@ -5606,6 +5934,16 @@ select:focus {
   border-radius: 13px;
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
+  opacity: 1;
+  transform: none;
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+
+@starting-style {
+  .excluded-cross-banner {
+    opacity: 0;
+    transform: scale(0.98) translateY(-4px);
+  }
 }
 
 .excluded-cross-head {
@@ -10392,7 +10730,16 @@ html[data-theme="dark"] .toast {
   }
 }
 
-/* Reduced Motion Accessibility: keep gentle opacity cues, suppress movement */
+/* Reduced Motion Accessibility: gentler opacity-only feedback, suppress vestibular movement */
+@keyframes reducedFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -10403,6 +10750,10 @@ html[data-theme="dark"] .toast {
   }
 
   .btn:active:not(:disabled),
+  .brand:hover .brand-mark,
+  .brand:active .brand-mark,
+  .theme-toggle-btn:hover svg,
+  .theme-toggle-btn:active,
   .workspace-mode-btn:active,
   .plan-card:active,
   .slot-block:active,
@@ -10420,6 +10771,12 @@ html[data-theme="dark"] .toast {
   .step-arrow:active:not(:disabled),
   .plan-card:hover,
   .slot-block:hover,
+  .pick-card:hover,
+  .pick-card:active,
+  .conflict-chip:hover,
+  .conflict-chip:active,
+  .landing-preview-card:hover,
+  .bento-card:hover,
   .cal-source-tab:active,
   .export-menu-item:active,
   .bkal-credit-card:active,
@@ -10449,7 +10806,9 @@ html[data-theme="dark"] .toast {
   .gpa-track-target-pin,
   .scan-screen-progress-fill,
   .scan-screen-title,
-  .scan-emblem-layer {
+  .scan-emblem-layer,
+  .brand-mark,
+  .theme-toggle-btn svg {
     transition: none !important;
   }
 
@@ -10464,19 +10823,47 @@ html[data-theme="dark"] .toast {
 
   .drawer-status-dot,
   #planRankLabel.is-updated,
-  .scan-orbit-outer,
-  .scan-orbit-inner,
-  .scan-screen-card {
+  .scan-orbit-ring-outer,
+  .scan-orbit-ring-inner,
+  .scan-emblem-core,
+  .scan-done-pulse-ring,
+  .scan-emblem-medallion,
+  .scan-screen-progress-track::after,
+  .scan-step.is-active .scan-step-dot::after,
+  .landing-eyebrow-dot::after,
+  .landing-preview-card,
+  .bento-card {
     animation: none !important;
+  }
+
+  .scan-screen-progress-track::after,
+  .scan-step.is-active .scan-step-dot::after,
+  .landing-eyebrow-dot::after {
+    display: none !important;
+  }
+
+  .scan-screen-card,
+  .scan-screen:not([hidden]) .scan-emblem,
+  .scan-screen:not([hidden]) .scan-screen-badge,
+  .scan-screen:not([hidden]) .scan-screen-title,
+  .scan-screen:not([hidden]) .scan-screen-subtitle,
+  .scan-screen:not([hidden]) .scan-screen-progress,
+  .scan-screen:not([hidden]) .scan-screen-steps,
+  .scan-screen:not([hidden]) .scan-screen-audit,
+  .scan-screen:not([hidden]) .scan-screen-actions,
+  .stage-view:not([hidden]) {
+    animation: reducedFadeIn 140ms var(--ease-out) both !important;
   }
 
   .popover-card,
   .course-popover,
   .modal-card,
   .drawer-panel,
-  .toast {
+  .toast,
+  .topbar-greeting,
+  .excluded-cross-banner {
     transform: none !important;
-    transition: opacity 120ms ease-out !important;
+    transition: opacity 140ms var(--ease-out) !important;
   }
 }
 

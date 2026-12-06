@@ -128,11 +128,26 @@
       <div class="scan-screen-card" role="status">
         <div class="scan-emblem" aria-hidden="true">
           <span class="scan-emblem-layer is-running">
-            <svg class="scan-orbit-svg" viewBox="0 0 84 84" width="84" height="84" fill="none">
-              <circle class="scan-orbit-track" cx="42" cy="42" r="36" stroke="currentColor" stroke-width="2.4" opacity="0.16"></circle>
-              <circle class="scan-orbit-arc scan-orbit-outer" cx="42" cy="42" r="36" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="68 158"></circle>
-              <circle class="scan-orbit-arc scan-orbit-inner" cx="42" cy="42" r="28" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="36 140" opacity="0.58"></circle>
-            </svg>
+            <span class="scan-orbit-ring-outer">
+              <svg viewBox="0 0 88 88" width="88" height="88" fill="none">
+                <defs>
+                  <linearGradient id="scanOrbitGrad" x1="79.71" y1="57" x2="44" y2="6" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0"></stop>
+                    <stop offset="55%" stop-color="currentColor" stop-opacity="0.65"></stop>
+                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="1"></stop>
+                  </linearGradient>
+                </defs>
+                <circle class="scan-orbit-track" cx="44" cy="44" r="38" stroke="currentColor" stroke-width="2" opacity="0.16"></circle>
+                <path d="M 79.71 57 A 38 38 0 1 1 44 6" stroke="url(#scanOrbitGrad)" stroke-width="3.2" stroke-linecap="round"></path>
+                <circle cx="44" cy="6" r="5.5" fill="#38bdf8" opacity="0.28"></circle>
+                <circle cx="44" cy="6" r="3.1" fill="#38bdf8"></circle>
+              </svg>
+            </span>
+            <span class="scan-orbit-ring-inner">
+              <svg viewBox="0 0 68 68" width="68" height="68" fill="none">
+                <circle cx="34" cy="34" r="30" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="56 133" opacity="0.55"></circle>
+              </svg>
+            </span>
             <span class="scan-emblem-core is-cobalt">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
@@ -142,6 +157,7 @@
           </span>
 
           <span class="scan-emblem-layer is-done">
+            <span class="scan-done-pulse-ring" aria-hidden="true"></span>
             <span class="scan-emblem-medallion is-emerald">
               <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
                 <path class="scan-check-path" d="M9.5 18.5L15.5 24.5L27 12.5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path>
