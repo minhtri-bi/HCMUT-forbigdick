@@ -5033,6 +5033,12 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
             "https://calendar.google.com/calendar/render?action=TEMPLATE"
         )
 
+        # When HCMUT_GOOGLE_CLIENT_ID is unset, /api/state falls back to DEFAULT_GOOGLE_OAUTH_CLIENT_ID
+        monkeypatch.delenv("HCMUT_GOOGLE_CLIENT_ID", raising=False)
+        with urlopen(f"{base}/api/state") as r_st_def:
+            st_default = json.loads(r_st_def.read().decode("utf-8"))
+        assert st_default["google_client_id"] == webapp.DEFAULT_GOOGLE_OAUTH_CLIENT_ID
+
         # 2. CSRF (403) and extra="forbid" (400) enforced on calendar endpoints
         with pytest.raises(HTTPError) as exc_csrf:
             urlopen(Request(f"{base}/api/calendar/preview", data=b"{}", method="POST"))

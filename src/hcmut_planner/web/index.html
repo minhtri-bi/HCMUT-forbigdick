@@ -873,18 +873,15 @@
                     </div>
 
                     <div class="bkal-action-bar">
-                      <button type="button" class="btn btn-primary" id="btnDownloadCalIcs">Tải .ics</button>
-                      <a class="btn btn-secondary" id="btnImportGcalLink" href="https://calendar.google.com/calendar/u/0/r/settings/export" target="_blank" rel="noopener noreferrer" title="Mở trang Nhập lịch Google Calendar để tải lên file .ics">
-                        Nhập Google ↗
-                      </a>
-                      <button type="button" class="btn btn-secondary btn-glass-accent" id="btnPushGcalApi">
-                        Đẩy Google API
-                      </button>
+                      <button type="button" class="btn btn-primary" id="btnPushGcalApi">Thêm vào Google Calendar</button>
+                      <button type="button" class="btn btn-secondary" id="btnDownloadCalIcs">Tải .ics</button>
+                      <a class="btn btn-secondary" id="btnImportGcalLink" href="https://calendar.google.com/calendar/u/0/r/settings/export" target="_blank" rel="noopener noreferrer" title="Mở trang Nhập lịch Google Calendar để tải lên file .ics">Nhập .ics ↗</a>
                     </div>
 
                     <details class="cal-gapi-details" id="calGapiConfigWrap">
                       <summary class="cal-gapi-summary">
                         <span>Google API (OAuth Client ID)</span>
+                        <span class="pill pill-emerald" id="calGapiReadyPill" hidden>Sẵn sàng</span>
                       </summary>
                       <div class="cal-gapi-body">
                         <p class="muted">Lưu cục bộ trong trình duyệt để đẩy trực tiếp 1 chạm.</p>

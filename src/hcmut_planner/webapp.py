@@ -74,6 +74,9 @@ from .planner_advanced import (
 )
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
+DEFAULT_GOOGLE_OAUTH_CLIENT_ID = (
+    "86874240427-hol3472kru3o8jjr02do37mbmvjbmf63.apps.googleusercontent.com"
+)
 _MIME: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -830,7 +833,10 @@ def make_handler(
                         "has_current_tkb": bool(ws is not None and ws.current_tkb_rows),
                         "current_tkb_count": len(ws.current_tkb_rows) if ws is not None else 0,
                         "active_term": ws.active_term if ws is not None else "",
-                        "google_client_id": os.environ.get("HCMUT_GOOGLE_CLIENT_ID", "").strip(),
+                        "google_client_id": (
+                            os.environ.get("HCMUT_GOOGLE_CLIENT_ID", "").strip()
+                            or DEFAULT_GOOGLE_OAUTH_CLIENT_ID
+                        ),
                         "dkmh_google_url": dkmh_google_url,
                         "public_demo": cur_state.public_demo,
                         "cloud_mode": cur_state.cloud_mode,

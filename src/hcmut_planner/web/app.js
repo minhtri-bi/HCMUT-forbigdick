@@ -4403,6 +4403,10 @@
     if (data.active_term !== undefined) state.activeTerm = String(data.active_term || "").trim();
     if (data.google_client_id !== undefined) {
       state.googleClientId = String(data.google_client_id || "").trim();
+      if ($("inpGcalClientId") && document.activeElement !== $("inpGcalClientId")) {
+        $("inpGcalClientId").value = state.googleClientId || getStoredGcalClientId();
+      }
+      syncGcalReadyUi();
     }
     if (data.dkmh_google_url !== undefined) {
       state.dkmhGoogleUrl = String(data.dkmh_google_url || "").trim();
@@ -6750,6 +6754,28 @@
     return (inputVal || state.googleClientId || getStoredGcalClientId()).trim();
   }
 
+  function syncGcalReadyUi() {
+    const inp = $("inpGcalClientId");
+    if (inp && document.activeElement !== inp && !inp.value.trim()) {
+      const fallbackId = state.googleClientId || getStoredGcalClientId();
+      if (fallbackId) inp.value = fallbackId;
+    }
+    const hasClient = Boolean(getEffectiveGcalClientId());
+    if ($("calGapiReadyPill")) {
+      $("calGapiReadyPill").hidden = !hasClient;
+    }
+    const pushBtn = $("btnPushGcalApi");
+    if (pushBtn) {
+      pushBtn.classList.toggle("btn-primary", hasClient);
+      pushBtn.classList.toggle("btn-secondary", !hasClient);
+    }
+    const icsBtn = $("btnDownloadCalIcs");
+    if (icsBtn) {
+      icsBtn.classList.toggle("btn-secondary", hasClient);
+      icsBtn.classList.toggle("btn-primary", !hasClient);
+    }
+  }
+
   function setCalGapiStatus(message, tone = "info") {
     const el = $("calGapiStatus");
     if (!el) return;
@@ -6945,6 +6971,7 @@
     if ($("calGapiOriginText")) {
       $("calGapiOriginText").textContent = window.location.origin;
     }
+    syncGcalReadyUi();
 
     const showPaste = Boolean(state.calExport.pasteExpanded);
     if ($("calPasteWrap")) $("calPasteWrap").hidden = !showPaste;
@@ -7714,8 +7741,13 @@
     $("calGapiOriginText").textContent = window.location.origin;
   }
 
+  $("inpGcalClientId")?.addEventListener("input", () => {
+    syncGcalReadyUi();
+  });
+
   $("inpGcalClientId")?.addEventListener("change", (e) => {
     setStoredGcalClientId(e.target.value);
+    syncGcalReadyUi();
   });
 
   $("btnDownloadCalIcs")?.addEventListener("click", (e) => {
