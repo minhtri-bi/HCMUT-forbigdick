@@ -7450,6 +7450,15 @@
     return state.calExport.gsiLoadPromise;
   }
 
+  async function fetchGcalWithRetry(url, init) {
+    const res = await fetch(url, init);
+    if (res.status === 429 || res.status === 503) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return fetch(url, init);
+    }
+    return res;
+  }
+
   async function pushToGoogleCalendarApi() {
     if (state.calExport.pushing) return;
     const clientId = getEffectiveGcalClientId();
@@ -7506,28 +7515,39 @@
         tokenClient.requestAccessToken({ prompt: "select_account" });
       });
 
+      const isSingleDkmhReminder = events.length === 1 && Boolean(events[0]?.is_dkmh_reminder);
       const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
-      setCalGapiStatus(`Đang tạo lịch "${calSummary}" trên Google Calendar...`, "info");
-      const createRes = await fetch("https://www.googleapis.com/calendar/v3/calendars", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          summary: calSummary,
-          timeZone: "Asia/Ho_Chi_Minh",
-        }),
-      });
-      const calData = await createRes.json().catch(() => ({}));
-      if (!createRes.ok || !calData.id) {
-        throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+      let targetCalendarId = "primary";
+
+      if (!isSingleDkmhReminder) {
+        setCalGapiStatus(`Đang tạo lịch "${calSummary}" trên Google Calendar...`, "info");
+        const createRes = await fetchGcalWithRetry("https://www.googleapis.com/calendar/v3/calendars", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            summary: calSummary,
+            timeZone: "Asia/Ho_Chi_Minh",
+          }),
+        });
+        const calData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !calData.id) {
+          throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+        }
+        targetCalendarId = calData.id;
       }
 
       let inserted = 0;
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
-        setCalGapiStatus(`Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`, "info");
+        setCalGapiStatus(
+          isSingleDkmhReminder
+            ? `Đang thêm lời nhắc mở ĐKMH vào lịch chính (Primary)...`
+            : `Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`,
+          "info"
+        );
         const evBody = ev.gapi_event || {
           summary: ev.summary,
           location: ev.location || "",
@@ -7535,8 +7555,8 @@
           start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
           end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
         };
-        const insRes = await fetch(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calData.id)}/events`,
+        const insRes = await fetchGcalWithRetry(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
           {
             method: "POST",
             headers: {
@@ -7553,15 +7573,27 @@
           );
         }
         inserted += 1;
+        if (events.length > 3 && i + 1 < events.length) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
       }
 
-      const doneMsg = `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
+      const doneMsg = isSingleDkmhReminder
+        ? "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
+        : `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
       setCalGapiStatus(doneMsg, "done");
       showToast(doneMsg);
     } catch (err) {
       const msg = err?.message || "Không thể đẩy lên Google Calendar.";
+      const isApiDisabled = /calendar api has not been used|not enabled|accessnotconfigured|disabled/i.test(msg);
       const isOAuthBlock = /access_denied|403|popup.*closed|chưa hoàn tất|bị đóng|bị trình duyệt chặn/i.test(msg);
-      if (isOAuthBlock) {
+      if (isApiDisabled) {
+        setCalGapiStatus(
+          `Google Calendar API chưa được bật (${msg}). Hãy bật Google Calendar API tại Google Cloud Console → APIs & Services → Library. Trong lúc chờ, bạn có thể dùng ngay Tải .ics → Nhập .ics ↗ hoặc nút GG ↗.`,
+          "error"
+        );
+        showToast("Google Calendar API chưa được bật — hãy dùng Tải .ics → Nhập .ics ↗ hoặc GG ↗.", "error");
+      } else if (isOAuthBlock) {
         setCalGapiStatus(
           `Không thể đăng nhập Google OAuth (${msg}). Ứng dụng Google OAuth có thể đang ở chế độ Testing — cần Publish hoặc thêm Test user tại Google Cloud Console → Google Auth Platform → Audience. Bạn có thể dùng Tải .ics → Nhập .ics ↗ hoặc nút GG ↗ (hoạt động ngay cho mọi tài khoản).`,
           "error"

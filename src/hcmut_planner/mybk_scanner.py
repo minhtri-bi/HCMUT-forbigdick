@@ -98,6 +98,10 @@ SSO_HOST = "sso.hcmut.edu.vn"
 MYBK_HOST = "mybk.hcmut.edu.vn"
 
 URL_APP_CAS_LOGIN = "https://mybk.hcmut.edu.vn/app/login?type=cas"
+URL_APP_CAS_DIRECT = (
+    "https://sso.hcmut.edu.vn/cas/login"
+    "?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fapp%2Flogin%2Fcas&renew=true"
+)
 URL_APP_HOME = f"https://{MYBK_HOST}/app/"
 URL_CTDT = "https://mybk.hcmut.edu.vn/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao"
 URL_TKB = "https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/tkb"
@@ -1244,6 +1248,28 @@ class _KeepAliveHTTPSHandler(HTTPSHandler):
         raise URLError(last_exc or "HTTPS request failed")
 
 
+def _upgrade_safe_mybk_app_http_url(method: str, url: str) -> str | None:
+    """Return an ``https://`` URL if ``url`` is a safe read-only MyBK ``/app/`` or ``/my/homeSSO.action`` HTTP GET."""
+    if method.upper() != "GET":
+        return None
+    try:
+        res_parts = urlsplit(url)
+    except ValueError:
+        return None
+    if res_parts.scheme != "http":
+        return None
+    res_hostname = (res_parts.hostname or "").lower()
+    res_port = res_parts.port
+    res_clean_path = res_parts.path.split(";", 1)[0]
+    is_safe_app_get = (res_clean_path == "/app" or res_clean_path.startswith("/app/")) and not any(
+        kw in res_clean_path.lower() for kw in _SPA_MUTATION_KEYWORDS
+    )
+    is_my_sso_get = res_clean_path == "/my/homeSSO.action"
+    if res_hostname == MYBK_HOST and res_port in (None, 80) and (is_safe_app_get or is_my_sso_get):
+        return urlunsplit(("https", MYBK_HOST, res_parts.path, res_parts.query, res_parts.fragment))
+    return None
+
+
 class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
     """Redirect handler that enforces the strict read-only MyBK/CAS policy on every hop."""
 
@@ -1288,26 +1314,9 @@ class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
         # 302 Location: http://mybk.hcmut.edu.vn[:80]/app/... or /my/homeSSO.action —
         # upgrade strictly to HTTPS (stripping :80) so zero plaintext traffic is ever sent
         # while /dkmh/ downgrades, POST /app/*, mutations, and third-party hosts stay blocked.
-        try:
-            res_parts = urlsplit(resolved)
-        except ValueError:
-            res_parts = None
-        if res_parts is not None and next_method == "GET" and res_parts.scheme == "http":
-            res_hostname = (res_parts.hostname or "").lower()
-            res_port = res_parts.port
-            res_clean_path = res_parts.path.split(";", 1)[0]
-            is_safe_app_get = (
-                res_clean_path == "/app" or res_clean_path.startswith("/app/")
-            ) and not any(kw in res_clean_path.lower() for kw in _SPA_MUTATION_KEYWORDS)
-            is_my_sso_get = res_clean_path == "/my/homeSSO.action"
-            if (
-                res_hostname == MYBK_HOST
-                and res_port in (None, 80)
-                and (is_safe_app_get or is_my_sso_get)
-            ):
-                resolved = urlunsplit(
-                    ("https", MYBK_HOST, res_parts.path, res_parts.query, res_parts.fragment)
-                )
+        upgraded = _upgrade_safe_mybk_app_http_url(next_method, resolved)
+        if upgraded is not None:
+            resolved = upgraded
         if not _is_http_client_request_allowed(next_method, resolved):
             self._record_blocked(next_method, resolved)
             raise ValueError(f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {next_method} {resolved}")
@@ -2097,8 +2106,8 @@ def parse_mybk_schedule_api_json(
     }
 
 
-def _select_active_semester_from_api(semesters_raw: Any) -> str:
-    """Pick the current/latest semester code (e.g. '20261') from ``/api/v1/semester-year/short``."""
+def _ranked_semesters_from_api(semesters_raw: Any) -> list[str]:
+    """Return candidate semester codes: current term first, then descending codes."""
     items: list[dict[str, Any]] = []
     if isinstance(semesters_raw, list):
         items = [x for x in semesters_raw if isinstance(x, dict)]
@@ -2107,7 +2116,7 @@ def _select_active_semester_from_api(semesters_raw: Any) -> str:
             if isinstance(v, list):
                 items.extend(x for x in v if isinstance(x, dict))
     if not items:
-        return ""
+        return []
 
     def _code_of(it: dict[str, Any]) -> str:
         for k in ("semesterYear", "code", "maHocKy", "hocKy", "value", "id"):
@@ -2116,25 +2125,31 @@ def _select_active_semester_from_api(semesters_raw: Any) -> str:
                 return str(v).strip()
         return ""
 
+    current_codes: list[str] = []
+    other_codes: list[str] = []
     for it in items:
-        if any(
+        code = _code_of(it)
+        if not code:
+            continue
+        is_cur = any(
             bool(it.get(flag))
             for flag in ("isCurrent", "current", "hienHanh", "isActive", "active")
-        ):
-            c = _code_of(it)
-            if c:
-                return c
+        )
         label = str(it.get("name") or it.get("label") or it.get("tenHocKy") or "")
-        if re.search(r"hi[eệ]n\s*h[aà]nh", label, re.IGNORECASE):
-            c = _code_of(it)
-            if c:
-                return c
+        if is_cur or re.search(r"hi[eệ]n\s*h[aà]nh", label, re.IGNORECASE):
+            current_codes.append(code)
+        else:
+            other_codes.append(code)
 
-    scored = [(_code_of(it), it) for it in items if _code_of(it)]
-    if not scored:
-        return ""
-    scored.sort(key=lambda pair: int(pair[0]) if pair[0].isdigit() else 0, reverse=True)
-    return scored[0][0]
+    current_codes.sort(key=lambda c: int(c) if c.isdigit() else 0, reverse=True)
+    other_codes.sort(key=lambda c: int(c) if c.isdigit() else 0, reverse=True)
+    return list(dict.fromkeys([*current_codes, *other_codes]))
+
+
+def _select_active_semester_from_api(semesters_raw: Any) -> str:
+    """Pick the current/latest semester code (e.g. '20261') from ``/api/v1/semester-year/short``."""
+    ranked = _ranked_semesters_from_api(semesters_raw)
+    return ranked[0] if ranked else ""
 
 
 def _fetch_ctdt_and_tkb_via_http(
@@ -2146,6 +2161,7 @@ def _fetch_ctdt_and_tkb_via_http(
     emit: Callable[[str, int, str], None],
     username: str = "",
     password: str = "",
+    initial_app_response: tuple[int, str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Fetch MyBK CTĐT and TKB via pure HTTP (Layer A: JSON API; Layer B: HTML fallback)."""
     ctdt_data: dict[str, Any] = {
@@ -2182,7 +2198,10 @@ def _fetch_ctdt_and_tkb_via_http(
 
     try:
         try:
-            st_app, url_app, html_app = http.get(URL_APP_CAS_LOGIN)
+            if initial_app_response is not None:
+                st_app, url_app, html_app = initial_app_response
+            else:
+                st_app, url_app, html_app = http.get(URL_APP_CAS_LOGIN)
             if _is_sso_login_response(url_app, html_app, st_app):
                 if mode == "session":
                     raise ValueError(_SESSION_EXPIRED_MSG)
@@ -2193,8 +2212,6 @@ def _fetch_ctdt_and_tkb_via_http(
                         password=password,
                         service_url=URL_APP_CAS_LOGIN,
                     )
-            username = ""
-            password = ""
 
             if not _is_sso_login_response(url_app, html_app, st_app):
                 cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
@@ -2210,11 +2227,45 @@ def _fetch_ctdt_and_tkb_via_http(
                         if _is_sso_login_response(url_b, html_b, st_b):
                             if mode == "session":
                                 raise ValueError(_SESSION_EXPIRED_MSG)
+                            if mode == "credentials" and username.strip() and password:
+                                st_d, url_d, html_d = _cas_login_via_http(
+                                    http,
+                                    username=username,
+                                    password=password,
+                                    service_url=URL_APP_CAS_DIRECT,
+                                )
+                                username = ""
+                                password = ""
+                                if not _is_sso_login_response(url_d, html_d, st_d):
+                                    url_app, html_app = url_d, html_d
+                                    cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
+                                    app_landing_path = cur_path
+                                    hid_token = _extract_hid_token(html_app)
                         else:
                             url_app, html_app = url_b, html_b
                             cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
                             app_landing_path = cur_path
                             hid_token = _extract_hid_token(html_app)
+                            if (
+                                not hid_token
+                                and cur_path in {"/app/login", "/app/401"}
+                                and mode == "credentials"
+                                and username.strip()
+                                and password
+                            ):
+                                st_d, url_d, html_d = _cas_login_via_http(
+                                    http,
+                                    username=username,
+                                    password=password,
+                                    service_url=URL_APP_CAS_DIRECT,
+                                )
+                                username = ""
+                                password = ""
+                                if not _is_sso_login_response(url_d, html_d, st_d):
+                                    url_app, html_app = url_d, html_d
+                                    cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
+                                    app_landing_path = cur_path
+                                    hid_token = _extract_hid_token(html_app)
                             if not hid_token and (
                                 cur_path in {"/app/login", "/app/401"}
                                 or cur_path.startswith("/my/")
@@ -2230,6 +2281,10 @@ def _fetch_ctdt_and_tkb_via_http(
                     except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
                         if "SESSION_EXPIRED" in str(exc):
                             raise
+
+                # Scrub transient credentials immediately before subsequent page/API calls.
+                username = ""
+                password = ""
 
                 if not hid_token and not fetched_app_home:
                     try:
@@ -2278,7 +2333,17 @@ def _fetch_ctdt_and_tkb_via_http(
     fallback_prog_name = ""
     if hid_token:
         try:
-            student_info = http.request_json("GET", URL_API_STUDENT_INFO, bearer_token=hid_token)
+            raw_student_info = http.request_json(
+                "GET", URL_API_STUDENT_INFO, bearer_token=hid_token
+            )
+            if (
+                isinstance(raw_student_info, list)
+                and raw_student_info
+                and isinstance(raw_student_info[0], dict)
+            ):
+                student_info = raw_student_info[0]
+            else:
+                student_info = raw_student_info
             if isinstance(student_info, dict):
                 info_status = "ok"
                 raw_sid = (
@@ -2411,21 +2476,25 @@ def _fetch_ctdt_and_tkb_via_http(
             emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại (HTTP API)...")
             try:
                 semesters_raw = http.request_json("GET", URL_API_SEMESTERS, bearer_token=hid_token)
-                active_sem = _select_active_semester_from_api(semesters_raw)
-                query_parts: list[str] = []
-                if student_id:
-                    query_parts.append(f"studentId={quote(student_id, safe='')}")
-                if active_sem:
-                    query_parts.append(f"semesterYear={quote(active_sem, safe='')}")
-                sched_url = (
-                    f"{URL_API_SCHEDULE}?{'&'.join(query_parts)}"
-                    if query_parts
-                    else URL_API_SCHEDULE
-                )
-                sched_rows = http.request_json("GET", sched_url, bearer_token=hid_token)
-                tkb_data = parse_mybk_schedule_api_json(
-                    sched_rows, active_term=active_sem, student_class=student_class
-                )
+                cand_sems = _ranked_semesters_from_api(semesters_raw)[:2] or [""]
+                for cand_sem in cand_sems:
+                    query_parts: list[str] = []
+                    if student_id:
+                        query_parts.append(f"studentId={quote(student_id, safe='')}")
+                    if cand_sem:
+                        query_parts.append(f"semesterYear={quote(cand_sem, safe='')}")
+                    sched_url = (
+                        f"{URL_API_SCHEDULE}?{'&'.join(query_parts)}"
+                        if query_parts
+                        else URL_API_SCHEDULE
+                    )
+                    sched_rows = http.request_json("GET", sched_url, bearer_token=hid_token)
+                    parsed_tkb = parse_mybk_schedule_api_json(
+                        sched_rows, active_term=cand_sem, student_class=student_class
+                    )
+                    tkb_data = parsed_tkb
+                    if parsed_tkb["tkb_rows"] or parsed_tkb["active"]:
+                        break
             except (
                 HTTPError,
                 URLError,
@@ -2835,6 +2904,7 @@ def _interactive_login_via_edge(
     prog: ScanProgress,
     emit: Callable[[str, int, str], None],
     timeout_seconds: int = 180,
+    tkb_only: bool = False,
 ) -> dict[str, Any]:
     """Open visible Edge strictly for interactive SSO/2FA login, capture cookies, and close."""
     emit("launching", 5, "Đang mở trình duyệt Edge để bạn tự đăng nhập MyBK (100% Chỉ đọc)...")
@@ -2851,6 +2921,10 @@ def _interactive_login_via_edge(
 
             def _on_route(route: Any) -> None:
                 req = route.request
+                upgraded = _upgrade_safe_mybk_app_http_url(req.method, req.url)
+                if upgraded is not None:
+                    route.continue_(url=upgraded)
+                    return
                 if not is_request_allowed_readonly(req.method, req.url):
                     prog.blocked_requests += 1
                     if len(prog.blocked_urls) < 25:
@@ -2869,7 +2943,8 @@ def _interactive_login_via_edge(
             page = context.new_page()
 
             emit("login", 12, "Đang mở cổng đăng nhập SSO HCMUT trên Edge...")
-            page.goto(URL_DKMH, wait_until="domcontentloaded", timeout=30000)
+            entry_url = URL_APP_CAS_LOGIN if tkb_only else URL_DKMH
+            page.goto(entry_url, wait_until="domcontentloaded", timeout=30000)
             emit("login", 18, "Đang chờ bạn tự đăng nhập trong cửa sổ Edge vừa mở...")
             deadline = time.monotonic() + timeout_seconds
             while time.monotonic() < deadline and not page.is_closed():
@@ -3033,7 +3108,19 @@ def _quick_refresh_dkmh_via_http(
         form_page_html = initial_form_html if initial_form_html is not None else _ensure_dkmh_form()
         eff_dot_hint = target_dot_hint or existing_workspace.dot_dk_name or ""
         semester_map = parse_dkmh_semester_map(form_page_html)
-        hocky_ids = _extract_hocky_ids(form_page_html)
+        real_hocky_ids = _extract_real_hocky_ids(form_page_html)
+        if not real_hocky_ids:
+            try:
+                st_home, url_home, home_html = http.get(URL_DKMH_HOME)
+                if not _is_sso_login_response(url_home, home_html, st_home):
+                    home_hk_ids = _extract_real_hocky_ids(home_html)
+                    if home_hk_ids:
+                        real_hocky_ids = home_hk_ids
+                    for k_sem, v_hk in parse_dkmh_semester_map(home_html).items():
+                        semester_map.setdefault(k_sem, v_hk)
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError):
+                pass
+        hocky_ids = real_hocky_ids or ["710"]
 
         hint_term = _normalize_optional_term(eff_dot_hint) or _normalize_optional_term(
             existing_workspace.term
@@ -3041,8 +3128,10 @@ def _quick_refresh_dkmh_via_http(
         preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
 
         all_dots: list[dict[str, Any]] = []
+        probed_hk_ids: list[str] = []
         chosen_dot: dict[str, Any] | None = None
         if preferred_hk_id:
+            probed_hk_ids.append(preferred_hk_id)
             dot_list_html = _post_with_retry(
                 "getDanhSachDotDK.action", {"hocKyId": preferred_hk_id}
             )
@@ -3052,6 +3141,7 @@ def _quick_refresh_dkmh_via_http(
         if chosen_dot is None:
             fallback_hk_ids = [hk for hk in hocky_ids[:8] if hk != preferred_hk_id]
             for hk_id in fallback_hk_ids:
+                probed_hk_ids.append(hk_id)
                 dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
                 all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
             chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
@@ -3069,8 +3159,12 @@ def _quick_refresh_dkmh_via_http(
                 raise ValueError(
                     f"Không tìm thấy đợt '{target_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
                 )
+            diag_parts = [f"Đã kiểm tra {len(probed_hk_ids)} học kỳ trên MyBK DKMH"]
+            if eff_prog.blocked_urls:
+                diag_parts.append(f"URL bị chặn: {', '.join(eff_prog.blocked_urls[:4])}")
+            diag_suffix = f" ({'; '.join(diag_parts)})"
             raise ValueError(
-                "Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi)."
+                f"Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi){diag_suffix}."
             )
 
         discovered_dots = tuple(
@@ -3122,6 +3216,15 @@ def _quick_refresh_dkmh_via_http(
                 ]
                 for fut in s_futs:
                     q_found.update(_parse_dkmh_search_quick_ids(fut.result(), quick_codes))
+            if q_prefixes and not q_found:
+                # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
+                workers = 1
+                _ensure_dkmh_form()
+                _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                for pref in q_prefixes:
+                    s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+                    q_found.update(_parse_dkmh_search_quick_ids(s_html, quick_codes))
         else:
             for pref in q_prefixes:
                 s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
@@ -3571,20 +3674,24 @@ def _scan_mybk_via_http(
     try:
         # Stage 1: Authenticate via pure-HTTP CAS SSO or verify existing RAM cookies
         initial_form_html: str | None = None
+        initial_app_response: tuple[int, str, str] | None = None
         if mode == "credentials":
             _emit_safe(
                 "login",
                 14,
                 "Đang xác thực tài khoản SSO qua HTTP chỉ đọc (chỉ giữ trong RAM)...",
             )
-            _, post_final_url, post_html = _cas_login_via_http(
+            login_service = URL_APP_CAS_LOGIN if tkb_only else URL_DKMH
+            st_login, post_final_url, post_html = _cas_login_via_http(
                 http,
                 username=username,
                 password=password,
-                service_url=URL_DKMH,
+                service_url=login_service,
             )
             _snapshot_cookies()
-            if urlsplit(post_final_url).path.split(";", 1)[0] == "/dkmh/dangKyMonHocForm.action":
+            if tkb_only:
+                initial_app_response = (st_login, post_final_url, post_html)
+            elif urlsplit(post_final_url).path.split(";", 1)[0] == "/dkmh/dangKyMonHocForm.action":
                 initial_form_html = post_html
         else:
             if client is None and not has_valid_mybk_cookies(storage_state):
@@ -3616,6 +3723,7 @@ def _scan_mybk_via_http(
             emit=_emit_safe,
             username=username,
             password=password,
+            initial_app_response=initial_app_response,
         )
         # Immediately scrub credentials once Stage 1 + Stage 2 /app/ CAS handshake complete.
         username = ""
@@ -3975,6 +4083,7 @@ def scan_mybk_readonly(
                 prog=prog,
                 emit=_emit,
                 timeout_seconds=timeout_seconds,
+                tkb_only=tkb_only,
             )
             return _scan_mybk_via_http(
                 mode="session",

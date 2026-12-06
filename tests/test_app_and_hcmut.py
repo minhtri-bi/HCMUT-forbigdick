@@ -7597,3 +7597,376 @@ def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
     finally:
         client_500.close()
     assert calls_500["n"] == 1
+
+
+def test_tkb_only_credentials_authenticates_directly_via_app_with_zero_dkmh_requests(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """tkb_only=True in credentials mode authenticates directly via URL_APP_CAS_LOGIN with 0 /dkmh/ calls."""
+
+    def _forbid_playwright():
+        raise AssertionError("Playwright must not be launched for tkb_only credentials scan")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    seen_paths: list[tuple[str, str]] = []
+    token_val = "jwt-tkb-direct-444"
+    cas_form = (
+        '<form id="fm1" action="/cas/login" method="post">'
+        '<input type="hidden" name="lt" value="LT-TKB"/>'
+        '<input type="hidden" name="_eventId" value="submit"/>'
+        '<input name="username"/><input name="password" type="password"/></form>'
+    )
+    app_html = f'<html><body><input id="hid_Token" value="{token_val}"/></body></html>'
+
+    def _resp(
+        url: str,
+        status: int,
+        body: str,
+        *,
+        ctype: str = "text/html; charset=utf-8",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else "Found"
+        return r
+
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+
+        class _TkbOnlyHandler(HTTPSHandler):
+            def https_open(self, req: Request):
+                url = req.full_url
+                method = req.get_method().upper()
+                parts = mybk_scanner.urlsplit(url)
+                seen_paths.append((method, parts.path))
+                assert not parts.path.startswith("/dkmh/"), f"Unexpected /dkmh/ call: {url}"
+
+                if parts.path == "/app/login":
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[
+                            (
+                                "Location",
+                                "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fapp%2Flogin%3Ftype%3Dcas",
+                            )
+                        ],
+                    )
+                if parts.netloc == "sso.hcmut.edu.vn" and parts.path == "/cas/login":
+                    if method == "POST":
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                ("Set-Cookie", "SESSION=APP-TKB-1; Path=/; HttpOnly; Secure"),
+                                ("Location", "https://mybk.hcmut.edu.vn/app/"),
+                            ],
+                        )
+                    return _resp(url, 200, cas_form)
+                if parts.path == "/app/":
+                    return _resp(url, 200, app_html)
+                if parts.path == "/api/v1/student/get-student-info":
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps({"code": "200", "data": {"id": 55, "classCode": "MT25KH01"}}),
+                        ctype="application/json",
+                    )
+                if parts.path == "/api/v1/semester-year/short":
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps(
+                            {"code": "200", "data": [{"semesterYear": "20261", "isCurrent": True}]}
+                        ),
+                        ctype="application/json",
+                    )
+                if parts.path == "/api/v1/student/schedule":
+                    return _resp(
+                        url,
+                        200,
+                        json.dumps(
+                            {
+                                "code": "200",
+                                "data": [
+                                    {
+                                        "subject": {
+                                            "code": "CO2013",
+                                            "nameVi": "Hệ CSDL",
+                                            "numOfCredits": 4,
+                                        },
+                                        "classGroup": "A01",
+                                        "dayOfWeek": 2,
+                                        "startTime": "07:00",
+                                        "endTime": "09:50",
+                                        "room": {
+                                            "code": "H6-201",
+                                            "building": {"campus": {"code": "CS2"}},
+                                        },
+                                        "weekSeriesDisplay": "1|2|3|4|5",
+                                    }
+                                ],
+                            }
+                        ),
+                        ctype="application/json",
+                    )
+                return _resp(url, 404, "not found")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _TkbOnlyHandler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    ws = scan_mybk_readonly(
+        mode="credentials",
+        username="sv_tkb",
+        password="pw_tkb",
+        tkb_only=True,
+    )
+    assert ws.scan_audit.source_mode == "mybk_tkb_credentials"
+    assert ws.active_term == "20261"
+    assert len(ws.current_tkb_rows) == 1
+    assert ws.current_tkb_rows[0].code == "CO2013"
+    assert not any(p.startswith("/dkmh/") for _m, p in seen_paths)
+    # No redundant GET /app/login after initial_app_response handoff
+    assert sum(1 for m, p in seen_paths if m == "GET" and p == "/app/login") == 1
+    assert any("MyBK /app/: path=/app/, token=ok, info=ok" in n for n in ws.scan_audit.notes)
+
+
+def test_student_info_list_unwrap_and_tkb_previous_semester_fallback():
+    """Unwraps 1-element list student_info and falls back to 2nd semester when isCurrent TKB is empty."""
+    token_val = "jwt-list-sem-555"
+    queried_sems: list[str] = []
+
+    def _resp(url: str, status: int, body: str, ctype: str = "application/json; charset=utf-8"):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK"
+        return r
+
+    c_prog = ScanProgress()
+    client = _ReadOnlyHttpClient(
+        {"cookies": [{"name": "TGC", "value": "ok"}], "origins": []}, prog=c_prog
+    )
+
+    class _ListAndSemHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            parts = mybk_scanner.urlsplit(req.full_url)
+            if parts.path == "/app/login":
+                return _resp(
+                    req.full_url,
+                    200,
+                    f'<html><body><input id="hid_Token" value="{token_val}"/></body></html>',
+                    ctype="text/html; charset=utf-8",
+                )
+            if parts.path == "/api/v1/student/get-student-info":
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps(
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "id": 88,
+                                    "classCode": "MT25KH09",
+                                    "majorName": "Khoa học Máy tính",
+                                }
+                            ],
+                        }
+                    ),
+                )
+            if parts.path == "/api/v1/semester-year/short":
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps(
+                        {
+                            "code": "200",
+                            "data": [
+                                {"semesterYear": "20262", "isCurrent": True},
+                                {"semesterYear": "20261", "isCurrent": False},
+                                {"semesterYear": "20252", "isCurrent": False},
+                            ],
+                        }
+                    ),
+                )
+            if parts.path == "/api/v1/student/schedule":
+                m_sem = re.search(r"semesterYear=(\d+)", parts.query)
+                sem = m_sem.group(1) if m_sem else ""
+                queried_sems.append(sem)
+                if sem == "20262":
+                    return _resp(req.full_url, 200, json.dumps({"code": "200", "data": []}))
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps(
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "subject": {
+                                        "code": "CO2013",
+                                        "nameVi": "Hệ cơ sở dữ liệu",
+                                        "numOfCredits": 4,
+                                    },
+                                    "classGroup": "A01",
+                                    "dayOfWeek": 3,
+                                    "startTime": "07:00",
+                                    "endTime": "09:50",
+                                    "room": {
+                                        "code": "H6-202",
+                                        "building": {"campus": {"code": "CS2"}},
+                                    },
+                                    "weekSeriesDisplay": "1|2|3|4|5",
+                                }
+                            ],
+                        }
+                    ),
+                )
+            return _resp(req.full_url, 200, json.dumps({"code": "200", "data": []}))
+
+    client._opener = build_opener(
+        HTTPCookieProcessor(client.jar),
+        _ReadOnlyRedirectHandler(prog=c_prog),
+        _ListAndSemHandler(),
+    )
+    try:
+        ctdt_d, tkb_d, diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+            client,
+            mode="session",
+            need_ctdt=False,
+            need_tkb=True,
+            emit=lambda _s, _p, _m: None,
+        )
+    finally:
+        client.close()
+
+    assert ctdt_d["student_class"] == "MT25KH09"
+    assert tkb_d["student_class"] == "MT25KH09"
+    assert tkb_d["active_term"] == "20261"
+    assert len(tkb_d["tkb_rows"]) == 1
+    assert queried_sems == ["20262", "20261"]
+    assert "info=ok" in diag
+    assert "tkb=1" in diag
+
+
+def test_quick_refresh_dkmh_home_fallback_and_sequential_search_retry(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """_quick_refresh_dkmh_via_http falls back to URL_DKMH_HOME for hocKyId and retries search sequentially on empty concurrent result."""
+    ws = _sample_hk262_workspace().model_copy(update={"dot_dk_name": "HK262_D2"})
+    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
+
+    home_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    search_co20 = "<table><tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>HĐH</td></tr></table>"
+    search_co30 = "<table><tr onclick='getThongTinNhomLopMonHoc(this, 1002)'><td>2</td><td>CO3029</td><td>DM</td></tr></table>"
+    sec_co2017 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>38/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    sec_co3029 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>75/80</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 4</td><td>7-9</td><td>H6-302</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    state_hits = {"home": 0, "search_calls": 0}
+    lock = threading.Lock()
+
+    def _resp(url: str, body: str):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = "text/html; charset=utf-8"
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=200)
+        r.msg = "OK"
+        return r
+
+    prog = ScanProgress()
+    storage_state = {"cookies": [{"name": "JSESSIONID", "value": "live"}], "origins": []}
+    client = _ReadOnlyHttpClient(storage_state, prog=prog)
+
+    class _QuickFallbackHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            parts = mybk_scanner.urlsplit(req.full_url)
+            body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
+            if parts.path == "/dkmh/dangKyMonHocForm.action":
+                # Deliberately omit hocKyId to force GET /dkmh/home.action fallback
+                return _resp(req.full_url, "<div>empty form shell</div>")
+            if parts.path == "/dkmh/home.action":
+                with lock:
+                    state_hits["home"] += 1
+                return _resp(req.full_url, home_html)
+            if parts.path == "/dkmh/getDanhSachDotDK.action":
+                return _resp(req.full_url, dot_html)
+            if parts.path in {
+                "/dkmh/ketQuaDangKyView.action",
+                "/dkmh/getDanhSachMonHocDangKy.action",
+                "/dkmh/getKetQuaDangKy.action",
+            }:
+                return _resp(req.full_url, "<div>ok</div>")
+            if parts.path == "/dkmh/getLichDangKy.action":
+                return _resp(req.full_url, "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>")
+            if parts.path == "/dkmh/searchMonHocDangKy.action":
+                with lock:
+                    state_hits["search_calls"] += 1
+                    n = state_hits["search_calls"]
+                # First 2 concurrent calls return empty HTML (simulating Struts2 contention);
+                # sequential retry calls 3 & 4 return real search rows!
+                if n <= 2:
+                    return _resp(req.full_url, "<table></table>")
+                if "msmh=CO20" in body_str:
+                    return _resp(req.full_url, search_co20)
+                if "msmh=CO30" in body_str:
+                    return _resp(req.full_url, search_co30)
+                return _resp(req.full_url, "<table></table>")
+            if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                if "monHocId=1001" in body_str:
+                    return _resp(req.full_url, sec_co2017)
+                if "monHocId=1002" in body_str:
+                    return _resp(req.full_url, sec_co3029)
+            return _resp(req.full_url, "")
+
+    client._opener = build_opener(
+        HTTPCookieProcessor(client.jar),
+        _ReadOnlyRedirectHandler(prog=prog),
+        _QuickFallbackHandler(),
+    )
+    try:
+        ws_out = _quick_refresh_dkmh_via_http(
+            quick_codes=("CO2017", "CO3029"),
+            existing_workspace=ws,
+            storage_state=storage_state,
+            prog=prog,
+            client=client,
+        )
+    finally:
+        client.close()
+
+    assert state_hits["home"] == 1
+    assert state_hits["search_calls"] == 4
+    sec_map = {(s.code, s.group): (s.registered, s.capacity) for s in ws_out.sections}
+    assert sec_map[("CO2017", "A01")] == (38, 40)
+    assert sec_map[("CO3029", "A01")] == (75, 80)
