@@ -98,6 +98,7 @@ SSO_HOST = "sso.hcmut.edu.vn"
 MYBK_HOST = "mybk.hcmut.edu.vn"
 
 URL_APP_CAS_LOGIN = "https://mybk.hcmut.edu.vn/app/login?type=cas"
+URL_APP_HOME = f"https://{MYBK_HOST}/app/"
 URL_CTDT = "https://mybk.hcmut.edu.vn/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao"
 URL_TKB = "https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/tkb"
 URL_DKMH = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
@@ -113,6 +114,10 @@ URL_API_CTDT_COURSES = f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/danh-sach
 URL_API_CTDT_GRADES = (
     f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2"
     "?tuychon=BANGDIEM_MONHOC"
+)
+URL_API_CTDT_GRADES_TERMS = (
+    f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2"
+    "?tuychon=BANGDIEM_HOCKY"
 )
 
 _SPA_MUTATION_KEYWORDS = (
@@ -1026,6 +1031,8 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
             return False
         low = clean_path.lower()
         return not any(kw in low for kw in _SPA_MUTATION_KEYWORDS)
+    if clean_path == "/my/homeSSO.action":
+        return m == "GET"
     if clean_path.startswith("/api/"):
         if m == "GET":
             return clean_path in ALLOWED_MYBK_API_GET
@@ -1278,22 +1285,28 @@ class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
         orig_method = req.get_method().upper()
         next_method = "GET" if code in (301, 302, 303) else orig_method
         # MyBK Spring Boot behind TLS-terminating reverse proxy can emit
-        # 302 Location: http://mybk.hcmut.edu.vn/app/... — upgrade strictly to HTTPS
-        # so zero plaintext traffic is ever sent and /dkmh/ downgrades stay blocked.
+        # 302 Location: http://mybk.hcmut.edu.vn[:80]/app/... or /my/homeSSO.action —
+        # upgrade strictly to HTTPS (stripping :80) so zero plaintext traffic is ever sent
+        # while /dkmh/ downgrades, POST /app/*, mutations, and third-party hosts stay blocked.
         try:
             res_parts = urlsplit(resolved)
         except ValueError:
             res_parts = None
         if res_parts is not None and next_method == "GET" and res_parts.scheme == "http":
-            res_host = res_parts.netloc.lower()
+            res_hostname = (res_parts.hostname or "").lower()
+            res_port = res_parts.port
             res_clean_path = res_parts.path.split(";", 1)[0]
+            is_safe_app_get = (
+                res_clean_path == "/app" or res_clean_path.startswith("/app/")
+            ) and not any(kw in res_clean_path.lower() for kw in _SPA_MUTATION_KEYWORDS)
+            is_my_sso_get = res_clean_path == "/my/homeSSO.action"
             if (
-                res_host == MYBK_HOST
-                and (res_clean_path == "/app" or res_clean_path.startswith("/app/"))
-                and not any(kw in res_clean_path.lower() for kw in _SPA_MUTATION_KEYWORDS)
+                res_hostname == MYBK_HOST
+                and res_port in (None, 80)
+                and (is_safe_app_get or is_my_sso_get)
             ):
                 resolved = urlunsplit(
-                    ("https", res_parts.netloc, res_parts.path, res_parts.query, res_parts.fragment)
+                    ("https", MYBK_HOST, res_parts.path, res_parts.query, res_parts.fragment)
                 )
         if not _is_http_client_request_allowed(next_method, resolved):
             self._record_blocked(next_method, resolved)
@@ -1480,6 +1493,8 @@ class _ReadOnlyHttpClient:
             code_str = str(parsed.get("code") or "").strip()
             if code_str in {"401", "403"}:
                 raise ValueError(_SESSION_EXPIRED_MSG)
+            if code_str == "404":
+                return None
             if code_str in {"200", "204"} and "data" in parsed:
                 return parsed["data"]
         return parsed
@@ -1572,8 +1587,16 @@ def _cas_login_via_http(
         form_data.clear()
 
 
+_JWT_PATTERN = r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+_HID_TOKEN_JS_RE = re.compile(
+    rf"""(?:hid_Token|access_token)["']?\s*[:=]\s*["']({_JWT_PATTERN})["']"""
+    rf"""|\bBearer\s+({_JWT_PATTERN})""",
+    re.IGNORECASE,
+)
+
+
 def _extract_hid_token(html: str) -> str:
-    """Extract JWT bearer token from MyBK ``/app/`` HTML ``<input id="hid_Token">``."""
+    """Extract JWT bearer token from MyBK ``/app/`` HTML ``hid_Token`` input or inline JS."""
     if not html:
         return ""
     soup = BeautifulSoup(html, "html.parser")
@@ -1594,7 +1617,27 @@ def _extract_hid_token(html: str) -> str:
         html,
         re.IGNORECASE,
     )
-    return m_rev.group(1).strip() if m_rev else ""
+    if m_rev:
+        return m_rev.group(1).strip()
+    m_js = _HID_TOKEN_JS_RE.search(html)
+    if m_js:
+        return (m_js.group(1) or m_js.group(2) or "").strip()
+    return ""
+
+
+def _post_mybk_api_json(
+    http: _ReadOnlyHttpClient,
+    url: str,
+    *,
+    bearer_token: str,
+) -> Any:
+    """POST a read-only MyBK API with empty body first, retrying once with ``{}`` on 400/415."""
+    try:
+        return http.request_json("POST", url, bearer_token=bearer_token, body=None)
+    except HTTPError as exc:
+        if exc.code in {400, 415}:
+            return http.request_json("POST", url, bearer_token=bearer_token, body={})
+        raise
 
 
 def _extract_tables_from_html(html: str) -> tuple[str, list[list[list[str]]]]:
@@ -1675,6 +1718,7 @@ def parse_mybk_ctdt_api_json(
     ctdt_info: Any,
     ctdt_rows: Any,
     grade_rows: Any,
+    grade_terms: Any = None,
 ) -> dict[str, Any]:
     """Parse MyBK ``/api/`` CTĐT & grades JSON into the same schema as ``parse_mybk_ctdt_tables``."""
     s_info = student_info if isinstance(student_info, dict) else {}
@@ -1716,20 +1760,13 @@ def parse_mybk_ctdt_api_json(
     courses: dict[str, WorkspaceCourse] = {}
     grades: dict[str, Grade] = {}
 
+    ctdt_rows_ready = True
     if isinstance(ctdt_rows, list) and ctdt_rows and isinstance(ctdt_rows[0], dict):
         first_msg = str(ctdt_rows[0].get("msg") or "").strip().lower()
         if first_msg and first_msg != "done":
-            return {
-                "program_name": program_name,
-                "student_class": student_class,
-                "earned_credits": earned_credits,
-                "gpa_4": gpa_4,
-                "gpa_10": gpa_10,
-                "courses": {},
-                "grades": {},
-            }
+            ctdt_rows_ready = False
 
-    if isinstance(ctdt_rows, list):
+    if ctdt_rows_ready and isinstance(ctdt_rows, list):
         for row in ctdt_rows:
             if not isinstance(row, dict):
                 continue
@@ -1860,6 +1897,66 @@ def parse_mybk_ctdt_api_json(
                         )
             except ValueError:
                 pass
+
+    # Fallback earned_credits / GPA from BANGDIEM_HOCKY term summaries (latest non-null term)
+    term_items: list[dict[str, Any]] = []
+    if isinstance(grade_terms, list):
+        term_items = [x for x in grade_terms if isinstance(x, dict)]
+    elif isinstance(grade_terms, dict):
+        if any(
+            k in grade_terms
+            for k in (
+                "soTCTLChung",
+                "diemTBTLChung",
+                "diemTBTLChungHe4",
+                "maNamHocHocKy",
+                "maHocKy",
+            )
+        ):
+            term_items = [grade_terms]
+        else:
+            for v in grade_terms.values():
+                if isinstance(v, list):
+                    term_items.extend(x for x in v if isinstance(x, dict))
+    term_items.sort(
+        key=lambda item: str(
+            item.get("maNamHocHocKy")
+            or item.get("maHocKy")
+            or item.get("mahocky")
+            or item.get("hocKy")
+            or ""
+        ),
+        reverse=True,
+    )
+    for term_row in term_items:
+        if earned_credits is None:
+            tctl_val = _parse_int_opt(
+                term_row.get("soTCTLChung")
+                if term_row.get("soTCTLChung") is not None
+                else (term_row.get("sotctlchung") or term_row.get("soTcTlChung"))
+            )
+            if tctl_val is not None:
+                earned_credits = tctl_val
+        has_explicit_gpa4 = any(
+            term_row.get(k) is not None
+            for k in ("diemTBTLChungHe4", "diemTbtlChungHe4", "tbtlHe4", "tbtlhe4")
+        )
+        if gpa_4 is None and has_explicit_gpa4:
+            for k4 in ("diemTBTLChungHe4", "diemTbtlChungHe4", "tbtlHe4", "tbtlhe4"):
+                v4 = _parse_float_opt(term_row.get(k4))
+                if v4 is not None:
+                    gpa_4 = v4
+                    break
+        tbtl_chung = _parse_float_opt(
+            term_row.get("diemTBTLChung")
+            if term_row.get("diemTBTLChung") is not None
+            else term_row.get("diemTbtlChung")
+        )
+        if tbtl_chung is not None:
+            if tbtl_chung <= 4.0 and not has_explicit_gpa4 and gpa_4 is None:
+                gpa_4 = tbtl_chung
+            elif gpa_10 is None:
+                gpa_10 = tbtl_chung
 
     return {
         "program_name": program_name,
@@ -2047,7 +2144,9 @@ def _fetch_ctdt_and_tkb_via_http(
     need_ctdt: bool,
     need_tkb: bool,
     emit: Callable[[str, int, str], None],
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    username: str = "",
+    password: str = "",
+) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Fetch MyBK CTĐT and TKB via pure HTTP (Layer A: JSON API; Layer B: HTML fallback)."""
     ctdt_data: dict[str, Any] = {
         "program_name": "",
@@ -2067,30 +2166,121 @@ def _fetch_ctdt_and_tkb_via_http(
         "tkb_rows": [],
     }
     if not need_ctdt and not need_tkb:
-        return ctdt_data, tkb_data
+        username = ""
+        password = ""
+        return ctdt_data, tkb_data, ""
 
     emit("ctdt" if need_ctdt else "tkb", 30, "Đang đồng bộ phiên SSO sang cổng sinh viên MyBK...")
     hid_token = ""
-    try:
-        st_app, url_app, html_app = http.get(URL_APP_CAS_LOGIN)
-        if _is_sso_login_response(url_app, html_app, st_app):
-            if mode == "session":
-                raise ValueError(_SESSION_EXPIRED_MSG)
-        else:
-            hid_token = _extract_hid_token(html_app)
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-        if "SESSION_EXPIRED" in str(exc):
-            raise
-        logger.warning("Skipping /app/ CAS handshake after HTTP read error: %s", exc)
+    app_landing_path = "none"
+    fetched_app_home = False
+    cached_ctdt_html: str | None = None
+    cached_tkb_html: str | None = None
+    info_status = "skip"
+    terms_count = 0
+    ctdt_rows_ready = False
 
-    # Layer A: Structured JSON API calls with Bearer hid_Token
+    try:
+        try:
+            st_app, url_app, html_app = http.get(URL_APP_CAS_LOGIN)
+            if _is_sso_login_response(url_app, html_app, st_app):
+                if mode == "session":
+                    raise ValueError(_SESSION_EXPIRED_MSG)
+                if mode == "credentials" and username.strip() and password:
+                    st_app, url_app, html_app = _cas_login_via_http(
+                        http,
+                        username=username,
+                        password=password,
+                        service_url=URL_APP_CAS_LOGIN,
+                    )
+            username = ""
+            password = ""
+
+            if not _is_sso_login_response(url_app, html_app, st_app):
+                cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
+                app_landing_path = cur_path
+                hid_token = _extract_hid_token(html_app)
+                # Real HCMUT MyBK can land on /app/login, /app/401, or /my/... without hid_Token
+                # before SESSION cookie primes — bounce once to URL_APP_CAS_LOGIN then URL_APP_HOME.
+                if not hid_token and (
+                    cur_path in {"/app/login", "/app/401"} or cur_path.startswith("/my/")
+                ):
+                    try:
+                        st_b, url_b, html_b = http.get(URL_APP_CAS_LOGIN)
+                        if _is_sso_login_response(url_b, html_b, st_b):
+                            if mode == "session":
+                                raise ValueError(_SESSION_EXPIRED_MSG)
+                        else:
+                            url_app, html_app = url_b, html_b
+                            cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
+                            app_landing_path = cur_path
+                            hid_token = _extract_hid_token(html_app)
+                            if not hid_token and (
+                                cur_path in {"/app/login", "/app/401"}
+                                or cur_path.startswith("/my/")
+                            ):
+                                st_h, url_h, html_h = http.get(URL_APP_HOME)
+                                fetched_app_home = True
+                                if not _is_sso_login_response(url_h, html_h, st_h):
+                                    url_app, html_app = url_h, html_h
+                                    app_landing_path = (
+                                        urlsplit(url_app).path.split(";", 1)[0] or "/"
+                                    )
+                                    hid_token = _extract_hid_token(html_app)
+                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+
+                if not hid_token and not fetched_app_home:
+                    try:
+                        st_h, url_h, html_h = http.get(URL_APP_HOME)
+                        fetched_app_home = True
+                        if not _is_sso_login_response(url_h, html_h, st_h):
+                            app_landing_path = (
+                                urlsplit(url_h).path.split(";", 1)[0] or app_landing_path
+                            )
+                            hid_token = _extract_hid_token(html_h)
+                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+
+                if not hid_token and need_ctdt:
+                    try:
+                        st_c0, url_c0, html_c0 = http.get(URL_CTDT)
+                        if not _is_sso_login_response(url_c0, html_c0, st_c0):
+                            cached_ctdt_html = html_c0
+                            hid_token = _extract_hid_token(html_c0)
+                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+
+                if not hid_token and need_tkb:
+                    try:
+                        st_t0, url_t0, html_t0 = http.get(URL_TKB)
+                        if not _is_sso_login_response(url_t0, html_t0, st_t0):
+                            cached_tkb_html = html_t0
+                            hid_token = _extract_hid_token(html_t0)
+                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+        except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+            if "SESSION_EXPIRED" in str(exc):
+                raise
+            logger.warning("Skipping /app/ CAS handshake after HTTP read error: %s", exc)
+    finally:
+        username = ""
+        password = ""
+
+    # Layer A: Isolated structured JSON API calls with Bearer hid_Token
     student_info: Any = None
     student_id = ""
     student_class = ""
+    fallback_prog_name = ""
     if hid_token:
         try:
             student_info = http.request_json("GET", URL_API_STUDENT_INFO, bearer_token=hid_token)
             if isinstance(student_info, dict):
+                info_status = "ok"
                 raw_sid = (
                     student_info.get("id")
                     or student_info.get("studentId")
@@ -2107,6 +2297,16 @@ def _fetch_ctdt_and_tkb_via_http(
                     .strip()
                     .upper()
                 )
+                fallback_prog_name = str(
+                    student_info.get("majorName") or student_info.get("tenNganh") or ""
+                ).strip()
+                if student_class:
+                    ctdt_data["student_class"] = student_class
+                    tkb_data["student_class"] = student_class
+                if fallback_prog_name:
+                    ctdt_data["program_name"] = fallback_prog_name
+            else:
+                info_status = "err"
         except (
             HTTPError,
             URLError,
@@ -2117,21 +2317,18 @@ def _fetch_ctdt_and_tkb_via_http(
         ) as exc:
             if "SESSION_EXPIRED" in str(exc):
                 raise
-            logger.warning("MyBK student-info API read error; will fallback if needed: %s", exc)
+            info_status = "err"
+            logger.warning("MyBK student-info API read error; continuing isolated calls: %s", exc)
 
         if need_ctdt:
             emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy (HTTP API)...")
+            ctdt_info: Any = None
+            ctdt_rows: Any = None
+            grade_rows: Any = None
+            grade_terms: Any = None
+
             try:
-                ctdt_info = http.request_json(
-                    "POST", URL_API_CTDT_INFO, bearer_token=hid_token, body=None
-                )
-                ctdt_rows = http.request_json(
-                    "POST", URL_API_CTDT_COURSES, bearer_token=hid_token, body=None
-                )
-                grade_rows = http.request_json(
-                    "POST", URL_API_CTDT_GRADES, bearer_token=hid_token, body=None
-                )
-                ctdt_data = parse_mybk_ctdt_api_json(student_info, ctdt_info, ctdt_rows, grade_rows)
+                ctdt_info = _post_mybk_api_json(http, URL_API_CTDT_INFO, bearer_token=hid_token)
             except (
                 HTTPError,
                 URLError,
@@ -2142,7 +2339,73 @@ def _fetch_ctdt_and_tkb_via_http(
             ) as exc:
                 if "SESSION_EXPIRED" in str(exc):
                     raise
-                logger.warning("MyBK CTĐT JSON API fallback to HTML after error: %s", exc)
+                logger.warning("MyBK CTĐT info API read error: %s", exc)
+
+            try:
+                ctdt_rows = _post_mybk_api_json(http, URL_API_CTDT_COURSES, bearer_token=hid_token)
+            except (
+                HTTPError,
+                URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as exc:
+                if "SESSION_EXPIRED" in str(exc):
+                    raise
+                logger.warning("MyBK CTĐT courses API read error: %s", exc)
+
+            try:
+                grade_rows = _post_mybk_api_json(http, URL_API_CTDT_GRADES, bearer_token=hid_token)
+            except (
+                HTTPError,
+                URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as exc:
+                if "SESSION_EXPIRED" in str(exc):
+                    raise
+                logger.warning("MyBK CTĐT grades API read error: %s", exc)
+
+            try:
+                grade_terms = _post_mybk_api_json(
+                    http, URL_API_CTDT_GRADES_TERMS, bearer_token=hid_token
+                )
+            except (
+                HTTPError,
+                URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as exc:
+                if "SESSION_EXPIRED" in str(exc):
+                    raise
+                logger.warning("MyBK CTĐT term summary API read error: %s", exc)
+
+            if isinstance(grade_terms, list):
+                terms_count = len(grade_terms)
+            elif isinstance(grade_terms, dict):
+                terms_count = 1
+
+            if isinstance(ctdt_rows, list) and ctdt_rows:
+                first_item = ctdt_rows[0]
+                first_msg = (
+                    str(first_item.get("msg") or "").strip().lower()
+                    if isinstance(first_item, dict)
+                    else ""
+                )
+                ctdt_rows_ready = not (first_msg and first_msg != "done")
+
+            ctdt_data = parse_mybk_ctdt_api_json(
+                student_info, ctdt_info, ctdt_rows, grade_rows, grade_terms
+            )
+            if student_class and not ctdt_data["student_class"]:
+                ctdt_data["student_class"] = student_class
+            if fallback_prog_name and not ctdt_data["program_name"]:
+                ctdt_data["program_name"] = fallback_prog_name
 
         if need_tkb:
             emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại (HTTP API)...")
@@ -2174,42 +2437,69 @@ def _fetch_ctdt_and_tkb_via_http(
                 if "SESSION_EXPIRED" in str(exc):
                     raise
                 logger.warning("MyBK TKB JSON API fallback to HTML after error: %s", exc)
+            if student_class and not tkb_data["student_class"]:
+                tkb_data["student_class"] = student_class
 
-    # Layer B: Server-rendered HTML fallback if hid_Token missing or API returned empty/unready
-    if need_ctdt and not ctdt_data["courses"]:
+    # Layer B: Server-rendered HTML fallback (merges WITHOUT wiping Layer A data!)
+    if need_ctdt and (not ctdt_data["courses"] or not ctdt_rows_ready):
         emit("ctdt", 40, "Đang đọc Chương trình đào tạo từ HTML MyBK...")
         try:
-            st_c, url_c, html_c = http.get(URL_CTDT)
-            if _is_sso_login_response(url_c, html_c, st_c):
-                if mode == "session":
-                    raise ValueError(_SESSION_EXPIRED_MSG)
-            else:
+            html_c: str | None = cached_ctdt_html
+            if html_c is None:
+                st_c, url_c, raw_html_c = http.get(URL_CTDT)
+                if _is_sso_login_response(url_c, raw_html_c, st_c):
+                    if mode == "session":
+                        raise ValueError(_SESSION_EXPIRED_MSG)
+                else:
+                    html_c = raw_html_c
+            if html_c is not None:
                 c_text, c_tables = _extract_tables_from_html(html_c)
                 parsed_html_ctdt = parse_mybk_ctdt_tables(c_text, c_tables)
                 if parsed_html_ctdt["courses"] or parsed_html_ctdt["grades"]:
+                    merged_courses: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
+                    for code_h, course_h in parsed_html_ctdt["courses"].items():
+                        prev_c = merged_courses.get(code_h)
+                        if prev_c is None:
+                            merged_courses[code_h] = course_h
+                        else:
+                            merged_courses[code_h] = prev_c.model_copy(
+                                update={
+                                    "name": prev_c.name
+                                    if len(prev_c.name) >= len(course_h.name)
+                                    else course_h.name,
+                                    "credits": prev_c.credits
+                                    if prev_c.credits > 0
+                                    else course_h.credits,
+                                    "catalog": prev_c.catalog or course_h.catalog,
+                                }
+                            )
+                    merged_grades: dict[str, Grade] = dict(ctdt_data["grades"])
+                    for code_g, grade_g in parsed_html_ctdt["grades"].items():
+                        if code_g not in merged_grades:
+                            merged_grades[code_g] = grade_g
                     ctdt_data = {
-                        "program_name": parsed_html_ctdt["program_name"]
-                        or ctdt_data["program_name"],
-                        "student_class": parsed_html_ctdt["student_class"]
-                        or ctdt_data["student_class"]
+                        "program_name": ctdt_data["program_name"]
+                        or parsed_html_ctdt["program_name"],
+                        "student_class": ctdt_data["student_class"]
+                        or parsed_html_ctdt["student_class"]
                         or student_class,
                         "earned_credits": (
-                            parsed_html_ctdt["earned_credits"]
-                            if parsed_html_ctdt["earned_credits"] is not None
-                            else ctdt_data["earned_credits"]
+                            ctdt_data["earned_credits"]
+                            if ctdt_data["earned_credits"] is not None
+                            else parsed_html_ctdt["earned_credits"]
                         ),
                         "gpa_4": (
-                            parsed_html_ctdt["gpa_4"]
-                            if parsed_html_ctdt["gpa_4"] is not None
-                            else ctdt_data["gpa_4"]
+                            ctdt_data["gpa_4"]
+                            if ctdt_data["gpa_4"] is not None
+                            else parsed_html_ctdt["gpa_4"]
                         ),
                         "gpa_10": (
-                            parsed_html_ctdt["gpa_10"]
-                            if parsed_html_ctdt["gpa_10"] is not None
-                            else ctdt_data["gpa_10"]
+                            ctdt_data["gpa_10"]
+                            if ctdt_data["gpa_10"] is not None
+                            else parsed_html_ctdt["gpa_10"]
                         ),
-                        "courses": parsed_html_ctdt["courses"],
-                        "grades": parsed_html_ctdt["grades"] or ctdt_data["grades"],
+                        "courses": merged_courses,
+                        "grades": merged_grades,
                     }
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
             if "SESSION_EXPIRED" in str(exc):
@@ -2219,23 +2509,27 @@ def _fetch_ctdt_and_tkb_via_http(
     if need_tkb and not tkb_data["tkb_rows"] and not tkb_data["active"]:
         emit("tkb", 52, "Đang đọc Thời khóa biểu từ HTML MyBK...")
         try:
-            st_t, url_t, html_t = http.get(URL_TKB)
-            if _is_sso_login_response(url_t, html_t, st_t):
-                if mode == "session":
-                    raise ValueError(_SESSION_EXPIRED_MSG)
-            else:
+            html_t: str | None = cached_tkb_html
+            if html_t is None:
+                st_t, url_t, raw_html_t = http.get(URL_TKB)
+                if _is_sso_login_response(url_t, raw_html_t, st_t):
+                    if mode == "session":
+                        raise ValueError(_SESSION_EXPIRED_MSG)
+                else:
+                    html_t = raw_html_t
+            if html_t is not None:
                 t_text, t_tables = _extract_tables_from_html(html_t)
                 parsed_html_tkb = parse_mybk_tkb_tables(t_text, t_tables)
                 if parsed_html_tkb["tkb_rows"] or parsed_html_tkb["active"]:
                     tkb_data = {
-                        "active_term": parsed_html_tkb["active_term"] or tkb_data["active_term"],
-                        "student_class": parsed_html_tkb["student_class"]
-                        or tkb_data["student_class"]
+                        "active_term": tkb_data["active_term"] or parsed_html_tkb["active_term"],
+                        "student_class": tkb_data["student_class"]
+                        or parsed_html_tkb["student_class"]
                         or student_class,
                         "active": parsed_html_tkb["active"],
                         "active_courses": parsed_html_tkb["active_courses"],
-                        "detected_prefix": parsed_html_tkb["detected_prefix"]
-                        or tkb_data["detected_prefix"],
+                        "detected_prefix": tkb_data["detected_prefix"]
+                        or parsed_html_tkb["detected_prefix"],
                         "tkb_rows": parsed_html_tkb["tkb_rows"],
                     }
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
@@ -2243,7 +2537,13 @@ def _fetch_ctdt_and_tkb_via_http(
                 raise
             logger.warning("Skipping TKB HTML fallback after HTTP read error: %s", exc)
 
-    return ctdt_data, tkb_data
+    diag_note = (
+        f"MyBK /app/: path={app_landing_path}, token={'ok' if hid_token else 'none'}, "
+        f"info={info_status}, ctdt={len(ctdt_data['courses'])}, "
+        f"grades={len(ctdt_data['grades'])}, terms={terms_count}, "
+        f"tkb={len(tkb_data['tkb_rows'])}"
+    )
+    return ctdt_data, tkb_data, diag_note
 
 
 def _extract_real_hocky_ids(form_page_html: str) -> list[str]:
@@ -3152,6 +3452,7 @@ def _finalize_workspace_from_scan(
     dot_status_note: str,
     prog: ScanProgress,
     audit_mode: str,
+    app_diag_note: str = "",
 ) -> WorkspaceData:
     """Assemble final ``WorkspaceData`` and ``ScanAudit`` from pure-HTTP scan results."""
     courses_map: dict[str, WorkspaceCourse] = enriched["courses_map"]
@@ -3171,6 +3472,8 @@ def _finalize_workspace_from_scan(
             f"ĐKMH {to_fetch_count} môn ({len(all_sections)} nhóm lớp)."
         ),
     ]
+    if app_diag_note:
+        audit_notes.append(app_diag_note)
     if enriched["matched_prog_note"]:
         audit_notes.append(str(enriched["matched_prog_note"]))
     if enriched["tctl_fix_note"]:
@@ -3280,8 +3583,6 @@ def _scan_mybk_via_http(
                 password=password,
                 service_url=URL_DKMH,
             )
-            username = ""
-            password = ""
             _snapshot_cookies()
             if urlsplit(post_final_url).path.split(";", 1)[0] == "/dkmh/dangKyMonHocForm.action":
                 initial_form_html = post_html
@@ -3291,6 +3592,8 @@ def _scan_mybk_via_http(
             _emit_safe("login", 14, "Đang dùng lại phiên MyBK trong RAM (HTTP chỉ đọc)...")
 
         if is_quick_refresh and existing_workspace is not None:
+            username = ""
+            password = ""
             return _quick_refresh_dkmh_via_http(
                 quick_codes=quick_codes,
                 existing_workspace=existing_workspace,
@@ -3305,13 +3608,19 @@ def _scan_mybk_via_http(
             )
 
         # Stage 2 & 3: Fetch CTĐT & TKB via /app/ + /api/ JSON (Layer A) with HTML fallback (Layer B)
-        ctdt_data, tkb_data = _fetch_ctdt_and_tkb_via_http(
+        ctdt_data, tkb_data, app_diag_note = _fetch_ctdt_and_tkb_via_http(
             http,
             mode=mode,
             need_ctdt=not tkb_only,
             need_tkb=True,
             emit=_emit_safe,
+            username=username,
+            password=password,
         )
+        # Immediately scrub credentials once Stage 1 + Stage 2 /app/ CAS handshake complete.
+        username = ""
+        password = ""
+        _snapshot_cookies()
 
         if tkb_only:
             _snapshot_cookies()
@@ -3336,6 +3645,14 @@ def _scan_mybk_via_http(
                     }
                 )
             eff_term = tkb_data["active_term"] or "HK261"
+            tkb_notes = [
+                (
+                    f"Quét TKB chỉ đọc 100% — HTTP trực tiếp (0 Chromium): "
+                    f"{len(tkb_rows_out)} buổi học."
+                )
+            ]
+            if app_diag_note:
+                tkb_notes.append(app_diag_note)
             return WorkspaceData(
                 term=eff_term,
                 active_term=eff_term,
@@ -3347,12 +3664,7 @@ def _scan_mybk_via_http(
                     allowed_requests=prog.allowed_requests,
                     blocked_requests=prog.blocked_requests,
                     scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                    notes=(
-                        (
-                            f"Quét TKB chỉ đọc 100% — HTTP trực tiếp (0 Chromium): "
-                            f"{len(tkb_rows_out)} buổi học."
-                        ),
-                    ),
+                    notes=tuple(tkb_notes),
                 ),
             )
 
@@ -3591,6 +3903,7 @@ def _scan_mybk_via_http(
             dot_status_note=dot_status_note,
             prog=prog,
             audit_mode=audit_mode,
+            app_diag_note=app_diag_note,
         )
         _emit_safe("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
         return ws

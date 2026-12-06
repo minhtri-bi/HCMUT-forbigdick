@@ -6474,8 +6474,10 @@ def test_pure_http_html_fallback_when_hid_token_missing_or_ctdt_api_pending(
     paths_b = [p for _m, p in calls_b]
     assert "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2" in paths_b
     assert "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao" in paths_b
+    # Layer B HTML merges CO1005 without wiping Layer A MT1003 or API GPA 3.45
     assert any(g.code == "CO1005" and g.letter == "A" for g in ws_b.grades)
-    assert ws_b.gpa_4 == pytest.approx(3.35)
+    assert any(g.code == "MT1003" and g.letter == "B+" for g in ws_b.grades)
+    assert ws_b.gpa_4 == pytest.approx(3.45)
 
 
 def test_dkmh_reminder_sync_selected_rank_preview_and_ics(tmp_path: Path):
@@ -6866,7 +6868,10 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
                         },
                     )
                 if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2":
-                    assert "tuychon=BANGDIEM_MONHOC" in parts.query
+                    assert (
+                        "tuychon=BANGDIEM_MONHOC" in parts.query
+                        or "tuychon=BANGDIEM_HOCKY" in parts.query
+                    )
                     assert raw_body == b""
                     assert "application/json" not in ctype_in.lower()
                     return _json_resp(url, {"code": "200", "data": []})
@@ -7036,3 +7041,559 @@ def test_webapp_scan_status_surfaces_final_blocked_counts_on_error(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_app_cas_relogin_fallback_in_credentials_mode_and_diag_note(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """When /app/login?type=cas lands on SSO login form in credentials mode, re-auths /app/ cleanly and scrubs creds."""
+
+    def _forbid_playwright():
+        raise AssertionError("Playwright must not be launched")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    jwt_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzdjEifQ.sig_part_123456"
+    cas_posts: list[str] = []
+    app_authed = {"ok": False}
+
+    cas_form = (
+        '<form id="fm1" action="/cas/login" method="post">'
+        '<input type="hidden" name="lt" value="LT-APP"/>'
+        '<input type="hidden" name="_eventId" value="submit"/>'
+        '<input name="username"/><input name="password" type="password"/></form>'
+    )
+    app_html_inline_js = f"<script>const headers = {{Authorization: 'Bearer {jwt_tok}'}};</script>"
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    search_html = "<table><tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>HĐH</td><td>3</td></tr></table>"
+    sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>20/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    def _resp(
+        url: str,
+        status: int,
+        body: str,
+        *,
+        ctype: str = "text/html; charset=utf-8",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else "Found"
+        return r
+
+    def _json_resp(url: str, payload: object):
+        return _resp(
+            url,
+            200,
+            json.dumps(payload, ensure_ascii=False),
+            ctype="application/json; charset=utf-8",
+        )
+
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+
+        class _Handler(HTTPSHandler):
+            def https_open(self, req: Request):
+                url = req.full_url
+                method = req.get_method().upper()
+                parts = mybk_scanner.urlsplit(url)
+                body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
+
+                if parts.netloc == "sso.hcmut.edu.vn" and parts.path == "/cas/login":
+                    if method == "POST":
+                        cas_posts.append(parts.query)
+                        assert "username=sv_relogin" in body_str
+                        assert "password=pw_relogin_secret" in body_str
+                        if "app" in parts.query:
+                            app_authed["ok"] = True
+                            return _resp(
+                                url,
+                                302,
+                                "",
+                                extra_headers=[
+                                    ("Set-Cookie", "SESSION=APP-SESS-2; Path=/; HttpOnly; Secure"),
+                                    ("Location", "https://mybk.hcmut.edu.vn/app/"),
+                                ],
+                            )
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                ("Set-Cookie", "JSESSIONID=DKMH-SESS-1; Path=/; HttpOnly; Secure"),
+                                ("Location", URL_DKMH),
+                            ],
+                        )
+                    return _resp(url, 200, cas_form)
+
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    if not cas_posts:
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                (
+                                    "Location",
+                                    "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+                                )
+                            ],
+                        )
+                    return _resp(url, 200, form_html)
+
+                if parts.path == "/app/login":
+                    if not app_authed["ok"]:
+                        # Simulate TGC not auto-authenticating /app/ -> bounce to CAS login form
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                (
+                                    "Location",
+                                    "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fapp%2Flogin%3Ftype%3Dcas",
+                                )
+                            ],
+                        )
+                    return _resp(url, 200, app_html_inline_js)
+
+                if parts.path == "/app/":
+                    return _resp(url, 200, app_html_inline_js)
+
+                if parts.path.startswith("/api/"):
+                    assert (req.get_header("Authorization") or "") == f"Bearer {jwt_tok}"
+                    if parts.path == "/api/v1/student/get-student-info":
+                        return _json_resp(
+                            url, {"code": "200", "data": {"id": 10, "classCode": "MT25KH02"}}
+                        )
+                    if parts.path == "/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2":
+                        return _json_resp(
+                            url,
+                            {
+                                "code": "200",
+                                "data": {
+                                    "tenctdt": "Khoa học Máy tính - DH_MT_7480101_2024",
+                                    "sotctl": "64/128",
+                                    "tbtlhe4": 3.62,
+                                    "tbtlhe10": 8.5,
+                                },
+                            },
+                        )
+                    if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2":
+                        return _json_resp(
+                            url,
+                            {
+                                "code": "200",
+                                "data": [
+                                    {
+                                        "mamonhoc": "CO2017",
+                                        "tenmonhoc": "Hệ điều hành",
+                                        "sotc": 3,
+                                        "diemchu": "",
+                                        "diemso": None,
+                                    }
+                                ],
+                            },
+                        )
+                    if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2":
+                        return _json_resp(url, {"code": "200", "data": []})
+                    if parts.path == "/api/v1/semester-year/short":
+                        return _json_resp(
+                            url,
+                            {"code": "200", "data": [{"semesterYear": "20261", "isCurrent": True}]},
+                        )
+                    if parts.path == "/api/v1/student/schedule":
+                        return _json_resp(
+                            url,
+                            {
+                                "code": "200",
+                                "data": [
+                                    {
+                                        "subject": {
+                                            "code": "CO2013",
+                                            "nameVi": "Hệ CSDL",
+                                            "numOfCredits": 4,
+                                        },
+                                        "classGroup": "A01",
+                                        "dayOfWeek": 2,
+                                        "startTime": "07:00",
+                                        "endTime": "09:50",
+                                        "room": {
+                                            "code": "H6-201",
+                                            "building": {"campus": {"code": "CS2"}},
+                                        },
+                                        "weekSeriesDisplay": "1|2|3|4|5",
+                                    }
+                                ],
+                            },
+                        )
+
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    return _resp(url, 200, dot_html)
+                if parts.path in {
+                    "/dkmh/ketQuaDangKyView.action",
+                    "/dkmh/getDanhSachMonHocDangKy.action",
+                    "/dkmh/getKetQuaDangKy.action",
+                }:
+                    return _resp(url, 200, "<div>ok</div>")
+                if parts.path == "/dkmh/getLichDangKy.action":
+                    return _resp(url, 200, "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>")
+                if parts.path == "/dkmh/searchMonHocDangKy.action":
+                    return _resp(url, 200, search_html)
+                if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                    return _resp(url, 200, sec_html)
+                return _resp(url, 404, "not found")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _Handler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    ws = scan_mybk_readonly(
+        mode="credentials",
+        username="sv_relogin",
+        password="pw_relogin_secret",
+    )
+    assert len(cas_posts) == 2
+    assert ws.student_class == "MT25KH02"
+    assert ws.gpa_4 == pytest.approx(3.62)
+    assert len(ws.current_tkb_rows) == 1
+    assert any("MyBK /app/: path=/app/, token=ok, info=ok" in n for n in ws.scan_audit.notes)
+    # Zero PII/secret leakage in ScanAudit notes
+    notes_joined = " ".join(ws.scan_audit.notes)
+    assert "sv_relogin" not in notes_joined
+    assert "pw_relogin_secret" not in notes_joined
+    assert jwt_tok not in notes_joined
+
+
+def test_app_cas_bounce_via_http_port80_my_homeso_and_app_login(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Handles http://mybk.hcmut.edu.vn:80/my/homeSSO.action -> /app/login -> /app/ bounce with 0 blocks."""
+    prog = ScanProgress()
+    handler = _ReadOnlyRedirectHandler(prog=prog)
+    r_up = handler.redirect_request(
+        Request(mybk_scanner.URL_APP_CAS_LOGIN, method="GET"),
+        io.BytesIO(b""),
+        302,
+        "Found",
+        HTTPMessage(),
+        "http://mybk.hcmut.edu.vn:80/my/homeSSO.action?ticket=ST-9",
+    )
+    assert r_up is not None
+    assert r_up.full_url == "https://mybk.hcmut.edu.vn/my/homeSSO.action?ticket=ST-9"
+    assert prog.blocked_requests == 0
+
+    # End-to-end bounce inside _fetch_ctdt_and_tkb_via_http
+    bounce_step = {"app_login_hits": 0}
+    token_val = "jwt-bounce-token-555"
+
+    def _resp(
+        url: str,
+        status: int,
+        body: str,
+        *,
+        ctype: str = "text/html; charset=utf-8",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else "Found"
+        return r
+
+    c_prog = ScanProgress()
+    client = _ReadOnlyHttpClient(
+        {"cookies": [{"name": "TGC", "value": "ok"}], "origins": []}, prog=c_prog
+    )
+
+    class _BounceHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            parts = mybk_scanner.urlsplit(req.full_url)
+            assert parts.scheme == "https"
+            if parts.path == "/app/login":
+                bounce_step["app_login_hits"] += 1
+                if bounce_step["app_login_hits"] == 1:
+                    # 1st hit: 302 to http://mybk.hcmut.edu.vn:80/my/homeSSO.action (upgraded to https)
+                    return _resp(
+                        req.full_url,
+                        302,
+                        "",
+                        extra_headers=[
+                            ("Location", "http://mybk.hcmut.edu.vn:80/my/homeSSO.action")
+                        ],
+                    )
+                # 2nd hit: lands on /app/login (un-redirected), triggering GET URL_APP_HOME
+                return _resp(req.full_url, 200, "<html><body>Login shell</body></html>")
+            if parts.path == "/my/homeSSO.action":
+                return _resp(req.full_url, 200, "<html><body>Legacy home</body></html>")
+            if parts.path == "/app/":
+                return _resp(
+                    req.full_url,
+                    200,
+                    f'<html><body><input id="hid_Token" value="{token_val}"/></body></html>',
+                )
+            if parts.path == "/api/v1/student/get-student-info":
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps({"code": "200", "data": {"id": 7, "classCode": "MT25KH03"}}),
+                    ctype="application/json",
+                )
+            if parts.path == "/api/v1/semester-year/short":
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps(
+                        {"code": "200", "data": [{"semesterYear": "20261", "isCurrent": True}]}
+                    ),
+                    ctype="application/json",
+                )
+            if parts.path == "/api/v1/student/schedule":
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps({"code": "200", "data": []}),
+                    ctype="application/json",
+                )
+            return _resp(
+                req.full_url, 200, json.dumps({"code": "200", "data": []}), ctype="application/json"
+            )
+
+    client._opener = build_opener(
+        HTTPCookieProcessor(client.jar),
+        _ReadOnlyRedirectHandler(prog=c_prog),
+        _BounceHandler(),
+    )
+    try:
+        ctdt_d, tkb_d, diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+            client,
+            mode="session",
+            need_ctdt=True,
+            need_tkb=True,
+            emit=lambda _s, _p, _m: None,
+        )
+    finally:
+        client.close()
+
+    assert c_prog.blocked_requests == 0
+    assert bounce_step["app_login_hits"] == 2
+    assert ctdt_d["student_class"] == "MT25KH03"
+    assert tkb_d["student_class"] == "MT25KH03"
+    assert "token=ok" in diag
+    assert "info=ok" in diag
+
+
+def test_isolated_api_fault_tolerance_404_pending_and_bangdiem_hocky():
+    """If ctdt_info returns 404 and ctdt_rows is pending, student_info + BANGDIEM_MONHOC + BANGDIEM_HOCKY still populate workspace."""
+    token_val = "jwt-iso-token-333"
+
+    def _resp(url: str, status: int, body: str, ctype: str = "application/json; charset=utf-8"):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else "Not Found"
+        return r
+
+    c_prog = ScanProgress()
+    client = _ReadOnlyHttpClient(
+        {"cookies": [{"name": "TGC", "value": "ok"}], "origins": []}, prog=c_prog
+    )
+
+    class _IsolatedFaultHandler(HTTPSHandler):
+        def https_open(self, req: Request):
+            parts = mybk_scanner.urlsplit(req.full_url)
+            if parts.path == "/app/login":
+                return _resp(
+                    req.full_url,
+                    200,
+                    f'<html><body><input id="hid_Token" value="{token_val}"/></body></html>',
+                    ctype="text/html; charset=utf-8",
+                )
+            if parts.path == "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao":
+                return _resp(
+                    req.full_url, 200, "<html><body>SPA shell</body></html>", ctype="text/html"
+                )
+            if parts.path == "/api/v1/student/get-student-info":
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps(
+                        {
+                            "code": "200",
+                            "data": {
+                                "id": 11,
+                                "classCode": "MT25KH01",
+                                "majorName": "Khoa học Máy tính",
+                            },
+                        }
+                    ),
+                )
+            if parts.path == "/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2":
+                # 404 JSON envelope must return None without crashing or wiping sibling endpoints
+                return _resp(req.full_url, 200, json.dumps({"code": "404", "msg": "not found"}))
+            if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2":
+                return _resp(
+                    req.full_url, 200, json.dumps({"code": "200", "data": [{"msg": "pending"}]})
+                )
+            if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2":
+                if "BANGDIEM_HOCKY" in parts.query:
+                    return _resp(
+                        req.full_url,
+                        200,
+                        json.dumps(
+                            {
+                                "code": "200",
+                                "data": [
+                                    {
+                                        "maNamHocHocKy": "20241",
+                                        "soTCTLChung": 18,
+                                        "diemTBTLChung": 7.9,
+                                        "diemTBTLChungHe4": 3.2,
+                                    },
+                                    {
+                                        "maNamHocHocKy": "20252",
+                                        "soTCTLChung": 56,
+                                        "diemTBTLChung": 8.45,
+                                        "diemTBTLChungHe4": 3.52,
+                                    },
+                                ],
+                            }
+                        ),
+                    )
+                return _resp(
+                    req.full_url,
+                    200,
+                    json.dumps(
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "maMonHoc": "CO1005",
+                                    "tenMonHoc": "Nhập môn điện toán",
+                                    "soTinChi": 3,
+                                    "diemChu": "A",
+                                    "diemSo": 8.8,
+                                    "diemDat": True,
+                                    "maHocKy": "20241",
+                                },
+                                {
+                                    "maMonHoc": "MT1003",
+                                    "tenMonHoc": "Giải tích 1",
+                                    "soTinChi": 4,
+                                    "diemChu": "B+",
+                                    "diemSo": 8.1,
+                                    "diemDat": True,
+                                    "maHocKy": "20241",
+                                },
+                            ],
+                        }
+                    ),
+                )
+            return _resp(req.full_url, 200, json.dumps({"code": "200", "data": []}))
+
+    client._opener = build_opener(
+        HTTPCookieProcessor(client.jar),
+        _ReadOnlyRedirectHandler(prog=c_prog),
+        _IsolatedFaultHandler(),
+    )
+    try:
+        ctdt_d, _tkb_d, diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+            client,
+            mode="session",
+            need_ctdt=True,
+            need_tkb=False,
+            emit=lambda _s, _p, _m: None,
+        )
+    finally:
+        client.close()
+
+    assert ctdt_d["student_class"] == "MT25KH01"
+    assert ctdt_d["program_name"] == "Khoa học Máy tính"
+    assert ctdt_d["earned_credits"] == 56
+    assert ctdt_d["gpa_10"] == pytest.approx(8.45)
+    assert ctdt_d["gpa_4"] == pytest.approx(3.52)
+    assert set(ctdt_d["grades"]) == {"CO1005", "MT1003"}
+    assert "terms=2" in diag
+    assert "grades=2" in diag
+
+
+def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
+    """_post_mybk_api_json sends empty body first and retries once with {} JSON on HTTP 415/400 only."""
+    for fail_code in (415, 400):
+        seen_bodies: list[tuple[bytes, str]] = []
+        client = _ReadOnlyHttpClient({"cookies": [], "origins": []})
+
+        class _RetryHandler(HTTPSHandler):
+            def https_open(self, req: Request, _fc: int = fail_code, _log=seen_bodies):
+                raw = req.data if isinstance(req.data, bytes) else b""
+                ctype = req.get_header("Content-type") or ""
+                _log.append((raw, ctype))
+                if len(_log) == 1:
+                    raise HTTPError(req.full_url, _fc, "Unsupported/Bad", HTTPMessage(), None)
+                hdrs = HTTPMessage()
+                hdrs["Content-Type"] = "application/json; charset=utf-8"
+                r = addinfourl(
+                    io.BytesIO(json.dumps({"code": "200", "data": {"ok": _fc}}).encode("utf-8")),
+                    hdrs,
+                    req.full_url,
+                    code=200,
+                )
+                r.msg = "OK"
+                return r
+
+        client._opener = build_opener(_RetryHandler())
+        try:
+            res = mybk_scanner._post_mybk_api_json(
+                client, mybk_scanner.URL_API_CTDT_COURSES, bearer_token="tok"
+            )
+        finally:
+            client.close()
+
+        assert res == {"ok": fail_code}
+        assert len(seen_bodies) == 2
+        assert seen_bodies[0][0] == b""
+        assert "application/json" not in seen_bodies[0][1].lower()
+        assert seen_bodies[1][0] == b"{}"
+        assert "application/json" in seen_bodies[1][1].lower()
+
+    # Non-400/415 (e.g. 500) must NOT retry
+    calls_500 = {"n": 0}
+    client_500 = _ReadOnlyHttpClient({"cookies": [], "origins": []})
+
+    class _Err500Handler(HTTPSHandler):
+        def https_open(self, req: Request):
+            calls_500["n"] += 1
+            raise HTTPError(req.full_url, 500, "Server Error", HTTPMessage(), None)
+
+    client_500._opener = build_opener(_Err500Handler())
+    try:
+        with pytest.raises(HTTPError):
+            mybk_scanner._post_mybk_api_json(
+                client_500, mybk_scanner.URL_API_CTDT_COURSES, bearer_token="tok"
+            )
+    finally:
+        client_500.close()
+    assert calls_500["n"] == 1
