@@ -877,25 +877,6 @@
                       <button type="button" class="btn btn-secondary" id="btnDownloadCalIcs">Tải .ics</button>
                       <a class="btn btn-secondary" id="btnImportGcalLink" href="https://calendar.google.com/calendar/u/0/r/settings/export" target="_blank" rel="noopener noreferrer" title="Mở trang Nhập lịch Google Calendar để tải lên file .ics">Nhập .ics ↗</a>
                     </div>
-
-                    <details class="cal-gapi-details" id="calGapiConfigWrap">
-                      <summary class="cal-gapi-summary">
-                        <span>Google API (OAuth Client ID)</span>
-                        <span class="pill pill-emerald" id="calGapiReadyPill" hidden>Sẵn sàng</span>
-                      </summary>
-                      <div class="cal-gapi-body">
-                        <p class="muted">Lưu cục bộ trong trình duyệt để đẩy trực tiếp 1 chạm.</p>
-                        <div class="field-group">
-                          <input type="text" id="inpGcalClientId" class="mono" placeholder="xxxxxxxxxxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false" aria-label="Google OAuth Web Client ID">
-                        </div>
-                        <div class="cal-gapi-origin-row">
-                          <span class="muted">Origin:</span>
-                          <code class="mono cal-gapi-origin-code" id="calGapiOriginText"></code>
-                          <button type="button" class="btn btn-secondary btn-xs" id="btnCopyGapiOrigin">Chép</button>
-                        </div>
-                        <p class="muted cal-gapi-help">Tạo miễn phí Web Client ID tại <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Google Cloud Console ↗</a> (chọn Web application và dán Origin trên), sau đó bấm Đẩy Google API để đăng nhập tài khoản Google và thêm thẳng không cần .ics.</p>
-                      </div>
-                    </details>
                     <div class="cal-gapi-status" id="calGapiStatus" hidden role="status" aria-live="polite"></div>
                   </div>
                 </section>

@@ -38,7 +38,6 @@
 
   let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
   const SESSION_KEEPALIVE_MS = 480000;
-  const GCAL_CLIENT_ID_STORAGE_KEY = "bkplan_gcal_client_id";
   const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
   const CSRF_RELOAD_MESSAGE =
     "Phiên trình duyệt đã cũ sau khi khởi động lại app — nhấn F5 để tải lại trang.";
@@ -4403,10 +4402,6 @@
     if (data.active_term !== undefined) state.activeTerm = String(data.active_term || "").trim();
     if (data.google_client_id !== undefined) {
       state.googleClientId = String(data.google_client_id || "").trim();
-      if ($("inpGcalClientId") && document.activeElement !== $("inpGcalClientId")) {
-        $("inpGcalClientId").value = state.googleClientId || getStoredGcalClientId();
-      }
-      syncGcalReadyUi();
     }
     if (data.dkmh_google_url !== undefined) {
       state.dkmhGoogleUrl = String(data.dkmh_google_url || "").trim();
@@ -6731,49 +6726,8 @@
   });
 
   /* ---- BKalendar Timetable & Google Calendar Export Modal ---- */
-  function getStoredGcalClientId() {
-    try {
-      return String(localStorage.getItem(GCAL_CLIENT_ID_STORAGE_KEY) || "").trim();
-    } catch {
-      return "";
-    }
-  }
-
-  function setStoredGcalClientId(val) {
-    try {
-      const clean = String(val || "").trim();
-      if (clean) localStorage.setItem(GCAL_CLIENT_ID_STORAGE_KEY, clean);
-      else localStorage.removeItem(GCAL_CLIENT_ID_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors.
-    }
-  }
-
   function getEffectiveGcalClientId() {
-    const inputVal = String($("inpGcalClientId")?.value || "").trim();
-    return (inputVal || state.googleClientId || getStoredGcalClientId()).trim();
-  }
-
-  function syncGcalReadyUi() {
-    const inp = $("inpGcalClientId");
-    if (inp && document.activeElement !== inp && !inp.value.trim()) {
-      const fallbackId = state.googleClientId || getStoredGcalClientId();
-      if (fallbackId) inp.value = fallbackId;
-    }
-    const hasClient = Boolean(getEffectiveGcalClientId());
-    if ($("calGapiReadyPill")) {
-      $("calGapiReadyPill").hidden = !hasClient;
-    }
-    const pushBtn = $("btnPushGcalApi");
-    if (pushBtn) {
-      pushBtn.classList.toggle("btn-primary", hasClient);
-      pushBtn.classList.toggle("btn-secondary", !hasClient);
-    }
-    const icsBtn = $("btnDownloadCalIcs");
-    if (icsBtn) {
-      icsBtn.classList.toggle("btn-secondary", hasClient);
-      icsBtn.classList.toggle("btn-primary", !hasClient);
-    }
+    return String(state.googleClientId || "").trim();
   }
 
   function setCalGapiStatus(message, tone = "info") {
@@ -6968,10 +6922,6 @@
       btn.setAttribute("aria-pressed", String(on));
     });
     if ($("calIncludeDkmhWrap")) $("calIncludeDkmhWrap").hidden = src === "dkmh_window";
-    if ($("calGapiOriginText")) {
-      $("calGapiOriginText").textContent = window.location.origin;
-    }
-    syncGcalReadyUi();
 
     const showPaste = Boolean(state.calExport.pasteExpanded);
     if ($("calPasteWrap")) $("calPasteWrap").hidden = !showPaste;
@@ -7353,16 +7303,11 @@
     if (state.calExport.pushing) return;
     const clientId = getEffectiveGcalClientId();
     if (!clientId) {
-      if ($("calGapiConfigWrap")) $("calGapiConfigWrap").open = true;
-      $("inpGcalClientId")?.focus();
       setCalGapiStatus(
-        "Nhập Google OAuth Web Client ID bên trên để đẩy thẳng (hoặc dùng Tải file .ics → Nhập vào Google Calendar ↗ không cần OAuth).",
+        "Chưa có cấu hình Google Calendar API (hãy dùng Tải .ics → Nhập .ics ↗).",
         "info"
       );
       return;
-    }
-    if (!state.googleClientId && $("inpGcalClientId")?.value) {
-      setStoredGcalClientId($("inpGcalClientId").value);
     }
 
     const pushBtn = $("btnPushGcalApi");
@@ -7474,9 +7419,6 @@
     state.calExport.source = defaultSrc;
     state.calExport.pasteExpanded = false;
     applyBkalAutoDefaults(false);
-    if ($("inpGcalClientId")) {
-      $("inpGcalClientId").value = state.googleClientId || getStoredGcalClientId();
-    }
     if ($("calPreviewError")) $("calPreviewError").hidden = true;
     setCalGapiStatus("");
     syncCalendarModalUi();
@@ -7582,7 +7524,6 @@
       return;
     }
     openBkalendarView("plan");
-    if ($("calGapiConfigWrap")) $("calGapiConfigWrap").open = true;
     $("btnImportGcalLink")?.focus();
   });
 
@@ -7687,32 +7628,6 @@
   $("selCalReminder")?.addEventListener("change", () => refreshCalendarPreview());
   $("chkCalIncludeDkmh")?.addEventListener("change", () => refreshCalendarPreview());
 
-  function copyText(text, successMsg = "Đã sao chép") {
-    const val = String(text ?? "");
-    if (!val) return;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard
-        .writeText(val)
-        .then(() => showToast(successMsg))
-        .catch(() => showToast("Không thể truy cập clipboard", "error"));
-      return;
-    }
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = val;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      showToast(successMsg);
-    } catch {
-      showToast("Không thể truy cập clipboard", "error");
-    }
-  }
-
   $("calPlanScopeSwitch")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-cal-scope]");
     if (!btn) return;
@@ -7731,23 +7646,6 @@
     state.calExport.colorMode = nextMode;
     syncCalendarModalUi();
     refreshCalendarPreview();
-  });
-
-  $("btnCopyGapiOrigin")?.addEventListener("click", () => {
-    copyText(window.location.origin, "Đã sao chép Origin cho Google Cloud OAuth");
-  });
-
-  if ($("calGapiOriginText")) {
-    $("calGapiOriginText").textContent = window.location.origin;
-  }
-
-  $("inpGcalClientId")?.addEventListener("input", () => {
-    syncGcalReadyUi();
-  });
-
-  $("inpGcalClientId")?.addEventListener("change", (e) => {
-    setStoredGcalClientId(e.target.value);
-    syncGcalReadyUi();
   });
 
   $("btnDownloadCalIcs")?.addEventListener("click", (e) => {

@@ -5382,26 +5382,6 @@ select:focus {
   background: var(--accent-soft);
 }
 
-.cal-gapi-details {
-  border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.66);
-  border: 1px solid var(--hairline);
-  overflow: hidden;
-}
-
-.cal-gapi-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 11px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-  cursor: pointer;
-}
-
 .cal-plan-scope-wrap {
   margin-bottom: 0;
 }
@@ -5409,58 +5389,6 @@ select:focus {
 .cal-scope-switch {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.cal-gapi-body {
-  padding: 8px 11px 10px;
-  border-top: 1px solid var(--hairline);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cal-gapi-body .field-group {
-  margin-bottom: 0;
-}
-
-.cal-gapi-origin-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 5px 8px;
-  border-radius: 9px;
-  background: var(--glass-well);
-  border: 1px solid var(--hairline);
-  font-size: 11.5px;
-}
-
-.cal-gapi-origin-code {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-size: 11.5px;
-}
-
-.cal-gapi-help {
-  font-size: 11.5px;
-  line-height: 1.45;
-  margin: 0;
-}
-
-.cal-gapi-help a {
-  color: var(--accent-ink);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .cal-gapi-help a:hover {
-    text-decoration: underline;
-  }
 }
 
 .cal-gapi-status {
@@ -8606,7 +8534,6 @@ html[data-theme="dark"] .reg-window-banner.is-closed,
 html[data-theme="dark"] .card-block,
 html[data-theme="dark"] .cal-status-bar,
 html[data-theme="dark"] .cal-ev-row,
-html[data-theme="dark"] .cal-gapi-details,
 html[data-theme="dark"] .catalog-update-item,
 html[data-theme="dark"] .catalog-major-item,
 html[data-theme="dark"] .bkal-credit-card,
