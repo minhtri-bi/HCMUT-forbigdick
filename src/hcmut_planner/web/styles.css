@@ -1747,7 +1747,7 @@ select:focus {
 }
 
 /* ==========================================================================
-   Restrained Editorial Landing & Direct MyBK Sign-In
+   Flagship iOS 26 Liquid Glass + Cobalt Blueprint Landing & MyBK Sign-In
    ========================================================================== */
 
 .landing {
@@ -1755,111 +1755,466 @@ select:focus {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 14px 28px;
+  overflow-x: hidden;
+  padding: 20px 18px 30px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: transparent;
+  isolation: isolate;
+}
+
+.landing::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(640px 420px at 78% 36%, rgba(0, 102, 220, 0.12), transparent 72%),
+    radial-gradient(520px 360px at 18% 72%, rgba(12, 124, 89, 0.08), transparent 74%),
+    radial-gradient(rgba(27, 36, 52, 0.11) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+  background-position: 0 0, 0 0, 12px 12px;
+  opacity: 0.72;
 }
 
 .landing-grid {
   position: relative;
   z-index: 1;
   width: 100%;
-  max-width: 1140px;
+  max-width: 1200px;
   margin: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  grid-template-columns: minmax(0, 1.28fr) minmax(0, 0.84fr);
   grid-template-areas:
     "head auth"
-    "specs auth";
-  column-gap: 52px;
-  row-gap: 24px;
+    "showcase auth"
+    "bento auth";
+  column-gap: 40px;
+  row-gap: 16px;
   align-items: start;
+}
+
+.landing-grid > * {
+  min-width: 0;
 }
 
 .landing-hero-head {
   grid-area: head;
-  padding-top: 10px;
+  padding-top: 2px;
+}
+
+.landing-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-card);
+  -webkit-backdrop-filter: var(--blur-recessed);
+  backdrop-filter: var(--blur-recessed);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow-sm);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-secondary);
+  max-width: 100%;
+}
+
+.landing-eyebrow-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--emerald-live);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
+  flex-shrink: 0;
 }
 
 .landing-title {
-  margin: 0 0 14px;
+  margin: 0 0 11px;
   font-family: var(--font-display);
-  font-size: clamp(2.1rem, 3.6vw, 3.05rem);
+  font-size: clamp(2rem, 3.25vw, 2.86rem);
   line-height: 1.08;
-  letter-spacing: -0.028em;
+  letter-spacing: -0.03em;
   font-weight: 700;
   color: var(--ink);
-  max-width: 18ch;
+  max-width: 19ch;
   text-wrap: balance;
+}
+
+.landing-title-accent {
+  color: var(--accent-ink);
+  background-image: linear-gradient(112deg, #0058c8 0%, #0284c7 62%, #0c7c59 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .landing-lead {
   margin: 0;
   color: var(--ink-secondary);
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 1.56;
-  max-width: 54ch;
+  max-width: 58ch;
   text-wrap: pretty;
 }
 
 .landing-actions {
-  margin-top: 16px;
+  margin-top: 15px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 9px 10px;
+}
+
+.landing-catalog-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 11px;
+  font-weight: 600;
+}
+
+.landing-proof-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.landing-proof-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-pane);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+/* Pure-HTML/CSS Mini BK Plan Product Showcase Card */
+.landing-preview-card {
+  grid-area: showcase;
+  background: var(--glass-card);
+  -webkit-backdrop-filter: var(--blur-card);
+  backdrop-filter: var(--blur-card);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  padding: 12px 14px 11px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
 
-.landing-specs {
-  grid-area: specs;
+.landing-preview-bar {
   display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--hairline-strong);
-  max-width: 54ch;
-}
-
-.spec-row {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 13px 0;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.spec-title {
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink);
-  line-height: 1.35;
-}
-
-.spec-desc {
-  font-size: 13px;
-  color: var(--ink-secondary);
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-
-.landing-footnote {
-  margin-top: 14px;
-  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
+  gap: 8px;
+}
+
+.landing-preview-meta {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+.landing-preview-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.landing-preview-stats {
   font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.landing-preview-seats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.landing-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  padding: 9px 8px;
+  border-radius: 14px;
+  background: var(--glass-recessed);
+  border: 1px solid var(--hairline);
+}
+
+.mini-day-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mini-day-head {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
   color: var(--ink-muted);
+  letter-spacing: 0.03em;
+  padding-bottom: 1px;
+}
+
+.mini-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 7px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  min-width: 0;
+}
+
+.mini-slot.is-d1 {
+  background: var(--slot-d1-bg);
+  border-color: var(--slot-d1-border);
+}
+
+.mini-slot.is-d1 .mini-slot-code {
+  color: var(--accent-ink);
+}
+
+.mini-slot.is-swap {
+  background: var(--slot-swap-bg);
+  border-color: var(--slot-swap-border);
+}
+
+.mini-slot.is-swap .mini-slot-code {
+  color: var(--amber-ink);
+}
+
+.mini-slot.is-retake {
+  background: var(--slot-retake-bg);
+  border-color: var(--slot-retake-border);
+}
+
+.mini-slot.is-retake .mini-slot-code {
+  color: var(--rose-ink);
+}
+
+.mini-slot.is-new {
+  background: var(--slot-focus-bg);
+  border-color: var(--slot-focus-border);
+}
+
+.mini-slot.is-new .mini-slot-code {
+  color: var(--emerald-ink);
+}
+
+.mini-slot-code {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.mini-slot-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-slot-meta {
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-slot-gap {
+  height: 36px;
+  border-radius: 9px;
+  border: 1px dashed var(--hairline-strong);
+  opacity: 0.45;
+}
+
+.mini-day-free-card {
+  flex: 1;
+  min-height: 92px;
+  border-radius: 10px;
+  border: 1px dashed var(--emerald-border);
+  background: var(--emerald-soft);
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+}
+
+.mini-day-free-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--emerald-ink);
+  line-height: 1.2;
+}
+
+.mini-day-free-sub {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--emerald-ink);
+  opacity: 0.88;
+}
+
+.landing-preview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.landing-preview-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.preview-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.preview-leg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.preview-leg-dot.is-d1 {
+  background: var(--accent);
+}
+
+.preview-leg-dot.is-swap {
+  background: var(--amber);
+}
+
+.preview-leg-dot.is-retake {
+  background: var(--rose);
+}
+
+.preview-leg-dot.is-new {
+  background: var(--emerald);
+}
+
+.landing-preview-foot-note {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* 3-Column Horizontal Liquid Glass Capability Bento Row */
+.landing-bento {
+  grid-area: bento;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bento-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 13px;
+  border-radius: 16px;
+  background: var(--glass-card);
+  -webkit-backdrop-filter: var(--blur-recessed);
+  backdrop-filter: var(--blur-recessed);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+
+.bento-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.bento-icon.is-cobalt {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.bento-icon.is-emerald {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.bento-icon.is-sky {
+  background: var(--teal-soft);
+  border: 1px solid var(--teal-border);
+  color: var(--teal-ink);
+}
+
+.bento-title {
+  margin: 1px 0 0;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.bento-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.46;
+  color: var(--ink-secondary);
+  text-wrap: pretty;
 }
 
 /* Sculpted Elevated Liquid Glass Sign-In Card */
 .landing-auth-card {
   grid-area: auth;
-  align-self: start;
-  margin-top: 4px;
+  align-self: center;
   width: 100%;
-  max-width: 444px;
+  max-width: 432px;
   justify-self: end;
   background: var(--glass-card);
   -webkit-backdrop-filter: var(--blur-card);
@@ -1867,7 +2222,11 @@ select:focus {
   border: 1px solid var(--glass-border-strong);
   border-radius: var(--radius-2xl);
   padding: 22px 24px 18px;
-  box-shadow: var(--shadow-lg);
+  box-shadow:
+    inset 0 1px 0 var(--specular-rim),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.24),
+    0 8px 22px rgba(27, 36, 52, 0.07),
+    0 24px 54px -14px rgba(0, 102, 220, 0.16);
 }
 
 .auth-card-head {
@@ -1925,8 +2284,16 @@ select:focus {
   padding: 0 12px;
   border: 1px solid var(--hairline-strong);
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.78);
+  background: var(--control-bg);
+  color: var(--ink);
   font-size: 14px;
+}
+
+.landing-form input[type="text"]:focus,
+.landing-form input[type="password"]:focus {
+  background: var(--control-bg-hover);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .landing-form .pass-wrap input {
@@ -7504,9 +7871,10 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
     grid-template-areas:
       "head"
       "auth"
-      "specs";
-    row-gap: 18px;
-    max-width: 560px;
+      "showcase"
+      "bento";
+    row-gap: 16px;
+    max-width: 660px;
   }
 
   .landing-hero-head {
@@ -7514,7 +7882,7 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   }
 
   .landing-auth-card {
-    margin-top: 0;
+    align-self: start;
     max-width: 100%;
     justify-self: stretch;
     padding: 20px 18px 16px;
@@ -7686,6 +8054,12 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
     row-gap: 12px;
   }
 
+  .landing-eyebrow {
+    margin-bottom: 8px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+
   .landing-title {
     margin: 2px 0 6px;
     font-size: 24px;
@@ -7695,6 +8069,16 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   .landing-lead {
     font-size: 13px;
     line-height: 1.44;
+  }
+
+  .landing-actions {
+    margin-top: 11px;
+    gap: 7px;
+  }
+
+  .landing-proof-pill {
+    font-size: 11px;
+    padding: 3px 8px;
   }
 
   .landing-auth-card {
@@ -7738,8 +8122,40 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
     font-size: 14px;
   }
 
-  .spec-row {
-    padding: 11px 0;
+  .landing-preview-card {
+    padding: 11px 11px 10px;
+    border-radius: 16px;
+  }
+
+  .landing-mini-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 7px;
+  }
+
+  .mini-slot-gap {
+    display: none;
+  }
+
+  .mini-day-col.is-day-free {
+    grid-column: 1 / -1;
+  }
+
+  .mini-day-free-card {
+    min-height: 44px;
+    flex-direction: row;
+    gap: 8px;
+    padding: 6px 10px;
+  }
+
+  .landing-bento {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .bento-card {
+    padding: 11px 12px;
+    border-radius: 14px;
   }
 
   /* Unified Mobile Filter Trigger */
@@ -8594,6 +9010,32 @@ html[data-theme="dark"] select option {
   color: var(--ink);
 }
 
+html[data-theme="dark"] .landing::before {
+  background-image:
+    radial-gradient(680px 440px at 78% 36%, rgba(59, 150, 255, 0.2), transparent 70%),
+    radial-gradient(540px 380px at 18% 74%, rgba(52, 211, 153, 0.11), transparent 72%),
+    radial-gradient(rgba(180, 204, 240, 0.13) 1px, transparent 1px);
+  opacity: 0.9;
+}
+
+html[data-theme="dark"] .landing-title-accent {
+  color: var(--accent-ink);
+  background-image: linear-gradient(112deg, #74b7ff 0%, #38bdf8 55%, #34d399 100%);
+}
+
+html[data-theme="dark"] .landing-auth-card {
+  box-shadow:
+    inset 0 1px 0 var(--specular-rim),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 12px 28px rgba(4, 8, 18, 0.44),
+    0 28px 60px -14px rgba(32, 114, 240, 0.24);
+}
+
+html[data-theme="dark"] .landing-preview-card,
+html[data-theme="dark"] .bento-card {
+  border-color: var(--glass-border-strong);
+}
+
 html[data-theme="dark"] .landing-form input[type="text"],
 html[data-theme="dark"] .landing-form input[type="password"],
 html[data-theme="dark"] .cal-paste-area,
@@ -8860,6 +9302,10 @@ html[data-theme="dark"] .toast {
   .filter-bar::before,
   .stage::before,
   .left-rail,
+  .landing-eyebrow,
+  .landing-preview-card,
+  .bento-card,
+  .landing-auth-card,
   .popover-card,
   .course-popover,
   .modal-card,

@@ -5969,6 +5969,10 @@ def test_pure_http_allowlist_for_app_and_api_endpoints():
     assert check("POST", "https://sso.hcmut.edu.vn/cas/logout") is False
     assert check("POST", "http://sso.hcmut.edu.vn/cas/login") is False
 
+    # Allowed /app/* read-only GETs (without mutation keywords); POST /app/* strictly blocked
+    assert check("GET", "https://mybk.hcmut.edu.vn/app/home") is True
+    assert check("GET", "https://mybk.hcmut.edu.vn/app/sinh-vien/thong-tin") is True
+
     # Blocked unlisted / mutation / refresh endpoints
     blocked_cases = [
         ("POST", "https://mybk.hcmut.edu.vn/api/share/ket-qua-hoc-tap/refreshGrades"),
@@ -5976,7 +5980,7 @@ def test_pure_http_allowlist_for_app_and_api_endpoints():
         ("GET", "https://mybk.hcmut.edu.vn/api/v1/student/refreshGrades"),
         ("GET", "https://mybk.hcmut.edu.vn/api/v1/student/unlisted"),
         ("POST", "https://mybk.hcmut.edu.vn/api/v1/student/update"),
-        ("GET", "https://mybk.hcmut.edu.vn/app/admin"),
+        ("GET", "https://mybk.hcmut.edu.vn/app/dang-ky"),
         ("POST", "https://mybk.hcmut.edu.vn/app/login"),
         ("POST", "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHoc.action"),
         ("GET", "https://evil.example.com/api/v1/student/get-student-info"),
@@ -6624,3 +6628,411 @@ def test_session_manager_defaults_max_concurrent_scans_to_four(
         for ok in acquired:
             if ok:
                 mgr.scan_semaphore.release()
+
+
+def test_redirect_handler_upgrades_mybk_app_http_to_https_while_blocking_dkmh_downgrade():
+    """MyBK /app/ GET http:// redirects upgrade cleanly to https://; /dkmh/ & mutations stay blocked."""
+    prog = ScanProgress()
+    handler = _ReadOnlyRedirectHandler(prog=prog)
+    empty_headers = HTTPMessage()
+    fp = io.BytesIO(b"")
+    base_app_req = Request(mybk_scanner.URL_APP_CAS_LOGIN, method="GET")
+
+    # 1. http://mybk.hcmut.edu.vn/app/... GET redirects are upgraded to https:// with 0 blocks
+    r1 = handler.redirect_request(
+        base_app_req,
+        fp,
+        302,
+        "Found",
+        empty_headers,
+        "http://mybk.hcmut.edu.vn/app/login/cas?ticket=ST-APP-1",
+    )
+    assert r1 is not None
+    assert r1.full_url == "https://mybk.hcmut.edu.vn/app/login/cas?ticket=ST-APP-1"
+
+    r2 = handler.redirect_request(
+        r1,
+        fp,
+        302,
+        "Found",
+        empty_headers,
+        "http://mybk.hcmut.edu.vn/app/",
+    )
+    assert r2 is not None
+    assert r2.full_url == "https://mybk.hcmut.edu.vn/app/"
+    assert prog.blocked_requests == 0
+
+    # 2. http://mybk.hcmut.edu.vn/dkmh/... downgrade remains STRICTLY blocked
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            Request(URL_DKMH, method="GET"),
+            fp,
+            302,
+            "Found",
+            empty_headers,
+            "http://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action",
+        )
+
+    # 3. /app/ mutation keyword and non-GET /app/ redirects remain STRICTLY blocked
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            base_app_req,
+            fp,
+            302,
+            "Found",
+            empty_headers,
+            "http://mybk.hcmut.edu.vn/app/dang-ky",
+        )
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            Request(mybk_scanner.URL_APP_CAS_LOGIN, data=b"a=1", method="POST"),
+            fp,
+            307,
+            "Temporary Redirect",
+            empty_headers,
+            "http://mybk.hcmut.edu.vn/app/login",
+        )
+    with pytest.raises(ValueError, match="chỉ đọc"):
+        handler.redirect_request(
+            base_app_req,
+            fp,
+            302,
+            "Found",
+            empty_headers,
+            "http://evil.example.com/app/",
+        )
+    assert prog.blocked_requests == 4
+
+
+def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Full scan upgrades /app/ http:// 302s, sends exact API query params + empty POST body, refreshes DKMH, probes dots sequentially."""
+
+    def _forbid_playwright():
+        raise AssertionError("Playwright must not be launched in pure-HTTP scan")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    trace: list[tuple[str, str, str, bytes, str]] = []
+    probed_hk_order: list[str] = []
+    token_val = "jwt-prod-token-777"
+
+    cas_form_html = (
+        '<form id="fm1" action="/cas/login" method="post">'
+        '<input type="hidden" name="lt" value="LT-PROD"/>'
+        '<input type="hidden" name="_eventId" value="submit"/>'
+        '<input name="username"/><input name="password" type="password"/></form>'
+    )
+    app_html = f'<html><body><input id="hid_Token" value="{token_val}"/></body></html>'
+    form_html = (
+        "<table>"
+        "<tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr>"
+        "<tr onclick='getDanhSachDotDK(this, 709)'><td>Học kỳ 1 (HK261)</td></tr>"
+        "<tr onclick='getDanhSachDotDK(this, 708)'><td>Học kỳ 3 (HK253)</td></tr>"
+        "<tr onclick='getDanhSachDotDK(this, 707)'><td>Học kỳ 2 (HK252)</td></tr>"
+        "<tr onclick='getDanhSachDotDK(this, 706)'><td>Học kỳ 1 (HK251)</td></tr>"
+        "</table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    lich_html = "<div>12/12/2026 08:00 đến 15/12/2026 17:00</div>"
+    ketqua_html = (
+        '<div class="panel"><div class="panel-title">CO2017 - Hệ điều hành</div>'
+        "<table><tr><td>A01</td><td>3</td></tr></table></div>"
+    )
+    search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>Hệ điều hành</td><td>3</td></tr>"
+        "</table>"
+    )
+    sec_co2017 = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>25/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    def _resp(
+        url: str,
+        status: int,
+        body: str,
+        *,
+        ctype: str = "text/html; charset=utf-8",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else ("Found" if status == 302 else "Error")
+        return r
+
+    def _json_resp(url: str, payload: object):
+        return _resp(
+            url,
+            200,
+            json.dumps(payload, ensure_ascii=False),
+            ctype="application/json; charset=utf-8",
+        )
+
+    def _make_prod_opener(jar: CookieJar, prog: ScanProgress):
+        class _ProdStubHandler(HTTPSHandler):
+            def https_open(self, req: Request):
+                url = req.full_url
+                method = req.get_method().upper()
+                parts = mybk_scanner.urlsplit(url)
+                assert parts.scheme == "https", f"Plaintext HTTP must never hit wire: {url}"
+                raw_body = req.data if isinstance(req.data, bytes) else b""
+                ctype_in = req.get_header("Content-type") or ""
+                trace.append((method, parts.path, parts.query, raw_body, ctype_in))
+                body_str = raw_body.decode("utf-8", errors="replace")
+
+                if parts.netloc == "sso.hcmut.edu.vn" and parts.path == "/cas/login":
+                    if method == "POST":
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                ("Set-Cookie", "TGC=TGC-PROD; Path=/cas; HttpOnly; Secure"),
+                                ("Location", f"{URL_DKMH}?ticket=ST-DKMH-1"),
+                            ],
+                        )
+                    return _resp(url, 200, cas_form_html)
+
+                # Simulate MyBK Spring Boot reverse-proxy emitting http:// Location on /app/ redirects!
+                if parts.netloc == "mybk.hcmut.edu.vn" and parts.path == "/app/login":
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[
+                            ("Location", "http://mybk.hcmut.edu.vn/app/login/cas?ticket=ST-APP-1")
+                        ],
+                    )
+                if parts.netloc == "mybk.hcmut.edu.vn" and parts.path == "/app/login/cas":
+                    return _resp(
+                        url,
+                        302,
+                        "",
+                        extra_headers=[
+                            ("Set-Cookie", "MYBK_APP=APP-PROD; Path=/; HttpOnly; Secure"),
+                            ("Location", "http://mybk.hcmut.edu.vn/app/"),
+                        ],
+                    )
+                if parts.netloc == "mybk.hcmut.edu.vn" and parts.path == "/app/":
+                    return _resp(url, 200, app_html)
+
+                if parts.path == "/api/v1/student/get-student-info":
+                    return _json_resp(
+                        url, {"code": "200", "data": {"id": 42, "classCode": "MT25KH01"}}
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2":
+                    assert "tuychon=VIEWONLINE" in parts.query
+                    assert raw_body == b""
+                    assert "application/json" not in ctype_in.lower()
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": {
+                                "tenctdt": "Khoa học Máy tính - DH_MT_7480101_2024",
+                                "sotctl": "60/128",
+                                "tbtlhe4": 3.5,
+                                "tbtlhe10": 8.3,
+                            },
+                        },
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2":
+                    assert raw_body == b""
+                    assert "application/json" not in ctype_in.lower()
+                    return _json_resp(
+                        url,
+                        {
+                            "code": "200",
+                            "data": [
+                                {
+                                    "mamonhoc": "CO2017",
+                                    "tenmonhoc": "Hệ điều hành",
+                                    "sotc": 3,
+                                    "diemchu": "",
+                                    "diemso": None,
+                                }
+                            ],
+                        },
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2":
+                    assert "tuychon=BANGDIEM_MONHOC" in parts.query
+                    assert raw_body == b""
+                    assert "application/json" not in ctype_in.lower()
+                    return _json_resp(url, {"code": "200", "data": []})
+                if parts.path == "/api/v1/semester-year/short":
+                    return _json_resp(
+                        url, {"code": "200", "data": [{"semesterYear": "20261", "isCurrent": True}]}
+                    )
+                if parts.path == "/api/v1/student/schedule":
+                    return _json_resp(url, {"code": "200", "data": []})
+
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    if "ticket=ST-DKMH-1" in parts.query:
+                        return _resp(
+                            url,
+                            302,
+                            "",
+                            extra_headers=[
+                                ("Set-Cookie", "JSESSIONID=JSESS-PROD; Path=/; HttpOnly; Secure"),
+                                ("Location", URL_DKMH),
+                            ],
+                        )
+                    return _resp(url, 200, form_html)
+
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    m_hk = re.search(r"hocKyId=(\d+)", body_str)
+                    hk_val = m_hk.group(1) if m_hk else ""
+                    probed_hk_order.append(hk_val)
+                    return _resp(url, 200, dot_html if hk_val == "710" else "<table></table>")
+                if parts.path == "/dkmh/ketQuaDangKyView.action":
+                    return _resp(url, 200, "<div>ok</div>")
+                if parts.path == "/dkmh/getLichDangKy.action":
+                    return _resp(url, 200, lich_html)
+                if parts.path == "/dkmh/getDanhSachMonHocDangKy.action":
+                    return _resp(url, 200, "<div>ok</div>")
+                if parts.path == "/dkmh/getKetQuaDangKy.action":
+                    return _resp(url, 200, ketqua_html)
+                if parts.path == "/dkmh/searchMonHocDangKy.action":
+                    return _resp(url, 200, search_html)
+                if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                    return _resp(url, 200, sec_co2017)
+                return _resp(url, 404, "not found")
+
+        return build_opener(
+            HTTPCookieProcessor(jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _ProdStubHandler(),
+        )
+
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+        c._opener = _make_prod_opener(c.jar, prog or ScanProgress())
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    ws = scan_mybk_readonly(mode="credentials", username="sv_prod", password="pw_prod")
+    assert ws.scan_audit.blocked_requests == 0
+    assert ws.student_class == "MT25KH01"
+    assert ws.gpa_4 == pytest.approx(3.5)
+    assert ws.dot_dk_name == "HK262_D2"
+    assert any(s.code == "CO2017" and s.registered == 25 for s in ws.sections)
+
+    # Verify Stage 4 issued a fresh GET /dkmh/dangKyMonHocForm.action AFTER /api/ calls
+    paths_only = [p for _m, p, _q, _b, _c in trace]
+    last_api_idx = max(i for i, p in enumerate(paths_only) if p.startswith("/api/"))
+    dkmh_get_indices = [
+        i
+        for i, (m, p, _q, _b, _c) in enumerate(trace)
+        if m == "GET" and p == "/dkmh/dangKyMonHocForm.action"
+    ]
+    assert any(i > last_api_idx for i in dkmh_get_indices)
+
+    # Sequential probe in descending hk_id order stops early at 3 once dots are found
+    assert probed_hk_order == ["710", "709", "708"]
+
+
+def test_webapp_scan_status_surfaces_final_blocked_counts_on_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Real scan_mybk_readonly error after blocked redirect surfaces final counts in /api/scan/status & /api/state."""
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+
+    def _resp(url: str, status: int, body: str, extra_headers: list[tuple[str, str]] | None = None):
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = "text/html; charset=utf-8"
+        for k, v in extra_headers or []:
+            hdrs.add_header(k, v)
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=status)
+        r.msg = "OK" if status == 200 else ("Found" if status == 302 else "Error")
+        return r
+
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state, *, prog=None, timeout=15.0, opener=None):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+
+        class _BlockingHandler(HTTPSHandler):
+            def https_open(self, req: Request):
+                parts = mybk_scanner.urlsplit(req.full_url)
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    return _resp(req.full_url, 200, form_html)
+                if parts.path == "/app/login":
+                    return _resp(req.full_url, 200, "<html><body>portal</body></html>")
+                if parts.path in {
+                    "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao",
+                    "/app/he-thong-quan-ly/sinh-vien/tkb",
+                }:
+                    return _resp(req.full_url, 200, "<html><body></body></html>")
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    # Trigger a blocked redirect right after the last _emit("dkmh", 56, ...)
+                    return _resp(
+                        req.full_url,
+                        302,
+                        "",
+                        [("Location", "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHoc.action")],
+                    )
+                return _resp(req.full_url, 404, "not found")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _BlockingHandler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        req = Request(
+            f"http://127.0.0.1:{port}/api/scan/start",
+            data=json.dumps(
+                {"mode": "credentials", "username": "sv_err", "password": "pw_err"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": state.csrf_token},
+            method="POST",
+        )
+        with urlopen(req, timeout=5) as resp:
+            assert resp.status == 202
+
+        status_data: dict[str, object] = {}
+        for _ in range(50):
+            with urlopen(f"http://127.0.0.1:{port}/api/scan/status", timeout=5) as resp:
+                status_data = json.loads(resp.read().decode("utf-8"))
+            if status_data.get("status") == "error":
+                break
+            time.sleep(0.05)
+
+        assert status_data["status"] == "error"
+        assert int(str(status_data["allowed_requests"])) >= 3
+        assert status_data["blocked_requests"] == 1
+        assert status_data["blocked_urls"] == ["GET /dkmh/dangKyMonHoc.action"]
+
+        with urlopen(f"http://127.0.0.1:{port}/api/state", timeout=5) as resp:
+            state_data = json.loads(resp.read().decode("utf-8"))
+        assert int(str(state_data["scan"]["allowed_requests"])) >= 3
+        assert state_data["scan"]["blocked_requests"] == 1
+        assert state_data["scan"]["blocked_urls"] == ["GET /dkmh/dangKyMonHoc.action"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

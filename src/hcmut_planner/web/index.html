@@ -138,24 +138,146 @@
       </div>
     </section>
 
-    <!-- Restrained Editorial Welcome & Direct MyBK Sign-In View -->
+    <!-- Flagship Liquid Glass + Cobalt Blueprint Landing & Direct MyBK Sign-In View -->
     <main class="landing" id="landingView">
       <div class="landing-grid">
         <header class="landing-hero-head">
-          <h1 class="landing-title">Xếp lịch Bách Khoa gọn từng tiết, trọn học kỳ.</h1>
+          <div class="landing-eyebrow">
+            <span class="landing-eyebrow-dot" aria-hidden="true"></span>
+            <span>HCMUT · Chỉ đọc 100% · Quét HTTP siêu tốc</span>
+          </div>
+          <h1 class="landing-title">
+            Xếp lịch Bách Khoa gọn từng tiết, <span class="landing-title-accent">trọn học kỳ.</span>
+          </h1>
           <p class="landing-lead">
-            Quét CTĐT, điểm tích lũy và lớp còn chỗ từ MyBK để gợi ý phương án học ít trùng, giữ chỗ Đợt 1 và tính GPA.
+            Đồng bộ CTĐT, điểm tích lũy và sĩ số lớp trực tiếp từ MyBK — tối ưu phương án học ít trùng, dự phóng GPA và đẩy thẳng lên Google Calendar.
           </p>
           <div class="landing-actions">
-            <button type="button" class="btn btn-secondary" id="btnOpenCatalogLanding">
+            <button type="button" class="btn btn-secondary landing-catalog-btn" id="btnOpenCatalogLanding">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
                 <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
               </svg>
               <span>Thử 68 ngành Bách Khoa</span>
             </button>
+            <div class="landing-proof-pills" aria-label="Điểm nổi bật">
+              <span class="landing-proof-pill">13 Khoa · 68 Ngành</span>
+              <span class="landing-proof-pill">BKalendar · Google Calendar</span>
+              <span class="landing-proof-pill">0 lệnh ghi ĐKMH</span>
+            </div>
           </div>
         </header>
+
+        <section class="landing-preview-card" aria-label="Xem trước phương án thời khóa biểu BK Plan">
+          <div class="landing-preview-bar">
+            <div class="landing-preview-meta">
+              <span class="landing-preview-badge">Phương án #1</span>
+              <span class="landing-preview-stats mono">18 TC · 94/100</span>
+            </div>
+            <div class="landing-preview-seats" aria-hidden="true">
+              <span class="seat-tag seat-lvl-0"><span class="seat-dot"></span>Còn 18</span>
+              <span class="seat-tag seat-lvl-2"><span class="seat-dot"></span>Còn 5</span>
+              <span class="seat-tag seat-lvl-4"><span class="seat-dot"></span>Còn 2</span>
+            </div>
+          </div>
+
+          <div class="landing-mini-grid" aria-hidden="true">
+            <div class="mini-day-col">
+              <div class="mini-day-head">T2</div>
+              <div class="mini-slot is-d1">
+                <span class="mini-slot-code mono">CO2017</span>
+                <span class="mini-slot-name">Hệ điều hành</span>
+                <span class="mini-slot-meta mono">T2–4 · H6</span>
+              </div>
+              <div class="mini-slot-gap"></div>
+            </div>
+
+            <div class="mini-day-col">
+              <div class="mini-day-head">T3</div>
+              <div class="mini-slot is-swap">
+                <span class="mini-slot-code mono">CO2039</span>
+                <span class="mini-slot-name">Lập trình NC</span>
+                <span class="mini-slot-meta mono">T2–4 · H1</span>
+              </div>
+              <div class="mini-slot-gap"></div>
+            </div>
+
+            <div class="mini-day-col">
+              <div class="mini-day-head">T4</div>
+              <div class="mini-slot-gap"></div>
+              <div class="mini-slot is-retake">
+                <span class="mini-slot-code mono">MT1005</span>
+                <span class="mini-slot-name">Giải tích 2</span>
+                <span class="mini-slot-meta mono">T7–9 · B4</span>
+              </div>
+            </div>
+
+            <div class="mini-day-col">
+              <div class="mini-day-head">T5</div>
+              <div class="mini-slot is-new">
+                <span class="mini-slot-code mono">IM1023</span>
+                <span class="mini-slot-name">Quản lý DA</span>
+                <span class="mini-slot-meta mono">T2–4 · H2</span>
+              </div>
+              <div class="mini-slot-gap"></div>
+            </div>
+
+            <div class="mini-day-col is-day-free">
+              <div class="mini-day-head">T6</div>
+              <div class="mini-day-free-card">
+                <span class="mini-day-free-title">Trống lịch</span>
+                <span class="mini-day-free-sub mono">GPA 3.64</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="landing-preview-foot" aria-hidden="true">
+            <div class="landing-preview-legend">
+              <span class="preview-leg-item"><span class="preview-leg-dot is-d1"></span>Giữ Đ1</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-swap"></span>Đổi Đ1</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-retake"></span>Cải thiện</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-new"></span>Môn mới</span>
+            </div>
+            <span class="landing-preview-foot-note">CS1 &amp; CS2 · Ít chuyển cơ sở</span>
+          </div>
+        </section>
+
+        <section class="landing-bento" aria-label="Tính năng cốt lõi">
+          <article class="bento-card">
+            <div class="bento-icon is-cobalt" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="M9 12l2 2 4-4"></path>
+              </svg>
+            </div>
+            <h3 class="bento-title">Quét HTTP chỉ đọc</h3>
+            <p class="bento-desc">Không mở trình duyệt, khóa cứng danh mục chỉ đọc, không tự bấm ĐKMH.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="bento-icon is-emerald" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3v18h18"></path>
+                <path d="M7 14l4-4 4 3 5-6"></path>
+              </svg>
+            </div>
+            <h3 class="bento-title">Rubric 3 lớp &amp; GPA</h3>
+            <p class="bento-desc">Chấm điểm minh bạch, mô phỏng học cải thiện tới B+.</p>
+          </article>
+
+          <article class="bento-card">
+            <div class="bento-icon is-sky" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+                <line x1="16" y1="2" x2="16" y2="6"></line>
+                <line x1="8" y1="2" x2="8" y2="6"></line>
+                <line x1="3" y1="10" x2="21" y2="10"></line>
+              </svg>
+            </div>
+            <h3 class="bento-title">BKalendar 1 chạm</h3>
+            <p class="bento-desc">Xuất TKB &amp; nhắc giờ mở ĐKMH trực tiếp lên Google Calendar.</p>
+          </article>
+        </section>
 
         <section class="landing-auth-card" id="landingLoginCard" aria-labelledby="landingCardTitle">
           <div class="auth-card-head">
@@ -191,7 +313,7 @@
               <label class="ui-switch-inline toggle-item landing-headless-toggle">
                 <input type="checkbox" class="ui-switch-input" id="chkLandingHeadless">
                 <span class="ui-switch-track" aria-hidden="true"></span>
-                <span class="ui-switch-label">Chạy ẩn cửa sổ Edge khi quét</span>
+                <span class="ui-switch-label">Quét nền nhanh không mở cửa sổ Edge</span>
               </label>
             </div>
 
@@ -225,37 +347,12 @@
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
               <path d="M9 12l2 2 4-4"></path>
             </svg>
-            <span>Cookie <code class="mono">HttpOnly</code> riêng · Chỉ giữ trong RAM · Không lưu đĩa</span>
+            <span>Cookie <code class="mono">HttpOnly</code> riêng · Chỉ giữ trong RAM · Tự xóa sau 30p</span>
           </div>
 
           <div class="auth-card-foot">
             <button type="button" class="text-btn" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
             <button type="button" class="text-btn" id="btnLandingUploadJson">Nạp file workspace.json</button>
-          </div>
-        </section>
-
-        <section class="landing-specs" aria-label="Tính năng chính">
-          <div class="spec-row">
-            <div class="spec-title">Tự nhận kỳ &amp; đợt mở mới nhất</div>
-            <div class="spec-desc">Ưu tiên môn bắt buộc, môn 0 TC chưa qua và các nhóm lớp còn chỗ.</div>
-          </div>
-
-          <div class="spec-row">
-            <div class="spec-title">Chấm điểm minh bạch theo 10 tiêu chí</div>
-            <div class="spec-desc">Rõ độ nặng 1–5 (6 tiêu chí), tuần bắt đầu, tiến độ CTĐT và cảnh báo chuyển CS1–CS2.</div>
-          </div>
-
-          <div class="spec-row">
-            <div class="spec-title">Khóa cứng chỉ đọc 8 endpoint MyBK</div>
-            <div class="spec-desc">Không tự bấm ĐKMH; có checklist từng bước và xuất Excel UTF-8.</div>
-          </div>
-
-          <div class="landing-footnote">
-            <span>CS1 Lý Thường Kiệt &amp; CS2 Dĩ An</span>
-            <span aria-hidden="true">·</span>
-            <span>Chỉ đọc 100%</span>
-            <span aria-hidden="true">·</span>
-            <span>Xuất Excel UTF-8</span>
           </div>
         </section>
       </div>

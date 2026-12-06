@@ -1039,9 +1039,15 @@
       }
       const audit = meta.scan_audit;
       if ($("roBadge")) {
+        const blockedCnt = Number(audit?.blocked_requests || 0);
+        const blockedList = Array.isArray(audit?.blocked_urls) ? audit.blocked_urls.filter(Boolean) : [];
+        const blockedNote =
+          blockedCnt > 0 && blockedList.length
+            ? ` (${blockedList.slice(0, 2).join(", ")}${blockedList.length > 2 ? ` +${blockedList.length - 2}` : ""})`
+            : "";
         $("roBadge").title =
           audit && audit.allowed_requests > 0
-            ? `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${audit.blocked_requests} bị chặn`
+            ? `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${blockedCnt} bị chặn${blockedNote}`
             : "Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH";
       }
     }
@@ -4565,7 +4571,13 @@
     banner.classList.toggle("is-error", isErr);
     $("scanSpinner").hidden = isErr || scan.status === "done";
     $("scanMessage").textContent = isErr ? `Lỗi quét MyBK: ${scan.error}` : scan.message || "Đang quét MyBK...";
-    $("scanAuditMeta").textContent = `Chỉ đọc: ${scan.allowed_requests || 0} cho phép · ${scan.blocked_requests || 0} bị chặn`;
+    const blockedCount = Number(scan.blocked_requests || 0);
+    const blockedUrls = Array.isArray(scan.blocked_urls) ? scan.blocked_urls.filter(Boolean) : [];
+    const blockedPreview =
+      blockedCount > 0 && blockedUrls.length
+        ? ` (${blockedUrls.slice(0, 2).join(", ")}${blockedUrls.length > 2 ? ` +${blockedUrls.length - 2}` : ""})`
+        : "";
+    $("scanAuditMeta").textContent = `Chỉ đọc: ${scan.allowed_requests || 0} cho phép · ${blockedCount} bị chặn${blockedPreview}`;
     const pct = Math.max(0, Math.min(100, Number(scan.percent || 0)));
     $("scanProgressBar").style.width = `${pct}%`;
     $("scanPct").textContent = `${pct}%`;

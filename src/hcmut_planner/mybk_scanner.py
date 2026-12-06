@@ -44,7 +44,7 @@ from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import IO, Any, Literal, Self
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import (
     HTTPCookieProcessor,
     HTTPRedirectHandler,
@@ -101,14 +101,18 @@ URL_APP_CAS_LOGIN = "https://mybk.hcmut.edu.vn/app/login?type=cas"
 URL_CTDT = "https://mybk.hcmut.edu.vn/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao"
 URL_TKB = "https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/tkb"
 URL_DKMH = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
+URL_DKMH_HOME = "https://mybk.hcmut.edu.vn/dkmh/home.action"
 
 URL_API_STUDENT_INFO = f"https://{MYBK_HOST}/api/v1/student/get-student-info"
 URL_API_SEMESTERS = f"https://{MYBK_HOST}/api/v1/semester-year/short"
 URL_API_SCHEDULE = f"https://{MYBK_HOST}/api/v1/student/schedule"
-URL_API_CTDT_INFO = f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2"
+URL_API_CTDT_INFO = (
+    f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2?tuychon=VIEWONLINE"
+)
 URL_API_CTDT_COURSES = f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2"
 URL_API_CTDT_GRADES = (
     f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/danh-sach-diem-hoc-ky-mon-hoc/v2"
+    "?tuychon=BANGDIEM_MONHOC"
 )
 
 _SPA_MUTATION_KEYWORDS = (
@@ -1018,7 +1022,10 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
             return clean_path in ALLOWED_DKMH_POST
         return False
     if clean_path == "/app" or clean_path.startswith("/app/"):
-        return m == "GET" and clean_path in ALLOWED_MYBK_APP_GET
+        if m != "GET":
+            return False
+        low = clean_path.lower()
+        return not any(kw in low for kw in _SPA_MUTATION_KEYWORDS)
     if clean_path.startswith("/api/"):
         if m == "GET":
             return clean_path in ALLOWED_MYBK_API_GET
@@ -1270,6 +1277,24 @@ class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
         resolved = urljoin(req.full_url, newurl)
         orig_method = req.get_method().upper()
         next_method = "GET" if code in (301, 302, 303) else orig_method
+        # MyBK Spring Boot behind TLS-terminating reverse proxy can emit
+        # 302 Location: http://mybk.hcmut.edu.vn/app/... — upgrade strictly to HTTPS
+        # so zero plaintext traffic is ever sent and /dkmh/ downgrades stay blocked.
+        try:
+            res_parts = urlsplit(resolved)
+        except ValueError:
+            res_parts = None
+        if res_parts is not None and next_method == "GET" and res_parts.scheme == "http":
+            res_host = res_parts.netloc.lower()
+            res_clean_path = res_parts.path.split(";", 1)[0]
+            if (
+                res_host == MYBK_HOST
+                and (res_clean_path == "/app" or res_clean_path.startswith("/app/"))
+                and not any(kw in res_clean_path.lower() for kw in _SPA_MUTATION_KEYWORDS)
+            ):
+                resolved = urlunsplit(
+                    ("https", res_parts.netloc, res_parts.path, res_parts.query, res_parts.fragment)
+                )
         if not _is_http_client_request_allowed(next_method, resolved):
             self._record_blocked(next_method, resolved)
             raise ValueError(f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {next_method} {resolved}")
@@ -1427,10 +1452,11 @@ class _ReadOnlyHttpClient:
             req_headers["Authorization"] = f"Bearer {bearer_token}"
         payload_bytes: bytes | None = None
         if m == "POST":
-            payload_bytes = json.dumps(body if body is not None else {}, ensure_ascii=False).encode(
-                "utf-8"
-            )
-            req_headers["Content-Type"] = "application/json; charset=UTF-8"
+            if body is not None:
+                payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                req_headers["Content-Type"] = "application/json; charset=UTF-8"
+            else:
+                payload_bytes = b""
             req_headers["Origin"] = f"https://{MYBK_HOST}"
         try:
             status, final_url, text = self.request(
@@ -2097,13 +2123,13 @@ def _fetch_ctdt_and_tkb_via_http(
             emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy (HTTP API)...")
             try:
                 ctdt_info = http.request_json(
-                    "POST", URL_API_CTDT_INFO, bearer_token=hid_token, body={}
+                    "POST", URL_API_CTDT_INFO, bearer_token=hid_token, body=None
                 )
                 ctdt_rows = http.request_json(
-                    "POST", URL_API_CTDT_COURSES, bearer_token=hid_token, body={}
+                    "POST", URL_API_CTDT_COURSES, bearer_token=hid_token, body=None
                 )
                 grade_rows = http.request_json(
-                    "POST", URL_API_CTDT_GRADES, bearer_token=hid_token, body={}
+                    "POST", URL_API_CTDT_GRADES, bearer_token=hid_token, body=None
                 )
                 ctdt_data = parse_mybk_ctdt_api_json(student_info, ctdt_info, ctdt_rows, grade_rows)
             except (
@@ -2220,8 +2246,10 @@ def _fetch_ctdt_and_tkb_via_http(
     return ctdt_data, tkb_data
 
 
-def _extract_hocky_ids(form_page_html: str) -> list[str]:
-    """Extract sorted descending numeric hocKyId candidates from DKMH form HTML."""
+def _extract_real_hocky_ids(form_page_html: str) -> list[str]:
+    """Extract sorted descending numeric hocKyId values actually present in DKMH HTML."""
+    if not form_page_html:
+        return []
     hocky_matches = re.findall(
         r"ketQuaDangKyView\s*\(\s*this\s*,\s*(\d+)\s*\)"
         r"|getDanhSachDotDK\s*\(\s*this\s*,\s*(\d+)\s*\)"
@@ -2232,8 +2260,24 @@ def _extract_hocky_ids(form_page_html: str) -> list[str]:
     hocky_ids = list(
         dict.fromkeys(next((g for g in groups if g), "") for groups in hocky_matches if any(groups))
     )
+    soup = BeautifulSoup(form_page_html, "html.parser")
+    for sel in soup.find_all("select"):
+        sel_meta = f"{sel.get('id') or ''} {sel.get('name') or ''}".lower()
+        sel_text = sel.get_text(" ", strip=True).lower()
+        if any(tok in sel_meta for tok in ("hocky", "hoc_ky", "semester")) or any(
+            tok in sel_text for tok in ("học kỳ", "hoc ky", "hk2", "202")
+        ):
+            for opt in sel.find_all("option"):
+                val = str(opt.get("value") or "").strip()
+                if re.fullmatch(r"\d{3,4}", val) and val not in hocky_ids:
+                    hocky_ids.append(val)
     hocky_ids.sort(key=lambda x: int(x) if x.isdigit() else 0, reverse=True)
-    return hocky_ids or ["710"]
+    return hocky_ids
+
+
+def _extract_hocky_ids(form_page_html: str) -> list[str]:
+    """Extract sorted descending numeric hocKyId candidates from DKMH form HTML."""
+    return _extract_real_hocky_ids(form_page_html) or ["710"]
 
 
 def _parse_dkmh_search_quick_ids(search_html: str, quick_codes: tuple[str, ...]) -> dict[str, str]:
@@ -2580,13 +2624,13 @@ def ping_mybk_session_readonly(
 
 
 def _dkmh_http_worker_count(http: _ReadOnlyHttpClient) -> int:
-    """Return safe concurrent HTTP worker count (1 for injected/mocked openers, 4 by default)."""
+    """Return safe concurrent HTTP worker count (1 for injected/mocked openers, 3 by default)."""
     if http.is_custom_opener:
         return 1
     try:
-        return max(1, min(6, int(os.environ.get("HCMUT_DKMH_HTTP_WORKERS", "4"))))
+        return max(1, min(5, int(os.environ.get("HCMUT_DKMH_HTTP_WORKERS", "3"))))
     except ValueError:
-        return 4
+        return 3
 
 
 def _make_dkmh_http_caller(
@@ -2707,23 +2751,9 @@ def _quick_refresh_dkmh_via_http(
 
         if chosen_dot is None:
             fallback_hk_ids = [hk for hk in hocky_ids[:8] if hk != preferred_hk_id]
-            if workers > 1 and len(fallback_hk_ids) > 1:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    dot_futs = [
-                        (
-                            hk_id,
-                            pool.submit(
-                                _post_with_retry, "getDanhSachDotDK.action", {"hocKyId": hk_id}
-                            ),
-                        )
-                        for hk_id in fallback_hk_ids
-                    ]
-                    for hk_id, fut in dot_futs:
-                        all_dots.extend(parse_dkmh_dot_list_html(hk_id, fut.result()))
-            else:
-                for hk_id in fallback_hk_ids:
-                    dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-                    all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+            for hk_id in fallback_hk_ids:
+                dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+                all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
             chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
             if chosen_dot is None and all_dots:
                 chosen_dot = select_latest_dkmh_dot(all_dots, "")
@@ -3326,36 +3356,40 @@ def _scan_mybk_via_http(
                 ),
             )
 
-        # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist, concurrent keep-alive HTTP)
+        # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist, fresh Struts2 session)
         _emit_safe(
             "dkmh",
             56,
             "Đang kiểm tra các đợt đăng ký môn học gần nhất (HTTP chỉ đọc)...",
         )
-        form_page_html = initial_form_html if initial_form_html is not None else _ensure_dkmh_form()
-        hocky_ids = _extract_hocky_ids(form_page_html)
+        # Always refresh GET URL_DKMH after Stage 2/3 touched /app/ so Struts2 session is active.
+        form_page_html = _ensure_dkmh_form()
+        real_hocky_ids = _extract_real_hocky_ids(form_page_html)
         semester_map = parse_dkmh_semester_map(form_page_html)
+        if not real_hocky_ids:
+            try:
+                st_home, url_home, home_html = http.get(URL_DKMH_HOME)
+                if not _is_sso_login_response(url_home, home_html, st_home):
+                    home_hk_ids = _extract_real_hocky_ids(home_html)
+                    if home_hk_ids:
+                        real_hocky_ids = home_hk_ids
+                    for k_sem, v_hk in parse_dkmh_semester_map(home_html).items():
+                        semester_map.setdefault(k_sem, v_hk)
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError):
+                pass
+        hocky_ids = real_hocky_ids or ["710"]
         workers = _dkmh_http_worker_count(http)
 
+        # Probe getDanhSachDotDK.action sequentially to avoid Struts2 JSESSIONID contention.
         probe_hk_ids = hocky_ids[:8]
+        probed_hk_ids: list[str] = []
         all_dots: list[dict[str, Any]] = []
-        if workers > 1 and len(probe_hk_ids) > 1:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                dot_futs = [
-                    (
-                        hk_id,
-                        pool.submit(
-                            _post_with_retry, "getDanhSachDotDK.action", {"hocKyId": hk_id}
-                        ),
-                    )
-                    for hk_id in probe_hk_ids
-                ]
-                for hk_id, fut in dot_futs:
-                    all_dots.extend(parse_dkmh_dot_list_html(hk_id, fut.result()))
-        else:
-            for hk_id in probe_hk_ids:
-                dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-                all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+        for hk_id in probe_hk_ids:
+            probed_hk_ids.append(hk_id)
+            dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+            all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+            if not target_dot_hint and len(probed_hk_ids) >= 3 and all_dots:
+                break
 
         chosen_dot = select_latest_dkmh_dot(all_dots, target_dot_hint)
         if chosen_dot is None:
@@ -3369,8 +3403,12 @@ def _scan_mybk_via_http(
                 raise ValueError(
                     f"Không tìm thấy đợt '{target_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
                 )
+            diag_parts = [f"Đã kiểm tra {len(probed_hk_ids)} học kỳ trên MyBK DKMH"]
+            if prog.blocked_urls:
+                diag_parts.append(f"URL bị chặn: {', '.join(prog.blocked_urls[:4])}")
+            diag_suffix = f" ({'; '.join(diag_parts)})"
             raise ValueError(
-                "Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi)."
+                f"Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi){diag_suffix}."
             )
 
         available_dots = tuple(
@@ -3459,6 +3497,15 @@ def _scan_mybk_via_http(
                 ]
                 for fut in s_futs:
                     found_ids.update(_parse_dkmh_search_all_ids(fut.result()))
+            if search_prefixes and not found_ids:
+                # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
+                workers = 1
+                _ensure_dkmh_form()
+                _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                for pref in search_prefixes:
+                    s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+                    found_ids.update(_parse_dkmh_search_all_ids(s_html))
         else:
             for pref in search_prefixes:
                 s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
@@ -3647,6 +3694,10 @@ def scan_mybk_readonly(
             emit=_emit,
             tkb_only=tkb_only,
         )
+    except Exception:
+        if progress_cb is not None:
+            progress_cb(prog)
+        raise
     finally:
         # Ensure credentials are never retained even if an exception occurs.
         username = ""

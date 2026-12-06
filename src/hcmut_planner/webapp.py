@@ -880,6 +880,7 @@ def make_handler(
                             "message": cur_state.scan_progress.message,
                             "allowed_requests": cur_state.scan_progress.allowed_requests,
                             "blocked_requests": cur_state.scan_progress.blocked_requests,
+                            "blocked_urls": list(cur_state.scan_progress.blocked_urls),
                             "error": cur_state.scan_error,
                         },
                     }
