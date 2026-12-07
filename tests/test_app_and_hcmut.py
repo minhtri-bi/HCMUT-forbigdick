@@ -10002,7 +10002,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnMybkHealthPill",
             "mybkMonitorPopover",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207u",
+            "?v=20261207v",
         ):
             assert marker in html
     finally:

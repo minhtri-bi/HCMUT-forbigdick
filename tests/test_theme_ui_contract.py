@@ -21,6 +21,33 @@ EXPECTED_THEMES = [
     ("swiss-ash", "light", "#f3f3f4"),
 ]
 
+EXPECTED_CUSTOM_BASES = ["#000000", "#111114", "#f4f1e8", "#ffffff"]
+EXPECTED_CUSTOM_ACCENTS = [
+    "#f4f4f5",
+    "#e5a53a",
+    "#3ecf8e",
+    "#e56b7f",
+    "#a78bfa",
+    "#fb923c",
+    "#2dd4bf",
+    "#3b82f6",
+]
+
+EXPECTED_CUSTOM_CSS_VARS = [
+    "--canvas", "--bg-mesh",
+    "--ink", "--ink-secondary", "--ink-muted",
+    "--accent", "--accent-hover", "--on-accent",
+    "--accent-soft", "--accent-border", "--accent-ring",
+    "--accent-ink", "--accent-glow", "--accent-shadow",
+    "--brand-bg", "--brand-fg", "--brand-border", "--brand-arrow",
+    "--title-accent-ink", "--beam-1", "--beam-2", "--beam-3",
+    "--glass-recessed", "--glass-pane", "--glass-card", "--glass-elevated",
+    "--glass-hover", "--surface-calm", "--surface-float", "--surface-disabled",
+    "--control-bg", "--control-bg-hover", "--card-bg", "--card-bg-hover",
+    "--subcard-bg", "--table-bg", "--table-head-bg", "--seg-active-bg",
+    "--select-option-bg", "--toast-bg", "--switch-thumb-checked", "--gpa-dot-ring",
+]
+
 FORBIDDEN_OCEAN_BLUE_RE = re.compile(
     r"(dce4f0|0066dc|3b96ff|38bdf8|0b111e|0f172a|0b4ea2|09101f|121f3a|edf4fc|f9fbff)",
     re.IGNORECASE,
@@ -39,18 +66,27 @@ def _extract_head_bootstrap_script(html: str) -> str:
     return script_match.group(1)
 
 
+def _extract_theme_engine_block(js: str) -> str:
+    start = js.index('const THEME_STORAGE_KEY = "bkplan_theme";')
+    end = js.index("function prefersReducedMotion()")
+    return js[start:end]
+
+
 def test_index_html_default_pure_black_and_switcher_contract() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
 
-    # Default Pure Black static attributes & obsidian favicon
+    # Default Pure Black static attributes, obsidian favicon, and cache-bust version
     assert '<html lang="vi" data-theme="pure-black" data-scheme="dark">' in html
     assert '<meta name="theme-color" content="#000000">' in html
     assert "fill='%2309090B'" in html
     assert 'fill="currentColor"' in html
     assert 'stroke="var(--brand-arrow, #3ecf8e)"' in html
     assert 'stop-color="var(--accent)"' in html
+    assert '/static/styles.css?v=20261207v' in html
+    assert '/static/sfx.js?v=20261207v' in html
+    assert '/static/app.js?v=20261207v' in html
 
-    # Accessible Theme Switcher DOM contract
+    # Accessible Theme Switcher & Custom Theme Studio DOM contract
     for marker in (
         'id="themeAnchor"',
         'id="btnThemeToggle"',
@@ -59,15 +95,60 @@ def test_index_html_default_pure_black_and_switcher_contract() -> None:
         'id="themeTriggerSwatches"',
         'id="themeTriggerLabel"',
         'id="themePopover"',
+        'id="themePopSub"',
         'id="btnCloseTheme"',
+        'id="themeModeTabs"',
+        'role="tablist"',
+        'id="tabThemePresets"',
+        'aria-controls="themePresetsPanel"',
+        'data-theme-tab="presets"',
+        'id="tabThemeCustom"',
+        'aria-controls="themeCustomPanel"',
+        'data-theme-tab="custom"',
+        'id="themeCustomTabDot"',
+        'id="themePresetsPanel"',
+        'aria-labelledby="tabThemePresets"',
         'id="themeRadioGroup"',
         'role="radiogroup"',
+        'id="themeCustomPanel"',
+        'aria-labelledby="tabThemeCustom"',
+        'id="customStudioStatus"',
+        'id="customStatusText"',
+        'id="customSchemeBadge"',
+        'id="btnCustomApply"',
+        'id="customCanvasPicker"',
+        'id="customCanvasPreview"',
+        'id="customCanvasHex"',
+        'id="customBasePresets"',
+        'id="customAutoSurface"',
+        'id="customSurfaceControls"',
+        'id="customSurfacePicker"',
+        'id="customSurfacePreview"',
+        'id="customSurfaceHex"',
+        'id="customAccentPicker"',
+        'id="customAccentPreview"',
+        'id="customAccentHex"',
+        'id="customAccentDots"',
+        'id="customContrastBar"',
+        'id="customContrastInkVal"',
+        'id="customContrastInkGrade"',
+        'id="customAccentBtnSample"',
+        'id="customContrastAccentVal"',
+        'id="customContrastAccentGrade"',
+        'id="btnCustomSeedFromPreset"',
+        'id="btnCustomReset"',
     ):
         assert marker in html
 
-    # All 6 themes present in curated order
+    # All 6 curated themes present in order
     found_choices = re.findall(r'data-theme-choice="([^"]+)"', html)
     assert found_choices == [theme_id for theme_id, _, _ in EXPECTED_THEMES]
+
+    # Quick base chips (4) & accent quick-dots (8) present in exact order
+    found_bases = re.findall(r'data-custom-base="([^"]+)"', html)
+    assert [b.lower() for b in found_bases] == EXPECTED_CUSTOM_BASES
+    found_accents = re.findall(r'data-custom-accent="([^"]+)"', html)
+    assert [a.lower() for a in found_accents] == EXPECTED_CUSTOM_ACCENTS
 
     # Zero ocean-blue leftovers in HTML & JS
     assert FORBIDDEN_OCEAN_BLUE_RE.search(html) is None
@@ -80,10 +161,26 @@ def test_app_js_theme_api_and_canvas_palettes_contract() -> None:
 
     for marker in (
         'const THEME_STORAGE_KEY = "bkplan_theme";',
+        'const CUSTOM_THEME_STORAGE_KEY = "bkplan_custom_theme_v1";',
         'const DEFAULT_THEME_ID = "pure-black";',
+        'const CUSTOM_THEME_ID = "custom";',
+        "CUSTOM_CSS_VARS",
+        "clearCustomThemeStyles",
+        "deriveCustomTheme",
+        "setCustomTheme",
+        "resetCustomTheme",
+        "seedCustomFromPreset",
+        "syncCustomStudioUi",
+        "setThemePopoverTab",
         "window.BKPlanTheme",
+        "getCustom:",
+        "setCustom:",
+        "resetCustom:",
+        "seedCustomFrom:",
+        "customVarNames:",
         '"bkplan:themechange"',
         "CANVAS_THEME_PALETTES",
+        "buildCustomCanvasPalette",
         "resolveCanvasPalette",
         "openThemePopover",
         "closeThemePopover",
@@ -92,6 +189,9 @@ def test_app_js_theme_api_and_canvas_palettes_contract() -> None:
 
     for theme_id, _, _ in EXPECTED_THEMES:
         assert f'"{theme_id}"' in js
+
+    for css_var in EXPECTED_CUSTOM_CSS_VARS:
+        assert f'"{css_var}"' in js
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -105,29 +205,88 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
     )
     assert syntax_proc.returncode == 0, syntax_proc.stderr
 
-    # 2. Execute the inline <head> anti-FOUC script across all themes + legacy keys + invalid inputs
+    # 2. Execute the inline <head> anti-FOUC script across presets, legacy keys,
+    #    valid custom dark/light/manual-surface themes, and corrupt custom JSON fallbacks.
     html = INDEX_HTML.read_text(encoding="utf-8")
     bootstrap_js = _extract_head_bootstrap_script(html)
 
-    cases = [
-        (None, "pure-black", "dark", "#000000"),
-        ("", "pure-black", "dark", "#000000"),
-        ("unknown-theme", "pure-black", "dark", "#000000"),
-        ("dark", "pure-black", "dark", "#000000"),
-        ("light", "warm-paper", "light", "#f4f1e8"),
-        *[(tid, tid, scheme, color) for tid, scheme, color in EXPECTED_THEMES],
+    preset_cases = [
+        (None, None, "pure-black", "dark", "#000000"),
+        ("", None, "pure-black", "dark", "#000000"),
+        ("unknown-theme", None, "pure-black", "dark", "#000000"),
+        ("dark", None, "pure-black", "dark", "#000000"),
+        ("light", None, "warm-paper", "light", "#f4f1e8"),
+        *[(tid, None, tid, scheme, color) for tid, scheme, color in EXPECTED_THEMES],
+        # Fail-closed corrupt/invalid custom storage cases -> pure-black with 0 inline vars
+        ("custom", None, "pure-black", "dark", "#000000"),
+        ("custom", "{not-valid-json", "pure-black", "dark", "#000000"),
+        ("custom", "[]", "pure-black", "dark", "#000000"),
+        ("custom", json.dumps({"canvas": "red", "accent": "#a78bfa"}), "pure-black", "dark", "#000000"),
+        ("custom", json.dumps({"canvas": "#000000", "accent": "#12345"}), "pure-black", "dark", "#000000"),
+        ("custom", json.dumps({"canvas": "#000000"}), "pure-black", "dark", "#000000"),
+    ]
+
+    custom_cases = [
+        {
+            "name": "valid-dark-auto",
+            "storedCustom": json.dumps({"canvas": "#000000", "surface": "#121214", "autoSurface": True, "accent": "#A78BFA"}),
+            "expScheme": "dark",
+            "expCanvas": "#000000",
+            "expAccent": "#a78bfa",
+            "expCardBg": "#121214",
+            "expInk": "#f5f5f7",
+            "expOnAccent": "#09090b",
+            "expMesh": "none",
+        },
+        {
+            "name": "valid-light-auto",
+            "storedCustom": json.dumps({"canvas": "#F5F2EB", "autoSurface": True, "accent": "#8B4A1E"}),
+            "expScheme": "light",
+            "expCanvas": "#f5f2eb",
+            "expAccent": "#8b4a1e",
+            "expCardBg": "#fcfbf9",
+            "expInk": "#141416",
+            "expOnAccent": "#ffffff",
+            "expMesh": None,
+        },
+        {
+            "name": "valid-dark-manual-surface",
+            "storedCustom": json.dumps({"canvas": "#0d1117", "surface": "#1a2230", "autoSurface": False, "accent": "#3ECF8E"}),
+            "expScheme": "dark",
+            "expCanvas": "#0d1117",
+            "expAccent": "#3ecf8e",
+            "expCardBg": "#1a2230",
+            "expInk": "#f5f5f7",
+            "expOnAccent": "#09090b",
+            "expMesh": None,
+        },
     ]
 
     harness = r"""
 const vm = require("vm");
-const [bootstrapSrc, casesJson] = process.argv.slice(1);
-const cases = JSON.parse(casesJson);
-for (const [stored, expId, expScheme, expColor] of cases) {
+const [bootstrapSrc, presetJson, customJson, allowedVarsJson] = process.argv.slice(1);
+const presetCases = JSON.parse(presetJson);
+const customCases = JSON.parse(customJson);
+const allowedVars = new Set(JSON.parse(allowedVarsJson));
+
+function runBoot(storedTheme, storedCustom) {
   let metaContent = "";
-  const root = { dataset: {}, style: {} };
+  const props = new Map();
+  const root = {
+    dataset: {},
+    style: {
+      colorScheme: "",
+      setProperty: (k, v) => { props.set(k, String(v)); },
+      removeProperty: (k) => { props.delete(k); },
+    },
+  };
   const sandbox = {
     localStorage: {
-      getItem: (k) => (k === "bkplan_theme" ? stored : null),
+      getItem: (k) => {
+        if (k === "bkplan_theme") return storedTheme;
+        if (k === "bkplan_custom_theme_v1") return storedCustom;
+        return null;
+      },
     },
     document: {
       documentElement: root,
@@ -138,16 +297,258 @@ for (const [stored, expId, expScheme, expColor] of cases) {
     },
   };
   vm.runInNewContext(bootstrapSrc, sandbox);
-  if (root.dataset.theme !== expId || root.dataset.scheme !== expScheme || root.style.colorScheme !== expScheme || metaContent !== expColor) {
-    console.error("FAIL", { stored, got: { theme: root.dataset.theme, scheme: root.dataset.scheme, colorScheme: root.style.colorScheme, metaContent }, exp: { expId, expScheme, expColor } });
+  return { root, metaContent, props };
+}
+
+for (const [stored, storedCustom, expId, expScheme, expColor] of presetCases) {
+  const { root, metaContent, props } = runBoot(stored, storedCustom);
+  if (
+    root.dataset.theme !== expId ||
+    root.dataset.scheme !== expScheme ||
+    root.style.colorScheme !== expScheme ||
+    metaContent !== expColor ||
+    props.size !== 0
+  ) {
+    console.error("FAIL PRESET/FALLBACK", {
+      stored,
+      storedCustom,
+      got: { theme: root.dataset.theme, scheme: root.dataset.scheme, colorScheme: root.style.colorScheme, metaContent, props: Object.fromEntries(props) },
+      exp: { expId, expScheme, expColor },
+    });
+    process.exit(1);
+  }
+}
+
+const requiredBootVars = [
+  "--canvas", "--bg-mesh", "--ink", "--ink-secondary", "--ink-muted",
+  "--accent", "--on-accent", "--card-bg", "--glass-pane", "--glass-card", "--surface-float",
+];
+
+for (const c of customCases) {
+  const { root, metaContent, props } = runBoot("custom", c.storedCustom);
+  if (
+    root.dataset.theme !== "custom" ||
+    root.dataset.scheme !== c.expScheme ||
+    root.style.colorScheme !== c.expScheme ||
+    metaContent !== c.expCanvas
+  ) {
+    console.error("FAIL CUSTOM ATTR", c.name, { theme: root.dataset.theme, scheme: root.dataset.scheme, colorScheme: root.style.colorScheme, metaContent });
+    process.exit(1);
+  }
+  for (const k of props.keys()) {
+    if (!allowedVars.has(k)) {
+      console.error("FAIL CUSTOM VAR NOT IN CUSTOM_CSS_VARS", c.name, k);
+      process.exit(1);
+    }
+  }
+  for (const k of requiredBootVars) {
+    if (!props.has(k)) {
+      console.error("FAIL MISSING BOOT VAR", c.name, k);
+      process.exit(1);
+    }
+  }
+  if (
+    props.get("--canvas") !== c.expCanvas ||
+    props.get("--accent") !== c.expAccent ||
+    props.get("--card-bg") !== c.expCardBg ||
+    props.get("--ink") !== c.expInk ||
+    props.get("--on-accent") !== c.expOnAccent ||
+    (c.expMesh !== null && props.get("--bg-mesh") !== c.expMesh)
+  ) {
+    console.error("FAIL CUSTOM TOKEN VALUES", c.name, Object.fromEntries(props), c);
     process.exit(1);
   }
 }
 """
     run_proc = subprocess.run(
-        ["node", "-e", harness, bootstrap_js, json.dumps(cases)],
+        [
+            "node",
+            "-e",
+            harness,
+            bootstrap_js,
+            json.dumps(preset_cases),
+            json.dumps(custom_cases),
+            json.dumps(EXPECTED_CUSTOM_CSS_VARS),
+        ],
         capture_output=True,
         text=True,
+        check=False,
+    )
+    assert run_proc.returncode == 0, run_proc.stderr or run_proc.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_custom_theme_engine_derivation_wcag_and_cleanup_with_node() -> None:
+    js = APP_JS.read_text(encoding="utf-8")
+    engine_src = _extract_theme_engine_block(js)
+
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+const engineSrc = payload.engineSrc;
+const expectedVars = payload.expectedVars;
+
+const store = new Map();
+const props = new Map();
+const events = [];
+let metaContent = "";
+
+const classListOf = (set) => ({
+  add: (c) => set.add(c),
+  remove: (c) => set.delete(c),
+  toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : force ? set.add(c) : set.delete(c)),
+  contains: (c) => set.has(c),
+});
+
+const toggleClasses = new Set();
+const dotCanvas = { style: {} };
+const dotAccent = { style: {} };
+const triggerLabel = { textContent: "" };
+const toggleBtn = {
+  title: "",
+  attrs: {},
+  classList: classListOf(toggleClasses),
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+};
+
+const root = {
+  dataset: { theme: "pure-black", scheme: "dark" },
+  style: {
+    colorScheme: "dark",
+    setProperty: (k, v) => { props.set(k, String(v)); },
+    removeProperty: (k) => { props.delete(k); },
+  },
+};
+
+const sandbox = {
+  localStorage: {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  },
+  CustomEvent: function (type, init) {
+    this.type = type;
+    this.detail = init ? init.detail : null;
+  },
+  window: {
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    dispatchEvent: (ev) => { events.push(ev); },
+  },
+  document: {
+    activeElement: null,
+    documentElement: root,
+    querySelector: (sel) =>
+      sel === 'meta[name="theme-color"]'
+        ? { setAttribute: (_k, v) => { metaContent = v; } }
+        : null,
+    querySelectorAll: () => [],
+    getElementById: (id) => {
+      if (id === "btnThemeToggle") return toggleBtn;
+      if (id === "themeTriggerLabel") return triggerLabel;
+      if (id === "themeTriggerSwatches") {
+        return {
+          querySelector: (sel) => (sel === ".theme-dot-canvas" ? dotCanvas : sel === ".theme-dot-accent" ? dotAccent : null),
+        };
+      }
+      return null;
+    },
+  },
+};
+sandbox.globalThis = sandbox;
+
+vm.runInNewContext(engineSrc, sandbox);
+const api = sandbox.window.BKPlanTheme;
+
+function assert(cond, msg) {
+  if (!cond) {
+    console.error("ASSERT FAILED:", msg);
+    process.exit(1);
+  }
+}
+
+function lum(hex) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const f = (c) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+function contrast(a, b) {
+  const la = lum(a), lb = lum(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+// 1. Exact 42 CUSTOM_CSS_VARS list
+assert(JSON.stringify(api.customVarNames()) === JSON.stringify(expectedVars), "customVarNames mismatch");
+assert(api.get() === "pure-black" && props.size === 0, "initial load must be pure-black with 0 inline vars");
+
+// 2. Apply dark custom theme -> sets all 42 inline vars, updates trigger & storage
+const darkCfg = api.setCustom({ canvas: "#000000", accent: "#a78bfa" }, true);
+assert(api.get() === "custom", "expected custom theme active");
+assert(root.dataset.scheme === "dark", "expected dark scheme");
+assert(metaContent === "#000000", "expected theme-color #000000");
+assert(triggerLabel.textContent === "Tự phối", "expected Tự phối trigger label");
+assert(toggleClasses.has("is-custom"), "expected is-custom class on trigger");
+assert(dotCanvas.style.background === "#000000" && dotAccent.style.background === "#a78bfa", "trigger swatches mismatch");
+assert(store.get("bkplan_theme") === "custom", "bkplan_theme not persisted");
+assert(JSON.parse(store.get("bkplan_custom_theme_v1")).accent === "#a78bfa", "custom config not persisted");
+assert(props.size === expectedVars.length, `expected ${expectedVars.length} inline vars, got ${props.size}`);
+for (const v of expectedVars) assert(props.has(v), `missing inline var ${v}`);
+assert(events[events.length - 1].detail.custom.accent === "#a78bfa", "themechange missing custom payload");
+
+// 3. Apply light custom theme + manual surface override + re-enable autoSurface
+const lightCfg = api.setCustom({ canvas: "#f5f2eb", accent: "#8b4a1e" }, true);
+assert(root.dataset.scheme === "light", "expected light scheme for #f5f2eb");
+assert(props.get("--ink") === "#141416", "expected crisp dark ink on light canvas");
+assert(contrast(props.get("--ink"), "#f5f2eb") >= 7.0, "light ink contrast should be AAA");
+assert(lightCfg.autoSurface === true, "autoSurface should stay true");
+
+const manualCfg = api.setCustom({ surface: "#e8e0d0" }, true);
+assert(manualCfg.autoSurface === false && manualCfg.surface === "#e8e0d0", "manual surface must flip autoSurface=false");
+assert(props.get("--card-bg") === "#e8e0d0", "card-bg must reflect manual surface");
+
+const backToAuto = api.setCustom({ autoSurface: true }, true);
+assert(backToAuto.autoSurface === true && backToAuto.surface !== "#e8e0d0", "re-enabling autoSurface must recompute surface");
+
+// 4. Exhaustive WCAG AA >= 4.5:1 guarantee for --on-accent across tricky accents (including crossover grays)
+const accentSamples = [
+  "#000000", "#ffffff", "#f4f4f5", "#e5a53a", "#3ecf8e", "#e56b7f",
+  "#a78bfa", "#fb923c", "#2dd4bf", "#3b82f6", "#8b4a1e", "#facc15",
+  "#737373", "#757575", "#767676", "#777777", "#787878", "#797979", "#808080",
+];
+for (const acc of accentSamples) {
+  api.setCustom({ canvas: "#000000", accent: acc }, false);
+  const onAcc = props.get("--on-accent");
+  const ratio = contrast(acc, onAcc);
+  assert(ratio >= 4.5, `WCAG AA failed for accent=${acc} onAccent=${onAcc} ratio=${ratio.toFixed(2)}`);
+}
+
+// 5. CRITICAL CLEANUP: switching back to presets removes 100% of inline --* properties!
+for (const preset of ["pure-black", "warm-paper", "obsidian-pine"]) {
+  api.setCustom({ canvas: "#111114", accent: "#fb923c" }, false);
+  assert(props.size === expectedVars.length, "precondition custom vars applied");
+  api.set(preset, true);
+  assert(api.get() === preset, `expected preset ${preset}`);
+  assert(props.size === 0, `LEAKED INLINE VARS after switching to ${preset}: ${Array.from(props.keys()).join(", ")}`);
+  assert(!toggleClasses.has("is-custom"), "is-custom class must be removed on preset");
+  assert(events[events.length - 1].detail.custom === null, "themechange custom payload must be null for preset");
+}
+
+// 6. seedCustomFrom & resetCustom
+const seeded = api.seedCustomFrom("obsidian-pine", true);
+assert(api.get() === "custom" && seeded.canvas === "#070d0a" && seeded.accent === "#3ecf8e", "seedCustomFrom failed");
+const reset = api.resetCustom(true);
+assert(api.get() === "custom" && reset.canvas === "#000000" && reset.surface === "#121214" && reset.accent === "#f4f4f5" && reset.autoSurface === true, "resetCustom failed");
+"""
+
+    run_proc = subprocess.run(
+        ["node", "-e", harness],
+        input=json.dumps({"engineSrc": engine_src, "expectedVars": EXPECTED_CUSTOM_CSS_VARS}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
         check=False,
     )
     assert run_proc.returncode == 0, run_proc.stderr or run_proc.stdout
