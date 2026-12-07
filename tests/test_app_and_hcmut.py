@@ -9172,10 +9172,17 @@ def test_webapp_serves_sfx_js_and_index_sfx_wiring(tmp_path: Path):
             assert resp.status == 200
             html = resp.read().decode("utf-8")
 
-        assert 'src="/static/sfx.js"' in html
-        assert 'src="/static/app.js"' in html
-        assert html.index('src="/static/sfx.js"') < html.index('src="/static/app.js"')
+        m_sfx = re.search(r'src="(/static/sfx\.js(?:\?[^"]*)?)"', html)
+        m_app = re.search(r'src="(/static/app\.js(?:\?[^"]*)?)"', html)
+        assert m_sfx is not None
+        assert m_app is not None
+        assert m_sfx.start() < m_app.start()
         assert 'id="btnSfxToggle"' in html
+
+        # Also verify the exact cache-busted script URL serves HTTP 200
+        with urlopen(f"{base}{m_sfx.group(1)}") as resp_v:
+            assert resp_v.status == 200
+            assert "application/javascript" in resp_v.headers.get("Content-Type", "").lower()
     finally:
         server.shutdown()
         server.server_close()

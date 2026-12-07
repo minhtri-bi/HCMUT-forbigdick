@@ -7,6 +7,7 @@
   const MIN_GAIN = 0.001;
   const STOP_PAD_SEC = 0.01;
   const NOISE_DURATION_SEC = 0.1;
+  const RESUME_MAX_DELAY_MS = 250;
 
   const DEBOUNCE_MS = {
     tap: 90,
@@ -21,7 +22,7 @@
   const lastPlayedAt = Object.create(null);
   const noiseBufferCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 
-  /* ---- Preference & Reduced-Motion State ---- */
+  /* ---- Preference State (Default ON unless user explicitly muted via #btnSfxToggle) ---- */
 
   function readStoredPref() {
     try {
@@ -45,26 +46,17 @@
     }
   }
 
-  function prefersReducedMotion() {
-    try {
-      return Boolean(
-        typeof window !== "undefined" &&
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      );
-    } catch {
-      return false;
-    }
-  }
-
   function isMuted() {
-    const stored = readStoredPref();
-    if (stored === "off") return true;
-    if (stored === "on") return false;
-    return prefersReducedMotion();
+    return readStoredPref() === "off";
   }
 
   /* ---- AudioContext Singleton & Reusable Noise Buffer ---- */
+
+  function nowMillis() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
 
   function getAudioContextCtor() {
     if (typeof window === "undefined") return null;
@@ -85,7 +77,7 @@
     const length = Math.max(1, Math.ceil(sampleRate * NOISE_DURATION_SEC));
     const buffer = ctx.createBuffer(1, length, sampleRate);
     const data = buffer.getChannelData(0);
-    // Deterministic white noise (LCG) for zero random peak jitter across offline checks
+    // Deterministic white noise (LCG) for repeatable offline peak calibration
     let seed = 0x1a2b3c4d;
     for (let i = 0; i < length; i++) {
       seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
@@ -129,35 +121,47 @@
     return Promise.resolve(ctx.state === "running");
   }
 
-  function getReadyContext() {
-    if (isMuted()) return null;
-    const ctx = ensureContext();
-    if (!ctx) return null;
-    if (ctx.state !== "running") {
-      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-        try {
-          const res = ctx.resume();
-          if (res && typeof res.catch === "function") res.catch(() => {});
-        } catch {
-          // Ignore autoplay restriction errors.
-        }
-      }
-      return null;
-    }
-    return ctx;
-  }
-
   function allowPlay(key, minGapMs) {
-    const nowMs =
-      typeof performance !== "undefined" && typeof performance.now === "function"
-        ? performance.now()
-        : Date.now();
+    const t = nowMillis();
     const prev = lastPlayedAt[key];
-    if (typeof prev === "number" && nowMs - prev < minGapMs) {
+    if (typeof prev === "number" && t - prev < minGapMs) {
       return false;
     }
-    lastPlayedAt[key] = nowMs;
+    lastPlayedAt[key] = t;
     return true;
+  }
+
+  function schedulePlay(key, minGapMs, synthFn) {
+    if (isMuted()) return false;
+    const ctx = ensureContext();
+    if (!ctx) return false;
+
+    // Synchronous fast-path when AudioContext is already running
+    if (ctx.state === "running") {
+      if (!allowPlay(key, minGapMs)) return false;
+      const now = ctx.currentTime;
+      synthFn(ctx, ctx.destination, now);
+      return true;
+    }
+
+    // Bounded async resume retry prevents first-click drop on Windows WASAPI/Edge
+    if (ctx.state === "suspended") {
+      const tStart = nowMillis();
+      unlock().then((ready) => {
+        if (
+          ready &&
+          !isMuted() &&
+          audioCtx &&
+          audioCtx.state === "running" &&
+          nowMillis() - tStart < RESUME_MAX_DELAY_MS &&
+          allowPlay(key, minGapMs)
+        ) {
+          const now = audioCtx.currentTime;
+          synthFn(audioCtx, audioCtx.destination, now);
+        }
+      });
+    }
+    return false;
   }
 
   function safeDisconnect() {
@@ -175,10 +179,10 @@
 
   /* ---- Pure Synthesis Helpers (Shared by Live Playback & Offline measurePeaks) ---- */
 
-  // Level 1 (~ -27 dBFS): Crisp 24ms bandpass-filtered noise + warm 180->110Hz sine body
+  // Level 1 (-16..-14 dBFS): Crisp 34ms bandpass noise (2200Hz, Q=2.4) + warm 340->190Hz body
   function synthTap(ctx, dest, now) {
-    const noiseDur = 0.024;
-    const bodyDur = 0.028;
+    const noiseDur = 0.034;
+    const bodyDur = 0.036;
 
     const buffer = getNoiseBuffer(ctx);
     if (buffer) {
@@ -188,11 +192,11 @@
 
       src.buffer = buffer;
       bp.type = "bandpass";
-      bp.frequency.setValueAtTime(2400, now);
-      bp.Q.setValueAtTime(2.5, now);
+      bp.frequency.setValueAtTime(2200, now);
+      bp.Q.setValueAtTime(2.4, now);
 
       nGain.gain.setValueAtTime(MIN_GAIN, now);
-      nGain.gain.linearRampToValueAtTime(0.066, now + 0.002);
+      nGain.gain.linearRampToValueAtTime(0.27, now + 0.002);
       nGain.gain.exponentialRampToValueAtTime(MIN_GAIN, now + noiseDur);
 
       src.connect(bp);
@@ -207,11 +211,11 @@
     const osc = ctx.createOscillator();
     const bGain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(180, now);
-    osc.frequency.exponentialRampToValueAtTime(110, now + noiseDur);
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + noiseDur);
 
     bGain.gain.setValueAtTime(MIN_GAIN, now);
-    bGain.gain.linearRampToValueAtTime(0.04, now + 0.002);
+    bGain.gain.linearRampToValueAtTime(0.165, now + 0.002);
     bGain.gain.exponentialRampToValueAtTime(MIN_GAIN, now + bodyDur);
 
     osc.connect(bGain);
@@ -222,21 +226,21 @@
     osc.stop(now + bodyDur + STOP_PAD_SEC);
   }
 
-  // Level 1 (~ -26 dBFS): Clean sine pitch sweep (520->740Hz ON / 700->480Hz OFF, 95ms)
+  // Level 1 (-16..-14 dBFS): Fuller warm sine/triangle sweep (540->820Hz ON / 760->480Hz OFF, 105ms)
   function synthToggle(ctx, dest, now, isOn) {
-    const dur = 0.095;
-    const startFreq = isOn ? 520 : 700;
-    const endFreq = isOn ? 740 : 480;
+    const dur = 0.105;
+    const startFreq = isOn ? 540 : 760;
+    const endFreq = isOn ? 820 : 480;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-
     osc.type = "sine";
     osc.frequency.setValueAtTime(startFreq, now);
     osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
 
     gain.gain.setValueAtTime(MIN_GAIN, now);
-    gain.gain.linearRampToValueAtTime(0.051, now + 0.007);
+    gain.gain.linearRampToValueAtTime(0.155, now + 0.006);
+    gain.gain.setValueAtTime(0.155, now + 0.016); // Brief 10ms sustain for laptop clarity
     gain.gain.exponentialRampToValueAtTime(MIN_GAIN, now + dur);
 
     osc.connect(gain);
@@ -245,14 +249,39 @@
     osc.onended = () => safeDisconnect(osc, gain);
     osc.start(now);
     osc.stop(now + dur + STOP_PAD_SEC);
+
+    // Subtle lowpassed triangle harmonic layer for tactile warmth
+    const tri = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const tGain = ctx.createGain();
+    tri.type = "triangle";
+    tri.frequency.setValueAtTime(startFreq, now);
+    tri.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(1800, now);
+    lp.Q.setValueAtTime(0.7, now);
+
+    tGain.gain.setValueAtTime(MIN_GAIN, now);
+    tGain.gain.linearRampToValueAtTime(0.03, now + 0.006);
+    tGain.gain.setValueAtTime(0.03, now + 0.016);
+    tGain.gain.exponentialRampToValueAtTime(MIN_GAIN, now + dur);
+
+    tri.connect(lp);
+    lp.connect(tGain);
+    tGain.connect(dest);
+
+    tri.onended = () => safeDisconnect(tri, lp, tGain);
+    tri.start(now);
+    tri.stop(now + dur + STOP_PAD_SEC);
   }
 
-  // Level 1 (~ -27 dBFS): Light percussive sine pitch drop (980->420Hz "in" / 520->320Hz "out", 55ms)
+  // Level 1 (-16..-14 dBFS): Crisp tactile glass pop (1050->440Hz "in" / 560->320Hz "out", 65ms)
   function synthPop(ctx, dest, now, variant) {
-    const dur = 0.055;
+    const dur = 0.065;
     const isOut = variant === "out";
-    const startFreq = isOut ? 520 : 980;
-    const endFreq = isOut ? 320 : 420;
+    const startFreq = isOut ? 560 : 1050;
+    const endFreq = isOut ? 320 : 440;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -262,7 +291,8 @@
     osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
 
     gain.gain.setValueAtTime(MIN_GAIN, now);
-    gain.gain.linearRampToValueAtTime(0.045, now + 0.004);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.004);
+    gain.gain.setValueAtTime(0.172, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(MIN_GAIN, now + dur);
 
     osc.connect(gain);
@@ -273,12 +303,12 @@
     osc.stop(now + dur + STOP_PAD_SEC);
   }
 
-  // Level 2 (~ -20 dBFS): Warm ascending acoustic-glass triad C5 -> E5 -> G5 (+5c shimmer on G5)
+  // Level 2 (-11..-9 dBFS): Rich ascending acoustic-glass triad C5 -> E5 -> G5 (+6c shimmer on G5)
   function synthSuccess(ctx, dest, now) {
     const notes = [
-      { freq: 523.25, offset: 0.0, dur: 0.165, amp: 0.068, shimmer: false },
-      { freq: 659.25, offset: 0.065, dur: 0.185, amp: 0.072, shimmer: false },
-      { freq: 783.99, offset: 0.13, dur: 0.21, amp: 0.064, shimmer: true },
+      { freq: 523.25, offset: 0.0, dur: 0.19, amp: 0.21, shimmer: false },
+      { freq: 659.25, offset: 0.065, dur: 0.21, amp: 0.225, shimmer: false },
+      { freq: 783.99, offset: 0.13, dur: 0.23, amp: 0.205, shimmer: true },
     ];
 
     for (let i = 0; i < notes.length; i++) {
@@ -292,7 +322,7 @@
       osc.frequency.setValueAtTime(n.freq, t0);
 
       gain.gain.setValueAtTime(MIN_GAIN, t0);
-      gain.gain.linearRampToValueAtTime(n.amp, t0 + 0.009);
+      gain.gain.linearRampToValueAtTime(n.amp, t0 + 0.008);
       gain.gain.exponentialRampToValueAtTime(MIN_GAIN, tEnd);
 
       osc.connect(gain);
@@ -307,10 +337,10 @@
         const shimGain = ctx.createGain();
         shimOsc.type = "sine";
         shimOsc.frequency.setValueAtTime(n.freq, t0);
-        shimOsc.detune.setValueAtTime(5, t0);
+        shimOsc.detune.setValueAtTime(6, t0);
 
         shimGain.gain.setValueAtTime(MIN_GAIN, t0);
-        shimGain.gain.linearRampToValueAtTime(0.024, t0 + 0.012);
+        shimGain.gain.linearRampToValueAtTime(0.075, t0 + 0.012);
         shimGain.gain.exponentialRampToValueAtTime(MIN_GAIN, tEnd);
 
         shimOsc.connect(shimGain);
@@ -323,11 +353,11 @@
     }
   }
 
-  // Level 2.5 (~ -18 dBFS): Calm lowpass-filtered (1100Hz) triangle two-pulse descending cadence
+  // Level 2.5 (-10..-8 dBFS): Informative two-pulse lowpass-filtered (1400Hz) triangle cadence
   function synthError(ctx, dest, now) {
     const pulses = [
-      { startFreq: 340, endFreq: 240, offset: 0.0, dur: 0.105, amp: 0.13 },
-      { startFreq: 260, endFreq: 195, offset: 0.115, dur: 0.125, amp: 0.12 },
+      { startFreq: 360, endFreq: 250, offset: 0.0, dur: 0.115, amp: 0.365 },
+      { startFreq: 270, endFreq: 200, offset: 0.125, dur: 0.135, amp: 0.335 },
     ];
 
     for (let i = 0; i < pulses.length; i++) {
@@ -344,7 +374,7 @@
       osc.frequency.exponentialRampToValueAtTime(p.endFreq, tEnd);
 
       lp.type = "lowpass";
-      lp.frequency.setValueAtTime(1100, t0);
+      lp.frequency.setValueAtTime(1400, t0);
       lp.Q.setValueAtTime(0.85, t0);
 
       gain.gain.setValueAtTime(MIN_GAIN, t0);
@@ -364,48 +394,28 @@
   /* ---- Public Playback API ---- */
 
   function playTap() {
-    const ctx = getReadyContext();
-    if (!ctx) return false;
-    if (!allowPlay("tap", DEBOUNCE_MS.tap)) return false;
-    const now = ctx.currentTime;
-    synthTap(ctx, ctx.destination, now);
-    return true;
+    return schedulePlay("tap", DEBOUNCE_MS.tap, synthTap);
   }
 
   function playToggle(isOn) {
-    const ctx = getReadyContext();
-    if (!ctx) return false;
-    if (!allowPlay("toggle", DEBOUNCE_MS.toggle)) return false;
-    const now = ctx.currentTime;
-    synthToggle(ctx, ctx.destination, now, Boolean(isOn));
-    return true;
+    const flag = Boolean(isOn);
+    return schedulePlay("toggle", DEBOUNCE_MS.toggle, (ctx, dest, now) =>
+      synthToggle(ctx, dest, now, flag)
+    );
   }
 
   function playPop(variant = "in") {
-    const ctx = getReadyContext();
-    if (!ctx) return false;
-    if (!allowPlay("pop", DEBOUNCE_MS.pop)) return false;
-    const now = ctx.currentTime;
-    synthPop(ctx, ctx.destination, now, variant);
-    return true;
+    return schedulePlay("pop", DEBOUNCE_MS.pop, (ctx, dest, now) =>
+      synthPop(ctx, dest, now, variant)
+    );
   }
 
   function playSuccess() {
-    const ctx = getReadyContext();
-    if (!ctx) return false;
-    if (!allowPlay("success", DEBOUNCE_MS.success)) return false;
-    const now = ctx.currentTime;
-    synthSuccess(ctx, ctx.destination, now);
-    return true;
+    return schedulePlay("success", DEBOUNCE_MS.success, synthSuccess);
   }
 
   function playError() {
-    const ctx = getReadyContext();
-    if (!ctx) return false;
-    if (!allowPlay("error", DEBOUNCE_MS.error)) return false;
-    const now = ctx.currentTime;
-    synthError(ctx, ctx.destination, now);
-    return true;
+    return schedulePlay("error", DEBOUNCE_MS.error, synthError);
   }
 
   function setMuted(next, options = {}) {
@@ -413,13 +423,7 @@
     const silent = Boolean(options && options.silent);
     writeStoredPref(nextMuted ? "off" : "on");
     if (!nextMuted && !silent) {
-      if (!playToggle(true)) {
-        unlock().then((ready) => {
-          if (ready && !isMuted()) {
-            playToggle(true);
-          }
-        });
-      }
+      playToggle(true);
     }
     return isMuted();
   }
@@ -456,7 +460,7 @@
     return { tap, toggleOn, toggleOff, pop, success, error };
   }
 
-  /* ---- Arm Gesture Unlock at Module Import (ux-sound §7) ---- */
+  /* ---- Arm Gesture Unlock at Module Import ---- */
 
   if (typeof document !== "undefined") {
     document.addEventListener("pointerdown", unlock, { passive: true });

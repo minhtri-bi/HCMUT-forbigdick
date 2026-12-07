@@ -103,7 +103,7 @@
       return;
     }
 
-    const useInstant = instant || !meta.mounted || prefersReducedMotion();
+    const useInstant = instant || !meta.mounted;
     pill.classList.toggle("is-instant", useInstant);
     pill.hidden = false;
     pill.style.width = `${width}px`;
@@ -178,9 +178,19 @@
     numberTickerRegistry.set(el, { rafId, value: prevVal });
   }
 
+  function applyStaggerCascade(containerEl, selector, maxItems = 8) {
+    if (!containerEl || prefersReducedMotion()) return;
+    if (state.skipNextCascade) return;
+    const nodes = containerEl.querySelectorAll(selector);
+    const limit = Math.min(nodes.length, maxItems);
+    for (let i = 0; i < limit; i++) {
+      nodes[i].style.setProperty("--stagger-i", String(i));
+      nodes[i].classList.add("is-stagger-in");
+    }
+  }
+
   function initGlowSpotlight() {
     if (!window.matchMedia?.("(hover: hover) and (pointer: fine)")?.matches) return;
-    if (prefersReducedMotion()) return;
     let activeCard = null;
     let pendingEvent = null;
     let rafId = null;
@@ -190,7 +200,7 @@
       const ev = pendingEvent;
       pendingEvent = null;
       if (!ev) return;
-      const card = ev.target?.closest?.(".glow-surface") || null;
+      const card = ev.target?.closest?.(".glow-surface, .plan-card.is-selected") || null;
       if (activeCard && activeCard !== card) {
         activeCard.classList.remove("is-glow-active");
       }
@@ -1995,6 +2005,7 @@
           </article>`;
       })
       .join("");
+    applyStaggerCascade(listEl, ".plan-card", 8);
   }
 
   function renderCoursePickerRail() {
@@ -2058,6 +2069,7 @@
           </div>`;
       })
       .join("");
+    applyStaggerCascade(listEl, ".pick-card", 8);
   }
 
   function renderSelectedPlanStage() {
@@ -2454,6 +2466,7 @@
     }
     rowsHtml += `</tbody>`;
     $("timetableGrid").innerHTML = rowsHtml;
+    applyStaggerCascade($("timetableGrid"), ".slot-block", 8);
   }
 
   function filterMatchesPatch(currentFilter, patch) {
@@ -3201,6 +3214,7 @@
               </div>`;
           })
           .join("");
+        applyStaggerCascade(conflictList, ".conflict-chip", 8);
       }
     }
 
@@ -5725,10 +5739,14 @@
       (state.railMode === "courses" ? $("inpCandidateSearch") : $("inpClusterSearch"))?.focus();
     } else if (e.key === "ArrowLeft" || e.key === "[" || e.key === "ArrowUp") {
       e.preventDefault();
+      state.skipNextCascade = true;
       stepSelectedPlan(-1);
+      state.skipNextCascade = false;
     } else if (e.key === "ArrowRight" || e.key === "]" || e.key === "ArrowDown") {
       e.preventDefault();
+      state.skipNextCascade = true;
       stepSelectedPlan(1);
+      state.skipNextCascade = false;
     }
   });
 
@@ -5765,11 +5783,11 @@
     }
   });
 
-  // Delegated Pointer-Only Deliberate Primary CTA Tap Sound (never keyboard/hover/typing)
+  // Delegated Pointer-Only Deliberate UI Tap Sound (never keyboard/hover/typing)
   document.addEventListener("click", (e) => {
     if (!isPointerTrigger(e)) return;
     const hit = e.target?.closest?.(
-      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset]"
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
     );
     if (hit && !hit.disabled) {
       sfx()?.playTap();

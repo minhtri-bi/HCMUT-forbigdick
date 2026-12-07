@@ -350,10 +350,75 @@ a,
   text-underline-offset: 3px;
 }
 
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes magicBorderBeam {
+  from {
+    --beam-angle: 0deg;
+  }
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+@keyframes magicBlurFade {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+@keyframes heroCtaShimmer {
+  0%, 62% {
+    opacity: 0;
+    transform: translateX(-160%) skewX(-18deg);
+  }
+  72% {
+    opacity: 0.9;
+  }
+  94% {
+    opacity: 0.9;
+    transform: translateX(280%) skewX(-18deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(280%) skewX(-18deg);
+  }
+}
+
+@keyframes staggerCascadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.is-stagger-in {
+  animation: staggerCascadeIn 240ms var(--ease-out) calc(var(--stagger-i, 0) * 28ms) both;
+}
+
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: 180ms;
   animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+::view-transition-group(bk-topbar) {
+  animation: none;
 }
 
 .muted {
@@ -422,6 +487,7 @@ a.btn {
 
 /* Detached Floating Glass Topbar (glass surface moved to ::before to prevent Chromium Backdrop Root clipping popovers) */
 .topbar {
+  view-transition-name: bk-topbar;
   flex: 0 0 auto;
   position: relative;
   z-index: 40;
@@ -741,6 +807,13 @@ body.is-scanning .topbar {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
     0 2px 8px -2px rgba(11, 78, 162, 0.42);
+}
+
+.workspace-mode-switch.has-slider .workspace-mode-btn.is-active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: #ffffff;
 }
 
 .ro-badge {
@@ -1281,12 +1354,16 @@ html[data-theme="dark"] .theme-toggle-btn .icon-sun {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 48%;
-  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.28) 50%, transparent 100%);
+  width: 52%;
+  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
   transform: translateX(-160%) skewX(-18deg);
   pointer-events: none;
   opacity: 0;
   transition: transform 420ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+
+#btnLandingSubmit::after {
+  animation: heroCtaShimmer 3.6s var(--ease-in-out) infinite;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1295,6 +1372,7 @@ html[data-theme="dark"] .theme-toggle-btn .icon-sun {
   }
 
   .btn-primary:hover:not(:disabled)::after {
+    animation: none;
     opacity: 1;
     transform: translateX(280%) skewX(-18deg);
   }
@@ -3166,30 +3244,34 @@ select:focus {
   text-wrap: pretty;
 }
 
-/* Pointer Spotlight (.glow-surface), Directional Underline Wipe (.link-wipe-through) & Specular Beam */
-@keyframes landingSpecularBeam {
-  0% {
-    transform: translateX(-110%);
-    opacity: 0;
-  }
-  18% {
-    opacity: 0.9;
-  }
-  82% {
-    opacity: 0.9;
-  }
-  100% {
-    transform: translateX(220%);
-    opacity: 0;
-  }
+/* Magic UI BlurFade Hero Entrance + Dual-Layer MagicCard (.glow-surface) + 360deg Perimeter Border Beam */
+.landing:not([hidden]) .landing-eyebrow,
+.landing:not([hidden]) .landing-title {
+  animation: magicBlurFade 360ms var(--ease-out) 0ms both;
 }
 
-.glow-surface {
+.landing:not([hidden]) .landing-lead,
+.landing:not([hidden]) .landing-actions {
+  animation: magicBlurFade 360ms var(--ease-out) 60ms both;
+}
+
+.landing:not([hidden]) .landing-preview-card {
+  animation: magicBlurFade 360ms var(--ease-out) 120ms both;
+}
+
+.landing:not([hidden]) .landing-auth-card {
+  animation: magicBlurFade 360ms var(--ease-out) 180ms both;
+}
+
+.glow-surface,
+.plan-card.is-selected {
   position: relative;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
-.glow-surface::before {
+.glow-surface::before,
+.plan-card.is-selected::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -3198,23 +3280,63 @@ select:focus {
   border-radius: inherit;
   opacity: 0;
   background: radial-gradient(
-    260px circle at var(--glow-x, 50%) var(--glow-y, 50%),
-    rgba(0, 102, 220, 0.08),
-    transparent 70%
+    280px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    rgba(0, 102, 220, 0.14),
+    transparent 68%
   );
   transition: opacity 220ms var(--ease-out);
 }
 
-html[data-theme="dark"] .glow-surface::before {
+html[data-theme="dark"] .glow-surface::before,
+html[data-theme="dark"] .plan-card.is-selected::before {
   background: radial-gradient(
     280px circle at var(--glow-x, 50%) var(--glow-y, 50%),
-    rgba(96, 168, 255, 0.13),
-    transparent 70%
+    rgba(96, 168, 255, 0.2),
+    transparent 68%
+  );
+}
+
+/* Cursor-Following Glowing Border Highlight Ring on MagicCard Surfaces */
+.glow-surface:not(.landing-auth-card):not(.scan-screen-card)::after,
+.plan-card.is-selected::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    220px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    rgba(0, 102, 220, 0.45),
+    transparent 68%
+  );
+  -webkit-mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  mask-composite: exclude;
+  transition: opacity 220ms var(--ease-out);
+}
+
+html[data-theme="dark"] .glow-surface:not(.landing-auth-card):not(.scan-screen-card)::after,
+html[data-theme="dark"] .plan-card.is-selected::after {
+  background: radial-gradient(
+    220px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    rgba(56, 189, 248, 0.65),
+    transparent 68%
   );
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .glow-surface.is-glow-active::before {
+  .glow-surface.is-glow-active::before,
+  .plan-card.is-selected.is-glow-active::before,
+  .glow-surface:not(.landing-auth-card):not(.scan-screen-card).is-glow-active::after,
+  .plan-card.is-selected.is-glow-active::after {
     opacity: 1;
   }
 }
@@ -3282,19 +3404,70 @@ html[data-theme="dark"] .glow-surface::before {
     0 24px 54px -14px rgba(0, 102, 220, 0.16);
 }
 
-.landing-auth-card::after {
+/* True 360deg Magic UI Perimeter Border Beam on Sign-In Card & Scan Screen Card */
+.landing-auth-card::after,
+.scan-screen-card::after {
   content: "";
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 46%;
-  height: 1.5px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, 0.8) 50%, transparent 100%);
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.75px;
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    transparent 245deg,
+    rgba(59, 150, 255, 0.52) 285deg,
+    rgba(56, 189, 248, 0.96) 325deg,
+    rgba(129, 140, 248, 0.72) 348deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  mask-composite: exclude;
   pointer-events: none;
-  z-index: 3;
-  will-change: transform, opacity;
-  animation: landingSpecularBeam 4.8s var(--ease-in-out) infinite;
+  z-index: 4;
+  animation: magicBorderBeam 4.5s linear infinite;
+}
+
+.scan-screen[data-scan-queued="true"] .scan-screen-card::after {
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    transparent 245deg,
+    rgba(245, 158, 11, 0.55) 285deg,
+    rgba(251, 191, 36, 0.96) 325deg,
+    rgba(56, 189, 248, 0.62) 348deg,
+    transparent 360deg
+  );
+}
+
+.scan-screen[data-scan-state="done"] .scan-screen-card::after {
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    transparent 245deg,
+    rgba(16, 185, 129, 0.55) 285deg,
+    rgba(52, 211, 153, 0.96) 325deg,
+    rgba(45, 212, 191, 0.7) 348deg,
+    transparent 360deg
+  );
+}
+
+.scan-screen[data-scan-state="error"] .scan-screen-card::after {
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    transparent 245deg,
+    rgba(244, 63, 94, 0.55) 285deg,
+    rgba(251, 113, 133, 0.96) 325deg,
+    rgba(251, 146, 60, 0.7) 348deg,
+    transparent 360deg
+  );
 }
 
 .auth-card-head {
@@ -4076,9 +4249,9 @@ html[data-theme="dark"] .glow-surface::before {
   flex: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  height: 40px;
-  padding: 0 12px;
-  gap: 10px;
+  height: 42px;
+  padding: 5px 8px;
+  gap: 4px;
   align-items: stretch;
   border-bottom: 1px solid var(--hairline);
   background: transparent;
@@ -4086,14 +4259,18 @@ html[data-theme="dark"] .glow-surface::before {
 
 .rail-mode-tabs .seg-slider-pill {
   position: absolute;
+  top: 5px;
+  bottom: 5px;
   left: 0;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  box-shadow:
+    inset 0 1px 0 var(--specular-rim-soft),
+    0 2px 8px -2px rgba(0, 102, 220, 0.22);
   pointer-events: none;
-  z-index: 2;
-  transition: transform 220ms var(--ease-out), width 220ms var(--ease-out);
+  z-index: 0;
+  transition: transform 240ms var(--ease-out), width 240ms var(--ease-out);
   will-change: transform;
 }
 
@@ -4103,14 +4280,15 @@ html[data-theme="dark"] .glow-surface::before {
 
 .rail-tab {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   height: 100%;
-  padding: 0 4px;
+  padding: 0 6px;
   border: none;
-  border-radius: 0;
+  border-radius: 10px;
   background: transparent;
   color: var(--ink-secondary);
   font-family: inherit;
@@ -4312,8 +4490,13 @@ html[data-theme="dark"] .glow-surface::before {
   gap: 9px;
 }
 
+.rail-scroll > * {
+  flex-shrink: 0;
+}
+
 /* Frosted Plan Cards (60fps: no per-card backdrop-filter; full glow ring selection) */
 .plan-card {
+  flex-shrink: 0;
   background: var(--card-bg);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -4489,6 +4672,7 @@ html[data-theme="dark"] .glow-surface::before {
 
 /* Course Picker Cards */
 .pick-card {
+  flex-shrink: 0;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -4878,24 +5062,28 @@ html[data-theme="dark"] .glow-surface::before {
   position: relative;
   display: inline-flex;
   align-items: stretch;
-  gap: 4px;
-  height: 44px;
-  padding: 0;
-  background: transparent;
-  border-radius: 0;
-  border: none;
+  gap: 3px;
+  height: 36px;
+  padding: 4px;
+  background: var(--glass-well);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
 }
 
 .view-switch .seg-slider-pill {
   position: absolute;
+  top: 4px;
+  bottom: 4px;
   left: 0;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  box-shadow:
+    inset 0 1px 0 var(--specular-rim-soft),
+    0 2px 8px -2px rgba(0, 102, 220, 0.24);
   pointer-events: none;
-  z-index: 2;
-  transition: transform 220ms var(--ease-out), width 220ms var(--ease-out);
+  z-index: 0;
+  transition: transform 240ms var(--ease-out), width 240ms var(--ease-out);
   will-change: transform;
 }
 
@@ -4905,14 +5093,15 @@ html[data-theme="dark"] .glow-surface::before {
 
 .view-switch .view-btn {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 100%;
   min-height: 0;
-  padding: 0 10px;
+  padding: 0 11px;
   border: none;
-  border-radius: 0;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--ink-secondary);
   font-family: inherit;
@@ -11126,9 +11315,12 @@ html[data-theme="dark"] .toast {
   .brand-mark,
   .sfx-toggle-btn svg,
   .theme-toggle-btn svg,
-  .seg-slider-pill,
   .link-wipe-through::after {
     transition: none !important;
+  }
+
+  .seg-slider-pill {
+    transition: transform 200ms var(--ease-out), width 200ms var(--ease-out) !important;
   }
 
   .scan-screen-title.is-name-updating {
@@ -11140,9 +11332,12 @@ html[data-theme="dark"] .toast {
     stroke-dashoffset: 0 !important;
   }
 
+  .scan-orbit-ring-outer {
+    animation: scanOrbitClockwise 2.4s linear infinite !important;
+  }
+
   .drawer-status-dot,
   #planRankLabel.is-updated,
-  .scan-orbit-ring-outer,
   .scan-orbit-ring-inner,
   .scan-emblem-core,
   .scan-done-pulse-ring,
@@ -11152,9 +11347,18 @@ html[data-theme="dark"] .toast {
   .scan-queue-dot::after,
   .landing-eyebrow-dot::after,
   .landing-auth-card::after,
+  .scan-screen-card::after,
+  #btnLandingSubmit::after,
+  .landing-eyebrow,
+  .landing-title,
+  .landing-lead,
+  .landing-actions,
   .landing-preview-card,
-  .bento-card {
+  .landing-auth-card,
+  .bento-card,
+  .is-stagger-in {
     animation: none !important;
+    filter: none !important;
   }
 
   .scan-screen-progress-track::after,
@@ -11162,8 +11366,8 @@ html[data-theme="dark"] .toast {
   .scan-queue-dot::after,
   .landing-eyebrow-dot::after,
   .landing-auth-card::after,
-  .btn-primary::after,
-  .glow-surface::before {
+  .scan-screen-card::after,
+  .btn-primary::after {
     display: none !important;
   }
 
