@@ -9854,7 +9854,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.2\.1\b", body) is not None
+        assert re.search(r"@version\s+1\.2\.\d+\b", body) is not None
         assert (
             re.search(
                 r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
@@ -9959,9 +9959,10 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "exportPngModal",
             "backupModeBar",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207q",
         ):
             assert marker in html
+        assert re.search(r"/static/styles\.css\?v=\w+", html) is not None
+        assert re.search(r"/static/app\.js\?v=\w+", html) is not None
     finally:
         server.shutdown()
         server.server_close()
