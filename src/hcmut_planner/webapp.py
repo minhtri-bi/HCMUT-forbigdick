@@ -107,6 +107,8 @@ class _RequestDto(BaseModel):
 
 
 class ScanStartRequest(_RequestDto):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
     mode: Literal["credentials", "interactive", "session"] = "credentials"
     username: str = ""
     password: str = ""
@@ -114,6 +116,20 @@ class ScanStartRequest(_RequestDto):
     target_dot_hint: str = ""
     only_codes: list[str] = Field(default_factory=list, max_length=20)
     tkb_only: StrictBool = False
+
+    @field_validator("mode", "username", "target_dot_hint", mode="before")
+    @classmethod
+    def _strip_non_password_strings(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("only_codes", mode="before")
+    @classmethod
+    def _strip_only_codes_items(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return [item.strip() if isinstance(item, str) else item for item in value]
+        return value
 
     @model_validator(mode="after")
     def _validate_credentials(self) -> Self:

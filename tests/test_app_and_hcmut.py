@@ -9902,7 +9902,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnCopyTampermonkey",
             "btnDownloadTampermonkey",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207e",
+            "?v=20261207f",
         ):
             assert marker in html
     finally:
@@ -10153,3 +10153,220 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
         local_srv.shutdown()
         local_th.join()
         local_srv.server_close()
+
+
+def test_sso_login_password_preservation_username_normalization_and_diagnostics():
+    # 1. ScanStartRequest preserves leading/trailing spaces in password while trimming other fields
+    req = ScanStartRequest(
+        mode="  credentials  ",  # type: ignore[arg-type]
+        username="  ten.nguyen@HCMUT.EDU.VN  ",
+        password="  Sec ret!  ",
+        target_dot_hint="  HK252  ",
+        only_codes=["  co2017 ", "CO2017", "  mt1003  "],
+    )
+    assert req.mode == "credentials"
+    assert req.username == "ten.nguyen@HCMUT.EDU.VN"
+    assert req.password == "  Sec ret!  "
+    assert req.target_dot_hint == "HK252"
+    assert req.only_codes == ["CO2017", "MT1003"]
+
+    # 2. _normalize_hcmut_username strips @hcmut.edu.vn (any case) and rejects external emails
+    assert (
+        mybk_scanner._normalize_hcmut_username("  ten.nguyen123@HCMUT.EDU.VN  ") == "ten.nguyen123"
+    )
+    assert mybk_scanner._normalize_hcmut_username("ten.nguyen123@hcmut.edu.vn") == "ten.nguyen123"
+    assert mybk_scanner._normalize_hcmut_username("  ten.nguyen123 ") == "ten.nguyen123"
+    with pytest.raises(RuntimeError, match="BKNetID"):
+        mybk_scanner._normalize_hcmut_username("student@gmail.com")
+
+    # Explicit :443 port is allowed on allowlisted HTTPS URLs; non-443 ports stay blocked
+    assert mybk_scanner.is_request_allowed_readonly(
+        "GET", "https://mybk.hcmut.edu.vn:443/dkmh/dangKyMonHocForm.action"
+    )
+    assert mybk_scanner._is_http_client_request_allowed(
+        "POST", "https://sso.hcmut.edu.vn:443/cas/login"
+    )
+    assert not mybk_scanner.is_request_allowed_readonly(
+        "GET", "https://mybk.hcmut.edu.vn:8443/dkmh/dangKyMonHocForm.action"
+    )
+
+    cas_form_html = (
+        '<form id="fm1" action="/cas/login;jsessionid=CAS1?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action" method="post">'
+        '<input type="text" name="username" value=""/>'
+        '<input type="password" name="password" value=""/>'
+        '<input type="checkbox" name="warn" value="true"/>'
+        '<input type="hidden" name="lt" value="LT-123"/>'
+        '<input type="hidden" name="execution" value="e1s1"/>'
+        '<input type="hidden" name="_eventId" value="submit"/>'
+        '<input type="submit" name="submit" value="Login"/>'
+        '<input type="reset" name="reset" value="Clear"/>'
+        "</form>"
+    )
+
+    def _make_mock_client(handler_fn):
+        class _MockOpener:
+            def open(self, req_obj, timeout=15.0):
+                return handler_fn(req_obj)
+
+        return mybk_scanner._ReadOnlyHttpClient(None, opener=_MockOpener())
+
+    # 3. Browser-faithful headers (Chrome UA, Origin, Content-Type without charset) & verbatim password
+    seen_post: dict[str, object] = {}
+
+    def _happy_handler(req_obj):
+        hdrs = HTTPMessage()
+        if req_obj.get_method() == "GET":
+            return addinfourl(
+                io.BytesIO(cas_form_html.encode("utf-8")),
+                hdrs,
+                "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+                code=200,
+            )
+        seen_post["headers"] = {k.lower(): v for k, v in req_obj.header_items()}
+        seen_post["body"] = req_obj.data.decode("utf-8") if req_obj.data else ""
+        return addinfourl(
+            io.BytesIO(b"<html>DKMH OK</html>"),
+            hdrs,
+            mybk_scanner.URL_DKMH,
+            code=200,
+        )
+
+    st, final_url, body = mybk_scanner._cas_login_via_http(
+        _make_mock_client(_happy_handler),
+        username="ten.nguyen@HCMUT.edu.vn",
+        password="  pw 123  ",
+        service_url=mybk_scanner.URL_DKMH,
+    )
+    assert st == 200
+    assert final_url == mybk_scanner.URL_DKMH
+    assert "DKMH OK" in body
+    post_hdrs = seen_post["headers"]
+    assert isinstance(post_hdrs, dict)
+    assert "Chrome/" in post_hdrs["user-agent"]
+    assert "HCMUT-DKMH-Planner" not in post_hdrs["user-agent"]
+    assert post_hdrs["origin"] == "https://sso.hcmut.edu.vn"
+    assert post_hdrs["content-type"] == "application/x-www-form-urlencoded"
+    assert "charset" not in post_hdrs["content-type"].lower()
+    post_body = str(seen_post["body"])
+    assert "username=ten.nguyen&" in post_body
+    assert "password=++pw+123++&" in post_body
+
+    # 4a. HTTP 401 HTTPError parses #msg.errors + appends MSSV hint for numeric username
+    def _err_401_handler(req_obj):
+        hdrs = HTTPMessage()
+        if req_obj.get_method() == "GET":
+            return addinfourl(
+                io.BytesIO(cas_form_html.encode("utf-8")),
+                hdrs,
+                "https://sso.hcmut.edu.vn/cas/login",
+                code=200,
+            )
+        err_html = b'<div id="msg" class="errors">The credentials you provided cannot be determined to be authentic.</div>'
+        raise HTTPError(
+            req_obj.full_url,
+            401,
+            "Unauthorized",
+            hdrs,
+            io.BytesIO(err_html),
+        )
+
+    with pytest.raises(ValueError) as exc_401:
+        mybk_scanner._cas_login_via_http(
+            _make_mock_client(_err_401_handler),
+            username="2312345",
+            password="wrong",
+            service_url=mybk_scanner.URL_DKMH,
+        )
+    msg_401 = str(exc_401.value)
+    assert "HTTP 401" in msg_401
+    assert "cannot be determined to be authentic" in msg_401
+    assert "MSSV" in msg_401
+
+    # 4b. HTTP 403 clearly reports HTTP 403 & Edge hint
+    def _err_403_handler(req_obj):
+        hdrs = HTTPMessage()
+        if req_obj.get_method() == "GET":
+            return addinfourl(
+                io.BytesIO(cas_form_html.encode("utf-8")),
+                hdrs,
+                "https://sso.hcmut.edu.vn/cas/login",
+                code=200,
+            )
+        raise HTTPError(
+            req_obj.full_url,
+            403,
+            "Forbidden",
+            hdrs,
+            io.BytesIO(b"<html>403 Forbidden</html>"),
+        )
+
+    with pytest.raises(ValueError) as exc_403:
+        mybk_scanner._cas_login_via_http(
+            _make_mock_client(_err_403_handler),
+            username="ten.nguyen",
+            password="pw",
+            service_url=mybk_scanner.URL_DKMH,
+        )
+    assert "HTTP 403" in str(exc_403.value)
+    assert "Edge" in str(exc_403.value)
+
+    # 4c. Silent 200 WebFlow reset retries once automatically and succeeds on attempt 2
+    post_attempts = {"n": 0}
+
+    def _webflow_retry_ok_handler(req_obj):
+        hdrs = HTTPMessage()
+        if req_obj.get_method() == "GET":
+            return addinfourl(
+                io.BytesIO(cas_form_html.encode("utf-8")),
+                hdrs,
+                "https://sso.hcmut.edu.vn/cas/login",
+                code=200,
+            )
+        post_attempts["n"] += 1
+        if post_attempts["n"] == 1:
+            return addinfourl(
+                io.BytesIO(cas_form_html.encode("utf-8")),
+                hdrs,
+                "https://sso.hcmut.edu.vn/cas/login",
+                code=200,
+            )
+        return addinfourl(
+            io.BytesIO(b"<html>DKMH RETRY OK</html>"),
+            hdrs,
+            mybk_scanner.URL_DKMH,
+            code=200,
+        )
+
+    st_r, url_r, body_r = mybk_scanner._cas_login_via_http(
+        _make_mock_client(_webflow_retry_ok_handler),
+        username="ten.nguyen",
+        password="pw",
+        service_url=mybk_scanner.URL_DKMH,
+    )
+    assert post_attempts["n"] == 2
+    assert st_r == 200
+    assert url_r == mybk_scanner.URL_DKMH
+    assert "RETRY OK" in body_r
+
+    # 4d. Persistent silent 200 WebFlow reset raises clear diagnostic error after 1 retry
+    persist_attempts = {"n": 0}
+
+    def _webflow_always_blank_handler(req_obj):
+        hdrs = HTTPMessage()
+        if req_obj.get_method() == "POST":
+            persist_attempts["n"] += 1
+        return addinfourl(
+            io.BytesIO(cas_form_html.encode("utf-8")),
+            hdrs,
+            "https://sso.hcmut.edu.vn/cas/login",
+            code=200,
+        )
+
+    with pytest.raises(ValueError, match="HTTP 200 không kèm thông báo lỗi"):
+        mybk_scanner._cas_login_via_http(
+            _make_mock_client(_webflow_always_blank_handler),
+            username="ten.nguyen",
+            password="pw",
+            service_url=mybk_scanner.URL_DKMH,
+        )
+    assert persist_attempts["n"] == 2

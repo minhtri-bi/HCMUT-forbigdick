@@ -213,7 +213,9 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
         return False
     if parts.scheme != "https":
         return False
-    host = parts.netloc.lower()
+    if parts.port not in (None, 443):
+        return False
+    host = (parts.hostname or "").lower()
     m = method.upper()
     clean_path = parts.path.split(";", 1)[0]
 
@@ -1231,7 +1233,9 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
         return False
     if parts.scheme != "https":
         return False
-    host = parts.netloc.lower()
+    if parts.port not in (None, 443):
+        return False
+    host = (parts.hostname or "").lower()
     m = method.upper()
     clean_path = parts.path.split(";", 1)[0]
     if host == SSO_HOST:
@@ -1621,7 +1625,11 @@ class _ReadOnlyHttpClient:
         m = method.upper()
         self._check_allowed(m, url)
         req_headers: dict[str, str] = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HCMUT-DKMH-Planner/1.0",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         }
         payload: bytes | None = body_bytes
@@ -1666,12 +1674,21 @@ class _ReadOnlyHttpClient:
         data: dict[str, str],
         *,
         referer: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
-        """Submit a standard HTML form POST (e.g. CAS login) without MyBK AJAX headers."""
-        extra: dict[str, str] = {}
+        """Submit a standard HTML form POST (e.g. CAS login) with browser-faithful headers."""
+        parts = urlsplit(url)
+        extra: dict[str, str] = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+        if parts.scheme and parts.netloc:
+            extra["Origin"] = f"{parts.scheme}://{parts.netloc}"
         if referer:
             extra["Referer"] = referer
-        return self.request("POST", url, data=data, headers=extra or None, as_ajax=False)
+        if headers:
+            extra.update(headers)
+        return self.request("POST", url, data=data, headers=extra, as_ajax=False)
 
     def request_json(
         self,
@@ -1731,6 +1748,50 @@ class _ReadOnlyHttpClient:
             return _merge_cookiejar_into_storage_state(self.base_state, self.jar)
 
 
+def _normalize_hcmut_username(raw: str) -> str:
+    """Normalize a BKNetID username by stripping whitespace and trailing ``@hcmut.edu.vn``."""
+    u = str(raw or "").strip()
+    u = re.sub(r"@hcmut\.edu\.vn$", "", u, flags=re.IGNORECASE).strip()
+    if "@" in u:
+        raise RuntimeError(
+            "Tài khoản MyBK dùng BKNetID (không nhập email ngoài @hcmut.edu.vn, vd: ten.nguyen123)."
+        )
+    return u
+
+
+def _extract_cas_error_text(html_text: str) -> str:
+    """Extract a concise, secret-free error message from a CAS HTML response."""
+    if not html_text:
+        return ""
+    soup = BeautifulSoup(html_text, "html.parser")
+    err_el = soup.select_one("#msg.errors, .errors, #msg, .alert-danger, .alert-error")
+    if err_el is None:
+        return ""
+    cleaned = " ".join(err_el.get_text(" ", strip=True).split()).strip()
+    return cleaned[:220]
+
+
+def _cas_mssv_hint(norm_user: str) -> str:
+    if re.fullmatch(r"\d{6,9}", norm_user):
+        return " (Lưu ý: MyBK SSO dùng BKNetID như ten.nguyen123, không dùng MSSV)"
+    return ""
+
+
+def _clear_sso_session_cookies(http: _ReadOnlyHttpClient) -> None:
+    """Remove stale ``sso.hcmut.edu.vn`` session cookies before a fresh CAS WebFlow retry."""
+    with http._cookie_lock:
+        to_remove: list[tuple[str, str, str]] = [
+            (ck.domain, ck.path, ck.name)
+            for ck in http.jar
+            if ck.domain.lstrip(".").lower() == SSO_HOST
+        ]
+        for dom, path, name in to_remove:
+            try:
+                http.jar.clear(dom, path, name)
+            except KeyError:
+                pass
+
+
 def _cas_login_via_http(
     http: _ReadOnlyHttpClient,
     *,
@@ -1740,77 +1801,120 @@ def _cas_login_via_http(
 ) -> tuple[int, str, str]:
     """Authenticate against HCMUT CAS SSO over pure HTTP (0 Playwright, RAM-only creds)."""
     form_data: dict[str, str] = {}
+    norm_user = ""
+    pw_buf = password
     try:
-        try:
-            status, final_url, html = http.get(service_url)
-        except HTTPError as exc:
-            if exc.code in {401, 403}:
+        norm_user = _normalize_hcmut_username(username)
+        mssv_note = _cas_mssv_hint(norm_user)
+
+        for attempt in range(2):
+            try:
+                status, final_url, html = http.get(service_url)
+            except HTTPError as exc:
+                if exc.code in {401, 403}:
+                    raise ValueError(f"Cổng SSO HCMUT từ chối truy cập (HTTP {exc.code}).") from exc
+                raise
+            if not _is_sso_login_response(final_url, html, status):
+                return status, final_url, html
+
+            soup = BeautifulSoup(html, "html.parser")
+            form = soup.find("form", id="fm1")
+            if form is None:
+                for cand in soup.find_all("form"):
+                    if cand.find("input", attrs={"name": "password"}):
+                        form = cand
+                        break
+            if form is None:
+                form = soup.find("form")
+            if form is None:
                 raise ValueError(
-                    "Đăng nhập SSO không thành công (máy chủ từ chối truy cập)."
-                ) from exc
-            raise
-        if not _is_sso_login_response(final_url, html, status):
-            return status, final_url, html
+                    "Đăng nhập SSO không thành công: không tìm thấy biểu mẫu đăng nhập CAS."
+                )
 
-        soup = BeautifulSoup(html, "html.parser")
-        form = soup.find("form", id="fm1")
-        if form is None:
-            for cand in soup.find_all("form"):
-                if cand.find("input", attrs={"name": "password"}):
-                    form = cand
-                    break
-        if form is None:
-            form = soup.find("form")
-        if form is None:
-            raise ValueError(
-                "Đăng nhập SSO không thành công: không tìm thấy biểu mẫu đăng nhập CAS."
-            )
-
-        for inp in form.find_all("input"):
-            name = str(inp.get("name") or "").strip()
-            if not name:
-                continue
-            itype = str(inp.get("type") or "text").strip().lower()
-            if itype in {"reset", "button", "image", "file"}:
-                continue
-            if itype in {"checkbox", "radio"} and not inp.has_attr("checked"):
-                continue
-            form_data[name] = str(inp.get("value") or "")
-
-        form_data["username"] = username.strip()
-        form_data["password"] = password
-        form_data.setdefault("_eventId", "submit")
-        action_url = urljoin(final_url, str(form.get("action") or final_url))
-
-        # Immediately scrub credential locals before issuing POST.
-        username = ""
-        password = ""
-        try:
-            post_status, post_final_url, post_html = http.post_form(
-                action_url, form_data, referer=final_url
-            )
-        except HTTPError as exc:
-            if exc.code in {401, 403}:
-                raise ValueError(
-                    "Đăng nhập SSO không thành công (sai tài khoản/mật khẩu hoặc yêu cầu xác thực bổ sung)."
-                ) from exc
-            raise
-        finally:
-            form_data["username"] = ""
-            form_data["password"] = ""
             form_data.clear()
+            for inp in form.find_all("input"):
+                name = str(inp.get("name") or "").strip()
+                if not name:
+                    continue
+                itype = str(inp.get("type") or "text").strip().lower()
+                if itype in {"reset", "button", "image", "file"}:
+                    continue
+                if itype in {"checkbox", "radio"} and not inp.has_attr("checked"):
+                    continue
+                form_data[name] = str(inp.get("value") or "")
 
-        if _is_sso_login_response(post_final_url, post_html, post_status):
-            err_soup = BeautifulSoup(post_html, "html.parser")
-            err_el = err_soup.select_one(".errors, #msg, .alert-danger")
-            err_txt = err_el.get_text(" ", strip=True) if err_el is not None else ""
+            form_data["username"] = norm_user
+            form_data["password"] = pw_buf
+            form_data.setdefault("_eventId", "submit")
+            action_url = urljoin(final_url, str(form.get("action") or final_url))
+
+            try:
+                post_status, post_final_url, post_html = http.post_form(
+                    action_url, form_data, referer=final_url
+                )
+            except HTTPError as exc:
+                try:
+                    raw_err = exc.read()
+                    err_body = (
+                        raw_err.decode("utf-8", errors="replace")
+                        if isinstance(raw_err, (bytes, bytearray))
+                        else str(raw_err or "")
+                    )
+                except (OSError, AttributeError, ValueError):
+                    err_body = ""
+                err_txt = _extract_cas_error_text(err_body)
+                if exc.code == 403:
+                    suffix = (
+                        f": {err_txt}"
+                        if err_txt
+                        else " — thử lại sau hoặc dùng Đăng nhập bằng Edge trên máy cá nhân"
+                    )
+                    raise ValueError(f"Cổng SSO HCMUT từ chối yêu cầu (HTTP 403){suffix}.") from exc
+                if exc.code == 401:
+                    if err_txt:
+                        raise ValueError(
+                            f"Đăng nhập SSO không thành công (HTTP 401): {err_txt}{mssv_note}"
+                        ) from exc
+                    raise ValueError(
+                        "Đăng nhập SSO không thành công (HTTP 401) — kiểm tra lại BKNetID/mật khẩu "
+                        f"và tắt bộ gõ Tiếng Việt (Unikey){mssv_note}."
+                    ) from exc
+                if 400 <= exc.code < 600:
+                    suffix = f": {err_txt}" if err_txt else ""
+                    raise ValueError(f"Cổng SSO HCMUT trả về lỗi HTTP {exc.code}{suffix}.") from exc
+                raise
+            finally:
+                form_data["username"] = ""
+                form_data["password"] = ""
+                form_data.clear()
+
+            if not _is_sso_login_response(post_final_url, post_html, post_status):
+                return post_status, post_final_url, post_html
+
+            err_txt = _extract_cas_error_text(post_html)
+            if err_txt:
+                raise ValueError(f"Đăng nhập SSO không thành công: {err_txt}{mssv_note}")
+
+            # Silent HTTP 200 Spring WebFlow reset without error message: refresh session & retry once.
+            if attempt == 0:
+                _clear_sso_session_cookies(http)
+                continue
+
             raise ValueError(
-                f"Đăng nhập SSO không thành công{(': ' + err_txt) if err_txt else ' (sai tài khoản/mật khẩu hoặc yêu cầu xác thực bổ sung)'}."
+                "Cổng SSO HCMUT đặt lại phiên đăng nhập (HTTP 200 không kèm thông báo lỗi) — "
+                "hãy thử lại hoặc kiểm tra lại BKNetID/mật khẩu (tắt bộ gõ Tiếng Việt nếu cần)."
             )
-        return post_status, post_final_url, post_html
+
+        raise ValueError(
+            "Cổng SSO HCMUT đặt lại phiên đăng nhập (HTTP 200 không kèm thông báo lỗi) — "
+            "hãy thử lại hoặc kiểm tra lại BKNetID/mật khẩu (tắt bộ gõ Tiếng Việt nếu cần)."
+        )
     finally:
         username = ""
         password = ""
+        pw_buf = ""
+        form_data["username"] = ""
+        form_data["password"] = ""
         form_data.clear()
 
 

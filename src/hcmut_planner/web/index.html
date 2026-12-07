@@ -8,7 +8,7 @@
   <meta name="csrf-token" content="__CSRF_TOKEN__">
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207e">
+  <link rel="stylesheet" href="/static/styles.css?v=20261207f">
 </head>
 <body>
   <div class="app-shell">
@@ -248,6 +248,9 @@
             <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanRetry">
               Thử quét lại
             </button>
+            <button type="button" class="btn btn-secondary btn-glass-accent is-accent scan-screen-cta" id="btnScanRetryEdge" hidden>
+              Đăng nhập bằng Edge
+            </button>
             <button type="button" class="btn btn-secondary scan-screen-btn-back" id="btnScanBack">
               Quay lại
             </button>
@@ -438,13 +441,26 @@
             <div id="landingCredFields">
               <div class="field-group">
                 <label for="inpLandingUser">Tài khoản MyBK <span class="label-hint">(không @hcmut.edu.vn)</span></label>
-                <input type="text" id="inpLandingUser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="vd: ten.nguyen123">
+                <input type="text" id="inpLandingUser" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="vd: ten.nguyen123">
+                <p class="login-inline-hint" id="landingUserHint" hidden aria-live="polite"></p>
               </div>
               <div class="field-group">
                 <label for="inpLandingPass">Mật khẩu SSO</label>
-                <div class="pass-wrap">
+                <div class="pass-wrap pass-field-wrap">
                   <input type="password" id="inpLandingPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM">
-                  <button type="button" class="pass-toggle" id="btnLandingTogglePass" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
+                  <button type="button" class="pass-toggle pass-toggle-btn" id="btnToggleLandingPass" aria-label="Hiện mật khẩu" aria-pressed="false">
+                    <svg class="icon-eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
+                      <circle cx="12" cy="12" r="3"></circle>
+                    </svg>
+                    <svg class="icon-eye-closed" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
+                      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
+                      <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
+                      <line x1="2" x2="22" y1="2" y2="22"></line>
+                    </svg>
+                    <span class="pass-toggle-label">Hiện</span>
+                  </button>
                 </div>
               </div>
               <label class="ui-switch-inline toggle-item landing-headless-toggle">
@@ -1653,13 +1669,26 @@
           <div id="credFields">
             <div class="field-group">
               <label for="inpMybkUser">Tài khoản MyBK (không gồm @hcmut.edu.vn)</label>
-              <input type="text" id="inpMybkUser" autocomplete="username" placeholder="vd: ten.nguyen123">
+              <input type="text" id="inpMybkUser" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="vd: ten.nguyen123">
+              <p class="login-inline-hint" id="loginUserHint" hidden aria-live="polite"></p>
             </div>
             <div class="field-group">
               <label for="inpMybkPass">Mật khẩu SSO</label>
-              <div class="pass-wrap">
+              <div class="pass-wrap pass-field-wrap">
                 <input type="password" id="inpMybkPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM">
-                <button type="button" class="pass-toggle" id="btnTogglePass" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
+                <button type="button" class="pass-toggle pass-toggle-btn" id="btnToggleMybkPass" aria-label="Hiện mật khẩu" aria-pressed="false">
+                  <svg class="icon-eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
+                  <svg class="icon-eye-closed" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
+                    <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
+                    <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
+                    <line x1="2" x2="22" y1="2" y2="22"></line>
+                  </svg>
+                  <span class="pass-toggle-label">Hiện</span>
+                </button>
               </div>
             </div>
             <label class="ui-switch-inline toggle-item">
@@ -1788,7 +1817,7 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207e"></script>
-  <script src="/static/app.js?v=20261207e"></script>
+  <script src="/static/sfx.js?v=20261207f"></script>
+  <script src="/static/app.js?v=20261207f"></script>
 </body>
 </html>

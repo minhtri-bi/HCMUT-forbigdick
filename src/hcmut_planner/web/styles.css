@@ -3537,8 +3537,9 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-.landing-form .pass-wrap input {
-  padding-right: 54px;
+.landing-form .pass-wrap input,
+.landing-form .pass-field-wrap input {
+  padding-right: 78px;
 }
 
 .landing-headless-toggle {
@@ -7580,19 +7581,30 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   color: var(--ink-secondary);
 }
 
-.pass-wrap {
+.pass-wrap,
+.pass-field-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  width: 100%;
+  min-width: 0;
 }
 
-.pass-wrap input {
-  padding-right: 54px;
+.pass-wrap input,
+.pass-field-wrap input {
+  width: 100%;
+  padding-right: 78px;
 }
 
-.pass-toggle {
+.pass-toggle,
+.pass-toggle-btn {
   position: absolute;
   right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
   background: var(--glass-well);
   border: 1px solid var(--hairline);
   border-radius: 7px;
@@ -7602,6 +7614,63 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   font-weight: 600;
   color: var(--ink-secondary);
   cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.pass-toggle-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pass-toggle-btn:hover {
+    background: var(--card-bg-hover);
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+}
+
+.pass-toggle-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.pass-toggle-btn .icon-eye-closed {
+  display: none;
+}
+
+.pass-toggle-btn[aria-pressed="true"] .icon-eye-open {
+  display: none;
+}
+
+.pass-toggle-btn[aria-pressed="true"] .icon-eye-closed {
+  display: inline-block;
+}
+
+.login-inline-hint {
+  margin: 5px 0 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--glass-recessed);
+  border: 1px solid var(--hairline);
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.login-inline-hint.is-warn {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.login-inline-hint.is-info {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
 }
 
 .saved-session-box {

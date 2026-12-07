@@ -5911,6 +5911,10 @@
       const needsRelogin = isSessionExpired || !state.hasMybkSession || state.publicDemo;
       $("btnScanRetry").textContent = needsRelogin ? "Đăng nhập lại MyBK" : "Thử quét lại";
     }
+    if ($("btnScanRetryEdge")) {
+      const canUseEdge = Boolean(state.allowInteractiveBrowser) && !state.publicDemo;
+      $("btnScanRetryEdge").hidden = mode !== "error" || !canUseEdge;
+    }
 
     updateHeaderStudentGreeting();
   }
@@ -6053,6 +6057,11 @@
     }
     if (modalEl === $("loginModal")) {
       $("inpMybkPass").value = "";
+      resetPassVisibility("btnToggleMybkPass", "inpMybkPass");
+      if ($("loginUserHint")) {
+        $("loginUserHint").hidden = true;
+        $("loginUserHint").textContent = "";
+      }
       state.forceAccountSwitch = false;
       state.loginContext = "default";
       state.quickRefreshCodes = [];
@@ -6303,7 +6312,7 @@
   document.addEventListener("click", (e) => {
     if (!isPointerTrigger(e)) return;
     const hit = e.target?.closest?.(
-      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
     );
     if (hit && !hit.disabled) {
       sfx()?.playTap();
@@ -7194,17 +7203,84 @@
     if (e.target === $("loginModal")) closeModal($("loginModal"), true);
   });
 
+  function normalizeHcmutUsernameClient(raw) {
+    return String(raw || "")
+      .trim()
+      .replace(/@hcmut\.edu\.vn$/i, "");
+  }
+
+  function resetPassVisibility(btnId, inputId) {
+    const inp = $(inputId);
+    const btn = $(btnId);
+    if (inp) inp.type = "password";
+    if (btn) {
+      btn.setAttribute("aria-pressed", "false");
+      btn.setAttribute("aria-label", "Hiện mật khẩu");
+      const lbl = btn.querySelector(".pass-toggle-label");
+      if (lbl) lbl.textContent = "Hiện";
+      else btn.textContent = "Hiện";
+    }
+  }
+
   function wirePassToggle(btnId, inputId) {
-    $(btnId)?.addEventListener("click", () => {
+    const btn = $(btnId);
+    btn?.addEventListener("click", () => {
       const inp = $(inputId);
       if (!inp) return;
-      const isPass = inp.type === "password";
-      inp.type = isPass ? "text" : "password";
-      $(btnId).textContent = isPass ? "Ẩn" : "Hiện";
+      const showPlain = inp.type === "password";
+      inp.type = showPlain ? "text" : "password";
+      btn.setAttribute("aria-pressed", String(showPlain));
+      btn.setAttribute("aria-label", showPlain ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+      const lbl = btn.querySelector(".pass-toggle-label");
+      if (lbl) lbl.textContent = showPlain ? "Ẩn" : "Hiện";
+      else btn.textContent = showPlain ? "Ẩn" : "Hiện";
+      sfx()?.playToggle(showPlain);
     });
   }
-  wirePassToggle("btnTogglePass", "inpMybkPass");
-  wirePassToggle("btnLandingTogglePass", "inpLandingPass");
+  wirePassToggle("btnToggleMybkPass", "inpMybkPass");
+  wirePassToggle("btnToggleLandingPass", "inpLandingPass");
+
+  function updateUsernameInlineHint(inputEl, hintEl) {
+    if (!inputEl || !hintEl) return;
+    const raw = String(inputEl.value || "").trim();
+    hintEl.classList.remove("is-warn", "is-info");
+    if (!raw) {
+      hintEl.hidden = true;
+      hintEl.textContent = "";
+      return;
+    }
+    if (/^\d{6,9}$/.test(raw)) {
+      hintEl.hidden = false;
+      hintEl.classList.add("is-warn");
+      hintEl.textContent = "Lưu ý: MyBK SSO dùng BKNetID (vd: ten.nguyen123), không dùng MSSV.";
+      return;
+    }
+    if (/@hcmut\.edu\.vn$/i.test(raw)) {
+      hintEl.hidden = false;
+      hintEl.classList.add("is-info");
+      hintEl.textContent = "Sẽ tự bỏ đuôi @hcmut.edu.vn khi đăng nhập.";
+      return;
+    }
+    if (raw.includes("@")) {
+      hintEl.hidden = false;
+      hintEl.classList.add("is-warn");
+      hintEl.textContent = "Không dùng email ngoài — hãy nhập BKNetID của trường.";
+      return;
+    }
+    hintEl.hidden = true;
+    hintEl.textContent = "";
+  }
+
+  function wireUsernameInlineHint(inputId, hintId) {
+    const inp = $(inputId);
+    const hint = $(hintId);
+    if (!inp || !hint) return;
+    const sync = () => updateUsernameInlineHint(inp, hint);
+    inp.addEventListener("input", sync);
+    inp.addEventListener("blur", sync);
+  }
+  wireUsernameInlineHint("inpLandingUser", "landingUserHint");
+  wireUsernameInlineHint("inpMybkUser", "loginUserHint");
 
   document.querySelectorAll("#loginModal .mode-btn").forEach((b) => {
     b.addEventListener("click", () => {
@@ -7251,7 +7327,7 @@
     const normalizedOnlyCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
     const payload = {
       mode: resolvedMode,
-      username: (username || "").trim(),
+      username: normalizeHcmutUsernameClient(username),
       password: password || "",
       headless: state.allowInteractiveBrowser ? Boolean(headless) : true,
       target_dot_hint: (targetDotHint || "").trim(),
@@ -7293,7 +7369,13 @@
     });
     try {
       const startRes = await apiPost("/api/scan/start", payload);
-      if (passInputEl) passInputEl.value = "";
+      if (passInputEl) {
+        passInputEl.value = "";
+        resetPassVisibility(
+          passInputEl.id === "inpLandingPass" ? "btnToggleLandingPass" : "btnToggleMybkPass",
+          passInputEl.id
+        );
+      }
       if (startRes && startRes.stage === "queued" && Number(startRes.queue_position) > 0) {
         renderScanScreen("running", {
           status: "running",
@@ -7311,7 +7393,13 @@
       }
       startScanPolling();
     } catch (err) {
-      if (passInputEl) passInputEl.value = "";
+      if (passInputEl) {
+        passInputEl.value = "";
+        resetPassVisibility(
+          passInputEl.id === "inpLandingPass" ? "btnToggleLandingPass" : "btnToggleMybkPass",
+          passInputEl.id
+        );
+      }
       state.activeScanOnlyCodes = [];
       state.activeScanTkbOnly = false;
       const isQueueFull = err?.status === 503 || err?.code === "QUEUE_FULL";
@@ -7396,6 +7484,22 @@
 
   $("btnScanEnterNow")?.addEventListener("click", () => {
     enterWorkspaceFromScanScreen(Boolean(state.lastScanMeta?.tkbOnly));
+  });
+
+  $("btnScanRetryEdge")?.addEventListener("click", async () => {
+    if (!state.allowInteractiveBrowser || state.publicDemo) return;
+    const meta = state.lastScanMeta || {};
+    await submitMybkScan({
+      mode: "interactive",
+      username: "",
+      password: "",
+      headless: false,
+      targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
+      onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
+      tkbOnly: Boolean(meta.tkbOnly),
+      submitBtnEl: $("btnScanRetryEdge"),
+      closeLoginModal: false,
+    });
   });
 
   $("btnScanRetry")?.addEventListener("click", async () => {
