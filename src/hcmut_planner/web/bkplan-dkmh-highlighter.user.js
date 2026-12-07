@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.1
+// @version      1.2.2
 // @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tô sáng đúng Đợt ĐKMH, dẫn tới nút Đăng ký/Hiệu chỉnh, tô sáng môn Đ1 cần hủy, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
 // @match        https://*.up.railway.app/*
@@ -17,7 +17,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.1";
+  const SCRIPT_VERSION = "1.2.2";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -34,7 +34,9 @@
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
   const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
   const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
-  const SCREEN2_CTA_TEXT_RE = /đăng\s*ký\s*\/\s*hiệu\s*chỉnh/i;
+  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
+  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
+  const SCREEN2_NAV_COOLDOWN_MS = 4000;
   const SEARCH_INPUT_SELECTOR =
     'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
 
@@ -71,6 +73,9 @@
   let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let lastScreen2NavClickAt = 0;
+  let screen2MissingHintShown = false;
   let scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
 
   // Screen 3 sequential guided search state machine (non-spam, hard-stops at manual "Chọn")
@@ -136,18 +141,51 @@
 
   function isElementVisible(node) {
     if (!node || node.nodeType !== 1) return false;
-    if (node.hidden) return false;
+    let cur = node;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) return false;
+      try {
+        const cs = window.getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") {
+          return false;
+        }
+      } catch {
+        // Ignore style read errors.
+      }
+      cur = cur.parentElement;
+    }
     try {
-      const cs = window.getComputedStyle(node);
-      if (cs.display === "none" || cs.visibility === "hidden") return false;
+      if (typeof node.getClientRects === "function" && node.getClientRects().length === 0) {
+        return false;
+      }
+      if (typeof node.getBoundingClientRect === "function") {
+        const rect = node.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0)) return false;
+      }
     } catch {
-      // Ignore style read errors.
+      // Ignore layout measurement errors in synthetic environments.
     }
     return true;
   }
 
+  function isElementInViewport(node) {
+    if (!node || typeof node.getBoundingClientRect !== "function") return false;
+    try {
+      const rect = node.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (vh <= 0) return true;
+      return rect.top >= 0 && rect.bottom <= vh;
+    } catch {
+      return false;
+    }
+  }
+
   function safeReadOnlyInteract(el, purpose) {
-    if (purpose !== "search_submit" && purpose !== "expand_course_row") {
+    if (
+      purpose !== "search_submit" &&
+      purpose !== "expand_course_row" &&
+      purpose !== "open_screen3_nav"
+    ) {
       return false;
     }
     if (!el || el.nodeType !== 1 || el.disabled || !isElementVisible(el)) {
@@ -171,9 +209,13 @@
       const panelTitleTxt = String(panelTitleEl ? panelTitleEl.textContent : "").trim();
       const isRegisteredCoursePanel =
         COURSE_CODE_FIND_RE.test(panelTitleTxt.toUpperCase()) ||
-        /đã\s*đăng\s*ký/i.test(panelTitleTxt);
+        /danh\s*sách\s*đã\s*đăng\s*ký/i.test(panelTitleTxt) ||
+        (purpose !== "open_screen3_nav" && /đã\s*đăng\s*ký/i.test(panelTitleTxt));
       const isSearchPanel = Boolean(searchCtx && enclosingPanel.contains(searchCtx.input));
-      if (isRegisteredCoursePanel || !isSearchPanel) {
+      if (isRegisteredCoursePanel) {
+        return false;
+      }
+      if (purpose !== "open_screen3_nav" && !isSearchPanel) {
         return false;
       }
     }
@@ -191,20 +233,42 @@
     ].join(" ");
     const writeKeywordsRe =
       /\b(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)\b/i;
-    const writeFnRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon)/i;
-    if (writeKeywordsRe.test(metaBlob) || writeFnRe.test(metaBlob)) {
+    const navMutationKeywordsRe = /\b(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)\b/i;
+    const writeFnRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
+    if (writeFnRe.test(metaBlob)) {
       return false;
     }
 
-    if (purpose === "search_submit") {
-      if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
+    if (purpose === "open_screen3_nav") {
+      if (el.closest('tr[onclick*="getThongTinNhomLopMonHoc"]')) {
         return false;
       }
-    } else if (purpose === "expand_course_row") {
-      if (el.tagName !== "TR") return false;
-      const rowOnclick = String(el.getAttribute("onclick") || "");
-      if (!/getThongTinNhomLopMonHoc\s*\(/i.test(rowOnclick)) {
+      const rawLabel = String(
+        el.tagName === "INPUT" ? el.value || "" : el.textContent || ""
+      ).trim();
+      const onclickTxt = String(el.getAttribute("onclick") || "");
+      if (navMutationKeywordsRe.test(metaBlob)) {
         return false;
+      }
+      const hasReadOnlyNavOnclick = SCREEN2_CTA_ONCLICK_RE.test(onclickTxt);
+      const hasExactNavLabel = SCREEN2_CTA_EXACT_RE.test(rawLabel);
+      if (!hasReadOnlyNavOnclick && !hasExactNavLabel) {
+        return false;
+      }
+    } else {
+      if (writeKeywordsRe.test(metaBlob)) {
+        return false;
+      }
+      if (purpose === "search_submit") {
+        if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
+          return false;
+        }
+      } else if (purpose === "expand_course_row") {
+        if (el.tagName !== "TR") return false;
+        const rowOnclick = String(el.getAttribute("onclick") || "");
+        if (!/getThongTinNhomLopMonHoc\s*\(/i.test(rowOnclick)) {
+          return false;
+        }
       }
     }
 
@@ -570,6 +634,9 @@
     scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    lastScreen2NavClickAt = 0;
+    screen2MissingHintShown = false;
     scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     resetStepMachine("");
     if (textareaEl) {
@@ -1065,27 +1132,84 @@
     });
   }
 
-  /* ---- Screen 2: Highlight & Auto-Scroll to ĐĂNG KÝ/ HIỆU CHỈNH (NEVER clicks!) ---- */
+  /* ---- Screen 2: Highlight, Auto-Scroll & Read-Only Nav Click to ĐĂNG KÝ/ HIỆU CHỈNH ---- */
 
   function findScreen2CtaButton() {
     const candidates = document.querySelectorAll(
-      'button, a, input[type="button"], input[type="submit"]'
+      'button, a, input[type="button"], input[type="submit"], span.btn, div.btn, [onclick*="getDanhSachMonHocDangKy"]'
     );
+    const unsafeActionRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
+    const unsafeWordRe = /\b(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)\b/i;
+
+    let labelFallback = null;
     for (let i = 0; i < candidates.length; i++) {
       const node = candidates[i];
+      if (!node || node.disabled) continue;
       if (hudEl && hudEl.contains(node)) continue;
       if (node.closest("#" + SEARCH_GUIDE_ID)) continue;
+      if (node.closest("table.gridTable") || node.closest(".gridTable")) continue;
+      if (node.closest("td:last-child")) continue;
       if (!isElementVisible(node)) continue;
-      const labelTxt = String(node.tagName === "INPUT" ? node.value || "" : node.textContent || "").trim();
+
+      const enclosingPanel = node.closest("div.panel, .panel");
+      if (enclosingPanel) {
+        const panelTitleEl = enclosingPanel.querySelector(".panel-title, .panel-heading");
+        const panelTitleTxt = String(panelTitleEl ? panelTitleEl.textContent : "").trim();
+        if (
+          COURSE_CODE_FIND_RE.test(panelTitleTxt.toUpperCase()) ||
+          /danh\s*sách\s*đã\s*đăng\s*ký/i.test(panelTitleTxt)
+        ) {
+          continue;
+        }
+      }
+
+      const labelTxt = String(
+        node.tagName === "INPUT" ? node.value || "" : node.textContent || ""
+      )
+        .replace(/\s+/g, " ")
+        .trim();
       const onclickTxt = String(node.getAttribute("onclick") || "");
-      if (
-        SCREEN2_CTA_TEXT_RE.test(labelTxt) ||
-        /getDanhSachMonHocDangKy|gotoDangKy/i.test(onclickTxt)
-      ) {
+      const hrefTxt = String(node.getAttribute("href") || "");
+      const checkBlob = [labelTxt, onclickTxt, hrefTxt].join(" ");
+      if (unsafeActionRe.test(checkBlob) || unsafeWordRe.test(checkBlob)) {
+        continue;
+      }
+
+      if (SCREEN2_CTA_ONCLICK_RE.test(onclickTxt)) {
         return node;
       }
+      if (!labelFallback && SCREEN2_CTA_EXACT_RE.test(labelTxt)) {
+        labelFallback = node;
+      }
     }
-    return null;
+    return labelFallback;
+  }
+
+  function scrollScreen2CtaIntoView(ctaBtn) {
+    if (!ctaBtn || !ctaBtn.isConnected || !isElementVisible(ctaBtn)) return;
+    try {
+      ctaBtn.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "center",
+      });
+    } catch {
+      // Ignore scroll errors.
+    }
+  }
+
+  function isScreen2D1TableVisible(regMap) {
+    if (findScreen3SearchControls()) return false;
+    if (findScreen2CtaButton()) return true;
+    if (regMap && regMap.size > 0) return true;
+    const panels = document.querySelectorAll(".panel-title, .panel-heading, h3, h4");
+    for (let i = 0; i < panels.length; i++) {
+      const p = panels[i];
+      if (hudEl && hudEl.contains(p)) continue;
+      if (!isElementVisible(p)) continue;
+      const t = String(p.textContent || "");
+      if (/bảng\s*đăng\s*ký\s*môn\s*học|kết\s*quả\s*đợt\s*1/i.test(t)) return true;
+    }
+    return false;
   }
 
   function highlightScreen2Cta(hasTargets, regMap, autoScrollOn) {
@@ -1097,10 +1221,24 @@
     }
 
     // Only highlight Screen 2 when NOT already on Screen 3 (no search box present)
-    if (findScreen3SearchControls()) return;
+    if (findScreen3SearchControls()) {
+      screen2MissingHintShown = false;
+      return;
+    }
 
     const ctaBtn = findScreen2CtaButton();
-    if (!ctaBtn || !hasTargets) return;
+    if (!ctaBtn) {
+      if (hasTargets && isScreen2D1TableVisible(regMap) && !screen2MissingHintShown) {
+        screen2MissingHintShown = true;
+        setStatus(
+          "Đang ở trang kết quả Đ1 · Chưa thấy nút ĐĂNG KÝ/ HIỆU CHỈNH (có thể chưa tới giờ mở đợt)",
+          "info"
+        );
+      }
+      return;
+    }
+    screen2MissingHintShown = false;
+    if (!hasTargets) return;
 
     const actionable = getActionableTargets();
     let newRem = 0;
@@ -1119,27 +1257,57 @@
 
     if (totalRem > 0) {
       ctaBtn.classList.add("bkplan-tm-cta-target");
+      const canAutoNav = Boolean(
+        autoScrollOn &&
+          state.prefs.autoStepSearch !== false &&
+          clickedScreen2Ctas &&
+          !clickedScreen2Ctas.has(ctaBtn) &&
+          Date.now() - lastScreen2NavClickAt >= SCREEN2_NAV_COOLDOWN_MS
+      );
+
       const parts = [];
       if (newRem > 0) parts.push(`${newRem} mới`);
       if (swapRem > 0) parts.push(`${swapRem} đổi Đ1`);
       if (dropRem > 0) parts.push(`${dropRem} hủy Đ1`);
       callout.classList.add("bkplan-tm-badge-emerald-solid");
-      callout.textContent = `★ BẤM VÀO ĐÂY (còn ${totalRem} bước: ${parts.join(" · ")})`;
+      callout.textContent = canAutoNav
+        ? "👉 Đang mở ĐKMH (Chỉ đọc)"
+        : `★ BẤM VÀO ĐÂY (còn ${totalRem} bước: ${parts.join(" · ")})`;
 
       if (ctaBtn.parentElement) {
         ctaBtn.parentElement.insertBefore(callout, ctaBtn.nextSibling);
       }
 
-      if (autoScrollOn && scrolledScreen2Ctas && !scrolledScreen2Ctas.has(ctaBtn)) {
-        scrolledScreen2Ctas.add(ctaBtn);
-        try {
-          ctaBtn.scrollIntoView({
-            behavior: prefersReducedMotion() ? "auto" : "smooth",
-            block: "center",
-          });
-        } catch {
-          // Ignore scroll errors.
+      if (autoScrollOn) {
+        const firstScroll = Boolean(scrolledScreen2Ctas && !scrolledScreen2Ctas.has(ctaBtn));
+        if (firstScroll) {
+          scrolledScreen2Ctas.add(ctaBtn);
+          scrollScreen2CtaIntoView(ctaBtn);
+          // Reliable follow-up checks in case MyBK AJAX layout shifts push CTA below fold
+          setTimeout(() => {
+            if (!findScreen3SearchControls() && ctaBtn.isConnected && !isElementInViewport(ctaBtn)) {
+              scrollScreen2CtaIntoView(ctaBtn);
+            }
+          }, 250);
+          setTimeout(() => {
+            if (!findScreen3SearchControls() && ctaBtn.isConnected && !isElementInViewport(ctaBtn)) {
+              scrollScreen2CtaIntoView(ctaBtn);
+            }
+          }, 650);
+        } else if (!isElementInViewport(ctaBtn)) {
+          scrollScreen2CtaIntoView(ctaBtn);
         }
+      }
+
+      if (canAutoNav) {
+        clickedScreen2Ctas.add(ctaBtn);
+        lastScreen2NavClickAt = Date.now();
+        setTimeout(() => {
+          if (findScreen3SearchControls() || !ctaBtn.isConnected) return;
+          if (safeReadOnlyInteract(ctaBtn, "open_screen3_nav")) {
+            scheduleHighlights();
+          }
+        }, 350);
       }
     } else {
       callout.classList.add("bkplan-tm-badge-teal");
@@ -1926,10 +2094,11 @@
 
       liveRegisteredMap = collectRegisteredGroups();
 
-      // Screen 1: Đợt Đăng ký highlight & auto-scroll
-      highlightDotRegistrationScreen(dimOn, autoScrollOn);
+      // Screen 1: Đợt Đăng ký highlight (suppress auto-scroll once Screen 2 D1 table/CTA is visible)
+      const allowDotAutoScroll = autoScrollOn && !isScreen2D1TableVisible(liveRegisteredMap);
+      highlightDotRegistrationScreen(dimOn, allowDotAutoScroll);
 
-      // Screen 2: Kết quả Đợt 1 CTA highlight & auto-scroll
+      // Screen 2: Kết quả Đợt 1 CTA highlight, auto-scroll & read-only nav open
       highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn);
 
       // Screen 3: Course rows, paired gridTable, registered D1/D2 panels + guided sequential search
@@ -2200,6 +2369,7 @@
       tr.bkplan-tm-sec-swap-old > td:first-child,
       tr.bkplan-tm-d1-swap > td:first-child {
         box-shadow: inset 4px 0 0 #d97706 !important;
+        padding-left: 10px !important;
       }
 
       tr.bkplan-tm-d1-keep > td {
@@ -2207,6 +2377,7 @@
       }
       tr.bkplan-tm-d1-keep > td:first-child {
         box-shadow: inset 4px 0 0 #0d9488 !important;
+        padding-left: 10px !important;
       }
 
       .panel.bkplan-tm-d1-drop {
@@ -2221,6 +2392,13 @@
       }
       tr.bkplan-tm-d1-drop > td:first-child {
         box-shadow: inset 4px 0 0 #e11d48 !important;
+        padding-left: 10px !important;
+      }
+      tr.bkplan-tm-d1-keep > td .bkplan-tm-badge,
+      tr.bkplan-tm-d1-swap > td .bkplan-tm-badge,
+      tr.bkplan-tm-d1-drop > td .bkplan-tm-badge {
+        display: table;
+        margin: 4px 0 0 0;
       }
 
       .bkplan-tm-badge {
@@ -2749,6 +2927,9 @@
       scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      lastScreen2NavClickAt = 0;
+      screen2MissingHintShown = false;
       scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       resetStepMachine("");
       saveState();
@@ -2941,12 +3122,12 @@
 
     injectStyles();
     mountHud();
-    startObserver();
-    startMybkLiveSyncListeners();
-    applyHighlights();
     if (initialStatus) {
       setStatus(initialStatus, "ok");
     }
+    startObserver();
+    startMybkLiveSyncListeners();
+    applyHighlights();
   }
 
   /* ---- Entrypoint ---- */

@@ -9854,7 +9854,8 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.2\.1\b", body) is not None
+        assert re.search(r"@version\s+1\.2\.2\b", body) is not None
+        assert 'SCRIPT_VERSION = "1.2.2"' in body
         assert (
             re.search(
                 r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
@@ -9930,6 +9931,21 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             assert write_kw in safe_fn_low, (
                 f"Missing write-action keyword guard {write_kw!r} in safeReadOnlyInteract"
             )
+        for screen2_tok in (
+            "open_screen3_nav",
+            "getDanhSachMonHocDangKy",
+            "getClientRects",
+            "clickedScreen2Ctas",
+            "isScreen2D1TableVisible",
+        ):
+            assert screen2_tok in body, f"Missing Screen 2 safeguard {screen2_tok!r} in userscript"
+        assert "open_screen3_nav" in safe_fn_body
+        assert "SCREEN2_CTA_ONCLICK_RE" in safe_fn_body
+
+        with urlopen(f"{base}/static/app.js") as resp:
+            assert resp.status == 200
+            app_js = resp.read().decode("utf-8")
+        assert 'TM_EXPECTED_VERSION = "1.2.2"' in app_js
 
         with urlopen(f"{base}/") as resp:
             assert resp.status == 200
@@ -9959,7 +9975,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "exportPngModal",
             "backupModeBar",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207q",
+            "?v=20261207r",
         ):
             assert marker in html
     finally:
