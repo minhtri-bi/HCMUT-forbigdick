@@ -2,37 +2,139 @@
 
 (() => {
   const THEME_STORAGE_KEY = "bkplan_theme";
+  const DEFAULT_THEME_ID = "pure-black";
+  const THEMES = [
+    {
+      id: "pure-black",
+      label: "Đen thuần",
+      desc: "OLED đen sâu, tương phản sắc nét",
+      scheme: "dark",
+      themeColor: "#000000",
+      swatches: ["#000000", "#161618", "#F4F4F5"],
+    },
+    {
+      id: "graphite-amber",
+      label: "Than chì Hổ phách",
+      desc: "Nền than ấm, nhấn vàng hổ phách",
+      scheme: "dark",
+      themeColor: "#121110",
+      swatches: ["#121110", "#211E1B", "#E5A53A"],
+    },
+    {
+      id: "obsidian-pine",
+      label: "Rừng đêm",
+      desc: "Đen rêu sâu lắng, ngọc lục bảo dịu",
+      scheme: "dark",
+      themeColor: "#070d0a",
+      swatches: ["#070D0A", "#13201A", "#3ECF8E"],
+    },
+    {
+      id: "noir-burgundy",
+      label: "Đỏ vang trầm",
+      desc: "Đen espresso, điểm nhấn đỏ rượu vang",
+      scheme: "dark",
+      themeColor: "#0f090b",
+      swatches: ["#0F090B", "#211519", "#E56B7F"],
+    },
+    {
+      id: "warm-paper",
+      label: "Giấy ấm",
+      desc: "Sáng màu giấy ngà, êm mắt cả ngày",
+      scheme: "light",
+      themeColor: "#f4f1e8",
+      swatches: ["#F4F1E8", "#FCFBF7", "#8B4A1E"],
+    },
+    {
+      id: "swiss-ash",
+      label: "Trắng tối giản",
+      desc: "Xám bạc Thụy Sĩ, rõ nét như ấn phẩm",
+      scheme: "light",
+      themeColor: "#f3f3f4",
+      swatches: ["#F3F3F4", "#FFFFFF", "#141416"],
+    },
+  ];
+  const THEME_MAP = Object.fromEntries(THEMES.map((t) => [t.id, t]));
+
+  function normalizeThemeId(raw) {
+    if (raw === "dark") return "pure-black";
+    if (raw === "light") return "warm-paper";
+    return raw && Object.prototype.hasOwnProperty.call(THEME_MAP, raw) ? raw : DEFAULT_THEME_ID;
+  }
 
   function getStoredTheme() {
     try {
-      return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+      return normalizeThemeId(localStorage.getItem(THEME_STORAGE_KEY));
     } catch {
-      return "light";
+      return DEFAULT_THEME_ID;
     }
   }
 
-  function applyTheme(theme, persist = false) {
-    const nextTheme = theme === "dark" ? "dark" : "light";
-    document.documentElement.dataset.theme = nextTheme;
+  function getActiveThemeId() {
+    return normalizeThemeId(document.documentElement.dataset.theme);
+  }
+
+  function applyTheme(themeId, persist = false) {
+    const id = normalizeThemeId(themeId);
+    const meta = THEME_MAP[id];
+    const root = document.documentElement;
+    root.dataset.theme = id;
+    root.dataset.scheme = meta.scheme;
+    root.style.colorScheme = meta.scheme;
+
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.setAttribute("content", nextTheme === "dark" ? "#0b111e" : "#dce4f0");
+      themeMeta.setAttribute("content", meta.themeColor);
     }
+
     const toggleBtn = document.getElementById("btnThemeToggle");
     if (toggleBtn) {
-      toggleBtn.setAttribute("aria-pressed", String(nextTheme === "dark"));
-      toggleBtn.title =
-        nextTheme === "dark" ? "Chuyển sang Sáng dịu" : "Chuyển sang Tối Liquid Glass";
+      toggleBtn.title = `Giao diện: ${meta.label}`;
+      toggleBtn.setAttribute("aria-label", `Chọn giao diện màu — hiện tại: ${meta.label}`);
     }
+    const triggerLabel = document.getElementById("themeTriggerLabel");
+    if (triggerLabel) {
+      triggerLabel.textContent = meta.label;
+    }
+    const triggerSwatches = document.getElementById("themeTriggerSwatches");
+    if (triggerSwatches) {
+      const dotCanvas = triggerSwatches.querySelector(".theme-dot-canvas");
+      const dotAccent = triggerSwatches.querySelector(".theme-dot-accent");
+      if (dotCanvas) dotCanvas.style.background = meta.swatches[0];
+      if (dotAccent) dotAccent.style.background = meta.swatches[2];
+    }
+
+    document.querySelectorAll("#themeRadioGroup [data-theme-choice]").forEach((opt) => {
+      const on = opt.dataset.themeChoice === id;
+      opt.classList.toggle("is-active", on);
+      opt.setAttribute("aria-checked", String(on));
+      opt.setAttribute("tabindex", on ? "0" : "-1");
+    });
+
     if (persist) {
       try {
-        localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+        localStorage.setItem(THEME_STORAGE_KEY, id);
       } catch {
         // Ignore storage errors.
       }
     }
-    return nextTheme;
+
+    window.dispatchEvent(
+      new CustomEvent("bkplan:themechange", {
+        detail: { theme: id, scheme: meta.scheme, themeColor: meta.themeColor },
+      })
+    );
+    return id;
   }
+
+  window.BKPlanTheme = {
+    get: () => getActiveThemeId(),
+    set: (id, persist = true) => applyTheme(id, persist),
+    list: () => THEMES.map((t) => ({ ...t, swatches: t.swatches.slice() })),
+    meta: (id = getActiveThemeId()) => {
+      const m = THEME_MAP[normalizeThemeId(id)];
+      return { ...m, swatches: m.swatches.slice() };
+    },
+  };
 
   applyTheme(getStoredTheme(), false);
 
@@ -6995,6 +7097,7 @@
   }
 
   function openModal(modalEl, triggerEl, initialFocusEl) {
+    closeThemePopover(false);
     if (state.activeModal && state.activeModal !== modalEl) {
       closeModal(state.activeModal, false);
     }
@@ -7096,8 +7199,62 @@
     runSolve();
   }
 
+  function closeThemePopover(restoreFocus = false) {
+    const pop = $("themePopover");
+    const btn = $("btnThemeToggle");
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    btn?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) btn?.focus();
+  }
+
+  function openThemePopover(focusActive = false) {
+    const pop = $("themePopover");
+    const btn = $("btnThemeToggle");
+    if (!pop || !btn) return;
+    if ($("profilePopover") && !$("profilePopover").hidden) {
+      $("profilePopover").hidden = true;
+      $("btnProfile")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("alertsPopover") && !$("alertsPopover").hidden) {
+      $("alertsPopover").hidden = true;
+      $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("scorePopover") && !$("scorePopover").hidden) {
+      $("scorePopover").hidden = true;
+      $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+      $("exportMenuPopover").hidden = true;
+      $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("rubricPopover") && !$("rubricPopover").hidden) {
+      closeRubricPopover();
+    }
+    if ($("variantPopover") && !$("variantPopover").hidden) {
+      closeVariantPopover();
+    }
+    if ($("slotContextMenu") && !$("slotContextMenu").hidden) {
+      closeSlotContextMenu();
+    }
+    if ($("coursePopover") && !$("coursePopover").hidden) {
+      closeCoursePopover();
+    }
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    if (focusActive) {
+      const activeOpt =
+        pop.querySelector('#themeRadioGroup [role="radio"][aria-checked="true"]') ||
+        pop.querySelector('#themeRadioGroup [role="radio"]');
+      activeOpt?.focus();
+    }
+  }
+
   /* ---- Global Event Bindings ---- */
   document.addEventListener("click", (e) => {
+    if ($("themePopover") && !$("themePopover").hidden && !e.target.closest("#themeAnchor")) {
+      closeThemePopover(false);
+    }
     if (!$("profilePopover").hidden && !e.target.closest("#profileAnchor")) {
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
@@ -7189,6 +7346,9 @@
     }
 
     if (e.key === "Escape") {
+      if ($("themePopover") && !$("themePopover").hidden) {
+        closeThemePopover(true);
+      }
       if (!$("coursePopover").hidden) closeCoursePopover();
       if (!$("profilePopover").hidden) {
         $("profilePopover").hidden = true;
@@ -7223,6 +7383,7 @@
       return;
     }
     const anyPopoverOpen =
+      ($("themePopover") && !$("themePopover").hidden) ||
       ($("profilePopover") && !$("profilePopover").hidden) ||
       ($("alertsPopover") && !$("alertsPopover").hidden) ||
       ($("scorePopover") && !$("scorePopover").hidden) ||
@@ -7281,11 +7442,73 @@
     syncSfxToggleUi();
   });
 
-  // Theme Toggle (Light Calm Glass <-> Soft Dark Liquid Glass)
-  $("btnThemeToggle")?.addEventListener("click", () => {
-    const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    const next = applyTheme(cur === "dark" ? "light" : "dark", true);
-    sfx()?.playToggle(next === "dark");
+  // Multi-Theme Switcher Popover & Accessible Radiogroup
+  $("btnThemeToggle")?.addEventListener("click", (e) => {
+    const pop = $("themePopover");
+    if (!pop) return;
+    if (pop.hidden) {
+      openThemePopover(e.detail === 0);
+    } else {
+      closeThemePopover(false);
+    }
+  });
+  $("btnThemeToggle")?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      openThemePopover(true);
+    }
+  });
+  $("btnCloseTheme")?.addEventListener("click", () => {
+    closeThemePopover(true);
+  });
+  $("themeRadioGroup")?.addEventListener("click", (e) => {
+    const opt = e.target.closest("[data-theme-choice]");
+    if (!opt) return;
+    const next = applyTheme(opt.dataset.themeChoice, true);
+    sfx()?.playToggle(THEME_MAP[next]?.scheme === "dark");
+  });
+  $("themeRadioGroup")?.addEventListener("keydown", (e) => {
+    const group = $("themeRadioGroup");
+    if (!group) return;
+    const opts = Array.from(group.querySelectorAll('[role="radio"][data-theme-choice]'));
+    if (!opts.length) return;
+    const current = e.target.closest('[role="radio"][data-theme-choice]');
+    const idx = Math.max(0, opts.indexOf(current));
+
+    let nextIdx = -1;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      nextIdx = (idx + 1) % opts.length;
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + opts.length) % opts.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = opts.length - 1;
+    }
+
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const target = opts[nextIdx];
+      target.focus();
+      applyTheme(target.dataset.themeChoice, true);
+      return;
+    }
+
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (current) {
+        const next = applyTheme(current.dataset.themeChoice, true);
+        sfx()?.playToggle(THEME_MAP[next]?.scheme === "dark");
+      }
+      closeThemePopover(true);
+      return;
+    }
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeThemePopover(true);
+    }
   });
 
   // Delegated Toggle Switch & Checklist Sound (only on trusted user toggles)
@@ -7301,7 +7524,7 @@
   document.addEventListener("click", (e) => {
     if (!isPointerTrigger(e)) return;
     const hit = e.target?.closest?.(
-      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnThemeToggle, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
     );
     if (hit && !hit.disabled) {
       sfx()?.playTap();
@@ -7311,6 +7534,7 @@
   // Popovers & Modals
   $("btnProfile").addEventListener("click", () => {
     const open = $("profilePopover").hidden;
+    if (open) closeThemePopover(false);
     $("profilePopover").hidden = !open;
     $("btnProfile").setAttribute("aria-expanded", String(open));
   });
@@ -7372,6 +7596,7 @@
   $("btnPlanAlerts").addEventListener("click", () => {
     const open = $("alertsPopover").hidden;
     if (open) {
+      closeThemePopover(false);
       if ($("scorePopover") && !$("scorePopover").hidden) {
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
@@ -7395,6 +7620,7 @@
     if (!pop) return;
     const open = pop.hidden;
     if (open) {
+      closeThemePopover(false);
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
         $("btnPlanAlerts").setAttribute("aria-expanded", "false");
@@ -9460,6 +9686,7 @@
       closeVariantPopover();
       return;
     }
+    closeThemePopover(false);
     if ($("alertsPopover") && !$("alertsPopover").hidden) {
       $("alertsPopover").hidden = true;
       $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
@@ -10765,6 +10992,7 @@
     if (!pop) return;
     const open = pop.hidden;
     if (open) {
+      closeThemePopover(false);
       if ($("scorePopover") && !$("scorePopover").hidden) {
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
@@ -13651,10 +13879,223 @@
     return lo > 0 ? `${s.slice(0, lo)}…` : "…";
   }
 
+  const CANVAS_THEME_PALETTES = {
+    "pure-black": {
+      bgTop: "#000000",
+      bgBot: "#09090b",
+      glow: "rgba(255, 255, 255, 0.05)",
+      panel: "rgba(18, 18, 20, 0.96)",
+      panelBorder: "rgba(255, 255, 255, 0.14)",
+      gridLine: "rgba(255, 255, 255, 0.08)",
+      headBg: "rgba(24, 24, 27, 0.96)",
+      ink: "#f5f5f7",
+      inkSub: "#9f9fa8",
+      accent: "#f4f4f5",
+      logoBg: "#18181b",
+      logoFg: "#f5f5f7",
+      logoArrow: "#3ecf8e",
+      roleBg: {
+        d1_keep: "rgba(244, 244, 245, 0.12)",
+        d1_swap: "rgba(229, 164, 70, 0.18)",
+        retake: "rgba(236, 107, 126, 0.18)",
+        focus: "rgba(62, 207, 142, 0.17)",
+        light: "rgba(179, 147, 206, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(148, 148, 158, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#e4e4e7",
+        d1_swap: "#e5a446",
+        retake: "#ec6b7e",
+        focus: "#3ecf8e",
+        light: "#b393ce",
+        custom: "#a78bfa",
+        busy: "#9f9fa8",
+      },
+    },
+    "graphite-amber": {
+      bgTop: "#121110",
+      bgBot: "#1b1815",
+      glow: "rgba(229, 165, 58, 0.10)",
+      panel: "rgba(33, 30, 27, 0.94)",
+      panelBorder: "rgba(245, 235, 218, 0.16)",
+      gridLine: "rgba(245, 235, 218, 0.08)",
+      headBg: "rgba(40, 36, 32, 0.92)",
+      ink: "#f5f1ea",
+      inkSub: "#b2aa9e",
+      accent: "#e5a53a",
+      logoBg: "#221e1a",
+      logoFg: "#f5f1ea",
+      logoArrow: "#e5a53a",
+      roleBg: {
+        d1_keep: "rgba(240, 232, 220, 0.12)",
+        d1_swap: "rgba(229, 154, 56, 0.18)",
+        retake: "rgba(230, 108, 117, 0.18)",
+        focus: "rgba(70, 199, 140, 0.17)",
+        light: "rgba(176, 146, 204, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(160, 152, 140, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#e8dfd1",
+        d1_swap: "#e59a38",
+        retake: "#e66c75",
+        focus: "#46c78c",
+        light: "#b092cc",
+        custom: "#a78bfa",
+        busy: "#b2aa9e",
+      },
+    },
+    "obsidian-pine": {
+      bgTop: "#070d0a",
+      bgBot: "#0f1a14",
+      glow: "rgba(62, 207, 142, 0.10)",
+      panel: "rgba(19, 32, 26, 0.94)",
+      panelBorder: "rgba(215, 242, 226, 0.16)",
+      gridLine: "rgba(215, 242, 226, 0.08)",
+      headBg: "rgba(24, 40, 32, 0.92)",
+      ink: "#edf5f0",
+      inkSub: "#9eb4a7",
+      accent: "#3ecf8e",
+      logoBg: "#112219",
+      logoFg: "#edf5f0",
+      logoArrow: "#3ecf8e",
+      roleBg: {
+        d1_keep: "rgba(222, 238, 229, 0.12)",
+        d1_swap: "rgba(227, 166, 70, 0.18)",
+        retake: "rgba(235, 110, 130, 0.18)",
+        focus: "rgba(62, 207, 142, 0.17)",
+        light: "rgba(176, 146, 204, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(146, 166, 155, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#dce8e1",
+        d1_swap: "#e3a646",
+        retake: "#eb6e82",
+        focus: "#3ecf8e",
+        light: "#b092cc",
+        custom: "#a78bfa",
+        busy: "#9eb4a7",
+      },
+    },
+    "noir-burgundy": {
+      bgTop: "#0f090b",
+      bgBot: "#1a1014",
+      glow: "rgba(229, 107, 127, 0.10)",
+      panel: "rgba(33, 21, 25, 0.94)",
+      panelBorder: "rgba(247, 224, 230, 0.16)",
+      gridLine: "rgba(247, 224, 230, 0.08)",
+      headBg: "rgba(42, 26, 31, 0.92)",
+      ink: "#f7eef0",
+      inkSub: "#baa4ab",
+      accent: "#e56b7f",
+      logoBg: "#231318",
+      logoFg: "#f7eef0",
+      logoArrow: "#e56b7f",
+      roleBg: {
+        d1_keep: "rgba(244, 228, 232, 0.12)",
+        d1_swap: "rgba(230, 165, 75, 0.18)",
+        retake: "rgba(235, 101, 120, 0.19)",
+        focus: "rgba(70, 200, 142, 0.17)",
+        light: "rgba(180, 148, 210, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(172, 150, 158, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#efe3e6",
+        d1_swap: "#e6a54b",
+        retake: "#eb6578",
+        focus: "#46c88e",
+        light: "#b494d2",
+        custom: "#a78bfa",
+        busy: "#baa4ab",
+      },
+    },
+    "warm-paper": {
+      bgTop: "#f4f1e8",
+      bgBot: "#fbf9f3",
+      glow: "rgba(139, 74, 30, 0.07)",
+      panel: "rgba(252, 251, 247, 0.96)",
+      panelBorder: "rgba(30, 28, 25, 0.12)",
+      gridLine: "rgba(30, 28, 25, 0.08)",
+      headBg: "rgba(241, 236, 224, 0.96)",
+      ink: "#1e1c19",
+      inkSub: "#5d574e",
+      accent: "#8b4a1e",
+      logoBg: "#8b4a1e",
+      logoFg: "#ffffff",
+      logoArrow: "#f6d08a",
+      roleBg: {
+        d1_keep: "rgba(30, 28, 25, 0.08)",
+        d1_swap: "rgba(168, 90, 11, 0.12)",
+        retake: "rgba(180, 40, 69, 0.11)",
+        focus: "rgba(21, 115, 80, 0.11)",
+        light: "rgba(106, 76, 134, 0.10)",
+        custom: "rgba(124, 58, 237, 0.12)",
+        busy: "rgba(100, 94, 86, 0.13)",
+      },
+      roleStroke: {
+        d1_keep: "#2c2824",
+        d1_swap: "#a85a0b",
+        retake: "#b42845",
+        focus: "#157350",
+        light: "#6a4c86",
+        custom: "#7c3aed",
+        busy: "#6c665c",
+      },
+    },
+    "swiss-ash": {
+      bgTop: "#f3f3f4",
+      bgBot: "#fafafa",
+      glow: "rgba(20, 20, 22, 0.04)",
+      panel: "#ffffff",
+      panelBorder: "rgba(20, 20, 22, 0.12)",
+      gridLine: "rgba(20, 20, 22, 0.07)",
+      headBg: "#f4f4f6",
+      ink: "#141416",
+      inkSub: "#56565f",
+      accent: "#141416",
+      logoBg: "#141416",
+      logoFg: "#ffffff",
+      logoArrow: "#3ecf8e",
+      roleBg: {
+        d1_keep: "rgba(20, 20, 22, 0.08)",
+        d1_swap: "rgba(166, 88, 8, 0.11)",
+        retake: "rgba(184, 37, 66, 0.10)",
+        focus: "rgba(15, 115, 80, 0.10)",
+        light: "rgba(104, 72, 136, 0.10)",
+        custom: "rgba(124, 58, 237, 0.11)",
+        busy: "rgba(96, 96, 106, 0.12)",
+      },
+      roleStroke: {
+        d1_keep: "#141416",
+        d1_swap: "#a65808",
+        retake: "#b82542",
+        focus: "#0f7350",
+        light: "#684888",
+        custom: "#7c3aed",
+        busy: "#61616a",
+      },
+    },
+  };
+
+  function resolveCanvasPalette(themeOpt) {
+    if (themeOpt && Object.prototype.hasOwnProperty.call(CANVAS_THEME_PALETTES, themeOpt)) {
+      return CANVAS_THEME_PALETTES[themeOpt];
+    }
+    const activeId = getActiveThemeId();
+    const activeScheme = THEME_MAP[activeId]?.scheme || "dark";
+    if (themeOpt === "light") {
+      return CANVAS_THEME_PALETTES[activeScheme === "light" ? activeId : "warm-paper"];
+    }
+    return CANVAS_THEME_PALETTES[activeScheme === "dark" ? activeId : "pure-black"];
+  }
+
   function renderTimetableToCanvas(canvas, plan, opts = {}) {
     if (!canvas || !plan) return;
     const ratio = opts.ratio || "16:9";
-    const theme = opts.theme === "light" ? "light" : "dark";
+    const themeOpt = opts.theme || "dark";
     const includeCustom = Boolean(opts.includeCustom);
     const includeBusy = Boolean(opts.includeBusy);
     const hideIdentity = opts.hideIdentity !== false;
@@ -13671,66 +14112,7 @@
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const isDark = theme === "dark";
-    const pal = isDark
-      ? {
-          bgTop: "#09101f",
-          bgBot: "#121f3a",
-          panel: "rgba(20, 31, 56, 0.88)",
-          panelBorder: "rgba(148, 179, 226, 0.22)",
-          gridLine: "rgba(148, 179, 226, 0.12)",
-          headBg: "rgba(30, 48, 86, 0.78)",
-          ink: "#f1f5f9",
-          inkSub: "#94a3b8",
-          accent: "#38bdf8",
-          roleBg: {
-            d1_keep: "rgba(14, 116, 214, 0.28)",
-            d1_swap: "rgba(217, 119, 6, 0.28)",
-            retake: "rgba(225, 29, 72, 0.26)",
-            focus: "rgba(16, 185, 129, 0.26)",
-            light: "rgba(16, 185, 129, 0.22)",
-            custom: "rgba(139, 92, 246, 0.28)",
-            busy: "rgba(100, 116, 139, 0.28)",
-          },
-          roleStroke: {
-            d1_keep: "#38bdf8",
-            d1_swap: "#fbbf24",
-            retake: "#fb7185",
-            focus: "#34d399",
-            light: "#34d399",
-            custom: "#a78bfa",
-            busy: "#94a3b8",
-          },
-        }
-      : {
-          bgTop: "#edf4fc",
-          bgBot: "#f9fbff",
-          panel: "rgba(255, 255, 255, 0.94)",
-          panelBorder: "rgba(15, 23, 42, 0.12)",
-          gridLine: "rgba(15, 23, 42, 0.08)",
-          headBg: "rgba(235, 243, 253, 0.95)",
-          ink: "#0f172a",
-          inkSub: "#475569",
-          accent: "#0b4ea2",
-          roleBg: {
-            d1_keep: "rgba(11, 78, 162, 0.12)",
-            d1_swap: "rgba(217, 119, 6, 0.14)",
-            retake: "rgba(225, 29, 72, 0.12)",
-            focus: "rgba(12, 124, 89, 0.13)",
-            light: "rgba(12, 124, 89, 0.10)",
-            custom: "rgba(124, 58, 237, 0.13)",
-            busy: "rgba(100, 116, 139, 0.14)",
-          },
-          roleStroke: {
-            d1_keep: "#0b4ea2",
-            d1_swap: "#d97706",
-            retake: "#e11d48",
-            focus: "#0c7c59",
-            light: "#0c7c59",
-            custom: "#7c3aed",
-            busy: "#64748b",
-          },
-        };
+    const pal = resolveCanvasPalette(themeOpt);
 
     const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -13744,7 +14126,7 @@
 
     // Subtle ambient accent glow
     const glow = ctx.createRadialGradient(dims.w * 0.82, dims.h * 0.12, 20, dims.w * 0.82, dims.h * 0.12, dims.w * 0.55);
-    glow.addColorStop(0, isDark ? "rgba(56, 189, 248, 0.14)" : "rgba(11, 78, 162, 0.08)");
+    glow.addColorStop(0, pal.glow);
     glow.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, dims.w, dims.h);
@@ -13823,19 +14205,22 @@
       subParts.unshift(state.studentName);
     }
 
-    // Mini BK Plan Blueprint logo badge
+    // Mini BK Plan theme-aware logo badge
     const logoSize = isPhone ? 46 : 42;
     canvasRoundRect(ctx, padX, topSafe + 8, logoSize, logoSize, 11);
-    ctx.fillStyle = "#0b4ea2";
+    ctx.fillStyle = pal.logoBg;
     ctx.fill();
-    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = pal.panelBorder;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = pal.logoFg;
     canvasRoundRect(ctx, padX + 8, topSafe + 16, 11, 11, 2.5);
     ctx.fill();
     canvasRoundRect(ctx, padX + 8, topSafe + 30, 11, 13, 2.5);
     ctx.fill();
     canvasRoundRect(ctx, padX + 22, topSafe + 33, 13, 10, 2.5);
     ctx.fill();
-    ctx.strokeStyle = "#34d399";
+    ctx.strokeStyle = pal.logoArrow;
     ctx.lineWidth = 3.2;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -14059,10 +14444,18 @@
     if ($("pngHideIdentity")) $("pngHideIdentity").checked = true;
     if ($("pngIncludeCustom")) $("pngIncludeCustom").checked = false;
     if ($("pngIncludeBusy")) $("pngIncludeBusy").checked = false;
-    state.pngModal.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    state.pngModal.theme = document.documentElement.dataset.scheme === "light" ? "light" : "dark";
     refreshExportPngPreview();
     openModal($("exportPngModal"), triggerEl, $("btnDownloadTimetablePng"));
   }
+
+  window.addEventListener("bkplan:themechange", (e) => {
+    const pngModal = $("exportPngModal");
+    if (pngModal && !pngModal.hidden) {
+      state.pngModal.theme = e.detail?.scheme === "light" ? "light" : "dark";
+      refreshExportPngPreview();
+    }
+  });
 
   // Event bindings for #1, #2, #4, #5, #6
   $("backupModeChips")?.addEventListener("click", (e) => {

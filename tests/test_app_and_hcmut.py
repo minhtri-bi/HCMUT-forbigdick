@@ -9959,7 +9959,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "exportPngModal",
             "backupModeBar",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207q",
+            "?v=20261207r",
         ):
             assert marker in html
     finally:

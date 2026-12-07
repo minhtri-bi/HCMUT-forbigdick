@@ -1,27 +1,51 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="pure-black" data-scheme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#dce4f0">
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="csrf-token" content="__CSRF_TOKEN__">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%2309090B'/%3E%3Crect%20x='0.75'%20y='0.75'%20width='30.5'%20height='30.5'%20rx='7.25'%20stroke='%2327272A'%20stroke-width='1.5'%20fill='none'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%233ECF8E'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207q">
+  <script>
+    (function () {
+      var M = {
+        "pure-black": ["dark", "#000000"],
+        "graphite-amber": ["dark", "#121110"],
+        "obsidian-pine": ["dark", "#070d0a"],
+        "noir-burgundy": ["dark", "#0f090b"],
+        "warm-paper": ["light", "#f4f1e8"],
+        "swiss-ash": ["light", "#f3f3f4"]
+      };
+      var raw = "";
+      try { raw = localStorage.getItem("bkplan_theme") || ""; } catch (e) {}
+      if (raw === "dark") raw = "pure-black";
+      else if (raw === "light") raw = "warm-paper";
+      var id = M[raw] ? raw : "pure-black";
+      var info = M[id];
+      var el = document.documentElement;
+      el.dataset.theme = id;
+      el.dataset.scheme = info[0];
+      el.style.colorScheme = info[0];
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", info[1]);
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261207r">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Context-Adaptive Cobalt Blueprint Glass Topbar -->
+    <!-- Context-Adaptive Multi-Theme Topbar -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="30" height="30" fill="none" aria-hidden="true">
-              <rect x="6" y="6" width="8" height="8" rx="2" fill="#FFFFFF"></rect>
-              <rect x="6" y="16" width="8" height="10" rx="2" fill="#FFFFFF"></rect>
-              <rect x="16" y="18" width="10" height="8" rx="2" fill="#FFFFFF"></rect>
-              <path d="M17.5 14.5L24.5 7.5M18.5 7.5H24.5V13.5" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+              <rect x="6" y="6" width="8" height="8" rx="2" fill="currentColor"></rect>
+              <rect x="6" y="16" width="8" height="10" rx="2" fill="currentColor"></rect>
+              <rect x="16" y="18" width="10" height="8" rx="2" fill="currentColor"></rect>
+              <path d="M17.5 14.5L24.5 7.5M18.5 7.5H24.5V13.5" stroke="var(--brand-arrow, #3ecf8e)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
             </svg>
           </span>
           <span class="brand-name">BK Plan</span>
@@ -64,11 +88,124 @@
           </svg>
         </button>
 
-        <!-- Light Calm / Soft Dark Liquid Glass Toggle -->
-        <button type="button" class="icon-btn theme-toggle-btn" id="btnThemeToggle" aria-label="Chuyển giao diện Sáng / Tối" aria-pressed="false" title="Chuyển Sáng dịu / Tối Liquid Glass">
-          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
-        </button>
+        <!-- Multi-Theme Switcher Pill & Popover -->
+        <div class="popover-anchor theme-anchor" id="themeAnchor">
+          <button
+            type="button"
+            class="theme-switcher-btn"
+            id="btnThemeToggle"
+            aria-label="Chọn giao diện màu"
+            aria-expanded="false"
+            aria-haspopup="dialog"
+            aria-controls="themePopover"
+            title="Đổi tông màu giao diện"
+          >
+            <span class="theme-trigger-swatches" id="themeTriggerSwatches" aria-hidden="true">
+              <span class="theme-dot-canvas" style="background:#000000"></span>
+              <span class="theme-dot-accent" style="background:#F4F4F5"></span>
+            </span>
+            <span class="theme-trigger-label" id="themeTriggerLabel">Đen thuần</span>
+            <svg class="theme-trigger-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+
+          <div
+            class="popover-card theme-popover"
+            id="themePopover"
+            hidden
+            role="dialog"
+            aria-labelledby="themePopTitle"
+          >
+            <div class="pop-head theme-pop-head">
+              <div class="theme-pop-ident">
+                <h3 id="themePopTitle">Giao diện</h3>
+                <span class="muted theme-pop-sub">6 tông màu tuyển chọn</span>
+              </div>
+              <button type="button" class="icon-btn" id="btnCloseTheme" aria-label="Đóng bảng chọn giao diện">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+
+            <div class="theme-radio-group" id="themeRadioGroup" role="radiogroup" aria-label="Chọn tông màu giao diện">
+              <div class="theme-group-label" aria-hidden="true">Tối · Studio</div>
+
+              <button type="button" class="theme-option is-active" role="radio" aria-checked="true" tabindex="0" data-theme-choice="pure-black">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#000000;--sw-surface:#161618;--sw-accent:#F4F4F5;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Đen thuần</span>
+                  <span class="theme-option-desc">OLED đen sâu, tương phản sắc nét</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="graphite-amber">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#121110;--sw-surface:#211E1B;--sw-accent:#E5A53A;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Than chì Hổ phách</span>
+                  <span class="theme-option-desc">Nền than ấm, nhấn vàng hổ phách</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="obsidian-pine">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#070D0A;--sw-surface:#13201A;--sw-accent:#3ECF8E;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Rừng đêm</span>
+                  <span class="theme-option-desc">Đen rêu sâu lắng, ngọc lục bảo dịu</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="noir-burgundy">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#0F090B;--sw-surface:#211519;--sw-accent:#E56B7F;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Đỏ vang trầm</span>
+                  <span class="theme-option-desc">Đen espresso, điểm nhấn đỏ rượu vang</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <div class="theme-group-label" aria-hidden="true">Sáng · Ấn phẩm</div>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="warm-paper">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F4F1E8;--sw-surface:#FCFBF7;--sw-accent:#8B4A1E;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Giấy ấm</span>
+                  <span class="theme-option-desc">Sáng màu giấy ngà, êm mắt cả ngày</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="swiss-ash">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F3F3F4;--sw-surface:#FFFFFF;--sw-accent:#141416;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Trắng tối giản</span>
+                  <span class="theme-option-desc">Xám bạc Thụy Sĩ, rõ nét như ấn phẩm</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+            </div>
+          </div>
+        </div>
 
         <!-- Student Profile Pill (opens popover) -->
         <div class="popover-anchor" id="profileAnchor" hidden>
@@ -148,13 +285,13 @@
                   <linearGradient id="scanOrbitGrad" x1="79.71" y1="57" x2="44" y2="6" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stop-color="currentColor" stop-opacity="0"></stop>
                     <stop offset="55%" stop-color="currentColor" stop-opacity="0.65"></stop>
-                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="1"></stop>
+                    <stop offset="100%" stop-color="var(--accent)" stop-opacity="1"></stop>
                   </linearGradient>
                 </defs>
                 <circle class="scan-orbit-track" cx="44" cy="44" r="38" stroke="currentColor" stroke-width="2" opacity="0.16"></circle>
                 <path d="M 79.71 57 A 38 38 0 1 1 44 6" stroke="url(#scanOrbitGrad)" stroke-width="3.2" stroke-linecap="round"></path>
-                <circle cx="44" cy="6" r="5.5" fill="#38bdf8" opacity="0.28"></circle>
-                <circle cx="44" cy="6" r="3.1" fill="#38bdf8"></circle>
+                <circle cx="44" cy="6" r="5.5" fill="var(--accent)" opacity="0.28"></circle>
+                <circle cx="44" cy="6" r="3.1" fill="var(--accent)"></circle>
               </svg>
             </span>
             <span class="scan-orbit-ring-inner">
@@ -2314,7 +2451,7 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207q"></script>
-  <script src="/static/app.js?v=20261207q"></script>
+  <script src="/static/sfx.js?v=20261207r"></script>
+  <script src="/static/app.js?v=20261207r"></script>
 </body>
 </html>
