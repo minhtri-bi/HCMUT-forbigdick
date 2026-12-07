@@ -9852,7 +9852,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.1\.1\b", body) is not None
+        assert re.search(r"@version\s+1\.2\.0\b", body) is not None
         assert (
             re.search(
                 r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
@@ -9860,7 +9860,6 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             )
             is not None
         )
-        assert "onrender.com" not in body
         for match_pat in (
             "https://mybk.hcmut.edu.vn/dkmh/*",
             "https://*.up.railway.app/*",
@@ -9877,25 +9876,58 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
         assert "bk-plan-dkmh-highlighter" in body
 
         forbidden_tokens = (
-            ".click(",
-            ".submit(",
-            "dispatchEvent(",
-            "fetch(",
-            "XMLHttpRequest",
             "GM_xmlhttpRequest",
             "GM.xmlHttpRequest",
             "GM_openInTab",
             "GM_download",
             "unsafeWindow",
+            ".submit(",
+            "dispatchEvent(",
+            "fetch(",
+            "XMLHttpRequest",
             "sendBeacon",
             "eval(",
             "new Function",
             ".innerHTML",
             "dangKy.action",
             "huyKetQuaDangKy",
+            "onrender.com",
         )
         for tok in forbidden_tokens:
             assert tok not in body, f"Forbidden token {tok!r} found in read-only userscript"
+
+        # Strict single-gate read-only interaction contract for safeReadOnlyInteract
+        assert body.count(".click(") == 1
+        fn_marker = "function safeReadOnlyInteract("
+        assert fn_marker in body
+        fn_start = body.index(fn_marker)
+        brace_start = body.index("{", fn_start)
+        depth = 0
+        fn_end = -1
+        for idx in range(brace_start, len(body)):
+            ch = body[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    fn_end = idx
+                    break
+        assert fn_end > brace_start
+        click_pos = body.index(".click(")
+        assert fn_start < click_pos < fn_end, (
+            "The sole .click( call must reside strictly inside safeReadOnlyInteract()"
+        )
+        safe_fn_body = body[fn_start : fn_end + 1]
+        safe_fn_low = safe_fn_body.lower()
+        for guard_tok in (".gridTable", ".panel", "td:last-child"):
+            assert guard_tok in safe_fn_body, (
+                f"Missing DOM guard {guard_tok!r} in safeReadOnlyInteract"
+            )
+        for write_kw in ("dangky", "huy", "chon", "hieuchinh"):
+            assert write_kw in safe_fn_low, (
+                f"Missing write-action keyword guard {write_kw!r} in safeReadOnlyInteract"
+            )
 
         with urlopen(f"{base}/") as resp:
             assert resp.status == 200
@@ -9910,7 +9942,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnCopyTampermonkey",
             "btnDownloadTampermonkey",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207g",
+            "?v=20261207h",
         ):
             assert marker in html
     finally:
@@ -9980,6 +10012,8 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
         "app": "bk-plan-dkmh-highlighter",
         "version": 1,
         "plan_label": "P" * 240,
+        "dot_code": "  hk262_d2  ",
+        "dot_label": "  HK262_D2 — Đợt 2  ",
         "updated_at": 1733550000123,
         "targets": [
             {
@@ -10149,7 +10183,21 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
         assert clean_p["app"] == "bk-plan-dkmh-highlighter"
         assert clean_p["version"] == 1
         assert len(clean_p["plan_label"]) == 200
+        assert clean_p["dot_code"] == "HK262_D2"
+        assert clean_p["dot_label"] == "HK262_D2 — Đợt 2"
         assert clean_p["updated_at"] == 1733550000123
+
+        capped_dot = webapp._sanitize_dkmh_highlighter_payload(
+            {
+                "app": "bk-plan-dkmh-highlighter",
+                "version": 1,
+                "dot_code": "d" * 60,
+                "dot_label": "L" * 160,
+                "targets": [],
+            }
+        )
+        assert capped_dot["dot_code"] == "D" * 40
+        assert capped_dot["dot_label"] == "L" * 120
         assert len(clean_p["targets"]) == 60
         assert clean_p["targets"][0]["code"] == "CO1000"
         assert clean_p["targets"][0]["action"] == "swap_d1"

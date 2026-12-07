@@ -216,6 +216,8 @@ def _sanitize_dkmh_highlighter_payload(raw: dict[str, Any]) -> dict[str, Any]:
         raise TypeError("Trường payload.targets phải là một danh sách.")
 
     plan_label = str(raw.get("plan_label") or "").strip()[:200]
+    dot_code = str(raw.get("dot_code") or "").strip().upper()[:40]
+    dot_label = str(raw.get("dot_label") or "").strip()[:120]
     raw_updated = raw.get("updated_at")
     if (
         isinstance(raw_updated, (int, float))
@@ -253,6 +255,8 @@ def _sanitize_dkmh_highlighter_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "app": "bk-plan-dkmh-highlighter",
         "version": 1,
         "plan_label": plan_label,
+        "dot_code": dot_code,
+        "dot_label": dot_label,
         "updated_at": updated_at,
         "targets": clean_targets,
     }

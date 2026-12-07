@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.1.1
-// @description  Chỉ đọc 100%: tự nhận cấu hình từ BK Plan, tô sáng môn và đúng nhóm lớp theo phương án BK Plan trên mybk.hcmut.edu.vn/dkmh/*, làm mờ môn/nhóm khác và hiện bảng checklist copy mã môn. Không bao giờ tự bấm đăng ký/hủy hay gửi yêu cầu mạng.
+// @version      1.2.0
+// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tô sáng đúng Đợt ĐKMH, dẫn tới nút Đăng ký/Hiệu chỉnh, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
 // @match        https://*.up.railway.app/*
 // @match        http://127.0.0.1:*/*
@@ -17,11 +17,14 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.1.1";
+  const SCRIPT_VERSION = "1.2.0";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
+  const SEARCH_GUIDE_ID = "bkplan-tm-search-guide";
+  const SCREEN2_CALLOUT_ID = "bkplan-tm-screen2-callout";
   const DEBOUNCE_MS = 120;
+  const ADVANCE_SETTLE_MS = 400;
   const MAX_HASH_PAYLOAD_CHARS = 32768;
   const MAX_TARGETS = 60;
 
@@ -29,12 +32,18 @@
   const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{4})\b/;
   const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
+  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
+  const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
+  const SCREEN2_CTA_TEXT_RE = /đăng\s*ký\s*\/\s*hiệu\s*chỉnh/i;
+  const SEARCH_INPUT_SELECTOR =
+    'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
 
   const ROW_CLASSES = [
     "bkplan-tm-row-new",
     "bkplan-tm-row-swap",
     "bkplan-tm-row-keep",
     "bkplan-tm-row-dim",
+    "bkplan-tm-dot-target",
     "bkplan-tm-sec-target",
     "bkplan-tm-sec-swap-old",
     "bkplan-tm-sec-pair-top",
@@ -46,17 +55,32 @@
   const DEFAULT_PREFS = {
     dimUnrelated: true,
     autoScroll: true,
+    autoStepSearch: true,
     collapsed: false,
   };
 
   let state = createEmptyState();
   let seenCodes = new Set();
+  let liveRegisteredMap = new Map();
   let debounceTimer = null;
   let isApplying = false;
   let statusTimer = null;
-  let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
 
-  // HUD element refs
+  let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+
+  // Screen 3 sequential guided search state machine (non-spam, hard-stops at manual "Chọn")
+  const stepMachine = {
+    code: "",
+    phase: "idle", // "idle" | "searched" | "expanded" | "awaiting_user" | "blocked_full_or_missing" | "done_all"
+    statusText: "",
+    statusTone: "info", // "info" | "ok" | "warn"
+    advanceTimer: null,
+    waitingAdvanceFrom: "",
+  };
+
+  // HUD & Guide element refs
   let hudEl = null;
   let hudSubtitleEl = null;
   let hudBodyEl = null;
@@ -66,8 +90,9 @@
   let listEl = null;
   let dimCheckboxEl = null;
   let scrollCheckboxEl = null;
+  let autoStepCheckboxEl = null;
 
-  /* ---- Safe GM_* Storage Wrappers (Graceful Fallback in Local Browser Contexts) ---- */
+  /* ---- Safe GM_* Storage Wrappers ---- */
 
   function safeGmGetValue(key, fallbackVal) {
     try {
@@ -87,7 +112,7 @@
         return true;
       }
     } catch {
-      // Ignore storage errors outside Tampermonkey/Violentmonkey.
+      // Ignore storage errors outside userscript managers.
     }
     return false;
   }
@@ -104,11 +129,94 @@
     return false;
   }
 
+  /* ---- Single Audited Read-Only Interaction Gatekeeper ---- */
+
+  function isElementVisible(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.hidden) return false;
+    try {
+      const cs = window.getComputedStyle(node);
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+    } catch {
+      // Ignore style read errors.
+    }
+    return true;
+  }
+
+  function safeReadOnlyInteract(el, purpose) {
+    if (purpose !== "search_submit" && purpose !== "expand_course_row") {
+      return false;
+    }
+    if (!el || el.nodeType !== 1 || el.disabled || !isElementVisible(el)) {
+      return false;
+    }
+    if (el.closest("#" + HUD_ID) || el.closest("#" + SEARCH_GUIDE_ID)) {
+      return false;
+    }
+    // Hard-reject any element inside section tables (.gridTable) or action column (td:last-child)
+    if (el.closest("table.gridTable") || el.closest(".gridTable")) {
+      return false;
+    }
+    if (el.closest("td:last-child")) {
+      return false;
+    }
+    // Hard-reject any element inside registered-course .panel (never allow clicks inside registered panels)
+    const searchCtx = findScreen3SearchControls();
+    const enclosingPanel = el.closest("div.panel, .panel");
+    if (enclosingPanel) {
+      const panelTitleEl = enclosingPanel.querySelector(".panel-title, .panel-heading");
+      const panelTitleTxt = String(panelTitleEl ? panelTitleEl.textContent : "").trim();
+      const isRegisteredCoursePanel =
+        COURSE_CODE_FIND_RE.test(panelTitleTxt.toUpperCase()) ||
+        /đã\s*đăng\s*ký/i.test(panelTitleTxt);
+      const isSearchPanel = Boolean(searchCtx && enclosingPanel.contains(searchCtx.input));
+      if (isRegisteredCoursePanel || !isSearchPanel) {
+        return false;
+      }
+    }
+
+    // Hard-reject any element whose text/value/id/name/onclick/href matches write-action keywords
+    const metaBlob = [
+      el.textContent || "",
+      el.value || "",
+      el.id || "",
+      el.getAttribute("name") || "",
+      el.getAttribute("onclick") || "",
+      el.getAttribute("href") || "",
+      el.getAttribute("title") || "",
+      el.getAttribute("aria-label") || "",
+    ].join(" ");
+    const writeKeywordsRe =
+      /\b(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)\b/i;
+    const writeFnRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon)/i;
+    if (writeKeywordsRe.test(metaBlob) || writeFnRe.test(metaBlob)) {
+      return false;
+    }
+
+    if (purpose === "search_submit") {
+      if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
+        return false;
+      }
+    } else if (purpose === "expand_course_row") {
+      if (el.tagName !== "TR") return false;
+      const rowOnclick = String(el.getAttribute("onclick") || "");
+      if (!/getThongTinNhomLopMonHoc\s*\(/i.test(rowOnclick)) {
+        return false;
+      }
+    }
+
+    // Single audited read-only interaction point in the entire userscript
+    el.click();
+    return true;
+  }
+
   /* ---- Utilities ---- */
 
   function createEmptyState() {
     return {
       planLabel: "",
+      dotCode: "",
+      dotLabel: "",
       rawInput: "",
       updatedAt: 0,
       targets: [],
@@ -128,6 +236,14 @@
       .toUpperCase()
       .replace(/[\s/_-]+/g, "_")
       .replace(/^_+|_+$/g, "");
+  }
+
+  function normalizeDotCode(raw) {
+    const clean = String(raw || "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "_");
+    return clean.slice(0, 40);
   }
 
   function normalizeAction(raw, hasFromGroup) {
@@ -156,7 +272,7 @@
     }
   }
 
-  function el(tag, className, text) {
+  function createNode(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined && text !== null) node.textContent = String(text);
@@ -314,10 +430,16 @@
     const label = String(obj.plan_label || obj.planLabel || "Phương án BK Plan")
       .trim()
       .slice(0, 200);
+    const dotCode = normalizeDotCode(obj.dot_code || obj.dotCode || "");
+    const dotLabel = String(obj.dot_label || obj.dotLabel || dotCode || "")
+      .trim()
+      .slice(0, 120);
     return {
       app: APP_ID,
       version: 1,
       plan_label: label,
+      dot_code: dotCode,
+      dot_label: dotLabel,
       updated_at: updatedAt,
       targets,
     };
@@ -328,6 +450,8 @@
       app: APP_ID,
       version: 1,
       plan_label: state.planLabel || "Phương án BK Plan",
+      dot_code: state.dotCode || "",
+      dot_label: state.dotLabel || state.dotCode || "",
       updated_at: state.updatedAt || Date.now(),
       targets: state.targets,
     };
@@ -347,6 +471,10 @@
         parsed.doneCodes && typeof parsed.doneCodes === "object" ? parsed.doneCodes : {};
       const targets = Array.isArray(parsed.targets) ? dedupeTargets(parsed.targets) : [];
       const planLabel = String(parsed.planLabel || parsed.plan_label || "").trim().slice(0, 200);
+      const dotCode = normalizeDotCode(parsed.dotCode || parsed.dot_code || "");
+      const dotLabel = String(parsed.dotLabel || parsed.dot_label || dotCode || "")
+        .trim()
+        .slice(0, 120);
       const rawTs = Number(parsed.updated_at || parsed.updatedAt);
       const updatedAt = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : 0;
 
@@ -357,6 +485,8 @@
             app: APP_ID,
             version: 1,
             plan_label: planLabel || "Phương án BK Plan",
+            dot_code: dotCode,
+            dot_label: dotLabel,
             updated_at: updatedAt || Date.now(),
             targets,
           },
@@ -367,12 +497,15 @@
 
       return {
         planLabel,
+        dotCode,
+        dotLabel,
         rawInput,
         updatedAt,
         targets,
         prefs: {
           dimUnrelated: prefs.dimUnrelated !== false,
           autoScroll: prefs.autoScroll !== false,
+          autoStepSearch: prefs.autoStepSearch !== false,
           collapsed: Boolean(prefs.collapsed),
         },
         doneCodes: Object.assign({}, doneCodes),
@@ -391,6 +524,10 @@
           version: 1,
           planLabel: state.planLabel,
           plan_label: state.planLabel,
+          dotCode: state.dotCode,
+          dot_code: state.dotCode,
+          dotLabel: state.dotLabel,
+          dot_label: state.dotLabel,
           updated_at: state.updatedAt,
           rawInput: state.rawInput,
           targets: state.targets,
@@ -403,14 +540,30 @@
     }
   }
 
+  function resetStepMachine(nextCode) {
+    if (stepMachine.advanceTimer) {
+      clearTimeout(stepMachine.advanceTimer);
+      stepMachine.advanceTimer = null;
+    }
+    stepMachine.code = nextCode || "";
+    stepMachine.phase = "idle";
+    stepMachine.statusText = "";
+    stepMachine.statusTone = "info";
+    stepMachine.waitingAdvanceFrom = "";
+  }
+
   function adoptIncomingPayload(norm, options) {
     const opts = options || {};
     state.planLabel = norm.plan_label;
+    state.dotCode = norm.dot_code || "";
+    state.dotLabel = norm.dot_label || norm.dot_code || "";
     state.updatedAt = norm.updated_at;
     state.targets = norm.targets;
     state.rawInput = JSON.stringify(norm, null, 2);
-    // Reset per-table scroll memory so newly synced plan scrolls cleanly to its target
     scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    resetStepMachine("");
     if (textareaEl) {
       textareaEl.value = state.rawInput;
     }
@@ -452,17 +605,23 @@
   function parseUserInput(rawText) {
     const text = String(rawText || "").trim();
     if (!text) {
-      return { ok: true, planLabel: "", targets: [], format: "empty" };
+      return { ok: true, planLabel: "", dotCode: "", dotLabel: "", targets: [], format: "empty" };
     }
 
-    // 1. Try BK Plan v1 JSON payload
     if (text.startsWith("{") || text.startsWith("[")) {
       try {
         const obj = JSON.parse(text);
         if (Array.isArray(obj)) {
           const targets = dedupeTargets(obj);
           if (targets.length > 0) {
-            return { ok: true, planLabel: "Danh sách JSON", targets, format: "json" };
+            return {
+              ok: true,
+              planLabel: "Danh sách JSON",
+              dotCode: "",
+              dotLabel: "",
+              targets,
+              format: "json",
+            };
           }
           return { ok: false, error: "JSON không chứa mã môn hợp lệ (vd: SP1033)." };
         }
@@ -478,9 +637,15 @@
           if (targets.length === 0) {
             return { ok: false, error: "Cấu hình BK Plan chưa có môn nào để tô sáng." };
           }
+          const dotCode = normalizeDotCode(obj.dot_code || obj.dotCode || "");
+          const dotLabel = String(obj.dot_label || obj.dotLabel || dotCode || "")
+            .trim()
+            .slice(0, 120);
           return {
             ok: true,
             planLabel: String(obj.plan_label || obj.planLabel || "Phương án BK Plan").trim(),
+            dotCode,
+            dotLabel,
             targets,
             format: "json",
           };
@@ -493,7 +658,6 @@
       }
     }
 
-    // 2. Manual plain-text line parser: SP1033:A01, SP1033:A04->A01, SP1033: A04 -> A01, MT1005 A02
     const lines = text.split(/\r?\n/);
     const parsedTargets = [];
     for (let i = 0; i < lines.length; i++) {
@@ -553,7 +717,14 @@
         error: "Không đọc được môn nào. Dán JSON từ BK Plan hoặc gõ mỗi dòng dạng SP1033:A01.",
       };
     }
-    return { ok: true, planLabel: "Danh sách thủ công", targets, format: "text" };
+    return {
+      ok: true,
+      planLabel: "Danh sách thủ công",
+      dotCode: state.dotCode || "",
+      dotLabel: state.dotLabel || "",
+      targets,
+      format: "text",
+    };
   }
 
   /* ---- BK Plan Origin Bridge (Never Mounts HUD on BK Plan) ---- */
@@ -592,7 +763,7 @@
     });
   }
 
-  /* ---- MyBK DOM Highlighting (100% Read-Only Visual Layer) ---- */
+  /* ---- Shared MyBK Surface Detection & Registered Panel Parsing ---- */
 
   function isMybkDkmhSurface() {
     if (
@@ -602,11 +773,15 @@
       return true;
     }
     if (isBkPlanOrigin()) return false;
-    return Boolean(
+    if (
       document.querySelector(
-        'table.gridTable, tr[onclick*="getThongTinNhomLopMonHoc"], .panel .panel-title'
+        'table.gridTable, tr[onclick*="getThongTinNhomLopMonHoc"], tr[onclick*="getLichDangKyByDotDKId"], tr[onclick*="ketQuaDangKyView"], tr[onclick*="getDanhSachDotDK"], .panel .panel-title'
       )
-    );
+    ) {
+      return true;
+    }
+    if (document.querySelector(SEARCH_INPUT_SELECTOR)) return true;
+    return Boolean(findScreen2CtaButton());
   }
 
   function clearRowHighlight(tr) {
@@ -624,7 +799,7 @@
 
   function appendBadge(container, text, variantClass) {
     if (!container) return;
-    const badge = el("span", "bkplan-tm-badge " + (variantClass || ""), text);
+    const badge = createNode("span", "bkplan-tm-badge " + (variantClass || ""), text);
     container.appendChild(badge);
   }
 
@@ -638,6 +813,717 @@
     }
     return null;
   }
+
+  function collectRegisteredGroups() {
+    const regMap = new Map();
+    const panels = document.querySelectorAll("div.panel, .panel");
+    for (let p = 0; p < panels.length; p++) {
+      const panel = panels[p];
+      if (hudEl && hudEl.contains(panel)) continue;
+      const titleEl = panel.querySelector(".panel-title");
+      if (!titleEl) continue;
+      const m = COURSE_CODE_FIND_RE.exec((titleEl.textContent || "").toUpperCase());
+      if (!m) continue;
+      const code = m[1];
+      const rows = panel.querySelectorAll("table tr");
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r];
+        if (row.closest("table.gridTable")) continue;
+        const tds = getDirectCells(row);
+        if (tds.length < 2) continue;
+        const firstTxt = getCellOwnText(tds[0]);
+        if (!GROUP_CODE_RE.test(firstTxt)) continue;
+        const normGrp = normalizeGroup(firstTxt);
+        if (!normGrp) continue;
+        if (!regMap.has(code)) regMap.set(code, new Set());
+        regMap.get(code).add(normGrp);
+      }
+    }
+    return regMap;
+  }
+
+  function isTargetLiveCompleted(target, regMap) {
+    if (!target || !target.to_group) return false;
+    const groups = regMap ? regMap.get(target.code) : null;
+    if (!groups || groups.size === 0) return false;
+    return groups.has(normalizeGroup(target.to_group));
+  }
+
+  function getActionableTargets() {
+    const out = [];
+    for (let i = 0; i < state.targets.length; i++) {
+      const t = state.targets[i];
+      if (t.action === "new" || t.action === "swap_d1") {
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  function isTargetDoneOrCompleted(target, regMap) {
+    if (!target) return true;
+    return Boolean(state.doneCodes[target.code]) || isTargetLiveCompleted(target, regMap);
+  }
+
+  /* ---- Screen 1: Đợt Đăng ký Highlight & Auto-Scroll (NEVER clicks!) ---- */
+
+  function scoreFallbackDotCode(dotCode, rowOnclick) {
+    const m = MAIN_DOT_RE.exec(dotCode);
+    if (!m) return -1;
+    const termNum = Number(m[1]) || 0;
+    const roundToken = m[2].toUpperCase();
+    let roundRank = 10;
+    if (roundToken === "HC") roundRank = 35;
+    else if (roundToken === "BS") roundRank = 30;
+    else if (m[3]) roundRank = 10 + Number(m[3]);
+    let openBonus = 0;
+    const oc = String(rowOnclick || "");
+    if (/getLichDangKyByDotDKId\s*\([^,]+,[^,]+,[^,]+,\s*(?:false|0|''|"")/i.test(oc)) {
+      openBonus = 2;
+    }
+    return termNum * 100 + roundRank + openBonus;
+  }
+
+  function getRowJoinedText(tr) {
+    if (!tr) return "";
+    const cells = [];
+    const children = tr.children || [];
+    for (let i = 0; i < children.length; i++) {
+      if (children[i].tagName === "TD" || children[i].tagName === "TH") {
+        cells.push(getCellOwnText(children[i]));
+      }
+    }
+    return cells.length > 0 ? cells.join(" ") : String(tr.textContent || "").trim();
+  }
+
+  function highlightDotRegistrationScreen(dimOn, autoScrollOn) {
+    const candidateRows = [];
+    const seenRowSet = new Set();
+
+    function addCandidateRow(tr) {
+      if (!tr || tr.tagName !== "TR" || seenRowSet.has(tr)) return;
+      if (hudEl && hudEl.contains(tr)) return;
+      if (tr.closest("table.gridTable")) return;
+      const oc = String(tr.getAttribute("onclick") || "");
+      if (oc.includes("getThongTinNhomLopMonHoc")) return;
+      seenRowSet.add(tr);
+      candidateRows.push(tr);
+    }
+
+    // 1. Direct onclick matches
+    const clickableNodes = document.querySelectorAll(
+      '[onclick*="getLichDangKyByDotDKId"], [onclick*="ketQuaDangKyView"], [onclick*="getDanhSachDotDK"]'
+    );
+    for (let i = 0; i < clickableNodes.length; i++) {
+      const tr = clickableNodes[i].tagName === "TR" ? clickableNodes[i] : clickableNodes[i].closest("tr");
+      addCandidateRow(tr);
+    }
+
+    // 2. Tables whose header mentions "Đợt Đăng ký" with HKxxx_ / DTxxx_ rows
+    const allTables = document.querySelectorAll("table");
+    for (let t = 0; t < allTables.length; t++) {
+      const tbl = allTables[t];
+      if ((hudEl && hudEl.contains(tbl)) || tbl.classList.contains("gridTable")) continue;
+      const headTr = tbl.querySelector("thead tr") || tbl.querySelector("tr");
+      const headerTxt = getRowJoinedText(headTr);
+      if (!/đợt\s*đăng\s*ký/i.test(headerTxt)) continue;
+      const trs = tbl.querySelectorAll("tbody tr, tr");
+      for (let r = 0; r < trs.length; r++) {
+        if (trs[r].querySelector("th")) continue;
+        DOT_CODE_FIND_RE.lastIndex = 0;
+        if (DOT_CODE_FIND_RE.test(getRowJoinedText(trs[r]))) {
+          addCandidateRow(trs[r]);
+        }
+      }
+    }
+
+    if (candidateRows.length === 0) return;
+
+    // Group rows by enclosing table
+    const byTable = new Map();
+    for (let i = 0; i < candidateRows.length; i++) {
+      const tr = candidateRows[i];
+      clearRowHighlight(tr);
+      const tbl = tr.closest("table") || document.body;
+      if (!byTable.has(tbl)) byTable.set(tbl, []);
+      byTable.get(tbl).push(tr);
+    }
+
+    const wantedDot = normalizeDotCode(state.dotCode || "");
+
+    byTable.forEach((rows, tbl) => {
+      let bestRow = null;
+      let bestExact = false;
+      let bestScore = -2;
+
+      for (let i = 0; i < rows.length; i++) {
+        const tr = rows[i];
+        const rowTxt = getRowJoinedText(tr).toUpperCase();
+        const oc = String(tr.getAttribute("onclick") || "");
+        const codes = [];
+        DOT_CODE_FIND_RE.lastIndex = 0;
+        let match;
+        while ((match = DOT_CODE_FIND_RE.exec(rowTxt)) !== null) {
+          codes.push(match[1].toUpperCase());
+        }
+        if (codes.length === 0) continue;
+
+        if (wantedDot && codes.indexOf(wantedDot) !== -1) {
+          bestRow = tr;
+          bestExact = true;
+          break;
+        }
+        if (!bestExact) {
+          for (let c = 0; c < codes.length; c++) {
+            const sc = scoreFallbackDotCode(codes[c], oc);
+            if (sc > bestScore) {
+              bestScore = sc;
+              bestRow = tr;
+            }
+          }
+        }
+      }
+
+      // If no HK main round matched and no wantedDot, pick first row with any dot code
+      if (!bestRow && rows.length > 0) {
+        for (let i = 0; i < rows.length; i++) {
+          DOT_CODE_FIND_RE.lastIndex = 0;
+          if (DOT_CODE_FIND_RE.test(getRowJoinedText(rows[i]))) {
+            bestRow = rows[i];
+            break;
+          }
+        }
+      }
+
+      if (!bestRow) return;
+
+      for (let i = 0; i < rows.length; i++) {
+        const tr = rows[i];
+        if (tr === bestRow) {
+          tr.classList.add("bkplan-tm-dot-target");
+          const tds = getDirectCells(tr);
+          let hostTd = tds.length >= 2 ? tds[1] : tds[0];
+          for (let k = 0; k < tds.length; k++) {
+            DOT_CODE_FIND_RE.lastIndex = 0;
+            if (DOT_CODE_FIND_RE.test(getCellOwnText(tds[k]))) {
+              hostTd = tds[k];
+              break;
+            }
+          }
+          appendBadge(hostTd, "★ ĐỢT BK PLAN · BẤM VÀO ĐÂY", "bkplan-tm-badge-emerald-solid");
+        } else if (dimOn) {
+          tr.classList.add("bkplan-tm-row-dim");
+        }
+      }
+
+      if (autoScrollOn && scrolledDotTables && !scrolledDotTables.has(tbl)) {
+        scrolledDotTables.add(tbl);
+        try {
+          bestRow.scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "center",
+          });
+        } catch {
+          // Ignore scroll errors.
+        }
+      }
+    });
+  }
+
+  /* ---- Screen 2: Highlight & Auto-Scroll to ĐĂNG KÝ/ HIỆU CHỈNH (NEVER clicks!) ---- */
+
+  function findScreen2CtaButton() {
+    const candidates = document.querySelectorAll(
+      'button, a, input[type="button"], input[type="submit"]'
+    );
+    for (let i = 0; i < candidates.length; i++) {
+      const node = candidates[i];
+      if (hudEl && hudEl.contains(node)) continue;
+      if (node.closest("#" + SEARCH_GUIDE_ID)) continue;
+      if (!isElementVisible(node)) continue;
+      const labelTxt = String(node.tagName === "INPUT" ? node.value || "" : node.textContent || "").trim();
+      const onclickTxt = String(node.getAttribute("onclick") || "");
+      if (
+        SCREEN2_CTA_TEXT_RE.test(labelTxt) ||
+        /getDanhSachMonHocDangKy|gotoDangKy/i.test(onclickTxt)
+      ) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  function highlightScreen2Cta(hasTargets, regMap, autoScrollOn) {
+    const oldCallout = document.getElementById(SCREEN2_CALLOUT_ID);
+    if (oldCallout) oldCallout.remove();
+    const prevCtas = document.querySelectorAll(".bkplan-tm-cta-target");
+    for (let i = 0; i < prevCtas.length; i++) {
+      prevCtas[i].classList.remove("bkplan-tm-cta-target");
+    }
+
+    // Only highlight Screen 2 when NOT already on Screen 3 (no search box present)
+    if (findScreen3SearchControls()) return;
+
+    const ctaBtn = findScreen2CtaButton();
+    if (!ctaBtn || !hasTargets) return;
+
+    const actionable = getActionableTargets();
+    let newRem = 0;
+    let swapRem = 0;
+    for (let i = 0; i < actionable.length; i++) {
+      if (isTargetDoneOrCompleted(actionable[i], regMap)) continue;
+      if (actionable[i].action === "swap_d1") swapRem += 1;
+      else newRem += 1;
+    }
+    const totalRem = newRem + swapRem;
+
+    const callout = createNode("span", "bkplan-tm-badge bkplan-tm-screen2-callout");
+    callout.id = SCREEN2_CALLOUT_ID;
+
+    if (totalRem > 0) {
+      ctaBtn.classList.add("bkplan-tm-cta-target");
+      const parts = [];
+      if (newRem > 0) parts.push(`${newRem} mới`);
+      if (swapRem > 0) parts.push(`${swapRem} đổi Đ1`);
+      callout.classList.add("bkplan-tm-badge-emerald-solid");
+      callout.textContent = `★ BẤM VÀO ĐÂY (còn ${totalRem} bước: ${parts.join(" · ")})`;
+
+      if (ctaBtn.parentElement) {
+        ctaBtn.parentElement.insertBefore(callout, ctaBtn.nextSibling);
+      }
+
+      if (autoScrollOn && scrolledScreen2Ctas && !scrolledScreen2Ctas.has(ctaBtn)) {
+        scrolledScreen2Ctas.add(ctaBtn);
+        try {
+          ctaBtn.scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "center",
+          });
+        } catch {
+          // Ignore scroll errors.
+        }
+      }
+    } else {
+      callout.classList.add("bkplan-tm-badge-teal");
+      callout.textContent = "✓ Đã đủ tất cả môn — không cần hiệu chỉnh";
+      if (ctaBtn.parentElement) {
+        ctaBtn.parentElement.insertBefore(callout, ctaBtn.nextSibling);
+      }
+    }
+  }
+
+  /* ---- Screen 3: Search Controls Detection & Guided Sequential Assistant ---- */
+
+  function findScreen3SearchControls() {
+    const inputs = document.querySelectorAll(SEARCH_INPUT_SELECTOR);
+    let searchInput = null;
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i];
+      if (hudEl && hudEl.contains(inp)) continue;
+      if (inp.closest("#" + SEARCH_GUIDE_ID)) continue;
+      if (!isElementVisible(inp)) continue;
+      searchInput = inp;
+      break;
+    }
+    if (!searchInput) return null;
+
+    const group = searchInput.closest(".input-group") || searchInput.parentElement;
+    if (!group) return null;
+
+    let searchBtn = null;
+    const scopes = [group];
+    if (group.parentElement && group.parentElement !== document.body) {
+      scopes.push(group.parentElement);
+    }
+
+    const writeGuardRe =
+      /\b(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)\b/i;
+
+    for (let s = 0; s < scopes.length && !searchBtn; s++) {
+      const btns = scopes[s].querySelectorAll(
+        'button, a, span.input-group-addon, input[type="button"]'
+      );
+      for (let b = 0; b < btns.length; b++) {
+        const cand = btns[b];
+        if (cand === searchInput) continue;
+        if (hudEl && hudEl.contains(cand)) continue;
+        if (cand.closest("#" + SEARCH_GUIDE_ID)) continue;
+        if (!isElementVisible(cand)) continue;
+
+        const txt = String(cand.tagName === "INPUT" ? cand.value || "" : cand.textContent || "").trim();
+        const oc = String(cand.getAttribute("onclick") || "");
+        if (writeGuardRe.test(txt)) continue;
+
+        const hasSearchIcon = Boolean(
+          cand.querySelector(".fa-search, .glyphicon-search, svg")
+        );
+        const hasSearchOnclick = /searchMonHoc/i.test(oc);
+        const hasSearchText = /tìm/i.test(txt);
+
+        if (hasSearchOnclick || hasSearchIcon || hasSearchText) {
+          searchBtn = cand;
+          break;
+        }
+      }
+    }
+
+    const effectiveGroup = searchBtn && group.contains(searchBtn) ? group : group.parentElement || group;
+    return {
+      input: searchInput,
+      button: searchBtn,
+      group: effectiveGroup,
+      hostContainer: searchInput.closest(".input-group") || searchInput.parentElement,
+    };
+  }
+
+  function findCourseRowByCode(code) {
+    const rows = document.querySelectorAll('tr[onclick*="getThongTinNhomLopMonHoc"]');
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (hudEl && hudEl.contains(row)) continue;
+      const info = extractCourseCodeFromRow(row);
+      if (info && info.code === code) return row;
+    }
+    return null;
+  }
+
+  function inspectGridTableForTarget(target) {
+    const tables = document.querySelectorAll("table.gridTable");
+    const normTo = normalizeGroup(target.to_group);
+    for (let t = 0; t < tables.length; t++) {
+      const table = tables[t];
+      if (hudEl && hudEl.contains(table)) continue;
+      const ownerCode = resolveGridTableCourseCode(table);
+      if (ownerCode !== target.code) continue;
+
+      const allTrs = table.querySelectorAll("tr");
+      for (let r = 0; r < allTrs.length; r++) {
+        const tr = allTrs[r];
+        if (tr.closest("table") !== table) continue;
+        const tds = getDirectCells(tr);
+        if (tds.length < 8) continue;
+        const rawGroup = getCellOwnText(tds[0]);
+        if (!GROUP_CODE_RE.test(rawGroup)) continue;
+        if (normTo && normalizeGroup(rawGroup) === normTo) {
+          const seatText = getCellOwnText(tds[1]);
+          const seatMatch = SEATS_RE.exec(seatText);
+          const isFull = seatMatch
+            ? Number(seatMatch[2]) === 0 || Number(seatMatch[1]) >= Number(seatMatch[2])
+            : false;
+          return { tableFound: true, groupFound: true, isFull, seatText };
+        }
+      }
+      return { tableFound: true, groupFound: false, isFull: false, seatText: "" };
+    }
+    return { tableFound: false, groupFound: false, isFull: false, seatText: "" };
+  }
+
+  function detectSearchNotOpenMessage(searchCtx) {
+    const scope =
+      (searchCtx.hostContainer && searchCtx.hostContainer.parentElement) || document.body;
+    const alerts = scope.querySelectorAll(".alert, .text-danger, .text-warning, td[colspan]");
+    for (let i = 0; i < alerts.length; i++) {
+      const node = alerts[i];
+      if (hudEl && hudEl.contains(node)) continue;
+      if (node.closest("#" + SEARCH_GUIDE_ID)) continue;
+      if (!isElementVisible(node)) continue;
+      const txt = String(node.textContent || "").trim();
+      if (/không\s*tìm\s*thấy|không\s*mở\s*lớp|chưa\s*mở\s*lớp|không\s*có\s*dữ\s*liệu/i.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function triggerSearchForTarget(target) {
+    const searchCtx = findScreen3SearchControls();
+    if (!searchCtx || !target) return false;
+    resetStepMachine(target.code);
+    searchCtx.input.value = target.code;
+    stepMachine.phase = "searched";
+    stepMachine.statusText = `🔎 Đang tìm ${target.code}...`;
+    stepMachine.statusTone = "info";
+    if (searchCtx.button) {
+      const btnRef = searchCtx.button;
+      setTimeout(() => {
+        if (safeReadOnlyInteract(btnRef, "search_submit")) {
+          scheduleHighlights();
+        }
+      }, 0);
+    }
+    renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
+    return true;
+  }
+
+  function advanceToNextStep(actionable, regMap) {
+    if (actionable.length === 0) {
+      resetStepMachine("");
+      return;
+    }
+    const curIdx = actionable.findIndex((t) => t.code === stepMachine.code);
+    for (let offset = 1; offset <= actionable.length; offset++) {
+      const cand = actionable[(Math.max(0, curIdx) + offset) % actionable.length];
+      if (!isTargetDoneOrCompleted(cand, regMap)) {
+        resetStepMachine(cand.code);
+        return;
+      }
+    }
+    resetStepMachine("");
+    stepMachine.phase = "done_all";
+  }
+
+  function ensureSearchGuideDom(searchCtx) {
+    let guide = document.getElementById(SEARCH_GUIDE_ID);
+    if (guide) return guide;
+    if (!searchCtx || !searchCtx.hostContainer || !searchCtx.hostContainer.parentElement) {
+      return null;
+    }
+
+    guide = createNode("div", "bkplan-tm-search-guide");
+    guide.id = SEARCH_GUIDE_ID;
+    guide.setAttribute("role", "region");
+    guide.setAttribute("aria-label", "BK Plan Trợ lý tìm môn tuần tự");
+
+    const topRow = createNode("div", "bkplan-tm-sg-top");
+    const stepBadge = createNode("span", "bkplan-tm-sg-badge");
+    stepBadge.setAttribute("data-sg-role", "badge");
+    topRow.appendChild(stepBadge);
+
+    const statusLine = createNode("span", "bkplan-tm-sg-status");
+    statusLine.setAttribute("data-sg-role", "status");
+    topRow.appendChild(statusLine);
+    guide.appendChild(topRow);
+
+    const ctrlRow = createNode("div", "bkplan-tm-sg-controls");
+
+    const btnSearch = createNode("button", "bkplan-tm-btn bkplan-tm-btn-primary bkplan-tm-sg-btn", "🔍 Tìm bước này");
+    btnSearch.setAttribute("type", "button");
+    btnSearch.setAttribute("data-sg-role", "btn-search");
+    btnSearch.addEventListener("click", () => {
+      const actionable = getActionableTargets();
+      const active =
+        actionable.find((t) => t.code === stepMachine.code) ||
+        actionable.find((t) => !isTargetDoneOrCompleted(t, liveRegisteredMap));
+      if (active) {
+        triggerSearchForTarget(active);
+      }
+    });
+    ctrlRow.appendChild(btnSearch);
+
+    const btnNext = createNode("button", "bkplan-tm-btn bkplan-tm-btn-ghost bkplan-tm-sg-btn", "Bước tiếp theo →");
+    btnNext.setAttribute("type", "button");
+    btnNext.setAttribute("data-sg-role", "btn-next");
+    btnNext.addEventListener("click", () => {
+      const actionable = getActionableTargets();
+      advanceToNextStep(actionable, liveRegisteredMap);
+      applyHighlights();
+    });
+    ctrlRow.appendChild(btnNext);
+
+    const chkLabel = createNode("label", "bkplan-tm-toggle bkplan-tm-sg-toggle");
+    const chk = createNode("input");
+    chk.setAttribute("type", "checkbox");
+    chk.setAttribute("data-sg-role", "chk-auto");
+    chk.checked = Boolean(state.prefs.autoStepSearch);
+    chk.addEventListener("change", () => {
+      state.prefs.autoStepSearch = Boolean(chk.checked);
+      if (autoStepCheckboxEl) autoStepCheckboxEl.checked = state.prefs.autoStepSearch;
+      saveState();
+      if (state.prefs.autoStepSearch && stepMachine.phase === "idle") {
+        applyHighlights();
+      }
+    });
+    chkLabel.appendChild(chk);
+    chkLabel.appendChild(createNode("span", "", "Tự điền & tìm theo thứ tự"));
+    ctrlRow.appendChild(chkLabel);
+
+    guide.appendChild(ctrlRow);
+    searchCtx.hostContainer.parentElement.insertBefore(guide, searchCtx.hostContainer);
+    return guide;
+  }
+
+  function renderScreen3SearchGuide(searchCtx, regMap) {
+    const existing = document.getElementById(SEARCH_GUIDE_ID);
+    const actionable = getActionableTargets();
+    if (!searchCtx || actionable.length === 0) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const guide = ensureSearchGuideDom(searchCtx);
+    if (!guide) return;
+
+    const badgeEl = guide.querySelector('[data-sg-role="badge"]');
+    const statusLineEl = guide.querySelector('[data-sg-role="status"]');
+    const btnSearchEl = guide.querySelector('[data-sg-role="btn-search"]');
+    const btnNextEl = guide.querySelector('[data-sg-role="btn-next"]');
+    const chkAutoEl = guide.querySelector('[data-sg-role="chk-auto"]');
+
+    if (chkAutoEl) chkAutoEl.checked = Boolean(state.prefs.autoStepSearch);
+
+    const total = actionable.length;
+    let doneCount = 0;
+    for (let i = 0; i < total; i++) {
+      if (isTargetDoneOrCompleted(actionable[i], regMap)) doneCount += 1;
+    }
+
+    if (stepMachine.phase === "done_all" || doneCount >= total) {
+      if (badgeEl) {
+        badgeEl.className = "bkplan-tm-sg-badge is-ok";
+        badgeEl.textContent = `✓ ${total}/${total} bước`;
+      }
+      if (statusLineEl) {
+        statusLineEl.className = "bkplan-tm-sg-status is-ok";
+        statusLineEl.textContent = `🎉 Đã hoàn tất đủ ${total}/${total} bước!`;
+      }
+      if (btnSearchEl) btnSearchEl.disabled = true;
+      if (btnNextEl) btnNextEl.disabled = true;
+      return;
+    }
+
+    const activeIdx = actionable.findIndex((t) => t.code === stepMachine.code);
+    const active = activeIdx >= 0 ? actionable[activeIdx] : actionable[0];
+    const stepNo = (activeIdx >= 0 ? activeIdx : 0) + 1;
+
+    if (badgeEl) {
+      badgeEl.className =
+        active.action === "swap_d1"
+          ? "bkplan-tm-sg-badge is-amber"
+          : "bkplan-tm-sg-badge is-emerald";
+      const actionLabel =
+        active.action === "swap_d1"
+          ? `ĐỔI Đ1: ${active.from_group || "Đ1"} → ${active.to_group || "?"}`
+          : `Nhóm ${active.to_group || "?"} · ĐĂNG KÝ MỚI`;
+      badgeEl.textContent = `Bước ${stepNo}/${total} · ${active.code} · ${actionLabel}`;
+    }
+
+    if (statusLineEl) {
+      statusLineEl.className = "bkplan-tm-sg-status is-" + (stepMachine.statusTone || "info");
+      statusLineEl.textContent =
+        stepMachine.statusText ||
+        `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"}) — không tự bấm Chọn`;
+    }
+
+    if (btnSearchEl) btnSearchEl.disabled = false;
+    if (btnNextEl) btnNextEl.disabled = total <= 1;
+  }
+
+  function runScreen3SearchAssistant(regMap) {
+    const searchCtx = findScreen3SearchControls();
+    const actionable = getActionableTargets();
+    if (!searchCtx || actionable.length === 0) {
+      const oldGuide = document.getElementById(SEARCH_GUIDE_ID);
+      if (oldGuide) oldGuide.remove();
+      return;
+    }
+
+    // Check if current active step JUST completed in Danh sách đã đăng ký -> calm 400ms settle advance
+    if (stepMachine.code) {
+      const curTarget = actionable.find((t) => t.code === stepMachine.code);
+      if (curTarget && isTargetDoneOrCompleted(curTarget, regMap)) {
+        if (stepMachine.waitingAdvanceFrom !== curTarget.code) {
+          stepMachine.waitingAdvanceFrom = curTarget.code;
+          stepMachine.statusText = `✓ Đã thấy ${curTarget.code} đúng nhóm ${curTarget.to_group} — chuyển bước tiếp theo...`;
+          stepMachine.statusTone = "ok";
+          if (stepMachine.advanceTimer) clearTimeout(stepMachine.advanceTimer);
+          stepMachine.advanceTimer = setTimeout(() => {
+            stepMachine.advanceTimer = null;
+            advanceToNextStep(getActionableTargets(), liveRegisteredMap);
+            applyHighlights();
+          }, ADVANCE_SETTLE_MS);
+        }
+        renderScreen3SearchGuide(searchCtx, regMap);
+        return;
+      }
+    }
+
+    // Pick initial incomplete active step if none selected or invalid
+    let activeStep = actionable.find((t) => t.code === stepMachine.code);
+    if (!activeStep || isTargetDoneOrCompleted(activeStep, regMap)) {
+      activeStep = actionable.find((t) => !isTargetDoneOrCompleted(t, regMap)) || null;
+      if (!activeStep) {
+        resetStepMachine("");
+        stepMachine.phase = "done_all";
+        renderScreen3SearchGuide(searchCtx, regMap);
+        return;
+      }
+      resetStepMachine(activeStep.code);
+    }
+
+    // Check if expanded table.gridTable for activeStep is already visible
+    const gridInfo = inspectGridTableForTarget(activeStep);
+    if (gridInfo.tableFound) {
+      if (gridInfo.groupFound && !gridInfo.isFull) {
+        stepMachine.phase = "awaiting_user";
+        stepMachine.statusText = `⏸ Đang chờ bạn tự bấm nút "Chọn" cho ${activeStep.code} — Nhóm ${activeStep.to_group}`;
+        stepMachine.statusTone = "ok";
+      } else if (gridInfo.groupFound && gridInfo.isFull) {
+        stepMachine.phase = "blocked_full_or_missing";
+        stepMachine.statusText = `⚠ Nhóm ${activeStep.to_group} đã đầy (${gridInfo.seatText}) — dừng chờ bạn kiểm tra`;
+        stepMachine.statusTone = "warn";
+      } else {
+        stepMachine.phase = "blocked_full_or_missing";
+        stepMachine.statusText = `⚠ Không thấy nhóm ${activeStep.to_group} cho ${activeStep.code} — dừng chờ bạn kiểm tra`;
+        stepMachine.statusTone = "warn";
+      }
+      renderScreen3SearchGuide(searchCtx, regMap);
+      return;
+    }
+
+    // Check if course row for activeStep is in search results -> expand ONCE
+    const courseRow = findCourseRowByCode(activeStep.code);
+    if (courseRow) {
+      if (
+        state.prefs.autoStepSearch &&
+        stepMachine.phase !== "expanded" &&
+        stepMachine.phase !== "awaiting_user" &&
+        stepMachine.phase !== "blocked_full_or_missing"
+      ) {
+        stepMachine.phase = "expanded";
+        stepMachine.statusText = `🔎 Đang mở danh sách nhóm lớp ${activeStep.code}...`;
+        stepMachine.statusTone = "info";
+        setTimeout(() => {
+          if (safeReadOnlyInteract(courseRow, "expand_course_row")) {
+            scheduleHighlights();
+          }
+        }, 0);
+      } else if (stepMachine.phase === "idle") {
+        stepMachine.statusText = `Đã thấy ${activeStep.code} — bấm vào dòng môn để xem nhóm ${activeStep.to_group}`;
+        stepMachine.statusTone = "info";
+      }
+      renderScreen3SearchGuide(searchCtx, regMap);
+      return;
+    }
+
+    // Check if search returned empty/not-open notice after we searched
+    if (stepMachine.phase === "searched" && detectSearchNotOpenMessage(searchCtx)) {
+      stepMachine.phase = "blocked_full_or_missing";
+      stepMachine.statusText = `⚠ Môn ${activeStep.code} chưa mở lớp hoặc không tìm thấy — dừng chờ bạn kiểm tra`;
+      stepMachine.statusTone = "warn";
+      renderScreen3SearchGuide(searchCtx, regMap);
+      return;
+    }
+
+    // Auto-fill and trigger read-only search ONCE when idle and autoStepSearch is ON
+    if (state.prefs.autoStepSearch && stepMachine.phase === "idle") {
+      searchCtx.input.value = activeStep.code;
+      stepMachine.phase = "searched";
+      stepMachine.statusText = `🔎 Đang tìm ${activeStep.code}...`;
+      stepMachine.statusTone = "info";
+      if (searchCtx.button) {
+        const btnRef = searchCtx.button;
+        setTimeout(() => {
+          if (safeReadOnlyInteract(btnRef, "search_submit")) {
+            scheduleHighlights();
+          }
+        }, 0);
+      }
+    }
+
+    renderScreen3SearchGuide(searchCtx, regMap);
+  }
+
+  /* ---- Existing Screen 3 Highlighters (Course Rows, Paired gridTable, Registered Panels) ---- */
 
   function resolveGridTableCourseCode(table) {
     if (!table) return "";
@@ -861,7 +1747,8 @@
       nextSeen.add(code);
       const normFrom = normalizeGroup(target.from_group);
       const normTo = normalizeGroup(target.to_group);
-      let matchedAnyRow = false;
+      let matchedTargetGroup = false;
+      let matchedOldSwapGroup = false;
 
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r];
@@ -873,26 +1760,36 @@
         if (!GROUP_CODE_RE.test(firstTxt)) continue;
         const normGrp = normalizeGroup(firstTxt);
 
-        if (target.action === "swap_d1" && (!normFrom || normGrp === normFrom)) {
+        if (normTo && normGrp === normTo) {
+          row.classList.add("bkplan-tm-d1-keep");
+          appendBadge(
+            tds[0],
+            target.action === "keep_d1" ? "✓ Giữ nguyên Đ1" : "✓ Đã đúng nhóm",
+            "bkplan-tm-badge-emerald"
+          );
+          matchedTargetGroup = true;
+        } else if (target.action === "swap_d1" && (!normFrom || normGrp === normFrom)) {
           row.classList.add("bkplan-tm-d1-swap");
           appendBadge(tds[0], `⇄ Cần đổi → ${target.to_group || "?"}`, "bkplan-tm-badge-amber");
-          matchedAnyRow = true;
-        } else if (target.action === "keep_d1" && (!normTo || normGrp === normTo)) {
-          row.classList.add("bkplan-tm-d1-keep");
-          appendBadge(tds[0], "✓ Giữ nguyên Đ1", "bkplan-tm-badge-emerald");
-          matchedAnyRow = true;
+          matchedOldSwapGroup = true;
         }
       }
 
-      if (matchedAnyRow || target.action === "swap_d1" || target.action === "keep_d1") {
-        if (target.action === "swap_d1") {
-          appendBadge(titleEl, `⇄ Cần đổi → ${target.to_group || "?"}`, "bkplan-tm-badge-amber");
-        } else if (target.action === "keep_d1") {
-          appendBadge(titleEl, "✓ Giữ nguyên Đ1", "bkplan-tm-badge-emerald");
-        }
+      if (matchedTargetGroup) {
+        appendBadge(
+          titleEl,
+          target.action === "keep_d1" ? "✓ Giữ nguyên Đ1" : "✓ Đã đúng nhóm",
+          "bkplan-tm-badge-emerald"
+        );
+      } else if (matchedOldSwapGroup || target.action === "swap_d1") {
+        appendBadge(titleEl, `⇄ Cần đổi → ${target.to_group || "?"}`, "bkplan-tm-badge-amber");
+      } else if (target.action === "keep_d1") {
+        appendBadge(titleEl, "✓ Giữ nguyên Đ1", "bkplan-tm-badge-emerald");
       }
     }
   }
+
+  /* ---- Master Highlight Orchestrator (All 3 MyBK Screens) ---- */
 
   function applyHighlights() {
     if (isApplying) return;
@@ -907,11 +1804,21 @@
       const autoScrollOn = Boolean(state.prefs.autoScroll);
       const nextSeen = new Set();
 
+      liveRegisteredMap = collectRegisteredGroups();
+
+      // Screen 1: Đợt Đăng ký highlight & auto-scroll
+      highlightDotRegistrationScreen(dimOn, autoScrollOn);
+
+      // Screen 2: Kết quả Đợt 1 CTA highlight & auto-scroll
+      highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn);
+
+      // Screen 3: Course rows, paired gridTable, registered D1/D2 panels + guided sequential search
       highlightCourseSearchRows(targetMap, hasTargets, dimOn, nextSeen);
       highlightExpandedGridTables(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
       highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen);
 
       seenCodes = nextSeen;
+      runScreen3SearchAssistant(liveRegisteredMap);
       renderChecklist();
     } finally {
       isApplying = false;
@@ -953,11 +1860,14 @@
     const total = state.targets.length;
     let doneCount = 0;
     for (let i = 0; i < total; i++) {
-      if (state.doneCodes[state.targets[i].code]) doneCount += 1;
+      if (isTargetDoneOrCompleted(state.targets[i], liveRegisteredMap)) doneCount += 1;
     }
     if (total > 0) {
-      const prefix = state.planLabel ? `${state.planLabel} · ` : "";
-      hudSubtitleEl.textContent = `${prefix}${doneCount}/${total} xong`;
+      const parts = [];
+      if (state.dotCode) parts.push(state.dotCode);
+      if (state.planLabel) parts.push(state.planLabel);
+      parts.push(`${doneCount}/${total} xong`);
+      hudSubtitleEl.textContent = parts.join(" · ");
     } else {
       hudSubtitleEl.textContent = "Chưa nạp phương án";
     }
@@ -982,7 +1892,7 @@
     }
 
     if (state.targets.length === 0) {
-      const empty = el(
+      const empty = createNode(
         "div",
         "bkplan-tm-empty",
         "Bấm 'Mở MyBK & Tự tô sáng' từ BK Plan (Trợ lý ĐKMH) hoặc dán JSON vào ô trên để tô sáng."
@@ -991,26 +1901,29 @@
       return;
     }
 
+    const hasScreen3Search = Boolean(findScreen3SearchControls());
+
     for (let i = 0; i < state.targets.length; i++) {
       const item = state.targets[i];
-      const isDone = Boolean(state.doneCodes[item.code]);
+      const isLiveCompleted = isTargetLiveCompleted(item, liveRegisteredMap);
+      const isDone = Boolean(state.doneCodes[item.code]) || isLiveCompleted;
       const isSeen = seenCodes.has(item.code);
 
-      const row = el("div", "bkplan-tm-item" + (isDone ? " is-done" : ""));
+      const row = createNode("div", "bkplan-tm-item" + (isDone ? " is-done" : ""));
 
-      const chk = el("input", "bkplan-tm-done-chk");
+      const chk = createNode("input", "bkplan-tm-done-chk");
       chk.setAttribute("type", "checkbox");
       chk.checked = isDone;
       chk.setAttribute("aria-label", `Đánh dấu đã xong ${item.code}`);
       chk.addEventListener("change", () => {
         state.doneCodes[item.code] = Boolean(chk.checked);
         saveState();
-        row.classList.toggle("is-done", Boolean(chk.checked));
+        row.classList.toggle("is-done", Boolean(chk.checked) || isLiveCompleted);
         updateHudHeader();
       });
       row.appendChild(chk);
 
-      const codeBtn = el("button", "bkplan-tm-code-btn", item.code);
+      const codeBtn = createNode("button", "bkplan-tm-code-btn", item.code);
       codeBtn.setAttribute("type", "button");
       codeBtn.setAttribute("title", `Bấm để copy mã ${item.code} vào clipboard`);
       codeBtn.addEventListener("click", () => {
@@ -1023,8 +1936,19 @@
       });
       row.appendChild(codeBtn);
 
-      const info = el("div", "bkplan-tm-item-info");
-      const topLine = el("div", "bkplan-tm-item-top");
+      if (hasScreen3Search && (item.action === "new" || item.action === "swap_d1")) {
+        const findBtn = createNode("button", "bkplan-tm-find-btn", "🔍");
+        findBtn.setAttribute("type", "button");
+        findBtn.setAttribute("title", `Tìm nhanh ${item.code} trong khung tìm kiếm MyBK`);
+        findBtn.setAttribute("aria-label", `Tìm nhanh ${item.code}`);
+        findBtn.addEventListener("click", () => {
+          triggerSearchForTarget(item);
+        });
+        row.appendChild(findBtn);
+      }
+
+      const info = createNode("div", "bkplan-tm-item-info");
+      const topLine = createNode("div", "bkplan-tm-item-top");
 
       const grpText =
         item.action === "swap_d1"
@@ -1038,19 +1962,23 @@
           : item.action === "keep_d1"
             ? "bkplan-tm-pill is-teal"
             : "bkplan-tm-pill is-emerald";
-      topLine.appendChild(el("span", grpCls, grpText));
+      topLine.appendChild(createNode("span", grpCls, grpText));
 
-      if (item.tight) {
-        topLine.appendChild(el("span", "bkplan-tm-pill is-rose", "⚡ Sát chỗ"));
-      }
-      if (isSeen) {
-        topLine.appendChild(el("span", "bkplan-tm-seen", "● Đã thấy"));
+      if (isLiveCompleted) {
+        topLine.appendChild(createNode("span", "bkplan-tm-pill is-emerald", "✓ Đã đúng nhóm"));
+      } else {
+        if (item.tight) {
+          topLine.appendChild(createNode("span", "bkplan-tm-pill is-rose", "⚡ Sát chỗ"));
+        }
+        if (isSeen) {
+          topLine.appendChild(createNode("span", "bkplan-tm-seen", "● Đã thấy"));
+        }
       }
       info.appendChild(topLine);
 
       if (item.name || item.schedule) {
         const subText = item.name || item.schedule;
-        const sub = el("div", "bkplan-tm-item-sub", subText);
+        const sub = createNode("div", "bkplan-tm-item-sub", subText);
         if (item.schedule && item.name) {
           sub.setAttribute("title", `${item.name} — ${item.schedule}`);
         }
@@ -1067,7 +1995,7 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      /* BK Plan Read-Only MyBK DKMH Highlighter v${SCRIPT_VERSION} */
+      /* BK Plan Read-Only 3-Screen MyBK DKMH Highlighter v${SCRIPT_VERSION} */
       tr.bkplan-tm-row-new > td {
         background-color: rgba(16, 185, 129, 0.14) !important;
         transition: background-color 150ms ease-out, opacity 150ms ease-out;
@@ -1080,12 +2008,33 @@
         background-color: rgba(20, 184, 166, 0.11) !important;
         transition: background-color 150ms ease-out, opacity 150ms ease-out;
       }
+      tr.bkplan-tm-dot-target > td {
+        background-color: rgba(16, 185, 129, 0.18) !important;
+        border-top: 2px solid #059669 !important;
+        border-bottom: 2px solid #059669 !important;
+        transition: background-color 150ms ease-out;
+      }
+      tr.bkplan-tm-dot-target > td:first-child {
+        box-shadow: inset 4px 0 0 #059669 !important;
+      }
       tr.bkplan-tm-row-dim {
         opacity: 0.42 !important;
         transition: opacity 150ms ease-out;
       }
       tr.bkplan-tm-row-dim:hover {
         opacity: 1 !important;
+      }
+
+      .bkplan-tm-cta-target {
+        outline: 3px solid #10b981 !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.28), 0 8px 22px -4px rgba(11, 78, 162, 0.45) !important;
+        transition: box-shadow 180ms ease-out, outline-color 180ms ease-out;
+      }
+      .bkplan-tm-screen2-callout {
+        margin-left: 8px;
+        margin-top: 4px;
+        margin-bottom: 4px;
       }
 
       tr.bkplan-tm-sec-target > td {
@@ -1166,13 +2115,82 @@
         border: 1px solid #fb7185;
       }
 
+      /* Screen 3 Inline Search Guide Banner */
+      #${SEARCH_GUIDE_ID} {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-bottom: 10px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: #0f172a;
+        border: 1px solid rgba(59, 130, 246, 0.45);
+        box-shadow: 0 8px 20px -8px rgba(2, 6, 23, 0.45);
+        color: #f1f5f9;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        font-size: 12.5px;
+        line-height: 1.4;
+      }
+      .bkplan-tm-sg-top {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .bkplan-tm-sg-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 9px;
+        border-radius: 9999px;
+        font-size: 11.5px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .bkplan-tm-sg-badge.is-emerald,
+      .bkplan-tm-sg-badge.is-ok {
+        background: #059669;
+        color: #ffffff;
+      }
+      .bkplan-tm-sg-badge.is-amber {
+        background: #d97706;
+        color: #ffffff;
+      }
+      .bkplan-tm-sg-status {
+        font-size: 12px;
+        font-weight: 600;
+        color: #e2e8f0;
+      }
+      .bkplan-tm-sg-status.is-ok {
+        color: #6ee7b7;
+      }
+      .bkplan-tm-sg-status.is-warn {
+        color: #fcd34d;
+      }
+      .bkplan-tm-sg-controls {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .bkplan-tm-sg-btn {
+        flex: 0 0 auto !important;
+        padding: 5px 10px !important;
+      }
+      .bkplan-tm-sg-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .bkplan-tm-sg-toggle {
+        margin-left: auto;
+      }
+
       /* Floating Liquid-Glass HUD */
       #${HUD_ID} {
         position: fixed;
         right: 16px;
         bottom: 16px;
         z-index: 2147483000;
-        width: 344px;
+        width: 348px;
         max-width: calc(100vw - 24px);
         max-height: calc(100vh - 32px);
         display: flex;
@@ -1369,7 +2387,7 @@
       .bkplan-tm-item {
         display: flex;
         align-items: flex-start;
-        gap: 7px;
+        gap: 6px;
         padding: 7px 8px;
         border-radius: 10px;
         background: rgba(255, 255, 255, 0.055);
@@ -1404,6 +2422,22 @@
       .bkplan-tm-code-btn:hover {
         background: rgba(37, 99, 235, 0.65);
         border-color: rgba(147, 197, 253, 0.65);
+      }
+      .bkplan-tm-find-btn {
+        padding: 2px 5px;
+        border-radius: 7px;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(255, 255, 255, 0.08);
+        color: #e2e8f0;
+        font-size: 11px;
+        line-height: 1.3;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 140ms ease-out, border-color 140ms ease-out;
+      }
+      .bkplan-tm-find-btn:hover {
+        background: rgba(16, 185, 129, 0.28);
+        border-color: rgba(52, 211, 153, 0.55);
       }
       .bkplan-tm-item-info {
         min-width: 0;
@@ -1462,7 +2496,7 @@
         align-items: center;
         justify-content: space-between;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 7px 10px;
         padding-top: 8px;
         border-top: 1px solid rgba(148, 163, 184, 0.16);
       }
@@ -1487,10 +2521,13 @@
         tr.bkplan-tm-row-new > td,
         tr.bkplan-tm-row-swap > td,
         tr.bkplan-tm-row-keep > td,
+        tr.bkplan-tm-dot-target > td,
         tr.bkplan-tm-row-dim,
+        .bkplan-tm-cta-target,
         .bkplan-tm-btn,
         .bkplan-tm-collapse-btn,
         .bkplan-tm-code-btn,
+        .bkplan-tm-find-btn,
         .bkplan-tm-item {
           transition: none !important;
           transform: none !important;
@@ -1503,21 +2540,21 @@
   function mountHud() {
     if (document.getElementById(HUD_ID)) return;
 
-    hudEl = el("aside");
+    hudEl = createNode("aside");
     hudEl.id = HUD_ID;
     hudEl.setAttribute("aria-label", "BK Plan Trợ lý tô sáng MyBK DKMH");
 
-    const head = el("div", "bkplan-tm-head");
-    const headInfo = el("div", "bkplan-tm-head-info");
-    const titleRow = el("div", "bkplan-tm-title-row");
-    titleRow.appendChild(el("span", "bkplan-tm-shield-dot"));
-    titleRow.appendChild(el("span", "", "BK Plan · Chỉ đọc 100%"));
+    const head = createNode("div", "bkplan-tm-head");
+    const headInfo = createNode("div", "bkplan-tm-head-info");
+    const titleRow = createNode("div", "bkplan-tm-title-row");
+    titleRow.appendChild(createNode("span", "bkplan-tm-shield-dot"));
+    titleRow.appendChild(createNode("span", "", "BK Plan · Chỉ đọc 100%"));
     headInfo.appendChild(titleRow);
-    hudSubtitleEl = el("div", "bkplan-tm-sub", "Chưa nạp phương án");
+    hudSubtitleEl = createNode("div", "bkplan-tm-sub", "Chưa nạp phương án");
     headInfo.appendChild(hudSubtitleEl);
     head.appendChild(headInfo);
 
-    hudCollapseBtn = el("button", "bkplan-tm-collapse-btn", "−");
+    hudCollapseBtn = createNode("button", "bkplan-tm-collapse-btn", "−");
     hudCollapseBtn.setAttribute("type", "button");
     hudCollapseBtn.addEventListener("click", () => {
       state.prefs.collapsed = !state.prefs.collapsed;
@@ -1527,9 +2564,9 @@
     head.appendChild(hudCollapseBtn);
     hudEl.appendChild(head);
 
-    hudBodyEl = el("div", "bkplan-tm-body");
+    hudBodyEl = createNode("div", "bkplan-tm-body");
 
-    textareaEl = el("textarea", "bkplan-tm-textarea");
+    textareaEl = createNode("textarea", "bkplan-tm-textarea");
     textareaEl.setAttribute("rows", "3");
     textareaEl.setAttribute("spellcheck", "false");
     textareaEl.setAttribute(
@@ -1539,8 +2576,8 @@
     textareaEl.value = state.rawInput || "";
     hudBodyEl.appendChild(textareaEl);
 
-    const actions = el("div", "bkplan-tm-actions");
-    const applyBtn = el("button", "bkplan-tm-btn bkplan-tm-btn-primary", "Áp dụng tô sáng");
+    const actions = createNode("div", "bkplan-tm-actions");
+    const applyBtn = createNode("button", "bkplan-tm-btn bkplan-tm-btn-primary", "Áp dụng tô sáng");
     applyBtn.setAttribute("type", "button");
     applyBtn.addEventListener("click", () => {
       const res = parseUserInput(textareaEl.value);
@@ -1550,9 +2587,14 @@
       }
       state.rawInput = textareaEl.value;
       state.planLabel = res.planLabel;
+      state.dotCode = res.dotCode || "";
+      state.dotLabel = res.dotLabel || res.dotCode || "";
       state.targets = res.targets;
       state.updatedAt = Date.now();
       scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      resetStepMachine("");
       saveState();
       if (res.targets.length > 0) {
         safeGmSetValue(STORAGE_KEY, JSON.stringify(buildCanonicalPayloadFromState()));
@@ -1568,15 +2610,18 @@
     });
     actions.appendChild(applyBtn);
 
-    const clearBtn = el("button", "bkplan-tm-btn bkplan-tm-btn-ghost", "Xóa");
+    const clearBtn = createNode("button", "bkplan-tm-btn bkplan-tm-btn-ghost", "Xóa");
     clearBtn.setAttribute("type", "button");
     clearBtn.addEventListener("click", () => {
       textareaEl.value = "";
       state.rawInput = "";
       state.planLabel = "";
+      state.dotCode = "";
+      state.dotLabel = "";
       state.targets = [];
       state.doneCodes = {};
       state.updatedAt = Date.now();
+      resetStepMachine("");
       saveState();
       safeGmSetValue(STORAGE_KEY, "");
       applyHighlights();
@@ -1585,19 +2630,19 @@
     actions.appendChild(clearBtn);
     hudBodyEl.appendChild(actions);
 
-    statusEl = el("div", "bkplan-tm-status");
+    statusEl = createNode("div", "bkplan-tm-status");
     statusEl.hidden = true;
     statusEl.setAttribute("role", "status");
     statusEl.setAttribute("aria-live", "polite");
     hudBodyEl.appendChild(statusEl);
 
-    listEl = el("div", "bkplan-tm-list");
+    listEl = createNode("div", "bkplan-tm-list");
     hudBodyEl.appendChild(listEl);
 
-    const toggles = el("div", "bkplan-tm-toggles");
+    const toggles = createNode("div", "bkplan-tm-toggles");
 
-    const dimLabel = el("label", "bkplan-tm-toggle");
-    dimCheckboxEl = el("input");
+    const dimLabel = createNode("label", "bkplan-tm-toggle");
+    dimCheckboxEl = createNode("input");
     dimCheckboxEl.setAttribute("type", "checkbox");
     dimCheckboxEl.checked = Boolean(state.prefs.dimUnrelated);
     dimCheckboxEl.addEventListener("change", () => {
@@ -1606,11 +2651,11 @@
       applyHighlights();
     });
     dimLabel.appendChild(dimCheckboxEl);
-    dimLabel.appendChild(el("span", "", "Làm mờ môn khác"));
+    dimLabel.appendChild(createNode("span", "", "Làm mờ môn khác"));
     toggles.appendChild(dimLabel);
 
-    const scrollLabel = el("label", "bkplan-tm-toggle");
-    scrollCheckboxEl = el("input");
+    const scrollLabel = createNode("label", "bkplan-tm-toggle");
+    scrollCheckboxEl = createNode("input");
     scrollCheckboxEl.setAttribute("type", "checkbox");
     scrollCheckboxEl.checked = Boolean(state.prefs.autoScroll);
     scrollCheckboxEl.addEventListener("change", () => {
@@ -1619,8 +2664,21 @@
       applyHighlights();
     });
     scrollLabel.appendChild(scrollCheckboxEl);
-    scrollLabel.appendChild(el("span", "", "Tự cuộn tới nhóm đúng"));
+    scrollLabel.appendChild(createNode("span", "", "Tự cuộn tới nhóm đúng"));
     toggles.appendChild(scrollLabel);
+
+    const autoStepLabel = createNode("label", "bkplan-tm-toggle");
+    autoStepCheckboxEl = createNode("input");
+    autoStepCheckboxEl.setAttribute("type", "checkbox");
+    autoStepCheckboxEl.checked = Boolean(state.prefs.autoStepSearch);
+    autoStepCheckboxEl.addEventListener("change", () => {
+      state.prefs.autoStepSearch = Boolean(autoStepCheckboxEl.checked);
+      saveState();
+      applyHighlights();
+    });
+    autoStepLabel.appendChild(autoStepCheckboxEl);
+    autoStepLabel.appendChild(createNode("span", "", "Tự điền & tìm theo thứ tự"));
+    toggles.appendChild(autoStepLabel);
 
     hudBodyEl.appendChild(toggles);
     hudEl.appendChild(hudBodyEl);
@@ -1633,9 +2691,18 @@
 
   function isOwnMutationNode(node) {
     if (!node || node.nodeType !== 1) return false;
-    if (node.id === HUD_ID || node.id === STYLE_ID) return true;
+    if (
+      node.id === HUD_ID ||
+      node.id === STYLE_ID ||
+      node.id === SEARCH_GUIDE_ID ||
+      node.id === SCREEN2_CALLOUT_ID
+    ) {
+      return true;
+    }
     if (node.classList && node.classList.contains("bkplan-tm-badge")) return true;
     if (hudEl && hudEl.contains(node)) return true;
+    const guide = document.getElementById(SEARCH_GUIDE_ID);
+    if (guide && guide.contains(node)) return true;
     return false;
   }
 
@@ -1643,9 +2710,11 @@
     if (typeof MutationObserver === "undefined" || !document.body) return;
     const observer = new MutationObserver((mutations) => {
       if (isApplying) return;
+      const guide = document.getElementById(SEARCH_GUIDE_ID);
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         if (hudEl && hudEl.contains(m.target)) continue;
+        if (guide && guide.contains(m.target)) continue;
         let externalChange = false;
         for (let a = 0; a < m.addedNodes.length; a++) {
           if (!isOwnMutationNode(m.addedNodes[a])) {
@@ -1671,7 +2740,6 @@
   }
 
   function startMybkLiveSyncListeners() {
-    // 1. Cross-tab Tampermonkey live sync (BK Plan -> open MyBK tab without reload)
     safeGmAddValueChangeListener(STORAGE_KEY, (_key, _oldVal, newVal) => {
       if (!newVal) return;
       const norm = normalizeV1Payload(newVal);
@@ -1681,7 +2749,6 @@
       setStatus(`Đã đồng bộ tự động từ BK Plan · ${norm.targets.length} môn`, "ok");
     });
 
-    // 2. Local Edge session reuse live sync via same-origin window.postMessage
     window.addEventListener("message", (ev) => {
       if (!ev || ev.source !== window || ev.origin !== window.location.origin) return;
       if (!ev.data || typeof ev.data !== "object" || ev.data.type !== "bkplan-local-sync") return;
@@ -1693,18 +2760,15 @@
   }
 
   function bootMybkSurface() {
-    // Source 3: localStorage (handles both persisted state wrapper & raw v1 JSON seeder)
     state = loadState();
     let initialStatus = "";
 
-    // Source 1: #bkplan=<base64url> in URL hash (highest priority on initial navigation)
     const hashPayload = readHashPayload();
     if (hashPayload && hashPayload.targets.length > 0) {
       adoptIncomingPayload(hashPayload, { persistGm: true });
       stripBkplanHash();
       initialStatus = `Đã tự nhận cấu hình từ BK Plan · Đang tô sáng ${hashPayload.targets.length} môn`;
     } else {
-      // Source 2: Cross-origin Tampermonkey GM storage (survives CAS SSO redirects!)
       const gmRaw = safeGmGetValue(STORAGE_KEY, null);
       const gmPayload = normalizeV1Payload(gmRaw);
       if (
@@ -1721,9 +2785,9 @@
 
     injectStyles();
     mountHud();
-    applyHighlights();
     startObserver();
     startMybkLiveSyncListeners();
+    applyHighlights();
     if (initialStatus) {
       setStatus(initialStatus, "ok");
     }

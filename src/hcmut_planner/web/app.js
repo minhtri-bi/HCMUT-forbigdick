@@ -3148,7 +3148,7 @@
     }
   }
 
-  const TM_EXPECTED_VERSION = "1.1.1";
+  const TM_EXPECTED_VERSION = "1.2.0";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -3263,10 +3263,19 @@
 
     indexed.sort((a, b) => a.priority - b.priority || a.idx - b.idx);
 
+    const dotCode = String(state.workspaceMeta?.dot_dk_name || "")
+      .trim()
+      .toUpperCase();
+    const dotLabel = String(
+      state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || ""
+    ).trim();
+
     return {
       app: "bk-plan-dkmh-highlighter",
       version: 1,
       plan_label: planLabel,
+      dot_code: dotCode,
+      dot_label: dotLabel,
       updated_at: Date.now(),
       targets: indexed.map((item) => item.target),
     };
