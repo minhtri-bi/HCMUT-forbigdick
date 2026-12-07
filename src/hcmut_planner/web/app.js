@@ -5402,76 +5402,78 @@
     return `<span class="seat-tag seat-lvl-${lvl} num" title="${escapeHtml(`${sec.registered ?? cap - rem}/${cap} đã ĐK`)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(lbl)}</span>`;
   }
 
-  /* ---- Course Click Popover ---- */
+  /* ---- Course Click Popover (Ultra-Minimal 1-Popup Surface) ---- */
   function openCoursePopover(slot, anchorEl) {
+    closeSlotContextMenu();
+    closeVariantPopover();
+    state.coursePopOpenedAt = Date.now();
+
     const pop = $("coursePopover");
     const clock1 = PERIOD_TIMES[slot.start]?.[0] || "";
     const clock2 = PERIOD_TIMES[slot.end]?.[1] || "";
-    const dayStr = slot.day === 8 ? "Chủ nhật" : `Thứ ${slot.day}`;
+    const clockStr = clock1 && clock2 ? `${clock1}–${clock2}` : "";
+    const shortDay = Number(slot.day) === 8 ? "CN" : `T${slot.day}`;
+    const periodStr =
+      Number(slot.start) === Number(slot.end)
+        ? `Tiết ${slot.start}`
+        : `Tiết ${slot.start}–${slot.end}`;
+    const locStr = [slot.room, slot.campus === "CS2" && !String(slot.room || "").includes("CS2") ? "CS2" : ""]
+      .filter(Boolean)
+      .join(" ");
 
     const curPlan = getSelectedPlan();
-    const courseMeta =
-      curPlan?.added_courses?.find((c) => c.code === slot.code) ||
-      state.result?.candidates?.find((c) => c.code === slot.code);
+    const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
+    const roleShortMap = {
+      d1_keep: { text: "Đ1", cls: "pill-blue" },
+      d1_swap: { text: "Đổi Đ1", cls: "pill-amber" },
+      retake: { text: "Cải thiện", cls: "pill-crimson" },
+      focus: { text: "Mới", cls: "pill-emerald" },
+      light: { text: "Mới", cls: "pill-emerald" },
+    };
+    const roleInfo = roleShortMap[slot.role] || { text: "Mới", cls: "pill-emerald" };
 
-    $("cpRoleBadge").textContent = courseMeta?.tier_label || ROLE_NAMES[slot.role] || slot.role;
-    $("cpTitle").textContent = slot.name;
-    $("cpSub").textContent = `${slot.code} · Nhóm ${slot.group} · ${slot.credits} TC`;
-    const factorsHtml =
-      courseMeta && courseMeta.workload_factors?.length
-        ? `<div><strong>Độ nặng:</strong> ${courseMeta.workload}/5 (${escapeHtml(courseMeta.workload_label)} · ${courseMeta.workload_score}đ)<div class="cp-factors">${courseMeta.workload_factors
-            .map((f) => `<span class="pill pill-neutral mono">${escapeHtml(f)}</span>`)
-            .join("")}</div></div>`
-        : "";
-    const startWeek = Number(slot.start_week);
-    const weeksHtml =
-      Number.isInteger(startWeek) && startWeek > 0
-        ? `<div><strong>Tuần học:</strong> Bắt đầu Tuần ${startWeek}${
-            Array.isArray(slot.week_list) && slot.week_list.length
-              ? ` <span class="muted">(${slot.week_list.join(", ")})</span>`
-              : ""
-          }</div>`
-        : slot.weeks
-          ? `<div class="cp-weeks mono"><strong>Tuần:</strong> ${escapeHtml(slot.weeks)}</div>`
-          : "";
-    const catLine =
-      slot.catalog_full || slot.catalog
-        ? `<div><strong>Khối kiến thức:</strong> ${escapeHtml(slot.catalog_full || slot.catalog)}</div>`
-        : "";
-    const unlocks =
-      Array.isArray(slot.unlocks_codes) && slot.unlocks_codes.length
-        ? slot.unlocks_codes
-        : Array.isArray(courseMeta?.unlocks_codes) && courseMeta.unlocks_codes.length
-          ? courseMeta.unlocks_codes
-          : [];
-    const unlocksLine = unlocks.length
-      ? `<div class="cp-unlocks"><strong>Mở khóa kỳ sau:</strong> <span class="mono">${escapeHtml(unlocks.join(", "))}</span></div>`
-      : "";
-    const seatLine =
-      slot.role !== "d1_keep" && slot.capacity != null && slot.registered != null
-        ? `<div><strong>Chỗ trống:</strong> ${renderSlotSeatBadge(slot)} <span class="muted mono">(${slot.registered}/${slot.capacity} đã ĐK)</span></div>`
-        : "";
+    const badgeEl = $("cpRoleBadge");
+    if (badgeEl) {
+      badgeEl.className = `pill ${roleInfo.cls}`;
+      badgeEl.textContent = roleInfo.text;
+    }
+    $("cpTitle").textContent = slot.name || slot.code;
+    $("cpSub").textContent = [slot.code, slot.group, slot.credits ? `${slot.credits} TC` : ""]
+      .filter(Boolean)
+      .join(" · ");
+
+    // Crisp 2-row compact meta strip (zero filler labels)
+    const row1 = `${shortDay} · ${periodStr}${clockStr ? ` (${clockStr})` : ""}${locStr ? ` · ${locStr}` : ""}`;
+    const row2Parts = [];
+    if (slot.capacity != null && slot.registered != null) {
+      const seatBadge = renderSlotSeatBadge(slot);
+      if (seatBadge) {
+        row2Parts.push(`${seatBadge} <span class="muted mono">(${Number(slot.registered)}/${Number(slot.capacity)})</span>`);
+      }
+    }
+    if (Array.isArray(slot.week_list) && slot.week_list.length) {
+      const wList = slot.week_list.slice(0, 6).join(", ");
+      const more = slot.week_list.length > 6 ? "…" : "";
+      row2Parts.push(`<span class="muted">Tuần ${escapeHtml(wList)}${more}</span>`);
+    } else if (slot.weeks && String(slot.weeks).trim()) {
+      row2Parts.push(`<span class="muted mono">Tuần ${escapeHtml(String(slot.weeks).trim())}</span>`);
+    }
     $("cpMeta").innerHTML = `
-      ${catLine}
-      ${unlocksLine}
-      <div><strong>Giờ học:</strong> ${dayStr}, Tiết ${slot.start}–${slot.end} (${clock1}–${clock2})</div>
-      <div><strong>Phòng:</strong> ${escapeHtml(slot.room || "Chưa rõ")} (${escapeHtml(slot.campus)})</div>
-      ${seatLine}
-      ${factorsHtml}
-      ${weeksHtml}
+      <div class="cp-meta-row num">${escapeHtml(row1)}</div>
+      ${row2Parts.length ? `<div class="cp-meta-sub num">${row2Parts.join(' <span class="muted" aria-hidden="true">·</span> ')}</div>` : ""}
     `;
 
-    // Interactive "Đổi nhóm lớp khả dụng" Section Picker (for BOTH D1 and non-D1 courses!)
+    // Compact Section Picker (for BOTH D1 and non-D1 courses)
     const secWrap = $("cpSectionsWrap");
     const availSections = Array.isArray(state.result?.course_sections?.[slot.code])
       ? state.result.course_sections[slot.code]
       : [];
+    const lockedGrp = String(state.lockedGroups?.[slot.code] || "");
     if (secWrap) {
       if (availSections.length > 0) {
         secWrap.hidden = false;
-        const lockedGrp = String(state.lockedGroups?.[slot.code] || "");
         const unlockBtnHtml = lockedGrp
-          ? `<button type="button" class="text-btn cp-unlock-group-btn" id="cpBtnUnlockGroup">Bỏ khóa nhóm (${escapeHtml(lockedGrp)})</button>`
+          ? `<button type="button" class="text-btn cp-unlock-group-btn" id="cpBtnUnlockGroup">Mở khóa (${escapeHtml(lockedGrp)})</button>`
           : "";
         const rowsHtml = availSections
           .map((sec) => {
@@ -5508,7 +5510,7 @@
                   <span class="cp-sec-badges">${d1Badge}${statusBadge}</span>
                 </div>
                 <div class="cp-sec-bottom">
-                  <span class="mono">${escapeHtml(locLabel || "Chưa rõ phòng")}</span>
+                  <span class="mono">${escapeHtml(locLabel || "—")}</span>
                   ${seatHtml}
                 </div>
               </button>`;
@@ -5516,7 +5518,7 @@
           .join("");
         secWrap.innerHTML = `
           <div class="cp-sections-head">
-            <span>Nhóm lớp mở (${availSections.length} nhóm)</span>
+            <span>Đổi nhóm (${availSections.length})</span>
             ${unlockBtnHtml}
           </div>
           <div class="cp-sections-list" id="cpSectionsList">${rowsHtml}</div>
@@ -5525,8 +5527,9 @@
           delete state.lockedGroups[slot.code];
           sfx()?.playPop("out");
           closeCoursePopover();
+          resetVariantState();
           renderPinChips();
-          showToast(`Đã bỏ khóa nhóm cho ${slot.code}`);
+          showToast(`Đã mở khóa nhóm ${slot.code}`);
           runSolve();
         });
         $("cpSectionsList")?.addEventListener("click", (e) => {
@@ -5538,8 +5541,9 @@
           state.excludedCodes.delete(slot.code);
           sfx()?.playPop("in");
           closeCoursePopover();
+          resetVariantState();
           renderPinChips();
-          showToast(`Đã khóa ${slot.code} vào nhóm ${nextGrp}`);
+          showToast(`Đã đổi ${slot.code} → ${nextGrp}`);
           runSolve();
         });
       } else {
@@ -5548,14 +5552,25 @@
       }
     }
 
-    const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
     if (isD1) {
+      const unlockFooterBtn = lockedGrp
+        ? `<button type="button" class="btn btn-secondary btn-sm" id="cpBtnUnlockFooter">Mở khóa</button>`
+        : "";
       $("cpActions").innerHTML = `
         <div class="cp-actions-d1">
-          <span class="muted">Môn đã đăng ký Đợt 1.</span>
-          <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnDropD1">✕ Hủy môn Đ1 này</button>
+          ${unlockFooterBtn}
+          <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnDropD1">✕ Hủy môn Đ1</button>
         </div>
       `;
+      $("cpBtnUnlockFooter")?.addEventListener("click", () => {
+        delete state.lockedGroups[slot.code];
+        closeCoursePopover();
+        resetVariantState();
+        renderPinChips();
+        sfx()?.playPop("out");
+        showToast(`Đã mở khóa nhóm ${slot.code}`);
+        runSolve();
+      });
       $("cpBtnDropD1")?.addEventListener("click", () => {
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
@@ -5564,16 +5579,16 @@
         resetVariantState();
         renderPinChips();
         sfx()?.playPop("out");
-        showToast(`Đã hủy môn Đ1 ${slot.code} — đang giải lại phương án mới!`);
+        showToast(`Đã hủy môn Đ1 ${slot.code} — đang giải lại lịch!`);
         runSolve();
       });
     } else {
       const isPinned = state.pinnedCodes.has(slot.code);
       $("cpActions").innerHTML = `
         <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" id="cpBtnPin">
-          ${isPinned ? "★ Bỏ ghim" : "★ Ghim môn này"}
+          ${isPinned ? "★ Bỏ ghim" : "★ Ghim"}
         </button>
-        <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnExclude">✕ Bỏ môn này</button>
+        <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnExclude">✕ Xóa môn</button>
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
@@ -5587,6 +5602,7 @@
           showToast(`Đã ghim ${slot.code}`);
         }
         closeCoursePopover();
+        resetVariantState();
         renderPinChips();
         runSolve();
       });
@@ -5595,8 +5611,9 @@
         state.pinnedCodes.delete(slot.code);
         delete state.lockedGroups[slot.code];
         sfx()?.playPop("out");
-        showToast(`Đã bỏ ${slot.code}`);
+        showToast(`Đã xóa ${slot.code} — đang giải lại lịch!`);
         closeCoursePopover();
+        resetVariantState();
         renderPinChips();
         runSolve();
       });
@@ -6342,7 +6359,8 @@
     if (
       !$("coursePopover").hidden &&
       !e.target.closest("#coursePopover") &&
-      !e.target.closest("[data-slot]")
+      !e.target.closest("[data-slot]") &&
+      Date.now() - (state.coursePopOpenedAt || 0) > 260
     ) {
       closeCoursePopover();
     }
@@ -8697,7 +8715,12 @@
   });
 
   $("timetableGrid").addEventListener("click", (e) => {
-    if (Date.now() - (state.slotCtxOpenedAt || 0) <= 280) return;
+    if (
+      Date.now() - (state.slotCtxOpenedAt || 0) <= 280 ||
+      Date.now() - (state.coursePopOpenedAt || 0) <= 280
+    ) {
+      return;
+    }
     const customBtn = e.target.closest("[data-custom-block-id]");
     if (customBtn) {
       closeSlotContextMenu();
@@ -10200,11 +10223,11 @@
   }
 
   function formatSlotRangeLabel(day, startP, endP) {
-    const dLabel = Number(day) === 8 ? "Chủ nhật" : `Thứ ${day}`;
+    const dLabel = Number(day) === 8 ? "CN" : `T${day}`;
     const pLabel = Number(startP) === Number(endP) ? `Tiết ${startP}` : `Tiết ${startP}–${endP}`;
     const t1 = PERIOD_TIMES[startP]?.[0] || "";
     const t2 = PERIOD_TIMES[endP]?.[1] || "";
-    const clock = t1 && t2 ? ` (${t1}–${t2})` : "";
+    const clock = t1 && t2 ? ` · ${t1}–${t2}` : "";
     return `${dLabel} · ${pLabel}${clock}`;
   }
 
@@ -10303,17 +10326,7 @@
     clearSlotSelectionVisuals();
   }
 
-  function openSlotContextMenu({
-    x,
-    y,
-    day,
-    startPeriod,
-    endPeriod,
-    blockId = null,
-    courseSlot = null,
-    courseEl = null,
-    sourceGrid = "timetable",
-  }) {
+  function openSlotContextMenu({ x, y, day, startPeriod, endPeriod, sourceGrid = "timetable" }) {
     const menu = $("slotContextMenu");
     if (!menu) return;
     closeCoursePopover();
@@ -10322,59 +10335,18 @@
     const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
     const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));
     const safeDay = Math.max(2, Math.min(8, Number(day) || 2));
-    state.slotCtx = {
-      day: safeDay,
-      startPeriod: sP,
-      endPeriod: eP,
-      blockId,
-      courseSlot,
-      courseEl,
-      sourceGrid,
-    };
+    state.slotCtx = { day: safeDay, startPeriod: sP, endPeriod: eP, sourceGrid };
     state.slotCtxOpenedAt = Date.now();
 
-    const block = blockId ? state.customBlocks.find((b) => b.id === blockId) : null;
-    const isCourse = Boolean(!block && courseSlot && courseSlot.code);
-
     if ($("scmSlotLabel")) {
-      if (block) {
-        $("scmSlotLabel").textContent = `${block.title} · ${formatSlotRangeLabel(block.day, block.start_period, block.end_period)}`;
-      } else if (isCourse) {
-        const grpTxt = courseSlot.group ? ` · Nhóm ${courseSlot.group}` : "";
-        $("scmSlotLabel").textContent = `${courseSlot.code}${grpTxt} · ${formatSlotRangeLabel(courseSlot.day || safeDay, courseSlot.start || sP, courseSlot.end || eP)}`;
-      } else {
-        $("scmSlotLabel").textContent = formatSlotRangeLabel(safeDay, sP, eP);
-      }
+      $("scmSlotLabel").textContent = formatSlotRangeLabel(safeDay, sP, eP);
     }
 
-    if ($("scmEmptyActions")) $("scmEmptyActions").hidden = Boolean(block || isCourse);
-    if ($("scmBlockActions")) $("scmBlockActions").hidden = !Boolean(block);
-    if ($("scmCourseActions")) $("scmCourseActions").hidden = !isCourse;
-
-    if (isCourse) {
-      const isD1 = courseSlot.role === "d1_keep" || courseSlot.role === "d1_swap";
-      const isPinned = state.pinnedCodes.has(courseSlot.code);
-      if ($("scmBtnCoursePin")) $("scmBtnCoursePin").hidden = isD1;
-      if ($("scmCoursePinLabel")) {
-        $("scmCoursePinLabel").textContent = isPinned ? "Bỏ ghim môn này" : "Ghim môn này";
-      }
-      if ($("scmCourseRemoveLabel")) {
-        $("scmCourseRemoveLabel").textContent = isD1
-          ? "Hủy môn Đ1 này (giải lại lịch)"
-          : "Xóa môn này khỏi lịch (giải lại)";
-      }
-      if ($("scmCourseRemoveSub")) {
-        $("scmCourseRemoveSub").textContent = isD1
-          ? "Giải phóng tín chỉ & giờ Đ1 — có thể hoàn tác 1 chạm"
-          : "Loại khỏi phương án & tìm lịch mới ngay";
-      }
-    } else if (!block) {
-      const matches = findMatchingDkmhSectionsForSlot(safeDay, sP, eP);
-      const countEl = $("scmDkmhCount");
-      if (countEl) {
-        countEl.hidden = false;
-        countEl.textContent = `${matches.length} lớp khớp`;
-      }
+    const matches = findMatchingDkmhSectionsForSlot(safeDay, sP, eP);
+    const countEl = $("scmDkmhCount");
+    if (countEl) {
+      countEl.hidden = false;
+      countEl.textContent = String(matches.length);
     }
 
     menu.hidden = false;
@@ -10399,7 +10371,7 @@
     state.cbModal.endPeriod = eP;
     const label = formatSlotRangeLabel(day, sP, eP);
     if ($("cbTimePreview")) $("cbTimePreview").textContent = label;
-    if ($("cbDkmhSlotInfo")) $("cbDkmhSlotInfo").textContent = `Các nhóm lớp DKMH có tiết học vào ${label}`;
+    if ($("cbDkmhSlotInfo")) $("cbDkmhSlotInfo").textContent = label;
     const totalCount = findMatchingDkmhSectionsForSlot(day, sP, eP).length;
     if ($("cbTabDkmhCount")) $("cbTabDkmhCount").textContent = String(totalCount);
   }
@@ -10507,6 +10479,7 @@
     if (!modal) return;
     closeSlotContextMenu();
     closeCoursePopover();
+    closeVariantPopover();
 
     const existing = editId ? state.customBlocks.find((b) => b.id === editId) : null;
     state.cbModal.editId = existing ? existing.id : null;
@@ -10514,12 +10487,7 @@
 
     if ($("cbFormError")) $("cbFormError").hidden = true;
     if ($("cbModalTitle")) {
-      $("cbModalTitle").textContent = existing ? "Chỉnh sửa khối thời khóa biểu" : "Thêm khối vào thời khóa biểu";
-    }
-    if ($("cbModalSub")) {
-      $("cbModalSub").textContent = existing
-        ? "Cập nhật giờ học, màu sắc, chế độ tránh trùng hoặc đồng bộ BKalendar."
-        : "Tạo khối tự do (CLB, làm thêm, giờ bận) hoặc chèn nhanh môn DKMH học khung giờ này.";
+      $("cbModalTitle").textContent = existing ? "Chỉnh sửa khối" : "Thêm khối mới";
     }
 
     if ($("cbTitle")) $("cbTitle").value = existing ? existing.title : "";
@@ -10597,14 +10565,11 @@
       const customEl = e.target.closest("[data-custom-block-id]");
       if (customEl && customEl.dataset.customBlockId) {
         e.preventDefault();
-        openSlotContextMenu({
-          x: e.clientX,
-          y: e.clientY,
-          day: 2,
-          startPeriod: 2,
-          endPeriod: 2,
-          blockId: customEl.dataset.customBlockId,
+        openCustomBlockModal({
+          tab: "custom",
+          editId: customEl.dataset.customBlockId,
           sourceGrid,
+          triggerEl: customEl,
         });
         return;
       }
@@ -10613,16 +10578,7 @@
         const slotObj = parseCourseSlotFromEl(courseEl);
         if (slotObj) {
           e.preventDefault();
-          openSlotContextMenu({
-            x: e.clientX,
-            y: e.clientY,
-            day: Number(slotObj.day) || 2,
-            startPeriod: Number(slotObj.start) || 2,
-            endPeriod: Number(slotObj.end) || 2,
-            courseSlot: slotObj,
-            courseEl,
-            sourceGrid,
-          });
+          openCoursePopover(slotObj, courseEl);
           return;
         }
       }
@@ -10655,6 +10611,7 @@
           x: e.clientX,
           y: e.clientY,
           blockId: customEl.dataset.customBlockId,
+          customEl,
           sourceGrid,
         };
         lpTimer = setTimeout(() => {
@@ -10663,14 +10620,11 @@
           lpTimer = null;
           lpOrigin = null;
           sfx()?.playTap();
-          openSlotContextMenu({
-            x: orig.x,
-            y: orig.y,
-            day: 2,
-            startPeriod: 2,
-            endPeriod: 2,
-            blockId: orig.blockId,
+          openCustomBlockModal({
+            tab: "custom",
+            editId: orig.blockId,
             sourceGrid: orig.sourceGrid,
+            triggerEl: orig.customEl,
           });
         }, 420);
         return;
@@ -10701,16 +10655,7 @@
               }
             }
             sfx()?.playTap();
-            openSlotContextMenu({
-              x: orig.x,
-              y: orig.y,
-              day: Number(orig.courseSlot.day) || 2,
-              startPeriod: Number(orig.courseSlot.start) || 2,
-              endPeriod: Number(orig.courseSlot.end) || 2,
-              courseSlot: orig.courseSlot,
-              courseEl: orig.courseEl,
-              sourceGrid: orig.sourceGrid,
-            });
+            openCoursePopover(orig.courseSlot, orig.courseEl);
           }, 420);
         }
         return;
@@ -10859,80 +10804,7 @@
     saveCustomBlocks();
     sfx()?.playPop("in");
     syncAfterCustomBlocksChange();
-    showToast(`Đã đánh dấu giờ bận (${formatSlotRangeLabel(busyBlock.day, busyBlock.start_period, busyBlock.end_period)}) — đang xếp lịch tránh khung giờ này.`);
-  });
-
-  $("scmBtnEditBlock")?.addEventListener("click", () => {
-    const ctx = state.slotCtx;
-    if (!ctx?.blockId) return;
-    openCustomBlockModal({
-      tab: "custom",
-      editId: ctx.blockId,
-      sourceGrid: ctx.sourceGrid,
-    });
-  });
-
-  $("scmBtnDeleteBlock")?.addEventListener("click", () => {
-    const ctx = state.slotCtx;
-    if (!ctx?.blockId) return;
-    const target = state.customBlocks.find((b) => b.id === ctx.blockId);
-    state.customBlocks = state.customBlocks.filter((b) => b.id !== ctx.blockId);
-    saveCustomBlocks();
-    closeSlotContextMenu();
-    sfx()?.playPop("out");
-    syncAfterCustomBlocksChange();
-    showToast(`Đã xóa khối "${target?.title || "tự tạo"}" — đang cập nhật phương án mới!`);
-  });
-
-  $("scmBtnCourseDetails")?.addEventListener("click", () => {
-    const ctx = state.slotCtx;
-    if (!ctx?.courseSlot) return;
-    const slot = ctx.courseSlot;
-    const anchor = ctx.courseEl || $("timetableGrid");
-    closeSlotContextMenu();
-    openCoursePopover(slot, anchor);
-  });
-
-  $("scmBtnCoursePin")?.addEventListener("click", () => {
-    const ctx = state.slotCtx;
-    const code = ctx?.courseSlot?.code;
-    if (!code) return;
-    const wasPinned = state.pinnedCodes.has(code);
-    if (wasPinned) {
-      state.pinnedCodes.delete(code);
-      sfx()?.playPop("out");
-      showToast(`Đã bỏ ghim ${code}`);
-    } else {
-      state.pinnedCodes.add(code);
-      state.excludedCodes.delete(code);
-      sfx()?.playPop("in");
-      showToast(`Đã ghim ${code}`);
-    }
-    closeSlotContextMenu();
-    resetVariantState();
-    renderPinChips();
-    runSolve();
-  });
-
-  $("scmBtnCourseRemove")?.addEventListener("click", () => {
-    const ctx = state.slotCtx;
-    const slot = ctx?.courseSlot;
-    if (!slot?.code) return;
-    const code = slot.code;
-    const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
-    state.excludedCodes.add(code);
-    state.pinnedCodes.delete(code);
-    delete state.lockedGroups[code];
-    closeSlotContextMenu();
-    resetVariantState();
-    renderPinChips();
-    sfx()?.playPop("out");
-    showToast(
-      isD1
-        ? `Đã hủy môn Đ1 ${code} — đang giải lại phương án mới!`
-        : `Đã xóa ${code} khỏi lịch — đang giải lại phương án mới!`
-    );
-    runSolve();
+    showToast(`Đã đánh dấu giờ bận (${formatSlotRangeLabel(busyBlock.day, busyBlock.start_period, busyBlock.end_period)}) — đang giải lại lịch.`);
   });
 
   // Discoverable toolbar "+ Thêm khối" buttons
