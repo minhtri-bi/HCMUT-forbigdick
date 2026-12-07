@@ -34,18 +34,48 @@ EXPECTED_CUSTOM_ACCENTS = [
 ]
 
 EXPECTED_CUSTOM_CSS_VARS = [
-    "--canvas", "--bg-mesh",
-    "--ink", "--ink-secondary", "--ink-muted",
-    "--accent", "--accent-hover", "--on-accent",
-    "--accent-soft", "--accent-border", "--accent-ring",
-    "--accent-ink", "--accent-glow", "--accent-shadow",
-    "--brand-bg", "--brand-fg", "--brand-border", "--brand-arrow",
-    "--title-accent-ink", "--beam-1", "--beam-2", "--beam-3",
-    "--glass-recessed", "--glass-pane", "--glass-card", "--glass-elevated",
-    "--glass-hover", "--surface-calm", "--surface-float", "--surface-disabled",
-    "--control-bg", "--control-bg-hover", "--card-bg", "--card-bg-hover",
-    "--subcard-bg", "--table-bg", "--table-head-bg", "--seg-active-bg",
-    "--select-option-bg", "--toast-bg", "--switch-thumb-checked", "--gpa-dot-ring",
+    "--canvas",
+    "--bg-mesh",
+    "--ink",
+    "--ink-secondary",
+    "--ink-muted",
+    "--accent",
+    "--accent-hover",
+    "--on-accent",
+    "--accent-soft",
+    "--accent-border",
+    "--accent-ring",
+    "--accent-ink",
+    "--accent-glow",
+    "--accent-shadow",
+    "--brand-bg",
+    "--brand-fg",
+    "--brand-border",
+    "--brand-arrow",
+    "--title-accent-ink",
+    "--beam-1",
+    "--beam-2",
+    "--beam-3",
+    "--glass-recessed",
+    "--glass-pane",
+    "--glass-card",
+    "--glass-elevated",
+    "--glass-hover",
+    "--surface-calm",
+    "--surface-float",
+    "--surface-disabled",
+    "--control-bg",
+    "--control-bg-hover",
+    "--card-bg",
+    "--card-bg-hover",
+    "--subcard-bg",
+    "--table-bg",
+    "--table-head-bg",
+    "--seg-active-bg",
+    "--select-option-bg",
+    "--toast-bg",
+    "--switch-thumb-checked",
+    "--gpa-dot-ring",
 ]
 
 FORBIDDEN_OCEAN_BLUE_RE = re.compile(
@@ -82,9 +112,11 @@ def test_index_html_default_pure_black_and_switcher_contract() -> None:
     assert 'fill="currentColor"' in html
     assert 'stroke="var(--brand-arrow, #3ecf8e)"' in html
     assert 'stop-color="var(--accent)"' in html
-    assert '/static/styles.css?v=20261207v' in html
-    assert '/static/sfx.js?v=20261207v' in html
-    assert '/static/app.js?v=20261207v' in html
+    m_css_v = re.search(r"/static/styles\.css\?v=(\w+)", html)
+    m_sfx_v = re.search(r"/static/sfx\.js\?v=(\w+)", html)
+    m_app_v = re.search(r"/static/app\.js\?v=(\w+)", html)
+    assert m_css_v and m_sfx_v and m_app_v
+    assert m_css_v.group(1) == m_sfx_v.group(1) == m_app_v.group(1)
 
     # Accessible Theme Switcher & Custom Theme Studio DOM contract
     for marker in (
@@ -221,15 +253,34 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
         ("custom", None, "pure-black", "dark", "#000000"),
         ("custom", "{not-valid-json", "pure-black", "dark", "#000000"),
         ("custom", "[]", "pure-black", "dark", "#000000"),
-        ("custom", json.dumps({"canvas": "red", "accent": "#a78bfa"}), "pure-black", "dark", "#000000"),
-        ("custom", json.dumps({"canvas": "#000000", "accent": "#12345"}), "pure-black", "dark", "#000000"),
+        (
+            "custom",
+            json.dumps({"canvas": "red", "accent": "#a78bfa"}),
+            "pure-black",
+            "dark",
+            "#000000",
+        ),
+        (
+            "custom",
+            json.dumps({"canvas": "#000000", "accent": "#12345"}),
+            "pure-black",
+            "dark",
+            "#000000",
+        ),
         ("custom", json.dumps({"canvas": "#000000"}), "pure-black", "dark", "#000000"),
     ]
 
     custom_cases = [
         {
             "name": "valid-dark-auto",
-            "storedCustom": json.dumps({"canvas": "#000000", "surface": "#121214", "autoSurface": True, "accent": "#A78BFA"}),
+            "storedCustom": json.dumps(
+                {
+                    "canvas": "#000000",
+                    "surface": "#121214",
+                    "autoSurface": True,
+                    "accent": "#A78BFA",
+                }
+            ),
             "expScheme": "dark",
             "expCanvas": "#000000",
             "expAccent": "#a78bfa",
@@ -240,7 +291,9 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
         },
         {
             "name": "valid-light-auto",
-            "storedCustom": json.dumps({"canvas": "#F5F2EB", "autoSurface": True, "accent": "#8B4A1E"}),
+            "storedCustom": json.dumps(
+                {"canvas": "#F5F2EB", "autoSurface": True, "accent": "#8B4A1E"}
+            ),
             "expScheme": "light",
             "expCanvas": "#f5f2eb",
             "expAccent": "#8b4a1e",
@@ -251,7 +304,14 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
         },
         {
             "name": "valid-dark-manual-surface",
-            "storedCustom": json.dumps({"canvas": "#0d1117", "surface": "#1a2230", "autoSurface": False, "accent": "#3ECF8E"}),
+            "storedCustom": json.dumps(
+                {
+                    "canvas": "#0d1117",
+                    "surface": "#1a2230",
+                    "autoSurface": False,
+                    "accent": "#3ECF8E",
+                }
+            ),
             "expScheme": "dark",
             "expCanvas": "#0d1117",
             "expAccent": "#3ecf8e",

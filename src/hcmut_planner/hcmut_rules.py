@@ -628,30 +628,36 @@ def reconcile_earned_credits(
     return (header_earned, None)
 
 
-def check_tctl_gate(
+def check_tctl_gate_with_tag(
     code: str,
     standing: AcademicStanding,
     *,
     program_tctl_gates: dict[str, int] | None = None,
     canonical_category: str = "",
     name: str = "",
-) -> str | None:
-    """Return a Vietnamese blocking reason if projected TCTL is insufficient for this course."""
+) -> tuple[str, str] | None:
+    """Return (full_reason, short_tag <=30 chars) if projected TCTL is insufficient."""
     upper = code.strip().upper()
 
     if program_tctl_gates and upper in program_tctl_gates:
         req = int(program_tctl_gates[upper])
         if standing.projected_tctl < req:
             return (
-                f"Học phần {upper} yêu cầu ≥ {req} TC tích lũy theo CTĐT "
-                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                (
+                    f"Học phần {upper} yêu cầu ≥ {req} TC tích lũy theo CTĐT "
+                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                ),
+                f"Cần ≥{req} TCTL",
             )
         return None
 
     if upper in COURSE_TCTL_GATES:
         req, msg = COURSE_TCTL_GATES[upper]
         if standing.projected_tctl < req:
-            return f"{msg} (dự kiến hiện có {standing.projected_tctl} TC)"
+            return (
+                f"{msg} (dự kiến hiện có {standing.projected_tctl} TC)",
+                f"Cần ≥{req} TCTL",
+            )
         return None
 
     nf = fold_vi(name)
@@ -666,41 +672,78 @@ def check_tctl_gate(
     ):
         if standing.projected_tctl < 100:
             return (
-                f"Đồ án / Luận văn Tốt nghiệp ({upper}) yêu cầu ≥ 100 TC tích lũy "
-                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                (
+                    f"Đồ án / Luận văn Tốt nghiệp ({upper}) yêu cầu ≥ 100 TC tích lũy "
+                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                ),
+                "Cần ≥100 TCTL",
             )
         return None
     if "do an chuyen nganh" in nf:
         if standing.projected_tctl < 85:
             return (
-                f"Đồ án Chuyên ngành ({upper}) yêu cầu ≥ 85 TC tích lũy "
-                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                (
+                    f"Đồ án Chuyên ngành ({upper}) yêu cầu ≥ 85 TC tích lũy "
+                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                ),
+                "Cần ≥85 TCTL",
             )
         return None
     if any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
         if standing.projected_tctl < 80:
             return (
-                f"Thực tập ngoài trường ({upper}) yêu cầu ≥ 80 TC tích lũy "
-                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                (
+                    f"Thực tập ngoài trường ({upper}) yêu cầu ≥ 80 TC tích lũy "
+                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
+                ),
+                "Cần ≥80 TCTL",
             )
         return None
     if canonical_category == "graduation" and standing.projected_tctl < 85:
         return (
-            f"Học phần tốt nghiệp ({upper}) yêu cầu ≥ 85 TC tích lũy "
-            f"(dự kiến hiện có {standing.projected_tctl} TC)"
+            (
+                f"Học phần tốt nghiệp ({upper}) yêu cầu ≥ 85 TC tích lũy "
+                f"(dự kiến hiện có {standing.projected_tctl} TC)"
+            ),
+            "Cần ≥85 TCTL",
         )
 
     if re.fullmatch(r"[A-Z]{2}4\d{3}", upper) and not standing.unlocks_4xxx:
         return (
-            f"Môn năm 4 ({upper}) yêu cầu bậc SV_N4 (≥ 85 TC tích lũy; "
-            f"dự kiến hiện có {standing.projected_tctl} TC)"
+            (
+                f"Môn năm 4 ({upper}) yêu cầu bậc SV_N4 (≥ 85 TC tích lũy; "
+                f"dự kiến hiện có {standing.projected_tctl} TC)"
+            ),
+            "Cần bậc SV_N4 (≥85 TC)",
         )
     if re.fullmatch(r"[A-Z]{2}3\d{3}", upper) and not standing.unlocks_3xxx:
         return (
-            f"Môn năm 3 ({upper}) yêu cầu bậc SV_N3 (≥ 55 TC tích lũy; "
-            f"dự kiến hiện có {standing.projected_tctl} TC)"
+            (
+                f"Môn năm 3 ({upper}) yêu cầu bậc SV_N3 (≥ 55 TC tích lũy; "
+                f"dự kiến hiện có {standing.projected_tctl} TC)"
+            ),
+            "Cần bậc SV_N3 (≥55 TC)",
         )
     return None
+
+
+def check_tctl_gate(
+    code: str,
+    standing: AcademicStanding,
+    *,
+    program_tctl_gates: dict[str, int] | None = None,
+    canonical_category: str = "",
+    name: str = "",
+) -> str | None:
+    """Return a Vietnamese blocking reason if projected TCTL is insufficient for this course."""
+    hit = check_tctl_gate_with_tag(
+        code,
+        standing,
+        program_tctl_gates=program_tctl_gates,
+        canonical_category=canonical_category,
+        name=name,
+    )
+    return hit[0] if hit is not None else None
 
 
 def is_project_course(code: str, name: str, credits: int, groups: tuple[str, ...]) -> bool:
@@ -2480,6 +2523,42 @@ def infer_student_registration_profile(
     gpa_4 = standing.gpa_4
     gpa_retake_thresh = "C" if (gpa_4 is not None and gpa_4 < 2.5) else "C+"
 
+    on_track_tokens: list[str] = []
+    if failed_count > 0:
+        on_track_tokens.append(f"{failed_count} môn chưa qua")
+    if overdue_count > 0:
+        on_track_tokens.append(f"{overdue_count} trễ KHGD")
+    if bottleneck_count > 0:
+        on_track_tokens.append(f"{bottleneck_count} môn chốt TQ")
+    on_track_short = " · ".join(on_track_tokens) or "Ưu tiên tiến độ & tiên quyết"
+
+    gpa_short = (
+        f"GPA {gpa_4:.2f} · {retake_leverage_count} môn cải thiện"
+        if gpa_4 is not None
+        else (
+            f"{retake_leverage_count} môn cải thiện đòn bẩy cao"
+            if retake_leverage_count > 0
+            else "Ưu tiên kéo GPA tích lũy"
+        )
+    )
+    exam_max_wl = 2 if d1_heavy_count >= 3 else 3
+    exam_short = (
+        f"{d1_heavy_count} môn nặng Đ1 · tải ≤ {exam_max_wl}/5"
+        if d1_heavy_count > 0
+        else "Lịch vừa sức · né chồng Lab/Đồ án"
+    )
+    d2_keep_short = (
+        f"Giữ {len(registered_d1)} môn Đ1 · đổi nhóm ≤ 1 lần"
+        if registered_d1
+        else "Ưu tiên lớp thoáng chỗ"
+    )
+    balanced_term_tok = (
+        f"HK {current_semester}→{effective_semester}"
+        if current_semester is not None and current_semester < effective_semester
+        else f"HK {effective_semester}"
+    )
+    balanced_short = f"{pace_status} · {balanced_term_tok} · cân bằng tải"
+
     presets: dict[str, dict[str, Any]] = {
         "on_track_recovery": {
             "id": "on_track_recovery",
@@ -2489,6 +2568,7 @@ def infer_student_registration_profile(
                 f"Có {failed_count} môn chưa qua, {overdue_count} môn trễ KHGD, "
                 f"{bottleneck_count} môn chốt TQ/HT — nên dứt điểm sớm để không kẹt đồ án."
             ),
+            "rationale_short": on_track_short,
             "filter_patch": {
                 "allowed_prefixes": rec_prefs,
                 "focus_track": inferred_focus_track,
@@ -2512,6 +2592,7 @@ def infer_student_registration_profile(
                 if gpa_4 is not None
                 else "Tận dụng môn cải thiện đòn bẩy cao để nâng nhanh GPA tích lũy."
             ),
+            "rationale_short": gpa_short,
             "filter_patch": {
                 "allowed_prefixes": rec_prefs,
                 "focus_track": inferred_focus_track,
@@ -2535,13 +2616,14 @@ def infer_student_registration_profile(
                 if d1_heavy_count > 0
                 else "Ưu tiên lịch vừa sức, tránh chồng nhiều môn nặng Lab/Đồ án cùng kỳ."
             ),
+            "rationale_short": exam_short,
             "filter_patch": {
                 "allowed_prefixes": rec_prefs,
                 "focus_track": inferred_focus_track,
                 "rank_mode": "exam_safe",
                 "min_credits": 12,
                 "max_credits": 16,
-                "max_workload": 2 if d1_heavy_count >= 3 else 3,
+                "max_workload": exam_max_wl,
                 "tier2_mode": "balanced",
                 "allow_retake": True,
                 "retake_min_grade": "C+",
@@ -2558,6 +2640,7 @@ def infer_student_registration_profile(
                 if registered_d1
                 else "Ưu tiên lớp thoáng chỗ và giữ ổn định lịch đăng ký."
             ),
+            "rationale_short": d2_keep_short,
             "filter_patch": {
                 "allowed_prefixes": rec_prefs,
                 "focus_track": inferred_focus_track,
@@ -2584,6 +2667,7 @@ def infer_student_registration_profile(
                 )
                 + ") — cân bằng tín chỉ, mở khóa tiên quyết, tải BTL và ngày trống hợp lý."
             ),
+            "rationale_short": balanced_short,
             "filter_patch": {
                 "allowed_prefixes": rec_prefs,
                 "focus_track": inferred_focus_track,

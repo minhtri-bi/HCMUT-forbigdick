@@ -38,7 +38,7 @@ from .hcmut_rules import (
     assess_course,
     build_plan_ranking_rubric,
     build_program_focus_tracks,
-    check_tctl_gate,
+    check_tctl_gate_with_tag,
     compute_canonical_block_quotas,
     compute_transitive_unlocks,
     course_catalog_label,
@@ -760,7 +760,8 @@ def _compute_safe_steps(
                 "tight": sec.is_tight,
                 "schedule": _slot_fmt(sec),
                 "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in sec.slots),
-                "note": f"Bấm giữ chỗ trước (không đụng lịch Đ1). {assess.reason}",
+                "note": "Giữ chỗ trước · không đụng Đ1",
+                "note_detail": assess.reason.strip(),
             }
         )
         step_no += 1
@@ -784,10 +785,8 @@ def _compute_safe_steps(
                     if orig_sec is not None
                     else ""
                 ),
-                "note": (
-                    f"Hủy môn đã ĐK ở Đ1 ({cur_grp}) để giải phóng khung giờ & tín chỉ "
-                    "trước khi đăng ký môn thay thế."
-                ),
+                "note": "Hủy trước khi đăng ký môn thay thế",
+                "note_detail": "",
             }
         )
         step_no += 1
@@ -808,14 +807,13 @@ def _compute_safe_steps(
                     "tight": chosen.is_tight,
                     "schedule": _slot_fmt(chosen),
                     "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in chosen.slots),
-                    "note": f"Dùng chức năng Đổi nhóm ({cur_grp} → {chosen.label}) để mở khung giờ.",
+                    "note": f"Đổi nhóm {cur_grp} → {chosen.label}",
+                    "note_detail": "",
                 }
             )
             step_no += 1
 
-    after_prefix = (
-        "Bấm ngay sau khi hủy/đổi nhóm Đ1." if dropped_map else "Bấm ngay sau khi đổi nhóm Đ1."
-    )
+    after_note = "Sau khi đổi/hủy Đ1" if dropped_map else "Sau khi đổi nhóm Đ1"
     for course, sec, assess in after_add:
         steps.append(
             {
@@ -830,7 +828,8 @@ def _compute_safe_steps(
                 "tight": sec.is_tight,
                 "schedule": _slot_fmt(sec),
                 "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in sec.slots),
-                "note": f"{after_prefix} {assess.reason}",
+                "note": after_note,
+                "note_detail": assess.reason.strip(),
             }
         )
         step_no += 1
@@ -851,7 +850,8 @@ def _compute_safe_steps(
                     "tight": False,
                     "schedule": _slot_fmt(chosen),
                     "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in chosen.slots),
-                    "note": "Không cần thao tác.",
+                    "note": "Không cần thao tác",
+                    "note_detail": "",
                 }
             )
     return steps
@@ -904,11 +904,11 @@ def _lunch_break_check(
                         alt_slots = ", ".join(
                             f"T{sl.day} P{sl.start}-{sl.end}" for sl in cand_sec.slots
                         )
-                        alt_tip = f" (Gợi ý: có thể chuyển {course.name} ({course.code}) sang {cand_sec.label} [{alt_slots}] để có giờ ăn trưa.)"
+                        alt_tip = f" · gợi ý đổi {course.code} → {cand_sec.label} ({alt_slots})"
                         break
                 if alt_tip:
                     break
-            tips.append(f"Thứ {d} học liền qua trưa (Tiết 6 → Tiết 7).{alt_tip}")
+            tips.append(f"Thứ {d} liền P6–P7 (không nghỉ trưa){alt_tip}")
     return tips
 
 
@@ -2364,11 +2364,16 @@ def _prepare_solve_context(
         return True
 
     excluded_reasons: dict[str, str] = {}
+    excluded_tags: dict[str, str] = {}
     excluded_categories: dict[str, str] = {}
     assessments: dict[str, CourseAssessment] = {}
 
-    def _exclude(c_code: str, category: str, reason: str) -> None:
+    def _exclude(c_code: str, category: str, reason: str, tag: str = "") -> None:
         excluded_reasons[c_code] = reason
+        clean_tag = (tag or reason).strip()
+        if len(clean_tag) > 30:
+            clean_tag = clean_tag[:29].rstrip() + "…"
+        excluded_tags[c_code] = clean_tag
         excluded_categories[c_code] = category
 
     usable_sections: dict[str, list[WorkspaceSection]] = {}
@@ -2512,6 +2517,7 @@ def _prepare_solve_context(
                 code,
                 "user_excluded",
                 f"Đã chọn hủy môn Đ1 ({d1_dropped_map[code]}) — bấm hoàn tác để giữ lại",
+                "Đã chọn hủy Đ1",
             )
             continue
         if _is_noncredit_grad_condition(course):
@@ -2519,26 +2525,35 @@ def _prepare_solve_context(
                 code,
                 "grad_cond",
                 "Điều kiện tốt nghiệp / hoạt động sinh viên (không tính TC)",
+                "ĐK tốt nghiệp · 0 TC",
             )
             continue
         if code in active_set:
-            _exclude(code, "active", "Đang học trong học kỳ hiện tại")
+            _exclude(code, "active", "Đang học trong học kỳ hiện tại", "Đang học kỳ này")
             continue
         if code in excluded_user:
-            _exclude(code, "user_hidden", "Đã loại trừ theo lựa chọn của bạn")
+            _exclude(code, "user_hidden", "Đã loại trừ theo lựa chọn của bạn", "Bạn đã ẩn môn này")
             continue
 
         is_retake = code in improvable
         if code in earned_codes and not is_retake:
             g = grades_by_code[code]
+            grade_lbl = g.letter or g.score
             if code in non_gpa_passed:
                 _exclude(
                     code,
                     "completed",
-                    f"Đã đạt (điểm {g.letter or g.score}) — môn 0 TC không tính GPA nên không xét học cải thiện",
+                    f"Đã đạt (điểm {grade_lbl}) — môn 0 TC không tính GPA nên không xét học cải thiện",
+                    "0 TC · không tính GPA",
                 )
             else:
-                _exclude(code, "completed", f"Đã đạt (điểm {g.letter or g.score})")
+                short_grade = f"Đã đạt ({grade_lbl})"
+                _exclude(
+                    code,
+                    "completed",
+                    f"Đã đạt (điểm {grade_lbl})",
+                    short_grade if len(short_grade) <= 30 else "Đã đạt",
+                )
             continue
         if is_retake and eff_tier2_mode == "new_only":
             g = grades_by_code[code]
@@ -2546,6 +2561,7 @@ def _prepare_solve_context(
                 code,
                 "completed",
                 f"Đã qua ({g.letter or g.score}) — đang chọn chỉ học môn mới",
+                "Đã đạt · lọc môn mới",
             )
             continue
 
@@ -2559,7 +2575,12 @@ def _prepare_solve_context(
                 primary_prefixes=primary_prefixes,
             )
         ):
-            _exclude(code, "completed", "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)")
+            _exclude(
+                code,
+                "completed",
+                "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)",
+                "Đã đủ khối B.2.3",
+            )
             continue
 
         course_pe_part = pe_part(code, course.name, course.groups)
@@ -2573,31 +2594,40 @@ def _prepare_solve_context(
                 code,
                 "completed",
                 f"Đã hoàn thành Giáo dục Thể chất (Học phần {course_pe_part})",
+                f"Đã xong GDTC HP{course_pe_part}",
             )
             continue
 
         if flt.enforce_tctl_gate and not is_retake and code not in pinned_set:
-            gate_msg = check_tctl_gate(
+            gate_hit = check_tctl_gate_with_tag(
                 code,
                 standing,
                 program_tctl_gates=program_tctl_gates,
                 canonical_category=course.canonical_category,
                 name=course.name,
             )
-            if gate_msg:
-                _exclude(code, "prereq_gate", gate_msg)
+            if gate_hit:
+                gate_msg, gate_tag = gate_hit
+                _exclude(code, "prereq_gate", gate_msg, gate_tag)
                 continue
 
         tq_blockers: list[str] = []
+        tq_codes: list[str] = []
         unmet_kn: list[str] = []
         for rule in course.rules:
             target = rule.code.upper()
             if rule.kind in {"prerequisite", "prior"} and target not in effective_passed:
                 tq_blockers.append(f"Thiếu tiên quyết (TQ) {target}")
+                tq_codes.append(target)
             elif rule.kind == "recommended" and target not in earned_codes:
                 unmet_kn.append(target)
         if tq_blockers and code not in pinned_set:
-            _exclude(code, "prereq_gate", "; ".join(tq_blockers))
+            tq_tag = (
+                f"Thiếu TQ: {tq_codes[0]}"
+                if len(tq_codes) == 1
+                else f"Thiếu TQ: {tq_codes[0]} +{len(tq_codes) - 1}"
+            )
+            _exclude(code, "prereq_gate", "; ".join(tq_blockers), tq_tag)
             continue
 
         raw_secs_for_course = sections_by_code.get(code, [])
@@ -2639,21 +2669,41 @@ def _prepare_solve_context(
             and not is_retake
             and code not in pinned_set
         ):
-            _exclude(code, "filtered", "Đang chọn Tầng 2 chỉ học cải thiện")
+            _exclude(
+                code,
+                "filtered",
+                "Đang chọn Tầng 2 chỉ học cải thiện",
+                "Đang lọc chỉ cải thiện",
+            )
             continue
 
         if flt.exclude_projects and assessment.is_project and code not in pinned_set:
-            _exclude(code, "filtered", "Môn Đồ án 1 TC (đang bật chế độ bỏ Đồ án)")
+            _exclude(
+                code,
+                "filtered",
+                "Môn Đồ án 1 TC (đang bật chế độ bỏ Đồ án)",
+                "Đồ án 1 TC (đang ẩn)",
+            )
             continue
         if (
             flt.exclude_unmet_kn_specialty
             and assessment.is_unmet_kn_specialty
             and code not in pinned_set
         ):
+            kn_tag = (
+                f"Thiếu KN: {unmet_kn[0]}"
+                if len(unmet_kn) == 1
+                else (
+                    f"Thiếu KN: {unmet_kn[0]} +{len(unmet_kn) - 1}"
+                    if unmet_kn
+                    else "Thiếu kiến nghị"
+                )
+            )
             _exclude(
                 code,
                 "filtered",
                 f"Chuyên ngành hổng nền (chưa học KN {', '.join(unmet_kn)})",
+                kn_tag,
             )
             continue
         if flt.exclude_political_skip and assessment.is_political_skip and code not in pinned_set:
@@ -2661,6 +2711,7 @@ def _prepare_solve_context(
                 code,
                 "filtered",
                 f"Nhảy cóc chuỗi Chính trị (chưa học môn trước của {code})",
+                "Chưa học môn CT trước",
             )
             continue
         if not is_retake and assessment.workload > flt.max_workload and code not in pinned_set:
@@ -2668,6 +2719,7 @@ def _prepare_solve_context(
                 code,
                 "filtered",
                 f"Độ nặng {assessment.workload}/5 vượt ngưỡng ({flt.max_workload}/5)",
+                f"Nặng {assessment.workload}/5 (> {flt.max_workload}/5)",
             )
             continue
         if (
@@ -2679,12 +2731,13 @@ def _prepare_solve_context(
                 code,
                 "filtered",
                 "Thuộc khối chuyên ngành định hướng (đang lọc Chưa khóa chuyên ngành)",
+                "Lọc chưa khóa CN",
             )
             continue
 
         raw_secs = sections_by_code.get(code, [])
         if not raw_secs:
-            _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này")
+            _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này", "Không mở lớp")
             continue
         prefix_secs = [
             s for s in raw_secs if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
@@ -2694,6 +2747,7 @@ def _prepare_solve_context(
                 code,
                 "no_section",
                 f"Không có lớp thuộc nhóm {', '.join(flt.allowed_prefixes)}",
+                "Ngoài khoa / nhóm",
             )
             continue
         if dhnb_jp_rule is not None and is_japanese_language_course(
@@ -2710,6 +2764,7 @@ def _prepare_solve_context(
                     "no_section",
                     f"Không có lớp Tiếng Nhật nhóm {', '.join(dhnb_jp_rule['allowed_groups'])} "
                     f"({dhnb_jp_rule['cohort_label']})",
+                    "Ngoài nhóm TN ĐHNB",
                 )
                 continue
         else:
@@ -2720,9 +2775,19 @@ def _prepare_solve_context(
         ]
         if not open_secs:
             if open_secs_unblocked:
-                _exclude(code, "no_section", "Tất cả nhóm lớp mở đã bị đánh dấu hết chỗ")
+                _exclude(
+                    code,
+                    "no_section",
+                    "Tất cả nhóm lớp mở đã bị đánh dấu hết chỗ",
+                    "Đã đánh dấu hết chỗ",
+                )
             else:
-                _exclude(code, "no_section", "Tất cả lớp phù hợp đã đủ sĩ số (full)")
+                _exclude(
+                    code,
+                    "no_section",
+                    "Tất cả lớp phù hợp đã đủ sĩ số (full)",
+                    "Hết chỗ",
+                )
             continue
 
         course_sections_out[code] = [
@@ -2759,7 +2824,7 @@ def _prepare_solve_context(
                 else open_secs
             )
             if not avail_secs:
-                _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu")
+                _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu", "Trùng giờ bận")
                 continue
             usable_sections[code] = _dedup_identical_sections(
                 code,
@@ -2802,6 +2867,7 @@ def _prepare_solve_context(
         "satisfied_elective_blocks": satisfied_elective_blocks,
         "dhnb_jp_rule": dhnb_jp_rule,
         "excluded_reasons": excluded_reasons,
+        "excluded_tags": excluded_tags,
         "excluded_categories": excluded_categories,
         "assessments": assessments,
         "usable_sections": usable_sections,
@@ -3215,6 +3281,7 @@ def solve_interactive(
     satisfied_elective_blocks: set[str] = ctx["satisfied_elective_blocks"]
     dhnb_jp_rule: dict[str, Any] | None = ctx["dhnb_jp_rule"]
     excluded_reasons: dict[str, str] = ctx["excluded_reasons"]
+    excluded_tags: dict[str, str] = ctx["excluded_tags"]
     excluded_categories: dict[str, str] = ctx["excluded_categories"]
     assessments: dict[str, CourseAssessment] = ctx["assessments"]
     usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
@@ -3978,6 +4045,7 @@ def solve_interactive(
             "name": courses_by_code[code].name if code in courses_by_code else code,
             "credits": courses_by_code[code].credits if code in courses_by_code else 0,
             "reason": reason,
+            "reason_tag": excluded_tags.get(code, reason[:30]),
             "category": excluded_categories.get(code, "filtered"),
         }
         for code, reason in sorted(excluded_reasons.items())

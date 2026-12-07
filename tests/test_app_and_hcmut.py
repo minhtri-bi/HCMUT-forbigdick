@@ -9858,6 +9858,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
         assert "// ==UserScript==" in body
         assert re.search(r"@version\s+1\.2\.3\b", body) is not None
         assert 'SCRIPT_VERSION = "1.2.3"' in body
+        assert "@updateURL" in body and "@downloadURL" in body
         assert (
             re.search(
                 r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
@@ -10002,9 +10003,10 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnMybkHealthPill",
             "mybkMonitorPopover",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207v",
         ):
             assert marker in html
+        assert re.search(r"/static/styles\.css\?v=\w+", html) is not None
+        assert re.search(r"/static/app\.js\?v=\w+", html) is not None
     finally:
         server.shutdown()
         server.server_close()

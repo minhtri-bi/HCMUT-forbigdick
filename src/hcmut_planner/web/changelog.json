@@ -1,0 +1,35 @@
+[
+  {
+    "id": "2026-12-07-ui-docs",
+    "deployed_at": "2026-12-07T23:35:00+07:00",
+    "title": "Gọn chữ & sắc nét hơn, thêm trang Hướng dẫn /docs và tự cập nhật",
+    "bullets": [
+      "Hệ thống 6 giao diện (mặc định Pure Black), nâng cỡ chữ tối thiểu, bỏ cỡ chữ lẻ .5px và tăng độ tương phản chuẩn WCAG AA.",
+      "Thu gọn bảng Trợ lý ĐKMH (gộp các môn giữ nguyên Đợt 1, đồng bộ hướng dẫn theo chế độ sắp xếp) và cắt chữ thừa trên Lộ trình, Tính GPA, BKalendar.",
+      "Ra mắt trang Hướng dẫn chi tiết /docs liên kết qua nút ? trên từng mục cùng thanh Cập nhật 24h tự ẩn sau 1 ngày.",
+      "Trợ lý Tampermonkey v1.2.3 mở nhanh đúng Đợt ĐKMH, bổ sung tự động kiểm tra cập nhật và rút gọn trạng thái hiển thị trên trang MyBK."
+    ],
+    "updates_tm_script": true
+  },
+  {
+    "id": "2026-12-07-hotseat",
+    "deployed_at": "2026-12-07T14:00:00+07:00",
+    "title": "Phương án dự phòng khi hết chỗ, ưu tiên lớp sát chỗ & Lộ trình CTĐT",
+    "bullets": [
+      "Thêm nút Hết chỗ ngay trong bảng Trợ lý ĐKMH để tự động tạo Phương án B giữ tối đa các môn còn lại.",
+      "Ưu tiên bước đăng ký theo độ nóng sĩ số để giữ trước các nhóm lớp sắp đầy.",
+      "Bổ sung tab Lộ trình CTĐT (tiến độ khối kiến thức, cổng TCTL, môn tiên quyết trọng yếu), So sánh 2 phương án và xuất ảnh TKB PNG 2×."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-05-scan-share",
+    "deployed_at": "2026-12-05T20:00:00+07:00",
+    "title": "Tăng tốc quét MyBK song song & Ghép lịch bạn bè riêng tư",
+    "bullets": [
+      "Tối ưu đường ống quét MyBK chỉ đọc bằng truy vấn song song và bộ nhớ đệm tạm, giảm đáng kể thời gian tải danh sách lớp.",
+      "Thêm tính năng chia sẻ mã lịch riêng tư (không kèm khối lịch cá nhân hay thông tin định danh) và chế độ Ghép lịch bạn bè."
+    ],
+    "updates_tm_script": false
+  }
+]

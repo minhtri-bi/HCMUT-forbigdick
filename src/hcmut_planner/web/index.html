@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v">
+  <link rel="stylesheet" href="/static/styles.css?v=20261208c">
 </head>
 <body>
   <div class="app-shell">
@@ -220,6 +220,30 @@
             <div class="monitor-pop-foot">
               <button type="button" class="btn btn-secondary btn-sm" id="btnMonitorCheckNow">Kiểm tra ngay</button>
               <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="btnMonitorOpenDkmh">Mở ĐKMH ↗</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Standalone Student Docs Link & 24h Updates Popover -->
+        <a class="topbar-docs-link" id="btnOpenDocs" href="/docs" target="_blank" rel="noopener noreferrer" title="Hướng dẫn sử dụng &amp; quy chế Bách Khoa">
+          ? Hướng dẫn
+        </a>
+
+        <div class="popover-anchor updates-anchor" id="updatesAnchor" hidden>
+          <button type="button" class="topbar-updates-btn" id="btnUpdatesPopover" aria-expanded="false" aria-haspopup="dialog" title="Các cập nhật trong 24 giờ qua">
+            <span class="updates-dot" aria-hidden="true"></span>
+            <span id="updatesBtnLabel">✨ 0 mới</span>
+          </button>
+          <div class="popover-card updates-popover" id="updatesPopover" hidden role="dialog" aria-labelledby="updatesPopTitle">
+            <div class="pop-head">
+              <h3 id="updatesPopTitle">Cập nhật 24h qua</h3>
+              <button type="button" class="icon-btn" id="btnCloseUpdates" aria-label="Đóng cập nhật">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="updates-pop-list" id="updatesPopList"></div>
+            <div class="updates-pop-foot">
+              <a class="inline-help-more" href="/docs#changelog" target="_blank" rel="noopener noreferrer">Xem toàn bộ ở Docs ↗</a>
             </div>
           </div>
         </div>
@@ -722,9 +746,6 @@
         </div>
 
         <div class="scan-screen-actions" id="scanScreenActions">
-          <p class="scan-screen-caption" id="scanScreenRunningCaption">
-            Phiên RAM cô lập · Không ghi dữ liệu lên MyBK
-          </p>
           <div class="scan-screen-done-actions" id="scanScreenDoneActions" hidden>
             <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanEnterNow">
               Vào bảng xếp lịch ngay →
@@ -767,6 +788,7 @@
 
     <!-- Flagship Liquid Glass + Cobalt Blueprint Landing & Direct MyBK Sign-In View -->
     <main class="landing" id="landingView">
+      <section class="updates-stack-bar" id="landingUpdatesBar" hidden aria-label="Cập nhật mới trong 24 giờ qua"></section>
       <div class="landing-grid">
         <header class="landing-hero-head">
           <div class="landing-eyebrow">
@@ -934,7 +956,7 @@
               <div class="field-group">
                 <label for="inpLandingPass">Mật khẩu SSO</label>
                 <div class="pass-wrap pass-field-wrap">
-                  <input type="password" id="inpLandingPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM">
+                  <input type="password" id="inpLandingPass" autocomplete="current-password" placeholder="Nhập mật khẩu SSO">
                   <button type="button" class="pass-toggle pass-toggle-btn" id="btnToggleLandingPass" aria-label="Hiện mật khẩu" aria-pressed="false">
                     <svg class="icon-eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
@@ -1004,6 +1026,8 @@
             <div class="auth-card-foot-links">
               <button type="button" class="text-btn link-wipe-through" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
               <button type="button" class="text-btn link-wipe-through" id="btnLandingUploadJson">Nạp file workspace.json</button>
+              <a class="text-btn link-wipe-through" href="/docs" target="_blank" rel="noopener noreferrer">Hướng dẫn</a>
+              <a class="text-btn link-wipe-through" href="/docs#changelog" target="_blank" rel="noopener noreferrer">Cập nhật</a>
             </div>
           </div>
         </section>
@@ -1012,6 +1036,7 @@
 
     <!-- Main Calendar-First Workspace (2-Tier Architecture: Sidebar Filter Deck + Hero Stage) -->
     <div class="workspace-wrap" id="workbenchView" hidden>
+      <div class="ws-updates-bar" id="wsUpdatesBar" hidden role="region" aria-label="Cập nhật mới trong 24 giờ qua"></div>
       <!-- Main Split Canvas -->
       <div class="main-split">
         <!-- Unified 1-Row Filter Trigger (grid-area: filter; opens #settingsDrawer) -->
@@ -1160,13 +1185,16 @@
                   <div class="pop-head">
                     <div>
                       <h3 id="scorePopTitle">Rubric xếp hạng phương án</h3>
-                      <span class="muted" id="scorePopSub">Thang 100 điểm · 10 tiêu chí thực tế</span>
+                      <span class="muted" id="scorePopSub">Thang 100 điểm · 10 tiêu chí</span>
                     </div>
                     <button type="button" class="icon-btn" id="btnCloseScore" aria-label="Đóng bảng điểm rubric">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                   </div>
                   <div class="score-bars" id="scoreBreakdownList"></div>
+                  <div class="rubric-pop-foot">
+                    <a class="inline-help-more" href="/docs#rubric" target="_blank" rel="noopener noreferrer">Xem đầy đủ tiêu chí ↗</a>
+                  </div>
                 </div>
               </div>
 
@@ -1202,6 +1230,7 @@
                 </svg>
                 <span>Thêm khối</span>
               </button>
+              <button type="button" class="inline-help-btn" data-help-key="calendar_custom_block" aria-label="Cách thêm khối hoặc chèn môn trên lưới lịch" title="Mẹo thao tác nhanh trên lưới lịch">?</button>
               <button type="button" class="btn btn-secondary btn-sm stage-compare-btn" id="btnComparePlans" title="So sánh trực tiếp hai phương án xếp lịch">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="17 1 21 5 17 9"></polyline>
@@ -1246,7 +1275,7 @@
                       </span>
                       <span class="export-menu-copy">
                         <strong class="export-menu-title">Tải file .ics</strong>
-                        <span class="export-menu-sub">Chuẩn BKalendar · lọc tuần nghỉ lễ</span>
+                        <span class="export-menu-sub">Lọc tuần nghỉ</span>
                       </span>
                     </button>
                     <button type="button" class="export-menu-item" id="btnQuickExportGcal">
@@ -1260,7 +1289,6 @@
                       </span>
                       <span class="export-menu-copy">
                         <strong class="export-menu-title">Thêm vào Google Calendar</strong>
-                        <span class="export-menu-sub">Đẩy trực tiếp vào lịch Google</span>
                       </span>
                     </button>
                     <button type="button" class="export-menu-item" id="btnOpenExportPng">
@@ -1273,7 +1301,7 @@
                       </span>
                       <span class="export-menu-copy">
                         <strong class="export-menu-title">Lưu ảnh TKB (PNG)</strong>
-                        <span class="export-menu-sub">Ảnh nét 2× cho máy tính &amp; điện thoại</span>
+                        <span class="export-menu-sub">16:9 · 9:16</span>
                       </span>
                     </button>
                     <a class="export-menu-item" id="btnQuickExportDkmhGcal" href="https://calendar.google.com/calendar/render?action=TEMPLATE" target="_blank" rel="noopener noreferrer" hidden>
@@ -1285,12 +1313,12 @@
                       </span>
                       <span class="export-menu-copy">
                         <strong class="export-menu-title">Đặt nhắc ngày mở ĐKMH ↗</strong>
-                        <span class="export-menu-sub num" id="exportMenuDkmhSub">Mở Google Calendar</span>
+                        <span class="export-menu-sub num" id="exportMenuDkmhSub"></span>
                       </span>
                     </a>
                   </div>
                   <div class="export-menu-foot">
-                    <button type="button" class="export-menu-foot-btn" id="btnOpenCalendarModal">TKB MyBK &amp; tùy chỉnh ở BKalendar →</button>
+                    <button type="button" class="export-menu-foot-btn" id="btnOpenCalendarModal">Mở BKalendar →</button>
                   </div>
                 </div>
               </div>
@@ -1458,16 +1486,15 @@
                     <div class="tm-helper-top">
                       <div class="tm-helper-info">
                         <div class="tm-helper-head">
-                          <span id="tmInstallState" class="tm-install-state is-missing" aria-live="polite">Chưa cài script</span>
+                          <span id="tmInstallState" class="tm-install-state is-missing" aria-live="polite">Chưa cài trợ lý</span>
                           <span class="tm-helper-title">Tự tô sáng trên MyBK</span>
                           <span class="pill pill-emerald tm-ro-tag">Chỉ đọc</span>
                         </div>
-                        <p class="tm-helper-meta muted" id="tmHelperMeta">Chọn một phương án để tạo cấu hình tô sáng.</p>
                       </div>
                       <div class="tm-helper-controls">
                         <a id="btnInstallTmExtension" class="btn btn-soft btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer">Cài Tampermonkey ↗</a>
-                        <a class="btn btn-secondary btn-xs tm-primary-install-btn" id="btnInstallTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài script 1 chạm</a>
-                        <button type="button" class="icon-btn tm-settings-toggle" id="btnToggleTmSettings" aria-expanded="false" aria-controls="tmAdvancedActions" title="Cấu hình script, tải .user.js &amp; hướng dẫn">
+                        <a class="btn btn-secondary btn-xs tm-primary-install-btn" id="btnInstallTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài trợ lý 1 chạm</a>
+                        <button type="button" class="icon-btn tm-settings-toggle" id="btnToggleTmSettings" aria-expanded="false" aria-controls="tmAdvancedActions" title="Cấu hình trợ lý, tải .user.js &amp; hướng dẫn">
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"></circle>
                             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -1476,21 +1503,24 @@
                       </div>
                     </div>
                     <div class="tm-helper-actions tm-advanced-drawer" id="tmAdvancedActions" hidden>
+                      <a class="btn btn-secondary btn-xs" id="btnTmMoreUpdate" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" hidden>Cập nhật trợ lý</a>
                       <button type="button" class="btn btn-secondary btn-xs" id="btnCopyTampermonkey" disabled>Copy cấu hình</button>
                       <a class="btn btn-secondary btn-xs" id="btnDownloadTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" download="bkplan-dkmh-highlighter.user.js">Tải .user.js</a>
                       <button type="button" class="btn btn-ghost btn-xs" id="btnToggleTmGuide" aria-expanded="false" aria-controls="tmHelperGuide">Hướng dẫn</button>
+                      <a class="btn btn-ghost btn-xs" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Tài liệu chi tiết ↗</a>
                     </div>
                     <div class="tm-helper-guide" id="tmHelperGuide" hidden>
-                      <ol class="tm-helper-steps">
-                        <li><strong>Cài đặt 1 chạm:</strong> Bấm <strong>Cài Tampermonkey ↗</strong> để thêm tiện ích mở rộng cho trình duyệt (bật <strong>Developer Mode / Allow User Scripts</strong> trong mục Tiện ích mở rộng của Chrome/Edge nếu được yêu cầu), sau đó bấm <strong>Cài script 1 chạm</strong> — trạng thái phía trên sẽ tự báo <strong>Đã sẵn sàng</strong> và nút cài tiện ích sẽ tự ẩn.</li>
-                        <li><strong>Mở MyBK &amp; Tự tô sáng ↗:</strong> Tự đẩy phương án hiện tại (giữ nguyên qua cổng SSO CAS), <strong>tự mở đúng Đợt ĐKMH</strong> (chỉ đọc), <strong>tự vào nút ĐĂNG KÝ/ HIỆU CHỈNH</strong>, kéo xuống môn Đ1 cần hủy rồi <strong>tự cuộn lên ô tìm kiếm &amp; điền từng môn mới</strong> — luôn dừng chờ bạn tự bấm nút <strong>Chọn / Hủy</strong>.</li>
-                        <li><strong>Máy cá nhân (Local):</strong> Nếu chạy BK Plan trên máy tính, bấm <strong>Mở Edge + Tô sáng</strong> để mở ngay cửa sổ Edge mang sẵn phiên MyBK đã đăng nhập + trợ lý tô sáng theo từng bước mà không cần cài Tampermonkey.</li>
-                      </ol>
+                      <ul class="tm-helper-steps">
+                        <li>Cài tiện ích <strong>Tampermonkey</strong> (bật <strong>Allow User Scripts</strong> nếu Chrome/Edge hỏi), rồi bấm <strong>Cài trợ lý 1 chạm</strong>.</li>
+                        <li>Bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> — trợ lý tự mở đúng đợt, tìm từng môn và tô sáng đúng nhóm lớp theo thứ tự.</li>
+                        <li>Khóa <strong>chỉ đọc 100%</strong>: trợ lý dừng chờ bạn tự kiểm tra và bấm nút <strong>Chọn / Hủy</strong> trên MyBK.</li>
+                      </ul>
+                      <a class="inline-help-more" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Xem hướng dẫn chi tiết ↗</a>
                     </div>
                   </div>
                 </div>
 
-                <p class="steps-safe-order-hint">Thực hiện lần lượt từ Bước 1 (đăng ký môn mới / nóng trước, đổi nhóm Đợt 1 sau) để không mất chỗ đã giữ.</p>
+                <p class="steps-safe-order-hint" id="stepsSubtitle">Ưu tiên môn sát chỗ &amp; đổi nhóm Đợt 1 trước.</p>
 
                 <div class="table-wrap">
                   <table class="data-table" id="stepsTable">
@@ -1555,7 +1585,6 @@
                   <div class="conflicts-head-left">
                     <h2>Cặp môn trùng lịch</h2>
                     <span class="conflict-count-pill num" id="conflictCountBadge">0 cặp</span>
-                    <span class="conflicts-shared-note">Không thể học cùng lúc trong phương án hiện tại</span>
                   </div>
                   <div class="conflicts-head-actions">
                     <button type="button" class="text-btn conflicts-expand-btn" id="btnExpandAllConflicts" hidden>Xem tất cả</button>
@@ -1576,7 +1605,7 @@
                     <span class="excluded-count-badge num" id="excludedCountBadge">0 môn</span>
                   </div>
                   <div class="excluded-search-wrap">
-                    <input type="search" id="inpExcludedSearch" class="compact-search excluded-search-input" placeholder="Tìm mã hoặc tên môn (VD: CH1003, Hóa đại cương)..." aria-label="Tìm môn bị loại">
+                    <input type="search" id="inpExcludedSearch" class="compact-search excluded-search-input" placeholder="Tìm mã hoặc tên môn..." aria-label="Tìm môn bị loại">
                     <button type="button" class="excluded-search-clear" id="btnClearExcludedSearch" hidden aria-label="Xóa từ khóa tìm kiếm" title="Xóa từ khóa">✕</button>
                   </div>
                 </div>
@@ -1611,12 +1640,11 @@
             </section>
 
             <!-- View 3b: Critical Path Unlocks & Curriculum Block Progress (Lộ trình) -->
-            <section class="stage-view" id="viewRoadmap" hidden aria-label="Lộ trình CTĐT và chuỗi tiên quyết trọng yếu">
+            <section class="stage-view" id="viewRoadmap" hidden aria-label="Lộ trình CTĐT và môn tiên quyết trọng yếu">
               <div class="card-block roadmap-card">
                 <div class="roadmap-head">
                   <div>
                     <h2>Tiến độ khối kiến thức CTĐT</h2>
-                    <p class="muted" id="roadmapSummaryText">Tổng hợp tín chỉ đã tích lũy, đang học và dự kiến theo từng khối kiến thức.</p>
                   </div>
                   <div class="roadmap-totals num" id="roadmapTotalsBar"></div>
                 </div>
@@ -1626,9 +1654,9 @@
 
               <div class="card-block roadmap-card">
                 <div class="roadmap-head">
-                  <div>
-                    <h2>Chuỗi tiên quyết trọng yếu (Critical Path)</h2>
-                    <p class="muted">Các môn mở khóa nhiều học phần kỳ sau nhất — ưu tiên học sớm để không trễ tiến độ ra trường.</p>
+                  <div class="roadmap-title-row">
+                    <h2>Môn tiên quyết trọng yếu</h2>
+                    <button type="button" class="inline-help-btn" data-help-key="roadmap_critical" aria-label="Giải thích môn tiên quyết trọng yếu" title="Giải thích">?</button>
                   </div>
                   <span class="pill pill-blue num" id="roadmapBottleneckCount">0 môn</span>
                 </div>
@@ -1653,7 +1681,10 @@
                       <span class="gpa-mybk-tag num" id="gpaCurMybk" hidden></span>
                     </div>
                     <div class="gpa-kpi-sub num" id="gpaCur10">Hệ 10: --</div>
-                    <div class="gpa-kpi-meta num" id="gpaCurCredits">-- TC tính GPA</div>
+                    <div class="gpa-kpi-meta num">
+                      <span id="gpaCurCredits">-- TC GPA</span>
+                      <button type="button" class="inline-help-btn" id="btnGpaCreditsHelp" data-help-key="gpa_credits" aria-label="Giải thích TC GPA, TCTL và làm tròn MyBK" title="Giải thích TC GPA &amp; TCTL">?</button>
+                    </div>
                     <div class="gpa-kpi-note" id="gpaCurGap"></div>
                   </article>
 
@@ -1669,8 +1700,7 @@
                       <span class="pill pill-emerald" id="gpaRankUpPill" hidden></span>
                     </div>
                     <div class="gpa-kpi-sub num" id="gpaProj10">Hệ 10: --</div>
-                    <div class="gpa-kpi-meta num" id="gpaProjCredits">Tổng -- TC</div>
-                    <div class="gpa-kpi-note" id="gpaProjBreakdown" hidden></div>
+                    <div class="gpa-kpi-meta num" id="gpaProjCredits">-- TC GPA</div>
                   </article>
 
                   <!-- Col 3: Target Cumulative GPA Reverse-Solver -->
@@ -1697,14 +1727,6 @@
 
                 <!-- Interactive HCMUT 4.0 Scale Progress Track -->
                 <div class="gpa-scale-track-band" id="gpaScaleTrackBand" aria-label="Thước tiến độ GPA thang 4.0 ĐH Bách Khoa">
-                  <div class="gpa-track-head">
-                    <span class="gpa-track-title">Thang 4.0 HCMUT</span>
-                    <div class="gpa-track-legend">
-                      <span class="gpa-track-leg-item"><span class="gpa-leg-dot is-cur"></span>Hiện tại</span>
-                      <span class="gpa-track-leg-item"><span class="gpa-leg-dot is-proj"></span>Dự kiến</span>
-                      <span class="gpa-track-leg-item"><span class="gpa-leg-pin"></span>Mục tiêu</span>
-                    </div>
-                  </div>
                   <div class="gpa-track-canvas">
                     <div class="gpa-track-rail">
                       <div class="gpa-track-bar-cur" id="gpaTrackCurBar" style="width: 0%"></div>
@@ -1807,7 +1829,6 @@
               <header class="bkal-hero bkal-unified-header">
                 <div class="bkal-hero-title-row">
                   <h2>BKalendar</h2>
-                  <span class="pill pill-blue" id="bkalHeroMeta">.ics · Google Calendar</span>
                 </div>
                 <div class="cal-source-tabs bkal-source-tabs" id="calSourceTabs" role="tablist" aria-label="Chọn nguồn lịch xuất">
                   <button type="button" class="cal-source-tab is-active" id="tabCalCurrentTkb" data-cal-source="current_tkb" role="tab" aria-selected="true">
@@ -1820,15 +1841,7 @@
                     Nhắc ĐKMH
                   </button>
                 </div>
-                <a class="bkal-credit-card" id="bkalUpstreamLink" href="https://github.com/bkalendar/bkalendar.github.io" target="_blank" rel="noopener noreferrer" title="Kho mã nguồn gốc BKalendar (MIT)">
-                  <span class="bkal-credit-icon" aria-hidden="true">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
-                    </svg>
-                  </span>
-                  <span class="bkal-credit-repo mono">BKalendar ↗</span>
-                  <span class="bkal-credit-tag">MIT</span>
-                </a>
+                <a class="bkal-credit-inline" id="bkalUpstreamLink" href="https://github.com/bkalendar/bkalendar.github.io" target="_blank" rel="noopener noreferrer" title="Kho mã nguồn gốc BKalendar (MIT)">Theo BKalendar (MIT) ↗</a>
               </header>
 
               <div class="bkal-studio-grid">
@@ -1866,8 +1879,7 @@
                         <strong id="calDkmhTitle">HK262_D2</strong>
                         <span class="pill pill-blue num">-1 ngày · -1h · -15p</span>
                       </div>
-                      <div class="muted" id="calDkmhPlanBadge" style="font-size:12px;"></div>
-                      <span class="muted num" id="calDkmhRange" hidden></span>
+                      <div class="muted" id="calDkmhPlanBadge"></div>
                       <div class="cal-dkmh-inputs">
                         <div class="field-group">
                           <label for="inpDkmhStart">Bắt đầu</label>
@@ -1909,7 +1921,10 @@
                         </select>
                       </div>
                       <div class="field-group">
-                        <span class="cal-field-label">Màu</span>
+                        <span class="cal-field-label">
+                          <span>Màu</span>
+                          <button type="button" class="inline-help-btn" data-help-key="bkal_color" aria-label="Giải thích chế độ màu lịch" title="Phạm vi áp dụng màu">?</button>
+                        </span>
                         <div class="seg-group cal-color-switch" id="calColorModeSwitch" role="group" aria-label="Chế độ màu lịch">
                           <button type="button" class="seg-btn is-active" data-cal-color="rainbow" aria-pressed="true">Bảy sắc</button>
                           <button type="button" class="seg-btn" data-cal-color="mono" aria-pressed="false">Tối giản</button>
@@ -1920,7 +1935,7 @@
                     <div class="field-group cal-plan-scope-wrap" id="calPlanScopeWrap" hidden>
                       <span class="cal-field-label">Phạm vi xuất</span>
                       <div class="seg-group cal-scope-switch" id="calPlanScopeSwitch" role="group" aria-label="Phạm vi xuất phương án">
-                        <button type="button" class="seg-btn is-active" data-cal-scope="current_week" aria-pressed="true">Tuần này (1 tuần)</button>
+                        <button type="button" class="seg-btn is-active" data-cal-scope="current_week" aria-pressed="true">Tuần này</button>
                         <button type="button" class="seg-btn" data-cal-scope="full_semester" aria-pressed="false">Cả học kỳ</button>
                       </div>
                     </div>
@@ -2044,7 +2059,6 @@
         <div class="drawer-head">
           <div>
             <h2 id="settingsTitle">Bộ lọc</h2>
-            <p class="muted">Tự động xếp lại lịch ngay khi bạn chọn.</p>
           </div>
           <button type="button" class="icon-btn drawer-close-btn" id="btnCloseSettings" aria-label="Đóng bảng lọc">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2148,7 +2162,6 @@
             <summary class="drawer-advanced-summary">
               <span class="drawer-adv-title-wrap">
                 <span class="drawer-adv-title">Môn mới &amp; Cải thiện</span>
-                <span class="drawer-adv-sub">Tự chọn mới &amp; học cải thiện GPA</span>
               </span>
               <span class="drawer-adv-right">
                 <span class="pill drawer-acc-pill" id="drawerTier2SummaryPill">Cân bằng</span>
@@ -2171,7 +2184,6 @@
                 <button type="button" class="seg-btn" data-val="new_only" aria-pressed="false">Chỉ môn mới</button>
                 <button type="button" class="seg-btn" data-val="retake_only" aria-pressed="false">Chỉ cải thiện</button>
               </div>
-              <p class="drawer-inline-hint" id="tier2ModeHint">Kết hợp hài hòa giữa môn tự chọn mới và môn học cải thiện điểm.</p>
 
               <div class="drawer-subpanel" id="retakeSubRow">
                 <div class="drawer-sub-field">
@@ -2218,7 +2230,6 @@
             <summary class="drawer-advanced-summary">
               <span class="drawer-adv-title-wrap">
                 <span class="drawer-adv-title">Lịch học &amp; Di chuyển</span>
-                <span class="drawer-adv-sub">Giữ Đợt 1, chuyển cơ sở &amp; đồ án</span>
               </span>
               <span class="drawer-adv-right">
                 <span class="pill drawer-acc-pill" id="drawerScheduleSummaryPill">Đổi ≤ 2 Đ1</span>
@@ -2230,7 +2241,7 @@
                 <label class="ui-switch-card">
                   <span class="ui-switch-copy">
                     <span class="ui-switch-title">Giữ nguyên các lớp Đợt 1</span>
-                    <span class="ui-switch-desc">Khóa cứng nhóm lớp đã đăng ký Đợt 1, chỉ ghép thêm môn mới.</span>
+                    <span class="ui-switch-desc">Khóa cứng nhóm đã đăng ký Đợt 1.</span>
                   </span>
                   <input type="checkbox" class="ui-switch-input" id="chkKeepD1">
                   <span class="ui-switch-track" aria-hidden="true"></span>
@@ -2239,7 +2250,6 @@
                 <label class="ui-switch-card">
                   <span class="ui-switch-copy">
                     <span class="ui-switch-title">Không chuyển cơ sở CS1 ↔ CS2 trong ngày</span>
-                    <span class="ui-switch-desc">Tránh di chuyển giữa Lý Thường Kiệt và Dĩ An trong cùng 1 ngày.</span>
                   </span>
                   <input type="checkbox" class="ui-switch-input" id="chkForbidSwitch">
                   <span class="ui-switch-track" aria-hidden="true"></span>
@@ -2248,7 +2258,6 @@
                 <label class="ui-switch-card">
                   <span class="ui-switch-copy">
                     <span class="ui-switch-title">Ẩn các môn Đồ án</span>
-                    <span class="ui-switch-desc">Tạm bỏ các môn Đồ án tổng hợp / chuyên ngành khỏi danh sách gợi ý.</span>
                   </span>
                   <input type="checkbox" class="ui-switch-input" id="chkExcludeProjects" checked>
                   <span class="ui-switch-track" aria-hidden="true"></span>
@@ -2258,8 +2267,11 @@
               <div class="drawer-steppers">
                 <div class="stepper-row" id="stepperMaxD1Edits">
                   <div class="stepper-copy">
-                    <label class="stepper-title" for="inpMaxD1Edits">Số lớp Đợt 1 được đổi tối đa</label>
-                    <span class="stepper-hint" id="hintMaxD1Edits">Tối đa số môn Đợt 1 được đổi nhóm để tránh trùng lịch.</span>
+                    <div class="stepper-title-row">
+                      <label class="stepper-title" for="inpMaxD1Edits">Số lớp Đợt 1 được đổi tối đa</label>
+                      <button type="button" class="inline-help-btn" data-help-key="max_d1_edits" aria-label="Giải thích số lớp Đợt 1 được đổi tối đa">?</button>
+                    </div>
+                    <span class="stepper-hint" id="hintMaxD1Edits">Giới hạn số môn Đ1 đổi nhóm.</span>
                   </div>
                   <div class="ui-stepper" data-stepper-for="inpMaxD1Edits">
                     <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số lớp Đợt 1 được đổi">−</button>
@@ -2270,8 +2282,11 @@
 
                 <div class="stepper-row" id="stepperMinGap">
                   <div class="stepper-copy">
-                    <label class="stepper-title" for="inpMinGap">Tiết nghỉ khi chuyển cơ sở</label>
-                    <span class="stepper-hint" id="hintMinGap">Số tiết trống tối thiểu để kịp di chuyển giữa CS1 và CS2.</span>
+                    <div class="stepper-title-row">
+                      <label class="stepper-title" for="inpMinGap">Tiết nghỉ khi chuyển cơ sở</label>
+                      <button type="button" class="inline-help-btn" data-help-key="min_gap" aria-label="Giải thích tiết nghỉ chuyển cơ sở">?</button>
+                    </div>
+                    <span class="stepper-hint" id="hintMinGap">Tiết trống tối thiểu giữa CS1 và CS2.</span>
                   </div>
                   <div class="ui-stepper" data-stepper-for="inpMinGap">
                     <button type="button" class="stepper-btn" data-step="-1" aria-label="Giảm số tiết nghỉ chuyển cơ sở">−</button>
@@ -2288,7 +2303,6 @@
             <summary class="drawer-advanced-summary">
               <span class="drawer-adv-title-wrap">
                 <span class="drawer-adv-title">Quy chế học vụ</span>
-                <span class="drawer-adv-sub">Mở lớp, tiên quyết, TCTL &amp; Tiếng Nhật ĐHNB</span>
               </span>
               <span class="drawer-adv-right">
                 <span class="pill pill-emerald" id="drawerAdvSummaryPill">Chuẩn Bách Khoa</span>
@@ -2299,7 +2313,6 @@
               <label class="ui-switch-card">
                 <span class="ui-switch-copy">
                   <span class="ui-switch-title">Chỉ lấy lớp còn chỗ</span>
-                  <span class="ui-switch-desc">Tự động loại bỏ các nhóm lớp đã đủ sĩ số trên MyBK.</span>
                 </span>
                 <input type="checkbox" class="ui-switch-input" id="chkExcludeFull" checked>
                 <span class="ui-switch-track" aria-hidden="true"></span>
@@ -2307,8 +2320,11 @@
 
               <label class="ui-switch-card">
                 <span class="ui-switch-copy">
-                  <span class="ui-switch-title">Tính đậu môn đang học kỳ này</span>
-                  <span class="ui-switch-desc">Cộng trước tín chỉ kỳ hiện tại để mở môn 3xxx và môn tiên quyết.</span>
+                  <span class="ui-switch-title">
+                    <span>Tính đậu môn đang học kỳ này</span>
+                    <button type="button" class="inline-help-btn" data-help-key="assume_passed" aria-label="Giải thích tính đậu môn đang học">?</button>
+                  </span>
+                  <span class="ui-switch-desc">Cộng trước TC đang học để mở cổng TCTL.</span>
                 </span>
                 <input type="checkbox" class="ui-switch-input" id="chkAssumePassed" checked>
                 <span class="ui-switch-track" aria-hidden="true"></span>
@@ -2316,8 +2332,11 @@
 
               <label class="ui-switch-card">
                 <span class="ui-switch-copy">
-                  <span class="ui-switch-title">Áp dụng chuẩn quy chế Bách Khoa</span>
-                  <span class="ui-switch-desc">Kiểm tra cổng TCTL, thứ tự chính trị, học trước và nhóm Tiếng Nhật ĐHNB (KHMT: A01–A02; ngành khác: A03–A04).</span>
+                  <span class="ui-switch-title">
+                    <span>Áp dụng chuẩn quy chế Bách Khoa</span>
+                    <button type="button" class="inline-help-btn" data-help-key="strict_rules" aria-label="Giải thích chuẩn quy chế Bách Khoa">?</button>
+                  </span>
+                  <span class="ui-switch-desc">Cổng TCTL, chính trị &amp; nhóm Tiếng Nhật ĐHNB.</span>
                 </span>
                 <input type="checkbox" class="ui-switch-input" id="chkStrictRules" checked>
                 <span class="ui-switch-track" aria-hidden="true"></span>
@@ -2337,8 +2356,8 @@
     <div class="popover-card rubric-popover" id="rubricPopover" hidden role="dialog" aria-labelledby="rubricPopTitle">
       <div class="pop-head">
         <div>
-          <h3 id="rubricPopTitle">Hệ thống Rubric &amp; Tiến độ CTĐT</h3>
-          <span class="muted">Minh bạch 6 tiêu chí độ nặng, 10 tiêu chí xếp lịch (100đ) &amp; tiến độ khối kiến thức</span>
+          <h3 id="rubricPopTitle">Hệ thống Rubric</h3>
+          <span class="muted">6 tiêu chí độ nặng · 10 tiêu chí xếp lịch (100đ)</span>
         </div>
         <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2347,7 +2366,6 @@
       <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
         <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true" aria-controls="rubricWorkloadPane">Độ nặng (6 tiêu chí)</button>
         <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false" aria-controls="rubricRankingPane">Xếp lịch (10 tiêu chí)</button>
-        <button type="button" class="rubric-tab" data-rubric-tab="health" role="tab" aria-selected="false" aria-controls="rubricHealthPane">Tiến độ CTĐT</button>
       </div>
       <div id="rubricWorkloadPane" role="tabpanel">
         <div class="rubric-list" id="rubricCriteriaList"></div>
@@ -2356,8 +2374,8 @@
       <div id="rubricRankingPane" role="tabpanel" hidden>
         <div class="rubric-list" id="rubricRankingList"></div>
       </div>
-      <div id="rubricHealthPane" role="tabpanel" hidden>
-        <div class="rubric-health-body" id="rubricHealthContent"></div>
+      <div class="rubric-pop-foot">
+        <a class="inline-help-more" href="/docs#rubric" target="_blank" rel="noopener noreferrer">Xem đầy đủ tiêu chí ↗</a>
       </div>
     </div>
 
@@ -2367,7 +2385,7 @@
         <div class="modal-head">
           <div>
             <h2 id="loginModalTitle">Đăng nhập &amp; Quét MyBK</h2>
-            <p class="muted" id="loginModalLead">100% chỉ đọc trên máy bạn. Không lưu mật khẩu ra đĩa.</p>
+            <p class="muted" id="loginModalLead">Chỉ đọc 100% · RAM cô lập 30p · Không lưu mật khẩu</p>
           </div>
           <button type="button" class="icon-btn" id="btnCloseModal" aria-label="Đóng hộp thoại">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2389,7 +2407,7 @@
           <div id="savedSessionBox" class="saved-session-box" hidden>
             <div class="saved-session-copy">
               <strong>Đã đăng nhập MyBK trong phiên này</strong>
-              <span>Đang giữ cookie phiên trong RAM (không lưu mật khẩu). Bấm quét lại không cần nhập lại tài khoản.</span>
+              <span>Bấm quét lại không cần nhập lại tài khoản.</span>
             </div>
             <div class="saved-session-actions">
               <button type="button" class="btn btn-primary" id="btnRescanWithSession">Quét lại ngay (1 chạm)</button>
@@ -2405,7 +2423,7 @@
             <div class="field-group">
               <label for="inpMybkPass">Mật khẩu SSO</label>
               <div class="pass-wrap pass-field-wrap">
-                <input type="password" id="inpMybkPass" autocomplete="current-password" placeholder="Chỉ giữ tạm trong RAM">
+                <input type="password" id="inpMybkPass" autocomplete="current-password" placeholder="Nhập mật khẩu SSO">
                 <button type="button" class="pass-toggle pass-toggle-btn" id="btnToggleMybkPass" aria-label="Hiện mật khẩu" aria-pressed="false">
                   <svg class="icon-eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
@@ -2433,17 +2451,13 @@
           </div>
 
           <div class="field-group">
-            <label for="inpDotHint">Đợt đăng ký (bỏ trống để tự chọn kỳ_đợt mới nhất)</label>
+            <label for="inpDotHint">Đợt ĐKMH (tự chọn mới nhất)</label>
             <input type="text" id="inpDotHint" list="dotHintList" placeholder="vd: HK262_D2, HK271_D1" class="mono">
             <datalist id="dotHintList"></datalist>
           </div>
 
-          <div id="cloudPrivacyNote" class="info-box" hidden>
-            <strong>Phiên Cloud cô lập:</strong> Dữ liệu chỉ giữ riêng trong RAM theo cookie <code>HttpOnly</code> của trình duyệt này, tự xóa sau 30 phút không hoạt động, không lưu đĩa và khóa 100% chỉ đọc.
-          </div>
-
           <div id="publicDemoNote" class="info-box" hidden>
-            <strong>Chế độ Demo công khai:</strong> Để bảo mật tuyệt đối tài khoản sinh viên, máy chủ công khai chỉ hỗ trợ dữ liệu mẫu hoặc nạp file <code>workspace.json</code> cục bộ. Hãy chạy app trên máy cá nhân (<code>Chay-Lich-Bach-Khoa.bat</code>) để quét trực tiếp MyBK.
+            <strong>Chế độ Demo công khai:</strong> Máy chủ công khai chỉ hỗ trợ dữ liệu mẫu hoặc nạp file <code>workspace.json</code>. Hãy chạy app trên máy cá nhân để quét trực tiếp MyBK.
           </div>
 
           <div class="alert alert-danger" id="loginFormError" hidden></div>
@@ -2475,7 +2489,6 @@
                 Kiểm tra CTĐT mới từ HCMUT
               </button>
             </div>
-            <p class="muted" id="catalogModalLead">Thử xếp lịch mẫu theo CTĐT chính thức của từng Khoa, Ngành và Học kỳ.</p>
           </div>
           <button type="button" class="icon-btn" id="btnCloseCatalogModal" aria-label="Đóng hộp thoại chọn ngành">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2585,7 +2598,7 @@
           <form id="cbTabCustom" role="tabpanel" aria-labelledby="cbTabBtnCustom" novalidate>
             <div class="field-group">
               <label for="cbTitle">Tên môn / hoạt động *</label>
-              <input type="text" id="cbTitle" maxlength="120" placeholder="vd: Tiếng Anh IELTS, Lab nghiên cứu, Làm thêm..." required>
+              <input type="text" id="cbTitle" maxlength="120" placeholder="vd: IELTS, Lab, Làm thêm..." required>
             </div>
 
             <div class="cb-row-2">
@@ -2667,7 +2680,7 @@
 
             <div class="field-group">
               <label for="cbNote">Ghi chú (tùy chọn)</label>
-              <input type="text" id="cbNote" maxlength="300" placeholder="Ghi chú ngắn hiển thị trên lịch &amp; Google Calendar">
+              <input type="text" id="cbNote" maxlength="300" placeholder="Ghi chú ngắn (tùy chọn)">
             </div>
 
             <div class="cb-toggles">
@@ -2702,7 +2715,7 @@
               <label class="ui-switch-inline cb-dkmh-noclash">
                 <input type="checkbox" class="ui-switch-input" id="cbDkmhNoClashOnly">
                 <span class="ui-switch-track" aria-hidden="true"></span>
-                <span class="ui-switch-label">Chỉ hiện lớp không trùng lịch hiện tại</span>
+                <span class="ui-switch-label">Chỉ lớp không trùng</span>
               </label>
             </div>
             <div class="cb-dkmh-list" id="cbDkmhList"></div>
@@ -2735,7 +2748,7 @@
             <div class="share-export-body" id="shareExportBody">
               <div class="share-meta-row">
                 <span class="pill pill-blue num" id="sharePlanSummary">Phương án #1</span>
-                <span class="share-privacy-pill is-private" id="sharePrivacyBadge">Riêng tư · Không kèm lịch riêng &amp; thông tin cá nhân</span>
+                <span class="share-privacy-pill is-private" id="sharePrivacyBadge">Không kèm lịch riêng &amp; thông tin cá nhân</span>
               </div>
 
               <div class="share-optin-row">
@@ -2769,7 +2782,7 @@
           <!-- Tab 2: Import Friend Share Code -->
           <div id="shareTabImport" role="tabpanel" aria-labelledby="shareTabBtnImport" hidden>
             <div class="field-group share-import-input-group">
-              <label for="inpShareCode">Dán mã <code class="mono">BK1Z-...</code> hoặc link <code class="mono">#share=...</code></label>
+              <label for="inpShareCode">Dán mã chia sẻ hoặc link lịch bạn bè</label>
               <div class="share-import-row">
                 <textarea id="inpShareCode" class="mono share-code-input" rows="2" spellcheck="false" placeholder="Dán mã lịch bạn bè tại đây (tự giải mã khi dán)..."></textarea>
                 <button type="button" class="btn btn-primary btn-sm share-decode-btn" id="btnDecodeShareCode">Giải mã</button>
@@ -2926,11 +2939,21 @@
       </div>
     </div>
 
+    <!-- Reusable Tier-2 Inline Help Popover -->
+    <div class="popover-card inline-help-popover" id="inlineHelpPopover" hidden role="dialog" aria-labelledby="inlineHelpTitle">
+      <div class="inline-help-head">
+        <strong id="inlineHelpTitle">Giải thích</strong>
+        <button type="button" class="icon-btn inline-help-close" id="btnCloseInlineHelp" aria-label="Đóng giải thích">×</button>
+      </div>
+      <div class="inline-help-body" id="inlineHelpBody"></div>
+      <a class="inline-help-more" id="inlineHelpMore" href="/docs" target="_blank" rel="noopener noreferrer">Đọc chi tiết ↗</a>
+    </div>
+
     <!-- Toast Region -->
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207v"></script>
-  <script src="/static/app.js?v=20261207v"></script>
+  <script src="/static/sfx.js?v=20261208c"></script>
+  <script src="/static/app.js?v=20261208c"></script>
 </body>
 </html>
