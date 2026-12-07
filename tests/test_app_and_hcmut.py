@@ -9835,3 +9835,57 @@ def test_api_plan_variants_endpoint_200_404_and_400_plus_locked_groups_solve(tmp
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path: Path):
+    server, _st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/static/bkplan-dkmh-highlighter.user.js") as resp:
+            assert resp.status == 200
+            ctype = resp.headers.get("Content-Type", "")
+            assert "application/javascript" in ctype.lower()
+            assert resp.headers.get("X-Content-Type-Options", "").lower() == "nosniff"
+            body = resp.read().decode("utf-8")
+
+        assert "// ==UserScript==" in body
+        assert "@match" in body
+        assert "https://mybk.hcmut.edu.vn/dkmh/*" in body
+        assert re.search(r"@grant\s+none", body) is not None
+        assert "bk-plan-dkmh-highlighter" in body
+
+        forbidden_tokens = (
+            ".click(",
+            ".submit(",
+            "dispatchEvent(",
+            "fetch(",
+            "XMLHttpRequest",
+            "GM_xmlhttpRequest",
+            "sendBeacon",
+            "eval(",
+            "new Function",
+            ".innerHTML",
+            "dangKy.action",
+            "huyKetQuaDangKy",
+        )
+        for tok in forbidden_tokens:
+            assert tok not in body, f"Forbidden token {tok!r} found in read-only userscript"
+
+        with urlopen(f"{base}/") as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+
+        for marker in (
+            "tmHelperBar",
+            "btnCopyTampermonkey",
+            "btnDownloadTampermonkey",
+            "/static/bkplan-dkmh-highlighter.user.js",
+            "?v=20261207d",
+        ):
+            assert marker in html
+    finally:
+        server.shutdown()
+        server.server_close()

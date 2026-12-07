@@ -2245,6 +2245,7 @@
       $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
+      syncTampermonkeyHelper(null);
       renderPlanDock(null);
       return;
     }
@@ -3138,7 +3139,110 @@
     }
   }
 
+  function mapStepToTampermonkeyAction(rawAction) {
+    const act = String(rawAction || "").trim().toUpperCase();
+    if (act === "ĐĂNG KÝ MỚI Đ2") return "new";
+    if (act === "ĐỔI NHÓM Đ1") return "swap_d1";
+    return "keep_d1";
+  }
+
+  function buildTampermonkeyPayload(plan) {
+    if (!plan || !Array.isArray(plan.steps)) return null;
+    const rankNum = Number(plan.rank || state.selectedRank || 1);
+    const varTotal = Number(plan.variant_total || plan.variant_count || 1);
+    const varIdx = Number(plan.variant_index || 1);
+    const varSuffix = varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+    const tcSuffix = Number.isFinite(Number(plan.total_credits)) ? ` · ${plan.total_credits} TC` : "";
+    const planLabel = `Phương án #${rankNum}${varSuffix}${tcSuffix}`;
+
+    const indexed = plan.steps.map((st, idx) => {
+      const mappedAction = mapStepToTampermonkeyAction(st.action);
+      const isActionable = mappedAction === "new" || mappedAction === "swap_d1";
+      const priority = isActionable ? (st.tight ? 0 : 1) : 2;
+      return {
+        idx,
+        priority,
+        target: {
+          step: String(st.step || "").trim(),
+          action: mappedAction,
+          code: String(st.code || "").trim().toUpperCase(),
+          name: String(st.name || "").trim(),
+          from_group: String(st.from_group || "").trim().toUpperCase(),
+          to_group: String(st.to_group || "").trim().toUpperCase(),
+          tight: Boolean(st.tight),
+          schedule: String(st.schedule || "").trim(),
+        },
+      };
+    });
+
+    indexed.sort((a, b) => a.priority - b.priority || a.idx - b.idx);
+
+    return {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      plan_label: planLabel,
+      targets: indexed.map((item) => item.target),
+    };
+  }
+
+  function syncTampermonkeyHelper(plan) {
+    const metaEl = $("tmHelperMeta");
+    const copyBtn = $("btnCopyTampermonkey");
+    const payload = buildTampermonkeyPayload(plan);
+    if (!payload || !payload.targets.length) {
+      if (metaEl) metaEl.textContent = "Chọn một phương án để tạo cấu hình tô sáng.";
+      if (copyBtn) copyBtn.disabled = true;
+      return;
+    }
+    let newCount = 0;
+    let swapCount = 0;
+    let keepCount = 0;
+    let tightCount = 0;
+    for (const t of payload.targets) {
+      if (t.action === "new") newCount += 1;
+      else if (t.action === "swap_d1") swapCount += 1;
+      else keepCount += 1;
+      if (t.tight && (t.action === "new" || t.action === "swap_d1")) tightCount += 1;
+    }
+    const parts = [payload.plan_label];
+    if (newCount) parts.push(`${newCount} môn mới`);
+    if (swapCount) parts.push(`${swapCount} đổi Đ1`);
+    if (keepCount) parts.push(`${keepCount} giữ Đ1`);
+    const tightNote = tightCount ? ` · ${tightCount} sát chỗ ưu tiên đầu` : "";
+    if (metaEl) {
+      metaEl.textContent = `${parts.join(" · ")}${tightNote}`;
+    }
+    if (copyBtn) copyBtn.disabled = false;
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback to hidden textarea selection below.
+      }
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
   function renderD2StepsChecklist(plan) {
+    syncTampermonkeyHelper(plan);
     const checksMap = readStepChecks(plan);
     const actionable = plan.steps.filter((s) => String(s.step).startsWith("Bước"));
     if ($("tabStepsCount")) {
@@ -8218,6 +8322,38 @@
     state.lastPlannerView = "steps";
     state.mobileTab = "steps";
     renderApp();
+  });
+
+  $("btnCopyTampermonkey")?.addEventListener("click", async () => {
+    const plan = getSelectedPlan();
+    const payload = buildTampermonkeyPayload(plan);
+    if (!payload || !payload.targets.length) {
+      showToast("Chưa có phương án nào để sao chép cấu hình tô sáng.", "error");
+      return;
+    }
+    const jsonText = JSON.stringify(payload, null, 2);
+    const copied = await copyTextToClipboard(jsonText);
+    if (copied) {
+      sfx()?.playPop("in");
+      showToast(`Đã copy cấu hình tô sáng (${payload.targets.length} môn) — dán vào hộp BK Plan trên MyBK ĐKMH`);
+    } else {
+      showToast("Trình duyệt chặn tự động copy — hãy cấp quyền clipboard rồi thử lại.", "error");
+    }
+  });
+
+  $("btnDownloadTampermonkey")?.addEventListener("click", () => {
+    sfx()?.playSuccess();
+    showToast("Đang tải bkplan-dkmh-highlighter.user.js (chỉ đọc 100%)");
+  });
+
+  $("btnToggleTmGuide")?.addEventListener("click", () => {
+    const guide = $("tmHelperGuide");
+    const btn = $("btnToggleTmGuide");
+    if (!guide || !btn) return;
+    const willOpen = guide.hidden;
+    guide.hidden = !willOpen;
+    btn.setAttribute("aria-expanded", String(willOpen));
+    sfx()?.playToggle(willOpen);
   });
 
   $("btnCloseCoursePop").addEventListener("click", closeCoursePopover);
