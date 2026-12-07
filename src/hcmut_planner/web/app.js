@@ -383,6 +383,13 @@
     tkbOnlyScan: false,
     activeScanTkbOnly: false,
     scanPollTimer: null,
+    scanEventSource: null,
+    scanPollInFlight: false,
+    scanPollErrors: 0,
+    scanRunToken: 0,
+    handledDoneScanToken: 0,
+    scanInlineMode: false,
+    lastScanPartialFailed: [],
     sessionKeepAliveTimer: null,
     lastSessionPingAt: 0,
     isPingingSession: false,
@@ -5959,10 +5966,14 @@
     }
   }
 
+  function isScanStreamActive() {
+    return Boolean(state.scanEventSource || state.scanPollTimer || state.scanPollInFlight);
+  }
+
   async function pingMybkSessionIfActive(forceCheck = false) {
     if (document.visibilityState !== "visible") return;
     if (!state.hasMybkSession || state.publicDemo) return;
-    if (state.scanPollTimer || state.isPingingSession) return;
+    if (isScanStreamActive() || state.isPingingSession) return;
     const now = Date.now();
     if (!forceCheck && state.lastSessionPingAt && now - state.lastSessionPingAt < SESSION_KEEPALIVE_MS) {
       return;
@@ -6040,8 +6051,12 @@
       initBkalendarViewState();
     }
     if (data.scan && data.scan.status === "running") {
-      renderScanScreen("running", data.scan);
-      startScanPolling();
+      if (!isScanStreamActive()) {
+        state.scanRunToken += 1;
+        state.scanInlineMode = false;
+        renderScanProgressUi("running", data.scan);
+        startScanProgressStream(state.scanRunToken);
+      }
     }
   }
 
@@ -6092,8 +6107,6 @@
   async function loadWorkspace(source) {
     try {
       const data = await apiPost("/api/workspace/load", { source });
-      state.filter = data.filter;
-      state.result = data.result;
       state.creditFilter = "ALL";
       state.clusterQuery = "";
       state.selectedRank = 1;
@@ -6104,7 +6117,25 @@
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
       closeModal($("loginModal"), false);
-      await refreshState();
+      if (data && data.filter && data.result) {
+        const hasFullMeta =
+          data.workspace_meta !== undefined || data.result?.workspace_meta !== undefined;
+        applyStatePayload(
+          {
+            ...data,
+            has_workspace: true,
+            ...(data.workspace_meta === undefined && data.result?.workspace_meta !== undefined
+              ? { workspace_meta: data.result.workspace_meta }
+              : {}),
+          },
+          { applyHash: false }
+        );
+        if (!hasFullMeta) {
+          await refreshState();
+        }
+      } else {
+        await refreshState();
+      }
       applyBkalAutoDefaults(true);
       showToast(source === "demo" ? "Đã nạp dữ liệu" : "Đã nạp bản quét gần nhất");
     } catch (err) {
@@ -6382,25 +6413,96 @@
     updateHeaderStudentGreeting();
   }
 
-  function enterWorkspaceFromScanScreen(wasTkbOnly = false) {
+  function renderInlineScanBanner(mode, scan = null) {
+    const banner = $("scanBanner");
+    if (!banner) return;
+    if (state.scanScreenMode !== "hidden") {
+      renderScanScreen("hidden");
+    }
+    if (mode === "hidden") {
+      banner.hidden = true;
+      banner.classList.remove("is-error");
+      return;
+    }
+    banner.hidden = false;
+    banner.classList.toggle("is-error", mode === "error");
+
+    const spinner = $("scanSpinner");
+    if (spinner) spinner.hidden = mode !== "running";
+
+    const queuePos = Number(scan?.queue_position) || 0;
+    const queueTotal = Number(scan?.queue_total) || 0;
+    const queueEta = Number(scan?.queue_eta_seconds) || 0;
+    const isQueued = mode === "running" && scan?.stage === "queued" && queuePos > 0;
+
+    const msgEl = $("scanMessage");
+    if (msgEl) {
+      if (mode === "error") {
+        msgEl.textContent = String(scan?.error || "Không thể kiểm tra sĩ số từ MyBK.");
+      } else if (mode === "done") {
+        msgEl.textContent = "Đã cập nhật sĩ số lớp mở mới nhất!";
+      } else if (isQueued) {
+        const qSuffix =
+          (queueTotal > 0 ? `/${queueTotal}` : "") + (queueEta > 0 ? ` · ~${queueEta}s` : "");
+        msgEl.textContent = `Lượt chờ #${queuePos}${qSuffix} · ${scan?.message || "Đang xếp hàng..."}`;
+      } else {
+        msgEl.textContent = String(scan?.message || "Đang kiểm tra nhanh sĩ số từ MyBK...");
+      }
+    }
+
+    const auditEl = $("scanAuditMeta");
+    if (auditEl) {
+      auditEl.textContent = formatScanAuditText(scan);
+    }
+
+    const pct = mode === "done" ? 100 : Math.max(0, Math.min(100, Number(scan?.percent || 8)));
+    const bar = $("scanProgressBar");
+    if (bar) bar.style.width = `${Math.round(pct)}%`;
+    const pctEl = $("scanPct");
+    if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+  }
+
+  function renderScanProgressUi(mode, scan = null) {
+    if (state.scanInlineMode && state.hasWorkspace && state.result) {
+      renderInlineScanBanner(mode, scan);
+      return;
+    }
+    renderScanScreen(mode, scan);
+  }
+
+  function enterWorkspaceFromScanScreen(wasTkbOnly = false, { alreadyRendered = false } = {}) {
     if (state.scanAutoEnterTimer) {
       clearTimeout(state.scanAutoEnterTimer);
       state.scanAutoEnterTimer = null;
     }
     renderScanScreen("hidden");
+    const partialFailed = Array.isArray(state.lastScanPartialFailed)
+      ? state.lastScanPartialFailed.filter(Boolean)
+      : [];
+    state.lastScanPartialFailed = [];
     if (wasTkbOnly) {
       state.stageView = "bkalendar";
       state.mobileTab = "bkalendar";
       state.calExport.source = "current_tkb";
       state.calExport.pasteExpanded = false;
-    }
-    renderApp();
-    if (wasTkbOnly) {
+      renderApp();
       applyBkalAutoDefaults(true);
       syncCalendarModalUi();
       showToast("Đã quét xong TKB hiện tại từ MyBK");
-    } else if (state.hasWorkspace) {
-      showToast("Quét MyBK hoàn tất");
+      return;
+    }
+    if (!alreadyRendered) {
+      renderApp();
+    }
+    if (state.hasWorkspace) {
+      if (partialFailed.length > 0) {
+        showToast(
+          `Đã hoàn tất quét · bỏ qua ${partialFailed.length} môn MyBK phản hồi chậm`,
+          "warn"
+        );
+      } else {
+        showToast("Quét MyBK hoàn tất");
+      }
     }
   }
 
@@ -6411,80 +6513,242 @@
         : scan?.status === "done"
           ? "done"
           : "running";
-    renderScanScreen(mode, scan);
+    renderScanProgressUi(mode, scan);
+  }
+
+  function stopScanProgressStream() {
+    if (state.scanEventSource) {
+      try {
+        state.scanEventSource.close();
+      } catch {
+        // Ignore close errors.
+      }
+      state.scanEventSource = null;
+    }
+    if (state.scanPollTimer) {
+      clearTimeout(state.scanPollTimer);
+      state.scanPollTimer = null;
+    }
+    state.scanPollInFlight = false;
+    state.scanPollErrors = 0;
+  }
+
+  async function handleScanStatusUpdate(scan, runToken) {
+    if (!scan || typeof scan !== "object") return;
+    if (runToken !== state.scanRunToken) return;
+    if (scan.student_name) {
+      state.studentName = String(scan.student_name).trim();
+    }
+
+    if (scan.status === "done") {
+      if (state.handledDoneScanToken === runToken) return;
+      state.handledDoneScanToken = runToken;
+      stopScanProgressStream();
+
+      const wasTkbOnly = Boolean(state.activeScanTkbOnly);
+      const wasInline = Boolean(state.scanInlineMode);
+      const partialFailed = Array.isArray(scan.partial_failed_codes)
+        ? scan.partial_failed_codes.filter(Boolean)
+        : [];
+      state.activeScanOnlyCodes = [];
+      state.quickRefreshCodes = [];
+      state.activeScanTkbOnly = false;
+      state.tkbOnlyScan = false;
+      state.scanInlineMode = false;
+      state.loginContext = "default";
+      state.lastSessionPingAt = Date.now();
+      state.gpa.initializedKey = null;
+      state.smartProfileDismissed = false;
+      state.lastScanPartialFailed = partialFailed;
+
+      if (wasInline) {
+        renderInlineScanBanner("done", { ...scan, percent: 100 });
+        await refreshState();
+        applyBkalAutoDefaults(true);
+        renderInlineScanBanner("hidden");
+        sfx()?.playSuccess();
+        state.lastScanPartialFailed = [];
+        if (partialFailed.length > 0) {
+          showToast(
+            `Đã cập nhật sĩ số · bỏ qua ${partialFailed.length} môn MyBK phản hồi chậm`,
+            "warn"
+          );
+        } else {
+          showToast("Đã cập nhật sĩ số mới nhất");
+        }
+        return;
+      }
+
+      renderScanScreen("done", { ...scan, percent: 100 });
+      await refreshState();
+      applyBkalAutoDefaults(true);
+      if (wasTkbOnly) {
+        state.stageView = "bkalendar";
+        state.mobileTab = "bkalendar";
+        state.calExport.source = "current_tkb";
+        state.calExport.pasteExpanded = false;
+        syncCalendarModalUi();
+        await refreshCalendarPreview("current_tkb");
+      }
+      if (state.scanScreenMode === "done") {
+        renderScanScreen("done", {
+          ...scan,
+          percent: 100,
+          student_name: state.studentName || scan.student_name || "",
+        });
+        state.scanAutoEnterTimer = setTimeout(() => {
+          enterWorkspaceFromScanScreen(wasTkbOnly, { alreadyRendered: true });
+        }, 260);
+      }
+      return;
+    }
+
+    if (scan.status === "error") {
+      if (state.handledDoneScanToken === runToken) return;
+      state.handledDoneScanToken = runToken;
+      stopScanProgressStream();
+
+      const wasInline = Boolean(state.scanInlineMode);
+      const retryCodes = [...(state.activeScanOnlyCodes || [])];
+      const wasTkbOnly = Boolean(state.activeScanTkbOnly);
+      state.activeScanOnlyCodes = [];
+      state.activeScanTkbOnly = false;
+      state.scanInlineMode = false;
+
+      const isExpired = String(scan.error || "").includes("SESSION_EXPIRED");
+      if (isExpired) {
+        state.hasMybkSession = false;
+        state.mybkSessionAgeSeconds = null;
+        state.studentName = "";
+        state.forceAccountSwitch = true;
+        state.loginContext = "session_expired";
+        applyDeploymentModeUi();
+        if (wasInline) {
+          renderInlineScanBanner("hidden");
+          handleSessionExpired(retryCodes, wasTkbOnly);
+          return;
+        }
+      }
+      if (wasInline) {
+        renderInlineScanBanner("error", scan);
+        showToast(scan.error || "Không thể kiểm tra sĩ số từ MyBK.", "error");
+        setTimeout(() => {
+          if (!isScanStreamActive()) renderInlineScanBanner("hidden");
+        }, 4500);
+        return;
+      }
+      renderScanScreen("error", scan);
+      return;
+    }
+
+    if (scan.status === "idle") {
+      stopScanProgressStream();
+      if (state.scanInlineMode) {
+        state.scanInlineMode = false;
+        renderInlineScanBanner("hidden");
+      }
+      return;
+    }
+
+    renderScanProgressUi("running", scan);
+  }
+
+  function scheduleScanFallbackPoll(runToken, delayMs) {
+    if (runToken !== state.scanRunToken || state.handledDoneScanToken === runToken) return;
+    if (state.scanEventSource) return;
+    if (state.scanPollTimer) clearTimeout(state.scanPollTimer);
+    state.scanPollTimer = setTimeout(async () => {
+      state.scanPollTimer = null;
+      if (runToken !== state.scanRunToken || state.handledDoneScanToken === runToken) return;
+      if (state.scanPollInFlight) return;
+      state.scanPollInFlight = true;
+      let nextDelay = 450;
+      let shouldContinue = false;
+      try {
+        const scan = await apiGet("/api/scan/status");
+        state.scanPollErrors = 0;
+        const st = String(scan?.status || "");
+        nextDelay = scan?.stage === "queued" ? 1000 : 450;
+        shouldContinue = st === "running" || st === "queued";
+        await handleScanStatusUpdate(scan, runToken);
+      } catch (err) {
+        state.scanPollErrors += 1;
+        if (state.scanPollErrors <= 3) {
+          shouldContinue = true;
+          nextDelay = 500 * state.scanPollErrors;
+        } else {
+          await handleScanStatusUpdate(
+            {
+              status: "error",
+              stage: "error",
+              error: err?.message || "Mất kết nối tới máy chủ khi đang đồng bộ MyBK.",
+              allowed_requests: 0,
+              blocked_requests: 0,
+              blocked_urls: [],
+            },
+            runToken
+          );
+        }
+      } finally {
+        state.scanPollInFlight = false;
+        if (
+          shouldContinue &&
+          runToken === state.scanRunToken &&
+          state.handledDoneScanToken !== runToken &&
+          !state.scanEventSource
+        ) {
+          scheduleScanFallbackPoll(runToken, nextDelay);
+        }
+      }
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+
+  function startScanProgressStream(runToken = state.scanRunToken) {
+    stopScanProgressStream();
+    if (typeof EventSource === "function") {
+      try {
+        const es = new EventSource("/api/scan/events");
+        state.scanEventSource = es;
+        const onPayload = (evt) => {
+          if (runToken !== state.scanRunToken || state.handledDoneScanToken === runToken) {
+            stopScanProgressStream();
+            return;
+          }
+          try {
+            const parsed = JSON.parse(evt.data);
+            const scan = parsed?.scan && typeof parsed.scan === "object" ? parsed.scan : parsed;
+            state.scanPollErrors = 0;
+            handleScanStatusUpdate(scan, runToken);
+          } catch {
+            // Ignore malformed keep-alive or partial SSE frames.
+          }
+        };
+        es.addEventListener("status", onPayload);
+        es.addEventListener("message", onPayload);
+        es.onerror = () => {
+          if (state.scanEventSource === es) {
+            try {
+              es.close();
+            } catch {
+              // Ignore close errors.
+            }
+            state.scanEventSource = null;
+          }
+          if (runToken === state.scanRunToken && state.handledDoneScanToken !== runToken) {
+            scheduleScanFallbackPoll(runToken, 250);
+          }
+        };
+        return;
+      } catch {
+        state.scanEventSource = null;
+      }
+    }
+    scheduleScanFallbackPoll(runToken, 250);
   }
 
   function startScanPolling() {
-    if (state.scanPollTimer) clearInterval(state.scanPollTimer);
-    state.scanPollTimer = setInterval(async () => {
-      try {
-        const scan = await apiGet("/api/scan/status");
-        if (scan.student_name) {
-          state.studentName = String(scan.student_name).trim();
-        }
-        if (scan.status === "done") {
-          clearInterval(state.scanPollTimer);
-          state.scanPollTimer = null;
-          const wasTkbOnly = Boolean(state.activeScanTkbOnly);
-          state.activeScanOnlyCodes = [];
-          state.quickRefreshCodes = [];
-          state.activeScanTkbOnly = false;
-          state.tkbOnlyScan = false;
-          state.loginContext = "default";
-          state.lastSessionPingAt = Date.now();
-          state.gpa.initializedKey = null;
-          state.smartProfileDismissed = false;
-          renderScanScreen("done", { ...scan, percent: 100 });
-          await refreshState();
-          applyBkalAutoDefaults(true);
-          if (wasTkbOnly) {
-            state.stageView = "bkalendar";
-            state.mobileTab = "bkalendar";
-            state.calExport.source = "current_tkb";
-            state.calExport.pasteExpanded = false;
-            syncCalendarModalUi();
-            await refreshCalendarPreview("current_tkb");
-          }
-          if (state.scanScreenMode === "done") {
-            renderScanScreen("done", {
-              ...scan,
-              percent: 100,
-              student_name: state.studentName || scan.student_name || "",
-            });
-            state.scanAutoEnterTimer = setTimeout(() => {
-              enterWorkspaceFromScanScreen(wasTkbOnly);
-            }, 1100);
-          }
-        } else if (scan.status === "error") {
-          clearInterval(state.scanPollTimer);
-          state.scanPollTimer = null;
-          state.activeScanOnlyCodes = [];
-          state.activeScanTkbOnly = false;
-          if (String(scan.error || "").includes("SESSION_EXPIRED")) {
-            state.hasMybkSession = false;
-            state.mybkSessionAgeSeconds = null;
-            state.studentName = "";
-            state.forceAccountSwitch = true;
-            state.loginContext = "session_expired";
-            applyDeploymentModeUi();
-          }
-          renderScanScreen("error", scan);
-        } else {
-          renderScanScreen("running", scan);
-        }
-      } catch (err) {
-        clearInterval(state.scanPollTimer);
-        state.scanPollTimer = null;
-        renderScanScreen("error", {
-          status: "error",
-          stage: "error",
-          error: err?.message || "Mất kết nối tới máy chủ khi đang đồng bộ MyBK.",
-          allowed_requests: 0,
-          blocked_requests: 0,
-          blocked_urls: [],
-        });
-      }
-    }, 800);
+    state.scanRunToken += 1;
+    startScanProgressStream(state.scanRunToken);
   }
 
   /* ---- Accessible Modals & Drawer ---- */
@@ -6848,6 +7112,10 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.lockedGroups = {};
+      state.friendTargets = [];
+      state.friendMatchMode = "off";
+      state.scanInlineMode = false;
+      stopScanProgressStream();
       resetVariantState();
       state.selectedRank = 1;
       state.gpa.initializedKey = null;
@@ -6855,6 +7123,7 @@
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
       renderScanScreen("hidden");
+      renderInlineScanBanner("hidden");
       await refreshState();
       showToast("Đã xóa sạch dữ liệu phiên khỏi RAM");
     } catch (err) {
@@ -7814,6 +8083,7 @@
     const resolvedMode =
       mode === "session" ? "session" : state.allowInteractiveBrowser ? mode : "credentials";
     const normalizedOnlyCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
+    const busySlots = getCustomBusySlotsPayload();
     const payload = {
       mode: resolvedMode,
       username: normalizeHcmutUsernameClient(username),
@@ -7825,6 +8095,9 @@
     if (normalizedOnlyCodes.length) {
       payload.only_codes = normalizedOnlyCodes;
     }
+    if (busySlots.length) {
+      payload.custom_busy_slots = busySlots;
+    }
     if (payload.mode === "credentials" && (!payload.username || !payload.password)) {
       if (errorEl) {
         errorEl.hidden = false;
@@ -7833,6 +8106,11 @@
       return;
     }
     if (submitBtnEl) submitBtnEl.disabled = true;
+    const useInlineBanner =
+      normalizedOnlyCodes.length > 0 && !tkbOnly && Boolean(state.hasWorkspace && state.result);
+    state.scanInlineMode = useInlineBanner;
+    state.scanRunToken += 1;
+    const runToken = state.scanRunToken;
     state.activeScanOnlyCodes = normalizedOnlyCodes;
     state.activeScanTkbOnly = Boolean(tkbOnly);
     state.lastScanMeta = {
@@ -7842,7 +8120,7 @@
       tkbOnly: Boolean(tkbOnly),
     };
     if (closeLoginModal) closeModal($("loginModal"), false);
-    renderScanScreen("running", {
+    renderScanProgressUi("running", {
       status: "running",
       stage: "login",
       percent: 5,
@@ -7866,7 +8144,7 @@
         );
       }
       if (startRes && startRes.stage === "queued" && Number(startRes.queue_position) > 0) {
-        renderScanScreen("running", {
+        renderScanProgressUi("running", {
           status: "running",
           stage: "queued",
           percent: Number(startRes.percent || 5),
@@ -7880,7 +8158,7 @@
           student_name: state.studentName,
         });
       }
-      startScanPolling();
+      startScanProgressStream(runToken);
     } catch (err) {
       if (passInputEl) {
         passInputEl.value = "";
@@ -7891,6 +8169,7 @@
       }
       state.activeScanOnlyCodes = [];
       state.activeScanTkbOnly = false;
+      state.scanInlineMode = false;
       const isQueueFull = err?.status === 503 || err?.code === "QUEUE_FULL";
       const errMsg = String(
         err?.message ||
@@ -7905,6 +8184,19 @@
         state.forceAccountSwitch = true;
         state.loginContext = "session_expired";
         applyDeploymentModeUi();
+        if (useInlineBanner) {
+          renderInlineScanBanner("hidden");
+          handleSessionExpired(normalizedOnlyCodes, Boolean(tkbOnly));
+          return;
+        }
+      }
+      if (useInlineBanner) {
+        renderInlineScanBanner("error", { error: errMsg });
+        showToast(errMsg, "error");
+        setTimeout(() => {
+          if (!isScanStreamActive()) renderInlineScanBanner("hidden");
+        }, 4500);
+        return;
       }
       renderScanScreen("error", {
         status: "error",
@@ -7972,7 +8264,9 @@
   $("btnLandingUploadJson")?.addEventListener("click", () => $("inpJsonUpload")?.click());
 
   $("btnScanEnterNow")?.addEventListener("click", () => {
-    enterWorkspaceFromScanScreen(Boolean(state.lastScanMeta?.tkbOnly));
+    enterWorkspaceFromScanScreen(Boolean(state.lastScanMeta?.tkbOnly), {
+      alreadyRendered: state.handledDoneScanToken === state.scanRunToken,
+    });
   });
 
   $("btnScanRetryEdge")?.addEventListener("click", async () => {
@@ -10439,8 +10733,15 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
+      if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
+        scheduleScanFallbackPoll(state.scanRunToken, 0);
+      }
       pingMybkSessionIfActive(false);
     }
+  });
+
+  window.addEventListener("beforeunload", () => {
+    stopScanProgressStream();
   });
 
   /* ========================================================================

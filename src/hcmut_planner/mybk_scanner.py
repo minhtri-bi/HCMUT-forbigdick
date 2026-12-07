@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import queue
+import random
 import re
 import ssl
 import sys
@@ -30,8 +31,9 @@ import threading
 import time
 import zlib
 from collections import Counter, OrderedDict
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Generator, Iterable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.client import (
@@ -845,6 +847,7 @@ class ScanProgress:
     queue_position: int = 0
     queue_total: int = 0
     queue_eta_seconds: int = 0
+    partial_failed_codes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -855,20 +858,117 @@ class _InFlightSlot:
 
 
 class _SingleFlightTTLCache:
-    """Thread-safe bounded RAM TTL cache with per-key single-flight request coalescing.
+    """Thread-safe bounded RAM TTL cache with single-flight coalescing, SWR, and negative caching.
 
-    Strictly caches ONLY non-empty public DKMH payloads (never caches empty results or exceptions)
-    and always returns deep copies so no caller/session can mutate shared cached objects.
+    Strictly stores ONLY public non-PII DKMH payloads and always returns deep copies so no
+    caller/session can mutate shared cached objects.
     """
 
     def __init__(self, *, max_entries: int = 1200) -> None:
         self._lock = threading.Lock()
         self._max_entries = max(1, int(max_entries))
-        self._store: OrderedDict[tuple[Any, ...], tuple[float, Any]] = OrderedDict()
+        # key -> (fresh_exp, stale_exp, value, is_negative)
+        self._store: OrderedDict[tuple[Any, ...], tuple[float, float, Any, bool]] = OrderedDict()
         self._inflight: dict[tuple[Any, ...], _InFlightSlot] = {}
+        self._revalidating: set[tuple[Any, ...]] = set()
         self._hits = 0
         self._misses = 0
         self._coalesced = 0
+        self._stale_hits = 0
+
+    def _evict_overflow_locked(self) -> None:
+        while len(self._store) > self._max_entries:
+            self._store.popitem(last=False)
+
+    def _write_locked(
+        self,
+        key: tuple[Any, ...],
+        val: Any,
+        *,
+        ttl_seconds: float,
+        stale_ttl_seconds: float = 0.0,
+        negative_ttl_seconds: float = 0.0,
+    ) -> bool:
+        now = time.monotonic()
+        is_non_empty = bool(val)
+        if is_non_empty and ttl_seconds > 0.0:
+            fresh_exp = now + ttl_seconds
+            stale_exp = now + max(ttl_seconds, stale_ttl_seconds)
+            self._store[key] = (fresh_exp, stale_exp, copy.deepcopy(val), False)
+            self._store.move_to_end(key)
+            self._evict_overflow_locked()
+            return True
+        if (not is_non_empty) and negative_ttl_seconds > 0.0:
+            neg_exp = now + negative_ttl_seconds
+            self._store[key] = (neg_exp, neg_exp, copy.deepcopy(val), True)
+            self._store.move_to_end(key)
+            self._evict_overflow_locked()
+            return True
+        return False
+
+    def get(self, key: tuple[Any, ...]) -> tuple[bool, Any]:
+        """Return ``(True, deepcopy(value))`` on a fresh hit, else ``(False, None)``."""
+        with self._lock:
+            now = time.monotonic()
+            entry = self._store.get(key)
+            if entry is None:
+                return False, None
+            fresh_exp, stale_exp, val, _is_neg = entry
+            if now < fresh_exp:
+                self._store.move_to_end(key)
+                self._hits += 1
+                return True, copy.deepcopy(val)
+            if now >= stale_exp:
+                self._store.pop(key, None)
+            return False, None
+
+    def put(
+        self,
+        key: tuple[Any, ...],
+        val: Any,
+        *,
+        ttl_seconds: float,
+        stale_ttl_seconds: float = 0.0,
+        negative_ttl_seconds: float = 0.0,
+    ) -> bool:
+        """Store ``val`` directly in the cache under ``key`` (respecting negative TTL)."""
+        with self._lock:
+            return self._write_locked(
+                key,
+                val,
+                ttl_seconds=ttl_seconds,
+                stale_ttl_seconds=stale_ttl_seconds,
+                negative_ttl_seconds=negative_ttl_seconds,
+            )
+
+    def _spawn_background_revalidate(
+        self,
+        key: tuple[Any, ...],
+        fetch_fn: Callable[[], Any],
+        *,
+        ttl_seconds: float,
+        stale_ttl_seconds: float,
+        negative_ttl_seconds: float,
+    ) -> None:
+        def _bg() -> None:
+            try:
+                fresh_val = fetch_fn()
+                with self._lock:
+                    self._write_locked(
+                        key,
+                        fresh_val,
+                        ttl_seconds=ttl_seconds,
+                        stale_ttl_seconds=stale_ttl_seconds,
+                        negative_ttl_seconds=negative_ttl_seconds,
+                    )
+            except Exception:
+                logger.debug("Background SWR revalidation failed for key %r", key, exc_info=True)
+            finally:
+                with self._lock:
+                    self._revalidating.discard(key)
+
+        t = threading.Thread(target=_bg, daemon=True)
+        t.start()
 
     def get_or_fetch(
         self,
@@ -876,24 +976,39 @@ class _SingleFlightTTLCache:
         fetch_fn: Callable[[], Any],
         *,
         ttl_seconds: float,
+        stale_ttl_seconds: float = 0.0,
+        negative_ttl_seconds: float = 0.0,
         bypass_cache: bool = False,
     ) -> tuple[Any, bool]:
-        if ttl_seconds <= 0.0:
+        if ttl_seconds <= 0.0 and negative_ttl_seconds <= 0.0:
             return fetch_fn(), False
 
         my_slot: _InFlightSlot | None = None
         if not bypass_cache:
             while True:
                 wait_slot: _InFlightSlot | None = None
+                stale_hit_val: Any = None
+                has_hit = False
+                spawn_swr = False
                 with self._lock:
                     now = time.monotonic()
                     entry = self._store.get(key)
                     if entry is not None:
-                        exp, val = entry
-                        if now < exp:
+                        fresh_exp, stale_exp, val, _is_neg = entry
+                        if now < fresh_exp:
                             self._store.move_to_end(key)
                             self._hits += 1
                             hit_val = val
+                            has_hit = True
+                            break
+                        if now < stale_exp:
+                            self._store.move_to_end(key)
+                            self._hits += 1
+                            self._stale_hits += 1
+                            stale_hit_val = copy.deepcopy(val)
+                            if key not in self._revalidating and key not in self._inflight:
+                                self._revalidating.add(key)
+                                spawn_swr = True
                             break
                         self._store.pop(key, None)
                     wait_slot = self._inflight.get(key)
@@ -903,14 +1018,24 @@ class _SingleFlightTTLCache:
                         self._misses += 1
                         hit_val = None
                         break
+                if stale_hit_val is not None:
+                    if spawn_swr:
+                        self._spawn_background_revalidate(
+                            key,
+                            fetch_fn,
+                            ttl_seconds=ttl_seconds,
+                            stale_ttl_seconds=stale_ttl_seconds,
+                            negative_ttl_seconds=negative_ttl_seconds,
+                        )
+                    return stale_hit_val, True
                 # Wait outside lock for leader to finish.
                 finished = wait_slot.event.wait(timeout=20.0)
-                if finished and wait_slot.ok and wait_slot.value:
+                if finished and wait_slot.ok:
                     with self._lock:
                         self._hits += 1
                         self._coalesced += 1
                     return copy.deepcopy(wait_slot.value), True
-                # Leader failed, timed out, or returned empty: run independently without coalescing.
+                # Leader failed, timed out, or returned uncacheable empty: run independently.
                 with self._lock:
                     self._misses += 1
                 hit_val = None
@@ -918,8 +1043,21 @@ class _SingleFlightTTLCache:
                 break
             else:  # pragma: no cover - defensive
                 hit_val = None
+                has_hit = False
+                stale_hit_val = None
+                spawn_swr = False
 
-            if hit_val is not None:
+            if stale_hit_val is not None:
+                if spawn_swr:
+                    self._spawn_background_revalidate(
+                        key,
+                        fetch_fn,
+                        ttl_seconds=ttl_seconds,
+                        stale_ttl_seconds=stale_ttl_seconds,
+                        negative_ttl_seconds=negative_ttl_seconds,
+                    )
+                return stale_hit_val, True
+            if has_hit:
                 return copy.deepcopy(hit_val), True
         else:
             with self._lock:
@@ -935,17 +1073,17 @@ class _SingleFlightTTLCache:
                 my_slot.event.set()
             raise
 
-        is_non_empty = bool(val)
         with self._lock:
-            if is_non_empty:
-                stored = copy.deepcopy(val)
-                self._store[key] = (time.monotonic() + ttl_seconds, stored)
-                self._store.move_to_end(key)
-                while len(self._store) > self._max_entries:
-                    self._store.popitem(last=False)
+            stored_ok = self._write_locked(
+                key,
+                val,
+                ttl_seconds=ttl_seconds,
+                stale_ttl_seconds=stale_ttl_seconds,
+                negative_ttl_seconds=negative_ttl_seconds,
+            )
             if my_slot is not None:
-                my_slot.ok = is_non_empty
-                my_slot.value = copy.deepcopy(val) if is_non_empty else None
+                my_slot.ok = stored_ok
+                my_slot.value = copy.deepcopy(val) if stored_ok else None
                 if self._inflight.get(key) is my_slot:
                     self._inflight.pop(key, None)
         if my_slot is not None:
@@ -955,36 +1093,138 @@ class _SingleFlightTTLCache:
     def stats(self) -> dict[str, int]:
         with self._lock:
             now = time.monotonic()
-            expired_keys = [k for k, (exp, _v) in self._store.items() if now >= exp]
+            expired_keys = [k for k, (_fe, se, _v, _n) in self._store.items() if now >= se]
             for k in expired_keys:
                 self._store.pop(k, None)
+            neg_count = sum(1 for _fe, _se, _v, is_neg in self._store.values() if is_neg)
             return {
                 "entries": len(self._store),
                 "hits": self._hits,
                 "misses": self._misses,
                 "coalesced": self._coalesced,
+                "stale_hits": self._stale_hits,
+                "negative_entries": neg_count,
                 "inflight": len(self._inflight),
             }
 
     def clear(self) -> None:
         with self._lock:
             self._store.clear()
+            self._revalidating.clear()
             self._hits = 0
             self._misses = 0
             self._coalesced = 0
+            self._stale_hits = 0
 
 
 _SHARED_DKMH_CACHE = _SingleFlightTTLCache(max_entries=1200)
+_SHARED_DKMH_META_CACHE = _SingleFlightTTLCache(max_entries=600)
+_SHARED_MONHOC_ID_CACHE = _SingleFlightTTLCache(max_entries=3000)
+
+
+class _AimdConcurrencyController:
+    """Thread-safe AIMD concurrency limiter with jittered cooldown on transient MyBK congestion."""
+
+    def __init__(
+        self,
+        *,
+        initial_limit: int = 3,
+        min_limit: int = 1,
+        max_limit: int | None = None,
+        recover_after: int = 6,
+        base_cooldown: float = 0.25,
+        max_cooldown: float = 2.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._cond = threading.Condition()
+        self._min_limit = max(1, int(min_limit))
+        self._limit = max(self._min_limit, int(initial_limit))
+        self._max_limit = max(self._limit, int(max_limit) if max_limit is not None else self._limit)
+        self._recover_after = max(1, int(recover_after))
+        self._base_cooldown = max(0.0, float(base_cooldown))
+        self._max_cooldown = max(self._base_cooldown, float(max_cooldown))
+        self._sleep_fn = sleep_fn
+        self._in_flight = 0
+        self._success_streak = 0
+        self._congestion_count = 0
+        self._cooldown_until = 0.0
+
+    @property
+    def current_limit(self) -> int:
+        with self._cond:
+            return self._limit
+
+    @property
+    def congestion_count(self) -> int:
+        with self._cond:
+            return self._congestion_count
+
+    def on_congestion(self, *, cooldown_seconds: float | None = None) -> int:
+        with self._cond:
+            self._congestion_count += 1
+            self._success_streak = 0
+            self._limit = max(self._min_limit, self._limit // 2)
+            if cooldown_seconds is not None:
+                eff_cd = max(0.0, float(cooldown_seconds))
+            elif self._base_cooldown > 0.0:
+                cap = min(
+                    self._max_cooldown,
+                    self._base_cooldown * (2 ** min(3, self._congestion_count - 1)),
+                )
+                eff_cd = random.uniform(cap * 0.5, cap)
+            else:
+                eff_cd = 0.0
+            if eff_cd > 0.0:
+                self._cooldown_until = max(self._cooldown_until, time.monotonic() + eff_cd)
+            self._cond.notify_all()
+            return self._limit
+
+    def on_success(self) -> int:
+        with self._cond:
+            self._success_streak += 1
+            if self._success_streak >= self._recover_after:
+                self._success_streak = 0
+                if self._limit < self._max_limit:
+                    self._limit += 1
+                    self._cond.notify_all()
+            return self._limit
+
+    @contextmanager
+    def slot(self) -> Generator[None]:
+        while True:
+            wait_cd = 0.0
+            with self._cond:
+                now = time.monotonic()
+                if now < self._cooldown_until:
+                    wait_cd = self._cooldown_until - now
+                elif self._in_flight < self._limit:
+                    self._in_flight += 1
+                    break
+                else:
+                    self._cond.wait(timeout=0.2)
+            if wait_cd > 0.0:
+                self._sleep_fn(wait_cd)
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._in_flight = max(0, self._in_flight - 1)
+                self._cond.notify_all()
 
 
 def clear_shared_dkmh_cache() -> None:
-    """Clear the process-wide RAM cache of public DKMH open-section payloads."""
+    """Clear all process-wide RAM caches of public DKMH payloads, dots, and monHocId mappings."""
     _SHARED_DKMH_CACHE.clear()
+    _SHARED_DKMH_META_CACHE.clear()
+    _SHARED_MONHOC_ID_CACHE.clear()
 
 
 def get_shared_dkmh_cache_stats() -> dict[str, int]:
-    """Return zero-PII statistics for the shared public DKMH section cache."""
-    return _SHARED_DKMH_CACHE.stats()
+    """Return zero-PII statistics for the shared public DKMH caches."""
+    base = _SHARED_DKMH_CACHE.stats()
+    base["meta_entries"] = _SHARED_DKMH_META_CACHE.stats()["entries"]
+    base["monhoc_id_entries"] = _SHARED_MONHOC_ID_CACHE.stats()["entries"]
+    return base
 
 
 def _dkmh_cache_ttl_seconds(*, quick: bool = False) -> float:
@@ -1574,7 +1814,7 @@ class _ReadOnlyHttpClient:
         self._prog_lock = threading.RLock()
         self._opener_lock = threading.RLock()
         self.redirect_handler = _ReadOnlyRedirectHandler(prog=prog, lock=self._prog_lock)
-        self.last_api_code: str = ""
+        self._tls = threading.local()
         self._keep_alive_handler: _KeepAliveHTTPSHandler | None = None
         if opener is not None:
             self._opener = opener
@@ -1587,6 +1827,14 @@ class _ReadOnlyHttpClient:
                 self._keep_alive_handler,
             )
             self._default_opener = self._opener
+
+    @property
+    def last_api_code(self) -> str:
+        return str(getattr(self._tls, "last_api_code", ""))
+
+    @last_api_code.setter
+    def last_api_code(self, value: str) -> None:
+        self._tls.last_api_code = value
 
     @property
     def is_custom_opener(self) -> bool:
@@ -1621,6 +1869,7 @@ class _ReadOnlyHttpClient:
         headers: dict[str, str] | None = None,
         body_bytes: bytes | None = None,
         as_ajax: bool = True,
+        timeout: float | None = None,
     ) -> tuple[int, str, str]:
         m = method.upper()
         self._check_allowed(m, url)
@@ -1646,15 +1895,16 @@ class _ReadOnlyHttpClient:
         if self.prog is not None and urlsplit(url).path.split(";", 1)[0].endswith(".action"):
             with self._prog_lock:
                 self.prog.allowed_requests += 1
+        eff_timeout = self.timeout if timeout is None else float(timeout)
         req = Request(url, data=payload, headers=req_headers, method=m)
         if self.is_custom_opener:
-            with self._opener_lock, self._opener.open(req, timeout=self.timeout) as resp:
+            with self._opener_lock, self._opener.open(req, timeout=eff_timeout) as resp:
                 raw = resp.read()
                 final_url = str(getattr(resp, "url", None) or url)
                 status = int(getattr(resp, "status", 200) or 200)
                 ce = str(resp.headers.get("Content-Encoding", "") if resp.headers else "")
         else:
-            with self._opener.open(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=eff_timeout) as resp:
                 raw = resp.read()
                 final_url = str(getattr(resp, "url", None) or url)
                 status = int(getattr(resp, "status", 200) or 200)
@@ -1662,11 +1912,19 @@ class _ReadOnlyHttpClient:
         raw = _decompress_http_body(raw, ce)
         return status, final_url, raw.decode("utf-8", errors="replace")
 
-    def get(self, url: str) -> tuple[int, str, str]:
-        return self.request("GET", url)
+    def get(self, url: str, *, timeout: float | None = None) -> tuple[int, str, str]:
+        return self.request("GET", url, timeout=timeout)
 
-    def post_dkmh(self, action: str, data: dict[str, str]) -> tuple[int, str, str]:
-        return self.request("POST", urljoin(URL_DKMH, action), data=data, as_ajax=True)
+    def post_dkmh(
+        self,
+        action: str,
+        data: dict[str, str],
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, str, str]:
+        return self.request(
+            "POST", urljoin(URL_DKMH, action), data=data, as_ajax=True, timeout=timeout
+        )
 
     def post_form(
         self,
@@ -2854,8 +3112,13 @@ def _fetch_ctdt_and_tkb_via_http(
             info_status = "err"
             logger.warning("MyBK student-info API read error; continuing isolated calls: %s", exc)
 
-        if need_ctdt:
-            emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy (HTTP API)...")
+        if need_ctdt or need_tkb:
+            if need_ctdt and need_tkb:
+                emit("ctdt", 36, "Đang tải song song CTĐT, bảng điểm & TKB (HTTP API)...")
+            elif need_ctdt:
+                emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy (HTTP API)...")
+            else:
+                emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại (HTTP API)...")
 
             def _isolated_post(url: str, label: str) -> tuple[Any, str]:
                 try:
@@ -2891,70 +3154,116 @@ def _fetch_ctdt_and_tkb_via_http(
                     return None, "empty"
                 return data_val, "ok"
 
-            ctdt_info, ctdt_info_status = _isolated_post(URL_API_CTDT_INFO, "CTĐT info")
-            ctdt_rows, ctdt_rows_status = _isolated_post(URL_API_CTDT_COURSES, "CTĐT courses")
-            grade_rows, grades_status = _isolated_post(URL_API_CTDT_GRADES, "CTĐT grades")
-            grade_terms, terms_status = _isolated_post(
-                URL_API_CTDT_GRADES_TERMS, "CTĐT term summary"
-            )
-
-            if isinstance(grade_terms, list):
-                terms_count = len(grade_terms)
-            elif isinstance(grade_terms, dict):
-                terms_count = 1
-
-            if isinstance(ctdt_rows, list) and ctdt_rows:
-                real_course_rows = [
-                    r for r in ctdt_rows if isinstance(r, dict) and not _is_ctdt_sentinel_row(r)
-                ]
-                ctdt_rows_ready = bool(real_course_rows)
-                if not real_course_rows and ctdt_rows_status == "ok":
-                    ctdt_rows_status = "pending"
-
-            ctdt_data = parse_mybk_ctdt_api_json(
-                student_info, ctdt_info, ctdt_rows, grade_rows, grade_terms
-            )
-            if student_class and not ctdt_data["student_class"]:
-                ctdt_data["student_class"] = student_class
-            if fallback_prog_name and not ctdt_data["program_name"]:
-                ctdt_data["program_name"] = fallback_prog_name
-
-        if need_tkb:
-            emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại (HTTP API)...")
-            try:
-                semesters_raw = http.request_json("GET", URL_API_SEMESTERS, bearer_token=hid_token)
-                cand_sems = _ranked_semesters_from_api(semesters_raw)[:2] or [""]
-                for cand_sem in cand_sems:
-                    query_parts: list[str] = []
-                    if student_id:
-                        query_parts.append(f"studentId={quote(student_id, safe='')}")
-                    if cand_sem:
-                        query_parts.append(f"semesterYear={quote(cand_sem, safe='')}")
-                    sched_url = (
-                        f"{URL_API_SCHEDULE}?{'&'.join(query_parts)}"
-                        if query_parts
-                        else URL_API_SCHEDULE
+            def _fetch_tkb_api_chain() -> dict[str, Any] | None:
+                try:
+                    semesters_raw = http.request_json(
+                        "GET", URL_API_SEMESTERS, bearer_token=hid_token
                     )
-                    sched_rows = http.request_json("GET", sched_url, bearer_token=hid_token)
-                    parsed_tkb = parse_mybk_schedule_api_json(
-                        sched_rows, active_term=cand_sem, student_class=student_class
-                    )
-                    tkb_data = parsed_tkb
-                    if parsed_tkb["tkb_rows"] or parsed_tkb["active"]:
-                        break
-            except (
-                HTTPError,
-                URLError,
-                TimeoutError,
-                OSError,
-                ValueError,
-                json.JSONDecodeError,
-            ) as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                logger.warning("MyBK TKB JSON API fallback to HTML after error: %s", exc)
-            if student_class and not tkb_data["student_class"]:
-                tkb_data["student_class"] = student_class
+                    cand_sems = _ranked_semesters_from_api(semesters_raw)[:2] or [""]
+                    latest_parsed: dict[str, Any] | None = None
+                    for cand_sem in cand_sems:
+                        query_parts: list[str] = []
+                        if student_id:
+                            query_parts.append(f"studentId={quote(student_id, safe='')}")
+                        if cand_sem:
+                            query_parts.append(f"semesterYear={quote(cand_sem, safe='')}")
+                        sched_url = (
+                            f"{URL_API_SCHEDULE}?{'&'.join(query_parts)}"
+                            if query_parts
+                            else URL_API_SCHEDULE
+                        )
+                        sched_rows = http.request_json("GET", sched_url, bearer_token=hid_token)
+                        parsed_tkb = parse_mybk_schedule_api_json(
+                            sched_rows, active_term=cand_sem, student_class=student_class
+                        )
+                        latest_parsed = parsed_tkb
+                        if parsed_tkb["tkb_rows"] or parsed_tkb["active"]:
+                            break
+                    return latest_parsed
+                except (
+                    HTTPError,
+                    URLError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                    json.JSONDecodeError,
+                ) as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    logger.warning("MyBK TKB JSON API fallback to HTML after error: %s", exc)
+                    return None
+
+            ctdt_info: Any = None
+            ctdt_rows: Any = None
+            grade_rows: Any = None
+            grade_terms: Any = None
+            parsed_tkb_result: dict[str, Any] | None = None
+
+            dag_tasks: dict[str, Callable[[], Any]] = {}
+            if need_ctdt:
+                dag_tasks["ctdt_info"] = lambda: _isolated_post(URL_API_CTDT_INFO, "CTĐT info")
+                dag_tasks["ctdt_rows"] = lambda: _isolated_post(
+                    URL_API_CTDT_COURSES, "CTĐT courses"
+                )
+                dag_tasks["grade_rows"] = lambda: _isolated_post(URL_API_CTDT_GRADES, "CTĐT grades")
+                dag_tasks["grade_terms"] = lambda: _isolated_post(
+                    URL_API_CTDT_GRADES_TERMS, "CTĐT term summary"
+                )
+            if need_tkb:
+                dag_tasks["tkb"] = _fetch_tkb_api_chain
+
+            dag_results: dict[str, Any] = {}
+            if len(dag_tasks) > 1 and not http.is_custom_opener:
+                with ThreadPoolExecutor(max_workers=min(5, len(dag_tasks))) as api_pool:
+                    fut_by_name = {name: api_pool.submit(fn) for name, fn in dag_tasks.items()}
+                    session_exc: ValueError | None = None
+                    for name, fut in fut_by_name.items():
+                        try:
+                            dag_results[name] = fut.result()
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                session_exc = exc
+                            else:
+                                raise
+                    if session_exc is not None:
+                        raise session_exc
+            else:
+                for name, fn in dag_tasks.items():
+                    dag_results[name] = fn()
+
+            if need_ctdt:
+                ctdt_info, ctdt_info_status = dag_results["ctdt_info"]
+                ctdt_rows, ctdt_rows_status = dag_results["ctdt_rows"]
+                grade_rows, grades_status = dag_results["grade_rows"]
+                grade_terms, terms_status = dag_results["grade_terms"]
+
+                if isinstance(grade_terms, list):
+                    terms_count = len(grade_terms)
+                elif isinstance(grade_terms, dict):
+                    terms_count = 1
+
+                if isinstance(ctdt_rows, list) and ctdt_rows:
+                    real_course_rows = [
+                        r for r in ctdt_rows if isinstance(r, dict) and not _is_ctdt_sentinel_row(r)
+                    ]
+                    ctdt_rows_ready = bool(real_course_rows)
+                    if not real_course_rows and ctdt_rows_status == "ok":
+                        ctdt_rows_status = "pending"
+
+                ctdt_data = parse_mybk_ctdt_api_json(
+                    student_info, ctdt_info, ctdt_rows, grade_rows, grade_terms
+                )
+                if student_class and not ctdt_data["student_class"]:
+                    ctdt_data["student_class"] = student_class
+                if fallback_prog_name and not ctdt_data["program_name"]:
+                    ctdt_data["program_name"] = fallback_prog_name
+
+            if need_tkb:
+                parsed_tkb_result = dag_results.get("tkb")
+                if parsed_tkb_result is not None:
+                    tkb_data = parsed_tkb_result
+                if student_class and not tkb_data["student_class"]:
+                    tkb_data["student_class"] = student_class
 
     # Layer B: Server-rendered HTML fallback (merges WITHOUT wiping Layer A data!)
     if need_ctdt and (not ctdt_data["courses"] or not ctdt_rows_ready):
@@ -3637,11 +3946,20 @@ def _dkmh_http_worker_count(http: _ReadOnlyHttpClient) -> int:
         return int(default_workers)
 
 
+_TRANSIENT_HTTP_CODES = frozenset({429, 502, 503, 504})
+_DKMH_SECTION_TIMEOUT_SECONDS = 8.0
+
+
 def _make_dkmh_http_caller(
     http: _ReadOnlyHttpClient,
     reauth_ctx: dict[str, str],
-) -> tuple[Callable[[], str], Callable[[str, dict[str, str]], str]]:
-    """Create thread-safe ``(_ensure_dkmh_form, _post_with_retry)`` with shared CAS re-auth."""
+    *,
+    aimd: _AimdConcurrencyController | None = None,
+    max_transient_retries: int = 2,
+    backoff_base: float = 0.35,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[Callable[[], str], Callable[..., str]]:
+    """Create thread-safe ``(_ensure_dkmh_form, _post_with_retry)`` with CAS re-auth & AIMD retries."""
     reauth_lock = threading.Lock()
     auth_gen = [0]
 
@@ -3656,17 +3974,63 @@ def _make_dkmh_http_caller(
             raise ValueError(_SESSION_EXPIRED_MSG)
         return html
 
-    def _post_with_retry(action: str, data: dict[str, str]) -> str:
-        def _call() -> tuple[int, str, str]:
-            try:
-                return http.post_dkmh(action, data)
-            except HTTPError as exc:
-                if exc.code in {401, 403}:
-                    return exc.code, str(exc.url or URL_DKMH), ""
-                raise
+    def _post_with_retry(
+        action: str,
+        data: dict[str, str],
+        *,
+        timeout: float | None = None,
+    ) -> str:
+        def _call_once() -> tuple[int, str, str]:
+            slot_cm = aimd.slot() if aimd is not None else nullcontext()
+            with slot_cm:
+                try:
+                    return http.post_dkmh(action, data, timeout=timeout)
+                except HTTPError as exc:
+                    if exc.code in {401, 403}:
+                        return exc.code, str(exc.url or URL_DKMH), ""
+                    raise
+
+        def _call_with_transient_retry() -> tuple[int, str, str]:
+            retries = max(0, int(max_transient_retries))
+            for attempt in range(retries + 1):
+                try:
+                    st, final_url, body = _call_once()
+                except HTTPError as exc:
+                    if exc.code in _TRANSIENT_HTTP_CODES:
+                        if aimd is not None:
+                            aimd.on_congestion()
+                        if attempt < retries:
+                            cap = min(2.5, backoff_base * (2**attempt))
+                            sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                            continue
+                    raise
+                except (URLError, TimeoutError, OSError):
+                    if aimd is not None:
+                        aimd.on_congestion()
+                    if attempt < retries:
+                        cap = min(2.5, backoff_base * (2**attempt))
+                        sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                        continue
+                    raise
+                if st in _TRANSIENT_HTTP_CODES:
+                    if aimd is not None:
+                        aimd.on_congestion()
+                    if attempt < retries:
+                        cap = min(2.5, backoff_base * (2**attempt))
+                        sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                        continue
+                    raise HTTPError(
+                        urljoin(URL_DKMH, action),
+                        st,
+                        f"MyBK transient HTTP {st}",
+                        HTTPMessage(),
+                        None,
+                    )
+                return st, final_url, body
+            raise RuntimeError("Unreachable retry exhaustion")  # pragma: no cover
 
         my_gen = auth_gen[0]
-        status, final_url, html = _call()
+        status, final_url, html = _call_with_transient_retry()
         if _is_sso_login_response(final_url, html, status):
             with reauth_lock:
                 if auth_gen[0] == my_gen:
@@ -3685,9 +4049,11 @@ def _make_dkmh_http_caller(
                             "getDanhSachMonHocDangKy.action", {"dotDKId": reauth_ctx["dot_id"]}
                         )
                     auth_gen[0] += 1
-            status, final_url, html = _call()
+            status, final_url, html = _call_with_transient_retry()
             if _is_sso_login_response(final_url, html, status):
                 raise ValueError(_SESSION_EXPIRED_MSG)
+        if aimd is not None:
+            aimd.on_success()
         return html
 
     return _ensure_dkmh_form, _post_with_retry
@@ -3729,11 +4095,12 @@ def _quick_refresh_dkmh_via_http(
     )
     owns_client = client is None
     http = client or _ReadOnlyHttpClient(storage_state, prog=eff_prog, timeout=15.0)
+    workers = _dkmh_http_worker_count(http)
+    aimd = _AimdConcurrencyController(initial_limit=workers, min_limit=1, max_limit=workers)
     reauth_ctx: dict[str, str] = {"hk_id": "", "dot_id": ""}
-    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(http, reauth_ctx)
+    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(http, reauth_ctx, aimd=aimd)
 
     try:
-        workers = _dkmh_http_worker_count(http)
         form_page_html = initial_form_html if initial_form_html is not None else _ensure_dkmh_form()
         eff_dot_hint = target_dot_hint or existing_workspace.dot_dk_name or ""
         semester_map = parse_dkmh_semester_map(form_page_html)
@@ -3756,23 +4123,40 @@ def _quick_refresh_dkmh_via_http(
         )
         preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
 
+        def _fetch_q_dots(hk_id: str) -> list[dict[str, Any]]:
+            dots_val, from_cache = _SHARED_DKMH_META_CACHE.get_or_fetch(
+                ("dots", str(hk_id)),
+                lambda: parse_dkmh_dot_list_html(
+                    hk_id, _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+                ),
+                ttl_seconds=300.0,
+                negative_ttl_seconds=60.0,
+            )
+            if from_cache:
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+            return list(dots_val)
+
+        cache_hits_lock = threading.Lock()
+        shared_cache_hits = [0]
+
         all_dots: list[dict[str, Any]] = []
         probed_hk_ids: list[str] = []
         chosen_dot: dict[str, Any] | None = None
         if preferred_hk_id:
             probed_hk_ids.append(preferred_hk_id)
-            dot_list_html = _post_with_retry(
-                "getDanhSachDotDK.action", {"hocKyId": preferred_hk_id}
-            )
-            all_dots.extend(parse_dkmh_dot_list_html(preferred_hk_id, dot_list_html))
+            all_dots.extend(_fetch_q_dots(preferred_hk_id))
             chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
 
         if chosen_dot is None:
             fallback_hk_ids = [hk for hk in hocky_ids[:8] if hk != preferred_hk_id]
             for hk_id in fallback_hk_ids:
                 probed_hk_ids.append(hk_id)
-                dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-                all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
+                all_dots.extend(_fetch_q_dots(hk_id))
+                if eff_dot_hint and select_latest_dkmh_dot(all_dots, eff_dot_hint) is not None:
+                    break
+                if (not eff_dot_hint) and any(d.get("is_open") for d in all_dots):
+                    break
             chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
             if chosen_dot is None and all_dots:
                 chosen_dot = select_latest_dkmh_dot(all_dots, "")
@@ -3830,15 +4214,28 @@ def _quick_refresh_dkmh_via_http(
         ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
         registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
 
-        q_prefixes = sorted({c[:4] for c in quick_codes if len(c) >= 4})[:12]
         quick_set = {c.upper() for c in quick_codes}
         q_cache_ttl = _dkmh_cache_ttl_seconds(quick=True)
-        cache_hits_lock = threading.Lock()
-        shared_cache_hits = [0]
 
-        def _fetch_q_prefix(pref: str, *, bypass: bool = False) -> dict[str, str]:
+        q_found: dict[str, str] = {}
+        for qc in quick_codes:
+            hit_mh, cached_mh = _SHARED_MONHOC_ID_CACHE.get(("monhoc_id", str(selected_dot_id), qc))
+            if hit_mh and isinstance(cached_mh, tuple) and cached_mh:
+                q_found[qc] = str(cached_mh[0])
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+
+        unknown_quick = sorted(c for c in quick_set if c not in q_found)
+        q_prefixes, q_prefix_expected = _build_adaptive_search_prefixes(unknown_quick)
+        q_prefixes = q_prefixes[:12]
+
+        def _fetch_q_prefix(pref: str, *, bypass: bool = False) -> dict[str, tuple[str, str, int]]:
             def _load() -> dict[str, tuple[str, str, int]]:
-                s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+                s_html = _post_with_retry(
+                    "searchMonHocDangKy.action",
+                    {"msmh": pref},
+                    timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                )
                 parsed_all = _parse_dkmh_search_all_ids(s_html)
                 for q_code, q_mhid in _parse_dkmh_search_quick_ids(s_html, quick_codes).items():
                     parsed_all.setdefault(q_code, (q_mhid, q_code, 3))
@@ -3853,16 +4250,27 @@ def _quick_refresh_dkmh_via_http(
             if from_cache:
                 with cache_hits_lock:
                     shared_cache_hits[0] += 1
-            return {c: v[0] for c, v in parsed_map.items() if c in quick_set}
+            for c_code, triple in parsed_map.items():
+                _SHARED_MONHOC_ID_CACHE.put(
+                    ("monhoc_id", str(selected_dot_id), c_code.upper()),
+                    triple,
+                    ttl_seconds=1800.0,
+                )
+            return parsed_map
 
         def _fetch_q_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
             secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
                 ("course", str(selected_dot_id), code.upper()),
                 lambda: parse_dkmh_sections_html(
                     code,
-                    _post_with_retry("getThongTinNhomLopMonHoc.action", {"monHocId": mh_id}),
+                    _post_with_retry(
+                        "getThongTinNhomLopMonHoc.action",
+                        {"monHocId": mh_id},
+                        timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                    ),
                 ),
                 ttl_seconds=q_cache_ttl,
+                negative_ttl_seconds=min(60.0, q_cache_ttl) if q_cache_ttl > 0.0 else 0.0,
             )
             if from_cache:
                 with cache_hits_lock:
@@ -3874,57 +4282,182 @@ def _quick_refresh_dkmh_via_http(
             55,
             f"Đang quét nhanh sĩ số {len(quick_codes)} môn trong {dot_dk_name}...",
         )
-        q_found: dict[str, str] = {}
-        if workers > 1 and len(q_prefixes) > 1:
+
+        sections_by_code: dict[str, list[WorkspaceSection]] = {}
+        failed_codes: set[str] = set()
+        attempted_ops = 0
+        failed_ops = 0
+        searched_q_prefixes: set[str] = set(q_prefixes)
+        scheduled_q: set[str] = set()
+        completed_q = 0
+        est_total_q = max(1, len(quick_codes))
+
+        if workers > 1 and (len(q_prefixes) + len(q_found)) > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                s_futs = [pool.submit(_fetch_q_prefix, pref) for pref in q_prefixes]
-                for fut in s_futs:
-                    q_found.update(fut.result())
-            if q_prefixes and not q_found:
+                pending: dict[Future[Any], tuple[str, str]] = {}
+                for code, mh_id in sorted(q_found.items()):
+                    scheduled_q.add(code)
+                    attempted_ops += 1
+                    pending[pool.submit(_fetch_q_sections, code, mh_id)] = ("course", code)
+                for pref in q_prefixes:
+                    attempted_ops += 1
+                    pending[pool.submit(_fetch_q_prefix, pref)] = ("prefix", pref)
+
+                while pending:
+                    done_futs, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        kind, key_str = pending.pop(fut)
+                        if kind in {"prefix", "fallback_prefix"}:
+                            try:
+                                parsed_map = fut.result()
+                            except ValueError as exc:
+                                if "SESSION_EXPIRED" in str(exc):
+                                    for rem_f in pending:
+                                        rem_f.cancel()
+                                    raise
+                                failed_ops += 1
+                                for exp_c in q_prefix_expected.get(key_str, ()):
+                                    if exp_c not in scheduled_q:
+                                        failed_codes.add(exp_c)
+                                continue
+                            except (HTTPError, URLError, TimeoutError, OSError):
+                                failed_ops += 1
+                                for exp_c in q_prefix_expected.get(key_str, ()):
+                                    if exp_c not in scheduled_q:
+                                        failed_codes.add(exp_c)
+                                continue
+
+                            for c_code, triple in parsed_map.items():
+                                if c_code in quick_set:
+                                    q_found[c_code] = triple[0]
+                                    if c_code not in scheduled_q:
+                                        scheduled_q.add(c_code)
+                                        attempted_ops += 1
+                                        pending[
+                                            pool.submit(_fetch_q_sections, c_code, triple[0])
+                                        ] = ("course", c_code)
+
+                            if kind == "prefix" and len(key_str) == 3 and len(parsed_map) >= 40:
+                                missed = [
+                                    c
+                                    for c in q_prefix_expected.get(key_str, ())
+                                    if c not in parsed_map and c not in q_found
+                                ]
+                                for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                                    if p4 not in searched_q_prefixes:
+                                        searched_q_prefixes.add(p4)
+                                        q_prefix_expected[p4] = [
+                                            c for c in missed if c.startswith(p4)
+                                        ]
+                                        attempted_ops += 1
+                                        pending[pool.submit(_fetch_q_prefix, p4)] = (
+                                            "fallback_prefix",
+                                            p4,
+                                        )
+                        else:
+                            try:
+                                sections_by_code[key_str] = fut.result()
+                            except ValueError as exc:
+                                if "SESSION_EXPIRED" in str(exc):
+                                    for rem_f in pending:
+                                        rem_f.cancel()
+                                    raise
+                                failed_ops += 1
+                                failed_codes.add(key_str)
+                                continue
+                            except (HTTPError, URLError, TimeoutError, OSError):
+                                failed_ops += 1
+                                failed_codes.add(key_str)
+                                continue
+                            completed_q += 1
+                            _emit_local(
+                                "dkmh_sections",
+                                65 + int(30 * min(completed_q, est_total_q) / est_total_q),
+                                f"Đang cập nhật sĩ số {key_str} ({completed_q}/{max(len(scheduled_q), 1)})...",
+                            )
+
+            if q_prefixes and not q_found and failed_ops == 0:
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
-                workers = 1
                 _ensure_dkmh_form()
                 _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
                 for pref in q_prefixes:
-                    q_found.update(_fetch_q_prefix(pref, bypass=True))
-        else:
-            for pref in q_prefixes:
-                q_found.update(_fetch_q_prefix(pref))
-
-        refreshed_sections: list[WorkspaceSection] = []
-        refreshed_codes: set[str] = set()
-        q_to_fetch = sorted(q_found)
-        total_q = max(1, len(q_to_fetch))
-        if workers > 1 and len(q_to_fetch) > 1:
-            sections_by_code: dict[str, list[WorkspaceSection]] = {}
-            completed_q = 0
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                fut_map = {
-                    pool.submit(_fetch_q_sections, code, q_found[code]): code for code in q_to_fetch
-                }
-                for fut in as_completed(fut_map):
-                    code = fut_map[fut]
-                    sections_by_code[code] = fut.result()
-                    completed_q += 1
+                    parsed_map = _fetch_q_prefix(pref, bypass=True)
+                    for c_code, triple in parsed_map.items():
+                        if c_code in quick_set:
+                            q_found[c_code] = triple[0]
+                for idx_q, code in enumerate(sorted(q_found), 1):
                     _emit_local(
                         "dkmh_sections",
-                        65 + int(30 * completed_q / total_q),
-                        f"Đang cập nhật sĩ số {code} ({completed_q}/{len(q_to_fetch)})...",
+                        65 + int(30 * idx_q / max(1, len(q_found))),
+                        f"Đang cập nhật sĩ số {code} ({idx_q}/{len(q_found)})...",
                     )
-            for code in q_to_fetch:
-                refreshed_sections.extend(sections_by_code[code])
-                refreshed_codes.add(code)
+                    sections_by_code[code] = _fetch_q_sections(code, q_found[code])
         else:
+            q_queue = list(q_prefixes)
+            while q_queue:
+                pref = q_queue.pop(0)
+                attempted_ops += 1
+                try:
+                    parsed_map = _fetch_q_prefix(pref)
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    failed_ops += 1
+                    failed_codes.update(q_prefix_expected.get(pref, ()))
+                    continue
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    failed_ops += 1
+                    failed_codes.update(q_prefix_expected.get(pref, ()))
+                    continue
+                for c_code, triple in parsed_map.items():
+                    if c_code in quick_set:
+                        q_found[c_code] = triple[0]
+                if len(pref) == 3 and len(parsed_map) >= 40:
+                    missed = [
+                        c
+                        for c in q_prefix_expected.get(pref, ())
+                        if c not in parsed_map and c not in q_found
+                    ]
+                    for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                        if p4 not in searched_q_prefixes:
+                            searched_q_prefixes.add(p4)
+                            q_prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
+                            q_queue.append(p4)
+
+            q_to_fetch = sorted(q_found)
+            total_q = max(1, len(q_to_fetch))
             for idx_q, code in enumerate(q_to_fetch, 1):
                 _emit_local(
                     "dkmh_sections",
                     65 + int(30 * idx_q / total_q),
                     f"Đang cập nhật sĩ số {code} ({idx_q}/{len(q_to_fetch)})...",
                 )
-                parsed_secs = _fetch_q_sections(code, q_found[code])
-                refreshed_sections.extend(parsed_secs)
-                refreshed_codes.add(code)
+                attempted_ops += 1
+                try:
+                    sections_by_code[code] = _fetch_q_sections(code, q_found[code])
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    failed_ops += 1
+                    failed_codes.add(code)
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    failed_ops += 1
+                    failed_codes.add(code)
+
+        if attempted_ops > 0 and (failed_ops / attempted_ops) >= 0.5:
+            raise RuntimeError(
+                f"MyBK DKMH phản hồi lỗi quá nhiều ({failed_ops}/{attempted_ops} truy vấn thất bại). Vui lòng thử lại."
+            )
+
+        if failed_codes:
+            eff_prog.partial_failed_codes = sorted(failed_codes)
+
+        refreshed_sections: list[WorkspaceSection] = []
+        refreshed_codes: set[str] = set()
+        for code in sorted(sections_by_code):
+            refreshed_sections.extend(sections_by_code[code])
+            refreshed_codes.add(code)
 
         merged_sections = [
             s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes
@@ -3943,6 +4476,10 @@ def _quick_refresh_dkmh_via_http(
         if shared_cache_hits[0] > 0:
             q_notes_list.append(
                 f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits[0]} lượt đọc từ cache RAM (giảm tải MyBK)."
+            )
+        if failed_codes:
+            q_notes_list.append(
+                f"Bỏ qua an toàn {len(failed_codes)} môn phản hồi chậm từ MyBK: {', '.join(sorted(failed_codes)[:8])}."
             )
         q_notes = tuple(q_notes_list)
 
@@ -3982,12 +4519,75 @@ def _quick_refresh_dkmh_via_http(
             http.close()
 
 
+_CAPSTONE_THESIS_RE = re.compile(
+    r"(?:đồ\s*án\s*tốt\s*nghiệp|luận\s*văn\s*tốt\s*nghiệp|thực\s*tập\s*tốt\s*nghiệp|"
+    r"\bđatn\b|\blvtn\b|\btttn\b|\bcapstone\b)",
+    re.IGNORECASE,
+)
+
+
+def _has_unsatisfied_strict_prereq(
+    c_obj: WorkspaceCourse,
+    effective_passed: set[str],
+) -> bool:
+    """Return True iff ``c_obj`` has a strict TQ/HT (prerequisite/prior) rule not in ``effective_passed``.
+
+    NEVER prunes on ``corequisite``, ``recommended``, or ``unresolved`` rules.
+    """
+    own_code = c_obj.code.strip().upper()
+    for rule in c_obj.rules:
+        if rule.kind not in {"prerequisite", "prior"}:
+            continue
+        req_code = rule.code.strip().upper()
+        if not req_code or req_code == own_code:
+            continue
+        if req_code not in effective_passed:
+            return True
+    return False
+
+
+def _is_capstone_or_thesis_course(c_obj: WorkspaceCourse) -> bool:
+    """Return True for capstone / graduation thesis / graduation internship courses."""
+    if c_obj.canonical_category in {"thesis", "capstone", "internship_grad"}:
+        return True
+    return bool(_CAPSTONE_THESIS_RE.search(c_obj.name or ""))
+
+
+def _build_adaptive_search_prefixes(
+    unknown_codes: Iterable[str],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Build adaptive 3-char prefix set-cover when >=2 distinct 4-char prefixes share ``code[:3]``, else 4-char."""
+    cleaned = sorted(
+        {c.strip().upper() for c in unknown_codes if isinstance(c, str) and len(c.strip()) >= 4}
+    )
+    by_p3: dict[str, list[str]] = {}
+    for code in cleaned:
+        by_p3.setdefault(code[:3], []).append(code)
+
+    prefixes: list[str] = []
+    prefix_expected: dict[str, list[str]] = {}
+    for p3 in sorted(by_p3):
+        grp = by_p3[p3]
+        distinct_p4 = sorted({c[:4] for c in grp})
+        if len(distinct_p4) >= 2:
+            prefixes.append(p3)
+            prefix_expected[p3] = grp
+        else:
+            p4 = distinct_p4[0]
+            if p4 not in prefix_expected:
+                prefixes.append(p4)
+                prefix_expected[p4] = []
+            prefix_expected[p4].extend(grp)
+    return prefixes, prefix_expected
+
+
 def _prepare_course_enrichment(
     *,
     ctdt_data: dict[str, Any],
     tkb_data: dict[str, Any],
     registered_d1: dict[str, str],
     enrichment: dict[str, dict[str, Any]],
+    protected_codes: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Merge CTĐT + TKB + universal 13-faculty catalog enrichment and compute search prefixes."""
     courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
@@ -4137,8 +4737,23 @@ def _prepare_course_enrichment(
     )
     standing = evaluate_standing(earned_est, active_est, True)
 
-    wanted_codes: set[str] = set(registered_d1)
+    earned_codes = {
+        c
+        for c, g in grades_map.items()
+        if (g.letter or "").upper() in passed_letters
+        or (not g.letter and g.score is not None and g.score >= 4.0)
+    }
+    effective_passed = earned_codes | active_set
+    protected_set = set(registered_d1) | {
+        c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
+    }
+
+    wanted_codes: set[str] = set(protected_set)
+    pruned_count = 0
     for code, c_obj in courses_map.items():
+        if code in protected_set:
+            wanted_codes.add(code)
+            continue
         if code in active_set or _is_grad_cond(c_obj):
             continue
         g = grades_map.get(code)
@@ -4152,19 +4767,26 @@ def _prepare_course_enrichment(
             )
             if not (is_imp or is_fail):
                 continue
-        if (
-            re.fullmatch(r"[A-Z]{2}4\d{3}", code)
-            and standing.projected_tctl < 80
-            and code not in grades_map
-        ):
-            continue
+        if code not in grades_map:
+            if _has_unsatisfied_strict_prereq(c_obj, effective_passed):
+                pruned_count += 1
+                continue
+            if re.fullmatch(r"[A-Z]{2}3\d{3}", code) and not standing.unlocks_3xxx:
+                pruned_count += 1
+                continue
+            if re.fullmatch(r"[A-Z]{2}4\d{3}", code) and standing.projected_tctl < 80:
+                pruned_count += 1
+                continue
+            if _is_capstone_or_thesis_course(c_obj) and standing.projected_tctl < 90:
+                pruned_count += 1
+                continue
         wanted_codes.add(code)
 
     is_sparse_ctdt = len(wanted_codes) <= len(registered_d1) + 5
     if is_sparse_ctdt:
         search_prefixes = _expand_sparse_search_prefixes(wanted_codes, registered_d1, active_set)
     else:
-        search_prefixes = sorted({c[:4] for c in wanted_codes if len(c) >= 4})
+        search_prefixes, _ = _build_adaptive_search_prefixes(wanted_codes)
     if not search_prefixes:
         if matched_primary_prefixes:
             search_prefixes = [
@@ -4191,6 +4813,7 @@ def _prepare_course_enrichment(
         "tctl_fix_note": tctl_fix_note,
         "standing": standing,
         "wanted_codes": wanted_codes,
+        "pruned_count": pruned_count,
         "is_sparse_ctdt": is_sparse_ctdt,
         "search_prefixes": search_prefixes,
     }
@@ -4237,6 +4860,11 @@ def _finalize_workspace_from_scan(
     if shared_cache_hits > 0:
         audit_notes.append(
             f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits} lượt đọc từ cache RAM (giảm tải MyBK)."
+        )
+    if prog.partial_failed_codes:
+        audit_notes.append(
+            f"Bỏ qua an toàn {len(prog.partial_failed_codes)} môn phản hồi chậm từ MyBK: "
+            f"{', '.join(prog.partial_failed_codes[:8])}."
         )
     if app_diag_note:
         audit_notes.append(app_diag_note)
@@ -4313,6 +4941,8 @@ def _scan_mybk_via_http(
     emit: Callable[[str, int, str], None],
     tkb_only: bool = False,
     client: _ReadOnlyHttpClient | None = None,
+    cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None,
+    ctdt_tkb_out: dict[str, Any] | None = None,
 ) -> WorkspaceData:
     """Full / TKB-only / quick-refresh MyBK scanner over pure stdlib HTTP (0 Playwright)."""
     emit_lock = threading.Lock()
@@ -4323,8 +4953,10 @@ def _scan_mybk_via_http(
 
     owns_client = client is None
     http = client or _ReadOnlyHttpClient(storage_state, prog=prog, timeout=15.0)
+    workers = _dkmh_http_worker_count(http)
+    aimd = _AimdConcurrencyController(initial_limit=workers, min_limit=1, max_limit=workers)
     reauth_ctx: dict[str, str] = {"hk_id": "", "dot_id": ""}
-    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(http, reauth_ctx)
+    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(http, reauth_ctx, aimd=aimd)
 
     def _snapshot_cookies() -> None:
         if session_out is None:
@@ -4377,18 +5009,33 @@ def _scan_mybk_via_http(
                 initial_form_html=initial_form_html,
             )
 
-        # Stage 2 & 3: Fetch CTĐT & TKB via /app/ + /api/ JSON (Layer A) with HTML fallback (Layer B)
-        ctdt_data, tkb_data, app_diag_note = _fetch_ctdt_and_tkb_via_http(
-            http,
-            mode=mode,
-            need_ctdt=not tkb_only,
-            need_tkb=True,
-            emit=_emit_safe,
-            username=username,
-            password=password,
-            initial_app_response=initial_app_response,
-            prog=prog,
-        )
+        # Stage 2 & 3: Reuse per-session RAM CTĐT/TKB cache on warm rescan, or fetch via /app/ + /api/ DAG
+        if (not tkb_only) and cached_ctdt_tkb is not None:
+            ctdt_data = copy.deepcopy(cached_ctdt_tkb[0])
+            tkb_data = copy.deepcopy(cached_ctdt_tkb[1])
+            app_diag_note = f"{cached_ctdt_tkb[2]} [ctdt_tkb=ram_cache]".strip()
+            _emit_safe("ctdt", 48, "Đang dùng lại CTĐT & TKB trong phiên RAM (bỏ qua 7 API)...")
+        else:
+            ctdt_data, tkb_data, app_diag_note = _fetch_ctdt_and_tkb_via_http(
+                http,
+                mode=mode,
+                need_ctdt=not tkb_only,
+                need_tkb=True,
+                emit=_emit_safe,
+                username=username,
+                password=password,
+                initial_app_response=initial_app_response,
+                prog=prog,
+            )
+            if (
+                ctdt_tkb_out is not None
+                and not tkb_only
+                and (ctdt_data.get("courses") or tkb_data.get("tkb_rows"))
+            ):
+                ctdt_tkb_out.clear()
+                ctdt_tkb_out["ctdt_data"] = copy.deepcopy(ctdt_data)
+                ctdt_tkb_out["tkb_data"] = copy.deepcopy(tkb_data)
+                ctdt_tkb_out["diag_note"] = app_diag_note
         # Immediately scrub credentials once Stage 1 + Stage 2 /app/ CAS handshake complete.
         username = ""
         password = ""
@@ -4440,14 +5087,17 @@ def _scan_mybk_via_http(
                 ),
             )
 
-        # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist, fresh Struts2 session)
+        # Stage 4: Scan DKMH (strictly read-only 8-endpoint allowlist)
         _emit_safe(
             "dkmh",
             56,
             "Đang kiểm tra các đợt đăng ký môn học gần nhất (HTTP chỉ đọc)...",
         )
-        # Always refresh GET URL_DKMH after Stage 2/3 touched /app/ so Struts2 session is active.
-        form_page_html = _ensure_dkmh_form()
+        # Reuse Stage-1 initial_form_html when it already contains valid semester options.
+        if initial_form_html and _extract_real_hocky_ids(initial_form_html):
+            form_page_html = initial_form_html
+        else:
+            form_page_html = _ensure_dkmh_form()
         real_hocky_ids = _extract_real_hocky_ids(form_page_html)
         semester_map = parse_dkmh_semester_map(form_page_html)
         if not real_hocky_ids:
@@ -4462,17 +5112,35 @@ def _scan_mybk_via_http(
             except (HTTPError, URLError, TimeoutError, OSError, ValueError):
                 pass
         hocky_ids = real_hocky_ids or ["710"]
-        workers = _dkmh_http_worker_count(http)
 
-        # Probe getDanhSachDotDK.action sequentially to avoid Struts2 JSESSIONID contention.
+        cache_hits_lock = threading.Lock()
+        shared_cache_hits = [0]
+
+        def _fetch_dots_for_hk(hk_id: str) -> list[dict[str, Any]]:
+            dots_val, from_cache = _SHARED_DKMH_META_CACHE.get_or_fetch(
+                ("dots", str(hk_id)),
+                lambda: parse_dkmh_dot_list_html(
+                    hk_id, _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+                ),
+                ttl_seconds=300.0,
+                negative_ttl_seconds=60.0,
+            )
+            if from_cache:
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+            return list(dots_val)
+
+        # Probe getDanhSachDotDK.action sequentially, breaking immediately once the newest open dot is found.
         probe_hk_ids = hocky_ids[:8]
         probed_hk_ids: list[str] = []
         all_dots: list[dict[str, Any]] = []
         for hk_id in probe_hk_ids:
             probed_hk_ids.append(hk_id)
-            dot_list_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-            all_dots.extend(parse_dkmh_dot_list_html(hk_id, dot_list_html))
-            if not target_dot_hint and len(probed_hk_ids) >= 3 and all_dots:
+            all_dots.extend(_fetch_dots_for_hk(hk_id))
+            if target_dot_hint:
+                if select_latest_dkmh_dot(all_dots, target_dot_hint) is not None:
+                    break
+            elif any(d.get("is_open") for d in all_dots) or (len(probed_hk_ids) >= 3 and all_dots):
                 break
 
         chosen_dot = select_latest_dkmh_dot(all_dots, target_dot_hint)
@@ -4558,6 +5226,7 @@ def _scan_mybk_via_http(
             tkb_data=tkb_data,
             registered_d1=registered_d1,
             enrichment=enrichment,
+            protected_codes=quick_codes,
         )
         courses_map: dict[str, WorkspaceCourse] = enriched["courses_map"]
         grades_map: dict[str, Grade] = enriched["grades_map"]
@@ -4565,26 +5234,58 @@ def _scan_mybk_via_http(
         standing = enriched["standing"]
         wanted_codes: set[str] = enriched["wanted_codes"]
         is_sparse_ctdt = bool(enriched["is_sparse_ctdt"])
-        wanted_prefixes = sorted({c[:4] for c in wanted_codes if len(c) >= 4})
-        raw_prefixes = list(enriched["search_prefixes"])
-        search_prefixes: list[str] = list(dict.fromkeys([*wanted_prefixes, *raw_prefixes]))[:60]
+        target_codes = wanted_codes | set(registered_d1)
+
+        # Resolve any wanted courses already indexed in shared public monHocId cache (0 prefix POST!)
+        found_ids: dict[str, tuple[str, str, int]] = {}
+        pre_resolved_codes: set[str] = set()
+        for code in sorted(target_codes):
+            hit_mh, cached_mh = _SHARED_MONHOC_ID_CACHE.get(
+                ("monhoc_id", str(selected_dot_id), code.upper())
+            )
+            if hit_mh and isinstance(cached_mh, tuple) and len(cached_mh) == 3:
+                found_ids[code] = (str(cached_mh[0]), str(cached_mh[1]), int(cached_mh[2]))
+                pre_resolved_codes.add(code)
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+
+        unknown_wanted = sorted(target_codes - pre_resolved_codes)
+        adaptive_prefixes, prefix_expected = _build_adaptive_search_prefixes(unknown_wanted)
+        if is_sparse_ctdt:
+            raw_prefixes = list(enriched["search_prefixes"])
+            search_prefixes: list[str] = list(dict.fromkeys([*adaptive_prefixes, *raw_prefixes]))[
+                :60
+            ]
+        else:
+            search_prefixes = adaptive_prefixes[:60]
 
         dkmh_cache_ttl = _dkmh_cache_ttl_seconds(quick=False)
-        cache_hits_lock = threading.Lock()
-        shared_cache_hits = [0]
+        swr_stale_ttl = 300.0 if dkmh_cache_ttl > 0.0 else 0.0
+        neg_cache_ttl = 60.0 if dkmh_cache_ttl > 0.0 else 0.0
 
         def _fetch_prefix(pref: str, *, bypass: bool = False) -> dict[str, tuple[str, str, int]]:
             parsed_map, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
                 ("prefix", str(selected_dot_id), pref.upper()),
                 lambda: _parse_dkmh_search_all_ids(
-                    _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+                    _post_with_retry(
+                        "searchMonHocDangKy.action",
+                        {"msmh": pref},
+                        timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                    )
                 ),
                 ttl_seconds=dkmh_cache_ttl,
+                stale_ttl_seconds=swr_stale_ttl,
                 bypass_cache=bypass,
             )
             if from_cache:
                 with cache_hits_lock:
                     shared_cache_hits[0] += 1
+            for c_code, triple in parsed_map.items():
+                _SHARED_MONHOC_ID_CACHE.put(
+                    ("monhoc_id", str(selected_dot_id), c_code.upper()),
+                    triple,
+                    ttl_seconds=1800.0,
+                )
             return parsed_map
 
         def _fetch_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
@@ -4592,9 +5293,15 @@ def _scan_mybk_via_http(
                 ("course", str(selected_dot_id), code.upper()),
                 lambda: parse_dkmh_sections_html(
                     code,
-                    _post_with_retry("getThongTinNhomLopMonHoc.action", {"monHocId": mh_id}),
+                    _post_with_retry(
+                        "getThongTinNhomLopMonHoc.action",
+                        {"monHocId": mh_id},
+                        timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                    ),
                 ),
                 ttl_seconds=dkmh_cache_ttl,
+                stale_ttl_seconds=swr_stale_ttl,
+                negative_ttl_seconds=neg_cache_ttl,
             )
             if from_cache:
                 with cache_hits_lock:
@@ -4606,80 +5313,246 @@ def _scan_mybk_via_http(
             68,
             f"Đang tìm danh sách môn mở lớp trong {dot_dk_name} ({len(search_prefixes)} nhóm mã)...",
         )
-        found_ids: dict[str, tuple[str, str, int]] = {}
-        if workers > 1 and len(search_prefixes) > 1:
+
+        # Stage 5: Single persistent warm-TLS producer–consumer pipeline
+        sections_by_code: dict[str, list[WorkspaceSection]] = {}
+        scheduled_courses: set[str] = set()
+        failed_codes: set[str] = set()
+        searched_prefixes: set[str] = set(search_prefixes)
+        attempted_ops = 0
+        failed_ops = 0
+        completed_courses = 0
+        est_total_courses = max(1, len(target_codes))
+
+        if workers > 1 and (len(search_prefixes) + len(pre_resolved_codes)) > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                s_futs = [pool.submit(_fetch_prefix, pref) for pref in search_prefixes]
-                for fut in s_futs:
-                    found_ids.update(fut.result())
-            if search_prefixes and not found_ids:
+                pending: dict[Future[Any], tuple[str, str]] = {}
+                prefix_inflight = 0
+                sparse_submitted = False
+
+                # Immediately launch section fetches for courses already resolved in monHocId cache!
+                for code in sorted(pre_resolved_codes):
+                    scheduled_courses.add(code)
+                    attempted_ops += 1
+                    pending[pool.submit(_fetch_sections, code, found_ids[code][0])] = (
+                        "course",
+                        code,
+                    )
+
+                for pref in search_prefixes:
+                    attempted_ops += 1
+                    prefix_inflight += 1
+                    pending[pool.submit(_fetch_prefix, pref)] = ("prefix", pref)
+
+                while pending:
+                    done_futs, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        kind, key_str = pending.pop(fut)
+                        if kind in {"prefix", "fallback_prefix"}:
+                            prefix_inflight -= 1
+                            try:
+                                parsed_map = fut.result()
+                            except ValueError as exc:
+                                if "SESSION_EXPIRED" in str(exc):
+                                    for rem_f in pending:
+                                        rem_f.cancel()
+                                    raise
+                                failed_ops += 1
+                                for exp_c in prefix_expected.get(key_str, ()):
+                                    if exp_c not in scheduled_courses:
+                                        failed_codes.add(exp_c)
+                                continue
+                            except (HTTPError, URLError, TimeoutError, OSError):
+                                failed_ops += 1
+                                for exp_c in prefix_expected.get(key_str, ()):
+                                    if exp_c not in scheduled_courses:
+                                        failed_codes.add(exp_c)
+                                continue
+
+                            found_ids.update(parsed_map)
+
+                            # Stream newly discovered target courses into the SAME warm pool immediately!
+                            for c_code, triple in parsed_map.items():
+                                if c_code in target_codes and c_code not in scheduled_courses:
+                                    scheduled_courses.add(c_code)
+                                    attempted_ops += 1
+                                    pending[pool.submit(_fetch_sections, c_code, triple[0])] = (
+                                        "course",
+                                        c_code,
+                                    )
+
+                            # Adaptive 3-char fallback when high row count (>=40) misses expected codes
+                            if kind == "prefix" and len(key_str) == 3 and len(parsed_map) >= 40:
+                                missed = [
+                                    c
+                                    for c in prefix_expected.get(key_str, ())
+                                    if c not in parsed_map and c not in found_ids
+                                ]
+                                for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                                    if p4 not in searched_prefixes:
+                                        searched_prefixes.add(p4)
+                                        prefix_expected[p4] = [
+                                            c for c in missed if c.startswith(p4)
+                                        ]
+                                        attempted_ops += 1
+                                        prefix_inflight += 1
+                                        pending[pool.submit(_fetch_prefix, p4)] = (
+                                            "fallback_prefix",
+                                            p4,
+                                        )
+                        else:
+                            try:
+                                sections_by_code[key_str] = fut.result()
+                            except ValueError as exc:
+                                if "SESSION_EXPIRED" in str(exc):
+                                    for rem_f in pending:
+                                        rem_f.cancel()
+                                    raise
+                                failed_ops += 1
+                                failed_codes.add(key_str)
+                                continue
+                            except (HTTPError, URLError, TimeoutError, OSError):
+                                failed_ops += 1
+                                failed_codes.add(key_str)
+                                continue
+                            completed_courses += 1
+                            denom = max(est_total_courses, len(scheduled_courses))
+                            pct = 74 + int(20 * min(completed_courses, denom) / denom)
+                            _emit_safe(
+                                "dkmh_sections",
+                                pct,
+                                f"Đang quét lịch lớp {key_str} ({completed_courses}/{len(scheduled_courses)})...",
+                            )
+
+                    # Once all prefixes complete on sparse CTĐT, stream extra_open[:45] on the SAME pool
+                    if is_sparse_ctdt and prefix_inflight == 0 and not sparse_submitted:
+                        sparse_submitted = True
+                        extra_open = [
+                            c
+                            for c in sorted(found_ids)
+                            if c not in wanted_codes
+                            and c not in registered_d1
+                            and c not in active_set
+                            and c not in grades_map
+                            and not (
+                                re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80
+                            )
+                        ]
+                        for c_extra in extra_open[:45]:
+                            if c_extra not in scheduled_courses:
+                                scheduled_courses.add(c_extra)
+                                attempted_ops += 1
+                                pending[
+                                    pool.submit(_fetch_sections, c_extra, found_ids[c_extra][0])
+                                ] = ("course", c_extra)
+
+            if search_prefixes and not found_ids and failed_ops == 0:
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
-                workers = 1
                 _ensure_dkmh_form()
                 _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
                 for pref in search_prefixes:
                     found_ids.update(_fetch_prefix(pref, bypass=True))
-        else:
-            for pref in search_prefixes:
-                found_ids.update(_fetch_prefix(pref))
-
-        if is_sparse_ctdt:
-            extra_open = [
-                c
-                for c in sorted(found_ids)
-                if c not in wanted_codes
-                and c not in registered_d1
-                and c not in active_set
-                and c not in grades_map
-                and not (re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80)
-            ]
-            to_fetch = sorted(
-                {
-                    *(c for c in found_ids if c in wanted_codes or c in registered_d1),
-                    *extra_open[:45],
-                }
-            )
-        else:
-            to_fetch = sorted(c for c in found_ids if c in wanted_codes or c in registered_d1)
-
-        for code in to_fetch:
-            _, name_c, tc_c = found_ids[code]
-            if code not in courses_map:
-                courses_map[code] = WorkspaceCourse(code=code, name=name_c or code, credits=tc_c)
-
-        all_sections: list[WorkspaceSection] = []
-        total_fetch = max(1, len(to_fetch))
-        if workers > 1 and len(to_fetch) > 1:
-            sections_by_code: dict[str, list[WorkspaceSection]] = {}
-            completed_f = 0
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                fut_map = {
-                    pool.submit(_fetch_sections, code, found_ids[code][0]): code
-                    for code in to_fetch
-                }
-                for fut in as_completed(fut_map):
-                    code = fut_map[fut]
-                    sections_by_code[code] = fut.result()
-                    completed_f += 1
-                    pct = 74 + int(22 * completed_f / total_fetch)
+                retry_codes = sorted(c for c in found_ids if c in target_codes)
+                for idx_r, code in enumerate(retry_codes, 1):
                     _emit_safe(
                         "dkmh_sections",
-                        pct,
-                        f"Đang quét lịch lớp {code} ({completed_f}/{len(to_fetch)})...",
+                        74 + int(20 * idx_r / max(1, len(retry_codes))),
+                        f"Đang quét lịch lớp {code} ({idx_r}/{len(retry_codes)})...",
                     )
-            for code in to_fetch:
-                all_sections.extend(sections_by_code[code])
+                    scheduled_courses.add(code)
+                    sections_by_code[code] = _fetch_sections(code, found_ids[code][0])
         else:
-            for idx_f, code in enumerate(to_fetch, 1):
-                pct = 74 + int(22 * idx_f / total_fetch)
+            p_queue = list(search_prefixes)
+            while p_queue:
+                pref = p_queue.pop(0)
+                attempted_ops += 1
+                try:
+                    parsed_map = _fetch_prefix(pref)
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    failed_ops += 1
+                    failed_codes.update(prefix_expected.get(pref, ()))
+                    continue
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    failed_ops += 1
+                    failed_codes.update(prefix_expected.get(pref, ()))
+                    continue
+                found_ids.update(parsed_map)
+                if len(pref) == 3 and len(parsed_map) >= 40:
+                    missed = [
+                        c
+                        for c in prefix_expected.get(pref, ())
+                        if c not in parsed_map and c not in found_ids
+                    ]
+                    for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                        if p4 not in searched_prefixes:
+                            searched_prefixes.add(p4)
+                            prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
+                            p_queue.append(p4)
+
+            if is_sparse_ctdt:
+                extra_open = [
+                    c
+                    for c in sorted(found_ids)
+                    if c not in wanted_codes
+                    and c not in registered_d1
+                    and c not in active_set
+                    and c not in grades_map
+                    and not (re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80)
+                ]
+                seq_to_fetch = sorted(
+                    {
+                        *(c for c in found_ids if c in target_codes),
+                        *extra_open[:45],
+                    }
+                )
+            else:
+                seq_to_fetch = sorted(c for c in found_ids if c in target_codes)
+
+            total_fetch = max(1, len(seq_to_fetch))
+            for idx_f, code in enumerate(seq_to_fetch, 1):
+                pct = 74 + int(20 * idx_f / total_fetch)
                 _emit_safe(
                     "dkmh_sections",
                     pct,
-                    f"Đang quét lịch lớp {code} ({idx_f}/{len(to_fetch)})...",
+                    f"Đang quét lịch lớp {code} ({idx_f}/{len(seq_to_fetch)})...",
                 )
+                scheduled_courses.add(code)
+                attempted_ops += 1
                 mh_id, _, _ = found_ids[code]
-                all_sections.extend(_fetch_sections(code, mh_id))
+                try:
+                    sections_by_code[code] = _fetch_sections(code, mh_id)
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    failed_ops += 1
+                    failed_codes.add(code)
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    failed_ops += 1
+                    failed_codes.add(code)
+
+        if attempted_ops > 0 and (failed_ops / attempted_ops) >= 0.5:
+            raise RuntimeError(
+                f"MyBK DKMH phản hồi lỗi quá nhiều ({failed_ops}/{attempted_ops} truy vấn thất bại). Vui lòng thử lại."
+            )
+
+        if failed_codes:
+            prog.partial_failed_codes = sorted(failed_codes)
+
+        to_fetch = sorted(scheduled_courses)
+        for code in to_fetch:
+            if code in found_ids:
+                _, name_c, tc_c = found_ids[code]
+                if code not in courses_map:
+                    courses_map[code] = WorkspaceCourse(
+                        code=code, name=name_c or code, credits=tc_c
+                    )
+
+        all_sections: list[WorkspaceSection] = []
+        for code in sorted(sections_by_code):
+            all_sections.extend(sections_by_code[code])
 
         _snapshot_cookies()
         ws = _finalize_workspace_from_scan(
@@ -4725,6 +5598,8 @@ def scan_mybk_readonly(
     progress_cb: Callable[[ScanProgress], None] | None = None,
     timeout_seconds: int = 180,
     tkb_only: bool = False,
+    cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None,
+    ctdt_tkb_out: dict[str, Any] | None = None,
 ) -> WorkspaceData:
     """Log into MyBK (pure-HTTP RAM creds/session, or interactive Edge login + pure-HTTP scan)."""
     _ = headless  # Kept for backwards-compatible signature; credentials/session use 0 Chromium.
@@ -4786,6 +5661,8 @@ def scan_mybk_readonly(
                 prog=prog,
                 emit=_emit,
                 tkb_only=tkb_only,
+                cached_ctdt_tkb=cached_ctdt_tkb,
+                ctdt_tkb_out=ctdt_tkb_out,
             )
 
         return _scan_mybk_via_http(
@@ -4803,6 +5680,8 @@ def scan_mybk_readonly(
             prog=prog,
             emit=_emit,
             tkb_only=tkb_only,
+            cached_ctdt_tkb=cached_ctdt_tkb,
+            ctdt_tkb_out=ctdt_tkb_out,
         )
     except Exception:
         if progress_cb is not None:

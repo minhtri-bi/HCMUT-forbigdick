@@ -9,6 +9,7 @@ interactive CP-SAT planning workbench.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import logging
 import os
@@ -74,6 +75,7 @@ from .models import Snapshot
 from .mybk_scanner import (
     ScanProgress,
     _is_playwright_error,
+    _normalize_hcmut_username,
     get_shared_dkmh_cache_stats,
     has_valid_mybk_cookies,
     open_dkmh_with_cached_session_browser,
@@ -81,6 +83,7 @@ from .mybk_scanner import (
     scan_mybk_readonly,
 )
 from .planner_advanced import (
+    CustomBusySlot,
     InteractiveFilter,
     WorkspaceData,
     enumerate_cluster_variants,
@@ -117,6 +120,7 @@ class ScanStartRequest(_RequestDto):
     target_dot_hint: str = ""
     only_codes: list[str] = Field(default_factory=list, max_length=20)
     tkb_only: StrictBool = False
+    custom_busy_slots: list[CustomBusySlot] = Field(default_factory=list, max_length=64)
 
     @field_validator("mode", "username", "target_dot_hint", mode="before")
     @classmethod
@@ -564,6 +568,19 @@ class FifoSolveGate:
             }
 
 
+_CTDT_TKB_SESSION_CACHE_TTL_SECONDS = 1800.0
+
+
+def _scan_fn_accepts_ctdt_cache(fn: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return "cached_ctdt_tkb" in params and "ctdt_tkb_out" in params
+
+
 @dataclass
 class AppState:
     root_dir: Path
@@ -582,6 +599,8 @@ class AppState:
     scan_status: Literal["idle", "running", "done", "error"] = "idle"
     scan_progress: ScanProgress = field(default_factory=ScanProgress)
     scan_error: str = ""
+    scan_event_seq: int = field(default=0, repr=False)
+    scan_event_cond: threading.Condition = field(init=False, repr=False)
     mybk_storage_state: dict[str, Any] | None = field(default=None, repr=False)
     mybk_session_updated_at: float | None = field(default=None, repr=False)
     student_name: str = field(default="", repr=False)
@@ -592,6 +611,35 @@ class AppState:
     _solve_memo: OrderedDict[tuple[int, str], dict[str, Any]] = field(
         default_factory=OrderedDict, repr=False
     )
+    # Strictly private per-session RAM cache: (username_norm, fetched_at, ctdt_data, tkb_data, diag_note)
+    _ctdt_tkb_cache: tuple[str, float, dict[str, Any], dict[str, Any], str] | None = field(
+        default=None, repr=False
+    )
+    _last_username_norm: str = field(default="", repr=False)
+
+    def __post_init__(self) -> None:
+        self.scan_event_cond = threading.Condition(self.lock)
+
+    def _notify_scan_event_locked(self) -> None:
+        self.scan_event_seq += 1
+        self.scan_event_cond.notify_all()
+
+    def scan_status_payload_locked(self) -> dict[str, Any]:
+        return {
+            "status": self.scan_status,
+            "stage": self.scan_progress.stage,
+            "percent": self.scan_progress.percent,
+            "message": self.scan_progress.message,
+            "allowed_requests": self.scan_progress.allowed_requests,
+            "blocked_requests": self.scan_progress.blocked_requests,
+            "blocked_urls": list(self.scan_progress.blocked_urls),
+            "student_name": self.scan_progress.student_name or self.student_name,
+            "queue_position": self.scan_progress.queue_position,
+            "queue_total": self.scan_progress.queue_total,
+            "queue_eta_seconds": self.scan_progress.queue_eta_seconds,
+            "partial_failed_codes": list(self.scan_progress.partial_failed_codes),
+            "error": self.scan_error,
+        }
 
     @property
     def is_ephemeral(self) -> bool:
@@ -645,7 +693,13 @@ class AppState:
                     self._solve_memo.popitem(last=False)
         return res
 
-    def load_workspace(self, ws: WorkspaceData, *, save_cache: bool = False) -> dict[str, Any]:
+    def load_workspace(
+        self,
+        ws: WorkspaceData,
+        *,
+        save_cache: bool = False,
+        custom_busy_slots: tuple[CustomBusySlot, ...] = (),
+    ) -> dict[str, Any]:
         with self.lock:
             overlay = self.catalog_overlay
             # Attach matched program_id / faculty_name / cohort_year lazily via Tier 0/1/2/3
@@ -710,6 +764,7 @@ class AppState:
                 retake_min_grade="C+",
                 max_retakes=None,
                 exclude_projects=True,
+                custom_busy_slots=tuple(custom_busy_slots[:60]),
             )
             self.last_filter = flt_snap
             if save_cache and not self.is_ephemeral:
@@ -734,6 +789,8 @@ class AppState:
             self.student_name = ""
             self.scan_progress.student_name = ""
             self.last_ping_at = 0.0
+            self._ctdt_tkb_cache = None
+            self._last_username_norm = ""
 
     def logout_mybk(self) -> None:
         with self.lock:
@@ -742,6 +799,8 @@ class AppState:
             self.student_name = ""
             self.scan_progress.student_name = ""
             self.last_ping_at = 0.0
+            self._ctdt_tkb_cache = None
+            self._last_username_norm = ""
 
     def ping_mybk_session(self, *, min_interval_seconds: float = 60.0) -> dict[str, Any]:
         now = monotonic()
@@ -819,12 +878,15 @@ class AppState:
         target_dot_hint: str = "",
         only_codes: tuple[str, ...] = (),
         tkb_only: bool = False,
+        custom_busy_slots: tuple[CustomBusySlot, ...] = (),
     ) -> None:
         if self.cloud_mode and mode == "interactive":
             raise ValueError(
                 "Trên bản web trực tuyến, vui lòng dùng chế độ Nhập trực tiếp (trình duyệt chạy nền bảo mật)."
             )
         eff_headless = True if self.cloud_mode else headless
+        eff_user_norm = _normalize_hcmut_username(username) if mode == "credentials" else ""
+        busy_slots_snap = tuple(custom_busy_slots[:60])
         with self.lock:
             if self.scan_status == "running":
                 raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
@@ -834,9 +896,29 @@ class AppState:
                 self.mybk_session_updated_at = None
                 self.student_name = ""
                 self.scan_progress.student_name = ""
+                self._ctdt_tkb_cache = None
+                self._last_username_norm = ""
                 raise ValueError(
                     "SESSION_EXPIRED: Phiên MyBK đã hết hạn hoặc chưa đăng nhập, vui lòng đăng nhập lại."
                 )
+            if mode == "credentials" and eff_user_norm != self._last_username_norm:
+                self._ctdt_tkb_cache = None
+            elif mode == "session":
+                eff_user_norm = self._last_username_norm
+
+            cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None
+            if (
+                not tkb_only
+                and self._ctdt_tkb_cache is not None
+                and self._ctdt_tkb_cache[0] == eff_user_norm
+                and (monotonic() - self._ctdt_tkb_cache[1]) < _CTDT_TKB_SESSION_CACHE_TTL_SECONDS
+            ):
+                cached_ctdt_tkb = (
+                    copy.deepcopy(self._ctdt_tkb_cache[2]),
+                    copy.deepcopy(self._ctdt_tkb_cache[3]),
+                    self._ctdt_tkb_cache[4],
+                )
+
             existing_ws = self.workspace if (only_codes or tkb_only) else None
             existing_flt = self.last_filter if (only_codes or tkb_only) else None
             self.scan_status = "running"
@@ -847,6 +929,7 @@ class AppState:
                 message="Đang chuẩn bị phiên quét chỉ đọc...",
                 student_name=self.student_name,
             )
+            self._notify_scan_event_locked()
             queue = self.scan_queue
             sem = self.scan_semaphore if queue is None else None
 
@@ -863,6 +946,7 @@ class AppState:
                     queue_total=total,
                     queue_eta_seconds=eta,
                 )
+                self._notify_scan_event_locked()
 
         ticket: _ScanTicket | None = None
         if queue is not None:
@@ -872,13 +956,27 @@ class AppState:
                 with self.lock:
                     self.scan_status = "idle"
                     self.scan_progress = ScanProgress(student_name=self.student_name)
+                    self._notify_scan_event_locked()
                 raise
             if q_pos > 0:
                 _on_queue_update(q_pos, q_total, q_eta)
 
         def _worker(u: str, p: str) -> None:
             acquired_sem = False
+            slot_released = False
             fresh_session_box: dict[str, Any] = {}
+            ctdt_tkb_box: dict[str, Any] = {}
+
+            def _release_scan_slot() -> None:
+                nonlocal slot_released
+                if slot_released:
+                    return
+                slot_released = True
+                if queue is not None and ticket is not None:
+                    queue.release(ticket)
+                elif acquired_sem and sem is not None:
+                    sem.release()
+
             try:
 
                 def _on_prog(pr: ScanProgress) -> None:
@@ -886,9 +984,15 @@ class AppState:
                         if pr.student_name:
                             self.student_name = pr.student_name
                         eff_name = pr.student_name or self.student_name
+                        # Cap network-scan progress at 90% until CP-SAT solve finishes.
+                        eff_stage = pr.stage
+                        eff_pct = pr.percent
+                        if eff_stage == "done":
+                            eff_stage = "solving"
+                            eff_pct = 92
                         self.scan_progress = ScanProgress(
-                            stage=pr.stage,
-                            percent=pr.percent,
+                            stage=eff_stage,
+                            percent=eff_pct,
                             message=pr.message,
                             allowed_requests=pr.allowed_requests,
                             blocked_requests=pr.blocked_requests,
@@ -897,7 +1001,9 @@ class AppState:
                             queue_position=pr.queue_position,
                             queue_total=pr.queue_total,
                             queue_eta_seconds=pr.queue_eta_seconds,
+                            partial_failed_codes=list(pr.partial_failed_codes),
                         )
+                        self._notify_scan_event_locked()
 
                 if queue is not None and ticket is not None:
                     if not ticket.granted:
@@ -911,31 +1017,70 @@ class AppState:
                                 message="Đang chờ lượt quét (hệ thống đang phục vụ 1 phiên khác)...",
                                 student_name=self.student_name,
                             )
+                            self._notify_scan_event_locked()
                         sem.acquire()
                     acquired_sem = True
 
-                ws = scan_mybk_readonly(
-                    mode=mode,
-                    username=u,
-                    password=p,
-                    headless=eff_headless,
-                    root_dir=self.root_dir,
-                    target_dot_hint=target_dot_hint,
-                    only_codes=only_codes,
-                    existing_workspace=existing_ws,
-                    storage_state=saved_storage_state,
-                    session_out=fresh_session_box,
-                    progress_cb=_on_prog,
-                    tkb_only=tkb_only,
-                )
+                scan_kwargs: dict[str, Any] = {
+                    "mode": mode,
+                    "username": u,
+                    "password": p,
+                    "headless": eff_headless,
+                    "root_dir": self.root_dir,
+                    "target_dot_hint": target_dot_hint,
+                    "only_codes": only_codes,
+                    "existing_workspace": existing_ws,
+                    "storage_state": saved_storage_state,
+                    "session_out": fresh_session_box,
+                    "progress_cb": _on_prog,
+                    "tkb_only": tkb_only,
+                }
+                if _scan_fn_accepts_ctdt_cache(scan_mybk_readonly):
+                    scan_kwargs["cached_ctdt_tkb"] = cached_ctdt_tkb
+                    scan_kwargs["ctdt_tkb_out"] = ctdt_tkb_box
+
+                ws = scan_mybk_readonly(**scan_kwargs)
                 u = ""
                 p = ""
+
+                # Decouple FifoScanQueue BEFORE CPU-bound CP-SAT solve so waiting users start scraping immediately!
+                _release_scan_slot()
+
+                with self.lock:
+                    if ctdt_tkb_box and "ctdt_data" in ctdt_tkb_box and "tkb_data" in ctdt_tkb_box:
+                        self._ctdt_tkb_cache = (
+                            eff_user_norm,
+                            monotonic(),
+                            copy.deepcopy(ctdt_tkb_box["ctdt_data"]),
+                            copy.deepcopy(ctdt_tkb_box["tkb_data"]),
+                            str(ctdt_tkb_box.get("diag_note") or ""),
+                        )
+                    if mode == "credentials":
+                        self._last_username_norm = eff_user_norm
+                    self.scan_progress = ScanProgress(
+                        stage="solving",
+                        percent=92,
+                        message="Đang tối ưu lịch học...",
+                        allowed_requests=self.scan_progress.allowed_requests,
+                        blocked_requests=self.scan_progress.blocked_requests,
+                        blocked_urls=list(self.scan_progress.blocked_urls),
+                        student_name=self.scan_progress.student_name or self.student_name,
+                        partial_failed_codes=list(self.scan_progress.partial_failed_codes),
+                    )
+                    self._notify_scan_event_locked()
+
                 if existing_ws is not None and existing_flt is not None:
+                    eff_flt = (
+                        existing_flt.model_copy(update={"custom_busy_slots": busy_slots_snap})
+                        if busy_slots_snap
+                        else existing_flt
+                    )
                     with self.lock:
                         self.workspace = ws
                         self.workspace_version += 1
                         ws_ver = self.workspace_version
                         self._solve_memo.clear()
+                        self.last_filter = eff_flt
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
@@ -945,18 +1090,28 @@ class AppState:
                                 ws.model_dump_json(indent=2), encoding="utf-8"
                             )
                         overlay_snap = self.catalog_overlay
-                    res = self._solve_with_gate_and_memo(ws, existing_flt, overlay_snap, ws_ver)
+                    res = self._solve_with_gate_and_memo(ws, eff_flt, overlay_snap, ws_ver)
                     with self.lock:
                         if self.workspace_version == ws_ver:
                             self.last_result = res
+                        self.scan_progress.stage = "done"
+                        self.scan_progress.percent = 100
                         self.scan_status = "done"
+                        self._notify_scan_event_locked()
                 else:
-                    self.load_workspace(ws, save_cache=not self.is_ephemeral)
+                    self.load_workspace(
+                        ws,
+                        save_cache=not self.is_ephemeral,
+                        custom_busy_slots=busy_slots_snap,
+                    )
                     with self.lock:
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
+                        self.scan_progress.stage = "done"
+                        self.scan_progress.percent = 100
                         self.scan_status = "done"
+                        self._notify_scan_event_locked()
             except Exception as exc:
                 u = ""
                 p = ""
@@ -970,16 +1125,16 @@ class AppState:
                         self.mybk_session_updated_at = None
                         self.student_name = ""
                         self.scan_progress.student_name = ""
+                        self._ctdt_tkb_cache = None
+                        self._last_username_norm = ""
                     elif fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                         self.mybk_storage_state = fresh_session_box
                         self.mybk_session_updated_at = monotonic()
                     self.scan_status = "error"
                     self.scan_error = str(exc)
+                    self._notify_scan_event_locked()
             finally:
-                if queue is not None and ticket is not None:
-                    queue.release(ticket)
-                elif acquired_sem and sem is not None:
-                    sem.release()
+                _release_scan_slot()
 
         thread = threading.Thread(target=_worker, args=(username, password), daemon=True)
         username = ""
@@ -1405,43 +1560,70 @@ def make_handler(
                         ),
                         "filter": cur_state.last_filter.model_dump(),
                         "result": cur_state.last_result,
-                        "scan": {
-                            "status": cur_state.scan_status,
-                            "stage": cur_state.scan_progress.stage,
-                            "percent": cur_state.scan_progress.percent,
-                            "message": cur_state.scan_progress.message,
-                            "allowed_requests": cur_state.scan_progress.allowed_requests,
-                            "blocked_requests": cur_state.scan_progress.blocked_requests,
-                            "blocked_urls": list(cur_state.scan_progress.blocked_urls),
-                            "student_name": cur_state.scan_progress.student_name
-                            or cur_state.student_name,
-                            "queue_position": cur_state.scan_progress.queue_position,
-                            "queue_total": cur_state.scan_progress.queue_total,
-                            "queue_eta_seconds": cur_state.scan_progress.queue_eta_seconds,
-                            "error": cur_state.scan_error,
-                        },
+                        "scan": cur_state.scan_status_payload_locked(),
                     }
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
                 return
 
             if path == "/api/scan/status":
                 with cur_state.lock:
-                    payload = {
-                        "status": cur_state.scan_status,
-                        "stage": cur_state.scan_progress.stage,
-                        "percent": cur_state.scan_progress.percent,
-                        "message": cur_state.scan_progress.message,
-                        "allowed_requests": cur_state.scan_progress.allowed_requests,
-                        "blocked_requests": cur_state.scan_progress.blocked_requests,
-                        "blocked_urls": cur_state.scan_progress.blocked_urls,
-                        "student_name": cur_state.scan_progress.student_name
-                        or cur_state.student_name,
-                        "queue_position": cur_state.scan_progress.queue_position,
-                        "queue_total": cur_state.scan_progress.queue_total,
-                        "queue_eta_seconds": cur_state.scan_progress.queue_eta_seconds,
-                        "error": cur_state.scan_error,
-                    }
+                    payload = cur_state.scan_status_payload_locked()
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
+                return
+
+            if path == "/api/scan/events":
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for k, v in sess_headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                # Ensure BaseHTTPRequestHandler closes the socket once the SSE stream finishes
+                # (send_header("Connection", "keep-alive") flips close_connection=False).
+                self.close_connection = True
+
+                def _write_sse_status(scan_dict: dict[str, Any], has_ws_flag: bool) -> None:
+                    ev_json = json.dumps(
+                        {"scan": scan_dict, "has_workspace": has_ws_flag},
+                        ensure_ascii=False,
+                    )
+                    self.wfile.write(f"event: status\ndata: {ev_json}\n\n".encode())
+                    self.wfile.flush()
+
+                try:
+                    with cur_state.lock:
+                        last_seq = cur_state.scan_event_seq
+                        cur_scan = cur_state.scan_status_payload_locked()
+                        has_ws_now = cur_state.workspace is not None
+                    _write_sse_status(cur_scan, has_ws_now)
+                    if cur_scan["status"] in {"done", "error", "idle"}:
+                        return
+
+                    deadline = monotonic() + 300.0
+                    while monotonic() < deadline:
+                        updated_payload: tuple[dict[str, Any], bool] | None = None
+                        with cur_state.lock:
+                            if cur_state.scan_event_seq == last_seq:
+                                cur_state.scan_event_cond.wait(timeout=10.0)
+                            if cur_state.scan_event_seq != last_seq:
+                                last_seq = cur_state.scan_event_seq
+                                updated_payload = (
+                                    cur_state.scan_status_payload_locked(),
+                                    cur_state.workspace is not None,
+                                )
+                        if updated_payload is not None:
+                            scan_snap, has_ws_snap = updated_payload
+                            _write_sse_status(scan_snap, has_ws_snap)
+                            if scan_snap["status"] in {"done", "error", "idle"}:
+                                return
+                        else:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    return
                 return
 
             self._send_json(
@@ -1511,6 +1693,7 @@ def make_handler(
                         target_dot_hint=req_scan.target_dot_hint,
                         only_codes=tuple(req_scan.only_codes),
                         tkb_only=req_scan.tkb_only,
+                        custom_busy_slots=tuple(req_scan.custom_busy_slots),
                     )
                     with cur_state.lock:
                         start_payload = {

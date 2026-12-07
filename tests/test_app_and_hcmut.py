@@ -11,7 +11,9 @@ import time
 from http.client import HTTPMessage
 from http.cookiejar import CookieJar
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener, urlopen
 from urllib.response import addinfourl
 
@@ -6953,7 +6955,7 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
     assert ws.dot_dk_name == "HK262_D2"
     assert any(s.code == "CO2017" and s.registered == 25 for s in ws.sections)
 
-    # Verify Stage 4 issued a fresh GET /dkmh/dangKyMonHocForm.action AFTER /api/ calls
+    # Verify Stage 4 reused Stage-1 initial_form_html (no redundant GET URL_DKMH after /api/)
     paths_only = [p for _m, p, _q, _b, _c in trace]
     last_api_idx = max(i for i, p in enumerate(paths_only) if p.startswith("/api/"))
     dkmh_get_indices = [
@@ -6961,10 +6963,11 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
         for i, (m, p, _q, _b, _c) in enumerate(trace)
         if m == "GET" and p == "/dkmh/dangKyMonHocForm.action"
     ]
-    assert any(i > last_api_idx for i in dkmh_get_indices)
+    assert dkmh_get_indices
+    assert not any(i > last_api_idx for i in dkmh_get_indices)
 
-    # Sequential probe in descending hk_id order stops early at 3 once dots are found
-    assert probed_hk_order == ["710", "709", "708"]
+    # Sequential probe in descending hk_id order stops immediately once newest open dot is found
+    assert probed_hk_order == ["710"]
 
 
 def test_webapp_scan_status_surfaces_final_blocked_counts_on_error(
@@ -7045,13 +7048,13 @@ def test_webapp_scan_status_surfaces_final_blocked_counts_on_error(
             time.sleep(0.05)
 
         assert status_data["status"] == "error"
-        assert int(str(status_data["allowed_requests"])) >= 3
+        assert int(str(status_data["allowed_requests"])) >= 2
         assert status_data["blocked_requests"] == 1
         assert status_data["blocked_urls"] == ["GET /dkmh/dangKyMonHoc.action"]
 
         with urlopen(f"http://127.0.0.1:{port}/api/state", timeout=5) as resp:
             state_data = json.loads(resp.read().decode("utf-8"))
-        assert int(str(state_data["scan"]["allowed_requests"])) >= 3
+        assert int(str(state_data["scan"]["allowed_requests"])) >= 2
         assert state_data["scan"]["blocked_requests"] == 1
         assert state_data["scan"]["blocked_urls"] == ["GET /dkmh/dangKyMonHoc.action"]
     finally:
@@ -8360,7 +8363,6 @@ def test_extract_student_name_from_info_variants_and_sanitization():
 def test_early_student_name_streaming_before_ctdt_and_dkmh_zero_pii_notes(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from typing import Any
     from urllib.parse import urlparse
 
     from hcmut_planner.mybk_scanner import (
@@ -8511,7 +8513,6 @@ def test_early_student_name_streaming_before_ctdt_and_dkmh_zero_pii_notes(
 def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from typing import Any
 
     # --- Part A: Local server lifecycle (RAM-only, pre-seed, logout, SESSION_EXPIRED, clear) ---
     server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
@@ -8982,7 +8983,6 @@ def test_excluded_categories_and_pairwise_conflict_details():
 def test_dkmh_search_prefixes_not_truncated_at_22_including_sp10(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from typing import Any
     from urllib.parse import parse_qs, urlparse
 
     from hcmut_planner.mybk_scanner import (
@@ -9288,7 +9288,6 @@ def test_single_flight_ttl_cache_coalescing_isolation_empty_and_expiry():
 def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from typing import Any
 
     # --- Part A: Strict FIFO order + live position/total/ETA callbacks ---
     q = webapp.FifoScanQueue(max_concurrent=1, max_queued=3, initial_ema_seconds=6.0)
@@ -9417,7 +9416,6 @@ def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
 def test_fifo_solve_gate_and_per_session_memoization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from typing import Any
 
     # 1. FifoSolveGate(max_concurrent=1) keeps peak_active == 1 across concurrent callers
     gate = webapp.FifoSolveGate(max_concurrent=1, timeout_seconds=5.0)
@@ -9953,7 +9951,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "shareScheduleModal",
             "friendMatchBar",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207o",
+            "?v=20261207p",
         ):
             assert marker in html
     finally:
@@ -11171,3 +11169,688 @@ def test_friend_match_solver_modes_and_variants(tmp_path: Path):
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_shared_dkmh_cache_negative_swr_and_monhoc_id_skip(monkeypatch: pytest.MonkeyPatch):
+    """Verify negative empty caching, SWR async single-flight refresh, and monhoc_id prefix skip."""
+    cache = mybk_scanner._SingleFlightTTLCache(max_entries=32)
+
+    # 1. Negative empty caching avoids repeated fetches for unoffered 0-section courses
+    empty_calls = 0
+
+    def _fetch_empty() -> list[str]:
+        nonlocal empty_calls
+        empty_calls += 1
+        return []
+
+    v1, hit1 = cache.get_or_fetch(
+        ("course", "901", "CO9999"),
+        _fetch_empty,
+        ttl_seconds=90.0,
+        negative_ttl_seconds=60.0,
+    )
+    v2, hit2 = cache.get_or_fetch(
+        ("course", "901", "CO9999"),
+        _fetch_empty,
+        ttl_seconds=90.0,
+        negative_ttl_seconds=60.0,
+    )
+    assert v1 == [] and hit1 is False
+    assert v2 == [] and hit2 is True
+    assert empty_calls == 1
+    assert cache.stats()["negative_entries"] == 1
+
+    # 2. SWR: stale hit served immediately + single-flight background refresh updates cache
+    swr_calls = 0
+    bg_started = threading.Event()
+    bg_release = threading.Event()
+
+    def _fetch_swr() -> list[str]:
+        nonlocal swr_calls
+        swr_calls += 1
+        if swr_calls == 1:
+            return ["v1_section"]
+        bg_started.set()
+        bg_release.wait(timeout=3.0)
+        return ["v2_refreshed_section"]
+
+    first_val, first_hit = cache.get_or_fetch(
+        ("course", "901", "CO2017"),
+        _fetch_swr,
+        ttl_seconds=0.03,
+        stale_ttl_seconds=30.0,
+    )
+    assert first_val == ["v1_section"] and first_hit is False
+    time.sleep(0.05)
+
+    # Two concurrent callers during stale window BOTH get stale immediately and trigger ONLY 1 bg refresh
+    s1, sh1 = cache.get_or_fetch(
+        ("course", "901", "CO2017"),
+        _fetch_swr,
+        ttl_seconds=60.0,
+        stale_ttl_seconds=300.0,
+    )
+    assert bg_started.wait(timeout=2.0)
+    s2, sh2 = cache.get_or_fetch(
+        ("course", "901", "CO2017"),
+        _fetch_swr,
+        ttl_seconds=60.0,
+        stale_ttl_seconds=300.0,
+    )
+    assert s1 == ["v1_section"] and sh1 is True
+    assert s2 == ["v1_section"] and sh2 is True
+    assert swr_calls == 2  # Single-flight: only 1 background refresh spawned!
+    bg_release.set()
+
+    deadline = time.monotonic() + 2.0
+    refreshed_val = s1
+    while time.monotonic() < deadline:
+        refreshed_val, _ = cache.get_or_fetch(
+            ("course", "901", "CO2017"),
+            _fetch_swr,
+            ttl_seconds=60.0,
+            stale_ttl_seconds=300.0,
+        )
+        if refreshed_val == ["v2_refreshed_section"]:
+            break
+        time.sleep(0.02)
+    assert refreshed_val == ["v2_refreshed_section"]
+    assert cache.stats()["stale_hits"] >= 2
+
+    # 3. Shared _SHARED_MONHOC_ID_CACHE skips searchMonHocDangKy.action on subsequent scans
+    mybk_scanner.clear_shared_dkmh_cache()
+    mybk_scanner._SHARED_MONHOC_ID_CACHE.put(
+        ("monhoc_id", "555", "CO2017"), ("1001", "Hệ điều hành", 3), ttl_seconds=1800.0
+    )
+    form_html = (
+        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
+    )
+    dot_html = (
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2 Đợt 2</td><td>12/12/2026 08:00 - 15/12/2026 17:00</td></tr></table>"
+    )
+    sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>18/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    search_calls: list[str] = []
+    sec_calls: list[str] = []
+
+    def _resp(url: str, body: str) -> Any:
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = "text/html; charset=utf-8"
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=200)
+        r.msg = "OK"
+        return r
+
+    class _MonHocSkipHandler(HTTPSHandler):
+        def https_open(self, req: Request) -> Any:
+            parts = mybk_scanner.urlsplit(req.full_url)
+            if parts.path == "/dkmh/dangKyMonHocForm.action":
+                return _resp(req.full_url, form_html)
+            if parts.path == "/dkmh/getDanhSachDotDK.action":
+                return _resp(req.full_url, dot_html)
+            if parts.path in {
+                "/dkmh/ketQuaDangKyView.action",
+                "/dkmh/getLichDangKy.action",
+                "/dkmh/getDanhSachMonHocDangKy.action",
+                "/dkmh/getKetQuaDangKy.action",
+            }:
+                return _resp(req.full_url, "<div>ok</div>")
+            if parts.path == "/dkmh/searchMonHocDangKy.action":
+                search_calls.append(req.data.decode("utf-8") if isinstance(req.data, bytes) else "")
+                return _resp(req.full_url, "<table></table>")
+            if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                sec_calls.append(req.data.decode("utf-8") if isinstance(req.data, bytes) else "")
+                return _resp(req.full_url, sec_html)
+            return _resp(req.full_url, "")
+
+    ws_base = WorkspaceData(term="HK262", dot_dk_name="HK262_D2")
+    prog = ScanProgress()
+    state_ok = {"cookies": [{"name": "JSESSIONID", "value": "sid_ok"}], "origins": []}
+    client = _ReadOnlyHttpClient(state_ok, prog=prog)
+    client._opener = build_opener(
+        HTTPCookieProcessor(client.jar),
+        _ReadOnlyRedirectHandler(prog=prog),
+        _MonHocSkipHandler(),
+    )
+    ws_refreshed = _quick_refresh_dkmh_via_http(
+        quick_codes=("CO2017",),
+        existing_workspace=ws_base,
+        storage_state=state_ok,
+        prog=prog,
+        client=client,
+    )
+    assert search_calls == []  # Skipped completely via _SHARED_MONHOC_ID_CACHE!
+    assert len(sec_calls) == 1 and "monHocId=1001" in sec_calls[0]
+    assert any(s.code == "CO2017" and s.registered == 18 for s in ws_refreshed.sections)
+
+
+def test_adaptive_3char_prefix_set_cover_and_4char_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Adaptive 3-char prefix merges >=2 distinct 4-char prefixes sharing code[:3] and falls back to 4-char if >=40 rows miss a code."""
+    prefixes, expected = mybk_scanner._build_adaptive_search_prefixes(
+        ["CO2017", "CO2101", "CO2039", "SP1035", "MT1003", "MT1101", "PH1003", "PH1007"]
+    )
+    assert "CO2" in prefixes
+    assert "MT1" in prefixes
+    assert "SP10" in prefixes  # Only 1 code with SP1 -> stays 4-char!
+    assert (
+        "PH10" in prefixes
+    )  # PH1003 & PH1007 share identical PH10 -> stays 4-char (same 1 req, zero noise)!
+    assert sorted(expected["CO2"]) == ["CO2017", "CO2039", "CO2101"]
+
+    # End-to-end truncated 3-char response (>=40 rows, missing CO2101) -> automatic CO21 4-char fallback!
+    mybk_scanner.clear_shared_dkmh_cache()
+    ctdt_rows = [
+        {"mamonhoc": code, "tenmonhoc": f"Môn {code}", "sotc": 3, "diemchu": "", "diemso": ""}
+        for code in ("CO2017", "CO2101", "SP1035", "AA1001", "AB1001", "AC1001", "AD1001", "AE1001")
+    ]
+    truncated_co2_rows = "".join(
+        f"<tr onclick='getThongTinNhomLopMonHoc(this, {2000 + i})'><td>{i}</td>"
+        f"<td>CO20{10 + i:02d}</td><td>Môn giả {i}</td><td>3</td></tr>"
+        for i in range(42)
+    )
+    truncated_co2_html = f"<table>{truncated_co2_rows}</table>"
+    fallback_co21_html = (
+        "<table><tr onclick='getThongTinNhomLopMonHoc(this, 3101)'>"
+        "<td>1</td><td>CO2101</td><td>Môn CO2101</td><td>3</td></tr></table>"
+    )
+    sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>12/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 3</td><td>2-4</td><td>H6-102</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    searched_msmh: list[str] = []
+
+    def _resp(url: str, body: str, ctype: str = "text/html; charset=utf-8") -> Any:
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = ctype
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=200)
+        r.msg = "OK"
+        return r
+
+    orig_cls = _ReadOnlyHttpClient
+
+    def _patched_client(storage_state=None, *, prog=None, timeout=15.0, opener=None):
+        c = orig_cls(storage_state=storage_state, prog=prog, timeout=timeout)
+
+        class _TruncHandler(HTTPSHandler):
+            def https_open(self, req: Request) -> Any:
+                parts = mybk_scanner.urlsplit(req.full_url)
+                body_str = (
+                    req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
+                )
+                if parts.path == "/app/login":
+                    return _resp(req.full_url, '<html><input id="hid_Token" value="tok"/></html>')
+                if parts.path == "/api/v1/student/get-student-info":
+                    return _resp(
+                        req.full_url,
+                        json.dumps({"code": "200", "data": {"id": 1, "code": "2550001"}}),
+                        "application/json",
+                    )
+                if parts.path == "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2":
+                    return _resp(
+                        req.full_url,
+                        json.dumps({"code": "200", "data": ctdt_rows}),
+                        "application/json",
+                    )
+                if parts.path.startswith("/api/"):
+                    return _resp(
+                        req.full_url, json.dumps({"code": "200", "data": []}), "application/json"
+                    )
+                if parts.path == "/dkmh/dangKyMonHocForm.action":
+                    return _resp(
+                        req.full_url,
+                        "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>HK262</td></tr></table>",
+                    )
+                if parts.path == "/dkmh/getDanhSachDotDK.action":
+                    return _resp(
+                        req.full_url,
+                        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+                        "<td>HK262_D2</td></tr></table>",
+                    )
+                if parts.path in {
+                    "/dkmh/ketQuaDangKyView.action",
+                    "/dkmh/getLichDangKy.action",
+                    "/dkmh/getDanhSachMonHocDangKy.action",
+                    "/dkmh/getKetQuaDangKy.action",
+                }:
+                    return _resp(req.full_url, "<div>ok</div>")
+                if parts.path == "/dkmh/searchMonHocDangKy.action":
+                    msmh = parse_qs(body_str).get("msmh", [""])[0]
+                    searched_msmh.append(msmh)
+                    if msmh == "CO2":
+                        return _resp(req.full_url, truncated_co2_html)
+                    if msmh == "CO21":
+                        return _resp(req.full_url, fallback_co21_html)
+                    return _resp(req.full_url, "<table></table>")
+                if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                    return _resp(req.full_url, sec_html)
+                return _resp(req.full_url, "")
+
+        c._opener = build_opener(
+            HTTPCookieProcessor(c.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _TruncHandler(),
+        )
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    ws = scan_mybk_readonly(
+        mode="session",
+        storage_state={"cookies": [{"name": "JSESSIONID", "value": "sid"}], "origins": []},
+    )
+    assert "CO2" in searched_msmh
+    assert "CO21" in searched_msmh  # Triggered automatically by >=40-row truncation fallback!
+    assert any(s.code == "CO2101" for s in ws.sections)
+    assert any(s.code == "CO2017" for s in ws.sections)
+
+
+def test_safe_pre_scrape_pruning_rules():
+    """Pre-scrape pruning removes unsatisfied TQ/HT, locked 3xxx, and capstone <90 TCTL, never coreq/D1/only_codes."""
+    courses = {
+        "ZZ1005": WorkspaceCourse(code="ZZ1005", name="Nhập môn Chuyên ngành", credits=3),
+        "ZZ2003": WorkspaceCourse(
+            code="ZZ2003",
+            name="Cấu trúc dữ liệu",
+            credits=4,
+            rules=(Rule(kind="prerequisite", code="ZZ1005"),),
+        ),
+        "ZZ2017": WorkspaceCourse(
+            code="ZZ2017",
+            name="Hệ điều hành",
+            credits=3,
+            rules=(Rule(kind="prior", code="ZZ2003"),),  # Unsatisfied prior -> MUST prune!
+        ),
+        "ZZ2039": WorkspaceCourse(
+            code="ZZ2039",
+            name="Lập trình nâng cao",
+            credits=3,
+            rules=(Rule(kind="corequisite", code="ZZ2003"),),  # Corequisite -> NEVER prune!
+        ),
+        "ZZ3005": WorkspaceCourse(
+            code="ZZ3005",
+            name="Nguyên lý ngôn ngữ lập trình",
+            credits=4,  # 3xxx with projected_tctl < 50 -> MUST prune!
+        ),
+        "ZZ3093": WorkspaceCourse(
+            code="ZZ3093",
+            name="Mạng máy tính",
+            credits=3,  # In registered_d1 -> NEVER prune even if 3xxx locked!
+        ),
+        "ZZ3099": WorkspaceCourse(
+            code="ZZ3099",
+            name="Môn đặc biệt",
+            credits=3,
+            rules=(
+                Rule(kind="prerequisite", code="ZZ2003"),
+            ),  # In protected only_codes -> NEVER prune!
+        ),
+        "ZZ2099": WorkspaceCourse(
+            code="ZZ2099",
+            name="Đồ án tốt nghiệp (ĐATN)",
+            credits=4,  # Capstone with projected_tctl < 90 -> MUST prune!
+        ),
+    }
+    ctdt_data = {
+        "program_name": "Synthetic Test Program",
+        "student_class": "ZZ2501",
+        "earned_credits": 20,
+        "gpa_4": 3.2,
+        "gpa_10": 8.0,
+        "courses": courses,
+        "grades": {"ZZ1005": Grade(code="ZZ1005", letter="A", score=9.0)},
+    }
+    tkb_data = {
+        "active_term": "HK261",
+        "student_class": "ZZ2501",
+        "active": ["ZZ1005"],
+        "active_courses": {},
+        "detected_prefix": "A",
+        "tkb_rows": [],
+    }
+    enriched = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_data,
+        tkb_data=tkb_data,
+        registered_d1={"ZZ3093": "A01"},
+        enrichment={},
+        protected_codes=("ZZ3099",),
+    )
+    wanted = enriched["wanted_codes"]
+    assert "ZZ2003" in wanted  # Prereq ZZ1005 is earned -> kept
+    assert "ZZ2017" not in wanted  # Unsatisfied prior ZZ2003 -> pruned
+    assert "ZZ2039" in wanted  # Corequisite -> NEVER pruned!
+    assert "ZZ3005" not in wanted  # 3xxx locked (<50 TCTL) -> pruned
+    assert "ZZ3093" in wanted  # In registered_d1 -> NEVER pruned!
+    assert "ZZ3099" in wanted  # In protected only_codes -> NEVER pruned!
+    assert "ZZ2099" not in wanted  # Capstone/ĐATN (<90 TCTL) -> pruned
+    assert enriched["pruned_count"] >= 3
+
+
+def test_aimd_controller_transient_429_503_retry_and_partial_degradation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify AIMD backoff/recovery, _post_with_retry on 429/503, and Stage-5 graceful partial degradation."""
+    # 1. AIMD controller halves limit on congestion and recovers +1 after consecutive successes
+    slept: list[float] = []
+    aimd = mybk_scanner._AimdConcurrencyController(
+        initial_limit=4,
+        min_limit=1,
+        max_limit=4,
+        recover_after=3,
+        base_cooldown=0.0,
+        sleep_fn=slept.append,
+    )
+    assert aimd.current_limit == 4
+    assert aimd.on_congestion(cooldown_seconds=0.0) == 2
+    assert aimd.congestion_count == 1
+    assert aimd.on_congestion(cooldown_seconds=0.0) == 1
+    for _ in range(3):
+        aimd.on_success()
+    assert aimd.current_limit == 2
+    for _ in range(3):
+        aimd.on_success()
+    assert aimd.current_limit == 3
+
+    # 2. _post_with_retry retries transient 429 & 503 with jittered backoff and succeeds
+    attempts = 0
+    retry_sleeps: list[float] = []
+    state_ok = {"cookies": [{"name": "JSESSIONID", "value": "sid"}], "origins": []}
+    client = _ReadOnlyHttpClient(state_ok)
+
+    class _TransientHandler(HTTPSHandler):
+        def https_open(self, req: Request) -> Any:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise HTTPError(req.full_url, 429, "Too Many Requests", HTTPMessage(), None)
+            if attempts == 2:
+                raise HTTPError(req.full_url, 503, "Service Unavailable", HTTPMessage(), None)
+            hdrs = HTTPMessage()
+            hdrs["Content-Type"] = "text/html; charset=utf-8"
+            r = addinfourl(
+                io.BytesIO(b"<table>ok_after_retry</table>"), hdrs, req.full_url, code=200
+            )
+            r.msg = "OK"
+            return r
+
+    client._opener = build_opener(HTTPCookieProcessor(client.jar), _TransientHandler())
+    aimd2 = mybk_scanner._AimdConcurrencyController(
+        initial_limit=4, min_limit=1, max_limit=4, base_cooldown=0.0, sleep_fn=retry_sleeps.append
+    )
+    _, post_retry = mybk_scanner._make_dkmh_http_caller(
+        client,
+        {"hk_id": "710", "dot_id": "901"},
+        aimd=aimd2,
+        max_transient_retries=2,
+        backoff_base=0.01,
+        sleep_fn=retry_sleeps.append,
+    )
+    html_ok = post_retry("searchMonHocDangKy.action", {"msmh": "CO20"})
+    assert "ok_after_retry" in html_ok
+    assert attempts == 3
+    assert len(retry_sleeps) == 2
+    assert aimd2.congestion_count == 2
+    assert aimd2.current_limit == 1
+
+    # 3. Stage 5 graceful partial degradation: 1 slow/503 course recorded in partial_failed_codes, scan succeeds!
+    mybk_scanner.clear_shared_dkmh_cache()
+    monkeypatch.setattr(mybk_scanner.time, "sleep", lambda _s: None)
+    sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>A01</td><td>10/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>Hệ điều hành</td><td>3</td></tr>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1002)'><td>2</td><td>CO2039</td><td>Lập trình nâng cao</td><td>3</td></tr>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1003)'><td>3</td><td>CO2013</td><td>Hệ CSDL</td><td>4</td></tr>"
+        "</table>"
+    )
+
+    def _resp(url: str, body: str) -> Any:
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = "text/html; charset=utf-8"
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=200)
+        r.msg = "OK"
+        return r
+
+    class _PartialFailHandler(HTTPSHandler):
+        def https_open(self, req: Request) -> Any:
+            parts = mybk_scanner.urlsplit(req.full_url)
+            body_str = (
+                req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
+            )
+            if parts.path == "/dkmh/dangKyMonHocForm.action":
+                return _resp(
+                    req.full_url,
+                    "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>HK262</td></tr></table>",
+                )
+            if parts.path == "/dkmh/getDanhSachDotDK.action":
+                return _resp(
+                    req.full_url,
+                    "<table><tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\"><td>HK262_D2</td></tr></table>",
+                )
+            if parts.path in {
+                "/dkmh/ketQuaDangKyView.action",
+                "/dkmh/getLichDangKy.action",
+                "/dkmh/getDanhSachMonHocDangKy.action",
+                "/dkmh/getKetQuaDangKy.action",
+            }:
+                return _resp(req.full_url, "<div>ok</div>")
+            if parts.path == "/dkmh/searchMonHocDangKy.action":
+                return _resp(req.full_url, search_html)
+            if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                if "monHocId=1002" in body_str:
+                    raise HTTPError(req.full_url, 503, "Slow course", HTTPMessage(), None)
+                return _resp(req.full_url, sec_html)
+            return _resp(req.full_url, "")
+
+    prog_p = ScanProgress()
+    c_partial = _ReadOnlyHttpClient(state_ok, prog=prog_p)
+    c_partial._opener = build_opener(
+        HTTPCookieProcessor(c_partial.jar),
+        _ReadOnlyRedirectHandler(prog=prog_p),
+        _PartialFailHandler(),
+    )
+    ws_part = _quick_refresh_dkmh_via_http(
+        quick_codes=("CO2017", "CO2039", "CO2013"),
+        existing_workspace=WorkspaceData(term="HK262", dot_dk_name="HK262_D2"),
+        storage_state=state_ok,
+        prog=prog_p,
+        client=c_partial,
+    )
+    assert prog_p.partial_failed_codes == ["CO2039"]
+    codes_refreshed = {s.code for s in ws_part.sections}
+    assert {"CO2017", "CO2013"} <= codes_refreshed
+    assert "CO2039" not in codes_refreshed
+    assert any("CO2039" in note for note in ws_part.scan_audit.notes)
+
+
+def test_webapp_queue_decoupled_before_solve_busy_slots_and_sse_events(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Verify FifoScanQueue releases before CP-SAT solve, custom_busy_slots applied, and SSE /api/scan/events streams."""
+    solve_entered = threading.Event()
+    solve_release = threading.Event()
+    queue_active_during_solve: list[int] = []
+
+    orig_solve = webapp.solve_interactive
+
+    def _slow_solve(ws: WorkspaceData, flt: InteractiveFilter, **kwargs: Any) -> dict[str, Any]:
+        if st.scan_queue is not None:
+            queue_active_during_solve.append(st.scan_queue.stats()["active_scans"])
+        solve_entered.set()
+        solve_release.wait(timeout=5.0)
+        return orig_solve(ws, flt, **kwargs)
+
+    def _fast_scan(**kwargs: Any) -> WorkspaceData:
+        cb = kwargs.get("progress_cb")
+        if cb is not None:
+            cb(
+                ScanProgress(
+                    stage="dkmh_sections",
+                    percent=80,
+                    message="Đang quét lớp...",
+                    partial_failed_codes=["CO9999"],
+                )
+            )
+        return _sample_hk262_workspace()
+
+    monkeypatch.setattr(webapp, "solve_interactive", _slow_solve)
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fast_scan)
+
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.scan_queue = webapp.FifoScanQueue(max_concurrent=1, max_queued=4)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    try:
+        # 1. Idle SSE returns headers + immediate event: status JSON and closes cleanly
+        with urlopen(f"{base}/api/scan/events", timeout=5) as resp_idle:
+            ct = resp_idle.headers.get("Content-Type", "")
+            xab = resp_idle.headers.get("X-Accel-Buffering", "")
+            cc = resp_idle.headers.get("Cache-Control", "")
+            body_idle = resp_idle.read().decode("utf-8")
+        assert "text/event-stream" in ct
+        assert xab == "no"
+        assert "no-cache" in cc
+        assert "event: status" in body_idle
+        data_line = next(ln for ln in body_idle.splitlines() if ln.startswith("data: "))
+        idle_ev = json.loads(data_line.removeprefix("data: "))
+        assert idle_ev["scan"]["status"] == "idle"
+        assert idle_ev["scan"]["partial_failed_codes"] == []
+
+        # 2. Start scan with custom_busy_slots -> queue releases BEFORE CP-SAT solve!
+        req_start = Request(
+            f"{base}/api/scan/start",
+            data=json.dumps(
+                {
+                    "mode": "credentials",
+                    "username": "sv_sse",
+                    "password": "pw_sse",
+                    "custom_busy_slots": [{"day": 2, "start_period": 2, "end_period": 4}],
+                }
+            ).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-CSRF-Token": st.csrf_token,
+            },
+            method="POST",
+        )
+        with urlopen(req_start, timeout=5) as resp_start:
+            assert resp_start.status == 202
+
+        assert solve_entered.wait(timeout=5.0)
+        # Queue slot MUST already be released (active_scans == 0) while CP-SAT solve is running!
+        assert queue_active_during_solve == [0]
+        assert st.scan_queue.stats()["active_scans"] == 0
+
+        # 3. Connect to SSE while solving, then release solve -> receives live solving + done events!
+        sse_events: list[dict[str, Any]] = []
+
+        def _consume_sse() -> None:
+            with urlopen(f"{base}/api/scan/events", timeout=8) as resp_ev:
+                assert "text/event-stream" in resp_ev.headers.get("Content-Type", "")
+                assert resp_ev.headers.get("X-Accel-Buffering") == "no"
+                for raw_ln in resp_ev:
+                    ln = raw_ln.decode("utf-8").strip()
+                    if ln.startswith("data: "):
+                        sse_events.append(json.loads(ln.removeprefix("data: ")))
+
+        sse_thread = threading.Thread(target=_consume_sse, daemon=True)
+        sse_thread.start()
+        time.sleep(0.08)
+        solve_release.set()
+        sse_thread.join(timeout=5.0)
+
+        assert not sse_thread.is_alive()
+        assert sse_events
+        assert sse_events[-1]["scan"]["status"] == "done"
+        assert sse_events[-1]["scan"]["partial_failed_codes"] == ["CO9999"]
+        assert sse_events[-1]["has_workspace"] is True
+
+        # 4. Verify custom_busy_slots from POST /api/scan/start was applied to initial InteractiveFilter!
+        with st.lock:
+            applied_busy = st.last_filter.custom_busy_slots
+        assert len(applied_busy) == 1
+        assert (applied_busy[0].day, applied_busy[0].start_period, applied_busy[0].end_period) == (
+            2,
+            2,
+            4,
+        )
+    finally:
+        solve_release.set()
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_webapp_per_session_ctdt_tkb_ram_cache_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Per-session CTĐT/TKB RAM cache reuses on warm rescan for same user and invalidates on logout or user switch."""
+    seen_cached_args: list[object] = []
+
+    def _stub_scan(**kwargs: Any) -> WorkspaceData:
+        seen_cached_args.append(kwargs.get("cached_ctdt_tkb"))
+        out_box = kwargs.get("ctdt_tkb_out")
+        if isinstance(out_box, dict) and kwargs.get("cached_ctdt_tkb") is None:
+            out_box["ctdt_data"] = {
+                "courses": {"CO2017": WorkspaceCourse(code="CO2017", name="OS", credits=3)},
+                "grades": {},
+            }
+            out_box["tkb_data"] = {
+                "tkb_rows": [],
+                "active": [],
+                "active_term": "HK261",
+                "active_courses": {},
+            }
+            out_box["diag_note"] = "fresh"
+        sess_out = kwargs.get("session_out")
+        if isinstance(sess_out, dict):
+            sess_out["cookies"] = [{"name": "JSESSIONID", "value": "sid_1"}]
+            sess_out["origins"] = []
+        return _sample_hk262_workspace()
+
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _stub_scan)
+
+    st = webapp.AppState(root_dir=tmp_path)
+
+    def _wait_done() -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with st.lock:
+                if st.scan_status in {"done", "error"}:
+                    assert st.scan_status == "done", st.scan_error
+                    return
+            time.sleep(0.02)
+        raise AssertionError("scan did not finish in time")
+
+    # 1. Cold credentials scan for alice -> cache miss, populates private per-session RAM cache
+    st.start_scan(mode="credentials", username="alice@hcmut.edu.vn", password="pw")
+    _wait_done()
+    assert seen_cached_args[-1] is None
+
+    # 2. Warm session rescan for same user -> cache HIT!
+    st.start_scan(mode="session")
+    _wait_done()
+    assert seen_cached_args[-1] is not None
+
+    # 3. Switch user to bob -> cache invalidated immediately!
+    st.start_scan(mode="credentials", username="bob", password="pw")
+    _wait_done()
+    assert seen_cached_args[-1] is None
+
+    # 4. Logout clears private RAM cache
+    st.logout_mybk()
+    st.start_scan(mode="credentials", username="bob", password="pw")
+    _wait_done()
+    assert seen_cached_args[-1] is None
