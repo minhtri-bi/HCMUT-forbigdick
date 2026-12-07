@@ -8523,6 +8523,11 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   background: rgba(136, 19, 55, 0.92);
 }
 
+.toast.is-warn {
+  background: rgba(146, 64, 14, 0.95);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+}
+
 .toast-close {
   background: transparent;
   border: none;
@@ -11962,6 +11967,16 @@ html[data-theme="dark"] .slot-custom.is-cb-busy {
   color: #cbd5e1;
 }
 
+.slot-custom.is-d1-clash {
+  border-color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--amber-border);
+}
+
+.slot-code.is-cb-d1-clash {
+  color: var(--amber-ink);
+  font-weight: 700;
+}
+
 .cb-kind-pill {
   display: inline-flex;
   align-items: center;
@@ -11990,6 +12005,11 @@ html[data-theme="dark"] .cb-kind-pill {
 }
 
 /* Side-by-Side Overlap Cluster Grids (Timetable & BKalendar) */
+.tt-cell-merged.is-overlap-cell,
+.bkal-cell-merged.is-overlap-cell {
+  height: 100%;
+}
+
 .tt-cell-overlap-grid,
 .bkal-cell-overlap-grid {
   display: grid;
@@ -11999,6 +12019,20 @@ html[data-theme="dark"] .cb-kind-pill {
   height: 100%;
   min-width: 0;
   align-items: stretch;
+}
+
+.tt-cell-overlap-grid {
+  min-height: calc(var(--tt-row-h, 46px) * var(--cluster-span, 1) - 7px);
+}
+
+.bkal-cell-overlap-grid {
+  min-height: calc(38px * var(--cluster-span, 1) - 6px);
+}
+
+@media (min-width: 1280px) and (min-height: 920px) {
+  .tt-cell-overlap-grid {
+    --tt-row-h: 50px;
+  }
 }
 
 .tt-cell-overlap-grid .slot-block,
@@ -12011,11 +12045,21 @@ html[data-theme="dark"] .cb-kind-pill {
 }
 
 .bkal-cell-overlap-grid .bkal-grid-card {
-  padding: 4px 5px;
+  padding: 3px 5px;
 }
 
 .tt-cell-overlap-grid .slot-block {
-  padding: 5px 6px;
+  padding: 4px 5px;
+  gap: 1px;
+}
+
+.tt-cell-overlap-grid .slot-block.slot-custom {
+  justify-content: space-between;
+}
+
+.tt-cell-overlap-grid .slot-title {
+  font-size: 11px;
+  line-height: 1.2;
 }
 
 /* Defense-in-depth: never let stacked cards inside a plain td overflow row boundaries */

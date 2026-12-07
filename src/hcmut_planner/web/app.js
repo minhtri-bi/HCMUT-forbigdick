@@ -595,7 +595,8 @@
       region.querySelectorAll(".toast:not(.is-error)").forEach((el) => el.remove());
     }
     const toast = document.createElement("div");
-    toast.className = `toast ${type === "error" ? "is-error" : ""}`;
+    const toneCls = type === "error" ? "is-error" : type === "warn" ? "is-warn" : "";
+    toast.className = `toast ${toneCls}`.trim();
     toast.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="toast-close" aria-label="Đóng">×</button>`;
     toast.querySelector(".toast-close")?.addEventListener("click", () => toast.remove());
     region.appendChild(toast);
@@ -2540,6 +2541,39 @@
     listEl.innerHTML = sections || `<div class="agenda-empty">Chưa có lịch học trong phương án này.</div>`;
   }
 
+  function assignOverlapLanes(items, clusterStart, maxEnd, getStart, getEnd) {
+    const normalized = items.map((item, idx) => {
+      const s = Math.max(clusterStart, Math.min(maxEnd, Number(getStart(item)) || clusterStart));
+      const e = Math.max(s, Math.min(maxEnd, Number(getEnd(item)) || s));
+      return { item, idx, s, e };
+    });
+    normalized.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s) || a.idx - b.idx);
+    const laneEnds = [];
+    const placed = [];
+    for (const entry of normalized) {
+      let lane = -1;
+      for (let i = 0; i < laneEnds.length; i += 1) {
+        if (laneEnds[i] < entry.s) {
+          lane = i;
+          break;
+        }
+      }
+      if (lane < 0) {
+        lane = laneEnds.length;
+        laneEnds.push(entry.e);
+      } else {
+        laneEnds[lane] = entry.e;
+      }
+      placed.push({
+        item: entry.item,
+        lane,
+        rowStart: entry.s - clusterStart + 1,
+        rowSpan: Math.max(1, entry.e - entry.s + 1),
+      });
+    }
+    return { laneCount: Math.max(1, laneEnds.length), placed };
+  }
+
   function renderMergedTimetable(plan) {
     const customBlocks = Array.isArray(state.customBlocks) ? state.customBlocks : [];
     const days = [2, 3, 4, 5, 6];
@@ -2610,48 +2644,79 @@
       return `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})${seatSuffix}`;
     };
 
-    const renderItemButton = (it) => {
+    const renderItemButton = (it, gridStyle = "") => {
+      const styleAttr = gridStyle ? ` style="${gridStyle}"` : "";
       if (it.isCustomBlock && it.customBlock) {
         const b = it.customBlock;
         const pLabel =
-          b.start_period === b.end_period ? `T${b.start_period}` : `T${b.start_period}–${b.end_period}`;
+          b.start_period === b.end_period
+            ? `Tiết ${b.start_period}`
+            : `Tiết ${b.start_period}–${b.end_period}`;
         const clockStr = formatClock(b.start_period, b.end_period);
         const isBusy = b.kind === "busy";
-        const kindLabel = isBusy ? "Giờ bận" : "Tự tạo";
-        const colorCls = `is-cb-${escapeHtml(b.color || "violet")}${isBusy ? " is-cb-busy" : ""}`;
-        const subLeft = b.code || (b.avoid_conflict ? "Tránh trùng" : pLabel);
+        const kindLabel = isBusy ? "Bận" : "Tự tạo";
+
+        const d1ClashCodes = [];
+        if (b.avoid_conflict) {
+          const seenD1 = new Set();
+          for (let q = Number(b.start_period); q <= Number(b.end_period); q += 1) {
+            for (const other of byDayPeriod.get(`${Number(b.day)}_${q}`) || []) {
+              if (
+                other &&
+                !other.isCustomBlock &&
+                (other.role === "d1_keep" || other.role === "d1_swap") &&
+                other.code &&
+                !seenD1.has(other.code)
+              ) {
+                seenD1.add(other.code);
+                d1ClashCodes.push(String(other.code));
+              }
+            }
+          }
+        }
+        const hasD1Clash = d1ClashCodes.length > 0;
+        const colorCls = `is-cb-${escapeHtml(b.color || "violet")}${isBusy ? " is-cb-busy" : ""}${hasD1Clash ? " is-d1-clash" : ""}`;
+        const subLeft = hasD1Clash
+          ? "⚠ Trùng Đ1"
+          : b.code || (b.avoid_conflict ? "Tránh trùng" : pLabel);
+        const subCls = hasD1Clash ? "slot-code mono is-cb-d1-clash" : "slot-code mono";
+        const clashTip = hasD1Clash
+          ? `Trùng môn Đ1 (${d1ClashCodes.join(", ")}) — bấm vào môn Đ1 để Hủy Đ1 nếu muốn trống giờ này`
+          : b.avoid_conflict
+            ? "Xếp lịch tự tránh"
+            : "";
         const tipStr = [
           b.title,
           b.code ? `(${b.code})` : "",
           `${pLabel}${clockStr ? ` · ${clockStr}` : ""}`,
           b.room || "",
-          b.avoid_conflict ? "Xếp lịch tự tránh" : "",
+          clashTip,
           b.note || "",
           "Nhấn để sửa hoặc xóa",
         ]
           .filter(Boolean)
           .join(" · ");
         return `
-          <button type="button" class="slot-block slot-custom ${colorCls}" data-custom-block-id="${escapeHtml(b.id)}" title="${escapeHtml(tipStr)}">
+          <button type="button" class="slot-block slot-custom ${colorCls}" data-custom-block-id="${escapeHtml(b.id)}"${styleAttr} title="${escapeHtml(tipStr)}">
             <div class="slot-top">
               <span class="cb-kind-pill">${escapeHtml(kindLabel)}</span>
               <span class="slot-room mono">${escapeHtml(b.room || pLabel)}</span>
             </div>
             <div class="slot-title">${escapeHtml(b.title)}</div>
             <div class="slot-sub">
-              <span class="slot-code mono">${escapeHtml(subLeft)}</span>
+              <span class="${subCls}">${escapeHtml(subLeft)}</span>
               <span class="slot-meta-right num">${b.include_in_calendar ? `<span class="week-tag" title="Xuất trên BKalendar &amp; .ics">Cal</span>` : ""}</span>
             </div>
           </button>`;
       }
-      const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
+      const pLabel = it.start === it.end ? `Tiết ${it.start}` : `Tiết ${it.start}–${it.end}`;
       const catText = it.catalog || pLabel;
       const catFull = it.catalog_full || catText;
       const payloadAttr = escapeHtml(JSON.stringify(it));
       const clockStr = formatClock(Number(it.start), Number(it.end));
       const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
       return `
-        <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
+        <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${styleAttr} title="${escapeHtml(tipStr)}">
           <div class="slot-top">
             <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
             <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
@@ -2718,10 +2783,28 @@
           const tdCls = [clusterSpan > 1 ? "tt-cell-merged" : "", uniqueItems.length > 1 ? "is-overlap-cell" : ""]
             .filter(Boolean)
             .join(" ");
-          const cellHtml =
-            uniqueItems.length > 1
-              ? `<div class="tt-cell-overlap-grid">${uniqueItems.map(renderItemButton).join("")}</div>`
-              : uniqueItems.map(renderItemButton).join("");
+          let cellHtml;
+          if (uniqueItems.length > 1) {
+            const { laneCount, placed } = assignOverlapLanes(
+              uniqueItems,
+              p,
+              clusterEnd,
+              (item) => item.start,
+              (item) => item.end
+            );
+            const gridStyle = `--cluster-span: ${clusterSpan}; grid-template-columns: repeat(${laneCount}, minmax(0, 1fr)); grid-template-rows: repeat(${clusterSpan}, minmax(0, 1fr));`;
+            const inner = placed
+              .map(({ item, lane, rowStart, rowSpan }) =>
+                renderItemButton(
+                  item,
+                  `grid-column: ${lane + 1}; grid-row: ${rowStart} / span ${rowSpan};`
+                )
+              )
+              .join("");
+            cellHtml = `<div class="tt-cell-overlap-grid" style="${gridStyle}">${inner}</div>`;
+          } else {
+            cellHtml = uniqueItems.map((item) => renderItemButton(item)).join("");
+          }
           rowsHtml += `<td rowspan="${clusterSpan}" data-day="${d}" data-period="${p}"${tdCls ? ` class="${tdCls}"` : ""}>${cellHtml}</td>`;
         }
       }
@@ -9397,20 +9480,21 @@
     const endP = Math.min(16, Math.max(12, maxEnd));
     const covered = new Set();
 
-    const renderGridCard = (ev) => {
+    const renderGridCard = (ev, gridStyle = "") => {
+      const styleAttr = gridStyle ? ` style="${gridStyle}"` : "";
       const colorNum = Math.max(1, Math.min(11, Number(ev.colorId) || 9));
       const titleText = ev.name || ev.summary || ev.code || "Môn học";
       const codeGroup = [ev.code, ev.group].filter(Boolean).join(" · ");
       const roomLoc = ev.room || ev.campus || ev.location || "";
       const pLabel =
         Number(ev.start_period) === Number(ev.end_period)
-          ? `T${ev.start_period}`
-          : `T${ev.start_period}–${ev.end_period}`;
+          ? `Tiết ${ev.start_period}`
+          : `Tiết ${ev.start_period}–${ev.end_period}`;
       const timeTip = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
       const weeksTip = ev.weeks_count ? `${ev.weeks_count} tuần` : "";
       if (ev.is_custom_block) {
         const customId = String(ev.custom_block_id || "");
-        const kindTag = ev.custom_kind === "busy" ? "Giờ bận" : "Tự tạo";
+        const kindTag = ev.custom_kind === "busy" ? "Bận" : "Tự tạo";
         const tip = [
           `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
           `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
@@ -9420,7 +9504,7 @@
           .filter(Boolean)
           .join(" · ");
         return `
-          <button type="button" class="bkal-grid-card is-gcal-${colorNum} is-custom-block" data-custom-block-id="${escapeHtml(customId)}" title="${escapeHtml(tip)}">
+          <button type="button" class="bkal-grid-card is-gcal-${colorNum} is-custom-block" data-custom-block-id="${escapeHtml(customId)}"${styleAttr} title="${escapeHtml(tip)}">
             <span class="bkal-grid-head">
               <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
               <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
@@ -9438,7 +9522,7 @@
         .filter(Boolean)
         .join(" · ");
       return `
-        <a class="bkal-grid-card is-gcal-${colorNum}" href="${escapeHtml(ev.google_url || "#")}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tip)}">
+        <a class="bkal-grid-card is-gcal-${colorNum}" href="${escapeHtml(ev.google_url || "#")}" target="_blank" rel="noopener noreferrer"${styleAttr} title="${escapeHtml(tip)}">
           <span class="bkal-grid-head">
             <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
             <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
@@ -9496,10 +9580,28 @@
           const tdCls = [clusterSpan > 1 ? "bkal-cell-merged" : "", uniqueEvents.length > 1 ? "is-overlap-cell" : ""]
             .filter(Boolean)
             .join(" ");
-          const cellHtml =
-            uniqueEvents.length > 1
-              ? `<div class="bkal-cell-overlap-grid">${uniqueEvents.map(renderGridCard).join("")}</div>`
-              : uniqueEvents.map(renderGridCard).join("");
+          let cellHtml;
+          if (uniqueEvents.length > 1) {
+            const { laneCount, placed } = assignOverlapLanes(
+              uniqueEvents,
+              p,
+              clusterEnd,
+              (ev) => ev.start_period,
+              (ev) => ev.end_period
+            );
+            const gridStyle = `--cluster-span: ${clusterSpan}; grid-template-columns: repeat(${laneCount}, minmax(0, 1fr)); grid-template-rows: repeat(${clusterSpan}, minmax(0, 1fr));`;
+            const inner = placed
+              .map(({ item, lane, rowStart, rowSpan }) =>
+                renderGridCard(
+                  item,
+                  `grid-column: ${lane + 1}; grid-row: ${rowStart} / span ${rowSpan};`
+                )
+              )
+              .join("");
+            cellHtml = `<div class="bkal-cell-overlap-grid" style="${gridStyle}">${inner}</div>`;
+          } else {
+            cellHtml = uniqueEvents.map((ev) => renderGridCard(ev)).join("");
+          }
           rowsHtml += `<td rowspan="${clusterSpan}" data-day="${d}" data-period="${p}"${tdCls ? ` class="${tdCls}"` : ""}>${cellHtml}</td>`;
         }
       }
@@ -10512,7 +10614,25 @@
     openModal(modal, triggerEl, existing || tab === "custom" ? $("cbTitle") : $("cbDkmhSearch"));
   }
 
-  async function syncAfterCustomBlocksChange() {
+  function findOverlappingD1CodesForBlock(block, plan) {
+    if (!block || !plan?.day_schedule) return [];
+    const items = plan.day_schedule[String(block.day)] || [];
+    const seen = new Set();
+    const out = [];
+    for (const it of items) {
+      if (!it || (it.role !== "d1_keep" && it.role !== "d1_swap")) continue;
+      if (Number(it.start) <= Number(block.end_period) && Number(block.start_period) <= Number(it.end)) {
+        const code = String(it.code || "").trim();
+        if (code && !seen.has(code)) {
+          seen.add(code);
+          out.push(code);
+        }
+      }
+    }
+    return out;
+  }
+
+  async function syncAfterCustomBlocksChange({ warnBlock = null } = {}) {
     resetVariantState();
     const plan = getSelectedPlan();
     if (plan) {
@@ -10524,6 +10644,15 @@
     }
     if (state.stageView === "bkalendar") {
       await refreshCalendarPreview();
+    }
+    if (warnBlock && warnBlock.avoid_conflict) {
+      const clashCodes = findOverlappingD1CodesForBlock(warnBlock, getSelectedPlan());
+      if (clashCodes.length > 0) {
+        showToast(
+          `Khối "${warnBlock.title}" trùng môn Đ1 ${clashCodes.join(", ")} (mọi nhóm mở đều học giờ này — bấm vào môn Đ1 để Hủy Đ1 nếu muốn bỏ).`,
+          "warn"
+        );
+      }
     }
   }
 
@@ -10803,8 +10932,8 @@
     state.customBlocks.push(busyBlock);
     saveCustomBlocks();
     sfx()?.playPop("in");
-    syncAfterCustomBlocksChange();
     showToast(`Đã đánh dấu giờ bận (${formatSlotRangeLabel(busyBlock.day, busyBlock.start_period, busyBlock.end_period)}) — đang giải lại lịch.`);
+    syncAfterCustomBlocksChange({ warnBlock: busyBlock });
   });
 
   // Discoverable toolbar "+ Thêm khối" buttons
@@ -10915,12 +11044,12 @@
     closeModal($("customBlockModal"), true);
     sfx()?.playSuccess();
 
-    syncAfterCustomBlocksChange();
     showToast(
       prevBlock
         ? `Đã cập nhật khối "${block.title}" — đang cập nhật phương án mới!`
         : `Đã thêm khối "${block.title}" (${formatSlotRangeLabel(block.day, block.start_period, block.end_period)}) — đang giải lại lịch!`
     );
+    syncAfterCustomBlocksChange({ warnBlock: block });
   });
 
   // Load persisted custom blocks before initial state hydration
