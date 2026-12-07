@@ -2,7 +2,30 @@
 
 (() => {
   const THEME_STORAGE_KEY = "bkplan_theme";
+  const CUSTOM_THEME_STORAGE_KEY = "bkplan_custom_theme_v1";
   const DEFAULT_THEME_ID = "pure-black";
+  const CUSTOM_THEME_ID = "custom";
+  const HEX6_RE = /^#[0-9a-f]{6}$/i;
+  const DEFAULT_CUSTOM_THEME = Object.freeze({
+    canvas: "#000000",
+    surface: "#121214",
+    autoSurface: true,
+    accent: "#f4f4f5",
+  });
+  const CUSTOM_CSS_VARS = [
+    "--canvas", "--bg-mesh",
+    "--ink", "--ink-secondary", "--ink-muted",
+    "--accent", "--accent-hover", "--on-accent",
+    "--accent-soft", "--accent-border", "--accent-ring",
+    "--accent-ink", "--accent-glow", "--accent-shadow",
+    "--brand-bg", "--brand-fg", "--brand-border", "--brand-arrow",
+    "--title-accent-ink", "--beam-1", "--beam-2", "--beam-3",
+    "--glass-recessed", "--glass-pane", "--glass-card", "--glass-elevated",
+    "--glass-hover", "--surface-calm", "--surface-float", "--surface-disabled",
+    "--control-bg", "--control-bg-hover", "--card-bg", "--card-bg-hover",
+    "--subcard-bg", "--table-bg", "--table-head-bg", "--seg-active-bg",
+    "--select-option-bg", "--toast-bg", "--switch-thumb-checked", "--gpa-dot-ring",
+  ];
   const THEMES = [
     {
       id: "pure-black",
@@ -55,15 +78,294 @@
   ];
   const THEME_MAP = Object.fromEntries(THEMES.map((t) => [t.id, t]));
 
+  const RGB_WHITE = { r: 255, g: 255, b: 255 };
+  const RGB_NEAR_BLACK = { r: 9, g: 9, b: 11 };
+  const RGB_DARK_TINT = { r: 10, g: 10, b: 12 };
+  const RGB_LIGHT_SUB = { r: 18, g: 18, b: 22 };
+  const RGB_EMERALD = { r: 62, g: 207, b: 142 };
+
+  function sanitizeHexStrict(val) {
+    if (typeof val !== "string") return null;
+    const trimmed = val.trim();
+    return HEX6_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+  }
+
+  function normalizeHexInput(raw) {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    const prefixed = trimmed.startsWith("#") ? trimmed : /^[0-9a-f]{6}$/i.test(trimmed) ? `#${trimmed}` : trimmed;
+    return sanitizeHexStrict(prefixed);
+  }
+
+  function hexToRgb(hex) {
+    const clean = sanitizeHexStrict(hex) || "#000000";
+    return {
+      r: parseInt(clean.slice(1, 3), 16),
+      g: parseInt(clean.slice(3, 5), 16),
+      b: parseInt(clean.slice(5, 7), 16),
+    };
+  }
+
+  function rgbToHex(rgb) {
+    const clamp = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+    return `#${clamp(rgb.r)}${clamp(rgb.g)}${clamp(rgb.b)}`;
+  }
+
+  function mixRgb(a, b, t) {
+    return {
+      r: Math.round(a.r + (b.r - a.r) * t),
+      g: Math.round(a.g + (b.g - a.g) * t),
+      b: Math.round(a.b + (b.b - a.b) * t),
+    };
+  }
+
+  function rgbaStr(rgb, alpha) {
+    return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+  }
+
+  function relativeLuminance(rgb) {
+    const lin = (c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+  }
+
+  function contrastRatio(rgbA, rgbB) {
+    const la = relativeLuminance(rgbA);
+    const lb = relativeLuminance(rgbB);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+
+  function deriveAutoSurface(canvasHex, scheme) {
+    const cRgb = hexToRgb(canvasHex);
+    if (scheme === "dark") {
+      return canvasHex === "#000000" ? "#121214" : rgbToHex(mixRgb(cRgb, RGB_WHITE, 0.075));
+    }
+    const cLum = relativeLuminance(cRgb);
+    if (cLum > 0.95) {
+      return rgbToHex(mixRgb(cRgb, RGB_LIGHT_SUB, 0.035));
+    }
+    return rgbToHex(mixRgb(cRgb, RGB_WHITE, 0.72));
+  }
+
+  function pickOnAccent(accentRgb) {
+    const cDark = contrastRatio(accentRgb, RGB_NEAR_BLACK);
+    const cLight = contrastRatio(accentRgb, RGB_WHITE);
+    if (cDark >= cLight) {
+      return cDark >= 4.5 ? "#09090b" : "#000000";
+    }
+    return cLight >= 4.5 ? "#ffffff" : "#000000";
+  }
+
+  function deriveAccessibleAccentInk(accentRgb, canvasRgb, surfaceRgb, scheme) {
+    const inkRef = scheme === "dark" ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
+    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
+    if (minC(accentRgb) >= 4.5) return rgbToHex(accentRgb);
+    let best = accentRgb;
+    for (let step = 1; step <= 10; step += 1) {
+      best = mixRgb(accentRgb, inkRef, step / 10);
+      if (minC(best) >= 4.5) break;
+    }
+    return rgbToHex(best);
+  }
+
+  function sanitizeCustomConfig(raw, fallback = DEFAULT_CUSTOM_THEME) {
+    const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const canvas = sanitizeHexStrict(obj.canvas) || fallback.canvas;
+    const accent = sanitizeHexStrict(obj.accent) || fallback.accent;
+    const scheme = relativeLuminance(hexToRgb(canvas)) >= 0.20 ? "light" : "dark";
+    const autoSurface = typeof obj.autoSurface === "boolean" ? obj.autoSurface : fallback.autoSurface;
+    const manualSurface = sanitizeHexStrict(obj.surface);
+    const surface = autoSurface || !manualSurface ? deriveAutoSurface(canvas, scheme) : manualSurface;
+    return { canvas, surface, autoSurface, accent };
+  }
+
+  function parseStoredCustomThemeStrict() {
+    try {
+      const rawStr = localStorage.getItem(CUSTOM_THEME_STORAGE_KEY);
+      if (!rawStr) return null;
+      const parsed = JSON.parse(rawStr);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const canvas = sanitizeHexStrict(parsed.canvas);
+      const accent = sanitizeHexStrict(parsed.accent);
+      if (!canvas || !accent) return null;
+      const scheme = relativeLuminance(hexToRgb(canvas)) >= 0.20 ? "light" : "dark";
+      const autoSurface = parsed.autoSurface !== false;
+      const manualSurface = sanitizeHexStrict(parsed.surface);
+      const surface = autoSurface || !manualSurface ? deriveAutoSurface(canvas, scheme) : manualSurface;
+      return { canvas, surface, autoSurface, accent };
+    } catch {
+      return null;
+    }
+  }
+
+  function loadCustomThemeConfig() {
+    return parseStoredCustomThemeStrict() || { ...DEFAULT_CUSTOM_THEME };
+  }
+
+  function saveCustomThemeConfig(cfg) {
+    try {
+      localStorage.setItem(CUSTOM_THEME_STORAGE_KEY, JSON.stringify(cfg));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function prefersReducedTransparency() {
+    return Boolean(window.matchMedia?.("(prefers-reduced-transparency: reduce)")?.matches);
+  }
+
+  function deriveCustomTheme(rawConfig, reduceAlpha = prefersReducedTransparency()) {
+    const cfg = sanitizeCustomConfig(rawConfig);
+    const cRgb = hexToRgb(cfg.canvas);
+    const sRgb = hexToRgb(cfg.surface);
+    const aRgb = hexToRgb(cfg.accent);
+    const cLum = relativeLuminance(cRgb);
+    const aLum = relativeLuminance(aRgb);
+    const isDark = cLum < 0.20;
+    const scheme = isDark ? "dark" : "light";
+
+    const ink = isDark
+      ? cLum > 0.08 ? "#ffffff" : "#f5f5f7"
+      : cLum < 0.45 ? "#09090b" : "#141416";
+    const inkSecondary = isDark
+      ? cLum > 0.05 ? "#d4d4dc" : "#b8b8c0"
+      : cLum < 0.55 ? "#2e2e34" : "#4b4b52";
+    const inkMuted = isDark
+      ? cLum > 0.05 ? "#b4b4be" : "#8e8e96"
+      : cLum < 0.55 ? "#42424a" : "#61616a";
+
+    const onAccent = pickOnAccent(aRgb);
+    const accentInk = deriveAccessibleAccentInk(aRgb, cRgb, sRgb, scheme);
+    const accentHover = isDark
+      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(aRgb, RGB_WHITE, 0.14))
+      : aLum < 0.04 ? rgbToHex(mixRgb(aRgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(aRgb, RGB_NEAR_BLACK, 0.14));
+
+    const bgMesh = cfg.canvas === "#000000"
+      ? "none"
+      : isDark
+        ? `radial-gradient(ellipse 62% 52% at 14% 10%, ${rgbaStr(aRgb, 0.09)}, transparent 62%), radial-gradient(ellipse 54% 48% at 86% 88%, ${rgbaStr(sRgb, 0.18)}, transparent 60%)`
+        : `radial-gradient(ellipse 64% 56% at 12% 10%, ${rgbaStr(aRgb, 0.07)}, transparent 62%), radial-gradient(ellipse 58% 52% at 88% 88%, ${rgbaStr(sRgb, 0.20)}, transparent 60%)`;
+
+    const recessedRgb = mixRgb(cRgb, sRgb, isDark ? 0.45 : 0.35);
+    const paneRgb = mixRgb(cRgb, sRgb, 0.65);
+    const cardRgb = sRgb;
+    const elevatedRgb = mixRgb(sRgb, RGB_WHITE, isDark ? 0.055 : 0.55);
+    const hoverRgb = mixRgb(sRgb, RGB_WHITE, isDark ? 0.08 : 0.65);
+    const calmRgb = mixRgb(cRgb, sRgb, isDark ? 0.72 : 0.75);
+    const floatRgb = mixRgb(sRgb, RGB_WHITE, isDark ? 0.03 : 0.50);
+    const disabledRgb = isDark ? paneRgb : sRgb;
+
+    const aRec = reduceAlpha ? 1 : isDark ? 0.90 : 0.82;
+    const aPane = reduceAlpha ? 1 : isDark ? 0.92 : 0.88;
+    const aCard = reduceAlpha ? 1 : isDark ? 0.95 : 0.94;
+    const aElev = reduceAlpha ? 1 : 0.98;
+    const aHover = reduceAlpha ? 1 : isDark ? 0.95 : 0.98;
+    const aCalm = reduceAlpha ? 1 : 0.94;
+    const aFloat = reduceAlpha ? 1 : isDark ? 0.97 : 0.98;
+    const aDis = reduceAlpha ? 1 : isDark ? 0.54 : 0.62;
+
+    const brandBg = isDark ? rgbToHex(mixRgb(sRgb, aRgb, 0.14)) : cfg.accent;
+    const brandBgRgb = hexToRgb(brandBg);
+    const brandFg = isDark ? ink : onAccent;
+    const brandArrow = isDark
+      ? aLum > 0.78
+        ? "#3ecf8e"
+        : contrastRatio(aRgb, brandBgRgb) >= 3.0 ? cfg.accent : accentInk
+      : contrastRatio(RGB_EMERALD, brandBgRgb) >= 3.0 ? "#3ecf8e" : onAccent;
+
+    const tokens = {
+      "--canvas": cfg.canvas,
+      "--bg-mesh": bgMesh,
+      "--ink": ink,
+      "--ink-secondary": inkSecondary,
+      "--ink-muted": inkMuted,
+      "--accent": cfg.accent,
+      "--accent-hover": accentHover,
+      "--on-accent": onAccent,
+      "--accent-soft": rgbaStr(aRgb, isDark ? 0.14 : 0.11),
+      "--accent-border": rgbaStr(aRgb, isDark ? 0.34 : 0.30),
+      "--accent-ring": rgbaStr(aRgb, isDark ? 0.36 : 0.28),
+      "--accent-ink": accentInk,
+      "--accent-glow": rgbaStr(aRgb, isDark ? 0.14 : 0.12),
+      "--accent-shadow": isDark && aLum > 0.70 ? "rgba(0, 0, 0, 0.55)" : rgbaStr(aRgb, isDark ? 0.24 : 0.22),
+      "--brand-bg": brandBg,
+      "--brand-fg": brandFg,
+      "--brand-border": rgbaStr(aRgb, isDark ? 0.30 : 0.32),
+      "--brand-arrow": brandArrow,
+      "--title-accent-ink": accentInk,
+      "--beam-1": rgbaStr(aRgb, isDark ? 0.52 : 0.48),
+      "--beam-2": rgbaStr(hexToRgb(accentInk), isDark ? 0.22 : 0.20),
+      "--beam-3": rgbaStr(aRgb, isDark ? 0.34 : 0.30),
+      "--glass-recessed": rgbaStr(recessedRgb, aRec),
+      "--glass-pane": rgbaStr(paneRgb, aPane),
+      "--glass-card": rgbaStr(cardRgb, aCard),
+      "--glass-elevated": rgbaStr(elevatedRgb, aElev),
+      "--glass-hover": rgbaStr(hoverRgb, aHover),
+      "--surface-calm": rgbaStr(calmRgb, aCalm),
+      "--surface-float": rgbaStr(floatRgb, aFloat),
+      "--surface-disabled": rgbaStr(disabledRgb, aDis),
+      "--control-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.85)) : rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.45)),
+      "--control-bg-hover": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.06)) : "#ffffff",
+      "--card-bg": cfg.surface,
+      "--card-bg-hover": rgbToHex(hoverRgb),
+      "--subcard-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.55)) : rgbToHex(mixRgb(cRgb, RGB_DARK_TINT, 0.03)),
+      "--table-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.40)) : rgbToHex(mixRgb(cRgb, sRgb, 0.60)),
+      "--table-head-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.88)) : rgbToHex(mixRgb(cRgb, RGB_DARK_TINT, 0.045)),
+      "--seg-active-bg": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.11)) : "#ffffff",
+      "--select-option-bg": cfg.surface,
+      "--toast-bg": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.06)) : "#18181b",
+      "--switch-thumb-checked": onAccent,
+      "--gpa-dot-ring": rgbToHex(paneRgb),
+    };
+
+    return {
+      config: cfg,
+      scheme,
+      tokens,
+      contrastInk: contrastRatio(hexToRgb(ink), cRgb),
+      contrastAccent: contrastRatio(aRgb, hexToRgb(onAccent)),
+    };
+  }
+
+  function clearCustomThemeStyles(root = document.documentElement) {
+    if (!root || !root.style) return;
+    for (let i = 0; i < CUSTOM_CSS_VARS.length; i += 1) {
+      root.style.removeProperty(CUSTOM_CSS_VARS[i]);
+    }
+  }
+
+  function applyCustomThemeStyles(tokens, root = document.documentElement) {
+    if (!root || !root.style) return;
+    for (let i = 0; i < CUSTOM_CSS_VARS.length; i += 1) {
+      const prop = CUSTOM_CSS_VARS[i];
+      if (Object.prototype.hasOwnProperty.call(tokens, prop)) {
+        root.style.setProperty(prop, tokens[prop]);
+      }
+    }
+  }
+
+  let customThemeConfig = loadCustomThemeConfig();
+  let lastPresetThemeId = DEFAULT_THEME_ID;
+
   function normalizeThemeId(raw) {
     if (raw === "dark") return "pure-black";
     if (raw === "light") return "warm-paper";
+    if (raw === CUSTOM_THEME_ID) return CUSTOM_THEME_ID;
     return raw && Object.prototype.hasOwnProperty.call(THEME_MAP, raw) ? raw : DEFAULT_THEME_ID;
   }
 
   function getStoredTheme() {
     try {
-      return normalizeThemeId(localStorage.getItem(THEME_STORAGE_KEY));
+      const id = normalizeThemeId(localStorage.getItem(THEME_STORAGE_KEY));
+      if (id === CUSTOM_THEME_ID) {
+        const storedCustom = parseStoredCustomThemeStrict();
+        if (!storedCustom) return DEFAULT_THEME_ID;
+        customThemeConfig = storedCustom;
+        return CUSTOM_THEME_ID;
+      }
+      return id;
     } catch {
       return DEFAULT_THEME_ID;
     }
@@ -73,29 +375,202 @@
     return normalizeThemeId(document.documentElement.dataset.theme);
   }
 
+  function formatContrastGrade(ratio) {
+    if (ratio >= 7.0) return { text: "AAA", cls: "is-aaa" };
+    if (ratio >= 4.5) return { text: "AA", cls: "is-aa" };
+    if (ratio >= 3.0) return { text: "Lớn", cls: "is-warn" };
+    return { text: "Thấp", cls: "is-low" };
+  }
+
+  function syncCustomStudioUi() {
+    const derived = deriveCustomTheme(customThemeConfig);
+    const cfg = derived.config;
+    const isCustomActive = getActiveThemeId() === CUSTOM_THEME_ID;
+
+    const tabDot = document.getElementById("themeCustomTabDot");
+    if (tabDot) tabDot.style.background = cfg.accent;
+
+    const statusBar = document.getElementById("customStudioStatus");
+    if (statusBar) statusBar.classList.toggle("is-live", isCustomActive);
+    const statusText = document.getElementById("customStatusText");
+    if (statusText) statusText.textContent = isCustomActive ? "Đang áp dụng" : "Chưa áp dụng";
+    const schemeBadge = document.getElementById("customSchemeBadge");
+    if (schemeBadge) schemeBadge.textContent = derived.scheme === "light" ? "Sáng" : "Tối";
+    const applyBtn = document.getElementById("btnCustomApply");
+    if (applyBtn) applyBtn.hidden = isCustomActive;
+
+    const syncChannel = (pickerId, previewId, hexId, hexVal) => {
+      const picker = document.getElementById(pickerId);
+      if (picker && picker.value.toLowerCase() !== hexVal) picker.value = hexVal;
+      const preview = document.getElementById(previewId);
+      if (preview) preview.style.background = hexVal;
+      const hexInput = document.getElementById(hexId);
+      if (hexInput && document.activeElement !== hexInput) {
+        hexInput.value = hexVal.toUpperCase();
+        hexInput.classList.remove("is-invalid");
+        hexInput.setAttribute("aria-invalid", "false");
+      }
+    };
+
+    syncChannel("customCanvasPicker", "customCanvasPreview", "customCanvasHex", cfg.canvas);
+    syncChannel("customSurfacePicker", "customSurfacePreview", "customSurfaceHex", cfg.surface);
+    syncChannel("customAccentPicker", "customAccentPreview", "customAccentHex", cfg.accent);
+
+    const autoSwitch = document.getElementById("customAutoSurface");
+    if (autoSwitch) autoSwitch.checked = Boolean(cfg.autoSurface);
+    const surfaceControls = document.getElementById("customSurfaceControls");
+    if (surfaceControls) surfaceControls.classList.toggle("is-auto", Boolean(cfg.autoSurface));
+
+    document.querySelectorAll("#customBasePresets [data-custom-base]").forEach((chip) => {
+      const match = (chip.dataset.customBase || "").toLowerCase() === cfg.canvas;
+      chip.classList.toggle("is-selected", match);
+      chip.setAttribute("aria-pressed", String(match));
+    });
+
+    document.querySelectorAll("#customAccentDots [data-custom-accent]").forEach((dot) => {
+      const match = (dot.dataset.customAccent || "").toLowerCase() === cfg.accent;
+      dot.classList.toggle("is-selected", match);
+      dot.setAttribute("aria-pressed", String(match));
+    });
+
+    const inkGrade = formatContrastGrade(derived.contrastInk);
+    const inkValEl = document.getElementById("customContrastInkVal");
+    if (inkValEl) inkValEl.textContent = `${derived.contrastInk.toFixed(1)}:1`;
+    const inkGradeEl = document.getElementById("customContrastInkGrade");
+    if (inkGradeEl) {
+      inkGradeEl.textContent = inkGrade.text;
+      inkGradeEl.className = `custom-contrast-grade ${inkGrade.cls}`;
+    }
+
+    const accGrade = formatContrastGrade(derived.contrastAccent);
+    const accValEl = document.getElementById("customContrastAccentVal");
+    if (accValEl) accValEl.textContent = `${derived.contrastAccent.toFixed(1)}:1`;
+    const accGradeEl = document.getElementById("customContrastAccentGrade");
+    if (accGradeEl) {
+      accGradeEl.textContent = accGrade.text;
+      accGradeEl.className = `custom-contrast-grade ${accGrade.cls}`;
+    }
+    const sampleEl = document.getElementById("customAccentBtnSample");
+    if (sampleEl) {
+      sampleEl.style.background = cfg.accent;
+      sampleEl.style.color = derived.tokens["--on-accent"];
+    }
+
+    const seedBtn = document.getElementById("btnCustomSeedFromPreset");
+    if (seedBtn) {
+      const seedMeta = THEME_MAP[lastPresetThemeId] || THEME_MAP[DEFAULT_THEME_ID];
+      seedBtn.textContent = `Lấy từ ${seedMeta.label}`;
+      seedBtn.title = `Khởi tạo màu từ bộ ${seedMeta.label}`;
+    }
+  }
+
+  function setThemePopoverTab(tab, focusTab = false) {
+    const isCustomTab = tab === "custom";
+    const tabPresets = document.getElementById("tabThemePresets");
+    const tabCustom = document.getElementById("tabThemeCustom");
+    const panelPresets = document.getElementById("themePresetsPanel");
+    const panelCustom = document.getElementById("themeCustomPanel");
+    if (tabPresets) {
+      tabPresets.classList.toggle("is-active", !isCustomTab);
+      tabPresets.setAttribute("aria-selected", String(!isCustomTab));
+      tabPresets.setAttribute("tabindex", !isCustomTab ? "0" : "-1");
+    }
+    if (tabCustom) {
+      tabCustom.classList.toggle("is-active", isCustomTab);
+      tabCustom.setAttribute("aria-selected", String(isCustomTab));
+      tabCustom.setAttribute("tabindex", isCustomTab ? "0" : "-1");
+    }
+    if (panelPresets) panelPresets.hidden = isCustomTab;
+    if (panelCustom) panelCustom.hidden = !isCustomTab;
+    if (isCustomTab) syncCustomStudioUi();
+    if (focusTab) {
+      (isCustomTab ? tabCustom : tabPresets)?.focus();
+    }
+  }
+
   function applyTheme(themeId, persist = false) {
     const id = normalizeThemeId(themeId);
-    const meta = THEME_MAP[id];
     const root = document.documentElement;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    const toggleBtn = document.getElementById("btnThemeToggle");
+    const triggerLabel = document.getElementById("themeTriggerLabel");
+    const triggerSwatches = document.getElementById("themeTriggerSwatches");
+
+    if (id === CUSTOM_THEME_ID) {
+      const derived = deriveCustomTheme(customThemeConfig);
+      customThemeConfig = derived.config;
+      root.dataset.theme = CUSTOM_THEME_ID;
+      root.dataset.scheme = derived.scheme;
+      root.style.colorScheme = derived.scheme;
+      applyCustomThemeStyles(derived.tokens, root);
+
+      if (themeMeta) {
+        themeMeta.setAttribute("content", derived.config.canvas);
+      }
+      if (toggleBtn) {
+        toggleBtn.classList.add("is-custom");
+        toggleBtn.title = `Giao diện: Tự phối màu (${derived.config.canvas.toUpperCase()} · ${derived.config.accent.toUpperCase()})`;
+        toggleBtn.setAttribute("aria-label", "Chọn giao diện màu — hiện tại: Tự phối màu");
+      }
+      if (triggerLabel) {
+        triggerLabel.textContent = "Tự phối";
+      }
+      if (triggerSwatches) {
+        const dotCanvas = triggerSwatches.querySelector(".theme-dot-canvas");
+        const dotAccent = triggerSwatches.querySelector(".theme-dot-accent");
+        if (dotCanvas) dotCanvas.style.background = derived.config.canvas;
+        if (dotAccent) dotAccent.style.background = derived.config.accent;
+      }
+
+      document.querySelectorAll("#themeRadioGroup [data-theme-choice]").forEach((opt) => {
+        opt.classList.remove("is-active");
+        opt.setAttribute("aria-checked", "false");
+        opt.setAttribute("tabindex", opt.dataset.themeChoice === lastPresetThemeId ? "0" : "-1");
+      });
+
+      if (persist) {
+        saveCustomThemeConfig(derived.config);
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, CUSTOM_THEME_ID);
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+
+      syncCustomStudioUi();
+
+      window.dispatchEvent(
+        new CustomEvent("bkplan:themechange", {
+          detail: {
+            theme: CUSTOM_THEME_ID,
+            scheme: derived.scheme,
+            themeColor: derived.config.canvas,
+            custom: { ...derived.config },
+          },
+        })
+      );
+      return CUSTOM_THEME_ID;
+    }
+
+    lastPresetThemeId = id;
+    const meta = THEME_MAP[id];
+    clearCustomThemeStyles(root);
     root.dataset.theme = id;
     root.dataset.scheme = meta.scheme;
     root.style.colorScheme = meta.scheme;
 
-    const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
       themeMeta.setAttribute("content", meta.themeColor);
     }
 
-    const toggleBtn = document.getElementById("btnThemeToggle");
     if (toggleBtn) {
+      toggleBtn.classList.remove("is-custom");
       toggleBtn.title = `Giao diện: ${meta.label}`;
       toggleBtn.setAttribute("aria-label", `Chọn giao diện màu — hiện tại: ${meta.label}`);
     }
-    const triggerLabel = document.getElementById("themeTriggerLabel");
     if (triggerLabel) {
       triggerLabel.textContent = meta.label;
     }
-    const triggerSwatches = document.getElementById("themeTriggerSwatches");
     if (triggerSwatches) {
       const dotCanvas = triggerSwatches.querySelector(".theme-dot-canvas");
       const dotAccent = triggerSwatches.querySelector(".theme-dot-accent");
@@ -118,12 +593,62 @@
       }
     }
 
+    syncCustomStudioUi();
+
     window.dispatchEvent(
       new CustomEvent("bkplan:themechange", {
-        detail: { theme: id, scheme: meta.scheme, themeColor: meta.themeColor },
+        detail: { theme: id, scheme: meta.scheme, themeColor: meta.themeColor, custom: null },
       })
     );
     return id;
+  }
+
+  function setCustomTheme(partial, persist = true) {
+    const patch = partial && typeof partial === "object" ? partial : {};
+    const next = { ...customThemeConfig };
+    if (patch.canvas !== undefined) {
+      const validCanvas = sanitizeHexStrict(patch.canvas);
+      if (validCanvas) next.canvas = validCanvas;
+    }
+    if (patch.accent !== undefined) {
+      const validAccent = sanitizeHexStrict(patch.accent);
+      if (validAccent) next.accent = validAccent;
+    }
+    if (typeof patch.autoSurface === "boolean") {
+      next.autoSurface = patch.autoSurface;
+    }
+    if (patch.surface !== undefined) {
+      const validSurface = sanitizeHexStrict(patch.surface);
+      if (validSurface) {
+        next.surface = validSurface;
+        if (patch.autoSurface !== true) {
+          next.autoSurface = false;
+        }
+      }
+    }
+    customThemeConfig = sanitizeCustomConfig(next, customThemeConfig);
+    applyTheme(CUSTOM_THEME_ID, persist);
+    return { ...customThemeConfig };
+  }
+
+  function resetCustomTheme(persist = true) {
+    customThemeConfig = { ...DEFAULT_CUSTOM_THEME };
+    applyTheme(CUSTOM_THEME_ID, persist);
+    return { ...customThemeConfig };
+  }
+
+  function seedCustomFromPreset(presetId = lastPresetThemeId, persist = true) {
+    const norm = normalizeThemeId(presetId);
+    const pid = norm !== CUSTOM_THEME_ID && THEME_MAP[norm] ? norm : lastPresetThemeId;
+    const preset = THEME_MAP[pid] || THEME_MAP[DEFAULT_THEME_ID];
+    return setCustomTheme(
+      {
+        canvas: preset.swatches[0].toLowerCase(),
+        autoSurface: true,
+        accent: preset.swatches[2].toLowerCase(),
+      },
+      persist
+    );
   }
 
   window.BKPlanTheme = {
@@ -131,12 +656,41 @@
     set: (id, persist = true) => applyTheme(id, persist),
     list: () => THEMES.map((t) => ({ ...t, swatches: t.swatches.slice() })),
     meta: (id = getActiveThemeId()) => {
-      const m = THEME_MAP[normalizeThemeId(id)];
+      const norm = normalizeThemeId(id);
+      if (norm === CUSTOM_THEME_ID) {
+        const derived = deriveCustomTheme(customThemeConfig);
+        return {
+          id: CUSTOM_THEME_ID,
+          label: "Tự phối",
+          desc: "Tự phối màu cá nhân hóa",
+          scheme: derived.scheme,
+          themeColor: derived.config.canvas,
+          swatches: [derived.config.canvas, derived.config.surface, derived.config.accent],
+        };
+      }
+      const m = THEME_MAP[norm];
       return { ...m, swatches: m.swatches.slice() };
     },
+    getCustom: () => ({ ...customThemeConfig }),
+    setCustom: (partial, persist = true) => setCustomTheme(partial, persist),
+    resetCustom: (persist = true) => resetCustomTheme(persist),
+    seedCustomFrom: (presetId = lastPresetThemeId, persist = true) =>
+      seedCustomFromPreset(presetId, persist),
+    customVarNames: () => CUSTOM_CSS_VARS.slice(),
   };
 
   applyTheme(getStoredTheme(), false);
+
+  try {
+    const rtMql = window.matchMedia?.("(prefers-reduced-transparency: reduce)");
+    rtMql?.addEventListener?.("change", () => {
+      if (getActiveThemeId() === CUSTOM_THEME_ID) {
+        applyTheme(CUSTOM_THEME_ID, false);
+      }
+    });
+  } catch {
+    // Ignore unsupported matchMedia listeners.
+  }
 
   function prefersReducedMotion() {
     return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
@@ -7244,11 +7798,18 @@
     }
     pop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
+    syncCustomStudioUi();
+    const isCustom = getActiveThemeId() === CUSTOM_THEME_ID;
+    setThemePopoverTab(isCustom ? "custom" : "presets", false);
     if (focusActive) {
-      const activeOpt =
-        pop.querySelector('#themeRadioGroup [role="radio"][aria-checked="true"]') ||
-        pop.querySelector('#themeRadioGroup [role="radio"]');
-      activeOpt?.focus();
+      if (isCustom) {
+        $("tabThemeCustom")?.focus();
+      } else {
+        const activeOpt =
+          pop.querySelector('#themeRadioGroup [role="radio"][aria-checked="true"]') ||
+          pop.querySelector('#themeRadioGroup [role="radio"]');
+        activeOpt?.focus();
+      }
     }
   }
 
@@ -7576,6 +8137,131 @@
       e.stopPropagation();
       closeThemePopover(true);
     }
+  });
+
+  // Custom Theme Studio Tabs & Controls
+  $("themeModeTabs")?.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-theme-tab]");
+    if (!tab) return;
+    setThemePopoverTab(tab.dataset.themeTab, false);
+    sfx()?.playTap();
+  });
+  $("themeModeTabs")?.addEventListener("keydown", (e) => {
+    const tabs = Array.from(document.querySelectorAll('#themeModeTabs [role="tab"]'));
+    if (!tabs.length) return;
+    const current = e.target.closest('[role="tab"]');
+    const idx = Math.max(0, tabs.indexOf(current));
+    let nextIdx = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      nextIdx = (idx + 1) % tabs.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      setThemePopoverTab(tabs[nextIdx].dataset.themeTab, true);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeThemePopover(true);
+    }
+  });
+
+  $("btnCustomApply")?.addEventListener("click", () => {
+    applyTheme(CUSTOM_THEME_ID, true);
+    sfx()?.playTap();
+  });
+
+  $("customCanvasPicker")?.addEventListener("input", (e) => {
+    setCustomTheme({ canvas: e.target.value }, true);
+  });
+  $("customSurfacePicker")?.addEventListener("input", (e) => {
+    setCustomTheme({ surface: e.target.value, autoSurface: false }, true);
+  });
+  $("customAccentPicker")?.addEventListener("input", (e) => {
+    setCustomTheme({ accent: e.target.value }, true);
+  });
+
+  $("customAutoSurface")?.addEventListener("change", (e) => {
+    setCustomTheme({ autoSurface: Boolean(e.target.checked) }, true);
+  });
+
+  function bindCustomHexInput(inputEl, channel) {
+    if (!inputEl) return;
+    inputEl.addEventListener("input", () => {
+      const valid = normalizeHexInput(inputEl.value);
+      if (valid) {
+        inputEl.classList.remove("is-invalid");
+        inputEl.setAttribute("aria-invalid", "false");
+        if (channel === "surface") {
+          setCustomTheme({ surface: valid, autoSurface: false }, true);
+        } else {
+          setCustomTheme({ [channel]: valid }, true);
+        }
+      } else {
+        inputEl.classList.add("is-invalid");
+        inputEl.setAttribute("aria-invalid", "true");
+      }
+    });
+    inputEl.addEventListener("blur", () => {
+      const valid = normalizeHexInput(inputEl.value);
+      if (valid) {
+        inputEl.value = valid.toUpperCase();
+        inputEl.classList.remove("is-invalid");
+        inputEl.setAttribute("aria-invalid", "false");
+        if (valid !== customThemeConfig[channel]) {
+          if (channel === "surface") {
+            setCustomTheme({ surface: valid, autoSurface: false }, true);
+          } else {
+            setCustomTheme({ [channel]: valid }, true);
+          }
+        }
+      } else {
+        inputEl.value = customThemeConfig[channel].toUpperCase();
+        inputEl.classList.remove("is-invalid");
+        inputEl.setAttribute("aria-invalid", "false");
+      }
+    });
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        inputEl.blur();
+      }
+    });
+  }
+
+  bindCustomHexInput($("customCanvasHex"), "canvas");
+  bindCustomHexInput($("customSurfaceHex"), "surface");
+  bindCustomHexInput($("customAccentHex"), "accent");
+
+  $("customBasePresets")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-custom-base]");
+    if (!chip) return;
+    setCustomTheme({ canvas: chip.dataset.customBase }, true);
+    sfx()?.playTap();
+  });
+
+  $("customAccentDots")?.addEventListener("click", (e) => {
+    const dot = e.target.closest("[data-custom-accent]");
+    if (!dot) return;
+    setCustomTheme({ accent: dot.dataset.customAccent }, true);
+    sfx()?.playTap();
+  });
+
+  $("btnCustomSeedFromPreset")?.addEventListener("click", () => {
+    seedCustomFromPreset(lastPresetThemeId, true);
+    sfx()?.playTap();
+  });
+
+  $("btnCustomReset")?.addEventListener("click", () => {
+    resetCustomTheme(true);
+    sfx()?.playTap();
   });
 
   // Delegated Toggle Switch & Checklist Sound (only on trusted user toggles)
@@ -14379,11 +15065,56 @@
     },
   };
 
+  function buildCustomCanvasPalette(config = customThemeConfig) {
+    const derived = deriveCustomTheme(config, false);
+    const cfg = derived.config;
+    const isDark = derived.scheme === "dark";
+    const cRgb = hexToRgb(cfg.canvas);
+    const sRgb = hexToRgb(cfg.surface);
+    const aRgb = hexToRgb(cfg.accent);
+    const basePal = CANVAS_THEME_PALETTES[isDark ? "pure-black" : "swiss-ash"];
+    const bgBot = isDark
+      ? rgbToHex(mixRgb(cRgb, sRgb, 0.55))
+      : rgbToHex(mixRgb(cRgb, RGB_WHITE, 0.45));
+    const headRgb = isDark ? mixRgb(sRgb, RGB_WHITE, 0.05) : mixRgb(cRgb, RGB_DARK_TINT, 0.04);
+    return {
+      bgTop: cfg.canvas,
+      bgBot,
+      glow: rgbaStr(aRgb, isDark ? 0.10 : 0.07),
+      panel: rgbaStr(sRgb, 0.96),
+      panelBorder: isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(20, 20, 22, 0.12)",
+      gridLine: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(20, 20, 22, 0.075)",
+      headBg: rgbaStr(headRgb, 0.95),
+      ink: derived.tokens["--ink"],
+      inkSub: derived.tokens["--ink-secondary"],
+      accent: cfg.accent,
+      logoBg: derived.tokens["--brand-bg"],
+      logoFg: derived.tokens["--brand-fg"],
+      logoArrow: derived.tokens["--brand-arrow"],
+      roleBg: { ...basePal.roleBg },
+      roleStroke: { ...basePal.roleStroke },
+    };
+  }
+
   function resolveCanvasPalette(themeOpt) {
+    if (themeOpt === CUSTOM_THEME_ID) {
+      return buildCustomCanvasPalette(customThemeConfig);
+    }
     if (themeOpt && Object.prototype.hasOwnProperty.call(CANVAS_THEME_PALETTES, themeOpt)) {
       return CANVAS_THEME_PALETTES[themeOpt];
     }
     const activeId = getActiveThemeId();
+    if (activeId === CUSTOM_THEME_ID) {
+      const customScheme = deriveCustomTheme(customThemeConfig).scheme;
+      if (themeOpt === "light") {
+        return customScheme === "light"
+          ? buildCustomCanvasPalette(customThemeConfig)
+          : CANVAS_THEME_PALETTES["warm-paper"];
+      }
+      return customScheme === "dark"
+        ? buildCustomCanvasPalette(customThemeConfig)
+        : CANVAS_THEME_PALETTES["pure-black"];
+    }
     const activeScheme = THEME_MAP[activeId]?.scheme || "dark";
     if (themeOpt === "light") {
       return CANVAS_THEME_PALETTES[activeScheme === "light" ? activeId : "warm-paper"];

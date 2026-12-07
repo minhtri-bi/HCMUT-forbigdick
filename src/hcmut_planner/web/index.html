@@ -18,21 +18,100 @@
         "warm-paper": ["light", "#f4f1e8"],
         "swiss-ash": ["light", "#f3f3f4"]
       };
+      var HEX = /^#[0-9a-f]{6}$/i;
+      function hexOk(v) {
+        return typeof v === "string" && HEX.test(v.trim()) ? v.trim().toLowerCase() : null;
+      }
+      function rgb(h) {
+        return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+      }
+      function toHex(c) {
+        return "#" + c.map(function (v) { return Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"); }).join("");
+      }
+      function mix(a, b, t) {
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t].map(Math.round);
+      }
+      function lum(c) {
+        var f = function (v) { var s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+      }
+      function cr(la, lb) {
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      }
+      function rgba(c, a) {
+        return "rgba(" + c[0] + ", " + c[1] + ", " + c[2] + ", " + a + ")";
+      }
       var raw = "";
       try { raw = localStorage.getItem("bkplan_theme") || ""; } catch (e) {}
       if (raw === "dark") raw = "pure-black";
       else if (raw === "light") raw = "warm-paper";
+      var el = document.documentElement;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (raw === "custom") {
+        var cfg = null;
+        try { cfg = JSON.parse(localStorage.getItem("bkplan_custom_theme_v1") || "null"); } catch (e) { cfg = null; }
+        var cv = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? hexOk(cfg.canvas) : null;
+        var ac = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? hexOk(cfg.accent) : null;
+        if (cv && ac) {
+          var cRgb = rgb(cv);
+          var aRgb = rgb(ac);
+          var cLum = lum(cRgb);
+          var aLum = lum(aRgb);
+          var isLight = cLum >= 0.20;
+          var scheme = isLight ? "light" : "dark";
+          var autoSurf = cfg.autoSurface !== false;
+          var sf = !autoSurf ? hexOk(cfg.surface) : null;
+          if (!sf) {
+            if (!isLight) {
+              sf = cv === "#000000" ? "#121214" : toHex(mix(cRgb, [255, 255, 255], 0.075));
+            } else {
+              sf = cLum > 0.95 ? toHex(mix(cRgb, [18, 18, 22], 0.035)) : toHex(mix(cRgb, [255, 255, 255], 0.72));
+            }
+          }
+          var sRgb = rgb(sf);
+          var cDark = cr(aLum, lum([9, 9, 11]));
+          var cLight = cr(aLum, 1);
+          var onAcc = cDark >= cLight ? (cDark >= 4.5 ? "#09090b" : "#000000") : (cLight >= 4.5 ? "#ffffff" : "#000000");
+          var ink = isLight ? (cLum < 0.45 ? "#09090b" : "#141416") : (cLum > 0.08 ? "#ffffff" : "#f5f5f7");
+          var ink2 = isLight ? (cLum < 0.55 ? "#2e2e34" : "#4b4b52") : (cLum > 0.05 ? "#d4d4dc" : "#b8b8c0");
+          var inkM = isLight ? (cLum < 0.55 ? "#42424a" : "#61616a") : (cLum > 0.05 ? "#b4b4be" : "#8e8e96");
+          var mesh = cv === "#000000"
+            ? "none"
+            : isLight
+              ? "radial-gradient(ellipse 64% 56% at 12% 10%, " + rgba(aRgb, 0.07) + ", transparent 62%), radial-gradient(ellipse 58% 52% at 88% 88%, " + rgba(sRgb, 0.20) + ", transparent 60%)"
+              : "radial-gradient(ellipse 62% 52% at 14% 10%, " + rgba(aRgb, 0.09) + ", transparent 62%), radial-gradient(ellipse 54% 48% at 86% 88%, " + rgba(sRgb, 0.18) + ", transparent 60%)";
+          var reduceAlpha = false;
+          try { reduceAlpha = !!(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches); } catch (e) {}
+          var paneRgb = mix(cRgb, sRgb, 0.65);
+          var fltRgb = mix(sRgb, [255, 255, 255], isLight ? 0.50 : 0.03);
+          var setP = el.style && el.style.setProperty ? el.style.setProperty.bind(el.style) : function (k, v) { el.style[k] = v; };
+          el.dataset.theme = "custom";
+          el.dataset.scheme = scheme;
+          el.style.colorScheme = scheme;
+          if (meta) meta.setAttribute("content", cv);
+          setP("--canvas", cv);
+          setP("--bg-mesh", mesh);
+          setP("--ink", ink);
+          setP("--ink-secondary", ink2);
+          setP("--ink-muted", inkM);
+          setP("--accent", ac);
+          setP("--on-accent", onAcc);
+          setP("--card-bg", sf);
+          setP("--glass-pane", rgba(paneRgb, reduceAlpha ? 1 : (isLight ? 0.88 : 0.92)));
+          setP("--glass-card", rgba(sRgb, reduceAlpha ? 1 : (isLight ? 0.94 : 0.95)));
+          setP("--surface-float", rgba(fltRgb, reduceAlpha ? 1 : (isLight ? 0.98 : 0.97)));
+          return;
+        }
+      }
       var id = M[raw] ? raw : "pure-black";
       var info = M[id];
-      var el = document.documentElement;
       el.dataset.theme = id;
       el.dataset.scheme = info[0];
       el.style.colorScheme = info[0];
-      var meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261208a">
+  <link rel="stylesheet" href="/static/styles.css?v=20261208b">
 </head>
 <body>
   <div class="app-shell">
@@ -220,89 +299,257 @@
             <div class="pop-head theme-pop-head">
               <div class="theme-pop-ident">
                 <h3 id="themePopTitle">Giao diện</h3>
-                <span class="muted theme-pop-sub">6 tông màu tuyển chọn</span>
+                <span class="muted theme-pop-sub" id="themePopSub">6 bộ sẵn có · Tự phối màu</span>
               </div>
               <button type="button" class="icon-btn" id="btnCloseTheme" aria-label="Đóng bảng chọn giao diện">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               </button>
             </div>
 
-            <div class="theme-radio-group" id="themeRadioGroup" role="radiogroup" aria-label="Chọn tông màu giao diện">
-              <div class="theme-group-label" aria-hidden="true">Tối · Studio</div>
-
-              <button type="button" class="theme-option is-active" role="radio" aria-checked="true" tabindex="0" data-theme-choice="pure-black">
-                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#000000;--sw-surface:#161618;--sw-accent:#F4F4F5;">
-                  <span class="theme-swatch-bar"></span>
-                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
-                </span>
-                <span class="theme-option-copy">
-                  <span class="theme-option-name">Đen thuần</span>
-                  <span class="theme-option-desc">OLED đen sâu, tương phản sắc nét</span>
-                </span>
-                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <div class="theme-mode-tabs" id="themeModeTabs" role="tablist" aria-label="Chế độ chọn giao diện">
+              <button
+                type="button"
+                class="theme-mode-tab is-active"
+                id="tabThemePresets"
+                role="tab"
+                aria-selected="true"
+                aria-controls="themePresetsPanel"
+                tabindex="0"
+                data-theme-tab="presets"
+              >Bộ sẵn có</button>
+              <button
+                type="button"
+                class="theme-mode-tab"
+                id="tabThemeCustom"
+                role="tab"
+                aria-selected="false"
+                aria-controls="themeCustomPanel"
+                tabindex="-1"
+                data-theme-tab="custom"
+              >
+                <span class="theme-tab-dot" id="themeCustomTabDot" aria-hidden="true"></span>
+                <span>Tự phối màu</span>
               </button>
+            </div>
 
-              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="graphite-amber">
-                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#121110;--sw-surface:#211E1B;--sw-accent:#E5A53A;">
-                  <span class="theme-swatch-bar"></span>
-                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
-                </span>
-                <span class="theme-option-copy">
-                  <span class="theme-option-name">Than chì Hổ phách</span>
-                  <span class="theme-option-desc">Nền than ấm, nhấn vàng hổ phách</span>
-                </span>
-                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </button>
+            <div class="theme-tab-panel" id="themePresetsPanel" role="tabpanel" aria-labelledby="tabThemePresets">
+              <div class="theme-radio-group" id="themeRadioGroup" role="radiogroup" aria-label="Chọn tông màu giao diện">
+                <div class="theme-group-label" aria-hidden="true">Tối · Studio</div>
 
-              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="obsidian-pine">
-                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#070D0A;--sw-surface:#13201A;--sw-accent:#3ECF8E;">
-                  <span class="theme-swatch-bar"></span>
-                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
-                </span>
-                <span class="theme-option-copy">
-                  <span class="theme-option-name">Rừng đêm</span>
-                  <span class="theme-option-desc">Đen rêu sâu lắng, ngọc lục bảo dịu</span>
-                </span>
-                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </button>
+                <button type="button" class="theme-option is-active" role="radio" aria-checked="true" tabindex="0" data-theme-choice="pure-black">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#000000;--sw-surface:#161618;--sw-accent:#F4F4F5;">
+                    <span class="theme-swatch-bar"></span>
+                    <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="theme-option-copy">
+                    <span class="theme-option-name">Đen thuần</span>
+                    <span class="theme-option-desc">OLED đen sâu, tương phản sắc nét</span>
+                  </span>
+                  <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                </button>
 
-              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="noir-burgundy">
-                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#0F090B;--sw-surface:#211519;--sw-accent:#E56B7F;">
-                  <span class="theme-swatch-bar"></span>
-                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
-                </span>
-                <span class="theme-option-copy">
-                  <span class="theme-option-name">Đỏ vang trầm</span>
-                  <span class="theme-option-desc">Đen espresso, điểm nhấn đỏ rượu vang</span>
-                </span>
-                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </button>
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="graphite-amber">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#121110;--sw-surface:#211E1B;--sw-accent:#E5A53A;">
+                    <span class="theme-swatch-bar"></span>
+                    <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="theme-option-copy">
+                    <span class="theme-option-name">Than chì Hổ phách</span>
+                    <span class="theme-option-desc">Nền than ấm, nhấn vàng hổ phách</span>
+                  </span>
+                  <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                </button>
 
-              <div class="theme-group-label" aria-hidden="true">Sáng · Ấn phẩm</div>
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="obsidian-pine">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#070D0A;--sw-surface:#13201A;--sw-accent:#3ECF8E;">
+                    <span class="theme-swatch-bar"></span>
+                    <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="theme-option-copy">
+                    <span class="theme-option-name">Rừng đêm</span>
+                    <span class="theme-option-desc">Đen rêu sâu lắng, ngọc lục bảo dịu</span>
+                  </span>
+                  <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                </button>
 
-              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="warm-paper">
-                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F4F1E8;--sw-surface:#FCFBF7;--sw-accent:#8B4A1E;">
-                  <span class="theme-swatch-bar"></span>
-                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
-                </span>
-                <span class="theme-option-copy">
-                  <span class="theme-option-name">Giấy ấm</span>
-                  <span class="theme-option-desc">Sáng màu giấy ngà, êm mắt cả ngày</span>
-                </span>
-                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </button>
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="noir-burgundy">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#0F090B;--sw-surface:#211519;--sw-accent:#E56B7F;">
+                    <span class="theme-swatch-bar"></span>
+                    <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="theme-option-copy">
+                    <span class="theme-option-name">Đỏ vang trầm</span>
+                    <span class="theme-option-desc">Đen espresso, điểm nhấn đỏ rượu vang</span>
+                  </span>
+                  <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                </button>
 
-              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="swiss-ash">
-                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F3F3F4;--sw-surface:#FFFFFF;--sw-accent:#141416;">
-                  <span class="theme-swatch-bar"></span>
-                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
-                </span>
-                <span class="theme-option-copy">
-                  <span class="theme-option-name">Trắng tối giản</span>
-                  <span class="theme-option-desc">Xám bạc Thụy Sĩ, rõ nét như ấn phẩm</span>
-                </span>
-                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </button>
+                <div class="theme-group-label" aria-hidden="true">Sáng · Ấn phẩm</div>
+
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="warm-paper">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F4F1E8;--sw-surface:#FCFBF7;--sw-accent:#8B4A1E;">
+                    <span class="theme-swatch-bar"></span>
+                    <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="theme-option-copy">
+                    <span class="theme-option-name">Giấy ấm</span>
+                    <span class="theme-option-desc">Sáng màu giấy ngà, êm mắt cả ngày</span>
+                  </span>
+                  <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                </button>
+
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="swiss-ash">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F3F3F4;--sw-surface:#FFFFFF;--sw-accent:#141416;">
+                    <span class="theme-swatch-bar"></span>
+                    <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="theme-option-copy">
+                    <span class="theme-option-name">Trắng tối giản</span>
+                    <span class="theme-option-desc">Xám bạc Thụy Sĩ, rõ nét như ấn phẩm</span>
+                  </span>
+                  <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="theme-tab-panel custom-studio-panel" id="themeCustomPanel" role="tabpanel" aria-labelledby="tabThemeCustom" hidden>
+              <div class="custom-studio-status" id="customStudioStatus">
+                <div class="custom-status-left">
+                  <span class="custom-status-dot" aria-hidden="true"></span>
+                  <span class="custom-status-text" id="customStatusText">Chưa áp dụng</span>
+                  <span class="custom-scheme-pill" id="customSchemeBadge">Tối</span>
+                </div>
+                <button type="button" class="custom-apply-btn" id="btnCustomApply">Áp dụng</button>
+              </div>
+
+              <div class="custom-color-section">
+                <div class="custom-color-row">
+                  <label class="custom-color-label" for="customCanvasHex">Màu nền</label>
+                  <div class="custom-color-controls">
+                    <label class="custom-swatch-well" title="Mở bảng chọn màu nền">
+                      <input type="color" class="custom-color-native" id="customCanvasPicker" value="#000000" aria-label="Chọn màu nền">
+                      <span class="custom-swatch-preview" id="customCanvasPreview" style="background:#000000"></span>
+                    </label>
+                    <input
+                      type="text"
+                      class="custom-hex-input mono"
+                      id="customCanvasHex"
+                      value="#000000"
+                      maxlength="7"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-invalid="false"
+                      aria-label="Mã màu nền HEX"
+                    >
+                  </div>
+                </div>
+                <div class="custom-preset-strip is-bases" id="customBasePresets" role="group" aria-label="Màu nền gợi ý">
+                  <button type="button" class="custom-base-chip" data-custom-base="#000000" title="Đen OLED (#000000)">
+                    <span class="custom-base-dot" style="background:#000000" aria-hidden="true"></span>
+                    <span>Đen OLED</span>
+                  </button>
+                  <button type="button" class="custom-base-chip" data-custom-base="#111114" title="Than chì (#111114)">
+                    <span class="custom-base-dot" style="background:#111114" aria-hidden="true"></span>
+                    <span>Than chì</span>
+                  </button>
+                  <button type="button" class="custom-base-chip" data-custom-base="#f4f1e8" title="Giấy ấm (#F4F1E8)">
+                    <span class="custom-base-dot" style="background:#f4f1e8" aria-hidden="true"></span>
+                    <span>Giấy ấm</span>
+                  </button>
+                  <button type="button" class="custom-base-chip" data-custom-base="#ffffff" title="Trắng tinh (#FFFFFF)">
+                    <span class="custom-base-dot" style="background:#ffffff" aria-hidden="true"></span>
+                    <span>Trắng tinh</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="custom-color-section">
+                <div class="custom-color-row">
+                  <div class="custom-color-label-group">
+                    <label class="custom-color-label" for="customSurfaceHex">Bề mặt</label>
+                    <label class="ui-switch-inline custom-auto-toggle" title="Tự động tính màu thẻ theo màu nền">
+                      <input type="checkbox" class="ui-switch-input" id="customAutoSurface" checked>
+                      <span class="ui-switch-track" aria-hidden="true"></span>
+                      <span class="ui-switch-label">Tự động</span>
+                    </label>
+                  </div>
+                  <div class="custom-color-controls is-auto" id="customSurfaceControls">
+                    <label class="custom-swatch-well" title="Mở bảng chọn màu bề mặt">
+                      <input type="color" class="custom-color-native" id="customSurfacePicker" value="#121214" aria-label="Chọn màu bề mặt">
+                      <span class="custom-swatch-preview" id="customSurfacePreview" style="background:#121214"></span>
+                    </label>
+                    <input
+                      type="text"
+                      class="custom-hex-input mono"
+                      id="customSurfaceHex"
+                      value="#121214"
+                      maxlength="7"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-invalid="false"
+                      aria-label="Mã màu bề mặt HEX"
+                    >
+                  </div>
+                </div>
+              </div>
+
+              <div class="custom-color-section">
+                <div class="custom-color-row">
+                  <label class="custom-color-label" for="customAccentHex">Màu nhấn</label>
+                  <div class="custom-color-controls">
+                    <label class="custom-swatch-well" title="Mở bảng chọn màu nhấn">
+                      <input type="color" class="custom-color-native" id="customAccentPicker" value="#f4f4f5" aria-label="Chọn màu nhấn">
+                      <span class="custom-swatch-preview" id="customAccentPreview" style="background:#f4f4f5"></span>
+                    </label>
+                    <input
+                      type="text"
+                      class="custom-hex-input mono"
+                      id="customAccentHex"
+                      value="#F4F4F5"
+                      maxlength="7"
+                      spellcheck="false"
+                      autocomplete="off"
+                      aria-invalid="false"
+                      aria-label="Mã màu nhấn HEX"
+                    >
+                  </div>
+                </div>
+                <div class="custom-accent-dots" id="customAccentDots" role="group" aria-label="Màu nhấn gợi ý">
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#f4f4f5" style="--dot-color:#F4F4F5" title="Titanium (#F4F4F5)" aria-label="Màu nhấn Titanium (#F4F4F5)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#e5a53a" style="--dot-color:#E5A53A" title="Hổ phách (#E5A53A)" aria-label="Màu nhấn Hổ phách (#E5A53A)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#3ecf8e" style="--dot-color:#3ECF8E" title="Lục bảo (#3ECF8E)" aria-label="Màu nhấn Lục bảo (#3ECF8E)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#e56b7f" style="--dot-color:#E56B7F" title="Đỏ rượu (#E56B7F)" aria-label="Màu nhấn Đỏ rượu (#E56B7F)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#a78bfa" style="--dot-color:#A78BFA" title="Tím lavender (#A78BFA)" aria-label="Màu nhấn Tím lavender (#A78BFA)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#fb923c" style="--dot-color:#FB923C" title="San hô (#FB923C)" aria-label="Màu nhấn San hô (#FB923C)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#2dd4bf" style="--dot-color:#2DD4BF" title="Ngọc lam (#2DD4BF)" aria-label="Màu nhấn Ngọc lam (#2DD4BF)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#3b82f6" style="--dot-color:#3B82F6" title="Xanh dương (#3B82F6)" aria-label="Màu nhấn Xanh dương (#3B82F6)"></button>
+                </div>
+              </div>
+
+              <div class="custom-contrast-bar" id="customContrastBar" aria-live="polite">
+                <div class="custom-contrast-item" id="customContrastInk">
+                  <span class="custom-contrast-label">Chữ / Nền</span>
+                  <span class="custom-contrast-readout">
+                    <strong class="custom-contrast-val num mono" id="customContrastInkVal">19.3:1</strong>
+                    <span class="custom-contrast-grade is-aaa" id="customContrastInkGrade">AAA</span>
+                  </span>
+                </div>
+                <div class="custom-contrast-item" id="customContrastAccent">
+                  <span class="custom-contrast-label">
+                    <span class="custom-accent-sample" id="customAccentBtnSample" aria-hidden="true">Aa</span>
+                    <span>Nhấn / Nút</span>
+                  </span>
+                  <span class="custom-contrast-readout">
+                    <strong class="custom-contrast-val num mono" id="customContrastAccentVal">17.9:1</strong>
+                    <span class="custom-contrast-grade is-aaa" id="customContrastAccentGrade">AAA</span>
+                  </span>
+                </div>
+              </div>
+
+              <div class="custom-studio-actions">
+                <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomSeedFromPreset" title="Khởi tạo màu từ bộ giao diện đang chọn">Lấy từ Đen thuần</button>
+                <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomReset" title="Đặt lại phối màu mặc định">Đặt lại</button>
+              </div>
             </div>
           </div>
         </div>
@@ -2570,7 +2817,7 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208a"></script>
-  <script src="/static/app.js?v=20261208a"></script>
+  <script src="/static/sfx.js?v=20261208b"></script>
+  <script src="/static/app.js?v=20261208b"></script>
 </body>
 </html>

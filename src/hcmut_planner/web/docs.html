@@ -8,11 +8,26 @@
   <script>
     (() => {
       const KEY = "bkplan_theme";
+      const CUSTOM_KEY = "bkplan_custom_theme_v1";
       const LIGHT_IDS = { "warm-paper": true, "swiss-ash": true, light: true };
       let theme = "dark";
       try {
         const stored = localStorage.getItem(KEY);
-        if (stored && LIGHT_IDS[stored]) theme = "light";
+        if (stored && LIGHT_IDS[stored]) {
+          theme = "light";
+        } else if (stored === "custom") {
+          const cfg = JSON.parse(localStorage.getItem(CUSTOM_KEY) || "null");
+          const hex = cfg && typeof cfg.canvas === "string" ? cfg.canvas.trim() : "";
+          const m = /^#([0-9a-f]{6})$/i.exec(hex);
+          if (m) {
+            const n = parseInt(m[1], 16);
+            const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+              const s = v / 255;
+              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+            });
+            if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] > 0.35) theme = "light";
+          }
+        }
       } catch {
         // Ignore storage errors.
       }
@@ -1569,10 +1584,30 @@
       const themeLabel = document.getElementById("themeLabel");
       const mobileToc = document.getElementById("mobileToc");
 
+      const CUSTOM_THEME_KEY = "bkplan_custom_theme_v1";
       const LIGHT_THEME_IDS = new Set(["warm-paper", "swiss-ash", "light"]);
 
       function resolveDocTheme(stored) {
-        return stored && LIGHT_THEME_IDS.has(String(stored).trim()) ? "light" : "dark";
+        const clean = String(stored || "").trim();
+        if (clean && LIGHT_THEME_IDS.has(clean)) return "light";
+        if (clean === "custom") {
+          try {
+            const cfg = JSON.parse(localStorage.getItem(CUSTOM_THEME_KEY) || "null");
+            const hex = cfg && typeof cfg.canvas === "string" ? cfg.canvas.trim() : "";
+            const m = /^#([0-9a-f]{6})$/i.exec(hex);
+            if (m) {
+              const n = parseInt(m[1], 16);
+              const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+                const s = v / 255;
+                return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+              });
+              if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] > 0.35) return "light";
+            }
+          } catch {
+            // Fall through to dark default.
+          }
+        }
+        return "dark";
       }
 
       function readStoredTheme() {
@@ -1610,8 +1645,8 @@
       }
 
       window.addEventListener("storage", (ev) => {
-        if (ev.key === THEME_STORAGE_KEY) {
-          applyTheme(resolveDocTheme(ev.newValue), false);
+        if (ev.key === THEME_STORAGE_KEY || ev.key === CUSTOM_THEME_KEY) {
+          applyTheme(readStoredTheme(), false);
         }
       });
 
