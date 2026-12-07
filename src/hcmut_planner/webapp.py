@@ -149,7 +149,7 @@ def load_deploy_updates(
         age_seconds = (now_utc - dt_utc).total_seconds()
         raw_bullets = item.get("bullets")
         bullets = (
-            [str(b).strip() for b in raw_bullets if str(b).strip()]
+            [str(b).strip() for b in raw_bullets if b is not None and str(b).strip()]
             if isinstance(raw_bullets, list)
             else []
         )

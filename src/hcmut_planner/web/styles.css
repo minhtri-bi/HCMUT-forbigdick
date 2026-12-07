@@ -4014,7 +4014,7 @@ html[data-theme="dark"] .plan-card.is-selected::after {
 
 .rubric-tabs {
   display: grid;
-  grid-template-columns: 1.15fr 1.2fr 0.85fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 3px;
   padding: 3px;
   margin-bottom: 10px;
@@ -11271,7 +11271,7 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   }
 
   .rubric-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .rubric-tab {
@@ -14346,6 +14346,10 @@ html[data-theme="dark"] .updates-dot {
   animation: updatesDotPulse 2.4s var(--ease-in-out) infinite;
 }
 
+.topbar-updates-btn:not(.has-unread) .updates-dot {
+  display: none;
+}
+
 .updates-popover {
   position: absolute;
   top: calc(100% + 10px);
@@ -14750,6 +14754,11 @@ tr.steps-keep-row td {
   gap: 2px;
 }
 
+.tm-more-menu.is-align-left {
+  left: 0;
+  right: auto;
+}
+
 .tm-more-item {
   width: 100%;
   display: flex;
@@ -14880,7 +14889,8 @@ details.bkal-err-details[open] > summary {
 
 details.bkal-err-details pre,
 details.bkal-err-details code,
-details.bkal-err-details p {
+details.bkal-err-details p,
+details.bkal-err-details .mono {
   margin: 0;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -14895,6 +14905,10 @@ details.bkal-err-details p {
     background: var(--emerald);
     border-color: var(--emerald);
     color: #ffffff;
+  }
+
+  html[data-theme="dark"] .update-tm-btn:hover {
+    color: #062e20;
   }
 
   .update-detail-link:hover,
@@ -14923,6 +14937,14 @@ details.bkal-err-details p {
 
   .topbar-updates-btn:hover .updates-dot {
     background: #ffffff;
+  }
+
+  html[data-theme="dark"] .topbar-updates-btn:hover {
+    color: #081326;
+  }
+
+  html[data-theme="dark"] .topbar-updates-btn:hover .updates-dot {
+    background: #081326;
   }
 
   .topbar-docs-link:hover {
@@ -15002,11 +15024,17 @@ details.bkal-err-details p {
 
   .tm-more-wrap {
     flex: 0 0 auto;
+    margin-left: auto;
   }
 
   .tm-more-menu {
     right: 0;
     left: auto;
+  }
+
+  .tm-more-menu.is-align-left {
+    left: 0;
+    right: auto;
   }
 
   #stepsTable tr.steps-keep-toggle-row {

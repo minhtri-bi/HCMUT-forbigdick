@@ -92,7 +92,7 @@ def test_load_deploy_updates_24h_window_sorting_and_resilience(tmp_path: Path):
             "id": "recent-1h",
             "deployed_at": (now - timedelta(hours=1)).isoformat(timespec="seconds"),
             "title": "Cập nhật 1 giờ trước",
-            "bullets": ["Thêm trang /docs", "Cập nhật trợ lý ĐKMH"],
+            "bullets": ["Thêm trang /docs", None, "  ", "Cập nhật trợ lý ĐKMH"],
             "updates_tm_script": True,
         },
         {
@@ -110,6 +110,7 @@ def test_load_deploy_updates_24h_window_sorting_and_resilience(tmp_path: Path):
     assert res24["server_time"] == "2026-12-07T23:30:00+07:00"
     assert [e["id"] for e in res24["recent"]] == ["recent-1h", "recent-5h"]
     assert res24["recent"][0]["updates_tm_script"] is True
+    assert res24["recent"][0]["bullets"] == ["Thêm trang /docs", "Cập nhật trợ lý ĐKMH"]
     assert [e["id"] for e in res24["all"]] == ["future-2h", "recent-1h", "recent-5h", "old-26h"]
 
     # Custom window_hours=48 includes the 26h entry; clamping enforces 1..168
@@ -669,11 +670,19 @@ def test_merged_web_assets_cross_branch_contracts():
         ".gpa-retake-mandatory-pill",
         ".bkal-credit-inline",
         ".bkal-err-details",
+        "details.bkal-err-details .mono",
+        ".tm-more-menu.is-align-left",
+        ".topbar-updates-btn:not(.has-unread) .updates-dot",
     )
     missing_css = [sel for sel in required_selectors if sel not in styles_css]
     assert missing_css == [], f"Missing CSS selectors: {missing_css}"
     assert styles_css.count("{") == styles_css.count("}")
     assert not re.search(r"font-size\s*:\s*\d+\.5px", styles_css)
+    assert "grid-template-columns: 1.15fr 1.2fr 0.85fr" not in styles_css
+    assert 'html[data-theme="dark"] .update-tm-btn:hover' in styles_css
+    assert 'html[data-theme="dark"] .topbar-updates-btn:hover' in styles_css
+    assert 'html[data-theme="dark"] .btn-action' in docs_html
+    assert 'html[data-theme="dark"] .top-pill-link:hover' in docs_html
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00
     assert isinstance(changelog, list) and len(changelog) >= 3

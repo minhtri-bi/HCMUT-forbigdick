@@ -9685,11 +9685,14 @@
     $("btnTmMore")?.setAttribute("aria-expanded", "false");
   }
 
-  $("btnTmMore")?.addEventListener("click", (e) => {
-    e.stopPropagation();
+  $("btnTmMore")?.addEventListener("click", () => {
     const menu = $("tmMoreMenu");
     if (!menu) return;
     const willOpen = menu.hidden;
+    if (willOpen) {
+      const wrapRect = $("tmMoreWrap")?.getBoundingClientRect();
+      menu.classList.toggle("is-align-left", Boolean(wrapRect && wrapRect.right < 212));
+    }
     menu.hidden = !willOpen;
     $("btnTmMore").setAttribute("aria-expanded", String(willOpen));
     sfx()?.playTap();
@@ -14457,6 +14460,16 @@
     { passive: true }
   );
 
+  window.addEventListener(
+    "scroll",
+    () => {
+      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
+        closeInlineHelpPopover();
+      }
+    },
+    { passive: true }
+  );
+
   $("stageScroll")?.addEventListener(
     "scroll",
     () => {
@@ -14699,7 +14712,6 @@
       return;
     }
     if (e.target.closest("[data-open-updates-pop]")) {
-      e.stopPropagation();
       const pop = $("updatesPopover");
       if (pop) {
         const willOpen = pop.hidden;
@@ -14710,8 +14722,7 @@
     }
   });
 
-  $("btnUpdatesPopover")?.addEventListener("click", (e) => {
-    e.stopPropagation();
+  $("btnUpdatesPopover")?.addEventListener("click", () => {
     const pop = $("updatesPopover");
     if (!pop) return;
     const willOpen = pop.hidden;
