@@ -355,6 +355,7 @@
     lockedGroups: {},
     blockedSections: [],
     anchorPlanCourses: [],
+    anchorMode: "none",
     stepsSortMode: "hot",
     compareModal: { rankA: 1, rankB: 2 },
     pngModal: { ratio: "16:9", theme: "dark" },
@@ -1165,8 +1166,10 @@
         isCoreDefault &&
         state.pinnedCodes.size === 0 &&
         state.excludedCodes.size === 0 &&
+        Object.keys(state.lockedGroups || {}).length === 0 &&
         state.friendMatchMode === "off" &&
-        state.blockedSections.length === 0;
+        state.blockedSections.length === 0 &&
+        state.anchorMode === "none";
     }
   }
 
@@ -1330,6 +1333,17 @@
           group: String(a.group || "").trim().toUpperCase(),
         }));
     }
+    if (typeof flt.anchor_mode === "string") {
+      const m = flt.anchor_mode.trim().toLowerCase();
+      state.anchorMode = ["none", "edit", "backup", "auto"].includes(m) ? m : "none";
+    }
+    if ((state.blockedSections || []).length > 0) {
+      state.anchorMode = "backup";
+    } else if (state.anchorMode === "auto") {
+      state.anchorMode = state.anchorPlanCourses.length > 0 ? "edit" : "none";
+    } else if (state.anchorMode !== "edit" || !state.anchorPlanCourses.length) {
+      state.anchorMode = "none";
+    }
     renderPinChips();
     syncPresetChips(flt);
     syncDrawerUi(flt);
@@ -1352,6 +1366,12 @@
     const safeEdits = Number.isFinite(rawEdits) ? Math.max(1, Math.min(6, Math.round(rawEdits))) : 2;
     const rawGap = Number($("inpMinGap").value);
     const minGap = Number.isFinite(rawGap) ? Math.max(0, Math.min(8, Math.round(rawGap))) : 2;
+    const effAnchorMode =
+      (state.blockedSections || []).length > 0
+        ? "backup"
+        : state.anchorMode === "edit" && (state.anchorPlanCourses || []).length > 0
+          ? "edit"
+          : "none";
     return {
       focus_track: $("selFocus").value,
       rank_mode: $("selRankMode")?.value || "balanced",
@@ -1382,10 +1402,14 @@
         code: String(b.code || "").trim().toUpperCase(),
         group: String(b.group || "").trim().toUpperCase(),
       })),
-      anchor_plan_courses: (state.anchorPlanCourses || []).slice(0, 25).map((a) => ({
-        code: String(a.code || "").trim().toUpperCase(),
-        group: String(a.group || "").trim().toUpperCase(),
-      })),
+      anchor_plan_courses:
+        effAnchorMode === "none"
+          ? []
+          : (state.anchorPlanCourses || []).slice(0, 25).map((a) => ({
+              code: String(a.code || "").trim().toUpperCase(),
+              group: String(a.group || "").trim().toUpperCase(),
+            })),
+      anchor_mode: effAnchorMode,
       custom_busy_slots: getCustomBusySlotsPayload(),
       friend_targets:
         state.friendMatchMode !== "off"
@@ -1448,6 +1472,10 @@
   }
 
   function scheduleAutoSolve(delayMs = 0) {
+    // Filter / strategy / preference changes request a fresh global solve (unless in Seat-Loss Backup mode).
+    const wasEditAnchor = state.anchorMode === "edit";
+    clearEditStabilityAnchor();
+    if (wasEditAnchor) state.selectedRank = 1;
     if (state.solveDebounceTimer) {
       clearTimeout(state.solveDebounceTimer);
       state.solveDebounceTimer = null;
@@ -2191,6 +2219,28 @@
             `<span class="plan-friend-pill num" title="Khớp lịch bạn bè: ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} môn · ${Number(fm.matched_exact_groups || 0)} chung nhóm">👥 ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} · ${Number(fm.matched_exact_groups || 0)} chung nhóm</span>`
           );
         }
+        if (
+          state.result?.anchor_mode === "edit" &&
+          (state.blockedSections || []).length === 0 &&
+          cl.anchor_diff &&
+          Number(cl.anchor_diff.anchor_total || 0) > 0
+        ) {
+          const ad = cl.anchor_diff;
+          const anchorTotal = Number(ad.anchor_total || 0);
+          const keptExact = Number(ad.kept_exact_groups ?? ad.anchor_matched ?? 0);
+          const secDiff = Number(
+            ad.section_diff_count ?? (Array.isArray(ad.swapped_groups) ? ad.swapped_groups.length : 0)
+          );
+          const dropCnt = Array.isArray(ad.dropped_courses) ? ad.dropped_courses.length : 0;
+          const totalChanges = secDiff + dropCnt;
+          const stabLabel =
+            totalChanges === 0
+              ? `Giữ ${keptExact}/${anchorTotal}`
+              : `Giữ ${keptExact}/${anchorTotal} · Đổi ${totalChanges}`;
+          footParts.push(
+            `<span class="plan-stability-pill ${totalChanges > 0 ? "is-shifted" : ""} num" title="Độ ổn định so với lịch đang xem trước khi chỉnh môn">${escapeHtml(stabLabel)}</span>`
+          );
+        }
         if ((state.result?.clusters || []).length >= 2 && cl.rank !== state.selectedRank) {
           footParts.push(
             `<button type="button" class="plan-compare-btn" data-compare-rank="${cl.rank}" title="So sánh phương án #${cl.rank} với phương án đang chọn">So sánh</button>`
@@ -2453,6 +2503,7 @@
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
       renderBackupModeBar(null);
+      renderEditStabilityBar(null);
       renderFriendMatchBar(null);
       syncTampermonkeyHelper(null);
       renderPlanDock(null);
@@ -2460,6 +2511,7 @@
     }
 
     renderBackupModeBar(plan);
+    renderEditStabilityBar(plan);
     renderFriendMatchBar(plan);
 
     const idx = clusters.findIndex((c) => c.rank === baseCluster.rank);
@@ -3512,7 +3564,7 @@
     }
   }
 
-  const TM_EXPECTED_VERSION = "1.2.2";
+  const TM_EXPECTED_VERSION = "1.2.3";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -3791,12 +3843,14 @@
       };
     });
 
-    const dotCode = String(state.workspaceMeta?.dot_dk_name || "")
-      .trim()
-      .toUpperCase();
-    const dotLabel = String(
-      state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || ""
-    ).trim();
+    const rawDot =
+      state.workspaceMeta?.dot_dk_name ||
+      (Array.isArray(state.workspaceMeta?.available_dots)
+        ? state.workspaceMeta.available_dots[0]
+        : "") ||
+      "";
+    const dotCode = String(rawDot).trim().toUpperCase();
+    const dotLabel = String(rawDot || state.workspaceMeta?.term || "").trim();
 
     return {
       app: "bk-plan-dkmh-highlighter",
@@ -5954,6 +6008,7 @@
           <div class="cp-sections-list" id="cpSectionsList">${rowsHtml}</div>
         `;
         $("cpBtnUnlockGroup")?.addEventListener("click", () => {
+          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
           delete state.lockedGroups[slot.code];
           sfx()?.playPop("out");
           closeCoursePopover();
@@ -5967,6 +6022,7 @@
           if (!row || row.disabled) return;
           const nextGrp = row.dataset.lockGroup || "";
           if (!nextGrp) return;
+          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
           state.lockedGroups[slot.code] = nextGrp;
           state.excludedCodes.delete(slot.code);
           sfx()?.playPop("in");
@@ -6021,7 +6077,7 @@
         showToast(
           `Đã chặn bận (${formatSlotRangeLabel(slotDay, slotStart, slotEnd)}) — đang giải lại lịch!`
         );
-        syncAfterCustomBlocksChange({ warnBlock: busyBlock });
+        syncAfterCustomBlocksChange({ warnBlock: busyBlock, excludeCodes: [slot.code] });
       });
       $("cpBtnSlotSwapCourse")?.addEventListener("click", () => {
         closeCoursePopover();
@@ -6070,6 +6126,7 @@
         ${seatLossFooterBtn}
       `;
       $("cpBtnUnlockFooter")?.addEventListener("click", () => {
+        captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         delete state.lockedGroups[slot.code];
         closeCoursePopover();
         resetVariantState();
@@ -6079,6 +6136,7 @@
         runSolve();
       });
       $("cpBtnDropD1")?.addEventListener("click", () => {
+        captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
         delete state.lockedGroups[slot.code];
@@ -6100,10 +6158,12 @@
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
+          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
           state.pinnedCodes.delete(slot.code);
           sfx()?.playPop("out");
           showToast(`Đã bỏ ghim ${slot.code}`);
         } else {
+          captureEditStabilityAnchor();
           state.pinnedCodes.add(slot.code);
           state.excludedCodes.delete(slot.code);
           sfx()?.playPop("in");
@@ -6115,6 +6175,7 @@
         runSolve();
       });
       $("cpBtnExclude")?.addEventListener("click", () => {
+        captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
         delete state.lockedGroups[slot.code];
@@ -6345,6 +6406,7 @@
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       state.friendTargets = [];
       state.friendMatchMode = "off";
       resetVariantState();
@@ -7090,6 +7152,7 @@
       locked_groups: {},
       blocked_sections: [],
       anchor_plan_courses: [],
+      anchor_mode: "none",
       friend_targets: [],
       friend_match_mode: "off",
     });
@@ -7363,6 +7426,7 @@
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       state.friendTargets = [];
       state.friendMatchMode = "off";
       state.scanInlineMode = false;
@@ -8008,6 +8072,9 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.lockedGroups = {};
+      state.blockedSections = [];
+      state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       resetVariantState();
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
@@ -8708,6 +8775,9 @@
       return;
     }
     const cur = readFilterFromControls();
+    clearEditStabilityAnchor();
+    cur.anchor_mode = state.anchorMode;
+    cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
     if (action === "allow_d1") {
       cur.allow_d1_edits = true;
       cur.max_d1_edits = 2;
@@ -8851,6 +8921,9 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.lockedGroups = {};
+      state.blockedSections = [];
+      state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       resetVariantState();
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
@@ -8882,15 +8955,18 @@
     if (pinBtn) {
       const code = pinBtn.dataset.togglePin;
       if (state.pinnedCodes.has(code)) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
         state.pinnedCodes.delete(code);
         sfx()?.playPop("out");
         showToast(`Đã bỏ ghim ${code}`);
       } else {
+        captureEditStabilityAnchor();
         state.pinnedCodes.add(code);
         state.excludedCodes.delete(code);
         sfx()?.playPop("in");
         showToast(`Đã ghim ${code}`);
       }
+      resetVariantState();
       renderPinChips();
       runSolve();
       return;
@@ -8898,9 +8974,11 @@
     const excBtn = e.target.closest("[data-add-exclude]");
     if (excBtn) {
       const code = excBtn.dataset.addExclude;
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
       delete state.lockedGroups[code];
+      resetVariantState();
       sfx()?.playPop("out");
       showToast(`Đã bỏ ${code}`);
       renderPinChips();
@@ -8913,7 +8991,9 @@
     if (unlockBtn) {
       const code = unlockBtn.dataset.unlockGroup;
       if (code && state.lockedGroups[code]) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
         delete state.lockedGroups[code];
+        resetVariantState();
         sfx()?.playPop("out");
         showToast(`Đã bỏ khóa nhóm ${code}`);
         renderPinChips();
@@ -8923,7 +9003,10 @@
     }
     const unpin = e.target.closest("[data-unpin]");
     if (unpin) {
-      state.pinnedCodes.delete(unpin.dataset.unpin);
+      const code = unpin.dataset.unpin;
+      captureEditStabilityAnchor({ excludeCodes: [code] });
+      state.pinnedCodes.delete(code);
+      resetVariantState();
       sfx()?.playPop("out");
       renderPinChips();
       runSolve();
@@ -8933,6 +9016,7 @@
     if (unex) {
       const code = unex.dataset.unexclude;
       const wasD1 = isKnownD1CourseCode(code);
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.excludedCodes.delete(code);
       resetVariantState();
       sfx()?.playPop("in");
@@ -8946,6 +9030,9 @@
     state.pinnedCodes.clear();
     state.excludedCodes.clear();
     state.lockedGroups = {};
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
+    resetVariantState();
     renderPinChips();
     runSolve();
   });
@@ -9448,15 +9535,18 @@
     if (!code) return;
     const wasPinned = state.pinnedCodes.has(code);
     if (wasPinned) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.pinnedCodes.delete(code);
       sfx()?.playPop("out");
       showToast(`Đã bỏ ghim ${code}`);
     } else {
+      captureEditStabilityAnchor();
       state.pinnedCodes.add(code);
       state.excludedCodes.delete(code);
       sfx()?.playPop("in");
       showToast(`Đã ghim ${code} vào lịch ĐKMH`);
     }
+    resetVariantState();
     renderPinChips();
     syncGpaRetakeRowsInPlace(computeGpaProjection().activeCodeSet);
     runSolve();
@@ -9751,6 +9841,9 @@
       return;
     }
     const cur = readFilterFromControls();
+    clearEditStabilityAnchor();
+    cur.anchor_mode = state.anchorMode;
+    cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
     if (action === "workload4") cur.max_workload = 4;
     else if (action === "d1edits3") {
       cur.allow_d1_edits = true;
@@ -9824,6 +9917,7 @@
     const code = btn.dataset.unhideCode || "";
     if (!code) return;
     const wasD1 = isKnownD1CourseCode(code);
+    captureEditStabilityAnchor({ excludeCodes: [code] });
     state.excludedCodes.delete(code);
     resetVariantState();
     renderPinChips();
@@ -11430,7 +11524,10 @@
     return out;
   }
 
-  async function syncAfterCustomBlocksChange({ warnBlock = null } = {}) {
+  async function syncAfterCustomBlocksChange({ warnBlock = null, excludeCodes = [] } = {}) {
+    if (state.hasWorkspace) {
+      captureEditStabilityAnchor({ excludeCodes });
+    }
     resetVariantState();
     const plan = getSelectedPlan();
     if (plan) {
@@ -11829,6 +11926,9 @@
     const grp = String(btn.dataset.cbPinGroup || "").trim();
     if (!code || !grp) return;
     const replacing = state.cbModal.replacingCourse || null;
+    captureEditStabilityAnchor({
+      excludeCodes: [code, replacing && !replacing.isD1 ? replacing.code : ""].filter(Boolean),
+    });
     if (replacing && !replacing.isD1 && code !== replacing.code) {
       delete state.lockedGroups[replacing.code];
       state.pinnedCodes.delete(replacing.code);
@@ -12882,6 +12982,8 @@
       group: c.group || "",
     }));
     state.friendMatchMode = "balanced";
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
     const blocksAdded = mergeDecodedBlocksOptIn(decoded);
     clearShareHashFromUrl();
     state.shareModal.openedFromHash = false;
@@ -12915,6 +13017,7 @@
     let pinnedExact = 0;
     let pinnedCourse = 0;
     let skippedClash = 0;
+    const touchedFriendCodes = [];
 
     for (const item of ordered) {
       const code = item.course.code;
@@ -12928,17 +13031,22 @@
         state.excludedCodes.delete(code);
         if (!item.isD1) state.pinnedCodes.add(code);
         occupiedSlots.push(...secSlots);
+        touchedFriendCodes.push(code);
         pinnedExact += 1;
       } else if (item.status === "course") {
         state.excludedCodes.delete(code);
         if (!item.isD1) {
           state.pinnedCodes.add(code);
+          touchedFriendCodes.push(code);
           pinnedCourse += 1;
         }
       }
     }
 
     const blocksAdded = mergeDecodedBlocksOptIn(decoded);
+    if (touchedFriendCodes.length > 0 || blocksAdded > 0) {
+      captureEditStabilityAnchor({ excludeCodes: touchedFriendCodes });
+    }
     clearShareHashFromUrl();
     state.shareModal.openedFromHash = false;
     closeModal($("shareScheduleModal"), false);
@@ -13038,6 +13146,8 @@
     if (!["important_first", "balanced", "max_match"].includes(nextMode)) return;
     if (state.friendMatchMode === nextMode) return;
     state.friendMatchMode = nextMode;
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
     renderFriendMatchBar(getSelectedPlan());
     resetVariantState();
     sfx()?.playTap();
@@ -13051,6 +13161,8 @@
   $("btnFriendMatchClear")?.addEventListener("click", () => {
     state.friendTargets = [];
     state.friendMatchMode = "off";
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
     renderFriendMatchBar(null);
     resetVariantState();
     sfx()?.playPop("out");
@@ -13086,17 +13198,129 @@
     return Array.from(byCode.values());
   }
 
+  function captureEditStabilityAnchor({ excludeCodes = [] } = {}) {
+    // Preserve active Seat-Loss Backup mode anchor when blockedSections is active.
+    if ((state.blockedSections || []).length > 0) {
+      state.anchorMode = "backup";
+      return;
+    }
+    const skip = new Set(
+      (excludeCodes || []).map((c) => String(c || "").trim().toUpperCase()).filter(Boolean)
+    );
+    const curPlan = getSelectedPlan();
+    if (!curPlan) {
+      if (
+        state.anchorMode === "edit" &&
+        Array.isArray(state.anchorPlanCourses) &&
+        state.anchorPlanCourses.length
+      ) {
+        state.anchorPlanCourses = state.anchorPlanCourses.filter(
+          (a) => a?.code && !skip.has(a.code) && !state.excludedCodes.has(a.code)
+        );
+        if (!state.anchorPlanCourses.length) {
+          state.anchorMode = "none";
+        }
+        state.selectedRank = 1;
+      }
+      return;
+    }
+    const list = extractPlanCourseGroupsList(curPlan)
+      .filter((x) => x.code && !skip.has(x.code) && !state.excludedCodes.has(x.code))
+      .slice(0, 25)
+      .map((x) => ({ code: x.code, group: x.group }));
+    if (list.length > 0) {
+      state.anchorPlanCourses = list;
+      state.anchorMode = "edit";
+      state.selectedRank = 1;
+    } else {
+      clearEditStabilityAnchor();
+    }
+  }
+
+  function clearEditStabilityAnchor() {
+    if ((state.blockedSections || []).length > 0) {
+      state.anchorMode = "backup";
+      return;
+    }
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+  }
+
+  function renderEditStabilityBar(plan) {
+    const bar = $("editStabilityBar");
+    if (!bar) return;
+    const isBackup = (state.blockedSections || []).length > 0;
+    const resolvedMode = String(state.result?.anchor_mode || state.anchorMode || "none");
+    const ad = plan?.anchor_diff;
+    const anchorTotal = Number(ad?.anchor_total || 0);
+    const show = !isBackup && resolvedMode === "edit" && Boolean(ad) && anchorTotal > 0;
+    bar.hidden = !show;
+    if (!show) return;
+
+    const keptExact = Number(ad.kept_exact_groups ?? ad.anchor_matched ?? 0);
+    const swaps = Array.isArray(ad.swapped_groups) ? ad.swapped_groups : [];
+    const swapCount = Number(ad.section_diff_count ?? swaps.length ?? 0);
+    const dropped = Array.isArray(ad.dropped_courses) ? ad.dropped_courses : [];
+    const addedReq = Array.isArray(ad.added_requested_courses) ? ad.added_requested_courses : [];
+
+    bar.classList.toggle("is-shifted", swapCount > 0 && dropped.length === 0);
+    bar.classList.toggle("is-warn", dropped.length > 0);
+
+    const pillEl = $("editStabilityPill");
+    if (pillEl) {
+      pillEl.classList.remove("pill-emerald", "pill-blue", "pill-amber");
+      if (dropped.length > 0) {
+        pillEl.classList.add("pill-amber");
+        pillEl.textContent = `Giữ nguyên ${keptExact}/${anchorTotal} môn · Đổi ${swapCount} · Rời ${dropped.length}`;
+      } else if (swapCount > 0) {
+        pillEl.classList.add(swapCount <= 1 ? "pill-blue" : "pill-amber");
+        pillEl.textContent = `Giữ nguyên ${keptExact}/${anchorTotal} môn · Đổi ${swapCount} môn`;
+      } else {
+        pillEl.classList.add("pill-emerald");
+        pillEl.textContent = `Giữ nguyên ${keptExact}/${anchorTotal} môn · Đổi 0 môn`;
+      }
+    }
+
+    const detailEl = $("editStabilityDetail");
+    if (detailEl) {
+      const detailParts = [];
+      if (swaps.length > 0) {
+        const swapText = swaps
+          .slice(0, 2)
+          .map((s) => `${s.code}: ${s.from_group}→${s.to_group}`)
+          .join(", ");
+        detailParts.push(swaps.length > 2 ? `${swapText} +${swaps.length - 2}` : swapText);
+      } else if (addedReq.length > 0) {
+        detailParts.push(`+${addedReq.slice(0, 2).join(", ")}`);
+      }
+      if (detailParts.length > 0) {
+        detailEl.textContent = detailParts.join(" · ");
+        detailEl.hidden = false;
+      } else {
+        detailEl.textContent = "";
+        detailEl.hidden = true;
+      }
+    }
+  }
+
   function triggerSeatLossBackup(code, group, name = "") {
     const codeUp = String(code || "").trim().toUpperCase();
     const grpUp = String(group || "").trim().toUpperCase();
     if (!codeUp || !grpUp) return;
 
     const curPlan = getSelectedPlan();
-    if ((!state.anchorPlanCourses || state.anchorPlanCourses.length === 0) && curPlan) {
+    if (
+      ((state.blockedSections || []).length === 0 ||
+        !state.anchorPlanCourses ||
+        state.anchorPlanCourses.length === 0) &&
+      curPlan
+    ) {
       state.anchorPlanCourses = extractPlanCourseGroupsList(curPlan)
         .slice(0, 25)
         .map((x) => ({ code: x.code, group: x.group }));
     }
+    state.anchorMode = "backup";
+    state.selectedRank = 1;
 
     // Protect already checked-off steps from live DKMH checklist!
     if (curPlan) {
@@ -13145,6 +13369,7 @@
     resetVariantState();
     renderPinChips();
     renderBackupModeBar(curPlan);
+    renderEditStabilityBar(null);
     sfx()?.playPop("in");
     showToast(
       `Đã né ${codeUp} (${grpUp}) hết chỗ — đang tìm Phương án B ít xáo trộn nhất!`
@@ -14090,9 +14315,12 @@
     const removed = state.blockedSections.splice(idx, 1)[0];
     if (state.blockedSections.length === 0) {
       state.anchorPlanCourses = [];
+      state.anchorMode = "none";
+      state.selectedRank = 1;
     }
     resetVariantState();
     renderBackupModeBar(getSelectedPlan());
+    renderEditStabilityBar(null);
     sfx()?.playPop("out");
     showToast(`Đã bỏ chặn ${removed?.code || ""} (${removed?.group || ""}) — đang xếp lại lịch.`);
     runSolve();
@@ -14101,10 +14329,24 @@
   $("btnClearBackupMode")?.addEventListener("click", () => {
     state.blockedSections = [];
     state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
     resetVariantState();
     renderBackupModeBar(null);
+    renderEditStabilityBar(null);
     sfx()?.playPop("out");
     showToast("Đã khôi phục chế độ xếp lịch bình thường.");
+    runSolve();
+  });
+
+  $("btnFreeReoptimize")?.addEventListener("click", () => {
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
+    resetVariantState();
+    renderEditStabilityBar(null);
+    sfx()?.playTap();
+    showToast("Đang tối ưu lại tự do toàn bộ phương án...");
     runSolve();
   });
 
@@ -14167,10 +14409,12 @@
     const code = String(btn.dataset.roadmapPin || "").trim().toUpperCase();
     if (!code) return;
     if (state.pinnedCodes.has(code)) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.pinnedCodes.delete(code);
       sfx()?.playPop("out");
       showToast(`Đã bỏ ghim ${code}`);
     } else {
+      captureEditStabilityAnchor();
       state.pinnedCodes.add(code);
       state.excludedCodes.delete(code);
       sfx()?.playPop("in");

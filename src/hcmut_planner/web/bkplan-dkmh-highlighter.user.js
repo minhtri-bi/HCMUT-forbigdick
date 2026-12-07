@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.2
-// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tô sáng đúng Đợt ĐKMH, dẫn tới nút Đăng ký/Hiệu chỉnh, tô sáng môn Đ1 cần hủy, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
+// @version      1.2.3
+// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
 // @match        https://*.up.railway.app/*
 // @match        http://127.0.0.1:*/*
@@ -17,7 +17,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.2";
+  const SCRIPT_VERSION = "1.2.3";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -33,7 +33,13 @@
   const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
   const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
+  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
   const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
+  const SCREEN1_DOT_ONCLICK_RE =
+    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
+  const SCREEN1_DOT_LOCK_RE =
+    /getLichDangKyByDotDKId\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,)]+)(?:,\s*(?:'([^']*)'|"([^"]*)"))?/i;
+  const SCREEN1_NAV_COOLDOWN_MS = 4000;
   const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
   const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
   const SCREEN2_NAV_COOLDOWN_MS = 4000;
@@ -72,6 +78,8 @@
 
   let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let lastScreen1NavClickAt = 0;
   let scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let lastScreen2NavClickAt = 0;
@@ -86,6 +94,7 @@
     statusTone: "info", // "info" | "ok" | "warn"
     advanceTimer: null,
     waitingAdvanceFrom: "",
+    pendingScrollToSearch: false,
   };
 
   // HUD & Guide element refs
@@ -184,11 +193,18 @@
     if (
       purpose !== "search_submit" &&
       purpose !== "expand_course_row" &&
+      purpose !== "open_screen1_dot_nav" &&
       purpose !== "open_screen3_nav"
     ) {
       return false;
     }
-    if (!el || el.nodeType !== 1 || el.disabled || !isElementVisible(el)) {
+    if (
+      !el ||
+      el.nodeType !== 1 ||
+      el.disabled ||
+      el.getAttribute("aria-disabled") === "true" ||
+      !isElementVisible(el)
+    ) {
       return false;
     }
     if (el.closest("#" + HUD_ID) || el.closest("#" + SEARCH_GUIDE_ID)) {
@@ -212,10 +228,11 @@
         /danh\s*sách\s*đã\s*đăng\s*ký/i.test(panelTitleTxt) ||
         (purpose !== "open_screen3_nav" && /đã\s*đăng\s*ký/i.test(panelTitleTxt));
       const isSearchPanel = Boolean(searchCtx && enclosingPanel.contains(searchCtx.input));
+      const isNavPurpose = purpose === "open_screen1_dot_nav" || purpose === "open_screen3_nav";
       if (isRegisteredCoursePanel) {
         return false;
       }
-      if (purpose !== "open_screen3_nav" && !isSearchPanel) {
+      if (!isNavPurpose && !isSearchPanel) {
         return false;
       }
     }
@@ -232,14 +249,46 @@
       el.getAttribute("aria-label") || "",
     ].join(" ");
     const writeKeywordsRe =
-      /\b(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)\b/i;
-    const navMutationKeywordsRe = /\b(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)\b/i;
-    const writeFnRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
+    const navMutationKeywordsRe =
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
+    const writeFnRe =
+      /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
     if (writeFnRe.test(metaBlob)) {
       return false;
     }
 
-    if (purpose === "open_screen3_nav") {
+    if (purpose === "open_screen1_dot_nav") {
+      if (searchCtx) {
+        return false;
+      }
+      if (el.closest('tr[onclick*="getThongTinNhomLopMonHoc"]')) {
+        return false;
+      }
+      const dotRow = el.tagName === "TR" ? el : el.closest("tr");
+      if (!dotRow || dotRow.closest("table.gridTable") || dotRow.closest(".gridTable")) {
+        return false;
+      }
+      const rowJoinedText = getRowJoinedText(dotRow);
+      const rowOnclickTxt = String(dotRow.getAttribute("onclick") || "");
+      const elOnclickTxt = String(el.getAttribute("onclick") || "");
+      if (
+        writeFnRe.test(rowOnclickTxt) ||
+        navMutationKeywordsRe.test(metaBlob) ||
+        navMutationKeywordsRe.test(rowJoinedText)
+      ) {
+        return false;
+      }
+      if (!SCREEN1_DOT_ONCLICK_RE.test(elOnclickTxt)) {
+        return false;
+      }
+      if (getScreen1DotLockInfo(el, dotRow).closed) {
+        return false;
+      }
+      if (!DOT_CODE_TEST_RE.test(rowJoinedText)) {
+        return false;
+      }
+    } else if (purpose === "open_screen3_nav") {
       if (el.closest('tr[onclick*="getThongTinNhomLopMonHoc"]')) {
         return false;
       }
@@ -247,7 +296,7 @@
         el.tagName === "INPUT" ? el.value || "" : el.textContent || ""
       ).trim();
       const onclickTxt = String(el.getAttribute("onclick") || "");
-      if (navMutationKeywordsRe.test(metaBlob)) {
+      if (/ketQuaDangKy/i.test(metaBlob) || navMutationKeywordsRe.test(metaBlob)) {
         return false;
       }
       const hasReadOnlyNavOnclick = SCREEN2_CTA_ONCLICK_RE.test(onclickTxt);
@@ -256,7 +305,7 @@
         return false;
       }
     } else {
-      if (writeKeywordsRe.test(metaBlob)) {
+      if (/ketQuaDangKy/i.test(metaBlob) || writeKeywordsRe.test(metaBlob)) {
         return false;
       }
       if (purpose === "search_submit") {
@@ -611,7 +660,7 @@
     }
   }
 
-  function resetStepMachine(nextCode) {
+  function resetStepMachine(nextCode, opts) {
     if (stepMachine.advanceTimer) {
       clearTimeout(stepMachine.advanceTimer);
       stepMachine.advanceTimer = null;
@@ -621,6 +670,7 @@
     stepMachine.statusText = "";
     stepMachine.statusTone = "info";
     stepMachine.waitingAdvanceFrom = "";
+    stepMachine.pendingScrollToSearch = Boolean(opts && opts.scrollToSearch);
   }
 
   function adoptIncomingPayload(norm, options) {
@@ -633,6 +683,8 @@
     state.rawInput = JSON.stringify(norm, null, 2);
     scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    lastScreen1NavClickAt = 0;
     scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     lastScreen2NavClickAt = 0;
@@ -850,7 +902,7 @@
     if (isBkPlanOrigin()) return false;
     if (
       document.querySelector(
-        'table.gridTable, tr[onclick*="getThongTinNhomLopMonHoc"], tr[onclick*="getLichDangKyByDotDKId"], tr[onclick*="ketQuaDangKyView"], tr[onclick*="getDanhSachDotDK"], .panel .panel-title'
+        'table.gridTable, tr[onclick*="getThongTinNhomLopMonHoc"], [onclick*="getLichDangKyByDotDKId"], [onclick*="ketQuaDangKyView"], [onclick*="getDanhSachDotDK"], .panel .panel-title'
       )
     ) {
       return true;
@@ -967,7 +1019,83 @@
     return Boolean(state.doneCodes[target.code]) || isTargetLiveCompleted(target, regMap);
   }
 
-  /* ---- Screen 1: Đợt Đăng ký Highlight & Auto-Scroll (NEVER clicks!) ---- */
+  /* ---- Screen 1: Đợt Đăng ký Highlight, Auto-Scroll & Fast Read-Only Nav Open ---- */
+
+  function getScreen1DotLockInfo(clickEl, rowEl) {
+    const targets = [clickEl, rowEl];
+    for (let i = 0; i < targets.length; i++) {
+      const node = targets[i];
+      if (!node || node.nodeType !== 1) continue;
+      if (
+        node.disabled ||
+        node.getAttribute("aria-disabled") === "true" ||
+        (node.classList && node.classList.contains("disabled"))
+      ) {
+        return { closed: true, reason: "" };
+      }
+      const oc = String(node.getAttribute("onclick") || "");
+      const m = SCREEN1_DOT_LOCK_RE.exec(oc);
+      if (m) {
+        const khongDkRaw = String(m[1] || "").trim().toLowerCase();
+        const reason = String(m[2] !== undefined ? m[2] : m[3] || "").trim();
+        if (khongDkRaw === "true" || khongDkRaw === "1") {
+          return { closed: true, reason };
+        }
+        return { closed: false, reason };
+      }
+    }
+    return { closed: false, reason: "" };
+  }
+
+  function findScreen1DotClickTarget(row) {
+    if (!row || row.tagName !== "TR") return null;
+    if (hudEl && hudEl.contains(row)) return null;
+    if (row.closest("table.gridTable") || row.closest(".gridTable")) return null;
+    if (row.closest('tr[onclick*="getThongTinNhomLopMonHoc"]')) return null;
+
+    const enclosingPanel = row.closest("div.panel, .panel");
+    if (enclosingPanel) {
+      const panelTitleEl = enclosingPanel.querySelector(".panel-title, .panel-heading");
+      const panelTitleTxt = String(panelTitleEl ? panelTitleEl.textContent : "").trim();
+      if (
+        COURSE_CODE_FIND_RE.test(panelTitleTxt.toUpperCase()) ||
+        /đã\s*đăng\s*ký/i.test(panelTitleTxt)
+      ) {
+        return null;
+      }
+    }
+
+    const navMutationRe =
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
+    const writeFnRe =
+      /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
+    const rowText = getRowJoinedText(row);
+    if (!DOT_CODE_TEST_RE.test(rowText) || navMutationRe.test(rowText)) {
+      return null;
+    }
+
+    const rowOc = String(row.getAttribute("onclick") || "");
+    if (SCREEN1_DOT_ONCLICK_RE.test(rowOc) && !writeFnRe.test(rowOc)) {
+      return isElementVisible(row) ? row : null;
+    }
+
+    const clickables = row.querySelectorAll(
+      '[onclick*="getLichDangKyByDotDKId"], [onclick*="getDanhSachDotDK"], [onclick*="ketQuaDangKyView"]'
+    );
+    for (let i = 0; i < clickables.length; i++) {
+      const cand = clickables[i];
+      if (!cand || cand.disabled || cand.getAttribute("aria-disabled") === "true") continue;
+      if (cand.closest("td:last-child")) continue;
+      if (!isElementVisible(cand)) continue;
+      const oc = String(cand.getAttribute("onclick") || "");
+      const txt = String(cand.textContent || "").trim();
+      if (writeFnRe.test(oc) || navMutationRe.test(txt)) continue;
+      if (SCREEN1_DOT_ONCLICK_RE.test(oc)) {
+        return cand;
+      }
+    }
+    return null;
+  }
 
   function scoreFallbackDotCode(dotCode, rowOnclick) {
     const m = MAIN_DOT_RE.exec(dotCode);
@@ -981,9 +1109,9 @@
     let openBonus = 0;
     const oc = String(rowOnclick || "");
     if (/getLichDangKyByDotDKId\s*\([^,]+,[^,]+,[^,]+,\s*(?:false|0|''|"")/i.test(oc)) {
-      openBonus = 2;
+      openBonus = 100000;
     }
-    return termNum * 100 + roundRank + openBonus;
+    return openBonus + termNum * 100 + roundRank;
   }
 
   function getRowJoinedText(tr) {
@@ -998,7 +1126,7 @@
     return cells.length > 0 ? cells.join(" ") : String(tr.textContent || "").trim();
   }
 
-  function highlightDotRegistrationScreen(dimOn, autoScrollOn) {
+  function highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, regMap) {
     const candidateRows = [];
     const seenRowSet = new Set();
 
@@ -1041,6 +1169,12 @@
 
     if (candidateRows.length === 0) return;
 
+    const onScreen2Or3 = Boolean(findScreen3SearchControls() || isScreen2D1TableVisible(regMap));
+    const allowDotAutoScroll = Boolean(autoScrollOn && !onScreen2Or3);
+    const allowDotAutoNav = Boolean(
+      hasTargets && !onScreen2Or3 && state.prefs.autoStepSearch !== false
+    );
+
     // Group rows by enclosing table
     const byTable = new Map();
     for (let i = 0; i < candidateRows.length; i++) {
@@ -1055,13 +1189,15 @@
 
     byTable.forEach((rows, tbl) => {
       let bestRow = null;
+      let bestDotCode = "";
       let bestExact = false;
       let bestScore = -2;
 
       for (let i = 0; i < rows.length; i++) {
         const tr = rows[i];
         const rowTxt = getRowJoinedText(tr).toUpperCase();
-        const oc = String(tr.getAttribute("onclick") || "");
+        const clickCand = findScreen1DotClickTarget(tr);
+        const oc = String((clickCand || tr).getAttribute("onclick") || "");
         const codes = [];
         DOT_CODE_FIND_RE.lastIndex = 0;
         let match;
@@ -1072,6 +1208,7 @@
 
         if (wantedDot && codes.indexOf(wantedDot) !== -1) {
           bestRow = tr;
+          bestDotCode = wantedDot;
           bestExact = true;
           break;
         }
@@ -1081,6 +1218,7 @@
             if (sc > bestScore) {
               bestScore = sc;
               bestRow = tr;
+              bestDotCode = codes[c];
             }
           }
         }
@@ -1090,14 +1228,28 @@
       if (!bestRow && rows.length > 0) {
         for (let i = 0; i < rows.length; i++) {
           DOT_CODE_FIND_RE.lastIndex = 0;
-          if (DOT_CODE_FIND_RE.test(getRowJoinedText(rows[i]))) {
+          const mAny = DOT_CODE_FIND_RE.exec(getRowJoinedText(rows[i]));
+          if (mAny) {
             bestRow = rows[i];
+            bestDotCode = mAny[1].toUpperCase();
             break;
           }
         }
       }
 
       if (!bestRow) return;
+
+      const clickTarget = findScreen1DotClickTarget(bestRow);
+      const lockInfo = getScreen1DotLockInfo(clickTarget, bestRow);
+      const canAutoNav = Boolean(
+        allowDotAutoNav &&
+          clickTarget &&
+          !lockInfo.closed &&
+          isElementVisible(clickTarget) &&
+          clickedScreen1Dots &&
+          !clickedScreen1Dots.has(clickTarget) &&
+          Date.now() - lastScreen1NavClickAt >= SCREEN1_NAV_COOLDOWN_MS
+      );
 
       for (let i = 0; i < rows.length; i++) {
         const tr = rows[i];
@@ -1112,13 +1264,20 @@
               break;
             }
           }
-          appendBadge(hostTd, "★ ĐỢT BK PLAN · BẤM VÀO ĐÂY", "bkplan-tm-badge-emerald-solid");
+          const badgeText = canAutoNav
+            ? `👉 Đang mở đợt ${bestDotCode || "BK Plan"} (Chỉ đọc)`
+            : lockInfo.closed
+              ? lockInfo.reason
+                ? `★ ĐỢT BK PLAN · ${lockInfo.reason} (chưa tự mở)`
+                : "★ ĐỢT BK PLAN · Đang đóng (chưa tự mở)"
+              : "★ ĐỢT BK PLAN · BẤM VÀO ĐÂY";
+          appendBadge(hostTd, badgeText, "bkplan-tm-badge-emerald-solid");
         } else if (dimOn) {
           tr.classList.add("bkplan-tm-row-dim");
         }
       }
 
-      if (autoScrollOn && scrolledDotTables && !scrolledDotTables.has(tbl)) {
+      if (allowDotAutoScroll && scrolledDotTables && !scrolledDotTables.has(tbl)) {
         scrolledDotTables.add(tbl);
         try {
           bestRow.scrollIntoView({
@@ -1128,6 +1287,23 @@
         } catch {
           // Ignore scroll errors.
         }
+      }
+
+      if (canAutoNav && clickTarget) {
+        clickedScreen1Dots.add(clickTarget);
+        lastScreen1NavClickAt = Date.now();
+        setTimeout(() => {
+          if (
+            findScreen3SearchControls() ||
+            isScreen2D1TableVisible(collectRegisteredGroups()) ||
+            !clickTarget.isConnected
+          ) {
+            return;
+          }
+          if (safeReadOnlyInteract(clickTarget, "open_screen1_dot_nav")) {
+            scheduleHighlights();
+          }
+        }, 250);
       }
     });
   }
@@ -1462,6 +1638,29 @@
     return panel;
   }
 
+  function scrollToSearchArea(searchCtx, forceScroll) {
+    if (!searchCtx) return false;
+    if (!forceScroll && !state.prefs.autoScroll) return false;
+    const guideEl = document.getElementById(SEARCH_GUIDE_ID) || ensureSearchGuideDom(searchCtx);
+    const targetEl =
+      (guideEl && guideEl.isConnected && isElementVisible(guideEl) ? guideEl : null) ||
+      (searchCtx.hostContainer && searchCtx.hostContainer.isConnected
+        ? searchCtx.hostContainer
+        : null) ||
+      searchCtx.input;
+    if (!targetEl || !targetEl.isConnected) return false;
+    if (!forceScroll && isElementInViewport(targetEl)) return false;
+    try {
+      targetEl.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "start",
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function triggerSearchForTarget(target) {
     const searchCtx = findScreen3SearchControls();
     if (!searchCtx || !target) return false;
@@ -1482,6 +1681,8 @@
     stepMachine.phase = "searched";
     stepMachine.statusText = `🔎 Đang tìm ${target.code}...`;
     stepMachine.statusTone = "info";
+    renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
+    scrollToSearchArea(searchCtx, true);
     if (searchCtx.button) {
       const btnRef = searchCtx.button;
       setTimeout(() => {
@@ -1490,7 +1691,6 @@
         }
       }, 0);
     }
-    renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
     return true;
   }
 
@@ -1500,10 +1700,16 @@
       return;
     }
     const curIdx = actionable.findIndex((t) => t.code === stepMachine.code);
+    const prevTarget = curIdx >= 0 ? actionable[curIdx] : null;
     for (let offset = 1; offset <= actionable.length; offset++) {
       const cand = actionable[(Math.max(0, curIdx) + offset) % actionable.length];
       if (!isTargetDoneOrCompleted(cand, regMap)) {
-        resetStepMachine(cand.code);
+        const cameFromDrop = Boolean(
+          prevTarget &&
+            prevTarget.action === "drop_d1" &&
+            (cand.action === "new" || cand.action === "swap_d1")
+        );
+        resetStepMachine(cand.code, { scrollToSearch: cameFromDrop });
         return;
       }
     }
@@ -1719,6 +1925,16 @@
       return;
     }
 
+    // Immediate jump back up to search bar / guide when transitioning from drop_d1 -> new/swap_d1
+    let scrolledUpThisPass = false;
+    if (stepMachine.pendingScrollToSearch) {
+      stepMachine.pendingScrollToSearch = false;
+      if (state.prefs.autoScroll) {
+        ensureSearchGuideDom(searchCtx);
+        scrolledUpThisPass = scrollToSearchArea(searchCtx, true);
+      }
+    }
+
     // Check if expanded table.gridTable for activeStep is already visible
     const gridInfo = inspectGridTableForTarget(activeStep);
     if (gridInfo.tableFound) {
@@ -1779,6 +1995,10 @@
       stepMachine.phase = "searched";
       stepMachine.statusText = `🔎 Đang tìm ${activeStep.code}...`;
       stepMachine.statusTone = "info";
+      renderScreen3SearchGuide(searchCtx, regMap);
+      if (!scrolledUpThisPass) {
+        scrollToSearchArea(searchCtx, false);
+      }
       if (searchCtx.button) {
         const btnRef = searchCtx.button;
         setTimeout(() => {
@@ -1787,6 +2007,7 @@
           }
         }, 0);
       }
+      return;
     }
 
     renderScreen3SearchGuide(searchCtx, regMap);
@@ -2010,6 +2231,7 @@
 
       const m = COURSE_CODE_FIND_RE.exec((titleEl.textContent || "").toUpperCase());
       const code = m ? m[1] : "";
+      if (!code) continue;
 
       const rows = panel.querySelectorAll("table tr");
       for (let r = 0; r < rows.length; r++) {
@@ -2017,7 +2239,7 @@
         clearRowHighlight(rows[r]);
       }
 
-      if (!hasTargets || !code) continue;
+      if (!hasTargets) continue;
       const target = targetMap.get(code);
       if (!target) continue;
 
@@ -2094,9 +2316,8 @@
 
       liveRegisteredMap = collectRegisteredGroups();
 
-      // Screen 1: Đợt Đăng ký highlight (suppress auto-scroll once Screen 2 D1 table/CTA is visible)
-      const allowDotAutoScroll = autoScrollOn && !isScreen2D1TableVisible(liveRegisteredMap);
-      highlightDotRegistrationScreen(dimOn, allowDotAutoScroll);
+      // Screen 1: Đợt Đăng ký highlight, auto-scroll & read-only nav open (suppressed once Screen 2/3 is visible)
+      highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
 
       // Screen 2: Kết quả Đợt 1 CTA highlight, auto-scroll & read-only nav open
       highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn);
@@ -2234,6 +2455,28 @@
           triggerSearchForTarget(item);
         });
         row.appendChild(findBtn);
+      } else if (
+        item.action === "drop_d1" &&
+        (hasScreen3Search || Boolean(findRegisteredPanelByCode(item.code)))
+      ) {
+        const dropBtn = createNode("button", "bkplan-tm-find-btn bkplan-tm-drop-btn", "↓");
+        dropBtn.setAttribute("type", "button");
+        dropBtn.setAttribute(
+          "title",
+          `Cuộn nhanh tới môn ${item.code} cần hủy trong Danh sách đã đăng ký`
+        );
+        dropBtn.setAttribute("aria-label", `Cuộn tới môn cần hủy ${item.code}`);
+        dropBtn.addEventListener("click", () => {
+          if (findScreen3SearchControls()) {
+            triggerSearchForTarget(item);
+          } else {
+            const panel = scrollToDropPanel(item, true);
+            if (!panel) {
+              setStatus(`Không thấy khung môn ${item.code} trong Danh sách đã đăng ký.`, "info");
+            }
+          }
+        });
+        row.appendChild(dropBtn);
       }
 
       const info = createNode("div", "bkplan-tm-item-info");
@@ -2450,6 +2693,7 @@
         gap: 8px;
         margin-bottom: 10px;
         padding: 10px 12px;
+        scroll-margin-top: 20px;
         border-radius: 12px;
         background: #0f172a;
         border: 1px solid rgba(59, 130, 246, 0.45);
@@ -2771,6 +3015,10 @@
         background: rgba(16, 185, 129, 0.28);
         border-color: rgba(52, 211, 153, 0.55);
       }
+      .bkplan-tm-drop-btn:hover {
+        background: rgba(244, 63, 94, 0.28);
+        border-color: rgba(251, 113, 133, 0.55);
+      }
       .bkplan-tm-item-info {
         min-width: 0;
         flex: 1 1 auto;
@@ -2926,6 +3174,8 @@
       state.updatedAt = Date.now();
       scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      lastScreen1NavClickAt = 0;
       scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       lastScreen2NavClickAt = 0;
@@ -2958,6 +3208,10 @@
       state.targets = [];
       state.doneCodes = {};
       state.updatedAt = Date.now();
+      clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      lastScreen1NavClickAt = 0;
+      clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      lastScreen2NavClickAt = 0;
       resetStepMachine("");
       saveState();
       safeGmSetValue(STORAGE_KEY, "");
