@@ -28,10 +28,10 @@ uv run python scripts/add_changelog.py \
   - Title: `"Cập nhật giao diện và sửa lỗi"`
   - Bullets: `["Sửa một số lỗi nhỏ", "Tối ưu hệ thống", "fix: css padding & bkalendar"]`
 - **Good**:
-  - Title: `"Gọn Trợ lý ĐKMH, thêm loại trừ ngày nghỉ BKalendar & nút ? giải thích"`
+  - Title: `"Gọn Trợ lý ĐKMH, sửa đếm tuần nghỉ lễ BKalendar & thêm nút ? giải thích"`
   - Bullets:
     - `"Trợ lý ĐKMH: gộp danh sách môn Giữ nguyên Đ1 để tập trung vào các bước cần đổi/hủy/đăng ký mới và đồng bộ hướng dẫn theo chế độ sắp xếp."`
-    - `"BKalendar: hỗ trợ loại trừ ngày nghỉ (EXDATE) khi xuất lịch Google Calendar và hiển thị chi tiết lỗi OAuth gọn gàng để dễ xử lý."`
+    - `"BKalendar: sửa lỗi đếm thiếu số tuần nghỉ lễ (EXDATE) ở chế độ danh sách và gập gọn chi tiết lỗi OAuth để dễ xử lý."`
 
 ### 24-Hour Auto-Expiry Lifecycle
 1. Entries are stored newest-first in `src/hcmut_planner/web/changelog.json` with Asia/Ho_Chi_Minh (`+07:00`) ISO-8601 timestamps (`id`, `deployed_at`, `title`, `bullets`, `updates_tm_script`).
@@ -55,7 +55,7 @@ Follow `DESIGN.md` strictly so future changes never re-introduce small-text clut
      - Enforce a **`>= 12px` minimum floor** (`--fs-xs: 12px`, `--fs-sm: 13px`, `--fs-base: 14px`, `--fs-md: 15px`, `--fs-lg: 16px`), with crisp integer **`11px` (`--fs-grid-tag`) strictly reserved** for dense fixed-height timetable / BKalendar grid micro-tags so 2-period blocks do not clip on `1366×768` screens.
    - **Contrast & Vietnamese leading**: Maintain **WCAG AA `>= 4.5:1`** text contrast across all **6 curated themes** (`pure-black` default, `graphite-amber`, `obsidian-pine`, `noir-burgundy`, `warm-paper`, `swiss-ash`) and **Custom Dark/Light** themes (no legacy ocean-blue tokens; switching back to a preset must clear 100% of custom inline CSS variables). Enforce **`line-height >= 1.4`** on multi-line Vietnamese prose, descriptions, cards, and table cells (`1.65` in `/docs`).
 2. **Tier 2 — Contextual `?` Micro-Help (`#inlineHelpPopover`)**:
-   - Use reusable `?` triggers (`data-help-anchor` / `#inlineHelpPopover`, max `320px`) holding **1–3 concise lines** of Vietnamese explanation and a deep-link (`Đọc chi tiết ↗`) to `/docs#<anchor>`.
+   - Use reusable `?` triggers (`data-help-key` / `data-help-anchor` -> `#inlineHelpPopover`, max `320px`) holding **1–3 concise lines** of Vietnamese explanation and a deep-link (`Đọc chi tiết ↗`) to `/docs#<anchor>`.
    - Every `/docs#<anchor>` reference in `index.html` and `app.js` MUST match an existing `id="..."` in `docs.html`.
 3. **Tier 3 — Standalone Student Docs (`src/hcmut_planner/web/docs.html`) & `DESIGN.md`**:
    - Whenever a unique feature adds or changes student-facing workflows, rules, rubric logic, or settings, update the matching section in `docs.html` across its 8 stable anchors: `#quickstart`, `#planner-modes`, `#rubric`, `#dkmh-steps`, `#excluded`, `#gpa`, `#bkalendar`, `#changelog`.

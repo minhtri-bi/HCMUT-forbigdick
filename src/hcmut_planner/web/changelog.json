@@ -6,7 +6,7 @@
     "bullets": [
       "Toàn bộ giao diện: nâng cỡ chữ tối thiểu ≥12px (bỏ cỡ chữ lẻ .5px), tăng độ tương phản chuẩn WCAG AA (≥4.5:1) trên cả 6 giao diện có sẵn lẫn Tự phối Sáng/Tối và nới giãn dòng tiếng Việt dễ đọc hơn.",
       "Trợ lý ĐKMH: đồng bộ hướng dẫn theo chế độ sắp xếp đang chọn, gộp danh sách môn Giữ nguyên Đ1 để tập trung vào bước cần thao tác, rút gọn cột Ghi chú kèm nút ? giải thích và ẩn số phiên bản kỹ thuật thừa.",
-      "BKalendar: hỗ trợ loại trừ ngày nghỉ (EXDATE) khi xuất lịch Google Calendar và hiển thị chi tiết lỗi OAuth gọn gàng để dễ xử lý.",
+      "BKalendar: sửa lỗi đếm thiếu số tuần nghỉ lễ (EXDATE) ở chế độ danh sách và gập gọn chi tiết lỗi OAuth để dễ xử lý.",
       "Tính GPA: đồng bộ thang điểm chuẩn Bách Khoa (nhãn Yếu / Cảnh báo khi < 2.0) và đảm bảo học cải thiện điểm thấp hơn không làm giảm GPA tích lũy.",
       "Lộ trình: tinh giản tiêu đề, cắt phần chữ thừa và gắn nút ? liên kết thẳng tới phần giải thích khối kiến thức & cổng TCTL trên /docs.",
       "Trang Hướng dẫn /docs: ra mắt tài liệu độc lập gồm 8 chuyên mục (#quickstart đến #changelog), tự đồng bộ giao diện Sáng/Tối và liên kết trực tiếp qua nút ? trên từng khu vực.",
