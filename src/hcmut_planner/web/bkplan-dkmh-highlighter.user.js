@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.0
-// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tô sáng đúng Đợt ĐKMH, dẫn tới nút Đăng ký/Hiệu chỉnh, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
+// @version      1.2.1
+// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tô sáng đúng Đợt ĐKMH, dẫn tới nút Đăng ký/Hiệu chỉnh, tô sáng môn Đ1 cần hủy, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
 // @match        https://*.up.railway.app/*
 // @match        http://127.0.0.1:*/*
@@ -17,7 +17,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.0";
+  const SCRIPT_VERSION = "1.2.1";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -42,6 +42,7 @@
     "bkplan-tm-row-new",
     "bkplan-tm-row-swap",
     "bkplan-tm-row-keep",
+    "bkplan-tm-row-drop",
     "bkplan-tm-row-dim",
     "bkplan-tm-dot-target",
     "bkplan-tm-sec-target",
@@ -50,6 +51,7 @@
     "bkplan-tm-sec-pair-bot",
     "bkplan-tm-d1-swap",
     "bkplan-tm-d1-keep",
+    "bkplan-tm-d1-drop",
   ];
 
   const DEFAULT_PREFS = {
@@ -69,6 +71,7 @@
   let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
 
   // Screen 3 sequential guided search state machine (non-spam, hard-stops at manual "Chọn")
   const stepMachine = {
@@ -248,6 +251,9 @@
 
   function normalizeAction(raw, hasFromGroup) {
     const s = String(raw || "").trim().toLowerCase();
+    if (s === "drop_d1" || s.includes("hủy") || s.includes("huy") || s === "drop") {
+      return "drop_d1";
+    }
     if (s === "swap_d1" || s.includes("đổi") || s.includes("doi") || s === "swap") {
       return "swap_d1";
     }
@@ -370,7 +376,8 @@
     if (!code) return null;
     const rawFrom = String(raw.from_group || raw.from || "").trim();
     const fromGroup = rawFrom && !rawFrom.startsWith("(") ? rawFrom : "";
-    const toGroup = String(raw.to_group || raw.to || raw.group || "").trim();
+    const rawTo = String(raw.to_group || raw.to || raw.group || "").trim();
+    const toGroup = rawTo && !rawTo.startsWith("(") ? rawTo : "";
     const hasSwapDiff = Boolean(
       fromGroup && toGroup && normalizeGroup(fromGroup) !== normalizeGroup(toGroup)
     );
@@ -381,14 +388,14 @@
       code,
       name: String(raw.name || "").trim().slice(0, 140),
       from_group: fromGroup.slice(0, 32),
-      to_group: toGroup.slice(0, 32),
+      to_group: action === "drop_d1" ? "" : toGroup.slice(0, 32),
       tight: Boolean(raw.tight),
       schedule: String(raw.schedule || "").trim().slice(0, 180),
     };
   }
 
   function dedupeTargets(list) {
-    const priority = { swap_d1: 3, new: 2, keep_d1: 1 };
+    const priority = { drop_d1: 4, swap_d1: 3, new: 2, keep_d1: 1 };
     const byCode = new Map();
     const order = [];
     const cap = Math.min(Array.isArray(list) ? list.length : 0, MAX_TARGETS * 2);
@@ -563,6 +570,7 @@
     scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     resetStepMachine("");
     if (textareaEl) {
       textareaEl.value = state.rawInput;
@@ -842,8 +850,35 @@
     return regMap;
   }
 
+  function findRegisteredPanelByCode(code) {
+    if (!code) return null;
+    const panels = document.querySelectorAll("div.panel, .panel");
+    for (let p = 0; p < panels.length; p++) {
+      const panel = panels[p];
+      if (hudEl && hudEl.contains(panel)) continue;
+      if (panel.querySelector("table.gridTable")) continue;
+      const titleEl = panel.querySelector(".panel-title");
+      if (!titleEl) continue;
+      const m = COURSE_CODE_FIND_RE.exec((titleEl.textContent || "").toUpperCase());
+      if (m && m[1] === code) {
+        return panel;
+      }
+    }
+    return null;
+  }
+
   function isTargetLiveCompleted(target, regMap) {
-    if (!target || !target.to_group) return false;
+    if (!target) return false;
+    if (target.action === "drop_d1") {
+      if (findScreen3SearchControls()) {
+        return !findRegisteredPanelByCode(target.code);
+      }
+      if (regMap && regMap.size > 0) {
+        return !findRegisteredPanelByCode(target.code);
+      }
+      return false;
+    }
+    if (!target.to_group) return false;
     const groups = regMap ? regMap.get(target.code) : null;
     if (!groups || groups.size === 0) return false;
     return groups.has(normalizeGroup(target.to_group));
@@ -853,7 +888,7 @@
     const out = [];
     for (let i = 0; i < state.targets.length; i++) {
       const t = state.targets[i];
-      if (t.action === "new" || t.action === "swap_d1") {
+      if (t.action === "new" || t.action === "swap_d1" || t.action === "drop_d1") {
         out.push(t);
       }
     }
@@ -1070,12 +1105,14 @@
     const actionable = getActionableTargets();
     let newRem = 0;
     let swapRem = 0;
+    let dropRem = 0;
     for (let i = 0; i < actionable.length; i++) {
       if (isTargetDoneOrCompleted(actionable[i], regMap)) continue;
       if (actionable[i].action === "swap_d1") swapRem += 1;
+      else if (actionable[i].action === "drop_d1") dropRem += 1;
       else newRem += 1;
     }
-    const totalRem = newRem + swapRem;
+    const totalRem = newRem + swapRem + dropRem;
 
     const callout = createNode("span", "bkplan-tm-badge bkplan-tm-screen2-callout");
     callout.id = SCREEN2_CALLOUT_ID;
@@ -1085,6 +1122,7 @@
       const parts = [];
       if (newRem > 0) parts.push(`${newRem} mới`);
       if (swapRem > 0) parts.push(`${swapRem} đổi Đ1`);
+      if (dropRem > 0) parts.push(`${dropRem} hủy Đ1`);
       callout.classList.add("bkplan-tm-badge-emerald-solid");
       callout.textContent = `★ BẤM VÀO ĐÂY (còn ${totalRem} bước: ${parts.join(" · ")})`;
 
@@ -1235,9 +1273,42 @@
     return false;
   }
 
+  function scrollToDropPanel(target, forceScroll) {
+    if (!target) return null;
+    const panel = findRegisteredPanelByCode(target.code);
+    if (!panel) return null;
+    if (
+      forceScroll ||
+      (state.prefs.autoScroll && scrolledDropPanels && !scrolledDropPanels.has(panel))
+    ) {
+      if (scrolledDropPanels) scrolledDropPanels.add(panel);
+      try {
+        panel.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "center",
+        });
+      } catch {
+        // Ignore scroll errors on detached elements.
+      }
+    }
+    return panel;
+  }
+
   function triggerSearchForTarget(target) {
     const searchCtx = findScreen3SearchControls();
     if (!searchCtx || !target) return false;
+    if (target.action === "drop_d1") {
+      resetStepMachine(target.code);
+      const panel = scrollToDropPanel(target, true);
+      const grpPart = target.from_group ? ` (${target.from_group})` : "";
+      stepMachine.phase = "awaiting_user";
+      stepMachine.statusText = panel
+        ? `⏸ Đang chờ bạn tự bấm nút "Hủy" cho ${target.code}${grpPart} trong Danh sách đã đăng ký`
+        : `✓ Đã hủy ${target.code} trên MyBK`;
+      stepMachine.statusTone = panel ? "warn" : "ok";
+      renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
+      return true;
+    }
     resetStepMachine(target.code);
     searchCtx.input.value = target.code;
     stepMachine.phase = "searched";
@@ -1376,7 +1447,10 @@
         statusLineEl.className = "bkplan-tm-sg-status is-ok";
         statusLineEl.textContent = `🎉 Đã hoàn tất đủ ${total}/${total} bước!`;
       }
-      if (btnSearchEl) btnSearchEl.disabled = true;
+      if (btnSearchEl) {
+        btnSearchEl.textContent = "🔍 Tìm bước này";
+        btnSearchEl.disabled = true;
+      }
       if (btnNextEl) btnNextEl.disabled = true;
       return;
     }
@@ -1387,24 +1461,37 @@
 
     if (badgeEl) {
       badgeEl.className =
-        active.action === "swap_d1"
-          ? "bkplan-tm-sg-badge is-amber"
-          : "bkplan-tm-sg-badge is-emerald";
+        active.action === "drop_d1"
+          ? "bkplan-tm-sg-badge is-rose"
+          : active.action === "swap_d1"
+            ? "bkplan-tm-sg-badge is-amber"
+            : "bkplan-tm-sg-badge is-emerald";
       const actionLabel =
-        active.action === "swap_d1"
-          ? `ĐỔI Đ1: ${active.from_group || "Đ1"} → ${active.to_group || "?"}`
-          : `Nhóm ${active.to_group || "?"} · ĐĂNG KÝ MỚI`;
+        active.action === "drop_d1"
+          ? active.from_group
+            ? `HỦY Đ1 (${active.from_group})`
+            : "HỦY MÔN Đ1"
+          : active.action === "swap_d1"
+            ? `ĐỔI Đ1: ${active.from_group || "Đ1"} → ${active.to_group || "?"}`
+            : `Nhóm ${active.to_group || "?"} · ĐĂNG KÝ MỚI`;
       badgeEl.textContent = `Bước ${stepNo}/${total} · ${active.code} · ${actionLabel}`;
     }
 
     if (statusLineEl) {
+      const grpPart = active.from_group ? ` (${active.from_group})` : "";
       statusLineEl.className = "bkplan-tm-sg-status is-" + (stepMachine.statusTone || "info");
       statusLineEl.textContent =
         stepMachine.statusText ||
-        `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"}) — không tự bấm Chọn`;
+        (active.action === "drop_d1"
+          ? `⏸ Đang chờ bạn tự bấm nút "Hủy" cho ${active.code}${grpPart} trong Danh sách đã đăng ký`
+          : `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"}) — không tự bấm Chọn`);
     }
 
-    if (btnSearchEl) btnSearchEl.disabled = false;
+    if (btnSearchEl) {
+      btnSearchEl.textContent =
+        active.action === "drop_d1" ? "↓ Cuộn tới môn cần hủy" : "🔍 Tìm bước này";
+      btnSearchEl.disabled = false;
+    }
     if (btnNextEl) btnNextEl.disabled = total <= 1;
   }
 
@@ -1423,7 +1510,10 @@
       if (curTarget && isTargetDoneOrCompleted(curTarget, regMap)) {
         if (stepMachine.waitingAdvanceFrom !== curTarget.code) {
           stepMachine.waitingAdvanceFrom = curTarget.code;
-          stepMachine.statusText = `✓ Đã thấy ${curTarget.code} đúng nhóm ${curTarget.to_group} — chuyển bước tiếp theo...`;
+          stepMachine.statusText =
+            curTarget.action === "drop_d1"
+              ? `✓ Đã hủy ${curTarget.code} trên MyBK — chuyển bước tiếp theo...`
+              : `✓ Đã thấy ${curTarget.code} đúng nhóm ${curTarget.to_group} — chuyển bước tiếp theo...`;
           stepMachine.statusTone = "ok";
           if (stepMachine.advanceTimer) clearTimeout(stepMachine.advanceTimer);
           stepMachine.advanceTimer = setTimeout(() => {
@@ -1448,6 +1538,17 @@
         return;
       }
       resetStepMachine(activeStep.code);
+    }
+
+    // Drop D1 step: never search in Chọn môn học đăng ký; scroll to Danh sách đã đăng ký panel & HARD-STOP
+    if (activeStep.action === "drop_d1") {
+      scrollToDropPanel(activeStep, false);
+      const grpPart = activeStep.from_group ? ` (${activeStep.from_group})` : "";
+      stepMachine.phase = "awaiting_user";
+      stepMachine.statusText = `⏸ Đang chờ bạn tự bấm nút "Hủy" cho ${activeStep.code}${grpPart} trong Danh sách đã đăng ký`;
+      stepMachine.statusTone = "warn";
+      renderScreen3SearchGuide(searchCtx, regMap);
+      return;
     }
 
     // Check if expanded table.gridTable for activeStep is already visible
@@ -1600,7 +1701,14 @@
       if (target) {
         nextSeen.add(info.code);
         const badgeHost = info.tds.length >= 3 ? info.tds[2] : info.codeCell;
-        if (target.action === "swap_d1") {
+        if (target.action === "drop_d1") {
+          row.classList.add("bkplan-tm-row-drop");
+          appendBadge(
+            badgeHost,
+            target.from_group ? `✕ Cần hủy Đ1: ${target.from_group}` : "✕ Cần hủy Đ1",
+            "bkplan-tm-badge-rose"
+          );
+        } else if (target.action === "swap_d1") {
           row.classList.add("bkplan-tm-row-swap");
           const label =
             target.from_group && target.to_group
@@ -1724,6 +1832,7 @@
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
       if (hudEl && hudEl.contains(panel)) continue;
+      panel.classList.remove("bkplan-tm-d1-drop");
 
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
@@ -1745,6 +1854,10 @@
       if (!target) continue;
 
       nextSeen.add(code);
+      if (target.action === "drop_d1") {
+        panel.classList.add("bkplan-tm-d1-drop");
+        appendBadge(titleEl, "✕ CẦN HỦY MÔN Đ1 NÀY", "bkplan-tm-badge-rose");
+      }
       const normFrom = normalizeGroup(target.from_group);
       const normTo = normalizeGroup(target.to_group);
       let matchedTargetGroup = false;
@@ -1760,7 +1873,12 @@
         if (!GROUP_CODE_RE.test(firstTxt)) continue;
         const normGrp = normalizeGroup(firstTxt);
 
-        if (normTo && normGrp === normTo) {
+        if (target.action === "drop_d1") {
+          if (!normFrom || normGrp === normFrom) {
+            row.classList.add("bkplan-tm-d1-drop");
+            appendBadge(tds[0], "✕ CẦN HỦY MÔN Đ1 NÀY", "bkplan-tm-badge-rose");
+          }
+        } else if (normTo && normGrp === normTo) {
           row.classList.add("bkplan-tm-d1-keep");
           appendBadge(
             tds[0],
@@ -1775,7 +1893,9 @@
         }
       }
 
-      if (matchedTargetGroup) {
+      if (target.action === "drop_d1") {
+        // Title badge already applied above
+      } else if (matchedTargetGroup) {
         appendBadge(
           titleEl,
           target.action === "keep_d1" ? "✓ Giữ nguyên Đ1" : "✓ Đã đúng nhóm",
@@ -1951,21 +2071,33 @@
       const topLine = createNode("div", "bkplan-tm-item-top");
 
       const grpText =
-        item.action === "swap_d1"
-          ? `${item.from_group || "Đ1"} → ${item.to_group || "?"}`
-          : item.action === "keep_d1"
-            ? `Giữ ${item.to_group || "Đ1"}`
-            : item.to_group || "Mới";
+        item.action === "drop_d1"
+          ? item.from_group
+            ? `Hủy Đ1: ${item.from_group}`
+            : "Hủy Đ1"
+          : item.action === "swap_d1"
+            ? `${item.from_group || "Đ1"} → ${item.to_group || "?"}`
+            : item.action === "keep_d1"
+              ? `Giữ ${item.to_group || "Đ1"}`
+              : item.to_group || "Mới";
       const grpCls =
-        item.action === "swap_d1"
-          ? "bkplan-tm-pill is-amber"
-          : item.action === "keep_d1"
-            ? "bkplan-tm-pill is-teal"
-            : "bkplan-tm-pill is-emerald";
+        item.action === "drop_d1"
+          ? "bkplan-tm-pill is-rose"
+          : item.action === "swap_d1"
+            ? "bkplan-tm-pill is-amber"
+            : item.action === "keep_d1"
+              ? "bkplan-tm-pill is-teal"
+              : "bkplan-tm-pill is-emerald";
       topLine.appendChild(createNode("span", grpCls, grpText));
 
       if (isLiveCompleted) {
-        topLine.appendChild(createNode("span", "bkplan-tm-pill is-emerald", "✓ Đã đúng nhóm"));
+        topLine.appendChild(
+          createNode(
+            "span",
+            "bkplan-tm-pill is-emerald",
+            item.action === "drop_d1" ? "✓ Đã hủy trên MyBK" : "✓ Đã đúng nhóm"
+          )
+        );
       } else {
         if (item.tight) {
           topLine.appendChild(createNode("span", "bkplan-tm-pill is-rose", "⚡ Sát chỗ"));
@@ -2006,6 +2138,10 @@
       }
       tr.bkplan-tm-row-keep > td {
         background-color: rgba(20, 184, 166, 0.11) !important;
+        transition: background-color 150ms ease-out, opacity 150ms ease-out;
+      }
+      tr.bkplan-tm-row-drop > td {
+        background-color: rgba(244, 63, 94, 0.14) !important;
         transition: background-color 150ms ease-out, opacity 150ms ease-out;
       }
       tr.bkplan-tm-dot-target > td {
@@ -2071,6 +2207,20 @@
       }
       tr.bkplan-tm-d1-keep > td:first-child {
         box-shadow: inset 4px 0 0 #0d9488 !important;
+      }
+
+      .panel.bkplan-tm-d1-drop {
+        border: 2px solid #e11d48 !important;
+        box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.2), 0 6px 18px -6px rgba(159, 18, 57, 0.35) !important;
+      }
+      .panel.bkplan-tm-d1-drop > .panel-heading {
+        box-shadow: inset 4px 0 0 #fb7185 !important;
+      }
+      tr.bkplan-tm-d1-drop > td {
+        background-color: rgba(244, 63, 94, 0.14) !important;
+      }
+      tr.bkplan-tm-d1-drop > td:first-child {
+        box-shadow: inset 4px 0 0 #e11d48 !important;
       }
 
       .bkplan-tm-badge {
@@ -2153,6 +2303,10 @@
       }
       .bkplan-tm-sg-badge.is-amber {
         background: #d97706;
+        color: #ffffff;
+      }
+      .bkplan-tm-sg-badge.is-rose {
+        background: #e11d48;
         color: #ffffff;
       }
       .bkplan-tm-sg-status {
@@ -2521,6 +2675,7 @@
         tr.bkplan-tm-row-new > td,
         tr.bkplan-tm-row-swap > td,
         tr.bkplan-tm-row-keep > td,
+        tr.bkplan-tm-row-drop > td,
         tr.bkplan-tm-dot-target > td,
         tr.bkplan-tm-row-dim,
         .bkplan-tm-cta-target,
@@ -2594,6 +2749,7 @@
       scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+      scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       resetStepMachine("");
       saveState();
       if (res.targets.length > 0) {

@@ -9855,7 +9855,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.2\.0\b", body) is not None
+        assert re.search(r"@version\s+1\.2\.1\b", body) is not None
         assert (
             re.search(
                 r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
@@ -9950,7 +9950,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "customBlockModal",
             "btnAddCustomBlock",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207j",
+            "?v=20261207k",
         ):
             assert marker in html
     finally:
@@ -10760,6 +10760,183 @@ def test_custom_blocks_in_calendar_preview_and_ics_export(tmp_path: Path):
         assert "LOCATION:H6-201" in ics_text
         assert "SUMMARY:Đi làm thêm" in ics_text
         assert "T090000" in ics_text and "T105000" in ics_text
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_drop_d1_course_via_excluded_codes_frees_credits_slots_and_emits_drop_step(
+    tmp_path: Path,
+):
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="A",
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="SP1033", name="Kinh tế chính trị", credits=2, mandatory_term=4),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="MT2013", name="Xác suất thống kê", credits=4, mandatory_term=4),
+        ),
+        registered_d1={"SP1033": "A01"},
+        sections=(
+            WorkspaceSection(
+                code="SP1033",
+                group="A01",
+                registered=30,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=3, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02",
+                registered=25,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=7, end=9, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="MT2013",
+                group="A01",
+                registered=25,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=5, room="H2-101", campus="CS2"),),
+            ),
+        ),
+    )
+
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.load_workspace(ws, save_cache=False)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        # 1. Drop registered D1 course SP1033 via excluded_codes (even with allow_d1_edits=False)
+        drop_filter = {
+            "allowed_prefixes": ["A"],
+            "min_credits": 3,
+            "max_credits": 10,
+            "max_workload": 5,
+            "allow_d1_edits": False,
+            "max_d1_edits": 0,
+            "enforce_tctl_gate": False,
+            "exclude_unmet_kn_specialty": False,
+            "excluded_codes": ["SP1033"],
+            "pinned_codes": ["CO2017"],
+            "locked_groups": {"CO2017": "A01"},
+        }
+        req_drop = Request(
+            f"{base}/api/solve",
+            data=json.dumps(drop_filter).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req_drop) as resp:
+            assert resp.status == 200
+            solved = json.loads(resp.read().decode("utf-8"))
+
+        res = solved["result"]
+        assert res["summary"]["d1_count"] == 0
+        assert res["summary"]["d1_credits"] == 0
+        assert res["d1_courses"] == []
+        assert res["d1_dropped"] == [
+            {"code": "SP1033", "name": "Kinh tế chính trị", "credits": 2, "group": "A01"}
+        ]
+        excl_map = {item["code"]: item for item in res["excluded"]}
+        assert excl_map["SP1033"]["category"] == "user_excluded"
+        assert "hủy môn Đ1" in excl_map["SP1033"]["reason"]
+
+        assert res["clusters"]
+        top = res["clusters"][0]
+        # SP1033 freed its slot so CO2017 A01 fits cleanly and SP1033 is absent from timetable
+        day_codes = {it["code"] for items in top["day_schedule"].values() for it in items}
+        assert "SP1033" not in day_codes
+        assert "CO2017" in day_codes
+
+        # Safe step order: HỦY MÔN Đ1 (SP1033) MUST come BEFORE ĐĂNG KÝ MỚI Đ2 (CO2017 A01)
+        steps = top["steps"]
+        drop_idx = next(
+            i for i, s in enumerate(steps) if s["code"] == "SP1033" and s["action"] == "HỦY MÔN Đ1"
+        )
+        co_idx = next(
+            i
+            for i, s in enumerate(steps)
+            if s["code"] == "CO2017" and s["action"] == "ĐĂNG KÝ MỚI Đ2"
+        )
+        assert drop_idx < co_idx
+        assert steps[drop_idx]["from_group"] == "A01"
+        assert steps[drop_idx]["to_group"] == ""
+        assert steps[drop_idx]["name"] == "Kinh tế chính trị"
+        assert steps[drop_idx]["credits"] == 2
+
+        # 2. /api/plan/variants respects dropped D1 course and preserves HỦY MÔN Đ1 step
+        var_req = Request(
+            f"{base}/api/plan/variants",
+            data=json.dumps({"rank": 1, "filter": drop_filter, "max_variants": 8}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(var_req) as resp:
+            assert resp.status == 200
+            var_data = json.loads(resp.read().decode("utf-8"))
+        assert var_data["variant_count"] >= 1
+        for variant in var_data["variants"]:
+            v_codes = {it["code"] for items in variant["day_schedule"].values() for it in items}
+            assert "SP1033" not in v_codes
+            assert any(
+                s["code"] == "SP1033" and s["action"] == "HỦY MÔN Đ1" for s in variant["steps"]
+            )
+
+        # 3. Removing SP1033 from excluded_codes restores it as an active D1 course
+        restore_filter = {
+            "allowed_prefixes": ["A"],
+            "min_credits": 3,
+            "max_credits": 10,
+            "max_workload": 5,
+            "allow_d1_edits": False,
+            "max_d1_edits": 0,
+            "enforce_tctl_gate": False,
+            "exclude_unmet_kn_specialty": False,
+            "excluded_codes": [],
+        }
+        req_restore = Request(
+            f"{base}/api/solve",
+            data=json.dumps(restore_filter).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req_restore) as resp:
+            assert resp.status == 200
+            restored = json.loads(resp.read().decode("utf-8"))
+        r_res = restored["result"]
+        assert r_res["summary"]["d1_count"] == 1
+        assert r_res["summary"]["d1_credits"] == 2
+        assert r_res["d1_dropped"] == []
+        assert any(d["code"] == "SP1033" for d in r_res["d1_courses"])
+
+        # 4. _sanitize_dkmh_highlighter_payload preserves action == "drop_d1"
+        sanitized = webapp._sanitize_dkmh_highlighter_payload(
+            {
+                "app": "bk-plan-dkmh-highlighter",
+                "version": 1,
+                "targets": [
+                    {
+                        "step": "Bước 1",
+                        "action": "drop_d1",
+                        "code": "SP1033",
+                        "from_group": "A01",
+                        "to_group": "",
+                    }
+                ],
+            }
+        )
+        assert sanitized["targets"][0]["action"] == "drop_d1"
     finally:
         server.shutdown()
         th.join()

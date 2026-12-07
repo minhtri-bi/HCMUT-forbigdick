@@ -248,7 +248,7 @@ def _sanitize_dkmh_highlighter_payload(raw: dict[str, Any]) -> dict[str, Any]:
     else:
         updated_at = int(wall_time() * 1000)
 
-    valid_actions = {"new", "swap_d1", "keep_d1"}
+    valid_actions = {"new", "swap_d1", "keep_d1", "drop_d1"}
     clean_targets: list[dict[str, Any]] = []
     for item in raw_targets[:60]:
         if not isinstance(item, dict):

@@ -1267,6 +1267,26 @@
     };
   }
 
+  function getDroppedD1CodeSet() {
+    const out = new Set();
+    for (const d of state.result?.d1_dropped || []) {
+      if (d?.code) out.add(String(d.code).trim().toUpperCase());
+    }
+    return out;
+  }
+
+  function isKnownD1CourseCode(code) {
+    const up = String(code || "").trim().toUpperCase();
+    if (!up) return false;
+    if (getDroppedD1CodeSet().has(up)) return true;
+    for (const d of state.result?.d1_courses || []) {
+      if (String(d?.code || "").trim().toUpperCase() === up) return true;
+    }
+    const secs = state.result?.course_sections?.[up];
+    if (Array.isArray(secs) && secs.some((s) => s?.is_d1_original)) return true;
+    return false;
+  }
+
   function renderPinChips() {
     const box = $("pinBox");
     const wrap = $("pinChips");
@@ -1283,8 +1303,11 @@
       );
     }
     for (const code of state.excludedCodes) {
+      const isD1 = isKnownD1CourseCode(code);
       items.push(
-        `<button type="button" class="pill pill-btn pill-crimson" data-unexclude="${escapeHtml(code)}">Bỏ: ${escapeHtml(code)} ×</button>`
+        isD1
+          ? `<button type="button" class="pill pill-btn pill-crimson is-drop-d1-chip" data-unexclude="${escapeHtml(code)}" title="Bấm để khôi phục môn Đợt 1 ${escapeHtml(code)} vào lịch">Hủy Đ1: ${escapeHtml(code)} ×</button>`
+          : `<button type="button" class="pill pill-btn pill-crimson" data-unexclude="${escapeHtml(code)}">Bỏ: ${escapeHtml(code)} ×</button>`
       );
     }
     box.hidden = items.length === 0;
@@ -3219,7 +3242,7 @@
     }
   }
 
-  const TM_EXPECTED_VERSION = "1.2.0";
+  const TM_EXPECTED_VERSION = "1.2.1";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -3337,6 +3360,7 @@
     const act = String(rawAction || "").trim().toUpperCase();
     if (act === "ĐĂNG KÝ MỚI Đ2") return "new";
     if (act === "ĐỔI NHÓM Đ1") return "swap_d1";
+    if (act === "HỦY MÔN Đ1") return "drop_d1";
     return "keep_d1";
   }
 
@@ -3351,7 +3375,8 @@
 
     const indexed = plan.steps.map((st, idx) => {
       const mappedAction = mapStepToTampermonkeyAction(st.action);
-      const isActionable = mappedAction === "new" || mappedAction === "swap_d1";
+      const isActionable =
+        mappedAction === "new" || mappedAction === "swap_d1" || mappedAction === "drop_d1";
       const priority = isActionable ? (st.tight ? 0 : 1) : 2;
       return {
         idx,
@@ -3405,17 +3430,20 @@
     }
     let newCount = 0;
     let swapCount = 0;
+    let dropCount = 0;
     let keepCount = 0;
     let tightCount = 0;
     for (const t of payload.targets) {
       if (t.action === "new") newCount += 1;
       else if (t.action === "swap_d1") swapCount += 1;
+      else if (t.action === "drop_d1") dropCount += 1;
       else keepCount += 1;
       if (t.tight && (t.action === "new" || t.action === "swap_d1")) tightCount += 1;
     }
     const parts = [payload.plan_label];
     if (newCount) parts.push(`${newCount} môn mới`);
     if (swapCount) parts.push(`${swapCount} đổi Đ1`);
+    if (dropCount) parts.push(`${dropCount} hủy Đ1`);
     if (keepCount) parts.push(`${keepCount} giữ Đ1`);
     const tightNote = tightCount ? ` · ${tightCount} sát chỗ ưu tiên đầu` : "";
     if (metaEl) {
@@ -3493,15 +3521,22 @@
         const stepKey = isActionable ? `${st.code}__${actionIndex++}` : null;
         const isDone = Boolean(stepKey && checksMap[stepKey]);
         const isNext = Boolean(stepKey && firstPendingKey && stepKey === firstPendingKey);
+        const isDropD1 = st.action === "HỦY MÔN Đ1";
         const badgeCls =
-          st.action === "ĐỔI NHÓM Đ1"
+          isDropD1
+            ? "pill-crimson"
+            : st.action === "ĐỔI NHÓM Đ1"
             ? "pill-amber"
             : st.action === "ĐĂNG KÝ MỚI Đ2"
             ? "pill-emerald"
             : "pill-neutral";
         const transition =
-          st.action === "ĐỔI NHÓM Đ1" ? `${st.from_group} → ${st.to_group}` : st.to_group;
-        const needsManualCare = st.action === "ĐỔI NHÓM Đ1" || st.tight;
+          isDropD1
+            ? (st.from_group ? `Hủy ${st.from_group}` : "Hủy Đ1")
+            : st.action === "ĐỔI NHÓM Đ1"
+            ? `${st.from_group} → ${st.to_group}`
+            : st.to_group;
+        const needsManualCare = isDropD1 || st.action === "ĐỔI NHÓM Đ1" || st.tight;
         const quickCell = isActionable
           ? `<div class="step-quick-actions">
                <button type="button" class="btn btn-secondary btn-xs" data-copy-code="${escapeHtml(st.code)}" title="Copy mã môn để dán vào ô tìm kiếm trên MyBK ĐKMH">Copy mã</button>
@@ -3846,11 +3881,15 @@
     if (tableWrap) tableWrap.hidden = false;
     if (emptyState) emptyState.hidden = true;
     if (tbody) {
+      const droppedD1Set = getDroppedD1CodeSet();
       tbody.innerHTML = visibleEntries
         .map(({ item: e, cat }) => {
           const isUserHidden = cat === "user_hidden" || state.excludedCodes.has(e.code);
+          const isDroppedD1 =
+            droppedD1Set.has(String(e.code || "").trim().toUpperCase()) ||
+            (isUserHidden && isKnownD1CourseCode(e.code));
           const unhideBtn = isUserHidden
-            ? `<button type="button" class="excluded-unhide-btn" data-unhide-code="${escapeHtml(e.code)}">Bỏ ẩn</button>`
+            ? `<button type="button" class="excluded-unhide-btn${isDroppedD1 ? " is-restore-d1" : ""}" data-unhide-code="${escapeHtml(e.code)}">${isDroppedD1 ? "Khôi phục Đ1" : "Bỏ ẩn"}</button>`
             : "";
           return `
             <tr>
@@ -5511,7 +5550,23 @@
 
     const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
     if (isD1) {
-      $("cpActions").innerHTML = `<span class="muted">Môn đã đăng ký Đợt 1.</span>`;
+      $("cpActions").innerHTML = `
+        <div class="cp-actions-d1">
+          <span class="muted">Môn đã đăng ký Đợt 1.</span>
+          <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnDropD1">✕ Hủy môn Đ1 này</button>
+        </div>
+      `;
+      $("cpBtnDropD1")?.addEventListener("click", () => {
+        state.excludedCodes.add(slot.code);
+        state.pinnedCodes.delete(slot.code);
+        delete state.lockedGroups[slot.code];
+        closeCoursePopover();
+        resetVariantState();
+        renderPinChips();
+        sfx()?.playPop("out");
+        showToast(`Đã hủy môn Đ1 ${slot.code} — đang giải lại phương án mới!`);
+        runSolve();
+      });
     } else {
       const isPinned = state.pinnedCodes.has(slot.code);
       $("cpActions").innerHTML = `
@@ -8017,9 +8072,13 @@
     }
     const unex = e.target.closest("[data-unexclude]");
     if (unex) {
-      state.excludedCodes.delete(unex.dataset.unexclude);
+      const code = unex.dataset.unexclude;
+      const wasD1 = isKnownD1CourseCode(code);
+      state.excludedCodes.delete(code);
+      resetVariantState();
       sfx()?.playPop("in");
       renderPinChips();
+      if (wasD1) showToast(`Đã khôi phục môn Đ1 ${code} — đang giải lại lịch!`);
       runSolve();
     }
   });
@@ -8638,6 +8697,7 @@
   });
 
   $("timetableGrid").addEventListener("click", (e) => {
+    if (Date.now() - (state.slotCtxOpenedAt || 0) <= 280) return;
     const customBtn = e.target.closest("[data-custom-block-id]");
     if (customBtn) {
       closeSlotContextMenu();
@@ -8899,9 +8959,12 @@
     if (!btn) return;
     const code = btn.dataset.unhideCode || "";
     if (!code) return;
+    const wasD1 = isKnownD1CourseCode(code);
     state.excludedCodes.delete(code);
+    resetVariantState();
+    renderPinChips();
     sfx()?.playPop("in");
-    showToast(`Đã bỏ ẩn môn ${code}`);
+    showToast(wasD1 ? `Đã khôi phục môn Đ1 ${code} — đang giải lại lịch!` : `Đã bỏ ẩn môn ${code}`);
     runSolve();
   });
 
@@ -9919,6 +9982,7 @@
   });
 
   function handleBkalEmptyPreviewAction(e) {
+    if (Date.now() - (state.slotCtxOpenedAt || 0) <= 280) return;
     const customBtn = e.target.closest("[data-custom-block-id]");
     if (customBtn && customBtn.dataset.customBlockId) {
       closeSlotContextMenu();
@@ -10239,7 +10303,17 @@
     clearSlotSelectionVisuals();
   }
 
-  function openSlotContextMenu({ x, y, day, startPeriod, endPeriod, blockId = null, sourceGrid = "timetable" }) {
+  function openSlotContextMenu({
+    x,
+    y,
+    day,
+    startPeriod,
+    endPeriod,
+    blockId = null,
+    courseSlot = null,
+    courseEl = null,
+    sourceGrid = "timetable",
+  }) {
     const menu = $("slotContextMenu");
     if (!menu) return;
     closeCoursePopover();
@@ -10248,20 +10322,53 @@
     const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
     const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));
     const safeDay = Math.max(2, Math.min(8, Number(day) || 2));
-    state.slotCtx = { day: safeDay, startPeriod: sP, endPeriod: eP, blockId, sourceGrid };
+    state.slotCtx = {
+      day: safeDay,
+      startPeriod: sP,
+      endPeriod: eP,
+      blockId,
+      courseSlot,
+      courseEl,
+      sourceGrid,
+    };
     state.slotCtxOpenedAt = Date.now();
 
     const block = blockId ? state.customBlocks.find((b) => b.id === blockId) : null;
+    const isCourse = Boolean(!block && courseSlot && courseSlot.code);
+
     if ($("scmSlotLabel")) {
-      $("scmSlotLabel").textContent = block
-        ? `${block.title} · ${formatSlotRangeLabel(block.day, block.start_period, block.end_period)}`
-        : formatSlotRangeLabel(safeDay, sP, eP);
+      if (block) {
+        $("scmSlotLabel").textContent = `${block.title} · ${formatSlotRangeLabel(block.day, block.start_period, block.end_period)}`;
+      } else if (isCourse) {
+        const grpTxt = courseSlot.group ? ` · Nhóm ${courseSlot.group}` : "";
+        $("scmSlotLabel").textContent = `${courseSlot.code}${grpTxt} · ${formatSlotRangeLabel(courseSlot.day || safeDay, courseSlot.start || sP, courseSlot.end || eP)}`;
+      } else {
+        $("scmSlotLabel").textContent = formatSlotRangeLabel(safeDay, sP, eP);
+      }
     }
 
-    if ($("scmEmptyActions")) $("scmEmptyActions").hidden = Boolean(block);
+    if ($("scmEmptyActions")) $("scmEmptyActions").hidden = Boolean(block || isCourse);
     if ($("scmBlockActions")) $("scmBlockActions").hidden = !Boolean(block);
+    if ($("scmCourseActions")) $("scmCourseActions").hidden = !isCourse;
 
-    if (!block) {
+    if (isCourse) {
+      const isD1 = courseSlot.role === "d1_keep" || courseSlot.role === "d1_swap";
+      const isPinned = state.pinnedCodes.has(courseSlot.code);
+      if ($("scmBtnCoursePin")) $("scmBtnCoursePin").hidden = isD1;
+      if ($("scmCoursePinLabel")) {
+        $("scmCoursePinLabel").textContent = isPinned ? "Bỏ ghim môn này" : "Ghim môn này";
+      }
+      if ($("scmCourseRemoveLabel")) {
+        $("scmCourseRemoveLabel").textContent = isD1
+          ? "Hủy môn Đ1 này (giải lại lịch)"
+          : "Xóa môn này khỏi lịch (giải lại)";
+      }
+      if ($("scmCourseRemoveSub")) {
+        $("scmCourseRemoveSub").textContent = isD1
+          ? "Giải phóng tín chỉ & giờ Đ1 — có thể hoàn tác 1 chạm"
+          : "Loại khỏi phương án & tìm lịch mới ngay";
+      }
+    } else if (!block) {
       const matches = findMatchingDkmhSectionsForSlot(safeDay, sP, eP);
       const countEl = $("scmDkmhCount");
       if (countEl) {
@@ -10437,17 +10544,18 @@
     openModal(modal, triggerEl, existing || tab === "custom" ? $("cbTitle") : $("cbDkmhSearch"));
   }
 
-  function syncAfterCustomBlocksChange({ runSolver = false } = {}) {
+  async function syncAfterCustomBlocksChange() {
+    resetVariantState();
     const plan = getSelectedPlan();
     if (plan) {
       renderMergedTimetable(plan);
     }
     state.calExport.previewKey = "";
-    if (state.stageView === "bkalendar") {
-      refreshCalendarPreview();
+    if (state.hasWorkspace) {
+      await runSolve();
     }
-    if (runSolver && state.hasWorkspace) {
-      runSolve();
+    if (state.stageView === "bkalendar") {
+      await refreshCalendarPreview();
     }
   }
 
@@ -10465,6 +10573,15 @@
       lpOrigin = null;
     };
 
+    const parseCourseSlotFromEl = (el) => {
+      if (!el?.dataset?.slot) return null;
+      try {
+        return JSON.parse(el.dataset.slot);
+      } catch {
+        return null;
+      }
+    };
+
     const highlightDragRange = (day, p1, p2) => {
       clearSlotSelectionVisuals();
       const lo = Math.min(p1, p2);
@@ -10476,6 +10593,7 @@
     };
 
     containerEl.addEventListener("contextmenu", (e) => {
+      const sourceGrid = containerEl.id === "timetableGrid" ? "timetable" : "bkalendar";
       const customEl = e.target.closest("[data-custom-block-id]");
       if (customEl && customEl.dataset.customBlockId) {
         e.preventDefault();
@@ -10486,9 +10604,27 @@
           startPeriod: 2,
           endPeriod: 2,
           blockId: customEl.dataset.customBlockId,
-          sourceGrid: containerEl.id === "timetableGrid" ? "timetable" : "bkalendar",
+          sourceGrid,
         });
         return;
+      }
+      const courseEl = e.target.closest(".slot-block[data-course-code]");
+      if (courseEl) {
+        const slotObj = parseCourseSlotFromEl(courseEl);
+        if (slotObj) {
+          e.preventDefault();
+          openSlotContextMenu({
+            x: e.clientX,
+            y: e.clientY,
+            day: Number(slotObj.day) || 2,
+            startPeriod: Number(slotObj.start) || 2,
+            endPeriod: Number(slotObj.end) || 2,
+            courseSlot: slotObj,
+            courseEl,
+            sourceGrid,
+          });
+          return;
+        }
       }
       const cell = e.target.closest(cellSelector);
       if (!cell) return;
@@ -10504,18 +10640,87 @@
         day,
         startPeriod: period,
         endPeriod: period,
-        sourceGrid: containerEl.id === "timetableGrid" ? "timetable" : "bkalendar",
+        sourceGrid,
       });
     });
 
     containerEl.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const sourceGrid = containerEl.id === "timetableGrid" ? "timetable" : "bkalendar";
+
+      const customEl = e.target.closest("[data-custom-block-id]");
+      if (customEl && customEl.dataset.customBlockId) {
+        cancelLongPress();
+        lpOrigin = {
+          x: e.clientX,
+          y: e.clientY,
+          blockId: customEl.dataset.customBlockId,
+          sourceGrid,
+        };
+        lpTimer = setTimeout(() => {
+          if (!lpOrigin) return;
+          const orig = lpOrigin;
+          lpTimer = null;
+          lpOrigin = null;
+          sfx()?.playTap();
+          openSlotContextMenu({
+            x: orig.x,
+            y: orig.y,
+            day: 2,
+            startPeriod: 2,
+            endPeriod: 2,
+            blockId: orig.blockId,
+            sourceGrid: orig.sourceGrid,
+          });
+        }, 420);
+        return;
+      }
+
+      const courseEl = e.target.closest(".slot-block[data-course-code]");
+      if (courseEl) {
+        const slotObj = parseCourseSlotFromEl(courseEl);
+        if (slotObj) {
+          cancelLongPress();
+          lpOrigin = {
+            x: e.clientX,
+            y: e.clientY,
+            courseSlot: slotObj,
+            courseEl,
+            sourceGrid,
+          };
+          lpTimer = setTimeout(() => {
+            if (!lpOrigin) return;
+            const orig = lpOrigin;
+            lpTimer = null;
+            lpOrigin = null;
+            if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              try {
+                navigator.vibrate(12);
+              } catch {
+                // Ignore vibrate failure.
+              }
+            }
+            sfx()?.playTap();
+            openSlotContextMenu({
+              x: orig.x,
+              y: orig.y,
+              day: Number(orig.courseSlot.day) || 2,
+              startPeriod: Number(orig.courseSlot.start) || 2,
+              endPeriod: Number(orig.courseSlot.end) || 2,
+              courseSlot: orig.courseSlot,
+              courseEl: orig.courseEl,
+              sourceGrid: orig.sourceGrid,
+            });
+          }, 420);
+        }
+        return;
+      }
+
       const cell = e.target.closest(cellSelector);
       if (!cell) return;
-      if (e.pointerType === "mouse" && e.button !== 0) return;
       const day = Number(cell.dataset.day);
       const period = Number(cell.dataset.period);
       if (!day || !period) return;
-      const sourceGrid = containerEl.id === "timetableGrid" ? "timetable" : "bkalendar";
 
       if (e.pointerType === "mouse") {
         dragState = { day, startPeriod: period, curPeriod: period, moved: false, sourceGrid };
@@ -10653,7 +10858,7 @@
     state.customBlocks.push(busyBlock);
     saveCustomBlocks();
     sfx()?.playPop("in");
-    syncAfterCustomBlocksChange({ runSolver: true });
+    syncAfterCustomBlocksChange();
     showToast(`Đã đánh dấu giờ bận (${formatSlotRangeLabel(busyBlock.day, busyBlock.start_period, busyBlock.end_period)}) — đang xếp lịch tránh khung giờ này.`);
   });
 
@@ -10675,8 +10880,59 @@
     saveCustomBlocks();
     closeSlotContextMenu();
     sfx()?.playPop("out");
-    syncAfterCustomBlocksChange({ runSolver: Boolean(target?.avoid_conflict) });
-    showToast(`Đã xóa khối "${target?.title || "tự tạo"}"`);
+    syncAfterCustomBlocksChange();
+    showToast(`Đã xóa khối "${target?.title || "tự tạo"}" — đang cập nhật phương án mới!`);
+  });
+
+  $("scmBtnCourseDetails")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    if (!ctx?.courseSlot) return;
+    const slot = ctx.courseSlot;
+    const anchor = ctx.courseEl || $("timetableGrid");
+    closeSlotContextMenu();
+    openCoursePopover(slot, anchor);
+  });
+
+  $("scmBtnCoursePin")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    const code = ctx?.courseSlot?.code;
+    if (!code) return;
+    const wasPinned = state.pinnedCodes.has(code);
+    if (wasPinned) {
+      state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
+      showToast(`Đã bỏ ghim ${code}`);
+    } else {
+      state.pinnedCodes.add(code);
+      state.excludedCodes.delete(code);
+      sfx()?.playPop("in");
+      showToast(`Đã ghim ${code}`);
+    }
+    closeSlotContextMenu();
+    resetVariantState();
+    renderPinChips();
+    runSolve();
+  });
+
+  $("scmBtnCourseRemove")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    const slot = ctx?.courseSlot;
+    if (!slot?.code) return;
+    const code = slot.code;
+    const isD1 = slot.role === "d1_keep" || slot.role === "d1_swap";
+    state.excludedCodes.add(code);
+    state.pinnedCodes.delete(code);
+    delete state.lockedGroups[code];
+    closeSlotContextMenu();
+    resetVariantState();
+    renderPinChips();
+    sfx()?.playPop("out");
+    showToast(
+      isD1
+        ? `Đã hủy môn Đ1 ${code} — đang giải lại phương án mới!`
+        : `Đã xóa ${code} khỏi lịch — đang giải lại phương án mới!`
+    );
+    runSolve();
   });
 
   // Discoverable toolbar "+ Thêm khối" buttons
@@ -10741,8 +10997,8 @@
     saveCustomBlocks();
     closeModal($("customBlockModal"), true);
     sfx()?.playPop("out");
-    syncAfterCustomBlocksChange({ runSolver: Boolean(target?.avoid_conflict) });
-    showToast(`Đã xóa khối "${target?.title || "tự tạo"}"`);
+    syncAfterCustomBlocksChange();
+    showToast(`Đã xóa khối "${target?.title || "tự tạo"}" — đang cập nhật phương án mới!`);
   });
 
   $("cbTabCustom")?.addEventListener("submit", (e) => {
@@ -10787,15 +11043,11 @@
     closeModal($("customBlockModal"), true);
     sfx()?.playSuccess();
 
-    const solverNeedsRefresh = Boolean(
-      block.avoid_conflict ||
-        prevBlock?.avoid_conflict
-    );
-    syncAfterCustomBlocksChange({ runSolver: solverNeedsRefresh });
+    syncAfterCustomBlocksChange();
     showToast(
       prevBlock
-        ? `Đã cập nhật khối "${block.title}"`
-        : `Đã thêm khối "${block.title}" (${formatSlotRangeLabel(block.day, block.start_period, block.end_period)})`
+        ? `Đã cập nhật khối "${block.title}" — đang cập nhật phương án mới!`
+        : `Đã thêm khối "${block.title}" (${formatSlotRangeLabel(block.day, block.start_period, block.end_period)}) — đang giải lại lịch!`
     );
   });
 

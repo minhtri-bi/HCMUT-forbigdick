@@ -455,11 +455,16 @@ def _compute_safe_steps(
     added: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]],
     min_gap: int,
     forbid_switch: bool,
+    *,
+    d1_dropped_map: dict[str, str] | None = None,
+    d1_dropped_original: dict[str, WorkspaceSection | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Order D2 actions safely: non-clashing adds -> D1 swaps -> unlocked adds -> unchanged D1."""
+    """Order D2 actions safely: non-clashing adds -> D1 drops/swaps -> unlocked adds -> unchanged D1."""
     before_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
     after_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
-    orig_secs = [s for s in d1_original.values() if s is not None]
+    dropped_map = d1_dropped_map or {}
+    dropped_orig = d1_dropped_original or {}
+    orig_secs = [s for s in (*d1_original.values(), *dropped_orig.values()) if s is not None]
 
     for course, sec, assess in added:
         if any(_sections_conflict(sec, orig, min_gap, forbid_switch) for orig in orig_secs):
@@ -499,6 +504,33 @@ def _compute_safe_steps(
         )
         step_no += 1
 
+    for code, cur_grp in dropped_map.items():
+        orig_sec = dropped_orig.get(code)
+        steps.append(
+            {
+                "step": f"Bước {step_no}",
+                "action": "HỦY MÔN Đ1",
+                "code": code,
+                "name": "",  # Filled by caller with course name
+                "credits": 0,
+                "from_group": cur_grp,
+                "to_group": "",
+                "seats": "",
+                "tight": False,
+                "schedule": _slot_fmt(orig_sec) if orig_sec is not None else "",
+                "weeks": (
+                    "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in orig_sec.slots)
+                    if orig_sec is not None
+                    else ""
+                ),
+                "note": (
+                    f"Hủy môn đã ĐK ở Đ1 ({cur_grp}) để giải phóng khung giờ & tín chỉ "
+                    "trước khi đăng ký môn thay thế."
+                ),
+            }
+        )
+        step_no += 1
+
     for code, cur_grp in d1_map.items():
         chosen = d1_chosen[code]
         if chosen.group != cur_grp and chosen.label != cur_grp:
@@ -520,6 +552,9 @@ def _compute_safe_steps(
             )
             step_no += 1
 
+    after_prefix = (
+        "Bấm ngay sau khi hủy/đổi nhóm Đ1." if dropped_map else "Bấm ngay sau khi đổi nhóm Đ1."
+    )
     for course, sec, assess in after_add:
         steps.append(
             {
@@ -534,7 +569,7 @@ def _compute_safe_steps(
                 "tight": sec.is_tight,
                 "schedule": _slot_fmt(sec),
                 "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in sec.slots),
-                "note": f"Bấm ngay sau khi đổi nhóm Đ1. {assess.reason}",
+                "note": f"{after_prefix} {assess.reason}",
             }
         )
         step_no += 1
@@ -1408,6 +1443,8 @@ def _build_cluster_from_assignment(
     d1_map: dict[str, str],
     d1_credits: int,
     d1_original_sec: dict[str, WorkspaceSection | None],
+    d1_dropped_map: dict[str, str] | None = None,
+    d1_dropped_original_sec: dict[str, WorkspaceSection | None] | None = None,
     courses_by_code: dict[str, WorkspaceCourse],
     assessments: dict[str, CourseAssessment],
     usable_sections: dict[str, list[WorkspaceSection]],
@@ -1532,9 +1569,11 @@ def _build_cluster_from_assignment(
         sorted_add,
         flt.min_gap_periods,
         flt.forbid_same_day_switch,
+        d1_dropped_map=d1_dropped_map,
+        d1_dropped_original=d1_dropped_original_sec,
     )
     for st in steps:
-        if not st["name"]:
+        if not st["name"] and st["code"] in courses_by_code:
             st["name"] = courses_by_code[st["code"]].name
             st["credits"] = courses_by_code[st["code"]].credits
 
@@ -1854,10 +1893,12 @@ def _prepare_solve_context(
 
     grades_by_code = {g.code.upper(): g for g in workspace.grades}
     active_set = {c.upper() for c in workspace.active}
-    d1_map = {k.upper(): v for k, v in workspace.registered_d1.items()}
+    raw_d1_map = {k.upper(): v for k, v in workspace.registered_d1.items()}
     locked_map = {k.upper(): v.upper() for k, v in flt.locked_groups.items() if k and v}
-    pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
     excluded_user = {c.upper() for c in flt.excluded_codes} - set(locked_map)
+    d1_dropped_map = {c: grp for c, grp in raw_d1_map.items() if c in excluded_user}
+    d1_map = {c: grp for c, grp in raw_d1_map.items() if c not in excluded_user}
+    pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
 
     eff_tier2_mode: Tier2Mode = (
         "new_only" if (not flt.allow_retake and flt.tier2_mode == "balanced") else flt.tier2_mode
@@ -2027,6 +2068,13 @@ def _prepare_solve_context(
     course_sections_out: dict[str, list[dict[str, Any]]] = {}
     eligible_new_codes: list[str] = []
     d1_original_sec: dict[str, WorkspaceSection | None] = {}
+    d1_dropped_original_sec: dict[str, WorkspaceSection | None] = {}
+    for d_code, d_grp in d1_dropped_map.items():
+        d_secs = sections_by_code.get(d_code, [])
+        d1_dropped_original_sec[d_code] = next(
+            (s for s in d_secs if s.group == d_grp or s.label == d_grp),
+            None,
+        )
     d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
     lock_errors: list[str] = []
 
@@ -2126,6 +2174,13 @@ def _prepare_solve_context(
 
     for code, course in sorted(courses_by_code.items()):
         if code in d1_map:
+            continue
+        if code in d1_dropped_map:
+            _exclude(
+                code,
+                "user_excluded",
+                f"Đã chọn hủy môn Đ1 ({d1_dropped_map[code]}) — bấm hoàn tác để giữ lại",
+            )
             continue
         if _is_noncredit_grad_condition(course):
             _exclude(
@@ -2404,6 +2459,8 @@ def _prepare_solve_context(
         "course_sections": course_sections_out,
         "eligible_new_codes": eligible_new_codes,
         "d1_original_sec": d1_original_sec,
+        "d1_dropped_map": d1_dropped_map,
+        "d1_dropped_original_sec": d1_dropped_original_sec,
         "d1_credits": d1_credits,
         "pin_errors": pin_errors,
     }
@@ -2587,6 +2644,8 @@ def enumerate_cluster_variants(
             d1_map=d1_map,
             d1_credits=ctx["d1_credits"],
             d1_original_sec=ctx["d1_original_sec"],
+            d1_dropped_map=ctx["d1_dropped_map"],
+            d1_dropped_original_sec=ctx["d1_dropped_original_sec"],
             courses_by_code=courses_by_code,
             assessments=assessments,
             usable_sections=usable_sections,
@@ -2733,6 +2792,8 @@ def solve_interactive(
     course_sections_out: dict[str, list[dict[str, Any]]] = ctx["course_sections"]
     eligible_new_codes: list[str] = ctx["eligible_new_codes"]
     d1_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_original_sec"]
+    d1_dropped_map: dict[str, str] = ctx["d1_dropped_map"]
+    d1_dropped_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_dropped_original_sec"]
     d1_credits: int = ctx["d1_credits"]
     pin_errors: list[str] = ctx["pin_errors"]
 
@@ -3084,6 +3145,8 @@ def solve_interactive(
                 d1_map=d1_map,
                 d1_credits=d1_credits,
                 d1_original_sec=d1_original_sec,
+                d1_dropped_map=d1_dropped_map,
+                d1_dropped_original_sec=d1_dropped_original_sec,
                 courses_by_code=courses_by_code,
                 assessments=assessments,
                 usable_sections=usable_sections,
@@ -3485,6 +3548,15 @@ def solve_interactive(
                 "alternatives": len(usable_sections.get(code, [])),
             }
             for code, grp in d1_map.items()
+        ],
+        "d1_dropped": [
+            {
+                "code": code,
+                "name": courses_by_code[code].name if code in courses_by_code else code,
+                "credits": courses_by_code[code].credits if code in courses_by_code else 0,
+                "group": grp,
+            }
+            for code, grp in d1_dropped_map.items()
         ],
         "clusters": clusters_out,
         "total_variants_estimate": sum(int(cl.get("variant_count", 1)) for cl in clusters_out),
