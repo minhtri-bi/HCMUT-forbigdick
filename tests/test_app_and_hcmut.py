@@ -5102,6 +5102,9 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
                 "recurrence",
                 "colorId",
                 "is_dkmh_reminder",
+                "is_custom_block",
+                "custom_block_id",
+                "custom_kind",
                 "google_url",
                 "gapi_event",
                 "code",
@@ -9943,8 +9946,11 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnInstallTampermonkey",
             "btnCopyTampermonkey",
             "btnDownloadTampermonkey",
+            "slotContextMenu",
+            "customBlockModal",
+            "btnAddCustomBlock",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207i",
+            "?v=20261207j",
         ):
             assert marker in html
     finally:
@@ -10464,3 +10470,297 @@ def test_railway_config_and_dockerfile_deployment_contract():
     ):
         assert expected in dockerfile_text, f"Missing {expected!r} in Dockerfile"
     assert "playwright" not in dockerfile_text.lower()
+
+
+def test_custom_busy_slots_in_solve_and_variants(tmp_path: Path):
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="A",
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="SP1033", name="Kinh tế chính trị", credits=2, mandatory_term=4),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO3065", name="CNPM nâng cao", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="MT2013", name="Xác suất thống kê", credits=4, mandatory_term=4),
+        ),
+        registered_d1={"SP1033": "A01"},
+        sections=(
+            WorkspaceSection(
+                code="SP1033",
+                group="A01",
+                registered=30,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=3, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02",
+                registered=25,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=7, end=9, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A03",
+                registered=18,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="H6-203", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO3065",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-301", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="MT2013",
+                group="A01",
+                registered=25,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=5, room="H2-101", campus="CS2"),),
+            ),
+        ),
+    )
+
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.load_workspace(ws, save_cache=False)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        # 1. Invalid busy slot (end_period < start_period) -> HTTP 400
+        bad_req = Request(
+            f"{base}/api/solve",
+            data=json.dumps(
+                {
+                    "allowed_prefixes": ["A"],
+                    "min_credits": 5,
+                    "max_credits": 12,
+                    "max_workload": 5,
+                    "custom_busy_slots": [{"day": 2, "start_period": 5, "end_period": 3}],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_bad:
+            urlopen(bad_req)
+        assert exc_bad.value.code == 400
+
+        # 2. Solve with busy slot Day 2 Tiết 3..5 avoids CO2017 A01 and excludes CO3065 (time_conflict)
+        busy_filter = {
+            "allowed_prefixes": ["A"],
+            "min_credits": 5,
+            "max_credits": 12,
+            "max_workload": 5,
+            "enforce_tctl_gate": False,
+            "exclude_unmet_kn_specialty": False,
+            "custom_busy_slots": [{"day": 2, "start_period": 3, "end_period": 5}],
+        }
+        solve_req = Request(
+            f"{base}/api/solve",
+            data=json.dumps(busy_filter).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(solve_req) as resp:
+            assert resp.status == 200
+            solved = json.loads(resp.read().decode("utf-8"))
+
+        res = solved["result"]
+        assert res["clusters"]
+        excl_map = {item["code"]: item for item in res["excluded"]}
+        assert "CO3065" in excl_map
+        assert excl_map["CO3065"]["category"] == "time_conflict"
+        assert "trùng giờ bận tự đánh dấu" in excl_map["CO3065"]["reason"]
+        # UI slot picker still retains CO3065 open sections for manual override
+        assert "CO3065" in res["course_sections"]
+        assert len(res["course_sections"]["CO3065"]) == 1
+
+        for cl in res["clusters"]:
+            for step in cl["steps"]:
+                if step["code"] == "CO2017":
+                    assert step["to_group"] != "A01"
+                assert step["code"] != "CO3065"
+
+        # 3. /api/plan/variants also strictly respects custom_busy_slots
+        var_req = Request(
+            f"{base}/api/plan/variants",
+            data=json.dumps({"rank": 1, "filter": busy_filter, "max_variants": 12}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(var_req) as resp:
+            assert resp.status == 200
+            var_data = json.loads(resp.read().decode("utf-8"))
+        assert var_data["variant_count"] >= 1
+        for variant in var_data["variants"]:
+            for step in variant["steps"]:
+                if step["code"] == "CO2017":
+                    assert step["to_group"] in {"A02", "A03"}
+
+        # 4. Explicit locked_groups overrides busy slot cleanly
+        override_filter = {
+            **busy_filter,
+            "pinned_codes": ["CO3065"],
+            "locked_groups": {"CO3065": "A01"},
+        }
+        override_req = Request(
+            f"{base}/api/solve",
+            data=json.dumps(override_filter).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(override_req) as resp:
+            assert resp.status == 200
+            ov_solved = json.loads(resp.read().decode("utf-8"))
+        assert ov_solved["result"]["clusters"]
+        ov_steps = {s["code"]: s["to_group"] for s in ov_solved["result"]["clusters"][0]["steps"]}
+        assert ov_steps.get("CO3065") == "A01"
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_custom_blocks_in_calendar_preview_and_ics_export(tmp_path: Path):
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.load_workspace(webapp._load_demo_workspace(), save_cache=False)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        # Run solve first so rank=1 plan exists
+        solve_req = Request(
+            f"{base}/api/solve",
+            data=json.dumps(
+                {
+                    "allowed_prefixes": [],
+                    "min_credits": 6,
+                    "max_credits": 22,
+                    "max_workload": 5,
+                    "enforce_tctl_gate": False,
+                    "exclude_unmet_kn_specialty": False,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(solve_req) as resp:
+            assert resp.status == 200
+            solved_demo = json.loads(resp.read().decode("utf-8"))
+        assert solved_demo["result"]["clusters"]
+
+        cal_payload = {
+            "source": "plan",
+            "rank": 1,
+            "plan_scope": "full_semester",
+            "include_dkmh_window": False,
+            "reminder_minutes": 15,
+            "custom_blocks": [
+                {
+                    "id": "cb_clb_1",
+                    "title": "Sinh hoạt CLB AI",
+                    "code": "clb",
+                    "day": 6,
+                    "start_period": 4,
+                    "end_period": 5,
+                    "room": "H6-201",
+                    "note": "Mang laptop",
+                    "color": "violet",
+                    "kind": "custom",
+                },
+                {
+                    "id": "cb_busy_2",
+                    "title": "Đi làm thêm",
+                    "day": 3,
+                    "start_period": 7,
+                    "end_period": 8,
+                    "color": "slate",
+                    "kind": "busy",
+                },
+            ],
+        }
+
+        # 1. Invalid custom block period range -> HTTP 400
+        bad_cal = Request(
+            f"{base}/api/calendar/preview",
+            data=json.dumps(
+                {
+                    "source": "plan",
+                    "rank": 1,
+                    "custom_blocks": [
+                        {"title": "Bad", "day": 2, "start_period": 6, "end_period": 4}
+                    ],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_bad:
+            urlopen(bad_cal)
+        assert exc_bad.value.code == 400
+
+        # 2. POST /api/calendar/preview includes both custom blocks with accurate times & gapi_event
+        prev_req = Request(
+            f"{base}/api/calendar/preview",
+            data=json.dumps(cal_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(prev_req) as resp:
+            assert resp.status == 200
+            preview = json.loads(resp.read().decode("utf-8"))
+
+        custom_evs = [ev for ev in preview["events"] if ev.get("is_custom_block")]
+        assert len(custom_evs) == 2
+        ev_clb = next(ev for ev in custom_evs if ev["custom_block_id"] == "cb_clb_1")
+        ev_busy = next(ev for ev in custom_evs if ev["custom_block_id"] == "cb_busy_2")
+
+        assert ev_clb["summary"] == "[CLB] Sinh hoạt CLB AI"
+        assert ev_clb["location"] == "H6-201"
+        assert ev_clb["colorId"] == "3"
+        assert ev_clb["custom_kind"] == "custom"
+        assert ev_clb["weekday"] == 6
+        assert ev_clb["start_period"] == 4 and ev_clb["end_period"] == 5
+        assert "T09:00:00+07:00" in ev_clb["start_iso"]
+        assert "T10:50:00+07:00" in ev_clb["end_iso"]
+        assert ev_clb["gapi_event"]["summary"] == "[CLB] Sinh hoạt CLB AI"
+        assert ev_clb["gapi_event"]["colorId"] == "3"
+        assert any(r.startswith("RRULE:FREQ=WEEKLY;") for r in ev_clb["recurrence"])
+
+        assert ev_busy["summary"] == "Đi làm thêm"
+        assert ev_busy["colorId"] == "8"
+        assert ev_busy["custom_kind"] == "busy"
+        assert "T12:00:00+07:00" in ev_busy["start_iso"]
+        assert "T13:50:00+07:00" in ev_busy["end_iso"]
+
+        # 3. POST /api/export/calendar.ics embeds valid VEVENT entries for custom blocks
+        ics_req = Request(
+            f"{base}/api/export/calendar.ics",
+            data=json.dumps(cal_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(ics_req) as resp:
+            assert resp.status == 200
+            assert "text/calendar" in resp.headers.get("Content-Type", "").lower()
+            ics_text = resp.read().decode("utf-8")
+
+        assert "BEGIN:VEVENT" in ics_text
+        assert "SUMMARY:[CLB] Sinh hoạt CLB AI" in ics_text
+        assert "LOCATION:H6-201" in ics_text
+        assert "SUMMARY:Đi làm thêm" in ics_text
+        assert "T090000" in ics_text and "T105000" in ics_text
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()

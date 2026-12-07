@@ -8,7 +8,7 @@
   <meta name="csrf-token" content="__CSRF_TOKEN__">
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207i">
+  <link rel="stylesheet" href="/static/styles.css?v=20261207j">
 </head>
 <body>
   <div class="app-shell">
@@ -752,7 +752,11 @@
                     <span class="leg-item"><span class="dot dot-retake"></span>Cải thiện</span>
                     <span class="leg-item"><span class="dot dot-light"></span>Nhẹ</span>
                   </div>
-                  <span class="idle-chip num" id="stageIdleChip"></span>
+                  <div class="calendar-key-right">
+                    <span class="idle-chip num" id="stageIdleChip"></span>
+                    <span class="slot-interact-hint">Chuột phải / nhấn giữ ô trống để thêm</span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnAddCustomBlock">+ Thêm khối</button>
+                  </div>
                 </div>
                 <div class="mobile-agenda-wrap" id="mobileAgendaWrap">
                   <div class="mobile-day-tabs" id="mobileDayTabs" role="tablist" aria-label="Chọn ngày trong tuần"></div>
@@ -1223,6 +1227,7 @@
                       <button type="button" class="seg-btn" data-bkal-view="list" role="tab" aria-selected="false">Danh sách</button>
                     </div>
                     <span class="cal-preview-summary num" id="calPreviewSummary"></span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnBkalAddCustomBlock">+ Thêm khối riêng</button>
                   </div>
                   <div class="alert alert-danger" id="calPreviewError" hidden role="alert"></div>
                   <div class="bkal-week-grid-wrap" id="bkalWeekGridWrap">
@@ -1814,11 +1819,201 @@
       </div>
     </div>
 
+    <!-- Floating Slot Context Menu (Right-click / Long-press / Drag-range) -->
+    <div class="slot-context-menu popover-card" id="slotContextMenu" role="menu" aria-label="Thao tác ô thời khóa biểu" hidden>
+      <div class="scm-head">
+        <span class="scm-slot-label num" id="scmSlotLabel">Thứ 2 · Tiết 2</span>
+      </div>
+      <div class="scm-actions" id="scmEmptyActions">
+        <button type="button" class="scm-item" role="menuitem" id="scmBtnAddCustom">
+          <span class="scm-ico" aria-hidden="true">+</span>
+          <span class="scm-copy">
+            <strong>Thêm khối tự tạo</strong>
+            <small>Môn riêng, CLB, làm thêm…</small>
+          </span>
+        </button>
+        <button type="button" class="scm-item" role="menuitem" id="scmBtnInsertDkmh">
+          <span class="scm-ico is-dkmh" aria-hidden="true">★</span>
+          <span class="scm-copy">
+            <strong>Chèn môn DKMH học giờ này</strong>
+            <small>Khóa đúng nhóm lớp vào lịch</small>
+          </span>
+          <span class="pill pill-blue num scm-count-pill" id="scmDkmhCount" hidden>0 lớp khớp</span>
+        </button>
+        <button type="button" class="scm-item is-busy" role="menuitem" id="scmBtnMarkBusy">
+          <span class="scm-ico is-busy" aria-hidden="true">⊘</span>
+          <span class="scm-copy">
+            <strong>Đánh dấu giờ bận</strong>
+            <small>Xếp lịch tự tránh khung giờ này</small>
+          </span>
+        </button>
+      </div>
+      <div class="scm-actions" id="scmBlockActions" hidden>
+        <button type="button" class="scm-item" role="menuitem" id="scmBtnEditBlock">
+          <span class="scm-ico" aria-hidden="true">✎</span>
+          <span class="scm-copy"><strong>Sửa khối này</strong></span>
+        </button>
+        <button type="button" class="scm-item is-danger" role="menuitem" id="scmBtnDeleteBlock">
+          <span class="scm-ico is-danger" aria-hidden="true">✕</span>
+          <span class="scm-copy"><strong>Xóa khối này</strong></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Dual-Tab Custom Block & DKMH Slot Picker Modal -->
+    <div class="modal-backdrop" id="customBlockModal" role="dialog" aria-modal="true" aria-labelledby="cbModalTitle" hidden>
+      <div class="modal-card cb-modal-card">
+        <div class="modal-head">
+          <div>
+            <h2 id="cbModalTitle">Thêm khối vào thời khóa biểu</h2>
+            <p class="muted" id="cbModalSub">Tạo khối riêng hoặc chèn nhanh môn DKMH học khung giờ này.</p>
+          </div>
+          <button type="button" class="icon-btn" id="btnCloseCbModal" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="cb-tabs" role="tablist" aria-label="Chế độ thêm khối">
+          <button type="button" class="cb-tab is-active" id="cbTabBtnCustom" data-cb-tab="custom" role="tab" aria-selected="true" aria-controls="cbTabCustom">Tự tạo khối</button>
+          <button type="button" class="cb-tab" id="cbTabBtnDkmh" data-cb-tab="dkmh" role="tab" aria-selected="false" aria-controls="cbTabDkmh">
+            Môn DKMH giờ này <span class="count-pill num" id="cbTabDkmhCount">0</span>
+          </button>
+        </div>
+
+        <div class="modal-body cb-modal-body">
+          <!-- Tab 1: Custom Block Form -->
+          <form id="cbTabCustom" role="tabpanel" aria-labelledby="cbTabBtnCustom" novalidate>
+            <div class="field-group">
+              <label for="cbTitle">Tên môn / hoạt động *</label>
+              <input type="text" id="cbTitle" maxlength="120" placeholder="vd: Tiếng Anh IELTS, Lab nghiên cứu, Làm thêm..." required>
+            </div>
+
+            <div class="cb-row-2">
+              <div class="field-group">
+                <label for="cbCode">Mã môn (tùy chọn)</label>
+                <input type="text" id="cbCode" maxlength="24" placeholder="vd: LAB01, IELTS" class="mono">
+              </div>
+              <div class="field-group">
+                <label for="cbRoom">Phòng / địa điểm</label>
+                <input type="text" id="cbRoom" maxlength="80" placeholder="vd: B4-301, Online">
+              </div>
+            </div>
+
+            <div class="cb-row-3">
+              <div class="field-group">
+                <label for="cbDay">Thứ</label>
+                <select id="cbDay">
+                  <option value="2">Thứ 2</option>
+                  <option value="3">Thứ 3</option>
+                  <option value="4">Thứ 4</option>
+                  <option value="5">Thứ 5</option>
+                  <option value="6">Thứ 6</option>
+                  <option value="7">Thứ 7</option>
+                  <option value="8">Chủ nhật</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="cbStartPeriod">Từ tiết</label>
+                <select id="cbStartPeriod">
+                  <option value="1">Tiết 1</option>
+                  <option value="2">Tiết 2</option>
+                  <option value="3">Tiết 3</option>
+                  <option value="4">Tiết 4</option>
+                  <option value="5">Tiết 5</option>
+                  <option value="6">Tiết 6</option>
+                  <option value="7">Tiết 7</option>
+                  <option value="8">Tiết 8</option>
+                  <option value="9">Tiết 9</option>
+                  <option value="10">Tiết 10</option>
+                  <option value="11">Tiết 11</option>
+                  <option value="12">Tiết 12</option>
+                  <option value="13">Tiết 13</option>
+                  <option value="14">Tiết 14</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="cbEndPeriod">Đến tiết</label>
+                <select id="cbEndPeriod">
+                  <option value="1">Tiết 1</option>
+                  <option value="2">Tiết 2</option>
+                  <option value="3">Tiết 3</option>
+                  <option value="4">Tiết 4</option>
+                  <option value="5">Tiết 5</option>
+                  <option value="6">Tiết 6</option>
+                  <option value="7">Tiết 7</option>
+                  <option value="8">Tiết 8</option>
+                  <option value="9">Tiết 9</option>
+                  <option value="10">Tiết 10</option>
+                  <option value="11">Tiết 11</option>
+                  <option value="12">Tiết 12</option>
+                  <option value="13">Tiết 13</option>
+                  <option value="14">Tiết 14</option>
+                </select>
+              </div>
+            </div>
+            <div class="cb-time-preview num" id="cbTimePreview">Thứ 2 · Tiết 2–3 (07:00–08:50)</div>
+
+            <div class="field-group">
+              <span class="cb-field-label">Màu sắc khối</span>
+              <div class="cb-swatches" id="cbColorSwatches" role="radiogroup" aria-label="Chọn màu khối">
+                <button type="button" class="cb-swatch is-violet is-active" data-cb-color="violet" role="radio" aria-checked="true" aria-label="Tím" title="Tím"></button>
+                <button type="button" class="cb-swatch is-emerald" data-cb-color="emerald" role="radio" aria-checked="false" aria-label="Xanh ngọc" title="Xanh ngọc"></button>
+                <button type="button" class="cb-swatch is-amber" data-cb-color="amber" role="radio" aria-checked="false" aria-label="Vàng hổ phách" title="Vàng hổ phách"></button>
+                <button type="button" class="cb-swatch is-rose" data-cb-color="rose" role="radio" aria-checked="false" aria-label="Hồng san hô" title="Hồng san hô"></button>
+                <button type="button" class="cb-swatch is-cobalt" data-cb-color="cobalt" role="radio" aria-checked="false" aria-label="Xanh Bách Khoa" title="Xanh Bách Khoa"></button>
+                <button type="button" class="cb-swatch is-slate" data-cb-color="slate" role="radio" aria-checked="false" aria-label="Xám giờ bận" title="Xám giờ bận"></button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="cbNote">Ghi chú (tùy chọn)</label>
+              <input type="text" id="cbNote" maxlength="300" placeholder="Ghi chú ngắn hiển thị trên lịch &amp; Google Calendar">
+            </div>
+
+            <div class="cb-toggles">
+              <label class="ui-switch-inline toggle-item">
+                <input type="checkbox" class="ui-switch-input" id="cbAvoidConflict" checked>
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label">Tránh trùng khi xếp lịch</span>
+              </label>
+              <label class="ui-switch-inline toggle-item">
+                <input type="checkbox" class="ui-switch-input" id="cbIncludeCalendar" checked>
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label">Hiển thị trên BKalendar &amp; xuất .ics / Google Calendar</span>
+              </label>
+            </div>
+
+            <div class="alert alert-danger" id="cbFormError" hidden role="alert"></div>
+
+            <div class="modal-foot modal-foot-split cb-form-foot">
+              <button type="button" class="btn btn-danger-ghost btn-sm" id="btnCbDelete" hidden>Xóa khối</button>
+              <div class="modal-foot-btns">
+                <button type="button" class="btn btn-ghost" id="btnCbCancel">Hủy</button>
+                <button type="submit" class="btn btn-primary" id="btnCbSave">Lưu khối</button>
+              </div>
+            </div>
+          </form>
+
+          <!-- Tab 2: DKMH Courses Matching This Slot -->
+          <div id="cbTabDkmh" role="tabpanel" aria-labelledby="cbTabBtnDkmh" hidden>
+            <div class="cb-dkmh-toolbar">
+              <div class="cb-dkmh-slot-pill num" id="cbDkmhSlotInfo">Thứ 2 · Tiết 2–3</div>
+              <input type="search" id="cbDkmhSearch" class="cb-dkmh-search" placeholder="Lọc mã môn, tên môn, nhóm lớp..." aria-label="Tìm môn DKMH học giờ này">
+              <label class="ui-switch-inline cb-dkmh-noclash">
+                <input type="checkbox" class="ui-switch-input" id="cbDkmhNoClashOnly">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label">Chỉ hiện lớp không trùng lịch hiện tại</span>
+              </label>
+            </div>
+            <div class="cb-dkmh-list" id="cbDkmhList"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast Region -->
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207i"></script>
-  <script src="/static/app.js?v=20261207i"></script>
+  <script src="/static/sfx.js?v=20261207j"></script>
+  <script src="/static/app.js?v=20261207j"></script>
 </body>
 </html>

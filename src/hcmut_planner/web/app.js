@@ -353,6 +353,17 @@
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
     lockedGroups: {},
+    customBlocks: [],
+    slotCtx: null,
+    cbModal: {
+      tab: "custom",
+      editId: null,
+      day: 2,
+      startPeriod: 2,
+      endPeriod: 3,
+      color: "violet",
+      sourceGrid: "timetable",
+    },
     variantsCache: new Map(),
     activeVariantByRank: {},
     solveSeq: 0,
@@ -1250,6 +1261,7 @@
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
       locked_groups: { ...state.lockedGroups },
+      custom_busy_slots: getCustomBusySlotsPayload(),
       max_clusters: 60,
       time_limit_seconds: 8.0,
     };
@@ -2506,31 +2518,45 @@
   }
 
   function renderMergedTimetable(plan) {
+    const customBlocks = Array.isArray(state.customBlocks) ? state.customBlocks : [];
     const days = [2, 3, 4, 5, 6];
-    if (plan.day_schedule["7"]) days.push(7);
-    if (plan.day_schedule["8"]) days.push(8);
+    if (plan.day_schedule["7"] || customBlocks.some((b) => Number(b.day) === 7)) days.push(7);
+    if (plan.day_schedule["8"] || customBlocks.some((b) => Number(b.day) === 8)) days.push(8);
 
     const byDayStart = new Map();
     const byDayPeriod = new Map();
     let hasP1 = false;
     let maxEnd = 12;
 
+    const addGridItem = (d, it) => {
+      const s = Math.max(1, Math.min(14, Number(it.start)));
+      const e = Math.max(s, Math.min(14, Number(it.end)));
+      if (s <= 1) hasP1 = true;
+      if (e > maxEnd) maxEnd = Math.min(14, e);
+      const sKey = `${d}_${s}`;
+      if (!byDayStart.has(sKey)) byDayStart.set(sKey, []);
+      byDayStart.get(sKey).push(it);
+      for (let p = s; p <= e; p++) {
+        const pKey = `${d}_${p}`;
+        if (!byDayPeriod.has(pKey)) byDayPeriod.set(pKey, []);
+        byDayPeriod.get(pKey).push(it);
+      }
+    };
+
     for (const [dStr, items] of Object.entries(plan.day_schedule || {})) {
       const d = Number(dStr);
       for (const it of items) {
-        const s = Number(it.start);
-        const e = Number(it.end);
-        if (s <= 1) hasP1 = true;
-        if (e > maxEnd) maxEnd = Math.min(14, e);
-        const sKey = `${d}_${s}`;
-        if (!byDayStart.has(sKey)) byDayStart.set(sKey, []);
-        byDayStart.get(sKey).push(it);
-        for (let p = s; p <= e; p++) {
-          const pKey = `${d}_${p}`;
-          if (!byDayPeriod.has(pKey)) byDayPeriod.set(pKey, []);
-          byDayPeriod.get(pKey).push(it);
-        }
+        addGridItem(d, it);
       }
+    }
+
+    for (const b of customBlocks) {
+      addGridItem(Number(b.day), {
+        isCustomBlock: true,
+        customBlock: b,
+        start: Number(b.start_period),
+        end: Number(b.end_period),
+      });
     }
 
     const startP = hasP1 ? 1 : 2;
@@ -2561,6 +2587,57 @@
       return `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})${seatSuffix}`;
     };
 
+    const renderItemButton = (it) => {
+      if (it.isCustomBlock && it.customBlock) {
+        const b = it.customBlock;
+        const pLabel =
+          b.start_period === b.end_period ? `T${b.start_period}` : `T${b.start_period}–${b.end_period}`;
+        const clockStr = formatClock(b.start_period, b.end_period);
+        const isBusy = b.kind === "busy";
+        const kindLabel = isBusy ? "Giờ bận" : "Tự tạo";
+        const colorCls = `is-cb-${escapeHtml(b.color || "violet")}${isBusy ? " is-cb-busy" : ""}`;
+        const subLeft = b.code || (b.avoid_conflict ? "Tránh trùng" : pLabel);
+        const tipStr = [
+          b.title,
+          b.code ? `(${b.code})` : "",
+          `${pLabel}${clockStr ? ` · ${clockStr}` : ""}`,
+          b.room || "",
+          b.avoid_conflict ? "Xếp lịch tự tránh" : "",
+          b.note || "",
+          "Nhấn để sửa hoặc xóa",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return `
+          <button type="button" class="slot-block slot-custom ${colorCls}" data-custom-block-id="${escapeHtml(b.id)}" title="${escapeHtml(tipStr)}">
+            <div class="slot-top">
+              <span class="cb-kind-pill">${escapeHtml(kindLabel)}</span>
+              <span class="slot-room mono">${escapeHtml(b.room || pLabel)}</span>
+            </div>
+            <div class="slot-title">${escapeHtml(b.title)}</div>
+            <div class="slot-sub">
+              <span class="slot-code mono">${escapeHtml(subLeft)}</span>
+              <span class="slot-meta-right num">${b.include_in_calendar ? `<span class="week-tag" title="Xuất trên BKalendar &amp; .ics">Cal</span>` : ""}</span>
+            </div>
+          </button>`;
+      }
+      const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
+      const catText = it.catalog || pLabel;
+      const catFull = it.catalog_full || catText;
+      const payloadAttr = escapeHtml(JSON.stringify(it));
+      const clockStr = formatClock(Number(it.start), Number(it.end));
+      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
+      return `
+        <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
+          <div class="slot-top">
+            <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
+            <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
+          </div>
+          <div class="slot-title">${escapeHtml(it.name)}</div>
+          ${renderSlotFooter(it)}
+        </button>`;
+    };
+
     const headerCells = days.map((d) => `<th>${d === 8 ? "Chủ nhật" : `Thứ ${d}`}</th>`).join("");
     let rowsHtml = `<thead><tr><th class="col-period">Tiết</th>${headerCells}</tr></thead><tbody>`;
 
@@ -2589,47 +2666,41 @@
 
           if (cleanSpan) {
             for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
-            const pLabel = s === e ? `T${s}` : `T${s}–${e}`;
-            const catText = it.catalog || pLabel;
-            const catFull = it.catalog_full || catText;
-            const payloadAttr = escapeHtml(JSON.stringify(it));
-            const clockStr = formatClock(s, e);
-            const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
             rowsHtml += `
-              <td rowspan="${span}" class="${span > 1 ? "tt-cell-merged" : ""}">
-                <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
-                  <div class="slot-top">
-                    <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
-                    <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
-                  </div>
-                  <div class="slot-title">${escapeHtml(it.name)}</div>
-                  ${renderSlotFooter(it)}
-                </button>
+              <td rowspan="${span}" data-day="${d}" data-period="${p}" class="${span > 1 ? "tt-cell-merged" : ""}">
+                ${renderItemButton(it)}
               </td>`;
             continue;
           }
         }
 
-        const cellHtml = allAtP
-          .map((it) => {
-            const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
-            const catText = it.catalog || pLabel;
-            const catFull = it.catalog_full || catText;
-            const payloadAttr = escapeHtml(JSON.stringify(it));
-            const clockStr = formatClock(Number(it.start), Number(it.end));
-            const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
-            return `
-              <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}" title="${escapeHtml(tipStr)}">
-                <div class="slot-top">
-                  <span class="slot-catalog" title="${escapeHtml(catFull)}">${escapeHtml(catText)}</span>
-                  <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
-                </div>
-                <div class="slot-title">${escapeHtml(it.name)}</div>
-                ${renderSlotFooter(it)}
-              </button>`;
-          })
-          .join("");
-        rowsHtml += `<td>${cellHtml}</td>`;
+        if (allAtP.length === 0) {
+          rowsHtml += `<td class="tt-cell-empty" data-day="${d}" data-period="${p}" title="Chuột phải, kéo chọn hoặc nhấn giữ để thêm khối / chèn môn DKMH"></td>`;
+        } else {
+          let clusterEnd = p;
+          const uniqueItems = [];
+          const seenItems = new Set();
+          for (let q = p; q <= clusterEnd; q++) {
+            for (const item of byDayPeriod.get(`${d}_${q}`) || []) {
+              if (!seenItems.has(item)) {
+                seenItems.add(item);
+                uniqueItems.push(item);
+                const iEnd = Math.min(maxEnd, Math.max(q, Number(item.end) || q));
+                if (iEnd > clusterEnd) clusterEnd = iEnd;
+              }
+            }
+          }
+          for (let q = p; q <= clusterEnd; q++) covered.add(`${d}_${q}`);
+          const clusterSpan = Math.max(1, clusterEnd - p + 1);
+          const tdCls = [clusterSpan > 1 ? "tt-cell-merged" : "", uniqueItems.length > 1 ? "is-overlap-cell" : ""]
+            .filter(Boolean)
+            .join(" ");
+          const cellHtml =
+            uniqueItems.length > 1
+              ? `<div class="tt-cell-overlap-grid">${uniqueItems.map(renderItemButton).join("")}</div>`
+              : uniqueItems.map(renderItemButton).join("");
+          rowsHtml += `<td rowspan="${clusterSpan}" data-day="${d}" data-period="${p}"${tdCls ? ` class="${tdCls}"` : ""}>${cellHtml}</td>`;
+        }
       }
       rowsHtml += `</tr>`;
     }
@@ -6206,6 +6277,14 @@
       closeVariantPopover();
     }
     if (
+      $("slotContextMenu") &&
+      !$("slotContextMenu").hidden &&
+      !e.target.closest("#slotContextMenu") &&
+      Date.now() - (state.slotCtxOpenedAt || 0) > 260
+    ) {
+      closeSlotContextMenu();
+    }
+    if (
       !$("coursePopover").hidden &&
       !e.target.closest("#coursePopover") &&
       !e.target.closest("[data-slot]")
@@ -6278,6 +6357,9 @@
       if ($("variantPopover") && !$("variantPopover").hidden) {
         closeVariantPopover();
       }
+      if ($("slotContextMenu") && !$("slotContextMenu").hidden) {
+        closeSlotContextMenu();
+      }
       return;
     }
 
@@ -6292,6 +6374,7 @@
       ($("exportMenuPopover") && !$("exportMenuPopover").hidden) ||
       ($("rubricPopover") && !$("rubricPopover").hidden) ||
       ($("variantPopover") && !$("variantPopover").hidden) ||
+      ($("slotContextMenu") && !$("slotContextMenu").hidden) ||
       ($("coursePopover") && !$("coursePopover").hidden);
     if (anyPopoverOpen) return;
     if (
@@ -8555,8 +8638,21 @@
   });
 
   $("timetableGrid").addEventListener("click", (e) => {
+    const customBtn = e.target.closest("[data-custom-block-id]");
+    if (customBtn) {
+      closeSlotContextMenu();
+      closeCoursePopover();
+      openCustomBlockModal({
+        tab: "custom",
+        editId: customBtn.dataset.customBlockId,
+        sourceGrid: "timetable",
+        triggerEl: customBtn,
+      });
+      return;
+    }
     const block = e.target.closest("[data-slot]");
     if (!block) return;
+    closeSlotContextMenu();
     try {
       openCoursePopover(JSON.parse(block.dataset.slot), block);
     } catch {
@@ -8887,6 +8983,7 @@
       calendar_name: String(overrides.calendar_name ?? $("inpCalName")?.value ?? "").trim().slice(0, 120),
       custom_dkmh_start: String(overrides.custom_dkmh_start ?? $("inpDkmhStart")?.value ?? "").trim().slice(0, 40),
       custom_dkmh_end: String(overrides.custom_dkmh_end ?? $("inpDkmhEnd")?.value ?? "").trim().slice(0, 40),
+      custom_blocks: getCustomCalendarBlocksPayload(),
     };
   }
 
@@ -9225,6 +9322,26 @@
           : `T${ev.start_period}–${ev.end_period}`;
       const timeTip = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
       const weeksTip = ev.weeks_count ? `${ev.weeks_count} tuần` : "";
+      if (ev.is_custom_block) {
+        const customId = String(ev.custom_block_id || "");
+        const kindTag = ev.custom_kind === "busy" ? "Giờ bận" : "Tự tạo";
+        const tip = [
+          `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
+          `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
+          timeTip,
+          "Nhấn để sửa hoặc xóa khối tự tạo",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return `
+          <button type="button" class="bkal-grid-card is-gcal-${colorNum} is-custom-block" data-custom-block-id="${escapeHtml(customId)}" title="${escapeHtml(tip)}">
+            <span class="bkal-grid-head">
+              <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
+              <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
+            </span>
+            <span class="bkal-grid-meta">${escapeHtml(kindTag)}${roomLoc ? ` · ${escapeHtml(roomLoc)}` : ""}</span>
+          </button>`;
+      }
       const tip = [
         `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
         `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
@@ -9268,11 +9385,37 @@
           }
           if (cleanSpan) {
             for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
-            rowsHtml += `<td rowspan="${span}" class="${span > 1 ? "bkal-cell-merged" : ""}">${renderGridCard(ev)}</td>`;
+            rowsHtml += `<td rowspan="${span}" data-day="${d}" data-period="${p}" class="${span > 1 ? "bkal-cell-merged" : ""}">${renderGridCard(ev)}</td>`;
             continue;
           }
         }
-        rowsHtml += `<td>${allAtP.map(renderGridCard).join("")}</td>`;
+        if (allAtP.length === 0) {
+          rowsHtml += `<td class="bkal-cell-empty" data-day="${d}" data-period="${p}" title="Chuột phải, kéo chọn hoặc nhấn giữ để thêm khối riêng / chèn môn DKMH"></td>`;
+        } else {
+          let clusterEnd = p;
+          const uniqueEvents = [];
+          const seenEvents = new Set();
+          for (let q = p; q <= clusterEnd; q++) {
+            for (const ev of byDayPeriod.get(`${d}_${q}`) || []) {
+              if (!seenEvents.has(ev)) {
+                seenEvents.add(ev);
+                uniqueEvents.push(ev);
+                const iEnd = Math.min(endP, Math.max(q, Number(ev.end_period) || q));
+                if (iEnd > clusterEnd) clusterEnd = iEnd;
+              }
+            }
+          }
+          for (let q = p; q <= clusterEnd; q++) covered.add(`${d}_${q}`);
+          const clusterSpan = Math.max(1, clusterEnd - p + 1);
+          const tdCls = [clusterSpan > 1 ? "bkal-cell-merged" : "", uniqueEvents.length > 1 ? "is-overlap-cell" : ""]
+            .filter(Boolean)
+            .join(" ");
+          const cellHtml =
+            uniqueEvents.length > 1
+              ? `<div class="bkal-cell-overlap-grid">${uniqueEvents.map(renderGridCard).join("")}</div>`
+              : uniqueEvents.map(renderGridCard).join("");
+          rowsHtml += `<td rowspan="${clusterSpan}" data-day="${d}" data-period="${p}"${tdCls ? ` class="${tdCls}"` : ""}>${cellHtml}</td>`;
+        }
       }
       rowsHtml += `</tr>`;
     }
@@ -9776,6 +9919,17 @@
   });
 
   function handleBkalEmptyPreviewAction(e) {
+    const customBtn = e.target.closest("[data-custom-block-id]");
+    if (customBtn && customBtn.dataset.customBlockId) {
+      closeSlotContextMenu();
+      openCustomBlockModal({
+        tab: "custom",
+        editId: customBtn.dataset.customBlockId,
+        sourceGrid: "bkalendar",
+        triggerEl: customBtn,
+      });
+      return;
+    }
     const scanBtn = e.target.closest("#btnScanCurrentTkbEmpty");
     if (scanBtn) {
       triggerCurrentTkbScan(scanBtn);
@@ -9893,8 +10047,769 @@
     }
   });
 
-  // Boot
-  refreshState().catch((err) => {
-    console.error(err);
+  /* ========================================================================
+     Interactive Custom Timetable Blocks, Slot Context Menu & DKMH Slot Picker
+     ======================================================================== */
+  const CUSTOM_BLOCKS_STORAGE_KEY = "bkplan_custom_blocks_v1";
+  const CUSTOM_BLOCK_COLORS = new Set(["violet", "emerald", "amber", "rose", "cobalt", "slate"]);
+
+  function generateCustomBlockId() {
+    return `cb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function sanitizeCustomBlock(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const title = String(raw.title || "").trim().slice(0, 120);
+    if (!title) return null;
+    const day = Math.max(2, Math.min(8, Math.round(Number(raw.day) || 2)));
+    const startPeriod = Math.max(1, Math.min(14, Math.round(Number(raw.start_period) || 2)));
+    const endPeriod = Math.max(startPeriod, Math.min(14, Math.round(Number(raw.end_period) || startPeriod)));
+    const rawColor = String(raw.color || "violet").trim().toLowerCase();
+    const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
+    const kind = raw.kind === "busy" ? "busy" : "custom";
+    return {
+      id: String(raw.id || generateCustomBlockId()).trim().slice(0, 64),
+      title,
+      code: String(raw.code || "").trim().slice(0, 24),
+      room: String(raw.room || "").trim().slice(0, 80),
+      note: String(raw.note || "").trim().slice(0, 300),
+      day,
+      start_period: startPeriod,
+      end_period: endPeriod,
+      color,
+      kind,
+      avoid_conflict: Boolean(raw.avoid_conflict),
+      include_in_calendar: Boolean(raw.include_in_calendar),
+    };
+  }
+
+  function loadCustomBlocks() {
+    try {
+      const raw = localStorage.getItem(CUSTOM_BLOCKS_STORAGE_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return [];
+      return arr.map(sanitizeCustomBlock).filter(Boolean).slice(0, 60);
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCustomBlocks() {
+    try {
+      localStorage.setItem(
+        CUSTOM_BLOCKS_STORAGE_KEY,
+        JSON.stringify((state.customBlocks || []).slice(0, 60))
+      );
+    } catch {
+      // Ignore storage quota/private mode errors.
+    }
+  }
+
+  function getCustomBusySlotsPayload() {
+    return (state.customBlocks || [])
+      .filter((b) => Boolean(b.avoid_conflict))
+      .slice(0, 60)
+      .map((b) => ({
+        day: Number(b.day),
+        start_period: Number(b.start_period),
+        end_period: Number(b.end_period),
+      }));
+  }
+
+  function getCustomCalendarBlocksPayload() {
+    return (state.customBlocks || [])
+      .filter((b) => Boolean(b.include_in_calendar))
+      .slice(0, 60)
+      .map((b) => ({
+        id: b.id,
+        title: b.title,
+        code: b.code || "",
+        day: Number(b.day),
+        start_period: Number(b.start_period),
+        end_period: Number(b.end_period),
+        room: b.room || "",
+        note: b.note || "",
+        color: b.color || "violet",
+        kind: b.kind === "busy" ? "busy" : "custom",
+      }));
+  }
+
+  function formatSlotRangeLabel(day, startP, endP) {
+    const dLabel = Number(day) === 8 ? "Chủ nhật" : `Thứ ${day}`;
+    const pLabel = Number(startP) === Number(endP) ? `Tiết ${startP}` : `Tiết ${startP}–${endP}`;
+    const t1 = PERIOD_TIMES[startP]?.[0] || "";
+    const t2 = PERIOD_TIMES[endP]?.[1] || "";
+    const clock = t1 && t2 ? ` (${t1}–${t2})` : "";
+    return `${dLabel} · ${pLabel}${clock}`;
+  }
+
+  function getCourseMetaLookup() {
+    const byCode = new Map();
+    const curPlan = getSelectedPlan();
+    for (const c of state.result?.candidates || []) {
+      if (c?.code) byCode.set(c.code, c);
+    }
+    for (const c of curPlan?.added_courses || []) {
+      if (c?.code && !byCode.has(c.code)) byCode.set(c.code, c);
+    }
+    for (const st of curPlan?.steps || []) {
+      if (st?.code && !byCode.has(st.code)) {
+        byCode.set(st.code, {
+          code: st.code,
+          name: st.name || st.code,
+          credits: st.credits || 0,
+          isD1: st.action === "GIỮ Đ1" || st.action === "ĐỔI NHÓM Đ1",
+        });
+      }
+    }
+    return byCode;
+  }
+
+  function findMatchingDkmhSectionsForSlot(day, startP, endP, { query = "", noClashOnly = false } = {}) {
+    const allSecs = state.result?.course_sections || {};
+    const metaMap = getCourseMetaLookup();
+    const curPlan = getSelectedPlan();
+    const qNorm = String(query || "").trim();
+    const out = [];
+
+    for (const [code, secList] of Object.entries(allSecs)) {
+      if (!Array.isArray(secList) || !secList.length) continue;
+      const meta = metaMap.get(code) || {};
+      const courseName = String(meta.name || code);
+      const credits = Number(meta.credits || 0);
+      const isD1Course = Boolean(meta.isD1 || secList.some((s) => s.is_d1_original));
+
+      for (const sec of secList) {
+        const slots = Array.isArray(sec?.slots) ? sec.slots : [];
+        const matchesSlot = slots.some(
+          (s) =>
+            Number(s.day) === Number(day) &&
+            Number(s.start) <= Number(endP) &&
+            Number(s.end) >= Number(startP)
+        );
+        if (!matchesSlot) continue;
+
+        if (qNorm) {
+          const hay = `${code} ${courseName} ${sec.group || ""} ${sec.room || ""}`;
+          const matched =
+            typeof matchesCourseSearch === "function"
+              ? matchesCourseSearch(qNorm, code, courseName, `${sec.group || ""} ${sec.room || ""}`)
+              : hay.toLowerCase().includes(qNorm.toLowerCase());
+          if (!matched) continue;
+        }
+
+        const clashes = findSectionClashes(sec, code, curPlan);
+        if (noClashOnly && clashes.length > 0) continue;
+
+        out.push({
+          code,
+          name: courseName,
+          credits,
+          isD1Course,
+          sec,
+          clashes,
+        });
+      }
+    }
+
+    out.sort((a, b) => {
+      const ca = a.clashes.length > 0 ? 1 : 0;
+      const cb = b.clashes.length > 0 ? 1 : 0;
+      if (ca !== cb) return ca - cb;
+      const remA = Number(a.sec.remaining ?? 0);
+      const remB = Number(b.sec.remaining ?? 0);
+      if (remA !== remB) return remB - remA;
+      return a.code.localeCompare(b.code) || String(a.sec.group || "").localeCompare(String(b.sec.group || ""));
+    });
+
+    return out;
+  }
+
+  function clearSlotSelectionVisuals() {
+    document
+      .querySelectorAll(".tt-cell-empty.is-slot-selecting, .bkal-cell-empty.is-slot-selecting")
+      .forEach((el) => el.classList.remove("is-slot-selecting"));
+  }
+
+  function closeSlotContextMenu() {
+    const menu = $("slotContextMenu");
+    if (menu) menu.hidden = true;
+    state.slotCtx = null;
+    clearSlotSelectionVisuals();
+  }
+
+  function openSlotContextMenu({ x, y, day, startPeriod, endPeriod, blockId = null, sourceGrid = "timetable" }) {
+    const menu = $("slotContextMenu");
+    if (!menu) return;
+    closeCoursePopover();
+    closeVariantPopover();
+
+    const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
+    const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));
+    const safeDay = Math.max(2, Math.min(8, Number(day) || 2));
+    state.slotCtx = { day: safeDay, startPeriod: sP, endPeriod: eP, blockId, sourceGrid };
+    state.slotCtxOpenedAt = Date.now();
+
+    const block = blockId ? state.customBlocks.find((b) => b.id === blockId) : null;
+    if ($("scmSlotLabel")) {
+      $("scmSlotLabel").textContent = block
+        ? `${block.title} · ${formatSlotRangeLabel(block.day, block.start_period, block.end_period)}`
+        : formatSlotRangeLabel(safeDay, sP, eP);
+    }
+
+    if ($("scmEmptyActions")) $("scmEmptyActions").hidden = Boolean(block);
+    if ($("scmBlockActions")) $("scmBlockActions").hidden = !Boolean(block);
+
+    if (!block) {
+      const matches = findMatchingDkmhSectionsForSlot(safeDay, sP, eP);
+      const countEl = $("scmDkmhCount");
+      if (countEl) {
+        countEl.hidden = false;
+        countEl.textContent = `${matches.length} lớp khớp`;
+      }
+    }
+
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    const pad = 10;
+    const left = Math.max(pad, Math.min(window.innerWidth - rect.width - pad, Number(x) || pad));
+    const top = Math.max(pad, Math.min(window.innerHeight - rect.height - pad, Number(y) || pad));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
+  function syncCbTimePreview() {
+    const day = Number($("cbDay")?.value || 2);
+    let sP = Number($("cbStartPeriod")?.value || 2);
+    let eP = Number($("cbEndPeriod")?.value || sP);
+    if (eP < sP) {
+      eP = sP;
+      if ($("cbEndPeriod")) $("cbEndPeriod").value = String(eP);
+    }
+    state.cbModal.day = day;
+    state.cbModal.startPeriod = sP;
+    state.cbModal.endPeriod = eP;
+    const label = formatSlotRangeLabel(day, sP, eP);
+    if ($("cbTimePreview")) $("cbTimePreview").textContent = label;
+    if ($("cbDkmhSlotInfo")) $("cbDkmhSlotInfo").textContent = `Các nhóm lớp DKMH có tiết học vào ${label}`;
+    const totalCount = findMatchingDkmhSectionsForSlot(day, sP, eP).length;
+    if ($("cbTabDkmhCount")) $("cbTabDkmhCount").textContent = String(totalCount);
+  }
+
+  function syncCbColorSwatches(color) {
+    const chosen = CUSTOM_BLOCK_COLORS.has(color) ? color : "violet";
+    state.cbModal.color = chosen;
+    document.querySelectorAll("#cbColorSwatches [data-cb-color]").forEach((btn) => {
+      const on = btn.dataset.cbColor === chosen;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-checked", String(on));
+    });
+  }
+
+  function setCustomBlockModalTab(tab) {
+    const nextTab = tab === "dkmh" ? "dkmh" : "custom";
+    state.cbModal.tab = nextTab;
+    const isCustom = nextTab === "custom";
+    $("cbTabBtnCustom")?.classList.toggle("is-active", isCustom);
+    $("cbTabBtnCustom")?.setAttribute("aria-selected", String(isCustom));
+    $("cbTabBtnDkmh")?.classList.toggle("is-active", !isCustom);
+    $("cbTabBtnDkmh")?.setAttribute("aria-selected", String(!isCustom));
+    if ($("cbTabCustom")) $("cbTabCustom").hidden = !isCustom;
+    if ($("cbTabDkmh")) $("cbTabDkmh").hidden = isCustom;
+    if (!isCustom) {
+      renderCbDkmhList();
+    }
+  }
+
+  function renderCbDkmhList() {
+    const listEl = $("cbDkmhList");
+    if (!listEl) return;
+    const { day, startPeriod, endPeriod } = state.cbModal;
+    const query = $("cbDkmhSearch")?.value || "";
+    const noClashOnly = Boolean($("cbDkmhNoClashOnly")?.checked);
+    const items = findMatchingDkmhSectionsForSlot(day, startPeriod, endPeriod, { query, noClashOnly });
+
+    if (!items.length) {
+      const emptyMsg = !state.result?.course_sections || !Object.keys(state.result.course_sections).length
+        ? "Chưa có dữ liệu nhóm lớp DKMH trong phiên hiện tại."
+        : "Không có nhóm lớp DKMH nào khớp khung giờ và bộ lọc này.";
+      listEl.innerHTML = `
+        <div class="cb-dkmh-empty">
+          <span>${escapeHtml(emptyMsg)}</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCbSwitchToCustom">Chuyển sang Tự tạo khối</button>
+        </div>`;
+      $("btnCbSwitchToCustom")?.addEventListener("click", () => {
+        setCustomBlockModalTab("custom");
+        $("cbTitle")?.focus();
+      });
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map(({ code, name, credits, sec, clashes }) => {
+        const grp = String(sec.group || "").trim();
+        const hasClash = clashes.length > 0;
+        const daysText =
+          typeof sec.day_labels === "string" && sec.day_labels.trim()
+            ? sec.day_labels.trim()
+            : Array.isArray(sec.day_labels) && sec.day_labels.length
+              ? sec.day_labels.join(", ")
+              : "";
+        const sched = [daysText, sec.periods_label].filter(Boolean).join(" · ");
+        const loc = [sec.room, sec.campus].filter(Boolean).join(" · ");
+        const seatHtml = renderSectionSeatTag(sec);
+        const clashHtml = hasClash
+          ? `<span class="cp-sec-badge is-clash">Trùng ${escapeHtml(clashes.slice(0, 2).join(", "))}</span>`
+          : `<span class="cp-sec-badge is-fit">Khớp lịch</span>`;
+        const isLockedHere =
+          String(state.lockedGroups?.[code] || "").toUpperCase() === grp.toUpperCase();
+        return `
+          <div class="cb-dkmh-card${hasClash ? " is-clash" : ""}">
+            <div class="cb-dkmh-card-top">
+              <div class="cb-dkmh-title">
+                <span class="mono">${escapeHtml(code)}</span> · ${escapeHtml(name)}${credits ? ` <span class="muted num">(${credits} TC)</span>` : ""}
+              </div>
+              <span class="pill pill-blue mono">${escapeHtml(grp)}</span>
+            </div>
+            <div class="cb-dkmh-sub">
+              ${sched ? `<span class="num">${escapeHtml(sched)}</span>` : ""}
+              ${loc ? `<span class="mono muted">· ${escapeHtml(loc)}</span>` : ""}
+            </div>
+            <div class="cb-dkmh-foot">
+              <div class="cp-sec-badges">${clashHtml}${seatHtml}</div>
+              <button type="button" class="btn ${isLockedHere ? "btn-secondary" : "btn-primary"} btn-xs" data-cb-pin-code="${escapeHtml(code)}" data-cb-pin-group="${escapeHtml(grp)}">
+                ${isLockedHere ? "Đã ghim nhóm này" : "Ghim vào lịch"}
+              </button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function openCustomBlockModal({
+    tab = "custom",
+    editId = null,
+    day = 2,
+    startPeriod = 2,
+    endPeriod = 3,
+    sourceGrid = "timetable",
+    triggerEl = null,
+  } = {}) {
+    const modal = $("customBlockModal");
+    if (!modal) return;
+    closeSlotContextMenu();
+    closeCoursePopover();
+
+    const existing = editId ? state.customBlocks.find((b) => b.id === editId) : null;
+    state.cbModal.editId = existing ? existing.id : null;
+    state.cbModal.sourceGrid = sourceGrid;
+
+    if ($("cbFormError")) $("cbFormError").hidden = true;
+    if ($("cbModalTitle")) {
+      $("cbModalTitle").textContent = existing ? "Chỉnh sửa khối thời khóa biểu" : "Thêm khối vào thời khóa biểu";
+    }
+    if ($("cbModalSub")) {
+      $("cbModalSub").textContent = existing
+        ? "Cập nhật giờ học, màu sắc, chế độ tránh trùng hoặc đồng bộ BKalendar."
+        : "Tạo khối tự do (CLB, làm thêm, giờ bận) hoặc chèn nhanh môn DKMH học khung giờ này.";
+    }
+
+    if ($("cbTitle")) $("cbTitle").value = existing ? existing.title : "";
+    if ($("cbCode")) $("cbCode").value = existing ? existing.code : "";
+    if ($("cbRoom")) $("cbRoom").value = existing ? existing.room : "";
+    if ($("cbNote")) $("cbNote").value = existing ? existing.note : "";
+    if ($("cbDay")) $("cbDay").value = String(existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2)));
+    const initStart = existing ? existing.start_period : Math.max(1, Math.min(14, Number(startPeriod) || 2));
+    const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(14, Number(endPeriod) || initStart));
+    if ($("cbStartPeriod")) $("cbStartPeriod").value = String(initStart);
+    if ($("cbEndPeriod")) $("cbEndPeriod").value = String(initEnd);
+    if ($("cbAvoidConflict")) $("cbAvoidConflict").checked = existing ? Boolean(existing.avoid_conflict) : true;
+    if ($("cbIncludeCalendar")) $("cbIncludeCalendar").checked = existing ? Boolean(existing.include_in_calendar) : true;
+    if ($("btnCbDelete")) $("btnCbDelete").hidden = !Boolean(existing);
+    if ($("btnCbSave")) $("btnCbSave").textContent = existing ? "Lưu thay đổi" : "Lưu khối";
+    if ($("cbDkmhSearch")) $("cbDkmhSearch").value = "";
+
+    syncCbColorSwatches(existing ? existing.color : "violet");
+    syncCbTimePreview();
+    setCustomBlockModalTab(existing ? "custom" : tab);
+
+    openModal(modal, triggerEl, existing || tab === "custom" ? $("cbTitle") : $("cbDkmhSearch"));
+  }
+
+  function syncAfterCustomBlocksChange({ runSolver = false } = {}) {
+    const plan = getSelectedPlan();
+    if (plan) {
+      renderMergedTimetable(plan);
+    }
+    state.calExport.previewKey = "";
+    if (state.stageView === "bkalendar") {
+      refreshCalendarPreview();
+    }
+    if (runSolver && state.hasWorkspace) {
+      runSolve();
+    }
+  }
+
+  function wireInteractiveSlotGrid(containerEl, cellSelector) {
+    if (!containerEl) return;
+    let dragState = null;
+    let lpTimer = null;
+    let lpOrigin = null;
+
+    const cancelLongPress = () => {
+      if (lpTimer) {
+        clearTimeout(lpTimer);
+        lpTimer = null;
+      }
+      lpOrigin = null;
+    };
+
+    const highlightDragRange = (day, p1, p2) => {
+      clearSlotSelectionVisuals();
+      const lo = Math.min(p1, p2);
+      const hi = Math.max(p1, p2);
+      containerEl.querySelectorAll(`${cellSelector}[data-day="${day}"]`).forEach((td) => {
+        const p = Number(td.dataset.period);
+        if (p >= lo && p <= hi) td.classList.add("is-slot-selecting");
+      });
+    };
+
+    containerEl.addEventListener("contextmenu", (e) => {
+      const customEl = e.target.closest("[data-custom-block-id]");
+      if (customEl && customEl.dataset.customBlockId) {
+        e.preventDefault();
+        openSlotContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          day: 2,
+          startPeriod: 2,
+          endPeriod: 2,
+          blockId: customEl.dataset.customBlockId,
+          sourceGrid: containerEl.id === "timetableGrid" ? "timetable" : "bkalendar",
+        });
+        return;
+      }
+      const cell = e.target.closest(cellSelector);
+      if (!cell) return;
+      e.preventDefault();
+      const day = Number(cell.dataset.day);
+      const period = Number(cell.dataset.period);
+      if (!day || !period) return;
+      clearSlotSelectionVisuals();
+      cell.classList.add("is-slot-selecting");
+      openSlotContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        day,
+        startPeriod: period,
+        endPeriod: period,
+        sourceGrid: containerEl.id === "timetableGrid" ? "timetable" : "bkalendar",
+      });
+    });
+
+    containerEl.addEventListener("pointerdown", (e) => {
+      const cell = e.target.closest(cellSelector);
+      if (!cell) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const day = Number(cell.dataset.day);
+      const period = Number(cell.dataset.period);
+      if (!day || !period) return;
+      const sourceGrid = containerEl.id === "timetableGrid" ? "timetable" : "bkalendar";
+
+      if (e.pointerType === "mouse") {
+        dragState = { day, startPeriod: period, curPeriod: period, moved: false, sourceGrid };
+      }
+
+      cancelLongPress();
+      lpOrigin = { x: e.clientX, y: e.clientY, day, period, cell, sourceGrid };
+      lpTimer = setTimeout(() => {
+        if (!lpOrigin) return;
+        const orig = lpOrigin;
+        dragState = null;
+        lpTimer = null;
+        lpOrigin = null;
+        clearSlotSelectionVisuals();
+        orig.cell.classList.add("is-slot-selecting");
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          try {
+            navigator.vibrate(12);
+          } catch {
+            // Ignore vibrate failure.
+          }
+        }
+        sfx()?.playTap();
+        openSlotContextMenu({
+          x: orig.x,
+          y: orig.y,
+          day: orig.day,
+          startPeriod: orig.period,
+          endPeriod: orig.period,
+          sourceGrid: orig.sourceGrid,
+        });
+      }, 420);
+    });
+
+    containerEl.addEventListener("pointermove", (e) => {
+      if (lpOrigin) {
+        const dx = Math.abs(e.clientX - lpOrigin.x);
+        const dy = Math.abs(e.clientY - lpOrigin.y);
+        if (dx > 10 || dy > 10) cancelLongPress();
+      }
+      if (!dragState || e.pointerType !== "mouse") return;
+      const hitEl = document.elementFromPoint(e.clientX, e.clientY);
+      const cell = hitEl?.closest?.(cellSelector);
+      if (!cell) return;
+      const hitDay = Number(cell.dataset.day);
+      const hitPeriod = Number(cell.dataset.period);
+      if (hitDay !== dragState.day || !hitPeriod) return;
+      if (hitPeriod !== dragState.curPeriod) {
+        dragState.curPeriod = hitPeriod;
+        dragState.moved = true;
+        cancelLongPress();
+        highlightDragRange(dragState.day, dragState.startPeriod, dragState.curPeriod);
+      }
+    });
+
+    const finishPointer = (e) => {
+      cancelLongPress();
+      if (!dragState) return;
+      const d = dragState;
+      dragState = null;
+      const lo = Math.min(d.startPeriod, d.curPeriod);
+      const hi = Math.max(d.startPeriod, d.curPeriod);
+      if (d.moved && hi > lo) {
+        highlightDragRange(d.day, lo, hi);
+        sfx()?.playTap();
+        openSlotContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          day: d.day,
+          startPeriod: lo,
+          endPeriod: hi,
+          sourceGrid: d.sourceGrid,
+        });
+      }
+    };
+
+    window.addEventListener("pointerup", finishPointer);
+    window.addEventListener("pointercancel", () => {
+      cancelLongPress();
+      if (dragState) {
+        dragState = null;
+        clearSlotSelectionVisuals();
+      }
+    });
+  }
+
+  // Wire interactive triggers on BOTH Timetable & BKalendar grids
+  wireInteractiveSlotGrid($("timetableGrid"), ".tt-cell-empty");
+  wireInteractiveSlotGrid($("bkalWeekGridWrap"), ".bkal-cell-empty");
+
+  // Context Menu button listeners
+  $("scmBtnAddCustom")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    if (!ctx) return;
+    openCustomBlockModal({
+      tab: "custom",
+      day: ctx.day,
+      startPeriod: ctx.startPeriod,
+      endPeriod: ctx.endPeriod,
+      sourceGrid: ctx.sourceGrid,
+    });
   });
+
+  $("scmBtnInsertDkmh")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    if (!ctx) return;
+    openCustomBlockModal({
+      tab: "dkmh",
+      day: ctx.day,
+      startPeriod: ctx.startPeriod,
+      endPeriod: ctx.endPeriod,
+      sourceGrid: ctx.sourceGrid,
+    });
+  });
+
+  $("scmBtnMarkBusy")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    if (!ctx) return;
+    const busyBlock = sanitizeCustomBlock({
+      id: generateCustomBlockId(),
+      title: "Giờ bận",
+      code: "",
+      room: "",
+      note: "",
+      day: ctx.day,
+      start_period: ctx.startPeriod,
+      end_period: ctx.endPeriod,
+      color: "slate",
+      kind: "busy",
+      avoid_conflict: true,
+      include_in_calendar: false,
+    });
+    closeSlotContextMenu();
+    if (!busyBlock) return;
+    state.customBlocks.push(busyBlock);
+    saveCustomBlocks();
+    sfx()?.playPop("in");
+    syncAfterCustomBlocksChange({ runSolver: true });
+    showToast(`Đã đánh dấu giờ bận (${formatSlotRangeLabel(busyBlock.day, busyBlock.start_period, busyBlock.end_period)}) — đang xếp lịch tránh khung giờ này.`);
+  });
+
+  $("scmBtnEditBlock")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    if (!ctx?.blockId) return;
+    openCustomBlockModal({
+      tab: "custom",
+      editId: ctx.blockId,
+      sourceGrid: ctx.sourceGrid,
+    });
+  });
+
+  $("scmBtnDeleteBlock")?.addEventListener("click", () => {
+    const ctx = state.slotCtx;
+    if (!ctx?.blockId) return;
+    const target = state.customBlocks.find((b) => b.id === ctx.blockId);
+    state.customBlocks = state.customBlocks.filter((b) => b.id !== ctx.blockId);
+    saveCustomBlocks();
+    closeSlotContextMenu();
+    sfx()?.playPop("out");
+    syncAfterCustomBlocksChange({ runSolver: Boolean(target?.avoid_conflict) });
+    showToast(`Đã xóa khối "${target?.title || "tự tạo"}"`);
+  });
+
+  // Discoverable toolbar "+ Thêm khối" buttons
+  $("btnAddCustomBlock")?.addEventListener("click", (e) => {
+    openCustomBlockModal({ tab: "custom", day: 2, startPeriod: 2, endPeriod: 3, sourceGrid: "timetable", triggerEl: e.currentTarget });
+  });
+
+  $("btnBkalAddCustomBlock")?.addEventListener("click", (e) => {
+    openCustomBlockModal({ tab: "custom", day: 2, startPeriod: 2, endPeriod: 3, sourceGrid: "bkalendar", triggerEl: e.currentTarget });
+  });
+
+  // Modal controls
+  $("btnCloseCbModal")?.addEventListener("click", () => closeModal($("customBlockModal"), true));
+  $("btnCbCancel")?.addEventListener("click", () => closeModal($("customBlockModal"), true));
+  $("customBlockModal")?.addEventListener("click", (e) => {
+    if (e.target === $("customBlockModal")) closeModal($("customBlockModal"), true);
+  });
+
+  $("cbTabBtnCustom")?.addEventListener("click", () => setCustomBlockModalTab("custom"));
+  $("cbTabBtnDkmh")?.addEventListener("click", () => setCustomBlockModalTab("dkmh"));
+
+  ["cbDay", "cbStartPeriod", "cbEndPeriod"].forEach((id) => {
+    $(id)?.addEventListener("change", () => {
+      syncCbTimePreview();
+      if (state.cbModal.tab === "dkmh") renderCbDkmhList();
+    });
+  });
+
+  $("cbColorSwatches")?.addEventListener("click", (e) => {
+    const sw = e.target.closest("[data-cb-color]");
+    if (!sw) return;
+    syncCbColorSwatches(sw.dataset.cbColor);
+    sfx()?.playTap();
+  });
+
+  $("cbDkmhSearch")?.addEventListener("input", () => renderCbDkmhList());
+  $("cbDkmhNoClashOnly")?.addEventListener("change", () => renderCbDkmhList());
+
+  $("cbDkmhList")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cb-pin-code]");
+    if (!btn) return;
+    const code = String(btn.dataset.cbPinCode || "").trim().toUpperCase();
+    const grp = String(btn.dataset.cbPinGroup || "").trim();
+    if (!code || !grp) return;
+    const meta = getCourseMetaLookup().get(code);
+    const isD1 = Boolean(meta?.isD1 || (state.result?.course_sections?.[code] || []).some((s) => s.is_d1_original));
+    state.lockedGroups[code] = grp;
+    state.excludedCodes.delete(code);
+    if (!isD1) state.pinnedCodes.add(code);
+    closeModal($("customBlockModal"), false);
+    renderPinChips();
+    sfx()?.playSuccess();
+    showToast(`Đã ghim ${code} (nhóm ${grp}) vào lịch — đang cập nhật phương án!`);
+    runSolve();
+  });
+
+  $("btnCbDelete")?.addEventListener("click", () => {
+    const editId = state.cbModal.editId;
+    if (!editId) return;
+    const target = state.customBlocks.find((b) => b.id === editId);
+    state.customBlocks = state.customBlocks.filter((b) => b.id !== editId);
+    saveCustomBlocks();
+    closeModal($("customBlockModal"), true);
+    sfx()?.playPop("out");
+    syncAfterCustomBlocksChange({ runSolver: Boolean(target?.avoid_conflict) });
+    showToast(`Đã xóa khối "${target?.title || "tự tạo"}"`);
+  });
+
+  $("cbTabCustom")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const errEl = $("cbFormError");
+    if (errEl) errEl.hidden = true;
+    const title = String($("cbTitle")?.value || "").trim();
+    if (!title) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = "Vui lòng nhập tên môn hoặc hoạt động.";
+      }
+      $("cbTitle")?.focus();
+      return;
+    }
+    const editId = state.cbModal.editId;
+    const prevBlock = editId ? state.customBlocks.find((b) => b.id === editId) : null;
+    const isBusyKind = prevBlock?.kind === "busy" && state.cbModal.color === "slate" && title.toLowerCase() === "giờ bận";
+    const block = sanitizeCustomBlock({
+      id: editId || generateCustomBlockId(),
+      title,
+      code: $("cbCode")?.value || "",
+      room: $("cbRoom")?.value || "",
+      note: $("cbNote")?.value || "",
+      day: Number($("cbDay")?.value || 2),
+      start_period: Number($("cbStartPeriod")?.value || 2),
+      end_period: Number($("cbEndPeriod")?.value || 2),
+      color: state.cbModal.color,
+      kind: isBusyKind ? "busy" : "custom",
+      avoid_conflict: Boolean($("cbAvoidConflict")?.checked),
+      include_in_calendar: Boolean($("cbIncludeCalendar")?.checked),
+    });
+    if (!block) return;
+
+    if (prevBlock) {
+      const idx = state.customBlocks.findIndex((b) => b.id === prevBlock.id);
+      if (idx >= 0) state.customBlocks[idx] = block;
+    } else {
+      state.customBlocks.push(block);
+    }
+    saveCustomBlocks();
+    closeModal($("customBlockModal"), true);
+    sfx()?.playSuccess();
+
+    const solverNeedsRefresh = Boolean(
+      block.avoid_conflict ||
+        prevBlock?.avoid_conflict
+    );
+    syncAfterCustomBlocksChange({ runSolver: solverNeedsRefresh });
+    showToast(
+      prevBlock
+        ? `Đã cập nhật khối "${block.title}"`
+        : `Đã thêm khối "${block.title}" (${formatSlotRangeLabel(block.day, block.start_period, block.end_period)})`
+    );
+  });
+
+  // Load persisted custom blocks before initial state hydration
+  state.customBlocks = loadCustomBlocks();
+
+  // Boot
+  refreshState()
+    .then(() => {
+      if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
+        runSolve();
+      }
+    })
+    .catch((err) => {
+      console.error(err);
+    });
 })();

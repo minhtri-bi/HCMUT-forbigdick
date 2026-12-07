@@ -179,6 +179,25 @@ class ExportPlanRequest(_RequestDto):
     rank: int = Field(default=1, ge=1, le=500)
 
 
+class CustomCalendarBlock(_RequestDto):
+    id: str = Field(default="", max_length=64)
+    title: str = Field(min_length=1, max_length=120)
+    code: str = Field(default="", max_length=24)
+    day: int = Field(ge=2, le=8)
+    start_period: int = Field(ge=1, le=16)
+    end_period: int = Field(ge=1, le=16)
+    room: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=300)
+    color: str = Field(default="violet", max_length=24)
+    kind: Literal["custom", "busy"] = "custom"
+
+    @model_validator(mode="after")
+    def _validate_period_order(self) -> Self:
+        if self.end_period < self.start_period:
+            raise ValueError("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.")
+        return self
+
+
 class CalendarExportRequest(_RequestDto):
     source: Literal["current_tkb", "plan", "paste", "dkmh_window"] = "current_tkb"
     rank: int = Field(default=1, ge=1, le=200)
@@ -191,6 +210,7 @@ class CalendarExportRequest(_RequestDto):
     custom_dkmh_start: str = Field(default="", max_length=40)
     custom_dkmh_end: str = Field(default="", max_length=40)
     plan_scope: Literal["current_week", "full_semester"] = "current_week"
+    custom_blocks: list[CustomCalendarBlock] = Field(default_factory=list, max_length=60)
 
 
 class EmptyRequest(_RequestDto):
@@ -1131,6 +1151,7 @@ def _build_calendar_bundle_for_state(
         plan=chosen_plan,
         dkmh_only=(req.source == "dkmh_window"),
         single_week_current=(req.source == "plan" and req.plan_scope == "current_week"),
+        custom_blocks=[b.model_dump() for b in req.custom_blocks],
     )
     if req.source == "dkmh_window" and not bundle["dkmh_reminder"]["available"]:
         raise ValueError(
@@ -1764,6 +1785,9 @@ def make_handler(
                                 "recurrence": ev["recurrence"],
                                 "colorId": ev["colorId"],
                                 "is_dkmh_reminder": ev["is_dkmh_reminder"],
+                                "is_custom_block": bool(ev.get("is_custom_block", False)),
+                                "custom_block_id": str(ev.get("custom_block_id") or ""),
+                                "custom_kind": str(ev.get("custom_kind") or ""),
                                 "google_url": ev["google_url"],
                                 "gapi_event": ev["gapi_event"],
                                 "code": ev.get("code", ""),

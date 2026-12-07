@@ -6,6 +6,7 @@ import csv
 import io
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from itertools import combinations
 from time import monotonic
 from typing import Any, Self
@@ -216,6 +217,18 @@ class WorkspaceData(_Base):
     scan_audit: ScanAudit = Field(default_factory=ScanAudit)
 
 
+class CustomBusySlot(_Base):
+    day: int = Field(ge=2, le=8)
+    start_period: int = Field(ge=1, le=16)
+    end_period: int = Field(ge=1, le=16)
+
+    @model_validator(mode="after")
+    def _validate_period_order(self) -> Self:
+        if self.end_period < self.start_period:
+            raise ValueError("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.")
+        return self
+
+
 class InteractiveFilter(_Base):
     min_credits: int = Field(default=14, ge=0, le=30)
     max_credits: int = Field(default=18, ge=1, le=30)
@@ -241,6 +254,7 @@ class InteractiveFilter(_Base):
     pinned_codes: tuple[str, ...] = ()
     excluded_codes: tuple[str, ...] = ()
     locked_groups: dict[str, str] = Field(default_factory=dict)
+    custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=60)
     rank_mode: RankMode = "balanced"
     max_clusters: int = Field(default=80, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
@@ -386,6 +400,17 @@ def _sections_conflict(
     for sl_a in a.slots:
         for sl_b in b.slots:
             if _slot_conflicts(sl_a, sl_b, min_gap, forbid_switch):
+                return True
+    return False
+
+
+def _section_hits_busy_slots(sec: WorkspaceSection, busy_slots: Sequence[CustomBusySlot]) -> bool:
+    """Return True if any meeting slot of ``sec`` overlaps any user-defined busy interval."""
+    if not busy_slots:
+        return False
+    for sl in sec.slots:
+        for b in busy_slots:
+            if sl.day == b.day and sl.start <= b.end_period and b.start_period <= sl.end:
                 return True
     return False
 
@@ -2061,9 +2086,19 @@ def _prepare_solve_context(
         elif not flt.allow_d1_edits and orig is not None:
             usable_sections[code] = [orig]
         else:
-            usable_sections[code] = _dedup_identical_sections(
-                code, all_open_d1, cur_grp if orig_valid_jp else None
-            )
+            d1_candidates = all_open_d1
+            d1_pref_grp = cur_grp if orig_valid_jp else None
+            if flt.custom_busy_slots:
+                non_busy_d1 = [
+                    s for s in all_open_d1 if not _section_hits_busy_slots(s, flt.custom_busy_slots)
+                ]
+                if non_busy_d1:
+                    d1_candidates = non_busy_d1
+                    if orig is not None and _section_hits_busy_slots(orig, flt.custom_busy_slots):
+                        d1_pref_grp = None
+                elif orig is not None:
+                    d1_candidates = [orig]
+            usable_sections[code] = _dedup_identical_sections(code, d1_candidates, d1_pref_grp)
 
         d1_secs_for_periods = usable_sections.get(code, []) or all_secs
         d1_weekly_periods = _min_weekly_periods(d1_secs_for_periods) if c_obj.credits > 0 else 0
@@ -2320,7 +2355,15 @@ def _prepare_solve_context(
             else:
                 lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
         else:
-            usable_sections[code] = _dedup_identical_sections(code, open_secs, None)
+            avail_secs = (
+                [s for s in open_secs if not _section_hits_busy_slots(s, flt.custom_busy_slots)]
+                if flt.custom_busy_slots
+                else open_secs
+            )
+            if not avail_secs:
+                _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu")
+                continue
+            usable_sections[code] = _dedup_identical_sections(code, avail_secs, None)
             eligible_new_codes.append(code)
 
     pin_errors = [
@@ -2419,7 +2462,9 @@ def enumerate_cluster_variants(
                 ),
                 None,
             )
-            if prim_sec is not None:
+            if prim_sec is not None and (
+                code in locked_map or not _section_hits_busy_slots(prim_sec, flt.custom_busy_slots)
+            ):
                 secs.insert(0, prim_sec)
         if not secs:
             return []

@@ -41,6 +41,14 @@ BKALENDAR_COLOR_IDS: tuple[str, ...] = (
 )
 _MONO_COLOR_ID = "9"  # Blueberry (BK Blue)
 _DKMH_REMINDER_COLOR_ID = "11"  # Tomato (high-priority deadline)
+_CUSTOM_COLOR_TO_GCAL_ID: dict[str, str] = {
+    "violet": "3",
+    "emerald": "10",
+    "amber": "5",
+    "rose": "11",
+    "cobalt": "9",
+    "slate": "8",
+}
 
 _COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{4})\b")
 _SEM_LONG_RE = re.compile(
@@ -1050,6 +1058,9 @@ def build_dkmh_window_event(
         "recurrence": [],
         "colorId": _DKMH_REMINDER_COLOR_ID,
         "is_dkmh_reminder": True,
+        "is_custom_block": False,
+        "custom_block_id": "",
+        "custom_kind": "",
         "alarm_minutes": alarm_minutes,
         "start_label": start_label,
         "end_label": end_label,
@@ -1215,6 +1226,7 @@ def build_calendar_export_bundle(
     dkmh_only: bool = False,
     single_week_current: bool = False,
     reference_date: date | None = None,
+    custom_blocks: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """Assemble full calendar preview payload (events, Google URLs, GAPI payloads, DKMH reminder)."""
     sem_label = format_semester_label(semester)
@@ -1320,6 +1332,9 @@ def build_calendar_export_bundle(
                     "recurrence": recurrence,
                     "colorId": color_id,
                     "is_dkmh_reminder": False,
+                    "is_custom_block": False,
+                    "custom_block_id": "",
+                    "custom_kind": "",
                     "alarm_minutes": alarm_list,
                     "google_url": google_url,
                     "gapi_event": gapi_event,
@@ -1335,6 +1350,132 @@ def build_calendar_export_bundle(
                     "weeks_count": 1 if use_single_week else len(active_w),
                 }
             )
+
+        if custom_blocks:
+            sem_indices: list[int] = []
+            for row in rows:
+                for idx_w, wk in enumerate(row.weeks):
+                    if wk is not None:
+                        sem_indices.append(idx_w)
+            sem_min_idx = min(sem_indices) if sem_indices else 0
+            sem_max_idx = max(sem_indices) if sem_indices else 14
+
+            for blk in custom_blocks:
+                if not isinstance(blk, dict):
+                    continue
+                try:
+                    day_val = int(blk.get("day", 0))
+                    sp_val = int(blk.get("start_period", 0))
+                    ep_val = int(blk.get("end_period", 0))
+                except (TypeError, ValueError):
+                    continue
+                if not (2 <= day_val <= 8 and 1 <= sp_val <= ep_val <= 16):
+                    continue
+                title_val = str(blk.get("title") or "").strip()[:120]
+                if not title_val:
+                    continue
+                code_val = str(blk.get("code") or "").strip().upper()[:24]
+                room_val = str(blk.get("room") or "").strip()[:80]
+                note_val = str(blk.get("note") or "").strip()[:300]
+                blk_id = str(blk.get("id") or "").strip()[:64]
+                kind_raw = str(blk.get("kind") or "custom").strip().lower()
+                kind_val = "busy" if kind_raw == "busy" else "custom"
+                color_key = str(blk.get("color") or "violet").strip().lower()
+                blk_color_id = _CUSTOM_COLOR_TO_GCAL_ID.get(color_key, "3")
+
+                start_hm, end_hm = period_to_hm(sp_val, ep_val)
+                summary = f"[{code_val}] {title_val}" if code_val else title_val
+                periods_str = f"{sp_val}-{ep_val}" if ep_val > sp_val else str(sp_val)
+
+                blk_desc_lines = [
+                    "Khối giờ bận — BK Plan" if kind_val == "busy" else "Khối lịch tự tạo — BK Plan"
+                ]
+                if code_val:
+                    blk_desc_lines.append(f"Mã: {code_val}")
+                blk_desc_lines.append(
+                    f"Tiết: {periods_str} ({start_hm[0]:02d}:{start_hm[1]:02d}–{end_hm[0]:02d}:{end_hm[1]:02d})"
+                )
+                if room_val:
+                    blk_desc_lines.append(f"Địa điểm: {room_val}")
+                if note_val:
+                    blk_desc_lines.append(f"Ghi chú: {note_val}")
+
+                if use_single_week:
+                    blk_first_idx = 0
+                    blk_weeks_count = 1
+                    blk_recurrence: list[str] = []
+                    blk_desc_lines.append(f"Xem thử 1 tuần (Tuần hiện tại: {week_range_label})")
+                else:
+                    blk_first_idx = sem_min_idx
+                    blk_weeks_count = max(1, sem_max_idx - sem_min_idx + 1)
+                    blk_recurrence = (
+                        [f"RRULE:FREQ=WEEKLY;COUNT={blk_weeks_count}"]
+                        if blk_weeks_count > 1
+                        else []
+                    )
+
+                blk_start_utc = date_of_index(blk_first_idx, start_hm, start_monday_utc, day_val)
+                blk_end_utc = date_of_index(blk_first_idx, end_hm, start_monday_utc, day_val)
+                blk_description = "\n".join(blk_desc_lines)
+                blk_rrule = next((r for r in blk_recurrence if r.startswith("RRULE:")), "")
+                blk_google_url = build_google_calendar_template_url(
+                    summary=summary,
+                    start_dt=blk_start_utc,
+                    end_dt=blk_end_utc,
+                    location=room_val,
+                    description=blk_description,
+                    rrule=blk_rrule,
+                )
+                blk_alarm_list = [reminder_minutes] if reminder_minutes > 0 else []
+                blk_gapi_event: dict[str, Any] = {
+                    "summary": summary,
+                    "location": room_val,
+                    "description": blk_description,
+                    "start": {
+                        "dateTime": format_hcm_iso(blk_start_utc),
+                        "timeZone": ASIA_HO_CHI_MINH,
+                    },
+                    "end": {
+                        "dateTime": format_hcm_iso(blk_end_utc),
+                        "timeZone": ASIA_HO_CHI_MINH,
+                    },
+                    "colorId": blk_color_id,
+                    "recurrence": list(blk_recurrence),
+                }
+                if reminder_minutes > 0:
+                    blk_gapi_event["reminders"] = {
+                        "useDefault": False,
+                        "overrides": [{"method": "popup", "minutes": reminder_minutes}],
+                    }
+
+                events.append(
+                    {
+                        "summary": summary,
+                        "location": room_val,
+                        "description": blk_description,
+                        "start_iso": format_hcm_iso(blk_start_utc),
+                        "end_iso": format_hcm_iso(blk_end_utc),
+                        "recurrence": blk_recurrence,
+                        "colorId": blk_color_id,
+                        "is_dkmh_reminder": False,
+                        "is_custom_block": True,
+                        "custom_block_id": blk_id,
+                        "custom_kind": kind_val,
+                        "alarm_minutes": blk_alarm_list,
+                        "google_url": blk_google_url,
+                        "gapi_event": blk_gapi_event,
+                        "code": code_val,
+                        "name": title_val,
+                        "group": "Giờ bận" if kind_val == "busy" else "Tự tạo",
+                        "room": room_val,
+                        "campus": "",
+                        "weekday": day_val,
+                        "start_period": sp_val,
+                        "end_period": ep_val,
+                        "periods": periods_str,
+                        "weeks_count": blk_weeks_count,
+                    }
+                )
 
     dkmh_ev = build_dkmh_window_event(
         dot_dk_name,
