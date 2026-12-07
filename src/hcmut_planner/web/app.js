@@ -712,6 +712,10 @@
     btn.setAttribute("aria-pressed", String(!muted));
     btn.title = muted ? "Bật âm thanh giao diện" : "Tắt âm thanh giao diện";
     btn.setAttribute("aria-label", muted ? "Bật âm thanh giao diện" : "Tắt âm thanh giao diện");
+    const stateLbl = document.getElementById("sfxStateLabel");
+    if (stateLbl) {
+      stateLbl.textContent = muted ? "Đã tắt" : "Đang bật";
+    }
   }
 
   function runWithViewTransition(updateFn) {
@@ -995,8 +999,9 @@
     candidateQuery: "",
     excludedQuery: "",
     excludedCategory: "all",
-    conflictsCollapsed: false,
+    conflictsCollapsed: true,
     conflictsExpandedAll: false,
+    railCollapsed: false,
     selectedRank: 1,
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
@@ -2160,16 +2165,55 @@
     }
   }
 
+  function computeStudentInitials(fullName) {
+    const parts = String(fullName || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!parts.length) return "BK";
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    const lastTwo = parts.slice(-2);
+    return (lastTwo[0][0] + lastTwo[1][0]).toUpperCase();
+  }
+
   function updateHeaderStudentGreeting() {
     const greetingEl = $("headerStudentGreeting");
     const nameEl = $("headerStudentName");
-    if (!greetingEl || !nameEl) return;
+    const avatarEl = $("profileAvatar");
     const isLanding = !state.hasWorkspace || !state.result;
     const isScanning = state.scanScreenMode !== "hidden";
     const cleanName = String(state.studentName || "").trim();
+    if (avatarEl) {
+      avatarEl.textContent = computeStudentInitials(cleanName);
+    }
+    if (!greetingEl || !nameEl) return;
     nameEl.textContent = cleanName;
     greetingEl.hidden = isLanding || isScanning || !cleanName;
     greetingEl.title = cleanName ? `Xin chào, ${cleanName}` : "";
+  }
+
+  function applyRailCollapsedState(persist = false) {
+    const collapsed = Boolean(state.railCollapsed);
+    document.body.classList.toggle("is-rail-collapsed", collapsed);
+    const btn = $("btnToggleSidebar");
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(collapsed));
+      btn.classList.toggle("is-active", collapsed);
+      btn.title = collapsed ? "Mở lại cột phương án (B)" : "Thu gọn cột phương án (B)";
+    }
+    if (persist) {
+      try {
+        localStorage.setItem("bkplan_rail_collapsed", collapsed ? "1" : "0");
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+
+  try {
+    state.railCollapsed = localStorage.getItem("bkplan_rail_collapsed") === "1";
+  } catch {
+    state.railCollapsed = false;
   }
 
   /* ---- Master Render ---- */
@@ -2182,10 +2226,22 @@
 
     const isLanding = !state.hasWorkspace || !state.result;
     document.body.classList.toggle("is-landing", isLanding);
+    if ($("btnOpenLogin")) {
+      $("btnOpenLogin").classList.toggle("btn-primary", isLanding);
+      $("btnOpenLogin").classList.toggle("btn-secondary", !isLanding);
+    }
     updateHeaderStudentGreeting();
+    applyRailCollapsedState(false);
 
     if (isLanding) {
-      document.body.classList.remove("is-gpa-mode", "is-bkalendar-mode");
+      document.body.classList.remove(
+        "is-gpa-mode",
+        "is-bkalendar-mode",
+        "is-steps-mode",
+        "is-excluded-mode",
+        "is-roadmap-mode",
+        "is-full-canvas-mode"
+      );
       document.body.dataset.appMode = "landing";
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
@@ -2200,27 +2256,49 @@
       return;
     }
 
+    const isStepsMode = state.stageView === "steps";
+    const isExcludedMode = state.stageView === "excluded";
+    const isRoadmapMode = state.stageView === "roadmap";
     const isGpaMode = state.stageView === "gpa";
     const isBkalMode = state.stageView === "bkalendar";
-    const isPlannerMode = !isGpaMode && !isBkalMode;
-    if (isPlannerMode) {
-      state.lastPlannerView = state.stageView;
+    const isCalendarMode = !isStepsMode && !isExcludedMode && !isRoadmapMode && !isGpaMode && !isBkalMode;
+    const isFullCanvasMode = !isCalendarMode;
+
+    if (isCalendarMode) {
+      state.lastPlannerView = "calendar";
     }
+    document.body.classList.toggle("is-steps-mode", isStepsMode);
+    document.body.classList.toggle("is-excluded-mode", isExcludedMode);
+    document.body.classList.toggle("is-roadmap-mode", isRoadmapMode);
     document.body.classList.toggle("is-gpa-mode", isGpaMode);
     document.body.classList.toggle("is-bkalendar-mode", isBkalMode);
-    document.body.dataset.appMode = isGpaMode ? "gpa" : isBkalMode ? "bkalendar" : "planner";
+    document.body.classList.toggle("is-full-canvas-mode", isFullCanvasMode);
+    document.body.dataset.appMode = isGpaMode
+      ? "gpa"
+      : isBkalMode
+        ? "bkalendar"
+        : isStepsMode
+          ? "steps"
+          : isRoadmapMode
+            ? "roadmap"
+            : isExcludedMode
+              ? "excluded"
+              : "planner";
 
-    if ($("btnModePlanner")) {
-      $("btnModePlanner").classList.toggle("is-active", isPlannerMode);
-      $("btnModePlanner").setAttribute("aria-selected", String(isPlannerMode));
-    }
-    if ($("btnTabGpa")) {
-      $("btnTabGpa").classList.toggle("is-active", isGpaMode);
-      $("btnTabGpa").setAttribute("aria-selected", String(isGpaMode));
-    }
-    if ($("btnTabBkalendar")) {
-      $("btnTabBkalendar").classList.toggle("is-active", isBkalMode);
-      $("btnTabBkalendar").setAttribute("aria-selected", String(isBkalMode));
+    const plannerTabActive = isCalendarMode || isExcludedMode;
+    const modeTabMap = [
+      ["btnModePlanner", plannerTabActive],
+      ["btnTabSteps", isStepsMode],
+      ["btnTabRoadmap", isRoadmapMode],
+      ["btnTabGpa", isGpaMode],
+      ["btnTabBkalendar", isBkalMode],
+    ];
+    for (const [id, active] of modeTabMap) {
+      const el = $(id);
+      if (el) {
+        el.classList.toggle("is-active", active);
+        el.setAttribute("aria-selected", String(active));
+      }
     }
 
     $("landingView").hidden = true;
@@ -2349,6 +2427,9 @@
 
     $("countClusters").textContent = String(res.clusters.length);
     $("countCandidates").textContent = String(res.candidates.length);
+    if ($("railExcludedCount")) {
+      $("railExcludedCount").textContent = String((res.excluded || []).length);
+    }
     if ($("mobCountPlans")) $("mobCountPlans").textContent = String(res.clusters.length);
     if ($("mobCountCourses")) $("mobCountCourses").textContent = String(res.candidates.length);
 
@@ -2357,7 +2438,7 @@
     }
 
     renderRecoveryBanner(res);
-    renderSmartProfileStrip(isPlannerMode ? res.student_profile : null);
+    renderSmartProfileStrip(plannerTabActive ? res.student_profile : null);
     renderRubricPopover(res);
     renderCreditChips();
     renderPlansRail();
@@ -2374,7 +2455,10 @@
     $("railCoursesPane").hidden = state.railMode !== "courses";
 
     document.querySelectorAll(".view-btn").forEach((b) => {
-      const on = b.dataset.view === state.stageView;
+      const on =
+        b.id === "btnModePlanner"
+          ? plannerTabActive
+          : b.dataset.view === state.stageView;
       b.classList.toggle("is-active", on);
       b.setAttribute("aria-selected", String(on));
     });
@@ -3039,6 +3123,11 @@
     $("planRankLabel").textContent = `#${baseCluster.rank} / ${clusters.length}`;
     $("btnPrevPlan").disabled = idx <= 0;
     $("btnNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
+    if ($("stepsPlanLabel")) {
+      $("stepsPlanLabel").textContent = `Phương án #${baseCluster.rank}/${clusters.length} · ${plan.total_credits} TC`;
+    }
+    if ($("btnStepsPrevPlan")) $("btnStepsPrevPlan").disabled = idx <= 0;
+    if ($("btnStepsNextPlan")) $("btnStepsNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
     renderVariantControls(baseCluster, plan);
     $("stageTcBadge").textContent = `${plan.total_credits} TC`;
     $("stageIdleChip").textContent = `Chờ ${plan.idle_periods} tiết${plan.campus_switches ? ` · Chuyển CS ${plan.campus_switches}` : ""}`;
@@ -4162,6 +4251,10 @@
         badge.textContent = "Đã sẵn sàng";
       }
     }
+    const isReady = Boolean(installedVer && !isBreaking);
+    if ($("tmHelperBar")) {
+      $("tmHelperBar").classList.toggle("tm-is-ready", isReady);
+    }
     if (installBtn) {
       if (!installedVer) {
         installBtn.hidden = false;
@@ -4556,7 +4649,7 @@
       ]
         .filter(Boolean)
         .join(" ");
-      const hiddenAttr = isKeepRow && !state.stepsKeepExpanded ? " hidden" : "";
+      const hiddenAttr = isKeepRow && !$("stepsKeepDetails") && !state.stepsKeepExpanded ? " hidden" : "";
       return `
         <tr class="${rowCls}"${stepKey ? ` data-row-step-key="${escapeHtml(stepKey)}"` : ""}${hiddenAttr}>
           <td class="col-check" data-label="Xong">
@@ -4578,21 +4671,41 @@
         </tr>`;
     };
 
-    const keepToggleRowHtml = keepItems.length
-      ? `<tr class="steps-keep-toggle-row">
-           <td colspan="10">
-             <button type="button" class="steps-keep-toggle-btn" data-toggle-steps-keep aria-expanded="${String(state.stepsKeepExpanded)}">
-               ${state.stepsKeepExpanded ? "▾" : "▸"} ${keepItems.length} môn giữ nguyên Đợt 1 (không cần thao tác)
-             </button>
-           </td>
-         </tr>`
-      : "";
+    const keepDetails = $("stepsKeepDetails");
+    const keepBody = $("stepsKeepTableBody");
+    const keepSummary = $("stepsKeepSummaryText");
 
-    $("stepsTableBody").innerHTML = [
-      ...actionableItems.map((item) => renderStepRow(item, false)),
-      keepToggleRowHtml,
-      ...keepItems.map((item) => renderStepRow(item, true)),
-    ].join("");
+    if (keepDetails && keepBody) {
+      $("stepsTableBody").innerHTML = actionableItems.length
+        ? actionableItems.map((item) => renderStepRow(item, false)).join("")
+        : `<tr><td colspan="10" class="steps-all-kept-cell">Không có thao tác ĐKMH cần bấm cho phương án này — tất cả môn Đợt 1 đều giữ nguyên.</td></tr>`;
+      if (keepItems.length) {
+        keepDetails.hidden = false;
+        keepDetails.open = actionableItems.length === 0;
+        if (keepSummary) {
+          keepSummary.textContent = `${keepItems.length} môn Đợt 1 giữ nguyên — không cần thao tác`;
+        }
+        keepBody.innerHTML = keepItems.map((item) => renderStepRow(item, true)).join("");
+      } else {
+        keepDetails.hidden = true;
+        keepBody.innerHTML = "";
+      }
+    } else {
+      const keepToggleRowHtml = keepItems.length
+        ? `<tr class="steps-keep-toggle-row">
+             <td colspan="10">
+               <button type="button" class="steps-keep-toggle-btn" data-toggle-steps-keep aria-expanded="${String(state.stepsKeepExpanded)}">
+                 ${state.stepsKeepExpanded ? "▾" : "▸"} ${keepItems.length} môn giữ nguyên Đợt 1 (không cần thao tác)
+               </button>
+             </td>
+           </tr>`
+        : "";
+      $("stepsTableBody").innerHTML = [
+        ...actionableItems.map((item) => renderStepRow(item, false)),
+        keepToggleRowHtml,
+        ...keepItems.map((item) => renderStepRow(item, true)),
+      ].join("");
+    }
 
     $("stepsTableBody").onchange = (e) => {
       const cb = e.target.closest("[data-step-key]");
@@ -4735,6 +4848,29 @@
     if ($("conflictCountBadge")) {
       $("conflictCountBadge").textContent = `${conflicts.length} cặp`;
     }
+    const conflictNoteEl = conflictsSection?.querySelector(".conflicts-shared-note");
+    if (conflictNoteEl) {
+      if (state.conflictsCollapsed && conflicts.length) {
+        const reasonCounts = new Map();
+        for (const cf of conflicts) {
+          const r = String(cf.detail || "Trùng lịch / đổi Đ1").trim();
+          reasonCounts.set(r, (reasonCounts.get(r) || 0) + 1);
+        }
+        let topReason = "";
+        let topCnt = 0;
+        for (const [r, c] of reasonCounts.entries()) {
+          if (c > topCnt) {
+            topReason = r;
+            topCnt = c;
+          }
+        }
+        conflictNoteEl.textContent = topReason
+          ? `Chủ yếu: ${topReason} (${topCnt}/${conflicts.length}) — bấm để xem chi tiết`
+          : "Bấm để xem chi tiết các cặp môn không thể học cùng lúc";
+      } else {
+        conflictNoteEl.textContent = "Không thể học cùng lúc trong phương án hiện tại";
+      }
+    }
     const toggleBtn = $("btnToggleConflicts");
     const expandBtn = $("btnExpandAllConflicts");
     const conflictList = $("conflictList");
@@ -4837,6 +4973,12 @@
     );
     if (qRaw) {
       visibleEntries.sort((a, b) => b.score - a.score);
+    } else if (state.excludedCategory === "all") {
+      const catRank = (cat) => {
+        const i = EXCLUDED_CATEGORY_ORDER.indexOf(cat);
+        return i >= 0 ? i : 99;
+      };
+      visibleEntries.sort((a, b) => catRank(a.cat) - catRank(b.cat));
     }
 
     if ($("excludedCountBadge")) {
@@ -7775,6 +7917,10 @@
       $("exportMenuPopover").hidden = true;
       $("btnExportMenu")?.setAttribute("aria-expanded", "false");
     }
+    if ($("stepsMorePopover") && !$("stepsMorePopover").hidden) {
+      $("stepsMorePopover").hidden = true;
+      $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
+    }
     if ($("rubricPopover") && !$("rubricPopover").hidden) {
       closeRubricPopover();
     }
@@ -7876,6 +8022,10 @@
     if ($("exportMenuPopover") && !$("exportMenuPopover").hidden && !e.target.closest("#exportMenuAnchor")) {
       $("exportMenuPopover").hidden = true;
       $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("stepsMorePopover") && !$("stepsMorePopover").hidden && !e.target.closest("#stepsMoreAnchor")) {
+      $("stepsMorePopover").hidden = true;
+      $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
     }
     if (
       $("rubricPopover") &&
@@ -7990,6 +8140,10 @@
         $("exportMenuPopover").hidden = true;
         $("btnExportMenu")?.setAttribute("aria-expanded", "false");
       }
+      if ($("stepsMorePopover") && !$("stepsMorePopover").hidden) {
+        $("stepsMorePopover").hidden = true;
+        $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
+      }
       if ($("rubricPopover") && !$("rubricPopover").hidden) {
         closeRubricPopover();
       }
@@ -8016,6 +8170,7 @@
       ($("alertsPopover") && !$("alertsPopover").hidden) ||
       ($("scorePopover") && !$("scorePopover").hidden) ||
       ($("exportMenuPopover") && !$("exportMenuPopover").hidden) ||
+      ($("stepsMorePopover") && !$("stepsMorePopover").hidden) ||
       ($("rubricPopover") && !$("rubricPopover").hidden) ||
       ($("variantPopover") && !$("variantPopover").hidden) ||
       ($("slotContextMenu") && !$("slotContextMenu").hidden) ||
@@ -8034,7 +8189,19 @@
 
     if (e.key === "/") {
       e.preventDefault();
+      if (state.railCollapsed && state.stageView === "calendar") {
+        state.railCollapsed = false;
+        applyRailCollapsedState(true);
+      }
       (state.railMode === "courses" ? $("inpCandidateSearch") : $("inpClusterSearch"))?.focus();
+    } else if ((e.key === "b" || e.key === "B") && state.stageView === "calendar") {
+      e.preventDefault();
+      state.railCollapsed = !state.railCollapsed;
+      applyRailCollapsedState(true);
+      sfx()?.playToggle(!state.railCollapsed);
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      $("btnOpenSettings")?.click();
     } else if (e.key === "ArrowLeft" || e.key === "[" || e.key === "ArrowUp") {
       e.preventDefault();
       state.skipNextCascade = true;
@@ -8359,6 +8526,10 @@
         $("exportMenuPopover").hidden = true;
         $("btnExportMenu")?.setAttribute("aria-expanded", "false");
       }
+      if ($("stepsMorePopover") && !$("stepsMorePopover").hidden) {
+        $("stepsMorePopover").hidden = true;
+        $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
+      }
       closeVariantPopover();
     }
     $("alertsPopover").hidden = !open;
@@ -8382,6 +8553,10 @@
       if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
         $("exportMenuPopover").hidden = true;
         $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("stepsMorePopover") && !$("stepsMorePopover").hidden) {
+        $("stepsMorePopover").hidden = true;
+        $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
       }
       closeVariantPopover();
     }
@@ -9782,22 +9957,20 @@
     state.mobileTab = tab;
     if (tab === "plans") {
       state.railMode = "plans";
-      if (state.stageView === "gpa" || state.stageView === "bkalendar") {
-        state.stageView = state.lastPlannerView || "calendar";
+      if (state.stageView !== "calendar") {
+        state.stageView = "calendar";
       }
     } else if (tab === "courses") {
       state.railMode = "courses";
-      if (state.stageView === "gpa" || state.stageView === "bkalendar") {
-        state.stageView = state.lastPlannerView || "calendar";
+      if (state.stageView !== "calendar") {
+        state.stageView = "calendar";
       }
     } else if (tab === "calendar") {
       state.stageView = "calendar";
       state.lastPlannerView = "calendar";
     } else if (tab === "steps") {
-      if (state.stageView !== "steps" && state.stageView !== "excluded" && state.stageView !== "roadmap") {
-        state.stageView = "steps";
-      }
-      state.lastPlannerView = state.stageView;
+      state.stageView = "steps";
+      state.lastPlannerView = "calendar";
     } else if (tab === "gpa") {
       state.stageView = "gpa";
     }
@@ -9961,14 +10134,62 @@
   });
 
   // Topbar Primary Mode Switcher & Stage Sub-Views
-  $("btnModePlanner")?.addEventListener("click", (e) => {
-    if (isPointerTrigger(e)) sfx()?.playTap();
-    const nextView = state.lastPlannerView || "calendar";
-    runWithViewTransition(() => {
-      state.stageView = ["calendar", "steps", "excluded"].includes(nextView) ? nextView : "calendar";
-      state.mobileTab = state.stageView === "calendar" ? "calendar" : "steps";
-      renderApp();
-    });
+  $("btnToggleSidebar")?.addEventListener("click", (e) => {
+    if (isPointerTrigger(e)) sfx()?.playToggle(state.railCollapsed);
+    state.railCollapsed = !state.railCollapsed;
+    applyRailCollapsedState(true);
+  });
+
+  $("btnStepsPrevPlan")?.addEventListener("click", () => {
+    $("btnPrevPlan")?.click();
+  });
+
+  $("btnStepsNextPlan")?.addEventListener("click", () => {
+    $("btnNextPlan")?.click();
+  });
+
+  $("btnStepsMoreMenu")?.addEventListener("click", (e) => {
+    const pop = $("stepsMorePopover");
+    if (!pop) return;
+    const willOpen = pop.hidden;
+    if (willOpen) {
+      closeThemePopover(false);
+      closeUpdatesPopover();
+      closeInlineHelpPopover();
+    }
+    pop.hidden = !willOpen;
+    e.currentTarget.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) sfx()?.playTap();
+  });
+
+  $("stepsMorePopover")?.addEventListener("click", (e) => {
+    if (e.target.closest("button")) {
+      $("stepsMorePopover").hidden = true;
+      $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
+    }
+  });
+
+  $("btnToggleTmSettings")?.addEventListener("click", (e) => {
+    const adv = $("tmAdvancedActions");
+    if (!adv) return;
+    const willOpen = adv.hidden;
+    adv.hidden = !willOpen;
+    e.currentTarget.setAttribute("aria-expanded", String(willOpen));
+    e.currentTarget.classList.toggle("is-active", willOpen);
+    sfx()?.playToggle(willOpen);
+  });
+
+  $("btnExcludedOpenFilter")?.addEventListener("click", () => {
+    $("btnOpenSettings")?.click();
+  });
+
+  $("btnAddCustomBlockMobile")?.addEventListener("click", () => {
+    $("btnAddCustomBlock")?.click();
+  });
+
+  $("conflictsSection")?.querySelector(".conflicts-head-left")?.addEventListener("click", () => {
+    state.conflictsCollapsed = !state.conflictsCollapsed;
+    renderExcludedView();
   });
 
   document.querySelectorAll(".view-btn").forEach((b) => {
@@ -9987,8 +10208,8 @@
       }
       const applyView = () => {
         state.stageView = nextView;
-        if (state.stageView !== "gpa" && state.stageView !== "bkalendar") {
-          state.lastPlannerView = state.stageView;
+        if (state.stageView === "calendar") {
+          state.lastPlannerView = "calendar";
         }
         if (state.stageView === "gpa") state.mobileTab = "gpa";
         else if (state.stageView === "calendar") state.mobileTab = "calendar";
@@ -10858,6 +11079,9 @@
     if (!btn) return;
     const code = btn.dataset.jumpCandidate || "";
     if (!code) return;
+    state.stageView = "calendar";
+    state.railCollapsed = false;
+    applyRailCollapsedState(true);
     state.railMode = "courses";
     state.candidateRoleFilter = "all";
     state.candidateQuery = code;
@@ -14425,8 +14649,30 @@
     }
 
     if (gatesEl) {
+      const earned = Number(ch.total_earned ?? state.result?.standing?.earned_credits ?? 0);
+      const active = Number(ch.total_active ?? state.result?.standing?.active_credits ?? 0);
+      const req = Math.max(0, Number(ch.total_required ?? 0));
+      const overallHtml =
+        req > 0
+          ? (() => {
+              const earnedPct = Math.max(0, Math.min(100, (earned / req) * 100));
+              const activePct = Math.max(0, Math.min(100 - earnedPct, (active / req) * 100));
+              const totalPct = Math.min(100, Math.round(((earned + active) / req) * 100));
+              return `
+                <div class="roadmap-overall-bar">
+                  <div class="roadmap-overall-head num">
+                    <span>Tiến độ tốt nghiệp toàn khóa</span>
+                    <strong>${earned}${active > 0 ? ` + ${active}` : ""} / ${req} TC (${totalPct}%)</strong>
+                  </div>
+                  <div class="rm-progress-track rm-overall-track" aria-hidden="true">
+                    <div class="rm-progress-earned" style="width:${earnedPct.toFixed(1)}%"></div>
+                    <div class="rm-progress-active" style="width:${activePct.toFixed(1)}%"></div>
+                  </div>
+                </div>`;
+            })()
+          : "";
       const gates = Array.isArray(ch.tctl_gates) ? ch.tctl_gates : [];
-      gatesEl.innerHTML = gates
+      const pillsHtml = gates
         .map((g) => {
           const ok = Boolean(g.unlocked ?? g.passed ?? g.met);
           const rawLbl = String(g.label || g.name || g.gate || "").trim();
@@ -14436,6 +14682,7 @@
           return `<span class="roadmap-gate-pill ${ok ? "is-unlocked" : ""} num" title="${escapeHtml(fullTip)}">${ok ? "✓" : "🔒"} ${escapeHtml(shortLbl)}${detail ? ` · ${escapeHtml(detail)}` : ""}</span>`;
         })
         .join("");
+      gatesEl.innerHTML = `${overallHtml}<div class="roadmap-gates-pills">${pillsHtml}</div>`;
     }
 
     const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];

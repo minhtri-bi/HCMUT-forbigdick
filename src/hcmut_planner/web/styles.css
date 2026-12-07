@@ -1764,8 +1764,7 @@ body.is-scanning .topbar {
   white-space: nowrap;
 }
 
-body:not(.is-landing) #headerDotWindow,
-body:not(.is-landing) #roBadge {
+body:not(.is-landing) #headerDotWindow {
   display: none !important;
 }
 
@@ -12202,25 +12201,19 @@ html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 
     display: none;
   }
 
-  .theme-switcher-btn {
+  .theme-switcher-btn:not(.settings-gear-btn) {
     padding: 0 6px;
     gap: 4px;
   }
 
-  .mybk-health-pill {
-    max-width: 92px;
+  .topbar-docs-link,
+  .topbar-updates-btn {
+    padding: 0 7px;
+    gap: 4px;
   }
 
-  .mhp-label-full {
-    display: none;
-  }
-
-  .mhp-label-short {
-    display: inline;
-  }
-
-  .topbar-greeting {
-    max-width: 128px;
+  .topbar-sync-btn {
+    padding: 0 8px;
   }
 }
 
@@ -17065,6 +17058,939 @@ details.bkal-err-details .mono {
 
   .step-note-wrap {
     justify-content: flex-end;
+  }
+}
+
+/* ==========================================================================
+   Holistic Layout Redesign: Focused Workspaces & Standard UI Conventions
+   ========================================================================== */
+
+/* ---- Topbar: 3 Clean Zones, 5-Tab Nav, Gear Settings & Outermost Profile ---- */
+.topbar-left .term-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.workspace-mode-switch {
+  gap: 2px;
+  padding: 3px;
+}
+
+.workspace-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+
+.workspace-mode-btn .count-pill {
+  font-size: var(--fs-grid-tag);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+}
+
+/* MyBK Health Pill on Right Actions: Quiet when healthy (compact ms), loud when degraded */
+.topbar-actions .mybk-monitor-anchor {
+  flex-shrink: 0;
+}
+
+body:not(.is-landing) .topbar-actions .mybk-health-pill.is-up .mhp-label-full,
+body:not(.is-landing) .topbar-actions .mybk-health-pill.is-pending .mhp-label-full {
+  display: none;
+}
+
+body:not(.is-landing) .topbar-actions .mybk-health-pill.is-up .mhp-label-short,
+body:not(.is-landing) .topbar-actions .mybk-health-pill.is-pending .mhp-label-short {
+  display: inline;
+}
+
+.topbar-actions .monitor-popover {
+  left: auto;
+  right: 0;
+}
+
+.topbar-sync-btn {
+  height: 30px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* Settings Gear Corner Button */
+.settings-gear-btn {
+  position: relative;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  border-radius: var(--radius-pill);
+}
+
+.settings-gear-icon {
+  display: block;
+  color: var(--ink-secondary);
+  transition: transform 220ms var(--ease-out), color 160ms var(--ease-out);
+}
+
+.settings-gear-btn:hover .settings-gear-icon,
+.settings-gear-btn[aria-expanded="true"] .settings-gear-icon {
+  color: var(--ink);
+  transform: rotate(32deg);
+}
+
+.settings-gear-btn .theme-trigger-swatches {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  pointer-events: none;
+}
+
+.settings-gear-btn .theme-dot-canvas {
+  display: none;
+}
+
+.settings-gear-btn .theme-dot-accent {
+  width: 7px;
+  height: 7px;
+  margin-left: 0;
+  border-width: 1px;
+}
+
+/* Unified Settings Popover (Themes + Custom Studio + Sound + Read-Only + Shortcuts) */
+.popover-card.settings-popover {
+  width: 356px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 76px);
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.settings-section-label {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  margin: 2px 2px 7px;
+}
+
+.settings-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.settings-theme-grid .theme-option {
+  padding: 7px 8px;
+  gap: 7px;
+  border-radius: 11px;
+  min-width: 0;
+}
+
+.settings-theme-grid .theme-swatch-card {
+  width: 30px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.settings-theme-grid .theme-option-copy {
+  min-width: 0;
+}
+
+.settings-theme-grid .theme-option-name {
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-theme-grid .theme-option-desc {
+  font-size: var(--fs-grid-tag);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 10px 0;
+}
+
+.settings-pref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-pref-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.settings-pref-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.settings-pref-sub {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.settings-sfx-pill {
+  width: auto;
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+body .settings-popover #roBadge,
+.settings-popover .ro-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.settings-shortcuts-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.settings-shortcuts-foot kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  margin-right: 2px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-grid-tag);
+  font-weight: 700;
+}
+
+/* Outermost Profile Avatar Pill & Greeting Inside Profile Popover */
+.profile-pill {
+  height: 30px;
+  padding: 3px 9px 3px 4px;
+  gap: 6px;
+  font-size: var(--fs-xs);
+}
+
+.profile-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
+  font-size: var(--fs-grid-tag);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.profile-pop-greeting {
+  display: inline-flex;
+  max-width: 100%;
+  margin-bottom: 3px;
+  font-size: var(--fs-xs);
+}
+
+.profile-pop-greeting::before {
+  display: none;
+}
+
+/* ---- Xếp lịch: Unified Left Rail + Collapsible Sidebar + Single-Bar Stage ---- */
+@media (min-width: 1025px) {
+  .main-split {
+    row-gap: 0;
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+
+  .filter-bar {
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    border-bottom: none;
+  }
+
+  .filter-bar::before {
+    border-bottom: none;
+    box-shadow: none;
+  }
+
+  .left-rail {
+    border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+    border-top: 1px solid var(--hairline);
+  }
+
+  /* Collapsible Left Rail (Full-Width Timetable Focus) */
+  body.is-rail-collapsed:not(.is-full-canvas-mode) #filterBar,
+  body.is-rail-collapsed:not(.is-full-canvas-mode) .left-rail {
+    display: none;
+  }
+
+  body.is-rail-collapsed:not(.is-full-canvas-mode) .main-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "stage";
+  }
+}
+
+.rail-footer {
+  flex: 0 0 auto;
+  padding: 7px 8px;
+  border-top: 1px solid var(--hairline);
+  background: var(--bar-tint);
+}
+
+.rail-excluded-link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.rail-excl-left,
+.rail-excl-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rail-excluded-link:hover {
+    background: var(--btn-sec-hover);
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+
+  /* Quiet compare button on plan cards until hovered/focused */
+  .plan-card .plan-compare-btn {
+    opacity: 0.42;
+    transition: opacity 150ms var(--ease-out), background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+  }
+
+  .plan-card:hover .plan-compare-btn,
+  .plan-card:focus-within .plan-compare-btn {
+    opacity: 1;
+  }
+}
+
+.sidebar-toggle-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.sidebar-toggle-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.stage-bar-right .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.calendar-mobile-quickbar {
+  display: none;
+}
+
+/* Unified Calendar Footer Bar (Legend + Vitals + Idle + Steps CTA in ONE calm row) */
+.calendar-foot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 14px;
+}
+
+.calendar-foot-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: var(--fs-xs);
+}
+
+.calendar-foot-vitals-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.calendar-foot-bar .idle-chip {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+/* ---- Full-Canvas Workspace Modes (ĐKMH, Môn bị loại, Lộ trình, GPA, BKalendar) ---- */
+body.is-full-canvas-mode #filterBar,
+body.is-full-canvas-mode .left-rail,
+body.is-full-canvas-mode .stage-bar,
+body.is-full-canvas-mode #smartProfileStrip,
+body.is-full-canvas-mode #headerDotWindow {
+  display: none !important;
+}
+
+body.is-full-canvas-mode .main-split {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "stage";
+}
+
+body.is-full-canvas-mode .stage {
+  width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
+}
+
+body.is-full-canvas-mode .stage::before {
+  display: none;
+}
+
+body.is-full-canvas-mode .stage-scroll {
+  padding: 2px 2px 20px;
+}
+
+/* ---- Full-Canvas Trợ lý ĐKMH (#viewSteps) ---- */
+.steps-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.steps-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.steps-topbar-left,
+.steps-topbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.steps-plan-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+}
+
+.steps-plan-label {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--ink);
+  padding: 0 5px;
+  white-space: nowrap;
+}
+
+.steps-title-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.steps-title-inline h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+
+.steps-more-anchor {
+  flex-shrink: 0;
+}
+
+.steps-more-popover {
+  right: 0;
+  left: auto;
+  width: 248px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.steps-more-popover[hidden] {
+  display: none;
+}
+
+.steps-more-popover .export-menu-item.is-danger .export-menu-title {
+  color: var(--rose-ink);
+}
+
+/* Slim Unified Countdown + Tampermonkey Strip */
+.steps-status-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.steps-status-strip .reg-window-banner {
+  margin: 0;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.steps-status-strip .tm-helper-bar {
+  margin: 0;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.steps-status-strip .tm-helper-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.steps-status-strip .tm-helper-top {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.steps-status-strip .tm-helper-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.steps-status-strip .tm-helper-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.steps-status-strip .tm-helper-meta {
+  margin: 2px 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.42;
+}
+
+.tm-helper-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.tm-helper-bar.tm-is-ready .tm-primary-install-btn {
+  display: none;
+}
+
+.tm-settings-toggle {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+}
+
+.tm-settings-toggle.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.tm-advanced-drawer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.tm-advanced-drawer[hidden] {
+  display: none;
+}
+
+.steps-safe-order-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.42;
+  color: var(--ink-muted);
+}
+
+.steps-all-kept-cell {
+  text-align: center;
+  padding: 20px 14px;
+  color: var(--ink-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+/* Collapsible Keep-D1 Accordion */
+.steps-keep-details {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  overflow: hidden;
+}
+
+.steps-keep-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.steps-keep-summary::-webkit-details-marker {
+  display: none;
+}
+
+.steps-keep-chevron {
+  transition: transform 180ms var(--ease-out);
+  flex-shrink: 0;
+}
+
+.steps-keep-details[open] .steps-keep-chevron {
+  transform: rotate(180deg);
+}
+
+.steps-keep-table-wrap {
+  border-top: 1px solid var(--hairline);
+}
+
+.steps-keep-table td {
+  opacity: 0.78;
+}
+
+/* ---- Full-Canvas Excluded & Conflicts (#viewExcluded) ---- */
+.subview-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.subview-topbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.subview-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.subview-title-group h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  color: var(--ink);
+}
+
+.subview-title-group .muted {
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
+.conflicts-head-left {
+  cursor: pointer;
+}
+
+body.is-excluded-mode .conflict-grid {
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+}
+
+/* ---- Full-Canvas Roadmap (#viewRoadmap) ---- */
+.roadmap-overall-bar {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+}
+
+.roadmap-overall-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+}
+
+.roadmap-overall-head strong {
+  color: var(--ink);
+}
+
+.rm-overall-track {
+  height: 8px;
+}
+
+.roadmap-gates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.roadmap-gates-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+body.is-roadmap-mode .roadmap-blocks-grid {
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 10px;
+}
+
+/* ---- Polished BKalendar Single-Row Studio Header & Preview Emphasis ---- */
+.bkal-unified-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 8px 14px;
+}
+
+.bkal-unified-header .bkal-source-tabs {
+  margin: 0;
+}
+
+.bkal-studio-grid {
+  grid-template-columns: minmax(310px, 380px) minmax(0, 1fr);
+}
+
+/* ---- Tighter GPA Ledger Header Above the Fold ---- */
+.gpa-ledger-col {
+  padding: 12px 14px;
+}
+
+.gpa-scale-track-band {
+  padding: 10px 14px 12px;
+}
+
+/* ---- Responsive Refinements for Compact Laptop & Mobile ---- */
+@media (max-width: 1320px) {
+  .workspace-mode-btn {
+    padding: 5px 9px;
+    font-size: var(--fs-sm);
+  }
+
+  .steps-status-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1220px) and (min-width: 981px) {
+  .workspace-mode-btn {
+    padding: 5px 8px;
+    font-size: var(--fs-xs);
+    gap: 4px;
+  }
+
+  .topbar-left .term-pill {
+    padding: 2px 6px;
+  }
+}
+
+@media (max-width: 1080px) and (min-width: 981px) {
+  .topbar {
+    gap: 5px;
+    padding: 6px 8px;
+  }
+
+  .workspace-mode-btn {
+    padding: 4px 7px;
+  }
+
+  .topbar-actions {
+    gap: 4px;
+  }
+
+  .topbar-docs-link,
+  .topbar-updates-btn {
+    padding: 0 6px;
+  }
+
+  .topbar-sync-btn {
+    padding: 0 7px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .sidebar-toggle-btn {
+    display: none;
+  }
+
+  .bkal-studio-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .topbar-actions .mybk-health-pill .mhp-label-full {
+    display: none;
+  }
+
+  .topbar-actions .mybk-health-pill .mhp-label-short {
+    display: inline;
+  }
+
+  .calendar-mobile-quickbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px 4px;
+  }
+
+  .calendar-foot-bar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .calendar-foot-vitals-wrap {
+    margin-left: 0;
+  }
+
+  .steps-topbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .steps-topbar-right {
+    justify-content: flex-start;
+  }
+
+  .popover-card.settings-popover {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: 62px;
+    width: auto;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+  }
+
+  .settings-theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Restore mobile-tab routing rules for full-canvas modes on mobile */
+  body[data-mobile-tab="calendar"] #filterBar,
+  body[data-mobile-tab="plans"] #filterBar,
+  body[data-mobile-tab="courses"] #filterBar {
+    display: block !important;
+  }
+
+  body[data-mobile-tab="plans"] .left-rail,
+  body[data-mobile-tab="courses"] .left-rail {
+    display: flex !important;
   }
 }
 
