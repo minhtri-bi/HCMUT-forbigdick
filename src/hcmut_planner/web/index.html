@@ -8,7 +8,7 @@
   <meta name="csrf-token" content="__CSRF_TOKEN__">
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207p">
+  <link rel="stylesheet" href="/static/styles.css?v=20261207q">
 </head>
 <body>
   <div class="app-shell">
@@ -690,7 +690,11 @@
                   Trợ lý ĐKMH <span class="count-pill num" id="tabStepsCount" hidden>0</span>
                 </button>
                 <button type="button" class="view-btn" data-view="excluded" role="tab" aria-selected="false">Môn bị loại</button>
+                <button type="button" class="view-btn" data-view="roadmap" id="btnTabRoadmap" role="tab" aria-selected="false">Lộ trình</button>
               </div>
+              <button type="button" class="btn btn-secondary btn-sm stage-compare-btn" id="btnComparePlans" title="So sánh trực tiếp hai phương án xếp lịch">
+                <span>So sánh</span>
+              </button>
               <button type="button" class="btn btn-secondary btn-sm stage-share-btn" id="btnShareSchedule" title="Tạo mã chia sẻ lịch hoặc ghép lịch với bạn bè">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="18" cy="5" r="3"></circle>
@@ -736,6 +740,19 @@
                       <span class="export-menu-copy">
                         <strong class="export-menu-title">Thêm vào Google Calendar</strong>
                         <span class="export-menu-sub">Đẩy trực tiếp vào lịch Google</span>
+                      </span>
+                    </button>
+                    <button type="button" class="export-menu-item" id="btnOpenExportPng">
+                      <span class="export-menu-icon is-violet" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                          <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+                          <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                          <polyline points="21 15 16 10 5 21"></polyline>
+                        </svg>
+                      </span>
+                      <span class="export-menu-copy">
+                        <strong class="export-menu-title">Lưu ảnh TKB (PNG)</strong>
+                        <span class="export-menu-sub">Ảnh nét 2× cho máy tính &amp; điện thoại</span>
                       </span>
                     </button>
                     <a class="export-menu-item" id="btnQuickExportDkmhGcal" href="https://calendar.google.com/calendar/render?action=TEMPLATE" target="_blank" rel="noopener noreferrer" hidden>
@@ -788,6 +805,17 @@
                       </svg>
                       <span>Chia sẻ</span>
                     </button>
+                    <button type="button" class="btn btn-secondary btn-xs mobile-roadmap-btn" id="btnOpenRoadmapMobile" title="Xem lộ trình CTĐT &amp; chuỗi tiên quyết">Lộ trình</button>
+                  </div>
+                </div>
+                <div class="backup-mode-bar" id="backupModeBar" hidden aria-label="Chế độ Phương án B khi hết chỗ">
+                  <div class="bmb-left">
+                    <span class="bmb-title">🛡️ Phương án B</span>
+                    <span class="pill pill-amber num bmb-diff-pill" id="backupDiffPill">Đang né nhóm hết chỗ</span>
+                    <div class="bmb-chips" id="backupModeChips"></div>
+                  </div>
+                  <div class="bmb-right">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnClearBackupMode">Khôi phục</button>
                   </div>
                 </div>
                 <div class="friend-match-bar" id="friendMatchBar" hidden aria-label="Chế độ ghép lịch bạn bè">
@@ -828,7 +856,13 @@
                       <h2>Trợ lý đăng ký môn &amp; thứ tự bấm an toàn</h2>
                       <p class="muted">Làm lần lượt từ Bước 1 (thêm môn mới trước, đổi nhóm Đợt 1 sau) để không mất chỗ Đợt 1.</p>
                     </div>
-                    <span class="pill pill-emerald num" id="stepProgressBadge" hidden>0/0</span>
+                    <div class="steps-head-right">
+                      <div class="steps-sort-switch" id="stepsSortSwitch" role="tablist" aria-label="Thứ tự ưu tiên bấm ĐKMH">
+                        <button type="button" class="steps-sort-btn is-active" data-steps-sort="hot" role="tab" aria-selected="true">🔥 Theo độ nóng</button>
+                        <button type="button" class="steps-sort-btn" data-steps-sort="default" role="tab" aria-selected="false">Theo danh sách</button>
+                      </div>
+                      <span class="pill pill-emerald num" id="stepProgressBadge" hidden>0/0</span>
+                    </div>
                   </div>
                   <div class="steps-action-bar">
                     <div class="steps-actions-primary">
@@ -956,6 +990,32 @@
                   <p class="excluded-empty-sub" id="excludedEmptySub" hidden></p>
                   <button type="button" class="btn btn-secondary btn-sm excluded-reset-btn" id="btnResetExcludedFilters">Xóa từ khóa / bộ lọc</button>
                 </div>
+              </div>
+            </section>
+
+            <!-- View 3b: Critical Path Unlocks & Curriculum Block Progress (Lộ trình) -->
+            <section class="stage-view" id="viewRoadmap" hidden aria-label="Lộ trình CTĐT và chuỗi tiên quyết trọng yếu">
+              <div class="card-block roadmap-card">
+                <div class="roadmap-head">
+                  <div>
+                    <h2>Tiến độ khối kiến thức CTĐT</h2>
+                    <p class="muted" id="roadmapSummaryText">Tổng hợp tín chỉ đã tích lũy, đang học và dự kiến theo từng khối kiến thức.</p>
+                  </div>
+                  <div class="roadmap-totals num" id="roadmapTotalsBar"></div>
+                </div>
+                <div class="roadmap-gates" id="roadmapTctlGates"></div>
+                <div class="roadmap-blocks-grid" id="roadmapBlocksGrid"></div>
+              </div>
+
+              <div class="card-block roadmap-card">
+                <div class="roadmap-head">
+                  <div>
+                    <h2>Chuỗi tiên quyết trọng yếu (Critical Path)</h2>
+                    <p class="muted">Các môn mở khóa nhiều học phần kỳ sau nhất — ưu tiên học sớm để không trễ tiến độ ra trường.</p>
+                  </div>
+                  <span class="pill pill-blue num" id="roadmapBottleneckCount">0 môn</span>
+                </div>
+                <div class="roadmap-bottlenecks-list" id="roadmapBottlenecksList"></div>
               </div>
             </section>
 
@@ -2134,11 +2194,127 @@
       </div>
     </div>
 
+    <!-- Side-by-Side Plan Diff Modal (#4) -->
+    <div class="modal-backdrop" id="comparePlansModal" role="dialog" aria-modal="true" aria-labelledby="compareModalTitle" hidden>
+      <div class="modal-card compare-modal-card">
+        <div class="modal-head">
+          <h2 id="compareModalTitle">So sánh hai phương án</h2>
+          <button type="button" class="icon-btn" id="btnCloseCompareModal" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="modal-body compare-modal-body">
+          <div class="cmp-selectors">
+            <div class="field-group cmp-sel-field">
+              <label for="cmpSelectA"><span class="cmp-dot is-a" aria-hidden="true"></span> Phương án A</label>
+              <select id="cmpSelectA" aria-label="Chọn phương án A"></select>
+            </div>
+            <span class="cmp-vs-badge" aria-hidden="true">VS</span>
+            <div class="field-group cmp-sel-field">
+              <label for="cmpSelectB"><span class="cmp-dot is-b" aria-hidden="true"></span> Phương án B</label>
+              <select id="cmpSelectB" aria-label="Chọn phương án B"></select>
+            </div>
+          </div>
+
+          <div class="cmp-metrics-wrap">
+            <table class="data-table cmp-metrics-table" id="cmpMetricsTable">
+              <thead>
+                <tr>
+                  <th>Chỉ số</th>
+                  <th id="cmpHeadA">Phương án A</th>
+                  <th id="cmpHeadB">Phương án B</th>
+                </tr>
+              </thead>
+              <tbody id="cmpMetricsBody"></tbody>
+            </table>
+          </div>
+
+          <div class="cmp-course-diff" id="cmpCourseDiff"></div>
+
+          <div class="cmp-grid-section">
+            <div class="cmp-grid-head">
+              <span>So sánh trực quan lưới tuần</span>
+              <div class="cmp-grid-legend">
+                <span class="cmp-leg-item"><span class="cmp-dot is-shared"></span>Chung</span>
+                <span class="cmp-leg-item"><span class="cmp-dot is-a"></span>Chỉ A</span>
+                <span class="cmp-leg-item"><span class="cmp-dot is-b"></span>Chỉ B</span>
+              </div>
+            </div>
+            <div class="cmp-grid-scroll">
+              <div class="cmp-diff-grid" id="cmpDiffGrid"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-foot modal-foot-split cmp-modal-foot">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnComparePickA">Chọn #A</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnComparePickB">Chọn #B</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Client-Side 2x Retina PNG Wallpaper Exporter Modal (#6) -->
+    <div class="modal-backdrop" id="exportPngModal" role="dialog" aria-modal="true" aria-labelledby="exportPngTitle" hidden>
+      <div class="modal-card png-modal-card">
+        <div class="modal-head">
+          <h2 id="exportPngTitle">Lưu ảnh thời khóa biểu (PNG 2×)</h2>
+          <button type="button" class="icon-btn" id="btnCloseExportPng" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="modal-body png-modal-body">
+          <div class="png-controls-row">
+            <div class="png-control-group">
+              <span class="png-control-label">Tỉ lệ ảnh</span>
+              <div class="png-seg-switch" id="pngRatioSwitch" role="tablist" aria-label="Chọn tỉ lệ ảnh PNG">
+                <button type="button" class="png-seg-btn is-active" data-png-ratio="16:9" role="tab" aria-selected="true">16:9 Máy tính</button>
+                <button type="button" class="png-seg-btn" data-png-ratio="9:16" role="tab" aria-selected="false">9:16 Điện thoại</button>
+                <button type="button" class="png-seg-btn" data-png-ratio="4:3" role="tab" aria-selected="false">4:3 Gọn</button>
+              </div>
+            </div>
+            <div class="png-control-group">
+              <span class="png-control-label">Giao diện</span>
+              <div class="png-seg-switch" id="pngThemeSwitch" role="tablist" aria-label="Chọn chủ đề ảnh PNG">
+                <button type="button" class="png-seg-btn is-active" data-png-theme="dark" role="tab" aria-selected="true">Tối</button>
+                <button type="button" class="png-seg-btn" data-png-theme="light" role="tab" aria-selected="false">Sáng</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="png-toggles-row">
+            <label class="ui-switch-inline toggle-item png-toggle-item">
+              <input type="checkbox" class="ui-switch-input" id="pngHideIdentity" checked>
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Ẩn họ tên &amp; MSSV</span>
+            </label>
+            <label class="ui-switch-inline toggle-item png-toggle-item">
+              <input type="checkbox" class="ui-switch-input" id="pngIncludeCustom">
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Kèm khối tự tạo</span>
+            </label>
+            <label class="ui-switch-inline toggle-item png-toggle-item">
+              <input type="checkbox" class="ui-switch-input" id="pngIncludeBusy">
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Kèm giờ bận</span>
+            </label>
+          </div>
+
+          <div class="png-preview-frame" id="pngPreviewFrame">
+            <canvas id="exportPngPreviewCanvas" aria-label="Xem trước ảnh thời khóa biểu PNG"></canvas>
+          </div>
+          <div class="png-preview-meta muted num" id="pngPreviewMeta">1920 × 1080 px · PNG 2× Retina</div>
+        </div>
+
+        <div class="modal-foot modal-foot-split png-modal-foot">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCopyTimetablePng">Copy ảnh</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnDownloadTimetablePng">Tải ảnh PNG</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast Region -->
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207p"></script>
-  <script src="/static/app.js?v=20261207p"></script>
+  <script src="/static/sfx.js?v=20261207q"></script>
+  <script src="/static/app.js?v=20261207q"></script>
 </body>
 </html>

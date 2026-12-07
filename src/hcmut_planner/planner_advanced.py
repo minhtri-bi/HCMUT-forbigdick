@@ -40,6 +40,7 @@ from .hcmut_rules import (
     build_program_focus_tracks,
     check_tctl_gate,
     compute_canonical_block_quotas,
+    compute_transitive_unlocks,
     course_catalog_label,
     effective_plan_ranking_weights,
     evaluate_curriculum_health,
@@ -242,6 +243,16 @@ class FriendTargetCourse(_Base):
         return value.strip().upper()
 
 
+class BlockedSection(_Base):
+    code: str = Field(..., min_length=2, max_length=24)
+    group: str = Field(..., min_length=1, max_length=32)
+
+    @field_validator("code", "group", mode="after")
+    @classmethod
+    def _upper_clean(cls, value: str) -> str:
+        return value.strip().upper()
+
+
 class CustomBusySlot(_Base):
     day: int = Field(ge=2, le=8)
     start_period: int = Field(ge=1, le=16)
@@ -282,6 +293,8 @@ class InteractiveFilter(_Base):
     custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=60)
     friend_targets: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
     friend_match_mode: FriendMatchMode = "off"
+    blocked_sections: tuple[BlockedSection, ...] = Field(default=(), max_length=60)
+    anchor_plan_courses: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
     rank_mode: RankMode = "balanced"
     max_clusters: int = Field(default=80, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
@@ -534,36 +547,100 @@ def _friend_adjusted_rubric_score(
     return rubric_score
 
 
+def _build_blocked_section_keys(blocked: Sequence[BlockedSection]) -> set[tuple[str, str]]:
+    """Return normalized ``(code, group_key)`` pairs for sections excluded by seat-loss backup."""
+    out: set[tuple[str, str]] = set()
+    for item in blocked:
+        code = item.code.strip().upper()
+        grp_norm = _norm_group_key(item.group)
+        if code and grp_norm:
+            out.add((code, grp_norm))
+    return out
+
+
+def _section_is_blocked(
+    code: str,
+    sec: WorkspaceSection,
+    blocked_keys: set[tuple[str, str]],
+) -> bool:
+    if not blocked_keys:
+        return False
+    u_code = code.strip().upper()
+    return (u_code, _norm_group_key(sec.label)) in blocked_keys or (
+        u_code,
+        _norm_group_key(sec.group),
+    ) in blocked_keys
+
+
+def _compute_anchor_diff(
+    plan_courses: dict[str, str],
+    anchor_map: dict[str, str],
+    anchor_display_groups: dict[str, str],
+) -> dict[str, Any]:
+    """Measure minimal-diff disruption between a replacement plan and an anchor plan."""
+    kept_courses = 0
+    kept_exact_groups = 0
+    swapped_groups: list[dict[str, str]] = []
+    dropped_courses: list[str] = []
+    for code, target_norm in sorted(anchor_map.items()):
+        if code not in plan_courses:
+            dropped_courses.append(code)
+            continue
+        kept_courses += 1
+        cur_grp = plan_courses[code]
+        if not target_norm or _norm_group_key(cur_grp) == target_norm:
+            kept_exact_groups += 1
+        else:
+            swapped_groups.append(
+                {
+                    "code": code,
+                    "from_group": anchor_display_groups.get(code, target_norm),
+                    "to_group": cur_grp,
+                }
+            )
+    replaced_courses = sorted(c for c in plan_courses if c not in anchor_map)
+    return {
+        "anchor_total": len(anchor_map),
+        "kept_courses": kept_courses,
+        "kept_exact_groups": kept_exact_groups,
+        "swapped_groups": swapped_groups,
+        "replaced_courses": replaced_courses,
+        "dropped_courses": dropped_courses,
+        "diff_count": len(swapped_groups) + len(replaced_courses) + len(dropped_courses),
+    }
+
+
 def _dedup_identical_sections(
     code: str,
     secs: list[WorkspaceSection],
     current_d1_group: str | None,
     preferred_group_norm: str = "",
+    anchor_group_norm: str = "",
 ) -> list[WorkspaceSection]:
-    """Collapse exact time-duplicate sections (e.g. LA2025 A01 == A02), keeping current D1 & friend match."""
+    """Collapse exact time-duplicate sections, keeping current D1, friend match, and anchor match."""
     by_sig: dict[tuple[tuple[int, int, int, str], ...], list[WorkspaceSection]] = defaultdict(list)
     for s in secs:
         sig = tuple(sorted((sl.day, sl.start, sl.end, sl.campus) for sl in s.slots))
         by_sig[sig].append(s)
     kept: list[WorkspaceSection] = []
     for group_secs in by_sig.values():
-        chosen_cur: WorkspaceSection | None = None
-        chosen_friend: WorkspaceSection | None = None
+        chosen_special: list[WorkspaceSection] = []
         if current_d1_group:
             cur = [
                 s for s in group_secs if s.group == current_d1_group or s.label == current_d1_group
             ]
             if cur:
-                chosen_cur = cur[0]
+                chosen_special.append(cur[0])
         if preferred_group_norm:
             fr = [s for s in group_secs if _section_matches_friend_group(s, preferred_group_norm)]
-            if fr:
-                chosen_friend = fr[0]
-        if chosen_cur is not None or chosen_friend is not None:
-            if chosen_cur is not None:
-                kept.append(chosen_cur)
-            if chosen_friend is not None and chosen_friend is not chosen_cur:
-                kept.append(chosen_friend)
+            if fr and fr[0] not in chosen_special:
+                chosen_special.append(fr[0])
+        if anchor_group_norm:
+            anc = [s for s in group_secs if _section_matches_friend_group(s, anchor_group_norm)]
+            if anc and anc[0] not in chosen_special:
+                chosen_special.append(anc[0])
+        if chosen_special:
+            kept.extend(chosen_special)
             continue
         # Prefer the section with most remaining seats.
         group_secs.sort(
@@ -1590,6 +1667,7 @@ def _build_cluster_from_assignment(
     block_done_credits: dict[str, int],
     elective_block_cats: set[str],
     satisfied_elective_blocks: set[str],
+    transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] | None = None,
 ) -> dict[str, Any]:
     """Build a full cluster/variant dict from chosen D1 + added sections."""
     sorted_add = sorted(
@@ -1904,6 +1982,13 @@ def _build_cluster_from_assignment(
                 "specialty_groups": list(a.specialty_groups),
                 "unlocks_codes": list(a.unlocks_codes),
                 "unlocks_tq_codes": list(a.unlocks_tq_codes),
+                "transitive_unlocks_tq_count": len(
+                    (transitive_unlocks or {}).get(c.code.upper(), ((), 0))[0]
+                ),
+                "transitive_unlocks_tq_codes": list(
+                    (transitive_unlocks or {}).get(c.code.upper(), ((), 0))[0][:12]
+                ),
+                "chain_depth": int((transitive_unlocks or {}).get(c.code.upper(), ((), 0))[1]),
                 "reason": a.reason,
             }
             for c, s, a in sorted_add
@@ -2027,7 +2112,18 @@ def _prepare_solve_context(
     grades_by_code = {g.code.upper(): g for g in workspace.grades}
     active_set = {c.upper() for c in workspace.active}
     raw_d1_map = {k.upper(): v for k, v in workspace.registered_d1.items()}
-    locked_map = {k.upper(): v.upper() for k, v in flt.locked_groups.items() if k and v}
+    blocked_keys = _build_blocked_section_keys(flt.blocked_sections)
+    anchor_map = _build_friend_target_map(flt.anchor_plan_courses)
+    anchor_display_groups = {
+        t.code.strip().upper(): t.group.strip().upper()
+        for t in flt.anchor_plan_courses
+        if t.code.strip() and t.group.strip()
+    }
+    locked_map = {
+        k.upper(): v.upper()
+        for k, v in flt.locked_groups.items()
+        if k and v and (k.upper(), _norm_group_key(v)) not in blocked_keys
+    }
     excluded_user = {c.upper() for c in flt.excluded_codes} - set(locked_map)
     d1_dropped_map = {c: grp for c, grp in raw_d1_map.items() if c in excluded_user}
     d1_map = {c: grp for c, grp in raw_d1_map.items() if c not in excluded_user}
@@ -2154,6 +2250,9 @@ def _prepare_solve_context(
         )
         for c_code in (set(unlocks_tq_sets) | set(unlocks_kn_sets))
     }
+    transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = compute_transitive_unlocks(
+        unlocks_tq_sets
+    )
 
     def _min_weekly_periods(secs: list[WorkspaceSection]) -> int:
         totals = [sum(sl.end - sl.start + 1 for sl in s.slots) for s in secs if s.slots]
@@ -2237,14 +2336,23 @@ def _prepare_solve_context(
         all_secs = sections_by_code.get(code, [])
         orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
         d1_original_sec[code] = orig
-        orig_valid_jp = orig is None or _section_allowed_for_course(c_obj, orig)
+        orig_blocked = orig is not None and _section_is_blocked(code, orig, blocked_keys)
+        orig_valid_jp = (
+            orig is None or _section_allowed_for_course(c_obj, orig)
+        ) and not orig_blocked
         all_open_d1 = [
             s
             for s in all_secs
-            if (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
-            or (_section_allowed_for_course(c_obj, s) and (not flt.exclude_full or not s.is_full))
+            if not _section_is_blocked(code, s, blocked_keys)
+            and (
+                (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
+                or (
+                    _section_allowed_for_course(c_obj, s)
+                    and (not flt.exclude_full or not s.is_full)
+                )
+            )
         ]
-        if not all_open_d1 and orig is not None:
+        if not all_open_d1 and orig is not None and not orig_blocked:
             all_open_d1 = [orig]
         course_sections_out[code] = [
             _serialize_course_section(s, is_d1_original=(s.group == cur_grp or s.label == cur_grp))
@@ -2261,15 +2369,20 @@ def _prepare_solve_context(
                 ),
                 None,
             ) or next(
-                (s for s in all_secs if s.label.upper() == want_grp or s.group.upper() == want_grp),
+                (
+                    s
+                    for s in all_secs
+                    if not _section_is_blocked(code, s, blocked_keys)
+                    and (s.label.upper() == want_grp or s.group.upper() == want_grp)
+                ),
                 None,
             )
             if locked_hit is not None:
                 usable_sections[code] = [locked_hit]
             else:
                 lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
-                usable_sections[code] = [orig] if orig is not None else []
-        elif not flt.allow_d1_edits and orig is not None:
+                usable_sections[code] = [orig] if (orig is not None and not orig_blocked) else []
+        elif not flt.allow_d1_edits and orig is not None and not orig_blocked:
             usable_sections[code] = [orig]
         else:
             d1_candidates = all_open_d1
@@ -2282,13 +2395,14 @@ def _prepare_solve_context(
                     d1_candidates = non_busy_d1
                     if orig is not None and _section_hits_busy_slots(orig, flt.custom_busy_slots):
                         d1_pref_grp = None
-                elif orig is not None:
+                elif orig is not None and not orig_blocked:
                     d1_candidates = [orig]
             usable_sections[code] = _dedup_identical_sections(
                 code,
                 d1_candidates,
                 d1_pref_grp,
                 preferred_group_norm=friend_map.get(code, ""),
+                anchor_group_norm=anchor_map.get(code, ""),
             )
 
         d1_secs_for_periods = usable_sections.get(code, []) or all_secs
@@ -2525,9 +2639,15 @@ def _prepare_solve_context(
                 continue
         else:
             pref_secs = prefix_secs
-        open_secs = [s for s in pref_secs if not flt.exclude_full or not s.is_full]
+        open_secs_unblocked = [s for s in pref_secs if not flt.exclude_full or not s.is_full]
+        open_secs = [
+            s for s in open_secs_unblocked if not _section_is_blocked(code, s, blocked_keys)
+        ]
         if not open_secs:
-            _exclude(code, "no_section", "Tất cả lớp phù hợp đã đủ sĩ số (full)")
+            if open_secs_unblocked:
+                _exclude(code, "no_section", "Tất cả nhóm lớp mở đã bị đánh dấu hết chỗ")
+            else:
+                _exclude(code, "no_section", "Tất cả lớp phù hợp đã đủ sĩ số (full)")
             continue
 
         course_sections_out[code] = [
@@ -2544,7 +2664,12 @@ def _prepare_solve_context(
                 ),
                 None,
             ) or next(
-                (s for s in raw_secs if s.label.upper() == want_grp or s.group.upper() == want_grp),
+                (
+                    s
+                    for s in raw_secs
+                    if not _section_is_blocked(code, s, blocked_keys)
+                    and (s.label.upper() == want_grp or s.group.upper() == want_grp)
+                ),
                 None,
             )
             if locked_hit is not None:
@@ -2566,6 +2691,7 @@ def _prepare_solve_context(
                 avail_secs,
                 None,
                 preferred_group_norm=friend_map.get(code, ""),
+                anchor_group_norm=anchor_map.get(code, ""),
             )
             eligible_new_codes.append(code)
 
@@ -2610,6 +2736,12 @@ def _prepare_solve_context(
         "d1_dropped_map": d1_dropped_map,
         "d1_dropped_original_sec": d1_dropped_original_sec,
         "friend_map": friend_map,
+        "anchor_map": anchor_map,
+        "anchor_display_groups": anchor_display_groups,
+        "blocked_keys": blocked_keys,
+        "unlocks_by_code": unlocks_by_code,
+        "unlocks_tq_by_code": unlocks_tq_by_code,
+        "transitive_unlocks": transitive_unlocks,
         "d1_credits": d1_credits,
         "pin_errors": pin_errors,
     }
@@ -2781,6 +2913,9 @@ def enumerate_cluster_variants(
     scored_variants: list[
         tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
     ] = []
+    anchor_map: dict[str, str] = ctx["anchor_map"]
+    anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
+    transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = ctx["transitive_unlocks"]
     for sig, assign in dedup_assigns.items():
         chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
         chosen_add = [
@@ -2809,6 +2944,7 @@ def enumerate_cluster_variants(
             block_done_credits=ctx["block_done_credits"],
             elective_block_cats=ctx["elective_block_cats"],
             satisfied_elective_blocks=ctx["satisfied_elective_blocks"],
+            transitive_unlocks=transitive_unlocks,
         )
         r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
             cl_item,
@@ -2826,12 +2962,21 @@ def enumerate_cluster_variants(
         cl_item["rubric_grade"] = r_grade
         cl_item["rubric_breakdown"] = r_breakdown
         cl_item["rubric_summary"] = r_summary
+        plan_course_groups = (
+            _extract_plan_course_groups(cl_item) if (friend_map or anchor_map) else {}
+        )
         if friend_map:
             cl_item["friend_match"] = _compute_friend_match_stats(
-                _extract_plan_course_groups(cl_item),
+                plan_course_groups,
                 friend_map,
                 solvable_codes,
                 flt.friend_match_mode,
+            )
+        if anchor_map:
+            cl_item["anchor_diff"] = _compute_anchor_diff(
+                plan_course_groups,
+                anchor_map,
+                anchor_display_groups,
             )
         scored_variants.append((sig, assign, cl_item))
 
@@ -2850,6 +2995,17 @@ def enumerate_cluster_variants(
                 int(cl_item["campus_switches"]),
                 sig,
             )
+        if anchor_map:
+            ad = cl_item.get("anchor_diff") or {}
+            return (
+                int(ad.get("diff_count", 999)),
+                -int(ad.get("kept_exact_groups", 0)),
+                -float(cl_item["rubric_score"]),
+                int(cl_item["d1_edits_count"]),
+                int(cl_item["idle_periods"]),
+                int(cl_item["campus_switches"]),
+                sig,
+            )
         return (
             -float(cl_item["rubric_score"]),
             int(cl_item["d1_edits_count"]),
@@ -2858,7 +3014,7 @@ def enumerate_cluster_variants(
             sig,
         )
 
-    # Stratified diversity selection: keep primary as #1 (or highest exact friend-match when active),
+    # Stratified diversity selection: keep primary as #1 (or highest exact friend-match / min-diff anchor),
     # then round-robin across distinct (days_signature, d1_swap_signature) buckets.
     primary_entry = next(
         (x for x in scored_variants if primary_sig is not None and x[0] == primary_sig),
@@ -2872,6 +3028,8 @@ def enumerate_cluster_variants(
         cur_exact = int((primary_entry[2].get("friend_match") or {}).get("matched_exact_groups", 0))
         if cur_exact < best_exact:
             primary_entry = min(scored_variants, key=_variant_sort_key)
+    elif anchor_map:
+        primary_entry = min(scored_variants, key=_variant_sort_key)
     if primary_sig is None:
         primary_groups = {c: sec.label for c, sec in primary_entry[1].items()}
 
@@ -2972,6 +3130,12 @@ def solve_interactive(
     d1_dropped_map: dict[str, str] = ctx["d1_dropped_map"]
     d1_dropped_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_dropped_original_sec"]
     friend_map: dict[str, str] = ctx["friend_map"]
+    anchor_map: dict[str, str] = ctx["anchor_map"]
+    anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
+    blocked_keys: set[tuple[str, str]] = ctx["blocked_keys"]
+    unlocks_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_by_code"]
+    unlocks_tq_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_tq_by_code"]
+    transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = ctx["transitive_unlocks"]
     solvable_codes = set(eligible_new_codes) | set(d1_map)
     d1_credits: int = ctx["d1_credits"]
     pin_errors: list[str] = ctx["pin_errors"]
@@ -3033,13 +3197,22 @@ def solve_interactive(
             secs = usable_sections.get(code, [])
             if not secs:
                 continue
+            orig_d1_sec = d1_original_sec.get(code)
+            orig_d1_blocked = orig_d1_sec is not None and _section_is_blocked(
+                code, orig_d1_sec, blocked_keys
+            )
             c_vars = []
             for idx, s in enumerate(secs):
                 v = model.new_bool_var(f"d1_{code}_{idx}")
                 sec_vars[(code, idx)] = (v, s)
                 all_sec_entries.append((code, idx, v, s))
                 c_vars.append(v)
-                if code not in locked_map and s.group != cur_grp and s.label != cur_grp:
+                if (
+                    not orig_d1_blocked
+                    and code not in locked_map
+                    and s.group != cur_grp
+                    and s.label != cur_grp
+                ):
                     d1_edit_flags.append(v)
             model.add(sum(c_vars) == 1)
 
@@ -3283,7 +3456,7 @@ def solve_interactive(
                 score -= 20
             course_scores.append(score * take_var[code])
 
-        # Section-level tie-breakers (avoid tight seats / full seats) + soft friend-match bonuses
+        # Section-level tie-breakers (avoid tight seats / full seats) + soft friend/anchor bonuses
         terms: list[cp_model.LinearExprT] = list(course_scores)
         if friend_map:
             course_bonus, exact_group_bonus = _FRIEND_MATCH_WEIGHTS[flt.friend_match_mode]
@@ -3294,6 +3467,14 @@ def solve_interactive(
                 target_grp = friend_map.get(code, "")
                 if target_grp and _section_matches_friend_group(s, target_grp):
                     terms.append(exact_group_bonus * v)
+        if anchor_map:
+            for code in eligible_new_codes:
+                if code in anchor_map:
+                    terms.append(450 * take_var[code])
+            for (code, _idx), (v, s) in sec_vars.items():
+                anchor_grp = anchor_map.get(code, "")
+                if anchor_grp and _section_matches_friend_group(s, anchor_grp):
+                    terms.append(350 * v)
         for v, s in sec_vars.values():
             if s.is_full:
                 terms.append(-200 * v)
@@ -3347,6 +3528,7 @@ def solve_interactive(
                 block_done_credits=block_done_credits,
                 elective_block_cats=elective_block_cats,
                 satisfied_elective_blocks=satisfied_elective_blocks,
+                transitive_unlocks=transitive_unlocks,
             )
 
         # Guaranteed diverse top clusters across target credit levels + global ranked top
@@ -3418,12 +3600,19 @@ def solve_interactive(
             cl["rubric_grade"] = r_grade
             cl["rubric_breakdown"] = r_breakdown
             cl["rubric_summary"] = r_summary
+            plan_cg = _extract_plan_course_groups(cl) if (friend_map or anchor_map) else {}
             if friend_map:
                 cl["friend_match"] = _compute_friend_match_stats(
-                    _extract_plan_course_groups(cl),
+                    plan_cg,
                     friend_map,
                     solvable_codes,
                     flt.friend_match_mode,
+                )
+            if anchor_map:
+                cl["anchor_diff"] = _compute_anchor_diff(
+                    plan_cg,
+                    anchor_map,
+                    anchor_display_groups,
                 )
 
         def _cluster_sort_key(c: dict[str, Any]) -> tuple[Any, ...]:
@@ -3449,6 +3638,14 @@ def solve_interactive(
                     float(c["rubric_score"]), fm, flt.friend_match_mode
                 )
                 return (-adj, -exact, -courses, -float(c["rubric_score"]), *base_tail)
+            if anchor_map and flt.friend_match_mode == "off":
+                ad = c.get("anchor_diff") or {}
+                return (
+                    int(ad.get("diff_count", 999)),
+                    -int(ad.get("kept_exact_groups", 0)),
+                    -float(c["rubric_score"]),
+                    *base_tail,
+                )
             return (-float(c["rubric_score"]), *base_tail)
 
         clusters_out.sort(key=_cluster_sort_key)
@@ -3623,6 +3820,13 @@ def solve_interactive(
                 "specialty_groups": list(a.specialty_groups),
                 "unlocks_codes": list(a.unlocks_codes),
                 "unlocks_tq_codes": list(a.unlocks_tq_codes),
+                "transitive_unlocks_tq_count": len(
+                    transitive_unlocks.get(code.upper(), ((), 0))[0]
+                ),
+                "transitive_unlocks_tq_codes": list(
+                    transitive_unlocks.get(code.upper(), ((), 0))[0][:12]
+                ),
+                "chain_depth": int(transitive_unlocks.get(code.upper(), ((), 0))[1]),
                 "pinned": code in pinned_set,
                 "open_sections": [
                     {
@@ -3670,6 +3874,8 @@ def solve_interactive(
         faculty_name=workspace.faculty_name,
         cohort_year=workspace.cohort_year,
         primary_prefixes=primary_prefixes,
+        eligible_codes=set(eligible_new_codes),
+        d1_codes=set(d1_map),
     )
     focus_tracks = build_program_focus_tracks(
         program_enrichment,
@@ -3696,6 +3902,35 @@ def solve_interactive(
         detected_prefix=workspace.detected_prefix,
         focus_tracks=focus_tracks,
     )
+
+    d1_courses_out: list[dict[str, Any]] = []
+    for code, grp in d1_map.items():
+        d1_sec = d1_original_sec.get(code)
+        trans_codes, chain_d = transitive_unlocks.get(code.upper(), ((), 0))
+        d1_rem = (
+            max(0, d1_sec.capacity - d1_sec.registered)
+            if (
+                d1_sec is not None and d1_sec.capacity is not None and d1_sec.registered is not None
+            )
+            else None
+        )
+        d1_courses_out.append(
+            {
+                "code": code,
+                "name": courses_by_code[code].name,
+                "credits": courses_by_code[code].credits,
+                "group": grp,
+                "alternatives": len(usable_sections.get(code, [])),
+                "unlocks_codes": list(unlocks_by_code.get(code, ())),
+                "unlocks_tq_codes": list(unlocks_tq_by_code.get(code, ())),
+                "transitive_unlocks_tq_count": len(trans_codes),
+                "transitive_unlocks_tq_codes": list(trans_codes[:12]),
+                "chain_depth": int(chain_d),
+                "remaining": d1_rem,
+                "capacity": d1_sec.capacity if d1_sec is not None else None,
+                "tight": d1_sec.is_tight if d1_sec is not None else False,
+            }
+        )
 
     return {
         "status": status_label,
@@ -3748,16 +3983,7 @@ def solve_interactive(
                 else None
             ),
         },
-        "d1_courses": [
-            {
-                "code": code,
-                "name": courses_by_code[code].name,
-                "credits": courses_by_code[code].credits,
-                "group": grp,
-                "alternatives": len(usable_sections.get(code, [])),
-            }
-            for code, grp in d1_map.items()
-        ],
+        "d1_courses": d1_courses_out,
         "d1_dropped": [
             {
                 "code": code,

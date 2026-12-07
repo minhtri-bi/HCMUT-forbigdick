@@ -1739,6 +1739,65 @@ def compute_canonical_block_quotas(
     return dict(required)
 
 
+def compute_transitive_unlocks(
+    unlocks_tq_sets: Mapping[str, Iterable[str]],
+) -> dict[str, tuple[tuple[str, ...], int]]:
+    """Compute cycle-safe transitive downstream TQ/HT unlock closure and max acyclic chain depth."""
+    adj: dict[str, tuple[str, ...]] = {}
+    for src, targets in unlocks_tq_sets.items():
+        u = str(src).strip().upper()
+        if not u:
+            continue
+        cleaned = tuple(
+            sorted(
+                {str(t).strip().upper() for t in targets if str(t).strip().upper() not in {"", u}}
+            )
+        )
+        if cleaned:
+            adj[u] = cleaned
+
+    out: dict[str, tuple[tuple[str, ...], int]] = {}
+    for start, direct_targets in adj.items():
+        # 1. Cycle-safe BFS for complete reachable downstream set (excluding start itself)
+        visited: set[str] = {start}
+        reachable: set[str] = set()
+        queue = list(direct_targets)
+        q_idx = 0
+        while q_idx < len(queue):
+            cur = queue[q_idx]
+            q_idx += 1
+            if cur in visited:
+                continue
+            visited.add(cur)
+            reachable.add(cur)
+            for nxt in adj.get(cur, ()):
+                if nxt not in visited:
+                    queue.append(nxt)
+
+        # 2. Cycle-safe DFS for true max acyclic chain depth (bounded to avoid exponential blowup)
+        max_depth = 0
+        steps_budget = 512
+
+        def _dfs(node: str, depth: int, path: set[str]) -> None:
+            nonlocal max_depth, steps_budget
+            max_depth = max(max_depth, depth)
+            if steps_budget <= 0 or depth >= 12:
+                return
+            for nxt in adj.get(node, ()):
+                if nxt in path:
+                    continue
+                steps_budget -= 1
+                path.add(nxt)
+                _dfs(nxt, depth + 1, path)
+                path.remove(nxt)
+                if steps_budget <= 0:
+                    return
+
+        _dfs(start, 0, {start})
+        out[start] = (tuple(sorted(reachable)), max_depth)
+    return out
+
+
 def evaluate_curriculum_health(
     program: dict[str, Any] | None,
     courses_by_code: dict[str, Any],
@@ -1752,6 +1811,8 @@ def evaluate_curriculum_health(
     faculty_name: str = "",
     cohort_year: int | None = None,
     primary_prefixes: Iterable[str] = (),
+    eligible_codes: set[str] | None = None,
+    d1_codes: set[str] | None = None,
 ) -> dict[str, Any]:
     """Rubric 3: Evaluate Curriculum Progress, Overdue KHGD, TQ/HT Bottlenecks & TCTL Gates."""
     faculty_str = (
@@ -1868,30 +1929,48 @@ def evaluate_curriculum_health(
             if kind in {"prerequisite", "prior"} and req_code and req_code != code:
                 tq_unlocks[req_code].add(code)
 
+    transitive_tq = compute_transitive_unlocks(tq_unlocks)
+    d1_set_norm = {c.upper() for c in d1_codes} if d1_codes is not None else set()
+    elig_set_norm = {c.upper() for c in eligible_codes} if eligible_codes is not None else set()
+
     bottlenecks: list[dict[str, Any]] = []
     for req_code, targets in tq_unlocks.items():
         if req_code in done_or_active or req_code not in courses_by_code:
             continue
         c_obj = courses_by_code[req_code]
-        if int(getattr(c_obj, "credits", 0) or 0) <= 0:
+        cr_val = int(getattr(c_obj, "credits", 0) or 0)
+        if cr_val <= 0:
             continue
         sorted_targets = sorted(targets)
+        trans_codes, chain_depth = transitive_tq.get(req_code, (tuple(sorted_targets), 1))
+        if req_code in d1_set_norm:
+            b_status = "d1"
+        elif req_code in elig_set_norm:
+            b_status = "eligible"
+        else:
+            b_status = "locked"
         bottlenecks.append(
             {
                 "code": req_code,
                 "name": getattr(c_obj, "name", req_code),
+                "credits": cr_val,
                 "unlocks_tq_count": len(sorted_targets),
                 "unlocks_codes": sorted_targets,
+                "transitive_unlocks_tq_count": len(trans_codes),
+                "transitive_unlocks_tq_codes": list(trans_codes[:12]),
+                "chain_depth": chain_depth,
+                "status": b_status,
             }
         )
     bottlenecks.sort(
         key=lambda x: (
+            -x["transitive_unlocks_tq_count"],
             -x["unlocks_tq_count"],
             getattr(courses_by_code.get(x["code"]), "mandatory_term", None) or 99,
             x["code"],
         )
     )
-    bottlenecks = bottlenecks[:8]
+    bottlenecks = bottlenecks[:12]
 
     # Graduation & academic standing TCTL gates
     gates_map: dict[str, tuple[str, int]] = {
@@ -1945,8 +2024,11 @@ def evaluate_curriculum_health(
         "major": major_str,
         "cohort": cohort_str,
         "total_credits_required": total_req,
+        "total_required": total_req,
         "earned_credits": standing.earned_credits,
+        "total_earned": standing.earned_credits,
         "active_credits": standing.active_credits,
+        "total_active": standing.active_credits,
         "projected_tctl": standing.projected_tctl,
         "blocks": blocks,
         "overdue_courses": overdue_courses,

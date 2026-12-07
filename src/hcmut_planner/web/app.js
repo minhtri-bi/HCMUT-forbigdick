@@ -353,6 +353,11 @@
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
     lockedGroups: {},
+    blockedSections: [],
+    anchorPlanCourses: [],
+    stepsSortMode: "hot",
+    compareModal: { rankA: 1, rankB: 2 },
+    pngModal: { ratio: "16:9", theme: "dark" },
     friendTargets: [],
     friendMatchMode: "off",
     shareModal: {
@@ -693,7 +698,7 @@
     }
     const view = params.get("view");
     state.stageView =
-      view && ["calendar", "steps", "excluded", "gpa", "bkalendar"].includes(view)
+      view && ["calendar", "steps", "excluded", "roadmap", "gpa", "bkalendar"].includes(view)
         ? view
         : "calendar";
     if (!["gpa", "bkalendar"].includes(state.stageView)) {
@@ -701,7 +706,7 @@
     }
     if (state.stageView === "gpa") state.mobileTab = "gpa";
     else if (state.stageView === "bkalendar") state.mobileTab = "bkalendar";
-    else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
+    else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
     else if (state.mobileTab === "gpa" || state.mobileTab === "bkalendar") state.mobileTab = "calendar";
     const rank = Number(params.get("rank") || "1");
     if (Number.isFinite(rank) && rank >= 1) state.selectedRank = rank;
@@ -1160,7 +1165,8 @@
         isCoreDefault &&
         state.pinnedCodes.size === 0 &&
         state.excludedCodes.size === 0 &&
-        state.friendMatchMode === "off";
+        state.friendMatchMode === "off" &&
+        state.blockedSections.length === 0;
     }
   }
 
@@ -1295,6 +1301,35 @@
         state.friendTargets = [];
       }
     }
+    if (Array.isArray(flt.blocked_sections)) {
+      const prevNames = new Map(
+        (state.blockedSections || []).map((b) => [
+          `${b.code}::${normalizeGroupKey(b.group)}`,
+          b.name || b.code,
+        ])
+      );
+      state.blockedSections = flt.blocked_sections
+        .filter((b) => b && b.code && b.group)
+        .slice(0, 60)
+        .map((b) => {
+          const code = String(b.code).trim().toUpperCase();
+          const group = String(b.group).trim().toUpperCase();
+          return {
+            code,
+            group,
+            name: prevNames.get(`${code}::${normalizeGroupKey(group)}`) || code,
+          };
+        });
+    }
+    if (Array.isArray(flt.anchor_plan_courses)) {
+      state.anchorPlanCourses = flt.anchor_plan_courses
+        .filter((a) => a && a.code)
+        .slice(0, 25)
+        .map((a) => ({
+          code: String(a.code).trim().toUpperCase(),
+          group: String(a.group || "").trim().toUpperCase(),
+        }));
+    }
     renderPinChips();
     syncPresetChips(flt);
     syncDrawerUi(flt);
@@ -1343,6 +1378,14 @@
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
       locked_groups: { ...state.lockedGroups },
+      blocked_sections: (state.blockedSections || []).slice(0, 60).map((b) => ({
+        code: String(b.code || "").trim().toUpperCase(),
+        group: String(b.group || "").trim().toUpperCase(),
+      })),
+      anchor_plan_courses: (state.anchorPlanCourses || []).slice(0, 25).map((a) => ({
+        code: String(a.code || "").trim().toUpperCase(),
+        group: String(a.group || "").trim().toUpperCase(),
+      })),
       custom_busy_slots: getCustomBusySlotsPayload(),
       friend_targets:
         state.friendMatchMode !== "off"
@@ -1647,6 +1690,7 @@
     renderSelectedPlanStage();
     syncSelectedPlanReminders({ refreshPreview: false });
     renderExcludedView();
+    renderRoadmapView();
     syncGpaStudioWithWorkspace();
 
     $("railTabPlans").classList.toggle("is-active", state.railMode === "plans");
@@ -1662,6 +1706,7 @@
     $("viewCalendar").hidden = state.stageView !== "calendar";
     $("viewSteps").hidden = state.stageView !== "steps";
     $("viewExcluded").hidden = state.stageView !== "excluded";
+    if ($("viewRoadmap")) $("viewRoadmap").hidden = state.stageView !== "roadmap";
     if ($("viewGpa")) $("viewGpa").hidden = !isGpaMode;
     if ($("viewBkalendar")) $("viewBkalendar").hidden = !isBkalMode;
 
@@ -2146,6 +2191,11 @@
             `<span class="plan-friend-pill num" title="Khớp lịch bạn bè: ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} môn · ${Number(fm.matched_exact_groups || 0)} chung nhóm">👥 ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} · ${Number(fm.matched_exact_groups || 0)} chung nhóm</span>`
           );
         }
+        if ((state.result?.clusters || []).length >= 2 && cl.rank !== state.selectedRank) {
+          footParts.push(
+            `<button type="button" class="plan-compare-btn" data-compare-rank="${cl.rank}" title="So sánh phương án #${cl.rank} với phương án đang chọn">So sánh</button>`
+          );
+        }
         const footHtml = footParts.length
           ? `<div class="plan-card-foot">${footParts.join("")}</div>`
           : "";
@@ -2209,8 +2259,20 @@
         const factorsTip = (c.workload_factors || []).join(" · ");
         const catMeta = c.catalog ? ` · ${escapeHtml(c.catalog)}` : "";
         const unlocksList = Array.isArray(c.unlocks_codes) ? c.unlocks_codes : [];
+        const transUnlocks = Array.isArray(c.transitive_unlocks_tq_codes)
+          ? c.transitive_unlocks_tq_codes
+          : [];
+        const transCount = Number(c.transitive_unlocks_tq_count ?? transUnlocks.length ?? 0);
         const unlocksMeta = unlocksList.length ? ` · Mở ${unlocksList.length} môn sau` : "";
-        const unlocksTip = unlocksList.length ? ` | Mở khóa kỳ sau: ${unlocksList.join(", ")}` : "";
+        const unlocksTip = transUnlocks.length
+          ? ` | Mở khóa chuỗi tiên quyết (${transCount} môn): ${transUnlocks.join(", ")}`
+          : unlocksList.length
+            ? ` | Mở khóa kỳ sau: ${unlocksList.join(", ")}`
+            : "";
+        const unlockBadgeHtml =
+          transCount >= 2
+            ? `<span class="pick-unlock-pill num" title="${escapeHtml(`Khóa ${transCount} môn sau: ${transUnlocks.join(", ")}`)}">🔗 ${transCount}</span>`
+            : "";
         return `
           <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.catalog_full ? `[${c.catalog_full}] ` : ""}${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}${unlocksTip}`)}">
             <div class="pick-top">
@@ -2218,7 +2280,7 @@
                 <div class="pick-name">${escapeHtml(c.name)}</div>
                 <div class="pick-meta num"><span class="mono">${escapeHtml(c.code)}</span> · ${c.credits} TC${catMeta} · ${c.workload}/5 ${friendlyWorkload(c.workload)}${unlocksMeta}</div>
               </div>
-              ${tierBadge}
+              <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">${unlockBadgeHtml}${tierBadge}</div>
             </div>
             <div class="pick-actions">
               <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">
@@ -2390,12 +2452,14 @@
       $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
+      renderBackupModeBar(null);
       renderFriendMatchBar(null);
       syncTampermonkeyHelper(null);
       renderPlanDock(null);
       return;
     }
 
+    renderBackupModeBar(plan);
     renderFriendMatchBar(plan);
 
     const idx = clusters.findIndex((c) => c.rank === baseCluster.rank);
@@ -3570,6 +3634,138 @@
     return "keep_d1";
   }
 
+  function computeStepHotness(step, result) {
+    const code = String(step?.code || "").trim().toUpperCase();
+    const targetGrp = normalizeGroupKey(step?.to_group || step?.group || "");
+    const secs = Array.isArray(result?.course_sections?.[code]) ? result.course_sections[code] : [];
+
+    const secRem = (sec) => {
+      if (!sec) return null;
+      if (sec.remaining != null && Number.isFinite(Number(sec.remaining))) return Number(sec.remaining);
+      if (sec.capacity != null && sec.registered != null) {
+        return Math.max(0, Number(sec.capacity) - Number(sec.registered));
+      }
+      return null;
+    };
+
+    const openGroupsCount = secs.filter((s) => {
+      const r = secRem(s);
+      return r == null ? !s.is_full : r > 0;
+    }).length;
+
+    let matchedSec = targetGrp
+      ? secs.find((s) => normalizeGroupKey(s?.group) === targetGrp) || null
+      : null;
+    if (!matchedSec && secs.length === 1) matchedSec = secs[0];
+
+    let remaining = secRem(matchedSec);
+    let capacity =
+      matchedSec?.capacity != null && Number.isFinite(Number(matchedSec.capacity))
+        ? Number(matchedSec.capacity)
+        : null;
+
+    if (remaining == null && step?.seats) {
+      const m = String(step.seats).match(/(\d+)\s*\/\s*(\d+)/);
+      if (m) {
+        const reg = Number(m[1]);
+        const cap = Number(m[2]);
+        if (Number.isFinite(reg) && Number.isFinite(cap) && cap > 0) {
+          capacity = cap;
+          remaining = Math.max(0, cap - reg);
+        }
+      }
+    }
+
+    const cand = (result?.candidates || []).find(
+      (c) => String(c?.code || "").trim().toUpperCase() === code
+    );
+    const d1Info = (result?.d1_courses || []).find(
+      (d) => String(d?.code || "").trim().toUpperCase() === code
+    );
+    const unlocksCnt = Number(
+      cand?.transitive_unlocks_tq_count ??
+        d1Info?.transitive_unlocks_tq_count ??
+        cand?.unlocks_tq_codes?.length ??
+        0
+    );
+    const isMandatory = Boolean(cand?.tier === 1 || cand?.is_failed_retake);
+
+    const ratio = capacity && capacity > 0 && remaining != null ? remaining / capacity : 1;
+    let level = "calm";
+    if (
+      (remaining != null && remaining <= 5) ||
+      (capacity && capacity > 0 && remaining != null && ratio <= 0.15) ||
+      (openGroupsCount === 1 && remaining != null && remaining <= 12)
+    ) {
+      level = "hot";
+    } else if (
+      (remaining != null && remaining <= 15) ||
+      Boolean(step?.tight) ||
+      openGroupsCount === 1
+    ) {
+      level = "tight";
+    }
+
+    const remLabel = remaining != null ? `còn ${remaining}` : String(step?.seats || "—");
+    const label =
+      level === "hot"
+        ? `🔥 Rất nóng · ${remLabel}`
+        : level === "tight"
+          ? `⚡ Chặt · ${remLabel}`
+          : `✓ Thoáng · ${remLabel}`;
+
+    let score = level === "hot" ? 300 : level === "tight" ? 180 : 60;
+    if (remaining != null) score += Math.max(0, 60 - Math.min(60, remaining * 2));
+    if (openGroupsCount === 1) score += 35;
+    if (isMandatory) score += 25;
+    score += Math.min(30, unlocksCnt * 6);
+
+    return {
+      level,
+      label,
+      remaining,
+      capacity,
+      openGroupsCount,
+      singleGroup: openGroupsCount === 1,
+      score,
+    };
+  }
+
+  function getOrderedPlanSteps(plan) {
+    if (!plan || !Array.isArray(plan.steps)) return [];
+    let origActionIdx = 0;
+    const decorated = plan.steps.map((st, idx) => {
+      const isActionable = String(st.step).startsWith("Bước");
+      const actionKey = isActionable ? `${st.code}__${origActionIdx++}` : null;
+      const mappedAction = mapStepToTampermonkeyAction(st.action);
+      const hotness =
+        isActionable && mappedAction !== "drop_d1"
+          ? computeStepHotness(st, state.result)
+          : null;
+      return { st, idx, isActionable, actionKey, mappedAction, hotness };
+    });
+
+    if (state.stepsSortMode === "hot") {
+      decorated.sort((a, b) => {
+        const rankOf = (x) => {
+          if (!x.isActionable) return 3;
+          if (x.mappedAction === "drop_d1") return 0;
+          return 1;
+        };
+        const ra = rankOf(a);
+        const rb = rankOf(b);
+        if (ra !== rb) return ra - rb;
+        if (ra === 1) {
+          const sa = a.hotness?.score ?? 0;
+          const sb = b.hotness?.score ?? 0;
+          if (sb !== sa) return sb - sa;
+        }
+        return a.idx - b.idx;
+      });
+    }
+    return decorated;
+  }
+
   function buildTampermonkeyPayload(plan) {
     if (!plan || !Array.isArray(plan.steps)) return null;
     const rankNum = Number(plan.rank || state.selectedRank || 1);
@@ -3579,28 +3775,21 @@
     const tcSuffix = Number.isFinite(Number(plan.total_credits)) ? ` · ${plan.total_credits} TC` : "";
     const planLabel = `Phương án #${rankNum}${varSuffix}${tcSuffix}`;
 
-    const indexed = plan.steps.map((st, idx) => {
-      const mappedAction = mapStepToTampermonkeyAction(st.action);
-      const isActionable =
-        mappedAction === "new" || mappedAction === "swap_d1" || mappedAction === "drop_d1";
-      const priority = isActionable ? (st.tight ? 0 : 1) : 2;
+    const ordered = getOrderedPlanSteps(plan);
+    let stepNum = 0;
+    const targets = ordered.map(({ st, isActionable, mappedAction, hotness }) => {
+      const displayStep = isActionable ? `Bước ${++stepNum}` : String(st.step || "").trim();
       return {
-        idx,
-        priority,
-        target: {
-          step: String(st.step || "").trim(),
-          action: mappedAction,
-          code: String(st.code || "").trim().toUpperCase(),
-          name: String(st.name || "").trim(),
-          from_group: String(st.from_group || "").trim().toUpperCase(),
-          to_group: String(st.to_group || "").trim().toUpperCase(),
-          tight: Boolean(st.tight),
-          schedule: String(st.schedule || "").trim(),
-        },
+        step: displayStep,
+        action: mappedAction,
+        code: String(st.code || "").trim().toUpperCase(),
+        name: String(st.name || "").trim(),
+        from_group: String(st.from_group || "").trim().toUpperCase(),
+        to_group: String(st.to_group || "").trim().toUpperCase(),
+        tight: Boolean(st.tight || hotness?.level === "hot" || hotness?.level === "tight"),
+        schedule: String(st.schedule || "").trim(),
       };
     });
-
-    indexed.sort((a, b) => a.priority - b.priority || a.idx - b.idx);
 
     const dotCode = String(state.workspaceMeta?.dot_dk_name || "")
       .trim()
@@ -3616,7 +3805,7 @@
       dot_code: dotCode,
       dot_label: dotLabel,
       updated_at: Date.now(),
-      targets: indexed.map((item) => item.target),
+      targets,
     };
   }
 
@@ -3688,17 +3877,24 @@
 
   function renderD2StepsChecklist(plan) {
     syncTampermonkeyHelper(plan);
+    document.querySelectorAll("#stepsSortSwitch [data-steps-sort]").forEach((btn) => {
+      const on = btn.dataset.stepsSort === state.stepsSortMode;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+
     const checksMap = readStepChecks(plan);
-    const actionable = plan.steps.filter((s) => String(s.step).startsWith("Bước"));
+    const ordered = getOrderedPlanSteps(plan);
+    const actionableItems = ordered.filter((x) => x.isActionable);
     if ($("tabStepsCount")) {
-      $("tabStepsCount").hidden = actionable.length === 0;
-      $("tabStepsCount").textContent = String(actionable.length);
+      $("tabStepsCount").hidden = actionableItems.length === 0;
+      $("tabStepsCount").textContent = String(actionableItems.length);
     }
     const updateBadge = (curMap) => {
-      const done = actionable.filter((s, i) => Boolean(curMap[`${s.code}__${i}`])).length;
-      if (actionable.length) {
+      const done = actionableItems.filter((x) => Boolean(curMap[x.actionKey])).length;
+      if (actionableItems.length) {
         $("stepProgressBadge").hidden = false;
-        $("stepProgressBadge").textContent = `${done}/${actionable.length} bước`;
+        $("stepProgressBadge").textContent = `${done}/${actionableItems.length} bước`;
         $("btnResetChecks").hidden = done === 0;
       } else {
         $("stepProgressBadge").hidden = true;
@@ -3706,9 +3902,7 @@
       }
     };
     const updateNextHighlight = (curMap) => {
-      const firstKey = actionable
-        .map((s, i) => `${s.code}__${i}`)
-        .find((k) => !curMap[k]);
+      const firstKey = actionableItems.map((x) => x.actionKey).find((k) => !curMap[k]);
       $("stepsTableBody")
         .querySelectorAll("tr[data-row-step-key]")
         .forEach((tr) => {
@@ -3717,14 +3911,12 @@
     };
     updateBadge(checksMap);
 
-    let actionIndex = 0;
-    const firstPendingKey = actionable
-      .map((s, i) => `${s.code}__${i}`)
-      .find((k) => !checksMap[k]);
-    $("stepsTableBody").innerHTML = plan.steps
-      .map((st) => {
-        const isActionable = String(st.step).startsWith("Bước");
-        const stepKey = isActionable ? `${st.code}__${actionIndex++}` : null;
+    let stepDisplayIdx = 0;
+    const firstPendingKey = actionableItems.map((x) => x.actionKey).find((k) => !checksMap[k]);
+    $("stepsTableBody").innerHTML = ordered
+      .map(({ st, isActionable, actionKey, hotness }) => {
+        const stepKey = actionKey;
+        const displayStep = isActionable ? `Bước ${++stepDisplayIdx}` : st.step;
         const isDone = Boolean(stepKey && checksMap[stepKey]);
         const isNext = Boolean(stepKey && firstPendingKey && stepKey === firstPendingKey);
         const isDropD1 = st.action === "HỦY MÔN Đ1";
@@ -3742,13 +3934,30 @@
             : st.action === "ĐỔI NHÓM Đ1"
             ? `${st.from_group} → ${st.to_group}`
             : st.to_group;
-        const needsManualCare = isDropD1 || st.action === "ĐỔI NHÓM Đ1" || st.tight;
+        const targetGroup = String(st.to_group || st.from_group || "").trim();
+        const needsManualCare = isDropD1 || st.action === "ĐỔI NHÓM Đ1" || st.tight || hotness?.level === "hot";
+        const seatLossBtn =
+          isActionable && !isDropD1 && targetGroup
+            ? `<button type="button" class="btn btn-secondary btn-xs step-btn-seatloss" data-seatloss-code="${escapeHtml(st.code)}" data-seatloss-group="${escapeHtml(targetGroup)}" data-seatloss-name="${escapeHtml(st.name || st.code)}" title="Nhóm ${escapeHtml(targetGroup)} đã hết chỗ? Tìm Phương án B ít xáo trộn nhất">Hết chỗ</button>`
+            : "";
         const quickCell = isActionable
           ? `<div class="step-quick-actions">
                <button type="button" class="btn btn-secondary btn-xs" data-copy-code="${escapeHtml(st.code)}" title="Copy mã môn để dán vào ô tìm kiếm trên MyBK ĐKMH">Copy mã</button>
+               ${seatLossBtn}
                <a href="${MYBK_DKMH_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" title="Mở trang ĐKMH MyBK trong tab mới">${needsManualCare ? "Tự bấm ĐKMH ↗" : "Mở ĐKMH ↗"}</a>
              </div>`
           : `<span class="muted">—</span>`;
+        let seatsCellHtml = st.tight
+          ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>`
+          : escapeHtml(st.seats);
+        if (hotness && isActionable && !isDropD1) {
+          const singleTag = hotness.singleGroup ? `<span class="hot-sub-tag">1 nhóm mở</span>` : "";
+          seatsCellHtml = `
+            <div class="step-seat-stack">
+              <span class="hot-pill is-${hotness.level}">${escapeHtml(hotness.label)}</span>
+              ${singleTag}
+            </div>`;
+        }
         const rowCls = [isDone ? "is-step-done" : "", isNext ? "is-step-next" : ""]
           .filter(Boolean)
           .join(" ");
@@ -3757,16 +3966,16 @@
             <td class="col-check" data-label="Xong">
               ${
                 stepKey
-                  ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu ${escapeHtml(st.step)}">`
+                  ? `<input type="checkbox" class="step-check" data-step-key="${escapeHtml(stepKey)}" ${isDone ? "checked" : ""} aria-label="Đánh dấu ${escapeHtml(displayStep)}">`
                   : `<span class="muted">—</span>`
               }
             </td>
-            <td class="num" data-label="Bước"><strong>${escapeHtml(st.step)}</strong></td>
+            <td class="num" data-label="Bước"><strong>${escapeHtml(displayStep)}</strong></td>
             <td data-label="Thao tác"><span class="pill ${badgeCls}">${escapeHtml(st.action)}</span></td>
             <td data-label="Môn học"><strong>${escapeHtml(st.name)}</strong> <span class="mono muted">(${escapeHtml(st.code)})</span></td>
             <td class="num" data-label="Tín chỉ">${st.credits}</td>
             <td class="mono" data-label="Nhóm">${escapeHtml(transition)}</td>
-            <td class="num" data-label="Sĩ số">${st.tight ? `<span class="pill pill-amber">${escapeHtml(st.seats)}</span>` : escapeHtml(st.seats)}</td>
+            <td class="num" data-label="Sĩ số">${seatsCellHtml}</td>
             <td class="num" data-label="Lịch học">${escapeHtml(st.schedule)}</td>
             <td data-label="Ghi chú">${escapeHtml(st.note)}</td>
             <td data-label="Hỗ trợ">${quickCell}</td>
@@ -3786,6 +3995,15 @@
     };
 
     $("stepsTableBody").onclick = (e) => {
+      const seatLossBtn = e.target.closest("[data-seatloss-code]");
+      if (seatLossBtn) {
+        triggerSeatLossBackup(
+          seatLossBtn.dataset.seatlossCode,
+          seatLossBtn.dataset.seatlossGroup,
+          seatLossBtn.dataset.seatlossName
+        );
+        return;
+      }
       const btn = e.target.closest("[data-copy-code]");
       if (!btn) return;
       const code = btn.dataset.copyCode;
@@ -5664,9 +5882,15 @@
     } else if (slot.weeks && String(slot.weeks).trim()) {
       row2Parts.push(`<span class="muted mono">Tuần ${escapeHtml(String(slot.weeks).trim())}</span>`);
     }
+    const unlockInfo = getCourseTransitiveUnlockInfo(slot.code, curPlan);
+    const unlockStripHtml =
+      unlockInfo.count > 0
+        ? `<div class="cp-unlock-strip num">🔗 Khóa ${unlockInfo.count} môn sau${unlockInfo.codes.length ? `: <span class="mono">${escapeHtml(unlockInfo.codes.slice(0, 6).join(", "))}${unlockInfo.codes.length > 6 ? "…" : ""}</span>` : ""}</div>`
+        : "";
     $("cpMeta").innerHTML = `
       <div class="cp-meta-row num">${escapeHtml(row1)}</div>
       ${row2Parts.length ? `<div class="cp-meta-sub num">${row2Parts.join(' <span class="muted" aria-hidden="true">·</span> ')}</div>` : ""}
+      ${unlockStripHtml}
     `;
 
     // Compact Section Picker (for BOTH D1 and non-D1 courses)
@@ -5831,6 +6055,9 @@
       });
     }
 
+    const seatLossFooterBtn = slot.group
+      ? `<button type="button" class="btn btn-secondary btn-sm cp-btn-seatloss" id="cpBtnSeatLoss" title="Nhóm ${escapeHtml(slot.group)} hết chỗ? Tìm Phương án B ít xáo trộn nhất">Hết chỗ → Tìm phương án B</button>`
+      : "";
     if (isD1) {
       const unlockFooterBtn = lockedGrp
         ? `<button type="button" class="btn btn-secondary btn-sm" id="cpBtnUnlockFooter">Mở khóa</button>`
@@ -5840,6 +6067,7 @@
           ${unlockFooterBtn}
           <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnDropD1">✕ Hủy môn Đ1</button>
         </div>
+        ${seatLossFooterBtn}
       `;
       $("cpBtnUnlockFooter")?.addEventListener("click", () => {
         delete state.lockedGroups[slot.code];
@@ -5868,6 +6096,7 @@
           ${isPinned ? "★ Bỏ ghim" : "★ Ghim"}
         </button>
         <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnExclude">✕ Xóa môn</button>
+        ${seatLossFooterBtn}
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
@@ -5897,6 +6126,9 @@
         runSolve();
       });
     }
+    $("cpBtnSeatLoss")?.addEventListener("click", () => {
+      triggerSeatLossBackup(slot.code, slot.group, slot.name);
+    });
 
     pop.hidden = false;
     if (window.innerWidth <= 768) {
@@ -6111,6 +6343,8 @@
       state.clusterQuery = "";
       state.selectedRank = 1;
       state.lockedGroups = {};
+      state.blockedSections = [];
+      state.anchorPlanCourses = [];
       state.friendTargets = [];
       state.friendMatchMode = "off";
       resetVariantState();
@@ -6854,6 +7088,8 @@
       pinned_codes: [],
       excluded_codes: [],
       locked_groups: {},
+      blocked_sections: [],
+      anchor_plan_courses: [],
       friend_targets: [],
       friend_match_mode: "off",
     });
@@ -7112,6 +7348,8 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.lockedGroups = {};
+      state.blockedSections = [];
+      state.anchorPlanCourses = [];
       state.friendTargets = [];
       state.friendMatchMode = "off";
       state.scanInlineMode = false;
@@ -8497,6 +8735,15 @@
   });
 
   $("clusterList").addEventListener("click", (e) => {
+    const cmpBtn = e.target.closest("[data-compare-rank]");
+    if (cmpBtn) {
+      e.stopPropagation();
+      const targetRank = Number(cmpBtn.dataset.compareRank);
+      if (Number.isFinite(targetRank)) {
+        openComparePlansModal(state.selectedRank, targetRank, cmpBtn);
+      }
+      return;
+    }
     const card = e.target.closest("[data-select-rank]");
     if (!card) return;
     closeVariantPopover();
@@ -8541,7 +8788,7 @@
       state.stageView = "calendar";
       state.lastPlannerView = "calendar";
     } else if (tab === "steps") {
-      if (state.stageView !== "steps" && state.stageView !== "excluded") {
+      if (state.stageView !== "steps" && state.stageView !== "excluded" && state.stageView !== "roadmap") {
         state.stageView = "steps";
       }
       state.lastPlannerView = state.stageView;
@@ -8722,7 +8969,7 @@
         }
         if (state.stageView === "gpa") state.mobileTab = "gpa";
         else if (state.stageView === "calendar") state.mobileTab = "calendar";
-        else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
+        else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
         renderApp();
       };
       if (isTopModeSwitch) {
@@ -12792,6 +13039,1203 @@
     sfx()?.playPop("out");
     showToast("Đã tắt chế độ ghép lịch bạn bè — đang xếp lại lịch gốc.");
     runSolve();
+  });
+
+  /* ==========================================================================
+     Features #1 (Backup Seat-Loss), #2 (Hot-Seat), #4 (Compare),
+     #5 (Critical Path Roadmap), #6 (2x Retina PNG Wallpaper Exporter)
+     ========================================================================== */
+
+  function extractPlanCourseGroupsList(plan) {
+    if (!plan) return [];
+    const byCode = new Map();
+    for (const items of Object.values(plan.day_schedule || {})) {
+      for (const it of items || []) {
+        const code = String(it?.code || "").trim().toUpperCase();
+        const grp = String(it?.group || "").trim().toUpperCase();
+        if (code && !byCode.has(code)) {
+          byCode.set(code, { code, group: grp, name: String(it?.name || code).trim() });
+        }
+      }
+    }
+    for (const st of plan.steps || []) {
+      if (st?.action === "HỦY MÔN Đ1") continue;
+      const code = String(st?.code || "").trim().toUpperCase();
+      const grp = String(st?.to_group || st?.from_group || "").trim().toUpperCase();
+      if (code && !byCode.has(code)) {
+        byCode.set(code, { code, group: grp, name: String(st?.name || code).trim() });
+      }
+    }
+    return Array.from(byCode.values());
+  }
+
+  function triggerSeatLossBackup(code, group, name = "") {
+    const codeUp = String(code || "").trim().toUpperCase();
+    const grpUp = String(group || "").trim().toUpperCase();
+    if (!codeUp || !grpUp) return;
+
+    const curPlan = getSelectedPlan();
+    if ((!state.anchorPlanCourses || state.anchorPlanCourses.length === 0) && curPlan) {
+      state.anchorPlanCourses = extractPlanCourseGroupsList(curPlan)
+        .slice(0, 25)
+        .map((x) => ({ code: x.code, group: x.group }));
+    }
+
+    // Protect already checked-off steps from live DKMH checklist!
+    if (curPlan) {
+      const checksMap = readStepChecks(curPlan);
+      const ordered = getOrderedPlanSteps(curPlan);
+      let protectedCount = 0;
+      for (const item of ordered) {
+        if (!item.actionKey || !checksMap[item.actionKey]) continue;
+        const st = item.st;
+        if (!st || st.action === "HỦY MÔN Đ1") continue;
+        const stCode = String(st.code || "").trim().toUpperCase();
+        const stGrp = String(st.to_group || st.from_group || "").trim();
+        if (!stCode || !stGrp) continue;
+        if (stCode === codeUp && normalizeGroupKey(stGrp) === normalizeGroupKey(grpUp)) continue;
+        state.lockedGroups[stCode] = stGrp;
+        state.excludedCodes.delete(stCode);
+        if (!isKnownD1CourseCode(stCode)) state.pinnedCodes.add(stCode);
+        protectedCount += 1;
+      }
+      if (protectedCount > 0) {
+        renderPinChips();
+      }
+    }
+
+    // Clear stale lock on the newly blocked section so solver can pick another group/substitute
+    if (
+      state.lockedGroups[codeUp] &&
+      normalizeGroupKey(state.lockedGroups[codeUp]) === normalizeGroupKey(grpUp)
+    ) {
+      delete state.lockedGroups[codeUp];
+    }
+
+    const blkKey = `${codeUp}::${normalizeGroupKey(grpUp)}`;
+    const already = (state.blockedSections || []).some(
+      (b) => `${b.code}::${normalizeGroupKey(b.group)}` === blkKey
+    );
+    if (!already) {
+      state.blockedSections.push({
+        code: codeUp,
+        group: grpUp,
+        name: String(name || codeUp).trim(),
+      });
+    }
+
+    closeCoursePopover();
+    resetVariantState();
+    renderPinChips();
+    renderBackupModeBar(curPlan);
+    sfx()?.playPop("in");
+    showToast(
+      `Đã né ${codeUp} (${grpUp}) hết chỗ — đang tìm Phương án B ít xáo trộn nhất!`
+    );
+    runSolve();
+  }
+
+  function renderBackupModeBar(plan) {
+    const bar = $("backupModeBar");
+    if (!bar) return;
+    const blocked = state.blockedSections || [];
+    bar.hidden = blocked.length === 0;
+    if (!blocked.length) return;
+
+    const chipsEl = $("backupModeChips");
+    if (chipsEl) {
+      chipsEl.innerHTML = blocked
+        .map(
+          (b, idx) =>
+            `<button type="button" class="bmb-chip mono" data-unblock-idx="${idx}" title="Bỏ chặn ${escapeHtml(b.name || b.code)} (${escapeHtml(b.group)})">${escapeHtml(b.code)} ${escapeHtml(b.group)} ×</button>`
+        )
+        .join("");
+    }
+
+    const pillEl = $("backupDiffPill");
+    if (pillEl) {
+      const ad = plan?.anchor_diff;
+      if (ad && Number(ad.anchor_total || 0) > 0) {
+        const parts = [`Giữ ${Number(ad.kept_courses || 0)}/${Number(ad.anchor_total || 0)} môn`];
+        const swaps = Array.isArray(ad.swapped_groups) ? ad.swapped_groups.length : 0;
+        const repls = Array.isArray(ad.replaced_courses) ? ad.replaced_courses.length : 0;
+        if (swaps > 0) parts.push(`đổi ${swaps} nhóm`);
+        if (repls > 0) parts.push(`+${repls} môn thay`);
+        if (swaps === 0 && repls === 0 && Number(ad.diff_count || 0) === 0) {
+          parts.push("không xáo trộn");
+        }
+        pillEl.textContent = parts.join(" · ");
+      } else {
+        pillEl.textContent = `Đang né ${blocked.length} nhóm hết chỗ`;
+      }
+    }
+  }
+
+  function getCourseTransitiveUnlockInfo(code, curPlan = null) {
+    const codeUp = String(code || "").trim().toUpperCase();
+    if (!codeUp) return { count: 0, codes: [], depth: 0 };
+    const sources = [
+      ...(state.result?.curriculum_health?.bottlenecks || []),
+      ...(state.result?.candidates || []),
+      ...(state.result?.d1_courses || []),
+      ...(curPlan?.added_courses || []),
+    ];
+    for (const src of sources) {
+      if (String(src?.code || "").trim().toUpperCase() !== codeUp) continue;
+      const transCodes = Array.isArray(src.transitive_unlocks_tq_codes)
+        ? src.transitive_unlocks_tq_codes
+        : Array.isArray(src.unlocks_tq_codes)
+          ? src.unlocks_tq_codes
+          : Array.isArray(src.unlocks_codes)
+            ? src.unlocks_codes
+            : [];
+      const count = Number(src.transitive_unlocks_tq_count ?? transCodes.length ?? 0);
+      const depth = Number(src.chain_depth ?? (count > 0 ? 1 : 0));
+      if (count > 0) {
+        return { count, codes: transCodes, depth };
+      }
+    }
+    return { count: 0, codes: [], depth: 0 };
+  }
+
+  function renderRoadmapView() {
+    const totalsEl = $("roadmapTotalsBar");
+    const gatesEl = $("roadmapTctlGates");
+    const blocksEl = $("roadmapBlocksGrid");
+    const bnEl = $("roadmapBottlenecksList");
+    const bnCountEl = $("roadmapBottleneckCount");
+    if (!blocksEl || !bnEl) return;
+
+    const ch = state.result?.curriculum_health;
+    if (!ch) {
+      if (totalsEl) totalsEl.innerHTML = "";
+      if (gatesEl) gatesEl.innerHTML = "";
+      blocksEl.innerHTML = `<div class="empty-state">Chưa có dữ liệu lộ trình CTĐT cho workspace này.</div>`;
+      bnEl.innerHTML = `<div class="empty-state">Chưa có dữ liệu chuỗi tiên quyết.</div>`;
+      if (bnCountEl) bnCountEl.textContent = "0 môn";
+      return;
+    }
+
+    if (totalsEl) {
+      const earned = Number(ch.total_earned ?? state.result?.standing?.earned_credits ?? 0);
+      const active = Number(ch.total_active ?? state.result?.standing?.active_credits ?? 0);
+      const req = Number(ch.total_required ?? 0);
+      const parts = [
+        `<span class="pill pill-emerald num">Đã tích lũy: ${earned} TC</span>`,
+        `<span class="pill pill-blue num">Đang học: ${active} TC</span>`,
+      ];
+      if (req > 0) {
+        parts.push(`<span class="pill pill-neutral num">Yêu cầu CTĐT: ${req} TC</span>`);
+      }
+      totalsEl.innerHTML = parts.join("");
+    }
+
+    if (gatesEl) {
+      const gates = Array.isArray(ch.tctl_gates) ? ch.tctl_gates : [];
+      gatesEl.innerHTML = gates
+        .map((g) => {
+          const ok = Boolean(g.unlocked ?? g.passed ?? g.met);
+          const lbl = String(g.label || g.name || g.gate || "").trim();
+          const detail = String(g.detail || (g.required ? `${g.current ?? 0}/${g.required} TC` : "")).trim();
+          return `<span class="roadmap-gate-pill ${ok ? "is-unlocked" : ""} num">${ok ? "✓" : "🔒"} ${escapeHtml(lbl)}${detail ? ` · ${escapeHtml(detail)}` : ""}</span>`;
+        })
+        .join("");
+    }
+
+    const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
+    if (!blocks.length) {
+      blocksEl.innerHTML = `<div class="empty-state">Không có thông tin khối kiến thức.</div>`;
+    } else {
+      blocksEl.innerHTML = blocks
+        .map((blk) => {
+          const earned = Number(blk.earned || 0);
+          const activePlanned = Number(blk.active || 0) + Number(blk.planned || 0);
+          const req = Math.max(1, Number(blk.required || 0));
+          const earnedPct = Math.max(0, Math.min(100, (earned / req) * 100));
+          const activePct = Math.max(0, Math.min(100 - earnedPct, (activePlanned / req) * 100));
+          const totalDone = earned + activePlanned;
+          const pctLabel =
+            blk.required > 0
+              ? `${Math.min(100, Math.round((totalDone / Number(blk.required)) * 100))}%`
+              : `${earned} TC`;
+          return `
+            <article class="rm-block-card">
+              <div class="rm-block-top">
+                <span class="rm-block-name">${escapeHtml(blk.label || blk.category || "Khối kiến thức")}</span>
+                <span class="rm-block-tc num">${earned}${activePlanned > 0 ? `+${activePlanned}` : ""}/${Number(blk.required || 0)} TC</span>
+              </div>
+              <div class="rm-progress-track" aria-hidden="true">
+                <div class="rm-progress-earned" style="width:${earnedPct.toFixed(1)}%"></div>
+                <div class="rm-progress-active" style="width:${activePct.toFixed(1)}%"></div>
+              </div>
+              <div class="rm-block-sub num">
+                <span>Đã đạt ${earned} TC${activePlanned > 0 ? ` · Đang/dự kiến +${activePlanned} TC` : ""}</span>
+                <strong>${escapeHtml(pctLabel)}</strong>
+              </div>
+            </article>`;
+        })
+        .join("");
+    }
+
+    const bottlenecks = Array.isArray(ch.bottlenecks) ? ch.bottlenecks : [];
+    if (bnCountEl) bnCountEl.textContent = `${bottlenecks.length} môn`;
+    if (!bottlenecks.length) {
+      bnEl.innerHTML = `<div class="empty-state">Không phát hiện môn nút cổ chai tiên quyết chưa hoàn thành.</div>`;
+    } else {
+      bnEl.innerHTML = bottlenecks
+        .map((bn) => {
+          const code = String(bn.code || "").trim().toUpperCase();
+          const transCodes = Array.isArray(bn.transitive_unlocks_tq_codes)
+            ? bn.transitive_unlocks_tq_codes
+            : Array.isArray(bn.unlocks_codes)
+              ? bn.unlocks_codes
+              : [];
+          const transCount = Number(bn.transitive_unlocks_tq_count ?? bn.unlocks_tq_count ?? transCodes.length ?? 0);
+          const depth = Number(bn.chain_depth || 0);
+          const status = String(bn.status || "locked").toLowerCase();
+          const statusPill =
+            status === "d1"
+              ? `<span class="pill pill-blue">Đ1</span>`
+              : status === "eligible"
+                ? `<span class="pill pill-emerald">Học được</span>`
+                : `<span class="pill pill-neutral">Chưa đủ ĐK</span>`;
+          const depthPill =
+            depth >= 2 ? `<span class="pill pill-amber num">${depth} tầng</span>` : "";
+          const chipsHtml = transCodes
+            .slice(0, 10)
+            .map((c) => `<span class="rm-bn-code-chip mono">${escapeHtml(c)}</span>`)
+            .join("");
+          const moreChip =
+            transCodes.length > 10
+              ? `<span class="rm-bn-code-chip num">+${transCodes.length - 10}</span>`
+              : "";
+          const isPinned = state.pinnedCodes.has(code);
+          const pinBtn =
+            status === "eligible"
+              ? `<button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-xs" data-roadmap-pin="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "★ Ghim môn"}</button>`
+              : "";
+          return `
+            <div class="rm-bn-row">
+              <div class="rm-bn-main">
+                <div class="rm-bn-title-line">
+                  <span class="rm-bn-name">${escapeHtml(bn.name || code)}</span>
+                  <span class="mono muted" style="font-size:12px">(${escapeHtml(code)}${bn.credits ? ` · ${bn.credits} TC` : ""})</span>
+                  <span class="pill pill-blue num">🔗 Khóa ${transCount} môn sau</span>
+                  ${depthPill}
+                </div>
+                ${chipsHtml ? `<div class="rm-bn-chips">${chipsHtml}${moreChip}</div>` : ""}
+              </div>
+              <div class="rm-bn-actions">
+                ${statusPill}
+                ${pinBtn}
+              </div>
+            </div>`;
+        })
+        .join("");
+    }
+  }
+
+  /* ---- Feature #4: Side-by-Side Plan Diff Modal ---- */
+  function getPlanByRankOrVariant(rank) {
+    const clusters = state.result?.clusters || [];
+    const base = clusters.find((c) => Number(c.rank) === Number(rank)) || null;
+    if (!base) return null;
+    return state.activeVariantByRank[base.rank] || base;
+  }
+
+  function countPlanStudyDays(plan) {
+    if (!plan) return 0;
+    return Object.keys(plan.day_schedule || {}).filter(
+      (k) => Array.isArray(plan.day_schedule[k]) && plan.day_schedule[k].length > 0
+    ).length;
+  }
+
+  function renderComparePlansContent() {
+    const selA = $("cmpSelectA");
+    const selB = $("cmpSelectB");
+    const bodyEl = $("cmpMetricsBody");
+    const diffEl = $("cmpCourseDiff");
+    const gridEl = $("cmpDiffGrid");
+    if (!selA || !selB || !bodyEl || !diffEl || !gridEl) return;
+
+    const rankA = Number(selA.value);
+    const rankB = Number(selB.value);
+    state.compareModal.rankA = rankA;
+    state.compareModal.rankB = rankB;
+
+    const planA = getPlanByRankOrVariant(rankA);
+    const planB = getPlanByRankOrVariant(rankB);
+    if (!planA || !planB) return;
+
+    if ($("cmpHeadA")) $("cmpHeadA").textContent = `Phương án #${rankA}`;
+    if ($("cmpHeadB")) $("cmpHeadB").textContent = `Phương án #${rankB}`;
+    if ($("btnComparePickA")) $("btnComparePickA").textContent = `Chọn #${rankA}`;
+    if ($("btnComparePickB")) $("btnComparePickB").textContent = `Chọn #${rankB}`;
+
+    const metrics = [
+      {
+        label: "Điểm Rubric",
+        a: Number(planA.rubric_score ?? 0),
+        b: Number(planB.rubric_score ?? 0),
+        fmt: (v) => `${Number.isInteger(v) ? v : v.toFixed(1)}đ`,
+        higherBetter: true,
+      },
+      {
+        label: "Tín chỉ",
+        a: Number(planA.total_credits ?? 0),
+        b: Number(planB.total_credits ?? 0),
+        fmt: (v) => `${v} TC`,
+        higherBetter: null,
+      },
+      {
+        label: "Số ngày học",
+        a: countPlanStudyDays(planA),
+        b: countPlanStudyDays(planB),
+        fmt: (v) => `${v} ngày`,
+        higherBetter: false,
+      },
+      {
+        label: "Tải trung bình",
+        a: Number(planA.term_avg_workload ?? planA.avg_workload ?? 0),
+        b: Number(planB.term_avg_workload ?? planB.avg_workload ?? 0),
+        fmt: (v) => `${v.toFixed(1).replace(/\.0$/, "")}/5`,
+        higherBetter: false,
+      },
+      {
+        label: "Đổi cơ sở",
+        a: Number(planA.campus_switches ?? 0),
+        b: Number(planB.campus_switches ?? 0),
+        fmt: (v) => `${v} lần`,
+        higherBetter: false,
+      },
+      {
+        label: "Tiết trống chờ",
+        a: Number(planA.idle_periods ?? 0),
+        b: Number(planB.idle_periods ?? 0),
+        fmt: (v) => `${v} tiết`,
+        higherBetter: false,
+      },
+      {
+        label: "Đổi lớp Đ1",
+        a: Number(planA.d1_edits_count ?? 0),
+        b: Number(planB.d1_edits_count ?? 0),
+        fmt: (v) => (v === 0 ? "Giữ Đ1" : `Đổi ${v} Đ1`),
+        higherBetter: false,
+      },
+    ];
+
+    bodyEl.innerHTML = metrics
+      .map((m) => {
+        const aBetter =
+          m.higherBetter === true ? m.a > m.b : m.higherBetter === false ? m.a < m.b : false;
+        const bBetter =
+          m.higherBetter === true ? m.b > m.a : m.higherBetter === false ? m.b < m.a : false;
+        return `
+          <tr>
+            <td>${escapeHtml(m.label)}</td>
+            <td class="num ${aBetter ? "is-better" : ""}">${escapeHtml(m.fmt(m.a))}</td>
+            <td class="num ${bBetter ? "is-better" : ""}">${escapeHtml(m.fmt(m.b))}</td>
+          </tr>`;
+      })
+      .join("");
+
+    const mapA = new Map(extractPlanCourseGroupsList(planA).map((x) => [x.code, x]));
+    const mapB = new Map(extractPlanCourseGroupsList(planB).map((x) => [x.code, x]));
+    const onlyA = [];
+    const onlyB = [];
+    const swapped = [];
+    let identicalCount = 0;
+
+    for (const [code, itemA] of mapA.entries()) {
+      const itemB = mapB.get(code);
+      if (!itemB) {
+        onlyA.push(itemA);
+      } else if (normalizeGroupKey(itemA.group) !== normalizeGroupKey(itemB.group)) {
+        swapped.push({ code, name: itemA.name, from: itemA.group, to: itemB.group });
+      } else {
+        identicalCount += 1;
+      }
+    }
+    for (const [code, itemB] of mapB.entries()) {
+      if (!mapA.has(code)) onlyB.push(itemB);
+    }
+
+    diffEl.innerHTML = `
+      <div class="cmp-diff-col">
+        <div class="cmp-diff-col-head">Chỉ ở #${rankA} (${onlyA.length})</div>
+        <div class="cmp-chip-list">
+          ${onlyA.length ? onlyA.map((c) => `<span class="cmp-chip is-a" title="${escapeHtml(c.name)}"><span class="mono">${escapeHtml(c.code)}</span> ${escapeHtml(c.group)}</span>`).join("") : `<span class="muted" style="font-size:11.5px">Không có</span>`}
+        </div>
+      </div>
+      <div class="cmp-diff-col">
+        <div class="cmp-diff-col-head">Chung môn · khác nhóm (${swapped.length}) · Giống hệt: ${identicalCount}</div>
+        <div class="cmp-chip-list">
+          ${swapped.length ? swapped.map((s) => `<span class="cmp-chip is-swap" title="${escapeHtml(s.name)}"><span class="mono">${escapeHtml(s.code)}</span> ${escapeHtml(s.from)} → ${escapeHtml(s.to)}</span>`).join("") : `<span class="muted" style="font-size:11.5px">Không đổi nhóm</span>`}
+        </div>
+      </div>
+      <div class="cmp-diff-col">
+        <div class="cmp-diff-col-head">Chỉ ở #${rankB} (${onlyB.length})</div>
+        <div class="cmp-chip-list">
+          ${onlyB.length ? onlyB.map((c) => `<span class="cmp-chip is-b" title="${escapeHtml(c.name)}"><span class="mono">${escapeHtml(c.code)}</span> ${escapeHtml(c.group)}</span>`).join("") : `<span class="muted" style="font-size:11.5px">Không có</span>`}
+        </div>
+      </div>
+    `;
+
+    // Compact visual weekly diff grid (T2-T7 x min..max periods)
+    const days = [2, 3, 4, 5, 6, 7];
+    let minP = 16;
+    let maxP = 2;
+    const slotKey = (d, it) =>
+      `${d}:${Number(it.start)}:${Number(it.end)}:${String(it.code || "").toUpperCase()}:${normalizeGroupKey(it.group || "")}`;
+    const aKeys = new Set();
+    const bKeys = new Set();
+    const entries = [];
+
+    for (const [dStr, items] of Object.entries(planA.day_schedule || {})) {
+      const d = Number(dStr);
+      if (d < 2 || d > 7) continue;
+      for (const it of items || []) {
+        const s = Number(it.start);
+        const e = Number(it.end);
+        minP = Math.min(minP, s);
+        maxP = Math.max(maxP, e);
+        aKeys.add(slotKey(d, it));
+      }
+    }
+    for (const [dStr, items] of Object.entries(planB.day_schedule || {})) {
+      const d = Number(dStr);
+      if (d < 2 || d > 7) continue;
+      for (const it of items || []) {
+        const s = Number(it.start);
+        const e = Number(it.end);
+        minP = Math.min(minP, s);
+        maxP = Math.max(maxP, e);
+        bKeys.add(slotKey(d, it));
+      }
+    }
+
+    const seenShared = new Set();
+    for (const [dStr, items] of Object.entries(planA.day_schedule || {})) {
+      const d = Number(dStr);
+      if (d < 2 || d > 7) continue;
+      for (const it of items || []) {
+        const k = slotKey(d, it);
+        const isShared = bKeys.has(k);
+        if (isShared) seenShared.add(k);
+        entries.push({
+          day: d,
+          start: Number(it.start),
+          end: Number(it.end),
+          code: String(it.code || ""),
+          sub: isShared ? `${it.group || ""}` : `A · ${it.group || ""}`,
+          cls: isShared ? "is-shared" : "is-a",
+          tip: `${isShared ? "Chung" : `Chỉ #${rankA}`}: ${it.name} (${it.code} ${it.group})`,
+        });
+      }
+    }
+    for (const [dStr, items] of Object.entries(planB.day_schedule || {})) {
+      const d = Number(dStr);
+      if (d < 2 || d > 7) continue;
+      for (const it of items || []) {
+        const k = slotKey(d, it);
+        if (seenShared.has(k)) continue;
+        entries.push({
+          day: d,
+          start: Number(it.start),
+          end: Number(it.end),
+          code: String(it.code || ""),
+          sub: `B · ${it.group || ""}`,
+          cls: "is-b",
+          tip: `Chỉ #${rankB}: ${it.name} (${it.code} ${it.group})`,
+        });
+      }
+    }
+
+    if (minP > maxP) {
+      minP = 2;
+      maxP = 10;
+    }
+    minP = Math.max(2, Math.min(16, minP));
+    maxP = Math.max(minP, Math.min(16, maxP));
+    const totalRows = maxP - minP + 1;
+
+    gridEl.style.gridTemplateColumns = `34px repeat(${days.length}, minmax(0, 1fr))`;
+    gridEl.style.gridTemplateRows = `auto repeat(${totalRows}, 22px)`;
+
+    const parts = [`<div class="spg-head" style="grid-column:1;grid-row:1">Tiết</div>`];
+    days.forEach((d, idx) => {
+      parts.push(`<div class="spg-head" style="grid-column:${idx + 2};grid-row:1">T${d}</div>`);
+    });
+    for (let p = minP; p <= maxP; p++) {
+      const r = p - minP + 2;
+      parts.push(`<div class="spg-period mono" style="grid-column:1;grid-row:${r}">${p}</div>`);
+      days.forEach((_, idx) => {
+        parts.push(`<div class="spg-cell-bg" style="grid-column:${idx + 2};grid-row:${r}"></div>`);
+      });
+    }
+    for (const ent of entries) {
+      const col = days.indexOf(ent.day) + 2;
+      if (col < 2) continue;
+      const rStart = ent.start - minP + 2;
+      const rSpan = Math.max(1, ent.end - ent.start + 1);
+      parts.push(
+        `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(ent.tip)}">
+          <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
+          <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
+        </div>`
+      );
+    }
+    gridEl.innerHTML = parts.join("");
+  }
+
+  function openComparePlansModal(rankA = null, rankB = null, triggerEl = null) {
+    const clusters = state.result?.clusters || [];
+    if (clusters.length < 2) {
+      showToast("Cần ít nhất 2 phương án để so sánh.", "warn");
+      return;
+    }
+    const selA = $("cmpSelectA");
+    const selB = $("cmpSelectB");
+    if (!selA || !selB) return;
+
+    const optionsHtml = clusters
+      .map(
+        (c) =>
+          `<option value="${c.rank}">Phương án #${c.rank} · ${c.total_credits} TC${c.rubric_score != null ? ` (${Math.round(Number(c.rubric_score))}đ)` : ""}</option>`
+      )
+      .join("");
+    selA.innerHTML = optionsHtml;
+    selB.innerHTML = optionsHtml;
+
+    const resolvedA =
+      rankA && clusters.some((c) => c.rank === Number(rankA))
+        ? Number(rankA)
+        : state.selectedRank || clusters[0].rank;
+    let resolvedB =
+      rankB && clusters.some((c) => c.rank === Number(rankB)) && Number(rankB) !== resolvedA
+        ? Number(rankB)
+        : clusters.find((c) => c.rank !== resolvedA)?.rank ?? clusters[0].rank;
+
+    selA.value = String(resolvedA);
+    selB.value = String(resolvedB);
+    renderComparePlansContent();
+    openModal($("comparePlansModal"), triggerEl, selB);
+  }
+
+  /* ---- Feature #6: Client-Side 2x Retina PNG Wallpaper Exporter ---- */
+  function canvasRoundRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function canvasTruncateText(ctx, text, maxWidth) {
+    const s = String(text || "");
+    if (ctx.measureText(s).width <= maxWidth) return s;
+    let lo = 0;
+    let hi = s.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(`${s.slice(0, mid)}…`).width <= maxWidth) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${s.slice(0, lo)}…` : "…";
+  }
+
+  function renderTimetableToCanvas(canvas, plan, opts = {}) {
+    if (!canvas || !plan) return;
+    const ratio = opts.ratio || "16:9";
+    const theme = opts.theme === "light" ? "light" : "dark";
+    const includeCustom = Boolean(opts.includeCustom);
+    const includeBusy = Boolean(opts.includeBusy);
+    const hideIdentity = opts.hideIdentity !== false;
+
+    const dims =
+      ratio === "9:16"
+        ? { w: 1080, h: 1920 }
+        : ratio === "4:3"
+          ? { w: 1600, h: 1200 }
+          : { w: 1920, h: 1080 };
+
+    canvas.width = dims.w;
+    canvas.height = dims.h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const isDark = theme === "dark";
+    const pal = isDark
+      ? {
+          bgTop: "#09101f",
+          bgBot: "#121f3a",
+          panel: "rgba(20, 31, 56, 0.88)",
+          panelBorder: "rgba(148, 179, 226, 0.22)",
+          gridLine: "rgba(148, 179, 226, 0.12)",
+          headBg: "rgba(30, 48, 86, 0.78)",
+          ink: "#f1f5f9",
+          inkSub: "#94a3b8",
+          accent: "#38bdf8",
+          roleBg: {
+            d1_keep: "rgba(14, 116, 214, 0.28)",
+            d1_swap: "rgba(217, 119, 6, 0.28)",
+            retake: "rgba(225, 29, 72, 0.26)",
+            focus: "rgba(16, 185, 129, 0.26)",
+            light: "rgba(16, 185, 129, 0.22)",
+            custom: "rgba(139, 92, 246, 0.28)",
+            busy: "rgba(100, 116, 139, 0.28)",
+          },
+          roleStroke: {
+            d1_keep: "#38bdf8",
+            d1_swap: "#fbbf24",
+            retake: "#fb7185",
+            focus: "#34d399",
+            light: "#34d399",
+            custom: "#a78bfa",
+            busy: "#94a3b8",
+          },
+        }
+      : {
+          bgTop: "#edf4fc",
+          bgBot: "#f9fbff",
+          panel: "rgba(255, 255, 255, 0.94)",
+          panelBorder: "rgba(15, 23, 42, 0.12)",
+          gridLine: "rgba(15, 23, 42, 0.08)",
+          headBg: "rgba(235, 243, 253, 0.95)",
+          ink: "#0f172a",
+          inkSub: "#475569",
+          accent: "#0b4ea2",
+          roleBg: {
+            d1_keep: "rgba(11, 78, 162, 0.12)",
+            d1_swap: "rgba(217, 119, 6, 0.14)",
+            retake: "rgba(225, 29, 72, 0.12)",
+            focus: "rgba(12, 124, 89, 0.13)",
+            light: "rgba(12, 124, 89, 0.10)",
+            custom: "rgba(124, 58, 237, 0.13)",
+            busy: "rgba(100, 116, 139, 0.14)",
+          },
+          roleStroke: {
+            d1_keep: "#0b4ea2",
+            d1_swap: "#d97706",
+            retake: "#e11d48",
+            focus: "#0c7c59",
+            light: "#0c7c59",
+            custom: "#7c3aed",
+            busy: "#64748b",
+          },
+        };
+
+    const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
+    // Background gradient
+    const grad = ctx.createLinearGradient(0, 0, dims.w, dims.h);
+    grad.addColorStop(0, pal.bgTop);
+    grad.addColorStop(1, pal.bgBot);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, dims.w, dims.h);
+
+    // Subtle ambient accent glow
+    const glow = ctx.createRadialGradient(dims.w * 0.82, dims.h * 0.12, 20, dims.w * 0.82, dims.h * 0.12, dims.w * 0.55);
+    glow.addColorStop(0, isDark ? "rgba(56, 189, 248, 0.14)" : "rgba(11, 78, 162, 0.08)");
+    glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, dims.w, dims.h);
+
+    // Collect slots (respecting privacy toggles!)
+    const slots = [];
+    let hasDay7 = false;
+    let minP = 12;
+    let maxP = 10;
+
+    for (const [dStr, items] of Object.entries(plan.day_schedule || {})) {
+      const d = Number(dStr);
+      if (d < 2 || d > 7) continue;
+      if (d === 7 && items?.length) hasDay7 = true;
+      for (const it of items || []) {
+        const s = Math.max(1, Math.min(14, Number(it.start)));
+        const e = Math.max(s, Math.min(14, Number(it.end)));
+        minP = Math.min(minP, s);
+        maxP = Math.max(maxP, e);
+        slots.push({
+          day: d,
+          start: s,
+          end: e,
+          code: String(it.code || ""),
+          group: String(it.group || ""),
+          name: String(it.name || it.code || ""),
+          room: String(it.room || it.campus || ""),
+          role: String(it.role || "focus"),
+        });
+      }
+    }
+
+    if (includeCustom || includeBusy) {
+      for (const b of state.customBlocks || []) {
+        if (!b) continue;
+        const isBusy = b.kind === "busy";
+        if (isBusy && !includeBusy) continue;
+        if (!isBusy && !includeCustom) continue;
+        const d = Number(b.day);
+        if (d < 2 || d > 7) continue;
+        if (d === 7) hasDay7 = true;
+        const s = Math.max(1, Math.min(14, Number(b.start_period)));
+        const e = Math.max(s, Math.min(14, Number(b.end_period)));
+        minP = Math.min(minP, s);
+        maxP = Math.max(maxP, e);
+        slots.push({
+          day: d,
+          start: s,
+          end: e,
+          code: b.code || (isBusy ? "BẬN" : "TỰ TẠO"),
+          group: "",
+          name: String(b.title || "Khối riêng"),
+          room: String(b.room || ""),
+          role: isBusy ? "busy" : "custom",
+        });
+      }
+    }
+
+    minP = Math.min(minP, 2);
+    maxP = Math.max(maxP, 11);
+    const days = hasDay7 ? [2, 3, 4, 5, 6, 7] : [2, 3, 4, 5, 6];
+    const isPhone = ratio === "9:16";
+
+    const padX = isPhone ? 42 : 56;
+    const topSafe = isPhone ? 250 : 44; // Phone lockscreen clock safe-zone!
+    const headerH = isPhone ? 104 : 84;
+    const footerH = isPhone ? 84 : 52;
+
+    // Header
+    const dotCode = String(
+      state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || "HK"
+    ).trim();
+    const titleStr = `BK Plan · Phương án #${Number(plan.rank || 1)}`;
+    const subParts = [`${Number(plan.total_credits || 0)} TC`, dotCode];
+    if (!hideIdentity && state.studentName) {
+      subParts.unshift(state.studentName);
+    }
+
+    // Mini BK Plan Blueprint logo badge
+    const logoSize = isPhone ? 46 : 42;
+    canvasRoundRect(ctx, padX, topSafe + 8, logoSize, logoSize, 11);
+    ctx.fillStyle = "#0b4ea2";
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    canvasRoundRect(ctx, padX + 8, topSafe + 16, 11, 11, 2.5);
+    ctx.fill();
+    canvasRoundRect(ctx, padX + 8, topSafe + 30, 11, 13, 2.5);
+    ctx.fill();
+    canvasRoundRect(ctx, padX + 22, topSafe + 33, 13, 10, 2.5);
+    ctx.fill();
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(padX + 23, topSafe + 27);
+    ctx.lineTo(padX + 33, topSafe + 17);
+    ctx.moveTo(padX + 25, topSafe + 17);
+    ctx.lineTo(padX + 33, topSafe + 17);
+    ctx.lineTo(padX + 33, topSafe + 25);
+    ctx.stroke();
+
+    ctx.fillStyle = pal.ink;
+    ctx.font = `700 ${isPhone ? 34 : 30}px ${FONT}`;
+    ctx.textBaseline = "top";
+    ctx.fillText(titleStr, padX + logoSize + 16, topSafe + 4);
+
+    ctx.fillStyle = pal.inkSub;
+    ctx.font = `500 ${isPhone ? 22 : 18}px ${FONT}`;
+    ctx.fillText(subParts.filter(Boolean).join(" · "), padX + logoSize + 16, topSafe + (isPhone ? 46 : 41));
+
+    // Role legend (top-right on desktop/4:3)
+    if (!isPhone) {
+      const legItems = [
+        { label: "Đ1", color: pal.roleStroke.d1_keep },
+        { label: "Đổi Đ1", color: pal.roleStroke.d1_swap },
+        { label: "Mới", color: pal.roleStroke.focus },
+        { label: "Cải thiện", color: pal.roleStroke.retake },
+      ];
+      ctx.font = `600 15px ${FONT}`;
+      let rx = dims.w - padX;
+      for (let i = legItems.length - 1; i >= 0; i--) {
+        const it = legItems[i];
+        const tw = ctx.measureText(it.label).width;
+        rx -= tw;
+        ctx.fillStyle = pal.inkSub;
+        ctx.fillText(it.label, rx, topSafe + 22);
+        rx -= 16;
+        ctx.beginPath();
+        ctx.arc(rx + 4, topSafe + 30, 5, 0, Math.PI * 2);
+        ctx.fillStyle = it.color;
+        ctx.fill();
+        rx -= 18;
+      }
+    }
+
+    // Grid container panel
+    const gridX = padX;
+    const gridY = topSafe + headerH;
+    const gridW = dims.w - padX * 2;
+    const gridH = dims.h - gridY - footerH;
+
+    canvasRoundRect(ctx, gridX, gridY, gridW, gridH, 20);
+    ctx.fillStyle = pal.panel;
+    ctx.fill();
+    ctx.strokeStyle = pal.panelBorder;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const pColW = isPhone ? 86 : 112;
+    const dayHeadH = isPhone ? 58 : 50;
+    const colW = (gridW - pColW) / days.length;
+    const periodCount = maxP - minP + 1;
+    const rowH = (gridH - dayHeadH) / periodCount;
+
+    // Header band
+    ctx.save();
+    canvasRoundRect(ctx, gridX, gridY, gridW, gridH, 20);
+    ctx.clip();
+    ctx.fillStyle = pal.headBg;
+    ctx.fillRect(gridX, gridY, gridW, dayHeadH);
+
+    // Day headers
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 ${isPhone ? 22 : 19}px ${FONT}`;
+    ctx.fillStyle = pal.inkSub;
+    ctx.fillText("Tiết", gridX + pColW / 2, gridY + dayHeadH / 2);
+    days.forEach((d, idx) => {
+      const cx = gridX + pColW + idx * colW + colW / 2;
+      ctx.fillStyle = pal.ink;
+      ctx.fillText(isPhone ? `T${d}` : `Thứ ${d}`, cx, gridY + dayHeadH / 2);
+    });
+
+    // Grid lines + period labels
+    ctx.strokeStyle = pal.gridLine;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= periodCount; i++) {
+      const y = gridY + dayHeadH + i * rowH;
+      ctx.beginPath();
+      ctx.moveTo(gridX, y);
+      ctx.lineTo(gridX + gridW, y);
+      ctx.stroke();
+
+      if (i < periodCount) {
+        const p = minP + i;
+        const cy = y + rowH / 2;
+        ctx.textAlign = "center";
+        ctx.fillStyle = pal.ink;
+        ctx.font = `700 ${isPhone ? 18 : 15}px ${MONO}`;
+        ctx.fillText(`T${p}`, gridX + pColW / 2, cy - (isPhone ? 10 : 8));
+        const clk = PERIOD_TIMES[p]?.[0] || "";
+        if (clk) {
+          ctx.fillStyle = pal.inkSub;
+          ctx.font = `500 ${isPhone ? 14 : 12.5}px ${MONO}`;
+          ctx.fillText(clk, gridX + pColW / 2, cy + (isPhone ? 11 : 9));
+        }
+      }
+    }
+    for (let idx = 0; idx <= days.length; idx++) {
+      const x = gridX + pColW + idx * colW;
+      ctx.beginPath();
+      ctx.moveTo(x, gridY);
+      ctx.lineTo(x, gridY + gridH);
+      ctx.stroke();
+    }
+
+    // Render course cards
+    for (const sl of slots) {
+      const dIdx = days.indexOf(sl.day);
+      if (dIdx < 0) continue;
+      const x = gridX + pColW + dIdx * colW + 5;
+      const y = gridY + dayHeadH + (sl.start - minP) * rowH + 4;
+      const w = colW - 10;
+      const h = (sl.end - sl.start + 1) * rowH - 8;
+      if (h < 18 || w < 24) continue;
+
+      const bg = pal.roleBg[sl.role] || pal.roleBg.focus;
+      const stroke = pal.roleStroke[sl.role] || pal.roleStroke.focus;
+
+      canvasRoundRect(ctx, x, y, w, h, 11);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Left accent pill bar inside card
+      canvasRoundRect(ctx, x + 5, y + 7, 4, Math.max(10, h - 14), 2);
+      ctx.fillStyle = stroke;
+      ctx.fill();
+
+      const tx = x + 15;
+      const maxTW = Math.max(20, w - 22);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+
+      // Code + Group
+      const codeStr = sl.group ? `${sl.code} · ${sl.group}` : sl.code;
+      ctx.fillStyle = stroke;
+      ctx.font = `700 ${isPhone ? 15 : 14}px ${MONO}`;
+      ctx.fillText(canvasTruncateText(ctx, codeStr, maxTW), tx, y + 8);
+
+      // Course name
+      if (h >= 54) {
+        ctx.fillStyle = pal.ink;
+        ctx.font = `700 ${isPhone ? 17 : 16}px ${FONT}`;
+        ctx.fillText(canvasTruncateText(ctx, sl.name, maxTW), tx, y + (isPhone ? 29 : 27));
+      }
+
+      // Room & period meta at bottom
+      if (h >= 82) {
+        const metaStr = [sl.room, `T${sl.start}–${sl.end}`].filter(Boolean).join(" · ");
+        ctx.fillStyle = pal.inkSub;
+        ctx.font = `600 ${isPhone ? 14 : 13}px ${MONO}`;
+        ctx.fillText(canvasTruncateText(ctx, metaStr, maxTW), tx, y + h - (isPhone ? 24 : 22));
+      }
+    }
+    ctx.restore();
+
+    // Footer watermark
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = pal.inkSub;
+    ctx.font = `500 ${isPhone ? 17 : 14}px ${FONT}`;
+    ctx.fillText("BK Plan · Thời khóa biểu Bách Khoa", padX, dims.h - footerH / 2);
+    ctx.textAlign = "right";
+    ctx.font = `600 ${isPhone ? 17 : 14}px ${MONO}`;
+    ctx.fillText(`${dims.w}×${dims.h}`, dims.w - padX, dims.h - footerH / 2);
+  }
+
+  function refreshExportPngPreview() {
+    const plan = getSelectedPlan();
+    const canvas = $("exportPngPreviewCanvas");
+    if (!plan || !canvas) return;
+    const ratio = state.pngModal.ratio || "16:9";
+    const theme = state.pngModal.theme || "dark";
+    const includeCustom = Boolean($("pngIncludeCustom")?.checked);
+    const includeBusy = Boolean($("pngIncludeBusy")?.checked);
+    const hideIdentity = $("pngHideIdentity") ? Boolean($("pngHideIdentity").checked) : true;
+
+    document.querySelectorAll("#pngRatioSwitch [data-png-ratio]").forEach((btn) => {
+      const on = btn.dataset.pngRatio === ratio;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    document.querySelectorAll("#pngThemeSwitch [data-png-theme]").forEach((btn) => {
+      const on = btn.dataset.pngTheme === theme;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+
+    renderTimetableToCanvas(canvas, plan, {
+      ratio,
+      theme,
+      includeCustom,
+      includeBusy,
+      hideIdentity,
+    });
+
+    if ($("pngPreviewMeta")) {
+      $("pngPreviewMeta").textContent = `${canvas.width} × ${canvas.height} px · PNG 2× Retina`;
+    }
+  }
+
+  function openExportPngModal(triggerEl = null) {
+    const plan = getSelectedPlan();
+    if (!plan) {
+      showToast("Chưa có phương án lịch để xuất ảnh.", "warn");
+      return;
+    }
+    // Enforce strict privacy defaults every time modal opens!
+    if ($("pngHideIdentity")) $("pngHideIdentity").checked = true;
+    if ($("pngIncludeCustom")) $("pngIncludeCustom").checked = false;
+    if ($("pngIncludeBusy")) $("pngIncludeBusy").checked = false;
+    state.pngModal.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    refreshExportPngPreview();
+    openModal($("exportPngModal"), triggerEl, $("btnDownloadTimetablePng"));
+  }
+
+  // Event bindings for #1, #2, #4, #5, #6
+  $("backupModeChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-unblock-idx]");
+    if (!chip) return;
+    const idx = Number(chip.dataset.unblockIdx);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.blockedSections.length) return;
+    const removed = state.blockedSections.splice(idx, 1)[0];
+    if (state.blockedSections.length === 0) {
+      state.anchorPlanCourses = [];
+    }
+    resetVariantState();
+    renderBackupModeBar(getSelectedPlan());
+    sfx()?.playPop("out");
+    showToast(`Đã bỏ chặn ${removed?.code || ""} (${removed?.group || ""}) — đang xếp lại lịch.`);
+    runSolve();
+  });
+
+  $("btnClearBackupMode")?.addEventListener("click", () => {
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    resetVariantState();
+    renderBackupModeBar(null);
+    sfx()?.playPop("out");
+    showToast("Đã khôi phục chế độ xếp lịch bình thường.");
+    runSolve();
+  });
+
+  $("stepsSortSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-steps-sort]");
+    if (!btn) return;
+    const next = btn.dataset.stepsSort === "default" ? "default" : "hot";
+    if (state.stepsSortMode === next) return;
+    state.stepsSortMode = next;
+    sfx()?.playTap();
+    const plan = getSelectedPlan();
+    if (plan) renderD2StepsChecklist(plan);
+  });
+
+  $("btnComparePlans")?.addEventListener("click", (e) => {
+    openComparePlansModal(state.selectedRank, null, e.currentTarget);
+  });
+  $("btnCloseCompareModal")?.addEventListener("click", () => closeModal($("comparePlansModal"), true));
+  $("comparePlansModal")?.addEventListener("click", (e) => {
+    if (e.target === $("comparePlansModal")) closeModal($("comparePlansModal"), true);
+  });
+  $("cmpSelectA")?.addEventListener("change", () => renderComparePlansContent());
+  $("cmpSelectB")?.addEventListener("change", () => renderComparePlansContent());
+  $("btnComparePickA")?.addEventListener("click", () => {
+    const r = Number($("cmpSelectA")?.value);
+    if (Number.isFinite(r)) {
+      state.selectedRank = r;
+      closeModal($("comparePlansModal"), false);
+      renderPlansRail();
+      renderSelectedPlanStage();
+      syncUrlHash();
+      sfx()?.playSuccess();
+      showToast(`Đã chọn Phương án #${r}`);
+    }
+  });
+  $("btnComparePickB")?.addEventListener("click", () => {
+    const r = Number($("cmpSelectB")?.value);
+    if (Number.isFinite(r)) {
+      state.selectedRank = r;
+      closeModal($("comparePlansModal"), false);
+      renderPlansRail();
+      renderSelectedPlanStage();
+      syncUrlHash();
+      sfx()?.playSuccess();
+      showToast(`Đã chọn Phương án #${r}`);
+    }
+  });
+
+  $("btnOpenRoadmapMobile")?.addEventListener("click", () => {
+    state.stageView = "roadmap";
+    state.lastPlannerView = "roadmap";
+    state.mobileTab = "steps";
+    renderApp();
+    syncUrlHash();
+  });
+
+  $("roadmapBottlenecksList")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-roadmap-pin]");
+    if (!btn) return;
+    const code = String(btn.dataset.roadmapPin || "").trim().toUpperCase();
+    if (!code) return;
+    if (state.pinnedCodes.has(code)) {
+      state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
+      showToast(`Đã bỏ ghim ${code}`);
+    } else {
+      state.pinnedCodes.add(code);
+      state.excludedCodes.delete(code);
+      sfx()?.playPop("in");
+      showToast(`Đã ghim môn tiên quyết ${code} — đang xếp lại lịch!`);
+    }
+    resetVariantState();
+    renderPinChips();
+    renderRoadmapView();
+    runSolve();
+  });
+
+  $("btnOpenExportPng")?.addEventListener("click", (e) => {
+    if ($("exportMenuPopover")) $("exportMenuPopover").hidden = true;
+    $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    openExportPngModal(e.currentTarget);
+  });
+  $("btnCloseExportPng")?.addEventListener("click", () => closeModal($("exportPngModal"), true));
+  $("exportPngModal")?.addEventListener("click", (e) => {
+    if (e.target === $("exportPngModal")) closeModal($("exportPngModal"), true);
+  });
+  $("pngRatioSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-png-ratio]");
+    if (!btn) return;
+    state.pngModal.ratio = btn.dataset.pngRatio || "16:9";
+    sfx()?.playTap();
+    refreshExportPngPreview();
+  });
+  $("pngThemeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-png-theme]");
+    if (!btn) return;
+    state.pngModal.theme = btn.dataset.pngTheme === "light" ? "light" : "dark";
+    sfx()?.playTap();
+    refreshExportPngPreview();
+  });
+  ["pngHideIdentity", "pngIncludeCustom", "pngIncludeBusy"].forEach((id) => {
+    $(id)?.addEventListener("change", () => refreshExportPngPreview());
+  });
+  $("btnDownloadTimetablePng")?.addEventListener("click", () => {
+    const canvas = $("exportPngPreviewCanvas");
+    const plan = getSelectedPlan();
+    if (!canvas || !plan) return;
+    const ratioSlug = String(state.pngModal.ratio || "16:9").replace(":", "x");
+    const filename = `bkplan-tkb-pa${Number(plan.rank || 1)}-${ratioSlug}.png`;
+    const triggerUrl = (url, revoke = false) => {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (revoke) setTimeout(() => URL.revokeObjectURL(url), 1000);
+      sfx()?.playSuccess();
+      showToast(`Đã tải ảnh ${filename}`);
+    };
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          triggerUrl(canvas.toDataURL("image/png"), false);
+          return;
+        }
+        triggerUrl(URL.createObjectURL(blob), true);
+      }, "image/png");
+    } else {
+      triggerUrl(canvas.toDataURL("image/png"), false);
+    }
+  });
+  $("btnCopyTimetablePng")?.addEventListener("click", async () => {
+    const canvas = $("exportPngPreviewCanvas");
+    if (!canvas) return;
+    if (!navigator.clipboard?.write || typeof ClipboardItem !== "function") {
+      showToast("Trình duyệt không hỗ trợ copy ảnh trực tiếp — hãy dùng nút Tải ảnh PNG.", "warn");
+      return;
+    }
+    try {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("Không tạo được ảnh PNG.");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      sfx()?.playSuccess();
+      showToast("Đã copy ảnh thời khóa biểu vào clipboard!");
+    } catch {
+      showToast("Trình duyệt chặn copy ảnh — hãy dùng nút Tải ảnh PNG.", "warn");
+    }
   });
 
   // Load persisted custom blocks before initial state hydration

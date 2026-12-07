@@ -73,6 +73,7 @@ from hcmut_planner.hcmut_rules import (
     assess_course,
     build_plan_ranking_rubric,
     check_tctl_gate,
+    compute_transitive_unlocks,
     course_catalog_label,
     detect_class_prefix_from_progress,
     effective_plan_ranking_weights,
@@ -9950,8 +9951,15 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnShareSchedule",
             "shareScheduleModal",
             "friendMatchBar",
+            "btnComparePlans",
+            "comparePlansModal",
+            "btnTabRoadmap",
+            "viewRoadmap",
+            "btnOpenExportPng",
+            "exportPngModal",
+            "backupModeBar",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207p",
+            "?v=20261207q",
         ):
             assert marker in html
     finally:
@@ -11854,3 +11862,311 @@ def test_webapp_per_session_ctdt_tkb_ram_cache_isolation(
     st.start_scan(mode="credentials", username="bob", password="pw")
     _wait_done()
     assert seen_cached_args[-1] is None
+
+
+def test_seat_loss_backup_blocked_sections_and_min_diff_anchor(tmp_path: Path):
+    """Seat-loss backup excludes blocked (code, group), overrides stale lock, and ranks min-diff #1 on solve & variants."""
+    courses = (
+        WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3, mandatory_term=4),
+        WorkspaceCourse(code="MT2013", name="Xác suất thống kê", credits=4, mandatory_term=4),
+        WorkspaceCourse(code="IM1023", name="Quản lý sản xuất", credits=3, mandatory_term=4),
+    )
+    sections = (
+        # D1 course CO2017 has A01 (original D1) and A02 (alternate)
+        WorkspaceSection(
+            code="CO2017",
+            group="A01",
+            registered=38,
+            capacity=40,
+            slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+        ),
+        WorkspaceSection(
+            code="CO2017",
+            group="A02",
+            registered=15,
+            capacity=40,
+            slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-202", campus="CS2"),),
+        ),
+        # CO2039 has A01 (becomes full/blocked!) and A02 (open backup) and A03 (open alt)
+        WorkspaceSection(
+            code="CO2039",
+            group="A01",
+            registered=39,
+            capacity=40,
+            slots=(WorkspaceSlot(day=4, start=2, end=4, room="H6-301", campus="CS2"),),
+        ),
+        WorkspaceSection(
+            code="CO2039",
+            group="A02",
+            registered=10,
+            capacity=40,
+            slots=(WorkspaceSlot(day=4, start=7, end=9, room="H6-302", campus="CS2"),),
+        ),
+        WorkspaceSection(
+            code="CO2039",
+            group="A03",
+            registered=8,
+            capacity=40,
+            slots=(WorkspaceSlot(day=6, start=2, end=4, room="H6-303", campus="CS2"),),
+        ),
+        # MT2013 has A01 (anchored exact group!) and A02 (different day)
+        WorkspaceSection(
+            code="MT2013",
+            group="A01",
+            registered=20,
+            capacity=60,
+            slots=(WorkspaceSlot(day=5, start=2, end=5, room="H1-101", campus="CS2"),),
+        ),
+        WorkspaceSection(
+            code="MT2013",
+            group="A02",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=6, start=7, end=10, room="H1-102", campus="CS2"),),
+        ),
+        # IM1023 has A01 (alternative non-anchor course)
+        WorkspaceSection(
+            code="IM1023",
+            group="A01",
+            registered=12,
+            capacity=50,
+            slots=(WorkspaceSlot(day=7, start=2, end=4, room="H2-201", campus="CS2"),),
+        ),
+    )
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="HK262_D2",
+        program_name="Khoa học Máy tính",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=60,
+        courses=courses,
+        registered_d1={"CO2017": "A01"},
+        sections=sections,
+    )
+
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.load_workspace(ws, save_cache=False)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _post_json(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        req = Request(
+            f"{base}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req, timeout=10) as resp:
+            assert resp.status == 200
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        # Anchor original plan: CO2017 A01 + CO2039 A01 + MT2013 A01 (10 credits)
+        anchor = [
+            {"code": "CO2017", "group": "A01"},
+            {"code": "CO2039", "group": "A01"},
+            {"code": "MT2013", "group": "A01"},
+        ]
+        # CO2039 A01 just filled up! Even if CO2039 was previously locked to A01, blocking (CO2039, A01)
+        # MUST ignore that stale lock, pick CO2039 A02/A03, and keep CO2017 A01 + MT2013 A01 intact (diff_count == 1)!
+        backup_flt = {
+            "min_credits": 9,
+            "max_credits": 10,
+            "allowed_prefixes": ["A"],
+            "allow_d1_edits": True,
+            "max_d1_edits": 1,
+            "max_workload": 5,
+            "exclude_projects": False,
+            "locked_groups": {"CO2039": "A01"},
+            "blocked_sections": [{"code": "CO2039", "group": "A01"}],
+            "anchor_plan_courses": anchor,
+        }
+        solve_res = _post_json("/api/solve", backup_flt)["result"]
+        assert solve_res["clusters"]
+        top = solve_res["clusters"][0]
+        top_steps = {s["code"]: s["to_group"] for s in top["steps"] if s["action"] != "HỦY MÔN Đ1"}
+        assert top_steps.get("CO2017") == "A01"
+        assert top_steps.get("MT2013") == "A01"
+        assert top_steps.get("CO2039") in {"A02", "A03"}
+        assert top_steps.get("CO2039") != "A01"
+
+        ad = top["anchor_diff"]
+        assert ad["anchor_total"] == 3
+        assert ad["kept_courses"] == 3
+        assert ad["kept_exact_groups"] == 2
+        assert ad["diff_count"] == 1
+        assert ad["dropped_courses"] == []
+        assert ad["replaced_courses"] == []
+        assert len(ad["swapped_groups"]) == 1
+        assert ad["swapped_groups"][0]["code"] == "CO2039"
+        assert ad["swapped_groups"][0]["from_group"] == "A01"
+        assert ad["swapped_groups"][0]["to_group"] in {"A02", "A03"}
+
+        # Clusters must be sorted with min diff_count first
+        diffs_order = [cl["anchor_diff"]["diff_count"] for cl in solve_res["clusters"]]
+        assert diffs_order[0] == min(diffs_order)
+
+        # /api/plan/variants also populates anchor_diff and ranks minimum-diff variant #1 (keeping MT2013 A01!)
+        var_data = _post_json(
+            "/api/plan/variants",
+            {"rank": 1, "filter": backup_flt, "max_variants": 12},
+        )
+        assert var_data["variant_count"] >= 2
+        v0 = var_data["variants"][0]
+        assert "anchor_diff" in v0
+        assert v0["anchor_diff"]["diff_count"] == 1
+        assert v0["anchor_diff"]["kept_exact_groups"] == 2
+        v0_steps = {s["code"]: s["to_group"] for s in v0["steps"] if s["action"] != "HỦY MÔN Đ1"}
+        assert v0_steps.get("MT2013") == "A01"
+        assert all("anchor_diff" in v for v in var_data["variants"])
+
+        # Also verify blocking a D1 original group (CO2017 A01) swaps cleanly to CO2017 A02 even when allow_d1_edits=False!
+        d1_block_res = _post_json(
+            "/api/solve",
+            {
+                **backup_flt,
+                "allow_d1_edits": False,
+                "locked_groups": {},
+                "blocked_sections": [{"code": "CO2017", "group": "A01"}],
+            },
+        )["result"]
+        assert d1_block_res["clusters"]
+        d1_top_steps = {
+            s["code"]: s["to_group"]
+            for s in d1_block_res["clusters"][0]["steps"]
+            if s["action"] != "HỦY MÔN Đ1"
+        }
+        assert d1_top_steps.get("CO2017") == "A02"
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_transitive_unlocks_bfs_cycle_safety_and_curriculum_health():
+    """Verify multi-hop transitive unlocks + chain_depth, cycle safety, bottlenecks status, and d1_courses enrichment."""
+    # 1. Direct helper: multi-hop + diamond + cycles + self-loop
+    trans = compute_transitive_unlocks(
+        {
+            "A": {"B", "C"},
+            "B": {"C"},
+            "C": {"D"},
+            "X": {"Y"},
+            "Y": {"X"},
+            "Z": {"Z"},
+            "P": {"Q"},
+            "Q": {"R"},
+            "R": {"Q"},
+        }
+    )
+    assert trans["A"] == (("B", "C", "D"), 3)  # Diamond A->B->C->D has depth 3!
+    assert trans["B"] == (("C", "D"), 2)
+    assert trans["C"] == (("D",), 1)
+    assert trans["X"] == (("Y",), 1)  # Cycle X<->Y terminates cleanly without including X
+    assert trans["Y"] == (("X",), 1)
+    assert "Z" not in trans  # Self-loop ignored
+    assert trans["P"] == (("Q", "R"), 2)
+
+    # 2. End-to-end solve_interactive enrichment on candidates[], d1_courses[], added_courses[], curriculum_health
+    courses = (
+        WorkspaceCourse(code="ZZ1001", name="Nền tảng 1", credits=3, mandatory_term=1),
+        WorkspaceCourse(
+            code="ZZ2001",
+            name="Cơ sở 2",
+            credits=3,
+            mandatory_term=2,
+            rules=(Rule(kind="prerequisite", code="ZZ1001"),),
+        ),
+        WorkspaceCourse(
+            code="ZZ3001",
+            name="Chuyên ngành 3",
+            credits=3,
+            mandatory_term=3,
+            rules=(Rule(kind="prerequisite", code="ZZ2001"),),
+        ),
+        WorkspaceCourse(
+            code="ZZ4001",
+            name="Nâng cao 4",
+            credits=3,
+            mandatory_term=4,
+            rules=(Rule(kind="prior", code="ZZ3001"),),
+        ),
+        WorkspaceCourse(code="ZZ1002", name="Nền tảng Đ1", credits=3, mandatory_term=1),
+        WorkspaceCourse(
+            code="ZZ2002",
+            name="Tiếp nối Đ1",
+            credits=3,
+            mandatory_term=2,
+            rules=(Rule(kind="prerequisite", code="ZZ1002"),),
+        ),
+    )
+    sections = (
+        WorkspaceSection(
+            code="ZZ1001",
+            group="A01",
+            registered=35,
+            capacity=40,
+            slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+        ),
+        WorkspaceSection(
+            code="ZZ1002",
+            group="A01",
+            registered=38,
+            capacity=40,
+            slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-102", campus="CS2"),),
+        ),
+    )
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="HK262_D2",
+        program_name="Synthetic Graph Test",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=30,
+        courses=courses,
+        registered_d1={"ZZ1002": "A01"},
+        sections=sections,
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(min_credits=3, max_credits=9, allowed_prefixes=("A",), max_workload=5),
+    )
+
+    # Candidate ZZ1001 unlocks ZZ2001 -> ZZ3001 -> ZZ4001 transitively (count=3, depth=3)
+    cand_map = {c["code"]: c for c in res["candidates"]}
+    assert "ZZ1001" in cand_map
+    assert cand_map["ZZ1001"]["transitive_unlocks_tq_count"] == 3
+    assert cand_map["ZZ1001"]["transitive_unlocks_tq_codes"] == ["ZZ2001", "ZZ3001", "ZZ4001"]
+    assert cand_map["ZZ1001"]["chain_depth"] == 3
+
+    # Cluster added_courses[] carries transitive fields too
+    added_map = {c["code"]: c for c in res["clusters"][0]["added_courses"]}
+    assert added_map["ZZ1001"]["transitive_unlocks_tq_count"] == 3
+    assert added_map["ZZ1001"]["chain_depth"] == 3
+
+    # d1_courses[] carries unlocks + transitive + seat info (remaining=2, capacity=40, tight=True)
+    d1_map_out = {c["code"]: c for c in res["d1_courses"]}
+    assert "ZZ1002" in d1_map_out
+    assert d1_map_out["ZZ1002"]["unlocks_tq_codes"] == ["ZZ2002"]
+    assert d1_map_out["ZZ1002"]["transitive_unlocks_tq_count"] == 1
+    assert d1_map_out["ZZ1002"]["chain_depth"] == 1
+    assert d1_map_out["ZZ1002"]["remaining"] == 2
+    assert d1_map_out["ZZ1002"]["capacity"] == 40
+    assert d1_map_out["ZZ1002"]["tight"] is True
+
+    # curriculum_health totals & bottlenecks sorted by transitive_unlocks_tq_count desc with accurate status
+    ch = res["curriculum_health"]
+    assert ch["total_earned"] == ch["earned_credits"]
+    assert ch["total_active"] == ch["active_credits"]
+    assert ch["total_required"] == ch["total_credits_required"]
+    bn_map = {b["code"]: b for b in ch["bottlenecks"]}
+    assert bn_map["ZZ1001"]["transitive_unlocks_tq_count"] == 3
+    assert bn_map["ZZ1001"]["chain_depth"] == 3
+    assert bn_map["ZZ1001"]["status"] == "eligible"
+    assert bn_map["ZZ1002"]["status"] == "d1"
+    assert bn_map["ZZ2001"]["status"] == "locked"
+    assert ch["bottlenecks"][0]["code"] == "ZZ1001"
