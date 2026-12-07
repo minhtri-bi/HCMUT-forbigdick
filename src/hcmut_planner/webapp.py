@@ -9,10 +9,13 @@ interactive CP-SAT planning workbench.
 from __future__ import annotations
 
 import copy
+import html
 import inspect
 import json
 import logging
+import math
 import os
+import re
 import secrets
 import signal
 import threading
@@ -30,7 +33,7 @@ from time import monotonic
 from time import time as wall_time
 from typing import Any, Literal, Self
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from pydantic import (
@@ -105,6 +108,460 @@ _MIME: dict[str, str] = {
     ".svg": "image/svg+xml",
     ".json": "application/json; charset=utf-8",
 }
+
+ALLOWED_METHODS = "GET, HEAD, POST"
+MAX_JSON_BODY_BYTES = 2_000_000
+INTERNAL_ERROR_MESSAGE = "Máy chủ gặp sự cố nội bộ khi xử lý yêu cầu. Vui lòng thử lại sau."
+MAINTENANCE_MESSAGE = "BK Plan đang tạm dừng ngắn hạn để bảo trì. Vui lòng thử lại sau."
+_STATIC_BLOCKED_TEMPLATES = frozenset({"error.html", "index.html"})
+_ERR_TOKEN_RE = re.compile(
+    r"__(?:ERR_STATUS_CODE|ERR_TITLE|ERR_DESC|ERR_BADGE|ERR_TONE|ERR_HINT|"
+    r"ERR_CONTEXT_BLOCK|ERR_COUNTDOWN_BLOCK|ERR_ACTIONS_BLOCK)__"
+)
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP request body exceeds the 2 MB limit."""
+
+
+@dataclass(frozen=True)
+class ErrorSpec:
+    status: int
+    code: str
+    badge: str
+    title: str
+    description: str
+    hint: str
+    tone: Literal["neutral", "amber", "rose"]
+    primary_kind: Literal["home", "reload", "back"]
+    primary_label: str
+    secondary_kind: Literal["home", "back"]
+    secondary_label: str
+    default_message: str
+
+
+ERROR_CATALOG: dict[int, ErrorSpec] = {
+    400: ErrorSpec(
+        status=400,
+        code="BAD_REQUEST",
+        badge="Yêu cầu không hợp lệ",
+        title="Yêu cầu gửi lên chưa hợp lệ",
+        description=(
+            "Dữ liệu hoặc đường dẫn gửi tới máy chủ bị thiếu hoặc sai định dạng nên chưa thể "
+            "xử lý. Hãy kiểm tra lại thao tác trước đó hoặc quay về trang chủ BK Plan để bắt đầu lại."
+        ),
+        hint="Dữ liệu lịch học lưu trên trình duyệt của bạn không bị ảnh hưởng.",
+        tone="rose",
+        primary_kind="home",
+        primary_label="Về trang chủ BK Plan",
+        secondary_kind="back",
+        secondary_label="Quay lại trang trước",
+        default_message="Yêu cầu không hợp lệ.",
+    ),
+    403: ErrorSpec(
+        status=403,
+        code="FORBIDDEN",
+        badge="Không có quyền truy cập",
+        title="Phiên làm việc đã hết hạn hoặc không được phép",
+        description=(
+            "Yêu cầu này bị từ chối do mã bảo vệ phiên (CSRF) đã cũ hoặc tài nguyên nằm ngoài "
+            "quyền truy cập hiện tại. Tải lại trang để đồng bộ phiên mới mà không mất dữ liệu cục bộ."
+        ),
+        hint="Nếu đang dùng chế độ Demo công khai, một số thao tác máy cục bộ sẽ bị khóa để bảo vệ hệ thống.",
+        tone="rose",
+        primary_kind="reload",
+        primary_label="Tải lại trang",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message="Bạn không có quyền thực hiện thao tác này.",
+    ),
+    404: ErrorSpec(
+        status=404,
+        code="NOT_FOUND",
+        badge="Không tìm thấy",
+        title="Không tìm thấy trang bạn đang mở",
+        description=(
+            "Đường dẫn này không tồn tại trên BK Plan hoặc đã được thay đổi. Hãy quay lại "
+            "trang chủ để tiếp tục xếp lịch, xem lộ trình hoặc tính GPA."
+        ),
+        hint="Kiểm tra lại địa chỉ trên thanh trình duyệt nếu bạn vừa nhập thủ công.",
+        tone="neutral",
+        primary_kind="home",
+        primary_label="Về trang chủ BK Plan",
+        secondary_kind="back",
+        secondary_label="Quay lại trang trước",
+        default_message="Endpoint không tồn tại.",
+    ),
+    405: ErrorSpec(
+        status=405,
+        code="METHOD_NOT_ALLOWED",
+        badge="Phương thức không hỗ trợ",
+        title="Phương thức truy cập không được hỗ trợ",
+        description=(
+            "Địa chỉ này không chấp nhận phương thức HTTP vừa gửi lên. Hãy mở lại trang bằng "
+            "trình duyệt thông thường hoặc quay về trang chủ BK Plan."
+        ),
+        hint="BK Plan chỉ hỗ trợ các phương thức chuẩn GET, HEAD và POST.",
+        tone="amber",
+        primary_kind="home",
+        primary_label="Về trang chủ BK Plan",
+        secondary_kind="back",
+        secondary_label="Quay lại trang trước",
+        default_message="Phương thức HTTP không được hỗ trợ.",
+    ),
+    413: ErrorSpec(
+        status=413,
+        code="PAYLOAD_TOO_LARGE",
+        badge="Dữ liệu quá lớn",
+        title="Dữ liệu gửi lên vượt quá giới hạn 2 MB",
+        description=(
+            "Tệp hoặc nội dung bạn vừa gửi vượt mức máy chủ cho phép xử lý trong một lượt. "
+            "Hãy rút gọn dữ liệu đầu vào hoặc tách nhỏ tệp rồi thử lại."
+        ),
+        hint="Giới hạn hiện tại của máy chủ BK Plan là tối đa 2 MB cho mỗi yêu cầu.",
+        tone="rose",
+        primary_kind="back",
+        primary_label="Quay lại chỉnh dữ liệu",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message="Dữ liệu gửi lên vượt quá giới hạn 2 MB.",
+    ),
+    429: ErrorSpec(
+        status=429,
+        code="RATE_LIMITED",
+        badge="Quá nhiều yêu cầu",
+        title="Bạn vừa thao tác quá nhanh",
+        description=(
+            "Hệ thống tạm giới hạn tần suất để tránh quá tải khi kiểm tra dữ liệu. Chờ hết "
+            "thời gian đếm ngược bên dưới rồi thử tải lại trang."
+        ),
+        hint="Giữ nguyên tab hiện tại để không mất các tùy chỉnh đang chọn.",
+        tone="amber",
+        primary_kind="reload",
+        primary_label="Thử tải lại trang",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message="Bạn đang gửi quá nhiều yêu cầu. Vui lòng chờ một lát rồi thử lại.",
+    ),
+    500: ErrorSpec(
+        status=500,
+        code="INTERNAL_ERROR",
+        badge="Lỗi máy chủ",
+        title="Máy chủ BK Plan vừa gặp sự cố",
+        description=(
+            "Yêu cầu của bạn chưa thể hoàn tất do lỗi phát sinh ở phía máy chủ. Hãy tải lại "
+            "trang sau vài giây; nếu vẫn lặp lại, quay về trang chủ để khởi tạo phiên mới."
+        ),
+        hint="Dữ liệu lưu cục bộ trên trình duyệt của bạn vẫn được giữ nguyên.",
+        tone="rose",
+        primary_kind="reload",
+        primary_label="Tải lại trang",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message=INTERNAL_ERROR_MESSAGE,
+    ),
+    502: ErrorSpec(
+        status=502,
+        code="BAD_GATEWAY",
+        badge="Lỗi cổng kết nối",
+        title="Không nhận được phản hồi hợp lệ từ máy chủ",
+        description=(
+            "Cổng trung gian hoặc kết nối tới dịch vụ nguồn (như cổng MyBK) vừa bị gián đoạn "
+            "tạm thời. Hãy chờ vài giây rồi thử kết nối lại."
+        ),
+        hint="Sự cố này thường tự hết sau khi cổng MyBK hoặc mạng ổn định trở lại.",
+        tone="amber",
+        primary_kind="reload",
+        primary_label="Thử kết nối lại",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message="Không nhận được phản hồi hợp lệ từ máy chủ nguồn.",
+    ),
+    503: ErrorSpec(
+        status=503,
+        code="SERVICE_UNAVAILABLE",
+        badge="Tạm thời gián đoạn",
+        title="BK Plan đang tạm bận hoặc bảo trì",
+        description=(
+            "Máy chủ hiện đang xử lý quá nhiều lượt truy cập cùng lúc hoặc tạm dừng ngắn để "
+            "bảo trì. Chờ hết bộ đếm thời gian bên dưới rồi thử tải lại."
+        ),
+        hint="Bạn không cần đóng trang; hãy thử lại ngay khi nút tải lại sẵn sàng.",
+        tone="amber",
+        primary_kind="reload",
+        primary_label="Thử tải lại trang",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message=MAINTENANCE_MESSAGE,
+    ),
+    504: ErrorSpec(
+        status=504,
+        code="GATEWAY_TIMEOUT",
+        badge="Hết thời gian chờ",
+        title="Kết nối tới máy chủ mất quá nhiều thời gian",
+        description=(
+            "Máy chủ nguồn hoặc cổng MyBK phản hồi chậm hơn bình thường nên phiên kết nối đã "
+            "hết hạn. Hãy chờ vài giây rồi thử kết nối lại."
+        ),
+        hint="Trong giờ cao điểm ĐKMH, cổng MyBK có thể phản hồi chậm hơn thường lệ.",
+        tone="amber",
+        primary_kind="reload",
+        primary_label="Thử kết nối lại",
+        secondary_kind="home",
+        secondary_label="Về trang chủ BK Plan",
+        default_message="Hết thời gian chờ phản hồi từ máy chủ nguồn.",
+    ),
+}
+
+_FALLBACK_ERROR_HTML = """<!DOCTYPE html>
+<html lang="vi" data-theme="pure-black" data-scheme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#000000">
+  <title>__ERR_STATUS_CODE__ — __ERR_TITLE__ | BK Plan</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #000000; color: #f5f5f7; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 20px; }
+    .err-card { max-width: 520px; width: 100%; background: #121214; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 16px; padding: 24px; }
+    h1 { margin: 0 0 10px; font-size: 1.35rem; }
+    p { margin: 0 0 14px; color: #b8b8c0; line-height: 1.5; }
+    .err-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 9px 14px; border-radius: 10px; font-weight: 600; text-decoration: none; cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.2); }
+    .btn-primary { background: #f4f4f5; color: #09090b; }
+    .btn-secondary { background: rgba(255, 255, 255, 0.08); color: #f5f5f7; }
+    .btn:focus-visible { outline: 2px solid #f4f4f5; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="err-card" role="alert" aria-labelledby="errHeading" aria-describedby="errDesc">
+      <p>HTTP __ERR_STATUS_CODE__ · __ERR_BADGE__</p>
+      <h1 id="errHeading">__ERR_TITLE__</h1>
+      <p id="errDesc">__ERR_DESC__</p>
+      __ERR_CONTEXT_BLOCK__
+      __ERR_COUNTDOWN_BLOCK__
+      <div class="err-actions">__ERR_ACTIONS_BLOCK__</div>
+      <p>__ERR_HINT__</p>
+    </section>
+  </main>
+</body>
+</html>
+"""
+
+
+def _is_maintenance_mode() -> bool:
+    return os.environ.get("HCMUT_MAINTENANCE_MODE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _maintenance_retry_after() -> int:
+    raw = os.environ.get("HCMUT_MAINTENANCE_RETRY_AFTER", "").strip()
+    if not raw:
+        return 60
+    try:
+        val = int(raw)
+    except ValueError:
+        return 60
+    return max(5, min(3600, val))
+
+
+def _get_error_spec(status_code: int) -> ErrorSpec:
+    code_int = int(status_code)
+    return ERROR_CATALOG.get(
+        code_int,
+        ERROR_CATALOG[500] if code_int >= 500 else ERROR_CATALOG[400],
+    )
+
+
+def _clamp_retry_after(retry_after: int | None) -> int | None:
+    if retry_after is None:
+        return None
+    parsed = int(retry_after)
+    if parsed <= 0:
+        return None
+    return max(1, min(86400, parsed))
+
+
+def _accepts_html(accept_header: str, path: str) -> bool:
+    """Return True only for non-API/non-health requests whose Accept header prefers HTML."""
+    if path == "/health" or path == "/api" or path.startswith("/api/"):
+        return False
+    if not accept_header or not accept_header.strip():
+        return False
+    q_html = 0.0
+    q_json = 0.0
+    for raw_part in accept_header.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        segments = [seg.strip() for seg in part.split(";")]
+        media = segments[0].lower()
+        q_val = 1.0
+        for param in segments[1:]:
+            if "=" not in param:
+                continue
+            key, val = param.split("=", 1)
+            if key.strip().lower() == "q":
+                try:
+                    parsed = float(val.strip())
+                except ValueError:
+                    q_val = 0.0
+                else:
+                    q_val = max(0.0, min(1.0, parsed)) if math.isfinite(parsed) else 0.0
+                break
+        if media in {"text/html", "application/xhtml+xml"}:
+            q_html = max(q_html, q_val)
+        elif media == "application/json":
+            q_json = max(q_json, q_val)
+    return q_html > 0.0 and q_html >= q_json
+
+
+def _strip_control_chars(value: str) -> str:
+    return "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
+
+
+def _sanitize_error_path(raw_path: str) -> str:
+    """Strip query/fragment and control chars, drop traversal attempts, and cap length."""
+    if not raw_path:
+        return ""
+    path_only = urlsplit(raw_path).path
+    cleaned = _strip_control_chars(path_only).strip()
+    if not cleaned:
+        return ""
+    decoded_check = unquote(cleaned)
+    if ".." in cleaned or "\\" in cleaned or ".." in decoded_check or "\\" in decoded_check:
+        return ""
+    if len(cleaned) > 160:
+        return cleaned[:159] + "…"
+    return cleaned
+
+
+def _sanitize_error_detail(detail: str) -> str:
+    cleaned = _strip_control_chars(detail).strip()
+    if len(cleaned) > 300:
+        return cleaned[:299] + "…"
+    return cleaned
+
+
+def _render_action_html(
+    kind: Literal["home", "reload", "back"],
+    label: str,
+    *,
+    is_primary: bool,
+    wait_target: bool = False,
+) -> str:
+    safe_label = html.escape(label, quote=True)
+    btn_cls = "btn btn-primary" if is_primary else "btn btn-secondary"
+    id_attr = ' id="errPrimaryAction"' if is_primary else ""
+    if kind == "home":
+        return f'<a{id_attr} class="{btn_cls}" href="/">{safe_label}</a>'
+    wait_attr = ' data-wait-target="true"' if (is_primary and wait_target) else ""
+    return (
+        f'<button type="button"{id_attr} class="{btn_cls}" '
+        f'data-err-action="{kind}"{wait_attr}>{safe_label}</button>'
+    )
+
+
+def render_error_page(
+    status_code: int,
+    *,
+    detail: str = "",
+    request_path: str = "",
+    retry_after: int | None = None,
+    allow_methods: str = "",
+) -> bytes:
+    """Render a self-contained themed BK Plan HTML error page with XSS-safe escaping."""
+    code_int = int(status_code)
+    spec = _get_error_spec(code_int)
+
+    context_rows: list[str] = []
+    if code_int in {404, 405} and request_path:
+        safe_path = _sanitize_error_path(request_path)
+        if safe_path:
+            context_rows.append(
+                '<div class="err-context-row">'
+                '<span class="err-context-label">Đường dẫn yêu cầu</span>'
+                f'<code class="err-context-value">{html.escape(safe_path, quote=True)}</code>'
+                "</div>"
+            )
+    if code_int == 405 and allow_methods:
+        methods = [m.strip().upper() for m in allow_methods.split(",") if m.strip().isalpha()]
+        if methods:
+            safe_allow = html.escape(", ".join(methods), quote=True)
+            context_rows.append(
+                '<div class="err-context-row">'
+                '<span class="err-context-label">Phương thức được hỗ trợ</span>'
+                f'<code class="err-context-value">{safe_allow}</code>'
+                "</div>"
+            )
+    if code_int != 500 and detail:
+        safe_detail = _sanitize_error_detail(detail)
+        if safe_detail:
+            context_rows.append(
+                '<div class="err-context-row">'
+                '<span class="err-context-label">Chi tiết</span>'
+                f'<span class="err-context-text">{html.escape(safe_detail, quote=True)}</span>'
+                "</div>"
+            )
+
+    context_block = (
+        f'<div class="err-context">{"".join(context_rows)}</div>' if context_rows else ""
+    )
+
+    retry_secs = _clamp_retry_after(retry_after)
+
+    countdown_block = ""
+    if retry_secs is not None:
+        countdown_block = (
+            f'<div class="err-countdown" id="errCountdown" data-retry-after="{retry_secs}">'
+            '<span class="err-countdown-dot" aria-hidden="true"></span>'
+            '<span class="err-countdown-visual" id="errCountdownVisual" aria-hidden="true">'
+            f'Có thể thử lại sau <strong class="num" id="errCountdownSec">{retry_secs}</strong> giây.'
+            "</span>"
+            '<span class="sr-only" id="errCountdownLive" role="status" aria-live="polite">'
+            f"Vui lòng chờ {retry_secs} giây trước khi thử lại."
+            "</span>"
+            "</div>"
+        )
+
+    actions_block = "\n        ".join(
+        [
+            _render_action_html(
+                spec.primary_kind,
+                spec.primary_label,
+                is_primary=True,
+                wait_target=(spec.primary_kind == "reload" and retry_secs is not None),
+            ),
+            _render_action_html(
+                spec.secondary_kind,
+                spec.secondary_label,
+                is_primary=False,
+            ),
+        ]
+    )
+
+    try:
+        template = (_WEB_DIR / "error.html").read_text(encoding="utf-8")
+    except OSError:
+        template = _FALLBACK_ERROR_HTML
+
+    replacements = {
+        "__ERR_STATUS_CODE__": str(code_int),
+        "__ERR_TITLE__": html.escape(spec.title, quote=True),
+        "__ERR_DESC__": html.escape(spec.description, quote=True),
+        "__ERR_BADGE__": html.escape(spec.badge, quote=True),
+        "__ERR_TONE__": spec.tone,
+        "__ERR_HINT__": html.escape(spec.hint, quote=True),
+        "__ERR_CONTEXT_BLOCK__": context_block,
+        "__ERR_COUNTDOWN_BLOCK__": countdown_block,
+        "__ERR_ACTIONS_BLOCK__": actions_block,
+    }
+    rendered = _ERR_TOKEN_RE.sub(lambda m: replacements[m.group(0)], template)
+    return rendered.encode("utf-8")
 
 
 class _RequestDto(BaseModel):
@@ -1325,9 +1782,25 @@ def make_handler(
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
 
     class Handler(BaseHTTPRequestHandler):
+        def version_string(self) -> str:
+            return "BKPlan"
+
+        def parse_request(self) -> bool:
+            self._response_started = False
+            return super().parse_request()
+
+        def send_response(self, code: int, message: str | None = None) -> None:
+            self._response_started = True
+            super().send_response(code, message)
+
         def log_message(self, format: str, *args: Any) -> None:
             # Silence default request logging so sensitive URLs or errors never spam console.
             return
+
+        def _wants_html(self, path: str) -> bool:
+            headers = getattr(self, "headers", None)
+            accept = headers.get("Accept", "") if headers is not None else ""
+            return _accepts_html(accept, path)
 
         def _resolve_session(self) -> tuple[str | None, AppState, dict[str, str]]:
             if sessions is None:
@@ -1383,7 +1856,8 @@ def make_handler(
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            if getattr(self, "command", "GET") != "HEAD":
+                self.wfile.write(body)
 
         def _send_json(
             self,
@@ -1394,14 +1868,112 @@ def make_handler(
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(status, raw, "application/json; charset=utf-8", extra_headers)
 
+        def _send_error(
+            self,
+            status: int,
+            message: str | None = None,
+            *,
+            error_code: str | None = None,
+            extra_headers: dict[str, str] | None = None,
+            retry_after: int | None = None,
+            allow_methods: str = "",
+            request_path: str | None = None,
+            html_detail: str = "",
+        ) -> None:
+            code_int = int(status)
+            spec = _get_error_spec(code_int)
+            raw_path = (
+                request_path if request_path is not None else (getattr(self, "path", "/") or "/")
+            )
+            clean_path = urlsplit(raw_path).path or "/"
+            headers = dict(extra_headers or {})
+            retry_secs = _clamp_retry_after(retry_after)
+            if retry_secs is not None:
+                headers["Retry-After"] = str(retry_secs)
+            if allow_methods:
+                headers["Allow"] = allow_methods
+
+            if self._wants_html(clean_path):
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+                body = render_error_page(
+                    code_int,
+                    detail=html_detail,
+                    request_path=raw_path,
+                    retry_after=retry_secs,
+                    allow_methods=allow_methods,
+                )
+                self._send_bytes(code_int, body, _MIME[".html"], headers)
+                return
+
+            payload: dict[str, Any] = {"error": message or spec.default_message}
+            if error_code:
+                payload["code"] = error_code
+            if retry_secs is not None:
+                payload["retry_after"] = retry_secs
+            self._send_json(code_int, payload, headers)
+
+        def _send_internal_error(self, extra_headers: dict[str, str] | None = None) -> None:
+            if getattr(self, "_response_started", False):
+                self.close_connection = True
+                return
+            try:
+                self._send_error(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    INTERNAL_ERROR_MESSAGE,
+                    error_code="INTERNAL_ERROR",
+                    extra_headers=extra_headers,
+                )
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
+
+        def send_error(
+            self,
+            code: int,
+            message: str | None = None,
+            explain: str | None = None,
+        ) -> None:
+            del message, explain
+            code_int = int(code)
+            allow_methods = ""
+            if code_int == HTTPStatus.NOT_IMPLEMENTED:
+                code_int = int(HTTPStatus.METHOD_NOT_ALLOWED)
+                allow_methods = ALLOWED_METHODS
+            error_code = _get_error_spec(code_int).code
+            if getattr(self, "request_version", "HTTP/0.9") == "HTTP/0.9":
+                self.request_version = self.protocol_version
+            raw_path = getattr(self, "path", "/") or "/"
+            self.close_connection = True
+            try:
+                self._send_error(
+                    code_int,
+                    error_code=error_code,
+                    extra_headers={"Connection": "close"},
+                    allow_methods=allow_methods,
+                    request_path=raw_path,
+                )
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
+
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Header Content-Length không hợp lệ.") from exc
             if length < 0:
-                raise ValueError("Content-Length không hợp lệ.")
-            if length > 2_000_000:
-                raise ValueError("Payload vượt quá giới hạn cho phép.")
+                raise ValueError("Header Content-Length không hợp lệ.")
+            if length > MAX_JSON_BODY_BYTES:
+                raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
             body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8"))
+            try:
+                decoded = body.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError("Dữ liệu gửi lên không đúng bảng mã UTF-8.") from exc
+            try:
+                data = json.loads(decoded)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Dữ liệu JSON không hợp lệ.") from exc
             if not isinstance(data, dict):
                 raise TypeError("Dữ liệu JSON phải là object.")
             return data
@@ -1411,29 +1983,53 @@ def make_handler(
         ) -> bool:
             token = self.headers.get("X-CSRF-Token", "")
             if not secrets.compare_digest(token, cur_state.csrf_token):
-                self._send_json(
+                self._send_error(
                     HTTPStatus.FORBIDDEN,
-                    {"error": "Phiên làm việc không hợp lệ (thiếu CSRF token). Hãy tải lại trang."},
-                    extra_headers,
+                    "Phiên làm việc không hợp lệ (thiếu CSRF token). Hãy tải lại trang.",
+                    error_code="CSRF_INVALID",
+                    extra_headers=extra_headers,
                 )
                 return False
             return True
 
-        def do_GET(self) -> None:
-            path = urlsplit(self.path).path
-            if path.startswith("/static/"):
-                rel = path.removeprefix("/static/")
-                if "/" in rel or "\\" in rel or ".." in rel:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Không tìm thấy tệp."})
-                    return
-                target = _WEB_DIR / rel
-                if not target.is_file():
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Không tìm thấy tệp."})
-                    return
-                mime = _MIME.get(target.suffix.lower(), "application/octet-stream")
-                self._send_bytes(HTTPStatus.OK, target.read_bytes(), mime)
+        def _run_guarded(self, fn: Callable[[], None]) -> None:
+            try:
+                fn()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 return
+            except Exception:
+                logger.exception(
+                    "Unhandled error in %s %s",
+                    getattr(self, "command", "UNKNOWN"),
+                    urlsplit(getattr(self, "path", "/") or "/").path,
+                )
+                self._send_internal_error()
 
+        def do_HEAD(self) -> None:
+            self.do_GET()
+
+        def _handle_method_not_allowed(self) -> None:
+            self.close_connection = True
+            self._run_guarded(
+                lambda: self._send_error(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    error_code="METHOD_NOT_ALLOWED",
+                    allow_methods=ALLOWED_METHODS,
+                )
+            )
+
+        do_PUT = _handle_method_not_allowed
+        do_DELETE = _handle_method_not_allowed
+        do_PATCH = _handle_method_not_allowed
+        do_OPTIONS = _handle_method_not_allowed
+        do_TRACE = _handle_method_not_allowed
+        do_CONNECT = _handle_method_not_allowed
+
+        def do_GET(self) -> None:
+            self._run_guarded(self._dispatch_get)
+
+        def _dispatch_get(self) -> None:
+            path = urlsplit(self.path).path
             if path == "/health":
                 with state.lock:
                     has_ws = state.workspace is not None
@@ -1459,6 +2055,7 @@ def make_handler(
                     HTTPStatus.OK,
                     {
                         "status": "ok",
+                        "maintenance": _is_maintenance_mode(),
                         "mode": mode_str,
                         "version": "0.1.0",
                         "has_workspace": has_ws,
@@ -1472,14 +2069,42 @@ def make_handler(
                 )
                 return
 
+            if _is_maintenance_mode():
+                self._send_error(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    MAINTENANCE_MESSAGE,
+                    error_code="MAINTENANCE",
+                    retry_after=_maintenance_retry_after(),
+                )
+                return
+
+            if path.startswith("/static/"):
+                rel = path.removeprefix("/static/")
+                if "/" in rel or "\\" in rel or ".." in rel or rel in _STATIC_BLOCKED_TEMPLATES:
+                    self._send_error(
+                        HTTPStatus.NOT_FOUND, "Không tìm thấy tệp.", error_code="NOT_FOUND"
+                    )
+                    return
+                target = _WEB_DIR / rel
+                if not target.is_file():
+                    self._send_error(
+                        HTTPStatus.NOT_FOUND, "Không tìm thấy tệp.", error_code="NOT_FOUND"
+                    )
+                    return
+                mime = _MIME.get(target.suffix.lower(), "application/octet-stream")
+                self._send_bytes(HTTPStatus.OK, target.read_bytes(), mime)
+                return
+
             _sid, cur_state, sess_headers = self._resolve_session()
 
             if path in {"/", "/index.html"}:
                 html_path = _WEB_DIR / "index.html"
-                html = html_path.read_text(encoding="utf-8").replace(
+                page_html = html_path.read_text(encoding="utf-8").replace(
                     "__CSRF_TOKEN__", cur_state.csrf_token
                 )
-                self._send_bytes(HTTPStatus.OK, html.encode("utf-8"), _MIME[".html"], sess_headers)
+                self._send_bytes(
+                    HTTPStatus.OK, page_html.encode("utf-8"), _MIME[".html"], sess_headers
+                )
                 return
 
             if path == "/api/catalog/programs":
@@ -1595,6 +2220,8 @@ def make_handler(
                     self.send_header(k, v)
                 self.end_headers()
                 self.close_connection = True
+                if self.command == "HEAD":
+                    return
 
                 def _write_monitor_sse(snap: dict[str, Any]) -> None:
                     ev_json = json.dumps(snap, ensure_ascii=False)
@@ -1645,6 +2272,8 @@ def make_handler(
                 # Ensure BaseHTTPRequestHandler closes the socket once the SSE stream finishes
                 # (send_header("Connection", "keep-alive") flips close_connection=False).
                 self.close_connection = True
+                if self.command == "HEAD":
+                    return
 
                 def _write_sse_status(scan_dict: dict[str, Any], has_ws_flag: bool) -> None:
                     ev_json = json.dumps(
@@ -1687,15 +2316,29 @@ def make_handler(
                     return
                 return
 
-            self._send_json(
-                HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."}, sess_headers
+            self._send_error(
+                HTTPStatus.NOT_FOUND,
+                "Endpoint không tồn tại.",
+                error_code="NOT_FOUND",
+                extra_headers=sess_headers,
             )
 
         def do_POST(self) -> None:
+            self._run_guarded(self._dispatch_post)
+
+        def _dispatch_post(self) -> None:
+            path = urlsplit(self.path).path
+            if _is_maintenance_mode():
+                self._send_error(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    MAINTENANCE_MESSAGE,
+                    error_code="MAINTENANCE",
+                    retry_after=_maintenance_retry_after(),
+                )
+                return
             sid, cur_state, sess_headers = self._resolve_session()
             if not self._require_csrf(cur_state, sess_headers):
                 return
-            path = urlsplit(self.path).path
             try:
                 body = self._read_json()
 
@@ -1791,14 +2434,12 @@ def make_handler(
                             and (now - cur_state.last_catalog_check_at) < 15.0
                         ):
                             wait_s = max(1, int(15.0 - (now - cur_state.last_catalog_check_at)))
-                            self._send_json(
+                            self._send_error(
                                 HTTPStatus.TOO_MANY_REQUESTS,
-                                {
-                                    "error": (
-                                        f"Vui lòng chờ {wait_s} giây trước khi kiểm tra CTĐT mới lại."
-                                    )
-                                },
-                                sess_headers,
+                                f"Vui lòng chờ {wait_s} giây trước khi kiểm tra CTĐT mới lại.",
+                                error_code="RATE_LIMITED",
+                                extra_headers=sess_headers,
+                                retry_after=wait_s,
                             )
                             return
                         cur_state.last_catalog_check_at = now
@@ -2161,27 +2802,47 @@ def make_handler(
                     self._send_json(HTTPStatus.OK, launch_res, sess_headers)
                     return
 
-                self._send_json(
-                    HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."}, sess_headers
+                self._send_error(
+                    HTTPStatus.NOT_FOUND,
+                    "Endpoint không tồn tại.",
+                    error_code="NOT_FOUND",
+                    extra_headers=sess_headers,
+                )
+            except PayloadTooLargeError as exc:
+                self.close_connection = True
+                self._send_error(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    str(exc),
+                    error_code="PAYLOAD_TOO_LARGE",
+                    extra_headers=sess_headers,
                 )
             except QueueFullError as exc:
-                self._send_json(
+                self._send_error(
                     HTTPStatus.SERVICE_UNAVAILABLE,
-                    {"error": str(exc), "code": "QUEUE_FULL"},
-                    sess_headers,
+                    str(exc),
+                    error_code="QUEUE_FULL",
+                    extra_headers=sess_headers,
+                    retry_after=5,
                 )
             except ValidationError as exc:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST, {"error": _format_validation_error(exc)}, sess_headers
+                self._send_error(
+                    HTTPStatus.BAD_REQUEST,
+                    _format_validation_error(exc),
+                    error_code="BAD_REQUEST",
+                    extra_headers=sess_headers,
                 )
             except (ValueError, TypeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, sess_headers)
-            except Exception as exc:
-                if not isinstance(exc, (OSError, RuntimeError)) and not _is_playwright_error(exc):
-                    raise
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Lỗi xử lý: {exc}"}, sess_headers
+                self._send_error(
+                    HTTPStatus.BAD_REQUEST,
+                    str(exc),
+                    error_code="BAD_REQUEST",
+                    extra_headers=sess_headers,
                 )
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+            except Exception:
+                logger.exception("Unhandled error in POST %s", path)
+                self._send_internal_error(sess_headers)
 
     return Handler
 

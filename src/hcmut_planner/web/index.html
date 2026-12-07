@@ -111,9 +111,126 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207v">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261207v">
 </head>
 <body>
+  <noscript id="noscriptFallback">
+    <style>
+      .app-shell { display: none !important; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: #000000;
+        color: #f5f5f7;
+        font-family: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      }
+      .ns-wrap {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px 16px;
+        box-sizing: border-box;
+      }
+      .ns-card {
+        width: 100%;
+        max-width: 480px;
+        background: #121214;
+        border: 1px solid #27272a;
+        border-radius: 20px;
+        padding: 28px 24px 24px;
+        text-align: center;
+        box-sizing: border-box;
+      }
+      .ns-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 16px;
+        color: #f5f5f7;
+        font-weight: 700;
+        font-size: 16px;
+      }
+      .ns-mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: #18181b;
+        border: 1px solid #27272a;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .ns-badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 700;
+        background: rgba(236, 107, 126, 0.16);
+        border: 1px solid rgba(236, 107, 126, 0.36);
+        color: #fca8b5;
+        margin-bottom: 12px;
+      }
+      .ns-title {
+        margin: 0 0 10px;
+        font-size: 21px;
+        line-height: 1.3;
+        font-weight: 700;
+        color: #f5f5f7;
+        overflow-wrap: break-word;
+      }
+      .ns-desc {
+        margin: 0 0 20px;
+        font-size: 14px;
+        line-height: 1.55;
+        color: #b8b8c0;
+        overflow-wrap: break-word;
+      }
+      .ns-cta {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 42px;
+        padding: 0 20px;
+        border-radius: 10px;
+        background: #f4f4f5;
+        color: #09090b;
+        border: 1px solid #f4f4f5;
+        font-size: 14px;
+        font-weight: 700;
+        text-decoration: none;
+      }
+      .ns-cta:focus-visible {
+        outline: 2px solid #3ecf8e;
+        outline-offset: 2px;
+      }
+      @media (forced-colors: active) {
+        .ns-card, .ns-badge, .ns-cta { border: 1px solid CanvasText; }
+      }
+    </style>
+    <main class="ns-wrap">
+      <section class="ns-card" role="alert" aria-labelledby="noscriptTitle" aria-describedby="noscriptDesc">
+        <div class="ns-brand">
+          <span class="ns-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="24" height="24" fill="none" aria-hidden="true">
+              <rect x="6" y="6" width="8" height="8" rx="2" fill="currentColor"></rect>
+              <rect x="6" y="16" width="8" height="10" rx="2" fill="currentColor"></rect>
+              <rect x="16" y="18" width="10" height="8" rx="2" fill="currentColor"></rect>
+              <path d="M17.5 14.5L24.5 7.5M18.5 7.5H24.5V13.5" stroke="#3ecf8e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+          </span>
+          <span>BK Plan</span>
+        </div>
+        <div><span class="ns-badge">Cần bật JavaScript</span></div>
+        <h1 class="ns-title" id="noscriptTitle">BK Plan cần JavaScript để xếp lịch</h1>
+        <p class="ns-desc" id="noscriptDesc">
+          Trình duyệt hiện đang tắt JavaScript nên bảng thời khóa biểu, bộ lọc môn học và tính GPA không thể khởi chạy. Hãy bật JavaScript cho trang này trong cài đặt trình duyệt rồi tải lại.
+        </p>
+        <a class="ns-cta" href="/">Tải lại trang</a>
+      </section>
+    </main>
+  </noscript>
   <div class="app-shell">
     <!-- Context-Adaptive Multi-Theme Topbar -->
     <header class="topbar">
@@ -623,6 +740,34 @@
         </div>
       </div>
     </header>
+
+    <!-- Persistent Connection, Maintenance & Recovery Status Bar -->
+    <section
+      class="connection-bar"
+      id="connectionStatusBar"
+      hidden
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-conn-state=""
+    >
+      <div class="connection-bar-inner">
+        <div class="connection-bar-copy">
+          <span class="connection-bar-icon" id="connectionStatusIcon" aria-hidden="true"></span>
+          <span class="connection-bar-badge" id="connectionStatusBadge">Mất kết nối</span>
+          <span class="connection-bar-text" id="connectionStatusText"></span>
+        </div>
+        <div class="connection-bar-actions">
+          <button type="button" class="btn btn-primary btn-xs connection-bar-retry" id="btnConnectionRetry">Thử kết nối lại</button>
+          <button type="button" class="icon-btn connection-bar-dismiss" id="btnConnectionDismiss" aria-label="Đóng thông báo trạng thái">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </section>
 
     <!-- Custom 3-State Full-Page MyBK Sync Screen (running / done / error) -->
     <section class="scan-screen" id="scanScreen" hidden aria-live="polite" data-scan-state="running">
@@ -2777,6 +2922,9 @@
             </div>
 
             <div class="alert alert-danger" id="shareDecodeError" hidden role="alert"></div>
+            <div class="share-decode-recovery" id="shareDecodeRecovery" hidden>
+              <button type="button" class="btn btn-secondary btn-xs" id="btnClearCorruptShare">Xóa mã chia sẻ lỗi</button>
+            </div>
 
             <div class="share-decoded-wrap" id="shareDecodedWrap" hidden>
               <div class="share-decoded-summary" id="shareDecodedSummary"></div>
@@ -2926,11 +3074,179 @@
       </div>
     </div>
 
+    <!-- Full-Screen Boot / Runtime Recovery Overlay -->
+    <section
+      class="app-error-overlay"
+      id="appErrorOverlay"
+      hidden
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="appErrorTitle"
+      aria-describedby="appErrorDesc"
+      data-error-kind="runtime"
+    >
+      <div class="app-error-card glow-surface">
+        <div class="app-error-emblem" aria-hidden="true">
+          <span class="app-error-medallion">
+            <svg viewBox="0 0 36 36" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 6L32 30H4L18 6Z"></path>
+              <line x1="18" y1="15" x2="18" y2="21.5"></line>
+              <circle cx="18" cy="25.8" r="1.4" fill="currentColor" stroke="none"></circle>
+            </svg>
+          </span>
+        </div>
+
+        <span class="app-error-badge" id="appErrorBadge">Sự cố ứng dụng</span>
+
+        <h2 class="app-error-title" id="appErrorTitle" tabindex="-1">Không thể tải ứng dụng BK Plan</h2>
+
+        <p class="app-error-desc" id="appErrorDesc">
+          Đã xảy ra lỗi ngoài dự kiến khi khởi chạy. Dữ liệu thời khóa biểu đã lưu trên máy vẫn được giữ nguyên.
+        </p>
+
+        <pre class="app-error-detail mono" id="appErrorDetail" hidden></pre>
+
+        <p class="app-error-reset-note" id="appErrorResetNote" hidden></p>
+
+        <div class="app-error-reset-confirm" id="appErrorResetConfirm" hidden role="region" aria-labelledby="appErrorResetConfirmText">
+          <p class="app-error-reset-confirm-text" id="appErrorResetConfirmText"></p>
+          <div class="app-error-reset-confirm-actions">
+            <button type="button" class="btn btn-secondary btn-sm app-error-cta" id="btnAppErrorResetKeep">Giữ nguyên dữ liệu</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm app-error-cta" id="btnAppErrorResetConfirm">Xóa khóa bị lỗi</button>
+          </div>
+        </div>
+
+        <div class="app-error-actions" id="appErrorActions">
+          <button type="button" class="btn btn-primary app-error-cta" id="btnAppErrorRetry">Thử kết nối lại</button>
+          <button type="button" class="btn btn-secondary app-error-cta" id="btnAppErrorReload">Tải lại trang</button>
+          <button type="button" class="btn btn-danger-ghost app-error-cta" id="btnAppErrorResetStorage" hidden>Đặt lại dữ liệu lỗi</button>
+          <button type="button" class="btn btn-ghost app-error-cta" id="btnAppErrorDismiss" hidden>Đóng thông báo</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Centralized Pre-Mounted Live Status Announcer -->
+    <div class="sr-only" id="appLiveRegion" role="status" aria-live="polite" aria-atomic="true"></div>
+
     <!-- Toast Region -->
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
   <script src="/static/sfx.js?v=20261207v"></script>
-  <script src="/static/app.js?v=20261207v"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261207v"></script>
+  <script id="assetFallbackGuard">
+    (function () {
+      function isStylesheetLoaded(lnk) {
+        if (!lnk || !lnk.sheet) return false;
+        try {
+          return !!(lnk.sheet.cssRules && lnk.sheet.cssRules.length > 0);
+        } catch (e) {
+          try {
+            return !!window.getComputedStyle(document.documentElement).getPropertyValue("--radius-lg").trim();
+          } catch (e2) {
+            return false;
+          }
+        }
+      }
+
+      function showAssetFallback(reason, detail) {
+        var ov = document.getElementById("appErrorOverlay");
+        if (!ov || (!ov.hidden && ov.dataset.errorKind === "asset")) return;
+        ov.dataset.errorKind = "asset";
+        var badge = document.getElementById("appErrorBadge");
+        var title = document.getElementById("appErrorTitle");
+        var desc = document.getElementById("appErrorDesc");
+        var det = document.getElementById("appErrorDetail");
+        var note = document.getElementById("appErrorResetNote");
+        var confirmBox = document.getElementById("appErrorResetConfirm");
+        var btnRetry = document.getElementById("btnAppErrorRetry");
+        var btnReload = document.getElementById("btnAppErrorReload");
+        var btnReset = document.getElementById("btnAppErrorResetStorage");
+        var btnDismiss = document.getElementById("btnAppErrorDismiss");
+        if (badge) badge.textContent = "Lỗi tải tài nguyên";
+        if (title) title.textContent = "Không tải được giao diện hoặc mã nguồn BK Plan";
+        if (desc) desc.textContent = reason + " Kiểm tra kết nối hoặc máy chủ ứng dụng rồi tải lại trang.";
+        if (det) {
+          det.textContent = detail || "";
+          det.hidden = !detail;
+        }
+        if (note) note.hidden = true;
+        if (confirmBox) confirmBox.hidden = true;
+        if (btnRetry) btnRetry.hidden = true;
+        if (btnReset) btnReset.hidden = true;
+        if (btnDismiss) btnDismiss.hidden = true;
+        if (btnReload) {
+          btnReload.hidden = false;
+          if (!window.__BKPLAN_APP_READY__) {
+            btnReload.onclick = function () { window.location.reload(); };
+          }
+        }
+        var link = document.getElementById("appStylesheet");
+        if (!isStylesheetLoaded(link)) {
+          document.body.style.margin = "0";
+          document.body.style.overflow = "hidden";
+          document.body.style.background = "#000000";
+          document.body.style.color = "#f5f5f7";
+          document.body.style.fontFamily = "system-ui,-apple-system,Segoe UI,sans-serif";
+          ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto;background:#000000;color:#f5f5f7;box-sizing:border-box;";
+          var card = ov.querySelector(".app-error-card");
+          if (card) card.style.cssText = "width:100%;max-width:480px;padding:26px 24px 22px;border-radius:18px;background:#121214;border:1px solid #27272a;text-align:center;box-sizing:border-box;";
+          var med = ov.querySelector(".app-error-medallion");
+          if (med) med.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:56px;height:56px;margin-bottom:10px;border-radius:9999px;background:rgba(236,107,126,0.16);border:1px solid rgba(236,107,126,0.36);color:#fca8b5;";
+          if (badge) badge.style.cssText = "display:inline-block;padding:4px 12px;margin-bottom:10px;border-radius:9999px;font-size:12px;font-weight:700;background:rgba(236,107,126,0.16);border:1px solid rgba(236,107,126,0.36);color:#fca8b5;";
+          if (title) title.style.cssText = "margin:0 0 8px;font-size:20px;line-height:1.3;font-weight:700;color:#f5f5f7;overflow-wrap:break-word;";
+          if (desc) desc.style.cssText = "margin:0 0 14px;font-size:14px;line-height:1.55;color:#b8b8c0;overflow-wrap:break-word;";
+          if (det && !det.hidden) det.style.cssText = "margin:12px 0;padding:10px 12px;border-radius:10px;background:#09090b;border:1px solid #27272a;color:#b8b8c0;font-size:12px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;";
+          if (btnReload) btnReload.style.cssText = "margin-top:12px;min-height:42px;padding:0 20px;border-radius:10px;border:1px solid #f4f4f5;background:#f4f4f5;color:#09090b;font-size:14px;font-weight:700;cursor:pointer;";
+        }
+        try {
+          var shell = document.querySelector(".app-shell");
+          var liveRegion = document.getElementById("appLiveRegion");
+          if (shell) {
+            for (var i = 0; i < shell.children.length; i += 1) {
+              var ch = shell.children[i];
+              if (ch !== ov && ch !== liveRegion) ch.inert = true;
+            }
+          }
+        } catch (e) {}
+        ov.hidden = false;
+        if (btnReload && typeof btnReload.focus === "function") btnReload.focus();
+      }
+
+      function checkStylesheet() {
+        var lnk = document.getElementById("appStylesheet");
+        if (!lnk) return;
+        if (!isStylesheetLoaded(lnk)) {
+          showAssetFallback(
+            "Tệp định dạng giao diện (styles.css) không khả dụng sau khi tải trang.",
+            "Không tìm thấy bảng kiểu CSS hợp lệ cho #appStylesheet"
+          );
+        }
+      }
+
+      if (!window.__BKPLAN_APP_READY__) {
+        showAssetFallback(
+          "Tệp mã nguồn chính (app.js) chưa tải xong hoặc gặp lỗi khi khởi tạo.",
+          "Thiếu tín hiệu khởi chạy từ /static/app.js"
+        );
+      }
+
+      var linkEl = document.getElementById("appStylesheet");
+      if (linkEl) {
+        linkEl.addEventListener("error", function () {
+          showAssetFallback(
+            "Tệp định dạng giao diện (styles.css) không tải được.",
+            "Không nạp được /static/styles.css"
+          );
+        });
+      }
+
+      if (document.readyState === "complete") {
+        checkStylesheet();
+      } else {
+        window.addEventListener("load", checkStylesheet);
+      }
+    })();
+  </script>
 </body>
 </html>

@@ -1377,32 +1377,879 @@
     if ($("inpClusterSearch")) $("inpClusterSearch").value = state.clusterQuery;
   }
 
+  /* ---- Client Error Recovery, Reconnect & Storage Health ---- */
+  const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 15000];
+  let appErrorOverlayDepth = 0;
+  let appErrorOverlayOpen = false;
+
+  const errRecovery = {
+    connState: "",
+    connectionLost: false,
+    bootFailed: false,
+    initialShareHandled: false,
+    initialShareCode: "",
+    healthReconnectTimer: null,
+    healthProbeInFlight: false,
+    healthProbeAbort: null,
+    healthBackoffIndex: 0,
+    recoveredHideTimer: null,
+    liveAnnounceTimer: null,
+    liveClearTimer: null,
+    overlayDismissible: false,
+    overlayTriggerEl: null,
+    overlayInertSiblings: [],
+    pendingResetScope: "corrupt",
+    corruptStorageKeys: [],
+  };
+
+  function isLocalLoopbackHost() {
+    const host = String(window.location?.hostname || "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  }
+
+  function announceStatus(message, { urgent = false } = {}) {
+    const region = $("appLiveRegion");
+    const text = String(message || "").trim();
+    if (!region || !text) return;
+    if (errRecovery.liveAnnounceTimer) {
+      clearTimeout(errRecovery.liveAnnounceTimer);
+      errRecovery.liveAnnounceTimer = null;
+    }
+    if (errRecovery.liveClearTimer) {
+      clearTimeout(errRecovery.liveClearTimer);
+      errRecovery.liveClearTimer = null;
+    }
+    region.setAttribute("role", urgent ? "alert" : "status");
+    region.setAttribute("aria-live", urgent ? "assertive" : "polite");
+    region.textContent = "";
+    errRecovery.liveAnnounceTimer = setTimeout(() => {
+      errRecovery.liveAnnounceTimer = null;
+      region.textContent = text;
+      errRecovery.liveClearTimer = setTimeout(() => {
+        errRecovery.liveClearTimer = null;
+        region.textContent = "";
+      }, 4500);
+    }, 45);
+  }
+
+  function parseRetryAfterSeconds(res, data) {
+    const bodyVal = Number(data?.retry_after ?? data?.retry_after_s);
+    if (Number.isFinite(bodyVal) && bodyVal > 0) {
+      return Math.ceil(bodyVal);
+    }
+    const rawHeader = res?.headers?.get?.("Retry-After");
+    if (!rawHeader) return null;
+    const trimmed = String(rawHeader).trim();
+    if (/^\d+$/.test(trimmed)) {
+      const secs = Number(trimmed);
+      return secs > 0 ? secs : null;
+    }
+    const parsedMs = Date.parse(trimmed);
+    if (Number.isFinite(parsedMs)) {
+      const diff = Math.ceil((parsedMs - Date.now()) / 1000);
+      return diff > 0 ? diff : null;
+    }
+    return null;
+  }
+
+  function buildDisconnectMessage(mode, retryAfter = null) {
+    if (mode === "offline") {
+      return "Thiết bị đang ngoại tuyến. Các thay đổi cục bộ vẫn được giữ nguyên — kết nối sẽ tự khôi phục khi có mạng.";
+    }
+    if (mode === "maintenance") {
+      return retryAfter
+        ? `Máy chủ BK Plan đang bảo trì tạm thời (dự kiến khoảng ${retryAfter} giây). Hệ thống sẽ tự kiểm tra lại.`
+        : "Máy chủ BK Plan đang bảo trì tạm thời. Hệ thống sẽ tự kiểm tra lại sau giây lát.";
+    }
+    if (isLocalLoopbackHost()) {
+      return "Không kết nối được tới máy chủ BK Plan cục bộ (127.0.0.1). Có thể cửa sổ ứng dụng trên máy đã đóng — hãy mở lại BK Plan rồi thử kết nối lại.";
+    }
+    return "Không kết nối được tới máy chủ BK Plan. Đường truyền mạng có thể vừa gián đoạn — hệ thống đang tự thử kết nối lại.";
+  }
+
+  function inspectCorruptStorageKeys() {
+    const corrupt = [];
+    let len = 0;
+    try {
+      len = localStorage.length;
+    } catch {
+      return corrupt;
+    }
+    const isPlainObj = (val) => Boolean(val && typeof val === "object" && !Array.isArray(val));
+    const checkKey = (key) => {
+      let raw = null;
+      try {
+        raw = localStorage.getItem(key);
+      } catch {
+        return;
+      }
+      if (raw == null || raw === "") return;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        corrupt.push(key);
+        return;
+      }
+      if (key === CUSTOM_THEME_STORAGE_KEY) {
+        const cv = isPlainObj(parsed) ? String(parsed.canvas || "").trim() : "";
+        const ac = isPlainObj(parsed) ? String(parsed.accent || "").trim() : "";
+        if (!HEX6_RE.test(cv) || !HEX6_RE.test(ac)) {
+          corrupt.push(key);
+        }
+      } else if (key === CUSTOM_BLOCKS_STORAGE_KEY) {
+        if (!Array.isArray(parsed)) {
+          corrupt.push(key);
+        }
+      } else if (key.startsWith("hcmut_gpa_studio_v1_") || key.startsWith("hcmut_d2_checks::")) {
+        if (!isPlainObj(parsed)) {
+          corrupt.push(key);
+        }
+      }
+    };
+
+    const keys = [];
+    for (let i = 0; i < len; i += 1) {
+      try {
+        const k = localStorage.key(i);
+        if (k) keys.push(k);
+      } catch {
+        // Ignore storage read errors.
+      }
+    }
+    for (const k of keys) {
+      if (
+        k === CUSTOM_THEME_STORAGE_KEY ||
+        k === CUSTOM_BLOCKS_STORAGE_KEY ||
+        k.startsWith("hcmut_gpa_studio_v1_") ||
+        k.startsWith("hcmut_d2_checks::")
+      ) {
+        checkKey(k);
+      }
+    }
+    return corrupt;
+  }
+
+  const CONN_STATE_META = Object.freeze({
+    offline: {
+      badge: "Ngoại tuyến",
+      urgent: true,
+      retryLabel: "Thử kết nối lại",
+      showRetry: true,
+      showDismiss: true,
+    },
+    disconnected: {
+      badge: "Mất kết nối",
+      urgent: true,
+      retryLabel: "Thử kết nối lại",
+      showRetry: true,
+      showDismiss: true,
+    },
+    reconnecting: {
+      badge: "Đang kết nối lại",
+      urgent: false,
+      retryLabel: "Đang kiểm tra...",
+      showRetry: true,
+      showDismiss: false,
+    },
+    maintenance: {
+      badge: "Đang bảo trì",
+      urgent: false,
+      retryLabel: "Thử kết nối lại",
+      showRetry: true,
+      showDismiss: true,
+    },
+    session_stale: {
+      badge: "Phiên cũ",
+      urgent: true,
+      retryLabel: "Tải lại trang",
+      showRetry: true,
+      showDismiss: false,
+    },
+    storage_corrupt: {
+      badge: "Dữ liệu cục bộ lỗi",
+      urgent: false,
+      retryLabel: "Dọn dữ liệu lỗi",
+      showRetry: true,
+      showDismiss: true,
+    },
+    recovered: {
+      badge: "Đã kết nối lại",
+      urgent: false,
+      retryLabel: "",
+      showRetry: false,
+      showDismiss: true,
+    },
+  });
+
+  function setConnectionBarState(mode, { text = "", retryAfter = null, announce = true } = {}) {
+    const bar = $("connectionStatusBar");
+    const badgeEl = $("connectionStatusBadge");
+    const textEl = $("connectionStatusText");
+    const retryBtn = $("btnConnectionRetry");
+    const dismissBtn = $("btnConnectionDismiss");
+    if (!bar) return;
+
+    if (errRecovery.recoveredHideTimer) {
+      clearTimeout(errRecovery.recoveredHideTimer);
+      errRecovery.recoveredHideTimer = null;
+    }
+
+    const wasHidden = bar.hidden;
+    errRecovery.connState = mode;
+
+    const meta = CONN_STATE_META[mode] || CONN_STATE_META.disconnected;
+    const finalText = text || buildDisconnectMessage(mode, retryAfter);
+
+    bar.dataset.connState = mode;
+    bar.setAttribute("role", meta.urgent ? "alert" : "status");
+    bar.setAttribute("aria-live", meta.urgent ? "assertive" : "polite");
+    if (badgeEl) badgeEl.textContent = meta.badge;
+    if (textEl) textEl.textContent = finalText;
+    if (retryBtn) {
+      const isActionBypassProbe = mode === "session_stale" || mode === "storage_corrupt";
+      retryBtn.hidden = !meta.showRetry;
+      retryBtn.disabled = mode === "reconnecting" || (errRecovery.healthProbeInFlight && !isActionBypassProbe);
+      if (meta.showRetry) {
+        retryBtn.textContent =
+          errRecovery.healthProbeInFlight && !isActionBypassProbe ? "Đang kiểm tra..." : meta.retryLabel;
+      }
+    }
+    if (dismissBtn) {
+      dismissBtn.hidden = !meta.showDismiss;
+    }
+
+    bar.hidden = false;
+
+    if (announce && wasHidden) {
+      announceStatus(`${meta.badge}. ${finalText}`, { urgent: meta.urgent });
+    }
+
+    if (mode === "recovered") {
+      errRecovery.recoveredHideTimer = setTimeout(() => {
+        errRecovery.recoveredHideTimer = null;
+        if (errRecovery.connState === "recovered") {
+          hideConnectionBar();
+        }
+      }, 2500);
+    }
+  }
+
+  function hideConnectionBar() {
+    const bar = $("connectionStatusBar");
+    if (errRecovery.recoveredHideTimer) {
+      clearTimeout(errRecovery.recoveredHideTimer);
+      errRecovery.recoveredHideTimer = null;
+    }
+    if (bar) {
+      bar.hidden = true;
+      bar.dataset.connState = "";
+    }
+    errRecovery.connState = "";
+  }
+
+  function stopHealthReconnectLoop() {
+    if (errRecovery.healthReconnectTimer) {
+      clearTimeout(errRecovery.healthReconnectTimer);
+      errRecovery.healthReconnectTimer = null;
+    }
+    if (errRecovery.healthProbeAbort) {
+      try {
+        errRecovery.healthProbeAbort.abort();
+      } catch {
+        // Ignore abort errors.
+      }
+      errRecovery.healthProbeAbort = null;
+    }
+  }
+
+  function scheduleNextHealthProbe(overrideDelayMs = null) {
+    if (errRecovery.healthReconnectTimer) {
+      clearTimeout(errRecovery.healthReconnectTimer);
+      errRecovery.healthReconnectTimer = null;
+    }
+    if (document.hidden || (!errRecovery.connectionLost && !errRecovery.bootFailed)) {
+      return;
+    }
+    const idx = Math.max(0, Math.min(errRecovery.healthBackoffIndex, RECONNECT_BACKOFF_MS.length - 1));
+    const delay = overrideDelayMs != null ? Math.max(1000, Number(overrideDelayMs)) : RECONNECT_BACKOFF_MS[idx];
+    errRecovery.healthReconnectTimer = setTimeout(() => {
+      errRecovery.healthReconnectTimer = null;
+      probeServerHealth({ manual: false });
+    }, delay);
+  }
+
+  function syncRetryButtonsBusy(busy) {
+    const barBtn = $("btnConnectionRetry");
+    if (
+      barBtn &&
+      !barBtn.hidden &&
+      errRecovery.connState !== "session_stale" &&
+      errRecovery.connState !== "storage_corrupt"
+    ) {
+      barBtn.disabled = busy;
+      barBtn.textContent = busy ? "Đang kiểm tra..." : "Thử kết nối lại";
+    }
+    const ovBtn = $("btnAppErrorRetry");
+    if (ovBtn && !ovBtn.hidden) {
+      ovBtn.disabled = busy;
+      ovBtn.textContent = busy ? "Đang kiểm tra..." : "Thử kết nối lại";
+    }
+  }
+
+  function markConnectionRecoveredIfNeeded() {
+    if (!errRecovery.connectionLost) return;
+    errRecovery.connectionLost = false;
+    errRecovery.healthBackoffIndex = 0;
+    stopHealthReconnectLoop();
+    if (errRecovery.connState !== "session_stale") {
+      setConnectionBarState("recovered", {
+        text: "Đã khôi phục kết nối với máy chủ BK Plan.",
+      });
+    }
+  }
+
+  function reportConnectionLost({ reason = "disconnected", detail = "", retryAfter = null } = {}) {
+    if (errRecovery.connState === "session_stale" && reason !== "maintenance") {
+      return;
+    }
+    errRecovery.connectionLost = true;
+    const mode =
+      reason === "maintenance"
+        ? "maintenance"
+        : reason === "offline" || navigator.onLine === false
+          ? "offline"
+          : "disconnected";
+    setConnectionBarState(mode, {
+      text: detail || buildDisconnectMessage(mode, retryAfter),
+      retryAfter,
+    });
+    if (mode !== "offline" && !errRecovery.healthProbeInFlight && !errRecovery.healthReconnectTimer) {
+      const initialDelay =
+        mode === "maintenance" && retryAfter ? Math.min(retryAfter * 1000, 15000) : null;
+      scheduleNextHealthProbe(initialDelay);
+    }
+  }
+
+  function reportSessionStale(message = CSRF_RELOAD_MESSAGE) {
+    setConnectionBarState("session_stale", {
+      text: `${message} Các khối lịch cá nhân đã lưu cục bộ vẫn được giữ nguyên.`,
+    });
+  }
+
+  async function probeServerHealth({ manual = false } = {}) {
+    if (errRecovery.healthProbeInFlight) return false;
+    if (!manual && document.hidden) return false;
+    if (errRecovery.healthReconnectTimer) {
+      clearTimeout(errRecovery.healthReconnectTimer);
+      errRecovery.healthReconnectTimer = null;
+    }
+
+    errRecovery.healthProbeInFlight = true;
+    syncRetryButtonsBusy(true);
+    if (manual && errRecovery.connState && errRecovery.connState !== "session_stale") {
+      setConnectionBarState("reconnecting", {
+        text: "Đang kiểm tra kết nối tới máy chủ BK Plan...",
+        announce: true,
+      });
+    }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    errRecovery.healthProbeAbort = controller;
+    const timeoutId = controller
+      ? setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // Ignore abort errors.
+          }
+        }, 6000)
+      : null;
+
+    let ok = false;
+    let inMaintenance = false;
+    let retryAfter = null;
+    try {
+      const res = await fetch("/health", {
+        cache: "no-store",
+        signal: controller ? controller.signal : undefined,
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+      if (res.ok) {
+        if (data && data.maintenance === true) {
+          inMaintenance = true;
+          retryAfter = parseRetryAfterSeconds(res, data);
+        } else {
+          ok = true;
+        }
+      } else if (res.status === 503) {
+        inMaintenance = true;
+        retryAfter = parseRetryAfterSeconds(res, data);
+      }
+    } catch {
+      ok = false;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (errRecovery.healthProbeAbort === controller) {
+        errRecovery.healthProbeAbort = null;
+      }
+      errRecovery.healthProbeInFlight = false;
+      syncRetryButtonsBusy(false);
+    }
+
+    if (ok) {
+      stopHealthReconnectLoop();
+      errRecovery.healthBackoffIndex = 0;
+      errRecovery.connectionLost = false;
+
+      if (errRecovery.bootFailed) {
+        try {
+          await refreshState();
+          errRecovery.bootFailed = false;
+          hideAppErrorOverlay(false);
+          runPostBootTasks();
+          startMybkMonitorStream();
+          setConnectionBarState("recovered", {
+            text: "Đã kết nối lại và tải xong dữ liệu BK Plan.",
+          });
+          return true;
+        } catch (bootErr) {
+          errRecovery.bootFailed = true;
+          errRecovery.connectionLost = true;
+          errRecovery.healthBackoffIndex = Math.min(
+            errRecovery.healthBackoffIndex + 1,
+            RECONNECT_BACKOFF_MS.length - 1
+          );
+          if (bootErr?.status === 503 && bootErr?.code === "MAINTENANCE") {
+            setConnectionBarState("maintenance", { retryAfter: bootErr.retryAfter });
+          } else {
+            setConnectionBarState("disconnected", { text: bootErr?.message || "" });
+          }
+          scheduleNextHealthProbe();
+          return false;
+        }
+      }
+
+      if (!monitorState.eventSource) {
+        startMybkMonitorStream();
+      }
+      if (errRecovery.connState !== "session_stale") {
+        setConnectionBarState("recovered", {
+          text: "Đã khôi phục kết nối với máy chủ BK Plan.",
+        });
+      }
+      return true;
+    }
+
+    errRecovery.connectionLost = true;
+    errRecovery.healthBackoffIndex = Math.min(
+      errRecovery.healthBackoffIndex + 1,
+      RECONNECT_BACKOFF_MS.length - 1
+    );
+    if (inMaintenance) {
+      setConnectionBarState("maintenance", { retryAfter });
+    } else {
+      const nextMode = navigator.onLine === false ? "offline" : "disconnected";
+      setConnectionBarState(nextMode, { announce: manual });
+    }
+    if (errRecovery.bootFailed && appErrorOverlayOpen) {
+      const overlayMode = inMaintenance ? "maintenance" : navigator.onLine === false ? "offline" : "disconnected";
+      const overlayDesc = buildDisconnectMessage(overlayMode, retryAfter);
+      if ($("appErrorBadge")) {
+        $("appErrorBadge").textContent = inMaintenance
+          ? "Đang bảo trì"
+          : navigator.onLine === false
+            ? "Ngoại tuyến"
+            : "Mất kết nối máy chủ";
+      }
+      if ($("appErrorDesc")) $("appErrorDesc").textContent = overlayDesc;
+      if ($("appErrorOverlay")) {
+        $("appErrorOverlay").dataset.errorKind = inMaintenance ? "maintenance" : "boot";
+      }
+      if (manual) {
+        announceStatus(`Chưa kết nối lại được. ${overlayDesc}`, { urgent: false });
+      }
+    }
+    if (navigator.onLine !== false || inMaintenance) {
+      scheduleNextHealthProbe(inMaintenance && retryAfter ? Math.min(retryAfter * 1000, 15000) : null);
+    }
+    return false;
+  }
+
+  function setAppShellSiblingsInert(active) {
+    const shell = document.querySelector(".app-shell");
+    if (!shell) return;
+    if (active) {
+      if (errRecovery.overlayInertSiblings.length) return;
+      const overlay = $("appErrorOverlay");
+      const liveRegion = $("appLiveRegion");
+      const marked = [];
+      for (const child of Array.from(shell.children)) {
+        if (child === overlay || child === liveRegion) continue;
+        if (!child.inert) {
+          child.inert = true;
+          marked.push(child);
+        }
+      }
+      errRecovery.overlayInertSiblings = marked;
+    } else {
+      for (const child of errRecovery.overlayInertSiblings) {
+        child.inert = false;
+      }
+      errRecovery.overlayInertSiblings = [];
+    }
+  }
+
+  function hideStorageResetConfirm(restoreFocusToBtn = false) {
+    const confirmBox = $("appErrorResetConfirm");
+    if (confirmBox) confirmBox.hidden = true;
+    if (restoreFocusToBtn) {
+      const btn = $("btnAppErrorResetStorage");
+      if (btn && !btn.hidden) btn.focus();
+    }
+  }
+
+  function openStorageResetConfirm() {
+    const confirmBox = $("appErrorResetConfirm");
+    const confirmText = $("appErrorResetConfirmText");
+    const keepBtn = $("btnAppErrorResetKeep");
+    const confirmBtn = $("btnAppErrorResetConfirm");
+    if (!confirmBox || !confirmText || !confirmBtn) return;
+
+    const corrupt = inspectCorruptStorageKeys();
+    errRecovery.corruptStorageKeys = corrupt;
+    if (errRecovery.pendingResetScope === "corrupt" && corrupt.length > 0) {
+      const keyPreview = corrupt.slice(0, 4).join(", ") + (corrupt.length > 4 ? ` (+${corrupt.length - 4})` : "");
+      confirmText.textContent = `Thao tác này chỉ xóa ${corrupt.length} khóa cấu hình bị lỗi (${keyPreview}) và giữ nguyên mọi dữ liệu hợp lệ khác. Bạn không thể hoàn tác khóa đã lỗi.`;
+      confirmBtn.textContent = "Xóa khóa bị lỗi";
+    } else {
+      confirmText.textContent =
+        "Thao tác này chỉ xóa cấu hình giao diện và khối tự tạo lưu cục bộ (bkplan_*), không ảnh hưởng dữ liệu trên MyBK. Bạn có muốn tiếp tục?";
+      confirmBtn.textContent = "Xóa cấu hình bkplan_*";
+    }
+    confirmBox.hidden = false;
+    if (keepBtn && typeof keepBtn.focus === "function") {
+      keepBtn.focus();
+    }
+  }
+
+  function executeScopedStorageReset() {
+    const corrupt = inspectCorruptStorageKeys();
+    let removed = 0;
+    try {
+      if (errRecovery.pendingResetScope === "corrupt" && corrupt.length > 0) {
+        for (const k of corrupt) {
+          localStorage.removeItem(k);
+          removed += 1;
+        }
+      } else {
+        const toRemove = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith("bkplan_")) toRemove.push(k);
+        }
+        for (const k of toRemove) {
+          localStorage.removeItem(k);
+          removed += 1;
+        }
+      }
+    } catch {
+      showToast("Trình duyệt không cho phép xóa bộ nhớ cục bộ trong chế độ hiện tại.", "error");
+      return;
+    }
+
+    hideStorageResetConfirm(false);
+    errRecovery.corruptStorageKeys = inspectCorruptStorageKeys();
+
+    if (errRecovery.pendingResetScope === "corrupt" && !errRecovery.bootFailed) {
+      if (errRecovery.connState === "storage_corrupt") {
+        hideConnectionBar();
+      }
+      hideAppErrorOverlay(true);
+      const msg =
+        removed > 0
+          ? `Đã xóa ${removed} khóa cấu hình bị lỗi. Dữ liệu hợp lệ khác vẫn được giữ nguyên.`
+          : "Không còn khóa dữ liệu cục bộ bị lỗi.";
+      showToast(msg, "info");
+      announceStatus(msg);
+      return;
+    }
+
+    window.location.reload();
+  }
+
+  function showAppErrorOverlay({
+    kind = "runtime",
+    badge = "Sự cố ứng dụng",
+    title = "Không thể tiếp tục thao tác trên BK Plan",
+    desc = "Đã xảy ra lỗi ngoài dự kiến. Dữ liệu đã lưu cục bộ vẫn được giữ nguyên — hãy tải lại trang để tiếp tục.",
+    detail = "",
+    showRetry = false,
+    showReload = true,
+    showResetStorage = false,
+    resetScope = "corrupt",
+    dismissible = false,
+    force = false,
+  } = {}) {
+    if (appErrorOverlayDepth > 0) return;
+    if (appErrorOverlayOpen && kind === "runtime" && !force) return;
+
+    appErrorOverlayDepth += 1;
+    try {
+      const overlay = $("appErrorOverlay");
+      if (!overlay) return;
+
+      if (!appErrorOverlayOpen) {
+        errRecovery.overlayTriggerEl = document.activeElement;
+      }
+      errRecovery.overlayDismissible = Boolean(dismissible);
+      errRecovery.pendingResetScope = resetScope === "bkplan_all" ? "bkplan_all" : "corrupt";
+
+      overlay.dataset.errorKind = kind;
+      if ($("appErrorBadge")) $("appErrorBadge").textContent = String(badge || "Sự cố ứng dụng");
+      if ($("appErrorTitle")) $("appErrorTitle").textContent = String(title || "Đã xảy ra lỗi");
+      if ($("appErrorDesc")) $("appErrorDesc").textContent = String(desc || "");
+
+      const detailEl = $("appErrorDetail");
+      const cleanDetail = String(detail || "").trim().slice(0, 280);
+      if (detailEl) {
+        detailEl.textContent = cleanDetail;
+        detailEl.hidden = !cleanDetail;
+      }
+
+      const noteEl = $("appErrorResetNote");
+      const corrupt = inspectCorruptStorageKeys();
+      errRecovery.corruptStorageKeys = corrupt;
+      const shouldOfferReset = Boolean(showResetStorage || corrupt.length > 0);
+      if (noteEl) {
+        if (shouldOfferReset && corrupt.length > 0 && errRecovery.pendingResetScope === "corrupt") {
+          const preview = corrupt.slice(0, 3).join(", ") + (corrupt.length > 3 ? ` (+${corrupt.length - 3})` : "");
+          noteEl.textContent = `Phát hiện ${corrupt.length} khóa dữ liệu cục bộ bị hỏng định dạng (${preview}). Chỉ xóa khi bạn chọn đặt lại.`;
+          noteEl.hidden = false;
+        } else {
+          noteEl.textContent = "";
+          noteEl.hidden = true;
+        }
+      }
+
+      hideStorageResetConfirm(false);
+
+      const retryBtn = $("btnAppErrorRetry");
+      const reloadBtn = $("btnAppErrorReload");
+      const resetBtn = $("btnAppErrorResetStorage");
+      const dismissBtn = $("btnAppErrorDismiss");
+
+      if (retryBtn) {
+        retryBtn.hidden = !showRetry;
+        retryBtn.disabled = errRecovery.healthProbeInFlight;
+        retryBtn.textContent = errRecovery.healthProbeInFlight ? "Đang kiểm tra..." : "Thử kết nối lại";
+      }
+      if (reloadBtn) reloadBtn.hidden = !showReload;
+      if (resetBtn) {
+        resetBtn.hidden = !shouldOfferReset;
+        resetBtn.textContent =
+          corrupt.length > 0 && errRecovery.pendingResetScope === "corrupt"
+            ? "Đặt lại dữ liệu lỗi"
+            : "Đặt lại cấu hình cục bộ";
+      }
+      if (dismissBtn) dismissBtn.hidden = !dismissible;
+
+      setAppShellSiblingsInert(true);
+      overlay.hidden = false;
+      appErrorOverlayOpen = true;
+
+      const focusTarget =
+        (retryBtn && !retryBtn.hidden ? retryBtn : null) ||
+        (reloadBtn && !reloadBtn.hidden ? reloadBtn : null) ||
+        (dismissBtn && !dismissBtn.hidden ? dismissBtn : null) ||
+        $("appErrorTitle");
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+      }
+    } finally {
+      appErrorOverlayDepth -= 1;
+    }
+  }
+
+  function hideAppErrorOverlay(restoreFocus = true) {
+    const overlay = $("appErrorOverlay");
+    if (!overlay || overlay.hidden) {
+      appErrorOverlayOpen = false;
+      return;
+    }
+    hideStorageResetConfirm(false);
+    overlay.hidden = true;
+    appErrorOverlayOpen = false;
+    errRecovery.overlayDismissible = false;
+    setAppShellSiblingsInert(false);
+    if (
+      restoreFocus &&
+      errRecovery.overlayTriggerEl &&
+      errRecovery.overlayTriggerEl.isConnected &&
+      typeof errRecovery.overlayTriggerEl.focus === "function"
+    ) {
+      errRecovery.overlayTriggerEl.focus();
+    }
+    errRecovery.overlayTriggerEl = null;
+  }
+
+  function openCorruptStorageDialog() {
+    const corrupt = inspectCorruptStorageKeys();
+    errRecovery.corruptStorageKeys = corrupt;
+    if (!corrupt.length) {
+      hideConnectionBar();
+      showToast("Không phát hiện khóa dữ liệu cục bộ bị lỗi.", "info");
+      return;
+    }
+    showAppErrorOverlay({
+      kind: "storage",
+      badge: "Dữ liệu cục bộ lỗi",
+      title: "Phát hiện khóa cấu hình cục bộ bị hỏng",
+      desc: "Một số dữ liệu lưu trên trình duyệt không đọc được định dạng JSON. Bạn có thể chọn xóa riêng các khóa bị lỗi hoặc giữ nguyên để tự kiểm tra.",
+      showRetry: false,
+      showReload: false,
+      showResetStorage: true,
+      resetScope: "corrupt",
+      dismissible: true,
+      force: true,
+    });
+  }
+
+  function isBenignGlobalError(message, filename, errObj) {
+    const msg = String(message || "");
+    if (/ResizeObserver loop (limit exceeded|completed with undelivered notifications)/i.test(msg)) {
+      return true;
+    }
+    if (msg === "Script error." && !filename && !errObj) {
+      return true;
+    }
+    return false;
+  }
+
+  function createNetworkError(origErr) {
+    const isOffline = navigator.onLine === false;
+    const msg = buildDisconnectMessage(isOffline ? "offline" : "disconnected");
+    const netErr = new Error(msg);
+    netErr.isNetworkError = true;
+    netErr.cause = origErr;
+    reportConnectionLost({ reason: isOffline ? "offline" : "disconnected", detail: msg });
+    return netErr;
+  }
+
+  function buildHttpErrorFallback(status, code, retryAfter) {
+    if (status === 429) {
+      return retryAfter
+        ? `Bạn gửi yêu cầu quá nhanh. Vui lòng đợi ${retryAfter} giây rồi thử lại.`
+        : "Bạn gửi yêu cầu quá nhanh. Vui lòng đợi giây lát rồi thử lại.";
+    }
+    if (status === 502 || status === 504) {
+      return `Máy chủ hoặc cổng kết nối phản hồi quá chậm (HTTP ${status}). Vui lòng thử lại sau vài giây.`;
+    }
+    if (status === 503) {
+      if (code === "MAINTENANCE") {
+        return retryAfter
+          ? `Máy chủ BK Plan đang bảo trì tạm thời. Vui lòng thử lại sau khoảng ${retryAfter} giây.`
+          : "Máy chủ BK Plan đang bảo trì tạm thời. Vui lòng thử lại sau giây lát.";
+      }
+      return "Hệ thống đang tạm quá tải. Vui lòng thử lại sau vài giây.";
+    }
+    if (status === 413) {
+      return "Dữ liệu gửi lên vượt quá giới hạn 2 MB. Hãy chọn tệp nhỏ hơn rồi thử lại.";
+    }
+    if (status === 401) {
+      return "Phiên đăng nhập MyBK đã hết hạn. Vui lòng đăng nhập lại để tiếp tục.";
+    }
+    return `Máy chủ trả về lỗi HTTP ${status}. Vui lòng thử lại.`;
+  }
+
+  function createCsrfError(status = 403, code = "CSRF_INVALID") {
+    showToast(CSRF_RELOAD_MESSAGE, "error");
+    reportSessionStale(CSRF_RELOAD_MESSAGE);
+    const csrfErr = new Error(CSRF_RELOAD_MESSAGE);
+    csrfErr.status = status;
+    csrfErr.code = code || "CSRF_INVALID";
+    csrfErr.isSessionStale = true;
+    return csrfErr;
+  }
+
+  function showRuntimeCrashOverlay(title, desc, detail) {
+    showAppErrorOverlay({
+      kind: "runtime",
+      badge: "Lỗi thực thi",
+      title,
+      desc,
+      detail,
+      showRetry: false,
+      showReload: true,
+      showResetStorage: true,
+      resetScope: inspectCorruptStorageKeys().length > 0 ? "corrupt" : "bkplan_all",
+      dismissible: true,
+    });
+  }
+
   /* ---- API Helpers ---- */
   async function apiGet(url) {
-    const res = await fetch(url, { cache: "no-store" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    let res;
+    try {
+      res = await fetch(url, { cache: "no-store" });
+    } catch (fetchErr) {
+      throw createNetworkError(fetchErr);
+    }
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok) {
+      const code = String(data.code || "");
+      const retryAfter = parseRetryAfterSeconds(res, data);
+      const rawErr = String(data.error || "");
+      const apiErr = new Error(rawErr || buildHttpErrorFallback(res.status, code, retryAfter));
+      apiErr.status = res.status;
+      apiErr.code = code;
+      if (retryAfter != null) apiErr.retryAfter = retryAfter;
+      if (res.status === 503 && code !== "QUEUE_FULL") {
+        reportConnectionLost({ reason: "maintenance", retryAfter });
+      } else if (res.status === 401 || code === "SESSION_EXPIRED") {
+        if (!String(url).startsWith("/api/scan/")) {
+          handleSessionExpired();
+        }
+      }
+      throw apiErr;
+    }
+    markConnectionRecoveredIfNeeded();
     return data;
   }
 
   async function apiPost(url, payload) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRF-Token": csrfToken,
-      },
-      body: JSON.stringify(payload),
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (fetchErr) {
+      throw createNetworkError(fetchErr);
+    }
     const contentType = res.headers.get("content-type") || "";
     if (contentType.includes("text/csv") || contentType.includes("text/calendar")) {
       if (!res.ok) {
         if (res.status === 403) {
-          showToast(CSRF_RELOAD_MESSAGE, "error");
-          throw new Error(CSRF_RELOAD_MESSAGE);
+          throw createCsrfError(403, "CSRF_INVALID");
         }
         throw new Error(`HTTP ${res.status}`);
       }
+      markConnectionRecoveredIfNeeded();
       return { blob: await res.blob(), disposition: res.headers.get("content-disposition") || "" };
     }
     let data = {};
@@ -1413,18 +2260,25 @@
     }
     if (!res.ok) {
       const rawErr = String(data.error || "");
-      if (res.status === 403 && (!rawErr || /csrf|token|forbidden/i.test(rawErr))) {
-        showToast(CSRF_RELOAD_MESSAGE, "error");
-        const csrfErr = new Error(CSRF_RELOAD_MESSAGE);
-        csrfErr.status = res.status;
-        csrfErr.code = String(data.code || "");
-        throw csrfErr;
+      const code = String(data.code || "");
+      const retryAfter = parseRetryAfterSeconds(res, data);
+      if (res.status === 403 && (code === "CSRF_INVALID" || !rawErr || /csrf|token|forbidden/i.test(rawErr))) {
+        throw createCsrfError(res.status, code);
       }
-      const apiErr = new Error(rawErr || `HTTP ${res.status}`);
+      const apiErr = new Error(rawErr || buildHttpErrorFallback(res.status, code, retryAfter));
       apiErr.status = res.status;
-      apiErr.code = String(data.code || "");
+      apiErr.code = code;
+      if (retryAfter != null) apiErr.retryAfter = retryAfter;
+      if (res.status === 503 && code !== "QUEUE_FULL") {
+        reportConnectionLost({ reason: "maintenance", retryAfter });
+      } else if (res.status === 401 || code === "SESSION_EXPIRED") {
+        if (!String(url).startsWith("/api/scan/")) {
+          handleSessionExpired();
+        }
+      }
       throw apiErr;
     }
+    markConnectionRecoveredIfNeeded();
     return data;
   }
 
@@ -7014,6 +7868,10 @@
 
   /* ---- API Flows ---- */
   function handleSessionExpired(onlyCodes = [], tkbOnly = false) {
+    const retryCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
+    const loginModal = $("loginModal");
+    const alreadyOpenForExpiry =
+      Boolean(loginModal && !loginModal.hidden && state.loginContext === "session_expired");
     state.hasMybkSession = false;
     state.mybkSessionAgeSeconds = null;
     state.studentName = "";
@@ -7025,8 +7883,9 @@
       $("scanBanner").classList.remove("is-error");
     }
     applyDeploymentModeUi();
-    showToast("Phiên MyBK đã hết hạn — vui lòng đăng nhập lại", "error");
-    const retryCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
+    if (!alreadyOpenForExpiry) {
+      showToast("Phiên MyBK đã hết hạn — vui lòng đăng nhập lại (dữ liệu cục bộ vẫn được giữ nguyên).", "error");
+    }
     if (tkbOnly) {
       state.tkbOnlyScan = true;
       state.quickRefreshCodes = [];
@@ -7049,7 +7908,6 @@
       }
     }
     if ($("loginFormError")) $("loginFormError").hidden = true;
-    const loginModal = $("loginModal");
     if (loginModal) {
       if (loginModal.hidden) {
         openModal(loginModal, document.activeElement, $("inpMybkUser"));
@@ -8090,6 +8948,36 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (appErrorOverlayOpen) {
+      const overlay = $("appErrorOverlay");
+      if (e.key === "Escape") {
+        e.preventDefault();
+        const confirmBox = $("appErrorResetConfirm");
+        if (confirmBox && !confirmBox.hidden) {
+          hideStorageResetConfirm(true);
+          return;
+        }
+        if (errRecovery.overlayDismissible) {
+          hideAppErrorOverlay(true);
+        }
+        return;
+      }
+      if (e.key === "Tab" && overlay) {
+        const focusables = getFocusable(overlay);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
+
     if (state.activeModal) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -9587,7 +10475,7 @@
             ? "Hàng đợi quét MyBK đang đầy — vui lòng đợi ít giây rồi thử lại."
             : "Không thể khởi chạy phiên quét MyBK.")
       );
-      if (errMsg.includes("SESSION_EXPIRED")) {
+      if (errMsg.includes("SESSION_EXPIRED") || err?.code === "SESSION_EXPIRED" || err?.status === 401) {
         state.hasMybkSession = false;
         state.mybkSessionAgeSeconds = null;
         state.studentName = "";
@@ -13937,12 +14825,14 @@
   async function runShareDecode() {
     const inp = $("inpShareCode");
     const errEl = $("shareDecodeError");
+    const recoveryEl = $("shareDecodeRecovery");
     const wrap = $("shareDecodedWrap");
     if (!inp) return;
     if (errEl) {
       errEl.hidden = true;
       errEl.textContent = "";
     }
+    if (recoveryEl) recoveryEl.hidden = true;
     try {
       const decoded = await decodeShareScheduleCode(inp.value);
       state.shareModal.decoded = decoded;
@@ -13952,10 +14842,12 @@
     } catch (err) {
       state.shareModal.decoded = null;
       if (wrap) wrap.hidden = true;
+      const reason = String(err?.message || "Mã chia sẻ bị hỏng hoặc thiếu ký tự.").trim();
       if (errEl) {
-        errEl.textContent = err?.message || "Mã chia sẻ không hợp lệ.";
+        errEl.textContent = `${reason} Kiểm tra lại đoạn mã đã sao chép hoặc bấm "Xóa mã chia sẻ lỗi" để dọn ô nhập và đường dẫn.`;
         errEl.hidden = false;
       }
+      if (recoveryEl) recoveryEl.hidden = false;
       sfx()?.playError();
     }
   }
@@ -14059,6 +14951,9 @@
     if ($("shareDecodeError")) {
       $("shareDecodeError").hidden = true;
       $("shareDecodeError").textContent = "";
+    }
+    if ($("shareDecodeRecovery")) {
+      $("shareDecodeRecovery").hidden = true;
     }
 
     const focusTarget = targetTab === "import" ? $("inpShareCode") : $("btnCopyShareCode");
@@ -14265,6 +15160,22 @@
   });
 
   $("btnDecodeShareCode")?.addEventListener("click", () => runShareDecode());
+  $("btnClearCorruptShare")?.addEventListener("click", () => {
+    clearShareHashFromUrl();
+    if ($("inpShareCode")) $("inpShareCode").value = "";
+    state.shareModal.decoded = null;
+    state.shareModal.openedFromHash = false;
+    if ($("shareDecodeError")) {
+      $("shareDecodeError").hidden = true;
+      $("shareDecodeError").textContent = "";
+    }
+    if ($("shareDecodeRecovery")) $("shareDecodeRecovery").hidden = true;
+    if ($("shareDecodedWrap")) $("shareDecodedWrap").hidden = true;
+    $("inpShareCode")?.focus();
+    sfx()?.playPop("out");
+    showToast("Đã xóa mã chia sẻ lỗi khỏi ô nhập và đường dẫn.");
+    announceStatus("Đã xóa mã chia sẻ lỗi khỏi ô nhập và đường dẫn.");
+  });
   $("inpShareCode")?.addEventListener("paste", () => {
     setTimeout(() => runShareDecode(), 0);
   });
@@ -16345,6 +17256,136 @@
     }
   });
 
+  function runPostBootTasks() {
+    if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
+      runSolve();
+    }
+    if (errRecovery.initialShareCode && !errRecovery.initialShareHandled) {
+      errRecovery.initialShareHandled = true;
+      openShareModal("import", {
+        prefillCode: errRecovery.initialShareCode,
+        autoDecode: true,
+        fromHash: true,
+      });
+    }
+  }
+
+  function wireErrorRecoveryControls() {
+    $("btnConnectionRetry")?.addEventListener("click", () => {
+      if (errRecovery.connState === "session_stale") {
+        window.location.reload();
+        return;
+      }
+      if (errRecovery.connState === "storage_corrupt") {
+        openCorruptStorageDialog();
+        return;
+      }
+      probeServerHealth({ manual: true });
+    });
+
+    $("btnConnectionDismiss")?.addEventListener("click", () => {
+      hideConnectionBar();
+    });
+
+    $("btnAppErrorRetry")?.addEventListener("click", () => {
+      probeServerHealth({ manual: true });
+    });
+
+    $("btnAppErrorReload")?.addEventListener("click", () => {
+      window.location.reload();
+    });
+
+    $("btnAppErrorResetStorage")?.addEventListener("click", () => {
+      openStorageResetConfirm();
+    });
+
+    $("btnAppErrorResetKeep")?.addEventListener("click", () => {
+      hideStorageResetConfirm(true);
+    });
+
+    $("btnAppErrorResetConfirm")?.addEventListener("click", () => {
+      executeScopedStorageReset();
+    });
+
+    $("btnAppErrorDismiss")?.addEventListener("click", () => {
+      if (errRecovery.overlayDismissible) {
+        hideAppErrorOverlay(true);
+      }
+    });
+
+    window.addEventListener("offline", () => {
+      stopHealthReconnectLoop();
+      reportConnectionLost({ reason: "offline" });
+    });
+
+    window.addEventListener("online", () => {
+      if (errRecovery.connectionLost || errRecovery.bootFailed) {
+        probeServerHealth({ manual: true });
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (errRecovery.healthReconnectTimer) {
+          clearTimeout(errRecovery.healthReconnectTimer);
+          errRecovery.healthReconnectTimer = null;
+        }
+        return;
+      }
+      if ((errRecovery.connectionLost || errRecovery.bootFailed) && navigator.onLine !== false) {
+        probeServerHealth({ manual: false });
+      }
+    });
+
+    window.addEventListener("beforeunload", () => {
+      stopHealthReconnectLoop();
+      if (errRecovery.recoveredHideTimer) {
+        clearTimeout(errRecovery.recoveredHideTimer);
+        errRecovery.recoveredHideTimer = null;
+      }
+    });
+
+    window.addEventListener("error", (ev) => {
+      if (isBenignGlobalError(ev?.message, ev?.filename, ev?.error)) return;
+      const detail = String(ev?.error?.message || ev?.message || "").trim();
+      showRuntimeCrashOverlay(
+        "Giao diện BK Plan vừa gặp lỗi đột ngột",
+        "Một thao tác trên trình duyệt bị gián đoạn ngoài dự kiến. Dữ liệu thời khóa biểu đã lưu vẫn an toàn — bạn có thể đóng thông báo này hoặc tải lại trang.",
+        detail
+      );
+    });
+
+    window.addEventListener("unhandledrejection", (ev) => {
+      const reason = ev?.reason;
+      const msg = typeof reason === "string" ? reason : String(reason?.message || "");
+      if (isBenignGlobalError(msg, "", reason)) return;
+      if (reason?.isNetworkError) {
+        reportConnectionLost({ reason: navigator.onLine === false ? "offline" : "disconnected" });
+        return;
+      }
+      if (reason?.isSessionStale || reason?.code === "CSRF_INVALID") {
+        reportSessionStale(CSRF_RELOAD_MESSAGE);
+        return;
+      }
+      if (reason?.status === 503 && reason?.code !== "QUEUE_FULL") {
+        reportConnectionLost({ reason: "maintenance", retryAfter: reason?.retryAfter ?? null });
+        return;
+      }
+      showRuntimeCrashOverlay(
+        "Một tác vụ nền của BK Plan vừa gặp sự cố",
+        "Yêu cầu đang xử lý bị gián đoạn ngoài dự kiến. Dữ liệu cục bộ vẫn được giữ nguyên — bạn có thể đóng thông báo hoặc tải lại trang.",
+        msg
+      );
+    });
+  }
+
+  wireErrorRecoveryControls();
+  window.__BKPLAN_APP_READY__ = true;
+
+  // Read-only storage integrity check at boot (never auto-deletes user data)
+  const initialCorruptKeys = inspectCorruptStorageKeys();
+  errRecovery.corruptStorageKeys = initialCorruptKeys;
+
   // Load persisted custom blocks before initial state hydration
   state.customBlocks = loadCustomBlocks();
 
@@ -16352,28 +17393,50 @@
   startMybkMonitorStream();
 
   // Boot
-  const initialShareCode = extractShareCodeFromUrl();
+  errRecovery.initialShareCode = extractShareCodeFromUrl();
+  if (navigator.onLine === false) {
+    reportConnectionLost({ reason: "offline" });
+  }
   refreshState()
     .then(() => {
-      if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
-        runSolve();
-      }
-      if (initialShareCode) {
-        openShareModal("import", {
-          prefillCode: initialShareCode,
-          autoDecode: true,
-          fromHash: true,
+      errRecovery.bootFailed = false;
+      if (initialCorruptKeys.length > 0 && !errRecovery.connectionLost && errRecovery.connState !== "session_stale") {
+        setConnectionBarState("storage_corrupt", {
+          text: `Phát hiện ${initialCorruptKeys.length} khóa dữ liệu cục bộ bị hỏng định dạng. Dữ liệu hợp lệ khác vẫn dùng bình thường.`,
         });
       }
+      runPostBootTasks();
     })
     .catch((err) => {
       console.error(err);
-      if (initialShareCode) {
-        openShareModal("import", {
-          prefillCode: initialShareCode,
-          autoDecode: true,
-          fromHash: true,
-        });
-      }
+      errRecovery.bootFailed = true;
+      const isMaint = err?.status === 503 && err?.code !== "QUEUE_FULL";
+      const isNet = Boolean(err?.isNetworkError || navigator.onLine === false);
+      const retryAfter = err?.retryAfter ?? null;
+      showAppErrorOverlay({
+        kind: isMaint ? "maintenance" : "boot",
+        badge: isMaint ? "Đang bảo trì" : navigator.onLine === false ? "Ngoại tuyến" : "Không thể khởi chạy",
+        title: isMaint
+          ? "BK Plan đang bảo trì tạm thời"
+          : isNet
+            ? "Không kết nối được tới máy chủ BK Plan"
+            : "Không thể tải dữ liệu khởi tạo BK Plan",
+        desc: isMaint
+          ? buildDisconnectMessage("maintenance", retryAfter)
+          : isNet
+            ? buildDisconnectMessage(navigator.onLine === false ? "offline" : "disconnected")
+            : "Máy chủ gặp sự cố khi trả về trạng thái ban đầu. Dữ liệu lưu cục bộ trên máy vẫn an toàn — hãy thử kết nối lại hoặc tải lại trang.",
+        detail: err?.message || "",
+        showRetry: true,
+        showReload: true,
+        showResetStorage: initialCorruptKeys.length > 0,
+        resetScope: "corrupt",
+        dismissible: false,
+        force: true,
+      });
+      reportConnectionLost({
+        reason: isMaint ? "maintenance" : navigator.onLine === false ? "offline" : "disconnected",
+        retryAfter,
+      });
     });
 })();
