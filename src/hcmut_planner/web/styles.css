@@ -2316,6 +2316,13 @@ body:not(.is-landing) #roBadge {
   font-size: 11px;
   font-weight: 600;
   color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ui-switch-inline.custom-auto-toggle .ui-switch-label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ui-switch-inline.custom-auto-toggle .ui-switch-track {
@@ -2342,7 +2349,7 @@ body:not(.is-landing) #roBadge {
   flex-shrink: 0;
 }
 
-.custom-color-controls.is-auto .custom-hex-input {
+.custom-color-controls.is-auto input[type="text"].custom-hex-input {
   color: var(--ink-secondary);
 }
 
@@ -2397,13 +2404,14 @@ body:not(.is-landing) #roBadge {
   pointer-events: none;
 }
 
-.custom-hex-input {
+.custom-color-controls input[type="text"].custom-hex-input {
   width: 82px;
+  flex: 0 0 82px;
   height: 28px;
   padding: 0 8px;
   border-radius: 8px;
   border: 1px solid var(--hairline-strong);
-  background: var(--control-bg);
+  background-color: var(--control-bg);
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -2417,43 +2425,47 @@ body:not(.is-landing) #roBadge {
     box-shadow 140ms var(--ease-out);
 }
 
-.custom-hex-input:focus-visible {
+.custom-color-controls input[type="text"].custom-hex-input:focus,
+.custom-color-controls input[type="text"].custom-hex-input:focus-visible {
   outline: none;
+  background-color: var(--control-bg-hover);
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
-.custom-hex-input.is-invalid {
+.custom-color-controls input[type="text"].custom-hex-input.is-invalid,
+.custom-color-controls input[type="text"].custom-hex-input.is-invalid:focus,
+.custom-color-controls input[type="text"].custom-hex-input.is-invalid:focus-visible {
   border-color: var(--rose);
   box-shadow: 0 0 0 2px var(--rose-soft);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .custom-hex-input:hover:not(:focus):not(.is-invalid) {
+  .custom-color-controls input[type="text"].custom-hex-input:hover:not(:focus):not(.is-invalid) {
     border-color: var(--glass-border-strong);
-    background: var(--control-bg-hover);
+    background-color: var(--control-bg-hover);
   }
 }
 
 .custom-preset-strip.is-bases {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .custom-base-chip {
-  height: 26px;
-  padding: 0 5px;
+  height: 28px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 6px;
   border-radius: 7px;
   border: 1px solid var(--hairline);
   background: var(--btn-sec-bg);
   color: var(--ink-secondary);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
@@ -2652,17 +2664,6 @@ body:not(.is-landing) #roBadge {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-@media (max-width: 420px) {
-  .custom-preset-strip.is-bases {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-  }
-
-  .custom-base-chip {
-    height: 28px;
-  }
 }
 
 /* Active RAM MyBK Session Indicator Dot inside #btnOpenLogin */
@@ -12412,11 +12413,11 @@ html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 
 
   .popover-card.theme-popover {
     position: fixed;
-    top: 56px;
+    top: 84px;
     right: 10px;
     left: auto;
     width: min(328px, calc(100vw - 20px));
-    max-height: calc(100dvh - 80px);
+    max-height: calc(100dvh - 104px);
     overflow-y: auto;
     transform-origin: top right;
   }
