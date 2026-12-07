@@ -3168,14 +3168,49 @@
     return 0;
   }
 
+  function detectTampermonkeyStoreTarget(ua) {
+    const s = String(ua || "");
+    if (/Edg\//i.test(s)) {
+      return {
+        label: "Cài Tampermonkey (Edge) ↗",
+        url: "https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd",
+      };
+    }
+    if (/Firefox\//i.test(s)) {
+      return {
+        label: "Cài Tampermonkey (Firefox) ↗",
+        url: "https://addons.mozilla.org/firefox/addon/tampermonkey/",
+      };
+    }
+    if (/Chrome\//i.test(s)) {
+      return {
+        label: "Cài Tampermonkey (Chrome) ↗",
+        url: "https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo",
+      };
+    }
+    return {
+      label: "Cài Tampermonkey ↗",
+      url: "https://www.tampermonkey.net/",
+    };
+  }
+
   function detectInstalledTampermonkeyVersion() {
     return String(document.documentElement?.dataset?.bkplanTmVersion || "").trim();
   }
 
   function syncTampermonkeyInstallBadge() {
     const badge = $("tmInstallState");
+    const extBtn = $("btnInstallTmExtension");
     const installBtn = $("btnInstallTampermonkey");
     const installedVer = detectInstalledTampermonkeyVersion();
+    if (extBtn) {
+      const target = detectTampermonkeyStoreTarget(
+        typeof navigator !== "undefined" ? navigator.userAgent : ""
+      );
+      extBtn.href = target.url;
+      extBtn.textContent = target.label;
+      extBtn.hidden = Boolean(installedVer);
+    }
     if (badge) {
       badge.classList.remove("is-ready", "is-outdated", "is-missing");
       if (!installedVer) {
@@ -3190,10 +3225,12 @@
       }
     }
     if (installBtn) {
-      if (installedVer && compareSemver(installedVer, TM_EXPECTED_VERSION) < 0) {
-        installBtn.textContent = `Cập nhật v${TM_EXPECTED_VERSION}`;
+      if (!installedVer) {
+        installBtn.textContent = "Cài script 1 chạm";
+      } else if (compareSemver(installedVer, TM_EXPECTED_VERSION) < 0) {
+        installBtn.textContent = `Cập nhật script v${TM_EXPECTED_VERSION}`;
       } else {
-        installBtn.textContent = "Cài / Cập nhật 1 chạm";
+        installBtn.textContent = "Cài lại script";
       }
     }
   }
@@ -8635,6 +8672,13 @@
       btn.textContent = origLabel;
       syncTampermonkeyHelper(getSelectedPlan());
     }
+  });
+
+  $("btnInstallTmExtension")?.addEventListener("click", () => {
+    sfx()?.playPop("in");
+    showToast(
+      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài script 1 chạm' (bật Developer Mode / Allow User Scripts nếu Chrome/Edge yêu cầu)."
+    );
   });
 
   $("btnInstallTampermonkey")?.addEventListener("click", () => {

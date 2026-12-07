@@ -9938,11 +9938,13 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "tmInstallState",
             "btnLaunchMybkHighlight",
             "btnOpenLocalCachedDkmh",
+            "btnInstallTmExtension",
+            "chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo",
             "btnInstallTampermonkey",
             "btnCopyTampermonkey",
             "btnDownloadTampermonkey",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207h",
+            "?v=20261207i",
         ):
             assert marker in html
     finally:
