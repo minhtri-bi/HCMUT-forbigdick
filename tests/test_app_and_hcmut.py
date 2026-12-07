@@ -9515,3 +9515,323 @@ def test_health_capacity_stats_and_scan_status_queue_fields(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _make_variants_workspace() -> WorkspaceData:
+    return WorkspaceData(
+        term="HK262",
+        dot_dk_name="HK262_D2",
+        detected_prefix="A",
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(code="SP1033", name="Kinh tế chính trị Mác - Lênin", credits=2),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),
+            WorkspaceCourse(code="CH1003", name="Hóa đại cương", credits=3),
+            WorkspaceCourse(code="PH1003", name="Vật lý 1", credits=4),
+        ),
+        registered_d1={"SP1033": "A04", "CO2017": "A01"},
+        sections=(
+            # SP1033 has 4 open A-sections across T2 (A04 D1 orig), T6 (A01, A02), and T4 (A05)
+            WorkspaceSection(
+                code="SP1033",
+                group="A04",
+                registered=70,
+                capacity=80,
+                slots=(WorkspaceSlot(day=2, start=4, end=5, room="B1-308", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="SP1033",
+                group="A01",
+                registered=76,
+                capacity=80,
+                slots=(WorkspaceSlot(day=6, start=5, end=6, room="C5-502", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="SP1033",
+                group="A02",
+                registered=74,
+                capacity=80,
+                slots=(WorkspaceSlot(day=6, start=8, end=9, room="C6-401", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="SP1033",
+                group="A05",
+                registered=66,
+                capacity=80,
+                slots=(WorkspaceSlot(day=4, start=8, end=9, room="C6-402", campus="CS1"),),
+            ),
+            # D1 CO2017 on T3 P2-4
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=25,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            # Eligible non-D1 CH1003 with two open sections (A01 T5, A02 T4 P2-4)
+            WorkspaceSection(
+                code="CH1003",
+                group="A01",
+                registered=20,
+                capacity=35,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="H6-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CH1003",
+                group="A02",
+                registered=18,
+                capacity=35,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="H6-102", campus="CS2"),),
+            ),
+            # Eligible non-D1 PH1003 on T5 P7-10
+            WorkspaceSection(
+                code="PH1003",
+                group="A01",
+                registered=30,
+                capacity=50,
+                slots=(WorkspaceSlot(day=5, start=7, end=10, room="H6-301", campus="CS2"),),
+            ),
+        ),
+    )
+
+
+def test_enumerate_cluster_variants_sp1033_t6_and_t4_diff_labels_and_steps():
+    from hcmut_planner.planner_advanced import enumerate_cluster_variants
+
+    ws = _make_variants_workspace()
+    flt = InteractiveFilter(
+        allowed_prefixes=("A",),
+        min_credits=8,
+        max_credits=12,
+        allow_d1_edits=True,
+        max_d1_edits=1,
+        max_workload=5,
+    )
+    res = solve_interactive(ws, flt)
+    assert res["status"] == "OPTIMAL"
+    cl0 = res["clusters"][0]
+    assert cl0["variant_count"] >= 4
+
+    variants = enumerate_cluster_variants(ws, flt, cl0, max_variants=24)
+    assert len(variants) >= 4
+    assert variants[0]["variant_index"] == 1
+    assert variants[0]["variant_total"] == len(variants)
+    assert variants[0]["diff_label"].startswith("Phương án gốc")
+    assert variants[0]["swapped_courses"] == []
+
+    sp_groups = {}
+    for v in variants:
+        sp_step = next(st for st in v["steps"] if st["code"] == "SP1033")
+        sp_groups[sp_step["to_group"]] = (v, sp_step)
+
+    # Discovers Thứ 6 (A01, A02) and Thứ 4 (A05) swap variants alongside D1 original A04!
+    for grp, expected_day in (("A01", "T6"), ("A02", "T6"), ("A05", "T4")):
+        assert grp in sp_groups
+        v_item, sp_step = sp_groups[grp]
+        assert f"SP1033 → {grp} ({expected_day})" in v_item["diff_label"]
+        assert "SP1033" in v_item["swapped_courses"]
+        assert sp_step["action"] == "ĐỔI NHÓM Đ1"
+        assert sp_step["from_group"] == "A04"
+        assert sp_step["to_group"] == grp
+        assert v_item["d1_edits_count"] >= 1
+
+
+def test_locked_groups_d1_override_at_zero_edits_and_non_d1_auto_pin():
+    ws = _make_variants_workspace()
+
+    # 1. Lock D1 SP1033 -> A01 (Thứ 6) EVEN when allow_d1_edits=False and max_d1_edits=0!
+    flt_d1_lock = InteractiveFilter(
+        allowed_prefixes=("A",),
+        min_credits=5,
+        max_credits=12,
+        allow_d1_edits=False,
+        max_d1_edits=0,
+        max_workload=5,
+        locked_groups={"sp1033": "a01"},
+    )
+    assert flt_d1_lock.locked_groups == {"SP1033": "A01"}
+    res_d1 = solve_interactive(ws, flt_d1_lock)
+    assert res_d1["status"] == "OPTIMAL"
+    assert res_d1["clusters"]
+    for cl in res_d1["clusters"]:
+        sp_step = next(st for st in cl["steps"] if st["code"] == "SP1033")
+        assert sp_step["to_group"] == "A01"
+        assert sp_step["action"] == "ĐỔI NHÓM Đ1"
+
+    # 2. Lock eligible non-D1 CH1003 -> A02 (auto-pins CH1003 and restricts to A02 across all clusters)
+    flt_non_d1 = InteractiveFilter(
+        allowed_prefixes=("A",),
+        min_credits=8,
+        max_credits=12,
+        max_workload=5,
+        locked_groups={"ch1003": "a02"},
+    )
+    res_non_d1 = solve_interactive(ws, flt_non_d1)
+    assert res_non_d1["status"] == "OPTIMAL"
+    assert res_non_d1["clusters"]
+    for cl in res_non_d1["clusters"]:
+        ch_added = [c for c in cl["added_courses"] if c["code"] == "CH1003"]
+        assert len(ch_added) == 1
+        assert ch_added[0]["group"] == "A02"
+
+
+def test_solve_interactive_emits_variant_counts_estimate_and_course_sections():
+    ws = _make_variants_workspace()
+    flt = InteractiveFilter(
+        allowed_prefixes=("A",),
+        min_credits=8,
+        max_credits=12,
+        max_workload=5,
+    )
+    assert flt.max_clusters == 80
+    res = solve_interactive(ws, flt)
+    assert res["clusters"]
+    assert all(
+        isinstance(cl["variant_count"], int) and cl["variant_count"] >= 1 for cl in res["clusters"]
+    )
+    assert res["total_variants_estimate"] == sum(cl["variant_count"] for cl in res["clusters"])
+    assert res["total_variants_estimate"] >= len(res["clusters"])
+
+    cs = res["course_sections"]
+    assert {"SP1033", "CO2017", "CH1003", "PH1003"} <= set(cs.keys())
+    sp_list = cs["SP1033"]
+    assert len(sp_list) == 4
+    assert sp_list[0]["group"] == "A04"
+    assert sp_list[0]["is_d1_original"] is True
+    for sec_obj in sp_list:
+        assert {
+            "group",
+            "is_d1_original",
+            "days",
+            "day_labels",
+            "periods_label",
+            "room",
+            "campus",
+            "registered",
+            "capacity",
+            "remaining",
+            "tight",
+            "slots",
+        } <= set(sec_obj.keys())
+        assert sec_obj["slots"]
+
+
+def test_api_plan_variants_endpoint_200_404_and_400_plus_locked_groups_solve(tmp_path: Path):
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        csrf = m_csrf.group(1)
+
+        # 1. Before workspace loaded -> HTTP 400
+        with pytest.raises(HTTPError) as exc_400:
+            urlopen(
+                Request(
+                    f"{base}/api/plan/variants",
+                    data=json.dumps({"rank": 1, "max_variants": 24}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_400.value.code == 400
+
+        # 2. Load workspace & solve with min_credits=8
+        st.load_workspace(_make_variants_workspace(), save_cache=False)
+        solve_req = Request(
+            f"{base}/api/solve",
+            data=json.dumps(
+                {
+                    "allowed_prefixes": ["A"],
+                    "min_credits": 8,
+                    "max_credits": 12,
+                    "max_workload": 5,
+                    "allow_d1_edits": True,
+                    "max_d1_edits": 1,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(solve_req) as resp:
+            assert resp.status == 200
+            solved = json.loads(resp.read().decode("utf-8"))
+        assert solved["result"]["total_variants_estimate"] >= 4
+        assert "SP1033" in solved["result"]["course_sections"]
+
+        # 3. POST /api/plan/variants for rank=1 -> HTTP 200 with drop-in cluster variants
+        var_req = Request(
+            f"{base}/api/plan/variants",
+            data=json.dumps({"rank": 1, "max_variants": 24}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(var_req) as resp:
+            assert resp.status == 200
+            var_data = json.loads(resp.read().decode("utf-8"))
+        assert var_data["rank"] == 1
+        assert var_data["variant_count"] == len(var_data["variants"]) >= 4
+        first_v = var_data["variants"][0]
+        assert {
+            "rank",
+            "cluster_id",
+            "day_schedule",
+            "steps",
+            "rubric_score",
+            "rubric_breakdown",
+            "variant_index",
+            "variant_total",
+            "diff_label",
+            "swapped_courses",
+        } <= set(first_v.keys())
+
+        # 4. Invalid rank -> HTTP 404
+        with pytest.raises(HTTPError) as exc_404:
+            urlopen(
+                Request(
+                    f"{base}/api/plan/variants",
+                    data=json.dumps({"rank": 499, "max_variants": 24}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    method="POST",
+                )
+            )
+        assert exc_404.value.code == 404
+
+        # 5. POST /api/solve with locked_groups={"SP1033": "A01"} succeeds even with max_d1_edits=0
+        lock_req = Request(
+            f"{base}/api/solve",
+            data=json.dumps(
+                {
+                    "allowed_prefixes": ["A"],
+                    "min_credits": 8,
+                    "max_credits": 12,
+                    "max_workload": 5,
+                    "allow_d1_edits": False,
+                    "max_d1_edits": 0,
+                    "locked_groups": {"sp1033": "a01"},
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(lock_req) as resp:
+            assert resp.status == 200
+            locked_solved = json.loads(resp.read().decode("utf-8"))
+        assert locked_solved["filter"]["locked_groups"] == {"SP1033": "A01"}
+        assert locked_solved["result"]["clusters"]
+        sp_step = next(
+            s for s in locked_solved["result"]["clusters"][0]["steps"] if s["code"] == "SP1033"
+        )
+        assert sp_step["to_group"] == "A01"
+
+        # 6. clear_workspace resets locked_groups cleanly
+        st.clear_workspace()
+        assert st.last_filter.locked_groups == {}
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -30,7 +30,15 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +80,7 @@ from .mybk_scanner import (
 from .planner_advanced import (
     InteractiveFilter,
     WorkspaceData,
+    enumerate_cluster_variants,
     export_clusters_csv,
     export_plan_detail_csv,
     solve_interactive,
@@ -134,6 +143,17 @@ class WorkspaceLoadRequest(_RequestDto):
 
 class SolveRequest(InteractiveFilter):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class PlanVariantsRequest(_RequestDto):
+    rank: int = Field(default=1, ge=1, le=500)
+    filter: dict[str, Any] | None = None
+    max_variants: int = Field(default=24)
+
+    @field_validator("max_variants", mode="after")
+    @classmethod
+    def _clamp_max_variants(cls, value: int) -> int:
+        return max(1, min(30, int(value)))
 
 
 class ExportPlanRequest(_RequestDto):
@@ -603,6 +623,7 @@ class AppState:
             self.workspace = None
             self.workspace_version += 1
             self._solve_memo.clear()
+            self.last_filter = InteractiveFilter()
             self.last_result = None
             self.mybk_storage_state = None
             self.mybk_session_updated_at = None
@@ -1548,6 +1569,58 @@ def make_handler(
                     self._send_json(
                         HTTPStatus.OK,
                         {"ok": True, "filter": flt.model_dump(), "result": result},
+                        sess_headers,
+                    )
+                    return
+
+                if path == "/api/plan/variants":
+                    req_var = PlanVariantsRequest.model_validate(body)
+                    with cur_state.lock:
+                        ws = cur_state.workspace
+                        res_snap = cur_state.last_result
+                        last_flt = cur_state.last_filter
+                        overlay_snap = cur_state.catalog_overlay
+                    if ws is None or not isinstance(res_snap, dict):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "Chưa nạp dữ liệu MyBK."},
+                            sess_headers,
+                        )
+                        return
+                    target_cluster = next(
+                        (
+                            cl
+                            for cl in res_snap.get("clusters", ())
+                            if isinstance(cl, dict) and int(cl.get("rank", 0)) == req_var.rank
+                        ),
+                        None,
+                    )
+                    if target_cluster is None:
+                        self._send_json(
+                            HTTPStatus.NOT_FOUND,
+                            {"error": f"Không tìm thấy phương án hạng #{req_var.rank}."},
+                            sess_headers,
+                        )
+                        return
+                    eff_flt = (
+                        SolveRequest.model_validate(req_var.filter)
+                        if isinstance(req_var.filter, dict) and req_var.filter
+                        else last_flt
+                    )
+                    variants = enumerate_cluster_variants(
+                        ws,
+                        eff_flt,
+                        target_cluster,
+                        max_variants=req_var.max_variants,
+                        catalog_overlay=overlay_snap,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "rank": req_var.rank,
+                            "variant_count": len(variants),
+                            "variants": variants,
+                        },
                         sess_headers,
                     )
                     return

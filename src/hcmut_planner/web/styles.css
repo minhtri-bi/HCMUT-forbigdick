@@ -4670,6 +4670,13 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   color: var(--amber-ink);
 }
 
+.plan-variants-chip {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  white-space: nowrap;
+}
+
 /* Course Picker Cards */
 .pick-card {
   flex-shrink: 0;
@@ -5012,6 +5019,165 @@ html[data-theme="dark"] .plan-card.is-selected::after {
 
 #planRankLabel.is-updated {
   animation: rankPulse 240ms var(--ease-out);
+}
+
+/* Section-Variant Switcher Pill & Popover (Cách xếp 1/N) */
+.variant-anchor {
+  position: relative;
+}
+
+.variant-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+}
+
+.variant-arrow {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--btn-sec-bg);
+  color: var(--accent-ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.variant-arrow:active:not(:disabled),
+.variant-label-btn:active {
+  transform: scale(0.97);
+}
+
+.variant-arrow:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.variant-label-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--accent-ink);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .variant-arrow:hover:not(:disabled),
+  .variant-label-btn:hover {
+    background: var(--card-bg-hover);
+  }
+}
+
+.variant-popover {
+  left: 0;
+  right: auto;
+  width: 368px;
+  max-width: calc(100vw - 24px);
+  transform-origin: top left;
+}
+
+.variant-list {
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.variant-item {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--hairline);
+  background: var(--card-bg);
+  color: var(--ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), transform 130ms var(--ease-out);
+}
+
+.variant-item:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .variant-item:hover:not(.is-active) {
+    background: var(--card-bg-hover);
+    border-color: var(--accent-border);
+  }
+}
+
+.variant-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+}
+
+.variant-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.variant-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.variant-item-idx {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-ink);
+  margin-right: 5px;
+}
+
+.variant-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.variant-loading-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 12px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
 }
 
 @keyframes rankPulse {
@@ -5749,8 +5915,11 @@ html[data-theme="dark"] .plan-card.is-selected::after {
 .course-popover {
   position: fixed;
   z-index: 58;
-  width: 338px;
+  width: 368px;
   max-width: calc(100vw - 24px);
+  max-height: min(84dvh, 600px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--surface-float);
   -webkit-backdrop-filter: var(--blur-elevated);
   backdrop-filter: var(--blur-elevated);
@@ -5814,6 +5983,158 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   font-size: 11.5px;
   white-space: nowrap;
   overflow-x: auto;
+}
+
+.cp-sections-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.cp-sections-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.cp-unlock-group-btn {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--rose-ink);
+  padding: 2px 6px;
+}
+
+.cp-sections-list {
+  max-height: 204px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.cp-sec-row {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--glass-recessed);
+  color: var(--ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.cp-sec-row:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cp-sec-row:hover:not(:disabled):not(.is-current) {
+    background: var(--card-bg-hover);
+    border-color: var(--accent-border);
+  }
+}
+
+.cp-sec-row.is-current {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  cursor: default;
+}
+
+.cp-sec-row.is-clash {
+  border-color: var(--rose-border);
+}
+
+.cp-sec-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cp-sec-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cp-sec-grp {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.cp-sec-sched {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.cp-sec-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.cp-sec-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cp-sec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.cp-sec-badge.is-fit {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.cp-sec-badge.is-clash {
+  background: var(--rose-soft);
+  border: 1px solid var(--rose-border);
+  color: var(--rose-ink);
+}
+
+.cp-sec-badge.is-current {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.cp-sec-badge.is-d1 {
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
 }
 
 .cp-actions {
@@ -9793,7 +10114,10 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 
   .stage-bar-left,
   .stage-bar-right {
+    flex: 1 1 auto;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .gpa-ledger-cols {
@@ -10087,9 +10411,24 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   }
 
   .stage-bar {
+    height: auto;
     padding: 8px 10px;
     gap: 6px;
+    row-gap: 6px;
+    flex-wrap: wrap;
     border-radius: 18px 18px 0 0;
+  }
+
+  .stage-bar-left {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    row-gap: 6px;
+  }
+
+  .variant-anchor {
+    max-width: 100%;
   }
 
   body[data-mobile-tab="calendar"] .stage-bar-right {
@@ -10497,7 +10836,8 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   .rubric-popover,
   .profile-popover,
   .alerts-popover,
-  .score-popover {
+  .score-popover,
+  .variant-popover {
     position: fixed !important;
     left: 0 !important;
     right: 0 !important;
@@ -10522,7 +10862,8 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
     .rubric-popover,
     .profile-popover,
     .alerts-popover,
-    .score-popover {
+    .score-popover,
+    .variant-popover {
       opacity: 0;
       transform: translateY(14px);
     }
@@ -11295,7 +11636,11 @@ html[data-theme="dark"] .toast {
   .excluded-cat-chip:active,
   .cross-match-chip.is-candidate:hover,
   .cross-match-chip.is-candidate:active,
-  .excluded-unhide-btn:active {
+  .excluded-unhide-btn:active,
+  .variant-arrow:active:not(:disabled),
+  .variant-label-btn:active,
+  .variant-item:active,
+  .cp-sec-row:active:not(:disabled) {
     transform: none !important;
   }
 

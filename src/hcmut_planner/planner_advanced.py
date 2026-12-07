@@ -240,9 +240,24 @@ class InteractiveFilter(_Base):
     forbid_same_day_switch: bool = False
     pinned_codes: tuple[str, ...] = ()
     excluded_codes: tuple[str, ...] = ()
+    locked_groups: dict[str, str] = Field(default_factory=dict)
     rank_mode: RankMode = "balanced"
-    max_clusters: int = Field(default=60, ge=5, le=200)
+    max_clusters: int = Field(default=80, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
+
+    @field_validator("locked_groups", mode="after")
+    @classmethod
+    def _validate_locked_groups(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for raw_code, raw_grp in value.items():
+            code = str(raw_code).strip().upper()
+            grp = str(raw_grp).strip().upper()
+            if not code or not grp:
+                continue
+            cleaned[code] = grp
+            if len(cleaned) >= 30:
+                break
+        return cleaned
 
     @field_validator("focus_track", mode="after")
     @classmethod
@@ -1193,15 +1208,526 @@ def score_plan_rubric(
     return rubric_score, grade, breakdown, summary
 
 
-def solve_interactive(
+def _day_short_label(day: int) -> str:
+    return "CN" if day == 8 else f"T{day}"
+
+
+def _format_day_labels(sec: WorkspaceSection) -> str:
+    days = sorted({sl.day for sl in sec.slots})
+    return ", ".join(_day_short_label(d) for d in days)
+
+
+def _format_periods_label(sec: WorkspaceSection) -> str:
+    if not sec.slots:
+        return ""
+    if len(sec.slots) == 1:
+        sl = sec.slots[0]
+        return f"Tiết {sl.start}" if sl.start == sl.end else f"Tiết {sl.start}–{sl.end}"
+    return " · ".join(
+        f"{_day_short_label(sl.day)} {sl.start}"
+        if sl.start == sl.end
+        else f"{_day_short_label(sl.day)} {sl.start}–{sl.end}"
+        for sl in sec.slots
+    )
+
+
+def _serialize_course_section(sec: WorkspaceSection, *, is_d1_original: bool) -> dict[str, Any]:
+    days = sorted({sl.day for sl in sec.slots})
+    rooms = list(dict.fromkeys(sl.room for sl in sec.slots if sl.room))
+    campuses = list(dict.fromkeys(sl.campus for sl in sec.slots if sl.campus != "UNKNOWN"))
+    reg = int(sec.registered) if sec.registered is not None else 0
+    cap = int(sec.capacity) if sec.capacity is not None else 0
+    rem = max(0, cap - reg) if (sec.capacity is not None and sec.registered is not None) else 0
+    return {
+        "group": sec.label,
+        "is_d1_original": is_d1_original,
+        "days": days,
+        "day_labels": _format_day_labels(sec),
+        "periods_label": _format_periods_label(sec),
+        "room": ", ".join(rooms),
+        "campus": ", ".join(campuses),
+        "registered": reg,
+        "capacity": cap,
+        "remaining": rem,
+        "tight": bool(sec.is_tight),
+        "slots": [
+            {
+                "day": sl.day,
+                "start": sl.start,
+                "end": sl.end,
+                "room": sl.room,
+                "campus": sl.campus,
+                "weeks": list(sl.weeks or (parse_week_mask(sl.weeks_raw) if sl.weeks_raw else ())),
+            }
+            for sl in sec.slots
+        ],
+    }
+
+
+def _enumerate_section_assignments(
+    course_codes: list[str],
+    candidate_sections: dict[str, list[WorkspaceSection]],
+    *,
+    d1_map: dict[str, str],
+    locked_map: dict[str, str],
+    allow_d1_edits: bool,
+    max_d1_edits: int,
+    min_gap_periods: int,
+    forbid_same_day_switch: bool,
+    max_raw: int = 240,
+    max_nodes: int = 4000,
+    count_only_cap: int | None = None,
+) -> tuple[list[dict[str, WorkspaceSection]], int]:
+    """Fast MRV-ordered pure-Python backtracking over open sections of a fixed course set."""
+    if not course_codes:
+        return [], 0
+    ordered = sorted(
+        course_codes,
+        key=lambda c: (len(candidate_sections.get(c, ())), c not in d1_map, c),
+    )
+    for c in ordered:
+        if not candidate_sections.get(c):
+            return [], 0
+
+    eff_max_edits = max_d1_edits if allow_d1_edits else 0
+    eff_cap = count_only_cap if count_only_cap is not None else max_raw
+    found: list[dict[str, WorkspaceSection]] = []
+    count = [0]
+    nodes = [0]
+    chosen: dict[str, WorkspaceSection] = {}
+
+    def _bt(idx: int, d1_edits_used: int) -> None:
+        if count[0] >= eff_cap or nodes[0] >= max_nodes:
+            return
+        nodes[0] += 1
+        if idx == len(ordered):
+            count[0] += 1
+            if count_only_cap is None:
+                found.append(dict(chosen))
+            return
+        c = ordered[idx]
+        cur_d1 = d1_map.get(c)
+        is_locked = c in locked_map
+        for sec in candidate_sections[c]:
+            # User-explicit locked D1 swaps are always allowed even when max_d1_edits == 0
+            is_counted_d1_edit = (
+                cur_d1 is not None and not is_locked and sec.group != cur_d1 and sec.label != cur_d1
+            )
+            next_edits = d1_edits_used + (1 if is_counted_d1_edit else 0)
+            if next_edits > eff_max_edits:
+                continue
+            conflict = False
+            for other_sec in chosen.values():
+                if _sections_conflict(sec, other_sec, min_gap_periods, forbid_same_day_switch):
+                    conflict = True
+                    break
+            if conflict:
+                continue
+            chosen[c] = sec
+            _bt(idx + 1, next_edits)
+            del chosen[c]
+            if count[0] >= eff_cap or nodes[0] >= max_nodes:
+                return
+
+    _bt(0, 0)
+    return found, count[0]
+
+
+def _compute_variant_diff_label(
+    chosen_groups: dict[str, WorkspaceSection],
+    primary_groups: dict[str, str],
+    d1_codes: list[str],
+    added_codes: list[str],
+    *,
+    is_primary: bool,
+    d1_edits_count: int,
+) -> tuple[str, list[str]]:
+    """Build concise Vietnamese diff label & swapped course codes vs primary cluster variant."""
+    if is_primary:
+        if d1_edits_count == 0:
+            return "Phương án gốc (Giữ Đ1)", []
+        return f"Phương án gốc (Đổi {d1_edits_count} Đ1)", []
+
+    ordered = [*d1_codes, *[c for c in added_codes if c not in d1_codes]]
+    diffs: list[tuple[str, WorkspaceSection]] = []
+    for c in ordered:
+        sec = chosen_groups.get(c)
+        if sec is None:
+            continue
+        if sec.label.upper() != str(primary_groups.get(c, "")).upper():
+            diffs.append((c, sec))
+    if not diffs:
+        return (
+            "Phương án gốc (Giữ Đ1)"
+            if d1_edits_count == 0
+            else f"Phương án gốc (Đổi {d1_edits_count} Đ1)",
+            [],
+        )
+
+    swapped = [c for c, _ in diffs]
+    parts = [f"{c} → {sec.label} ({_format_day_labels(sec)})" for c, sec in diffs]
+    if len(parts) == 1:
+        return f"Đổi {parts[0]}", swapped
+    if len(parts) == 2:
+        return f"Đổi {parts[0]} · {parts[1]}", swapped
+    return f"Đổi {parts[0]} +{len(parts) - 1} môn", swapped
+
+
+def _build_cluster_from_assignment(
+    *,
+    rank_idx: int,
+    chosen_d1: dict[str, WorkspaceSection],
+    chosen_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]],
+    flt: InteractiveFilter,
+    workspace: WorkspaceData,
+    d1_map: dict[str, str],
+    d1_credits: int,
+    d1_original_sec: dict[str, WorkspaceSection | None],
+    courses_by_code: dict[str, WorkspaceCourse],
+    assessments: dict[str, CourseAssessment],
+    usable_sections: dict[str, list[WorkspaceSection]],
+    track_labels: dict[str, str],
+    earned_codes: set[str],
+    active_set: set[str],
+    grades_by_code: dict[str, Grade],
+    dhnb_jp_rule: dict[str, Any] | None,
+    block_quotas: dict[str, int],
+    block_done_credits: dict[str, int],
+    elective_block_cats: set[str],
+    satisfied_elective_blocks: set[str],
+) -> dict[str, Any]:
+    """Build a full cluster/variant dict from chosen D1 + added sections."""
+    sorted_add = sorted(
+        chosen_add,
+        key=lambda x: (
+            -focus_relevance(x[2], flt.focus_track),
+            -int(x[2].is_retake),
+            x[2].workload,
+            x[0].code,
+        ),
+    )
+    all_chosen = [(courses_by_code[c], chosen_d1[c]) for c in d1_map if c in chosen_d1] + [
+        (c, s) for c, s, _ in sorted_add
+    ]
+
+    day_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    day_periods: dict[int, set[int]] = defaultdict(set)
+    for course, sec in all_chosen:
+        a = assessments[course.code]
+        cat_short, cat_full = course_catalog_label(
+            course.code,
+            course.name,
+            course.groups,
+            course.catalog,
+            canonical_category=course.canonical_category,
+            track_labels=track_labels,
+        )
+        if course.code in d1_map:
+            orig_grp = d1_map[course.code]
+            role = "d1_keep" if (sec.group == orig_grp or sec.label == orig_grp) else "d1_swap"
+        elif a.is_failed_retake:
+            role = "focus"
+        elif a.is_retake:
+            role = "retake"
+        elif focus_relevance(a, flt.focus_track) >= 2:
+            role = "focus"
+        else:
+            role = "light"
+        for sl in sec.slots:
+            parsed_weeks = sl.weeks or (parse_week_mask(sl.weeks_raw) if sl.weeks_raw else ())
+            start_week = min(parsed_weeks) if parsed_weeks else None
+            item = {
+                "code": course.code,
+                "name": course.name,
+                "credits": course.credits,
+                "catalog": cat_short,
+                "catalog_full": cat_full,
+                "group": sec.label,
+                "day": sl.day,
+                "start": sl.start,
+                "end": sl.end,
+                "room": sl.room,
+                "campus": sl.campus,
+                "weeks": sl.weeks_raw,
+                "start_week": start_week,
+                "week_list": list(parsed_weeks),
+                "role": role,
+                "unlocks_codes": list(a.unlocks_codes),
+                "registered": sec.registered,
+                "capacity": sec.capacity,
+                "seats_left": (
+                    max(0, sec.capacity - sec.registered)
+                    if sec.capacity is not None and sec.registered is not None
+                    else None
+                ),
+            }
+            day_items[sl.day].append(item)
+            for p in range(sl.start, sl.end + 1):
+                day_periods[sl.day].add(p)
+
+    idle_total = 0
+    for ps in day_periods.values():
+        if ps:
+            idle_total += (max(ps) - min(ps) + 1) - len(ps)
+    switches_total = sum(
+        1 for d in day_items if {"CS1", "CS2"} <= {x["campus"] for x in day_items[d]}
+    )
+    study_days = sum(1 for ps in day_periods.values() if ps)
+    free_weekdays = sum(1 for d in range(2, 7) if not day_periods.get(d))
+    max_daily_periods = max((len(ps) for ps in day_periods.values()), default=0)
+    has_saturday = bool(day_periods.get(7))
+    early_late_count = sum(
+        1
+        for items in day_items.values()
+        for it in items
+        if int(it["start"]) <= 1 or int(it["end"]) >= 13
+    )
+
+    d1_edits = []
+    for code, cur_grp in d1_map.items():
+        if code not in chosen_d1 or code not in courses_by_code:
+            continue
+        s = chosen_d1[code]
+        if s.group != cur_grp and s.label != cur_grp:
+            d1_edits.append(
+                {
+                    "code": code,
+                    "name": courses_by_code[code].name,
+                    "from": cur_grp,
+                    "to": s.label,
+                    "seats": f"{s.registered}/{s.capacity}" if s.capacity is not None else "?",
+                    "tight": s.is_tight,
+                }
+            )
+
+    steps = _compute_safe_steps(
+        d1_map,
+        chosen_d1,
+        d1_original_sec,
+        sorted_add,
+        flt.min_gap_periods,
+        flt.forbid_same_day_switch,
+    )
+    for st in steps:
+        if not st["name"]:
+            st["name"] = courses_by_code[st["code"]].name
+            st["credits"] = courses_by_code[st["code"]].credits
+
+    f_sets = [set(a.specialty_groups) for _, _, a in sorted_add if a.specialty_groups]
+    if f_sets:
+        common_f = sorted(set.intersection(*f_sets))
+        spec_str = "/".join(common_f) if common_f else "Liên chuyên ngành"
+    else:
+        spec_str = "Không khóa CN"
+
+    kn_warnings = []
+    for c, _s, a in sorted_add:
+        if a.is_retake:
+            continue
+        for r in c.rules:
+            if r.kind == "recommended" and r.code.upper() not in earned_codes:
+                tag = " (học cùng kỳ)" if r.code.upper() in (active_set | set(d1_map)) else ""
+                kn_warnings.append(f"{c.name} ({c.code}): KN {r.code.upper()}{tag}")
+
+    tight_warnings = []
+    section_seats: list[list[int]] = []
+    for c, s in all_chosen:
+        if (
+            dhnb_jp_rule is not None
+            and is_japanese_language_course(c.code, c.name, c.catalog)
+            and not section_matches_dhnb_japanese_rule(s.group, dhnb_jp_rule["allowed_groups"])
+        ):
+            tight_warnings.append(
+                f"{c.code} {s.label} lệch quy tắc Tiếng Nhật ({dhnb_jp_rule['reason']})"
+            )
+        if c.code in d1_map and (s.group == d1_map[c.code] or s.label == d1_map[c.code]):
+            continue
+        if s.registered is not None and s.capacity is not None:
+            section_seats.append([int(s.registered), int(s.capacity)])
+        if s.is_full:
+            tight_warnings.append(f"{c.code} {s.label} ĐÃ ĐẦY ({s.registered}/{s.capacity})")
+        elif s.is_tight:
+            tight_warnings.append(f"{c.code} {s.label} sát chỗ ({s.registered}/{s.capacity})")
+
+    lunch_tips = _lunch_break_check(
+        all_chosen, usable_sections, flt.min_gap_periods, flt.forbid_same_day_switch
+    )
+
+    tc_total = d1_credits + sum(c.credits for c, _, _ in sorted_add)
+    max_w = max((a.workload for _, _, a in sorted_add), default=1)
+    avg_w = (
+        round(sum(a.workload for _, _, a in sorted_add) / len(sorted_add), 1) if sorted_add else 1.0
+    )
+    term_credit_assessments = [
+        assessments[c.code] for c, _s in all_chosen if c.credits > 0 and c.code in assessments
+    ]
+    term_avg_w = (
+        round(
+            sum(a.workload for a in term_credit_assessments) / len(term_credit_assessments),
+            1,
+        )
+        if term_credit_assessments
+        else avg_w
+    )
+    heavy_btl_count = sum(1 for a in term_credit_assessments if a.workload >= 4)
+    focus_hits = sum(1 for _, _, a in sorted_add if focus_relevance(a, flt.focus_track) >= 2)
+    retake_hits = [c.code for c, _, a in sorted_add if a.is_retake]
+    unlocks_tq_set = {u for _, _, a in sorted_add if not a.is_retake for u in a.unlocks_tq_codes}
+    unlocks_all_set = {u for _, _, a in sorted_add if not a.is_retake for u in a.unlocks_codes}
+    unlocks_total = len(unlocks_all_set)
+    unlocks_tq_total = len(unlocks_tq_set)
+    unlocks_kn_total = len(unlocks_all_set - unlocks_tq_set)
+
+    overdue_taken_count = sum(
+        1
+        for c, _, a in sorted_add
+        if not a.is_retake
+        and a.tier == 1
+        and c.credits > 0
+        and c.mandatory_term is not None
+        and c.mandatory_term < workspace.target_semester
+    )
+    on_term_taken_count = sum(
+        1
+        for c, _, a in sorted_add
+        if not a.is_retake
+        and a.tier == 1
+        and c.credits > 0
+        and c.mandatory_term is not None
+        and c.mandatory_term == workspace.target_semester
+    )
+    future_elective_count = sum(
+        1
+        for c, _, a in sorted_add
+        if not a.is_retake
+        and c.credits > 0
+        and c.mandatory_term is not None
+        and c.mandatory_term >= workspace.target_semester + 2
+    )
+
+    block_needed_hits = 0
+    block_overfill_count = 0
+    running_elective_cr: dict[str, int] = dict(block_done_credits)
+    for c, _, a in sorted_add:
+        if a.is_retake or c.credits <= 0:
+            continue
+        cat_c = a.canonical_category
+        if cat_c in satisfied_elective_blocks or (
+            cat_c in elective_block_cats
+            and block_quotas.get(cat_c, 0) > 0
+            and running_elective_cr.get(cat_c, 0) >= block_quotas[cat_c]
+        ):
+            block_overfill_count += 1
+        else:
+            block_needed_hits += 1
+        if cat_c:
+            running_elective_cr[cat_c] = running_elective_cr.get(cat_c, 0) + c.credits
+
+    gpa_leverage_points = round(
+        sum(
+            (
+                c.credits * max(0.0, 4.0 - _grade_to_gpa4(grades_by_code.get(c.code)))
+                for c, _s, a in sorted_add
+                if a.is_retake and c.credits > 0
+            ),
+            0.0,
+        ),
+        1,
+    )
+
+    return {
+        "rank": rank_idx,
+        "cluster_id": "+".join(sorted(c.code for c, _, _ in sorted_add)) or "D1_ONLY",
+        "total_credits": tc_total,
+        "d1_credits": d1_credits,
+        "added_credits": tc_total - d1_credits,
+        "focus_hits": focus_hits,
+        "has_retake": bool(retake_hits),
+        "retake_codes": retake_hits,
+        "max_workload": max_w,
+        "avg_workload": avg_w,
+        "term_avg_workload": term_avg_w,
+        "heavy_btl_count": heavy_btl_count,
+        "study_days": study_days,
+        "free_weekdays": free_weekdays,
+        "max_daily_periods": max_daily_periods,
+        "has_saturday": has_saturday,
+        "early_late_count": early_late_count,
+        "unlocks_total": unlocks_total,
+        "unlocks_tq_total": unlocks_tq_total,
+        "unlocks_kn_total": unlocks_kn_total,
+        "overdue_taken_count": overdue_taken_count,
+        "on_term_taken_count": on_term_taken_count,
+        "future_elective_count": future_elective_count,
+        "block_needed_hits": block_needed_hits,
+        "block_overfill_count": block_overfill_count,
+        "section_seats": section_seats,
+        "gpa_leverage_points": gpa_leverage_points,
+        "specialty": spec_str,
+        "d1_edits_count": len(d1_edits),
+        "d1_edits": d1_edits,
+        "idle_periods": idle_total,
+        "campus_switches": switches_total,
+        "kn_warnings": kn_warnings,
+        "tight_warnings": tight_warnings,
+        "lunch_tips": lunch_tips,
+        "added_courses": [
+            {
+                "code": c.code,
+                "name": c.name,
+                "credits": c.credits,
+                "catalog": course_catalog_label(
+                    c.code,
+                    c.name,
+                    c.groups,
+                    c.catalog,
+                    canonical_category=c.canonical_category,
+                    track_labels=track_labels,
+                )[0],
+                "catalog_full": course_catalog_label(
+                    c.code,
+                    c.name,
+                    c.groups,
+                    c.catalog,
+                    canonical_category=c.canonical_category,
+                    track_labels=track_labels,
+                )[1],
+                "group": s.label,
+                "seats": f"{s.registered}/{s.capacity}" if s.capacity is not None else "?",
+                "tight": s.is_tight,
+                "workload": a.workload,
+                "workload_label": a.workload_label,
+                "workload_score": a.workload_score,
+                "workload_factors": list(a.workload_factors),
+                "tier": a.tier,
+                "tier_label": a.tier_label,
+                "is_retake": a.is_retake,
+                "is_failed_retake": a.is_failed_retake,
+                "focus_score": focus_relevance(a, flt.focus_track),
+                "specialty_groups": list(a.specialty_groups),
+                "unlocks_codes": list(a.unlocks_codes),
+                "unlocks_tq_codes": list(a.unlocks_tq_codes),
+                "reason": a.reason,
+            }
+            for c, s, a in sorted_add
+        ],
+        "steps": steps,
+        "day_schedule": {
+            str(d): sorted(day_items.get(d, []), key=lambda x: (x["start"], x["end"]))
+            for d in range(2, 9)
+            if day_items.get(d)
+        },
+    }
+
+
+def _prepare_solve_context(
     workspace: WorkspaceData,
     flt: InteractiveFilter,
     *,
     catalog_overlay: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run full HCMUT eligibility audit + ranked multi-cluster CP-SAT optimization."""
+    """Compute course enrichment, eligibility audit, open sections, and locked-group constraints."""
     courses_by_code = {c.code.upper(): c for c in workspace.courses}
-    # Ensure any section or D1 course missing from catalog gets a fallback Course record.
     for sec in workspace.sections:
         code = sec.code.upper()
         if code not in courses_by_code:
@@ -1212,7 +1738,6 @@ def solve_interactive(
         if upper not in courses_by_code:
             courses_by_code[upper] = WorkspaceCourse(code=upper, name=upper, credits=0)
 
-    # Lazy Tier 0/1/2/3 program matching (loads ONLY 1-2 faculty shards + optional Tier 3 overlay)
     matched_prog: dict[str, Any] | None = None
     if workspace.program_id:
         matched_prog = get_program_by_id(workspace.program_id, overlay=catalog_overlay)
@@ -1266,7 +1791,6 @@ def solve_interactive(
         dict(program_enrichment["tctl_gates"]) if program_enrichment else {}
     )
 
-    # Non-destructive enrichment: fill missing category, KHGD term, groups, mandatory flag & rules.
     for code, c_obj in list(courses_by_code.items()):
         updates: dict[str, Any] = {}
         ec = enr_courses.get(code)
@@ -1306,8 +1830,9 @@ def solve_interactive(
     grades_by_code = {g.code.upper(): g for g in workspace.grades}
     active_set = {c.upper() for c in workspace.active}
     d1_map = {k.upper(): v for k, v in workspace.registered_d1.items()}
-    pinned_set = {c.upper() for c in flt.pinned_codes}
-    excluded_user = {c.upper() for c in flt.excluded_codes}
+    locked_map = {k.upper(): v.upper() for k, v in flt.locked_groups.items() if k and v}
+    pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
+    excluded_user = {c.upper() for c in flt.excluded_codes} - set(locked_map)
 
     eff_tier2_mode: Tier2Mode = (
         "new_only" if (not flt.allow_retake and flt.tier2_mode == "balanced") else flt.tier2_mode
@@ -1361,7 +1886,6 @@ def solve_interactive(
     provisional_passed = active_set - earned_codes if flt.assume_current_term_passed else set()
     effective_passed = earned_codes | provisional_passed
 
-    # Check whether B.2.3 (3 TC general management) is already satisfied.
     b23_done = any(
         is_management_b23(
             c,
@@ -1374,7 +1898,6 @@ def solve_interactive(
         for c in (effective_passed | set(d1_map))
     )
 
-    # Check which Physical Education parts (J.1 / J.2 / J.3) are already completed or registered.
     pe_done_parts: set[int] = set()
     for c in effective_passed | set(d1_map):
         c_obj = courses_by_code.get(c)
@@ -1382,7 +1905,6 @@ def solve_interactive(
         if part is not None:
             pe_done_parts.add(part)
 
-    # Compute canonical block quotas & already-accumulated credits per block (for block_quota_fit)
     block_quotas = compute_canonical_block_quotas(
         program_enrichment, courses_by_code, primary_prefixes=primary_prefixes
     )
@@ -1407,7 +1929,6 @@ def solve_interactive(
     for sec in workspace.sections:
         sections_by_code[sec.code.upper()].append(sec)
 
-    # Precompute downstream prerequisite/prior (TQ/HT) vs recommended (KN) unlock maps
     unlocks_tq_sets: dict[str, set[str]] = defaultdict(set)
     unlocks_kn_sets: dict[str, set[str]] = defaultdict(set)
     for c_code, c_obj in courses_by_code.items():
@@ -1469,7 +1990,6 @@ def solve_interactive(
             return section_matches_dhnb_japanese_rule(sec.group, dhnb_jp_rule["allowed_groups"])
         return True
 
-    # Audit every course
     excluded_reasons: dict[str, str] = {}
     excluded_categories: dict[str, str] = {}
     assessments: dict[str, CourseAssessment] = {}
@@ -1479,9 +1999,25 @@ def solve_interactive(
         excluded_categories[c_code] = category
 
     usable_sections: dict[str, list[WorkspaceSection]] = {}
+    course_sections_out: dict[str, list[dict[str, Any]]] = {}
     eligible_new_codes: list[str] = []
     d1_original_sec: dict[str, WorkspaceSection | None] = {}
     d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
+    lock_errors: list[str] = []
+
+    def _sort_open_sections_for_ui(
+        c_code: str, secs: list[WorkspaceSection]
+    ) -> list[WorkspaceSection]:
+        cur_d1 = d1_map.get(c_code)
+        return sorted(
+            secs,
+            key=lambda s: (
+                not (cur_d1 is not None and (s.group == cur_d1 or s.label == cur_d1)),
+                min((sl.day for sl in s.slots), default=9),
+                min((sl.start for sl in s.slots), default=99),
+                s.label,
+            ),
+        )
 
     for code, cur_grp in d1_map.items():
         if code not in courses_by_code:
@@ -1490,24 +2026,45 @@ def solve_interactive(
         all_secs = sections_by_code.get(code, [])
         orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
         d1_original_sec[code] = orig
-        if not flt.allow_d1_edits and orig is not None:
+        orig_valid_jp = orig is None or _section_allowed_for_course(c_obj, orig)
+        all_open_d1 = [
+            s
+            for s in all_secs
+            if (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
+            or (_section_allowed_for_course(c_obj, s) and (not flt.exclude_full or not s.is_full))
+        ]
+        if not all_open_d1 and orig is not None:
+            all_open_d1 = [orig]
+        course_sections_out[code] = [
+            _serialize_course_section(s, is_d1_original=(s.group == cur_grp or s.label == cur_grp))
+            for s in _sort_open_sections_for_ui(code, all_open_d1)
+        ]
+
+        if code in locked_map:
+            want_grp = locked_map[code]
+            locked_hit = next(
+                (
+                    s
+                    for s in all_open_d1
+                    if s.label.upper() == want_grp or s.group.upper() == want_grp
+                ),
+                None,
+            ) or next(
+                (s for s in all_secs if s.label.upper() == want_grp or s.group.upper() == want_grp),
+                None,
+            )
+            if locked_hit is not None:
+                usable_sections[code] = [locked_hit]
+            else:
+                lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
+                usable_sections[code] = [orig] if orig is not None else []
+        elif not flt.allow_d1_edits and orig is not None:
             usable_sections[code] = [orig]
         else:
-            orig_valid_jp = orig is None or _section_allowed_for_course(c_obj, orig)
-            matched = [
-                s
-                for s in all_secs
-                if (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
-                or (
-                    _section_allowed_for_course(c_obj, s)
-                    and (not flt.exclude_full or not s.is_full)
-                )
-            ]
-            if not matched and orig is not None:
-                matched = [orig]
             usable_sections[code] = _dedup_identical_sections(
-                code, matched, cur_grp if orig_valid_jp else None
+                code, all_open_d1, cur_grp if orig_valid_jp else None
             )
+
         d1_secs_for_periods = usable_sections.get(code, []) or all_secs
         d1_weekly_periods = _min_weekly_periods(d1_secs_for_periods) if c_obj.credits > 0 else 0
         assessments[code] = assess_course(
@@ -1570,7 +2127,6 @@ def solve_interactive(
             )
             continue
 
-        # Check B.2.3 general management already satisfied (protects QLCN IM2xxx-4xxx!)
         if (
             not is_retake
             and b23_done
@@ -1584,7 +2140,6 @@ def solve_interactive(
             _exclude(code, "completed", "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)")
             continue
 
-        # Check PE part (J.1 / J.2 / J.3) already completed (any 1 sport satisfies the whole part)
         course_pe_part = pe_part(code, course.name, course.groups)
         if (
             not is_retake
@@ -1599,7 +2154,6 @@ def solve_interactive(
             )
             continue
 
-        # Check HCMUT TCTL gate (program-specific + universal graduation + SV_N3/SV_N4)
         if flt.enforce_tctl_gate and not is_retake and code not in pinned_set:
             gate_msg = check_tctl_gate(
                 code,
@@ -1612,7 +2166,6 @@ def solve_interactive(
                 _exclude(code, "prereq_gate", gate_msg)
                 continue
 
-        # Check strict prerequisites (TQ) & recommended (KN)
         tq_blockers: list[str] = []
         unmet_kn: list[str] = []
         for rule in course.rules:
@@ -1707,7 +2260,6 @@ def solve_interactive(
             )
             continue
 
-        # Filter live sections by prefix & capacity
         raw_secs = sections_by_code.get(code, [])
         if not raw_secs:
             _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này")
@@ -1744,15 +2296,400 @@ def solve_interactive(
         if not open_secs:
             _exclude(code, "no_section", "Tất cả lớp phù hợp đã đủ sĩ số (full)")
             continue
-        usable_sections[code] = _dedup_identical_sections(code, open_secs, None)
-        eligible_new_codes.append(code)
 
-    # Check if any pinned course is ineligible
+        course_sections_out[code] = [
+            _serialize_course_section(s, is_d1_original=False)
+            for s in _sort_open_sections_for_ui(code, open_secs)
+        ]
+        if code in locked_map:
+            want_grp = locked_map[code]
+            locked_hit = next(
+                (
+                    s
+                    for s in open_secs
+                    if s.label.upper() == want_grp or s.group.upper() == want_grp
+                ),
+                None,
+            ) or next(
+                (s for s in raw_secs if s.label.upper() == want_grp or s.group.upper() == want_grp),
+                None,
+            )
+            if locked_hit is not None:
+                usable_sections[code] = [locked_hit]
+                eligible_new_codes.append(code)
+            else:
+                lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
+        else:
+            usable_sections[code] = _dedup_identical_sections(code, open_secs, None)
+            eligible_new_codes.append(code)
+
     pin_errors = [
-        f"{c}: {excluded_reasons.get(c, 'không tìm thấy')}"
-        for c in sorted(pinned_set)
-        if c not in usable_sections and c not in d1_map
+        *lock_errors,
+        *(
+            f"{c}: {excluded_reasons.get(c, 'không tìm thấy')}"
+            for c in sorted(pinned_set)
+            if c not in usable_sections and c not in d1_map and c not in locked_map
+        ),
     ]
+
+    return {
+        "courses_by_code": courses_by_code,
+        "program_enrichment": program_enrichment,
+        "matched_applicable_label": matched_applicable_label,
+        "primary_prefixes": primary_prefixes,
+        "track_labels": track_labels,
+        "has_tracks": has_tracks,
+        "grades_by_code": grades_by_code,
+        "active_set": active_set,
+        "d1_map": d1_map,
+        "locked_map": locked_map,
+        "pinned_set": pinned_set,
+        "eff_tier2_mode": eff_tier2_mode,
+        "earned_codes": earned_codes,
+        "improvable": improvable,
+        "failed_codes": failed_codes,
+        "standing": standing,
+        "block_quotas": block_quotas,
+        "block_done_credits": block_done_credits,
+        "elective_block_cats": elective_block_cats,
+        "satisfied_elective_blocks": satisfied_elective_blocks,
+        "dhnb_jp_rule": dhnb_jp_rule,
+        "excluded_reasons": excluded_reasons,
+        "excluded_categories": excluded_categories,
+        "assessments": assessments,
+        "usable_sections": usable_sections,
+        "course_sections": course_sections_out,
+        "eligible_new_codes": eligible_new_codes,
+        "d1_original_sec": d1_original_sec,
+        "d1_credits": d1_credits,
+        "pin_errors": pin_errors,
+    }
+
+
+def enumerate_cluster_variants(
+    workspace: WorkspaceData,
+    flt: InteractiveFilter,
+    cluster_dict: dict[str, Any],
+    *,
+    max_variants: int = 24,
+    catalog_overlay: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Enumerate diverse, conflict-free section variants for a single solved course cluster."""
+    eff_max = max(1, min(30, int(max_variants)))
+    ctx = _prepare_solve_context(workspace, flt, catalog_overlay=catalog_overlay)
+    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
+    d1_map: dict[str, str] = ctx["d1_map"]
+    locked_map: dict[str, str] = ctx["locked_map"]
+    usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
+    assessments: dict[str, CourseAssessment] = ctx["assessments"]
+    eligible_new_codes: list[str] = ctx["eligible_new_codes"]
+
+    d1_codes = [c for c in d1_map if c in courses_by_code]
+    added_codes = [
+        str(item["code"]).upper()
+        for item in cluster_dict.get("added_courses", ())
+        if isinstance(item, dict) and item.get("code")
+    ]
+    all_codes = list(dict.fromkeys([*d1_codes, *added_codes]))
+    if not all_codes:
+        return []
+
+    primary_groups: dict[str, str] = {}
+    for st in cluster_dict.get("steps", ()):
+        if isinstance(st, dict) and st.get("code") and st.get("to_group"):
+            primary_groups[str(st["code"]).upper()] = str(st["to_group"])
+
+    # Ensure each course in cluster_dict has usable sections (including primary section if needed)
+    sec_by_code_all: dict[str, list[WorkspaceSection]] = defaultdict(list)
+    for sec in workspace.sections:
+        sec_by_code_all[sec.code.upper()].append(sec)
+
+    cand_secs: dict[str, list[WorkspaceSection]] = {}
+    for code in all_codes:
+        secs = list(usable_sections.get(code, ()))
+        prim_grp = primary_groups.get(code, "")
+        if prim_grp and not any(
+            s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper() for s in secs
+        ):
+            prim_sec = next(
+                (
+                    s
+                    for s in sec_by_code_all.get(code, ())
+                    if s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper()
+                ),
+                None,
+            )
+            if prim_sec is not None:
+                secs.insert(0, prim_sec)
+        if not secs:
+            return []
+        cand_secs[code] = secs
+
+    # Ensure every course in all_codes has an assessment (in case filter changed slightly)
+    for code in all_codes:
+        if code not in assessments and code in courses_by_code:
+            c_obj = courses_by_code[code]
+            assessments[code] = assess_course(
+                code,
+                c_obj.name,
+                c_obj.credits,
+                c_obj.groups,
+                is_retake=(code in ctx["improvable"]),
+                unmet_kn_codes=(),
+                active_or_d1_codes=ctx["active_set"] | set(d1_map),
+                earned_codes=ctx["earned_codes"],
+                mandatory_term=c_obj.mandatory_term,
+                target_semester=workspace.target_semester,
+                canonical_category=c_obj.canonical_category,
+                primary_prefixes=ctx["primary_prefixes"],
+                is_mandatory_flag=c_obj.is_mandatory,
+            )
+
+    raw_assignments, _ = _enumerate_section_assignments(
+        all_codes,
+        cand_secs,
+        d1_map=d1_map,
+        locked_map=locked_map,
+        allow_d1_edits=flt.allow_d1_edits,
+        max_d1_edits=flt.max_d1_edits,
+        min_gap_periods=flt.min_gap_periods,
+        forbid_same_day_switch=flt.forbid_same_day_switch,
+        max_raw=240,
+        max_nodes=4000,
+    )
+
+    # Construct primary assignment explicitly so Variant #1 is guaranteed present
+    primary_assign: dict[str, WorkspaceSection] = {}
+    for code in all_codes:
+        prim_grp = primary_groups.get(code, "")
+        hit = next(
+            (
+                s
+                for s in cand_secs[code]
+                if prim_grp
+                and (s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper())
+            ),
+            None,
+        )
+        if hit is not None:
+            primary_assign[code] = hit
+
+    def _assign_sig(assign: dict[str, WorkspaceSection]) -> tuple[tuple[str, str], ...]:
+        return tuple((c, assign[c].label) for c in sorted(all_codes))
+
+    dedup_assigns: dict[tuple[tuple[str, str], ...], dict[str, WorkspaceSection]] = {}
+    primary_sig: tuple[tuple[str, str], ...] | None = None
+    if len(primary_assign) == len(all_codes):
+        primary_sig = _assign_sig(primary_assign)
+        dedup_assigns[primary_sig] = primary_assign
+    for a in raw_assignments:
+        sig = _assign_sig(a)
+        if sig not in dedup_assigns:
+            dedup_assigns[sig] = a
+    if not dedup_assigns:
+        return []
+
+    has_d1 = bool(d1_map)
+    eligible_overdue_count = sum(
+        1
+        for c in eligible_new_codes
+        if not assessments[c].is_retake
+        and assessments[c].tier == 1
+        and courses_by_code[c].credits > 0
+        and (mt := courses_by_code[c].mandatory_term) is not None
+        and mt < workspace.target_semester
+    )
+    eligible_on_term_count = sum(
+        1
+        for c in eligible_new_codes
+        if not assessments[c].is_retake
+        and assessments[c].tier == 1
+        and courses_by_code[c].credits > 0
+        and (mt := courses_by_code[c].mandatory_term) is not None
+        and mt == workspace.target_semester
+    )
+    eligible_tier1_count = sum(
+        1 for c in eligible_new_codes if assessments[c].tier == 1 or assessments[c].is_failed_retake
+    )
+    eligible_credit_t1_count = sum(
+        1 for c in eligible_new_codes if assessments[c].tier == 1 and courses_by_code[c].credits > 0
+    )
+    eligible_unlock_count = sum(
+        1
+        for c in eligible_new_codes
+        if not assessments[c].is_retake and assessments[c].unlocks_codes
+    )
+    max_possible_credits = max(
+        int(cluster_dict.get("total_credits", flt.max_credits)),
+        flt.min_credits,
+    )
+    rank_val = int(cluster_dict.get("rank", 1))
+
+    scored_variants: list[
+        tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
+    ] = []
+    for sig, assign in dedup_assigns.items():
+        chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
+        chosen_add = [
+            (courses_by_code[c], assign[c], assessments[c]) for c in added_codes if c in assign
+        ]
+        cl_item = _build_cluster_from_assignment(
+            rank_idx=rank_val,
+            chosen_d1=chosen_d1,
+            chosen_add=chosen_add,
+            flt=flt,
+            workspace=workspace,
+            d1_map=d1_map,
+            d1_credits=ctx["d1_credits"],
+            d1_original_sec=ctx["d1_original_sec"],
+            courses_by_code=courses_by_code,
+            assessments=assessments,
+            usable_sections=usable_sections,
+            track_labels=ctx["track_labels"],
+            earned_codes=ctx["earned_codes"],
+            active_set=ctx["active_set"],
+            grades_by_code=ctx["grades_by_code"],
+            dhnb_jp_rule=ctx["dhnb_jp_rule"],
+            block_quotas=ctx["block_quotas"],
+            block_done_credits=ctx["block_done_credits"],
+            elective_block_cats=ctx["elective_block_cats"],
+            satisfied_elective_blocks=ctx["satisfied_elective_blocks"],
+        )
+        r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
+            cl_item,
+            flt,
+            has_d1=has_d1,
+            max_possible_credits=max_possible_credits,
+            eligible_tier1_count=eligible_tier1_count,
+            eligible_credit_t1_count=eligible_credit_t1_count,
+            eligible_unlock_count=eligible_unlock_count,
+            has_tracks=ctx["has_tracks"],
+            eligible_overdue_count=eligible_overdue_count,
+            eligible_on_term_count=eligible_on_term_count,
+        )
+        cl_item["rubric_score"] = r_score
+        cl_item["rubric_grade"] = r_grade
+        cl_item["rubric_breakdown"] = r_breakdown
+        cl_item["rubric_summary"] = r_summary
+        scored_variants.append((sig, assign, cl_item))
+
+    # Stratified diversity selection: keep primary as #1, then round-robin across
+    # distinct (days_signature, d1_swap_signature) buckets so every day/D1 swap surfaces!
+    primary_entry = next(
+        (x for x in scored_variants if primary_sig is not None and x[0] == primary_sig),
+        scored_variants[0],
+    )
+    if primary_sig is None:
+        primary_groups = {c: sec.label for c, sec in primary_entry[1].items()}
+
+    others = [x for x in scored_variants if x[0] != primary_entry[0]]
+    buckets: dict[
+        tuple[tuple[int, ...], tuple[tuple[str, str], ...]],
+        list[tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]],
+    ] = defaultdict(list)
+    for entry in others:
+        _sig, assign, cl_item = entry
+        days_sig = tuple(sorted(int(d) for d in cl_item["day_schedule"]))
+        d1_swap_sig = tuple(
+            sorted(
+                (c, assign[c].label)
+                for c in d1_codes
+                if assign[c].label.upper() != str(primary_groups.get(c, "")).upper()
+            )
+        )
+        buckets[(days_sig, d1_swap_sig)].append(entry)
+
+    def _variant_sort_key(
+        entry: tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]],
+    ) -> tuple[Any, ...]:
+        sig, _assign, cl_item = entry
+        return (
+            -float(cl_item["rubric_score"]),
+            int(cl_item["d1_edits_count"]),
+            int(cl_item["idle_periods"]),
+            int(cl_item["campus_switches"]),
+            sig,
+        )
+
+    for b_list in buckets.values():
+        b_list.sort(key=_variant_sort_key)
+    ordered_bucket_keys = sorted(buckets, key=lambda bk: _variant_sort_key(buckets[bk][0]))
+
+    selected: list[
+        tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
+    ] = [primary_entry]
+    round_idx = 0
+    while len(selected) < eff_max:
+        progressed = False
+        for bk in ordered_bucket_keys:
+            b_list = buckets[bk]
+            if round_idx < len(b_list):
+                selected.append(b_list[round_idx])
+                progressed = True
+                if len(selected) >= eff_max:
+                    break
+        if not progressed:
+            break
+        round_idx += 1
+
+    total_v = len(selected)
+    out: list[dict[str, Any]] = []
+    for v_idx, (_sig, assign, cl_item) in enumerate(selected, start=1):
+        diff_label, swapped = _compute_variant_diff_label(
+            assign,
+            primary_groups,
+            d1_codes,
+            added_codes,
+            is_primary=(v_idx == 1),
+            d1_edits_count=int(cl_item["d1_edits_count"]),
+        )
+        cl_item["variant_index"] = v_idx
+        cl_item["variant_total"] = total_v
+        cl_item["variant_count"] = total_v
+        cl_item["diff_label"] = diff_label
+        cl_item["swapped_courses"] = swapped
+        out.append(cl_item)
+    return out
+
+
+def solve_interactive(
+    workspace: WorkspaceData,
+    flt: InteractiveFilter,
+    *,
+    catalog_overlay: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run full HCMUT eligibility audit + ranked multi-cluster CP-SAT optimization."""
+    ctx = _prepare_solve_context(workspace, flt, catalog_overlay=catalog_overlay)
+    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
+    program_enrichment: dict[str, Any] | None = ctx["program_enrichment"]
+    matched_applicable_label: str = ctx["matched_applicable_label"]
+    primary_prefixes: tuple[str, ...] = ctx["primary_prefixes"]
+    track_labels: dict[str, str] = ctx["track_labels"]
+    has_tracks: bool = ctx["has_tracks"]
+    grades_by_code: dict[str, Grade] = ctx["grades_by_code"]
+    active_set: set[str] = ctx["active_set"]
+    d1_map: dict[str, str] = ctx["d1_map"]
+    locked_map: dict[str, str] = ctx["locked_map"]
+    pinned_set: set[str] = ctx["pinned_set"]
+    eff_tier2_mode: Tier2Mode = ctx["eff_tier2_mode"]
+    earned_codes: set[str] = ctx["earned_codes"]
+    improvable: dict[str, tuple[Grade, int]] = ctx["improvable"]
+    failed_codes: set[str] = ctx["failed_codes"]
+    standing: AcademicStanding = ctx["standing"]
+    block_quotas: dict[str, int] = ctx["block_quotas"]
+    block_done_credits: dict[str, int] = ctx["block_done_credits"]
+    elective_block_cats: set[str] = ctx["elective_block_cats"]
+    satisfied_elective_blocks: set[str] = ctx["satisfied_elective_blocks"]
+    dhnb_jp_rule: dict[str, Any] | None = ctx["dhnb_jp_rule"]
+    excluded_reasons: dict[str, str] = ctx["excluded_reasons"]
+    excluded_categories: dict[str, str] = ctx["excluded_categories"]
+    assessments: dict[str, CourseAssessment] = ctx["assessments"]
+    usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
+    course_sections_out: dict[str, list[dict[str, Any]]] = ctx["course_sections"]
+    eligible_new_codes: list[str] = ctx["eligible_new_codes"]
+    d1_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_original_sec"]
+    d1_credits: int = ctx["d1_credits"]
+    pin_errors: list[str] = ctx["pin_errors"]
 
     def _is_overdue_mandatory(code: str) -> bool:
         c_obj = courses_by_code[code]
@@ -1817,7 +2754,7 @@ def solve_interactive(
                 sec_vars[(code, idx)] = (v, s)
                 all_sec_entries.append((code, idx, v, s))
                 c_vars.append(v)
-                if s.group != cur_grp and s.label != cur_grp:
+                if code not in locked_map and s.group != cur_grp and s.label != cur_grp:
                     d1_edit_flags.append(v)
             model.add(sum(c_vars) == 1)
 
@@ -2093,332 +3030,28 @@ def solve_interactive(
                         chosen_d1[code] = s
                     else:
                         chosen_add.append((courses_by_code[code], s, assessments[code]))
-
-            chosen_add.sort(
-                key=lambda x: (
-                    -focus_relevance(x[2], flt.focus_track),
-                    -int(x[2].is_retake),
-                    x[2].workload,
-                    x[0].code,
-                )
+            return _build_cluster_from_assignment(
+                rank_idx=rank_idx,
+                chosen_d1=chosen_d1,
+                chosen_add=chosen_add,
+                flt=flt,
+                workspace=workspace,
+                d1_map=d1_map,
+                d1_credits=d1_credits,
+                d1_original_sec=d1_original_sec,
+                courses_by_code=courses_by_code,
+                assessments=assessments,
+                usable_sections=usable_sections,
+                track_labels=track_labels,
+                earned_codes=earned_codes,
+                active_set=active_set,
+                grades_by_code=grades_by_code,
+                dhnb_jp_rule=dhnb_jp_rule,
+                block_quotas=block_quotas,
+                block_done_credits=block_done_credits,
+                elective_block_cats=elective_block_cats,
+                satisfied_elective_blocks=satisfied_elective_blocks,
             )
-            all_chosen = [(courses_by_code[c], chosen_d1[c]) for c in d1_map if c in chosen_d1] + [
-                (c, s) for c, s, _ in chosen_add
-            ]
-
-            # Build Mon-Sun timetable & exact idle periods
-            day_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
-            day_periods: dict[int, set[int]] = defaultdict(set)
-            grid_rows: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
-            for course, sec in all_chosen:
-                a = assessments[course.code]
-                cat_short, cat_full = course_catalog_label(
-                    course.code,
-                    course.name,
-                    course.groups,
-                    course.catalog,
-                    canonical_category=course.canonical_category,
-                    track_labels=track_labels,
-                )
-                if course.code in d1_map:
-                    orig_grp = d1_map[course.code]
-                    role = (
-                        "d1_keep" if (sec.group == orig_grp or sec.label == orig_grp) else "d1_swap"
-                    )
-                elif a.is_failed_retake:
-                    role = "focus"
-                elif a.is_retake:
-                    role = "retake"
-                elif focus_relevance(a, flt.focus_track) >= 2:
-                    role = "focus"
-                else:
-                    role = "light"
-                for sl in sec.slots:
-                    parsed_weeks = sl.weeks or (
-                        parse_week_mask(sl.weeks_raw) if sl.weeks_raw else ()
-                    )
-                    start_week = min(parsed_weeks) if parsed_weeks else None
-                    item = {
-                        "code": course.code,
-                        "name": course.name,
-                        "credits": course.credits,
-                        "catalog": cat_short,
-                        "catalog_full": cat_full,
-                        "group": sec.label,
-                        "day": sl.day,
-                        "start": sl.start,
-                        "end": sl.end,
-                        "room": sl.room,
-                        "campus": sl.campus,
-                        "weeks": sl.weeks_raw,
-                        "start_week": start_week,
-                        "week_list": list(parsed_weeks),
-                        "role": role,
-                        "unlocks_codes": list(a.unlocks_codes),
-                        "registered": sec.registered,
-                        "capacity": sec.capacity,
-                        "seats_left": (
-                            max(0, sec.capacity - sec.registered)
-                            if sec.capacity is not None and sec.registered is not None
-                            else None
-                        ),
-                    }
-                    day_items[sl.day].append(item)
-                    for p in range(sl.start, sl.end + 1):
-                        day_periods[sl.day].add(p)
-                        grid_rows[(sl.day, p)].append(item)
-
-            idle_total = 0
-            for ps in day_periods.values():
-                if ps:
-                    idle_total += (max(ps) - min(ps) + 1) - len(ps)
-            switches_total = sum(
-                1 for d in day_items if {"CS1", "CS2"} <= {x["campus"] for x in day_items[d]}
-            )
-            study_days = sum(1 for ps in day_periods.values() if ps)
-            free_weekdays = sum(1 for d in range(2, 7) if not day_periods.get(d))
-            max_daily_periods = max((len(ps) for ps in day_periods.values()), default=0)
-            has_saturday = bool(day_periods.get(7))
-            early_late_count = sum(
-                1
-                for items in day_items.values()
-                for it in items
-                if int(it["start"]) <= 1 or int(it["end"]) >= 13
-            )
-
-            d1_edits = []
-            for code, cur_grp in d1_map.items():
-                if code not in chosen_d1 or code not in courses_by_code:
-                    continue
-                s = chosen_d1[code]
-                if s.group != cur_grp and s.label != cur_grp:
-                    d1_edits.append(
-                        {
-                            "code": code,
-                            "name": courses_by_code[code].name,
-                            "from": cur_grp,
-                            "to": s.label,
-                            "seats": f"{s.registered}/{s.capacity}"
-                            if s.capacity is not None
-                            else "?",
-                            "tight": s.is_tight,
-                        }
-                    )
-
-            steps = _compute_safe_steps(
-                d1_map,
-                chosen_d1,
-                d1_original_sec,
-                chosen_add,
-                flt.min_gap_periods,
-                flt.forbid_same_day_switch,
-            )
-            for st in steps:
-                if not st["name"]:
-                    st["name"] = courses_by_code[st["code"]].name
-                    st["credits"] = courses_by_code[st["code"]].credits
-
-            # Specialty / track compatibility
-            f_sets = [set(a.specialty_groups) for _, _, a in chosen_add if a.specialty_groups]
-            if f_sets:
-                common_f = sorted(set.intersection(*f_sets))
-                spec_str = "/".join(common_f) if common_f else "Liên chuyên ngành"
-            else:
-                spec_str = "Không khóa CN"
-
-            kn_warnings = []
-            for c, _s, a in chosen_add:
-                if a.is_retake:
-                    continue
-                for r in c.rules:
-                    if r.kind == "recommended" and r.code.upper() not in earned_codes:
-                        tag = (
-                            " (học cùng kỳ)" if r.code.upper() in (active_set | set(d1_map)) else ""
-                        )
-                        kn_warnings.append(f"{c.name} ({c.code}): KN {r.code.upper()}{tag}")
-
-            tight_warnings = []
-            section_seats: list[list[int]] = []
-            for c, s in all_chosen:
-                if (
-                    dhnb_jp_rule is not None
-                    and is_japanese_language_course(c.code, c.name, c.catalog)
-                    and not section_matches_dhnb_japanese_rule(
-                        s.group, dhnb_jp_rule["allowed_groups"]
-                    )
-                ):
-                    tight_warnings.append(
-                        f"{c.code} {s.label} lệch quy tắc Tiếng Nhật ({dhnb_jp_rule['reason']})"
-                    )
-                if c.code in d1_map and (s.group == d1_map[c.code] or s.label == d1_map[c.code]):
-                    continue
-                if s.registered is not None and s.capacity is not None:
-                    section_seats.append([int(s.registered), int(s.capacity)])
-                if s.is_full:
-                    tight_warnings.append(
-                        f"{c.code} {s.label} ĐÃ ĐẦY ({s.registered}/{s.capacity})"
-                    )
-                elif s.is_tight:
-                    tight_warnings.append(
-                        f"{c.code} {s.label} sát chỗ ({s.registered}/{s.capacity})"
-                    )
-
-            lunch_tips = _lunch_break_check(
-                all_chosen, usable_sections, flt.min_gap_periods, flt.forbid_same_day_switch
-            )
-
-            tc_total = d1_credits + sum(c.credits for c, _, _ in chosen_add)
-            max_w = max((a.workload for _, _, a in chosen_add), default=1)
-            avg_w = (
-                round(sum(a.workload for _, _, a in chosen_add) / len(chosen_add), 1)
-                if chosen_add
-                else 1.0
-            )
-            term_credit_assessments = [
-                assessments[c.code]
-                for c, _s in all_chosen
-                if c.credits > 0 and c.code in assessments
-            ]
-            term_avg_w = (
-                round(
-                    sum(a.workload for a in term_credit_assessments) / len(term_credit_assessments),
-                    1,
-                )
-                if term_credit_assessments
-                else avg_w
-            )
-            heavy_btl_count = sum(1 for a in term_credit_assessments if a.workload >= 4)
-            focus_hits = sum(
-                1 for _, _, a in chosen_add if focus_relevance(a, flt.focus_track) >= 2
-            )
-            retake_hits = [c.code for c, _, a in chosen_add if a.is_retake]
-            unlocks_tq_set = {
-                u for _, _, a in chosen_add if not a.is_retake for u in a.unlocks_tq_codes
-            }
-            unlocks_all_set = {
-                u for _, _, a in chosen_add if not a.is_retake for u in a.unlocks_codes
-            }
-            unlocks_total = len(unlocks_all_set)
-            unlocks_tq_total = len(unlocks_tq_set)
-            unlocks_kn_total = len(unlocks_all_set - unlocks_tq_set)
-
-            overdue_taken_count = sum(1 for c, _, _ in chosen_add if _is_overdue_mandatory(c.code))
-            on_term_taken_count = sum(1 for c, _, _ in chosen_add if _is_on_term_mandatory(c.code))
-            future_elective_count = sum(1 for c, _, _ in chosen_add if _is_far_future(c.code))
-
-            block_needed_hits = 0
-            block_overfill_count = 0
-            running_elective_cr: dict[str, int] = dict(block_done_credits)
-            for c, _, a in chosen_add:
-                if a.is_retake or c.credits <= 0:
-                    continue
-                cat_c = a.canonical_category
-                if cat_c in satisfied_elective_blocks or (
-                    cat_c in elective_block_cats
-                    and block_quotas.get(cat_c, 0) > 0
-                    and running_elective_cr.get(cat_c, 0) >= block_quotas[cat_c]
-                ):
-                    block_overfill_count += 1
-                else:
-                    block_needed_hits += 1
-                if cat_c:
-                    running_elective_cr[cat_c] = running_elective_cr.get(cat_c, 0) + c.credits
-
-            gpa_leverage_points = round(
-                sum(
-                    (
-                        c.credits * max(0.0, 4.0 - _grade_to_gpa4(grades_by_code.get(c.code)))
-                        for c, _s, a in chosen_add
-                        if a.is_retake and c.credits > 0
-                    ),
-                    0.0,
-                ),
-                1,
-            )
-
-            return {
-                "rank": rank_idx,
-                "cluster_id": "+".join(sorted(c.code for c, _, _ in chosen_add)) or "D1_ONLY",
-                "total_credits": tc_total,
-                "d1_credits": d1_credits,
-                "added_credits": tc_total - d1_credits,
-                "focus_hits": focus_hits,
-                "has_retake": bool(retake_hits),
-                "retake_codes": retake_hits,
-                "max_workload": max_w,
-                "avg_workload": avg_w,
-                "term_avg_workload": term_avg_w,
-                "heavy_btl_count": heavy_btl_count,
-                "study_days": study_days,
-                "free_weekdays": free_weekdays,
-                "max_daily_periods": max_daily_periods,
-                "has_saturday": has_saturday,
-                "early_late_count": early_late_count,
-                "unlocks_total": unlocks_total,
-                "unlocks_tq_total": unlocks_tq_total,
-                "unlocks_kn_total": unlocks_kn_total,
-                "overdue_taken_count": overdue_taken_count,
-                "on_term_taken_count": on_term_taken_count,
-                "future_elective_count": future_elective_count,
-                "block_needed_hits": block_needed_hits,
-                "block_overfill_count": block_overfill_count,
-                "section_seats": section_seats,
-                "gpa_leverage_points": gpa_leverage_points,
-                "specialty": spec_str,
-                "d1_edits_count": len(d1_edits),
-                "d1_edits": d1_edits,
-                "idle_periods": idle_total,
-                "campus_switches": switches_total,
-                "kn_warnings": kn_warnings,
-                "tight_warnings": tight_warnings,
-                "lunch_tips": lunch_tips,
-                "added_courses": [
-                    {
-                        "code": c.code,
-                        "name": c.name,
-                        "credits": c.credits,
-                        "catalog": course_catalog_label(
-                            c.code,
-                            c.name,
-                            c.groups,
-                            c.catalog,
-                            canonical_category=c.canonical_category,
-                            track_labels=track_labels,
-                        )[0],
-                        "catalog_full": course_catalog_label(
-                            c.code,
-                            c.name,
-                            c.groups,
-                            c.catalog,
-                            canonical_category=c.canonical_category,
-                            track_labels=track_labels,
-                        )[1],
-                        "group": s.label,
-                        "seats": f"{s.registered}/{s.capacity}" if s.capacity is not None else "?",
-                        "tight": s.is_tight,
-                        "workload": a.workload,
-                        "workload_label": a.workload_label,
-                        "workload_score": a.workload_score,
-                        "workload_factors": list(a.workload_factors),
-                        "tier": a.tier,
-                        "tier_label": a.tier_label,
-                        "is_retake": a.is_retake,
-                        "is_failed_retake": a.is_failed_retake,
-                        "focus_score": focus_relevance(a, flt.focus_track),
-                        "specialty_groups": list(a.specialty_groups),
-                        "unlocks_codes": list(a.unlocks_codes),
-                        "unlocks_tq_codes": list(a.unlocks_tq_codes),
-                        "reason": a.reason,
-                    }
-                    for c, s, a in chosen_add
-                ],
-                "steps": steps,
-                "day_schedule": {
-                    str(d): sorted(day_items.get(d, []), key=lambda x: (x["start"], x["end"]))
-                    for d in range(2, 9)
-                    if day_items.get(d)
-                },
-            }
 
         # Guaranteed diverse top clusters across target credit levels + global ranked top
         for _ in range(flt.max_clusters):
@@ -2502,8 +3135,27 @@ def solve_interactive(
                 c["cluster_id"],
             )
         )
+        d1_codes_list = [c for c in d1_map if c in courses_by_code]
         for idx, cl in enumerate(clusters_out, start=1):
             cl["rank"] = idx
+            cl_codes = list(
+                dict.fromkeys(
+                    [*d1_codes_list, *(str(x["code"]).upper() for x in cl["added_courses"])]
+                )
+            )
+            _, v_cnt = _enumerate_section_assignments(
+                cl_codes,
+                usable_sections,
+                d1_map=d1_map,
+                locked_map=locked_map,
+                allow_d1_edits=flt.allow_d1_edits,
+                max_d1_edits=flt.max_d1_edits,
+                min_gap_periods=flt.min_gap_periods,
+                forbid_same_day_switch=flt.forbid_same_day_switch,
+                max_nodes=1200,
+                count_only_cap=24,
+            )
+            cl["variant_count"] = max(1, v_cnt)
 
     # Pairwise conflict diagnostics among top relevant / pinned courses (genuine schedule clashes)
     diag_pool = sorted(
@@ -2790,6 +3442,8 @@ def solve_interactive(
             for code, grp in d1_map.items()
         ],
         "clusters": clusters_out,
+        "total_variants_estimate": sum(int(cl.get("variant_count", 1)) for cl in clusters_out),
+        "course_sections": course_sections_out,
         "candidates": candidate_table,
         "excluded": excluded_list,
         "pairwise_conflicts": pairwise_conflicts,
