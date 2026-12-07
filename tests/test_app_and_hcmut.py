@@ -9974,8 +9974,10 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnOpenExportPng",
             "exportPngModal",
             "backupModeBar",
+            "btnMybkHealthPill",
+            "mybkMonitorPopover",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207r",
+            "?v=20261207s",
         ):
             assert marker in html
     finally:
@@ -12186,3 +12188,367 @@ def test_transitive_unlocks_bfs_cycle_safety_and_curriculum_health():
     assert bn_map["ZZ1002"]["status"] == "d1"
     assert bn_map["ZZ2001"]["status"] == "locked"
     assert ch["bottlenecks"][0]["code"] == "ZZ1001"
+
+
+def test_mybk_monitor_health_states_and_challenge_backoff():
+    """Verify all 5 MyBK monitor states (UP, SLOW, DKMH_OK_SSO_DOWN, DOWN, CHALLENGE) and backoff."""
+    from datetime import datetime
+
+    from hcmut_planner.mybk_monitor import (
+        DEFAULT_PEAK_END,
+        DEFAULT_PEAK_START,
+        DKMH_PROBE_URL,
+        VN_TZ,
+        ProbeResult,
+        classify_body,
+        compute_next_interval_seconds,
+        parse_vn_datetime,
+        run_two_stage_probe,
+    )
+
+    assert classify_body("<html>cf-turnstile challenge</html>") == "CHALLENGE"
+    assert classify_body("<html>503 Service Unavailable</html>") == "SERVER_ERROR"
+    assert classify_body("<html>OK</html>") == "CLEAN"
+
+    sso_loc = "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action"
+
+    # 1. UP (DKMH 302->SSO + SSO 200 <= 5000ms)
+    ev_up = run_two_stage_probe(
+        probe_fn=lambda url, _t: (
+            ProbeResult(True, 302, 180, location=sso_loc)
+            if url == DKMH_PROBE_URL
+            else ProbeResult(True, 200, 240)
+        )
+    )
+    assert ev_up.status == "UP"
+    assert ev_up.latency_ms == 240
+    assert ev_up.dkmh["ok"] is True and ev_up.sso["ok"] is True
+
+    # 2. SLOW (both clean, max latency > 5000ms)
+    ev_slow = run_two_stage_probe(
+        probe_fn=lambda url, _t: (
+            ProbeResult(True, 302, 5400, location=sso_loc)
+            if url == DKMH_PROBE_URL
+            else ProbeResult(True, 200, 420)
+        )
+    )
+    assert ev_slow.status == "SLOW"
+    assert ev_slow.latency_ms == 5400
+
+    # 3. DKMH_OK_SSO_DOWN (DKMH clean 302, SSO 503)
+    ev_sso_down = run_two_stage_probe(
+        probe_fn=lambda url, _t: (
+            ProbeResult(True, 302, 210, location=sso_loc)
+            if url == DKMH_PROBE_URL
+            else ProbeResult(True, 503, 900, body_class="SERVER_ERROR")
+        )
+    )
+    assert ev_sso_down.status == "DKMH_OK_SSO_DOWN"
+    assert ev_sso_down.dkmh["ok"] is True and ev_sso_down.sso["ok"] is False
+
+    # 4. DOWN (DKMH timeout, 502, or maintenance redirect)
+    ev_down_to = run_two_stage_probe(
+        probe_fn=lambda _url, _t: ProbeResult(
+            False, 0, 10000, body_class="ERROR", error="Timeout after 10s"
+        )
+    )
+    assert ev_down_to.status == "DOWN"
+    assert ev_down_to.dkmh["ok"] is False
+
+    ev_down_maint = run_two_stage_probe(
+        probe_fn=lambda _url, _t: ProbeResult(
+            True, 302, 120, location="https://mybk.hcmut.edu.vn/maintenance.html"
+        )
+    )
+    assert ev_down_maint.status == "DOWN"
+
+    # 5. CHALLENGE (HTTP 429 or Turnstile signature) + exponential backoff capped at 240s
+    ev_chal = run_two_stage_probe(
+        probe_fn=lambda _url, _t: ProbeResult(True, 429, 150, body_class="CHALLENGE")
+    )
+    assert ev_chal.status == "CHALLENGE"
+
+    p_start = parse_vn_datetime(DEFAULT_PEAK_START, DEFAULT_PEAK_START)
+    p_end = parse_vn_datetime(DEFAULT_PEAK_END, DEFAULT_PEAK_END)
+    now_peak = datetime(2026, 12, 8, 10, 5, 0, tzinfo=VN_TZ)
+    d1, m1 = compute_next_interval_seconds(
+        now_peak, "CHALLENGE", 1, peak_start=p_start, peak_end=p_end, rng=lambda lo, _hi: lo
+    )
+    d2, m2 = compute_next_interval_seconds(
+        now_peak, "CHALLENGE", 2, peak_start=p_start, peak_end=p_end, rng=lambda lo, _hi: lo
+    )
+    d3, m3 = compute_next_interval_seconds(
+        now_peak, "CHALLENGE", 3, peak_start=p_start, peak_end=p_end, rng=lambda lo, _hi: lo
+    )
+    d5, m5 = compute_next_interval_seconds(
+        now_peak, "CHALLENGE", 5, peak_start=p_start, peak_end=p_end, rng=lambda lo, _hi: lo
+    )
+    assert (d1, m1) == (30.0, "backoff")
+    assert (d2, m2) == (60.0, "backoff")
+    assert (d3, m3) == (120.0, "backoff")
+    assert (d5, m5) == (240.0, "backoff")
+
+
+def test_mybk_monitor_utc7_schedule_cadence_and_peak_wake():
+    """Verify baseline 120-180s clamped cleanly to 09:00:00+07:00 peak_start and peak 15-25s inside window."""
+    from datetime import datetime
+
+    from hcmut_planner.mybk_monitor import (
+        DEFAULT_PEAK_END,
+        DEFAULT_PEAK_START,
+        VN_TZ,
+        compute_next_interval_seconds,
+        parse_vn_datetime,
+    )
+
+    p_start = parse_vn_datetime(DEFAULT_PEAK_START, DEFAULT_PEAK_START)
+    p_end = parse_vn_datetime(DEFAULT_PEAK_END, DEFAULT_PEAK_END)
+
+    # Far before peak -> baseline 120..180s
+    d_early, m_early = compute_next_interval_seconds(
+        datetime(2026, 12, 7, 23, 0, 0, tzinfo=VN_TZ),
+        "UP",
+        0,
+        peak_start=p_start,
+        peak_end=p_end,
+        rng=lambda lo, hi: (lo + hi) / 2.0,
+    )
+    assert m_early == "baseline" and 120.0 <= d_early <= 180.0
+
+    # 45 seconds before peak_start (08:59:15+07:00) -> clamped to wake right at 09:00:00+07:00!
+    d_clamp, m_clamp = compute_next_interval_seconds(
+        datetime(2026, 12, 8, 8, 59, 15, tzinfo=VN_TZ),
+        "UP",
+        0,
+        peak_start=p_start,
+        peak_end=p_end,
+        rng=lambda _lo, hi: hi,
+    )
+    assert m_clamp == "baseline"
+    assert d_clamp == pytest.approx(45.0)
+
+    # Inside peak window (09:00..15/12 15:00) -> peak 15..25s (hard floor >= 10s)
+    d_peak, m_peak = compute_next_interval_seconds(
+        datetime(2026, 12, 8, 9, 0, 0, tzinfo=VN_TZ),
+        "UP",
+        0,
+        peak_start=p_start,
+        peak_end=p_end,
+        rng=lambda lo, hi: (lo + hi) / 2.0,
+    )
+    assert m_peak == "peak" and 15.0 <= d_peak <= 25.0
+
+    # After peak_end -> baseline 120..180s
+    d_after, m_after = compute_next_interval_seconds(
+        datetime(2026, 12, 16, 10, 0, 0, tzinfo=VN_TZ),
+        "UP",
+        0,
+        peak_start=p_start,
+        peak_end=p_end,
+        rng=lambda lo, _hi: lo,
+    )
+    assert m_after == "baseline" and d_after == 120.0
+
+
+def test_mybk_monitor_check_now_cooldown_single_inflight_and_discord_antispam():
+    """Verify 12s check-now cooldown, single-in-flight mutex, Discord transition-only anti-spam, zero secret leak."""
+    from datetime import datetime
+
+    from hcmut_planner.mybk_monitor import (
+        DKMH_PROBE_URL,
+        VN_TZ,
+        MybkHealthMonitor,
+        ProbeResult,
+    )
+
+    fake_mono = [100.0]
+    probe_state = ["UP"]
+    probe_entered = threading.Event()
+    probe_release = threading.Event()
+    block_probe = [False]
+    probe_calls = [0]
+    discord_sent: list[tuple[str, dict[str, Any]]] = []
+    secret_hook = "https://discord.com/api/webhooks/123456789012345678/SecretTokenABC987654321"
+
+    def _fake_probe(url: str, _timeout: float) -> ProbeResult:
+        if url == DKMH_PROBE_URL:
+            probe_calls[0] += 1
+            if block_probe[0]:
+                probe_entered.set()
+                probe_release.wait(timeout=3.0)
+            if probe_state[0] == "DOWN":
+                return ProbeResult(False, 0, 10000, body_class="ERROR", error="Timeout")
+            return ProbeResult(
+                True,
+                302,
+                160,
+                location="https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+            )
+        return ProbeResult(True, 200, 190)
+
+    mon = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        discord_webhook_url=secret_hook,
+        discord_mention="@here",
+        probe_fn=_fake_probe,
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: fake_mono[0],
+        discord_sender=lambda url, payload: discord_sent.append((url, payload)) or True,
+    )
+
+    # 1. Initial check-now succeeds: INIT -> UP fires Discord WITH mention; zero webhook leak in snapshot!
+    ok1, retry1, snap1 = mon.trigger_check_now()
+    assert ok1 is True and retry1 == 0
+    assert snap1["status"] == "UP"
+    assert snap1["discord_configured"] is True
+    assert "SecretTokenABC" not in json.dumps(snap1)
+    assert len(discord_sent) == 1
+    assert discord_sent[0][1].get("content") == "@here"
+
+    # 2. Immediate repeat within 12s cooldown is rejected cleanly without running a probe
+    fake_mono[0] += 5.0
+    ok2, retry2, _snap2 = mon.trigger_check_now()
+    assert ok2 is False and retry2 == 7
+    assert probe_calls[0] == 1
+
+    # 3. After 12s, UP -> UP does NOT spam Discord!
+    fake_mono[0] += 10.0
+    ok3, retry3, _snap3 = mon.trigger_check_now()
+    assert ok3 is True and retry3 == 0
+    assert probe_calls[0] == 2
+    assert len(discord_sent) == 1  # Anti-spam: no duplicate UP embed!
+
+    # 4. Transition UP -> DOWN sends Discord WITHOUT mention; DOWN -> UP recovery sends WITH mention!
+    fake_mono[0] += 15.0
+    probe_state[0] = "DOWN"
+    ok4, _, snap4 = mon.trigger_check_now()
+    assert ok4 is True and snap4["status"] == "DOWN"
+    assert len(discord_sent) == 2
+    assert "content" not in discord_sent[1][1]
+
+    fake_mono[0] += 15.0
+    probe_state[0] = "UP"
+    ok5, _, snap5 = mon.trigger_check_now()
+    assert ok5 is True and snap5["status"] == "UP"
+    assert len(discord_sent) == 3
+    assert discord_sent[2][1].get("content") == "@here"
+
+    # 5. Concurrent single-in-flight protection: 2nd caller while 1st is blocked coalesces cleanly!
+    fake_mono[0] += 15.0
+    block_probe[0] = True
+    t1_res: list[tuple[bool, int]] = []
+
+    def _run_t1() -> None:
+        a, r, _ = mon.trigger_check_now()
+        t1_res.append((a, r))
+
+    t1 = threading.Thread(target=_run_t1, daemon=True)
+    t1.start()
+    assert probe_entered.wait(timeout=2.0)
+    ok_conc, retry_conc, snap_conc = mon.trigger_check_now()
+    assert ok_conc is False and retry_conc >= 1
+    assert snap_conc["probe_in_flight"] is True
+    probe_release.set()
+    t1.join(timeout=2.0)
+    assert t1_res == [(True, 0)]
+
+
+def test_webapp_monitor_http_status_check_now_and_sse_events(tmp_path: Path):
+    """Verify GET /api/monitor/status, POST /api/monitor/check-now, and SSE GET /api/monitor/events."""
+    from datetime import datetime
+
+    from hcmut_planner.mybk_monitor import (
+        DKMH_PROBE_URL,
+        VN_TZ,
+        MybkHealthMonitor,
+        ProbeResult,
+    )
+
+    secret_hook = "https://discord.com/api/webhooks/999888777666555444/SuperSecretTokenXYZ"
+
+    def _fast_probe(url: str, _t: float) -> ProbeResult:
+        if url == DKMH_PROBE_URL:
+            return ProbeResult(
+                True,
+                302,
+                210,
+                location="https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+            )
+        return ProbeResult(True, 200, 185)
+
+    mon = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        discord_webhook_url=secret_hook,
+        probe_fn=_fast_probe,
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        discord_sender=lambda _u, _p: True,
+    )
+
+    server, st = create_server(
+        host="127.0.0.1",
+        port=0,
+        root_dir=tmp_path,
+        monitor=mon,
+        start_monitor=False,
+    )
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    try:
+        # 1. GET /api/monitor/status (public, no-store, zero secret leak)
+        with urlopen(f"{base}/api/monitor/status", timeout=5) as resp:
+            assert resp.status == 200
+            assert "no-store" in (resp.headers.get("Cache-Control") or "")
+            raw_text = resp.read().decode("utf-8")
+        assert "SuperSecretTokenXYZ" not in raw_text
+        data_st = json.loads(raw_text)
+        assert data_st["ok"] is True
+        assert data_st["monitor"]["status"] == "INIT"
+        assert data_st["monitor"]["discord_configured"] is True
+
+        # 2. POST /api/monitor/check-now triggers immediate check; repeat hits 12s cooldown
+        req_check = Request(
+            f"{base}/api/monitor/check-now",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req_check, timeout=5) as resp:
+            assert resp.status == 200
+            d1 = json.loads(resp.read().decode("utf-8"))
+        assert d1["ok"] is True and d1["accepted"] is True and d1["retry_after_s"] == 0
+        assert d1["monitor"]["status"] == "UP"
+        assert d1["monitor"]["latency_ms"] == 210
+        assert len(d1["monitor"]["history"]) == 1
+
+        req_check2 = Request(
+            f"{base}/api/monitor/check-now",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req_check2, timeout=5) as resp:
+            d2 = json.loads(resp.read().decode("utf-8"))
+        assert d2["ok"] is True and d2["accepted"] is False and d2["retry_after_s"] >= 1
+
+        # 3. GET /api/monitor/events returns SSE headers + immediate event: monitor JSON payload
+        with urlopen(f"{base}/api/monitor/events", timeout=5) as resp_ev:
+            assert resp_ev.status == 200
+            assert "text/event-stream" in (resp_ev.headers.get("Content-Type") or "")
+            assert resp_ev.headers.get("X-Accel-Buffering") == "no"
+            assert "no-cache" in (resp_ev.headers.get("Cache-Control") or "")
+            sse_body = resp_ev.read().decode("utf-8")
+        assert "event: monitor" in sse_body
+        data_line = next(ln for ln in sse_body.splitlines() if ln.startswith("data: "))
+        ev_payload = json.loads(data_line.removeprefix("data: "))
+        assert ev_payload["status"] == "UP"
+        assert "SuperSecretTokenXYZ" not in sse_body
+    finally:
+        mon.stop()
+        server.shutdown()
+        th.join()
+        server.server_close()
