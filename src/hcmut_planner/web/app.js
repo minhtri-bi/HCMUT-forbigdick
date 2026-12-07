@@ -353,6 +353,15 @@
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
     lockedGroups: {},
+    friendTargets: [],
+    friendMatchMode: "off",
+    shareModal: {
+      tab: "export",
+      decoded: null,
+      previewVisible: false,
+      openedFromHash: false,
+      lastRawCode: "",
+    },
     customBlocks: [],
     slotCtx: null,
     cbModal: {
@@ -611,8 +620,51 @@
   }
 
   /* ---- URL Hash Sync ---- */
+  function extractShareCodeFromUrl() {
+    const rawHash = (window.location.hash || "").replace(/^#/, "");
+    if (rawHash) {
+      const m = rawHash.match(/(?:^|&)share=([^&]+)/i);
+      if (m && m[1]) {
+        try {
+          return decodeURIComponent(m[1]).trim();
+        } catch {
+          return m[1].trim();
+        }
+      }
+    }
+    const rawSearch = (window.location.search || "").replace(/^\?/, "");
+    if (rawSearch) {
+      const sp = new URLSearchParams(rawSearch);
+      const qVal = sp.get("share");
+      if (qVal && qVal.trim()) return qVal.trim();
+    }
+    return "";
+  }
+
+  function clearShareHashFromUrl() {
+    const rawHash = (window.location.hash || "").replace(/^#/, "");
+    const rawSearch = (window.location.search || "").replace(/^\?/, "");
+    let nextSearch = window.location.search || "";
+    if (rawSearch && /(?:^|&)share=/i.test(rawSearch)) {
+      const sp = new URLSearchParams(rawSearch);
+      sp.delete("share");
+      nextSearch = sp.toString() ? `?${sp.toString()}` : "";
+    }
+    let nextHash = window.location.hash || "";
+    if (rawHash && /(?:^|&)share=/i.test(rawHash)) {
+      const hp = new URLSearchParams(rawHash);
+      hp.delete("share");
+      nextHash = hp.toString() ? `#${hp.toString()}` : "";
+    }
+    const nextUrl = `${window.location.pathname}${nextSearch}${nextHash}`;
+    if (nextUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      history.replaceState(null, "", nextUrl);
+    }
+  }
+
   function syncUrlHash() {
     if (!state.hasWorkspace) return;
+    if (extractShareCodeFromUrl()) return;
     const params = new URLSearchParams();
     if (state.stageView !== "calendar") params.set("view", state.stageView);
     if (state.selectedRank > 1) params.set("rank", String(state.selectedRank));
@@ -629,6 +681,9 @@
     const raw = (window.location.hash || "").replace(/^#/, "");
     if (!raw) return;
     const params = new URLSearchParams(raw);
+    if (params.has("share") && !params.has("view") && !params.has("rank") && !params.has("tc") && !params.has("q")) {
+      return;
+    }
     const view = params.get("view");
     state.stageView =
       view && ["calendar", "steps", "excluded", "gpa", "bkalendar"].includes(view)
@@ -1097,7 +1152,8 @@
         drawerCount === 0 &&
         isCoreDefault &&
         state.pinnedCodes.size === 0 &&
-        state.excludedCodes.size === 0;
+        state.excludedCodes.size === 0 &&
+        state.friendMatchMode === "off";
     }
   }
 
@@ -1214,6 +1270,24 @@
       flt.locked_groups && typeof flt.locked_groups === "object"
         ? { ...flt.locked_groups }
         : {};
+    if (typeof flt.friend_match_mode === "string") {
+      state.friendMatchMode = ["off", "important_first", "balanced", "max_match"].includes(flt.friend_match_mode)
+        ? flt.friend_match_mode
+        : "off";
+    }
+    if (Array.isArray(flt.friend_targets)) {
+      if (state.friendMatchMode !== "off") {
+        state.friendTargets = flt.friend_targets
+          .filter((t) => t && t.code)
+          .slice(0, 25)
+          .map((t) => ({
+            code: String(t.code).trim().toUpperCase(),
+            group: String(t.group || "").trim().toUpperCase(),
+          }));
+      } else if (flt.friend_targets.length === 0) {
+        state.friendTargets = [];
+      }
+    }
     renderPinChips();
     syncPresetChips(flt);
     syncDrawerUi(flt);
@@ -1263,6 +1337,14 @@
       excluded_codes: Array.from(state.excludedCodes),
       locked_groups: { ...state.lockedGroups },
       custom_busy_slots: getCustomBusySlotsPayload(),
+      friend_targets:
+        state.friendMatchMode !== "off"
+          ? (state.friendTargets || []).slice(0, 25).map((t) => ({
+              code: String(t.code || "").trim().toUpperCase(),
+              group: String(t.group || "").trim().toUpperCase(),
+            }))
+          : [],
+      friend_match_mode: state.friendMatchMode || "off",
       max_clusters: 60,
       time_limit_seconds: 8.0,
     };
@@ -2051,6 +2133,12 @@
             `<span class="plan-variants-chip num" title="Phương án này có ${Number(cl.variant_count)} cách xếp nhóm lớp khác nhau">· ${Number(cl.variant_count)} cách xếp</span>`
           );
         }
+        if (cl.friend_match && Number(cl.friend_match.total_targets || 0) > 0) {
+          const fm = cl.friend_match;
+          footParts.push(
+            `<span class="plan-friend-pill num" title="Khớp lịch bạn bè: ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} môn · ${Number(fm.matched_exact_groups || 0)} chung nhóm">👥 ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} · ${Number(fm.matched_exact_groups || 0)} chung nhóm</span>`
+          );
+        }
         const footHtml = footParts.length
           ? `<div class="plan-card-foot">${footParts.join("")}</div>`
           : "";
@@ -2234,6 +2322,10 @@
         const scorePill = Number.isFinite(sc)
           ? `<span class="pill pill-blue num">${sc.toFixed(1).replace(/\.0$/, "")}đ</span>`
           : "";
+        const fmPill =
+          v.friend_match && Number(v.friend_match.total_targets || 0) > 0
+            ? `<span class="plan-friend-pill num">👥 ${Number(v.friend_match.matched_exact_groups || 0)} chung nhóm</span>`
+            : "";
         return `
           <button type="button" class="variant-item ${isActive ? "is-active" : ""}" data-select-variant-idx="${vIdx}">
             <div class="variant-item-top">
@@ -2243,6 +2335,7 @@
             <div class="variant-item-meta">
               <span class="pill pill-neutral num">${daysUsed} ngày/tuần</span>
               ${d1Pill}
+              ${fmPill}
               <span class="muted num">Chờ ${Number(v.idle_periods || 0)} tiết</span>
             </div>
           </button>`;
@@ -2290,10 +2383,13 @@
       $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
+      renderFriendMatchBar(null);
       syncTampermonkeyHelper(null);
       renderPlanDock(null);
       return;
     }
+
+    renderFriendMatchBar(plan);
 
     const idx = clusters.findIndex((c) => c.rank === baseCluster.rank);
     $("planRankLabel").textContent = `#${baseCluster.rank} / ${clusters.length}`;
@@ -2624,6 +2720,8 @@
       return t1 && t2 ? `${t1}–${t2}` : "";
     };
 
+    const friendMatchLookup = buildFriendMatchSlotLookup(plan);
+
     const renderSlotFooter = (it) => {
       const seatBadge = renderSlotSeatBadge(it);
       const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
@@ -2634,8 +2732,26 @@
         const weekTitle = `Bắt đầu học từ Tuần ${startWeek}${weekList}`;
         weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">T${startWeek}</span>`;
       }
+      let friendBadge = "";
+      if (friendMatchLookup) {
+        const cUp = String(it.code || "").trim().toUpperCase();
+        const gKey = normalizeGroupKey(it.group || "");
+        const targetGrp = friendMatchLookup.targets.get(cUp);
+        const isExact =
+          friendMatchLookup.exactCodes.has(cUp) ||
+          (targetGrp && gKey && targetGrp === gKey);
+        const isCourse =
+          isExact ||
+          friendMatchLookup.matchedCodes.has(cUp) ||
+          friendMatchLookup.targets.has(cUp);
+        if (isExact) {
+          friendBadge = `<span class="slot-friend-badge is-exact" title="Chung nhóm lớp với lịch bạn bè">👥</span>`;
+        } else if (isCourse) {
+          friendBadge = `<span class="slot-friend-badge" title="Cùng môn học với lịch bạn bè (khác nhóm)">~👥</span>`;
+        }
+      }
       const codeGroup = it.group ? `${it.code} ${it.group}` : `${it.code}`;
-      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${seatBadge}${cs2Badge}${weekBadge}</span></div>`;
+      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${friendBadge}${seatBadge}${cs2Badge}${weekBadge}</span></div>`;
     };
 
     const formatSlotTip = (it, catFull, pLabel, clockStr) => {
@@ -5982,6 +6098,8 @@
       state.clusterQuery = "";
       state.selectedRank = 1;
       state.lockedGroups = {};
+      state.friendTargets = [];
+      state.friendMatchMode = "off";
       resetVariantState();
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
@@ -6414,6 +6532,12 @@
       if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
       if ($("loginContextBanner")) $("loginContextBanner").hidden = true;
     }
+    if (modalEl === $("shareScheduleModal")) {
+      if (state.shareModal.openedFromHash || extractShareCodeFromUrl()) {
+        clearShareHashFromUrl();
+        state.shareModal.openedFromHash = false;
+      }
+    }
     if (state.activeModal === modalEl) state.activeModal = null;
     if (restoreFocus && state.modalTrigger && typeof state.modalTrigger.focus === "function") {
       state.modalTrigger.focus();
@@ -6466,6 +6590,8 @@
       pinned_codes: [],
       excluded_codes: [],
       locked_groups: {},
+      friend_targets: [],
+      friend_match_mode: "off",
     });
     runSolve();
   }
@@ -6634,6 +6760,11 @@
   });
 
   window.addEventListener("hashchange", () => {
+    const shareCode = extractShareCodeFromUrl();
+    if (shareCode) {
+      openShareModal("import", { prefillCode: shareCode, autoDecode: true, fromHash: true });
+      return;
+    }
     if (!state.hasWorkspace) return;
     applyHashToState();
     renderApp();
@@ -11223,17 +11354,1171 @@
     syncAfterCustomBlocksChange({ warnBlock: block });
   });
 
+  /* ==========================================================================
+     Privacy-First Schedule Share Codec (BK1Z- / BK1-), Modal & Friend-Match
+     ========================================================================== */
+
+  const SHARE_MAX_INPUT_LEN = 16384;
+  const SHARE_MAX_DECOMPRESSED_BYTES = 65536;
+
+  function normalizeGroupKey(group) {
+    return String(group || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[\s/_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+  }
+
+  function bytesToBase64Url(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  function base64UrlToBytes(b64url) {
+    const clean = String(b64url || "").trim();
+    if (!clean || !/^[A-Za-z0-9_-]+$/.test(clean)) {
+      throw new Error("Mã chia sẻ chứa ký tự không hợp lệ.");
+    }
+    const padLen = (4 - (clean.length % 4)) % 4;
+    const b64 = clean.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
+    let bin = "";
+    try {
+      bin = atob(b64);
+    } catch {
+      throw new Error("Không thể giải mã chuỗi base64 của mã lịch.");
+    }
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  async function deflateRawBytes(inputBytes) {
+    if (typeof CompressionStream !== "function") return null;
+    try {
+      const cs = new CompressionStream("deflate-raw");
+      const writer = cs.writable.getWriter();
+      const reader = cs.readable.getReader();
+      const writePromise = (async () => {
+        await writer.write(inputBytes);
+        await writer.close();
+      })();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          total += value.byteLength;
+        }
+      }
+      await writePromise;
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const ch of chunks) {
+        out.set(ch, offset);
+        offset += ch.byteLength;
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  async function inflateRawBytes(inputBytes, maxBytes = SHARE_MAX_DECOMPRESSED_BYTES) {
+    if (typeof DecompressionStream !== "function") {
+      throw new Error("Trình duyệt chưa hỗ trợ giải nén BK1Z (cần trình duyệt hiện đại hơn).");
+    }
+    const ds = new DecompressionStream("deflate-raw");
+    const writer = ds.writable.getWriter();
+    const reader = ds.readable.getReader();
+    let aborted = false;
+    const writePromise = (async () => {
+      try {
+        await writer.write(inputBytes);
+        await writer.close();
+      } catch {
+        // Ignore write abort if reader stopped early on size limit.
+      }
+    })();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            aborted = true;
+            try {
+              await reader.cancel();
+            } catch {
+              // Ignore cancel errors.
+            }
+            throw new Error("Mã chia sẻ vượt quá giới hạn dung lượng an toàn (64 KB).");
+          }
+          chunks.push(value);
+        }
+      }
+    } catch (err) {
+      if (aborted) throw err;
+      throw new Error("Mã lịch BK1Z bị lỗi hoặc bị cắt cụt — hãy copy lại đầy đủ.");
+    } finally {
+      await writePromise;
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const ch of chunks) {
+      out.set(ch, offset);
+      offset += ch.byteLength;
+    }
+    return out;
+  }
+
+  function buildShareCourseTuplesFromPlan(plan) {
+    if (!plan) return [];
+    const metaByCode = new Map();
+    for (const c of state.result?.candidates || []) {
+      if (c?.code) metaByCode.set(String(c.code).trim().toUpperCase(), c);
+    }
+    for (const d of state.result?.d1_courses || []) {
+      const k = String(d?.code || "").trim().toUpperCase();
+      if (k && !metaByCode.has(k)) metaByCode.set(k, d);
+    }
+    for (const a of plan.added_courses || []) {
+      const k = String(a?.code || "").trim().toUpperCase();
+      if (k) metaByCode.set(k, { ...(metaByCode.get(k) || {}), ...a });
+    }
+    for (const st of plan.steps || []) {
+      const k = String(st?.code || "").trim().toUpperCase();
+      if (k) {
+        const prev = metaByCode.get(k) || {};
+        metaByCode.set(k, {
+          ...prev,
+          code: k,
+          name: st.name || prev.name || k,
+          credits: st.credits ?? prev.credits ?? 0,
+          group: st.to_group || st.group || prev.group || "",
+        });
+      }
+    }
+
+    const byCode = new Map();
+    const order = [];
+    for (const [dayStr, items] of Object.entries(plan.day_schedule || {})) {
+      const day = Math.round(Number(dayStr));
+      if (!Number.isInteger(day) || day < 2 || day > 7) continue;
+      for (const it of items || []) {
+        const code = String(it?.code || "").trim().toUpperCase().slice(0, 24);
+        if (!code || code.length < 2) continue;
+        const start = Math.round(Number(it.start));
+        const end = Math.round(Number(it.end));
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 2 || end > 16 || start > end) {
+          continue;
+        }
+        if (!byCode.has(code)) {
+          const meta = metaByCode.get(code) || {};
+          byCode.set(code, {
+            code,
+            group: String(it.group || meta.group || "").trim().toUpperCase().slice(0, 32),
+            credits: Number.isFinite(Number(meta.credits)) ? Number(meta.credits) : 0,
+            name: String(it.name || meta.name || code).trim().slice(0, 120),
+            slots: [],
+            slotKeys: new Set(),
+          });
+          order.push(code);
+        }
+        const rec = byCode.get(code);
+        if (!rec.group && it.group) {
+          rec.group = String(it.group).trim().toUpperCase().slice(0, 32);
+        }
+        const room = String(it.room || "").trim().slice(0, 48);
+        const campus = String(it.campus || "").trim().slice(0, 16);
+        const sk = `${day}:${start}:${end}:${room}`;
+        if (!rec.slotKeys.has(sk) && rec.slots.length < 16) {
+          rec.slotKeys.add(sk);
+          rec.slots.push([day, start, end, room, campus]);
+        }
+      }
+    }
+
+    return order.slice(0, 30).map((code) => {
+      const rec = byCode.get(code);
+      return [rec.code, rec.group, rec.credits, rec.name, rec.slots];
+    });
+  }
+
+  async function encodeShareScheduleCode(plan, { includeCustom = false, includeBusy = false } = {}) {
+    if (!plan) return { code: "", prefix: "BK1", courseCount: 0, blockCount: 0 };
+    const dotCode = String(
+      state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || ""
+    )
+      .trim()
+      .slice(0, 32);
+    const planLabel = `Phương án #${Number(plan.rank || 1)}`.slice(0, 48);
+    const courses = buildShareCourseTuplesFromPlan(plan);
+
+    // STRICT PRIVACY DEFAULT: zero PII, zero notes, and omit `b` unless explicitly opted in.
+    const payload = {
+      v: 1,
+      d: dotCode,
+      l: planLabel,
+      c: courses,
+    };
+
+    const optBlocks = [];
+    if (includeCustom || includeBusy) {
+      for (const b of state.customBlocks || []) {
+        if (!b) continue;
+        const isBusy = b.kind === "busy";
+        if (isBusy && !includeBusy) continue;
+        if (!isBusy && !includeCustom) continue;
+        const day = Math.round(Number(b.day));
+        const start = Math.round(Number(b.start_period));
+        const end = Math.round(Number(b.end_period));
+        if (day < 2 || day > 7 || start < 2 || end > 16 || start > end) continue;
+        const color = CUSTOM_BLOCK_COLORS.has(String(b.color || "").toLowerCase())
+          ? String(b.color).toLowerCase()
+          : "violet";
+        optBlocks.push([
+          String(b.title || "").trim().slice(0, 80),
+          String(b.code || "").trim().slice(0, 24),
+          day,
+          start,
+          end,
+          String(b.room || "").trim().slice(0, 48),
+          color,
+          isBusy ? "busy" : "custom",
+          b.avoid_conflict ? 1 : 0,
+        ]);
+        if (optBlocks.length >= 40) break;
+      }
+    }
+    if (optBlocks.length > 0) {
+      payload.b = optBlocks;
+    }
+
+    const jsonText = JSON.stringify(payload);
+    const rawBytes = new TextEncoder().encode(jsonText);
+    const compressed = await deflateRawBytes(rawBytes);
+    const useCompressed = Boolean(compressed && compressed.byteLength < rawBytes.byteLength);
+    const prefix = useCompressed ? "BK1Z" : "BK1";
+    const encoded = `${prefix}-${bytesToBase64Url(useCompressed ? compressed : rawBytes)}`;
+    return {
+      code: encoded,
+      prefix,
+      courseCount: courses.length,
+      blockCount: optBlocks.length,
+    };
+  }
+
+  async function decodeShareScheduleCode(rawInput) {
+    let text = String(rawInput ?? "").trim();
+    if (!text) {
+      throw new Error("Vui lòng dán mã chia sẻ BK1Z-... hoặc link #share=...");
+    }
+    if (text.length > SHARE_MAX_INPUT_LEN) {
+      throw new Error("Mã chia sẻ quá dài (tối đa 16.384 ký tự).");
+    }
+
+    // Extract code from full URL, #share=..., or ?share=...
+    const shareParamMatch = text.match(/(?:[#?&]|^)share=([^\s&#]+)/i);
+    if (shareParamMatch && shareParamMatch[1]) {
+      try {
+        text = decodeURIComponent(shareParamMatch[1]).trim();
+      } catch {
+        text = shareParamMatch[1].trim();
+      }
+    } else {
+      const tokenMatch = text.match(/\b(BK1Z?-[A-Za-z0-9_-]+)\b/);
+      if (tokenMatch && tokenMatch[1]) {
+        text = tokenMatch[1];
+      }
+    }
+
+    let isCompressed = false;
+    let body = "";
+    if (text.startsWith("BK1Z-")) {
+      isCompressed = true;
+      body = text.slice(5);
+    } else if (text.startsWith("BK1-")) {
+      isCompressed = false;
+      body = text.slice(4);
+    } else {
+      throw new Error("Định dạng mã không hợp lệ (mã hợp lệ phải bắt đầu bằng BK1Z- hoặc BK1-).");
+    }
+
+    const bytes = base64UrlToBytes(body);
+    let utf8Bytes = bytes;
+    if (isCompressed) {
+      utf8Bytes = await inflateRawBytes(bytes, SHARE_MAX_DECOMPRESSED_BYTES);
+    } else if (bytes.byteLength > SHARE_MAX_DECOMPRESSED_BYTES) {
+      throw new Error("Mã chia sẻ vượt quá giới hạn dung lượng an toàn (64 KB).");
+    }
+
+    let parsed = null;
+    try {
+      const jsonStr = new TextDecoder("utf-8", { fatal: true }).decode(utf8Bytes);
+      parsed = JSON.parse(jsonStr);
+    } catch {
+      throw new Error("Không thể đọc nội dung JSON của mã lịch — mã có thể bị sửa hoặc cắt cụt.");
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Cấu trúc mã lịch không hợp lệ.");
+    }
+    if (parsed.v !== 1) {
+      throw new Error(`Phiên bản mã lịch (v=${String(parsed.v ?? "?")}) chưa được hỗ trợ.`);
+    }
+
+    const dotCode = String(parsed.d ?? "").trim().slice(0, 32);
+    const label = String(parsed.l ?? "Lịch bạn bè").trim().slice(0, 60) || "Lịch bạn bè";
+
+    if (!Array.isArray(parsed.c) || parsed.c.length > 30) {
+      throw new Error("Danh sách môn học trong mã chia sẻ không hợp lệ.");
+    }
+
+    const seenCourses = new Set();
+    const courses = [];
+    for (const row of parsed.c) {
+      if (!Array.isArray(row) || row.length < 5) {
+        throw new Error("Dữ liệu một môn học trong mã chia sẻ bị sai định dạng.");
+      }
+      const code = String(row[0] ?? "").trim().toUpperCase().slice(0, 24);
+      if (code.length < 2 || !/^[A-Z0-9._-]+$/.test(code)) {
+        throw new Error(`Mã môn học không hợp lệ trong mã chia sẻ (${code || "?"}).`);
+      }
+      if (seenCourses.has(code)) continue;
+      seenCourses.add(code);
+      const group = String(row[1] ?? "").trim().toUpperCase().slice(0, 32);
+      const rawCredits = Number(row[2]);
+      const credits = Number.isFinite(rawCredits) ? Math.max(0, Math.min(20, rawCredits)) : 0;
+      const name = String(row[3] ?? code).trim().slice(0, 120) || code;
+      const rawSlots = row[4];
+      if (!Array.isArray(rawSlots) || rawSlots.length > 16) {
+        throw new Error(`Lịch tiết của môn ${code} không hợp lệ.`);
+      }
+      const slots = [];
+      for (const s of rawSlots) {
+        if (!Array.isArray(s) || s.length < 3) {
+          throw new Error(`Khung giờ học của môn ${code} bị sai định dạng.`);
+        }
+        const day = Number(s[0]);
+        const start = Number(s[1]);
+        const end = Number(s[2]);
+        if (
+          !Number.isInteger(day) ||
+          day < 2 ||
+          day > 7 ||
+          !Number.isInteger(start) ||
+          !Number.isInteger(end) ||
+          start < 2 ||
+          end > 16 ||
+          start > end
+        ) {
+          throw new Error(`Thứ hoặc tiết học ngoài phạm vi hợp lệ ở môn ${code}.`);
+        }
+        slots.push({
+          day,
+          start,
+          end,
+          room: String(s[3] ?? "").trim().slice(0, 48),
+          campus: String(s[4] ?? "").trim().slice(0, 16),
+        });
+      }
+      courses.push({ code, group, credits, name, slots });
+    }
+
+    const blocks = [];
+    if (parsed.b !== undefined) {
+      if (!Array.isArray(parsed.b) || parsed.b.length > 40) {
+        throw new Error("Danh sách khối tùy chỉnh trong mã chia sẻ không hợp lệ.");
+      }
+      for (const row of parsed.b) {
+        if (!Array.isArray(row) || row.length < 5) {
+          throw new Error("Dữ liệu khối lịch riêng trong mã chia sẻ bị sai định dạng.");
+        }
+        const title = String(row[0] ?? "").trim().slice(0, 80);
+        if (!title) continue;
+        const code = String(row[1] ?? "").trim().slice(0, 24);
+        const day = Number(row[2]);
+        const start = Number(row[3]);
+        const end = Number(row[4]);
+        if (
+          !Number.isInteger(day) ||
+          day < 2 ||
+          day > 7 ||
+          !Number.isInteger(start) ||
+          !Number.isInteger(end) ||
+          start < 2 ||
+          end > 16 ||
+          start > end
+        ) {
+          throw new Error("Khung giờ của khối lịch riêng nằm ngoài phạm vi hợp lệ.");
+        }
+        const room = String(row[5] ?? "").trim().slice(0, 48);
+        const rawColor = String(row[6] ?? "violet").trim().toLowerCase();
+        const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
+        const kind = row[7] === "busy" ? "busy" : "custom";
+        const avoidConflict = Boolean(row[8]);
+        blocks.push({
+          title,
+          code,
+          day,
+          start_period: start,
+          end_period: end,
+          room,
+          color,
+          kind,
+          avoid_conflict: avoidConflict,
+        });
+      }
+    }
+
+    if (courses.length === 0 && blocks.length === 0) {
+      throw new Error("Mã chia sẻ không chứa môn học hay khối lịch nào.");
+    }
+
+    return {
+      version: 1,
+      dotCode,
+      label,
+      courses,
+      blocks,
+    };
+  }
+
+  function buildFriendMatchSlotLookup(plan) {
+    if (state.friendMatchMode === "off" || !(state.friendTargets || []).length) return null;
+    const targets = new Map();
+    for (const t of state.friendTargets || []) {
+      const c = String(t?.code || "").trim().toUpperCase();
+      if (!c) continue;
+      const g = normalizeGroupKey(t?.group || "");
+      if (!targets.has(c) || g) targets.set(c, g);
+    }
+    const exactCodes = new Set(
+      (plan?.friend_match?.exact_group_codes || []).map((c) => String(c || "").trim().toUpperCase())
+    );
+    const matchedCodes = new Set(
+      (plan?.friend_match?.matched_codes || []).map((c) => String(c || "").trim().toUpperCase())
+    );
+    return { targets, exactCodes, matchedCodes };
+  }
+
+  function renderFriendMatchBar(plan) {
+    const bar = $("friendMatchBar");
+    if (!bar) return;
+    const active = state.friendMatchMode !== "off" && (state.friendTargets || []).length > 0;
+    bar.hidden = !active;
+    if (!active) return;
+
+    const statsEl = $("friendMatchStats");
+    if (statsEl) {
+      const fm = plan?.friend_match;
+      if (fm && Number(fm.total_targets || 0) > 0) {
+        statsEl.textContent = `${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} môn · ${Number(fm.matched_exact_groups || 0)} chung nhóm`;
+      } else {
+        statsEl.textContent = `${state.friendTargets.length} môn mục tiêu`;
+      }
+    }
+
+    document.querySelectorAll("#friendMatchModeSwitch [data-fm-mode]").forEach((btn) => {
+      const isAct = btn.dataset.fmMode === state.friendMatchMode;
+      btn.classList.toggle("is-active", isAct);
+      btn.setAttribute("aria-selected", String(isAct));
+    });
+  }
+
+  function classifySharedCourses(decoded) {
+    const hasWs = Boolean(state.hasWorkspace && state.result);
+    if (!hasWs) {
+      return {
+        hasWorkspace: false,
+        counts: { exact: 0, course: 0, none: 0 },
+        items: decoded.courses.map((c) => ({
+          course: c,
+          status: "preview",
+          reason: "",
+          matchedSection: null,
+          isD1: false,
+        })),
+      };
+    }
+
+    const courseSections = state.result?.course_sections || {};
+    const excludedMap = new Map();
+    for (const ex of state.result?.excluded || []) {
+      const k = String(ex?.code || "").trim().toUpperCase();
+      if (k) excludedMap.set(k, String(ex.reason || "").trim());
+    }
+    const d1Codes = new Set(
+      (state.result?.d1_courses || []).map((d) => String(d?.code || "").trim().toUpperCase())
+    );
+
+    const counts = { exact: 0, course: 0, none: 0 };
+    const items = decoded.courses.map((c) => {
+      const code = c.code;
+      const secs = Array.isArray(courseSections[code]) ? courseSections[code] : [];
+      const isD1 = d1Codes.has(code) || secs.some((s) => Boolean(s?.is_d1_original));
+      const userExcluded = state.excludedCodes.has(code);
+
+      if (!secs.length || userExcluded) {
+        counts.none += 1;
+        const rawReason = userExcluded
+          ? "Bạn đang ẩn môn này"
+          : excludedMap.get(code) || "Không nằm trong môn học được kỳ này";
+        return {
+          course: c,
+          status: "none",
+          reason: rawReason,
+          matchedSection: null,
+          isD1,
+        };
+      }
+
+      const targetGrpKey = normalizeGroupKey(c.group);
+      let matchedSection = null;
+      if (targetGrpKey) {
+        matchedSection = secs.find((s) => normalizeGroupKey(s?.group) === targetGrpKey) || null;
+      }
+      const secRemaining = (sec) => {
+        if (!sec) return 0;
+        if (sec.is_d1_original) return 1;
+        if (sec.remaining != null && Number.isFinite(Number(sec.remaining))) {
+          return Number(sec.remaining);
+        }
+        if (sec.capacity != null && sec.registered != null) {
+          return Number(sec.capacity) - Number(sec.registered);
+        }
+        return sec.is_full ? 0 : 1;
+      };
+
+      if (matchedSection && secRemaining(matchedSection) > 0) {
+        counts.exact += 1;
+        return {
+          course: c,
+          status: "exact",
+          reason: `Còn mở nhóm ${matchedSection.group}`,
+          matchedSection,
+          isD1,
+        };
+      }
+
+      counts.course += 1;
+      const reason = matchedSection
+        ? `Nhóm ${matchedSection.group} đã hết chỗ (có ${secs.length} nhóm khác)`
+        : `Có ${secs.length} nhóm lớp mở trong học kỳ`;
+      return {
+        course: c,
+        status: "course",
+        reason,
+        matchedSection: null,
+        isD1,
+      };
+    });
+
+    return { hasWorkspace: true, counts, items };
+  }
+
+  function renderSharePreviewGrid(decoded, compat) {
+    const grid = $("sharePreviewGrid");
+    const metaEl = $("sharePreviewMeta");
+    if (!grid) return;
+
+    const statusByCode = new Map();
+    for (const item of compat?.items || []) {
+      statusByCode.set(item.course.code, item.status);
+    }
+
+    const days = [2, 3, 4, 5, 6, 7];
+    let minP = 16;
+    let maxP = 2;
+    const cards = [];
+
+    for (const c of decoded.courses || []) {
+      const st = statusByCode.get(c.code) || "preview";
+      for (const s of c.slots || []) {
+        if (s.day < 2 || s.day > 7) continue;
+        minP = Math.min(minP, s.start);
+        maxP = Math.max(maxP, s.end);
+        cards.push({
+          day: s.day,
+          start: s.start,
+          end: s.end,
+          code: c.code,
+          sub: c.group || s.room || `T${s.start}–${s.end}`,
+          tip: `${c.name} (${c.code}${c.group ? ` · ${c.group}` : ""}) · T${s.day} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
+          cls: st === "exact" ? "is-exact" : st === "course" ? "is-course" : "",
+        });
+      }
+    }
+
+    for (const b of decoded.blocks || []) {
+      if (b.day < 2 || b.day > 7) continue;
+      minP = Math.min(minP, b.start_period);
+      maxP = Math.max(maxP, b.end_period);
+      cards.push({
+        day: b.day,
+        start: b.start_period,
+        end: b.end_period,
+        code: b.title,
+        sub: b.kind === "busy" ? "Giờ bận" : b.room || "Tự tạo",
+        tip: `${b.title} · T${b.day} Tiết ${b.start_period}–${b.end_period}${b.room ? ` · ${b.room}` : ""}`,
+        cls: "is-block",
+      });
+    }
+
+    if (minP > maxP) {
+      minP = 2;
+      maxP = 10;
+    }
+    minP = Math.max(2, Math.min(16, minP));
+    maxP = Math.max(minP, Math.min(16, maxP));
+    const totalRows = maxP - minP + 1;
+
+    if (metaEl) {
+      metaEl.textContent = `T2–T7 · Tiết ${minP}–${maxP}`;
+    }
+
+    grid.style.gridTemplateColumns = `34px repeat(${days.length}, minmax(56px, 1fr))`;
+    grid.style.gridTemplateRows = `auto repeat(${totalRows}, 22px)`;
+
+    const parts = [`<div class="spg-head" style="grid-column:1;grid-row:1">Tiết</div>`];
+    days.forEach((d, idx) => {
+      parts.push(`<div class="spg-head" style="grid-column:${idx + 2};grid-row:1">T${d}</div>`);
+    });
+
+    for (let p = minP; p <= maxP; p++) {
+      const r = p - minP + 2;
+      parts.push(`<div class="spg-period mono" style="grid-column:1;grid-row:${r}">${p}</div>`);
+      days.forEach((_, idx) => {
+        parts.push(`<div class="spg-cell-bg" style="grid-column:${idx + 2};grid-row:${r}"></div>`);
+      });
+    }
+
+    for (const card of cards) {
+      const col = days.indexOf(card.day) + 2;
+      if (col < 2) continue;
+      const rStart = card.start - minP + 2;
+      const rSpan = Math.max(1, card.end - card.start + 1);
+      parts.push(
+        `<div class="spg-card ${card.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(card.tip)}">
+          <span class="spg-card-code mono">${escapeHtml(card.code)}</span>
+          <span class="spg-card-sub">${escapeHtml(card.sub)}</span>
+        </div>`
+      );
+    }
+
+    grid.innerHTML = parts.join("");
+  }
+
+  function syncSharePreviewToggleUi() {
+    const wrap = $("sharePreviewWrap");
+    const btn = $("btnToggleSharePreview");
+    const visible = Boolean(state.shareModal.previewVisible);
+    if (wrap) wrap.hidden = !visible;
+    if (btn) {
+      btn.textContent = visible ? "👁 Ẩn lưới lịch" : "👁 Xem lưới lịch";
+    }
+  }
+
+  function renderDecodedShareView(decoded) {
+    const wrap = $("shareDecodedWrap");
+    const summaryEl = $("shareDecodedSummary");
+    const listEl = $("shareCourseList");
+    const blocksWrap = $("shareImportBlocksWrap");
+    const blocksChk = $("shareImportBlocks");
+    const blocksLbl = $("shareImportBlocksLabel");
+    const btnMatch = $("btnApplyFriendMatch");
+    const btnPin = $("btnApplyFriendPin");
+    if (!wrap || !decoded) return;
+
+    const compat = classifySharedCourses(decoded);
+    const totalCredits = decoded.courses.reduce((acc, c) => acc + Number(c.credits || 0), 0);
+    const dotPart = decoded.dotCode ? ` · ${escapeHtml(decoded.dotCode)}` : "";
+    const metaRight = `${decoded.courses.length} môn · ${totalCredits} TC${decoded.blocks.length ? ` · +${decoded.blocks.length} khối` : ""}`;
+
+    let pillsHtml = "";
+    if (compat.hasWorkspace) {
+      pillsHtml = `
+        <div class="share-summary-pills">
+          <span class="share-compat-pill is-exact num">🟢 ${compat.counts.exact} chung nhóm</span>
+          <span class="share-compat-pill is-course num">🟡 ${compat.counts.course} cùng môn</span>
+          <span class="share-compat-pill is-none num">⚪ ${compat.counts.none} không học được</span>
+        </div>`;
+    } else {
+      pillsHtml = `<div class="muted" style="font-size:12px">Bạn chưa quét MyBK — xem trước thời khóa biểu bên dưới, hoặc quét MyBK / mở ngành mẫu để ghép lịch tự động.</div>`;
+    }
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div class="share-summary-top">
+          <span>${escapeHtml(decoded.label)}${dotPart}</span>
+          <span class="muted num">${escapeHtml(metaRight)}</span>
+        </div>
+        ${pillsHtml}`;
+    }
+
+    if (listEl) {
+      listEl.innerHTML = compat.items
+        .map(({ course, status, reason }) => {
+          const slotStr = (course.slots || [])
+            .map((s) => `T${s.day} (${s.start}–${s.end})`)
+            .join(", ");
+          const subLine = [
+            course.code,
+            course.group ? `Nhóm ${course.group}` : "",
+            course.credits ? `${course.credits} TC` : "",
+            slotStr,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          let statusHtml = "";
+          if (status === "exact") {
+            statusHtml = `<span class="share-compat-pill is-exact" title="${escapeHtml(reason)}">🟢 Chung nhóm</span>`;
+          } else if (status === "course") {
+            statusHtml = `<span class="share-compat-pill is-course" title="${escapeHtml(reason)}">🟡 Cùng môn</span>`;
+          } else if (status === "none") {
+            statusHtml = `<span class="share-compat-pill is-none" title="${escapeHtml(reason)}">⚪ Không học được</span>`;
+          }
+          return `
+            <div class="share-course-row">
+              <div class="share-course-main">
+                <span class="share-course-title">${escapeHtml(course.name)}</span>
+                <span class="share-course-sub num">${escapeHtml(subLine)}</span>
+              </div>
+              ${statusHtml ? `<div class="share-course-status">${statusHtml}</div>` : ""}
+            </div>`;
+        })
+        .join("");
+    }
+
+    renderSharePreviewGrid(decoded, compat);
+    syncSharePreviewToggleUi();
+
+    if (blocksWrap && blocksChk && blocksLbl) {
+      const bCount = decoded.blocks.length;
+      blocksWrap.hidden = bCount === 0;
+      blocksChk.checked = false; // Always default OFF for privacy/safety
+      blocksLbl.textContent = `Nhập kèm ${bCount} khối lịch riêng từ mã này`;
+    }
+
+    const canApply = Boolean(compat.hasWorkspace && decoded.courses.length > 0);
+    const eligibleCount = compat.counts.exact + compat.counts.course;
+    if (btnMatch) {
+      btnMatch.disabled = !canApply;
+      btnMatch.title = canApply
+        ? "Tối ưu xếp lịch gần giống bạn bè nhất (ưu tiên chung nhóm lớp)"
+        : "Hãy quét MyBK hoặc mở ngành mẫu trước để ghép lịch";
+    }
+    if (btnPin) {
+      btnPin.disabled = !canApply || eligibleCount === 0;
+      btnPin.title = !canApply
+        ? "Hãy quét MyBK hoặc mở ngành mẫu trước để ghim môn"
+        : eligibleCount === 0
+          ? "Không có môn hợp lệ nào để ghim vào lịch hiện tại"
+          : `Ghim cứng tối đa ${eligibleCount} môn hợp lệ không trùng giờ`;
+    }
+
+    wrap.hidden = false;
+  }
+
+  async function runShareDecode() {
+    const inp = $("inpShareCode");
+    const errEl = $("shareDecodeError");
+    const wrap = $("shareDecodedWrap");
+    if (!inp) return;
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+    try {
+      const decoded = await decodeShareScheduleCode(inp.value);
+      state.shareModal.decoded = decoded;
+      state.shareModal.previewVisible = !state.hasWorkspace;
+      renderDecodedShareView(decoded);
+      sfx()?.playPop("in");
+    } catch (err) {
+      state.shareModal.decoded = null;
+      if (wrap) wrap.hidden = true;
+      if (errEl) {
+        errEl.textContent = err?.message || "Mã chia sẻ không hợp lệ.";
+        errEl.hidden = false;
+      }
+      sfx()?.playError();
+    }
+  }
+
+  async function refreshShareExportCode() {
+    const plan = getSelectedPlan();
+    const emptyBox = $("shareExportEmpty");
+    const exportBody = $("shareExportBody");
+    if (!plan || !state.hasWorkspace) {
+      if (emptyBox) emptyBox.hidden = false;
+      if (exportBody) exportBody.hidden = true;
+      return;
+    }
+    if (emptyBox) emptyBox.hidden = true;
+    if (exportBody) exportBody.hidden = false;
+
+    const allBlocks = state.customBlocks || [];
+    const customBlocks = allBlocks.filter((b) => b && b.kind !== "busy");
+    const busyBlocks = allBlocks.filter((b) => b && b.kind === "busy");
+
+    const chkCustom = $("shareIncludeCustom");
+    const chkBusy = $("shareIncludeBusy");
+    if ($("shareCustomCount")) $("shareCustomCount").textContent = String(customBlocks.length);
+    if ($("shareBusyCount")) $("shareBusyCount").textContent = String(busyBlocks.length);
+    if (chkCustom) {
+      chkCustom.disabled = customBlocks.length === 0;
+      if (customBlocks.length === 0) chkCustom.checked = false;
+    }
+    if (chkBusy) {
+      chkBusy.disabled = busyBlocks.length === 0;
+      if (busyBlocks.length === 0) chkBusy.checked = false;
+    }
+
+    const includeCustom = Boolean(chkCustom?.checked && customBlocks.length > 0);
+    const includeBusy = Boolean(chkBusy?.checked && busyBlocks.length > 0);
+
+    const res = await encodeShareScheduleCode(plan, { includeCustom, includeBusy });
+    state.shareModal.lastRawCode = res.code;
+
+    const dotCode = String(
+      state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || ""
+    ).trim();
+    if ($("sharePlanSummary")) {
+      const parts = [
+        `Phương án #${Number(plan.rank || 1)}`,
+        `${Number(plan.total_credits || 0)} TC`,
+        `${res.courseCount} môn`,
+        dotCode,
+      ].filter(Boolean);
+      $("sharePlanSummary").textContent = parts.join(" · ");
+    }
+
+    const privacyEl = $("sharePrivacyBadge");
+    if (privacyEl) {
+      if (res.blockCount > 0) {
+        privacyEl.className = "share-privacy-pill is-shared-private";
+        privacyEl.textContent = `Đang kèm ${res.blockCount} khối riêng tư trong mã`;
+      } else {
+        privacyEl.className = "share-privacy-pill is-private";
+        privacyEl.textContent = "Riêng tư · Không kèm lịch riêng & thông tin cá nhân";
+      }
+    }
+
+    if ($("shareCodeOutput")) {
+      $("shareCodeOutput").value = res.code;
+    }
+    if ($("shareCodeMeta")) {
+      $("shareCodeMeta").textContent = `${res.code.length} ký tự · ${res.prefix}`;
+    }
+  }
+
+  function setShareModalTab(tab) {
+    const nextTab = tab === "import" ? "import" : "export";
+    state.shareModal.tab = nextTab;
+    const isExport = nextTab === "export";
+    $("shareTabBtnExport")?.classList.toggle("is-active", isExport);
+    $("shareTabBtnExport")?.setAttribute("aria-selected", String(isExport));
+    $("shareTabBtnImport")?.classList.toggle("is-active", !isExport);
+    $("shareTabBtnImport")?.setAttribute("aria-selected", String(!isExport));
+    if ($("shareTabExport")) $("shareTabExport").hidden = !isExport;
+    if ($("shareTabImport")) $("shareTabImport").hidden = isExport;
+    if (isExport) {
+      refreshShareExportCode();
+    }
+  }
+
+  function openShareModal(initialTab = "export", { prefillCode = "", autoDecode = false, fromHash = false, triggerEl = null } = {}) {
+    const modal = $("shareScheduleModal");
+    if (!modal) return;
+    state.shareModal.openedFromHash = Boolean(fromHash);
+    // Privacy default: ALWAYS reset opt-in toggles to OFF every time modal opens!
+    if ($("shareIncludeCustom")) $("shareIncludeCustom").checked = false;
+    if ($("shareIncludeBusy")) $("shareIncludeBusy").checked = false;
+
+    const targetTab = initialTab === "import" || !state.hasWorkspace ? "import" : "export";
+    setShareModalTab(targetTab);
+
+    if (prefillCode && $("inpShareCode")) {
+      $("inpShareCode").value = prefillCode;
+    }
+    if ($("shareDecodeError")) {
+      $("shareDecodeError").hidden = true;
+      $("shareDecodeError").textContent = "";
+    }
+
+    const focusTarget = targetTab === "import" ? $("inpShareCode") : $("btnCopyShareCode");
+    openModal(modal, triggerEl, focusTarget);
+
+    if (autoDecode && prefillCode) {
+      runShareDecode();
+    }
+  }
+
+  function mergeDecodedBlocksOptIn(decoded) {
+    if (!$("shareImportBlocks")?.checked || !decoded?.blocks?.length) return 0;
+    const existingKeys = new Set(
+      (state.customBlocks || []).map(
+        (b) => `${Number(b.day)}:${Number(b.start_period)}:${Number(b.end_period)}:${String(b.title || "").trim().toLowerCase()}`
+      )
+    );
+    let added = 0;
+    for (const raw of decoded.blocks) {
+      const key = `${Number(raw.day)}:${Number(raw.start_period)}:${Number(raw.end_period)}:${String(raw.title || "").trim().toLowerCase()}`;
+      if (existingKeys.has(key)) continue;
+      const sanitized = sanitizeCustomBlock({
+        ...raw,
+        id: generateCustomBlockId(),
+        note: "",
+        include_in_calendar: raw.kind !== "busy",
+      });
+      if (!sanitized) continue;
+      state.customBlocks.push(sanitized);
+      existingKeys.add(key);
+      added += 1;
+      if (state.customBlocks.length >= 60) break;
+    }
+    if (added > 0) saveCustomBlocks();
+    return added;
+  }
+
+  function slotsOverlapRanges(slotsA, slotsB) {
+    for (const a of slotsA || []) {
+      for (const b of slotsB || []) {
+        if (
+          Number(a.day) === Number(b.day) &&
+          Number(a.start) <= Number(b.end) &&
+          Number(a.end) >= Number(b.start)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function applyFriendMatchFromDecoded() {
+    const decoded = state.shareModal.decoded;
+    if (!decoded || !state.hasWorkspace || !decoded.courses.length) return;
+
+    state.friendTargets = decoded.courses.slice(0, 25).map((c) => ({
+      code: c.code,
+      group: c.group || "",
+    }));
+    state.friendMatchMode = "balanced";
+    const blocksAdded = mergeDecodedBlocksOptIn(decoded);
+    clearShareHashFromUrl();
+    state.shareModal.openedFromHash = false;
+    closeModal($("shareScheduleModal"), false);
+    resetVariantState();
+    renderFriendMatchBar(getSelectedPlan());
+    sfx()?.playSuccess();
+    const blkMsg = blocksAdded > 0 ? ` (+${blocksAdded} khối lịch riêng)` : "";
+    showToast(`Đã bật ghép lịch bạn bè (${state.friendTargets.length} môn${blkMsg}) — đang tìm phương án khớp nhất!`);
+    runSolve();
+  }
+
+  function applyFriendPinFromDecoded() {
+    const decoded = state.shareModal.decoded;
+    if (!decoded || !state.hasWorkspace || !decoded.courses.length) return;
+    const compat = classifySharedCourses(decoded);
+
+    const occupiedSlots = [];
+    // Include existing locked groups so we don't pin colliding friend sections.
+    for (const [code, grp] of Object.entries(state.lockedGroups || {})) {
+      const secs = state.result?.course_sections?.[code] || [];
+      const found = secs.find((s) => normalizeGroupKey(s?.group) === normalizeGroupKey(grp));
+      if (found?.slots) occupiedSlots.push(...found.slots);
+    }
+
+    const ordered = [
+      ...compat.items.filter((i) => i.status === "exact"),
+      ...compat.items.filter((i) => i.status === "course"),
+    ];
+
+    let pinnedExact = 0;
+    let pinnedCourse = 0;
+    let skippedClash = 0;
+
+    for (const item of ordered) {
+      const code = item.course.code;
+      if (item.status === "exact" && item.matchedSection) {
+        const secSlots = Array.isArray(item.matchedSection.slots) ? item.matchedSection.slots : [];
+        if (slotsOverlapRanges(secSlots, occupiedSlots)) {
+          skippedClash += 1;
+          continue;
+        }
+        state.lockedGroups[code] = item.matchedSection.group;
+        state.excludedCodes.delete(code);
+        if (!item.isD1) state.pinnedCodes.add(code);
+        occupiedSlots.push(...secSlots);
+        pinnedExact += 1;
+      } else if (item.status === "course") {
+        state.excludedCodes.delete(code);
+        if (!item.isD1) {
+          state.pinnedCodes.add(code);
+          pinnedCourse += 1;
+        }
+      }
+    }
+
+    const blocksAdded = mergeDecodedBlocksOptIn(decoded);
+    clearShareHashFromUrl();
+    state.shareModal.openedFromHash = false;
+    closeModal($("shareScheduleModal"), false);
+    resetVariantState();
+    renderPinChips();
+    sfx()?.playSuccess();
+
+    const parts = [];
+    if (pinnedExact) parts.push(`${pinnedExact} môn chung nhóm`);
+    if (pinnedCourse) parts.push(`${pinnedCourse} môn cùng mã`);
+    if (skippedClash) parts.push(`bỏ qua ${skippedClash} môn trùng giờ`);
+    if (blocksAdded) parts.push(`+${blocksAdded} khối`);
+    showToast(
+      parts.length
+        ? `Đã ghim ${parts.join(", ")} — đang xếp lại lịch!`
+        : "Không có môn hợp lệ nào mới được ghim."
+    );
+    runSolve();
+  }
+
+  // Share Modal & Friend-Match Event Bindings
+  $("btnShareSchedule")?.addEventListener("click", (e) => {
+    openShareModal("export", { triggerEl: e.currentTarget });
+  });
+
+  $("btnShareScheduleMobile")?.addEventListener("click", (e) => {
+    openShareModal("export", { triggerEl: e.currentTarget });
+  });
+
+  $("btnOpenShareFromAuth")?.addEventListener("click", (e) => {
+    openShareModal("import", { triggerEl: e.currentTarget });
+  });
+
+  $("btnCloseShareModal")?.addEventListener("click", () => {
+    closeModal($("shareScheduleModal"), true);
+  });
+
+  $("shareScheduleModal")?.addEventListener("click", (e) => {
+    if (e.target === $("shareScheduleModal")) {
+      closeModal($("shareScheduleModal"), true);
+    }
+  });
+
+  $("shareTabBtnExport")?.addEventListener("click", () => setShareModalTab("export"));
+  $("shareTabBtnImport")?.addEventListener("click", () => setShareModalTab("import"));
+  $("btnShareGoImport")?.addEventListener("click", () => setShareModalTab("import"));
+
+  $("shareIncludeCustom")?.addEventListener("change", () => refreshShareExportCode());
+  $("shareIncludeBusy")?.addEventListener("change", () => refreshShareExportCode());
+
+  $("shareCodeOutput")?.addEventListener("click", (e) => {
+    e.currentTarget.select();
+  });
+
+  $("btnCopyShareCode")?.addEventListener("click", async () => {
+    const code = String($("shareCodeOutput")?.value || state.shareModal.lastRawCode || "").trim();
+    if (!code) return;
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
+      sfx()?.playSuccess();
+      showToast("Đã copy mã chia sẻ lịch!");
+    } else {
+      showToast("Không thể copy tự động — hãy chọn và nhấn Ctrl+C.", "warn");
+    }
+  });
+
+  $("btnCopyShareLink")?.addEventListener("click", async () => {
+    const code = String($("shareCodeOutput")?.value || state.shareModal.lastRawCode || "").trim();
+    if (!code) return;
+    const link = `${window.location.origin}${window.location.pathname}#share=${code}`;
+    const ok = await copyTextToClipboard(link);
+    if (ok) {
+      sfx()?.playSuccess();
+      showToast("Đã copy link chia sẻ (#share=...)!");
+    } else {
+      showToast("Không thể copy link tự động — hãy copy mã lịch.", "warn");
+    }
+  });
+
+  $("btnDecodeShareCode")?.addEventListener("click", () => runShareDecode());
+  $("inpShareCode")?.addEventListener("paste", () => {
+    setTimeout(() => runShareDecode(), 0);
+  });
+
+  $("btnToggleSharePreview")?.addEventListener("click", () => {
+    state.shareModal.previewVisible = !state.shareModal.previewVisible;
+    syncSharePreviewToggleUi();
+  });
+
+  $("btnApplyFriendMatch")?.addEventListener("click", () => applyFriendMatchFromDecoded());
+  $("btnApplyFriendPin")?.addEventListener("click", () => applyFriendPinFromDecoded());
+
+  $("friendMatchModeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-fm-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.fmMode;
+    if (!["important_first", "balanced", "max_match"].includes(nextMode)) return;
+    if (state.friendMatchMode === nextMode) return;
+    state.friendMatchMode = nextMode;
+    renderFriendMatchBar(getSelectedPlan());
+    resetVariantState();
+    sfx()?.playTap();
+    runSolve();
+  });
+
+  $("btnFriendMatchChange")?.addEventListener("click", (e) => {
+    openShareModal("import", { triggerEl: e.currentTarget });
+  });
+
+  $("btnFriendMatchClear")?.addEventListener("click", () => {
+    state.friendTargets = [];
+    state.friendMatchMode = "off";
+    renderFriendMatchBar(null);
+    resetVariantState();
+    sfx()?.playPop("out");
+    showToast("Đã tắt chế độ ghép lịch bạn bè — đang xếp lại lịch gốc.");
+    runSolve();
+  });
+
   // Load persisted custom blocks before initial state hydration
   state.customBlocks = loadCustomBlocks();
 
   // Boot
+  const initialShareCode = extractShareCodeFromUrl();
   refreshState()
     .then(() => {
       if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
         runSolve();
       }
+      if (initialShareCode) {
+        openShareModal("import", {
+          prefillCode: initialShareCode,
+          autoDecode: true,
+          fromHash: true,
+        });
+      }
     })
     .catch((err) => {
       console.error(err);
+      if (initialShareCode) {
+        openShareModal("import", {
+          prefillCode: initialShareCode,
+          autoDecode: true,
+          fromHash: true,
+        });
+      }
     });
 })();

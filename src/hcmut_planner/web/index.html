@@ -8,7 +8,7 @@
   <meta name="csrf-token" content="__CSRF_TOKEN__">
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207n">
+  <link rel="stylesheet" href="/static/styles.css?v=20261207o">
 </head>
 <body>
   <div class="app-shell">
@@ -504,8 +504,20 @@
           </div>
 
           <div class="auth-card-foot">
-            <button type="button" class="text-btn link-wipe-through" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
-            <button type="button" class="text-btn link-wipe-through" id="btnLandingUploadJson">Nạp file workspace.json</button>
+            <button type="button" class="btn btn-secondary btn-sm auth-share-btn" id="btnOpenShareFromAuth">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="18" cy="5" r="3"></circle>
+                <circle cx="6" cy="12" r="3"></circle>
+                <circle cx="18" cy="19" r="3"></circle>
+                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+              </svg>
+              <span>Nhập mã lịch bạn bè</span>
+            </button>
+            <div class="auth-card-foot-links">
+              <button type="button" class="text-btn link-wipe-through" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
+              <button type="button" class="text-btn link-wipe-through" id="btnLandingUploadJson">Nạp file workspace.json</button>
+            </div>
           </div>
         </section>
       </div>
@@ -679,6 +691,16 @@
                 </button>
                 <button type="button" class="view-btn" data-view="excluded" role="tab" aria-selected="false">Môn bị loại</button>
               </div>
+              <button type="button" class="btn btn-secondary btn-sm stage-share-btn" id="btnShareSchedule" title="Tạo mã chia sẻ lịch hoặc ghép lịch với bạn bè">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="18" cy="5" r="3"></circle>
+                  <circle cx="6" cy="12" r="3"></circle>
+                  <circle cx="18" cy="19" r="3"></circle>
+                  <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                  <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                </svg>
+                <span>Chia sẻ</span>
+              </button>
               <div class="popover-anchor export-menu-anchor" id="exportMenuAnchor">
                 <button type="button" class="btn btn-secondary btn-sm stage-export-btn export-menu-trigger" id="btnExportMenu" aria-expanded="false" aria-haspopup="dialog" title="Xuất .ics hoặc thêm vào Google Calendar (BKalendar)">
                   <span>Xuất lịch</span>
@@ -756,6 +778,31 @@
                     <span class="idle-chip num" id="stageIdleChip"></span>
                     <span class="slot-interact-hint">Chuột phải / nhấn giữ ô trống để thêm</span>
                     <button type="button" class="btn btn-secondary btn-xs" id="btnAddCustomBlock">+ Thêm khối</button>
+                    <button type="button" class="btn btn-secondary btn-xs mobile-share-btn" id="btnShareScheduleMobile" title="Tạo mã chia sẻ lịch hoặc ghép lịch bạn bè">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="18" cy="5" r="3"></circle>
+                        <circle cx="6" cy="12" r="3"></circle>
+                        <circle cx="18" cy="19" r="3"></circle>
+                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                      </svg>
+                      <span>Chia sẻ</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="friend-match-bar" id="friendMatchBar" hidden aria-label="Chế độ ghép lịch bạn bè">
+                  <div class="fm-left">
+                    <span class="fm-title">👥 Ghép lịch bạn bè</span>
+                    <span class="pill pill-blue num fm-stat-pill" id="friendMatchStats">0/0 môn</span>
+                  </div>
+                  <div class="fm-mode-switch" id="friendMatchModeSwitch" role="tablist" aria-label="Mức ưu tiên ghép lịch bạn bè">
+                    <button type="button" class="fm-mode-btn" data-fm-mode="important_first" role="tab" aria-selected="false">Môn quan trọng</button>
+                    <button type="button" class="fm-mode-btn is-active" data-fm-mode="balanced" role="tab" aria-selected="true">Cân bằng</button>
+                    <button type="button" class="fm-mode-btn" data-fm-mode="max_match" role="tab" aria-selected="false">Giống tối đa</button>
+                  </div>
+                  <div class="fm-right">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnFriendMatchChange">Đổi mã</button>
+                    <button type="button" class="icon-btn fm-clear-btn" id="btnFriendMatchClear" aria-label="Tắt ghép lịch bạn bè" title="Tắt ghép lịch bạn bè">✕</button>
                   </div>
                 </div>
                 <div class="mobile-agenda-wrap" id="mobileAgendaWrap">
@@ -1988,11 +2035,110 @@
       </div>
     </div>
 
+    <!-- Privacy-First Share Schedule & Friend-Match Modal -->
+    <div class="modal-backdrop" id="shareScheduleModal" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle" hidden>
+      <div class="modal-card share-modal-card">
+        <div class="modal-head">
+          <h2 id="shareModalTitle">Chia sẻ &amp; Ghép lịch bạn bè</h2>
+          <button type="button" class="icon-btn" id="btnCloseShareModal" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="cb-tabs share-tabs" role="tablist" aria-label="Chế độ chia sẻ lịch">
+          <button type="button" class="cb-tab is-active" id="shareTabBtnExport" data-share-tab="export" role="tab" aria-selected="true" aria-controls="shareTabExport">Tạo mã chia sẻ</button>
+          <button type="button" class="cb-tab" id="shareTabBtnImport" data-share-tab="import" role="tab" aria-selected="false" aria-controls="shareTabImport">Nhập mã bạn bè</button>
+        </div>
+
+        <div class="modal-body share-modal-body">
+          <!-- Tab 1: Export Share Code -->
+          <div id="shareTabExport" role="tabpanel" aria-labelledby="shareTabBtnExport">
+            <div class="share-empty-box" id="shareExportEmpty" hidden>
+              <p>Chưa có phương án lịch để tạo mã. Bạn có thể quét MyBK trước hoặc chuyển sang tab <strong>Nhập mã bạn bè</strong> để xem lịch của bạn mình ngay.</p>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnShareGoImport">Chuyển sang Nhập mã bạn bè →</button>
+            </div>
+
+            <div class="share-export-body" id="shareExportBody">
+              <div class="share-meta-row">
+                <span class="pill pill-blue num" id="sharePlanSummary">Phương án #1</span>
+                <span class="share-privacy-pill is-private" id="sharePrivacyBadge">Riêng tư · Không kèm lịch riêng &amp; thông tin cá nhân</span>
+              </div>
+
+              <div class="share-optin-row">
+                <label class="ui-switch-inline toggle-item share-optin-item">
+                  <input type="checkbox" class="ui-switch-input" id="shareIncludeCustom">
+                  <span class="ui-switch-track" aria-hidden="true"></span>
+                  <span class="ui-switch-label">Kèm khối tự tạo <span class="count-pill num" id="shareCustomCount">0</span></span>
+                </label>
+                <label class="ui-switch-inline toggle-item share-optin-item">
+                  <input type="checkbox" class="ui-switch-input" id="shareIncludeBusy">
+                  <span class="ui-switch-track" aria-hidden="true"></span>
+                  <span class="ui-switch-label">Kèm giờ bận cá nhân <span class="count-pill num" id="shareBusyCount">0</span></span>
+                </label>
+              </div>
+
+              <div class="field-group share-code-field">
+                <div class="share-code-label-row">
+                  <label for="shareCodeOutput">Mã lịch rút gọn</label>
+                  <span class="muted num share-code-meta" id="shareCodeMeta">0 ký tự</span>
+                </div>
+                <textarea id="shareCodeOutput" class="mono share-code-output" rows="3" readonly spellcheck="false" aria-label="Mã lịch chia sẻ"></textarea>
+              </div>
+
+              <div class="share-export-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="btnCopyShareCode">Copy mã lịch</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnCopyShareLink">Copy link chia sẻ</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Import Friend Share Code -->
+          <div id="shareTabImport" role="tabpanel" aria-labelledby="shareTabBtnImport" hidden>
+            <div class="field-group share-import-input-group">
+              <label for="inpShareCode">Dán mã <code class="mono">BK1Z-...</code> hoặc link <code class="mono">#share=...</code></label>
+              <div class="share-import-row">
+                <textarea id="inpShareCode" class="mono share-code-input" rows="2" spellcheck="false" placeholder="Dán mã lịch bạn bè tại đây (tự giải mã khi dán)..."></textarea>
+                <button type="button" class="btn btn-primary btn-sm share-decode-btn" id="btnDecodeShareCode">Giải mã</button>
+              </div>
+            </div>
+
+            <div class="alert alert-danger" id="shareDecodeError" hidden role="alert"></div>
+
+            <div class="share-decoded-wrap" id="shareDecodedWrap" hidden>
+              <div class="share-decoded-summary" id="shareDecodedSummary"></div>
+
+              <div class="share-course-list" id="shareCourseList"></div>
+
+              <div class="share-preview-wrap" id="sharePreviewWrap" hidden>
+                <div class="share-preview-head">
+                  <span>Xem nhanh lưới thời khóa biểu</span>
+                  <span class="muted num" id="sharePreviewMeta"></span>
+                </div>
+                <div class="share-preview-scroll">
+                  <div class="share-preview-grid" id="sharePreviewGrid"></div>
+                </div>
+              </div>
+
+              <label class="ui-switch-inline toggle-item share-import-blocks-opt" id="shareImportBlocksWrap" hidden>
+                <input type="checkbox" class="ui-switch-input" id="shareImportBlocks">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label" id="shareImportBlocksLabel">Nhập kèm khối lịch riêng từ mã này</span>
+              </label>
+
+              <div class="share-import-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="btnApplyFriendMatch">⭐ Ghép gần giống nhất</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnApplyFriendPin">📌 Ghim cứng môn hợp lệ</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnToggleSharePreview">👁 Xem lưới lịch</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast Region -->
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207n"></script>
-  <script src="/static/app.js?v=20261207n"></script>
+  <script src="/static/sfx.js?v=20261207o"></script>
+  <script src="/static/app.js?v=20261207o"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from itertools import combinations
 from time import monotonic
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from ortools.sat.python import cp_model
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -217,6 +217,31 @@ class WorkspaceData(_Base):
     scan_audit: ScanAudit = Field(default_factory=ScanAudit)
 
 
+FriendMatchMode = Literal["off", "important_first", "balanced", "max_match"]
+
+_FRIEND_MATCH_WEIGHTS: dict[str, tuple[int, int]] = {
+    "important_first": (60, 140),
+    "balanced": (240, 280),
+    "max_match": (750, 650),
+}
+
+
+def _norm_group_key(group: str) -> str:
+    """Normalize group/subgroup tokens so A01_A01, A01-A01, A01/A01 match cleanly."""
+    cleaned = re.sub(r"[\s/_-]+", "_", str(group or "").strip().upper())
+    return cleaned.strip("_")
+
+
+class FriendTargetCourse(_Base):
+    code: str = Field(..., min_length=2, max_length=24)
+    group: str = Field(default="", max_length=32)
+
+    @field_validator("code", "group", mode="after")
+    @classmethod
+    def _upper_clean(cls, value: str) -> str:
+        return value.strip().upper()
+
+
 class CustomBusySlot(_Base):
     day: int = Field(ge=2, le=8)
     start_period: int = Field(ge=1, le=16)
@@ -255,6 +280,8 @@ class InteractiveFilter(_Base):
     excluded_codes: tuple[str, ...] = ()
     locked_groups: dict[str, str] = Field(default_factory=dict)
     custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=60)
+    friend_targets: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
+    friend_match_mode: FriendMatchMode = "off"
     rank_mode: RankMode = "balanced"
     max_clusters: int = Field(default=80, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
@@ -415,23 +442,129 @@ def _section_hits_busy_slots(sec: WorkspaceSection, busy_slots: Sequence[CustomB
     return False
 
 
+def _build_friend_target_map(targets: Sequence[FriendTargetCourse]) -> dict[str, str]:
+    """Deduplicate friend targets by course code -> normalized group (non-empty group wins)."""
+    out: dict[str, str] = {}
+    for target in targets:
+        code = target.code.strip().upper()
+        if not code:
+            continue
+        grp = _norm_group_key(target.group)
+        if code not in out or grp:
+            out[code] = grp
+    return out
+
+
+def _section_matches_friend_group(sec: WorkspaceSection, target_grp_norm: str) -> bool:
+    if not target_grp_norm:
+        return False
+    return (
+        _norm_group_key(sec.label) == target_grp_norm
+        or _norm_group_key(sec.group) == target_grp_norm
+    )
+
+
+def _extract_plan_course_groups(plan: dict[str, Any]) -> dict[str, str]:
+    """Extract {course_code: group_label} for every active course scheduled in ``plan``."""
+    course_groups: dict[str, str] = {}
+    day_sched = plan.get("day_schedule")
+    if isinstance(day_sched, dict):
+        for items in day_sched.values():
+            if not isinstance(items, list):
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                code = str(it.get("code") or "").strip().upper()
+                grp = str(it.get("group") or "").strip()
+                if code and code not in course_groups:
+                    course_groups[code] = grp
+    steps = plan.get("steps")
+    if isinstance(steps, list):
+        for st in steps:
+            if not isinstance(st, dict):
+                continue
+            if str(st.get("action") or "").strip().upper() == "HỦY MÔN Đ1":
+                continue
+            code = str(st.get("code") or "").strip().upper()
+            grp = str(st.get("to_group") or "").strip()
+            if code and code not in course_groups:
+                course_groups[code] = grp
+    return course_groups
+
+
+def _compute_friend_match_stats(
+    plan_courses: dict[str, str],
+    friend_map: dict[str, str],
+    eligible_codes: set[str],
+    mode: str,
+) -> dict[str, Any]:
+    """Summarize course & exact-group overlap between a plan and a friend's target schedule."""
+    matched_codes: list[str] = []
+    exact_group_codes: list[str] = []
+    for code, target_grp in friend_map.items():
+        if code not in plan_courses:
+            continue
+        matched_codes.append(code)
+        if target_grp and _norm_group_key(plan_courses[code]) == target_grp:
+            exact_group_codes.append(code)
+    return {
+        "mode": mode,
+        "total_targets": len(friend_map),
+        "eligible_targets": sum(1 for c in friend_map if c in eligible_codes),
+        "matched_courses": len(matched_codes),
+        "matched_exact_groups": len(exact_group_codes),
+        "matched_codes": matched_codes,
+        "exact_group_codes": exact_group_codes,
+    }
+
+
+def _friend_adjusted_rubric_score(
+    rubric_score: float, friend_match: dict[str, Any] | None, mode: str
+) -> float:
+    if not isinstance(friend_match, dict):
+        return rubric_score
+    exact = int(friend_match.get("matched_exact_groups", 0))
+    courses = int(friend_match.get("matched_courses", 0))
+    course_only = max(0, courses - exact)
+    if mode == "balanced":
+        return rubric_score + min(18.0, 4.5 * exact + 2.0 * course_only)
+    if mode == "important_first":
+        return rubric_score + min(6.0, 1.5 * exact + 0.5 * course_only)
+    return rubric_score
+
+
 def _dedup_identical_sections(
-    code: str, secs: list[WorkspaceSection], current_d1_group: str | None
+    code: str,
+    secs: list[WorkspaceSection],
+    current_d1_group: str | None,
+    preferred_group_norm: str = "",
 ) -> list[WorkspaceSection]:
-    """Collapse exact time-duplicate sections (e.g. LA2025 A01 == A02), keeping current D1."""
+    """Collapse exact time-duplicate sections (e.g. LA2025 A01 == A02), keeping current D1 & friend match."""
     by_sig: dict[tuple[tuple[int, int, int, str], ...], list[WorkspaceSection]] = defaultdict(list)
     for s in secs:
         sig = tuple(sorted((sl.day, sl.start, sl.end, sl.campus) for sl in s.slots))
         by_sig[sig].append(s)
     kept: list[WorkspaceSection] = []
     for group_secs in by_sig.values():
+        chosen_cur: WorkspaceSection | None = None
+        chosen_friend: WorkspaceSection | None = None
         if current_d1_group:
             cur = [
                 s for s in group_secs if s.group == current_d1_group or s.label == current_d1_group
             ]
             if cur:
-                kept.append(cur[0])
-                continue
+                chosen_cur = cur[0]
+        if preferred_group_norm:
+            fr = [s for s in group_secs if _section_matches_friend_group(s, preferred_group_norm)]
+            if fr:
+                chosen_friend = fr[0]
+        if chosen_cur is not None or chosen_friend is not None:
+            if chosen_cur is not None:
+                kept.append(chosen_cur)
+            if chosen_friend is not None and chosen_friend is not chosen_cur:
+                kept.append(chosen_friend)
+            continue
         # Prefer the section with most remaining seats.
         group_secs.sort(
             key=lambda s: (
@@ -2067,6 +2200,11 @@ def _prepare_solve_context(
     usable_sections: dict[str, list[WorkspaceSection]] = {}
     course_sections_out: dict[str, list[dict[str, Any]]] = {}
     eligible_new_codes: list[str] = []
+    friend_map = (
+        _build_friend_target_map(flt.friend_targets)
+        if flt.friend_match_mode != "off" and flt.friend_targets
+        else {}
+    )
     d1_original_sec: dict[str, WorkspaceSection | None] = {}
     d1_dropped_original_sec: dict[str, WorkspaceSection | None] = {}
     for d_code, d_grp in d1_dropped_map.items():
@@ -2146,7 +2284,12 @@ def _prepare_solve_context(
                         d1_pref_grp = None
                 elif orig is not None:
                     d1_candidates = [orig]
-            usable_sections[code] = _dedup_identical_sections(code, d1_candidates, d1_pref_grp)
+            usable_sections[code] = _dedup_identical_sections(
+                code,
+                d1_candidates,
+                d1_pref_grp,
+                preferred_group_norm=friend_map.get(code, ""),
+            )
 
         d1_secs_for_periods = usable_sections.get(code, []) or all_secs
         d1_weekly_periods = _min_weekly_periods(d1_secs_for_periods) if c_obj.credits > 0 else 0
@@ -2418,7 +2561,12 @@ def _prepare_solve_context(
             if not avail_secs:
                 _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu")
                 continue
-            usable_sections[code] = _dedup_identical_sections(code, avail_secs, None)
+            usable_sections[code] = _dedup_identical_sections(
+                code,
+                avail_secs,
+                None,
+                preferred_group_norm=friend_map.get(code, ""),
+            )
             eligible_new_codes.append(code)
 
     pin_errors = [
@@ -2461,6 +2609,7 @@ def _prepare_solve_context(
         "d1_original_sec": d1_original_sec,
         "d1_dropped_map": d1_dropped_map,
         "d1_dropped_original_sec": d1_dropped_original_sec,
+        "friend_map": friend_map,
         "d1_credits": d1_credits,
         "pin_errors": pin_errors,
     }
@@ -2483,6 +2632,8 @@ def enumerate_cluster_variants(
     usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
     assessments: dict[str, CourseAssessment] = ctx["assessments"]
     eligible_new_codes: list[str] = ctx["eligible_new_codes"]
+    friend_map: dict[str, str] = ctx["friend_map"]
+    solvable_codes = set(eligible_new_codes) | set(d1_map)
 
     d1_codes = [c for c in d1_map if c in courses_by_code]
     added_codes = [
@@ -2675,14 +2826,52 @@ def enumerate_cluster_variants(
         cl_item["rubric_grade"] = r_grade
         cl_item["rubric_breakdown"] = r_breakdown
         cl_item["rubric_summary"] = r_summary
+        if friend_map:
+            cl_item["friend_match"] = _compute_friend_match_stats(
+                _extract_plan_course_groups(cl_item),
+                friend_map,
+                solvable_codes,
+                flt.friend_match_mode,
+            )
         scored_variants.append((sig, assign, cl_item))
 
-    # Stratified diversity selection: keep primary as #1, then round-robin across
-    # distinct (days_signature, d1_swap_signature) buckets so every day/D1 swap surfaces!
+    def _variant_sort_key(
+        entry: tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]],
+    ) -> tuple[Any, ...]:
+        sig, _assign, cl_item = entry
+        if friend_map:
+            fm = cl_item.get("friend_match") or {}
+            return (
+                -int(fm.get("matched_exact_groups", 0)),
+                -int(fm.get("matched_courses", 0)),
+                -float(cl_item["rubric_score"]),
+                int(cl_item["d1_edits_count"]),
+                int(cl_item["idle_periods"]),
+                int(cl_item["campus_switches"]),
+                sig,
+            )
+        return (
+            -float(cl_item["rubric_score"]),
+            int(cl_item["d1_edits_count"]),
+            int(cl_item["idle_periods"]),
+            int(cl_item["campus_switches"]),
+            sig,
+        )
+
+    # Stratified diversity selection: keep primary as #1 (or highest exact friend-match when active),
+    # then round-robin across distinct (days_signature, d1_swap_signature) buckets.
     primary_entry = next(
         (x for x in scored_variants if primary_sig is not None and x[0] == primary_sig),
         scored_variants[0],
     )
+    if friend_map:
+        best_exact = max(
+            int((x[2].get("friend_match") or {}).get("matched_exact_groups", 0))
+            for x in scored_variants
+        )
+        cur_exact = int((primary_entry[2].get("friend_match") or {}).get("matched_exact_groups", 0))
+        if cur_exact < best_exact:
+            primary_entry = min(scored_variants, key=_variant_sort_key)
     if primary_sig is None:
         primary_groups = {c: sec.label for c, sec in primary_entry[1].items()}
 
@@ -2702,18 +2891,6 @@ def enumerate_cluster_variants(
             )
         )
         buckets[(days_sig, d1_swap_sig)].append(entry)
-
-    def _variant_sort_key(
-        entry: tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]],
-    ) -> tuple[Any, ...]:
-        sig, _assign, cl_item = entry
-        return (
-            -float(cl_item["rubric_score"]),
-            int(cl_item["d1_edits_count"]),
-            int(cl_item["idle_periods"]),
-            int(cl_item["campus_switches"]),
-            sig,
-        )
 
     for b_list in buckets.values():
         b_list.sort(key=_variant_sort_key)
@@ -2794,6 +2971,8 @@ def solve_interactive(
     d1_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_original_sec"]
     d1_dropped_map: dict[str, str] = ctx["d1_dropped_map"]
     d1_dropped_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_dropped_original_sec"]
+    friend_map: dict[str, str] = ctx["friend_map"]
+    solvable_codes = set(eligible_new_codes) | set(d1_map)
     d1_credits: int = ctx["d1_credits"]
     pin_errors: list[str] = ctx["pin_errors"]
 
@@ -3104,8 +3283,17 @@ def solve_interactive(
                 score -= 20
             course_scores.append(score * take_var[code])
 
-        # Section-level tie-breakers (avoid tight seats / full seats)
+        # Section-level tie-breakers (avoid tight seats / full seats) + soft friend-match bonuses
         terms: list[cp_model.LinearExprT] = list(course_scores)
+        if friend_map:
+            course_bonus, exact_group_bonus = _FRIEND_MATCH_WEIGHTS[flt.friend_match_mode]
+            for code in eligible_new_codes:
+                if code in friend_map:
+                    terms.append(course_bonus * take_var[code])
+            for (code, _idx), (v, s) in sec_vars.items():
+                target_grp = friend_map.get(code, "")
+                if target_grp and _section_matches_friend_group(s, target_grp):
+                    terms.append(exact_group_bonus * v)
         for v, s in sec_vars.values():
             if s.is_full:
                 terms.append(-200 * v)
@@ -3230,11 +3418,20 @@ def solve_interactive(
             cl["rubric_grade"] = r_grade
             cl["rubric_breakdown"] = r_breakdown
             cl["rubric_summary"] = r_summary
+            if friend_map:
+                cl["friend_match"] = _compute_friend_match_stats(
+                    _extract_plan_course_groups(cl),
+                    friend_map,
+                    solvable_codes,
+                    flt.friend_match_mode,
+                )
 
-        clusters_out.sort(
-            key=lambda c: (
-                -c["rubric_score"],
-                -sum(1 for x in c["added_courses"] if x["tier"] == 1 or x.get("is_failed_retake")),
+        def _cluster_sort_key(c: dict[str, Any]) -> tuple[Any, ...]:
+            t1_cnt = sum(
+                1 for x in c["added_courses"] if x["tier"] == 1 or x.get("is_failed_retake")
+            )
+            base_tail = (
+                -t1_cnt,
                 -c["total_credits"],
                 c["d1_edits_count"],
                 len(c["tight_warnings"]),
@@ -3242,7 +3439,19 @@ def solve_interactive(
                 c["term_avg_workload"],
                 c["cluster_id"],
             )
-        )
+            if friend_map:
+                fm = c.get("friend_match") or {}
+                exact = int(fm.get("matched_exact_groups", 0))
+                courses = int(fm.get("matched_courses", 0))
+                if flt.friend_match_mode == "max_match":
+                    return (-exact, -courses, -float(c["rubric_score"]), *base_tail)
+                adj = _friend_adjusted_rubric_score(
+                    float(c["rubric_score"]), fm, flt.friend_match_mode
+                )
+                return (-adj, -exact, -courses, -float(c["rubric_score"]), *base_tail)
+            return (-float(c["rubric_score"]), *base_tail)
+
+        clusters_out.sort(key=_cluster_sort_key)
         d1_codes_list = [c for c in d1_map if c in courses_by_code]
         for idx, cl in enumerate(clusters_out, start=1):
             cl["rank"] = idx

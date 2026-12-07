@@ -9949,8 +9949,11 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "slotContextMenu",
             "customBlockModal",
             "btnAddCustomBlock",
+            "btnShareSchedule",
+            "shareScheduleModal",
+            "friendMatchBar",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207n",
+            "?v=20261207o",
         ):
             assert marker in html
     finally:
@@ -10937,6 +10940,233 @@ def test_drop_d1_course_via_excluded_codes_frees_credits_slots_and_emits_drop_st
             }
         )
         assert sanitized["targets"][0]["action"] == "drop_d1"
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_friend_match_solver_modes_and_variants(tmp_path: Path):
+    from hcmut_planner.planner_advanced import _norm_group_key
+
+    assert _norm_group_key(" a01-a01 ") == "A01_A01"
+    assert _norm_group_key("A01/A01") == "A01_A01"
+    assert _norm_group_key("A01_A01") == "A01_A01"
+
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="A",
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="SP1033", name="Kinh tế chính trị", credits=2, mandatory_term=4),
+            WorkspaceCourse(
+                code="MT2013",
+                name="Xác suất thống kê",
+                credits=3,
+                mandatory_term=3,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO2017",
+                name="Hệ điều hành",
+                credits=3,
+                mandatory_term=4,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="IM1023",
+                name="Quản lý sản xuất",
+                credits=3,
+                mandatory_term=None,
+                is_mandatory=False,
+                canonical_category="free_elective",
+            ),
+            WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+        ),
+        grades=(Grade(code="LA1003", letter="A", score=9.0, attempted=True),),
+        registered_d1={"SP1033": "A01"},
+        sections=(
+            WorkspaceSection(
+                code="SP1033",
+                group="A01",
+                registered=30,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=3, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="MT2013",
+                group="A01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H2-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02",
+                registered=25,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="IM1023",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H3-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="LA1003",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=2, end=3, room="H1-202", campus="CS2"),),
+            ),
+        ),
+    )
+
+    friend_targets = [
+        {"code": "co2017", "group": "a02"},
+        {"code": "IM1023", "group": "A01"},
+        {"code": "LA1003", "group": "A01"},  # already passed -> ineligible
+        {"code": "XX9999", "group": "L01"},  # not in workspace -> ignored cleanly
+    ]
+
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.load_workspace(ws, save_cache=False)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        base_filter = {
+            "allowed_prefixes": ["A"],
+            "min_credits": 5,
+            "max_credits": 8,
+            "max_workload": 5,
+            "allow_d1_edits": False,
+            "max_d1_edits": 0,
+            "enforce_tctl_gate": False,
+            "exclude_unmet_kn_specialty": False,
+        }
+
+        def _post_json(path: str, payload: dict):
+            req = Request(
+                f"{base}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+                method="POST",
+            )
+            with urlopen(req) as resp:
+                assert resp.status == 200
+                return json.loads(resp.read().decode("utf-8"))
+
+        # 1. Mode "off" does not attach friend_match and works cleanly
+        off_res = _post_json(
+            "/api/solve",
+            {**base_filter, "friend_targets": friend_targets, "friend_match_mode": "off"},
+        )["result"]
+        assert off_res["clusters"]
+        assert "friend_match" not in off_res["clusters"][0]
+
+        # 2. Invalid friend_match_mode -> HTTP 400
+        with pytest.raises(HTTPError) as exc_bad:
+            urlopen(
+                Request(
+                    f"{base}/api/solve",
+                    data=json.dumps({**base_filter, "friend_match_mode": "bogus"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+                    method="POST",
+                )
+            )
+        assert exc_bad.value.code == 400
+
+        # 3. important_first preserves mandatory overdue MT2013 over clashing elective IM1023,
+        #    while still picking friend's exact group CO2017 A02!
+        imp_res = _post_json(
+            "/api/solve",
+            {
+                **base_filter,
+                "friend_targets": friend_targets,
+                "friend_match_mode": "important_first",
+            },
+        )["result"]
+        imp_top = imp_res["clusters"][0]
+        imp_steps = {s["code"]: s["to_group"] for s in imp_top["steps"]}
+        assert "MT2013" in imp_steps
+        assert "IM1023" not in imp_steps
+        assert imp_steps.get("CO2017") == "A02"
+        fm_imp = imp_top["friend_match"]
+        assert fm_imp["mode"] == "important_first"
+        assert fm_imp["total_targets"] == 4
+        assert fm_imp["eligible_targets"] == 2
+        assert fm_imp["matched_courses"] == 1
+        assert fm_imp["matched_exact_groups"] == 1
+        assert fm_imp["exact_group_codes"] == ["CO2017"]
+
+        # 4. balanced returns accurate friend_match stats and matches CO2017 A02 cleanly
+        bal_res = _post_json(
+            "/api/solve",
+            {
+                **base_filter,
+                "friend_targets": friend_targets,
+                "friend_match_mode": "balanced",
+            },
+        )["result"]
+        bal_top = bal_res["clusters"][0]
+        bal_steps = {s["code"]: s["to_group"] for s in bal_top["steps"]}
+        assert bal_steps.get("CO2017") == "A02"
+        assert bal_top["friend_match"]["mode"] == "balanced"
+        assert bal_top["friend_match"]["eligible_targets"] == 2
+        assert bal_top["friend_match"]["matched_exact_groups"] >= 1
+
+        # 5. max_match pulls in BOTH eligible friend courses & exact groups (CO2017 A02 + IM1023 A01)
+        max_res = _post_json(
+            "/api/solve",
+            {
+                **base_filter,
+                "friend_targets": friend_targets,
+                "friend_match_mode": "max_match",
+            },
+        )["result"]
+        max_top = max_res["clusters"][0]
+        max_steps = {s["code"]: s["to_group"] for s in max_top["steps"]}
+        assert max_steps.get("CO2017") == "A02"
+        assert max_steps.get("IM1023") == "A01"
+        assert "LA1003" not in max_steps
+        fm_max = max_top["friend_match"]
+        assert fm_max["mode"] == "max_match"
+        assert fm_max["matched_courses"] == 2
+        assert fm_max["matched_exact_groups"] == 2
+        assert set(fm_max["exact_group_codes"]) == {"CO2017", "IM1023"}
+
+        # 6. /api/plan/variants ranks exact friend-group variant first and populates friend_match
+        #    Solve with mode="off" first so primary rank=1 has CO2017 A01 (more open seats),
+        #    then query variants with friend_targets=[CO2017 A02] -> variant #1 MUST be A02!
+        _post_json("/api/solve", {**base_filter, "friend_match_mode": "off"})
+        var_data = _post_json(
+            "/api/plan/variants",
+            {
+                "rank": 1,
+                "filter": {
+                    **base_filter,
+                    "friend_targets": [{"code": "CO2017", "group": "A02"}],
+                    "friend_match_mode": "balanced",
+                },
+                "max_variants": 12,
+            },
+        )
+        assert var_data["variant_count"] >= 2
+        v0 = var_data["variants"][0]
+        v0_steps = {s["code"]: s["to_group"] for s in v0["steps"]}
+        assert v0_steps.get("CO2017") == "A02"
+        assert v0["friend_match"]["matched_exact_groups"] == 1
+        assert all("friend_match" in v for v in var_data["variants"])
     finally:
         server.shutdown()
         th.join()
