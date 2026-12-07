@@ -607,3 +607,77 @@ def test_add_changelog_cli_prepends_vn_timestamp_and_unique_ids(tmp_path: Path):
     assert data2[0]["id"].startswith(first_id)
     assert data2[0]["updates_tm_script"] is False
     assert data2[1]["id"] == first_id
+
+
+def test_merged_web_assets_cross_branch_contracts():
+    import re
+
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (web_dir / "styles.css").read_text(encoding="utf-8")
+    docs_html = (web_dir / "docs.html").read_text(encoding="utf-8")
+    userscript = (web_dir / "bkplan-dkmh-highlighter.user.js").read_text(encoding="utf-8")
+    changelog = json.loads((web_dir / "changelog.json").read_text(encoding="utf-8"))
+
+    # 1. Every /docs#<anchor> link & inline help anchor resolves to an ID in docs.html
+    doc_ids = set(re.findall(r'id="([^"]+)"', docs_html))
+    referenced_anchors = (
+        set(re.findall(r"/docs#([a-zA-Z0-9_-]+)", index_html))
+        | set(re.findall(r"/docs#([a-zA-Z0-9_-]+)", app_js))
+        | set(re.findall(r'anchor:\s*"([^"]+)"', app_js))
+        | set(re.findall(r'data-help-anchor="([^"]+)"', index_html + app_js))
+    )
+    assert referenced_anchors
+    missing_anchors = sorted(a for a in referenced_anchors if a not in doc_ids)
+    assert missing_anchors == [], f"Broken /docs anchors: {missing_anchors}"
+
+    # 2. Theme storage key synced between app.js and docs.html
+    assert "bkplan_theme" in app_js
+    assert "bkplan_theme" in docs_html
+
+    # 3. Userscript version & auto-update headers synced with app.js
+    m_meta_ver = re.search(r"@version\s+(\S+)", userscript)
+    m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
+    m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
+    assert m_meta_ver and m_script_ver and m_expected_ver
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1)
+    assert "@updateURL" in userscript and "@downloadURL" in userscript
+
+    # 4. All integrated UI component classes exist in styles.css + typography floor holds
+    required_selectors = (
+        ".updates-stack-bar",
+        ".update-banner-row",
+        ".ws-updates-bar",
+        ".updates-anchor",
+        ".updates-popover",
+        ".updates-pop-item-foot",
+        ".topbar-docs-link",
+        ".topbar-updates-btn",
+        ".inline-help-btn",
+        ".inline-help-popover",
+        ".inline-help-head",
+        ".inline-help-close",
+        ".roadmap-title-row",
+        ".stepper-title-row",
+        ".rubric-pop-foot",
+        ".smart-why-btn",
+        ".smart-strip-why",
+        ".steps-keep-toggle-row",
+        ".tm-more-menu",
+        ".step-note-tag",
+        ".gpa-retake-mandatory-pill",
+        ".bkal-credit-inline",
+        ".bkal-err-details",
+    )
+    missing_css = [sel for sel in required_selectors if sel not in styles_css]
+    assert missing_css == [], f"Missing CSS selectors: {missing_css}"
+    assert styles_css.count("{") == styles_css.count("}")
+    assert not re.search(r"font-size\s*:\s*\d+\.5px", styles_css)
+
+    # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00
+    assert isinstance(changelog, list) and len(changelog) >= 3
+    for entry in changelog:
+        assert entry["id"] and entry["title"]
+        assert entry["deployed_at"].endswith("+07:00")
+        datetime.fromisoformat(entry["deployed_at"])

@@ -10321,11 +10321,23 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   padding: 7px 11px;
 }
 
-/* Compact Single-Row Stage & Topbar Fit at 981px–1220px */
+/* Compact Single-Row Stage & Topbar Fit at 981px–1360px */
+@media (max-width: 1360px) and (min-width: 981px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+}
+
 @media (max-width: 1220px) and (min-width: 981px) {
   .topbar {
     gap: 6px;
     padding: 6px 10px;
+  }
+
+  .topbar-docs-link,
+  .topbar-updates-btn {
+    padding: 0 8px;
+    gap: 4px;
   }
 
   .dot-window-pill {
@@ -10606,7 +10618,10 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   .topbar-actions {
     order: 2;
     margin-left: auto;
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
     gap: 4px;
   }
 
@@ -14110,9 +14125,11 @@ html[data-theme="dark"] .export-menu-icon.is-violet {
 .updates-stack-bar[hidden],
 .updates-stack-extra[hidden],
 .ws-updates-bar[hidden],
+.updates-anchor[hidden],
 .topbar-updates-btn[hidden],
 .updates-popover[hidden],
 .inline-help-popover[hidden],
+.smart-strip-why[hidden],
 .tm-more-menu[hidden],
 .tm-more-item[hidden] {
   display: none !important;
@@ -14351,16 +14368,19 @@ html[data-theme="dark"] .updates-dot {
   transform-origin: top right;
 }
 
-.updates-pop-head {
+.updates-pop-head,
+.updates-popover .pop-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-bottom: 0;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--hairline);
 }
 
 .updates-pop-head h3,
+.updates-popover .pop-head h3,
 .updates-pop-title {
   margin: 0;
   font-family: var(--font-display);
@@ -14422,7 +14442,8 @@ html[data-theme="dark"] .updates-dot {
   color: var(--ink-secondary);
 }
 
-.updates-pop-item-actions {
+.updates-pop-item-actions,
+.updates-pop-item-foot {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -14512,6 +14533,7 @@ html[data-theme="dark"] .updates-dot {
 .updates-more-btn:focus-visible,
 .steps-keep-toggle-btn:focus-visible,
 .tm-more-btn:focus-visible,
+.smart-why-btn:focus-visible,
 .bkal-credit-inline:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -14519,6 +14541,8 @@ html[data-theme="dark"] .updates-dot {
 
 .inline-help-popover {
   position: fixed;
+  right: auto;
+  bottom: auto;
   z-index: 140;
   width: max-content;
   max-width: min(320px, calc(100vw - 24px));
@@ -14535,6 +14559,22 @@ html[data-theme="dark"] .updates-dot {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  transform-origin: top center;
+}
+
+.inline-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inline-help-close {
+  width: 24px;
+  height: 24px;
+  font-size: var(--fs-md);
+  line-height: 1;
+  flex-shrink: 0;
 }
 
 .inline-help-popover p,
@@ -14545,12 +14585,60 @@ html[data-theme="dark"] .updates-dot {
   color: var(--ink-secondary);
 }
 
-.inline-help-title {
+.inline-help-title,
+.inline-help-head strong {
   margin: 0;
   font-size: var(--fs-sm);
   font-weight: 700;
   line-height: 1.4;
   color: var(--ink);
+}
+
+.roadmap-title-row,
+.stepper-title-row,
+.ui-switch-title:has(.inline-help-btn),
+.gpa-kpi-meta:has(.inline-help-btn),
+.cal-field-label:has(.inline-help-btn) {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.roadmap-title-row h2 {
+  margin: 0;
+}
+
+.rubric-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.smart-why-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--accent-ink);
+  vertical-align: baseline;
+}
+
+.smart-strip-why {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--ink-secondary);
 }
 
 .inline-help-more {
@@ -14810,7 +14898,8 @@ details.bkal-err-details p {
   }
 
   .update-detail-link:hover,
-  .inline-help-more:hover {
+  .inline-help-more:hover,
+  .smart-why-btn:hover {
     background: var(--accent-soft);
     color: var(--accent-ink);
   }
