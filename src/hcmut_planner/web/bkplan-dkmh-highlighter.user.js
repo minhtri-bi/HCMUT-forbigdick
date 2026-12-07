@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.1
+// @version      1.2.2
+// @updateURL    https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
+// @downloadURL  https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tô sáng đúng Đợt ĐKMH, dẫn tới nút Đăng ký/Hiệu chỉnh, tô sáng môn Đ1 cần hủy, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
 // @match        https://*.up.railway.app/*
@@ -17,7 +19,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.1";
+  const SCRIPT_VERSION = "1.2.2";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -1303,7 +1305,7 @@
       const grpPart = target.from_group ? ` (${target.from_group})` : "";
       stepMachine.phase = "awaiting_user";
       stepMachine.statusText = panel
-        ? `⏸ Đang chờ bạn tự bấm nút "Hủy" cho ${target.code}${grpPart} trong Danh sách đã đăng ký`
+        ? `⏸ Chờ bạn tự bấm "Hủy" ${target.code}${grpPart}`
         : `✓ Đã hủy ${target.code} trên MyBK`;
       stepMachine.statusTone = panel ? "warn" : "ok";
       renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
@@ -1483,8 +1485,8 @@
       statusLineEl.textContent =
         stepMachine.statusText ||
         (active.action === "drop_d1"
-          ? `⏸ Đang chờ bạn tự bấm nút "Hủy" cho ${active.code}${grpPart} trong Danh sách đã đăng ký`
-          : `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"}) — không tự bấm Chọn`);
+          ? `⏸ Chờ bạn tự bấm "Hủy" ${active.code}${grpPart}`
+          : `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"})`);
     }
 
     if (btnSearchEl) {
@@ -1512,8 +1514,8 @@
           stepMachine.waitingAdvanceFrom = curTarget.code;
           stepMachine.statusText =
             curTarget.action === "drop_d1"
-              ? `✓ Đã hủy ${curTarget.code} trên MyBK — chuyển bước tiếp theo...`
-              : `✓ Đã thấy ${curTarget.code} đúng nhóm ${curTarget.to_group} — chuyển bước tiếp theo...`;
+              ? `✓ Đã hủy ${curTarget.code} — qua bước tiếp...`
+              : `✓ Xong ${curTarget.code} (${curTarget.to_group}) — qua bước tiếp...`;
           stepMachine.statusTone = "ok";
           if (stepMachine.advanceTimer) clearTimeout(stepMachine.advanceTimer);
           stepMachine.advanceTimer = setTimeout(() => {
@@ -1545,7 +1547,7 @@
       scrollToDropPanel(activeStep, false);
       const grpPart = activeStep.from_group ? ` (${activeStep.from_group})` : "";
       stepMachine.phase = "awaiting_user";
-      stepMachine.statusText = `⏸ Đang chờ bạn tự bấm nút "Hủy" cho ${activeStep.code}${grpPart} trong Danh sách đã đăng ký`;
+      stepMachine.statusText = `⏸ Chờ bạn tự bấm "Hủy" ${activeStep.code}${grpPart}`;
       stepMachine.statusTone = "warn";
       renderScreen3SearchGuide(searchCtx, regMap);
       return;
@@ -1556,15 +1558,15 @@
     if (gridInfo.tableFound) {
       if (gridInfo.groupFound && !gridInfo.isFull) {
         stepMachine.phase = "awaiting_user";
-        stepMachine.statusText = `⏸ Đang chờ bạn tự bấm nút "Chọn" cho ${activeStep.code} — Nhóm ${activeStep.to_group}`;
+        stepMachine.statusText = `⏸ Chờ bạn tự bấm "Chọn" ${activeStep.code} (${activeStep.to_group})`;
         stepMachine.statusTone = "ok";
       } else if (gridInfo.groupFound && gridInfo.isFull) {
         stepMachine.phase = "blocked_full_or_missing";
-        stepMachine.statusText = `⚠ Nhóm ${activeStep.to_group} đã đầy (${gridInfo.seatText}) — dừng chờ bạn kiểm tra`;
+        stepMachine.statusText = `⚠ Nhóm ${activeStep.to_group} đã đầy (${gridInfo.seatText}) — chờ kiểm tra`;
         stepMachine.statusTone = "warn";
       } else {
         stepMachine.phase = "blocked_full_or_missing";
-        stepMachine.statusText = `⚠ Không thấy nhóm ${activeStep.to_group} cho ${activeStep.code} — dừng chờ bạn kiểm tra`;
+        stepMachine.statusText = `⚠ Không thấy nhóm ${activeStep.to_group} (${activeStep.code}) — chờ kiểm tra`;
         stepMachine.statusTone = "warn";
       }
       renderScreen3SearchGuide(searchCtx, regMap);
@@ -1581,7 +1583,7 @@
         stepMachine.phase !== "blocked_full_or_missing"
       ) {
         stepMachine.phase = "expanded";
-        stepMachine.statusText = `🔎 Đang mở danh sách nhóm lớp ${activeStep.code}...`;
+        stepMachine.statusText = `🔎 Đang mở nhóm lớp ${activeStep.code}...`;
         stepMachine.statusTone = "info";
         setTimeout(() => {
           if (safeReadOnlyInteract(courseRow, "expand_course_row")) {
@@ -1589,7 +1591,7 @@
           }
         }, 0);
       } else if (stepMachine.phase === "idle") {
-        stepMachine.statusText = `Đã thấy ${activeStep.code} — bấm vào dòng môn để xem nhóm ${activeStep.to_group}`;
+        stepMachine.statusText = `Đã thấy ${activeStep.code} — bấm mở để chọn ${activeStep.to_group}`;
         stepMachine.statusTone = "info";
       }
       renderScreen3SearchGuide(searchCtx, regMap);
@@ -1599,7 +1601,7 @@
     // Check if search returned empty/not-open notice after we searched
     if (stepMachine.phase === "searched" && detectSearchNotOpenMessage(searchCtx)) {
       stepMachine.phase = "blocked_full_or_missing";
-      stepMachine.statusText = `⚠ Môn ${activeStep.code} chưa mở lớp hoặc không tìm thấy — dừng chờ bạn kiểm tra`;
+      stepMachine.statusText = `⚠ ${activeStep.code} chưa mở hoặc không tìm thấy — chờ kiểm tra`;
       stepMachine.statusTone = "warn";
       renderScreen3SearchGuide(searchCtx, regMap);
       return;
@@ -2015,7 +2017,7 @@
       const empty = createNode(
         "div",
         "bkplan-tm-empty",
-        "Bấm 'Mở MyBK & Tự tô sáng' từ BK Plan (Trợ lý ĐKMH) hoặc dán JSON vào ô trên để tô sáng."
+        "Mở từ Trợ lý ĐKMH trên BK Plan hoặc dán JSON vào ô trên."
       );
       listEl.appendChild(empty);
       return;
@@ -2278,8 +2280,8 @@
         box-shadow: 0 8px 20px -8px rgba(2, 6, 23, 0.45);
         color: #f1f5f9;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-        font-size: 12.5px;
-        line-height: 1.4;
+        font-size: 13px;
+        line-height: 1.45;
       }
       .bkplan-tm-sg-top {
         display: flex;
@@ -2292,7 +2294,7 @@
         align-items: center;
         padding: 3px 9px;
         border-radius: 9999px;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 700;
         white-space: nowrap;
       }
@@ -2310,8 +2312,9 @@
         color: #ffffff;
       }
       .bkplan-tm-sg-status {
-        font-size: 12px;
+        font-size: 13px;
         font-weight: 600;
+        line-height: 1.4;
         color: #e2e8f0;
       }
       .bkplan-tm-sg-status.is-ok {
@@ -2359,8 +2362,8 @@
           0 18px 42px -12px rgba(2, 6, 23, 0.62);
         color: #f1f5f9;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-        font-size: 12.5px;
-        line-height: 1.4;
+        font-size: 13px;
+        line-height: 1.45;
         overflow: hidden;
       }
       #${HUD_ID}.is-collapsed {
@@ -2407,8 +2410,8 @@
         flex-shrink: 0;
       }
       .bkplan-tm-sub {
-        font-size: 11px;
-        color: #94a3b8;
+        font-size: 12px;
+        color: #cbd5e1;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
         overflow: hidden;
@@ -2457,8 +2460,8 @@
         background: rgba(2, 6, 23, 0.55);
         color: #e2e8f0;
         font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-        font-size: 11.5px;
-        line-height: 1.4;
+        font-size: 12px;
+        line-height: 1.45;
       }
       .bkplan-tm-textarea:focus {
         outline: 2px solid #3b82f6;
@@ -2505,8 +2508,9 @@
       .bkplan-tm-status {
         padding: 6px 9px;
         border-radius: 8px;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 600;
+        line-height: 1.4;
         background: rgba(59, 130, 246, 0.16);
         border: 1px solid rgba(96, 165, 250, 0.35);
         color: #bfdbfe;
@@ -2535,8 +2539,9 @@
         border-radius: 10px;
         background: rgba(255, 255, 255, 0.04);
         border: 1px dashed rgba(148, 163, 184, 0.25);
-        color: #94a3b8;
-        font-size: 11.5px;
+        color: #cbd5e1;
+        font-size: 12px;
+        line-height: 1.45;
       }
       .bkplan-tm-item {
         display: flex;
@@ -2567,7 +2572,7 @@
         color: #e0f2fe;
         font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums slashed-zero;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 700;
         cursor: pointer;
         flex-shrink: 0;
@@ -2583,7 +2588,7 @@
         border: 1px solid rgba(148, 163, 184, 0.28);
         background: rgba(255, 255, 255, 0.08);
         color: #e2e8f0;
-        font-size: 11px;
+        font-size: 12px;
         line-height: 1.3;
         cursor: pointer;
         flex-shrink: 0;
@@ -2611,7 +2616,7 @@
         align-items: center;
         padding: 1px 6px;
         border-radius: 9999px;
-        font-size: 10.5px;
+        font-size: 11px;
         font-weight: 700;
         white-space: nowrap;
       }
@@ -2632,13 +2637,13 @@
         color: #fda4af;
       }
       .bkplan-tm-seen {
-        font-size: 10.5px;
+        font-size: 11px;
         font-weight: 700;
         color: #34d399;
         white-space: nowrap;
       }
       .bkplan-tm-item-sub {
-        font-size: 11px;
+        font-size: 12px;
         color: #cbd5e1;
         white-space: nowrap;
         overflow: hidden;
@@ -2658,7 +2663,7 @@
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        font-size: 11.5px;
+        font-size: 12px;
         color: #cbd5e1;
         cursor: pointer;
         user-select: none;
@@ -2726,7 +2731,7 @@
     textareaEl.setAttribute("spellcheck", "false");
     textareaEl.setAttribute(
       "placeholder",
-      "Dán JSON từ BK Plan (Trợ lý ĐKMH) hoặc gõ mỗi dòng:\nSP1033:A01\nMT1005:A04->A01"
+      "Dán JSON BK Plan hoặc nhập mỗi dòng:\nSP1033:A01\nMT1005:A04->A01"
     );
     textareaEl.value = state.rawInput || "";
     hudBodyEl.appendChild(textareaEl);
@@ -2902,7 +2907,7 @@
       if (!norm || norm.targets.length === 0) return;
       if (norm.updated_at && norm.updated_at < state.updatedAt) return;
       adoptIncomingPayload(norm, { persistGm: false });
-      setStatus(`Đã đồng bộ tự động từ BK Plan · ${norm.targets.length} môn`, "ok");
+      setStatus(`Đã đồng bộ từ BK Plan · ${norm.targets.length} môn`, "ok");
     });
 
     window.addEventListener("message", (ev) => {
@@ -2911,7 +2916,7 @@
       const norm = normalizeV1Payload(ev.data.payload);
       if (!norm || norm.targets.length === 0) return;
       adoptIncomingPayload(norm, { persistGm: false });
-      setStatus(`Đã đồng bộ tự động từ BK Plan · ${norm.targets.length} môn`, "ok");
+      setStatus(`Đã đồng bộ từ BK Plan · ${norm.targets.length} môn`, "ok");
     });
   }
 
@@ -2923,7 +2928,7 @@
     if (hashPayload && hashPayload.targets.length > 0) {
       adoptIncomingPayload(hashPayload, { persistGm: true });
       stripBkplanHash();
-      initialStatus = `Đã tự nhận cấu hình từ BK Plan · Đang tô sáng ${hashPayload.targets.length} môn`;
+      initialStatus = `Đã nhận từ BK Plan · Tô sáng ${hashPayload.targets.length} môn`;
     } else {
       const gmRaw = safeGmGetValue(STORAGE_KEY, null);
       const gmPayload = normalizeV1Payload(gmRaw);
@@ -2933,9 +2938,9 @@
         (gmPayload.updated_at > state.updatedAt || state.targets.length === 0)
       ) {
         adoptIncomingPayload(gmPayload, { persistGm: false });
-        initialStatus = `Đã tự nhận cấu hình từ BK Plan · Đang tô sáng ${gmPayload.targets.length} môn`;
+        initialStatus = `Đã nhận từ BK Plan · Tô sáng ${gmPayload.targets.length} môn`;
       } else if (state.targets.length > 0) {
-        initialStatus = `Đã nạp sẵn cấu hình · Đang tô sáng ${state.targets.length} môn`;
+        initialStatus = `Đang tô sáng ${state.targets.length} môn đã lưu`;
       }
     }
 

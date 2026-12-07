@@ -1,0 +1,1815 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#dce4f0">
+  <title>Hướng dẫn sử dụng — BK Plan</title>
+  <script>
+    (() => {
+      const KEY = "bkplan_theme";
+      let theme = "light";
+      try {
+        if (localStorage.getItem(KEY) === "dark") theme = "dark";
+      } catch {
+        // Ignore storage errors.
+      }
+      document.documentElement.dataset.theme = theme;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", theme === "dark" ? "#0b111e" : "#dce4f0");
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+
+      --canvas: #dce4f0;
+      --canvas-glow-1: rgba(0, 102, 220, 0.12);
+      --canvas-glow-2: rgba(13, 118, 136, 0.1);
+      --ink: #1b2434;
+      --ink-secondary: #334155;
+      --ink-muted: #475569;
+
+      --accent: #0058c4;
+      --accent-hover: #00469e;
+      --accent-soft: rgba(0, 88, 196, 0.1);
+      --accent-border: rgba(0, 88, 196, 0.28);
+      --accent-ink: #004499;
+
+      --emerald-soft: rgba(12, 124, 89, 0.11);
+      --emerald-border: rgba(12, 124, 89, 0.28);
+      --emerald-ink: #065f46;
+
+      --amber-soft: rgba(180, 83, 9, 0.11);
+      --amber-border: rgba(180, 83, 9, 0.28);
+      --amber-ink: #7c3a04;
+
+      --rose-soft: rgba(190, 24, 60, 0.1);
+      --rose-border: rgba(190, 24, 60, 0.28);
+      --rose-ink: #881337;
+
+      --glass-bar: rgba(244, 248, 254, 0.84);
+      --glass-card: rgba(255, 255, 255, 0.82);
+      --glass-sub: rgba(244, 248, 253, 0.86);
+      --glass-border: rgba(255, 255, 255, 0.84);
+      --hairline: rgba(27, 36, 52, 0.11);
+      --hairline-soft: rgba(27, 36, 52, 0.07);
+      --table-head: rgba(235, 242, 252, 0.88);
+      --table-stripe: rgba(244, 248, 254, 0.55);
+      --code-bg: rgba(27, 36, 52, 0.07);
+
+      --shadow-sm:
+        inset 0 1px 0 rgba(255, 255, 255, 0.92),
+        0 1px 2px rgba(27, 36, 52, 0.05),
+        0 8px 20px -6px rgba(27, 36, 52, 0.08);
+      --shadow-md:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 4px 12px rgba(27, 36, 52, 0.05),
+        0 18px 36px -14px rgba(27, 36, 52, 0.12);
+
+      --radius-sm: 10px;
+      --radius-md: 14px;
+      --radius-lg: 18px;
+      --radius-pill: 9999px;
+
+      --font-display: "Segoe UI Variable Display", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+      --font-sans: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", monospace;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+
+      --canvas: #0b111e;
+      --canvas-glow-1: rgba(59, 150, 255, 0.14);
+      --canvas-glow-2: rgba(45, 212, 191, 0.09);
+      --ink: #eaf0f9;
+      --ink-secondary: #c2d0e4;
+      --ink-muted: #93a5c2;
+
+      --accent: #4da3ff;
+      --accent-hover: #74b8ff;
+      --accent-soft: rgba(59, 150, 255, 0.18);
+      --accent-border: rgba(96, 168, 255, 0.38);
+      --accent-ink: #93c8ff;
+
+      --emerald-soft: rgba(16, 185, 129, 0.18);
+      --emerald-border: rgba(52, 211, 153, 0.38);
+      --emerald-ink: #6ee7b7;
+
+      --amber-soft: rgba(245, 158, 11, 0.18);
+      --amber-border: rgba(251, 191, 36, 0.38);
+      --amber-ink: #fcd34d;
+
+      --rose-soft: rgba(244, 63, 94, 0.18);
+      --rose-border: rgba(251, 113, 133, 0.38);
+      --rose-ink: #fda4af;
+
+      --glass-bar: rgba(15, 23, 38, 0.84);
+      --glass-card: rgba(22, 32, 52, 0.78);
+      --glass-sub: rgba(16, 24, 41, 0.8);
+      --glass-border: rgba(255, 255, 255, 0.13);
+      --hairline: rgba(255, 255, 255, 0.12);
+      --hairline-soft: rgba(255, 255, 255, 0.07);
+      --table-head: rgba(27, 39, 63, 0.86);
+      --table-stripe: rgba(17, 26, 44, 0.56);
+      --code-bg: rgba(255, 255, 255, 0.09);
+
+      --shadow-sm:
+        inset 0 1px 0 rgba(255, 255, 255, 0.13),
+        0 2px 8px rgba(4, 8, 18, 0.3),
+        0 10px 24px -6px rgba(4, 8, 18, 0.36);
+      --shadow-md:
+        inset 0 1px 0 rgba(255, 255, 255, 0.15),
+        0 4px 14px rgba(4, 8, 18, 0.36),
+        0 20px 42px -14px rgba(4, 8, 18, 0.5);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 76px;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--ink);
+      background-color: var(--canvas);
+      background-image:
+        radial-gradient(900px 520px at 12% -6%, var(--canvas-glow-1), transparent 62%),
+        radial-gradient(760px 480px at 90% 4%, var(--canvas-glow-2), transparent 60%);
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    a {
+      color: var(--accent-ink);
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 3px;
+    }
+
+    a:hover {
+      color: var(--accent-hover);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--code-bg);
+      color: var(--ink);
+      word-break: break-word;
+    }
+
+    /* Sticky Glass Topbar */
+    .docs-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--glass-bar);
+      -webkit-backdrop-filter: blur(22px) saturate(185%);
+      backdrop-filter: blur(22px) saturate(185%);
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .docs-topbar-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 58px;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: var(--radius-pill);
+      background: var(--glass-card);
+      border: 1px solid var(--hairline);
+      color: var(--ink);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+      white-space: nowrap;
+      transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .back-link:hover {
+      color: var(--accent-ink);
+      border-color: var(--accent-border);
+      transform: translateY(-1px);
+    }
+
+    .brand-divider {
+      width: 1px;
+      height: 20px;
+      background: var(--hairline);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-family: var(--font-display);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .top-pill-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: var(--radius-pill);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent-ink);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .top-pill-link:hover {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--hairline);
+      background: var(--glass-card);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+      white-space: nowrap;
+    }
+
+    .theme-btn:hover {
+      border-color: var(--accent-border);
+      color: var(--accent-ink);
+    }
+
+    /* Main Shell */
+    .docs-shell {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 24px 20px 56px;
+      display: grid;
+      grid-template-columns: 256px minmax(0, 1fr);
+      gap: 28px;
+      align-items: start;
+    }
+
+    /* Sticky Desktop TOC */
+    .docs-toc {
+      position: sticky;
+      top: 78px;
+      padding: 16px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--glass-card);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      backdrop-filter: blur(22px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-sm);
+      max-height: calc(100vh - 100px);
+      overflow-y: auto;
+    }
+
+    .toc-heading {
+      margin: 0 0 10px 8px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+    }
+
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .toc-link {
+      display: block;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      color: var(--ink-secondary);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.45;
+      border: 1px solid transparent;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .toc-link:hover {
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+    }
+
+    .toc-link.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-ink);
+      font-weight: 700;
+    }
+
+    /* Mobile Collapsible TOC */
+    .toc-mobile {
+      display: none;
+      margin-bottom: 18px;
+      border-radius: var(--radius-md);
+      background: var(--glass-card);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .toc-mobile summary {
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .toc-mobile summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .toc-mobile summary::after {
+      content: "▾";
+      font-size: 14px;
+      color: var(--ink-muted);
+      transition: transform 150ms ease;
+    }
+
+    .toc-mobile[open] summary::after {
+      transform: rotate(180deg);
+    }
+
+    .toc-mobile-body {
+      padding: 0 10px 12px;
+      border-top: 1px solid var(--hairline-soft);
+    }
+
+    /* Content Column */
+    .docs-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .docs-hero {
+      padding: 24px 26px;
+      border-radius: var(--radius-lg);
+      background: var(--glass-card);
+      -webkit-backdrop-filter: blur(24px) saturate(185%);
+      backdrop-filter: blur(24px) saturate(185%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-md);
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald-ink);
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+
+    .docs-hero h1 {
+      margin: 0 0 8px;
+      font-family: var(--font-display);
+      font-size: clamp(24px, 3vw, 30px);
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .docs-hero p {
+      margin: 0;
+      max-width: 68ch;
+      color: var(--ink-secondary);
+      font-size: 15px;
+    }
+
+    /* Section Cards */
+    .doc-section {
+      padding: 24px 26px;
+      border-radius: var(--radius-lg);
+      background: var(--glass-card);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      backdrop-filter: blur(22px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-sm);
+      transition: box-shadow 220ms ease, border-color 220ms ease;
+    }
+
+    .doc-section:target {
+      border-color: var(--accent-border);
+      box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-md);
+    }
+
+    .section-kicker {
+      display: inline-block;
+      margin-bottom: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent-ink);
+    }
+
+    .doc-section h2 {
+      margin: 0 0 12px;
+      font-family: var(--font-display);
+      font-size: 21px;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    .doc-section h3 {
+      margin: 20px 0 8px;
+      font-family: var(--font-display);
+      font-size: 16px;
+      line-height: 1.4;
+      color: var(--ink);
+    }
+
+    .doc-section p {
+      margin: 0 0 12px;
+      color: var(--ink-secondary);
+      max-width: 76ch;
+    }
+
+    .doc-section p:last-child {
+      margin-bottom: 0;
+    }
+
+    .doc-section ul,
+    .doc-section ol {
+      margin: 8px 0 14px;
+      padding-left: 22px;
+      color: var(--ink-secondary);
+      max-width: 76ch;
+    }
+
+    .doc-section li {
+      margin-bottom: 7px;
+    }
+
+    .doc-section li strong {
+      color: var(--ink);
+    }
+
+    /* Callouts & Cards Grid */
+    .callout {
+      margin: 14px 0;
+      padding: 13px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .callout.is-emerald {
+      border-color: var(--emerald-border);
+      background: var(--emerald-soft);
+    }
+
+    .callout.is-amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+    }
+
+    .callout-title {
+      display: block;
+      margin-bottom: 4px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin: 14px 0;
+    }
+
+    .mini-card {
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      background: var(--glass-sub);
+      border: 1px solid var(--hairline);
+    }
+
+    .mini-card h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      line-height: 1.35;
+      color: var(--ink);
+    }
+
+    .mini-card p,
+    .mini-card ul {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink-secondary);
+    }
+
+    .mini-card ul {
+      padding-left: 18px;
+      margin-top: 6px;
+    }
+
+    /* Pills & Chips */
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 10px 0 14px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--glass-sub);
+      border: 1px solid var(--hairline);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+
+    .pill-emerald {
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald-ink);
+    }
+
+    .pill-amber {
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      color: var(--amber-ink);
+    }
+
+    .pill-rose {
+      background: var(--rose-soft);
+      border: 1px solid var(--rose-border);
+      color: var(--rose-ink);
+    }
+
+    .pill-accent {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent-ink);
+    }
+
+    /* Tables */
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+      margin: 12px 0 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--hairline);
+      background: var(--glass-sub);
+    }
+
+    table.doc-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      line-height: 1.5;
+      text-align: left;
+    }
+
+    table.doc-table th,
+    table.doc-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--hairline-soft);
+      vertical-align: top;
+    }
+
+    table.doc-table th {
+      background: var(--table-head);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    table.doc-table tbody tr:nth-child(even) {
+      background: var(--table-stripe);
+    }
+
+    table.doc-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .endpoint-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 12px;
+      list-style: none;
+      padding: 0;
+      margin: 10px 0 14px;
+    }
+
+    .endpoint-list li {
+      margin: 0;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--glass-sub);
+      border: 1px solid var(--hairline-soft);
+      font-size: 13px;
+    }
+
+    /* Deploy Log / Changelog Feed */
+    .changelog-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .changelog-meta {
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .changelog-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .changelog-entry {
+      padding: 16px 18px;
+      border-radius: var(--radius-md);
+      background: var(--glass-sub);
+      border: 1px solid var(--hairline);
+    }
+
+    .changelog-entry.is-recent {
+      border-color: var(--accent-border);
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .changelog-entry-top {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .changelog-time {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .changelog-title {
+      margin: 0 0 8px;
+      font-family: var(--font-display);
+      font-size: 16px;
+      line-height: 1.4;
+      color: var(--ink);
+    }
+
+    .changelog-bullets {
+      margin: 0;
+      padding-left: 20px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--ink-secondary);
+    }
+
+    .changelog-bullets li {
+      margin-bottom: 5px;
+    }
+
+    .changelog-bullets li:last-child {
+      margin-bottom: 0;
+    }
+
+    .changelog-actions {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .btn-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--accent);
+      color: #ffffff;
+      border: 1px solid var(--accent);
+      text-decoration: none;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-action:hover {
+      background: var(--accent-hover);
+      color: #ffffff;
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--glass-card);
+      color: var(--ink);
+      border: 1px solid var(--hairline);
+      text-decoration: none;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent-border);
+      color: var(--accent-ink);
+    }
+
+    .changelog-state {
+      padding: 16px;
+      border-radius: var(--radius-md);
+      background: var(--glass-sub);
+      border: 1px dashed var(--hairline);
+      font-size: 14px;
+      color: var(--ink-secondary);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    /* Footer */
+    .docs-footer {
+      margin-top: 8px;
+      padding: 18px 22px;
+      border-radius: var(--radius-lg);
+      background: var(--glass-card);
+      border: 1px solid var(--glass-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .docs-footer-links {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .docs-shell {
+        grid-template-columns: 1fr;
+        padding: 16px 14px 44px;
+        gap: 0;
+      }
+
+      .docs-toc {
+        display: none;
+      }
+
+      .toc-mobile {
+        display: block;
+      }
+
+      .doc-section,
+      .docs-hero {
+        padding: 18px 18px;
+      }
+
+      .card-grid,
+      .endpoint-list {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .brand-divider,
+      .brand-title,
+      .top-pill-link {
+        display: none;
+      }
+
+      .docs-topbar-inner {
+        padding: 8px 14px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      *,
+      *::before,
+      *::after {
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="docs-topbar">
+    <div class="docs-topbar-inner">
+      <div class="topbar-left">
+        <a class="back-link" href="/">← Quay lại BK Plan</a>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-title">Tài liệu Hướng dẫn &amp; Quy chế HCMUT</span>
+      </div>
+      <div class="topbar-right">
+        <a class="top-pill-link" href="#changelog">Nhật ký cập nhật</a>
+        <button type="button" class="theme-btn" id="btnThemeToggle" aria-pressed="false">
+          <span id="themeIcon" aria-hidden="true">☾</span>
+          <span id="themeLabel">Chế độ tối</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="docs-toc" aria-label="Mục lục tài liệu">
+      <p class="toc-heading">Mục lục</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#quickstart">1. Bắt đầu nhanh &amp; An toàn Chỉ đọc</a></li>
+        <li><a class="toc-link" href="#planner-modes">2. Xếp lịch 2 tầng, 8 chế độ &amp; Bộ lọc</a></li>
+        <li><a class="toc-link" href="#rubric">3. Hệ thống Rubric 3 lớp &amp; Cổng TCTL</a></li>
+        <li><a class="toc-link" href="#dkmh-steps">4. ĐKMH Đợt 2 &amp; Trợ lý Tampermonkey</a></li>
+        <li><a class="toc-link" href="#excluded">5. Giải mã Môn bị loại &amp; Xung đột</a></li>
+        <li><a class="toc-link" href="#gpa">6. Quy chế GPA &amp; Học cải thiện</a></li>
+        <li><a class="toc-link" href="#bkalendar">7. BKalendar, Xuất lịch &amp; Ghép bạn bè</a></li>
+        <li><a class="toc-link" href="#changelog">8. Nhật ký cập nhật (Deploy Log)</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-main">
+      <section class="docs-hero" id="top">
+        <span class="hero-eyebrow">Chỉ đọc 100% · Chuẩn quy chế ĐH Bách Khoa TP.HCM</span>
+        <h1>Hướng dẫn sử dụng BK Plan</h1>
+        <p>
+          Tài liệu tra cứu chi tiết cho sinh viên HCMUT: cách bộ giải xếp lịch hoạt động, ý nghĩa từng điểm Rubric,
+          cổng TCTL, quy trình bấm ĐKMH an toàn, công thức GPA, xuất lịch BKalendar và nhật ký các đợt cập nhật mới nhất.
+        </p>
+      </section>
+
+      <details class="toc-mobile" id="mobileToc">
+        <summary>Mục lục nhanh (8 mục)</summary>
+        <div class="toc-mobile-body">
+          <ul class="toc-list">
+            <li><a class="toc-link" href="#quickstart">1. Bắt đầu nhanh &amp; An toàn Chỉ đọc</a></li>
+            <li><a class="toc-link" href="#planner-modes">2. Xếp lịch 2 tầng, 8 chế độ &amp; Bộ lọc</a></li>
+            <li><a class="toc-link" href="#rubric">3. Hệ thống Rubric 3 lớp &amp; Cổng TCTL</a></li>
+            <li><a class="toc-link" href="#dkmh-steps">4. ĐKMH Đợt 2 &amp; Trợ lý Tampermonkey</a></li>
+            <li><a class="toc-link" href="#excluded">5. Giải mã Môn bị loại &amp; Xung đột</a></li>
+            <li><a class="toc-link" href="#gpa">6. Quy chế GPA &amp; Học cải thiện</a></li>
+            <li><a class="toc-link" href="#bkalendar">7. BKalendar, Xuất lịch &amp; Ghép bạn bè</a></li>
+            <li><a class="toc-link" href="#changelog">8. Nhật ký cập nhật (Deploy Log)</a></li>
+          </ul>
+        </div>
+      </details>
+
+      <!-- 1. Quickstart -->
+      <section class="doc-section" id="quickstart">
+        <span class="section-kicker">Mục 1</span>
+        <h2>1. Bắt đầu nhanh &amp; An toàn Chỉ đọc</h2>
+        <p>
+          BK Plan là công cụ gợi ý thời khóa biểu và lập kế hoạch học tập cho sinh viên ĐH Bách Khoa TP.HCM (HCMUT).
+          Ứng dụng chỉ <strong>đọc dữ liệu học vụ</strong> để xếp phương án tối ưu và <strong>tuyệt đối không tự đăng ký, đổi nhóm hay hủy môn</strong> trên MyBK.
+        </p>
+
+        <h3>Quy trình 3 bước</h3>
+        <ol>
+          <li><strong>Quét dữ liệu MyBK (hoặc mở ngành mẫu):</strong> Đăng nhập bằng <strong>BKNetID</strong> (ví dụ <code>ten.nguyen123</code>, không dùng MSSV) để đọc bảng điểm, CTĐT, lịch Đợt 1 và danh sách lớp đang mở.</li>
+          <li><strong>Tinh chỉnh &amp; chọn phương án:</strong> Xem trực tiếp trên Lịch tuần, dùng <em>Chọn môn</em> để Ghim/Bỏ hoặc đổi nhóm lớp ngay khi bấm vào từng ô tiết học.</li>
+          <li><strong>Thực hiện ĐKMH:</strong> Chuyển sang tab <em>Trợ lý ĐKMH</em> để theo danh sách từng bước (ưu tiên lớp sát chỗ) hoặc bật Trợ lý Tampermonkey tô sáng trực tiếp trên trang MyBK.</li>
+        </ol>
+
+        <h3>Danh sách trắng 8 endpoint DKMH chỉ đọc 100%</h3>
+        <p>
+          Mọi truy vấn gửi tới cổng <code>mybk.hcmut.edu.vn/dkmh/</code> đều bị khóa cứng bởi danh sách cho phép dương tính (positive allowlist).
+          Mọi địa chỉ ngoài danh sách hoặc chứa từ khóa ghi/đăng ký/hủy đều bị chặn ngay từ tầng mạng:
+        </p>
+        <ul class="endpoint-list">
+          <li><code>/dkmh/ketQuaDangKyView.action</code></li>
+          <li><code>/dkmh/getDanhSachDotDK.action</code></li>
+          <li><code>/dkmh/getLichDangKy.action</code></li>
+          <li><code>/dkmh/getDanhSachMonHocDangKy.action</code></li>
+          <li><code>/dkmh/getKetQuaDangKy.action</code></li>
+          <li><code>/dkmh/searchMonHocDangKy.action</code></li>
+          <li><code>/dkmh/getThongTinNhomLopMonHoc.action</code></li>
+          <li><code>/dkmh/getAAOUrl.action</code></li>
+        </ul>
+
+        <div class="callout is-emerald">
+          <span class="callout-title">Cơ chế bảo mật phiên RAM cô lập 30 phút</span>
+          Mật khẩu MyBK chỉ giữ tạm trong RAM đúng lúc gửi qua cổng xác thực CAS rồi xóa ngay lập tức — không ghi ra đĩa cứng và không lưu nhật ký.
+          Mỗi trình duyệt được cấp một phiên riêng qua cookie <code>HttpOnly</code>, tự động xóa hoàn toàn khỏi RAM sau <strong>30 phút không hoạt động</strong> (hoặc ngay lập tức khi bạn bấm nút Xóa phiên).
+        </div>
+
+        <h3>So sánh bản Web Cloud và chạy Local trên Windows</h3>
+        <div class="card-grid">
+          <div class="mini-card">
+            <h4>Bản Web Cloud (trình duyệt)</h4>
+            <ul>
+              <li>Dùng ngay trên điện thoại hoặc máy tính mà không cần cài đặt.</li>
+              <li>Quét MyBK thuần HTTP nhanh, phiên RAM cô lập theo cookie <code>HttpOnly</code> (tự xóa sau 30 phút).</li>
+              <li>Hỗ trợ Trợ lý Tampermonkey trên Chrome/Edge máy tính.</li>
+            </ul>
+          </div>
+          <div class="mini-card">
+            <h4>Chạy Local trên Windows</h4>
+            <ul>
+              <li>Chạy hoàn toàn trên <code>127.0.0.1:8765</code> bằng lệnh <code>lemmecum</code> hoặc file <code>Chay-Lich-Bach-Khoa.bat</code>.</li>
+              <li>Hỗ trợ cửa sổ Edge tương tác (tiện khi tài khoản bật xác thực 2 bước 2FA).</li>
+              <li>Có nút <em>Mở Edge đã đăng nhập + Tô sáng</em> để vào thẳng MyBK DKMH mà không cần cài Tampermonkey.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Planner Modes -->
+      <section class="doc-section" id="planner-modes">
+        <span class="section-kicker">Mục 2</span>
+        <h2>2. Mô hình Xếp lịch 2 tầng, 8 chế độ &amp; Bộ lọc nhóm</h2>
+        <p>
+          Bộ giải tối ưu hóa CP-SAT tách các học phần thành 2 tầng ưu tiên rõ ràng để vừa bám sát tiến độ ra trường vừa linh hoạt theo mục tiêu từng học kỳ.
+        </p>
+
+        <div class="card-grid">
+          <div class="mini-card">
+            <h4>Tầng 1 · Bắt buộc</h4>
+            <p>
+              Bao gồm các môn bắt buộc đến hạn/trễ hạn theo Kế hoạch giảng dạy (KHGD) và các môn học lại chưa qua (điểm <code>F</code>, <code>KD</code>..., kể cả môn <code>0 TC</code> chưa đạt). Bộ giải luôn ưu tiên giữ Tầng 1 trước khi lấp Tầng 2.
+            </p>
+          </div>
+          <div class="mini-card">
+            <h4>Tầng 2 · Tự chọn mới &amp; Học cải thiện</h4>
+            <p>
+              Gồm môn tự chọn mới và môn học cải thiện điểm để nâng GPA. Bạn tùy chọn 5 chính sách phối hợp (<em>Cân bằng</em>, <em>Ưu tiên mới</em>, <em>Ưu tiên cải thiện</em>, <em>Chỉ môn mới</em>, <em>Chỉ cải thiện</em>), ngưỡng điểm cải thiện (<code>≤ B+</code> đến <code>Chỉ D</code>) và giới hạn số môn cải thiện.
+            </p>
+          </div>
+        </div>
+
+        <h3>8 chế độ xếp hạng phương án</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Chế độ</th>
+                <th>Trọng tâm ưu tiên</th>
+                <th>Phù hợp khi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Hợp lý nhất</strong></td>
+                <td>Cân bằng cả 10 tiêu chí (100đ)</td>
+                <td>Dùng mặc định cho hầu hết học kỳ</td>
+              </tr>
+              <tr>
+                <td><strong>Đúng tiến độ ra trường</strong></td>
+                <td>Môn trễ/đến hạn KHGD (18đ), mở khóa tiên quyết (16đ), định mức khối (10đ)</td>
+                <td>Đang trễ KHGD hoặc sợ kẹt chuỗi tiên quyết</td>
+              </tr>
+              <tr>
+                <td><strong>Đua tiến độ</strong></td>
+                <td>Đạt sát trần tín chỉ (24đ) &amp; mở khóa môn sau (14đ)</td>
+                <td>Muốn gom nhanh tín chỉ để đạt mốc năm 3/năm 4</td>
+              </tr>
+              <tr>
+                <td><strong>An toàn ĐKMH</strong></td>
+                <td>Giữ tối đa nhóm Đợt 1 (28đ) &amp; chọn lớp thoáng chỗ (17đ)</td>
+                <td>Đợt 2 ít biến động, ưu tiên không mất chỗ Đ1</td>
+              </tr>
+              <tr>
+                <td><strong>Nhẹ nhàng &amp; Lịch gọn</strong></td>
+                <td>Giảm độ nặng cả kỳ (24đ), nhịp tuần thoáng (16đ), ít di chuyển (14đ)</td>
+                <td>Kỳ có nhiều việc ngoài hoặc cần giảm áp lực</td>
+              </tr>
+              <tr>
+                <td><strong>Kéo GPA tối đa</strong></td>
+                <td>Đòn bẩy cải thiện GPA (28đ) &amp; sức chịu tải (18đ)</td>
+                <td>Đang cần cải thiện điểm để lên bậc Khá/Giỏi</td>
+              </tr>
+              <tr>
+                <td><strong>Gom ngày học</strong></td>
+                <td>Tạo nhiều ngày trống T2–T6 &amp; tránh Thứ 7 (28đ)</td>
+                <td>Cần trọn ngày trống đi thực tập hoặc làm BTL/Đồ án</td>
+              </tr>
+              <tr>
+                <td><strong>Chống ngợp Đồ án / Lab</strong></td>
+                <td>Hạn chế chồng ≥ 3 môn nặng Lab/Xưởng/BTL cùng kỳ (28đ)</td>
+                <td>Kỳ chuyên ngành nhiều thí nghiệm, xưởng, đồ án</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Hỗ trợ toàn trường (13 Khoa / Chương trình) &amp; Bộ lọc nhóm lớp</h3>
+        <p>
+          BK Plan tích hợp dữ liệu CTĐT của <strong>13 Khoa và Chương trình</strong> (68 ngành, khóa 2019–2027):
+          Cơ khí, Kỹ thuật Địa chất &amp; Dầu khí, Điện - Điện tử, Kỹ thuật Giao thông, Kỹ thuật Hóa học, Môi trường &amp; Tài nguyên,
+          Khoa học &amp; Kỹ thuật Máy tính, Quản lý Công nghiệp, Khoa học Ứng dụng, Công nghệ Vật liệu, Kỹ thuật Xây dựng, Việt - Pháp (PFIEV) và Chương trình Tiên tiến.
+        </p>
+        <div class="chip-row" aria-label="Tiền tố nhóm lớp chính thức HCMUT">
+          <span class="chip">L · Đại trà / Chuẩn</span>
+          <span class="chip">CC · Tiếng Anh / CLC</span>
+          <span class="chip">A · Định hướng Nhật (ĐHNB)</span>
+          <span class="chip">TN · Kỹ sư Tài năng</span>
+          <span class="chip">VP · PFIEV (Việt - Pháp)</span>
+          <span class="chip">CN · Cử nhân / Quốc tế</span>
+          <span class="chip">DT · Đào tạo quốc tế</span>
+          <span class="chip">TT · Tiên tiến</span>
+          <span class="chip">P · Tăng cường / Dự bị</span>
+          <span class="chip">K · Khối đặc thù</span>
+        </div>
+
+        <div class="callout is-amber">
+          <span class="callout-title">Quy tắc nhóm Tiếng Nhật hệ ĐHNB</span>
+          Với các học phần Tiếng Nhật hệ Định hướng Nhật Bản (nhóm <code>A</code>): sinh viên <strong>KHMT ĐHNB</strong> chỉ được đăng ký nhóm <code>A01–A02</code>; sinh viên các ngành ĐHNB khác đăng ký nhóm <code>A03–A04</code>.
+        </div>
+
+        <h3>2 công tắc quy chế học vụ trong Bộ lọc</h3>
+        <ul>
+          <li><strong>Tính đậu môn đang học kỳ này (<code>chkAssumePassed</code>):</strong> Mặc định <em>Bật</em>. Hệ thống tạm cộng số tín chỉ đang học (chưa có điểm) vào TCTL dự kiến và coi như đạt môn nền để bạn đăng ký được môn năm 3/4 và môn có tiên quyết cho kỳ sau. Hãy <em>Tắt</em> nếu bạn nghi ngờ có môn kỳ này chưa qua và muốn lọc an toàn hơn.</li>
+          <li><strong>Áp dụng chuẩn quy chế Bách Khoa (<code>chkStrictRules</code>):</strong> Mặc định <em>Bật</em>. Tự động kiểm tra cổng TCTL, chuỗi thứ tự Lý luận Chính trị, điều kiện Học trước (<code>HT</code>) và quy tắc nhóm Tiếng Nhật ĐHNB (<code>A01–A02</code> vs <code>A03–A04</code>). Chỉ <em>Tắt</em> khi bạn đã có phê duyệt ngoại lệ riêng từ Khoa/Phòng Đào tạo.</li>
+        </ul>
+      </section>
+
+      <!-- 3. Rubric -->
+      <section class="doc-section" id="rubric">
+        <span class="section-kicker">Mục 3</span>
+        <h2>3. Hệ thống Rubric 3 lớp &amp; Cổng TCTL</h2>
+        <p>
+          Mọi điểm số hiển thị trên thẻ phương án và ô môn học đều được tính công khai qua 3 lớp Rubric thống nhất cho toàn trường.
+        </p>
+
+        <h3>Lớp 1: Rubric Độ nặng môn học (6 tiêu chí → thang 1/5 đến 5/5)</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Tiêu chí</th>
+                <th>Mức điểm</th>
+                <th>Cách chấm</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. Quy mô tín chỉ &amp; mật độ tiết/tuần</strong></td>
+                <td class="num">0 → +2đ</td>
+                <td>≤ 2 TC (+0đ); 3 TC (+1đ); ≥ 4 TC hoặc học ≥ 5 tiết/tuần (+2đ).</td>
+              </tr>
+              <tr>
+                <td><strong>2. Bậc học phần &amp; Khối kiến thức</strong></td>
+                <td class="num">0 → +3đ</td>
+                <td>GDTC/GDQP/Chính trị/Ngoại ngữ/Quản lý đại cương/Nhập môn (+0đ); Toán &amp; KHTN (+1đ); Cơ sở ngành 2xxx hoặc Chuyên ngành năm 3 (+2đ); Môn nâng cao 4xxx / Tốt nghiệp (+3đ).</td>
+              </tr>
+              <tr>
+                <td><strong>3. Thực hành / Lab / Xưởng / Đồ án / BTL</strong></td>
+                <td class="num">0 → +3đ</td>
+                <td>Lý thuyết đại cương (+0đ); 3xxx/4xxx có BTL (+1đ); Tách nhóm Lab/TN hoặc Xưởng/Đồ án môn học (+2đ); Đồ án Tốt nghiệp/Chuyên ngành hoặc BTL đặc biệt nặng (+3đ; ngoại lệ đặc thù như <code>CO3005</code> +4đ).</td>
+              </tr>
+              <tr>
+                <td><strong>4. Độ hổng nền tảng (TQ / HT / KN)</strong></td>
+                <td class="num">0 → +2đ</td>
+                <td>Đủ toàn bộ môn nền (+0đ); Học song hành môn KN/HT cùng kỳ (+1đ); Chưa học môn nền KN/HT của học phần 3xxx/4xxx/chuyên ngành (+2đ).</td>
+              </tr>
+              <tr>
+                <td><strong>5. Độ sâu tiên quyết &amp; hệ số mở khóa</strong></td>
+                <td class="num">0 → +1đ</td>
+                <td>Có ≥ 2 môn TQ/HT đầu vào hoặc là môn chốt mở khóa ≥ 2 môn kỳ sau (+1đ).</td>
+              </tr>
+              <tr>
+                <td><strong>6. Độ quen thuộc (Học cải thiện)</strong></td>
+                <td class="num">-2 → 0đ</td>
+                <td>Môn mới (+0đ); Học cải thiện — đã nắm cấu trúc đề/BTL/TN (-2đ, sàn tối thiểu 1/5).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Mức tải</th>
+                <th>Tổng điểm thô</th>
+                <th>Nhãn</th>
+                <th>Ví dụ điển hình</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="num"><strong>1/5</strong></td>
+                <td class="num">0 – 1đ</td>
+                <td>Rất nhẹ</td>
+                <td>Chính trị (<code>SP1033</code>), Quản lý đại cương (<code>IM1023</code>), Ngoại ngữ</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>2/5</strong></td>
+                <td class="num">2 – 3đ</td>
+                <td>Nhẹ</td>
+                <td>Học cải thiện (<code>MT1005</code>), Toán/KHTN đại cương, Nhập môn ngành</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>3/5</strong></td>
+                <td class="num">4 – 5đ</td>
+                <td>Vừa sức</td>
+                <td>Cơ sở/Chuyên ngành 3 TC (<code>IM3xxx</code>, <code>CO3029</code>, <code>CI2xxx</code>)</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>4/5</strong></td>
+                <td class="num">6 – 7đ</td>
+                <td>Khá nặng</td>
+                <td>Môn 4 TC có Lab/Xưởng/Đồ án môn học (Cơ khí, Điện, Hóa, KHMT)</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>5/5</strong></td>
+                <td class="num">≥ 8đ</td>
+                <td>Rất nặng</td>
+                <td>Đồ án Tốt nghiệp/Chuyên ngành, Compiler (<code>CO3005</code>), môn 4xxx thiếu nền KN</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Lớp 2: Rubric Xếp hạng Phương án (10 tiêu chí · 100 điểm)</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Tiêu chí</th>
+                <th>Mặc định (Hợp lý nhất)</th>
+                <th>Ý nghĩa</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Tiến độ tín chỉ &amp; môn bắt buộc</strong></td>
+                <td class="num">15đ</td>
+                <td>Sát trần tín chỉ mục tiêu và đủ môn Tầng 1 bắt buộc / học lại chưa qua.</td>
+              </tr>
+              <tr>
+                <td><strong>Đúng tiến độ KHGD</strong></td>
+                <td class="num">8đ</td>
+                <td>Ưu tiên dứt điểm môn trễ hoặc đúng kỳ theo KHGD.</td>
+              </tr>
+              <tr>
+                <td><strong>Mở khóa tiên quyết &amp; gắn kết CN</strong></td>
+                <td class="num">10đ</td>
+                <td>Ưu tiên môn mở khóa chuỗi TQ/HT/KN cho các kỳ sau và đồng nhất chuyên ngành.</td>
+              </tr>
+              <tr>
+                <td><strong>Định mức khối kiến thức CTĐT</strong></td>
+                <td class="num">6đ</td>
+                <td>Lấp các khối CTĐT còn thiếu, tránh học dư ở khối tự chọn đã đủ định mức.</td>
+              </tr>
+              <tr>
+                <td><strong>Độ ổn định Đợt 1</strong></td>
+                <td class="num">14đ</td>
+                <td>Giữ nguyên tối đa nhóm lớp đã có ở Đợt 1 để giảm rủi ro đổi nhóm mất chỗ.</td>
+              </tr>
+              <tr>
+                <td><strong>Sức chịu tải cả kỳ (Đ1 + Đ2)</strong></td>
+                <td class="num">14đ</td>
+                <td>Cân đối độ nặng trung bình toàn kỳ, tránh chồng ≥ 3 môn nặng Lab/Đồ án.</td>
+              </tr>
+              <tr>
+                <td><strong>Độ khớp mục tiêu &amp; đòn bẩy GPA</strong></td>
+                <td class="num">11đ</td>
+                <td>Khớp định hướng chuyên ngành, chế độ Tầng 2 và đòn bẩy kéo GPA.</td>
+              </tr>
+              <tr>
+                <td><strong>An toàn sĩ số lớp</strong></td>
+                <td class="num">8đ</td>
+                <td>Ưu tiên lớp còn nhiều suất trống, né lớp sát chỗ cạnh tranh cao.</td>
+              </tr>
+              <tr>
+                <td><strong>Chất lượng di chuyển &amp; nghỉ trưa</strong></td>
+                <td class="num">7đ</td>
+                <td>Hạn chế chuyển CS1 ↔ CS2 trong ngày, tránh học liền tiết 6 → 7 và giảm tiết chờ.</td>
+              </tr>
+              <tr>
+                <td><strong>Nhịp tuần &amp; ngày trống BTL</strong></td>
+                <td class="num">7đ</td>
+                <td>Dư ngày trống T2–T6, hạn chế Thứ 7, tránh ngày &gt; 7 tiết và né ca Tiết 1/tối muộn.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout">
+          <span class="callout-title">Phân bổ điểm khi chưa có môn Đợt 1</span>
+          Nếu bạn xếp lịch từ đầu (chưa có môn Đợt 1), tiêu chí <em>Độ ổn định Đợt 1</em> được đặt về <code>0đ</code> và toàn bộ trọng số của nó sẽ tự động chia đều theo tỷ lệ sang 9 tiêu chí còn lại để tổng điểm tối đa vẫn luôn là <strong>100 điểm</strong>.
+        </div>
+
+        <h3>Lớp 3: Tiến độ CTĐT &amp; Các cổng TCTL chuẩn HCMUT</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Mốc TCTL dự kiến</th>
+                <th>Ý nghĩa / Cổng mở khóa</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="num"><strong>≥ 28 TC</strong></td>
+                <td>Bậc sinh viên Năm 2 (<code>SV_N2</code>)</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>≥ 55 TC</strong></td>
+                <td>Bậc sinh viên Năm 3 (<code>SV_N3</code>) — mở đăng ký các môn mã <code>3xxx</code></td>
+              </tr>
+              <tr>
+                <td class="num"><strong>≥ 83 TC</strong></td>
+                <td>Thực tập ngoài trường (ví dụ <code>CO3335</code>; mặc định chung các ngành ≥ 80 TC)</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>≥ 85 TC</strong></td>
+                <td>Bậc sinh viên Năm 4 (<code>SV_N4</code>) — mở đăng ký các môn mã <code>4xxx</code></td>
+              </tr>
+              <tr>
+                <td class="num"><strong>≥ 89 TC</strong></td>
+                <td>Đồ án Chuyên ngành (ví dụ <code>CO4029</code>; mặc định chung các ngành ≥ 85 TC)</td>
+              </tr>
+              <tr>
+                <td class="num"><strong>≥ 105 TC</strong></td>
+                <td>Đồ án / Luận văn Tốt nghiệp (ví dụ <code>CO4337</code>; mặc định chung các ngành ≥ 100 TC)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 4. DKMH Steps & Tampermonkey -->
+      <section class="doc-section" id="dkmh-steps">
+        <span class="section-kicker">Mục 4</span>
+        <h2>4. Quy trình ĐKMH Đợt 2 an toàn &amp; Trợ lý Tampermonkey</h2>
+
+        <h3>Nên chọn thứ tự bấm nào?</h3>
+        <div class="card-grid">
+          <div class="mini-card">
+            <h4>🔥 Theo độ nóng (mặc định)</h4>
+            <p>
+              Đưa các lớp <strong>sát chỗ / ít suất trống</strong> (và bước hủy giải phóng giờ nếu có) lên bấm đầu tiên. Phù hợp nhất vào phút mở cổng ĐKMH khi nhiều lớp dễ hết chỗ trong vài chục giây.
+            </p>
+          </div>
+          <div class="mini-card">
+            <h4>Theo thứ tự an toàn</h4>
+            <p>
+              <strong>Đăng ký môn mới trước</strong> (không đụng lịch Đợt 1), sau đó mới <strong>đổi nhóm Đợt 1</strong>. Cách này tránh rủi ro bạn đổi/hủy nhóm Đ1 xong nhưng môn mới đã đầy.
+            </p>
+          </div>
+        </div>
+
+        <h3>Phương án dự phòng khi hết chỗ (Phương án B)</h3>
+        <p>
+          Nếu ngay lúc đăng ký có một nhóm lớp bị đầy bất ngờ trên MyBK, bấm nút <strong>Hết chỗ</strong> ngay trên dòng môn đó trong bảng <em>Trợ lý ĐKMH</em>.
+          BK Plan sẽ tạm loại riêng nhóm lớp vừa đầy và tính nhanh <strong>Phương án B</strong> giữ tối đa các môn còn lại (và hiện dải thông báo chế độ dự phòng để bạn biết rõ đã đổi nhóm nào).
+        </p>
+
+        <h3>Hướng dẫn cài Trợ lý Tampermonkey (3 bước)</h3>
+        <p>
+          Trợ lý Tampermonkey chạy <strong>100% chỉ đọc</strong> trên 3 màn hình MyBK DKMH: tô sáng đúng Đợt ĐKMH → kéo xuống nút <em>Đăng ký / Hiệu chỉnh</em> → tự điền mã và mở rộng bảng nhóm lớp theo từng bước rồi <strong>dừng hẳn chờ bạn tự bấm Chọn/Hủy</strong>.
+        </p>
+        <ol>
+          <li><strong>Cài tiện ích Tampermonkey:</strong> Tải miễn phí từ <a href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer">Chrome Web Store</a> (dùng được cho cả Google Chrome, Microsoft Edge, Brave, Cốc Cốc).</li>
+          <li><strong>Bật quyền chạy User Scripts trên Chrome/Edge:</strong> Mở trang Quản lý tiện ích mở rộng (<code>chrome://extensions</code> hoặc <code>edge://extensions</code>) → bật <strong>Chế độ nhà phát triển (Developer Mode)</strong> ở góc phải trên, hoặc vào <em>Chi tiết (Details)</em> của Tampermonkey và bật <strong>Allow User Scripts</strong>.</li>
+          <li><strong>Cài script 1 chạm:</strong> Bấm <a href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài script BK Plan (.user.js)</a> và chọn <em>Install / Update</em>. Script đã tích hợp sẵn địa chỉ cập nhật tự động (<code>@updateURL</code> / <code>@downloadURL</code>) nên Tampermonkey sẽ tự kiểm tra bản mới mà không cần cài tay lại mỗi lần có bản vá nhỏ.</li>
+        </ol>
+
+        <div class="callout is-emerald">
+          <span class="callout-title">Dùng máy cá nhân Windows? Không cần cài Tampermonkey!</span>
+          Khi chạy BK Plan ở chế độ Local trên máy tính, tab <em>Trợ lý ĐKMH</em> sẽ hiện nút <strong>Mở Edge đã đăng nhập + Tô sáng</strong>. Một cú bấm sẽ mở cửa sổ Microsoft Edge mang sẵn phiên đăng nhập MyBK và gắn sẵn thanh trợ lý tô sáng chỉ đọc.
+        </div>
+      </section>
+
+      <!-- 5. Excluded & Conflicts -->
+      <section class="doc-section" id="excluded">
+        <span class="section-kicker">Mục 5</span>
+        <h2>5. Giải mã Môn bị loại &amp; Xung đột lịch</h2>
+        <p>
+          Tab <em>Môn bị loại</em> cho biết chính xác lý do một học phần trong CTĐT không xuất hiện trong phương án hiện tại, cùng cặp môn xung đột lịch trực tiếp.
+        </p>
+
+        <h3>Phân biệt 4 loại điều kiện học phần</h3>
+        <ul>
+          <li><strong>Tiên quyết (<code>TQ</code>):</strong> Bắt buộc đã học và <strong>đạt</strong> môn trước đó.</li>
+          <li><strong>Học trước (<code>HT</code>):</strong> Bắt buộc đã từng học môn trước (có điểm, hoặc đang học kỳ này nếu bật <em>Tính đậu kỳ này</em>).</li>
+          <li><strong>Song hành (<code>SH</code>):</strong> Phải đăng ký học cùng kỳ hoặc đã học trước đó.</li>
+          <li><strong>Khuyến nghị (<code>KN</code>):</strong> Không chặn đăng ký, nhưng học khi chưa có nền tảng sẽ bị cộng điểm độ nặng trong Rubric để cảnh báo.</li>
+        </ul>
+
+        <h3>Các quy tắc lọc đặc thù hay gặp ở HCMUT</h3>
+        <ul>
+          <li><strong>Chống nhảy cóc Lý luận Chính trị:</strong> Chuỗi thứ tự chuẩn là <code>SP1031</code> (Triết học) → <code>SP1033</code> (KTCT) → <code>SP1035</code> (CNXHKH) → <code>SP1039</code> (Lịch sử Đảng) → <code>SP1037</code> (Tư tưởng HCM).</li>
+          <li><strong>Khối Quản lý đại cương (<code>B.2.3</code>):</strong> Chỉ cần hoàn thành 1 môn (3 TC) như <code>IM1013</code>, <code>IM1023</code>, <code>IM1025</code>, <code>IM1031</code>. Khi đã đủ, các môn còn lại cùng khối được lọc bớt để tránh học thừa (sinh viên Khoa QLCN vẫn giữ đầy đủ môn chuyên ngành <code>IM2xxx–IM4xxx</code>).</li>
+          <li><strong>Giáo dục Thể chất (<code>J.1 / J.2</code>):</strong> Mỗi phần chỉ chọn tối đa 1 môn thể thao; hệ thống không ghép 2 môn cùng thuộc <code>J.1</code> hoặc cùng thuộc <code>J.2</code> trong cùng học kỳ.</li>
+          <li><strong>Đồ án 1 TC (<code>E.1 / E.2</code>):</strong> Mặc định ẩn bằng công tắc <em>Ẩn các môn Đồ án</em> để ưu tiên lịch đại trà; tắt công tắc hoặc Ghim trực tiếp nếu bạn dự định làm Đồ án kỳ này.</li>
+        </ul>
+
+        <h3>Cách xử lý khi muốn đưa một môn bị loại vào lịch</h3>
+        <ol>
+          <li>Bấm vào nút <strong>?</strong> (hoặc đọc thẻ lý do ngắn) bên cạnh tên môn để biết vướng ở đâu (<em>Hết chỗ</em>, <em>Trùng lịch Đ1</em>, <em>Ngoài khoa / nhóm</em>, <em>Cần bậc SV_N3</em>...).</li>
+          <li>Nếu bị trùng lịch với môn khác: mở <em>Chọn môn</em> để <strong>★ Ghim</strong> môn bạn muốn và <strong>✕ Bỏ</strong> môn ít ưu tiên hơn, hoặc tăng <em>Số lớp Đ1 được đổi tối đa</em>.</li>
+          <li>Nếu do lọc nhóm/sĩ số: nới bộ lọc nhóm lớp sang <em>Tất cả</em> hoặc tắt tạm <em>Chỉ lấy lớp còn chỗ</em> để xem khung giờ dự phòng.</li>
+        </ol>
+      </section>
+
+      <!-- 6. GPA -->
+      <section class="doc-section" id="gpa">
+        <span class="section-kicker">Mục 6</span>
+        <h2>6. Quy chế GPA &amp; Chiến lược Học cải thiện HCMUT</h2>
+
+        <h3>Bảng quy đổi điểm chính thức HCMUT</h3>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Điểm chữ</th>
+                <th>Thang 10 (sau làm tròn)</th>
+                <th>Thang 4.0</th>
+                <th>Đánh giá</th>
+                <th>Điểm 10 đại diện (mô phỏng)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>A+</strong></td><td class="num">9.5 – 10.0</td><td class="num">4.0</td><td>Xuất sắc</td><td class="num">9.6</td></tr>
+              <tr><td><strong>A</strong></td><td class="num">8.5 – 9.4</td><td class="num">4.0</td><td>Giỏi</td><td class="num">8.8</td></tr>
+              <tr><td><strong>B+</strong></td><td class="num">8.0 – 8.4</td><td class="num">3.5</td><td>Khá giỏi</td><td class="num">8.2</td></tr>
+              <tr><td><strong>B</strong></td><td class="num">7.0 – 7.9</td><td class="num">3.0</td><td>Khá</td><td class="num">7.5</td></tr>
+              <tr><td><strong>C+</strong></td><td class="num">6.5 – 6.9</td><td class="num">2.5</td><td>TB khá</td><td class="num">6.7</td></tr>
+              <tr><td><strong>C</strong></td><td class="num">5.5 – 6.4</td><td class="num">2.0</td><td>Trung bình</td><td class="num">6.0</td></tr>
+              <tr><td><strong>D+</strong></td><td class="num">5.0 – 5.4</td><td class="num">1.5</td><td>TB yếu</td><td class="num">5.2</td></tr>
+              <tr><td><strong>D</strong></td><td class="num">4.0 – 4.9</td><td class="num">1.0</td><td>Yếu (đạt)</td><td class="num">4.5</td></tr>
+              <tr><td><strong>F</strong></td><td class="num">0.0 – 3.9</td><td class="num">0.0</td><td>Không đạt</td><td class="num">2.0</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>
+          <strong>Xếp loại học lực theo GPA thang 4.0:</strong>
+          Xuất sắc (<code>≥ 3.60</code>), Giỏi (<code>≥ 3.20</code>), Khá (<code>≥ 2.50</code>), Trung bình (<code>≥ 2.00</code>), Yếu / Cảnh báo (<code>&lt; 2.00</code>).
+        </p>
+
+        <h3>Quy tắc làm tròn &amp; Giải thích các chỉ số</h3>
+        <ul>
+          <li><strong>Làm tròn 0.5 lên (half-up):</strong> Điểm tổng kết môn thang 10 được làm tròn đến 1 chữ số thập phân với mốc <code>0.05</code> làm tròn lên — ví dụ <code>7.95 → 8.0 (B+)</code>, <code>8.45 → 8.5 (A)</code>.</li>
+          <li><strong>Vì sao <code>TC GPA ≠ TCTL</code>?</strong> <strong>TCTL</strong> (tín chỉ tích lũy) cộng cả các môn được miễn (<code>MT</code>, <code>DT</code> như Tiếng Anh đầu vào). Ngược lại, <strong>TC GPA</strong> là mẫu số tính điểm trung bình — <em>loại trừ</em> các môn miễn (<code>MT</code>, <code>DT</code>), môn thuộc <strong>nhóm <code>K</code></strong>, môn <strong><code>0 TC</code></strong> (GDTC, GDQP, Kỹ năng...) và trạng thái không tính điểm (<code>KD</code>, <code>RT</code>, <code>CT</code>, <code>V</code>, <code>VT</code>). Vì thế môn <code>0 TC</code> đã đạt không bao giờ được đề xuất học cải thiện.</li>
+          <li><strong>Chênh lệch nhẹ với nhãn <code>MyBK X.X</code>:</strong> Cổng MyBK hiển thị GPA tích lũy làm tròn <strong>1 chữ số thập phân</strong> (ví dụ <code>3.2</code>), còn BK Plan tính chính xác 2 chữ số (ví dụ <code>3.18</code>) trực tiếp từ từng môn có điểm để bạn theo dõi đúng độ tăng khi mô phỏng.</li>
+        </ul>
+
+        <h3>Chiến lược học cải thiện điểm hiệu quả</h3>
+        <div class="callout is-emerald">
+          <span class="callout-title">Đòn bẩy kéo GPA từ môn cải thiện</span>
+          Học cải thiện sẽ <strong>thay điểm cũ bằng điểm mới mà không làm tăng mẫu số TC GPA</strong>. Độ tăng GPA tích lũy xấp xỉ:
+          <code>ΔGPA = số_TC × (GPA_mới − GPA_cũ) / Tổng_TC_GPA</code>.
+          Ưu tiên xử lý trước các môn điểm <code>F</code> (bắt buộc học lại), sau đó đến các môn <strong>3–4 TC điểm D / D+ / C</strong> vì vừa cho biên độ kéo GPA cao nhất vừa nhẹ công sức ôn tập hơn học môn mới hoàn toàn.
+        </div>
+      </section>
+
+      <!-- 7. BKalendar & Share -->
+      <section class="doc-section" id="bkalendar">
+        <span class="section-kicker">Mục 7</span>
+        <h2>7. BKalendar, Xuất lịch &amp; Ghép lịch bạn bè</h2>
+
+        <h3>Chế độ màu <em>Bảy sắc / Tối giản</em> áp dụng ở đâu?</h3>
+        <p>
+          Tùy chọn <strong>Màu: Bảy sắc / Tối giản</strong> sử dụng mã màu sự kiện (<code>colorId</code>) của Google Calendar API, nên <strong>chỉ có tác dụng khi đẩy trực tiếp vào Google Calendar</strong>.
+          File <code>.ics</code> chuẩn iCalendar không mang mã màu riêng của Google và sẽ hiển thị theo màu mặc định của lịch bạn chọn lúc nhập.
+        </p>
+
+        <h3>Nhập file <code>.ics</code> vào Google Calendar &amp; Apple Calendar</h3>
+        <div class="card-grid">
+          <div class="mini-card">
+            <h4>Google Calendar (Web)</h4>
+            <p>
+              Tải file <code>.ics</code> (đã lọc sẵn tuần nghỉ lễ/Tết) → Mở Google Calendar trên trình duyệt → Cài đặt (⚙) → <em>Nhập và xuất</em> → Chọn file <code>.ics</code> → Chọn lịch đích (nên tạo lịch phụ <code>TKB HK...</code> để dễ xóa/cập nhật) → <strong>Nhập</strong>.
+            </p>
+          </div>
+          <div class="mini-card">
+            <h4>Apple Calendar (macOS / iPhone)</h4>
+            <p>
+              Mở trực tiếp file <code>.ics</code> trên Mac hoặc mở từ ứng dụng Tệp (Files) trên iPhone → chọn lịch muốn lưu → bấm <strong>Thêm tất cả</strong>. Lịch lặp tuần và các tuần nghỉ được giữ nguyên tự động.
+            </p>
+          </div>
+        </div>
+
+        <h3>Khi chưa kết nối được Google Calendar (OAuth)</h3>
+        <p>
+          Nếu trình duyệt chặn cửa sổ đăng nhập Google, bạn lỡ đóng popup, hoặc tài khoản tạm chưa đẩy trực tiếp được: hãy chọn <strong>Tải <code>.ics</code> → Nhập <code>.ics</code></strong> (chạy ổn định cho mọi tài khoản Google, Apple, Outlook) hoặc bấm nút <strong><code>GG ↗</code></strong> ở từng buổi trong danh sách để thêm nhanh từng sự kiện.
+        </p>
+
+        <h3>Mở file Excel CSV UTF-8 BOM không lỗi tiếng Việt</h3>
+        <p>
+          File CSV tải từ BK Plan đã kèm sẵn <strong>UTF-8 BOM</strong> để Microsoft Excel đời mới hiển thị chuẩn tiếng Việt khi nhấp đúp mở ngay.
+          Nếu Excel bản cũ mở hộp thoại <em>Text Import Wizard</em>, chọn <strong>Delimited → <code>65001: Unicode (UTF-8)</code> → dấu phẩy (Comma)</strong> và bật <em>Wrap Text</em> để xem gọn nhiều dòng.
+        </p>
+
+        <h3>Chia sẻ mã lịch &amp; Ghép lịch bạn bè</h3>
+        <ul>
+          <li>Bấm nút <strong>Chia sẻ</strong> để tạo mã lịch gọn hoặc đường dẫn chia sẻ.</li>
+          <li><strong>Mặc định riêng tư:</strong> Mã chia sẻ không đính kèm họ tên, MSSV hay các khối lịch bận cá nhân. Nếu bạn chủ động bật tùy chọn kèm khối riêng tư, giao diện sẽ hiển thị cảnh báo rõ trước khi sao chép.</li>
+          <li>Dán mã của bạn bè vào mục <strong>Ghép lịch bạn bè</strong> để bộ giải tự ưu tiên các phương án có nhiều môn và nhóm lớp học chung nhất.</li>
+        </ul>
+
+        <p class="changelog-meta">
+          Ghi nhận nguồn mở: Luồng xuất lịch <code>.ics</code> &amp; lọc tuần nghỉ tham khảo từ dự án
+          <a href="https://github.com/bkalendar/bkalendar.github.io" target="_blank" rel="noopener noreferrer">bkalendar/bkalendar.github.io</a> (giấy phép MIT).
+        </p>
+      </section>
+
+      <!-- 8. Deploy Log -->
+      <section class="doc-section" id="changelog">
+        <span class="section-kicker">Mục 8</span>
+        <div class="changelog-head-row">
+          <h2 style="margin: 0;">8. Nhật ký cập nhật (Deploy Log)</h2>
+          <span class="changelog-meta" id="changelogSummary">Đang tải danh sách cập nhật...</span>
+        </div>
+        <p>
+          Các bản cập nhật trong vòng <strong>24 giờ qua</strong> sẽ hiển thị ngắn gọn trên thanh thông báo ngoài ứng dụng rồi tự động rút gọn vào nhật ký này để giữ giao diện luôn thoáng mắt.
+        </p>
+        <div class="changelog-list" id="changelogList" aria-live="polite">
+          <div class="changelog-state">Đang tải dữ liệu từ <code>/api/updates</code>...</div>
+        </div>
+      </section>
+
+      <footer class="docs-footer">
+        <span>BK Plan — Công cụ lập kế hoạch học tập chỉ đọc cho sinh viên HCMUT</span>
+        <div class="docs-footer-links">
+          <a href="/">← Quay lại BK Plan</a>
+          <a href="#top">Lên đầu trang ↑</a>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const THEME_STORAGE_KEY = "bkplan_theme";
+      const btnTheme = document.getElementById("btnThemeToggle");
+      const themeIcon = document.getElementById("themeIcon");
+      const themeLabel = document.getElementById("themeLabel");
+      const mobileToc = document.getElementById("mobileToc");
+
+      function readStoredTheme() {
+        try {
+          return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+        } catch {
+          return "light";
+        }
+      }
+
+      function applyTheme(theme, persist) {
+        const next = theme === "dark" ? "dark" : "light";
+        document.documentElement.dataset.theme = next;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", next === "dark" ? "#0b111e" : "#dce4f0");
+        if (btnTheme) btnTheme.setAttribute("aria-pressed", String(next === "dark"));
+        if (themeIcon) themeIcon.textContent = next === "dark" ? "☀" : "☾";
+        if (themeLabel) themeLabel.textContent = next === "dark" ? "Chế độ sáng" : "Chế độ tối";
+        if (persist) {
+          try {
+            localStorage.setItem(THEME_STORAGE_KEY, next);
+          } catch {
+            // Ignore storage errors.
+          }
+        }
+      }
+
+      applyTheme(readStoredTheme(), false);
+
+      if (btnTheme) {
+        btnTheme.addEventListener("click", () => {
+          const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+          applyTheme(cur === "dark" ? "light" : "dark", true);
+        });
+      }
+
+      window.addEventListener("storage", (ev) => {
+        if (ev.key === THEME_STORAGE_KEY) {
+          applyTheme(ev.newValue === "dark" ? "dark" : "light", false);
+        }
+      });
+
+      if (mobileToc) {
+        mobileToc.querySelectorAll("a.toc-link").forEach((link) => {
+          link.addEventListener("click", () => {
+            mobileToc.open = false;
+          });
+        });
+      }
+
+      // Highlight active TOC item while scrolling
+      const desktopLinks = Array.from(document.querySelectorAll(".docs-toc .toc-link"));
+      const sections = Array.from(document.querySelectorAll("section.doc-section[id]"));
+      const linkById = new Map();
+      desktopLinks.forEach((a) => {
+        const href = a.getAttribute("href") || "";
+        if (href.startsWith("#")) linkById.set(href.slice(1), a);
+      });
+
+      function setActiveToc(id) {
+        desktopLinks.forEach((a) => a.classList.remove("is-active"));
+        const target = linkById.get(id);
+        if (target) target.classList.add("is-active");
+      }
+
+      if (sections.length > 0) {
+        const initialHash = (window.location.hash || "").replace(/^#/, "");
+        setActiveToc(linkById.has(initialHash) ? initialHash : sections[0].id);
+      }
+
+      if ("IntersectionObserver" in window && sections.length > 0) {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const visible = entries
+              .filter((e) => e.isIntersecting)
+              .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+            if (visible.length > 0) {
+              setActiveToc(visible[0].target.id);
+            }
+          },
+          { rootMargin: "-76px 0px -65% 0px", threshold: 0.01 }
+        );
+        sections.forEach((sec) => observer.observe(sec));
+      }
+
+      window.addEventListener("hashchange", () => {
+        const id = (window.location.hash || "").replace(/^#/, "");
+        if (linkById.has(id)) setActiveToc(id);
+      });
+
+      // Dynamic Deploy Log from /api/updates
+      const listEl = document.getElementById("changelogList");
+      const summaryEl = document.getElementById("changelogSummary");
+
+      function formatRelativeVi(isoStr, nowMs) {
+        const ts = Date.parse(isoStr || "");
+        if (!Number.isFinite(ts)) return "";
+        const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+        if (diffSec < 60) return "Vừa xong";
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `${diffMin} phút trước`;
+        const diffHr = Math.floor(diffMin / 60);
+        if (diffHr < 24) return `${diffHr} giờ trước`;
+        const diffDay = Math.floor(diffHr / 24);
+        return `${diffDay} ngày trước`;
+      }
+
+      function formatDateTimeVi(isoStr) {
+        const ts = Date.parse(isoStr || "");
+        if (!Number.isFinite(ts)) return isoStr || "";
+        const d = new Date(ts);
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function clearEl(el) {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      }
+
+      function renderFallback(message) {
+        if (!listEl) return;
+        clearEl(listEl);
+        const box = document.createElement("div");
+        box.className = "changelog-state";
+        const span = document.createElement("span");
+        span.textContent = message;
+        box.appendChild(span);
+
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn-secondary";
+        retryBtn.textContent = "Thử tải lại";
+        retryBtn.addEventListener("click", loadUpdates);
+        box.appendChild(retryBtn);
+
+        listEl.appendChild(box);
+        if (summaryEl) summaryEl.textContent = "Chưa tải được nhật ký";
+      }
+
+      function renderUpdates(payload) {
+        if (!listEl) return;
+        const allItems = Array.isArray(payload?.all) ? payload.all : [];
+        const recentItems = Array.isArray(payload?.recent) ? payload.recent : [];
+        const recentIds = new Set(recentItems.map((it) => it && it.id).filter(Boolean));
+        const serverNowMs = Date.parse(payload?.server_time || "") || Date.now();
+        const windowHours = Number(payload?.window_hours) || 24;
+
+        clearEl(listEl);
+
+        if (allItems.length === 0) {
+          if (summaryEl) summaryEl.textContent = "Chưa có bản cập nhật nào";
+          const empty = document.createElement("div");
+          empty.className = "changelog-state";
+          empty.textContent = "Chưa có mục nào trong nhật ký cập nhật.";
+          listEl.appendChild(empty);
+          return;
+        }
+
+        if (summaryEl) {
+          summaryEl.textContent =
+            recentItems.length > 0
+              ? `${allItems.length} đợt cập nhật · ${recentItems.length} mới trong ${windowHours}h qua`
+              : `${allItems.length} đợt cập nhật`;
+        }
+
+        allItems.forEach((item) => {
+          if (!item || typeof item !== "object") return;
+          const deployedAt = String(item.deployed_at || "");
+          const ts = Date.parse(deployedAt);
+          const ageMs = Number.isFinite(ts) ? serverNowMs - ts : Infinity;
+          const isRecent =
+            (item.id && recentIds.has(item.id)) ||
+            (ageMs >= 0 && ageMs <= windowHours * 3600 * 1000);
+
+          const article = document.createElement("article");
+          article.className = "changelog-entry" + (isRecent ? " is-recent" : "");
+          if (item.id) article.dataset.updateId = String(item.id);
+
+          const top = document.createElement("div");
+          top.className = "changelog-entry-top";
+
+          if (isRecent) {
+            const badge = document.createElement("span");
+            badge.className = "pill pill-accent";
+            badge.textContent = "Mới";
+            top.appendChild(badge);
+          }
+
+          const rel = formatRelativeVi(deployedAt, serverNowMs);
+          const abs = formatDateTimeVi(deployedAt);
+          const timeEl = document.createElement("time");
+          timeEl.className = "changelog-time";
+          if (deployedAt) timeEl.setAttribute("datetime", deployedAt);
+          timeEl.textContent = rel && abs ? `${rel} · ${abs}` : abs || rel;
+          top.appendChild(timeEl);
+
+          article.appendChild(top);
+
+          const titleEl = document.createElement("h3");
+          titleEl.className = "changelog-title";
+          titleEl.textContent = String(item.title || "Cập nhật hệ thống");
+          article.appendChild(titleEl);
+
+          const bullets = Array.isArray(item.bullets) ? item.bullets : [];
+          if (bullets.length > 0) {
+            const ul = document.createElement("ul");
+            ul.className = "changelog-bullets";
+            bullets.forEach((b) => {
+              const text = String(b || "").trim();
+              if (!text) return;
+              const li = document.createElement("li");
+              li.textContent = text;
+              ul.appendChild(li);
+            });
+            if (ul.childElementCount > 0) article.appendChild(ul);
+          }
+
+          if (item.updates_tm_script) {
+            const actions = document.createElement("div");
+            actions.className = "changelog-actions";
+            const link = document.createElement("a");
+            link.className = "btn-action";
+            link.href = "/static/bkplan-dkmh-highlighter.user.js";
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "Cập nhật trợ lý Tampermonkey ↗";
+            actions.appendChild(link);
+            article.appendChild(actions);
+          }
+
+          listEl.appendChild(article);
+        });
+      }
+
+      async function loadUpdates() {
+        if (summaryEl) summaryEl.textContent = "Đang tải nhật ký cập nhật...";
+        try {
+          const resp = await fetch("/api/updates", {
+            method: "GET",
+            headers: { Accept: "application/json" },
+            cache: "no-cache",
+          });
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const data = await resp.json();
+          renderUpdates(data);
+        } catch {
+          renderFallback("Chưa tải được nhật ký cập nhật từ máy chủ. Hãy tải lại khi ứng dụng đang chạy.");
+        }
+      }
+
+      loadUpdates();
+    })();
+  </script>
+</body>
+</html>
