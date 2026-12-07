@@ -1547,7 +1547,7 @@ body:not(.is-landing) #roBadge {
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
   box-shadow: inset 0 1px 0 var(--specular-rim-soft);
@@ -1599,7 +1599,8 @@ body:not(.is-landing) #roBadge {
 }
 
 .theme-trigger-label {
-  max-width: 112px;
+  max-width: 124px;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1616,19 +1617,19 @@ body:not(.is-landing) #roBadge {
   color: var(--ink);
 }
 
-.theme-popover {
-  width: 292px;
+.popover-card.theme-popover {
+  width: 312px;
   padding: 12px;
   transform-origin: top right;
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
 }
 
-.theme-popover[hidden] {
+.popover-card.theme-popover[hidden] {
   display: none;
 }
 
 @starting-style {
-  .theme-popover {
+  .popover-card.theme-popover {
     opacity: 0;
     transform: scale(0.96) translateY(-4px);
   }
@@ -1788,7 +1789,7 @@ body:not(.is-landing) #roBadge {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
-  line-height: 1.25;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1797,7 +1798,7 @@ body:not(.is-landing) #roBadge {
 .theme-option-desc {
   font-size: 11px;
   color: var(--ink-muted);
-  line-height: 1.3;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -11561,7 +11562,7 @@ html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 
     justify-content: center;
   }
 
-  .theme-popover {
+  .popover-card.theme-popover {
     position: fixed;
     top: 56px;
     right: 10px;
