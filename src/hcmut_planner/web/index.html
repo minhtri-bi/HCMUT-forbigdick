@@ -32,7 +32,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207r">
+  <link rel="stylesheet" href="/static/styles.css?v=20261207u">
 </head>
 <body>
   <div class="app-shell">
@@ -56,6 +56,82 @@
         </span>
         <span class="term-pill num" id="headerTermPill" hidden>HK262</span>
         <button type="button" class="dot-window-pill num" id="headerDotWindow" hidden title="Xem lịch mở đăng ký &amp; Trợ lý ĐKMH"></button>
+        <div class="popover-anchor mybk-monitor-anchor" id="mybkMonitorAnchor">
+          <button type="button" class="mybk-health-pill is-pending num" id="btnMybkHealthPill" aria-expanded="false" aria-haspopup="dialog" aria-controls="mybkMonitorPopover" title="Trạng thái trực tiếp cổng MyBK ĐKMH &amp; SSO">
+            <span class="mhp-dot" aria-hidden="true"></span>
+            <span class="mhp-label-full" id="mybkHealthText">MyBK · Đang đo...</span>
+            <span class="mhp-label-short" id="mybkHealthShort">...</span>
+          </button>
+
+          <div class="popover-card monitor-popover" id="mybkMonitorPopover" hidden role="dialog" aria-labelledby="monitorPopTitle">
+            <div class="pop-head monitor-pop-head">
+              <div class="monitor-head-left">
+                <span class="monitor-status-pill is-pending" id="monitorStatusPill">Đang đo...</span>
+                <span class="monitor-cadence-pill num" id="monitorCadencePill">Chu kỳ tự động</span>
+              </div>
+              <button type="button" class="icon-btn" id="btnCloseMonitorPop" aria-label="Đóng bảng theo dõi MyBK">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <h3 id="monitorPopTitle" class="sr-only">Trạng thái trực tiếp cổng MyBK ĐKMH và SSO</h3>
+
+            <div class="monitor-portals-grid">
+              <div class="monitor-portal-card" id="monitorDkmhCard">
+                <div class="mp-head">
+                  <span class="mp-name">Cổng ĐKMH</span>
+                  <span class="mp-badge is-pending" id="monitorDkmhStatus">--</span>
+                </div>
+                <div class="mp-metrics num">
+                  <strong class="mp-latency" id="monitorDkmhMs">--</strong>
+                  <span class="mp-code mono" id="monitorDkmhCode">HTTP --</span>
+                </div>
+              </div>
+              <div class="monitor-portal-card" id="monitorSsoCard">
+                <div class="mp-head">
+                  <span class="mp-name">Cổng SSO CAS</span>
+                  <span class="mp-badge is-pending" id="monitorSsoStatus">--</span>
+                </div>
+                <div class="mp-metrics num">
+                  <strong class="mp-latency" id="monitorSsoMs">--</strong>
+                  <span class="mp-code mono" id="monitorSsoCode">HTTP --</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="monitor-advice-box is-info" id="monitorAdviceBox">
+              Đang kiểm tra kết nối tới cổng MyBK ĐKMH và SSO...
+            </div>
+
+            <div class="monitor-spark-section">
+              <div class="monitor-section-head">
+                <span>Độ trễ gần đây (20 mẫu)</span>
+                <span class="muted num" id="monitorCheckedMeta">Chưa có mẫu</span>
+              </div>
+              <div class="monitor-sparkline-wrap" id="monitorSparkline" aria-label="Biểu đồ độ trễ MyBK"></div>
+            </div>
+
+            <div class="monitor-transitions-section">
+              <div class="monitor-section-head">
+                <span>Chuyển trạng thái gần nhất</span>
+                <span class="muted num" id="monitorNextMeta"></span>
+              </div>
+              <ul class="monitor-transitions-list" id="monitorTransitions">
+                <li class="muted">Chưa ghi nhận chuyển trạng thái.</li>
+              </ul>
+            </div>
+
+            <label class="ui-switch-inline toggle-item monitor-alert-toggle">
+              <input type="checkbox" class="ui-switch-input" id="monitorAlertToggle">
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Báo chuông khi web hồi phục</span>
+            </label>
+
+            <div class="monitor-pop-foot">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnMonitorCheckNow">Kiểm tra ngay</button>
+              <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="btnMonitorOpenDkmh">Mở ĐKMH ↗</a>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Centered Primary Workspace Mode Switcher (Hidden on Landing & Mobile <= 768px) -->
@@ -955,6 +1031,22 @@
                     <button type="button" class="btn btn-secondary btn-xs" id="btnClearBackupMode">Khôi phục</button>
                   </div>
                 </div>
+                <div class="edit-stability-bar" id="editStabilityBar" hidden aria-label="Chế độ giữ ổn định lịch khi chỉnh môn">
+                  <div class="esb-left">
+                    <span class="esb-title">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                        <path d="M9 12l2 2 4-4"></path>
+                      </svg>
+                      <span>Giữ ổn định lịch</span>
+                    </span>
+                    <span class="pill pill-emerald num esb-diff-pill" id="editStabilityPill">Giữ nguyên 0/0 môn</span>
+                    <span class="esb-detail mono muted" id="editStabilityDetail" hidden></span>
+                  </div>
+                  <div class="esb-right">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnFreeReoptimize" title="Bỏ giữ lịch cũ và chạy tối ưu tự do toàn bộ phương án">Tối ưu lại tự do</button>
+                  </div>
+                </div>
                 <div class="friend-match-bar" id="friendMatchBar" hidden aria-label="Chế độ ghép lịch bạn bè">
                   <div class="fm-left">
                     <span class="fm-title">👥 Ghép lịch bạn bè</span>
@@ -1041,7 +1133,7 @@
                   <div class="tm-helper-guide" id="tmHelperGuide" hidden>
                     <ol class="tm-helper-steps">
                       <li><strong>Cài đặt 1 chạm:</strong> Bấm <strong>Cài Tampermonkey ↗</strong> để thêm tiện ích mở rộng cho trình duyệt (bật <strong>Developer Mode / Allow User Scripts</strong> trong mục Tiện ích mở rộng của Chrome/Edge nếu được yêu cầu), sau đó bấm <strong>Cài script 1 chạm</strong> — trạng thái phía trên sẽ tự báo <strong>Đã sẵn sàng</strong> và nút cài tiện ích sẽ tự ẩn.</li>
-                      <li><strong>Mở MyBK &amp; Tự tô sáng ↗:</strong> Tự đẩy phương án hiện tại (giữ nguyên qua cổng SSO CAS), <strong>tự tô sáng đúng Đợt ĐKMH</strong>, <strong>tự kéo xuống nút ĐĂNG KÝ/ HIỆU CHỈNH</strong>, rồi <strong>tự điền &amp; tìm từng môn theo thứ tự</strong> và dừng chờ bạn tự bấm nút <strong>Chọn</strong> — tuyệt đối không tự đăng ký/hủy.</li>
+                      <li><strong>Mở MyBK &amp; Tự tô sáng ↗:</strong> Tự đẩy phương án hiện tại (giữ nguyên qua cổng SSO CAS), <strong>tự mở đúng Đợt ĐKMH</strong> (chỉ đọc), <strong>tự vào nút ĐĂNG KÝ/ HIỆU CHỈNH</strong>, kéo xuống môn Đ1 cần hủy rồi <strong>tự cuộn lên ô tìm kiếm &amp; điền từng môn mới</strong> — luôn dừng chờ bạn tự bấm nút <strong>Chọn / Hủy</strong>.</li>
                       <li><strong>Máy cá nhân (Local):</strong> Nếu chạy BK Plan trên máy tính, bấm <strong>Mở Edge đã đăng nhập + Tô sáng</strong> để mở ngay cửa sổ Edge mang sẵn phiên MyBK đã đăng nhập + trợ lý tô sáng theo từng bước mà không cần cài Tampermonkey.</li>
                     </ol>
                   </div>
@@ -2451,7 +2543,7 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207r"></script>
-  <script src="/static/app.js?v=20261207r"></script>
+  <script src="/static/sfx.js?v=20261207u"></script>
+  <script src="/static/app.js?v=20261207u"></script>
 </body>
 </html>
