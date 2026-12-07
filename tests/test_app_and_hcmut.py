@@ -9852,9 +9852,20 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert "@match" in body
-        assert "https://mybk.hcmut.edu.vn/dkmh/*" in body
-        assert re.search(r"@grant\s+none", body) is not None
+        assert re.search(r"@version\s+1\.1\.0\b", body) is not None
+        for match_pat in (
+            "https://mybk.hcmut.edu.vn/dkmh/*",
+            "https://hcmut-forbigdick.onrender.com/*",
+            "http://127.0.0.1:*/*",
+            "http://localhost:*/*",
+        ):
+            assert re.search(rf"@match\s+{re.escape(match_pat)}", body) is not None, (
+                f"Missing @match {match_pat!r}"
+            )
+        for grant_name in ("GM_setValue", "GM_getValue", "GM_addValueChangeListener"):
+            assert re.search(rf"@grant\s+{re.escape(grant_name)}\b", body) is not None, (
+                f"Missing @grant {grant_name!r}"
+            )
         assert "bk-plan-dkmh-highlighter" in body
 
         forbidden_tokens = (
@@ -9864,6 +9875,10 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "fetch(",
             "XMLHttpRequest",
             "GM_xmlhttpRequest",
+            "GM.xmlHttpRequest",
+            "GM_openInTab",
+            "GM_download",
+            "unsafeWindow",
             "sendBeacon",
             "eval(",
             "new Function",
@@ -9880,12 +9895,261 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
 
         for marker in (
             "tmHelperBar",
+            "tmInstallState",
+            "btnLaunchMybkHighlight",
+            "btnOpenLocalCachedDkmh",
+            "btnInstallTampermonkey",
             "btnCopyTampermonkey",
             "btnDownloadTampermonkey",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207d",
+            "?v=20261207e",
         ):
             assert marker in html
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 1. sanitize_playwright_storage_state normalizes cookies & filters unsafe/expired entries
+    future_exp = time.time() + 3600
+    sanitized = mybk_scanner.sanitize_playwright_storage_state(
+        {
+            "cookies": [
+                {
+                    "name": "JSESSIONID",
+                    "value": "sess-abc",
+                    "expires": None,
+                    "sameSite": "Bogus",
+                },
+                {
+                    "name": "TGC",
+                    "value": "tgt-xyz",
+                    "domain": "sso.hcmut.edu.vn",
+                    "path": "/cas",
+                    "expires": future_exp,
+                    "httpOnly": True,
+                    "secure": True,
+                    "sameSite": "Strict",
+                },
+                {
+                    "name": "EVIL",
+                    "value": "bad",
+                    "domain": "evil.example.com",
+                },
+                {
+                    "name": "EXPIRED",
+                    "value": "old",
+                    "domain": "mybk.hcmut.edu.vn",
+                    "expires": 100.0,
+                },
+                {"name": "", "value": "no-name"},
+            ],
+            "origins": [{"origin": "https://mybk.hcmut.edu.vn", "localStorage": []}],
+        }
+    )
+    assert len(sanitized["cookies"]) == 2
+    ck0, ck1 = sanitized["cookies"]
+    assert ck0["name"] == "JSESSIONID"
+    assert ck0["domain"] == "mybk.hcmut.edu.vn"
+    assert ck0["path"] == "/"
+    assert ck0["expires"] == -1
+    assert ck0["sameSite"] == "Lax"
+    assert ck0["httpOnly"] is False
+    assert ck0["secure"] is False
+    assert ck1["name"] == "TGC"
+    assert ck1["domain"] == "sso.hcmut.edu.vn"
+    assert ck1["path"] == "/cas"
+    assert ck1["expires"] == pytest.approx(future_exp)
+    assert ck1["sameSite"] == "Strict"
+    assert ck1["httpOnly"] is True
+    assert ck1["secure"] is True
+    assert len(sanitized["origins"]) == 1
+
+    sample_payload = {
+        "app": "bk-plan-dkmh-highlighter",
+        "version": 1,
+        "plan_label": "P" * 240,
+        "updated_at": 1733550000123,
+        "targets": [
+            {
+                "step": i + 1,
+                "action": "swap_d1" if i == 0 else "unknown_action",
+                "code": f"co{1000 + i}",
+                "name": "Mon hoc " * 30,
+                "from_group": "L01",
+                "to_group": "L02",
+                "tight": i == 0,
+                "schedule": "T2 (2-4)",
+            }
+            for i in range(65)
+        ],
+    }
+
+    def _open_with_csrf(base: str):
+        jar = CookieJar()
+        opener = build_opener(HTTPCookieProcessor(jar))
+        with opener.open(f"{base}/") as resp:
+            html = resp.read().decode("utf-8")
+        m_csrf = re.search(r'name="csrf-token" content="([^"]+)"', html)
+        assert m_csrf is not None
+        return opener, m_csrf.group(1)
+
+    # 2. PUBLIC_DEMO mode -> allow_local_dkmh_browser is False and POST returns 403 PUBLIC_DEMO
+    demo_srv, _ = create_server(
+        host="0.0.0.0", port=0, root_dir=tmp_path / "demo", public_demo=True
+    )
+    demo_base = f"http://127.0.0.1:{demo_srv.server_address[1]}"
+    demo_th = threading.Thread(target=demo_srv.serve_forever, daemon=True)
+    demo_th.start()
+    try:
+        opener, csrf = _open_with_csrf(demo_base)
+        with opener.open(f"{demo_base}/api/state") as resp:
+            demo_state = json.loads(resp.read().decode("utf-8"))
+        assert demo_state["allow_local_dkmh_browser"] is False
+
+        req_demo = Request(
+            f"{demo_base}/api/local/open-dkmh-highlighter",
+            data=json.dumps({"payload": sample_payload}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_demo:
+            opener.open(req_demo)
+        assert exc_demo.value.code == 403
+        err_demo = json.loads(exc_demo.value.read().decode("utf-8"))
+        assert err_demo["code"] == "PUBLIC_DEMO"
+    finally:
+        demo_srv.shutdown()
+        demo_th.join()
+        demo_srv.server_close()
+
+    # 3. CLOUD_MODE -> allow_local_dkmh_browser is False and POST returns 400 LOCAL_ONLY
+    cloud_srv, _ = create_server(
+        host="0.0.0.0", port=0, root_dir=tmp_path / "cloud", cloud_mode=True
+    )
+    cloud_base = f"http://127.0.0.1:{cloud_srv.server_address[1]}"
+    cloud_th = threading.Thread(target=cloud_srv.serve_forever, daemon=True)
+    cloud_th.start()
+    try:
+        opener, csrf = _open_with_csrf(cloud_base)
+        with opener.open(f"{cloud_base}/api/state") as resp:
+            cloud_state = json.loads(resp.read().decode("utf-8"))
+        assert cloud_state["allow_local_dkmh_browser"] is False
+
+        req_cloud = Request(
+            f"{cloud_base}/api/local/open-dkmh-highlighter",
+            data=json.dumps({"payload": sample_payload}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_cloud:
+            opener.open(req_cloud)
+        assert exc_cloud.value.code == 400
+        err_cloud = json.loads(exc_cloud.value.read().decode("utf-8"))
+        assert err_cloud["code"] == "LOCAL_ONLY"
+    finally:
+        cloud_srv.shutdown()
+        cloud_th.join()
+        cloud_srv.server_close()
+
+    # 4. Local server: missing session -> 400 NO_MYBK_SESSION; with session -> 200 sanitized
+    local_srv, local_st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path / "local")
+    local_base = f"http://127.0.0.1:{local_srv.server_address[1]}"
+    local_th = threading.Thread(target=local_srv.serve_forever, daemon=True)
+    local_th.start()
+    try:
+        with urlopen(f"{local_base}/api/state") as resp:
+            local_state = json.loads(resp.read().decode("utf-8"))
+        assert local_state["allow_local_dkmh_browser"] is True
+
+        req_no_sess = Request(
+            f"{local_base}/api/local/open-dkmh-highlighter",
+            data=json.dumps({"payload": sample_payload}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": local_st.csrf_token},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_no_sess:
+            urlopen(req_no_sess)
+        assert exc_no_sess.value.code == 400
+        err_no_sess = json.loads(exc_no_sess.value.read().decode("utf-8"))
+        assert err_no_sess["code"] == "NO_MYBK_SESSION"
+
+        # Seed valid RAM MyBK cookies & monkeypatch browser launcher
+        local_st.mybk_storage_state = {
+            "cookies": [
+                {
+                    "name": "JSESSIONID",
+                    "value": "cached-jsid-123",
+                    "domain": "mybk.hcmut.edu.vn",
+                    "path": "/dkmh",
+                }
+            ],
+            "origins": [],
+        }
+
+        # Invalid payload app -> 400
+        req_bad = Request(
+            f"{local_base}/api/local/open-dkmh-highlighter",
+            data=json.dumps({"payload": {"app": "wrong", "version": 1, "targets": []}}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": local_st.csrf_token},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_bad:
+            urlopen(req_bad)
+        assert exc_bad.value.code == 400
+
+        captured_call: dict[str, object] = {}
+
+        def _fake_open_browser(
+            storage_state, payload, userscript_source, target_url=mybk_scanner.URL_DKMH
+        ):
+            captured_call["storage_state"] = storage_state
+            captured_call["payload"] = payload
+            captured_call["userscript_source"] = userscript_source
+            captured_call["target_url"] = target_url
+            return {
+                "ok": True,
+                "reused": False,
+                "url": target_url,
+                "targets_count": len(payload["targets"]),
+            }
+
+        monkeypatch.setattr(webapp, "open_dkmh_with_cached_session_browser", _fake_open_browser)
+
+        req_ok = Request(
+            f"{local_base}/api/local/open-dkmh-highlighter",
+            data=json.dumps({"payload": sample_payload}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": local_st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req_ok) as resp:
+            assert resp.status == 200
+            ok_data = json.loads(resp.read().decode("utf-8"))
+
+        assert ok_data["ok"] is True
+        assert ok_data["reused"] is False
+        assert ok_data["url"] == mybk_scanner.URL_DKMH
+        assert ok_data["targets_count"] == 60
+
+        clean_p = captured_call["payload"]
+        assert isinstance(clean_p, dict)
+        assert clean_p["app"] == "bk-plan-dkmh-highlighter"
+        assert clean_p["version"] == 1
+        assert len(clean_p["plan_label"]) == 200
+        assert clean_p["updated_at"] == 1733550000123
+        assert len(clean_p["targets"]) == 60
+        assert clean_p["targets"][0]["code"] == "CO1000"
+        assert clean_p["targets"][0]["action"] == "swap_d1"
+        assert clean_p["targets"][0]["tight"] is True
+        assert clean_p["targets"][1]["action"] == "new"
+        assert len(clean_p["targets"][0]["name"]) <= 140
+        assert "// ==UserScript==" in str(captured_call["userscript_source"])
+    finally:
+        local_srv.shutdown()
+        local_th.join()
+        local_srv.server_close()

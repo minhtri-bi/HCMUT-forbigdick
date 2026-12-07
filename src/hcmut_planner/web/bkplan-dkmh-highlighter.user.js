@@ -1,10 +1,15 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://hcmut-forbigdick.onrender.com
-// @version      1.0.0
-// @description  Chỉ đọc 100%: tô sáng môn và đúng nhóm lớp theo phương án BK Plan trên mybk.hcmut.edu.vn/dkmh/*, làm mờ môn/nhóm khác và hiện bảng checklist copy mã môn. Không bao giờ tự bấm đăng ký/hủy hay gửi yêu cầu mạng.
+// @version      1.1.0
+// @description  Chỉ đọc 100%: tự nhận cấu hình từ BK Plan, tô sáng môn và đúng nhóm lớp theo phương án BK Plan trên mybk.hcmut.edu.vn/dkmh/*, làm mờ môn/nhóm khác và hiện bảng checklist copy mã môn. Không bao giờ tự bấm đăng ký/hủy hay gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
-// @grant        none
+// @match        https://hcmut-forbigdick.onrender.com/*
+// @match        http://127.0.0.1:*/*
+// @match        http://localhost:*/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addValueChangeListener
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -12,10 +17,13 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
+  const SCRIPT_VERSION = "1.1.0";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
   const DEBOUNCE_MS = 120;
+  const MAX_HASH_PAYLOAD_CHARS = 32768;
+  const MAX_TARGETS = 60;
 
   const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{4}$/;
   const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{4})\b/;
@@ -41,12 +49,12 @@
     collapsed: false,
   };
 
-  let state = loadState();
+  let state = createEmptyState();
   let seenCodes = new Set();
   let debounceTimer = null;
   let isApplying = false;
   let statusTimer = null;
-  const scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
 
   // HUD element refs
   let hudEl = null;
@@ -59,7 +67,55 @@
   let dimCheckboxEl = null;
   let scrollCheckboxEl = null;
 
+  /* ---- Safe GM_* Storage Wrappers (Graceful Fallback in Local Browser Contexts) ---- */
+
+  function safeGmGetValue(key, fallbackVal) {
+    try {
+      if (typeof GM_getValue === "function") {
+        return GM_getValue(key, fallbackVal);
+      }
+    } catch {
+      // Fallback cleanly when GM storage is unavailable.
+    }
+    return fallbackVal;
+  }
+
+  function safeGmSetValue(key, value) {
+    try {
+      if (typeof GM_setValue === "function") {
+        GM_setValue(key, value);
+        return true;
+      }
+    } catch {
+      // Ignore storage errors outside Tampermonkey/Violentmonkey.
+    }
+    return false;
+  }
+
+  function safeGmAddValueChangeListener(key, listener) {
+    try {
+      if (typeof GM_addValueChangeListener === "function") {
+        GM_addValueChangeListener(key, listener);
+        return true;
+      }
+    } catch {
+      // Ignore when GM change listener is unavailable.
+    }
+    return false;
+  }
+
   /* ---- Utilities ---- */
+
+  function createEmptyState() {
+    return {
+      planLabel: "",
+      rawInput: "",
+      updatedAt: 0,
+      targets: [],
+      prefs: Object.assign({}, DEFAULT_PREFS),
+      doneCodes: {},
+    };
+  }
 
   function normalizeCode(raw) {
     const clean = String(raw || "").trim().toUpperCase();
@@ -67,12 +123,11 @@
   }
 
   function normalizeGroup(raw) {
-    const clean = String(raw || "")
+    return String(raw || "")
       .trim()
       .toUpperCase()
       .replace(/[\s/_-]+/g, "_")
       .replace(/^_+|_+$/g, "");
-    return clean;
   }
 
   function normalizeAction(raw, hasFromGroup) {
@@ -164,7 +219,34 @@
     }
   }
 
-  /* ---- Persistence ---- */
+  function decodeBase64UrlToUtf8(encoded) {
+    if (!encoded || encoded.length > MAX_HASH_PAYLOAD_CHARS) return "";
+    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return "";
+    let b64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4;
+    if (pad === 2) b64 += "==";
+    else if (pad === 3) b64 += "=";
+    else if (pad === 1) return "";
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      if (typeof TextDecoder === "function") {
+        return new TextDecoder("utf-8").decode(bytes);
+      }
+      let pct = "";
+      for (let i = 0; i < bytes.length; i++) {
+        pct += "%" + ("00" + bytes[i].toString(16)).slice(-2);
+      }
+      return decodeURIComponent(pct);
+    } catch {
+      return "";
+    }
+  }
+
+  /* ---- Payload Sanitization & Persistence ---- */
 
   function sanitizeTarget(raw) {
     if (!raw || typeof raw !== "object") return null;
@@ -173,16 +255,19 @@
     const rawFrom = String(raw.from_group || raw.from || "").trim();
     const fromGroup = rawFrom && !rawFrom.startsWith("(") ? rawFrom : "";
     const toGroup = String(raw.to_group || raw.to || raw.group || "").trim();
-    const action = normalizeAction(raw.action, Boolean(fromGroup && toGroup && normalizeGroup(fromGroup) !== normalizeGroup(toGroup)));
+    const hasSwapDiff = Boolean(
+      fromGroup && toGroup && normalizeGroup(fromGroup) !== normalizeGroup(toGroup)
+    );
+    const action = normalizeAction(raw.action, hasSwapDiff);
     return {
-      step: String(raw.step || "").trim(),
+      step: String(raw.step || "").trim().slice(0, 40),
       action,
       code,
-      name: String(raw.name || "").trim(),
-      from_group: fromGroup,
-      to_group: toGroup,
+      name: String(raw.name || "").trim().slice(0, 140),
+      from_group: fromGroup.slice(0, 32),
+      to_group: toGroup.slice(0, 32),
       tight: Boolean(raw.tight),
-      schedule: String(raw.schedule || "").trim(),
+      schedule: String(raw.schedule || "").trim().slice(0, 180),
     };
   }
 
@@ -190,10 +275,12 @@
     const priority = { swap_d1: 3, new: 2, keep_d1: 1 };
     const byCode = new Map();
     const order = [];
-    for (let i = 0; i < list.length; i++) {
+    const cap = Math.min(Array.isArray(list) ? list.length : 0, MAX_TARGETS * 2);
+    for (let i = 0; i < cap; i++) {
       const item = sanitizeTarget(list[i]);
       if (!item) continue;
       if (!byCode.has(item.code)) {
+        if (order.length >= MAX_TARGETS) continue;
         byCode.set(item.code, item);
         order.push(item.code);
       } else {
@@ -206,26 +293,83 @@
     return order.map((c) => byCode.get(c));
   }
 
-  function loadState() {
-    const fallback = {
-      planLabel: "",
-      rawInput: "",
-      targets: [],
-      prefs: Object.assign({}, DEFAULT_PREFS),
-      doneCodes: {},
+  function normalizeV1Payload(raw) {
+    if (!raw) return null;
+    let obj = raw;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > MAX_HASH_PAYLOAD_CHARS * 2) return null;
+      try {
+        obj = JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    if (obj.app && obj.app !== APP_ID) return null;
+    if (!Array.isArray(obj.targets)) return null;
+    const targets = dedupeTargets(obj.targets);
+    const rawTs = Number(obj.updated_at || obj.updatedAt);
+    const updatedAt = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : Date.now();
+    const label = String(obj.plan_label || obj.planLabel || "Phương án BK Plan")
+      .trim()
+      .slice(0, 200);
+    return {
+      app: APP_ID,
+      version: 1,
+      plan_label: label,
+      updated_at: updatedAt,
+      targets,
     };
+  }
+
+  function buildCanonicalPayloadFromState() {
+    return {
+      app: APP_ID,
+      version: 1,
+      plan_label: state.planLabel || "Phương án BK Plan",
+      updated_at: state.updatedAt || Date.now(),
+      targets: state.targets,
+    };
+  }
+
+  function loadState() {
+    const fallback = createEmptyState();
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return fallback;
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return fallback;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
+      if (parsed.app && parsed.app !== APP_ID) return fallback;
+
       const prefs = parsed.prefs && typeof parsed.prefs === "object" ? parsed.prefs : {};
       const doneCodes =
         parsed.doneCodes && typeof parsed.doneCodes === "object" ? parsed.doneCodes : {};
+      const targets = Array.isArray(parsed.targets) ? dedupeTargets(parsed.targets) : [];
+      const planLabel = String(parsed.planLabel || parsed.plan_label || "").trim().slice(0, 200);
+      const rawTs = Number(parsed.updated_at || parsed.updatedAt);
+      const updatedAt = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : 0;
+
+      let rawInput = typeof parsed.rawInput === "string" ? parsed.rawInput : "";
+      if (!rawInput && targets.length > 0) {
+        rawInput = JSON.stringify(
+          {
+            app: APP_ID,
+            version: 1,
+            plan_label: planLabel || "Phương án BK Plan",
+            updated_at: updatedAt || Date.now(),
+            targets,
+          },
+          null,
+          2
+        );
+      }
+
       return {
-        planLabel: String(parsed.planLabel || "").trim(),
-        rawInput: String(parsed.rawInput || ""),
-        targets: Array.isArray(parsed.targets) ? dedupeTargets(parsed.targets) : [],
+        planLabel,
+        rawInput,
+        updatedAt,
+        targets,
         prefs: {
           dimUnrelated: prefs.dimUnrelated !== false,
           autoScroll: prefs.autoScroll !== false,
@@ -246,6 +390,8 @@
           app: APP_ID,
           version: 1,
           planLabel: state.planLabel,
+          plan_label: state.planLabel,
+          updated_at: state.updatedAt,
           rawInput: state.rawInput,
           targets: state.targets,
           prefs: state.prefs,
@@ -257,7 +403,51 @@
     }
   }
 
-  /* ---- Payload Parser (BK Plan v1 JSON + Plain Text) ---- */
+  function adoptIncomingPayload(norm, options) {
+    const opts = options || {};
+    state.planLabel = norm.plan_label;
+    state.updatedAt = norm.updated_at;
+    state.targets = norm.targets;
+    state.rawInput = JSON.stringify(norm, null, 2);
+    // Reset per-table scroll memory so newly synced plan scrolls cleanly to its target
+    scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+    if (textareaEl) {
+      textareaEl.value = state.rawInput;
+    }
+    saveState();
+    if (opts.persistGm) {
+      safeGmSetValue(STORAGE_KEY, JSON.stringify(norm));
+    }
+    if (hudEl) {
+      applyHighlights();
+    }
+  }
+
+  function readHashPayload() {
+    const hash = String(window.location.hash || "");
+    if (!hash || hash.indexOf("bkplan=") === -1) return null;
+    const m = /(?:^#|&)bkplan=([A-Za-z0-9_-]+)/.exec(hash);
+    if (!m || !m[1] || m[1].length > MAX_HASH_PAYLOAD_CHARS) return null;
+    const decoded = decodeBase64UrlToUtf8(m[1]);
+    if (!decoded) return null;
+    return normalizeV1Payload(decoded);
+  }
+
+  function stripBkplanHash() {
+    try {
+      if (window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState(
+          null,
+          "",
+          window.location.pathname + window.location.search
+        );
+      }
+    } catch {
+      // Ignore history API restrictions.
+    }
+  }
+
+  /* ---- Manual Input Parser (BK Plan v1 JSON + Plain Text) ---- */
 
   function parseUserInput(rawText) {
     const text = String(rawText || "").trim();
@@ -298,7 +488,7 @@
       } catch {
         return {
           ok: false,
-          error: "JSON chưa hợp lệ — hãy bấm 'Copy cấu hình tô sáng' lại từ BK Plan.",
+          error: "JSON chưa hợp lệ — hãy bấm 'Copy cấu hình' lại từ BK Plan.",
         };
       }
     }
@@ -310,9 +500,8 @@
       const line = lines[i].trim();
       if (!line || line.startsWith("#") || line.startsWith("//")) continue;
 
-      const swapMatch = /^([A-Za-z]{2}\d{4})\s*[:\s]\s*([A-Za-z0-9_/-]+)\s*(?:->|→)\s*([A-Za-z0-9_/-]+)/.exec(
-        line
-      );
+      const swapMatch =
+        /^([A-Za-z]{2}\d{4})\s*[:\s]\s*([A-Za-z0-9_/-]+)\s*(?:->|→)\s*([A-Za-z0-9_/-]+)/.exec(line);
       if (swapMatch) {
         parsedTargets.push({
           step: "",
@@ -367,7 +556,58 @@
     return { ok: true, planLabel: "Danh sách thủ công", targets, format: "text" };
   }
 
-  /* ---- DOM Highlighting (100% Read-Only Visual Layer) ---- */
+  /* ---- BK Plan Origin Bridge (Never Mounts HUD on BK Plan) ---- */
+
+  function isBkPlanOrigin() {
+    if (window.location.hostname === "mybk.hcmut.edu.vn") return false;
+    return Boolean(document.getElementById("tmHelperBar") || document.getElementById("viewSteps"));
+  }
+
+  function bootBkPlanBridge() {
+    try {
+      document.documentElement.dataset.bkplanTmVersion = SCRIPT_VERSION;
+    } catch {
+      // Ignore dataset write errors.
+    }
+
+    window.addEventListener("message", (ev) => {
+      if (!ev || ev.source !== window || ev.origin !== window.location.origin) return;
+      if (!ev.data || typeof ev.data !== "object" || ev.data.type !== "bkplan-tm-push") return;
+      const normalized = normalizeV1Payload(ev.data.payload);
+      if (!normalized) return;
+      safeGmSetValue(STORAGE_KEY, JSON.stringify(normalized));
+      try {
+        window.postMessage(
+          {
+            type: "bkplan-tm-ack",
+            version: SCRIPT_VERSION,
+            count: normalized.targets.length,
+            updated_at: normalized.updated_at,
+          },
+          window.location.origin
+        );
+      } catch {
+        // Ignore postMessage errors.
+      }
+    });
+  }
+
+  /* ---- MyBK DOM Highlighting (100% Read-Only Visual Layer) ---- */
+
+  function isMybkDkmhSurface() {
+    if (
+      window.location.hostname === "mybk.hcmut.edu.vn" &&
+      window.location.pathname.startsWith("/dkmh/")
+    ) {
+      return true;
+    }
+    if (isBkPlanOrigin()) return false;
+    return Boolean(
+      document.querySelector(
+        'table.gridTable, tr[onclick*="getThongTinNhomLopMonHoc"], .panel .panel-title'
+      )
+    );
+  }
 
   function clearRowHighlight(tr) {
     if (!tr || !tr.classList) return;
@@ -376,7 +616,6 @@
     }
     const badges = tr.querySelectorAll(".bkplan-tm-badge");
     for (let i = 0; i < badges.length; i++) {
-      // Only remove badges owned directly by this row (not nested tables handled separately)
       if (badges[i].closest("tr") === tr) {
         badges[i].remove();
       }
@@ -403,7 +642,6 @@
   function resolveGridTableCourseCode(table) {
     if (!table) return "";
 
-    // 1. Preceding sibling tr[onclick*="getThongTinNhomLopMonHoc"] of enclosing detail row/container
     const hostTr = table.parentElement ? table.parentElement.closest("tr") : null;
     if (hostTr) {
       let sib = hostTr.previousElementSibling;
@@ -421,7 +659,6 @@
       }
     }
 
-    // 1b. Preceding sibling of table's wrapper div/element
     let wrapper = table.parentElement;
     let climb = 0;
     while (wrapper && climb < 3) {
@@ -437,7 +674,6 @@
       climb += 1;
     }
 
-    // 2. Nearest ancestor .panel -> .panel-title / .panel-heading
     const panel = table.closest(".panel");
     if (panel) {
       const titleEl = panel.querySelector(".panel-title, .panel-heading, h1, h2, h3, h4");
@@ -447,7 +683,6 @@
       }
     }
 
-    // 3. Fallback: id or data attributes on table/ancestors
     let cur = table;
     for (let d = 0; cur && d < 4; d++, cur = cur.parentElement) {
       const idTxt = String(cur.id || "").toUpperCase();
@@ -607,7 +842,6 @@
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
 
-      // Remove prior panel-title badges
       const oldTitleBadges = titleEl.querySelectorAll(".bkplan-tm-badge");
       for (let b = 0; b < oldTitleBadges.length; b++) oldTitleBadges[b].remove();
 
@@ -692,7 +926,7 @@
     }, DEBOUNCE_MS);
   }
 
-  /* ---- Floating Liquid-Glass HUD (Zero innerHTML) ---- */
+  /* ---- Floating Liquid-Glass HUD (Strictly createElement + textContent) ---- */
 
   function setStatus(message, tone) {
     if (!statusEl) return;
@@ -710,7 +944,7 @@
           statusEl.textContent = "";
           statusEl.hidden = true;
         }
-      }, 3200);
+      }, 3600);
     }
   }
 
@@ -751,7 +985,7 @@
       const empty = el(
         "div",
         "bkplan-tm-empty",
-        "Dán JSON từ nút 'Copy cấu hình tô sáng' trong BK Plan (Trợ lý ĐKMH) để tô sáng tự động."
+        "Bấm 'Mở MyBK & Tự tô sáng' từ BK Plan (Trợ lý ĐKMH) hoặc dán JSON vào ô trên để tô sáng."
       );
       listEl.appendChild(empty);
       return;
@@ -764,7 +998,6 @@
 
       const row = el("div", "bkplan-tm-item" + (isDone ? " is-done" : ""));
 
-      // Done checkbox
       const chk = el("input", "bkplan-tm-done-chk");
       chk.setAttribute("type", "checkbox");
       chk.checked = isDone;
@@ -777,7 +1010,6 @@
       });
       row.appendChild(chk);
 
-      // Code copy button chip
       const codeBtn = el("button", "bkplan-tm-code-btn", item.code);
       codeBtn.setAttribute("type", "button");
       codeBtn.setAttribute("title", `Bấm để copy mã ${item.code} vào clipboard`);
@@ -791,7 +1023,6 @@
       });
       row.appendChild(codeBtn);
 
-      // Middle info block
       const info = el("div", "bkplan-tm-item-info");
       const topLine = el("div", "bkplan-tm-item-top");
 
@@ -836,7 +1067,7 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      /* BK Plan Read-Only MyBK DKMH Highlighter */
+      /* BK Plan Read-Only MyBK DKMH Highlighter v${SCRIPT_VERSION} */
       tr.bkplan-tm-row-new > td {
         background-color: rgba(16, 185, 129, 0.14) !important;
         transition: background-color 150ms ease-out, opacity 150ms ease-out;
@@ -1276,7 +1507,6 @@
     hudEl.id = HUD_ID;
     hudEl.setAttribute("aria-label", "BK Plan Trợ lý tô sáng MyBK DKMH");
 
-    // Header
     const head = el("div", "bkplan-tm-head");
     const headInfo = el("div", "bkplan-tm-head-info");
     const titleRow = el("div", "bkplan-tm-title-row");
@@ -1297,7 +1527,6 @@
     head.appendChild(hudCollapseBtn);
     hudEl.appendChild(head);
 
-    // Body
     hudBodyEl = el("div", "bkplan-tm-body");
 
     textareaEl = el("textarea", "bkplan-tm-textarea");
@@ -1322,7 +1551,14 @@
       state.rawInput = textareaEl.value;
       state.planLabel = res.planLabel;
       state.targets = res.targets;
+      state.updatedAt = Date.now();
+      scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       saveState();
+      if (res.targets.length > 0) {
+        safeGmSetValue(STORAGE_KEY, JSON.stringify(buildCanonicalPayloadFromState()));
+      } else {
+        safeGmSetValue(STORAGE_KEY, "");
+      }
       applyHighlights();
       if (res.targets.length > 0) {
         setStatus(`Đã áp dụng tô sáng ${res.targets.length} môn (${res.planLabel}).`, "ok");
@@ -1340,7 +1576,9 @@
       state.planLabel = "";
       state.targets = [];
       state.doneCodes = {};
+      state.updatedAt = Date.now();
       saveState();
+      safeGmSetValue(STORAGE_KEY, "");
       applyHighlights();
       setStatus("Đã xóa danh sách tô sáng.", "info");
     });
@@ -1356,7 +1594,6 @@
     listEl = el("div", "bkplan-tm-list");
     hudBodyEl.appendChild(listEl);
 
-    // Toggles
     const toggles = el("div", "bkplan-tm-toggles");
 
     const dimLabel = el("label", "bkplan-tm-toggle");
@@ -1392,7 +1629,7 @@
     renderChecklist();
   }
 
-  /* ---- MutationObserver (Self-Mutation Guarded) ---- */
+  /* ---- MutationObserver & Live Sync Listeners ---- */
 
   function isOwnMutationNode(node) {
     if (!node || node.nodeType !== 1) return false;
@@ -1433,14 +1670,76 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  /* ---- Boot ---- */
+  function startMybkLiveSyncListeners() {
+    // 1. Cross-tab Tampermonkey live sync (BK Plan -> open MyBK tab without reload)
+    safeGmAddValueChangeListener(STORAGE_KEY, (_key, _oldVal, newVal) => {
+      if (!newVal) return;
+      const norm = normalizeV1Payload(newVal);
+      if (!norm || norm.targets.length === 0) return;
+      if (norm.updated_at && norm.updated_at < state.updatedAt) return;
+      adoptIncomingPayload(norm, { persistGm: false });
+      setStatus(`Đã đồng bộ tự động từ BK Plan · ${norm.targets.length} môn`, "ok");
+    });
 
-  function boot() {
-    if (!document.body) return;
+    // 2. Local Edge session reuse live sync via same-origin window.postMessage
+    window.addEventListener("message", (ev) => {
+      if (!ev || ev.source !== window || ev.origin !== window.location.origin) return;
+      if (!ev.data || typeof ev.data !== "object" || ev.data.type !== "bkplan-local-sync") return;
+      const norm = normalizeV1Payload(ev.data.payload);
+      if (!norm || norm.targets.length === 0) return;
+      adoptIncomingPayload(norm, { persistGm: false });
+      setStatus(`Đã đồng bộ tự động từ BK Plan · ${norm.targets.length} môn`, "ok");
+    });
+  }
+
+  function bootMybkSurface() {
+    // Source 3: localStorage (handles both persisted state wrapper & raw v1 JSON seeder)
+    state = loadState();
+    let initialStatus = "";
+
+    // Source 1: #bkplan=<base64url> in URL hash (highest priority on initial navigation)
+    const hashPayload = readHashPayload();
+    if (hashPayload && hashPayload.targets.length > 0) {
+      adoptIncomingPayload(hashPayload, { persistGm: true });
+      stripBkplanHash();
+      initialStatus = `Đã tự nhận cấu hình từ BK Plan · Đang tô sáng ${hashPayload.targets.length} môn`;
+    } else {
+      // Source 2: Cross-origin Tampermonkey GM storage (survives CAS SSO redirects!)
+      const gmRaw = safeGmGetValue(STORAGE_KEY, null);
+      const gmPayload = normalizeV1Payload(gmRaw);
+      if (
+        gmPayload &&
+        gmPayload.targets.length > 0 &&
+        (gmPayload.updated_at > state.updatedAt || state.targets.length === 0)
+      ) {
+        adoptIncomingPayload(gmPayload, { persistGm: false });
+        initialStatus = `Đã tự nhận cấu hình từ BK Plan · Đang tô sáng ${gmPayload.targets.length} môn`;
+      } else if (state.targets.length > 0) {
+        initialStatus = `Đã nạp sẵn cấu hình · Đang tô sáng ${state.targets.length} môn`;
+      }
+    }
+
     injectStyles();
     mountHud();
     applyHighlights();
     startObserver();
+    startMybkLiveSyncListeners();
+    if (initialStatus) {
+      setStatus(initialStatus, "ok");
+    }
+  }
+
+  /* ---- Entrypoint ---- */
+
+  function boot() {
+    if (!document.body) return;
+    if (isBkPlanOrigin()) {
+      bootBkPlanBridge();
+      return;
+    }
+    if (isMybkDkmhSurface()) {
+      bootMybkSurface();
+    }
   }
 
   if (document.readyState === "loading") {

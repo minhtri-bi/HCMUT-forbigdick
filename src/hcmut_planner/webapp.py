@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
 from time import monotonic
+from time import time as wall_time
 from typing import Any, Literal, Self
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -74,6 +75,7 @@ from .mybk_scanner import (
     _is_playwright_error,
     get_shared_dkmh_cache_stats,
     has_valid_mybk_cookies,
+    open_dkmh_with_cached_session_browser,
     ping_mybk_session_readonly,
     scan_mybk_readonly,
 )
@@ -176,6 +178,67 @@ class CalendarExportRequest(_RequestDto):
 
 class EmptyRequest(_RequestDto):
     pass
+
+
+class LocalOpenDkmhHighlighterRequest(_RequestDto):
+    payload: dict[str, Any]
+
+
+def _sanitize_dkmh_highlighter_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate and sanitize a BK Plan DKMH highlighter v1 payload."""
+    if not isinstance(raw, dict):
+        raise TypeError("Payload cấu hình tô sáng phải là một JSON object.")
+    if raw.get("app") != "bk-plan-dkmh-highlighter":
+        raise ValueError("Trường payload.app không hợp lệ.")
+    raw_version = raw.get("version")
+    if isinstance(raw_version, bool) or raw_version != 1:
+        raise ValueError("Trường payload.version phải bằng 1.")
+
+    raw_targets = raw.get("targets")
+    if not isinstance(raw_targets, list):
+        raise TypeError("Trường payload.targets phải là một danh sách.")
+
+    plan_label = str(raw.get("plan_label") or "").strip()[:200]
+    raw_updated = raw.get("updated_at")
+    if (
+        isinstance(raw_updated, (int, float))
+        and not isinstance(raw_updated, bool)
+        and raw_updated > 0
+    ):
+        updated_at = int(raw_updated)
+    else:
+        updated_at = int(wall_time() * 1000)
+
+    valid_actions = {"new", "swap_d1", "keep_d1"}
+    clean_targets: list[dict[str, Any]] = []
+    for item in raw_targets[:60]:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or "").strip().upper()[:24]
+        if not code:
+            continue
+        raw_action = str(item.get("action") or "new").strip().lower()
+        action = raw_action if raw_action in valid_actions else "new"
+        clean_targets.append(
+            {
+                "step": str(item.get("step") or "").strip()[:40],
+                "action": action,
+                "code": code,
+                "name": str(item.get("name") or "").strip()[:140],
+                "from_group": str(item.get("from_group") or "").strip()[:32],
+                "to_group": str(item.get("to_group") or "").strip()[:32],
+                "tight": bool(item.get("tight", False)),
+                "schedule": str(item.get("schedule") or "").strip()[:180],
+            }
+        )
+
+    return {
+        "app": "bk-plan-dkmh-highlighter",
+        "version": 1,
+        "plan_label": plan_label,
+        "updated_at": updated_at,
+        "targets": clean_targets,
+    }
 
 
 class CatalogFetchRequest(_RequestDto):
@@ -1270,6 +1333,9 @@ def make_handler(
                         "public_demo": cur_state.public_demo,
                         "cloud_mode": cur_state.cloud_mode,
                         "allow_interactive_browser": not cur_state.cloud_mode,
+                        "allow_local_dkmh_browser": bool(
+                            not cur_state.cloud_mode and not cur_state.public_demo
+                        ),
                         "workspace_meta": (
                             {
                                 "term": ws.term,
@@ -1723,6 +1789,72 @@ def make_handler(
                             "Content-Disposition": f'attachment; filename="{fname}"',
                         },
                     )
+                    return
+
+                if path == "/api/local/open-dkmh-highlighter":
+                    if cur_state.public_demo:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {
+                                "error": (
+                                    "Chế độ Demo công khai chỉ đọc không hỗ trợ mở "
+                                    "trình duyệt Edge cục bộ."
+                                ),
+                                "code": "PUBLIC_DEMO",
+                            },
+                            sess_headers,
+                        )
+                        return
+                    if cur_state.cloud_mode:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "error": (
+                                    "Tính năng mở Edge với phiên MyBK đã lưu chỉ khả dụng "
+                                    "khi chạy cục bộ (localhost)."
+                                ),
+                                "code": "LOCAL_ONLY",
+                            },
+                            sess_headers,
+                        )
+                        return
+                    with cur_state.lock:
+                        storage_snap = (
+                            copy.deepcopy(cur_state.mybk_storage_state)
+                            if cur_state.has_mybk_session() and cur_state.mybk_storage_state
+                            else None
+                        )
+                    if storage_snap is None:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "error": (
+                                    "Chưa có phiên đăng nhập MyBK trong bộ nhớ. "
+                                    "Vui lòng đăng nhập/quét MyBK trước."
+                                ),
+                                "code": "NO_MYBK_SESSION",
+                            },
+                            sess_headers,
+                        )
+                        return
+
+                    req_local = LocalOpenDkmhHighlighterRequest.model_validate(body)
+                    clean_payload = _sanitize_dkmh_highlighter_payload(req_local.payload)
+                    script_path = _WEB_DIR / "bkplan-dkmh-highlighter.user.js"
+                    if not script_path.is_file():
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": "Không tìm thấy tệp script tô sáng MyBK cục bộ."},
+                            sess_headers,
+                        )
+                        return
+                    userscript_source = script_path.read_text(encoding="utf-8")
+                    launch_res = open_dkmh_with_cached_session_browser(
+                        storage_snap,
+                        clean_payload,
+                        userscript_source,
+                    )
+                    self._send_json(HTTPStatus.OK, launch_res, sess_headers)
                     return
 
                 self._send_json(

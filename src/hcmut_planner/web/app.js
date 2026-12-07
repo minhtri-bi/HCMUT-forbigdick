@@ -340,6 +340,7 @@
     publicDemo: false,
     cloudMode: false,
     allowInteractiveBrowser: true,
+    allowLocalDkmhBrowser: false,
     creditFilter: "ALL",
     clusterQuery: "",
     candidateRoleFilter: "all",
@@ -1590,6 +1591,14 @@
       quickSeatBtn.title = isLiveSession
         ? "Phiên MyBK đang hoạt động trong RAM — kiểm tra lại sĩ số ~1 giây không cần mở trình duyệt"
         : "Đang xem bản lưu cục bộ — đăng nhập MyBK 1 lần trong phiên mở app để kiểm tra sĩ số";
+    }
+    const localDkmhBtn = $("btnOpenLocalCachedDkmh");
+    if (localDkmhBtn) {
+      const showLocalDkmh = Boolean(state.allowLocalDkmhBrowser) && !demoMode && !cloudMode;
+      localDkmhBtn.hidden = !showLocalDkmh;
+      localDkmhBtn.title = state.hasMybkSession
+        ? "Mở cửa sổ Edge đã đăng nhập sẵn MyBK từ phiên RAM hiện tại + tự động tô sáng (chỉ đọc 100%)"
+        : "Cần đăng nhập MyBK 1 lần trong app để mở Edge mang sẵn phiên đăng nhập";
     }
     if ($("publicDemoNote")) $("publicDemoNote").hidden = !demoMode;
     if ($("cloudPrivacyNote")) $("cloudPrivacyNote").hidden = !cloudMode;
@@ -3139,6 +3148,83 @@
     }
   }
 
+  const TM_EXPECTED_VERSION = "1.1.0";
+
+  function compareSemver(a, b) {
+    const pa = String(a || "")
+      .trim()
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "")
+      .trim()
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i += 1) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da !== db) return da > db ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function detectInstalledTampermonkeyVersion() {
+    return String(document.documentElement?.dataset?.bkplanTmVersion || "").trim();
+  }
+
+  function syncTampermonkeyInstallBadge() {
+    const badge = $("tmInstallState");
+    const installBtn = $("btnInstallTampermonkey");
+    const installedVer = detectInstalledTampermonkeyVersion();
+    if (badge) {
+      badge.classList.remove("is-ready", "is-outdated", "is-missing");
+      if (!installedVer) {
+        badge.classList.add("is-missing");
+        badge.textContent = "Chưa cài script";
+      } else if (compareSemver(installedVer, TM_EXPECTED_VERSION) < 0) {
+        badge.classList.add("is-outdated");
+        badge.textContent = `Bản cũ v${installedVer} → v${TM_EXPECTED_VERSION}`;
+      } else {
+        badge.classList.add("is-ready");
+        badge.textContent = `Đã sẵn sàng v${installedVer}`;
+      }
+    }
+    if (installBtn) {
+      if (installedVer && compareSemver(installedVer, TM_EXPECTED_VERSION) < 0) {
+        installBtn.textContent = `Cập nhật v${TM_EXPECTED_VERSION}`;
+      } else {
+        installBtn.textContent = "Cài / Cập nhật 1 chạm";
+      }
+    }
+  }
+
+  function encodePayloadToBase64Url(payload) {
+    try {
+      const jsonStr = JSON.stringify(payload);
+      const bytes = new TextEncoder().encode(jsonStr);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    } catch {
+      return "";
+    }
+  }
+
+  function pushPayloadToTampermonkey(payload) {
+    if (!payload || typeof window === "undefined") return false;
+    try {
+      window.postMessage(
+        { type: "bkplan-tm-push", payload },
+        window.location.origin
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function mapStepToTampermonkeyAction(rawAction) {
     const act = String(rawAction || "").trim().toUpperCase();
     if (act === "ĐĂNG KÝ MỚI Đ2") return "new";
@@ -3181,6 +3267,7 @@
       app: "bk-plan-dkmh-highlighter",
       version: 1,
       plan_label: planLabel,
+      updated_at: Date.now(),
       targets: indexed.map((item) => item.target),
     };
   }
@@ -3188,10 +3275,15 @@
   function syncTampermonkeyHelper(plan) {
     const metaEl = $("tmHelperMeta");
     const copyBtn = $("btnCopyTampermonkey");
+    const launchBtn = $("btnLaunchMybkHighlight");
+    const localBtn = $("btnOpenLocalCachedDkmh");
+    syncTampermonkeyInstallBadge();
     const payload = buildTampermonkeyPayload(plan);
     if (!payload || !payload.targets.length) {
       if (metaEl) metaEl.textContent = "Chọn một phương án để tạo cấu hình tô sáng.";
       if (copyBtn) copyBtn.disabled = true;
+      if (launchBtn) launchBtn.disabled = true;
+      if (localBtn) localBtn.disabled = true;
       return;
     }
     let newCount = 0;
@@ -3213,6 +3305,8 @@
       metaEl.textContent = `${parts.join(" · ")}${tightNote}`;
     }
     if (copyBtn) copyBtn.disabled = false;
+    if (launchBtn) launchBtn.disabled = false;
+    if (localBtn) localBtn.disabled = false;
   }
 
   async function copyTextToClipboard(text) {
@@ -5450,6 +5544,9 @@
     if (data.cloud_mode !== undefined) state.cloudMode = Boolean(data.cloud_mode);
     if (data.allow_interactive_browser !== undefined) {
       state.allowInteractiveBrowser = data.allow_interactive_browser !== false;
+    }
+    if (data.allow_local_dkmh_browser !== undefined) {
+      state.allowLocalDkmhBrowser = Boolean(data.allow_local_dkmh_browser);
     }
     if (data.has_current_tkb !== undefined) state.hasCurrentTkb = Boolean(data.has_current_tkb);
     if (data.current_tkb_count !== undefined) {
@@ -8322,6 +8419,116 @@
     state.lastPlannerView = "steps";
     state.mobileTab = "steps";
     renderApp();
+  });
+
+  // Tampermonkey live detection (DOM attribute observer + same-origin postMessage ack)
+  if (typeof MutationObserver !== "undefined" && document.documentElement) {
+    const tmAttrObserver = new MutationObserver(() => {
+      syncTampermonkeyInstallBadge();
+    });
+    tmAttrObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-bkplan-tm-version"],
+    });
+  }
+
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window || ev.origin !== window.location.origin) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== "object" || msg.type !== "bkplan-tm-ack") return;
+    if (msg.version && document.documentElement) {
+      document.documentElement.dataset.bkplanTmVersion = String(msg.version).trim();
+    }
+    syncTampermonkeyInstallBadge();
+  });
+
+  syncTampermonkeyInstallBadge();
+
+  $("btnOpenMybkDkmh")?.addEventListener("click", () => {
+    const payload = buildTampermonkeyPayload(getSelectedPlan());
+    if (payload && payload.targets.length) {
+      pushPayloadToTampermonkey(payload);
+    }
+  });
+
+  $("btnLaunchMybkHighlight")?.addEventListener("click", () => {
+    const plan = getSelectedPlan();
+    const payload = buildTampermonkeyPayload(plan);
+    if (!payload || !payload.targets.length) {
+      showToast("Chưa có phương án nào để gửi sang MyBK ĐKMH.", "error");
+      return;
+    }
+    pushPayloadToTampermonkey(payload);
+    const hashB64 = encodePayloadToBase64Url(payload);
+    const targetUrl = hashB64 ? `${MYBK_DKMH_URL}#bkplan=${hashB64}` : MYBK_DKMH_URL;
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+    sfx()?.playSuccess();
+    const installedVer = detectInstalledTampermonkeyVersion();
+    showToast(
+      installedVer
+        ? `Đã đồng bộ ${payload.targets.length} môn sang Tampermonkey v${installedVer} & mở MyBK ĐKMH!`
+        : `Đã mở MyBK ĐKMH kèm cấu hình ${payload.targets.length} môn — cài Tampermonkey 1 chạm để tự tô sáng!`
+    );
+  });
+
+  $("btnOpenLocalCachedDkmh")?.addEventListener("click", async (e) => {
+    if (!state.allowLocalDkmhBrowser || state.publicDemo || state.cloudMode) return;
+    const btn = e.currentTarget;
+    if (!state.hasMybkSession) {
+      state.loginContext = "local_cache_quick";
+      if ($("quickRefreshBanner")) {
+        $("quickRefreshBanner").hidden = false;
+        $("quickRefreshBanner").textContent =
+          "Đăng nhập MyBK 1 lần để lưu phiên RAM — sau đó có thể mở trực tiếp Edge đã đăng nhập + tự tô sáng.";
+      }
+      if ($("loginFormError")) $("loginFormError").hidden = true;
+      applyDeploymentModeUi();
+      showToast("Cần đăng nhập MyBK 1 lần trong app để mở Edge đã đăng nhập sẵn.");
+      openModal(
+        $("loginModal"),
+        btn,
+        state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
+      );
+      return;
+    }
+    const plan = getSelectedPlan();
+    const payload = buildTampermonkeyPayload(plan);
+    if (!payload || !payload.targets.length) {
+      showToast("Chưa có phương án nào để nạp vào cửa sổ Edge MyBK.", "error");
+      return;
+    }
+    const origLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Đang mở Edge...";
+    try {
+      const res = await apiPost("/api/local/open-dkmh-highlighter", { payload });
+      sfx()?.playSuccess();
+      const count = Number(res?.targets_count || payload.targets.length);
+      showToast(
+        res?.reused
+          ? `Đã đồng bộ trực tiếp ${count} môn vào cửa sổ Edge MyBK đang mở!`
+          : `Đã mở Edge mang sẵn phiên MyBK + tự tô sáng ${count} môn (chỉ đọc 100%)!`
+      );
+    } catch (err) {
+      const msg = String(err?.message || "Không thể mở cửa sổ Edge MyBK.");
+      showToast(msg, "error");
+      if (/NO_MYBK_SESSION|SESSION_EXPIRED|chưa có phiên/i.test(msg)) {
+        state.loginContext = "local_cache_quick";
+        applyDeploymentModeUi();
+        openModal($("loginModal"), btn);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+      syncTampermonkeyHelper(getSelectedPlan());
+    }
+  });
+
+  $("btnInstallTampermonkey")?.addEventListener("click", () => {
+    sfx()?.playPop("in");
+    showToast(
+      `Đang mở trang cài Tampermonkey v${TM_EXPECTED_VERSION} — bấm "Install / Update" trong tab mới.`
+    );
   });
 
   $("btnCopyTampermonkey")?.addEventListener("click", async () => {

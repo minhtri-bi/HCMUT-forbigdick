@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import os
+import queue
 import re
 import ssl
 import sys
@@ -1160,6 +1161,64 @@ def _merge_cookiejar_into_storage_state(
         }
 
     return {"cookies": list(merged.values()), "origins": origins}
+
+
+def sanitize_playwright_storage_state(
+    storage_state: dict[str, Any] | None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Normalize a RAM storage_state dict so Playwright ``new_context`` accepts every cookie safely."""
+    if not isinstance(storage_state, dict):
+        return {"cookies": [], "origins": []}
+    now_ts = time.time() if now is None else float(now)
+    raw_origins = storage_state.get("origins")
+    origins: list[Any] = list(raw_origins) if isinstance(raw_origins, list) else []
+    raw_cookies = storage_state.get("cookies")
+    if not isinstance(raw_cookies, list):
+        return {"cookies": [], "origins": origins}
+
+    clean_cookies: list[dict[str, Any]] = []
+    valid_same_site = {"Strict", "Lax", "None"}
+    for item in raw_cookies:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        value = item.get("value")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(value, str) or not value.strip():
+            continue
+        raw_dom = str(item.get("domain") or "").strip()
+        if raw_dom and not _is_hcmut_cookie_domain(raw_dom):
+            continue
+        dom = raw_dom or MYBK_HOST
+        path = str(item.get("path") or "").strip() or "/"
+        raw_exp = item.get("expires")
+        if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) and raw_exp > 0:
+            if raw_exp <= now_ts:
+                continue
+            expires: float | int = float(raw_exp)
+        else:
+            expires = -1
+        raw_same_site = item.get("sameSite")
+        same_site = (
+            raw_same_site
+            if isinstance(raw_same_site, str) and raw_same_site in valid_same_site
+            else "Lax"
+        )
+        clean_cookies.append(
+            {
+                "name": name.strip(),
+                "value": value,
+                "domain": dom,
+                "path": path,
+                "expires": expires,
+                "httpOnly": bool(item.get("httpOnly", False)),
+                "secure": bool(item.get("secure", False)),
+                "sameSite": same_site,
+            }
+        )
+    return {"cookies": clean_cookies, "origins": origins}
 
 
 def _is_http_client_request_allowed(method: str, url: str) -> bool:
@@ -3249,6 +3308,186 @@ def _interactive_login_via_edge(
         session_out.clear()
         session_out.update(captured)
     return captured
+
+
+_LOCAL_DKMH_LOCK = threading.Lock()
+_LOCAL_DKMH_SESSION: dict[str, Any] | None = None
+
+
+def open_dkmh_with_cached_session_browser(
+    storage_state: dict[str, Any],
+    payload: dict[str, Any],
+    userscript_source: str,
+    target_url: str = URL_DKMH,
+) -> dict[str, Any]:
+    """Localhost-only helper: open visible Edge with cached MyBK cookies & read-only highlighter."""
+    global _LOCAL_DKMH_SESSION
+
+    parsed_target = urlsplit(target_url)
+    if (
+        parsed_target.scheme != "https"
+        or parsed_target.netloc.lower() != MYBK_HOST
+        or not parsed_target.path.startswith("/dkmh/")
+    ):
+        raise ValueError("Chỉ cho phép mở trang ĐKMH hợp lệ trên mybk.hcmut.edu.vn/dkmh/.")
+
+    sanitized_state = sanitize_playwright_storage_state(storage_state)
+    if not has_valid_mybk_cookies(sanitized_state):
+        raise ValueError(_SESSION_EXPIRED_MSG)
+
+    payload_copy = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+    raw_targets = payload_copy.get("targets")
+    targets_count = len(raw_targets) if isinstance(raw_targets, list) else 0
+
+    with _LOCAL_DKMH_LOCK:
+        existing = _LOCAL_DKMH_SESSION
+        if existing is not None and existing["alive"].is_set():
+            existing["queue"].put(payload_copy)
+            return {
+                "ok": True,
+                "reused": True,
+                "url": target_url,
+                "targets_count": targets_count,
+            }
+
+        update_q: queue.Queue[dict[str, Any]] = queue.Queue()
+        alive_ev = threading.Event()
+        ready_ev = threading.Event()
+        err_box: list[str] = []
+        session_entry: dict[str, Any] = {
+            "queue": update_q,
+            "alive": alive_ev,
+            "ready": ready_ev,
+        }
+        _LOCAL_DKMH_SESSION = session_entry
+
+    serialized_initial = json.dumps(payload_copy, ensure_ascii=False)
+    seeder_js = (
+        "(() => {\n"
+        "  try {\n"
+        '    if (location.hostname === "mybk.hcmut.edu.vn" && location.pathname.startsWith("/dkmh/")) {\n'
+        f'      localStorage.setItem("bkplan_dkmh_targets_v1", {json.dumps(serialized_initial)});\n'
+        "    }\n"
+        "  } catch (_) {}\n"
+        "})();\n"
+    )
+    script_text = str(userscript_source or "")
+
+    def _browser_worker() -> None:
+        global _LOCAL_DKMH_SESSION
+        try:
+            with sync_playwright() as pw:
+                browser = _launch_browser(pw, headless=False)
+                try:
+                    context = browser.new_context(
+                        storage_state=sanitized_state,
+                        viewport=None,
+                    )
+                    context.add_init_script(seeder_js)
+                    if script_text.strip():
+                        context.add_init_script(script_text)
+
+                    page = context.new_page()
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=11000)
+                    alive_ev.set()
+                    ready_ev.set()
+
+                    while browser.is_connected():
+                        active_pages = [p for p in context.pages if not p.is_closed()]
+                        if not active_pages:
+                            break
+                        active_page = page if not page.is_closed() else active_pages[-1]
+
+                        latest_payload: dict[str, Any] | None = None
+                        while True:
+                            try:
+                                latest_payload = update_q.get_nowait()
+                            except queue.Empty:
+                                break
+
+                        if latest_payload is not None:
+                            raw_json = json.dumps(latest_payload, ensure_ascii=False)
+                            for pg in active_pages:
+                                try:
+                                    if urlsplit(pg.url).netloc.lower() == MYBK_HOST:
+                                        pg.evaluate(
+                                            "([raw, obj]) => {"
+                                            " try {"
+                                            "   localStorage.setItem('bkplan_dkmh_targets_v1', raw);"
+                                            "   window.postMessage("
+                                            "     { type: 'bkplan-local-sync', payload: obj },"
+                                            "     window.location.origin"
+                                            "   );"
+                                            " } catch (_) {}"
+                                            "}",
+                                            [raw_json, latest_payload],
+                                        )
+                                except Exception:
+                                    logger.debug(
+                                        "Could not live-sync highlighter payload to local Edge tab.",
+                                        exc_info=True,
+                                    )
+                            try:
+                                active_page.bring_to_front()
+                            except Exception:
+                                logger.debug(
+                                    "Could not bring local Edge DKMH window to front.",
+                                    exc_info=True,
+                                )
+
+                        try:
+                            active_page.wait_for_timeout(200)
+                        except Exception as exc:
+                            if not isinstance(
+                                exc, (OSError, RuntimeError, ValueError)
+                            ) and not _is_playwright_error(exc):
+                                raise
+                            logger.debug("Local Edge DKMH poll stopped: %s", exc)
+                            break
+                finally:
+                    try:
+                        browser.close()
+                    except Exception as exc:
+                        if not isinstance(
+                            exc, (OSError, RuntimeError)
+                        ) and not _is_playwright_error(exc):
+                            raise
+                        logger.debug("Local Edge DKMH close cleanup ignored: %s", exc)
+        except Exception as exc:
+            if not ready_ev.is_set():
+                err_box.append(str(exc))
+                logger.warning("Local cached Edge DKMH launch failed", exc_info=True)
+            else:
+                logger.debug("Local cached Edge DKMH session ended", exc_info=True)
+        finally:
+            alive_ev.clear()
+            ready_ev.set()
+            with _LOCAL_DKMH_LOCK:
+                if _LOCAL_DKMH_SESSION is session_entry:
+                    _LOCAL_DKMH_SESSION = None
+
+    worker = threading.Thread(
+        target=_browser_worker,
+        name="hcmut-local-dkmh-browser",
+        daemon=True,
+    )
+    worker.start()
+
+    if not ready_ev.wait(timeout=12.0):
+        raise RuntimeError(
+            "Quá thời gian khởi chạy trình duyệt Edge cục bộ (12 giây). "
+            "Vui lòng kiểm tra trình duyệt Microsoft Edge và thử lại."
+        )
+    if err_box or not alive_ev.is_set():
+        detail = err_box[0] if err_box else "Không thể mở cửa sổ Edge cục bộ."
+        raise RuntimeError(f"Không thể mở Edge với phiên MyBK đã lưu: {detail}")
+
+    return {
+        "ok": True,
+        "reused": False,
+        "url": target_url,
+        "targets_count": targets_count,
+    }
 
 
 def ping_mybk_session_readonly(

@@ -6221,17 +6221,17 @@ html[data-theme="dark"] .plan-card.is-selected::after {
 }
 
 .tm-helper-top {
+  flex-shrink: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
   min-width: 0;
   max-width: 100%;
 }
 
 .tm-helper-info {
-  flex: 1 1 280px;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -6243,8 +6243,49 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
+}
+
+.tm-install-state {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.tm-install-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.tm-install-state.is-ready {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.tm-install-state.is-outdated {
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.tm-install-state.is-missing {
+  background: var(--glass-recessed);
+  border: 1px solid var(--hairline-strong);
+  color: var(--ink-secondary);
 }
 
 .tm-helper-title {
@@ -6263,7 +6304,7 @@ html[data-theme="dark"] .plan-card.is-selected::after {
 }
 
 .tm-helper-actions {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
