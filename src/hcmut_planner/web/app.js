@@ -36,6 +36,196 @@
 
   applyTheme(getStoredTheme(), false);
 
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  }
+
+  function isPointerTrigger(evt) {
+    return Boolean(evt && evt.isTrusted && (evt.detail > 0 || Boolean(evt.pointerType)));
+  }
+
+  function sfx() {
+    return window.BKPlanSFX || null;
+  }
+
+  function syncSfxToggleUi() {
+    const btn = document.getElementById("btnSfxToggle");
+    if (!btn) return;
+    const muted = Boolean(sfx()?.isMuted());
+    btn.classList.toggle("is-muted", muted);
+    btn.setAttribute("aria-pressed", String(!muted));
+    btn.title = muted ? "Bật âm thanh giao diện" : "Tắt âm thanh giao diện";
+    btn.setAttribute("aria-label", muted ? "Bật âm thanh giao diện" : "Tắt âm thanh giao diện");
+  }
+
+  function runWithViewTransition(updateFn) {
+    if (typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
+      try {
+        document.startViewTransition(() => {
+          updateFn();
+        });
+        return;
+      } catch {
+        // Fallback synchronously if document is hidden or transition rejected.
+      }
+    }
+    updateFn();
+  }
+
+  const sliderRegistry = new WeakMap();
+
+  function syncSlidingIndicator(containerEl, activeEl, instant = false) {
+    if (!containerEl) return;
+    let meta = sliderRegistry.get(containerEl);
+    if (!meta) {
+      meta = { mounted: false, observer: null };
+      sliderRegistry.set(containerEl, meta);
+    }
+
+    let pill = containerEl.querySelector(":scope > .seg-slider-pill");
+    if (!activeEl) {
+      if (pill) pill.hidden = true;
+      return;
+    }
+
+    if (!pill) {
+      pill = document.createElement("span");
+      pill.className = "seg-slider-pill is-instant";
+      pill.setAttribute("aria-hidden", "true");
+      containerEl.prepend(pill);
+    }
+    containerEl.classList.add("has-slider");
+
+    const width = activeEl.offsetWidth;
+    const left = activeEl.offsetLeft;
+    if (width <= 0) {
+      pill.hidden = true;
+      return;
+    }
+
+    const useInstant = instant || !meta.mounted || prefersReducedMotion();
+    pill.classList.toggle("is-instant", useInstant);
+    pill.hidden = false;
+    pill.style.width = `${width}px`;
+    pill.style.transform = `translateX(${left}px)`;
+
+    if (useInstant) {
+      void pill.offsetWidth;
+      pill.classList.remove("is-instant");
+      meta.mounted = true;
+    }
+
+    if (!meta.observer && typeof ResizeObserver === "function") {
+      const obs = new ResizeObserver(() => {
+        const curActive = containerEl.querySelector(".is-active");
+        if (curActive) syncSlidingIndicator(containerEl, curActive, true);
+      });
+      obs.observe(containerEl);
+      meta.observer = obs;
+    }
+  }
+
+  function syncAllSlidingIndicators(instant = false) {
+    const modeSwitch = document.getElementById("workspaceModeSwitch");
+    if (modeSwitch) {
+      syncSlidingIndicator(modeSwitch, modeSwitch.querySelector(".workspace-mode-btn.is-active"), instant);
+    }
+    const viewSwitch = document.querySelector(".view-switch");
+    if (viewSwitch) {
+      syncSlidingIndicator(viewSwitch, viewSwitch.querySelector(".view-btn.is-active"), instant);
+    }
+    const railTabs = document.querySelector(".rail-mode-tabs");
+    if (railTabs) {
+      syncSlidingIndicator(railTabs, railTabs.querySelector(".rail-tab.is-active"), instant);
+    }
+  }
+
+  const numberTickerRegistry = new WeakMap();
+
+  function animateNumberTick(el, targetNum, formatFn) {
+    if (!el || !Number.isFinite(targetNum)) return;
+    const prevRec = numberTickerRegistry.get(el);
+    if (prevRec?.rafId) {
+      cancelAnimationFrame(prevRec.rafId);
+    }
+    const prevVal = prevRec?.value;
+    if (
+      prevVal == null ||
+      !Number.isFinite(prevVal) ||
+      prefersReducedMotion() ||
+      Math.abs(targetNum - prevVal) < 0.005
+    ) {
+      el.textContent = formatFn(targetNum);
+      numberTickerRegistry.set(el, { rafId: null, value: targetNum });
+      return;
+    }
+
+    const startTime = performance.now();
+    const duration = 240;
+    const step = (now) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const cur = prevVal + (targetNum - prevVal) * eased;
+      el.textContent = formatFn(t >= 1 ? targetNum : cur);
+      if (t < 1) {
+        const rafId = requestAnimationFrame(step);
+        numberTickerRegistry.set(el, { rafId, value: cur });
+      } else {
+        numberTickerRegistry.set(el, { rafId: null, value: targetNum });
+      }
+    };
+    const rafId = requestAnimationFrame(step);
+    numberTickerRegistry.set(el, { rafId, value: prevVal });
+  }
+
+  function initGlowSpotlight() {
+    if (!window.matchMedia?.("(hover: hover) and (pointer: fine)")?.matches) return;
+    if (prefersReducedMotion()) return;
+    let activeCard = null;
+    let pendingEvent = null;
+    let rafId = null;
+
+    const flush = () => {
+      rafId = null;
+      const ev = pendingEvent;
+      pendingEvent = null;
+      if (!ev) return;
+      const card = ev.target?.closest?.(".glow-surface") || null;
+      if (activeCard && activeCard !== card) {
+        activeCard.classList.remove("is-glow-active");
+      }
+      activeCard = card;
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty("--glow-x", `${(ev.clientX - rect.left).toFixed(1)}px`);
+      card.style.setProperty("--glow-y", `${(ev.clientY - rect.top).toFixed(1)}px`);
+      card.classList.add("is-glow-active");
+    };
+
+    document.addEventListener(
+      "pointermove",
+      (e) => {
+        if (e.pointerType && e.pointerType !== "mouse" && e.pointerType !== "pen") return;
+        pendingEvent = e;
+        if (!rafId) rafId = requestAnimationFrame(flush);
+      },
+      { passive: true }
+    );
+    document.addEventListener(
+      "pointerleave",
+      () => {
+        if (activeCard) {
+          activeCard.classList.remove("is-glow-active");
+          activeCard = null;
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  syncSfxToggleUi();
+  initGlowSpotlight();
+
   let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
   const SESSION_KEEPALIVE_MS = 480000;
   const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
@@ -383,6 +573,9 @@
     toast.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="toast-close" aria-label="Đóng">×</button>`;
     toast.querySelector(".toast-close")?.addEventListener("click", () => toast.remove());
     region.appendChild(toast);
+    if (type === "error" && state.scanScreenMode !== "error") {
+      sfx()?.playError();
+    }
     if (type !== "error") {
       setTimeout(() => {
         if (toast.isConnected) toast.remove();
@@ -484,6 +677,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+    sfx()?.playSuccess();
     showToast(`Đã tải xuống ${fname}`);
   }
 
@@ -1318,6 +1512,7 @@
     syncDrawerUi(state.filter || readFilterFromControls());
     updateDrawerLiveStatus();
     syncUrlHash();
+    syncAllSlidingIndicators();
   }
 
   function applyDeploymentModeUi() {
@@ -1891,10 +2086,12 @@
     if (scoreAnchor && btnPlanScore) {
       if (plan.rubric_score != null && Number.isFinite(Number(plan.rubric_score))) {
         const sc = Number(plan.rubric_score);
-        const scDisplay = Number.isInteger(sc) ? String(sc) : sc.toFixed(1).replace(/\.0$/, "");
         const gradeSuffix = plan.rubric_grade ? ` · ${plan.rubric_grade}` : "";
         scoreAnchor.hidden = false;
-        btnPlanScore.textContent = `${scDisplay}/100đ${gradeSuffix}`;
+        animateNumberTick(btnPlanScore, sc, (v) => {
+          const disp = Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, "");
+          return `${disp}/100đ${gradeSuffix}`;
+        });
         btnPlanScore.classList.remove("pill-emerald", "pill-blue", "pill-amber");
         btnPlanScore.classList.add(sc >= 85 ? "pill-emerald" : sc >= 74 ? "pill-blue" : "pill-amber");
         const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
@@ -2852,9 +3049,13 @@
       if (navigator.clipboard?.writeText) {
         navigator.clipboard
           .writeText(code)
-          .then(() => showToast(`Đã copy mã ${code} — dán vào ô tìm kiếm trên MyBK ĐKMH`))
+          .then(() => {
+            sfx()?.playPop("in");
+            showToast(`Đã copy mã ${code} — dán vào ô tìm kiếm trên MyBK ĐKMH`);
+          })
           .catch(() => showToast(`Mã môn: ${code}`));
       } else {
+        sfx()?.playPop("in");
         showToast(`Mã môn: ${code}`);
       }
     };
@@ -2877,7 +3078,10 @@
         if (navigator.clipboard?.writeText) {
           navigator.clipboard
             .writeText(text)
-            .then(() => showToast(`Đã copy danh sách ${lines.length || plan.steps.length} môn để đối chiếu nhanh`))
+            .then(() => {
+              sfx()?.playPop("in");
+              showToast(`Đã copy danh sách ${lines.length || plan.steps.length} môn để đối chiếu nhanh`);
+            })
             .catch(() => showToast("Không thể truy cập clipboard", "error"));
         } else {
           showToast("Trình duyệt không hỗ trợ copy tự động", "error");
@@ -4107,7 +4311,7 @@
     const curClassLabel = cur.classification || p.curClass.label;
 
     // Ledger Col 1: Current GPA
-    if ($("gpaCur4")) $("gpaCur4").textContent = p.curGpa4.toFixed(2);
+    if ($("gpaCur4")) animateNumberTick($("gpaCur4"), p.curGpa4, (v) => v.toFixed(2));
     if ($("gpaCurMybk")) {
       if (cur.mybk_gpa_4 != null && Number.isFinite(Number(cur.mybk_gpa_4))) {
         $("gpaCurMybk").hidden = false;
@@ -4137,7 +4341,7 @@
     }
 
     // Ledger Col 2: Projected GPA
-    if ($("gpaProj4")) $("gpaProj4").textContent = p.projGpa4.toFixed(2);
+    if ($("gpaProj4")) animateNumberTick($("gpaProj4"), p.projGpa4, (v) => v.toFixed(2));
     if ($("gpaProjDeltaPill")) {
       const sign = p.deltaGpa4 >= 0 ? "+" : "";
       $("gpaProjDeltaPill").textContent = `${sign}${p.deltaGpa4.toFixed(2)}`;
@@ -4690,10 +4894,12 @@
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
           state.pinnedCodes.delete(slot.code);
+          sfx()?.playPop("out");
           showToast(`Đã bỏ ghim ${slot.code}`);
         } else {
           state.pinnedCodes.add(slot.code);
           state.excludedCodes.delete(slot.code);
+          sfx()?.playPop("in");
           showToast(`Đã ghim ${slot.code}`);
         }
         closeCoursePopover();
@@ -4703,6 +4909,7 @@
       $("cpBtnExclude")?.addEventListener("click", () => {
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
+        sfx()?.playPop("out");
         showToast(`Đã bỏ ${slot.code}`);
         closeCoursePopover();
         renderPinChips();
@@ -4988,12 +5195,18 @@
     const screen = $("scanScreen");
     if (!screen) return;
 
+    const prevMode = state.scanScreenMode;
     if (mode !== "done" && state.scanAutoEnterTimer) {
       clearTimeout(state.scanAutoEnterTimer);
       state.scanAutoEnterTimer = null;
     }
 
     state.scanScreenMode = mode;
+    if (mode === "done" && prevMode !== "done") {
+      sfx()?.playSuccess();
+    } else if (mode === "error" && prevMode !== "error") {
+      sfx()?.playError();
+    }
     const isVisible = mode !== "hidden";
     document.body.classList.toggle("is-scanning", isVisible);
     screen.hidden = !isVisible;
@@ -5487,10 +5700,39 @@
     }
   });
 
+  // Sonic UX Mute/Unmute Toggle
+  $("btnSfxToggle")?.addEventListener("click", () => {
+    const engine = sfx();
+    if (!engine) return;
+    engine.setMuted(!engine.isMuted());
+    syncSfxToggleUi();
+  });
+
   // Theme Toggle (Light Calm Glass <-> Soft Dark Liquid Glass)
   $("btnThemeToggle")?.addEventListener("click", () => {
     const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    applyTheme(cur === "dark" ? "light" : "dark", true);
+    const next = applyTheme(cur === "dark" ? "light" : "dark", true);
+    sfx()?.playToggle(next === "dark");
+  });
+
+  // Delegated Toggle Switch & Checklist Sound (only on trusted user toggles)
+  document.addEventListener("change", (e) => {
+    if (!e.isTrusted) return;
+    const t = e.target;
+    if (t?.matches?.(".ui-switch-input, .step-check")) {
+      sfx()?.playToggle(Boolean(t.checked));
+    }
+  });
+
+  // Delegated Pointer-Only Deliberate Primary CTA Tap Sound (never keyboard/hover/typing)
+  document.addEventListener("click", (e) => {
+    if (!isPointerTrigger(e)) return;
+    const hit = e.target?.closest?.(
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset]"
+    );
+    if (hit && !hit.disabled) {
+      sfx()?.playTap();
+    }
   });
 
   // Popovers & Modals
@@ -6888,10 +7130,12 @@
       const code = pinBtn.dataset.togglePin;
       if (state.pinnedCodes.has(code)) {
         state.pinnedCodes.delete(code);
+        sfx()?.playPop("out");
         showToast(`Đã bỏ ghim ${code}`);
       } else {
         state.pinnedCodes.add(code);
         state.excludedCodes.delete(code);
+        sfx()?.playPop("in");
         showToast(`Đã ghim ${code}`);
       }
       renderPinChips();
@@ -6903,6 +7147,7 @@
       const code = excBtn.dataset.addExclude;
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
       showToast(`Đã bỏ ${code}`);
       renderPinChips();
       runSolve();
@@ -6913,6 +7158,7 @@
     const unpin = e.target.closest("[data-unpin]");
     if (unpin) {
       state.pinnedCodes.delete(unpin.dataset.unpin);
+      sfx()?.playPop("out");
       renderPinChips();
       runSolve();
       return;
@@ -6920,6 +7166,7 @@
     const unex = e.target.closest("[data-unexclude]");
     if (unex) {
       state.excludedCodes.delete(unex.dataset.unexclude);
+      sfx()?.playPop("in");
       renderPinChips();
       runSolve();
     }
@@ -6933,29 +7180,45 @@
   });
 
   // Topbar Primary Mode Switcher & Stage Sub-Views
-  $("btnModePlanner")?.addEventListener("click", () => {
+  $("btnModePlanner")?.addEventListener("click", (e) => {
+    if (isPointerTrigger(e)) sfx()?.playTap();
     const nextView = state.lastPlannerView || "calendar";
-    state.stageView = ["calendar", "steps", "excluded"].includes(nextView) ? nextView : "calendar";
-    state.mobileTab = state.stageView === "calendar" ? "calendar" : "steps";
-    renderApp();
+    runWithViewTransition(() => {
+      state.stageView = ["calendar", "steps", "excluded"].includes(nextView) ? nextView : "calendar";
+      state.mobileTab = state.stageView === "calendar" ? "calendar" : "steps";
+      renderApp();
+    });
   });
 
   document.querySelectorAll(".view-btn").forEach((b) => {
-    b.addEventListener("click", () => {
+    b.addEventListener("click", (e) => {
       const nextView = b.dataset.view;
       if (!nextView) return;
+      if (isPointerTrigger(e)) sfx()?.playTap();
+      const isTopModeSwitch = b.classList.contains("workspace-mode-btn");
       if (nextView === "bkalendar") {
-        openBkalendarView();
+        if (isTopModeSwitch) {
+          runWithViewTransition(() => openBkalendarView());
+        } else {
+          openBkalendarView();
+        }
         return;
       }
-      state.stageView = nextView;
-      if (state.stageView !== "gpa" && state.stageView !== "bkalendar") {
-        state.lastPlannerView = state.stageView;
+      const applyView = () => {
+        state.stageView = nextView;
+        if (state.stageView !== "gpa" && state.stageView !== "bkalendar") {
+          state.lastPlannerView = state.stageView;
+        }
+        if (state.stageView === "gpa") state.mobileTab = "gpa";
+        else if (state.stageView === "calendar") state.mobileTab = "calendar";
+        else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
+        renderApp();
+      };
+      if (isTopModeSwitch) {
+        runWithViewTransition(applyView);
+      } else {
+        applyView();
       }
-      if (state.stageView === "gpa") state.mobileTab = "gpa";
-      else if (state.stageView === "calendar") state.mobileTab = "calendar";
-      else if (state.stageView === "steps" || state.stageView === "excluded") state.mobileTab = "steps";
-      renderApp();
     });
   });
 
@@ -7415,10 +7678,12 @@
     const wasPinned = state.pinnedCodes.has(code);
     if (wasPinned) {
       state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
       showToast(`Đã bỏ ghim ${code}`);
     } else {
       state.pinnedCodes.add(code);
       state.excludedCodes.delete(code);
+      sfx()?.playPop("in");
       showToast(`Đã ghim ${code} vào lịch ĐKMH`);
     }
     renderPinChips();
@@ -7527,6 +7792,7 @@
     const code = btn.dataset.unhideCode || "";
     if (!code) return;
     state.excludedCodes.delete(code);
+    sfx()?.playPop("in");
     showToast(`Đã bỏ ẩn môn ${code}`);
     runSolve();
   });
@@ -8324,6 +8590,7 @@
       const doneMsg = isSingleDkmhReminder
         ? "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
         : `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
+      sfx()?.playSuccess();
       setCalGapiStatus(doneMsg, "done");
       showToast(doneMsg);
     } catch (err) {

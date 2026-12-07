@@ -9133,3 +9133,35 @@ def test_dkmh_search_prefixes_not_truncated_at_22_including_sp10(
     for pref in ("CH10", "PH10", "SK20", "SP10"):
         assert pref in searched_msmh
     assert any(s.code == "SP1035" for s in ws.sections)
+
+
+def test_webapp_serves_sfx_js_and_index_sfx_wiring(tmp_path: Path):
+    server, _st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/static/sfx.js") as resp:
+            assert resp.status == 200
+            ctype = resp.headers.get("Content-Type", "")
+            assert "application/javascript" in ctype.lower()
+            assert resp.headers.get("X-Content-Type-Options", "").lower() == "nosniff"
+            sfx_body = resp.read().decode("utf-8")
+
+        assert "BKPlanSFX" in sfx_body
+        assert re.search(r"exponentialRampToValueAtTime\(\s*0(?:\.0+)?\s*,", sfx_body) is None
+        assert "http://" not in sfx_body.lower()
+        assert "https://" not in sfx_body.lower()
+
+        with urlopen(f"{base}/") as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+
+        assert 'src="/static/sfx.js"' in html
+        assert 'src="/static/app.js"' in html
+        assert html.index('src="/static/sfx.js"') < html.index('src="/static/app.js"')
+        assert 'id="btnSfxToggle"' in html
+    finally:
+        server.shutdown()
+        server.server_close()
