@@ -73,6 +73,7 @@ from .hcmut_rules import (
     summarize_workspace_prefixes,
 )
 from .models import Snapshot
+from .mybk_monitor import MybkHealthMonitor
 from .mybk_scanner import (
     ScanProgress,
     _is_playwright_error,
@@ -1382,8 +1383,12 @@ def _build_calendar_bundle_for_state(
 
 
 def make_handler(
-    state: AppState, sessions: SessionManager | None = None
+    state: AppState,
+    sessions: SessionManager | None = None,
+    monitor: MybkHealthMonitor | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             # Silence default request logging so sensitive URLs or errors never spam console.
@@ -1673,6 +1678,62 @@ def make_handler(
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
                 return
 
+            if path == "/api/monitor/status":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "monitor": eff_monitor.get_snapshot()},
+                    sess_headers,
+                )
+                return
+
+            if path == "/api/monitor/events":
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for k, v in sess_headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.close_connection = True
+
+                def _write_monitor_sse(snap: dict[str, Any]) -> None:
+                    ev_json = json.dumps(snap, ensure_ascii=False)
+                    self.wfile.write(f"event: monitor\ndata: {ev_json}\n\n".encode())
+                    self.wfile.flush()
+
+                try:
+                    with eff_monitor.lock:
+                        last_seq = eff_monitor.event_seq
+                        initial_snap = eff_monitor._snapshot_locked()
+                        running_now = eff_monitor._running
+                    _write_monitor_sse(initial_snap)
+                    if not running_now or eff_monitor.is_stopped():
+                        return
+
+                    deadline = monotonic() + 300.0
+                    while monotonic() < deadline and not eff_monitor.is_stopped():
+                        updated_snap: dict[str, Any] | None = None
+                        with eff_monitor.lock:
+                            if eff_monitor.event_seq == last_seq and not eff_monitor.is_stopped():
+                                eff_monitor.cond.wait(timeout=15.0)
+                            if eff_monitor.is_stopped():
+                                return
+                            if eff_monitor.event_seq != last_seq:
+                                last_seq = eff_monitor.event_seq
+                                updated_snap = eff_monitor._snapshot_locked()
+                        if updated_snap is not None:
+                            _write_monitor_sse(updated_snap)
+                            if not updated_snap.get("running"):
+                                return
+                        else:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    return
+                return
+
             if path == "/api/scan/events":
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1739,6 +1800,21 @@ def make_handler(
             path = urlsplit(self.path).path
             try:
                 body = self._read_json()
+
+                if path == "/api/monitor/check-now":
+                    EmptyRequest.model_validate(body)
+                    accepted, retry_after_s, mon_snap = eff_monitor.trigger_check_now()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "accepted": accepted,
+                            "retry_after_s": retry_after_s,
+                            "monitor": mon_snap,
+                        },
+                        sess_headers,
+                    )
+                    return
 
                 if path == "/api/session/clear":
                     if sessions is not None and sid is not None:
@@ -2226,6 +2302,8 @@ def create_server(
     preload_workspace: Path | None = None,
     public_demo: bool = False,
     cloud_mode: bool = False,
+    monitor: MybkHealthMonitor | None = None,
+    start_monitor: bool = False,
 ) -> tuple[ThreadingHTTPServer, AppState]:
     """Create HTTP server + state (127.0.0.1 locally; 0.0.0.0 + per-browser sessions on cloud)."""
     is_public_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
@@ -2269,7 +2347,10 @@ def create_server(
             state.load_workspace(ws, save_cache=False)
         except (OSError, ValueError) as exc:
             logger.warning("Could not preload cached workspace: %s", exc)
-    handler = make_handler(state, sessions=sessions)
+    eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
+    if start_monitor and eff_monitor.enabled:
+        eff_monitor.start()
+    handler = make_handler(state, sessions=sessions, monitor=eff_monitor)
     if port == 0:
         server: ThreadingHTTPServer = _LocalHTTPServer((host, 0), handler)
     else:
@@ -2335,6 +2416,7 @@ def run_web_server(
             webbrowser.open(url)
         return
 
+    monitor = MybkHealthMonitor()
     server, _state = create_server(
         host=host,
         port=port,
@@ -2342,6 +2424,8 @@ def run_web_server(
         preload_workspace=preload_workspace,
         public_demo=public_demo,
         cloud_mode=cloud_mode,
+        monitor=monitor,
+        start_monitor=True,
     )
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}"
@@ -2353,6 +2437,7 @@ def run_web_server(
     if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
 
         def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            monitor.stop()
             threading.Thread(target=server.shutdown, daemon=True).start()
 
         prev_sigterm = signal.getsignal(signal.SIGTERM)
@@ -2363,6 +2448,7 @@ def run_web_server(
     except KeyboardInterrupt:
         pass
     finally:
+        monitor.stop()
         if installed_sigterm:
             signal.signal(signal.SIGTERM, prev_sigterm)
         server.server_close()

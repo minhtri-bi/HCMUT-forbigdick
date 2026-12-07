@@ -219,12 +219,29 @@ class WorkspaceData(_Base):
 
 
 FriendMatchMode = Literal["off", "important_first", "balanced", "max_match"]
+AnchorMode = Literal["auto", "none", "edit", "backup"]
+EffectiveAnchorMode = Literal["none", "edit", "backup"]
 
 _FRIEND_MATCH_WEIGHTS: dict[str, tuple[int, int]] = {
     "important_first": (60, 140),
     "balanced": (240, 280),
     "max_match": (750, 650),
 }
+
+# Soft CP-SAT stability weights for minimum-diff preservation.
+# Sized to strictly dominate normal schedule tie-breakers (~1,700 max swing) and single-course
+# base scores (~2,300 max) while staying well inside crisp 64-bit CP-SAT objective scaling.
+# Edit hierarchy: minimize dropped anchored courses -> minimize unrequested extra courses
+# -> minimize section swaps on kept anchored courses -> normal rubric/schedule score.
+_ANCHOR_EDIT_KEEP_COURSE_BONUS = 250_000
+_ANCHOR_EDIT_EXTRA_COURSE_PENALTY = -80_000
+_ANCHOR_EDIT_KEEP_SECTION_BONUS = 10_000
+
+# Backup hierarchy (Seat-Loss Backup): preserve anchored courses over drop/substitute,
+# preserve exact anchored sections over swapping, avoid gratuitous extra courses.
+_ANCHOR_BACKUP_KEEP_COURSE_BONUS = 12_000
+_ANCHOR_BACKUP_EXTRA_COURSE_PENALTY = -12_000
+_ANCHOR_BACKUP_KEEP_SECTION_BONUS = 10_000
 
 
 def _norm_group_key(group: str) -> str:
@@ -295,6 +312,7 @@ class InteractiveFilter(_Base):
     friend_match_mode: FriendMatchMode = "off"
     blocked_sections: tuple[BlockedSection, ...] = Field(default=(), max_length=60)
     anchor_plan_courses: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
+    anchor_mode: AnchorMode = "auto"
     rank_mode: RankMode = "balanced"
     max_clusters: int = Field(default=80, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
@@ -572,12 +590,31 @@ def _section_is_blocked(
     ) in blocked_keys
 
 
+def _resolve_effective_anchor_mode(
+    anchor_mode: AnchorMode,
+    *,
+    has_anchor_courses: bool,
+    has_blocked_sections: bool,
+) -> EffectiveAnchorMode:
+    """Resolve explicit/auto anchor_mode into the active solver stability mode."""
+    if anchor_mode == "none" or not has_anchor_courses:
+        return "none"
+    if anchor_mode == "backup":
+        return "backup"
+    if anchor_mode == "edit":
+        return "edit"
+    return "backup" if has_blocked_sections else "edit"
+
+
 def _compute_anchor_diff(
     plan_courses: dict[str, str],
     anchor_map: dict[str, str],
     anchor_display_groups: dict[str, str],
+    *,
+    mode: EffectiveAnchorMode = "backup",
+    requested_new_codes: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Measure minimal-diff disruption between a replacement plan and an anchor plan."""
+    """Measure minimal-diff disruption between a plan and an anchor plan."""
     kept_courses = 0
     kept_exact_groups = 0
     swapped_groups: list[dict[str, str]] = []
@@ -598,12 +635,26 @@ def _compute_anchor_diff(
                     "to_group": cur_grp,
                 }
             )
-    replaced_courses = sorted(c for c in plan_courses if c not in anchor_map)
+    req_new = requested_new_codes or set()
+    if mode == "edit":
+        added_requested_courses = sorted(
+            c for c in plan_courses if c not in anchor_map and c in req_new
+        )
+        replaced_courses = sorted(
+            c for c in plan_courses if c not in anchor_map and c not in req_new
+        )
+    else:
+        added_requested_courses = []
+        replaced_courses = sorted(c for c in plan_courses if c not in anchor_map)
     return {
+        "mode": mode,
         "anchor_total": len(anchor_map),
         "kept_courses": kept_courses,
         "kept_exact_groups": kept_exact_groups,
+        "anchor_matched": kept_exact_groups,
+        "section_diff_count": len(swapped_groups),
         "swapped_groups": swapped_groups,
+        "added_requested_courses": added_requested_courses,
         "replaced_courses": replaced_courses,
         "dropped_courses": dropped_courses,
         "diff_count": len(swapped_groups) + len(replaced_courses) + len(dropped_courses),
@@ -2113,18 +2164,42 @@ def _prepare_solve_context(
     active_set = {c.upper() for c in workspace.active}
     raw_d1_map = {k.upper(): v for k, v in workspace.registered_d1.items()}
     blocked_keys = _build_blocked_section_keys(flt.blocked_sections)
-    anchor_map = _build_friend_target_map(flt.anchor_plan_courses)
-    anchor_display_groups = {
-        t.code.strip().upper(): t.group.strip().upper()
-        for t in flt.anchor_plan_courses
-        if t.code.strip() and t.group.strip()
-    }
     locked_map = {
         k.upper(): v.upper()
         for k, v in flt.locked_groups.items()
         if k and v and (k.upper(), _norm_group_key(v)) not in blocked_keys
     }
     excluded_user = {c.upper() for c in flt.excluded_codes} - set(locked_map)
+    raw_anchor_map = (
+        {} if flt.anchor_mode == "none" else _build_friend_target_map(flt.anchor_plan_courses)
+    )
+    raw_anchor_display_groups = (
+        {}
+        if flt.anchor_mode == "none"
+        else {
+            t.code.strip().upper(): t.group.strip().upper()
+            for t in flt.anchor_plan_courses
+            if t.code.strip() and t.group.strip()
+        }
+    )
+    prelim_anchor_mode = _resolve_effective_anchor_mode(
+        flt.anchor_mode,
+        has_anchor_courses=bool(raw_anchor_map),
+        has_blocked_sections=bool(blocked_keys),
+    )
+    if prelim_anchor_mode == "edit":
+        anchor_map = {c: g for c, g in raw_anchor_map.items() if c not in excluded_user}
+        anchor_display_groups = {
+            c: g for c, g in raw_anchor_display_groups.items() if c not in excluded_user
+        }
+    else:
+        anchor_map = raw_anchor_map
+        anchor_display_groups = raw_anchor_display_groups
+    effective_anchor_mode = _resolve_effective_anchor_mode(
+        flt.anchor_mode,
+        has_anchor_courses=bool(anchor_map),
+        has_blocked_sections=bool(blocked_keys),
+    )
     d1_dropped_map = {c: grp for c, grp in raw_d1_map.items() if c in excluded_user}
     d1_map = {c: grp for c, grp in raw_d1_map.items() if c not in excluded_user}
     pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
@@ -2804,6 +2879,7 @@ def _prepare_solve_context(
         "friend_map": friend_map,
         "anchor_map": anchor_map,
         "anchor_display_groups": anchor_display_groups,
+        "effective_anchor_mode": effective_anchor_mode,
         "blocked_keys": blocked_keys,
         "unlocks_by_code": unlocks_by_code,
         "unlocks_tq_by_code": unlocks_tq_by_code,
@@ -2854,6 +2930,11 @@ def enumerate_cluster_variants(
         sec_by_code_all[sec.code.upper()].append(sec)
 
     cand_secs: dict[str, list[WorkspaceSection]] = {}
+    anchor_map: dict[str, str] = ctx["anchor_map"]
+    anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
+    effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
+    pinned_set: set[str] = ctx["pinned_set"]
+    requested_new_codes = (pinned_set | set(d1_map)) - set(anchor_map)
     for code in all_codes:
         secs = list(usable_sections.get(code, ()))
         prim_grp = primary_groups.get(code, "")
@@ -2874,6 +2955,9 @@ def enumerate_cluster_variants(
                 secs.insert(0, prim_sec)
         if not secs:
             return []
+        anchor_grp_norm = anchor_map.get(code, "") if effective_anchor_mode != "none" else ""
+        if anchor_grp_norm and len(secs) > 1:
+            secs.sort(key=lambda s: not _section_matches_friend_group(s, anchor_grp_norm))
         cand_secs[code] = secs
 
     # Ensure every course in all_codes has an assessment (in case filter changed slightly)
@@ -2979,8 +3063,6 @@ def enumerate_cluster_variants(
     scored_variants: list[
         tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
     ] = []
-    anchor_map: dict[str, str] = ctx["anchor_map"]
-    anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
     transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = ctx["transitive_unlocks"]
     for sig, assign in dedup_assigns.items():
         chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
@@ -3029,7 +3111,9 @@ def enumerate_cluster_variants(
         cl_item["rubric_breakdown"] = r_breakdown
         cl_item["rubric_summary"] = r_summary
         plan_course_groups = (
-            _extract_plan_course_groups(cl_item) if (friend_map or anchor_map) else {}
+            _extract_plan_course_groups(cl_item)
+            if (friend_map or (anchor_map and effective_anchor_mode != "none"))
+            else {}
         )
         if friend_map:
             cl_item["friend_match"] = _compute_friend_match_stats(
@@ -3038,11 +3122,13 @@ def enumerate_cluster_variants(
                 solvable_codes,
                 flt.friend_match_mode,
             )
-        if anchor_map:
+        if anchor_map and effective_anchor_mode != "none":
             cl_item["anchor_diff"] = _compute_anchor_diff(
                 plan_course_groups,
                 anchor_map,
                 anchor_display_groups,
+                mode=effective_anchor_mode,
+                requested_new_codes=requested_new_codes,
             )
         scored_variants.append((sig, assign, cl_item))
 
@@ -3050,35 +3136,43 @@ def enumerate_cluster_variants(
         entry: tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]],
     ) -> tuple[Any, ...]:
         sig, _assign, cl_item = entry
-        if friend_map:
-            fm = cl_item.get("friend_match") or {}
-            return (
-                -int(fm.get("matched_exact_groups", 0)),
-                -int(fm.get("matched_courses", 0)),
-                -float(cl_item["rubric_score"]),
-                int(cl_item["d1_edits_count"]),
-                int(cl_item["idle_periods"]),
-                int(cl_item["campus_switches"]),
-                sig,
-            )
-        if anchor_map:
-            ad = cl_item.get("anchor_diff") or {}
-            return (
-                int(ad.get("diff_count", 999)),
-                -int(ad.get("kept_exact_groups", 0)),
-                -float(cl_item["rubric_score"]),
-                int(cl_item["d1_edits_count"]),
-                int(cl_item["idle_periods"]),
-                int(cl_item["campus_switches"]),
-                sig,
-            )
-        return (
+        tail = (
             -float(cl_item["rubric_score"]),
             int(cl_item["d1_edits_count"]),
             int(cl_item["idle_periods"]),
             int(cl_item["campus_switches"]),
             sig,
         )
+        fm_prefix: tuple[Any, ...] = ()
+        if friend_map:
+            fm = cl_item.get("friend_match") or {}
+            fm_prefix = (
+                -int(fm.get("matched_exact_groups", 0)),
+                -int(fm.get("matched_courses", 0)),
+            )
+        if anchor_map and effective_anchor_mode == "edit":
+            ad = cl_item.get("anchor_diff") or {}
+            return (
+                len(ad.get("dropped_courses", ())),
+                len(ad.get("replaced_courses", ())),
+                int(ad.get("section_diff_count", len(ad.get("swapped_groups", ())))),
+                -int(ad.get("kept_exact_groups", 0)),
+                *fm_prefix,
+                *tail,
+            )
+        if anchor_map and effective_anchor_mode == "backup":
+            ad = cl_item.get("anchor_diff") or {}
+            return (
+                int(ad.get("diff_count", 999)),
+                len(ad.get("dropped_courses", ())),
+                -int(ad.get("kept_courses", 0)),
+                -int(ad.get("kept_exact_groups", 0)),
+                *fm_prefix,
+                *tail,
+            )
+        if friend_map:
+            return (*fm_prefix, *tail)
+        return tail
 
     # Stratified diversity selection: keep primary as #1 (or highest exact friend-match / min-diff anchor),
     # then round-robin across distinct (days_signature, d1_swap_signature) buckets.
@@ -3086,7 +3180,9 @@ def enumerate_cluster_variants(
         (x for x in scored_variants if primary_sig is not None and x[0] == primary_sig),
         scored_variants[0],
     )
-    if friend_map:
+    if anchor_map and effective_anchor_mode != "none":
+        primary_entry = min(scored_variants, key=_variant_sort_key)
+    elif friend_map:
         best_exact = max(
             int((x[2].get("friend_match") or {}).get("matched_exact_groups", 0))
             for x in scored_variants
@@ -3094,9 +3190,7 @@ def enumerate_cluster_variants(
         cur_exact = int((primary_entry[2].get("friend_match") or {}).get("matched_exact_groups", 0))
         if cur_exact < best_exact:
             primary_entry = min(scored_variants, key=_variant_sort_key)
-    elif anchor_map:
-        primary_entry = min(scored_variants, key=_variant_sort_key)
-    if primary_sig is None:
+    if primary_sig is None or primary_entry[0] != primary_sig:
         primary_groups = {c: sec.label for c, sec in primary_entry[1].items()}
 
     others = [x for x in scored_variants if x[0] != primary_entry[0]]
@@ -3199,6 +3293,8 @@ def solve_interactive(
     friend_map: dict[str, str] = ctx["friend_map"]
     anchor_map: dict[str, str] = ctx["anchor_map"]
     anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
+    effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
+    requested_new_codes = (pinned_set | set(d1_map)) - set(anchor_map)
     blocked_keys: set[tuple[str, str]] = ctx["blocked_keys"]
     unlocks_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_by_code"]
     unlocks_tq_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_tq_by_code"]
@@ -3467,7 +3563,7 @@ def solve_interactive(
                     course_scores.append(380 * take_var[code])
                 elif pe_part(code, c_obj.name, c_obj.groups) is not None:
                     course_scores.append(220 * take_var[code])
-                elif code not in pinned_set:
+                elif code not in pinned_set and code not in anchor_map:
                     model.add(take_var[code] == 0)
                 else:
                     course_scores.append(90 * take_var[code])
@@ -3534,14 +3630,24 @@ def solve_interactive(
                 target_grp = friend_map.get(code, "")
                 if target_grp and _section_matches_friend_group(s, target_grp):
                     terms.append(exact_group_bonus * v)
-        if anchor_map:
+        if anchor_map and effective_anchor_mode != "none":
+            if effective_anchor_mode == "edit":
+                keep_course_bonus = _ANCHOR_EDIT_KEEP_COURSE_BONUS
+                extra_course_penalty = _ANCHOR_EDIT_EXTRA_COURSE_PENALTY
+                keep_section_bonus = _ANCHOR_EDIT_KEEP_SECTION_BONUS
+            else:
+                keep_course_bonus = _ANCHOR_BACKUP_KEEP_COURSE_BONUS
+                extra_course_penalty = _ANCHOR_BACKUP_EXTRA_COURSE_PENALTY
+                keep_section_bonus = _ANCHOR_BACKUP_KEEP_SECTION_BONUS
             for code in eligible_new_codes:
                 if code in anchor_map:
-                    terms.append(450 * take_var[code])
+                    terms.append(keep_course_bonus * take_var[code])
+                elif code not in pinned_set:
+                    terms.append(extra_course_penalty * take_var[code])
             for (code, _idx), (v, s) in sec_vars.items():
                 anchor_grp = anchor_map.get(code, "")
                 if anchor_grp and _section_matches_friend_group(s, anchor_grp):
-                    terms.append(350 * v)
+                    terms.append(keep_section_bonus * v)
         for v, s in sec_vars.values():
             if s.is_full:
                 terms.append(-200 * v)
@@ -3667,7 +3773,11 @@ def solve_interactive(
             cl["rubric_grade"] = r_grade
             cl["rubric_breakdown"] = r_breakdown
             cl["rubric_summary"] = r_summary
-            plan_cg = _extract_plan_course_groups(cl) if (friend_map or anchor_map) else {}
+            plan_cg = (
+                _extract_plan_course_groups(cl)
+                if (friend_map or (anchor_map and effective_anchor_mode != "none"))
+                else {}
+            )
             if friend_map:
                 cl["friend_match"] = _compute_friend_match_stats(
                     plan_cg,
@@ -3675,12 +3785,25 @@ def solve_interactive(
                     solvable_codes,
                     flt.friend_match_mode,
                 )
-            if anchor_map:
+            if anchor_map and effective_anchor_mode != "none":
                 cl["anchor_diff"] = _compute_anchor_diff(
                     plan_cg,
                     anchor_map,
                     anchor_display_groups,
+                    mode=effective_anchor_mode,
+                    requested_new_codes=requested_new_codes,
                 )
+
+        def _friend_sort_prefix(c: dict[str, Any]) -> tuple[Any, ...]:
+            if not friend_map:
+                return ()
+            fm = c.get("friend_match") or {}
+            exact = int(fm.get("matched_exact_groups", 0))
+            courses = int(fm.get("matched_courses", 0))
+            if flt.friend_match_mode == "max_match":
+                return (-exact, -courses)
+            adj = _friend_adjusted_rubric_score(float(c["rubric_score"]), fm, flt.friend_match_mode)
+            return (-adj, -exact, -courses)
 
         def _cluster_sort_key(c: dict[str, Any]) -> tuple[Any, ...]:
             t1_cnt = sum(
@@ -3695,24 +3818,30 @@ def solve_interactive(
                 c["term_avg_workload"],
                 c["cluster_id"],
             )
-            if friend_map:
-                fm = c.get("friend_match") or {}
-                exact = int(fm.get("matched_exact_groups", 0))
-                courses = int(fm.get("matched_courses", 0))
-                if flt.friend_match_mode == "max_match":
-                    return (-exact, -courses, -float(c["rubric_score"]), *base_tail)
-                adj = _friend_adjusted_rubric_score(
-                    float(c["rubric_score"]), fm, flt.friend_match_mode
-                )
-                return (-adj, -exact, -courses, -float(c["rubric_score"]), *base_tail)
-            if anchor_map and flt.friend_match_mode == "off":
+            if anchor_map and effective_anchor_mode == "edit":
                 ad = c.get("anchor_diff") or {}
                 return (
-                    int(ad.get("diff_count", 999)),
+                    len(ad.get("dropped_courses", ())),
+                    len(ad.get("replaced_courses", ())),
+                    int(ad.get("section_diff_count", len(ad.get("swapped_groups", ())))),
                     -int(ad.get("kept_exact_groups", 0)),
+                    *_friend_sort_prefix(c),
                     -float(c["rubric_score"]),
                     *base_tail,
                 )
+            if anchor_map and effective_anchor_mode == "backup":
+                ad = c.get("anchor_diff") or {}
+                return (
+                    int(ad.get("diff_count", 999)),
+                    len(ad.get("dropped_courses", ())),
+                    -int(ad.get("kept_courses", 0)),
+                    -int(ad.get("kept_exact_groups", 0)),
+                    *_friend_sort_prefix(c),
+                    -float(c["rubric_score"]),
+                    *base_tail,
+                )
+            if friend_map:
+                return (*_friend_sort_prefix(c), -float(c["rubric_score"]), *base_tail)
             return (-float(c["rubric_score"]), *base_tail)
 
         clusters_out.sort(key=_cluster_sort_key)
@@ -4004,6 +4133,7 @@ def solve_interactive(
         "status": status_label,
         "pin_errors": pin_errors,
         "rank_mode": flt.rank_mode,
+        "anchor_mode": effective_anchor_mode,
         "focus_tracks": focus_tracks,
         "plan_ranking_rubric": build_plan_ranking_rubric(
             flt.rank_mode, has_d1=has_d1, has_tracks=has_tracks

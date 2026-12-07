@@ -633,16 +633,17 @@ def test_merged_web_assets_cross_branch_contracts():
     missing_anchors = sorted(a for a in referenced_anchors if a not in doc_ids)
     assert missing_anchors == [], f"Broken /docs anchors: {missing_anchors}"
 
-    # 2. Theme storage key synced between app.js and docs.html
+    # 2. Theme storage key & 6-theme default synced between app.js and docs.html
     assert "bkplan_theme" in app_js
     assert "bkplan_theme" in docs_html
+    assert "pure-black" in docs_html and "warm-paper" in docs_html
 
     # 3. Userscript version & auto-update headers synced with app.js
     m_meta_ver = re.search(r"@version\s+(\S+)", userscript)
     m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
     assert m_meta_ver and m_script_ver and m_expected_ver
-    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1)
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.3"
     assert "@updateURL" in userscript and "@downloadURL" in userscript
 
     # 4. All integrated UI component classes exist in styles.css + typography floor holds

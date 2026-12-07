@@ -2,37 +2,139 @@
 
 (() => {
   const THEME_STORAGE_KEY = "bkplan_theme";
+  const DEFAULT_THEME_ID = "pure-black";
+  const THEMES = [
+    {
+      id: "pure-black",
+      label: "Đen thuần",
+      desc: "OLED đen sâu, tương phản sắc nét",
+      scheme: "dark",
+      themeColor: "#000000",
+      swatches: ["#000000", "#161618", "#F4F4F5"],
+    },
+    {
+      id: "graphite-amber",
+      label: "Than chì Hổ phách",
+      desc: "Nền than ấm, nhấn vàng hổ phách",
+      scheme: "dark",
+      themeColor: "#121110",
+      swatches: ["#121110", "#211E1B", "#E5A53A"],
+    },
+    {
+      id: "obsidian-pine",
+      label: "Rừng đêm",
+      desc: "Đen rêu sâu lắng, ngọc lục bảo dịu",
+      scheme: "dark",
+      themeColor: "#070d0a",
+      swatches: ["#070D0A", "#13201A", "#3ECF8E"],
+    },
+    {
+      id: "noir-burgundy",
+      label: "Đỏ vang trầm",
+      desc: "Đen espresso, điểm nhấn đỏ rượu vang",
+      scheme: "dark",
+      themeColor: "#0f090b",
+      swatches: ["#0F090B", "#211519", "#E56B7F"],
+    },
+    {
+      id: "warm-paper",
+      label: "Giấy ấm",
+      desc: "Sáng màu giấy ngà, êm mắt cả ngày",
+      scheme: "light",
+      themeColor: "#f4f1e8",
+      swatches: ["#F4F1E8", "#FCFBF7", "#8B4A1E"],
+    },
+    {
+      id: "swiss-ash",
+      label: "Trắng tối giản",
+      desc: "Xám bạc Thụy Sĩ, rõ nét như ấn phẩm",
+      scheme: "light",
+      themeColor: "#f3f3f4",
+      swatches: ["#F3F3F4", "#FFFFFF", "#141416"],
+    },
+  ];
+  const THEME_MAP = Object.fromEntries(THEMES.map((t) => [t.id, t]));
+
+  function normalizeThemeId(raw) {
+    if (raw === "dark") return "pure-black";
+    if (raw === "light") return "warm-paper";
+    return raw && Object.prototype.hasOwnProperty.call(THEME_MAP, raw) ? raw : DEFAULT_THEME_ID;
+  }
 
   function getStoredTheme() {
     try {
-      return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+      return normalizeThemeId(localStorage.getItem(THEME_STORAGE_KEY));
     } catch {
-      return "light";
+      return DEFAULT_THEME_ID;
     }
   }
 
-  function applyTheme(theme, persist = false) {
-    const nextTheme = theme === "dark" ? "dark" : "light";
-    document.documentElement.dataset.theme = nextTheme;
+  function getActiveThemeId() {
+    return normalizeThemeId(document.documentElement.dataset.theme);
+  }
+
+  function applyTheme(themeId, persist = false) {
+    const id = normalizeThemeId(themeId);
+    const meta = THEME_MAP[id];
+    const root = document.documentElement;
+    root.dataset.theme = id;
+    root.dataset.scheme = meta.scheme;
+    root.style.colorScheme = meta.scheme;
+
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.setAttribute("content", nextTheme === "dark" ? "#0b111e" : "#dce4f0");
+      themeMeta.setAttribute("content", meta.themeColor);
     }
+
     const toggleBtn = document.getElementById("btnThemeToggle");
     if (toggleBtn) {
-      toggleBtn.setAttribute("aria-pressed", String(nextTheme === "dark"));
-      toggleBtn.title =
-        nextTheme === "dark" ? "Chuyển sang Sáng dịu" : "Chuyển sang Tối Liquid Glass";
+      toggleBtn.title = `Giao diện: ${meta.label}`;
+      toggleBtn.setAttribute("aria-label", `Chọn giao diện màu — hiện tại: ${meta.label}`);
     }
+    const triggerLabel = document.getElementById("themeTriggerLabel");
+    if (triggerLabel) {
+      triggerLabel.textContent = meta.label;
+    }
+    const triggerSwatches = document.getElementById("themeTriggerSwatches");
+    if (triggerSwatches) {
+      const dotCanvas = triggerSwatches.querySelector(".theme-dot-canvas");
+      const dotAccent = triggerSwatches.querySelector(".theme-dot-accent");
+      if (dotCanvas) dotCanvas.style.background = meta.swatches[0];
+      if (dotAccent) dotAccent.style.background = meta.swatches[2];
+    }
+
+    document.querySelectorAll("#themeRadioGroup [data-theme-choice]").forEach((opt) => {
+      const on = opt.dataset.themeChoice === id;
+      opt.classList.toggle("is-active", on);
+      opt.setAttribute("aria-checked", String(on));
+      opt.setAttribute("tabindex", on ? "0" : "-1");
+    });
+
     if (persist) {
       try {
-        localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+        localStorage.setItem(THEME_STORAGE_KEY, id);
       } catch {
         // Ignore storage errors.
       }
     }
-    return nextTheme;
+
+    window.dispatchEvent(
+      new CustomEvent("bkplan:themechange", {
+        detail: { theme: id, scheme: meta.scheme, themeColor: meta.themeColor },
+      })
+    );
+    return id;
   }
+
+  window.BKPlanTheme = {
+    get: () => getActiveThemeId(),
+    set: (id, persist = true) => applyTheme(id, persist),
+    list: () => THEMES.map((t) => ({ ...t, swatches: t.swatches.slice() })),
+    meta: (id = getActiveThemeId()) => {
+      const m = THEME_MAP[normalizeThemeId(id)];
+      return { ...m, swatches: m.swatches.slice() };
+    },
+  };
 
   applyTheme(getStoredTheme(), false);
 
@@ -347,6 +449,7 @@
     lockedGroups: {},
     blockedSections: [],
     anchorPlanCourses: [],
+    anchorMode: "none",
     stepsSortMode: "hot",
     stepsKeepExpanded: false,
     updatesData: null,
@@ -1156,8 +1259,10 @@
         isCoreDefault &&
         state.pinnedCodes.size === 0 &&
         state.excludedCodes.size === 0 &&
+        Object.keys(state.lockedGroups || {}).length === 0 &&
         state.friendMatchMode === "off" &&
-        state.blockedSections.length === 0;
+        state.blockedSections.length === 0 &&
+        state.anchorMode === "none";
     }
   }
 
@@ -1321,6 +1426,17 @@
           group: String(a.group || "").trim().toUpperCase(),
         }));
     }
+    if (typeof flt.anchor_mode === "string") {
+      const m = flt.anchor_mode.trim().toLowerCase();
+      state.anchorMode = ["none", "edit", "backup", "auto"].includes(m) ? m : "none";
+    }
+    if ((state.blockedSections || []).length > 0) {
+      state.anchorMode = "backup";
+    } else if (state.anchorMode === "auto") {
+      state.anchorMode = state.anchorPlanCourses.length > 0 ? "edit" : "none";
+    } else if (state.anchorMode !== "edit" || !state.anchorPlanCourses.length) {
+      state.anchorMode = "none";
+    }
     renderPinChips();
     syncPresetChips(flt);
     syncDrawerUi(flt);
@@ -1343,6 +1459,12 @@
     const safeEdits = Number.isFinite(rawEdits) ? Math.max(1, Math.min(6, Math.round(rawEdits))) : 2;
     const rawGap = Number($("inpMinGap").value);
     const minGap = Number.isFinite(rawGap) ? Math.max(0, Math.min(8, Math.round(rawGap))) : 2;
+    const effAnchorMode =
+      (state.blockedSections || []).length > 0
+        ? "backup"
+        : state.anchorMode === "edit" && (state.anchorPlanCourses || []).length > 0
+          ? "edit"
+          : "none";
     return {
       focus_track: $("selFocus").value,
       rank_mode: $("selRankMode")?.value || "balanced",
@@ -1373,10 +1495,14 @@
         code: String(b.code || "").trim().toUpperCase(),
         group: String(b.group || "").trim().toUpperCase(),
       })),
-      anchor_plan_courses: (state.anchorPlanCourses || []).slice(0, 25).map((a) => ({
-        code: String(a.code || "").trim().toUpperCase(),
-        group: String(a.group || "").trim().toUpperCase(),
-      })),
+      anchor_plan_courses:
+        effAnchorMode === "none"
+          ? []
+          : (state.anchorPlanCourses || []).slice(0, 25).map((a) => ({
+              code: String(a.code || "").trim().toUpperCase(),
+              group: String(a.group || "").trim().toUpperCase(),
+            })),
+      anchor_mode: effAnchorMode,
       custom_busy_slots: getCustomBusySlotsPayload(),
       friend_targets:
         state.friendMatchMode !== "off"
@@ -1439,6 +1565,10 @@
   }
 
   function scheduleAutoSolve(delayMs = 0) {
+    // Filter / strategy / preference changes request a fresh global solve (unless in Seat-Loss Backup mode).
+    const wasEditAnchor = state.anchorMode === "edit";
+    clearEditStabilityAnchor();
+    if (wasEditAnchor) state.selectedRank = 1;
     if (state.solveDebounceTimer) {
       clearTimeout(state.solveDebounceTimer);
       state.solveDebounceTimer = null;
@@ -2055,6 +2185,28 @@
             `<span class="plan-friend-pill num" title="Khớp lịch bạn bè: ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} môn · ${Number(fm.matched_exact_groups || 0)} chung nhóm">👥 ${Number(fm.matched_courses || 0)}/${Number(fm.total_targets || 0)} · ${Number(fm.matched_exact_groups || 0)} chung nhóm</span>`
           );
         }
+        if (
+          state.result?.anchor_mode === "edit" &&
+          (state.blockedSections || []).length === 0 &&
+          cl.anchor_diff &&
+          Number(cl.anchor_diff.anchor_total || 0) > 0
+        ) {
+          const ad = cl.anchor_diff;
+          const anchorTotal = Number(ad.anchor_total || 0);
+          const keptExact = Number(ad.kept_exact_groups ?? ad.anchor_matched ?? 0);
+          const secDiff = Number(
+            ad.section_diff_count ?? (Array.isArray(ad.swapped_groups) ? ad.swapped_groups.length : 0)
+          );
+          const dropCnt = Array.isArray(ad.dropped_courses) ? ad.dropped_courses.length : 0;
+          const totalChanges = secDiff + dropCnt;
+          const stabLabel =
+            totalChanges === 0
+              ? `Giữ ${keptExact}/${anchorTotal}`
+              : `Giữ ${keptExact}/${anchorTotal} · Đổi ${totalChanges}`;
+          footParts.push(
+            `<span class="plan-stability-pill ${totalChanges > 0 ? "is-shifted" : ""} num" title="Độ ổn định so với lịch đang xem trước khi chỉnh môn">${escapeHtml(stabLabel)}</span>`
+          );
+        }
         if ((state.result?.clusters || []).length >= 2 && cl.rank !== state.selectedRank) {
           footParts.push(
             `<button type="button" class="plan-compare-btn" data-compare-rank="${cl.rank}" title="So sánh phương án #${cl.rank} với phương án đang chọn">So sánh</button>`
@@ -2318,6 +2470,7 @@
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
       renderBackupModeBar(null);
+      renderEditStabilityBar(null);
       renderFriendMatchBar(null);
       syncTampermonkeyHelper(null);
       renderPlanDock(null);
@@ -2325,6 +2478,7 @@
     }
 
     renderBackupModeBar(plan);
+    renderEditStabilityBar(plan);
     renderFriendMatchBar(plan);
 
     const idx = clusters.findIndex((c) => c.rank === baseCluster.rank);
@@ -3370,7 +3524,7 @@
   }
 
   const TM_MIN_COMPAT_VERSION = "1.2.0";
-  const TM_EXPECTED_VERSION = "1.2.2";
+  const TM_EXPECTED_VERSION = "1.2.3";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -3667,12 +3821,14 @@
       };
     });
 
-    const dotCode = String(state.workspaceMeta?.dot_dk_name || "")
-      .trim()
-      .toUpperCase();
-    const dotLabel = String(
-      state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || ""
-    ).trim();
+    const rawDot =
+      state.workspaceMeta?.dot_dk_name ||
+      (Array.isArray(state.workspaceMeta?.available_dots)
+        ? state.workspaceMeta.available_dots[0]
+        : "") ||
+      "";
+    const dotCode = String(rawDot).trim().toUpperCase();
+    const dotLabel = String(rawDot || state.workspaceMeta?.term || "").trim();
 
     return {
       app: "bk-plan-dkmh-highlighter",
@@ -5879,6 +6035,7 @@
           <div class="cp-sections-list" id="cpSectionsList">${rowsHtml}</div>
         `;
         $("cpBtnUnlockGroup")?.addEventListener("click", () => {
+          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
           delete state.lockedGroups[slot.code];
           sfx()?.playPop("out");
           closeCoursePopover();
@@ -5892,6 +6049,7 @@
           if (!row || row.disabled) return;
           const nextGrp = row.dataset.lockGroup || "";
           if (!nextGrp) return;
+          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
           state.lockedGroups[slot.code] = nextGrp;
           state.excludedCodes.delete(slot.code);
           sfx()?.playPop("in");
@@ -5946,7 +6104,7 @@
         showToast(
           `Đã chặn bận (${formatSlotRangeLabel(slotDay, slotStart, slotEnd)}) — đang giải lại lịch!`
         );
-        syncAfterCustomBlocksChange({ warnBlock: busyBlock });
+        syncAfterCustomBlocksChange({ warnBlock: busyBlock, excludeCodes: [slot.code] });
       });
       $("cpBtnSlotSwapCourse")?.addEventListener("click", () => {
         closeCoursePopover();
@@ -5995,6 +6153,7 @@
         ${seatLossFooterBtn}
       `;
       $("cpBtnUnlockFooter")?.addEventListener("click", () => {
+        captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         delete state.lockedGroups[slot.code];
         closeCoursePopover();
         resetVariantState();
@@ -6004,6 +6163,7 @@
         runSolve();
       });
       $("cpBtnDropD1")?.addEventListener("click", () => {
+        captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
         delete state.lockedGroups[slot.code];
@@ -6025,10 +6185,12 @@
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
         if (state.pinnedCodes.has(slot.code)) {
+          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
           state.pinnedCodes.delete(slot.code);
           sfx()?.playPop("out");
           showToast(`Đã bỏ ghim ${slot.code}`);
         } else {
+          captureEditStabilityAnchor();
           state.pinnedCodes.add(slot.code);
           state.excludedCodes.delete(slot.code);
           sfx()?.playPop("in");
@@ -6040,6 +6202,7 @@
         runSolve();
       });
       $("cpBtnExclude")?.addEventListener("click", () => {
+        captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
         delete state.lockedGroups[slot.code];
@@ -6269,6 +6432,7 @@
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       state.friendTargets = [];
       state.friendMatchMode = "off";
       resetVariantState();
@@ -6918,6 +7082,9 @@
   }
 
   function openModal(modalEl, triggerEl, initialFocusEl) {
+    closeThemePopover(false);
+    closeUpdatesPopover();
+    closeInlineHelpPopover();
     if (state.activeModal && state.activeModal !== modalEl) {
       closeModal(state.activeModal, false);
     }
@@ -7014,10 +7181,75 @@
       locked_groups: {},
       blocked_sections: [],
       anchor_plan_courses: [],
+      anchor_mode: "none",
       friend_targets: [],
       friend_match_mode: "off",
     });
     runSolve();
+  }
+
+  function closeThemePopover(restoreFocus = false) {
+    const pop = $("themePopover");
+    const btn = $("btnThemeToggle");
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    btn?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) btn?.focus();
+  }
+
+  function openThemePopover(focusActive = false) {
+    const pop = $("themePopover");
+    const btn = $("btnThemeToggle");
+    if (!pop || !btn) return;
+    if ($("profilePopover") && !$("profilePopover").hidden) {
+      $("profilePopover").hidden = true;
+      $("btnProfile")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
+      $("mybkMonitorPopover").hidden = true;
+      $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("alertsPopover") && !$("alertsPopover").hidden) {
+      $("alertsPopover").hidden = true;
+      $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("scorePopover") && !$("scorePopover").hidden) {
+      $("scorePopover").hidden = true;
+      $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+      $("exportMenuPopover").hidden = true;
+      $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    }
+    if ($("rubricPopover") && !$("rubricPopover").hidden) {
+      closeRubricPopover();
+    }
+    if ($("variantPopover") && !$("variantPopover").hidden) {
+      closeVariantPopover();
+    }
+    if ($("slotContextMenu") && !$("slotContextMenu").hidden) {
+      closeSlotContextMenu();
+    }
+    if ($("coursePopover") && !$("coursePopover").hidden) {
+      closeCoursePopover();
+    }
+    if ($("updatesPopover") && !$("updatesPopover").hidden) {
+      closeUpdatesPopover();
+    }
+    if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
+      closeInlineHelpPopover();
+    }
+    if ($("tmMoreMenu") && !$("tmMoreMenu").hidden) {
+      closeTmMoreMenu();
+    }
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    if (focusActive) {
+      const activeOpt =
+        pop.querySelector('#themeRadioGroup [role="radio"][aria-checked="true"]') ||
+        pop.querySelector('#themeRadioGroup [role="radio"]');
+      activeOpt?.focus();
+    }
   }
 
   /* ---- Global Event Bindings ---- */
@@ -7026,8 +7258,17 @@
     if (helpBtn) {
       e.preventDefault();
       e.stopPropagation();
+      closeThemePopover(false);
+      closeUpdatesPopover();
+      if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
+        $("mybkMonitorPopover").hidden = true;
+        $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+      }
       toggleInlineHelpForTrigger(helpBtn);
       return;
+    }
+    if ($("themePopover") && !$("themePopover").hidden && !e.target.closest("#themeAnchor")) {
+      closeThemePopover(false);
     }
     if (
       $("inlineHelpPopover") &&
@@ -7054,6 +7295,14 @@
     if (!$("profilePopover").hidden && !e.target.closest("#profileAnchor")) {
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
+    }
+    if (
+      $("mybkMonitorPopover") &&
+      !$("mybkMonitorPopover").hidden &&
+      !e.target.closest("#mybkMonitorAnchor")
+    ) {
+      $("mybkMonitorPopover").hidden = true;
+      $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
     }
     if (!$("alertsPopover").hidden && !e.target.closest("#alertsAnchor")) {
       $("alertsPopover").hidden = true;
@@ -7150,6 +7399,9 @@
         closeInlineHelpPopover(true);
         return;
       }
+      if ($("themePopover") && !$("themePopover").hidden) {
+        closeThemePopover(true);
+      }
       if ($("updatesPopover") && !$("updatesPopover").hidden) {
         closeUpdatesPopover();
       }
@@ -7160,6 +7412,10 @@
       if (!$("profilePopover").hidden) {
         $("profilePopover").hidden = true;
         $("btnProfile").setAttribute("aria-expanded", "false");
+      }
+      if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
+        $("mybkMonitorPopover").hidden = true;
+        $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
       }
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
@@ -7190,10 +7446,12 @@
       return;
     }
     const anyPopoverOpen =
+      ($("themePopover") && !$("themePopover").hidden) ||
       ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) ||
       ($("updatesPopover") && !$("updatesPopover").hidden) ||
       ($("tmMoreMenu") && !$("tmMoreMenu").hidden) ||
       ($("profilePopover") && !$("profilePopover").hidden) ||
+      ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) ||
       ($("alertsPopover") && !$("alertsPopover").hidden) ||
       ($("scorePopover") && !$("scorePopover").hidden) ||
       ($("exportMenuPopover") && !$("exportMenuPopover").hidden) ||
@@ -7251,11 +7509,73 @@
     syncSfxToggleUi();
   });
 
-  // Theme Toggle (Light Calm Glass <-> Soft Dark Liquid Glass)
-  $("btnThemeToggle")?.addEventListener("click", () => {
-    const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    const next = applyTheme(cur === "dark" ? "light" : "dark", true);
-    sfx()?.playToggle(next === "dark");
+  // Multi-Theme Switcher Popover & Accessible Radiogroup
+  $("btnThemeToggle")?.addEventListener("click", (e) => {
+    const pop = $("themePopover");
+    if (!pop) return;
+    if (pop.hidden) {
+      openThemePopover(e.detail === 0);
+    } else {
+      closeThemePopover(false);
+    }
+  });
+  $("btnThemeToggle")?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      openThemePopover(true);
+    }
+  });
+  $("btnCloseTheme")?.addEventListener("click", () => {
+    closeThemePopover(true);
+  });
+  $("themeRadioGroup")?.addEventListener("click", (e) => {
+    const opt = e.target.closest("[data-theme-choice]");
+    if (!opt) return;
+    const next = applyTheme(opt.dataset.themeChoice, true);
+    sfx()?.playToggle(THEME_MAP[next]?.scheme === "dark");
+  });
+  $("themeRadioGroup")?.addEventListener("keydown", (e) => {
+    const group = $("themeRadioGroup");
+    if (!group) return;
+    const opts = Array.from(group.querySelectorAll('[role="radio"][data-theme-choice]'));
+    if (!opts.length) return;
+    const current = e.target.closest('[role="radio"][data-theme-choice]');
+    const idx = Math.max(0, opts.indexOf(current));
+
+    let nextIdx = -1;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      nextIdx = (idx + 1) % opts.length;
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + opts.length) % opts.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = opts.length - 1;
+    }
+
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const target = opts[nextIdx];
+      target.focus();
+      applyTheme(target.dataset.themeChoice, true);
+      return;
+    }
+
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (current) {
+        const next = applyTheme(current.dataset.themeChoice, true);
+        sfx()?.playToggle(THEME_MAP[next]?.scheme === "dark");
+      }
+      closeThemePopover(true);
+      return;
+    }
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeThemePopover(true);
+    }
   });
 
   // Delegated Toggle Switch & Checklist Sound (only on trusted user toggles)
@@ -7271,7 +7591,7 @@
   document.addEventListener("click", (e) => {
     if (!isPointerTrigger(e)) return;
     const hit = e.target?.closest?.(
-      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnThemeToggle, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
     );
     if (hit && !hit.disabled) {
       sfx()?.playTap();
@@ -7281,6 +7601,7 @@
   // Popovers & Modals
   $("btnProfile").addEventListener("click", () => {
     const open = $("profilePopover").hidden;
+    if (open) closeThemePopover(false);
     $("profilePopover").hidden = !open;
     $("btnProfile").setAttribute("aria-expanded", String(open));
   });
@@ -7320,6 +7641,7 @@
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       state.friendTargets = [];
       state.friendMatchMode = "off";
       state.scanInlineMode = false;
@@ -7342,6 +7664,7 @@
   $("btnPlanAlerts").addEventListener("click", () => {
     const open = $("alertsPopover").hidden;
     if (open) {
+      closeThemePopover(false);
       if ($("scorePopover") && !$("scorePopover").hidden) {
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
@@ -7365,6 +7688,7 @@
     if (!pop) return;
     const open = pop.hidden;
     if (open) {
+      closeThemePopover(false);
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
         $("btnPlanAlerts").setAttribute("aria-expanded", "false");
@@ -7923,6 +8247,10 @@
       $("profilePopover").hidden = true;
       $("btnProfile")?.setAttribute("aria-expanded", "false");
     }
+    if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
+      $("mybkMonitorPopover").hidden = true;
+      $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+    }
     state.catalogSemesterTouched = false;
     if ($("catalogError")) $("catalogError").hidden = true;
     openModal($("programCatalogModal"), triggerEl, $("inpCatalogSearch"));
@@ -7964,6 +8292,9 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.lockedGroups = {};
+      state.blockedSections = [];
+      state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       resetVariantState();
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
@@ -8681,6 +9012,9 @@
       return;
     }
     const cur = readFilterFromControls();
+    clearEditStabilityAnchor();
+    cur.anchor_mode = state.anchorMode;
+    cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
     if (action === "allow_d1") {
       cur.allow_d1_edits = true;
       cur.max_d1_edits = 2;
@@ -8824,6 +9158,9 @@
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
       state.lockedGroups = {};
+      state.blockedSections = [];
+      state.anchorPlanCourses = [];
+      state.anchorMode = "none";
       resetVariantState();
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
@@ -8855,15 +9192,18 @@
     if (pinBtn) {
       const code = pinBtn.dataset.togglePin;
       if (state.pinnedCodes.has(code)) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
         state.pinnedCodes.delete(code);
         sfx()?.playPop("out");
         showToast(`Đã bỏ ghim ${code}`);
       } else {
+        captureEditStabilityAnchor();
         state.pinnedCodes.add(code);
         state.excludedCodes.delete(code);
         sfx()?.playPop("in");
         showToast(`Đã ghim ${code}`);
       }
+      resetVariantState();
       renderPinChips();
       runSolve();
       return;
@@ -8871,9 +9211,11 @@
     const excBtn = e.target.closest("[data-add-exclude]");
     if (excBtn) {
       const code = excBtn.dataset.addExclude;
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
       delete state.lockedGroups[code];
+      resetVariantState();
       sfx()?.playPop("out");
       showToast(`Đã bỏ ${code}`);
       renderPinChips();
@@ -8886,7 +9228,9 @@
     if (unlockBtn) {
       const code = unlockBtn.dataset.unlockGroup;
       if (code && state.lockedGroups[code]) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
         delete state.lockedGroups[code];
+        resetVariantState();
         sfx()?.playPop("out");
         showToast(`Đã bỏ khóa nhóm ${code}`);
         renderPinChips();
@@ -8896,7 +9240,10 @@
     }
     const unpin = e.target.closest("[data-unpin]");
     if (unpin) {
-      state.pinnedCodes.delete(unpin.dataset.unpin);
+      const code = unpin.dataset.unpin;
+      captureEditStabilityAnchor({ excludeCodes: [code] });
+      state.pinnedCodes.delete(code);
+      resetVariantState();
       sfx()?.playPop("out");
       renderPinChips();
       runSolve();
@@ -8906,6 +9253,7 @@
     if (unex) {
       const code = unex.dataset.unexclude;
       const wasD1 = isKnownD1CourseCode(code);
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.excludedCodes.delete(code);
       resetVariantState();
       sfx()?.playPop("in");
@@ -8919,6 +9267,9 @@
     state.pinnedCodes.clear();
     state.excludedCodes.clear();
     state.lockedGroups = {};
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
+    resetVariantState();
     renderPinChips();
     runSolve();
   });
@@ -9434,15 +9785,18 @@
     if (!code) return;
     const wasPinned = state.pinnedCodes.has(code);
     if (wasPinned) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.pinnedCodes.delete(code);
       sfx()?.playPop("out");
       showToast(`Đã bỏ ghim ${code}`);
     } else {
+      captureEditStabilityAnchor();
       state.pinnedCodes.add(code);
       state.excludedCodes.delete(code);
       sfx()?.playPop("in");
       showToast(`Đã ghim ${code} vào lịch ĐKMH`);
     }
+    resetVariantState();
     renderPinChips();
     syncGpaRetakeRowsInPlace(computeGpaProjection().activeCodeSet);
     runSolve();
@@ -9459,6 +9813,7 @@
       closeVariantPopover();
       return;
     }
+    closeThemePopover(false);
     if ($("alertsPopover") && !$("alertsPopover").hidden) {
       $("alertsPopover").hidden = true;
       $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
@@ -9761,6 +10116,9 @@
       return;
     }
     const cur = readFilterFromControls();
+    clearEditStabilityAnchor();
+    cur.anchor_mode = state.anchorMode;
+    cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
     if (action === "workload4") cur.max_workload = 4;
     else if (action === "d1edits3") {
       cur.allow_d1_edits = true;
@@ -9834,6 +10192,7 @@
     const code = btn.dataset.unhideCode || "";
     if (!code) return;
     const wasD1 = isKnownD1CourseCode(code);
+    captureEditStabilityAnchor({ excludeCodes: [code] });
     state.excludedCodes.delete(code);
     resetVariantState();
     renderPinChips();
@@ -10778,6 +11137,7 @@
     if (!pop) return;
     const open = pop.hidden;
     if (open) {
+      closeThemePopover(false);
       if ($("scorePopover") && !$("scorePopover").hidden) {
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
@@ -10996,12 +11356,16 @@
       if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
         scheduleScanFallbackPoll(state.scanRunToken, 0);
       }
+      if (monitorState.pollTimer && !monitorState.pollInFlight && !monitorState.eventSource) {
+        scheduleMonitorFallbackPoll(0);
+      }
       pingMybkSessionIfActive(false);
     }
   });
 
   window.addEventListener("beforeunload", () => {
     stopScanProgressStream();
+    stopMybkMonitorStream();
   });
 
   /* ========================================================================
@@ -11426,7 +11790,10 @@
     return out;
   }
 
-  async function syncAfterCustomBlocksChange({ warnBlock = null } = {}) {
+  async function syncAfterCustomBlocksChange({ warnBlock = null, excludeCodes = [] } = {}) {
+    if (state.hasWorkspace) {
+      captureEditStabilityAnchor({ excludeCodes });
+    }
     resetVariantState();
     const plan = getSelectedPlan();
     if (plan) {
@@ -11825,6 +12192,9 @@
     const grp = String(btn.dataset.cbPinGroup || "").trim();
     if (!code || !grp) return;
     const replacing = state.cbModal.replacingCourse || null;
+    captureEditStabilityAnchor({
+      excludeCodes: [code, replacing && !replacing.isD1 ? replacing.code : ""].filter(Boolean),
+    });
     if (replacing && !replacing.isD1 && code !== replacing.code) {
       delete state.lockedGroups[replacing.code];
       state.pinnedCodes.delete(replacing.code);
@@ -12878,6 +13248,8 @@
       group: c.group || "",
     }));
     state.friendMatchMode = "balanced";
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
     const blocksAdded = mergeDecodedBlocksOptIn(decoded);
     clearShareHashFromUrl();
     state.shareModal.openedFromHash = false;
@@ -12911,6 +13283,7 @@
     let pinnedExact = 0;
     let pinnedCourse = 0;
     let skippedClash = 0;
+    const touchedFriendCodes = [];
 
     for (const item of ordered) {
       const code = item.course.code;
@@ -12924,17 +13297,22 @@
         state.excludedCodes.delete(code);
         if (!item.isD1) state.pinnedCodes.add(code);
         occupiedSlots.push(...secSlots);
+        touchedFriendCodes.push(code);
         pinnedExact += 1;
       } else if (item.status === "course") {
         state.excludedCodes.delete(code);
         if (!item.isD1) {
           state.pinnedCodes.add(code);
+          touchedFriendCodes.push(code);
           pinnedCourse += 1;
         }
       }
     }
 
     const blocksAdded = mergeDecodedBlocksOptIn(decoded);
+    if (touchedFriendCodes.length > 0 || blocksAdded > 0) {
+      captureEditStabilityAnchor({ excludeCodes: touchedFriendCodes });
+    }
     clearShareHashFromUrl();
     state.shareModal.openedFromHash = false;
     closeModal($("shareScheduleModal"), false);
@@ -13034,6 +13412,8 @@
     if (!["important_first", "balanced", "max_match"].includes(nextMode)) return;
     if (state.friendMatchMode === nextMode) return;
     state.friendMatchMode = nextMode;
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
     renderFriendMatchBar(getSelectedPlan());
     resetVariantState();
     sfx()?.playTap();
@@ -13047,6 +13427,8 @@
   $("btnFriendMatchClear")?.addEventListener("click", () => {
     state.friendTargets = [];
     state.friendMatchMode = "off";
+    clearEditStabilityAnchor();
+    state.selectedRank = 1;
     renderFriendMatchBar(null);
     resetVariantState();
     sfx()?.playPop("out");
@@ -13082,17 +13464,129 @@
     return Array.from(byCode.values());
   }
 
+  function captureEditStabilityAnchor({ excludeCodes = [] } = {}) {
+    // Preserve active Seat-Loss Backup mode anchor when blockedSections is active.
+    if ((state.blockedSections || []).length > 0) {
+      state.anchorMode = "backup";
+      return;
+    }
+    const skip = new Set(
+      (excludeCodes || []).map((c) => String(c || "").trim().toUpperCase()).filter(Boolean)
+    );
+    const curPlan = getSelectedPlan();
+    if (!curPlan) {
+      if (
+        state.anchorMode === "edit" &&
+        Array.isArray(state.anchorPlanCourses) &&
+        state.anchorPlanCourses.length
+      ) {
+        state.anchorPlanCourses = state.anchorPlanCourses.filter(
+          (a) => a?.code && !skip.has(a.code) && !state.excludedCodes.has(a.code)
+        );
+        if (!state.anchorPlanCourses.length) {
+          state.anchorMode = "none";
+        }
+        state.selectedRank = 1;
+      }
+      return;
+    }
+    const list = extractPlanCourseGroupsList(curPlan)
+      .filter((x) => x.code && !skip.has(x.code) && !state.excludedCodes.has(x.code))
+      .slice(0, 25)
+      .map((x) => ({ code: x.code, group: x.group }));
+    if (list.length > 0) {
+      state.anchorPlanCourses = list;
+      state.anchorMode = "edit";
+      state.selectedRank = 1;
+    } else {
+      clearEditStabilityAnchor();
+    }
+  }
+
+  function clearEditStabilityAnchor() {
+    if ((state.blockedSections || []).length > 0) {
+      state.anchorMode = "backup";
+      return;
+    }
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+  }
+
+  function renderEditStabilityBar(plan) {
+    const bar = $("editStabilityBar");
+    if (!bar) return;
+    const isBackup = (state.blockedSections || []).length > 0;
+    const resolvedMode = String(state.result?.anchor_mode || state.anchorMode || "none");
+    const ad = plan?.anchor_diff;
+    const anchorTotal = Number(ad?.anchor_total || 0);
+    const show = !isBackup && resolvedMode === "edit" && Boolean(ad) && anchorTotal > 0;
+    bar.hidden = !show;
+    if (!show) return;
+
+    const keptExact = Number(ad.kept_exact_groups ?? ad.anchor_matched ?? 0);
+    const swaps = Array.isArray(ad.swapped_groups) ? ad.swapped_groups : [];
+    const swapCount = Number(ad.section_diff_count ?? swaps.length ?? 0);
+    const dropped = Array.isArray(ad.dropped_courses) ? ad.dropped_courses : [];
+    const addedReq = Array.isArray(ad.added_requested_courses) ? ad.added_requested_courses : [];
+
+    bar.classList.toggle("is-shifted", swapCount > 0 && dropped.length === 0);
+    bar.classList.toggle("is-warn", dropped.length > 0);
+
+    const pillEl = $("editStabilityPill");
+    if (pillEl) {
+      pillEl.classList.remove("pill-emerald", "pill-blue", "pill-amber");
+      if (dropped.length > 0) {
+        pillEl.classList.add("pill-amber");
+        pillEl.textContent = `Giữ nguyên ${keptExact}/${anchorTotal} môn · Đổi ${swapCount} · Rời ${dropped.length}`;
+      } else if (swapCount > 0) {
+        pillEl.classList.add(swapCount <= 1 ? "pill-blue" : "pill-amber");
+        pillEl.textContent = `Giữ nguyên ${keptExact}/${anchorTotal} môn · Đổi ${swapCount} môn`;
+      } else {
+        pillEl.classList.add("pill-emerald");
+        pillEl.textContent = `Giữ nguyên ${keptExact}/${anchorTotal} môn · Đổi 0 môn`;
+      }
+    }
+
+    const detailEl = $("editStabilityDetail");
+    if (detailEl) {
+      const detailParts = [];
+      if (swaps.length > 0) {
+        const swapText = swaps
+          .slice(0, 2)
+          .map((s) => `${s.code}: ${s.from_group}→${s.to_group}`)
+          .join(", ");
+        detailParts.push(swaps.length > 2 ? `${swapText} +${swaps.length - 2}` : swapText);
+      } else if (addedReq.length > 0) {
+        detailParts.push(`+${addedReq.slice(0, 2).join(", ")}`);
+      }
+      if (detailParts.length > 0) {
+        detailEl.textContent = detailParts.join(" · ");
+        detailEl.hidden = false;
+      } else {
+        detailEl.textContent = "";
+        detailEl.hidden = true;
+      }
+    }
+  }
+
   function triggerSeatLossBackup(code, group, name = "") {
     const codeUp = String(code || "").trim().toUpperCase();
     const grpUp = String(group || "").trim().toUpperCase();
     if (!codeUp || !grpUp) return;
 
     const curPlan = getSelectedPlan();
-    if ((!state.anchorPlanCourses || state.anchorPlanCourses.length === 0) && curPlan) {
+    if (
+      ((state.blockedSections || []).length === 0 ||
+        !state.anchorPlanCourses ||
+        state.anchorPlanCourses.length === 0) &&
+      curPlan
+    ) {
       state.anchorPlanCourses = extractPlanCourseGroupsList(curPlan)
         .slice(0, 25)
         .map((x) => ({ code: x.code, group: x.group }));
     }
+    state.anchorMode = "backup";
+    state.selectedRank = 1;
 
     // Protect already checked-off steps from live DKMH checklist!
     if (curPlan) {
@@ -13141,6 +13635,7 @@
     resetVariantState();
     renderPinChips();
     renderBackupModeBar(curPlan);
+    renderEditStabilityBar(null);
     sfx()?.playPop("in");
     showToast(
       `Đã né ${codeUp} (${grpUp}) hết chỗ — đang tìm Phương án B ít xáo trộn nhất!`
@@ -13683,10 +14178,223 @@
     return lo > 0 ? `${s.slice(0, lo)}…` : "…";
   }
 
+  const CANVAS_THEME_PALETTES = {
+    "pure-black": {
+      bgTop: "#000000",
+      bgBot: "#09090b",
+      glow: "rgba(255, 255, 255, 0.05)",
+      panel: "rgba(18, 18, 20, 0.96)",
+      panelBorder: "rgba(255, 255, 255, 0.14)",
+      gridLine: "rgba(255, 255, 255, 0.08)",
+      headBg: "rgba(24, 24, 27, 0.96)",
+      ink: "#f5f5f7",
+      inkSub: "#9f9fa8",
+      accent: "#f4f4f5",
+      logoBg: "#18181b",
+      logoFg: "#f5f5f7",
+      logoArrow: "#3ecf8e",
+      roleBg: {
+        d1_keep: "rgba(244, 244, 245, 0.12)",
+        d1_swap: "rgba(229, 164, 70, 0.18)",
+        retake: "rgba(236, 107, 126, 0.18)",
+        focus: "rgba(62, 207, 142, 0.17)",
+        light: "rgba(179, 147, 206, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(148, 148, 158, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#e4e4e7",
+        d1_swap: "#e5a446",
+        retake: "#ec6b7e",
+        focus: "#3ecf8e",
+        light: "#b393ce",
+        custom: "#a78bfa",
+        busy: "#9f9fa8",
+      },
+    },
+    "graphite-amber": {
+      bgTop: "#121110",
+      bgBot: "#1b1815",
+      glow: "rgba(229, 165, 58, 0.10)",
+      panel: "rgba(33, 30, 27, 0.94)",
+      panelBorder: "rgba(245, 235, 218, 0.16)",
+      gridLine: "rgba(245, 235, 218, 0.08)",
+      headBg: "rgba(40, 36, 32, 0.92)",
+      ink: "#f5f1ea",
+      inkSub: "#b2aa9e",
+      accent: "#e5a53a",
+      logoBg: "#221e1a",
+      logoFg: "#f5f1ea",
+      logoArrow: "#e5a53a",
+      roleBg: {
+        d1_keep: "rgba(240, 232, 220, 0.12)",
+        d1_swap: "rgba(229, 154, 56, 0.18)",
+        retake: "rgba(230, 108, 117, 0.18)",
+        focus: "rgba(70, 199, 140, 0.17)",
+        light: "rgba(176, 146, 204, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(160, 152, 140, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#e8dfd1",
+        d1_swap: "#e59a38",
+        retake: "#e66c75",
+        focus: "#46c78c",
+        light: "#b092cc",
+        custom: "#a78bfa",
+        busy: "#b2aa9e",
+      },
+    },
+    "obsidian-pine": {
+      bgTop: "#070d0a",
+      bgBot: "#0f1a14",
+      glow: "rgba(62, 207, 142, 0.10)",
+      panel: "rgba(19, 32, 26, 0.94)",
+      panelBorder: "rgba(215, 242, 226, 0.16)",
+      gridLine: "rgba(215, 242, 226, 0.08)",
+      headBg: "rgba(24, 40, 32, 0.92)",
+      ink: "#edf5f0",
+      inkSub: "#9eb4a7",
+      accent: "#3ecf8e",
+      logoBg: "#112219",
+      logoFg: "#edf5f0",
+      logoArrow: "#3ecf8e",
+      roleBg: {
+        d1_keep: "rgba(222, 238, 229, 0.12)",
+        d1_swap: "rgba(227, 166, 70, 0.18)",
+        retake: "rgba(235, 110, 130, 0.18)",
+        focus: "rgba(62, 207, 142, 0.17)",
+        light: "rgba(176, 146, 204, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(146, 166, 155, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#dce8e1",
+        d1_swap: "#e3a646",
+        retake: "#eb6e82",
+        focus: "#3ecf8e",
+        light: "#b092cc",
+        custom: "#a78bfa",
+        busy: "#9eb4a7",
+      },
+    },
+    "noir-burgundy": {
+      bgTop: "#0f090b",
+      bgBot: "#1a1014",
+      glow: "rgba(229, 107, 127, 0.10)",
+      panel: "rgba(33, 21, 25, 0.94)",
+      panelBorder: "rgba(247, 224, 230, 0.16)",
+      gridLine: "rgba(247, 224, 230, 0.08)",
+      headBg: "rgba(42, 26, 31, 0.92)",
+      ink: "#f7eef0",
+      inkSub: "#baa4ab",
+      accent: "#e56b7f",
+      logoBg: "#231318",
+      logoFg: "#f7eef0",
+      logoArrow: "#e56b7f",
+      roleBg: {
+        d1_keep: "rgba(244, 228, 232, 0.12)",
+        d1_swap: "rgba(230, 165, 75, 0.18)",
+        retake: "rgba(235, 101, 120, 0.19)",
+        focus: "rgba(70, 200, 142, 0.17)",
+        light: "rgba(180, 148, 210, 0.16)",
+        custom: "rgba(167, 139, 250, 0.20)",
+        busy: "rgba(172, 150, 158, 0.18)",
+      },
+      roleStroke: {
+        d1_keep: "#efe3e6",
+        d1_swap: "#e6a54b",
+        retake: "#eb6578",
+        focus: "#46c88e",
+        light: "#b494d2",
+        custom: "#a78bfa",
+        busy: "#baa4ab",
+      },
+    },
+    "warm-paper": {
+      bgTop: "#f4f1e8",
+      bgBot: "#fbf9f3",
+      glow: "rgba(139, 74, 30, 0.07)",
+      panel: "rgba(252, 251, 247, 0.96)",
+      panelBorder: "rgba(30, 28, 25, 0.12)",
+      gridLine: "rgba(30, 28, 25, 0.08)",
+      headBg: "rgba(241, 236, 224, 0.96)",
+      ink: "#1e1c19",
+      inkSub: "#5d574e",
+      accent: "#8b4a1e",
+      logoBg: "#8b4a1e",
+      logoFg: "#ffffff",
+      logoArrow: "#f6d08a",
+      roleBg: {
+        d1_keep: "rgba(30, 28, 25, 0.08)",
+        d1_swap: "rgba(168, 90, 11, 0.12)",
+        retake: "rgba(180, 40, 69, 0.11)",
+        focus: "rgba(21, 115, 80, 0.11)",
+        light: "rgba(106, 76, 134, 0.10)",
+        custom: "rgba(124, 58, 237, 0.12)",
+        busy: "rgba(100, 94, 86, 0.13)",
+      },
+      roleStroke: {
+        d1_keep: "#2c2824",
+        d1_swap: "#a85a0b",
+        retake: "#b42845",
+        focus: "#157350",
+        light: "#6a4c86",
+        custom: "#7c3aed",
+        busy: "#6c665c",
+      },
+    },
+    "swiss-ash": {
+      bgTop: "#f3f3f4",
+      bgBot: "#fafafa",
+      glow: "rgba(20, 20, 22, 0.04)",
+      panel: "#ffffff",
+      panelBorder: "rgba(20, 20, 22, 0.12)",
+      gridLine: "rgba(20, 20, 22, 0.07)",
+      headBg: "#f4f4f6",
+      ink: "#141416",
+      inkSub: "#56565f",
+      accent: "#141416",
+      logoBg: "#141416",
+      logoFg: "#ffffff",
+      logoArrow: "#3ecf8e",
+      roleBg: {
+        d1_keep: "rgba(20, 20, 22, 0.08)",
+        d1_swap: "rgba(166, 88, 8, 0.11)",
+        retake: "rgba(184, 37, 66, 0.10)",
+        focus: "rgba(15, 115, 80, 0.10)",
+        light: "rgba(104, 72, 136, 0.10)",
+        custom: "rgba(124, 58, 237, 0.11)",
+        busy: "rgba(96, 96, 106, 0.12)",
+      },
+      roleStroke: {
+        d1_keep: "#141416",
+        d1_swap: "#a65808",
+        retake: "#b82542",
+        focus: "#0f7350",
+        light: "#684888",
+        custom: "#7c3aed",
+        busy: "#61616a",
+      },
+    },
+  };
+
+  function resolveCanvasPalette(themeOpt) {
+    if (themeOpt && Object.prototype.hasOwnProperty.call(CANVAS_THEME_PALETTES, themeOpt)) {
+      return CANVAS_THEME_PALETTES[themeOpt];
+    }
+    const activeId = getActiveThemeId();
+    const activeScheme = THEME_MAP[activeId]?.scheme || "dark";
+    if (themeOpt === "light") {
+      return CANVAS_THEME_PALETTES[activeScheme === "light" ? activeId : "warm-paper"];
+    }
+    return CANVAS_THEME_PALETTES[activeScheme === "dark" ? activeId : "pure-black"];
+  }
+
   function renderTimetableToCanvas(canvas, plan, opts = {}) {
     if (!canvas || !plan) return;
     const ratio = opts.ratio || "16:9";
-    const theme = opts.theme === "light" ? "light" : "dark";
+    const themeOpt = opts.theme || "dark";
     const includeCustom = Boolean(opts.includeCustom);
     const includeBusy = Boolean(opts.includeBusy);
     const hideIdentity = opts.hideIdentity !== false;
@@ -13703,66 +14411,7 @@
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const isDark = theme === "dark";
-    const pal = isDark
-      ? {
-          bgTop: "#09101f",
-          bgBot: "#121f3a",
-          panel: "rgba(20, 31, 56, 0.88)",
-          panelBorder: "rgba(148, 179, 226, 0.22)",
-          gridLine: "rgba(148, 179, 226, 0.12)",
-          headBg: "rgba(30, 48, 86, 0.78)",
-          ink: "#f1f5f9",
-          inkSub: "#94a3b8",
-          accent: "#38bdf8",
-          roleBg: {
-            d1_keep: "rgba(14, 116, 214, 0.28)",
-            d1_swap: "rgba(217, 119, 6, 0.28)",
-            retake: "rgba(225, 29, 72, 0.26)",
-            focus: "rgba(16, 185, 129, 0.26)",
-            light: "rgba(16, 185, 129, 0.22)",
-            custom: "rgba(139, 92, 246, 0.28)",
-            busy: "rgba(100, 116, 139, 0.28)",
-          },
-          roleStroke: {
-            d1_keep: "#38bdf8",
-            d1_swap: "#fbbf24",
-            retake: "#fb7185",
-            focus: "#34d399",
-            light: "#34d399",
-            custom: "#a78bfa",
-            busy: "#94a3b8",
-          },
-        }
-      : {
-          bgTop: "#edf4fc",
-          bgBot: "#f9fbff",
-          panel: "rgba(255, 255, 255, 0.94)",
-          panelBorder: "rgba(15, 23, 42, 0.12)",
-          gridLine: "rgba(15, 23, 42, 0.08)",
-          headBg: "rgba(235, 243, 253, 0.95)",
-          ink: "#0f172a",
-          inkSub: "#475569",
-          accent: "#0b4ea2",
-          roleBg: {
-            d1_keep: "rgba(11, 78, 162, 0.12)",
-            d1_swap: "rgba(217, 119, 6, 0.14)",
-            retake: "rgba(225, 29, 72, 0.12)",
-            focus: "rgba(12, 124, 89, 0.13)",
-            light: "rgba(12, 124, 89, 0.10)",
-            custom: "rgba(124, 58, 237, 0.13)",
-            busy: "rgba(100, 116, 139, 0.14)",
-          },
-          roleStroke: {
-            d1_keep: "#0b4ea2",
-            d1_swap: "#d97706",
-            retake: "#e11d48",
-            focus: "#0c7c59",
-            light: "#0c7c59",
-            custom: "#7c3aed",
-            busy: "#64748b",
-          },
-        };
+    const pal = resolveCanvasPalette(themeOpt);
 
     const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -13776,7 +14425,7 @@
 
     // Subtle ambient accent glow
     const glow = ctx.createRadialGradient(dims.w * 0.82, dims.h * 0.12, 20, dims.w * 0.82, dims.h * 0.12, dims.w * 0.55);
-    glow.addColorStop(0, isDark ? "rgba(56, 189, 248, 0.14)" : "rgba(11, 78, 162, 0.08)");
+    glow.addColorStop(0, pal.glow);
     glow.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, dims.w, dims.h);
@@ -13855,19 +14504,22 @@
       subParts.unshift(state.studentName);
     }
 
-    // Mini BK Plan Blueprint logo badge
+    // Mini BK Plan theme-aware logo badge
     const logoSize = isPhone ? 46 : 42;
     canvasRoundRect(ctx, padX, topSafe + 8, logoSize, logoSize, 11);
-    ctx.fillStyle = "#0b4ea2";
+    ctx.fillStyle = pal.logoBg;
     ctx.fill();
-    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = pal.panelBorder;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = pal.logoFg;
     canvasRoundRect(ctx, padX + 8, topSafe + 16, 11, 11, 2.5);
     ctx.fill();
     canvasRoundRect(ctx, padX + 8, topSafe + 30, 11, 13, 2.5);
     ctx.fill();
     canvasRoundRect(ctx, padX + 22, topSafe + 33, 13, 10, 2.5);
     ctx.fill();
-    ctx.strokeStyle = "#34d399";
+    ctx.strokeStyle = pal.logoArrow;
     ctx.lineWidth = 3.2;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -14091,10 +14743,18 @@
     if ($("pngHideIdentity")) $("pngHideIdentity").checked = true;
     if ($("pngIncludeCustom")) $("pngIncludeCustom").checked = false;
     if ($("pngIncludeBusy")) $("pngIncludeBusy").checked = false;
-    state.pngModal.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    state.pngModal.theme = document.documentElement.dataset.scheme === "light" ? "light" : "dark";
     refreshExportPngPreview();
     openModal($("exportPngModal"), triggerEl, $("btnDownloadTimetablePng"));
   }
+
+  window.addEventListener("bkplan:themechange", (e) => {
+    const pngModal = $("exportPngModal");
+    if (pngModal && !pngModal.hidden) {
+      state.pngModal.theme = e.detail?.scheme === "light" ? "light" : "dark";
+      refreshExportPngPreview();
+    }
+  });
 
   // Event bindings for #1, #2, #4, #5, #6
   $("backupModeChips")?.addEventListener("click", (e) => {
@@ -14105,9 +14765,12 @@
     const removed = state.blockedSections.splice(idx, 1)[0];
     if (state.blockedSections.length === 0) {
       state.anchorPlanCourses = [];
+      state.anchorMode = "none";
+      state.selectedRank = 1;
     }
     resetVariantState();
     renderBackupModeBar(getSelectedPlan());
+    renderEditStabilityBar(null);
     sfx()?.playPop("out");
     showToast(`Đã bỏ chặn ${removed?.code || ""} (${removed?.group || ""}) — đang xếp lại lịch.`);
     runSolve();
@@ -14116,10 +14779,24 @@
   $("btnClearBackupMode")?.addEventListener("click", () => {
     state.blockedSections = [];
     state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
     resetVariantState();
     renderBackupModeBar(null);
+    renderEditStabilityBar(null);
     sfx()?.playPop("out");
     showToast("Đã khôi phục chế độ xếp lịch bình thường.");
+    runSolve();
+  });
+
+  $("btnFreeReoptimize")?.addEventListener("click", () => {
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
+    resetVariantState();
+    renderEditStabilityBar(null);
+    sfx()?.playTap();
+    showToast("Đang tối ưu lại tự do toàn bộ phương án...");
     runSolve();
   });
 
@@ -14182,10 +14859,12 @@
     const code = String(btn.dataset.roadmapPin || "").trim().toUpperCase();
     if (!code) return;
     if (state.pinnedCodes.has(code)) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
       state.pinnedCodes.delete(code);
       sfx()?.playPop("out");
       showToast(`Đã bỏ ghim ${code}`);
     } else {
+      captureEditStabilityAnchor();
       state.pinnedCodes.add(code);
       state.excludedCodes.delete(code);
       sfx()?.playPop("in");
@@ -14267,6 +14946,483 @@
       showToast("Đã copy ảnh thời khóa biểu vào clipboard!");
     } catch {
       showToast("Trình duyệt chặn copy ảnh — hãy dùng nút Tải ảnh PNG.", "warn");
+    }
+  });
+
+  /* ==========================================================================
+     Integrated Server-Side MyBK Live Health Monitor (SSE + Fallback)
+     ========================================================================== */
+
+  const MONITOR_ALERT_STORAGE_KEY = "bkplan_monitor_alert_v1";
+  const monitorState = {
+    snapshot: null,
+    prevStatus: "",
+    eventSource: null,
+    pollTimer: null,
+    pollInFlight: false,
+    cooldownTimer: null,
+    cooldownUntil: 0,
+    alertEnabled: false,
+  };
+
+  function loadMonitorAlertPref() {
+    try {
+      return localStorage.getItem(MONITOR_ALERT_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function saveMonitorAlertPref(enabled) {
+    try {
+      localStorage.setItem(MONITOR_ALERT_STORAGE_KEY, enabled ? "1" : "0");
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function formatMonitorLatency(ms) {
+    const num = Number(ms);
+    if (!Number.isFinite(num) || num <= 0) return "--";
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}s`;
+    return `${Math.round(num)}ms`;
+  }
+
+  function formatMonitorClock(isoStr) {
+    if (!isoStr) return "--:--:--";
+    try {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return String(isoStr).slice(11, 19) || "--:--:--";
+      return d.toLocaleTimeString("vi-VN", { hour12: false });
+    } catch {
+      return String(isoStr).slice(11, 19) || "--:--:--";
+    }
+  }
+
+  function formatPeakStartShort(isoStr) {
+    if (!isoStr) return "09:00 08/12";
+    const m = String(isoStr).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+    if (m) return `${m[4]} ${m[3]}/${m[2]}`;
+    return "09:00 08/12";
+  }
+
+  function getMonitorStatusMeta(status, latencyMs) {
+    const st = String(status || "").toUpperCase();
+    const msStr = formatMonitorLatency(latencyMs);
+    if (st === "UP") {
+      return {
+        tone: "is-up",
+        pillText: msStr !== "--" ? `MyBK Ổn định · ${msStr}` : "MyBK Ổn định",
+        shortText: msStr !== "--" ? msStr : "OK",
+        badgeText: "Ổn định",
+      };
+    }
+    if (st === "SLOW") {
+      return {
+        tone: "is-slow",
+        pillText: msStr !== "--" ? `MyBK Chậm · ${msStr}` : "MyBK Chậm",
+        shortText: msStr !== "--" ? msStr : "Chậm",
+        badgeText: "Đang chậm",
+      };
+    }
+    if (st === "DKMH_OK_SSO_DOWN") {
+      return {
+        tone: "is-partial",
+        pillText: "ĐKMH OK · SSO lỗi",
+        shortText: "SSO lỗi",
+        badgeText: "ĐKMH OK · SSO lỗi",
+      };
+    }
+    if (st === "DOWN") {
+      return {
+        tone: "is-down",
+        pillText: "MyBK Quá tải",
+        shortText: "Quá tải",
+        badgeText: "Quá tải / Lỗi",
+      };
+    }
+    if (st === "CHALLENGE") {
+      return {
+        tone: "is-challenge",
+        pillText: "MyBK Giới hạn",
+        shortText: "Giới hạn",
+        badgeText: "Đang giới hạn",
+      };
+    }
+    return {
+      tone: "is-pending",
+      pillText: "MyBK · Đang đo...",
+      shortText: "...",
+      badgeText: "Đang đo...",
+    };
+  }
+
+  function playMonitorRecoveryChime() {
+    const engine = sfx();
+    if (engine) {
+      if (engine.isMuted()) return;
+      if (typeof engine.playSuccess === "function") {
+        engine.playSuccess();
+        return;
+      }
+    }
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const now = ctx.currentTime;
+      [587.33, 880, 1174.66].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.09 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.24);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.09);
+        osc.stop(now + idx * 0.09 + 0.26);
+      });
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 650);
+    } catch {
+      // Ignore Web Audio autoplay restrictions.
+    }
+  }
+
+  function renderMonitorSparkline(history) {
+    const wrap = $("monitorSparkline");
+    if (!wrap) return;
+    const samples = Array.isArray(history) ? history.slice(-20) : [];
+    if (!samples.length) {
+      wrap.innerHTML = `<span class="muted" style="font-size:11px">Chưa có dữ liệu độ trễ</span>`;
+      return;
+    }
+    const W = 320;
+    const H = 36;
+    const maxLat = Math.max(
+      1000,
+      ...samples.map((s) => Math.max(0, Number(s?.latency_ms || 0)))
+    );
+    const barGap = 3;
+    const barW = Math.max(6, Math.floor((W - barGap * (samples.length - 1)) / Math.max(samples.length, 1)));
+    const totalW = samples.length * barW + Math.max(0, samples.length - 1) * barGap;
+    const startX = Math.max(0, Math.floor((W - totalW) / 2));
+
+    const colorFor = (st) => {
+      const up = String(st || "").toUpperCase();
+      if (up === "UP") return "#10b981";
+      if (up === "SLOW" || up === "DKMH_OK_SSO_DOWN") return "#f59e0b";
+      if (up === "DOWN" || up === "CHALLENGE") return "#f43f5e";
+      return "#94a3b8";
+    };
+
+    const rects = samples
+      .map((s, idx) => {
+        const lat = Math.max(0, Number(s?.latency_ms || 0));
+        const ratio = Math.max(0.14, Math.min(1, lat > 0 ? lat / maxLat : 0.2));
+        const bh = Math.round(ratio * (H - 4));
+        const x = startX + idx * (barW + barGap);
+        const y = H - bh;
+        const fill = colorFor(s?.status);
+        const title = `${formatMonitorClock(s?.checked_at)} · ${String(s?.status || "--")} · ${formatMonitorLatency(lat)}`;
+        return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}"><title>${escapeHtml(title)}</title></rect>`;
+      })
+      .join("");
+
+    wrap.innerHTML = `<svg class="monitor-sparkline-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Biểu đồ độ trễ ${samples.length} lần kiểm tra gần nhất">${rects}</svg>`;
+  }
+
+  function syncMonitorCheckButtonUi() {
+    const btn = $("btnMonitorCheckNow");
+    if (!btn) return;
+    const snap = monitorState.snapshot;
+    const remMs = Math.max(0, monitorState.cooldownUntil - Date.now());
+    const remS = Math.ceil(remMs / 1000);
+    if (snap?.probe_in_flight) {
+      btn.disabled = true;
+      btn.textContent = "Đang đo...";
+    } else if (remS > 0) {
+      btn.disabled = true;
+      btn.textContent = `Đợi ${remS}s`;
+    } else {
+      btn.disabled = false;
+      btn.textContent = "Kiểm tra ngay";
+    }
+  }
+
+  function startMonitorCooldownTicker(seconds) {
+    const secs = Math.max(0, Number(seconds || 0));
+    if (secs <= 0) {
+      monitorState.cooldownUntil = 0;
+      if (monitorState.cooldownTimer) {
+        clearInterval(monitorState.cooldownTimer);
+        monitorState.cooldownTimer = null;
+      }
+      syncMonitorCheckButtonUi();
+      return;
+    }
+    const targetUntil = Date.now() + secs * 1000;
+    if (targetUntil > monitorState.cooldownUntil) {
+      monitorState.cooldownUntil = targetUntil;
+    }
+    syncMonitorCheckButtonUi();
+    if (!monitorState.cooldownTimer) {
+      monitorState.cooldownTimer = setInterval(() => {
+        if (Date.now() >= monitorState.cooldownUntil) {
+          clearInterval(monitorState.cooldownTimer);
+          monitorState.cooldownTimer = null;
+          monitorState.cooldownUntil = 0;
+        }
+        syncMonitorCheckButtonUi();
+      }, 500);
+    }
+  }
+
+  function applyMonitorSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    const prevStatus = monitorState.prevStatus;
+    const nextStatus = String(snap.status || "").toUpperCase();
+    monitorState.snapshot = snap;
+
+    // Trigger recovery alert if toggled ON and recovered from degraded state
+    const wasBad = ["DOWN", "SLOW", "CHALLENGE"].includes(prevStatus);
+    const nowUsable = nextStatus === "UP" || nextStatus === "DKMH_OK_SSO_DOWN";
+    if (monitorState.alertEnabled && wasBad && nowUsable) {
+      playMonitorRecoveryChime();
+      const recMsg =
+        nextStatus === "UP"
+          ? `MyBK đã hồi phục (${formatMonitorLatency(snap.latency_ms)}) — vào ĐKMH ngay!`
+          : "Cổng ĐKMH đã hồi phục (tab đã đăng nhập sẵn có thể F5 ngay)!";
+      showToast(recMsg, "info");
+      try {
+        if (typeof Notification === "function" && Notification.permission === "granted") {
+          new Notification("BK Plan — MyBK đã hồi phục!", { body: recMsg });
+        }
+      } catch {
+        // Ignore browser notification errors.
+      }
+    }
+    if (nextStatus && nextStatus !== "UNKNOWN" && nextStatus !== "STARTING") {
+      monitorState.prevStatus = nextStatus;
+    }
+
+    const meta = getMonitorStatusMeta(nextStatus, snap.latency_ms);
+    const pill = $("btnMybkHealthPill");
+    if (pill) {
+      pill.className = `mybk-health-pill ${meta.tone} num`;
+      pill.title = snap.summary || "Trạng thái trực tiếp cổng MyBK ĐKMH & SSO";
+    }
+    if ($("mybkHealthText")) $("mybkHealthText").textContent = meta.pillText;
+    if ($("mybkHealthShort")) $("mybkHealthShort").textContent = meta.shortText;
+
+    const statusPill = $("monitorStatusPill");
+    if (statusPill) {
+      statusPill.className = `monitor-status-pill ${meta.tone}`;
+      statusPill.textContent = meta.badgeText;
+    }
+
+    const cadencePill = $("monitorCadencePill");
+    if (cadencePill) {
+      cadencePill.textContent =
+        snap.mode === "peak"
+          ? "Cao điểm 15–25s"
+          : `Tự tăng tốc ${formatPeakStartShort(snap.peak_start)}`;
+    }
+
+    const updatePortal = (prefix, p) => {
+      const badgeEl = $(`${prefix}Status`);
+      const msEl = $(`${prefix}Ms`);
+      const codeEl = $(`${prefix}Code`);
+      if (!p || typeof p !== "object") return;
+      const isOk = Boolean(p.ok);
+      if (badgeEl) {
+        badgeEl.className = `mp-badge ${p.http_status == null && !p.detail ? "is-pending" : isOk ? "is-ok" : "is-bad"}`;
+        badgeEl.textContent = p.http_status == null && !p.detail ? "--" : isOk ? "OK" : "Lỗi";
+      }
+      if (msEl) msEl.textContent = formatMonitorLatency(p.latency_ms);
+      if (codeEl) {
+        codeEl.textContent = p.http_status
+          ? `HTTP ${p.http_status}`
+          : String(p.detail || "--").slice(0, 18);
+      }
+    };
+    updatePortal("monitorDkmh", snap.dkmh);
+    updatePortal("monitorSso", snap.sso);
+
+    const adviceEl = $("monitorAdviceBox");
+    if (adviceEl) {
+      adviceEl.className = `monitor-advice-box ${meta.tone === "is-pending" ? "is-info" : meta.tone}`;
+      adviceEl.textContent =
+        String(snap.advice || snap.summary || "Đang theo dõi trạng thái cổng MyBK ĐKMH và SSO.");
+    }
+
+    if ($("monitorCheckedMeta")) {
+      $("monitorCheckedMeta").textContent = snap.checked_at
+        ? `Cập nhật ${formatMonitorClock(snap.checked_at)}`
+        : "Đang chờ mẫu đầu tiên";
+    }
+    if ($("monitorNextMeta")) {
+      const nextS = Number(snap.next_check_in_s);
+      $("monitorNextMeta").textContent =
+        Number.isFinite(nextS) && nextS > 0 ? `Đo lại ~${Math.round(nextS)}s` : "";
+    }
+
+    renderMonitorSparkline(snap.history);
+
+    const transEl = $("monitorTransitions");
+    if (transEl) {
+      const list = Array.isArray(snap.transitions) ? snap.transitions.slice(-4).reverse() : [];
+      if (!list.length) {
+        transEl.innerHTML = `<li class="muted">Chưa ghi nhận chuyển trạng thái.</li>`;
+      } else {
+        transEl.innerHTML = list
+          .map((t) => {
+            const fromLbl = String(t?.from_status || t?.from || "").trim();
+            const toLbl = String(t?.to_status || t?.to || t?.status || "").trim();
+            const label = fromLbl && toLbl ? `${fromLbl} → ${toLbl}` : toLbl || "--";
+            const ts = formatMonitorClock(t?.at || t?.checked_at || t?.timestamp);
+            return `<li><span>${escapeHtml(label)}</span><span class="mono">${escapeHtml(ts)}</span></li>`;
+          })
+          .join("");
+      }
+    }
+
+    startMonitorCooldownTicker(Number(snap.cooldown_remaining_s || 0));
+  }
+
+  function stopMybkMonitorStream() {
+    if (monitorState.eventSource) {
+      try {
+        monitorState.eventSource.close();
+      } catch {
+        // Ignore close errors.
+      }
+      monitorState.eventSource = null;
+    }
+    if (monitorState.pollTimer) {
+      clearTimeout(monitorState.pollTimer);
+      monitorState.pollTimer = null;
+    }
+    monitorState.pollInFlight = false;
+  }
+
+  function scheduleMonitorFallbackPoll(delayMs = 20000) {
+    if (monitorState.eventSource) return;
+    if (monitorState.pollTimer) clearTimeout(monitorState.pollTimer);
+    monitorState.pollTimer = setTimeout(async () => {
+      monitorState.pollTimer = null;
+      if (monitorState.eventSource || monitorState.pollInFlight) return;
+      monitorState.pollInFlight = true;
+      try {
+        const data = await apiGet("/api/monitor/status");
+        if (data?.monitor) applyMonitorSnapshot(data.monitor);
+      } catch {
+        // Silently retry on next fallback cycle.
+      } finally {
+        monitorState.pollInFlight = false;
+        if (!monitorState.eventSource) {
+          scheduleMonitorFallbackPoll(20000);
+        }
+      }
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+
+  function startMybkMonitorStream() {
+    stopMybkMonitorStream();
+    if (typeof EventSource === "function") {
+      try {
+        const es = new EventSource("/api/monitor/events");
+        monitorState.eventSource = es;
+        const onEvent = (evt) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            const snap = parsed?.monitor && typeof parsed.monitor === "object" ? parsed.monitor : parsed;
+            applyMonitorSnapshot(snap);
+          } catch {
+            // Ignore malformed SSE frames.
+          }
+        };
+        es.addEventListener("monitor", onEvent);
+        es.addEventListener("message", onEvent);
+        es.onerror = () => {
+          if (monitorState.eventSource === es) {
+            try {
+              es.close();
+            } catch {
+              // Ignore close errors.
+            }
+            monitorState.eventSource = null;
+          }
+          scheduleMonitorFallbackPoll(2000);
+        };
+        return;
+      } catch {
+        monitorState.eventSource = null;
+      }
+    }
+    scheduleMonitorFallbackPoll(0);
+  }
+
+  // Wire Monitor Popover & Controls
+  monitorState.alertEnabled = loadMonitorAlertPref();
+  if ($("monitorAlertToggle")) {
+    $("monitorAlertToggle").checked = monitorState.alertEnabled;
+    $("monitorAlertToggle").addEventListener("change", (e) => {
+      const on = Boolean(e.currentTarget.checked);
+      monitorState.alertEnabled = on;
+      saveMonitorAlertPref(on);
+      if (on && typeof Notification === "function" && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+      showToast(
+        on ? "Đã bật báo chuông khi cổng MyBK hồi phục" : "Đã tắt báo chuông theo dõi MyBK"
+      );
+    });
+  }
+
+  $("btnMybkHealthPill")?.addEventListener("click", () => {
+    const pop = $("mybkMonitorPopover");
+    if (!pop) return;
+    const willOpen = pop.hidden;
+    if (willOpen) {
+      closeThemePopover(false);
+      closeUpdatesPopover();
+      closeInlineHelpPopover();
+    }
+    pop.hidden = !willOpen;
+    $("btnMybkHealthPill")?.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) {
+      sfx()?.playTap();
+      syncMonitorCheckButtonUi();
+    }
+  });
+
+  $("btnCloseMonitorPop")?.addEventListener("click", () => {
+    if ($("mybkMonitorPopover")) $("mybkMonitorPopover").hidden = true;
+    $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+  });
+
+  $("btnMonitorCheckNow")?.addEventListener("click", async () => {
+    const btn = $("btnMonitorCheckNow");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Đang đo...";
+    }
+    try {
+      const res = await apiPost("/api/monitor/check-now", {});
+      if (res?.monitor) applyMonitorSnapshot(res.monitor);
+      if (res && res.accepted === false && Number(res.retry_after_s) > 0) {
+        startMonitorCooldownTicker(Number(res.retry_after_s));
+        showToast(`Vui lòng đợi ${Math.ceil(Number(res.retry_after_s))}s trước khi kiểm tra lại`, "info");
+      } else {
+        sfx()?.playTap();
+      }
+    } catch (err) {
+      showToast(`Không thể kiểm tra ngay: ${err?.message || "Lỗi kết nối"}`, "error");
+      syncMonitorCheckButtonUi();
     }
   });
 
@@ -14715,6 +15871,14 @@
       const pop = $("updatesPopover");
       if (pop) {
         const willOpen = pop.hidden;
+        if (willOpen) {
+          closeThemePopover(false);
+          closeInlineHelpPopover();
+          if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
+            $("mybkMonitorPopover").hidden = true;
+            $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+          }
+        }
         pop.hidden = !willOpen;
         $("btnUpdatesPopover")?.setAttribute("aria-expanded", String(willOpen));
         sfx()?.playPop(willOpen ? "in" : "out");
@@ -14726,6 +15890,14 @@
     const pop = $("updatesPopover");
     if (!pop) return;
     const willOpen = pop.hidden;
+    if (willOpen) {
+      closeThemePopover(false);
+      closeInlineHelpPopover();
+      if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
+        $("mybkMonitorPopover").hidden = true;
+        $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+      }
+    }
     pop.hidden = !willOpen;
     $("btnUpdatesPopover").setAttribute("aria-expanded", String(willOpen));
     sfx()?.playPop(willOpen ? "in" : "out");
@@ -14735,9 +15907,11 @@
     closeUpdatesPopover();
     $("btnUpdatesPopover")?.focus();
   });
-
   // Load persisted custom blocks before initial state hydration
   state.customBlocks = loadCustomBlocks();
+
+  // Start live MyBK health monitor stream immediately (works on landing & workbench)
+  startMybkMonitorStream();
 
   // Boot (fetch 24h updates non-blocking in parallel)
   loadRecentUpdates();

@@ -4,10 +4,10 @@
     "deployed_at": "2026-12-07T23:35:00+07:00",
     "title": "Gọn chữ & sắc nét hơn, thêm trang Hướng dẫn /docs và tự cập nhật",
     "bullets": [
-      "Nâng cỡ chữ tối thiểu, bỏ cỡ chữ lẻ .5px và tăng độ tương phản chuẩn WCAG AA cho cả nền Sáng dịu và Tối.",
+      "Hệ thống 6 giao diện (mặc định Pure Black), nâng cỡ chữ tối thiểu, bỏ cỡ chữ lẻ .5px và tăng độ tương phản chuẩn WCAG AA.",
       "Thu gọn bảng Trợ lý ĐKMH (gộp các môn giữ nguyên Đợt 1, đồng bộ hướng dẫn theo chế độ sắp xếp) và cắt chữ thừa trên Lộ trình, Tính GPA, BKalendar.",
       "Ra mắt trang Hướng dẫn chi tiết /docs liên kết qua nút ? trên từng mục cùng thanh Cập nhật 24h tự ẩn sau 1 ngày.",
-      "Trợ lý Tampermonkey bổ sung tự động kiểm tra cập nhật và rút gọn trạng thái hiển thị trên trang MyBK."
+      "Trợ lý Tampermonkey v1.2.3 mở nhanh đúng Đợt ĐKMH, bổ sung tự động kiểm tra cập nhật và rút gọn trạng thái hiển thị trên trang MyBK."
     ],
     "updates_tm_script": true
   },

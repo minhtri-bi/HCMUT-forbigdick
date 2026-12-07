@@ -3,14 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#dce4f0">
+  <meta name="theme-color" content="#0b111e">
   <title>Hướng dẫn sử dụng — BK Plan</title>
   <script>
     (() => {
       const KEY = "bkplan_theme";
-      let theme = "light";
+      const LIGHT_IDS = { "warm-paper": true, "swiss-ash": true, light: true };
+      let theme = "dark";
       try {
-        if (localStorage.getItem(KEY) === "dark") theme = "dark";
+        const stored = localStorage.getItem(KEY);
+        if (stored && LIGHT_IDS[stored]) theme = "light";
       } catch {
         // Ignore storage errors.
       }
@@ -1567,16 +1569,22 @@
       const themeLabel = document.getElementById("themeLabel");
       const mobileToc = document.getElementById("mobileToc");
 
+      const LIGHT_THEME_IDS = new Set(["warm-paper", "swiss-ash", "light"]);
+
+      function resolveDocTheme(stored) {
+        return stored && LIGHT_THEME_IDS.has(String(stored).trim()) ? "light" : "dark";
+      }
+
       function readStoredTheme() {
         try {
-          return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+          return resolveDocTheme(localStorage.getItem(THEME_STORAGE_KEY));
         } catch {
-          return "light";
+          return "dark";
         }
       }
 
       function applyTheme(theme, persist) {
-        const next = theme === "dark" ? "dark" : "light";
+        const next = theme === "light" ? "light" : "dark";
         document.documentElement.dataset.theme = next;
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute("content", next === "dark" ? "#0b111e" : "#dce4f0");
@@ -1585,7 +1593,7 @@
         if (themeLabel) themeLabel.textContent = next === "dark" ? "Chế độ sáng" : "Chế độ tối";
         if (persist) {
           try {
-            localStorage.setItem(THEME_STORAGE_KEY, next);
+            localStorage.setItem(THEME_STORAGE_KEY, next === "light" ? "warm-paper" : "pure-black");
           } catch {
             // Ignore storage errors.
           }
@@ -1596,14 +1604,14 @@
 
       if (btnTheme) {
         btnTheme.addEventListener("click", () => {
-          const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+          const cur = document.documentElement.dataset.theme === "light" ? "light" : "dark";
           applyTheme(cur === "dark" ? "light" : "dark", true);
         });
       }
 
       window.addEventListener("storage", (ev) => {
         if (ev.key === THEME_STORAGE_KEY) {
-          applyTheme(ev.newValue === "dark" ? "dark" : "light", false);
+          applyTheme(resolveDocTheme(ev.newValue), false);
         }
       });
 

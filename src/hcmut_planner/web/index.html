@@ -1,27 +1,51 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="pure-black" data-scheme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#dce4f0">
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="csrf-token" content="__CSRF_TOKEN__">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%230B4EA2'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23FFFFFF'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23FFFFFF'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%2309090B'/%3E%3Crect%20x='0.75'%20y='0.75'%20width='30.5'%20height='30.5'%20rx='7.25'%20stroke='%2327272A'%20stroke-width='1.5'%20fill='none'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%233ECF8E'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>BK Plan — Xếp lịch, ĐKMH &amp; GPA Bách Khoa</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261207r">
+  <script>
+    (function () {
+      var M = {
+        "pure-black": ["dark", "#000000"],
+        "graphite-amber": ["dark", "#121110"],
+        "obsidian-pine": ["dark", "#070d0a"],
+        "noir-burgundy": ["dark", "#0f090b"],
+        "warm-paper": ["light", "#f4f1e8"],
+        "swiss-ash": ["light", "#f3f3f4"]
+      };
+      var raw = "";
+      try { raw = localStorage.getItem("bkplan_theme") || ""; } catch (e) {}
+      if (raw === "dark") raw = "pure-black";
+      else if (raw === "light") raw = "warm-paper";
+      var id = M[raw] ? raw : "pure-black";
+      var info = M[id];
+      var el = document.documentElement;
+      el.dataset.theme = id;
+      el.dataset.scheme = info[0];
+      el.style.colorScheme = info[0];
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", info[1]);
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261208a">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Context-Adaptive Cobalt Blueprint Glass Topbar -->
+    <!-- Context-Adaptive Multi-Theme Topbar -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="30" height="30" fill="none" aria-hidden="true">
-              <rect x="6" y="6" width="8" height="8" rx="2" fill="#FFFFFF"></rect>
-              <rect x="6" y="16" width="8" height="10" rx="2" fill="#FFFFFF"></rect>
-              <rect x="16" y="18" width="10" height="8" rx="2" fill="#FFFFFF"></rect>
-              <path d="M17.5 14.5L24.5 7.5M18.5 7.5H24.5V13.5" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+              <rect x="6" y="6" width="8" height="8" rx="2" fill="currentColor"></rect>
+              <rect x="6" y="16" width="8" height="10" rx="2" fill="currentColor"></rect>
+              <rect x="16" y="18" width="10" height="8" rx="2" fill="currentColor"></rect>
+              <path d="M17.5 14.5L24.5 7.5M18.5 7.5H24.5V13.5" stroke="var(--brand-arrow, #3ecf8e)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
             </svg>
           </span>
           <span class="brand-name">BK Plan</span>
@@ -32,6 +56,82 @@
         </span>
         <span class="term-pill num" id="headerTermPill" hidden>HK262</span>
         <button type="button" class="dot-window-pill num" id="headerDotWindow" hidden title="Xem lịch mở đăng ký &amp; Trợ lý ĐKMH"></button>
+        <div class="popover-anchor mybk-monitor-anchor" id="mybkMonitorAnchor">
+          <button type="button" class="mybk-health-pill is-pending num" id="btnMybkHealthPill" aria-expanded="false" aria-haspopup="dialog" aria-controls="mybkMonitorPopover" title="Trạng thái trực tiếp cổng MyBK ĐKMH &amp; SSO">
+            <span class="mhp-dot" aria-hidden="true"></span>
+            <span class="mhp-label-full" id="mybkHealthText">MyBK · Đang đo...</span>
+            <span class="mhp-label-short" id="mybkHealthShort">...</span>
+          </button>
+
+          <div class="popover-card monitor-popover" id="mybkMonitorPopover" hidden role="dialog" aria-labelledby="monitorPopTitle">
+            <div class="pop-head monitor-pop-head">
+              <div class="monitor-head-left">
+                <span class="monitor-status-pill is-pending" id="monitorStatusPill">Đang đo...</span>
+                <span class="monitor-cadence-pill num" id="monitorCadencePill">Chu kỳ tự động</span>
+              </div>
+              <button type="button" class="icon-btn" id="btnCloseMonitorPop" aria-label="Đóng bảng theo dõi MyBK">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <h3 id="monitorPopTitle" class="sr-only">Trạng thái trực tiếp cổng MyBK ĐKMH và SSO</h3>
+
+            <div class="monitor-portals-grid">
+              <div class="monitor-portal-card" id="monitorDkmhCard">
+                <div class="mp-head">
+                  <span class="mp-name">Cổng ĐKMH</span>
+                  <span class="mp-badge is-pending" id="monitorDkmhStatus">--</span>
+                </div>
+                <div class="mp-metrics num">
+                  <strong class="mp-latency" id="monitorDkmhMs">--</strong>
+                  <span class="mp-code mono" id="monitorDkmhCode">HTTP --</span>
+                </div>
+              </div>
+              <div class="monitor-portal-card" id="monitorSsoCard">
+                <div class="mp-head">
+                  <span class="mp-name">Cổng SSO CAS</span>
+                  <span class="mp-badge is-pending" id="monitorSsoStatus">--</span>
+                </div>
+                <div class="mp-metrics num">
+                  <strong class="mp-latency" id="monitorSsoMs">--</strong>
+                  <span class="mp-code mono" id="monitorSsoCode">HTTP --</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="monitor-advice-box is-info" id="monitorAdviceBox">
+              Đang kiểm tra kết nối tới cổng MyBK ĐKMH và SSO...
+            </div>
+
+            <div class="monitor-spark-section">
+              <div class="monitor-section-head">
+                <span>Độ trễ gần đây (20 mẫu)</span>
+                <span class="muted num" id="monitorCheckedMeta">Chưa có mẫu</span>
+              </div>
+              <div class="monitor-sparkline-wrap" id="monitorSparkline" aria-label="Biểu đồ độ trễ MyBK"></div>
+            </div>
+
+            <div class="monitor-transitions-section">
+              <div class="monitor-section-head">
+                <span>Chuyển trạng thái gần nhất</span>
+                <span class="muted num" id="monitorNextMeta"></span>
+              </div>
+              <ul class="monitor-transitions-list" id="monitorTransitions">
+                <li class="muted">Chưa ghi nhận chuyển trạng thái.</li>
+              </ul>
+            </div>
+
+            <label class="ui-switch-inline toggle-item monitor-alert-toggle">
+              <input type="checkbox" class="ui-switch-input" id="monitorAlertToggle">
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Báo chuông khi web hồi phục</span>
+            </label>
+
+            <div class="monitor-pop-foot">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnMonitorCheckNow">Kiểm tra ngay</button>
+              <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="btnMonitorOpenDkmh">Mở ĐKMH ↗</a>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Centered Primary Workspace Mode Switcher (Hidden on Landing & Mobile <= 768px) -->
@@ -88,11 +188,124 @@
           </svg>
         </button>
 
-        <!-- Light Calm / Soft Dark Liquid Glass Toggle -->
-        <button type="button" class="icon-btn theme-toggle-btn" id="btnThemeToggle" aria-label="Chuyển giao diện Sáng / Tối" aria-pressed="false" title="Chuyển Sáng dịu / Tối Liquid Glass">
-          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
-        </button>
+        <!-- Multi-Theme Switcher Pill & Popover -->
+        <div class="popover-anchor theme-anchor" id="themeAnchor">
+          <button
+            type="button"
+            class="theme-switcher-btn"
+            id="btnThemeToggle"
+            aria-label="Chọn giao diện màu"
+            aria-expanded="false"
+            aria-haspopup="dialog"
+            aria-controls="themePopover"
+            title="Đổi tông màu giao diện"
+          >
+            <span class="theme-trigger-swatches" id="themeTriggerSwatches" aria-hidden="true">
+              <span class="theme-dot-canvas" style="background:#000000"></span>
+              <span class="theme-dot-accent" style="background:#F4F4F5"></span>
+            </span>
+            <span class="theme-trigger-label" id="themeTriggerLabel">Đen thuần</span>
+            <svg class="theme-trigger-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+
+          <div
+            class="popover-card theme-popover"
+            id="themePopover"
+            hidden
+            role="dialog"
+            aria-labelledby="themePopTitle"
+          >
+            <div class="pop-head theme-pop-head">
+              <div class="theme-pop-ident">
+                <h3 id="themePopTitle">Giao diện</h3>
+                <span class="muted theme-pop-sub">6 tông màu tuyển chọn</span>
+              </div>
+              <button type="button" class="icon-btn" id="btnCloseTheme" aria-label="Đóng bảng chọn giao diện">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+
+            <div class="theme-radio-group" id="themeRadioGroup" role="radiogroup" aria-label="Chọn tông màu giao diện">
+              <div class="theme-group-label" aria-hidden="true">Tối · Studio</div>
+
+              <button type="button" class="theme-option is-active" role="radio" aria-checked="true" tabindex="0" data-theme-choice="pure-black">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#000000;--sw-surface:#161618;--sw-accent:#F4F4F5;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Đen thuần</span>
+                  <span class="theme-option-desc">OLED đen sâu, tương phản sắc nét</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="graphite-amber">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#121110;--sw-surface:#211E1B;--sw-accent:#E5A53A;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Than chì Hổ phách</span>
+                  <span class="theme-option-desc">Nền than ấm, nhấn vàng hổ phách</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="obsidian-pine">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#070D0A;--sw-surface:#13201A;--sw-accent:#3ECF8E;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Rừng đêm</span>
+                  <span class="theme-option-desc">Đen rêu sâu lắng, ngọc lục bảo dịu</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="noir-burgundy">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#0F090B;--sw-surface:#211519;--sw-accent:#E56B7F;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Đỏ vang trầm</span>
+                  <span class="theme-option-desc">Đen espresso, điểm nhấn đỏ rượu vang</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <div class="theme-group-label" aria-hidden="true">Sáng · Ấn phẩm</div>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="warm-paper">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F4F1E8;--sw-surface:#FCFBF7;--sw-accent:#8B4A1E;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Giấy ấm</span>
+                  <span class="theme-option-desc">Sáng màu giấy ngà, êm mắt cả ngày</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+
+              <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="swiss-ash">
+                <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F3F3F4;--sw-surface:#FFFFFF;--sw-accent:#141416;">
+                  <span class="theme-swatch-bar"></span>
+                  <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
+                </span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Trắng tối giản</span>
+                  <span class="theme-option-desc">Xám bạc Thụy Sĩ, rõ nét như ấn phẩm</span>
+                </span>
+                <svg class="theme-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              </button>
+            </div>
+          </div>
+        </div>
 
         <!-- Student Profile Pill (opens popover) -->
         <div class="popover-anchor" id="profileAnchor" hidden>
@@ -172,13 +385,13 @@
                   <linearGradient id="scanOrbitGrad" x1="79.71" y1="57" x2="44" y2="6" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stop-color="currentColor" stop-opacity="0"></stop>
                     <stop offset="55%" stop-color="currentColor" stop-opacity="0.65"></stop>
-                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="1"></stop>
+                    <stop offset="100%" stop-color="var(--accent)" stop-opacity="1"></stop>
                   </linearGradient>
                 </defs>
                 <circle class="scan-orbit-track" cx="44" cy="44" r="38" stroke="currentColor" stroke-width="2" opacity="0.16"></circle>
                 <path d="M 79.71 57 A 38 38 0 1 1 44 6" stroke="url(#scanOrbitGrad)" stroke-width="3.2" stroke-linecap="round"></path>
-                <circle cx="44" cy="6" r="5.5" fill="#38bdf8" opacity="0.28"></circle>
-                <circle cx="44" cy="6" r="3.1" fill="#38bdf8"></circle>
+                <circle cx="44" cy="6" r="5.5" fill="var(--accent)" opacity="0.28"></circle>
+                <circle cx="44" cy="6" r="3.1" fill="var(--accent)"></circle>
               </svg>
             </span>
             <span class="scan-orbit-ring-inner">
@@ -845,6 +1058,22 @@
                     <button type="button" class="btn btn-secondary btn-xs" id="btnClearBackupMode">Khôi phục</button>
                   </div>
                 </div>
+                <div class="edit-stability-bar" id="editStabilityBar" hidden aria-label="Chế độ giữ ổn định lịch khi chỉnh môn">
+                  <div class="esb-left">
+                    <span class="esb-title">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                        <path d="M9 12l2 2 4-4"></path>
+                      </svg>
+                      <span>Giữ ổn định lịch</span>
+                    </span>
+                    <span class="pill pill-emerald num esb-diff-pill" id="editStabilityPill">Giữ nguyên 0/0 môn</span>
+                    <span class="esb-detail mono muted" id="editStabilityDetail" hidden></span>
+                  </div>
+                  <div class="esb-right">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnFreeReoptimize" title="Bỏ giữ lịch cũ và chạy tối ưu tự do toàn bộ phương án">Tối ưu lại tự do</button>
+                  </div>
+                </div>
                 <div class="friend-match-bar" id="friendMatchBar" hidden aria-label="Chế độ ghép lịch bạn bè">
                   <div class="fm-left">
                     <span class="fm-title">👥 Ghép lịch bạn bè</span>
@@ -937,8 +1166,8 @@
                   <div class="tm-helper-guide" id="tmHelperGuide" hidden>
                     <ul class="tm-helper-steps">
                       <li>Cài tiện ích <strong>Tampermonkey</strong> (bật <strong>Allow User Scripts</strong> nếu Chrome/Edge hỏi), rồi bấm <strong>Cài trợ lý 1 chạm</strong>.</li>
-                      <li>Bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> — trợ lý tự tìm từng môn và tô sáng đúng nhóm lớp theo thứ tự.</li>
-                      <li>Khóa <strong>chỉ đọc 100%</strong>: trợ lý dừng chờ bạn tự kiểm tra và bấm nút <strong>Chọn</strong> trên MyBK.</li>
+                      <li>Bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> — trợ lý tự mở đúng đợt, tìm từng môn và tô sáng đúng nhóm lớp theo thứ tự.</li>
+                      <li>Khóa <strong>chỉ đọc 100%</strong>: trợ lý dừng chờ bạn tự kiểm tra và bấm nút <strong>Chọn / Hủy</strong> trên MyBK.</li>
                     </ul>
                     <a class="inline-help-more" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Xem hướng dẫn chi tiết ↗</a>
                   </div>
@@ -2341,7 +2570,7 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261207r"></script>
-  <script src="/static/app.js?v=20261207r"></script>
+  <script src="/static/sfx.js?v=20261208a"></script>
+  <script src="/static/app.js?v=20261208a"></script>
 </body>
 </html>
