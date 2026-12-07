@@ -16,6 +16,7 @@ mutation or unlisted request is blocked and recorded in ``ScanAudit``.
 
 from __future__ import annotations
 
+import copy
 import gzip
 import io
 import json
@@ -27,7 +28,7 @@ import sys
 import threading
 import time
 import zlib
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -838,6 +839,161 @@ class ScanProgress:
     blocked_requests: int = 0
     blocked_urls: list[str] = field(default_factory=list)
     student_name: str = field(default="", repr=False)
+    queue_position: int = 0
+    queue_total: int = 0
+    queue_eta_seconds: int = 0
+
+
+@dataclass
+class _InFlightSlot:
+    event: threading.Event = field(default_factory=threading.Event)
+    ok: bool = False
+    value: Any = None
+
+
+class _SingleFlightTTLCache:
+    """Thread-safe bounded RAM TTL cache with per-key single-flight request coalescing.
+
+    Strictly caches ONLY non-empty public DKMH payloads (never caches empty results or exceptions)
+    and always returns deep copies so no caller/session can mutate shared cached objects.
+    """
+
+    def __init__(self, *, max_entries: int = 1200) -> None:
+        self._lock = threading.Lock()
+        self._max_entries = max(1, int(max_entries))
+        self._store: OrderedDict[tuple[Any, ...], tuple[float, Any]] = OrderedDict()
+        self._inflight: dict[tuple[Any, ...], _InFlightSlot] = {}
+        self._hits = 0
+        self._misses = 0
+        self._coalesced = 0
+
+    def get_or_fetch(
+        self,
+        key: tuple[Any, ...],
+        fetch_fn: Callable[[], Any],
+        *,
+        ttl_seconds: float,
+        bypass_cache: bool = False,
+    ) -> tuple[Any, bool]:
+        if ttl_seconds <= 0.0:
+            return fetch_fn(), False
+
+        my_slot: _InFlightSlot | None = None
+        if not bypass_cache:
+            while True:
+                wait_slot: _InFlightSlot | None = None
+                with self._lock:
+                    now = time.monotonic()
+                    entry = self._store.get(key)
+                    if entry is not None:
+                        exp, val = entry
+                        if now < exp:
+                            self._store.move_to_end(key)
+                            self._hits += 1
+                            hit_val = val
+                            break
+                        self._store.pop(key, None)
+                    wait_slot = self._inflight.get(key)
+                    if wait_slot is None:
+                        my_slot = _InFlightSlot()
+                        self._inflight[key] = my_slot
+                        self._misses += 1
+                        hit_val = None
+                        break
+                # Wait outside lock for leader to finish.
+                finished = wait_slot.event.wait(timeout=20.0)
+                if finished and wait_slot.ok and wait_slot.value:
+                    with self._lock:
+                        self._hits += 1
+                        self._coalesced += 1
+                    return copy.deepcopy(wait_slot.value), True
+                # Leader failed, timed out, or returned empty: run independently without coalescing.
+                with self._lock:
+                    self._misses += 1
+                hit_val = None
+                my_slot = None
+                break
+            else:  # pragma: no cover - defensive
+                hit_val = None
+
+            if hit_val is not None:
+                return copy.deepcopy(hit_val), True
+        else:
+            with self._lock:
+                self._misses += 1
+
+        try:
+            val = fetch_fn()
+        except Exception:
+            if my_slot is not None:
+                with self._lock:
+                    if self._inflight.get(key) is my_slot:
+                        self._inflight.pop(key, None)
+                my_slot.event.set()
+            raise
+
+        is_non_empty = bool(val)
+        with self._lock:
+            if is_non_empty:
+                stored = copy.deepcopy(val)
+                self._store[key] = (time.monotonic() + ttl_seconds, stored)
+                self._store.move_to_end(key)
+                while len(self._store) > self._max_entries:
+                    self._store.popitem(last=False)
+            if my_slot is not None:
+                my_slot.ok = is_non_empty
+                my_slot.value = copy.deepcopy(val) if is_non_empty else None
+                if self._inflight.get(key) is my_slot:
+                    self._inflight.pop(key, None)
+        if my_slot is not None:
+            my_slot.event.set()
+        return val, False
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            now = time.monotonic()
+            expired_keys = [k for k, (exp, _v) in self._store.items() if now >= exp]
+            for k in expired_keys:
+                self._store.pop(k, None)
+            return {
+                "entries": len(self._store),
+                "hits": self._hits,
+                "misses": self._misses,
+                "coalesced": self._coalesced,
+                "inflight": len(self._inflight),
+            }
+
+    def clear(self) -> None:
+        with self._lock:
+            self._store.clear()
+            self._hits = 0
+            self._misses = 0
+            self._coalesced = 0
+
+
+_SHARED_DKMH_CACHE = _SingleFlightTTLCache(max_entries=1200)
+
+
+def clear_shared_dkmh_cache() -> None:
+    """Clear the process-wide RAM cache of public DKMH open-section payloads."""
+    _SHARED_DKMH_CACHE.clear()
+
+
+def get_shared_dkmh_cache_stats() -> dict[str, int]:
+    """Return zero-PII statistics for the shared public DKMH section cache."""
+    return _SHARED_DKMH_CACHE.stats()
+
+
+def _dkmh_cache_ttl_seconds(*, quick: bool = False) -> float:
+    env_name = "HCMUT_DKMH_QUICK_CACHE_TTL_SECONDS" if quick else "HCMUT_DKMH_CACHE_TTL_SECONDS"
+    default_val = 15.0 if quick else 90.0
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return default_val
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return default_val
 
 
 _SESSION_EXPIRED_MSG = "SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại."
@@ -3128,13 +3284,14 @@ def ping_mybk_session_readonly(
 
 
 def _dkmh_http_worker_count(http: _ReadOnlyHttpClient) -> int:
-    """Return safe concurrent HTTP worker count (1 for injected/mocked openers, 3 by default)."""
+    """Return safe concurrent HTTP worker count (1 for injected/mocked openers, 2 in cloud, 3 local)."""
     if http.is_custom_opener:
         return 1
+    default_workers = "2" if os.environ.get("HCMUT_CLOUD_MODE") == "1" else "3"
     try:
-        return max(1, min(5, int(os.environ.get("HCMUT_DKMH_HTTP_WORKERS", "3"))))
+        return max(1, min(5, int(os.environ.get("HCMUT_DKMH_HTTP_WORKERS", default_workers))))
     except ValueError:
-        return 3
+        return int(default_workers)
 
 
 def _make_dkmh_http_caller(
@@ -3331,6 +3488,44 @@ def _quick_refresh_dkmh_via_http(
         registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
 
         q_prefixes = sorted({c[:4] for c in quick_codes if len(c) >= 4})[:12]
+        quick_set = {c.upper() for c in quick_codes}
+        q_cache_ttl = _dkmh_cache_ttl_seconds(quick=True)
+        cache_hits_lock = threading.Lock()
+        shared_cache_hits = [0]
+
+        def _fetch_q_prefix(pref: str, *, bypass: bool = False) -> dict[str, str]:
+            def _load() -> dict[str, tuple[str, str, int]]:
+                s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+                parsed_all = _parse_dkmh_search_all_ids(s_html)
+                for q_code, q_mhid in _parse_dkmh_search_quick_ids(s_html, quick_codes).items():
+                    parsed_all.setdefault(q_code, (q_mhid, q_code, 3))
+                return parsed_all
+
+            parsed_map, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
+                ("prefix", str(selected_dot_id), pref.upper()),
+                _load,
+                ttl_seconds=q_cache_ttl,
+                bypass_cache=bypass,
+            )
+            if from_cache:
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+            return {c: v[0] for c, v in parsed_map.items() if c in quick_set}
+
+        def _fetch_q_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
+            secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
+                ("course", str(selected_dot_id), code.upper()),
+                lambda: parse_dkmh_sections_html(
+                    code,
+                    _post_with_retry("getThongTinNhomLopMonHoc.action", {"monHocId": mh_id}),
+                ),
+                ttl_seconds=q_cache_ttl,
+            )
+            if from_cache:
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+            return secs
+
         _emit_local(
             "dkmh_search",
             55,
@@ -3339,12 +3534,9 @@ def _quick_refresh_dkmh_via_http(
         q_found: dict[str, str] = {}
         if workers > 1 and len(q_prefixes) > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                s_futs = [
-                    pool.submit(_post_with_retry, "searchMonHocDangKy.action", {"msmh": pref})
-                    for pref in q_prefixes
-                ]
+                s_futs = [pool.submit(_fetch_q_prefix, pref) for pref in q_prefixes]
                 for fut in s_futs:
-                    q_found.update(_parse_dkmh_search_quick_ids(fut.result(), quick_codes))
+                    q_found.update(fut.result())
             if q_prefixes and not q_found:
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
                 workers = 1
@@ -3352,12 +3544,10 @@ def _quick_refresh_dkmh_via_http(
                 _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
                 for pref in q_prefixes:
-                    s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
-                    q_found.update(_parse_dkmh_search_quick_ids(s_html, quick_codes))
+                    q_found.update(_fetch_q_prefix(pref, bypass=True))
         else:
             for pref in q_prefixes:
-                s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
-                q_found.update(_parse_dkmh_search_quick_ids(s_html, quick_codes))
+                q_found.update(_fetch_q_prefix(pref))
 
         refreshed_sections: list[WorkspaceSection] = []
         refreshed_codes: set[str] = set()
@@ -3368,17 +3558,11 @@ def _quick_refresh_dkmh_via_http(
             completed_q = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 fut_map = {
-                    pool.submit(
-                        _post_with_retry,
-                        "getThongTinNhomLopMonHoc.action",
-                        {"monHocId": q_found[code]},
-                    ): code
-                    for code in q_to_fetch
+                    pool.submit(_fetch_q_sections, code, q_found[code]): code for code in q_to_fetch
                 }
                 for fut in as_completed(fut_map):
                     code = fut_map[fut]
-                    t_html = fut.result()
-                    sections_by_code[code] = parse_dkmh_sections_html(code, t_html)
+                    sections_by_code[code] = fut.result()
                     completed_q += 1
                     _emit_local(
                         "dkmh_sections",
@@ -3395,10 +3579,7 @@ def _quick_refresh_dkmh_via_http(
                     65 + int(30 * idx_q / total_q),
                     f"Đang cập nhật sĩ số {code} ({idx_q}/{len(q_to_fetch)})...",
                 )
-                t_html = _post_with_retry(
-                    "getThongTinNhomLopMonHoc.action", {"monHocId": q_found[code]}
-                )
-                parsed_secs = parse_dkmh_sections_html(code, t_html)
+                parsed_secs = _fetch_q_sections(code, q_found[code])
                 refreshed_sections.extend(parsed_secs)
                 refreshed_codes.add(code)
 
@@ -3406,7 +3587,7 @@ def _quick_refresh_dkmh_via_http(
             s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes
         ]
         merged_sections.extend(refreshed_sections)
-        q_notes = (
+        q_notes_list = [
             (
                 f"Quét nhanh sĩ số chỉ đọc 100% — HTTP trực tiếp (0 Chromium): "
                 f"{eff_prog.allowed_requests} yêu cầu .action, {eff_prog.blocked_requests} bị chặn."
@@ -3415,7 +3596,12 @@ def _quick_refresh_dkmh_via_http(
                 f"Đã cập nhật mới sĩ số cho {len(refreshed_codes)}/{len(quick_codes)} môn "
                 f"({len(refreshed_sections)} nhóm lớp) trong {dot_dk_name}."
             ),
-        )
+        ]
+        if shared_cache_hits[0] > 0:
+            q_notes_list.append(
+                f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits[0]} lượt đọc từ cache RAM (giảm tải MyBK)."
+            )
+        q_notes = tuple(q_notes_list)
 
         if session_out is not None:
             fresh_state = http.export_storage_state()
@@ -3685,6 +3871,7 @@ def _finalize_workspace_from_scan(
     prog: ScanProgress,
     audit_mode: str,
     app_diag_note: str = "",
+    shared_cache_hits: int = 0,
 ) -> WorkspaceData:
     """Assemble final ``WorkspaceData`` and ``ScanAudit`` from pure-HTTP scan results."""
     courses_map: dict[str, WorkspaceCourse] = enriched["courses_map"]
@@ -3704,6 +3891,10 @@ def _finalize_workspace_from_scan(
             f"ĐKMH {to_fetch_count} môn ({len(all_sections)} nhóm lớp)."
         ),
     ]
+    if shared_cache_hits > 0:
+        audit_notes.append(
+            f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits} lượt đọc từ cache RAM (giảm tải MyBK)."
+        )
     if app_diag_note:
         audit_notes.append(app_diag_note)
     if enriched["matched_prog_note"]:
@@ -4035,6 +4226,38 @@ def _scan_mybk_via_http(
         raw_prefixes = list(enriched["search_prefixes"])
         search_prefixes: list[str] = list(dict.fromkeys([*wanted_prefixes, *raw_prefixes]))[:60]
 
+        dkmh_cache_ttl = _dkmh_cache_ttl_seconds(quick=False)
+        cache_hits_lock = threading.Lock()
+        shared_cache_hits = [0]
+
+        def _fetch_prefix(pref: str, *, bypass: bool = False) -> dict[str, tuple[str, str, int]]:
+            parsed_map, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
+                ("prefix", str(selected_dot_id), pref.upper()),
+                lambda: _parse_dkmh_search_all_ids(
+                    _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
+                ),
+                ttl_seconds=dkmh_cache_ttl,
+                bypass_cache=bypass,
+            )
+            if from_cache:
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+            return parsed_map
+
+        def _fetch_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
+            secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
+                ("course", str(selected_dot_id), code.upper()),
+                lambda: parse_dkmh_sections_html(
+                    code,
+                    _post_with_retry("getThongTinNhomLopMonHoc.action", {"monHocId": mh_id}),
+                ),
+                ttl_seconds=dkmh_cache_ttl,
+            )
+            if from_cache:
+                with cache_hits_lock:
+                    shared_cache_hits[0] += 1
+            return secs
+
         _emit_safe(
             "dkmh_search",
             68,
@@ -4043,12 +4266,9 @@ def _scan_mybk_via_http(
         found_ids: dict[str, tuple[str, str, int]] = {}
         if workers > 1 and len(search_prefixes) > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                s_futs = [
-                    pool.submit(_post_with_retry, "searchMonHocDangKy.action", {"msmh": pref})
-                    for pref in search_prefixes
-                ]
+                s_futs = [pool.submit(_fetch_prefix, pref) for pref in search_prefixes]
                 for fut in s_futs:
-                    found_ids.update(_parse_dkmh_search_all_ids(fut.result()))
+                    found_ids.update(fut.result())
             if search_prefixes and not found_ids:
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
                 workers = 1
@@ -4056,12 +4276,10 @@ def _scan_mybk_via_http(
                 _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
                 for pref in search_prefixes:
-                    s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
-                    found_ids.update(_parse_dkmh_search_all_ids(s_html))
+                    found_ids.update(_fetch_prefix(pref, bypass=True))
         else:
             for pref in search_prefixes:
-                s_html = _post_with_retry("searchMonHocDangKy.action", {"msmh": pref})
-                found_ids.update(_parse_dkmh_search_all_ids(s_html))
+                found_ids.update(_fetch_prefix(pref))
 
         if is_sparse_ctdt:
             extra_open = [
@@ -4094,17 +4312,12 @@ def _scan_mybk_via_http(
             completed_f = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 fut_map = {
-                    pool.submit(
-                        _post_with_retry,
-                        "getThongTinNhomLopMonHoc.action",
-                        {"monHocId": found_ids[code][0]},
-                    ): code
+                    pool.submit(_fetch_sections, code, found_ids[code][0]): code
                     for code in to_fetch
                 }
                 for fut in as_completed(fut_map):
                     code = fut_map[fut]
-                    t_html = fut.result()
-                    sections_by_code[code] = parse_dkmh_sections_html(code, t_html)
+                    sections_by_code[code] = fut.result()
                     completed_f += 1
                     pct = 74 + int(22 * completed_f / total_fetch)
                     _emit_safe(
@@ -4123,8 +4336,7 @@ def _scan_mybk_via_http(
                     f"Đang quét lịch lớp {code} ({idx_f}/{len(to_fetch)})...",
                 )
                 mh_id, _, _ = found_ids[code]
-                t_html = _post_with_retry("getThongTinNhomLopMonHoc.action", {"monHocId": mh_id})
-                all_sections.extend(parse_dkmh_sections_html(code, t_html))
+                all_sections.extend(_fetch_sections(code, mh_id))
 
         _snapshot_cookies()
         ws = _finalize_workspace_from_scan(
@@ -4144,6 +4356,7 @@ def _scan_mybk_via_http(
             prog=prog,
             audit_mode=audit_mode,
             app_diag_note=app_diag_note,
+            shared_cache_hits=shared_cache_hits[0],
         )
         _emit_safe("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
         return ws

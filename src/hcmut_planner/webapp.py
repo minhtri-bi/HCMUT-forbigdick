@@ -8,12 +8,16 @@ interactive CP-SAT planning workbench.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 import secrets
 import threading
 import webbrowser
+from collections import OrderedDict, deque
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -60,6 +64,7 @@ from .models import Snapshot
 from .mybk_scanner import (
     ScanProgress,
     _is_playwright_error,
+    get_shared_dkmh_cache_stats,
     has_valid_mybk_cookies,
     ping_mybk_session_readonly,
     scan_mybk_readonly,
@@ -177,16 +182,277 @@ def _format_validation_error(exc: ValidationError) -> str:
     return f"{loc}: {msg}" if loc else msg
 
 
+def _env_int(name: str, default: int, *, min_value: int = 1) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(min_value, int(raw))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float, *, min_value: float = 1.0) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(min_value, float(raw))
+    except ValueError:
+        return default
+
+
+class QueueFullError(RuntimeError):
+    """Raised when the bounded scan queue or CP-SAT solve gate cannot admit another request."""
+
+
+@dataclass
+class _ScanTicket:
+    granted: bool = False
+    on_queue_update: Callable[[int, int, int], None] | None = None
+    started_at: float = 0.0
+    released: bool = False
+
+
+class FifoScanQueue:
+    """Strict FIFO bounded concurrency gate for MyBK scans with live position & rolling EMA ETA."""
+
+    QUEUE_FULL_MSG = (
+        "Hệ thống đang phục vụ nhiều lượt quét cùng lúc (hàng đợi đã đầy). "
+        "Vui lòng thử lại sau vài giây."
+    )
+
+    def __init__(
+        self,
+        *,
+        max_concurrent: int | None = None,
+        max_queued: int | None = None,
+        initial_ema_seconds: float = 8.0,
+    ) -> None:
+        self._cond = threading.Condition()
+        self._max_concurrent = max(
+            1,
+            int(
+                max_concurrent
+                if max_concurrent is not None
+                else _env_int("HCMUT_MAX_CONCURRENT_SCANS", 2, min_value=1)
+            ),
+        )
+        self._max_queued = max(
+            0,
+            int(
+                max_queued
+                if max_queued is not None
+                else _env_int("HCMUT_MAX_SCAN_QUEUE", 24, min_value=0)
+            ),
+        )
+        self._active = 0
+        self._waiters: deque[_ScanTicket] = deque()
+        self._ema_seconds = max(3.0, min(30.0, float(initial_ema_seconds)))
+
+    def _estimate_eta_locked(self, pos: int) -> int:
+        if pos <= 0:
+            return 0
+        return max(1, round((pos * self._ema_seconds) / self._max_concurrent))
+
+    def _snapshot_notifications_locked(
+        self,
+    ) -> list[tuple[Callable[[int, int, int], None], int, int, int]]:
+        total = len(self._waiters)
+        out: list[tuple[Callable[[int, int, int], None], int, int, int]] = []
+        for idx, waiter in enumerate(self._waiters, start=1):
+            if waiter.on_queue_update is not None:
+                out.append((waiter.on_queue_update, idx, total, self._estimate_eta_locked(idx)))
+        return out
+
+    @staticmethod
+    def _fire_notifications(
+        notifications: list[tuple[Callable[[int, int, int], None], int, int, int]],
+    ) -> None:
+        for cb, pos, total, eta in notifications:
+            try:
+                cb(pos, total, eta)
+            except Exception:
+                logger.debug("Queue update callback error ignored", exc_info=True)
+
+    def reserve(
+        self,
+        *,
+        on_queue_update: Callable[[int, int, int], None] | None = None,
+    ) -> tuple[_ScanTicket, int, int, int]:
+        """Reserve an active slot or FIFO queue position (raises QueueFullError when full)."""
+        notifications: list[tuple[Callable[[int, int, int], None], int, int, int]] = []
+        with self._cond:
+            if self._active < self._max_concurrent and not self._waiters:
+                self._active += 1
+                ticket = _ScanTicket(granted=True, started_at=monotonic())
+                return ticket, 0, 0, 0
+            if len(self._waiters) >= self._max_queued:
+                raise QueueFullError(self.QUEUE_FULL_MSG)
+            ticket = _ScanTicket(granted=False, on_queue_update=on_queue_update)
+            self._waiters.append(ticket)
+            pos = len(self._waiters)
+            total = pos
+            eta = self._estimate_eta_locked(pos)
+            # Notify waiters whose queue_total changed (excluding the newly reserved ticket,
+            # which receives its initial (pos, total, eta) directly from the return tuple).
+            for idx, waiter in enumerate(self._waiters, start=1):
+                if waiter is not ticket and waiter.on_queue_update is not None:
+                    notifications.append(
+                        (waiter.on_queue_update, idx, total, self._estimate_eta_locked(idx))
+                    )
+        self._fire_notifications(notifications)
+        return ticket, pos, total, eta
+
+    def wait_for_slot(self, ticket: _ScanTicket) -> None:
+        """Block strictly in FIFO order until the reserved ticket is granted."""
+        with self._cond:
+            while not ticket.granted:
+                self._cond.wait()
+
+    def acquire(
+        self,
+        *,
+        on_queue_update: Callable[[int, int, int], None] | None = None,
+    ) -> _ScanTicket:
+        """Reserve and wait until granted (convenience blocking API)."""
+        ticket, pos, total, eta = self.reserve(on_queue_update=on_queue_update)
+        if pos > 0 and on_queue_update is not None:
+            self._fire_notifications([(on_queue_update, pos, total, eta)])
+        if not ticket.granted:
+            self.wait_for_slot(ticket)
+        return ticket
+
+    def release(self, ticket: _ScanTicket) -> None:
+        """Release an active slot (or cancel a queued ticket) and wake the next FIFO waiter."""
+        notifications: list[tuple[Callable[[int, int, int], None], int, int, int]] = []
+        with self._cond:
+            if ticket.released:
+                return
+            ticket.released = True
+            if not ticket.granted:
+                try:
+                    self._waiters.remove(ticket)
+                except ValueError:
+                    pass
+                notifications = self._snapshot_notifications_locked()
+            else:
+                dur = max(0.1, monotonic() - ticket.started_at)
+                self._ema_seconds = max(3.0, min(30.0, 0.7 * self._ema_seconds + 0.3 * dur))
+                if self._waiters:
+                    nxt = self._waiters.popleft()
+                    nxt.granted = True
+                    nxt.started_at = monotonic()
+                    self._cond.notify_all()
+                    notifications = self._snapshot_notifications_locked()
+                else:
+                    self._active = max(0, self._active - 1)
+        self._fire_notifications(notifications)
+
+    def stats(self) -> dict[str, int]:
+        with self._cond:
+            return {
+                "active_scans": self._active,
+                "queued_scans": len(self._waiters),
+                "max_concurrent_scans": self._max_concurrent,
+                "max_queued_scans": self._max_queued,
+            }
+
+
+@dataclass
+class _SolveTicket:
+    granted: bool = False
+    released: bool = False
+
+
+class FifoSolveGate:
+    """Strict FIFO concurrency gate for CPU-bound CP-SAT solves (protects 0.1 vCPU)."""
+
+    SOLVE_BUSY_MSG = (
+        "Hệ thống xếp lịch đang phục vụ nhiều lượt tính toán cùng lúc. "
+        "Vui lòng thử lại sau vài giây."
+    )
+
+    def __init__(
+        self,
+        *,
+        max_concurrent: int = 1,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        self._cond = threading.Condition()
+        self._max_concurrent = max(1, int(max_concurrent))
+        self._timeout_seconds = max(0.05, float(timeout_seconds))
+        self._active = 0
+        self._waiters: deque[_SolveTicket] = deque()
+
+    def acquire(self, *, timeout: float | None = None) -> _SolveTicket:
+        eff_timeout = self._timeout_seconds if timeout is None else max(0.01, float(timeout))
+        deadline = monotonic() + eff_timeout
+        with self._cond:
+            if self._active < self._max_concurrent and not self._waiters:
+                self._active += 1
+                return _SolveTicket(granted=True)
+            ticket = _SolveTicket(granted=False)
+            self._waiters.append(ticket)
+            while not ticket.granted:
+                rem = deadline - monotonic()
+                if rem <= 0.0:
+                    try:
+                        self._waiters.remove(ticket)
+                    except ValueError:
+                        pass
+                    raise QueueFullError(self.SOLVE_BUSY_MSG)
+                self._cond.wait(timeout=rem)
+            return ticket
+
+    def release(self, ticket: _SolveTicket) -> None:
+        with self._cond:
+            if ticket.released:
+                return
+            ticket.released = True
+            if not ticket.granted:
+                try:
+                    self._waiters.remove(ticket)
+                except ValueError:
+                    pass
+                return
+            if self._waiters:
+                nxt = self._waiters.popleft()
+                nxt.granted = True
+                self._cond.notify_all()
+            else:
+                self._active = max(0, self._active - 1)
+
+    @contextmanager
+    def slot(self, *, timeout: float | None = None) -> Generator[None]:
+        ticket = self.acquire(timeout=timeout)
+        try:
+            yield
+        finally:
+            self.release(ticket)
+
+    def stats(self) -> dict[str, int]:
+        with self._cond:
+            return {
+                "active_solves": self._active,
+                "queued_solves": len(self._waiters),
+                "max_concurrent_solves": self._max_concurrent,
+            }
+
+
 @dataclass
 class AppState:
     root_dir: Path
     public_demo: bool = False
     cloud_mode: bool = False
     scan_semaphore: threading.Semaphore | None = None
+    scan_queue: FifoScanQueue | None = None
+    solve_gate: FifoSolveGate | None = None
     csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_seen: float = field(default_factory=monotonic)
     workspace: WorkspaceData | None = None
+    workspace_version: int = field(default=0, repr=False)
     last_filter: InteractiveFilter = field(default_factory=InteractiveFilter)
     last_result: dict[str, Any] | None = None
     scan_status: Literal["idle", "running", "done", "error"] = "idle"
@@ -199,6 +465,9 @@ class AppState:
     cookie_issued_at: float = field(default_factory=monotonic, repr=False)
     catalog_overlay: dict[str, Any] = field(default_factory=empty_overlay, repr=False)
     last_catalog_check_at: float = field(default=0.0, repr=False)
+    _solve_memo: OrderedDict[tuple[int, str], dict[str, Any]] = field(
+        default_factory=OrderedDict, repr=False
+    )
 
     @property
     def is_ephemeral(self) -> bool:
@@ -218,6 +487,39 @@ class AppState:
         if not self.has_mybk_session() or self.mybk_session_updated_at is None:
             return None
         return max(0, int(monotonic() - self.mybk_session_updated_at))
+
+    def _solve_with_gate_and_memo(
+        self,
+        ws: WorkspaceData,
+        flt: InteractiveFilter,
+        overlay: dict[str, Any],
+        ws_ver: int,
+    ) -> dict[str, Any]:
+        """Run CP-SAT solve through FifoSolveGate with 4-entry per-session LRU memoization.
+
+        MUST be called WITHOUT holding ``self.lock``.
+        """
+        memo_key = (ws_ver, flt.model_dump_json())
+        with self.lock:
+            cached = self._solve_memo.get(memo_key)
+            if cached is not None:
+                self._solve_memo.move_to_end(memo_key)
+                return copy.deepcopy(cached)
+            gate = self.solve_gate
+
+        if gate is not None:
+            with gate.slot():
+                res = solve_interactive(ws, flt, catalog_overlay=overlay)
+        else:
+            res = solve_interactive(ws, flt, catalog_overlay=overlay)
+
+        with self.lock:
+            if self.workspace_version == ws_ver:
+                self._solve_memo[memo_key] = copy.deepcopy(res)
+                self._solve_memo.move_to_end(memo_key)
+                while len(self._solve_memo) > 4:
+                    self._solve_memo.popitem(last=False)
+        return res
 
     def load_workspace(self, ws: WorkspaceData, *, save_cache: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -250,6 +552,9 @@ class AppState:
                         }
                     )
             self.workspace = ws
+            self.workspace_version += 1
+            ws_ver = self.workspace_version
+            self._solve_memo.clear()
             # Align default filter prefix with workspace's detected prefix, falling back smartly
             # via multi-signal detection if detected_prefix is missing or absent from open sections.
             det_pref = ws.detected_prefix.strip().upper() if ws.detected_prefix else ""
@@ -273,7 +578,7 @@ class AppState:
                 )
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
             has_data_courses = any(c.code in {"CO3135", "CO3029"} for c in ws.courses)
-            self.last_filter = InteractiveFilter(
+            flt_snap = InteractiveFilter(
                 allowed_prefixes=default_pref,
                 focus_track="data" if has_data_courses else "all",
                 max_workload=3 if has_data_courses else 5,
@@ -282,16 +587,22 @@ class AppState:
                 max_retakes=None,
                 exclude_projects=True,
             )
+            self.last_filter = flt_snap
             if save_cache and not self.is_ephemeral:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 self.cache_path.write_text(ws.model_dump_json(indent=2), encoding="utf-8")
-            res = solve_interactive(ws, self.last_filter, catalog_overlay=overlay)
-            self.last_result = res
-            return res
+
+        res = self._solve_with_gate_and_memo(ws, flt_snap, overlay, ws_ver)
+        with self.lock:
+            if self.workspace_version == ws_ver:
+                self.last_result = res
+        return res
 
     def clear_workspace(self) -> None:
         with self.lock:
             self.workspace = None
+            self.workspace_version += 1
+            self._solve_memo.clear()
             self.last_result = None
             self.mybk_storage_state = None
             self.mybk_session_updated_at = None
@@ -365,10 +676,12 @@ class AppState:
                 raise ValueError("Chưa nạp dữ liệu MyBK.")
             ws = self.workspace
             overlay = self.catalog_overlay
+            ws_ver = self.workspace_version
             self.last_filter = flt
-        res = solve_interactive(ws, flt, catalog_overlay=overlay)
+        res = self._solve_with_gate_and_memo(ws, flt, overlay, ws_ver)
         with self.lock:
-            self.last_result = res
+            if self.workspace_version == ws_ver:
+                self.last_result = res
         return res
 
     def start_scan(
@@ -409,11 +722,37 @@ class AppState:
                 message="Đang chuẩn bị phiên quét chỉ đọc...",
                 student_name=self.student_name,
             )
+            queue = self.scan_queue
+            sem = self.scan_semaphore if queue is None else None
 
-        sem = self.scan_semaphore
+        def _on_queue_update(pos: int, total: int, eta: int) -> None:
+            with self.lock:
+                if self.scan_status != "running":
+                    return
+                self.scan_progress = ScanProgress(
+                    stage="queued",
+                    percent=3,
+                    message=f"Đang xếp hàng quét MyBK (lượt #{pos}/{total}, dự kiến ~{eta}s)...",
+                    student_name=self.student_name,
+                    queue_position=pos,
+                    queue_total=total,
+                    queue_eta_seconds=eta,
+                )
+
+        ticket: _ScanTicket | None = None
+        if queue is not None:
+            try:
+                ticket, q_pos, q_total, q_eta = queue.reserve(on_queue_update=_on_queue_update)
+            except QueueFullError:
+                with self.lock:
+                    self.scan_status = "idle"
+                    self.scan_progress = ScanProgress(student_name=self.student_name)
+                raise
+            if q_pos > 0:
+                _on_queue_update(q_pos, q_total, q_eta)
 
         def _worker(u: str, p: str) -> None:
-            acquired = False
+            acquired_sem = False
             fresh_session_box: dict[str, Any] = {}
             try:
 
@@ -430,9 +769,15 @@ class AppState:
                             blocked_requests=pr.blocked_requests,
                             blocked_urls=list(pr.blocked_urls),
                             student_name=eff_name,
+                            queue_position=pr.queue_position,
+                            queue_total=pr.queue_total,
+                            queue_eta_seconds=pr.queue_eta_seconds,
                         )
 
-                if sem is not None:
+                if queue is not None and ticket is not None:
+                    if not ticket.granted:
+                        queue.wait_for_slot(ticket)
+                elif sem is not None:
                     if not sem.acquire(blocking=False):
                         with self.lock:
                             self.scan_progress = ScanProgress(
@@ -442,7 +787,7 @@ class AppState:
                                 student_name=self.student_name,
                             )
                         sem.acquire()
-                    acquired = True
+                    acquired_sem = True
 
                 ws = scan_mybk_readonly(
                     mode=mode,
@@ -463,6 +808,9 @@ class AppState:
                 if existing_ws is not None and existing_flt is not None:
                     with self.lock:
                         self.workspace = ws
+                        self.workspace_version += 1
+                        ws_ver = self.workspace_version
+                        self._solve_memo.clear()
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
@@ -472,9 +820,10 @@ class AppState:
                                 ws.model_dump_json(indent=2), encoding="utf-8"
                             )
                         overlay_snap = self.catalog_overlay
-                    res = solve_interactive(ws, existing_flt, catalog_overlay=overlay_snap)
+                    res = self._solve_with_gate_and_memo(ws, existing_flt, overlay_snap, ws_ver)
                     with self.lock:
-                        self.last_result = res
+                        if self.workspace_version == ws_ver:
+                            self.last_result = res
                         self.scan_status = "done"
                 else:
                     self.load_workspace(ws, save_cache=not self.is_ephemeral)
@@ -502,7 +851,9 @@ class AppState:
                     self.scan_status = "error"
                     self.scan_error = str(exc)
             finally:
-                if acquired and sem is not None:
+                if queue is not None and ticket is not None:
+                    queue.release(ticket)
+                elif acquired_sem and sem is not None:
                     sem.release()
 
         thread = threading.Thread(target=_worker, args=(username, password), daemon=True)
@@ -527,18 +878,29 @@ class SessionManager:
         root_dir: Path,
         cloud_mode: bool,
         public_demo: bool,
-        ttl_seconds: float = 1800.0,
-        max_sessions: int = 100,
+        ttl_seconds: float | None = None,
+        max_sessions: int | None = None,
     ) -> None:
         self.root_dir = root_dir
         self.cloud_mode = cloud_mode
         self.public_demo = public_demo
-        self.ttl_seconds = ttl_seconds
-        self.max_sessions = max_sessions
-        try:
-            max_scans = max(1, int(os.environ.get("HCMUT_MAX_CONCURRENT_SCANS", "4")))
-        except ValueError:
-            max_scans = 4
+        self.ttl_seconds = (
+            float(ttl_seconds)
+            if ttl_seconds is not None
+            else _env_float("HCMUT_SESSION_TTL_SECONDS", 1800.0, min_value=60.0)
+        )
+        default_max_sessions = 40 if cloud_mode else 100
+        self.max_sessions = (
+            max(1, int(max_sessions))
+            if max_sessions is not None
+            else _env_int("HCMUT_MAX_SESSIONS", default_max_sessions, min_value=1)
+        )
+        max_scans = _env_int("HCMUT_MAX_CONCURRENT_SCANS", 2, min_value=1)
+        max_queued = _env_int("HCMUT_MAX_SCAN_QUEUE", 24, min_value=0)
+        default_solves = 1 if cloud_mode else 2
+        max_solves = _env_int("HCMUT_MAX_CONCURRENT_SOLVES", default_solves, min_value=1)
+        self.scan_queue = FifoScanQueue(max_concurrent=max_scans, max_queued=max_queued)
+        self.solve_gate = FifoSolveGate(max_concurrent=max_solves, timeout_seconds=30.0)
         self.scan_semaphore = threading.Semaphore(max_scans)
         self._lock = threading.Lock()
         self.sessions: dict[str, AppState] = {}
@@ -548,7 +910,8 @@ class SessionManager:
             root_dir=self.root_dir,
             public_demo=self.public_demo,
             cloud_mode=self.cloud_mode,
-            scan_semaphore=self.scan_semaphore,
+            scan_queue=self.scan_queue,
+            solve_gate=self.solve_gate,
         )
         if self.public_demo:
             st.load_workspace(_load_demo_workspace(), save_cache=False)
@@ -793,6 +1156,19 @@ def make_handler(
                     if state.public_demo
                     else ("cloud" if state.cloud_mode else "local")
                 )
+                q_obj = sessions.scan_queue if sessions is not None else state.scan_queue
+                sg_obj = sessions.solve_gate if sessions is not None else state.solve_gate
+                q_stats = (
+                    q_obj.stats()
+                    if q_obj is not None
+                    else {
+                        "active_scans": 0,
+                        "queued_scans": 0,
+                        "max_concurrent_scans": _env_int("HCMUT_MAX_CONCURRENT_SCANS", 2),
+                    }
+                )
+                sg_stats = sg_obj.stats() if sg_obj is not None else {"active_solves": 0}
+                cache_stats = get_shared_dkmh_cache_stats()
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -801,6 +1177,11 @@ def make_handler(
                         "version": "0.1.0",
                         "has_workspace": has_ws,
                         "active_sessions": sessions.active_count() if sessions else 1,
+                        "active_scans": q_stats["active_scans"],
+                        "queued_scans": q_stats["queued_scans"],
+                        "max_concurrent_scans": q_stats["max_concurrent_scans"],
+                        "active_solves": sg_stats["active_solves"],
+                        "dkmh_cache_entries": cache_stats["entries"],
                     },
                 )
                 return
@@ -905,6 +1286,9 @@ def make_handler(
                             "blocked_urls": list(cur_state.scan_progress.blocked_urls),
                             "student_name": cur_state.scan_progress.student_name
                             or cur_state.student_name,
+                            "queue_position": cur_state.scan_progress.queue_position,
+                            "queue_total": cur_state.scan_progress.queue_total,
+                            "queue_eta_seconds": cur_state.scan_progress.queue_eta_seconds,
                             "error": cur_state.scan_error,
                         },
                     }
@@ -923,6 +1307,9 @@ def make_handler(
                         "blocked_urls": cur_state.scan_progress.blocked_urls,
                         "student_name": cur_state.scan_progress.student_name
                         or cur_state.student_name,
+                        "queue_position": cur_state.scan_progress.queue_position,
+                        "queue_total": cur_state.scan_progress.queue_total,
+                        "queue_eta_seconds": cur_state.scan_progress.queue_eta_seconds,
                         "error": cur_state.scan_error,
                     }
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
@@ -996,7 +1383,15 @@ def make_handler(
                         only_codes=tuple(req_scan.only_codes),
                         tkb_only=req_scan.tkb_only,
                     )
-                    self._send_json(HTTPStatus.ACCEPTED, {"status": "running"}, sess_headers)
+                    with cur_state.lock:
+                        start_payload = {
+                            "status": "running",
+                            "stage": cur_state.scan_progress.stage,
+                            "queue_position": cur_state.scan_progress.queue_position,
+                            "queue_total": cur_state.scan_progress.queue_total,
+                            "queue_eta_seconds": cur_state.scan_progress.queue_eta_seconds,
+                        }
+                    self._send_json(HTTPStatus.ACCEPTED, start_payload, sess_headers)
                     return
 
                 if path == "/api/catalog/check_updates":
@@ -1064,6 +1459,8 @@ def make_handler(
                     )
                     with cur_state.lock:
                         cur_state.catalog_overlay = updated_overlay
+                        cur_state.workspace_version += 1
+                        cur_state._solve_memo.clear()
                     if not cur_state.is_ephemeral:
                         save_local_overlay(cur_state.root_dir, updated_overlay)
                     ingested_out = [
@@ -1258,6 +1655,12 @@ def make_handler(
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"error": "Endpoint không tồn tại."}, sess_headers
                 )
+            except QueueFullError as exc:
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": str(exc), "code": "QUEUE_FULL"},
+                    sess_headers,
+                )
             except ValidationError as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST, {"error": _format_validation_error(exc)}, sess_headers
@@ -1297,7 +1700,23 @@ def create_server(
     if not (is_public_demo or is_cloud_mode) and host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Chỉ cho phép chạy máy chủ cục bộ trên 127.0.0.1 / localhost để bảo mật.")
     root = (root_dir or Path.cwd()).resolve()
-    state = AppState(root_dir=root, public_demo=is_public_demo, cloud_mode=is_cloud_mode)
+    local_scan_queue = FifoScanQueue(
+        max_concurrent=_env_int("HCMUT_MAX_CONCURRENT_SCANS", 2, min_value=1),
+        max_queued=_env_int("HCMUT_MAX_SCAN_QUEUE", 24, min_value=0),
+    )
+    local_solve_gate = FifoSolveGate(
+        max_concurrent=_env_int(
+            "HCMUT_MAX_CONCURRENT_SOLVES", 1 if is_cloud_mode else 2, min_value=1
+        ),
+        timeout_seconds=30.0,
+    )
+    state = AppState(
+        root_dir=root,
+        public_demo=is_public_demo,
+        cloud_mode=is_cloud_mode,
+        scan_queue=local_scan_queue,
+        solve_gate=local_solve_gate,
+    )
     if not state.is_ephemeral:
         state.catalog_overlay = load_local_overlay(root)
     sessions: SessionManager | None = None

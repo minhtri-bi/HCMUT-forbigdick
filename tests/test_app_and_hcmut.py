@@ -130,6 +130,13 @@ from hcmut_planner.tables import campus, normalize_mybk_grade, parse_tables, par
 from hcmut_planner.webapp import ScanStartRequest, create_server
 
 
+@pytest.fixture(autouse=True)
+def _reset_shared_dkmh_cache():
+    mybk_scanner.clear_shared_dkmh_cache()
+    yield
+    mybk_scanner.clear_shared_dkmh_cache()
+
+
 def test_tables_handles_b10_b11_campus_and_mybk_special_grade_codes():
     assert campus("", "B10-205") == "CS1"
     assert campus("", "B11-101") == "CS1"
@@ -3418,6 +3425,7 @@ def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
         )
 
     # Case 4a: Mid-AJAX SSO redirect with valid TGC -> 1 silent GET URL_DKMH re-auth retry succeeds
+    mybk_scanner.clear_shared_dkmh_cache()
     calls4a: list[tuple[str, str]] = []
     prog4a = ScanProgress()
     state4 = {
@@ -3467,6 +3475,7 @@ def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
     )
 
     # Case 4b: Mid-AJAX SSO redirect with expired TGC -> raises SESSION_EXPIRED
+    mybk_scanner.clear_shared_dkmh_cache()
     calls4b: list[tuple[str, str]] = []
     prog4b = ScanProgress()
     c4b = _ReadOnlyHttpClient(state4, prog=prog4b)
@@ -6617,15 +6626,20 @@ def test_dkmh_reminder_sync_selected_rank_preview_and_ics(tmp_path: Path):
         thread.join(timeout=2)
 
 
-def test_session_manager_defaults_max_concurrent_scans_to_four(
+def test_session_manager_defaults_max_concurrent_scans_to_two(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    """Cloud SessionManager allows 4 concurrent pure-HTTP scans by default."""
+    """Cloud SessionManager defaults to 2 concurrent pure-HTTP scans (Render Free 0.1 vCPU tuned)."""
     monkeypatch.delenv("HCMUT_MAX_CONCURRENT_SCANS", raising=False)
+    monkeypatch.delenv("HCMUT_MAX_SCAN_QUEUE", raising=False)
+    monkeypatch.delenv("HCMUT_MAX_SESSIONS", raising=False)
     mgr = webapp.SessionManager(root_dir=tmp_path, cloud_mode=True, public_demo=False)
-    acquired = [mgr.scan_semaphore.acquire(blocking=False) for _ in range(5)]
+    assert mgr.max_sessions == 40
+    assert mgr.scan_queue.stats()["max_concurrent_scans"] == 2
+    assert mgr.scan_queue.stats()["max_queued_scans"] == 24
+    acquired = [mgr.scan_semaphore.acquire(blocking=False) for _ in range(3)]
     try:
-        assert acquired == [True, True, True, True, False]
+        assert acquired == [True, True, False]
     finally:
         for ok in acquired:
             if ok:
@@ -9162,6 +9176,335 @@ def test_webapp_serves_sfx_js_and_index_sfx_wiring(tmp_path: Path):
         assert 'src="/static/app.js"' in html
         assert html.index('src="/static/sfx.js"') < html.index('src="/static/app.js"')
         assert 'id="btnSfxToggle"' in html
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_single_flight_ttl_cache_coalescing_isolation_empty_and_expiry():
+    cache = mybk_scanner._SingleFlightTTLCache(max_entries=3)
+
+    # 1. 10 concurrent threads on the same key -> exactly 1 upstream fetch
+    calls = 0
+    calls_lock = threading.Lock()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _fetch_slow() -> list[dict[str, int]]:
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        entered.set()
+        release.wait(timeout=3.0)
+        return [{"group": 1, "seats": 35}]
+
+    results: list[tuple[list[dict[str, int]], bool]] = []
+    res_lock = threading.Lock()
+    barrier = threading.Barrier(10)
+
+    def _runner() -> None:
+        barrier.wait(timeout=3.0)
+        val, hit = cache.get_or_fetch(("course", "901", "CO2017"), _fetch_slow, ttl_seconds=10.0)
+        # Mutate returned copy to verify deep-copy isolation across callers
+        val[0]["seats"] = 999
+        with res_lock:
+            results.append((val, hit))
+
+    threads = [threading.Thread(target=_runner) for _ in range(10)]
+    for t in threads:
+        t.start()
+    assert entered.wait(timeout=3.0)
+    time.sleep(0.05)
+    release.set()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert calls == 1
+    assert len(results) == 10
+    assert sum(1 for _, hit in results if not hit) == 1
+    assert sum(1 for _, hit in results if hit) == 9
+    # Cached copy was NOT mutated by callers!
+    val_after, hit_after = cache.get_or_fetch(
+        ("course", "901", "CO2017"), lambda: [{"group": 99}], ttl_seconds=10.0
+    )
+    assert hit_after is True
+    assert val_after == [{"group": 1, "seats": 35}]
+
+    # 2. Empty [] and exceptions are NEVER cached
+    empty_calls = 0
+
+    def _fetch_empty() -> list[object]:
+        nonlocal empty_calls
+        empty_calls += 1
+        return []
+
+    v_e1, h_e1 = cache.get_or_fetch(("course", "901", "EMPTY1"), _fetch_empty, ttl_seconds=10.0)
+    v_e2, h_e2 = cache.get_or_fetch(("course", "901", "EMPTY1"), _fetch_empty, ttl_seconds=10.0)
+    assert (v_e1, h_e1) == ([], False)
+    assert (v_e2, h_e2) == ([], False)
+    assert empty_calls == 2
+
+    err_calls = 0
+
+    def _fetch_err() -> list[int]:
+        nonlocal err_calls
+        err_calls += 1
+        if err_calls == 1:
+            raise RuntimeError("transient upstream 502")
+        return [42]
+
+    with pytest.raises(RuntimeError, match="transient"):
+        cache.get_or_fetch(("course", "901", "ERR1"), _fetch_err, ttl_seconds=10.0)
+    v_ok, h_ok = cache.get_or_fetch(("course", "901", "ERR1"), _fetch_err, ttl_seconds=10.0)
+    assert (v_ok, h_ok) == ([42], False)
+    assert err_calls == 2
+
+    # 3. TTL expiry refetches cleanly
+    ttl_calls = 0
+
+    def _fetch_short() -> list[int]:
+        nonlocal ttl_calls
+        ttl_calls += 1
+        return [ttl_calls]
+
+    v_t1, h_t1 = cache.get_or_fetch(("course", "901", "TTL1"), _fetch_short, ttl_seconds=0.05)
+    assert (v_t1, h_t1) == ([1], False)
+    time.sleep(0.08)
+    v_t2, h_t2 = cache.get_or_fetch(("course", "901", "TTL1"), _fetch_short, ttl_seconds=0.05)
+    assert (v_t2, h_t2) == ([2], False)
+    assert ttl_calls == 2
+
+
+def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from typing import Any
+
+    # --- Part A: Strict FIFO order + live position/total/ETA callbacks ---
+    q = webapp.FifoScanQueue(max_concurrent=1, max_queued=3, initial_ema_seconds=6.0)
+    t0, p0, tot0, eta0 = q.reserve()
+    assert (p0, tot0, eta0) == (0, 0, 0)
+    assert t0.granted is True
+
+    updates_1: list[tuple[int, int, int]] = []
+    updates_2: list[tuple[int, int, int]] = []
+    updates_3: list[tuple[int, int, int]] = []
+    t1, p1, tot1, eta1 = q.reserve(on_queue_update=lambda p, t, e: updates_1.append((p, t, e)))
+    assert (p1, tot1) == (1, 1) and eta1 >= 1
+    t2, p2, tot2, eta2 = q.reserve(on_queue_update=lambda p, t, e: updates_2.append((p, t, e)))
+    assert (p2, tot2) == (2, 2) and eta2 >= eta1
+    t3, p3, tot3, eta3 = q.reserve(on_queue_update=lambda p, t, e: updates_3.append((p, t, e)))
+    assert (p3, tot3) == (3, 3) and eta3 >= eta2
+    # Waiter 1 received total shifts (1/2 then 1/3)
+    assert any(u[0] == 1 and u[1] == 3 for u in updates_1)
+    # 4th queued caller immediately hits QueueFullError
+    with pytest.raises(webapp.QueueFullError):
+        q.reserve()
+
+    order: list[int] = []
+    order_lock = threading.Lock()
+    done_ev = [threading.Event(), threading.Event(), threading.Event()]
+
+    def _wait_worker(idx: int, ticket: Any) -> None:
+        q.wait_for_slot(ticket)
+        with order_lock:
+            order.append(idx)
+        done_ev[idx - 1].set()
+
+    ws_threads = [
+        threading.Thread(target=_wait_worker, args=(1, t1)),
+        threading.Thread(target=_wait_worker, args=(2, t2)),
+        threading.Thread(target=_wait_worker, args=(3, t3)),
+    ]
+    for th in ws_threads:
+        th.start()
+    time.sleep(0.05)
+
+    q.release(t0)
+    assert done_ev[0].wait(timeout=3.0)
+    assert any(u[0] == 1 and u[1] == 2 for u in updates_2)
+    q.release(t1)
+    assert done_ev[1].wait(timeout=3.0)
+    assert any(u[0] == 1 and u[1] == 1 for u in updates_3)
+    q.release(t2)
+    assert done_ev[2].wait(timeout=3.0)
+    q.release(t3)
+    for th in ws_threads:
+        th.join(timeout=3.0)
+    assert order == [1, 2, 3]
+
+    # --- Part B: HTTP 503 with code="QUEUE_FULL" in cloud mode ---
+    monkeypatch.setenv("HCMUT_MAX_CONCURRENT_SCANS", "1")
+    monkeypatch.setenv("HCMUT_MAX_SCAN_QUEUE", "1")
+    server, _ = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, cloud_mode=True)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    scan_release = threading.Event()
+    scan_entered = threading.Event()
+
+    def _blocked_scan(**kwargs: Any) -> WorkspaceData:
+        scan_entered.set()
+        scan_release.wait(timeout=5.0)
+        return _sample_hk262_workspace()
+
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _blocked_scan)
+
+    try:
+        clients = []
+        csrfs = []
+        for _ in range(3):
+            jar = CookieJar()
+            op = build_opener(HTTPCookieProcessor(jar))
+            with op.open(f"{base}/") as resp:
+                html = resp.read().decode("utf-8")
+            m = re.search(r'name="csrf-token" content="([^"]+)"', html)
+            assert m is not None
+            clients.append(op)
+            csrfs.append(m.group(1))
+
+        def _post_scan(op: Any, csrf_tok: str) -> Any:
+            return op.open(
+                Request(
+                    f"{base}/api/scan/start",
+                    data=json.dumps(
+                        {"mode": "credentials", "username": "u", "password": "p"}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_tok},
+                    method="POST",
+                )
+            )
+
+        # User 1 acquires the 1 active slot
+        with _post_scan(clients[0], csrfs[0]) as r0:
+            assert r0.status == 202
+        assert scan_entered.wait(timeout=3.0)
+
+        # User 2 takes the 1 queued slot -> /api/scan/status exposes queue_position=1, queue_total=1
+        with _post_scan(clients[1], csrfs[1]) as r1:
+            assert r1.status == 202
+        with clients[1].open(f"{base}/api/scan/status") as rs1:
+            st1 = json.loads(rs1.read().decode("utf-8"))
+        assert st1["stage"] == "queued"
+        assert st1["queue_position"] == 1
+        assert st1["queue_total"] == 1
+        assert st1["queue_eta_seconds"] >= 1
+
+        # User 3 exceeds max_queued=1 -> immediate HTTP 503 with code="QUEUE_FULL"
+        with pytest.raises(HTTPError) as exc_503:
+            _post_scan(clients[2], csrfs[2])
+        assert exc_503.value.code == 503
+        err_payload = json.loads(exc_503.value.read().decode("utf-8"))
+        assert err_payload["code"] == "QUEUE_FULL"
+        assert err_payload["error"]
+    finally:
+        scan_release.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_fifo_solve_gate_and_per_session_memoization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from typing import Any
+
+    # 1. FifoSolveGate(max_concurrent=1) keeps peak_active == 1 across concurrent callers
+    gate = webapp.FifoSolveGate(max_concurrent=1, timeout_seconds=5.0)
+    active = 0
+    peak_active = 0
+    stat_lock = threading.Lock()
+    barrier = threading.Barrier(6)
+
+    def _worker() -> None:
+        nonlocal active, peak_active
+        barrier.wait(timeout=3.0)
+        with gate.slot():
+            with stat_lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            time.sleep(0.02)
+            with stat_lock:
+                active -= 1
+
+    threads = [threading.Thread(target=_worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert peak_active == 1
+    assert gate.stats()["active_solves"] == 0
+
+    # 2. Per-session 4-entry LRU solve memo hits with 0 extra solve_interactive calls + deep copy safety
+    solve_calls = 0
+    orig_solve = webapp.solve_interactive
+
+    def _counting_solve(ws: WorkspaceData, flt: InteractiveFilter, **kwargs: Any) -> dict[str, Any]:
+        nonlocal solve_calls
+        solve_calls += 1
+        return orig_solve(ws, flt, **kwargs)
+
+    monkeypatch.setattr(webapp, "solve_interactive", _counting_solve)
+
+    st = webapp.AppState(root_dir=tmp_path, cloud_mode=True, solve_gate=gate)
+    st.load_workspace(_sample_hk262_workspace(), save_cache=False)
+    assert solve_calls == 1
+
+    flt_a = InteractiveFilter(allowed_prefixes=("A",), max_workload=3)
+    r1 = st.run_solve(flt_a)
+    assert solve_calls == 2
+    r1["status"] = "MUTATED_BY_CALLER"
+
+    r2 = st.run_solve(flt_a)
+    assert solve_calls == 2  # memo hit!
+    assert r2["status"] != "MUTATED_BY_CALLER"
+
+    # Loading a new workspace clears the memo cleanly
+    st.load_workspace(_sample_hk262_workspace(), save_cache=False)
+    assert solve_calls == 3
+    st.run_solve(flt_a)
+    assert solve_calls == 4
+
+
+def test_health_capacity_stats_and_scan_status_queue_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HCMUT_MAX_CONCURRENT_SCANS", "2")
+    monkeypatch.setenv("HCMUT_MAX_SCAN_QUEUE", "24")
+    mybk_scanner._SHARED_DKMH_CACHE.get_or_fetch(
+        ("course", "901", "CO2017"), lambda: ["dummy_section"], ttl_seconds=60.0
+    )
+
+    server, _ = create_server(host="0.0.0.0", port=0, root_dir=tmp_path, cloud_mode=True)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        with urlopen(f"{base}/health") as resp:
+            assert resp.status == 200
+            h = json.loads(resp.read().decode("utf-8"))
+        assert h["status"] == "ok"
+        assert h["active_scans"] == 0
+        assert h["queued_scans"] == 0
+        assert h["max_concurrent_scans"] == 2
+        assert h["active_solves"] == 0
+        assert h["dkmh_cache_entries"] == 1
+        assert "student_name" not in h
+
+        jar = CookieJar()
+        op = build_opener(HTTPCookieProcessor(jar))
+        with op.open(f"{base}/api/scan/status") as resp:
+            ss = json.loads(resp.read().decode("utf-8"))
+        assert ss["queue_position"] == 0
+        assert ss["queue_total"] == 0
+        assert ss["queue_eta_seconds"] == 0
+
+        with op.open(f"{base}/api/state") as resp:
+            st_json = json.loads(resp.read().decode("utf-8"))
+        assert st_json["scan"]["queue_position"] == 0
+        assert st_json["scan"]["queue_total"] == 0
+        assert st_json["scan"]["queue_eta_seconds"] == 0
     finally:
         server.shutdown()
         server.server_close()

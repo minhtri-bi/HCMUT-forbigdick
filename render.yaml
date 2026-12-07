@@ -8,4 +8,14 @@ services:
       - key: HCMUT_CLOUD_MODE
         value: "1"
       - key: HCMUT_MAX_CONCURRENT_SCANS
-        value: "4"
+        value: "2"
+      - key: HCMUT_MAX_SCAN_QUEUE
+        value: "24"
+      - key: HCMUT_MAX_CONCURRENT_SOLVES
+        value: "1"
+      - key: HCMUT_DKMH_HTTP_WORKERS
+        value: "2"
+      - key: HCMUT_DKMH_CACHE_TTL_SECONDS
+        value: "90"
+      - key: HCMUT_MAX_SESSIONS
+        value: "40"

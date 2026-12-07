@@ -659,9 +659,15 @@
       const rawErr = String(data.error || "");
       if (res.status === 403 && (!rawErr || /csrf|token|forbidden/i.test(rawErr))) {
         showToast(CSRF_RELOAD_MESSAGE, "error");
-        throw new Error(CSRF_RELOAD_MESSAGE);
+        const csrfErr = new Error(CSRF_RELOAD_MESSAGE);
+        csrfErr.status = res.status;
+        csrfErr.code = String(data.code || "");
+        throw csrfErr;
       }
-      throw new Error(rawErr || `HTTP ${res.status}`);
+      const apiErr = new Error(rawErr || `HTTP ${res.status}`);
+      apiErr.status = res.status;
+      apiErr.code = String(data.code || "");
+      throw apiErr;
     }
     return data;
   }
@@ -5216,6 +5222,8 @@
     }
 
     if (!isVisible) {
+      screen.removeAttribute("data-scan-queued");
+      if ($("scanScreenQueuePill")) $("scanScreenQueuePill").hidden = true;
       state.scanScreenRenderedName = "";
       updateHeaderStudentGreeting();
       return;
@@ -5231,7 +5239,9 @@
       onlyCodes: state.activeScanOnlyCodes || [],
     };
     const rawErr = String(scan?.error || "").trim();
+    const errCode = String(scan?.code || "").trim();
     const isSessionExpired = rawErr.includes("SESSION_EXPIRED");
+    const isQueueFull = errCode === "QUEUE_FULL" || rawErr.includes("QUEUE_FULL");
     if (mode === "error") {
       state.lastScanError = rawErr;
     } else if (mode === "running") {
@@ -5240,15 +5250,44 @@
 
     screen.dataset.scanState = mode;
 
+    const queuePos = Number(scan?.queue_position) || 0;
+    const queueTotal = Number(scan?.queue_total) || 0;
+    const queueEta = Number(scan?.queue_eta_seconds) || 0;
+    const isQueued = mode === "running" && scan?.stage === "queued" && queuePos > 0;
+
+    if (isQueued) {
+      screen.setAttribute("data-scan-queued", "true");
+    } else {
+      screen.removeAttribute("data-scan-queued");
+    }
+
     // 1. Badge
     const badgeEl = $("scanScreenBadge");
     if (badgeEl) {
-      badgeEl.textContent =
-        mode === "done"
+      badgeEl.textContent = isQueued
+        ? "Đang xếp hàng quét MyBK"
+        : mode === "done"
           ? "Hoàn tất đồng bộ"
           : mode === "error"
             ? "Quét MyBK gặp sự cố"
             : "Đang đồng bộ MyBK";
+    }
+
+    // Queue position & ETA pill (strict .textContent only)
+    const queuePillEl = $("scanScreenQueuePill");
+    const queueTextEl = $("scanScreenQueueText");
+    if (queuePillEl && queueTextEl) {
+      if (isQueued) {
+        queueTextEl.textContent =
+          "Lượt chờ #" +
+          queuePos +
+          (queueTotal > 0 ? " / " + queueTotal : "") +
+          (queueEta > 0 ? " · Dự kiến ~" + queueEta + " giây" : "");
+        queuePillEl.hidden = false;
+      } else {
+        queuePillEl.hidden = true;
+        queueTextEl.textContent = "";
+      }
     }
 
     // 2. Primary Headline (strict .textContent only + smooth 200ms blur crossfade when name arrives)
@@ -5296,7 +5335,9 @@
       } else if (mode === "error") {
         subtitleEl.textContent = isSessionExpired
           ? "Phiên MyBK đã hết hạn — hãy đăng nhập lại để tiếp tục quét."
-          : "Quá trình đồng bộ tạm dừng. Bạn có thể thử quét lại hoặc quay về màn hình trước.";
+          : isQueueFull
+            ? "Hàng đợi quét MyBK đang đông — hãy chờ vài giây rồi thử lại."
+            : "Quá trình đồng bộ tạm dừng. Bạn có thể thử quét lại hoặc quay về màn hình trước.";
       } else {
         subtitleEl.textContent = scan?.message || "Đang kết nối an toàn tới cổng MyBK...";
       }
@@ -6711,14 +6752,35 @@
       student_name: state.studentName,
     });
     try {
-      await apiPost("/api/scan/start", payload);
+      const startRes = await apiPost("/api/scan/start", payload);
       if (passInputEl) passInputEl.value = "";
+      if (startRes && startRes.stage === "queued" && Number(startRes.queue_position) > 0) {
+        renderScanScreen("running", {
+          status: "running",
+          stage: "queued",
+          percent: Number(startRes.percent || 5),
+          message: startRes.message || "Đang chờ tới lượt quét MyBK...",
+          queue_position: Number(startRes.queue_position || 0),
+          queue_total: Number(startRes.queue_total || 0),
+          queue_eta_seconds: Number(startRes.queue_eta_seconds || 0),
+          allowed_requests: 0,
+          blocked_requests: 0,
+          blocked_urls: [],
+          student_name: state.studentName,
+        });
+      }
       startScanPolling();
     } catch (err) {
       if (passInputEl) passInputEl.value = "";
       state.activeScanOnlyCodes = [];
       state.activeScanTkbOnly = false;
-      const errMsg = String(err?.message || "Không thể khởi chạy phiên quét MyBK.");
+      const isQueueFull = err?.status === 503 || err?.code === "QUEUE_FULL";
+      const errMsg = String(
+        err?.message ||
+          (isQueueFull
+            ? "Hàng đợi quét MyBK đang đầy — vui lòng đợi ít giây rồi thử lại."
+            : "Không thể khởi chạy phiên quét MyBK.")
+      );
       if (errMsg.includes("SESSION_EXPIRED")) {
         state.hasMybkSession = false;
         state.mybkSessionAgeSeconds = null;
@@ -6729,7 +6791,8 @@
       }
       renderScanScreen("error", {
         status: "error",
-        stage: "login",
+        stage: isQueueFull ? "queued" : "login",
+        code: isQueueFull ? "QUEUE_FULL" : String(err?.code || ""),
         error: errMsg,
         allowed_requests: 0,
         blocked_requests: 0,

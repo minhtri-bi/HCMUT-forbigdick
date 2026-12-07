@@ -2313,6 +2313,12 @@ select:focus {
   color: var(--rose-ink);
 }
 
+.scan-screen[data-scan-queued="true"] .scan-screen-badge {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
 .scan-screen-title {
   margin: 0;
   font-family: var(--font-display);
@@ -2350,6 +2356,55 @@ select:focus {
   color: var(--ink-secondary);
   max-width: 44ch;
   text-wrap: pretty;
+}
+
+.scan-screen-queue-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: 100%;
+  padding: 6px 13px;
+  border-radius: var(--radius-pill);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+
+@starting-style {
+  .scan-screen-queue-pill {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+.scan-queue-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--amber);
+  flex-shrink: 0;
+}
+
+.scan-queue-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--amber);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: scanBeaconPulse 1.8s var(--ease-out) infinite;
 }
 
 .scan-screen-progress {
@@ -11094,6 +11149,7 @@ html[data-theme="dark"] .toast {
   .scan-emblem-medallion,
   .scan-screen-progress-track::after,
   .scan-step.is-active .scan-step-dot::after,
+  .scan-queue-dot::after,
   .landing-eyebrow-dot::after,
   .landing-auth-card::after,
   .landing-preview-card,
@@ -11103,6 +11159,7 @@ html[data-theme="dark"] .toast {
 
   .scan-screen-progress-track::after,
   .scan-step.is-active .scan-step-dot::after,
+  .scan-queue-dot::after,
   .landing-eyebrow-dot::after,
   .landing-auth-card::after,
   .btn-primary::after,
@@ -11134,7 +11191,8 @@ html[data-theme="dark"] .toast {
   .drawer-panel,
   .toast,
   .topbar-greeting,
-  .excluded-cross-banner {
+  .excluded-cross-banner,
+  .scan-screen-queue-pill {
     transform: none !important;
     transition: opacity 140ms var(--ease-out) !important;
   }
