@@ -6150,6 +6150,64 @@ html[data-theme="dark"] .plan-card.is-selected::after {
   flex-wrap: wrap;
 }
 
+.cp-slot-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding-top: 8px;
+  margin-bottom: 9px;
+  border-top: 1px solid var(--hairline);
+}
+
+.cp-slot-strip[hidden] {
+  display: none;
+}
+
+.cp-slot-btn {
+  min-height: 28px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--glass-recessed);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 130ms var(--ease-out), border-color 130ms var(--ease-out), color 130ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.cp-slot-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cp-slot-btn:hover {
+    background: var(--card-bg-hover);
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+
+  .cp-slot-btn.is-busy:hover {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--amber-ink);
+  }
+
+  .cp-slot-btn.is-swap:hover {
+    background: var(--emerald-soft);
+    border-color: var(--emerald-border);
+    color: var(--emerald-ink);
+  }
+}
+
 /* ==========================================================================
    Trợ lý ĐKMH, Registration Window Banner & Excluded Views
    ========================================================================== */
@@ -12535,6 +12593,7 @@ html[data-theme="dark"] .cb-kind-pill {
   .pick-card:hover,
   .pick-card:active,
   .scm-item:active,
+  .cp-slot-btn:active,
   .cb-tab:active,
   .cb-swatch:active,
   .tm-ext-install-btn:active,

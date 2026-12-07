@@ -5635,6 +5635,79 @@
       }
     }
 
+    // Compact 3-pill slot action strip (Busy / Another DKMH Course / Custom Block at this exact slot)
+    const slotStrip = $("cpSlotStrip");
+    if (slotStrip) {
+      const slotDay = Math.max(2, Math.min(8, Number(slot.day) || 2));
+      const slotStart = Math.max(1, Math.min(14, Number(slot.start) || 2));
+      const slotEnd = Math.max(slotStart, Math.min(14, Number(slot.end) || slotStart));
+      slotStrip.hidden = false;
+      slotStrip.innerHTML = `
+        <button type="button" class="cp-slot-btn is-busy" id="cpBtnSlotBusy" title="Đánh dấu bận khung giờ này &amp; giải lại lịch">⊘ Chặn bận</button>
+        <button type="button" class="cp-slot-btn is-swap" id="cpBtnSlotSwapCourse" title="Chọn môn DKMH khác học giờ này">★ Môn khác</button>
+        <button type="button" class="cp-slot-btn is-custom" id="cpBtnSlotCustom" title="Thêm khối tự tạo vào khung giờ này">+ Tự tạo</button>
+      `;
+      $("cpBtnSlotBusy")?.addEventListener("click", () => {
+        const busyBlock = sanitizeCustomBlock({
+          id: generateCustomBlockId(),
+          title: "Giờ bận",
+          code: "",
+          room: "",
+          note: "",
+          day: slotDay,
+          start_period: slotStart,
+          end_period: slotEnd,
+          color: "slate",
+          kind: "busy",
+          avoid_conflict: true,
+          include_in_calendar: false,
+        });
+        if (!busyBlock) return;
+        if (state.lockedGroups[slot.code]) {
+          delete state.lockedGroups[slot.code];
+        }
+        state.customBlocks.push(busyBlock);
+        saveCustomBlocks();
+        closeCoursePopover();
+        renderPinChips();
+        sfx()?.playPop("in");
+        showToast(
+          `Đã chặn bận (${formatSlotRangeLabel(slotDay, slotStart, slotEnd)}) — đang giải lại lịch!`
+        );
+        syncAfterCustomBlocksChange({ warnBlock: busyBlock });
+      });
+      $("cpBtnSlotSwapCourse")?.addEventListener("click", () => {
+        closeCoursePopover();
+        openCustomBlockModal({
+          tab: "dkmh",
+          day: slotDay,
+          startPeriod: slotStart,
+          endPeriod: slotEnd,
+          sourceGrid: "timetable",
+          replacingCourse: {
+            code: String(slot.code || "").trim().toUpperCase(),
+            group: String(slot.group || "").trim(),
+            isD1,
+          },
+        });
+      });
+      $("cpBtnSlotCustom")?.addEventListener("click", () => {
+        closeCoursePopover();
+        openCustomBlockModal({
+          tab: "custom",
+          day: slotDay,
+          startPeriod: slotStart,
+          endPeriod: slotEnd,
+          sourceGrid: "timetable",
+          replacingCourse: {
+            code: String(slot.code || "").trim().toUpperCase(),
+            group: String(slot.group || "").trim(),
+            isD1,
+          },
+        });
+      });
+    }
+
     if (isD1) {
       const unlockFooterBtn = lockedGrp
         ? `<button type="button" class="btn btn-secondary btn-sm" id="cpBtnUnlockFooter">Mở khóa</button>`
@@ -9522,7 +9595,7 @@
         .filter(Boolean)
         .join(" · ");
       return `
-        <a class="bkal-grid-card is-gcal-${colorNum}" href="${escapeHtml(ev.google_url || "#")}" target="_blank" rel="noopener noreferrer"${styleAttr} title="${escapeHtml(tip)}">
+        <a class="bkal-grid-card is-gcal-${colorNum}" href="${escapeHtml(ev.google_url || "#")}" target="_blank" rel="noopener noreferrer" data-day="${Number(ev.weekday)}" data-start-period="${Number(ev.start_period)}" data-end-period="${Number(ev.end_period)}"${styleAttr} title="${escapeHtml(tip)}">
           <span class="bkal-grid-head">
             <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
             <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
@@ -10107,7 +10180,10 @@
   });
 
   function handleBkalEmptyPreviewAction(e) {
-    if (Date.now() - (state.slotCtxOpenedAt || 0) <= 280) return;
+    if (Date.now() - (state.slotCtxOpenedAt || 0) <= 280) {
+      e.preventDefault();
+      return;
+    }
     const customBtn = e.target.closest("[data-custom-block-id]");
     if (customBtn && customBtn.dataset.customBlockId) {
       closeSlotContextMenu();
@@ -10527,10 +10603,32 @@
       return;
     }
 
-    listEl.innerHTML = items
+    const replacing = state.cbModal.replacingCourse || null;
+    const sortedItems = replacing
+      ? [...items].sort((a, b) => {
+          const aSame =
+            a.code === replacing.code &&
+            String(a.sec.group || "").trim().toUpperCase() === String(replacing.group || "").toUpperCase()
+              ? 1
+              : 0;
+          const bSame =
+            b.code === replacing.code &&
+            String(b.sec.group || "").trim().toUpperCase() === String(replacing.group || "").toUpperCase()
+              ? 1
+              : 0;
+          return aSame - bSame;
+        })
+      : items;
+
+    listEl.innerHTML = sortedItems
       .map(({ code, name, credits, sec, clashes }) => {
         const grp = String(sec.group || "").trim();
-        const hasClash = clashes.length > 0;
+        const isCurrentReplacing = Boolean(
+          replacing &&
+            code === replacing.code &&
+            grp.toUpperCase() === String(replacing.group || "").toUpperCase()
+        );
+        const hasClash = clashes.length > 0 && !isCurrentReplacing;
         const daysText =
           typeof sec.day_labels === "string" && sec.day_labels.trim()
             ? sec.day_labels.trim()
@@ -10540,13 +10638,15 @@
         const sched = [daysText, sec.periods_label].filter(Boolean).join(" · ");
         const loc = [sec.room, sec.campus].filter(Boolean).join(" · ");
         const seatHtml = renderSectionSeatTag(sec);
-        const clashHtml = hasClash
-          ? `<span class="cp-sec-badge is-clash">Trùng ${escapeHtml(clashes.slice(0, 2).join(", "))}</span>`
-          : `<span class="cp-sec-badge is-fit">Khớp lịch</span>`;
+        const clashHtml = isCurrentReplacing
+          ? `<span class="cp-sec-badge is-current">Đang học</span>`
+          : hasClash
+            ? `<span class="cp-sec-badge is-clash">Trùng ${escapeHtml(clashes.slice(0, 2).join(", "))}</span>`
+            : `<span class="cp-sec-badge is-fit">Khớp lịch</span>`;
         const isLockedHere =
           String(state.lockedGroups?.[code] || "").toUpperCase() === grp.toUpperCase();
         return `
-          <div class="cb-dkmh-card${hasClash ? " is-clash" : ""}">
+          <div class="cb-dkmh-card${hasClash ? " is-clash" : ""}${isCurrentReplacing ? " is-current" : ""}">
             <div class="cb-dkmh-card-top">
               <div class="cb-dkmh-title">
                 <span class="mono">${escapeHtml(code)}</span> · ${escapeHtml(name)}${credits ? ` <span class="muted num">(${credits} TC)</span>` : ""}
@@ -10559,8 +10659,8 @@
             </div>
             <div class="cb-dkmh-foot">
               <div class="cp-sec-badges">${clashHtml}${seatHtml}</div>
-              <button type="button" class="btn ${isLockedHere ? "btn-secondary" : "btn-primary"} btn-xs" data-cb-pin-code="${escapeHtml(code)}" data-cb-pin-group="${escapeHtml(grp)}">
-                ${isLockedHere ? "Đã ghim nhóm này" : "Ghim vào lịch"}
+              <button type="button" class="btn ${isCurrentReplacing || isLockedHere ? "btn-secondary" : "btn-primary"} btn-xs" data-cb-pin-code="${escapeHtml(code)}" data-cb-pin-group="${escapeHtml(grp)}"${isCurrentReplacing ? " disabled" : ""}>
+                ${isCurrentReplacing ? "Đang học" : isLockedHere ? "Đã ghim nhóm này" : "Ghim vào lịch"}
               </button>
             </div>
           </div>`;
@@ -10575,6 +10675,7 @@
     startPeriod = 2,
     endPeriod = 3,
     sourceGrid = "timetable",
+    replacingCourse = null,
     triggerEl = null,
   } = {}) {
     const modal = $("customBlockModal");
@@ -10586,6 +10687,7 @@
     const existing = editId ? state.customBlocks.find((b) => b.id === editId) : null;
     state.cbModal.editId = existing ? existing.id : null;
     state.cbModal.sourceGrid = sourceGrid;
+    state.cbModal.replacingCourse = existing ? null : replacingCourse || null;
 
     if ($("cbFormError")) $("cbFormError").hidden = true;
     if ($("cbModalTitle")) {
@@ -10711,6 +10813,24 @@
           return;
         }
       }
+      const bkalCard = e.target.closest(".bkal-grid-card[data-day]:not([data-custom-block-id])");
+      if (bkalCard) {
+        const bDay = Number(bkalCard.dataset.day);
+        const bStart = Number(bkalCard.dataset.startPeriod);
+        const bEnd = Number(bkalCard.dataset.endPeriod) || bStart;
+        if (bDay && bStart) {
+          e.preventDefault();
+          openSlotContextMenu({
+            x: e.clientX,
+            y: e.clientY,
+            day: bDay,
+            startPeriod: bStart,
+            endPeriod: bEnd,
+            sourceGrid: "bkalendar",
+          });
+          return;
+        }
+      }
       const cell = e.target.closest(cellSelector);
       if (!cell) return;
       e.preventDefault();
@@ -10785,6 +10905,40 @@
             }
             sfx()?.playTap();
             openCoursePopover(orig.courseSlot, orig.courseEl);
+          }, 420);
+        }
+        return;
+      }
+
+      const bkalCard = e.target.closest(".bkal-grid-card[data-day]:not([data-custom-block-id])");
+      if (bkalCard) {
+        const bDay = Number(bkalCard.dataset.day);
+        const bStart = Number(bkalCard.dataset.startPeriod);
+        const bEnd = Number(bkalCard.dataset.endPeriod) || bStart;
+        if (bDay && bStart) {
+          cancelLongPress();
+          lpOrigin = { x: e.clientX, y: e.clientY, day: bDay, startPeriod: bStart, endPeriod: bEnd };
+          lpTimer = setTimeout(() => {
+            if (!lpOrigin) return;
+            const orig = lpOrigin;
+            lpTimer = null;
+            lpOrigin = null;
+            if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              try {
+                navigator.vibrate(12);
+              } catch {
+                // Ignore vibrate failure.
+              }
+            }
+            sfx()?.playTap();
+            openSlotContextMenu({
+              x: orig.x,
+              y: orig.y,
+              day: orig.day,
+              startPeriod: orig.startPeriod,
+              endPeriod: orig.endPeriod,
+              sourceGrid: "bkalendar",
+            });
           }, 420);
         }
         return;
@@ -10974,19 +11128,30 @@
 
   $("cbDkmhList")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-cb-pin-code]");
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     const code = String(btn.dataset.cbPinCode || "").trim().toUpperCase();
     const grp = String(btn.dataset.cbPinGroup || "").trim();
     if (!code || !grp) return;
+    const replacing = state.cbModal.replacingCourse || null;
+    if (replacing && !replacing.isD1 && code !== replacing.code) {
+      delete state.lockedGroups[replacing.code];
+      state.pinnedCodes.delete(replacing.code);
+    }
     const meta = getCourseMetaLookup().get(code);
     const isD1 = Boolean(meta?.isD1 || (state.result?.course_sections?.[code] || []).some((s) => s.is_d1_original));
     state.lockedGroups[code] = grp;
     state.excludedCodes.delete(code);
     if (!isD1) state.pinnedCodes.add(code);
+    state.cbModal.replacingCourse = null;
     closeModal($("customBlockModal"), false);
+    resetVariantState();
     renderPinChips();
     sfx()?.playSuccess();
-    showToast(`Đã ghim ${code} (nhóm ${grp}) vào lịch — đang cập nhật phương án!`);
+    const d1Hint =
+      replacing?.isD1 && code !== replacing.code
+        ? ` (nếu trùng môn Đ1 ${replacing.code}, bấm vào ${replacing.code} → Hủy môn Đ1)`
+        : "";
+    showToast(`Đã ghim ${code} (nhóm ${grp}) vào lịch${d1Hint} — đang giải lại phương án!`);
     runSolve();
   });
 
@@ -11040,6 +11205,12 @@
     } else {
       state.customBlocks.push(block);
     }
+    const replacing = state.cbModal.replacingCourse || null;
+    if (block.avoid_conflict && replacing && !replacing.isD1 && state.lockedGroups[replacing.code]) {
+      delete state.lockedGroups[replacing.code];
+      renderPinChips();
+    }
+    state.cbModal.replacingCourse = null;
     saveCustomBlocks();
     closeModal($("customBlockModal"), true);
     sfx()?.playSuccess();
