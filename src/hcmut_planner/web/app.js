@@ -3148,7 +3148,7 @@
     }
   }
 
-  const TM_EXPECTED_VERSION = "1.1.0";
+  const TM_EXPECTED_VERSION = "1.1.1";
 
   function compareSemver(a, b) {
     const pa = String(a || "")

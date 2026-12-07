@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import secrets
+import signal
 import threading
 import webbrowser
 from collections import OrderedDict, deque
@@ -2034,9 +2035,21 @@ def run_web_server(
     print(f"HCMUT DKMH Planner Web UI đang chạy tại: {url} (Nhấn Ctrl+C để dừng)", flush=True)
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+    prev_sigterm: Any = None
+    installed_sigterm = False
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+        installed_sigterm = True
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if installed_sigterm:
+            signal.signal(signal.SIGTERM, prev_sigterm)
         server.server_close()

@@ -55,7 +55,7 @@ jobs:
           - **Mobile-First Phone UX (`<= 768px`)**: Bottom navigation bar (`Lịch` / `Gợi ý` / `Chọn môn` / `Đợt 2`), native Day-Tab Agenda view, collapsible filter strip, bottom sheets, stacked mobile registration cards, and desktop split view preserved.
           - **100% Read-Only MyBK Auto-Scanner**: Auto-detects the latest `<semester>_<round>` DKMH dot across semesters, strictly locked to 8 read-only endpoints.
           - **Unified 2-Tier Solver & Transparent Workload Rubric**: Tier-1 mandatory & unpassed 0-credit courses prioritized above flexible Tier-2 electives/GPA retakes, plus 5-criterion workload rubric popover and start-week badges.
-          - **Production Ready**: `/health` probe, safe cloud `--public-demo` Docker container (`render.yaml` / `Dockerfile`), and Windows 1-click launcher (`Chay-Lich-Bach-Khoa.bat`).
+          - **Production Ready**: `/health` probe, slim zero-Playwright cloud Docker container (`railway.json` / `Dockerfile`), and Windows 1-click launcher (`Chay-Lich-Bach-Khoa.bat`).
 
           ### Cách chạy nhanh trên Windows
           1. Tải `hcmut-dkmh-planner-windows.zip` bên dưới và giải nén.

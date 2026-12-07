@@ -9852,10 +9852,18 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.1\.0\b", body) is not None
+        assert re.search(r"@version\s+1\.1\.1\b", body) is not None
+        assert (
+            re.search(
+                r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
+                body,
+            )
+            is not None
+        )
+        assert "onrender.com" not in body
         for match_pat in (
             "https://mybk.hcmut.edu.vn/dkmh/*",
-            "https://hcmut-forbigdick.onrender.com/*",
+            "https://*.up.railway.app/*",
             "http://127.0.0.1:*/*",
             "http://localhost:*/*",
         ):
@@ -9902,7 +9910,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "btnCopyTampermonkey",
             "btnDownloadTampermonkey",
             "/static/bkplan-dkmh-highlighter.user.js",
-            "?v=20261207f",
+            "?v=20261207g",
         ):
             assert marker in html
     finally:
@@ -10370,3 +10378,39 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
             service_url=mybk_scanner.URL_DKMH,
         )
     assert persist_attempts["n"] == 2
+
+
+def test_railway_config_and_dockerfile_deployment_contract():
+    repo_root = Path(__file__).resolve().parent.parent
+    railway_path = repo_root / "railway.json"
+    render_path = repo_root / "render.yaml"
+    dockerfile_path = repo_root / "Dockerfile"
+
+    assert railway_path.is_file()
+    assert not render_path.exists()
+    assert dockerfile_path.is_file()
+
+    cfg = json.loads(railway_path.read_text(encoding="utf-8"))
+    assert cfg["$schema"] == "https://railway.com/railway.schema.json"
+    assert cfg["build"]["builder"] == "DOCKERFILE"
+    assert cfg["build"]["dockerfilePath"] == "Dockerfile"
+    assert cfg["deploy"]["healthcheckPath"] == "/health"
+    assert cfg["deploy"]["healthcheckTimeout"] == 60
+    assert cfg["deploy"]["restartPolicyType"] == "ON_FAILURE"
+    assert cfg["deploy"]["restartPolicyMaxRetries"] == 10
+
+    dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
+    for expected in (
+        "HCMUT_CLOUD_MODE=1",
+        "HCMUT_MAX_CONCURRENT_SCANS=4",
+        "HCMUT_MAX_SCAN_QUEUE=32",
+        "HCMUT_MAX_CONCURRENT_SOLVES=2",
+        "HCMUT_DKMH_HTTP_WORKERS=4",
+        "HCMUT_MAX_SESSIONS=80",
+        "USER appuser",
+        "HEALTHCHECK",
+        "/health",
+        '"--cloud"',
+    ):
+        assert expected in dockerfile_text, f"Missing {expected!r} in Dockerfile"
+    assert "playwright" not in dockerfile_text.lower()

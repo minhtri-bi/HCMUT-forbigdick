@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
-// @namespace    https://hcmut-forbigdick.onrender.com
-// @version      1.1.0
+// @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
+// @version      1.1.1
 // @description  Chỉ đọc 100%: tự nhận cấu hình từ BK Plan, tô sáng môn và đúng nhóm lớp theo phương án BK Plan trên mybk.hcmut.edu.vn/dkmh/*, làm mờ môn/nhóm khác và hiện bảng checklist copy mã môn. Không bao giờ tự bấm đăng ký/hủy hay gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
-// @match        https://hcmut-forbigdick.onrender.com/*
+// @match        https://*.up.railway.app/*
 // @match        http://127.0.0.1:*/*
 // @match        http://localhost:*/*
 // @grant        GM_setValue
@@ -17,7 +17,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.1.0";
+  const SCRIPT_VERSION = "1.1.1";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
