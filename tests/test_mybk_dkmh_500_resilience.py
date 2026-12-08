@@ -465,3 +465,150 @@ def test_stage4_always_refreshes_dkmh_form_after_stage2_3(monkeypatch: pytest.Mo
         ]
     finally:
         client.close()
+
+
+def test_stage5_contention_fallback_handles_partial_errors_3char_split_and_extra_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-SCAN-2: Stage-5 fallback handles partial errors safely, splits 3-char >=40 results, and fetches extra_open."""
+    clear_shared_dkmh_cache()
+    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
+    monkeypatch.setattr(mybk_scanner, "load_local_khmt_enrichment", lambda _r: {})
+    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    # Sparse CTĐT (<10 courses, non-catalog ZZ codes so is_sparse_ctdt=True) across ZZ20/ZZ21 -> adaptive 3-char 'ZZ2'
+    monkeypatch.setattr(
+        mybk_scanner,
+        "_fetch_ctdt_and_tkb_via_http",
+        lambda *_a, **_kw: (
+            {
+                "program_name": "Ngành Kiểm Thử",
+                "program_code": "",
+                "faculty_name": "",
+                "cohort_year": 2024,
+                "student_class": "",
+                "earned_credits": 40,
+                "total_credits_required": 128,
+                "gpa_4": 3.4,
+                "gpa_10": 8.2,
+                "courses": {
+                    "ZZ2003": mybk_scanner.WorkspaceCourse(
+                        code="ZZ2003", name="Môn 2003", credits=4
+                    ),
+                    "ZZ2017": mybk_scanner.WorkspaceCourse(
+                        code="ZZ2017", name="Môn 2017", credits=3
+                    ),
+                    "ZZ2105": mybk_scanner.WorkspaceCourse(
+                        code="ZZ2105", name="Môn 2105", credits=3
+                    ),
+                },
+                "grades": {
+                    "LA1003": mybk_scanner.Grade(code="LA1003", letter="MT", score=None),
+                    "LA1005": mybk_scanner.Grade(code="LA1005", letter="MT", score=None),
+                    "LA1007": mybk_scanner.Grade(code="LA1007", letter="MT", score=None),
+                    "LA1009": mybk_scanner.Grade(code="LA1009", letter="MT", score=None),
+                },
+            },
+            {
+                "active_term": "HK261",
+                "student_class": "",
+                "active": [],
+                "active_courses": {},
+                "detected_prefix": "L",
+                "tkb_rows": [],
+            },
+            "ok",
+        ),
+    )
+
+    valid_sec_html = (
+        "<table class='gridTable'>"
+        "<tr><td>L01</td><td>10 / 40</td><td></td><td></td><td></td><td></td><td></td><td>Chọn</td></tr>"
+        "<tr><td colspan='8'><table>"
+        "<tr><td>Thứ 2</td><td>2 - 4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>123--6789</td></tr>"
+        "</table></td></tr>"
+        "</table>"
+    )
+    # Build 40 rows for prefix 'ZZ2' (including ZZ2003 + extra ZZ3099, omitting ZZ2105 to trigger 4-char split 'ZZ21')
+    rows_40 = [
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 2003)'><td>1</td><td>ZZ2003</td><td>Môn 2003</td><td>4</td></tr>",
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 3099)'><td>2</td><td>ZZ3099</td><td>Extra Open</td><td>3</td></tr>",
+    ]
+    for i in range(38):
+        code_i = f"ZZ22{i:02d}"
+        rows_40.append(
+            f"<tr onclick='getThongTinNhomLopMonHoc(this, {4000 + i})'><td>{i + 3}</td><td>{code_i}</td><td>M{i}</td><td>3</td></tr>"
+        )
+    html_40 = "<table>" + "".join(rows_40) + "</table>"
+    html_zz21 = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 2105)'><td>1</td><td>ZZ2105</td><td>Môn 2105</td><td>3</td></tr>"
+        "</table>"
+    )
+    dot_html = (
+        "<table>"
+        "<tr onclick=\"getLichDangKyByDotDKId(this, 901, 555, false, '')\">"
+        "<td>HK262_D2</td></tr></table>"
+    )
+
+    seen_msmh: list[str] = []
+    phase = {"first_pass_done": False}
+    lock = mybk_scanner.threading.Lock()
+
+    class _FallbackSplitHandler(HTTPSHandler):
+        def https_open(self, req: Request) -> Any:
+            path = mybk_scanner.urlsplit(req.full_url).path
+            body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
+            if path == "/dkmh/dangKyMonHocForm.action":
+                return _ok_resp(req.full_url, _FORM_HTML)
+            if path == "/dkmh/getDanhSachDotDK.action":
+                return _ok_resp(req.full_url, dot_html)
+            if path in {
+                "/dkmh/ketQuaDangKyView.action",
+                "/dkmh/getLichDangKy.action",
+                "/dkmh/getDanhSachMonHocDangKy.action",
+                "/dkmh/getKetQuaDangKy.action",
+            }:
+                if path == "/dkmh/getDanhSachMonHocDangKy.action" and seen_msmh:
+                    phase["first_pass_done"] = True
+                return _ok_resp(req.full_url, "<div>ok</div>")
+            if path == "/dkmh/searchMonHocDangKy.action":
+                msmh = parse_qs(body).get("msmh", [""])[0].upper()
+                with lock:
+                    seen_msmh.append(msmh)
+                    in_fallback = phase["first_pass_done"]
+                if not in_fallback:
+                    # Simulate Struts2 concurrent contention returning empty table for every prefix
+                    return _ok_resp(req.full_url, "<table></table>")
+                if msmh == "ZZ2":
+                    return _ok_resp(req.full_url, html_40)
+                if msmh == "ZZ21":
+                    return _ok_resp(req.full_url, html_zz21)
+                if msmh == "MT10":
+                    # Partial failure on one prefix during fallback must be caught cleanly
+                    raise HTTPError(req.full_url, 503, "Transient", HTTPMessage(), None)
+                return _ok_resp(req.full_url, "<table></table>")
+            if path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                if "monHocId=4005" in body:
+                    raise HTTPError(req.full_url, 503, "Partial section err", HTTPMessage(), None)
+                return _ok_resp(req.full_url, valid_sec_html)
+            return _ok_resp(req.full_url, "<div>ok</div>")
+
+    prog = ScanProgress()
+    client = _make_client_with_handler(_FallbackSplitHandler(), prog=prog)
+    try:
+        ws = _scan_mybk_via_http(
+            mode="session",
+            audit_mode="session",
+            prog=prog,
+            emit=lambda _s, _p, _m: None,
+            client=client,
+        )
+    finally:
+        client.close()
+
+    sec_codes = {s.code for s in ws.sections}
+    assert "ZZ2003" in sec_codes
+    assert "ZZ2105" in sec_codes, "Fallback 3-char >=40 split must search ZZ21 and fetch ZZ2105"
+    assert "ZZ3099" in sec_codes, "Fallback on sparse CTĐT must fetch extra_open courses"
+    assert "ZZ21" in seen_msmh
+    assert "ZZ2205" in prog.partial_failed_codes

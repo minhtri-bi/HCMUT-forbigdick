@@ -164,3 +164,37 @@ def test_app_js_scan_error_recovery_contract() -> None:
     render_body = m_render.group(0)
     assert "/^HTTP Error (5\\d\\d)\\b/i" in render_body
     assert "Cổng MyBK ĐKMH vừa trả về lỗi máy chủ tạm thời" in render_body
+
+
+def test_partial_stage23_empty_ctdt_does_not_populate_webapp_ctdt_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-SCAN-1: Partial Stage 2/3 failure (empty CTĐT, non-empty TKB) does not pin empty CTĐT in webapp cache."""
+
+    def _fake_scan_partial_ctdt(
+        *,
+        session_out: dict[str, Any] | None = None,
+        ctdt_tkb_out: dict[str, Any] | None = None,
+        **_kwargs: Any,
+    ) -> Any:
+        if session_out is not None:
+            session_out.update(_VALID_COOKIES)
+        if ctdt_tkb_out is not None:
+            # Independent caching: only tkb_data is written when ctdt_data failed/empty
+            ctdt_tkb_out["tkb_data"] = {"tkb_rows": [{"code": "CO2017"}]}
+            ctdt_tkb_out["diag_note"] = "partial"
+        raise HTTPError(
+            url="https://mybk.hcmut.edu.vn/dkmh/getDanhSachDotDK.action",
+            code=503,
+            msg="Service Unavailable",
+            hdrs=email.message.Message(),
+            fp=None,
+        )
+
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan_partial_ctdt)
+    st = webapp.AppState(root_dir=tmp_path)
+    st.start_scan(mode="credentials", username="student.partial", password="pw")
+    payload = _wait_scan_terminal(st)
+    assert payload["status"] == "error"
+    with st.lock:
+        assert st._ctdt_tkb_cache is None

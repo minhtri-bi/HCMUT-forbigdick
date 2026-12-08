@@ -169,7 +169,11 @@ def _parse_periods_to_hm(raw: str) -> tuple[tuple[int, int], tuple[int, int]] | 
     return period_to_hm(min(nums), max(nums))
 
 
-def parse_week_pipe_string(raw: str) -> tuple[int | None, ...]:
+def parse_week_pipe_string(
+    raw: str,
+    *,
+    semester: int | str | None = None,
+) -> tuple[int | None, ...]:
     """Parse MyBK pipe-separated week mask (e.g. '--|09|10|--|12|') preserving None gaps."""
     s = raw.strip()
     if not s:
@@ -187,23 +191,25 @@ def parse_week_pipe_string(raw: str) -> tuple[int | None, ...]:
             else:
                 out.append(None)
         return tuple(out)
-    # Compact dash/digit mask or range notation (e.g. '1-15' or '1,2,3,5')
+    # Compact dash/digit mask or range notation (e.g. '1-15', '1 - 5', or '1,2,3,5')
     if re.fullmatch(r"\d+(?:\s*[-–]\s*\d+)?(?:\s*[,;\s]\s*\d+(?:\s*[-–]\s*\d+)?)*", s):
         nums: list[int] = []
-        for part in re.split(r"[,;\s]+", s):
-            m = re.fullmatch(r"(\d+)(?:[-–](\d+))?", part.strip())
-            if not m:
-                continue
+        for m in re.finditer(r"(\d+)(?:\s*[-–]\s*(\d+))?", s):
             a = int(m.group(1))
             b = int(m.group(2) or m.group(1))
             if 1 <= a <= b <= 53:
                 nums.extend(range(a, b + 1))
         if nums:
-            return _weeks_list_to_indexed_tuple(nums)
+            return _weeks_list_to_indexed_tuple(nums, semester=semester)
     return ()
 
 
-def _weeks_list_to_indexed_tuple(weeks: Sequence[int]) -> tuple[int | None, ...]:
+def _weeks_list_to_indexed_tuple(
+    weeks: Sequence[int],
+    *,
+    semester: int | str | None = None,
+    start_year: int | None = None,
+) -> tuple[int | None, ...]:
     """Convert a list of active week numbers into an indexed tuple with None for skipped weeks."""
     clean = [int(w) for w in weeks if isinstance(w, int) and 1 <= w <= 53]
     if not clean:
@@ -213,7 +219,22 @@ def _weeks_list_to_indexed_tuple(weeks: Sequence[int]) -> tuple[int | None, ...]
     if max(unique_set) >= 40 and min(unique_set) <= 15:
         high = sorted(w for w in unique_set if w >= 40)
         low = sorted(w for w in unique_set if w <= 15)
-        max_year_week = 53 if 53 in unique_set else 52
+        resolved_year: int | None = None
+        if (
+            isinstance(start_year, int)
+            and not isinstance(start_year, bool)
+            and 1900 <= start_year <= 9999
+        ):
+            resolved_year = start_year
+        elif semester is not None:
+            sem_num = parse_semester_number(semester, default=-1)
+            if sem_num >= 100:
+                resolved_year = 2000 + (sem_num // 10)
+        if resolved_year is not None:
+            iso_weeks_in_year = date(resolved_year, 12, 28).isocalendar().week
+            max_year_week = max(iso_weeks_in_year, 53 if 53 in unique_set else 52)
+        else:
+            max_year_week = 53 if 53 in unique_set else 52
         seq: list[int | None] = [
             w if w in unique_set else None for w in range(high[0], max_year_week + 1)
         ]
@@ -287,6 +308,26 @@ def _fallback_semester_monday_utc(semester: int) -> datetime:
     return _monday_of_iso_week(year, 36)
 
 
+def _is_synthetic_relative_row(
+    row: TkbCalendarRow,
+    semester: int,
+    week_of_index0: int | None,
+    index_of_week1: int | None,
+) -> bool:
+    """Detect synthetic relative week ranges (e.g. 1..15 or late-start 3..15) on HK1/HK3."""
+    sem_digit = semester % 10
+    active_weeks = [w for w in row.weeks if w is not None]
+    if not active_weeks:
+        return False
+    return (
+        index_of_week1 is None
+        and week_of_index0 is not None
+        and week_of_index0 <= 15
+        and max(active_weeks) <= 20
+        and sem_digit in {1, 3}
+    )
+
+
 def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> datetime:
     """Resolve the UTC midnight Monday of week index 0 for ``rows`` in ``semester``.
 
@@ -294,7 +335,6 @@ def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> d
     early/late HK2 ``weekOfIndex0 >= 26``, and HK3), plus a graceful fallback for synthetic
     relative ``1..15`` demo week lists or empty week masks.
     """
-    sem_digit = semester % 10
     candidates: list[datetime] = []
     synthetic_only = True
 
@@ -306,15 +346,10 @@ def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> d
             continue
         week_of_index0, index_of_week1 = _find_index0_and_week1(row.weeks)
 
-        # Detect synthetic relative 1..15 demo week lists on HK1 (normally ISO weeks >= 30)
-        # or HK3 (normally ISO weeks >= 20), where real ISO weeks would never start at week 1.
-        is_synthetic_relative = (
-            index_of_week1 is None
-            and week_of_index0 is not None
-            and week_of_index0 <= 15
-            and max(active_weeks) <= 20
-            and row.weeks[0] == 1
-            and sem_digit in {1, 3}
+        # Detect synthetic relative week lists on HK1 (normally ISO weeks >= 30)
+        # or HK3 (normally ISO weeks >= 20), including late-start labs (e.g. 3..15).
+        is_synthetic_relative = _is_synthetic_relative_row(
+            row, semester, week_of_index0, index_of_week1
         )
         if not is_synthetic_relative:
             synthetic_only = False
@@ -417,7 +452,7 @@ def _build_row_from_cells(
     if hm_pair is None:
         return None
 
-    weeks = parse_week_pipe_string(weeks_raw)
+    weeks = parse_week_pipe_string(weeks_raw, semester=semester_str or None)
     if not weeks or all(w is None for w in weeks):
         return None
 
@@ -448,10 +483,9 @@ def parse_bkalendar_paste(
     lines = [ln.rstrip("\r") for ln in raw_text.splitlines()]
     detected_sem: int | None = None
     if semester_hint.strip():
-        try:
-            detected_sem = parse_semester_number(semester_hint)
-        except ValueError:
-            detected_sem = None
+        parsed_hint = parse_semester_number(semester_hint, default=-1)
+        if parsed_hint != -1:
+            detected_sem = parsed_hint
 
     if detected_sem is None:
         for ln in lines:
@@ -568,16 +602,23 @@ def parse_tkb_rows_from_tables(
 ) -> list[TkbCalendarRow]:
     """Extract structured ``TkbCalendarRow`` entries from MyBK DOM HTML tables."""
     active_term_raw = ""
+    target_sem: int | None = None
     m_cur = re.search(r"(20\d{2}[123])\s*-[^\n]*\(Hiện hành\)", page_text, re.IGNORECASE)
     if m_cur:
         active_term_raw = m_cur.group(1)
-    elif semester_hint:
-        active_term_raw = semester_hint
-    else:
+        parsed_cur = parse_semester_number(active_term_raw, default=-1)
+        target_sem = parsed_cur if parsed_cur != -1 else None
+    if target_sem is None and semester_hint.strip():
+        parsed_hint = parse_semester_number(semester_hint, default=-1)
+        if parsed_hint != -1:
+            active_term_raw = semester_hint.strip()
+            target_sem = parsed_hint
+    if target_sem is None:
         m_t = _SEM_SHORT_RE.search(page_text)
         if m_t:
             active_term_raw = m_t.group(1)
-    target_sem = parse_semester_number(active_term_raw) if active_term_raw else None
+            parsed_t = parse_semester_number(active_term_raw, default=-1)
+            target_sem = parsed_t if parsed_t != -1 else None
 
     rows: list[TkbCalendarRow] = []
     seen_keys: set[tuple[Any, ...]] = set()
@@ -719,7 +760,11 @@ def extract_tkb_rows_from_json(
     active_term_hint: str = "",
 ) -> list[TkbCalendarRow]:
     """Extract structured ``TkbCalendarRow`` entries from passive MyBK TKB JSON payloads."""
-    target_sem = parse_semester_number(active_term_hint) if active_term_hint.strip() else None
+    target_sem: int | None = None
+    if active_term_hint.strip():
+        parsed_hint = parse_semester_number(active_term_hint, default=-1)
+        if parsed_hint != -1:
+            target_sem = parsed_hint
     rows: list[TkbCalendarRow] = []
     seen_keys: set[tuple[Any, ...]] = set()
 
@@ -776,7 +821,10 @@ def extract_tkb_rows_from_json(
                     for x in weeks_val
                     if isinstance(x, (int, str)) and str(x).strip().isdigit()
                 ]
-                weeks_tuple = _weeks_list_to_indexed_tuple(wk_nums)
+                weeks_tuple = _weeks_list_to_indexed_tuple(
+                    wk_nums,
+                    semester=(cur_term or active_term_hint or None),
+                )
                 weeks_raw_str = "|".join(str(w) if w is not None else "--" for w in weeks_tuple)
             else:
                 weeks_raw_str = str(weeks_val)
@@ -844,16 +892,17 @@ def rows_from_selected_plan(plan: dict[str, Any], term: str = "") -> list[TkbCal
             weeks_raw = str(item.get("weeks") or "").strip()
             weeks_tuple: tuple[int | None, ...] = ()
             if "|" in weeks_raw:
-                weeks_tuple = parse_week_pipe_string(weeks_raw)
-            if not weeks_tuple:
+                weeks_tuple = parse_week_pipe_string(weeks_raw, semester=term or None)
+            if not weeks_tuple or all(w is None for w in weeks_tuple):
                 wl = item.get("week_list")
                 if isinstance(wl, list) and wl:
                     weeks_tuple = _weeks_list_to_indexed_tuple(
-                        [int(w) for w in wl if isinstance(w, int)]
+                        [int(w) for w in wl if isinstance(w, int)],
+                        semester=term or None,
                     )
-            if not weeks_tuple and weeks_raw:
-                weeks_tuple = parse_week_pipe_string(weeks_raw)
-            if not weeks_tuple:
+            if (not weeks_tuple or all(w is None for w in weeks_tuple)) and weeks_raw:
+                weeks_tuple = parse_week_pipe_string(weeks_raw, semester=term or None)
+            if not weeks_tuple or all(w is None for w in weeks_tuple):
                 weeks_tuple = tuple(range(1, 16))
 
             row = TkbCalendarRow(
@@ -1094,8 +1143,15 @@ def build_dkmh_window_event(
     }
 
 
+_ICAL_CONTROL_AND_UNICODE_LB_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]+")
+_ICAL_RECURRENCE_LINE_RE = re.compile(
+    r"^(?:RRULE|EXDATE)(?:;[A-Za-z0-9_-]+=[^:;\r\n]+)*:[^\r\n]+\Z"
+)
+
+
 def _escape_ical_text(text: str) -> str:
-    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    cleaned = _ICAL_CONTROL_AND_UNICODE_LB_RE.sub("", cleaned)
     cleaned = cleaned.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
     return cleaned.replace("\n", "\\n")
 
@@ -1173,7 +1229,14 @@ def format_ical_calendar(
         end_iso = str(ev.get("end_iso") or "")
         if not start_iso or not end_iso:
             continue
-        recurrence = [str(r) for r in (ev.get("recurrence") or ()) if str(r).strip()]
+        recurrence = [
+            r_str
+            for r_raw in (ev.get("recurrence") or ())
+            if (r_str := str(r_raw).strip())
+            and _ICAL_RECURRENCE_LINE_RE.fullmatch(r_str)
+            and not _ICAL_CONTROL_AND_UNICODE_LB_RE.search(r_str)
+            and "\t" not in r_str
+        ]
         uid_seed = f"{summary}|{start_iso}|{end_iso}|{location}|{','.join(recurrence)}"
         uid_hash = hashlib.sha256(uid_seed.encode("utf-8")).hexdigest()[:24]
 
@@ -1272,17 +1335,51 @@ def build_calendar_export_bundle(
     color_map: dict[str, str] = {}
 
     if not dkmh_only:
+        relative_week0s: list[int] = []
+        if not use_single_week:
+            for row in rows:
+                if _is_row_unresolvable(row):
+                    continue
+                w0_scan, i1_scan = _find_index0_and_week1(row.weeks)
+                if (
+                    _is_synthetic_relative_row(row, semester, w0_scan, i1_scan)
+                    and w0_scan is not None
+                ):
+                    relative_week0s.append(w0_scan)
+        min_relative_week0 = min(relative_week0s) if relative_week0s else 1
+        resolved_min_monday: datetime | None = None
+        resolved_max_monday: datetime | None = None
+
         for row in rows:
             if _is_row_unresolvable(row):
                 continue
             if use_single_week:
+                row_start_monday_utc = start_monday_utc
                 first_idx, recurrence, ex_count = 0, [], 0
             else:
-                first_idx, recurrence, ex_count = _build_recurrence_lines(row, start_monday_utc)
+                week_of_index0, index_of_week1 = _find_index0_and_week1(row.weeks)
+                if _is_synthetic_relative_row(row, semester, week_of_index0, index_of_week1):
+                    eff_w0 = week_of_index0 if week_of_index0 is not None else min_relative_week0
+                    row_start_monday_utc = start_monday_utc + timedelta(
+                        weeks=(eff_w0 - min_relative_week0)
+                    )
+                else:
+                    row_start_monday_utc = _find_monday_of_index0(
+                        index_of_week1, week_of_index0, semester
+                    )
+                first_idx, recurrence, ex_count = _build_recurrence_lines(row, row_start_monday_utc)
+                active_indices = [i for i, w in enumerate(row.weeks) if w is not None]
+                if active_indices:
+                    row_first_mon = row_start_monday_utc + timedelta(weeks=active_indices[0])
+                    row_last_mon = row_start_monday_utc + timedelta(weeks=active_indices[-1])
+                    if resolved_min_monday is None or row_first_mon < resolved_min_monday:
+                        resolved_min_monday = row_first_mon
+                    if resolved_max_monday is None or row_last_mon > resolved_max_monday:
+                        resolved_max_monday = row_last_mon
             excluded_holiday_weeks += ex_count
 
-            start_utc = date_of_index(first_idx, row.start_hm, start_monday_utc, row.weekday)
-            end_utc = date_of_index(first_idx, row.end_hm, start_monday_utc, row.weekday)
+            start_utc = date_of_index(first_idx, row.start_hm, row_start_monday_utc, row.weekday)
+            end_utc = date_of_index(first_idx, row.end_hm, row_start_monday_utc, row.weekday)
             summary = f"{row.name} ({row.code})" if row.code not in row.name else row.name
             loc_parts = [p for p in (row.room, row.campus) if p and p not in {"--", "UNKNOWN"}]
             location = " · ".join(loc_parts)
@@ -1367,14 +1464,6 @@ def build_calendar_export_bundle(
             )
 
         if custom_blocks:
-            sem_indices: list[int] = []
-            for row in rows:
-                for idx_w, wk in enumerate(row.weeks):
-                    if wk is not None:
-                        sem_indices.append(idx_w)
-            sem_min_idx = min(sem_indices) if sem_indices else 0
-            sem_max_idx = max(sem_indices) if sem_indices else 14
-
             for blk in custom_blocks:
                 if not isinstance(blk, dict):
                     continue
@@ -1416,21 +1505,27 @@ def build_calendar_export_bundle(
                     blk_desc_lines.append(f"Ghi chú: {note_val}")
 
                 if use_single_week:
-                    blk_first_idx = 0
+                    blk_anchor_monday = start_monday_utc
                     blk_weeks_count = 1
                     blk_recurrence: list[str] = []
                     blk_desc_lines.append(f"Xem thử 1 tuần (Tuần hiện tại: {week_range_label})")
                 else:
-                    blk_first_idx = sem_min_idx
-                    blk_weeks_count = max(1, sem_max_idx - sem_min_idx + 1)
+                    if resolved_min_monday is not None and resolved_max_monday is not None:
+                        blk_anchor_monday = resolved_min_monday
+                        blk_weeks_count = max(
+                            1, ((resolved_max_monday - resolved_min_monday).days // 7) + 1
+                        )
+                    else:
+                        blk_anchor_monday = start_monday_utc
+                        blk_weeks_count = 15
                     blk_recurrence = (
                         [f"RRULE:FREQ=WEEKLY;COUNT={blk_weeks_count}"]
                         if blk_weeks_count > 1
                         else []
                     )
 
-                blk_start_utc = date_of_index(blk_first_idx, start_hm, start_monday_utc, day_val)
-                blk_end_utc = date_of_index(blk_first_idx, end_hm, start_monday_utc, day_val)
+                blk_start_utc = date_of_index(0, start_hm, blk_anchor_monday, day_val)
+                blk_end_utc = date_of_index(0, end_hm, blk_anchor_monday, day_val)
                 blk_description = "\n".join(blk_desc_lines)
                 blk_rrule = next((r for r in blk_recurrence if r.startswith("RRULE:")), "")
                 blk_google_url = build_google_calendar_template_url(
