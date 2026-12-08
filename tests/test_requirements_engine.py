@@ -34,6 +34,7 @@ from hcmut_planner.planner_advanced import (
 from hcmut_planner.requirements_engine import (
     ALL_JAPANESE_LANGUAGE_CODES,
     CNTN_D3_RE,
+    EXIT_LANGUAGE_ALIASES,
     JP_CTQT_NUT_ALL_CODES,
     JP_CTQT_NUT_EE_CODES,
     JP_CTQT_NUT_GENERAL_CODES,
@@ -193,9 +194,10 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
     assert classify_canonical_category("SA0002", "Công tác xã hội", "Hoạt động") == "grad_condition"
 
     # Non-course exit certificate codes recognized by catalog regex
-    for cert in ("ENG_GC_600", "ENG_GT_700", "ENG_GE_2", "JPN_GC", "FRA_GC", "CNTTCB"):
+    for cert in ("ENG_GC_600", "ENG_GT_700", "ENG_GE_2", "JPN_GC", "JPN_N2", "FRA_GC", "CNTTCB"):
         assert _COURSE_CODE_RE.fullmatch(cert) is not None
         assert is_non_gpa_category_or_code(cert) is True
+    assert {"JPN_GC", "JPN_N2", "JPN_N3"} <= EXIT_LANGUAGE_ALIASES["JPN_GC"]
 
 
 @pytest.mark.parametrize(
@@ -264,7 +266,7 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
             1,
             False,
             False,
-            "ENG_GC_600",
+            "ENG_GT_700",
         ),
         (
             "KHMT Giảng dạy bằng Tiếng Anh (2023)",
@@ -277,7 +279,7 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
             0,
             True,
             True,
-            "ENG_GT_700",
+            "ENG_GE_2",
         ),
         (
             "KHMT Giảng dạy bằng Tiếng Anh (2025)",
@@ -290,7 +292,7 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
             4,
             False,
             True,
-            "ENG_GT_700",
+            "ENG_GE_2",
         ),
         (
             "Chương trình Tiên tiến Điện - Điện tử (2024)",
@@ -303,7 +305,7 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
             0,
             True,
             True,
-            "ENG_GT_700",
+            "ENG_GE_2",
         ),
         (
             "Chương trình Tiên tiến Điện - Điện tử (2025)",
@@ -316,7 +318,7 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
             4,
             False,
             True,
-            "ENG_GT_700",
+            "ENG_GE_2",
         ),
         (
             "KHMT Định hướng Nhật Bản (2023)",
@@ -394,7 +396,7 @@ def test_declarative_rulebook_counts_and_rules_sync() -> None:
             1,
             False,
             False,
-            "FRA_GC",
+            "ENG_GT_700 + FRA_GC",
         ),
         (
             "Song ngành KHMT - Toán ứng dụng (2025)",
@@ -451,8 +453,15 @@ def test_track_and_cohort_resolution_matrix(
     if expected_track == "CTQT" and "NUT" in program_name:
         assert profile.jp_curriculum_variant == "ctqt_nut_ee"
         assert profile.requires_jp_lang is True
+        assert profile.requires_jp_culture is True
+    elif expected_track == "CTQT":
+        assert profile.requires_jp_culture is False
+    if expected_track == "PFIEV":
+        assert profile.exit_lang_codes == ("ENG_GT_700", "FRA_GC")
+    else:
+        assert profile.exit_lang_codes == (expected_exit_lang,)
     if expected_sk_quota == 4:
-        assert profile.sk_yearly_milestones == ((1, 2), (2, 3), (3, 4))
+        assert profile.sk_yearly_milestones == ((2, 2), (3, 3), (4, 4))
     else:
         assert profile.sk_yearly_milestones == ()
 
@@ -501,17 +510,18 @@ def test_audit_milestones_mybk_vs_self_check_and_sk_overdue() -> None:
     # CNTTCB & MOS absent -> strictly self_check (never falsely claim MyBK verified)
     assert mmap["cnttcb"]["verification_source"] == "self_check"
     assert mmap["mos_excel"]["verification_source"] == "self_check"
-    assert mmap["exit_language"]["code"] == "ENG_GT_700"
+    assert mmap["exit_language"]["code"] == "ENG_GE_2"
     assert mmap["exit_language"]["verification_source"] == "self_check"
     # Lab faculty reminder present
     assert "lab_safety_lms" in mmap
     assert mmap["lab_safety_lms"]["verification_source"] == "self_check"
-    # Credit floor warning triggers (< 11 TC)
+    # Credit floor warning triggers (< 11 TC) with exact HCMUT terminology
     assert audit["credit_floor"]["below_floor"] is True
     assert "11 TC" in audit["credit_floor"]["warning"]
-    assert "1A–4A" in audit["credit_floor"]["warning"]
+    assert "lớp dự thính Anh văn theo nhu cầu (1A–4A)" in audit["credit_floor"]["warning"]
+    assert "chương trình 1A–4A" not in audit["credit_floor"]["warning"]
 
-    # 2. PFIEV student gets HK4 stage exam + 3 internships milestones
+    # 2. PFIEV student gets HK4 stage exam + 3 internships milestones (Thực tập Kỹ sư)
     prof_pfiev = resolve_student_track_profile(
         program_name="Chương trình Việt - Pháp PFIEV (2024)",
         student_class="VP24CD01",
@@ -523,7 +533,7 @@ def test_audit_milestones_mybk_vs_self_check_and_sk_overdue() -> None:
         courses_by_code={
             "VP2001": _course("VP2001", "Thực tập công nhân", 2),
             "VP3001": _course("VP3001", "Thực tập kỹ thuật", 2),
-            "VP4001": _course("VP4001", "Thực tập tốt nghiệp", 4),
+            "VP4001": _course("VP4001", "Thực tập kỹ sư", 4),
         },
         earned_codes={"VP2001", "VP3001", "VP4001"},
     )
@@ -532,6 +542,8 @@ def test_audit_milestones_mybk_vs_self_check_and_sk_overdue() -> None:
     assert pm["pfiev_stage_exam"]["verification_source"] == "self_check"
     assert pm["pfiev_internships"]["verification_source"] == "mybk"
     assert pm["pfiev_internships"]["status"] == "verified_mybk"
+    assert "Thực tập Kỹ sư" in pm["pfiev_internships"]["detail"]
+    assert "Thực tập Tốt nghiệp" not in pm["pfiev_internships"]["detail"]
 
 
 def test_credit_floor_warning_boundaries() -> None:
@@ -1381,3 +1393,419 @@ def test_mybk_scanner_cntn_d3_exit_certs_and_pre_scrape_pruning() -> None:
     )
     found = mybk_scanner._parse_dkmh_search_all_ids(html_search)
     assert "CO200B" in found and found["CO200B"][0] == "99123"
+
+
+def test_official_exit_languages_pfiev_dual_and_jpn_n2() -> None:
+    """Verify official exit language codes (CNTN=ENG_GT_700, CTTA/CTTT=ENG_GE_2, PFIEV=ENG_GT_700+FRA_GC, JPN_N2)."""
+    from hcmut_planner import mybk_scanner
+
+    # 1. CNTN requires ENG_GT_700 (ENG_GC_600 alone must NOT satisfy it)
+    prof_cntn = resolve_student_track_profile(
+        program_name="Kỹ sư Tài năng KHMT (2025)",
+        student_class="MT25TN01",
+        detected_prefix="TN",
+    )
+    assert prof_cntn.exit_lang_code == "ENG_GT_700"
+    assert prof_cntn.exit_lang_codes == ("ENG_GT_700",)
+    audit_cntn_600 = audit_student_requirements(
+        profile=prof_cntn, courses_by_code={}, earned_codes={"ENG_GC_600"}
+    )
+    ms_cntn_600 = {m["id"]: m for m in audit_cntn_600["milestones"]}["exit_language"]
+    assert ms_cntn_600["status"] == "self_check"
+    assert ms_cntn_600["verification_source"] == "self_check"
+
+    audit_cntn_700 = audit_student_requirements(
+        profile=prof_cntn, courses_by_code={}, earned_codes={"ENG_GT_700"}
+    )
+    ms_cntn_700 = {m["id"]: m for m in audit_cntn_700["milestones"]}["exit_language"]
+    assert ms_cntn_700["status"] == "verified_mybk"
+    assert ms_cntn_700["verification_source"] == "mybk"
+
+    # 2. CTTA & CTTT require ENG_GE_2 (ENG_GT_700 alone must NOT satisfy it)
+    for pname, cls, pref in (
+        ("KHMT Giảng dạy bằng Tiếng Anh (2025)", "MT25CC01", "CC"),
+        ("Chương trình Tiên tiến Điện - Điện tử (2025)", "DD25TT01", "TT"),
+    ):
+        prof_en = resolve_student_track_profile(
+            program_name=pname, student_class=cls, detected_prefix=pref
+        )
+        assert prof_en.exit_lang_code == "ENG_GE_2"
+        assert prof_en.exit_lang_codes == ("ENG_GE_2",)
+        audit_wrong = audit_student_requirements(
+            profile=prof_en, courses_by_code={}, earned_codes={"ENG_GT_700"}
+        )
+        assert {m["id"]: m for m in audit_wrong["milestones"]}["exit_language"][
+            "status"
+        ] == "self_check"
+        audit_ok = audit_student_requirements(
+            profile=prof_en, courses_by_code={}, earned_codes={"ENG_GE_2"}
+        )
+        assert {m["id"]: m for m in audit_ok["milestones"]}["exit_language"][
+            "status"
+        ] == "verified_mybk"
+
+    # 3. DHNB accepts JPN_N2 alias and mybk_scanner parses JPN_N2 cleanly
+    prof_dhnb = resolve_student_track_profile(
+        program_name="KHMT Định hướng Nhật Bản (2025)",
+        student_class="MT25NB01",
+        detected_prefix="A",
+    )
+    audit_n2 = audit_student_requirements(
+        profile=prof_dhnb, courses_by_code={}, earned_codes={"JPN_N2"}
+    )
+    ms_n2 = {m["id"]: m for m in audit_n2["milestones"]}["exit_language"]
+    assert ms_n2["status"] == "verified_mybk"
+    assert ms_n2["verification_source"] == "mybk"
+    assert "JPN_N2" in ms_n2["progress_label"]
+    parsed_n2 = mybk_scanner.parse_mybk_ctdt_api_json(
+        {},
+        {},
+        [{"mamonhoc": "JPN_N2", "tenmonhoc": "Chuẩn Tiếng Nhật N2", "sotc": 0}],
+        [
+            {
+                "maMonHoc": "JPN_N2",
+                "tenMonHoc": "Chuẩn Tiếng Nhật N2",
+                "soTinChi": 0,
+                "diemChu": "DT",
+            }
+        ],
+    )
+    assert "JPN_N2" in parsed_n2["courses"]
+    assert "JPN_N2" in parsed_n2["grades"]
+
+    # 4. PFIEV requires BOTH ENG_GT_700 AND FRA_GC (1 of 2 shows exact progress, NOT verified_mybk)
+    prof_pfiev = resolve_student_track_profile(
+        program_name="Kỹ sư Chất lượng cao Việt - Pháp PFIEV (2025)",
+        student_class="VP25HT01",
+        faculty_id="vp",
+        detected_prefix="VP",
+    )
+    assert prof_pfiev.exit_lang_codes == ("ENG_GT_700", "FRA_GC")
+
+    ms_0 = {
+        m["id"]: m
+        for m in audit_student_requirements(
+            profile=prof_pfiev, courses_by_code={}, earned_codes=set()
+        )["milestones"]
+    }["exit_language"]
+    assert ms_0["status"] == "self_check"
+    assert ms_0["verification_source"] == "self_check"
+    assert ms_0["required_codes"] == ["ENG_GT_700", "FRA_GC"]
+    assert ms_0["matched_codes"] == []
+    assert ms_0["missing_codes"] == ["ENG_GT_700", "FRA_GC"]
+    assert "0/2" in ms_0["progress_label"]
+
+    ms_fra_only = {
+        m["id"]: m
+        for m in audit_student_requirements(
+            profile=prof_pfiev, courses_by_code={}, earned_codes={"FRA_GC"}
+        )["milestones"]
+    }["exit_language"]
+    assert ms_fra_only["status"] == "self_check"
+    assert ms_fra_only["verification_source"] == "self_check"
+    assert ms_fra_only["matched_codes"] == ["FRA_GC"]
+    assert ms_fra_only["missing_codes"] == ["ENG_GT_700"]
+    assert "1/2" in ms_fra_only["progress_label"]
+    assert "FRA_GC" in ms_fra_only["progress_label"]
+    assert "ENG_GT_700" in ms_fra_only["progress_label"]
+
+    ms_eng_only = {
+        m["id"]: m
+        for m in audit_student_requirements(
+            profile=prof_pfiev, courses_by_code={}, earned_codes={"ENG_GT_700"}
+        )["milestones"]
+    }["exit_language"]
+    assert ms_eng_only["status"] == "self_check"
+    assert ms_eng_only["matched_codes"] == ["ENG_GT_700"]
+    assert ms_eng_only["missing_codes"] == ["FRA_GC"]
+
+    ms_both = {
+        m["id"]: m
+        for m in audit_student_requirements(
+            profile=prof_pfiev, courses_by_code={}, earned_codes={"ENG_GT_700", "FRA_B1"}
+        )["milestones"]
+    }["exit_language"]
+    assert ms_both["status"] == "verified_mybk"
+    assert ms_both["verification_source"] == "mybk"
+    assert ms_both["missing_codes"] == []
+    assert "2/2" in ms_both["progress_label"]
+
+
+@pytest.mark.parametrize(
+    (
+        "target_semester",
+        "expected_year",
+        "sk_earned_count",
+        "exp_sk_req",
+        "exp_sk_upcoming",
+        "exp_bucket_status",
+        "exp_ms_status",
+        "exp_urgent",
+        "exp_ctxh_req",
+        "exp_ctxh_upcoming",
+    ),
+    [
+        # Year 1: 0 required now, upcoming end-of-Y1 target = 2 (NEVER false-alarm on 0 SK!)
+        (1, 1, 0, 0, 2, "in_progress", "upcoming", False, 0, 4),
+        (2, 1, 1, 0, 2, "in_progress", "upcoming", False, 0, 4),
+        (2, 1, 2, 0, 2, "in_progress", "verified_mybk", False, 0, 4),
+        # Year 2: 2 required now, upcoming end-of-Y2 target = 3
+        (3, 2, 1, 2, 3, "overdue", "action_needed", True, 4, 8),
+        (3, 2, 2, 2, 3, "in_progress", "upcoming", False, 4, 8),
+        (4, 2, 3, 2, 3, "in_progress", "verified_mybk", False, 4, 8),
+        # Year 3: 3 required now, upcoming end-of-Y3 target = 4
+        (5, 3, 2, 3, 4, "overdue", "action_needed", True, 8, 12),
+        (5, 3, 3, 3, 4, "in_progress", "upcoming", False, 8, 12),
+        (6, 3, 4, 3, 4, "satisfied", "verified_mybk", False, 8, 12),
+        # Year 4: 4 required now, upcoming = 4; CTXH Year 4/ĐATN = 12, TN = 15
+        (7, 4, 3, 4, 4, "overdue", "action_needed", True, 12, 15),
+        (7, 4, 4, 4, 4, "satisfied", "verified_mybk", False, 12, 15),
+    ],
+)
+def test_sk_k25_and_ctxh_year_gating_no_false_alarm(
+    target_semester: int,
+    expected_year: int,
+    sk_earned_count: int,
+    exp_sk_req: int,
+    exp_sk_upcoming: int,
+    exp_bucket_status: str,
+    exp_ms_status: str,
+    exp_urgent: bool,
+    exp_ctxh_req: int,
+    exp_ctxh_upcoming: int,
+) -> None:
+    """Verify QĐ 1260 PL3.C (CTXH) and PL3.D (SK K25+ OISP) year gating without off-by-one false alarms."""
+    sk_pool = ("SK1001", "SK1003", "SK2001", "SK2003")
+    prof = resolve_student_track_profile(
+        program_name="KHMT Giảng dạy bằng Tiếng Anh (2025)",
+        student_class="MT25CC01",
+        detected_prefix="CC",
+        target_semester=target_semester,
+    )
+    assert prof.academic_year == expected_year
+    assert prof.sk_yearly_milestones == ((2, 2), (3, 3), (4, 4))
+
+    audit = audit_student_requirements(
+        profile=prof,
+        courses_by_code={
+            c: _course(c, f"Kỹ năng bổ trợ {i + 1}", 0, category="soft_skills_env")
+            for i, c in enumerate(sk_pool)
+        },
+        earned_codes=set(sk_pool[:sk_earned_count]),
+    )
+    sk_bucket = {b["id"]: b for b in audit["buckets"]}["sk_skills"]
+    mmap = {m["id"]: m for m in audit["milestones"]}
+    sk_ms = mmap["sk_yearly_milestones"]
+    ctxh_ms = mmap["ctxh_sa4001"]
+
+    assert sk_bucket["required_now"] == exp_sk_req
+    assert sk_bucket["upcoming_target"] == exp_sk_upcoming
+    assert sk_bucket["status"] == exp_bucket_status
+    assert "Năm 2 (hết N1) ≥ 2" in sk_bucket["note"]
+    assert "Năm 3 (hết N2) ≥ 3" in sk_bucket["note"]
+    assert "Năm 4 (hết N3) ≥ 4" in sk_bucket["note"]
+
+    assert sk_ms["required_now"] == exp_sk_req
+    assert sk_ms["upcoming_target"] == exp_sk_upcoming
+    assert sk_ms["status"] == exp_ms_status
+    assert audit["summary"]["has_urgent_gate"] is exp_urgent
+
+    assert ctxh_ms["required_now"] == exp_ctxh_req
+    assert ctxh_ms["upcoming_target"] == exp_ctxh_upcoming
+    assert "Năm 2: 4 · Năm 3: 8 · Năm 4/ĐATN: 12 · TN: 15 ngày" in ctxh_ms["progress_label"]
+
+
+def test_ctqt_nut_ee_requires_sp1043_and_terminology_hygiene() -> None:
+    """Verify CTQT Japan NUT EE requires SP1043 and exact HCMUT Vietnamese terminology across config/docs/changelog."""
+    prof_nut = resolve_student_track_profile(
+        program_name="Chuyển tiếp Quốc tế Kỹ thuật Điện (2026)",
+        student_class="DD26DT01",
+        detected_prefix="DT",
+        course_codes={"LA1021", "LA1025", "SP1043"},
+    )
+    assert prof_nut.track == "CTQT"
+    assert prof_nut.jp_curriculum_variant == "ctqt_nut_ee"
+    assert prof_nut.requires_jp_lang is True
+    assert prof_nut.requires_jp_culture is True
+
+    cls_sp = classify_zero_credit_course("SP1043", "Văn hóa Nhật", credits=0, profile=prof_nut)
+    assert cls_sp.bucket == "jp_culture"
+    assert cls_sp.mandatory_for_profile is True
+
+    audit_nut = audit_student_requirements(
+        profile=prof_nut,
+        courses_by_code={"SP1043": _course("SP1043", "Văn hóa Nhật", 0)},
+        earned_codes=set(),
+    )
+    jpc_bucket = {b["id"]: b for b in audit_nut["buckets"]}["jp_culture"]
+    assert jpc_bucket["applicable"] is True
+    assert "CTQT Nhật" in jpc_bucket["note"]
+
+    # Non-Japan CTQT must NOT require SP1043
+    prof_ctqt_en = resolve_student_track_profile(
+        program_name="Chuyển tiếp Quốc tế Kỹ thuật Điện (2026)",
+        student_class="DD26DT01",
+        detected_prefix="DT",
+    )
+    assert prof_ctqt_en.jp_curriculum_variant == "none"
+    assert prof_ctqt_en.requires_jp_culture is False
+
+    # Exact HCMUT terminology across JSON config, docs.html, changelog.json, and index.html
+    pkg_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner"
+    req_json_txt = (pkg_dir / "hcmut_requirements.json").read_text(encoding="utf-8")
+    docs_txt = (pkg_dir / "web" / "docs.html").read_text(encoding="utf-8")
+    changelog_txt = (pkg_dir / "web" / "changelog.json").read_text(encoding="utf-8")
+    index_txt = (pkg_dir / "web" / "index.html").read_text(encoding="utf-8")
+
+    expected_audit_phrase = "lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ"
+    for label, txt in (
+        ("hcmut_requirements.json", req_json_txt),
+        ("docs.html", docs_txt),
+        ("changelog.json", changelog_txt),
+        ("index.html", index_txt),
+    ):
+        assert "chương trình 1A–4A" not in txt, f"Stale phrase in {label}"
+        assert expected_audit_phrase in txt, f"Missing exact audit phrase in {label}"
+
+    for label, txt in (
+        ("hcmut_requirements.json", req_json_txt),
+        ("docs.html", docs_txt),
+        ("changelog.json", changelog_txt),
+    ):
+        assert "Thực tập Tốt nghiệp" not in txt, f"Stale PFIEV internship term in {label}"
+        assert "Thực tập Kỹ sư" in txt, f"Missing Thực tập Kỹ sư in {label}"
+
+
+def test_failed_zero_credit_retake_ranks_first_in_auto_mode() -> None:
+    """Unpinned failed 0-TC retakes (LA1049=F, MI1003=KD) on a free weekday rank #1 in auto mode without distorting rubric or anti-stuffing."""
+    # 4 credit courses fill Tue/Wed/Thu/Fri (1 free weekday = Mon).
+    # Failed 0-TC LA1049 sits on Mon P1-P3 (eliminates the only free weekday AND is early P1!).
+    # Non-failed elective SK1001 sits on Sat to confirm anti-stuffing stays untouched.
+    ws_la_fail = WorkspaceData(
+        term="HK252",
+        program_name="KHMT Định hướng Nhật Bản (2025)",
+        student_class="MT25NB01",
+        detected_prefix="A",
+        courses=(
+            _course("CO1005", "Nhập môn Điện toán", 3),
+            _course("MT1003", "Giải tích 1", 4),
+            _course("PH1003", "Vật lý 1", 4),
+            _course("CO1023", "Hệ thống số", 3),
+            _course("LA1049", "Tiếng Nhật 1 (Kiến thức)", 0, category="foreign_lang"),
+            _course("SK1001", "Kỹ năng học tập", 0, category="soft_skills_env"),
+        ),
+        sections=(
+            _sec("CO1005", "A01", 3, 2, 4),
+            _sec("MT1003", "A01", 4, 2, 5),
+            _sec("PH1003", "A01", 5, 2, 5),
+            _sec("CO1023", "A01", 6, 2, 4),
+            _sec("LA1049", "A01", 2, 1, 3),  # Mon P1-P3 (takes last free weekday + early slot)
+            _sec("SK1001", "A01", 7, 2, 3),  # Elective SK on Sat
+        ),
+        grades=(Grade(code="LA1049", letter="F"),),
+        earned_credits=0,
+    )
+    res_la = solve_interactive(
+        ws_la_fail,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            zero_credit_mode="auto",
+        ),
+    )
+    assert res_la["clusters"], "Expected feasible schedule with failed LA1049 retake"
+    top_la = res_la["clusters"][0]
+    top_la_codes = {c["code"] for c in top_la["added_courses"]}
+    assert "LA1049" in top_la_codes, (
+        f"Failed 0-TC LA1049 retake must rank #1 in auto mode; top={top_la_codes}"
+    )
+    assert "SK1001" not in top_la_codes, "Elective SK1001 must remain unstuffed in auto mode"
+    assert 0.0 <= float(top_la["rubric_score"]) <= 100.0
+
+    # Also holds under light_load rank_mode (higher weekly_rhythm penalty for 0 free weekdays + P1)
+    res_la_light = solve_interactive(
+        ws_la_fail,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            zero_credit_mode="auto",
+            rank_mode="light_load",
+        ),
+    )
+    assert res_la_light["clusters"]
+    assert "LA1049" in {c["code"] for c in res_la_light["clusters"][0]["added_courses"]}
+
+    # Also verify MI1003 = KD (không đạt) sitting on Saturday ranks #1 in auto mode
+    ws_mi_kd = WorkspaceData(
+        term="HK252",
+        program_name="Khoa học Máy tính (2025)",
+        student_class="MT25KH01",
+        detected_prefix="L",
+        courses=(
+            _course("CO1005", "Nhập môn Điện toán", 3),
+            _course("MT1003", "Giải tích 1", 4),
+            _course("PH1003", "Vật lý 1", 4),
+            _course("CO1023", "Hệ thống số", 3),
+            _course("MI1003", "Giáo dục Quốc phòng", 0, category="defense"),
+        ),
+        sections=(
+            _sec("CO1005", "L01", 3, 2, 4),
+            _sec("MT1003", "L01", 4, 2, 5),
+            _sec("PH1003", "L01", 5, 2, 5),
+            _sec("CO1023", "L01", 6, 2, 4),
+            _sec("MI1003", "L01", 7, 1, 4),  # Sat P1-P4
+        ),
+        grades=(Grade(code="MI1003", letter="KD"),),
+        earned_credits=0,
+    )
+    res_mi = solve_interactive(
+        ws_mi_kd,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("L",),
+            zero_credit_mode="auto",
+        ),
+    )
+    assert res_mi["clusters"]
+    top_mi_codes = {c["code"] for c in res_mi["clusters"][0]["added_courses"]}
+    assert "MI1003" in top_mi_codes
+
+    # Direct slot clash: mandatory credit-bearing Tier-1 CO2003 (4 TC) STILL beats failed 0-TC LA1049!
+    ws_clash_fail = WorkspaceData(
+        term="HK252",
+        program_name="KHMT Định hướng Nhật Bản (2025)",
+        student_class="MT25NB01",
+        detected_prefix="A",
+        courses=(
+            _course("CO2003", "Cấu trúc dữ liệu", 4),
+            _course("MT1003", "Giải tích 1", 4),
+            _course("PH1003", "Vật lý 1", 4),
+            _course("CO1005", "Nhập môn Điện toán", 3),
+            _course("LA1049", "Tiếng Nhật 1 (KT)", 0, category="foreign_lang"),
+        ),
+        sections=(
+            _sec("CO2003", "A01", 2, 2, 4),
+            _sec("LA1049", "A01", 2, 2, 4),  # Exact clash with CO2003!
+            _sec("MT1003", "A01", 3, 2, 5),
+            _sec("PH1003", "A01", 4, 2, 5),
+            _sec("CO1005", "A01", 5, 2, 4),
+        ),
+        grades=(Grade(code="LA1049", letter="F"),),
+        earned_credits=0,
+    )
+    res_clash_fail = solve_interactive(
+        ws_clash_fail,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            zero_credit_mode="auto",
+        ),
+    )
+    assert res_clash_fail["clusters"]
+    top_clash_codes = {c["code"] for c in res_clash_fail["clusters"][0]["added_courses"]}
+    assert "CO2003" in top_clash_codes
+    assert "LA1049" not in top_clash_codes

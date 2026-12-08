@@ -11,7 +11,7 @@
     "min_semester_credits": 11,
     "excludes_zero_credit": true,
     "excluded_codes": ["LA0017", "LA0019"],
-    "audit_exception_note": "Môn 0 TC (GDTC, GDQP, SK, SP, Tiếng Nhật, CNTN D.3, SHCD, LA0017/LA0019) không tính vào sàn 11 TC/HK chính. Ngoại lệ: chương trình 1A–4A, học kỳ cuối hoặc có đơn xét duyệt của Khoa/PĐT."
+    "audit_exception_note": "Môn 0 TC (GDTC, GDQP, SK, SP, Tiếng Nhật, CNTN D.3, SHCD, LA0017/LA0019) không tính vào sàn 11 TC/HK chính. Ngoại lệ: lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ, học kỳ cuối hoặc có đơn xét duyệt của Khoa/PĐT."
   },
   "tracks": {
     "CQ": {
@@ -21,6 +21,7 @@
       "pe_prefix": "L",
       "is_oisp": false,
       "exit_lang_code": "ENG_GC_600",
+      "exit_lang_codes": ["ENG_GC_600"],
       "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GC_600)",
       "sk_k25_quota": 1,
       "sk_k25_max_per_term": 1,
@@ -33,8 +34,9 @@
       "prefixes": ["TN"],
       "pe_prefix": "L",
       "is_oisp": false,
-      "exit_lang_code": "ENG_GC_600",
-      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GC_600)",
+      "exit_lang_code": "ENG_GT_700",
+      "exit_lang_codes": ["ENG_GT_700"],
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GT_700)",
       "sk_k25_quota": 1,
       "sk_k25_max_per_term": 1,
       "sk_k25_yearly_milestones": {},
@@ -46,11 +48,12 @@
       "prefixes": ["CC"],
       "pe_prefix": "CC",
       "is_oisp": true,
-      "exit_lang_code": "ENG_GT_700",
-      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GT_700)",
+      "exit_lang_code": "ENG_GE_2",
+      "exit_lang_codes": ["ENG_GE_2"],
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GE_2)",
       "sk_k25_quota": 4,
       "sk_k25_max_per_term": 2,
-      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "sk_k25_yearly_milestones": {"2": 2, "3": 3, "4": 4},
       "mos_min_cohort": 2023
     },
     "CTTT": {
@@ -59,11 +62,12 @@
       "prefixes": ["TT", "CC"],
       "pe_prefix": "CC",
       "is_oisp": true,
-      "exit_lang_code": "ENG_GT_700",
-      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GT_700)",
+      "exit_lang_code": "ENG_GE_2",
+      "exit_lang_codes": ["ENG_GE_2"],
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GE_2)",
       "sk_k25_quota": 4,
       "sk_k25_max_per_term": 2,
-      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "sk_k25_yearly_milestones": {"2": 2, "3": 3, "4": 4},
       "mos_min_cohort": 2023
     },
     "DHNB": {
@@ -73,10 +77,11 @@
       "pe_prefix": "CC",
       "is_oisp": true,
       "exit_lang_code": "JPN_GC",
+      "exit_lang_codes": ["JPN_GC"],
       "exit_lang_label": "Chuẩn đầu ra Tiếng Nhật (JPN_GC)",
       "sk_k25_quota": 4,
       "sk_k25_max_per_term": 2,
-      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "sk_k25_yearly_milestones": {"2": 2, "3": 3, "4": 4},
       "mos_min_cohort": 2024
     },
     "CTQT": {
@@ -86,10 +91,11 @@
       "pe_prefix": "CC",
       "is_oisp": true,
       "exit_lang_code": "ENG_GT_700",
+      "exit_lang_codes": ["ENG_GT_700"],
       "exit_lang_label": "Chuẩn đầu ra Ngoại ngữ QT (ENG_GT_700 / ENG_GE_2)",
       "sk_k25_quota": 4,
       "sk_k25_max_per_term": 2,
-      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "sk_k25_yearly_milestones": {"2": 2, "3": 3, "4": 4},
       "mos_min_cohort": null
     },
     "PFIEV": {
@@ -98,8 +104,9 @@
       "prefixes": ["VP"],
       "pe_prefix": "CC",
       "is_oisp": false,
-      "exit_lang_code": "FRA_GC",
-      "exit_lang_label": "Chuẩn đầu ra Pháp văn (FRA_GC)",
+      "exit_lang_code": "ENG_GT_700 + FRA_GC",
+      "exit_lang_codes": ["ENG_GT_700", "FRA_GC"],
+      "exit_lang_label": "Chuẩn đầu ra Anh + Pháp (ENG_GT_700 + FRA_GC)",
       "sk_k25_quota": 1,
       "sk_k25_max_per_term": 1,
       "sk_k25_yearly_milestones": {},
@@ -112,6 +119,7 @@
       "pe_prefix": "L",
       "is_oisp": false,
       "exit_lang_code": "ENG_GC_600",
+      "exit_lang_codes": ["ENG_GC_600"],
       "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GC_600)",
       "sk_k25_quota": 1,
       "sk_k25_max_per_term": 1,
@@ -238,7 +246,7 @@
     "ENG_GC_600": ["ENG_GC_600", "ENG_GC_6", "ENG_GC", "ENG_B1", "ENG_B2"],
     "ENG_GT_700": ["ENG_GT_700", "ENG_GT", "ENG_GC_700"],
     "ENG_GE_2": ["ENG_GE_2", "ENG_GE"],
-    "JPN_GC": ["JPN_GC", "JPN_N3"],
+    "JPN_GC": ["JPN_GC", "JPN_N2", "JPN_N3"],
     "FRA_GC": ["FRA_GC", "FRA_B1"]
   },
   "milestones": {
@@ -246,7 +254,8 @@
       "code": "SA4001",
       "label": "Công tác xã hội (CTXH)",
       "total_days": 15,
-      "yearly_days": {"1": 4, "2": 8, "3": 12, "4": 15},
+      "yearly_days": {"1": 0, "2": 4, "3": 8, "4": 12},
+      "end_of_year_target_days": {"1": 4, "2": 8, "3": 12, "4": 15},
       "effective_from": "HK1/2026–2027",
       "blocks": "Xét tốt nghiệp (và mốc năm từ HK1/2026–2027)"
     },
@@ -274,7 +283,7 @@
       "internship_labels": [
         "Thực tập Công nhân",
         "Thực tập Kỹ thuật",
-        "Thực tập Tốt nghiệp"
+        "Thực tập Kỹ sư"
       ]
     },
     "lab_safety_lms": {

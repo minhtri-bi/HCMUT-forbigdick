@@ -222,7 +222,7 @@ _STATIC_EXT = (
 )
 _COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{3}[0-9A-Z])\b")
 _CTDT_OR_GRADE_CODE_RE = re.compile(
-    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|ENG_B[12]|JPN_(?:GC|N3)|FRA_(?:GC|B1)|CNTT[A-Z0-9_]*|MOS(?:_[A-Z0-9]+)?)\b"
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|ENG_B[12]|JPN_(?:GC|N[23])|FRA_(?:GC|B1)|CNTT[A-Z0-9_]*|MOS(?:_[A-Z0-9]+)?)\b"
 )
 _CTDT_ENGLISH_CODES: frozenset[str] = frozenset({"LA1003", "LA1005", "LA1007", "LA1009"})
 _PASSED_GRADE_LETTERS: frozenset[str] = frozenset(

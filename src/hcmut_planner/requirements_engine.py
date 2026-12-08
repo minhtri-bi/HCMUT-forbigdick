@@ -314,6 +314,7 @@ class StudentTrackProfile:
     requires_jp_culture: bool
     jp_curriculum_variant: str  # dhnb_k24 | dhnb_k25 | ctqt_nut_ee | none
     exit_lang_code: str
+    exit_lang_codes: tuple[str, ...]
     exit_lang_label: str
     academic_year: int
     mos_required: bool
@@ -341,6 +342,7 @@ class StudentTrackProfile:
             "requires_jp_culture": self.requires_jp_culture,
             "jp_curriculum_variant": self.jp_curriculum_variant,
             "exit_lang_code": self.exit_lang_code,
+            "exit_lang_codes": list(self.exit_lang_codes),
             "exit_lang_label": self.exit_lang_label,
             "academic_year": self.academic_year,
             "mos_required": self.mos_required,
@@ -608,7 +610,6 @@ def resolve_student_track_profile(
         or (has_sp_oisp_codes and cohort_band != "k25_plus")
     )
     requires_cntn_d3 = track == "CNTN"
-    requires_jp_culture = track == "DHNB"
 
     if track == "DHNB":
         requires_jp_lang = True
@@ -623,9 +624,17 @@ def resolve_student_track_profile(
         requires_jp_lang = False
         jp_variant = "none"
 
-    exit_lang_code = str(t_cfg.get("exit_lang_code") or "ENG_GC_600")
+    requires_jp_culture = track == "DHNB" or jp_variant == "ctqt_nut_ee"
+
+    raw_exit_codes = t_cfg.get("exit_lang_codes")
+    if isinstance(raw_exit_codes, (list, tuple)) and raw_exit_codes:
+        exit_lang_codes = tuple(str(c).strip().upper() for c in raw_exit_codes if str(c).strip())
+    else:
+        exit_lang_codes = (str(t_cfg.get("exit_lang_code") or "ENG_GC_600").strip().upper(),)
+    exit_lang_code = str(t_cfg.get("exit_lang_code") or " + ".join(exit_lang_codes))
     exit_lang_label = str(t_cfg.get("exit_lang_label") or "Chuẩn đầu ra Ngoại ngữ")
     if track == "CTQT" and jp_variant == "ctqt_nut_ee":
+        exit_lang_codes = ("JPN_GC",)
         exit_lang_code = "JPN_GC"
         exit_lang_label = "Chuẩn đầu ra Tiếng Nhật CTQT (JPN_GC / ENG_GE_2)"
 
@@ -678,6 +687,7 @@ def resolve_student_track_profile(
         requires_jp_culture=requires_jp_culture,
         jp_curriculum_variant=jp_variant,
         exit_lang_code=exit_lang_code,
+        exit_lang_codes=exit_lang_codes,
         exit_lang_label=exit_lang_label,
         academic_year=academic_year,
         mos_required=mos_required,
@@ -838,7 +848,7 @@ def classify_zero_credit_course(
             schedulable=True,
             counts_toward_credit_floor=False,
             mandatory_for_profile=bool(profile is None or profile.requires_jp_culture),
-            rule_ref="ĐHNB · Văn hóa Nhật",
+            rule_ref="ĐHNB & CTQT Nhật (NUT EE) · Văn hóa Nhật",
         )
 
     # 9. Japanese Language (all 34 official LA* codes + JP* / title cue)
@@ -971,12 +981,12 @@ def evaluate_credit_floor_warning(
     if below_plan and floor_credits is not None:
         warning = (
             f"Phương án hiện có {floor_credits} TC tính sàn (< {floor} TC tối thiểu/HK chính; "
-            "môn 0 TC & LA0017/LA0019 không tính vào sàn — ngoại lệ kỳ cuối / chương trình 1A–4A)."
+            "môn 0 TC & LA0017/LA0019 không tính vào sàn — ngoại lệ kỳ cuối / lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ)."
         )
     elif below_filter and min_credits is not None:
         warning = (
             f"Ngưỡng tối thiểu đang đặt {min_credits} TC (< {floor} TC tối thiểu/HK chính — "
-            "trừ kỳ cuối / chương trình 1A–4A)."
+            "trừ kỳ cuối / lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ)."
         )
 
     return {
@@ -1191,23 +1201,31 @@ def audit_student_requirements(
     sk_planned = _codes_in("sk_skills", planned_set)
     sk_eff = len(sk_earned) + len(sk_active) + len(sk_d1)
     sk_quota = profile.sk_quota
-    sk_year_req = 0
-    for yr, req_n in profile.sk_yearly_milestones:
-        if profile.academic_year >= yr:
-            sk_year_req = max(sk_year_req, req_n)
+    sk_required_now = 0
+    sk_upcoming_target = 0
+    if profile.sk_yearly_milestones:
+        for yr, req_n in profile.sk_yearly_milestones:
+            if profile.academic_year >= yr:
+                sk_required_now = max(sk_required_now, req_n)
+        upcoming_sk = [
+            req_n for yr, req_n in profile.sk_yearly_milestones if yr > profile.academic_year
+        ]
+        sk_upcoming_target = (
+            min(upcoming_sk) if upcoming_sk else max(sk_required_now, sk_quota or 4)
+        )
     if sk_quota > 0 or sk_earned or sk_active or sk_d1 or _codes_in("sk_skills", all_known_codes):
         eff_q = max(1, sk_quota) if sk_quota > 0 else (4 if profile.is_oisp else 1)
         sk_rem = max(0, eff_q - sk_eff)
         if sk_eff >= eff_q:
             sk_status = "satisfied"
-        elif sk_year_req > 0 and sk_eff < sk_year_req:
+        elif sk_required_now > 0 and sk_eff < sk_required_now:
             sk_status = "overdue"
-        elif sk_eff > 0:
+        elif sk_eff > 0 or (profile.sk_yearly_milestones and sk_eff < sk_upcoming_target):
             sk_status = "in_progress"
         else:
             sk_status = "needed"
         ms_note = (
-            " · Mốc năm: Y1≥2 · Y2≥3 · Y3≥4 (chặn TT/TN)"
+            " · Mốc: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4 (chặn TT/TN)"
             if profile.sk_yearly_milestones
             else " · Chọn 1/8 môn SK1001–SK4003"
         )
@@ -1227,7 +1245,9 @@ def audit_student_requirements(
                 "verified_codes": sk_earned,
                 "pending_codes": sorted(set(sk_active) | set(sk_d1) | set(sk_planned)),
                 "yearly_milestones": {str(y): r for y, r in profile.sk_yearly_milestones},
-                "year_target_now": sk_year_req,
+                "required_now": sk_required_now,
+                "upcoming_target": sk_upcoming_target,
+                "year_target_now": sk_required_now,
                 "note": f"Đã đạt/đang học {sk_eff}/{eff_q} môn{ms_note}",
                 "applicable": sk_quota > 0,
             }
@@ -1367,7 +1387,7 @@ def audit_student_requirements(
                 "pending_codes": sorted(set(jpc_pending) | set(jpc_planned)),
                 "note": "Đã đạt SP1043"
                 if jpc_eff >= 1
-                else "Bắt buộc 0 TC cho hệ ĐHNB (không cộng GPA)",
+                else "Bắt buộc 0 TC cho hệ ĐHNB & CTQT Nhật (NUT EE) (không cộng GPA)",
                 "applicable": profile.requires_jp_culture,
             }
         )
@@ -1465,9 +1485,24 @@ def audit_student_requirements(
     # ------------------------------------------------------------------
     milestones: list[dict[str, Any]] = []
 
-    # M1: SA4001 CTXH (4 / 8 / 12 / 15 days from HK1/2026-2027)
+    # M1: SA4001 CTXH (QĐ 1260 PL3.C from HK1/2026-2027: Y1=0 -> Y2=4 -> Y3=8 -> Y4/ĐATN=12 -> TN=15)
+    ctxh_cfg: Mapping[str, Any] = _MILESTONE_CFG.get("ctxh_sa4001") or {}
+    raw_ctxh_req: Mapping[str, Any] = ctxh_cfg.get("yearly_days") or {}
+    raw_ctxh_up: Mapping[str, Any] = ctxh_cfg.get("end_of_year_target_days") or {}
+    ctxh_req_map = {int(k): int(v) for k, v in raw_ctxh_req.items()} or {1: 0, 2: 4, 3: 8, 4: 12}
+    ctxh_up_map = {int(k): int(v) for k, v in raw_ctxh_up.items()} or {1: 4, 2: 8, 3: 12, 4: 15}
+    ctxh_required_now = ctxh_req_map.get(profile.academic_year, 12)
+    ctxh_upcoming_target = ctxh_up_map.get(profile.academic_year, 15)
     ctxh_mybk_ok = CTXH_CODE in earned_set
-    ctxh_year_days = {1: 4, 2: 8, 3: 12, 4: 15}.get(profile.academic_year, 15)
+    if profile.academic_year <= 1:
+        ctxh_stage = f"Năm 1: chưa chặn (hết N1 đạt ≥ {ctxh_upcoming_target}/15 ngày)"
+    elif profile.academic_year >= 4:
+        ctxh_stage = f"Năm 4/ĐATN: ≥ {ctxh_required_now}/15 ngày (TN: {ctxh_upcoming_target} ngày)"
+    else:
+        ctxh_stage = (
+            f"Năm {profile.academic_year}: ≥ {ctxh_required_now}/15 ngày "
+            f"(hết N{profile.academic_year}: {ctxh_upcoming_target} ngày)"
+        )
     milestones.append(
         {
             "id": "ctxh_sa4001",
@@ -1476,13 +1511,19 @@ def audit_student_requirements(
             "category": "graduation",
             "status": "verified_mybk" if ctxh_mybk_ok else "self_check",
             "verification_source": "mybk" if ctxh_mybk_ok else "self_check",
+            "required_now": ctxh_required_now,
+            "upcoming_target": ctxh_upcoming_target,
             "blocks": "Xét tốt nghiệp & mốc năm từ HK1/2026–2027",
-            "target_stage": f"Năm {profile.academic_year}: ≥ {ctxh_year_days}/15 ngày",
-            "progress_label": "Đạt trên MyBK" if ctxh_mybk_ok else "Mốc 4 / 8 / 12 / 15 ngày",
+            "target_stage": ctxh_stage,
+            "progress_label": (
+                "Đạt trên MyBK"
+                if ctxh_mybk_ok
+                else "Năm 2: 4 · Năm 3: 8 · Năm 4/ĐATN: 12 · TN: 15 ngày"
+            ),
             "detail": (
                 "Đã xác nhận hoàn thành SA4001 trên bảng điểm MyBK."
                 if ctxh_mybk_ok
-                else "Lộ trình kiểm soát từ HK1/2026–2027: 4 ngày (N1) · 8 ngày (N2) · 12 ngày (N3) · 15 ngày (TN). Không xếp lịch trên ĐKMH."
+                else "Lộ trình kiểm soát từ HK1/2026–2027 (QĐ 1260 PL3.C): Năm 1 chưa chặn (hết N1 đạt 4 ngày) · Năm 2: 4 · Năm 3: 8 · Năm 4/ĐATN: 12 · TN: 15 ngày. Không xếp lịch trên ĐKMH."
             ),
             "applicable": True,
         }
@@ -1530,52 +1571,130 @@ def audit_student_requirements(
             }
         )
 
-    # M4: Exit language certificate code by track
-    lang_aliases = EXIT_LANGUAGE_ALIASES.get(
-        profile.exit_lang_code, frozenset({profile.exit_lang_code})
-    )
-    if profile.track == "CTQT":
-        lang_aliases = lang_aliases | EXIT_LANGUAGE_ALIASES.get("ENG_GE_2", frozenset())
-    lang_matched = sorted(lang_aliases & earned_set)
+    # M4: Exit language certificate code(s) by track (supports dual requirement e.g. PFIEV ENG_GT_700 + FRA_GC)
+    req_exit_codes = profile.exit_lang_codes or (profile.exit_lang_code,)
+    matched_exit_codes: list[str] = []
+    missing_exit_codes: list[str] = []
+    for req_code in req_exit_codes:
+        lang_aliases = EXIT_LANGUAGE_ALIASES.get(req_code, frozenset({req_code}))
+        if profile.track == "CTQT":
+            lang_aliases = lang_aliases | EXIT_LANGUAGE_ALIASES.get("ENG_GE_2", frozenset())
+        hits = sorted(lang_aliases & earned_set)
+        if hits:
+            matched_exit_codes.append(hits[0])
+        else:
+            missing_exit_codes.append(req_code)
+
+    all_exit_verified = bool(req_exit_codes) and not missing_exit_codes
+    if len(req_exit_codes) > 1:
+        total_req = len(req_exit_codes)
+        done_req = len(matched_exit_codes)
+        if all_exit_verified:
+            exit_prog = f"Đạt {done_req}/{total_req} ({', '.join(matched_exit_codes)})"
+            exit_detail = (
+                f"Đã xác nhận đủ {done_req}/{total_req} chuẩn đầu ra "
+                f"{', '.join(matched_exit_codes)} trên MyBK."
+            )
+        elif done_req > 0:
+            exit_prog = (
+                f"{done_req}/{total_req} · Đạt {', '.join(matched_exit_codes)} "
+                f"(thiếu {', '.join(missing_exit_codes)})"
+            )
+            exit_detail = (
+                f"Đã xác nhận {', '.join(matched_exit_codes)} trên MyBK ({done_req}/{total_req}); "
+                f"còn thiếu {', '.join(missing_exit_codes)} để đủ chuẩn đầu ra hệ {profile.track_short}."
+            )
+        else:
+            exit_prog = f"0/{total_req} ({profile.exit_lang_code})"
+            exit_detail = (
+                f"Chuẩn đầu ra song ngữ hệ {profile.track_short}: cần đạt cả "
+                f"{' và '.join(req_exit_codes)}."
+            )
+    else:
+        if all_exit_verified:
+            exit_prog = f"Đạt {matched_exit_codes[0]}"
+            exit_detail = f"Đã xác nhận mã chuẩn đầu ra {', '.join(matched_exit_codes)} trên MyBK."
+        else:
+            exit_prog = profile.exit_lang_code
+            exit_detail = (
+                f"Chuẩn đầu ra ngoại ngữ theo hệ {profile.track_short} ({profile.exit_lang_code})."
+            )
+
     milestones.append(
         {
             "id": "exit_language",
             "code": profile.exit_lang_code,
+            "required_codes": list(req_exit_codes),
+            "matched_codes": matched_exit_codes,
+            "missing_codes": missing_exit_codes,
             "label": profile.exit_lang_label,
             "category": "graduation",
-            "status": "verified_mybk" if lang_matched else "self_check",
-            "verification_source": "mybk" if lang_matched else "self_check",
+            "status": "verified_mybk" if all_exit_verified else "self_check",
+            "verification_source": "mybk" if all_exit_verified else "self_check",
             "blocks": "Xét tốt nghiệp",
             "target_stage": "Trước xét tốt nghiệp",
-            "progress_label": f"Đạt {lang_matched[0]}" if lang_matched else profile.exit_lang_code,
-            "detail": (
-                f"Đã xác nhận mã chuẩn đầu ra {', '.join(lang_matched)} trên MyBK."
-                if lang_matched
-                else f"Chuẩn đầu ra ngoại ngữ theo hệ {profile.track_short} ({profile.exit_lang_code})."
-            ),
+            "progress_label": exit_prog,
+            "detail": exit_detail,
             "applicable": True,
         }
     )
 
-    # M5: K25+ OISP SK Yearly Milestones (MyBK-verified!)
+    # M5: K25+ OISP SK Yearly Milestones (MyBK-verified! QĐ 1260 PL3.D: Y1=0 -> Y2=2 -> Y3=3 -> Y4=4)
     if profile.sk_yearly_milestones:
-        sk_milestone_met = sk_eff >= sk_year_req
+        if sk_required_now > 0 and sk_eff < sk_required_now:
+            sk_ms_status = "action_needed"
+            sk_ms_stage = (
+                f"Năm {profile.academic_year} (hết N{profile.academic_year - 1}): "
+                f"cần ≥ {sk_required_now}/4 môn"
+            )
+            sk_ms_prog = f"{sk_eff}/{sk_required_now} môn (tổng 4)"
+            sk_ms_detail = (
+                f"Hiện mới có {sk_eff}/{sk_required_now} môn SK cho Năm {profile.academic_year} "
+                "(mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
+            )
+        elif sk_eff >= sk_upcoming_target:
+            sk_ms_status = "verified_mybk"
+            sk_ms_stage = (
+                f"Năm 4 (hết N3): ≥ {sk_required_now}/4 môn"
+                if profile.academic_year >= 4
+                else f"Mục tiêu hết N{profile.academic_year} (vào Năm {profile.academic_year + 1}): ≥ {sk_upcoming_target}/4 môn"
+            )
+            sk_ms_prog = f"{sk_eff}/{sk_upcoming_target} môn (tổng 4)"
+            sk_ms_detail = (
+                f"Đã đạt/đang học {sk_eff}/4 môn SK "
+                "(đáp ứng mốc Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
+            )
+        else:
+            sk_ms_status = "upcoming"
+            sk_ms_stage = (
+                f"Mục tiêu hết N{profile.academic_year} (vào Năm {profile.academic_year + 1}): "
+                f"≥ {sk_upcoming_target}/4 môn"
+            )
+            sk_ms_prog = f"{sk_eff}/{sk_upcoming_target} môn (tổng 4)"
+            if sk_required_now == 0:
+                sk_ms_detail = (
+                    f"Năm 1 chưa bị chặn mốc SK ({sk_eff}/{sk_upcoming_target} môn hướng tới hết N1). "
+                    "Mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4."
+                )
+            else:
+                sk_ms_detail = (
+                    f"Đúng tiến độ Năm {profile.academic_year} (đạt yêu cầu ≥ {sk_required_now}); "
+                    f"mục tiêu hết N{profile.academic_year} (Năm {profile.academic_year + 1}) đạt ≥ {sk_upcoming_target}/4 môn."
+                )
         milestones.append(
             {
                 "id": "sk_yearly_milestones",
                 "code": "SK_K25",
                 "label": "Mốc Kỹ năng bổ trợ theo năm (K25+ OISP)",
                 "category": "progression",
-                "status": "verified_mybk" if sk_milestone_met else "action_needed",
+                "status": sk_ms_status,
                 "verification_source": "mybk",
+                "required_now": sk_required_now,
+                "upcoming_target": sk_upcoming_target,
                 "blocks": "Chặn Thực tập & Tốt nghiệp",
-                "target_stage": f"Cuối Năm {min(3, profile.academic_year)}: ≥ {sk_year_req}/4 môn",
-                "progress_label": f"{sk_eff}/{sk_year_req} môn (tổng 4)",
-                "detail": (
-                    f"Đã đạt/đang học {sk_eff}/4 môn SK (đáp ứng mốc ≥ {sk_year_req} cho Năm {profile.academic_year})."
-                    if sk_milestone_met
-                    else f"Hiện mới có {sk_eff}/{sk_year_req} môn SK (mốc chuẩn: cuối N1 ≥ 2, cuối N2 ≥ 3, cuối N3 ≥ 4)."
-                ),
+                "target_stage": sk_ms_stage,
+                "progress_label": sk_ms_prog,
+                "detail": sk_ms_detail,
                 "applicable": True,
             }
         )
@@ -1688,14 +1807,14 @@ def audit_student_requirements(
             {
                 "id": "pfiev_internships",
                 "code": "PFIEV_TT3",
-                "label": "3 đợt Thực tập PFIEV (Công nhân · Kỹ thuật · TN)",
+                "label": "3 đợt Thực tập PFIEV (Công nhân · Kỹ thuật · Kỹ sư)",
                 "category": "graduation",
                 "status": "verified_mybk" if intern_ok else "self_check",
                 "verification_source": "mybk" if intern_ok else "self_check",
                 "blocks": "Xét tốt nghiệp kỹ sư PFIEV",
                 "target_stage": "Đủ 3/3 đợt thực tập",
                 "progress_label": f"{len(intern_done)}/3 đợt trên MyBK",
-                "detail": "Chương trình PFIEV yêu cầu hoàn thành đủ 3 đợt: Thực tập Công nhân, Thực tập Kỹ thuật và Thực tập Tốt nghiệp.",
+                "detail": "Chương trình PFIEV yêu cầu hoàn thành đủ 3 đợt: Thực tập Công nhân, Thực tập Kỹ thuật và Thực tập Kỹ sư.",
                 "applicable": True,
             }
         )

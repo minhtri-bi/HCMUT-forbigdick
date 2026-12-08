@@ -4509,13 +4509,52 @@ def solve_interactive(
                     cnt += 1
             return cnt
 
+        def _is_zero_credit_item(item: dict[str, Any]) -> bool:
+            return int(item.get("credits", 0)) <= 0 or bool(
+                str(item.get("zero_credit_bucket") or "").strip()
+            )
+
+        def _credit_course_sig(c: dict[str, Any]) -> frozenset[str]:
+            return frozenset(
+                str(item["code"]).upper()
+                for item in c["added_courses"]
+                if not _is_zero_credit_item(item)
+            )
+
+        def _failed_zc_retake_count(c: dict[str, Any]) -> int:
+            if flt.zero_credit_mode not in {"auto", "include"}:
+                return 0
+            return sum(
+                1
+                for item in c["added_courses"]
+                if item.get("is_failed_retake") and _is_zero_credit_item(item)
+            )
+
+        max_failed_zc_by_credit_sig: dict[frozenset[str], int] = {}
+        if flt.zero_credit_mode in {"auto", "include"}:
+            for cl in clusters_out:
+                c_sig = _credit_course_sig(cl)
+                f_cnt = _failed_zc_retake_count(cl)
+                if f_cnt > max_failed_zc_by_credit_sig.get(c_sig, 0):
+                    max_failed_zc_by_credit_sig[c_sig] = f_cnt
+
         def _cluster_sort_key(c: dict[str, Any]) -> tuple[Any, ...]:
             t1_cnt = sum(
                 1 for x in c["added_courses"] if x["tier"] == 1 or x.get("is_failed_retake")
             )
             zc_cnt = _requested_zc_count(c)
-            eff_score = float(c["rubric_score"]) + (4.0 * min(3, zc_cnt) if zc_boost_mode else 0.0)
+            failed_zc_cnt = _failed_zc_retake_count(c)
+            dropped_failed_zc = max(
+                0,
+                max_failed_zc_by_credit_sig.get(_credit_course_sig(c), 0) - failed_zc_cnt,
+            )
+            eff_score = (
+                float(c["rubric_score"])
+                + (4.0 * min(3, zc_cnt) if zc_boost_mode else 0.0)
+                - 12.0 * min(3, dropped_failed_zc)
+            )
             base_tail = (
+                -failed_zc_cnt,
                 -zc_cnt,
                 -t1_cnt,
                 -c["total_credits"],

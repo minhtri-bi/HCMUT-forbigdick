@@ -146,7 +146,7 @@ _B23_MGMT_CODES: frozenset[str] = frozenset(
 _MOET_CODE_RE = re.compile(r"(?<!\d)(7\d{6})(?!\d)")
 _MAX_SYNC_FETCH_BYTES = 25 * 1024 * 1024
 _COURSE_CODE_RE = re.compile(
-    r"^(?:[A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_GC|FRA_GC|CNTTCB|SA\d{4})$"
+    r"^(?:[A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})$"
 )
 
 
@@ -230,13 +230,13 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
 
 
 _COURSE_CODE_INLINE_RE = re.compile(
-    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_GC|FRA_GC|CNTTCB|SA\d{4})\b"
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\b"
 )
 _PAREN_REL_RE = re.compile(
-    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_GC|FRA_GC|CNTTCB)\s*\(\s*(TQ|HT|SHT|SH|KN)\s*\)"
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB)\s*\(\s*(TQ|HT|SHT|SH|KN)\s*\)"
 )
 _BRACKET_REL_RE = re.compile(
-    r"\b(TQ|HT|SHT|SH|KN)\s*\[\s*([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_GC|FRA_GC|CNTTCB)\s*\]"
+    r"\b(TQ|HT|SHT|SH|KN)\s*\[\s*([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB)\s*\]"
 )
 
 _BLOCK_HEADING_RE = re.compile(
@@ -1051,7 +1051,7 @@ def _parse_spanning_cell_lines(
     while i < len(lines):
         ln = lines[i]
         m_row = re.match(
-            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_GC|FRA_GC|CNTTCB|SA\d{4})\s+(\d{1,2})\b(.*)$",
+            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\s+(\d{1,2})\b(.*)$",
             ln,
         )
         if m_row:
@@ -1803,7 +1803,7 @@ def _fallback_parse_page_text(
 
         # Match: "1 MT1003 Giải tích 1 4 ..." or "1 MT1003 4 ..."
         m = re.match(
-            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_GC|FRA_GC|CNTTCB|SA\d{4})\s+(.*)$",
+            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\s+(.*)$",
             ln,
         )
         if m:
