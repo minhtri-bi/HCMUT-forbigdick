@@ -1054,7 +1054,7 @@
               <span class="suggest-dot uft-suggest-dot" id="filterSuggestDot" hidden aria-hidden="true"></span>
               <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
             </span>
-            <span class="uft-summary num" id="mobileFilterSummary">Data &amp; AI · 14–18 TC</span>
+            <span class="uft-summary num" id="mobileFilterSummary">Tất cả · 14–18 TC</span>
             <svg class="uft-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
@@ -2140,9 +2140,9 @@
                 <div class="workload-wrap" id="rubricAnchor">
                   <select id="selMaxWorkload" aria-label="Độ nặng tối đa">
                     <option value="2">Nhẹ (≤ 2)</option>
-                    <option value="3" selected>Vừa sức (≤ 3)</option>
+                    <option value="3">Vừa sức (≤ 3)</option>
                     <option value="4">Khá nặng (≤ 4)</option>
-                    <option value="5">Mọi mức</option>
+                    <option value="5" selected>Mọi mức</option>
                   </select>
                   <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
                 </div>
@@ -2164,22 +2164,22 @@
                 <span class="drawer-adv-title">Môn mới &amp; Cải thiện</span>
               </span>
               <span class="drawer-adv-right">
-                <span class="pill drawer-acc-pill" id="drawerTier2SummaryPill">Cân bằng</span>
+                <span class="pill drawer-acc-pill" id="drawerTier2SummaryPill">Ưu tiên mới</span>
                 <svg class="drawer-adv-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
               </span>
             </summary>
             <div class="drawer-advanced-body">
               <select id="selTier2Mode" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Cách phối hợp môn mới và cải thiện">
                 <option value="balanced">Cân bằng (Tự chọn = Cải thiện)</option>
-                <option value="prefer_new">Ưu tiên môn tự chọn mới</option>
+                <option value="prefer_new" selected>Ưu tiên môn tự chọn mới</option>
                 <option value="prefer_retake">Ưu tiên học cải thiện (kéo GPA)</option>
                 <option value="new_only">Chỉ học môn mới (tắt cải thiện)</option>
                 <option value="retake_only">Chỉ tập trung học cải thiện</option>
               </select>
 
               <div class="seg-group is-wrap" data-sync-select="selTier2Mode" role="group" aria-label="Cách phối hợp môn mới và cải thiện">
-                <button type="button" class="seg-btn is-active" data-val="balanced" aria-pressed="true">Cân bằng</button>
-                <button type="button" class="seg-btn" data-val="prefer_new" aria-pressed="false">Ưu tiên mới</button>
+                <button type="button" class="seg-btn" data-val="balanced" aria-pressed="false">Cân bằng</button>
+                <button type="button" class="seg-btn is-active" data-val="prefer_new" aria-pressed="true">Ưu tiên mới</button>
                 <button type="button" class="seg-btn" data-val="prefer_retake" aria-pressed="false">Ưu tiên cải thiện</button>
                 <button type="button" class="seg-btn" data-val="new_only" aria-pressed="false">Chỉ môn mới</button>
                 <button type="button" class="seg-btn" data-val="retake_only" aria-pressed="false">Chỉ cải thiện</button>

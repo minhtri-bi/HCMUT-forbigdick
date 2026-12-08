@@ -935,6 +935,9 @@
     retake_only: "Chỉ cải thiện",
   };
 
+  const DEFAULT_MAX_WORKLOAD = 5;
+  const DEFAULT_TIER2_MODE = "prefer_new";
+
   const QUICK_PRESETS = {
     light: {
       max_workload: 2,
@@ -946,13 +949,13 @@
       label: "Nhẹ nhàng (≤ mức 2 · 14–16 TC)",
     },
     balanced: {
-      max_workload: 3,
-      tier2_mode: "balanced",
+      max_workload: DEFAULT_MAX_WORKLOAD,
+      tier2_mode: DEFAULT_TIER2_MODE,
       rank_mode: "balanced",
       min_credits: 14,
       max_credits: 18,
       forbid_same_day_switch: false,
-      label: "Cân bằng (≤ mức 3 · 14–18 TC)",
+      label: "Cân bằng (Mọi mức · 14–18 TC)",
     },
     gpa: {
       max_workload: 3,
@@ -1477,14 +1480,12 @@
   function getDefaultFocusTrack() {
     const tracks = state.result?.focus_tracks;
     if (Array.isArray(tracks) && tracks.length) {
-      if (tracks.some((t) => t.id === "data")) return "data";
       if (tracks.some((t) => t.id === "all")) return "all";
       return String(tracks[0].id || "all");
     }
     const sel = $("selFocus");
     if (sel) {
       const vals = Array.from(sel.options).map((o) => o.value);
-      if (vals.includes("data")) return "data";
       if (vals.includes("all")) return "all";
       if (vals.length) return vals[0];
     }
@@ -1609,8 +1610,19 @@
   }
 
   /* ---- Filter Controls <-> State ---- */
+  function resolveEffectiveTier2Mode(flt) {
+    if (!flt) return DEFAULT_TIER2_MODE;
+    if (
+      flt.allow_retake === false &&
+      (!flt.tier2_mode || flt.tier2_mode === "balanced" || flt.tier2_mode === DEFAULT_TIER2_MODE)
+    ) {
+      return "new_only";
+    }
+    return flt.tier2_mode || DEFAULT_TIER2_MODE;
+  }
+
   function syncRetakeSubRow() {
-    const mode = $("selTier2Mode")?.value || "balanced";
+    const mode = $("selTier2Mode")?.value || DEFAULT_TIER2_MODE;
     if ($("retakeSubRow")) {
       $("retakeSubRow").hidden = mode === "new_only";
     }
@@ -1618,13 +1630,10 @@
 
   function syncPresetChips(flt) {
     if (!flt) return;
-    const maxW = Number(flt.max_workload ?? 3);
+    const maxW = Number(flt.max_workload ?? DEFAULT_MAX_WORKLOAD);
     const forbidSwitch = Boolean(flt.forbid_same_day_switch);
     const rankMode = flt.rank_mode || "balanced";
-    const effTier2 =
-      !flt.allow_retake && (!flt.tier2_mode || flt.tier2_mode === "balanced")
-        ? "new_only"
-        : flt.tier2_mode || "balanced";
+    const effTier2 = resolveEffectiveTier2Mode(flt);
 
     let activePreset = null;
     if (
@@ -1634,7 +1643,12 @@
       activePreset = "gpa";
     } else if (maxW <= 2 && forbidSwitch && (rankMode === "light_load" || rankMode === "balanced")) {
       activePreset = "light";
-    } else if (maxW === 3 && effTier2 === "balanced" && !forbidSwitch && rankMode === "balanced") {
+    } else if (
+      maxW === DEFAULT_MAX_WORKLOAD &&
+      effTier2 === DEFAULT_TIER2_MODE &&
+      !forbidSwitch &&
+      rankMode === "balanced"
+    ) {
       activePreset = "balanced";
     }
 
@@ -1647,10 +1661,7 @@
 
   function computeFilterOverrides(flt) {
     const f = flt || {};
-    const tier2 =
-      !f.allow_retake && (!f.tier2_mode || f.tier2_mode === "balanced")
-        ? "new_only"
-        : f.tier2_mode || "balanced";
+    const tier2 = resolveEffectiveTier2Mode(f);
     const retakeMin = f.retake_min_grade || "C+";
     const maxRetakes =
       f.max_retakes != null && f.max_retakes !== "" ? String(f.max_retakes) : "";
@@ -1677,7 +1688,7 @@
       : true;
 
     const g1 =
-      (tier2 !== "balanced" ? 1 : 0) +
+      (tier2 !== DEFAULT_TIER2_MODE ? 1 : 0) +
       (tier2 !== "new_only" && retakeMin !== "C+" ? 1 : 0) +
       (tier2 !== "new_only" && maxRetakes !== "" ? 1 : 0);
     const g2 =
@@ -1704,7 +1715,7 @@
     });
 
     // 2. Conditional retake subpanel
-    const tier2Val = $("selTier2Mode")?.value || "balanced";
+    const tier2Val = $("selTier2Mode")?.value || DEFAULT_TIER2_MODE;
     syncRetakeSubRow();
 
     // 3. Nielsen Error Prevention on Stepper Rows
@@ -1754,7 +1765,7 @@
     const tier2Pill = $("drawerTier2SummaryPill");
     if (tier2Pill) {
       tier2Pill.classList.toggle("pill-blue", g1 > 0);
-      const baseTier2 = TIER2_MODE_LABELS[tier2Val] || TIER2_MODE_LABELS.balanced;
+      const baseTier2 = TIER2_MODE_LABELS[tier2Val] || TIER2_MODE_LABELS[DEFAULT_TIER2_MODE];
       const retakeMin = $("selRetakeMinGrade")?.value || cur.retake_min_grade || "C+";
       const retakeSuffix =
         tier2Val !== "new_only" && retakeMin !== "C+"
@@ -1810,7 +1821,7 @@
         ($("selFocus")?.value || defaultFocus) === defaultFocus &&
         Number($("inpMinTc")?.value) === 14 &&
         Number($("inpMaxTc")?.value) === 18 &&
-        Number($("selMaxWorkload")?.value) === 3 &&
+        Number($("selMaxWorkload")?.value) === DEFAULT_MAX_WORKLOAD &&
         ($("selRankMode")?.value || "balanced") === "balanced" &&
         curPref === defaultPref;
       resetBtn.disabled =
@@ -1896,7 +1907,7 @@
     }
     $("inpMinTc").value = flt.min_credits ?? 14;
     $("inpMaxTc").value = flt.max_credits ?? 18;
-    $("selMaxWorkload").value = String(flt.max_workload ?? 3);
+    $("selMaxWorkload").value = String(flt.max_workload ?? DEFAULT_MAX_WORKLOAD);
     if ($("selRankMode")) {
       if (Array.isArray(state.result?.plan_ranking_modes) && state.result.plan_ranking_modes.length) {
         renderRankModeOptions(state.result.plan_ranking_modes, flt.rank_mode || "balanced");
@@ -1912,9 +1923,7 @@
     $("inpMaxD1Edits").value = flt.max_d1_edits ?? 2;
     $("inpMinGap").value = flt.min_gap_periods ?? 2;
 
-    const effTier2 = !flt.allow_retake && (!flt.tier2_mode || flt.tier2_mode === "balanced")
-      ? "new_only"
-      : flt.tier2_mode || "balanced";
+    const effTier2 = resolveEffectiveTier2Mode(flt);
     $("selTier2Mode").value = effTier2;
     $("selRetakeMinGrade").value = flt.retake_min_grade || "C+";
     $("selMaxRetakes").value = flt.max_retakes != null ? String(flt.max_retakes) : "";
@@ -2005,7 +2014,7 @@
   function readFilterFromControls() {
     const prefVal = ($("selPrefix")?.value || "").trim().toUpperCase();
     const keepD1 = $("chkKeepD1").checked;
-    const tier2Mode = $("selTier2Mode")?.value || "balanced";
+    const tier2Mode = $("selTier2Mode")?.value || DEFAULT_TIER2_MODE;
     const retakeMinGrade = $("selRetakeMinGrade")?.value || "C+";
     const maxRetakesRaw = $("selMaxRetakes")?.value ?? "";
     const maxRetakes = maxRetakesRaw === "" ? null : Number(maxRetakesRaw);
@@ -2030,7 +2039,7 @@
       min_credits: Math.min(safeMin, safeMax),
       max_credits: Math.max(1, safeMax, safeMin),
       allowed_prefixes: prefVal ? [prefVal] : [],
-      max_workload: Number($("selMaxWorkload").value) || 3,
+      max_workload: Number($("selMaxWorkload").value) || DEFAULT_MAX_WORKLOAD,
       allow_d1_edits: !keepD1,
       max_d1_edits: keepD1 ? 0 : safeEdits,
       min_gap_periods: minGap,
@@ -2605,6 +2614,7 @@
 
     const focusMap = {
       "Tất cả môn": "Tất cả",
+      "Tất cả định hướng": "Tất cả",
       "Chưa khóa chuyên ngành": "Chưa khóa CN",
       "Công nghệ Phần mềm": "CNPM",
       "Trí tuệ nhân tạo": "AI",
@@ -2621,7 +2631,7 @@
       mappedFocus.length > 16 ? `${mappedFocus.slice(0, 15).trimEnd()}…` : mappedFocus;
     const minTc = $("inpMinTc")?.value || "14";
     const maxTc = $("inpMaxTc")?.value || "18";
-    const maxW = Number($("selMaxWorkload")?.value || "3");
+    const maxW = Number($("selMaxWorkload")?.value || String(DEFAULT_MAX_WORKLOAD));
     const wLabel = maxW >= 5 ? "Mọi mức" : `≤ ${maxW}`;
     const wFull = $("selMaxWorkload")?.selectedOptions[0]?.textContent?.trim() || wLabel;
     const prefVal = ($("selPrefix")?.value || "").trim();
@@ -3706,10 +3716,7 @@
       return false;
     }
     if (patch.tier2_mode !== undefined) {
-      const curTier2 =
-        !cur.allow_retake && (!cur.tier2_mode || cur.tier2_mode === "balanced")
-          ? "new_only"
-          : cur.tier2_mode || "balanced";
+      const curTier2 = resolveEffectiveTier2Mode(cur);
       if (String(curTier2) !== String(patch.tier2_mode)) return false;
     }
     if (patch.allow_retake !== undefined) {
@@ -3752,7 +3759,10 @@
     }
     if (patch.allow_retake !== undefined) {
       nextFlt.allow_retake = Boolean(patch.allow_retake);
-      if (!nextFlt.allow_retake && (!patch.tier2_mode || patch.tier2_mode === "balanced")) {
+      if (
+        !nextFlt.allow_retake &&
+        (!patch.tier2_mode || patch.tier2_mode === "balanced" || patch.tier2_mode === DEFAULT_TIER2_MODE)
+      ) {
         nextFlt.tier2_mode = "new_only";
       }
     } else if (patch.tier2_mode !== undefined) {
@@ -7855,11 +7865,11 @@
       min_credits: 14,
       max_credits: 18,
       allowed_prefixes: [pref],
-      max_workload: 3,
+      max_workload: DEFAULT_MAX_WORKLOAD,
       max_d1_edits: 2,
       min_gap_periods: 2,
       exclude_projects: true,
-      tier2_mode: "balanced",
+      tier2_mode: DEFAULT_TIER2_MODE,
       retake_min_grade: "C+",
       max_retakes: null,
       allow_retake: true,

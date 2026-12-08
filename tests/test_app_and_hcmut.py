@@ -13426,3 +13426,68 @@ def test_webapp_monitor_http_status_check_now_and_sse_events(tmp_path: Path):
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
+    """Default filters stay neutral across majors (all tracks, workload <= 5, prefer_new)."""
+    # 1. InteractiveFilter dataclass defaults
+    flt_default = InteractiveFilter()
+    assert flt_default.focus_track == "all"
+    assert flt_default.max_workload == 5
+    assert flt_default.tier2_mode == "prefer_new"
+
+    # 2. Legacy allow_retake=False still behaves as new_only with default tier2_mode="prefer_new"
+    ws_khmt = _sample_hk262_workspace()
+    res_no_retake = solve_interactive(
+        ws_khmt,
+        InteractiveFilter(
+            min_credits=10,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            allow_retake=False,
+        ),
+    )
+    assert res_no_retake["clusters"]
+    assert all(not cl["has_retake"] for cl in res_no_retake["clusters"])
+
+    # 3. Loading KHMT workspace (with CO3029/CO3135) must NOT bias to Data & AI or workload 3
+    st_khmt = webapp.AppState(root_dir=tmp_path / "khmt")
+    res_khmt = st_khmt.load_workspace(ws_khmt, save_cache=False)
+    assert st_khmt.last_filter.focus_track == "all"
+    assert st_khmt.last_filter.max_workload == 5
+    assert st_khmt.last_filter.tier2_mode == "prefer_new"
+    assert res_khmt["clusters"]
+    sp_khmt = res_khmt["student_profile"]
+    assert sp_khmt["inferred_focus_track"] == "all"
+    all_presets_khmt = [sp_khmt["recommended_preset"], *sp_khmt["alternative_presets"]]
+    for preset in all_presets_khmt:
+        if preset["id"] == "balanced_progress":
+            assert preset["filter_patch"]["max_workload"] == 5
+            assert preset["filter_patch"]["tier2_mode"] == "prefer_new"
+
+    # 4. Demo & non-KHMT workspaces share the exact same neutral defaults
+    for slug, ws_other in (
+        ("demo", webapp._load_demo_workspace()),
+        ("ck", build_demo_workspace_for_program("ck__ky_thuat_co_khi__2024", target_semester=4)),
+    ):
+        st_other = webapp.AppState(root_dir=tmp_path / slug)
+        res_other = st_other.load_workspace(ws_other, save_cache=False)
+        assert st_other.last_filter.focus_track == "all"
+        assert st_other.last_filter.max_workload == 5
+        assert st_other.last_filter.tier2_mode == "prefer_new"
+        assert res_other["clusters"]
+
+    # 5. Frontend HTML/JS default contracts match backend
+    web_dir = Path(webapp.__file__).resolve().parent / "web"
+    html = (web_dir / "index.html").read_text(encoding="utf-8")
+    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    assert 'id="mobileFilterSummary">Tất cả · 14–18 TC</span>' in html
+    assert '<option value="5" selected>Mọi mức</option>' in html
+    assert '<option value="3" selected>' not in html
+    assert '<option value="prefer_new" selected>Ưu tiên môn tự chọn mới</option>' in html
+    assert 'id="drawerTier2SummaryPill">Ưu tiên mới</span>' in html
+    assert 'data-val="prefer_new" aria-pressed="true"' in html
+    assert "const DEFAULT_MAX_WORKLOAD = 5;" in js
+    assert 'const DEFAULT_TIER2_MODE = "prefer_new";' in js
+    m_fn = re.search(r"function getDefaultFocusTrack\(\)\s*\{[^}]+\}", js, flags=re.DOTALL)
+    assert m_fn is not None and '"data"' not in m_fn.group(0)

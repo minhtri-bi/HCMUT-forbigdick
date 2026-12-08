@@ -823,12 +823,11 @@ class AppState:
                     fallback_prefix=det_pref,
                 )
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
-            has_data_courses = any(c.code in {"CO3135", "CO3029"} for c in ws.courses)
             flt_snap = InteractiveFilter(
                 allowed_prefixes=default_pref,
-                focus_track="data" if has_data_courses else "all",
-                max_workload=3 if has_data_courses else 5,
-                tier2_mode="balanced",
+                focus_track="all",
+                max_workload=5,
+                tier2_mode="prefer_new",
                 retake_min_grade="C+",
                 max_retakes=None,
                 exclude_projects=True,

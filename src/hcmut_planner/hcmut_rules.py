@@ -2500,8 +2500,6 @@ def infer_student_registration_profile(
                     hist_track_votes[khmt_map[grp]] += 1
         if hist_track_votes:
             inferred_focus_track = hist_track_votes.most_common(1)[0][0]
-        elif any(c in courses_by_code for c in ("CO3029", "CO3135")):
-            inferred_focus_track = "data"
     elif program and program.get("tracks"):
         track_votes: Counter[str] = Counter()
         for t in program["tracks"]:
@@ -2674,8 +2672,8 @@ def infer_student_registration_profile(
                 "rank_mode": "balanced",
                 "min_credits": 14,
                 "max_credits": 18,
-                "max_workload": 3 if has_khmt_tracks else 4,
-                "tier2_mode": "balanced",
+                "max_workload": 5,
+                "tier2_mode": "prefer_new",
                 "allow_retake": True,
                 "retake_min_grade": "C+",
                 "max_d1_edits": 2,

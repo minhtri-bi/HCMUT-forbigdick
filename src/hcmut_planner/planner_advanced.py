@@ -292,7 +292,7 @@ class InteractiveFilter(_Base):
     enforce_tctl_gate: bool = True
     exclude_projects: bool = True
     exclude_full: bool = True
-    tier2_mode: Tier2Mode = "balanced"
+    tier2_mode: Tier2Mode = "prefer_new"
     retake_min_grade: RetakeThreshold = "C+"
     max_retakes: int | None = Field(default=None, ge=0, le=6)
     allow_retake: bool = True
@@ -301,7 +301,7 @@ class InteractiveFilter(_Base):
     exclude_political_skip: bool = True
     enforce_dhnb_japanese_groups: bool = True
     focus_track: FocusTrack = "all"
-    max_workload: int = Field(default=3, ge=1, le=5)
+    max_workload: int = Field(default=5, ge=1, le=5)
     min_gap_periods: int = Field(default=2, ge=0, le=12)
     forbid_same_day_switch: bool = False
     pinned_codes: tuple[str, ...] = ()
@@ -1229,12 +1229,16 @@ def score_plan_rubric(
     # 7. academic_fit (W7) — focus track (legacy or dynamic track:<id>), Tier-2 & GPA leverage
     w_fit = weights["academic_fit"]
     eff_tier2_mode: Tier2Mode = (
-        "new_only" if (not flt.allow_retake and flt.tier2_mode == "balanced") else flt.tier2_mode
+        "new_only"
+        if (not flt.allow_retake and flt.tier2_mode in {"balanced", "prefer_new"})
+        else flt.tier2_mode
     )
     max_focus = max((int(c.get("focus_score", 0)) for c in added), default=0)
     core_focus_hits = sum(1 for c in added if int(c.get("focus_score", 0)) >= 3)
     retake_only_added = bool(added) and all(bool(c.get("is_retake")) for c in added)
-    if eff_tier2_mode in {"prefer_new", "new_only"}:
+    if eff_tier2_mode == "new_only" or (
+        eff_tier2_mode == "prefer_new" and flt.rank_mode != "gpa_boost"
+    ):
         if retake_only_added:
             fit_ratio = 0.20
             fit_detail = "Chỉ gồm môn cải thiện (đang ưu tiên môn mới)"
@@ -2205,7 +2209,9 @@ def _prepare_solve_context(
     pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
 
     eff_tier2_mode: Tier2Mode = (
-        "new_only" if (not flt.allow_retake and flt.tier2_mode == "balanced") else flt.tier2_mode
+        "new_only"
+        if (not flt.allow_retake and flt.tier2_mode in {"balanced", "prefer_new"})
+        else flt.tier2_mode
     )
 
     earned_codes: set[str] = set()
@@ -3587,7 +3593,7 @@ def solve_interactive(
                 score += 90
                 if a.is_retake:
                     _, grade_bonus = improvable[code]
-                    if flt.rank_mode == "gpa_boost" and eff_tier2_mode != "prefer_new":
+                    if flt.rank_mode == "gpa_boost":
                         score += 160 + int(c_obj.credits * grade_bonus * 0.65)
                     elif eff_tier2_mode == "prefer_retake":
                         score += 120 + grade_bonus
@@ -3597,7 +3603,7 @@ def solve_interactive(
                         score += grade_bonus + (25 if flt.prefer_retake_over_hard_specialty else 0)
                     else:
                         score += grade_bonus
-                elif eff_tier2_mode == "prefer_new":
+                elif eff_tier2_mode == "prefer_new" and flt.rank_mode != "gpa_boost":
                     score += 120
                 if not a.is_retake and a.canonical_category in satisfied_elective_blocks:
                     score -= 110 if flt.rank_mode == "on_track" else 55
