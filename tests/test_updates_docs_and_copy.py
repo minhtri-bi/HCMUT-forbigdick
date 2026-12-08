@@ -638,13 +638,29 @@ def test_merged_web_assets_cross_branch_contracts():
     assert "bkplan_theme" in docs_html
     assert "pure-black" in docs_html and "warm-paper" in docs_html
 
-    # 3. Userscript version & auto-update headers synced with app.js
-    m_meta_ver = re.search(r"@version\s+(\S+)", userscript)
-    m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
-    m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
-    assert m_meta_ver and m_script_ver and m_expected_ver
-    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.4"
+    # 3. Userscript auto-update headers & expected version pin in app.js
     assert "@updateURL" in userscript and "@downloadURL" in userscript
+    m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
+    assert m_expected_ver is not None and m_expected_ver.group(1) == "1.2.5"
+
+    # 3a. Inline 3-step Allow User Scripts setup guide & auto-hide contract
+    for marker in (
+        'id="tmSetupStrip"',
+        'id="shareTmSetupStrip"',
+        'id="btnCopyExtUrl"',
+        'id="btnShareCopyExtUrl"',
+        "Allow User Scripts",
+        "chrome://extensions",
+        "edge://extensions",
+    ):
+        assert marker in index_html, f"Missing Allow User Scripts setup marker: {marker}"
+    for js_marker in (
+        "detectBrowserExtensionsTarget",
+        "chrome://extensions",
+        "edge://extensions",
+        "stripEl.hidden = Boolean(installedVer)",
+    ):
+        assert js_marker in app_js, f"Missing Allow User Scripts JS contract: {js_marker}"
 
     # 3b. docs.html custom theme luminance parity, 8 anchors, typography, and MyBK Monitor / Share->TM coverage
     assert "0.04045" in docs_html and ">= 0.20" in docs_html
@@ -718,7 +734,9 @@ def test_merged_web_assets_cross_branch_contracts():
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
     assert isinstance(changelog, list) and len(changelog) >= 3
-    assert changelog[0]["updates_tm_script"] is False
+    assert changelog[0]["updates_tm_script"] is True
+    assert len(changelog[0].get("bullets", [])) >= 3
+    assert any("Allow User Scripts" in b for b in changelog[0].get("bullets", []))
     assert any(e.get("updates_tm_script") is True for e in changelog)
     semver_re = re.compile(r"\bv\d+\.\d+\.\d+\b", re.IGNORECASE)
     for entry in changelog:
@@ -729,6 +747,22 @@ def test_merged_web_assets_cross_branch_contracts():
             assert not semver_re.search(bullet), f"Raw semver in bullet: {bullet!r}"
         assert entry["deployed_at"].endswith("+07:00")
         datetime.fromisoformat(entry["deployed_at"])
+
+
+def test_tampermonkey_script_version_sync():
+    """Verify @version, SCRIPT_VERSION, and TM_EXPECTED_VERSION stay strictly synced at 1.2.5."""
+    import re
+
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    userscript = (web_dir / "bkplan-dkmh-highlighter.user.js").read_text(encoding="utf-8")
+
+    m_meta_ver = re.search(r"@version\s+(\S+)", userscript)
+    m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
+    m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
+    assert m_meta_ver and m_script_ver and m_expected_ver
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.5"
+    assert "@updateURL" in userscript and "@downloadURL" in userscript
 
 
 def test_gpa_major_credit_reconciliation_frontend_and_docs_contract():
@@ -890,6 +924,8 @@ def test_minimalist_ui_button_labels_and_tooltips_contract():
         "btnShareInstallTmScript": "Cài trợ lý",
         "btnInstallTmExtension": "Tampermonkey ↗",
         "btnShareInstallTmExt": "Tampermonkey ↗",
+        "btnCopyExtUrl": "Copy",
+        "btnShareCopyExtUrl": "Copy",
         "btnShareCopyTmJson": "Copy JSON",
         "shareTabBtnExport": "Tạo mã",
         "shareTabBtnImport": "Nhập mã",

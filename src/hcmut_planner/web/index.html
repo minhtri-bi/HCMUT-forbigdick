@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208k">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208l">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1694,6 +1694,13 @@
                         </button>
                       </div>
                     </div>
+                    <div class="tm-setup-strip" id="tmSetupStrip" role="note" aria-label="Hướng dẫn 3 bước cài và bật Allow User Scripts">
+                      <ol class="tm-setup-steps">
+                        <li class="tm-setup-step"><span class="tm-setup-num">1</span><span>Cài <strong>Tampermonkey</strong></span></li>
+                        <li class="tm-setup-step" id="tmSetupAllowStep"><span class="tm-setup-num">2</span><span data-tm-allow-chromium>Mở <code class="tm-setup-code" id="tmExtUrlCode">chrome://extensions</code></span><button type="button" class="tm-setup-copy-btn" id="btnCopyExtUrl" data-tm-allow-chromium title="Copy đường dẫn quản lý tiện ích để dán lên thanh địa chỉ trình duyệt">Copy</button><span data-tm-allow-chromium>→ <strong>Chi tiết</strong> → bật <strong>Allow User Scripts</strong></span><span data-tm-allow-firefox hidden>Firefox chạy sẵn <strong>User Scripts</strong></span></li>
+                        <li class="tm-setup-step"><span class="tm-setup-num">3</span><span>Bấm <strong>Cài trợ lý</strong> → <strong>Install</strong></span></li>
+                      </ol>
+                    </div>
                     <div class="tm-helper-actions tm-advanced-drawer" id="tmAdvancedActions" hidden>
                       <a class="btn btn-secondary btn-xs" id="btnTmMoreUpdate" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" hidden>Cập nhật trợ lý</a>
                       <button type="button" class="btn btn-secondary btn-xs" id="btnCopyTampermonkey" disabled title="Sao chép JSON cấu hình tô sáng để dán vào trợ lý Tampermonkey">Copy cấu hình</button>
@@ -1703,7 +1710,7 @@
                     </div>
                     <div class="tm-helper-guide" id="tmHelperGuide" hidden>
                       <ul class="tm-helper-steps">
-                        <li>Cài tiện ích <strong>Tampermonkey</strong> (bật <strong>Allow User Scripts</strong> nếu Chrome/Edge hỏi), rồi bấm <strong>Cài trợ lý</strong>.</li>
+                        <li>Cài tiện ích <strong>Tampermonkey</strong>, mở <code>chrome://extensions</code> / <code>edge://extensions</code> → <strong>Chi tiết</strong> → bật <strong>Allow User Scripts</strong>, rồi bấm <strong>Cài trợ lý</strong>.</li>
                         <li>Bấm <strong>Mở MyBK ↗</strong> — trợ lý tự mở đúng đợt, tìm từng môn và tô sáng đúng nhóm lớp theo thứ tự.</li>
                         <li>Khóa <strong>chỉ đọc 100%</strong>: trợ lý dừng chờ bạn tự kiểm tra và bấm nút <strong>Chọn / Hủy</strong> trên MyBK.</li>
                       </ul>
@@ -3230,6 +3237,13 @@
                     <a id="btnShareInstallTmScript" class="btn btn-secondary btn-xs" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" title="Cài script trợ lý tô sáng ĐKMH chỉ đọc vào Tampermonkey">Cài trợ lý</a>
                   </div>
                 </div>
+                <div class="tm-setup-strip" id="shareTmSetupStrip" role="note" aria-label="Hướng dẫn 3 bước cài và bật Allow User Scripts">
+                  <ol class="tm-setup-steps">
+                    <li class="tm-setup-step"><span class="tm-setup-num">1</span><span>Cài <strong>Tampermonkey</strong></span></li>
+                    <li class="tm-setup-step" id="shareTmSetupAllowStep"><span class="tm-setup-num">2</span><span data-tm-allow-chromium>Mở <code class="tm-setup-code" id="shareTmExtUrlCode">chrome://extensions</code></span><button type="button" class="tm-setup-copy-btn" id="btnShareCopyExtUrl" data-tm-allow-chromium title="Copy đường dẫn quản lý tiện ích để dán lên thanh địa chỉ trình duyệt">Copy</button><span data-tm-allow-chromium>→ <strong>Chi tiết</strong> → bật <strong>Allow User Scripts</strong></span><span data-tm-allow-firefox hidden>Firefox chạy sẵn <strong>User Scripts</strong></span></li>
+                    <li class="tm-setup-step"><span class="tm-setup-num">3</span><span>Bấm <strong>Cài trợ lý</strong> → <strong>Install</strong></span></li>
+                  </ol>
+                </div>
                 <div class="share-tm-actions">
                   <button type="button" class="btn btn-primary btn-sm" id="btnShareLaunchMybkTm" title="Mở MyBK ĐKMH kèm tự động tô sáng các môn đã chọn (không cần đăng nhập)">Mở MyBK ↗</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btnShareCopyTmJson" title="Sao chép JSON cấu hình để dán vào trợ lý Tampermonkey">Copy JSON</button>
@@ -3457,8 +3471,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208k"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208k"></script>
+  <script src="/static/sfx.js?v=20261208l"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261208l"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

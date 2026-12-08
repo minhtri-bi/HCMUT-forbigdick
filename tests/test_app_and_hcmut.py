@@ -9864,8 +9864,8 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.2\.4\b", body) is not None
-        assert 'SCRIPT_VERSION = "1.2.4"' in body
+        assert re.search(r"@version\s+1\.2\.5\b", body) is not None
+        assert 'SCRIPT_VERSION = "1.2.5"' in body
         assert "@updateURL" in body and "@downloadURL" in body
         assert (
             re.search(
@@ -9906,10 +9906,21 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             ".innerHTML",
             "dangKy.action",
             "huyKetQuaDangKy",
-            "onrender.com",
         )
         for tok in forbidden_tokens:
             assert tok not in body, f"Forbidden token {tok!r} found in read-only userscript"
+
+        m_header = re.search(r"// ==UserScript==[\s\S]*?// ==/UserScript==", body)
+        assert m_header is not None
+        assert "onrender.com" not in m_header.group(0), (
+            "Legacy onrender.com must not appear in userscript metadata header"
+        )
+        m_hosts = re.search(r"ALLOWED_BKPLAN_HOSTS\s*=\s*new Set\([^\)]+\)", body)
+        assert m_hosts is not None
+        assert "onrender.com" not in m_hosts.group(0), (
+            "Legacy onrender.com must not be an allowed BK Plan host"
+        )
+        assert re.search(r"https?://[^\s\"']*onrender\.com", body) is None
 
         # Strict single-gate read-only interaction contract for safeReadOnlyInteract
         assert body.count(".click(") == 1
@@ -9948,7 +9959,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "SCREEN1_DOT_ONCLICK_RE",
             "SCREEN1_DOT_LOCK_RE",
             "SCREEN1_NAV_COOLDOWN_MS",
-            "clickedScreen1Dots",
+            "autoClickedScreen1Keys",
             "getScreen1DotLockInfo",
             "findScreen1DotClickTarget",
             "DOT_CODE_TEST_RE",
@@ -9963,7 +9974,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             "open_screen3_nav",
             "getDanhSachMonHocDangKy",
             "getClientRects",
-            "clickedScreen2Ctas",
+            "autoClickedScreen2Keys",
             "isScreen2D1TableVisible",
         ):
             assert screen2_tok in body, f"Missing Screen 2 safeguard {screen2_tok!r} in userscript"
@@ -9980,7 +9991,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
         with urlopen(f"{base}/static/app.js") as resp:
             assert resp.status == 200
             app_js = resp.read().decode("utf-8")
-        assert 'TM_EXPECTED_VERSION = "1.2.4"' in app_js
+        assert 'TM_EXPECTED_VERSION = "1.2.5"' in app_js
 
         with urlopen(f"{base}/") as resp:
             assert resp.status == 200
@@ -9989,6 +10000,10 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
         for marker in (
             "tmHelperBar",
             "tmInstallState",
+            "tmSetupStrip",
+            "btnCopyExtUrl",
+            "shareTmSetupStrip",
+            "btnShareCopyExtUrl",
             "btnLaunchMybkHighlight",
             "btnOpenLocalCachedDkmh",
             "btnInstallTmExtension",

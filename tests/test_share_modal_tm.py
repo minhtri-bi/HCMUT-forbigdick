@@ -33,6 +33,10 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
         "shareTmInstallState",
         "shareTmNoLoginPill",
         "shareTmInstallLinks",
+        "shareTmSetupStrip",
+        "shareTmSetupAllowStep",
+        "shareTmExtUrlCode",
+        "btnShareCopyExtUrl",
         "btnShareInstallTmExt",
         "btnShareInstallTmScript",
         "btnShareLaunchMybkTm",
@@ -82,8 +86,8 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", index_html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", index_html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208k"
-    assert 'const TM_EXPECTED_VERSION = "1.2.4";' in app_js
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208l"
+    assert 'const TM_EXPECTED_VERSION = "1.2.5";' in app_js
     assert 'const TM_MIN_COMPAT_VERSION = "1.2.0";' in app_js
 
     # 6. Tier-3 docs updated under stable anchors
@@ -423,3 +427,175 @@ const api = ctx.__api;
     )
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "SHARE_CODEC_EDGE_OK" in proc.stdout
+
+
+def test_tm_allow_userscripts_setup_guide_and_autohide_contract():
+    """Verify inline 3-step Allow User Scripts guide, browser detection, and auto-hide in Node."""
+    index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    app_js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+
+    # 1. Both #tmHelperBar and #shareTmCard embed the inline 3-step Allow User Scripts strip
+    for marker in (
+        'id="tmSetupStrip"',
+        'id="tmSetupAllowStep"',
+        'id="tmExtUrlCode"',
+        'id="btnCopyExtUrl"',
+        'id="shareTmSetupStrip"',
+        'id="shareTmSetupAllowStep"',
+        'id="shareTmExtUrlCode"',
+        'id="btnShareCopyExtUrl"',
+        "Allow User Scripts",
+        "chrome://extensions",
+        "edge://extensions",
+    ):
+        assert marker in index_html, f"Missing setup guide marker in index.html: {marker}"
+
+    for js_tok in (
+        "detectBrowserExtensionsTarget",
+        "edge://extensions",
+        "chrome://extensions",
+        "about:addons",
+        "tmSetupStrip",
+        "shareTmSetupStrip",
+        "btnCopyExtUrl",
+        "btnShareCopyExtUrl",
+        "stripEl.hidden = Boolean(installedVer)",
+    ):
+        assert js_tok in app_js, f"Missing setup guide JS symbol: {js_tok}"
+
+    # 2. Verify runtime behavior in Node across Chrome, Edge, Firefox & installed/uninstalled states
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js not available in PATH")
+
+    app_js_path = WEB_DIR / "app.js"
+    harness = r"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+const start = src.indexOf('const TM_MIN_COMPAT_VERSION =');
+const end = src.indexOf('function encodePayloadToBase64Url(');
+assert(start !== -1 && end > start, "TM badge section not found");
+const code = src.slice(start, end);
+
+function makeNode(extra = {}) {
+  const cls = new Set();
+  return {
+    hidden: false,
+    textContent: "",
+    title: "",
+    href: "",
+    classList: {
+      add: (...xs) => xs.forEach((x) => cls.add(x)),
+      remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+      toggle: (x, f) => (f ? cls.add(x) : cls.delete(x)),
+      contains: (x) => cls.has(x),
+    },
+    ...extra,
+  };
+}
+
+function makeAllowStep() {
+  const chromiumNodes = [makeNode(), makeNode()];
+  const firefoxNodes = [makeNode({ hidden: true })];
+  return {
+    chromiumNodes,
+    firefoxNodes,
+    querySelectorAll(sel) {
+      if (sel === "[data-tm-allow-chromium]") return chromiumNodes;
+      if (sel === "[data-tm-allow-firefox]") return firefoxNodes;
+      return [];
+    },
+  };
+}
+
+const dom = {
+  tmInstallState: makeNode(),
+  btnInstallTmExtension: makeNode(),
+  btnInstallTampermonkey: makeNode(),
+  btnTmMoreUpdate: makeNode(),
+  tmHelperBar: makeNode(),
+  tmSetupStrip: makeNode(),
+  tmSetupAllowStep: makeAllowStep(),
+  tmExtUrlCode: makeNode(),
+  btnCopyExtUrl: makeNode(),
+  shareTmInstallState: makeNode(),
+  shareTmCard: makeNode(),
+  shareTmInstallLinks: makeNode(),
+  btnShareInstallTmExt: makeNode(),
+  btnShareInstallTmScript: makeNode(),
+  shareTmSetupStrip: makeNode(),
+  shareTmSetupAllowStep: makeAllowStep(),
+  shareTmExtUrlCode: makeNode(),
+  btnShareCopyExtUrl: makeNode(),
+};
+
+const sandbox = {
+  $: (id) => dom[id] || null,
+  document: { documentElement: { dataset: {} } },
+  navigator: { userAgent: "Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36" },
+};
+const ctx = vm.createContext(sandbox);
+vm.runInContext(
+  code + "\nglobalThis.__tm = { detectBrowserExtensionsTarget, syncTampermonkeyInstallBadge };",
+  ctx
+);
+const { detectBrowserExtensionsTarget, syncTampermonkeyInstallBadge } = ctx.__tm;
+
+// Browser target detection (spread into outer realm for cross-context Object.prototype equality)
+assert.deepStrictEqual(
+  { ...detectBrowserExtensionsTarget("Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36 Edg/135.0.0.0") },
+  { url: "edge://extensions", label: "edge://extensions", needsAllowUserScripts: true, browser: "Edge" }
+);
+assert.deepStrictEqual(
+  { ...detectBrowserExtensionsTarget("Mozilla/5.0 (Windows NT 10.0; rv:136.0) Gecko/20100101 Firefox/136.0") },
+  { url: "about:addons", label: "about:addons", needsAllowUserScripts: false, browser: "Firefox" }
+);
+assert.deepStrictEqual(
+  { ...detectBrowserExtensionsTarget("Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36") },
+  { url: "chrome://extensions", label: "chrome://extensions", needsAllowUserScripts: true, browser: "Chrome" }
+);
+
+// Uninstalled + Edge -> both strips visible, code shows edge://extensions, copy button visible
+sandbox.navigator.userAgent = "Mozilla/5.0 Chrome/135.0.0.0 Edg/135.0.0.0";
+sandbox.document.documentElement.dataset.bkplanTmVersion = "";
+syncTampermonkeyInstallBadge();
+assert.strictEqual(dom.tmSetupStrip.hidden, false);
+assert.strictEqual(dom.shareTmSetupStrip.hidden, false);
+assert.strictEqual(dom.tmExtUrlCode.textContent, "edge://extensions");
+assert.strictEqual(dom.shareTmExtUrlCode.textContent, "edge://extensions");
+assert.strictEqual(dom.btnCopyExtUrl.hidden, false);
+assert.strictEqual(dom.btnShareCopyExtUrl.hidden, false);
+assert.strictEqual(dom.tmSetupAllowStep.chromiumNodes[0].hidden, false);
+assert.strictEqual(dom.tmSetupAllowStep.firefoxNodes[0].hidden, true);
+
+// Uninstalled + Firefox -> strips visible, Chrome/Edge copy button hidden, Firefox note shown
+sandbox.navigator.userAgent = "Mozilla/5.0 Gecko/20100101 Firefox/136.0";
+syncTampermonkeyInstallBadge();
+assert.strictEqual(dom.tmSetupStrip.hidden, false);
+assert.strictEqual(dom.shareTmSetupStrip.hidden, false);
+assert.strictEqual(dom.btnCopyExtUrl.hidden, true);
+assert.strictEqual(dom.btnShareCopyExtUrl.hidden, true);
+assert.strictEqual(dom.tmSetupAllowStep.chromiumNodes[0].hidden, true);
+assert.strictEqual(dom.tmSetupAllowStep.firefoxNodes[0].hidden, false);
+assert.strictEqual(dom.shareTmSetupAllowStep.firefoxNodes[0].hidden, false);
+
+// Installed v1.2.5 -> BOTH setup strips auto-hide immediately!
+sandbox.navigator.userAgent = "Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36";
+sandbox.document.documentElement.dataset.bkplanTmVersion = "1.2.5";
+syncTampermonkeyInstallBadge();
+assert.strictEqual(dom.tmSetupStrip.hidden, true);
+assert.strictEqual(dom.shareTmSetupStrip.hidden, true);
+console.log("TM_SETUP_GUIDE_NODE_OK");
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness, str(app_js_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "TM_SETUP_GUIDE_NODE_OK" in proc.stdout

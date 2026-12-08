@@ -5366,7 +5366,7 @@
   }
 
   const TM_MIN_COMPAT_VERSION = "1.2.0";
-  const TM_EXPECTED_VERSION = "1.2.4";
+  const TM_EXPECTED_VERSION = "1.2.5";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -5416,6 +5416,32 @@
     };
   }
 
+  function detectBrowserExtensionsTarget(ua) {
+    const s = String(ua || "");
+    if (/Edg\//i.test(s)) {
+      return {
+        url: "edge://extensions",
+        label: "edge://extensions",
+        needsAllowUserScripts: true,
+        browser: "Edge",
+      };
+    }
+    if (/Firefox\//i.test(s)) {
+      return {
+        url: "about:addons",
+        label: "about:addons",
+        needsAllowUserScripts: false,
+        browser: "Firefox",
+      };
+    }
+    return {
+      url: "chrome://extensions",
+      label: "chrome://extensions",
+      needsAllowUserScripts: true,
+      browser: "Chrome",
+    };
+  }
+
   function detectInstalledTampermonkeyVersion() {
     return String(document.documentElement?.dataset?.bkplanTmVersion || "").trim();
   }
@@ -5432,9 +5458,30 @@
       Boolean(installedVer) &&
       !isBreaking &&
       compareSemver(installedVer, TM_EXPECTED_VERSION) < 0;
-    const storeTarget = detectTampermonkeyStoreTarget(
-      typeof navigator !== "undefined" ? navigator.userAgent : ""
-    );
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const storeTarget = detectTampermonkeyStoreTarget(ua);
+    const extTarget = detectBrowserExtensionsTarget(ua);
+
+    const syncSetupStrip = (stripEl, allowStepEl, codeEl, copyBtnEl) => {
+      if (stripEl) {
+        stripEl.hidden = Boolean(installedVer);
+      }
+      if (codeEl) {
+        codeEl.textContent = extTarget.label;
+      }
+      if (allowStepEl && typeof allowStepEl.querySelectorAll === "function") {
+        allowStepEl.querySelectorAll("[data-tm-allow-chromium]").forEach((el) => {
+          el.hidden = !extTarget.needsAllowUserScripts;
+        });
+        allowStepEl.querySelectorAll("[data-tm-allow-firefox]").forEach((el) => {
+          el.hidden = Boolean(extTarget.needsAllowUserScripts);
+        });
+      }
+      if (copyBtnEl) {
+        copyBtnEl.hidden = !extTarget.needsAllowUserScripts;
+        copyBtnEl.title = `Copy ${extTarget.url} để dán lên thanh địa chỉ trình duyệt`;
+      }
+    };
 
     const applyBadgeState = (el) => {
       if (!el) return;
@@ -5458,6 +5505,12 @@
       extBtn.hidden = Boolean(installedVer);
     }
     applyBadgeState(badge);
+    syncSetupStrip(
+      $("tmSetupStrip"),
+      $("tmSetupAllowStep"),
+      $("tmExtUrlCode"),
+      $("btnCopyExtUrl")
+    );
     const isReady = Boolean(installedVer && !isBreaking);
     if ($("tmHelperBar")) {
       $("tmHelperBar").classList.toggle("tm-is-ready", isReady);
@@ -5489,6 +5542,12 @@
     const shareExtBtn = $("btnShareInstallTmExt");
     const shareScriptBtn = $("btnShareInstallTmScript");
     applyBadgeState(shareBadge);
+    syncSetupStrip(
+      $("shareTmSetupStrip"),
+      $("shareTmSetupAllowStep"),
+      $("shareTmExtUrlCode"),
+      $("btnShareCopyExtUrl")
+    );
     if (shareCard) {
       shareCard.classList.toggle("tm-is-ready", isReady);
     }
@@ -14143,12 +14202,58 @@
     }
   });
 
-  $("btnInstallTmExtension")?.addEventListener("click", () => {
-    sfx()?.playPop("in");
-    showToast(
-      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
+  const extCopyBtnTimers = new WeakMap();
+  const handleCopyExtUrlClick = async (btn) => {
+    const extTarget = detectBrowserExtensionsTarget(
+      typeof navigator !== "undefined" ? navigator.userAgent : ""
     );
+    const copied = await copyTextToClipboard(extTarget.url);
+    if (copied) {
+      sfx()?.playPop("in");
+      if (btn) {
+        const prevTimer = extCopyBtnTimers.get(btn);
+        if (prevTimer) clearTimeout(prevTimer);
+        btn.classList.add("is-copied");
+        btn.textContent = "Đã copy";
+        const tid = setTimeout(() => {
+          btn.classList.remove("is-copied");
+          btn.textContent = "Copy";
+          extCopyBtnTimers.delete(btn);
+        }, 1800);
+        extCopyBtnTimers.set(btn, tid);
+      }
+      showToast(
+        `Đã copy ${extTarget.url} — dán lên thanh địa chỉ → Chi tiết Tampermonkey → bật Allow User Scripts!`
+      );
+    } else {
+      showToast(
+        `Không tự copy được — hãy mở ${extTarget.url} trên thanh địa chỉ rồi bật Allow User Scripts.`,
+        "error"
+      );
+    }
+  };
+  $("btnCopyExtUrl")?.addEventListener("click", (e) => {
+    handleCopyExtUrlClick(e.currentTarget);
   });
+  $("btnShareCopyExtUrl")?.addEventListener("click", (e) => {
+    handleCopyExtUrlClick(e.currentTarget);
+  });
+
+  const handleInstallTmExtensionClick = () => {
+    sfx()?.playPop("in");
+    const extTarget = detectBrowserExtensionsTarget(
+      typeof navigator !== "undefined" ? navigator.userAgent : ""
+    );
+    if (extTarget.needsAllowUserScripts) {
+      showToast(
+        `Sau khi cài Tampermonkey xong, mở ${extTarget.url} → Chi tiết Tampermonkey → bật Allow User Scripts rồi quay lại bấm 'Cài trợ lý'.`
+      );
+    } else {
+      showToast("Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý'.");
+    }
+  };
+
+  $("btnInstallTmExtension")?.addEventListener("click", handleInstallTmExtensionClick);
 
   const handleInstallTmClick = () => {
     sfx()?.playPop("in");
@@ -18030,12 +18135,7 @@
     }
   });
 
-  $("btnShareInstallTmExt")?.addEventListener("click", () => {
-    sfx()?.playPop("in");
-    showToast(
-      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
-    );
-  });
+  $("btnShareInstallTmExt")?.addEventListener("click", handleInstallTmExtensionClick);
   $("btnShareInstallTmScript")?.addEventListener("click", handleInstallTmClick);
   $("btnShareDownloadTmScript")?.addEventListener("click", () => {
     sfx()?.playSuccess();

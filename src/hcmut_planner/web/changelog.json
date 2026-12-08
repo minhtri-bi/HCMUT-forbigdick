@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-08-chong-giat-tampermonkey-doi",
+    "deployed_at": "2026-12-08T21:57:57+07:00",
+    "title": "Chống giật Tampermonkey, đổi nhóm Đ1 trực tiếp & hướng dẫn bật Allow User Scripts",
+    "bullets": [
+      "Trợ lý Tampermonkey: sửa lỗi giật/cuộn lặp khi MyBK tải lại AJAX, cô lập đúng khung môn lồng nhau, tôn trọng thao tác cuộn tay và hiện cảnh báo đỏ nếu phát hiện bản script cũ chạy song song.",
+      "Trợ lý Tampermonkey — Đổi nhóm Đ1: tự cuộn thẳng tới nút ⇄ đổi nhóm trên bảng đã đăng ký và tô sáng đúng dòng kèm nút Chuyển nhóm bên trong hộp thoại Đổi nhóm lớp (vẫn giữ chỉ đọc 100%).",
+      "Trợ lý ĐKMH & Chia sẻ lịch: hiện sẵn thanh hướng dẫn 3 bước bật Allow User Scripts kèm nút copy nhanh chrome://extensions / edge://extensions khi chưa cài trợ lý và tự ẩn ngay khi đã kết nối."
+    ],
+    "updates_tm_script": true
+  },
+  {
     "id": "2026-12-08-chong-nghen-khi-quet-mybk-qu",
     "deployed_at": "2026-12-08T21:25:52+07:00",
     "title": "Chống nghẽn khi quét MyBK quá tải & tự nới trần tín chỉ Đ1",
