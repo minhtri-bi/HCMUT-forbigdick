@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208f">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208g">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1200,7 +1200,7 @@
           </div>
 
           <div class="auth-card-foot">
-            <button type="button" class="btn btn-secondary btn-sm auth-share-btn" id="btnOpenShareFromAuth">
+            <button type="button" class="btn btn-secondary btn-sm auth-share-btn" id="btnOpenShareFromAuth" title="Xem thời khóa biểu từ mã chia sẻ hoặc chuyển thẳng sang trợ lý Tampermonkey không cần đăng nhập">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="18" cy="5" r="3"></circle>
                 <circle cx="6" cy="12" r="3"></circle>
@@ -1208,7 +1208,7 @@
                 <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
                 <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
               </svg>
-              <span>Nhập mã lịch bạn bè</span>
+              <span>Nhập mã lịch &amp; Tampermonkey</span>
             </button>
             <div class="auth-card-foot-links">
               <button type="button" class="text-btn link-wipe-through" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
@@ -3197,7 +3197,7 @@
             <div class="field-group share-import-input-group">
               <label for="inpShareCode">Dán mã chia sẻ hoặc link lịch bạn bè</label>
               <div class="share-import-row">
-                <textarea id="inpShareCode" class="mono share-code-input" rows="2" spellcheck="false" placeholder="Dán mã lịch bạn bè tại đây (tự giải mã khi dán)..."></textarea>
+                <textarea id="inpShareCode" class="mono share-code-input" rows="1" spellcheck="false" placeholder="Dán mã lịch BK1Z-... hoặc link #share=... (tự giải mã khi dán)"></textarea>
                 <button type="button" class="btn btn-primary btn-sm share-decode-btn" id="btnDecodeShareCode">Giải mã</button>
               </div>
             </div>
@@ -3208,18 +3208,53 @@
             </div>
 
             <div class="share-decoded-wrap" id="shareDecodedWrap" hidden>
-              <div class="share-decoded-summary" id="shareDecodedSummary"></div>
+              <div class="share-decoded-header">
+                <div class="share-decoded-summary" id="shareDecodedSummary"></div>
+                <div class="share-view-switch" id="shareViewSwitch" role="tablist" aria-label="Chế độ xem lịch chia sẻ">
+                  <button type="button" class="share-view-tab is-active" id="btnShareViewGrid" data-share-view="grid" role="tab" aria-selected="true" aria-controls="sharePreviewWrap">Lưới lịch</button>
+                  <button type="button" class="share-view-tab" id="btnShareViewList" data-share-view="list" role="tab" aria-selected="false" aria-controls="shareCourseListWrap">Danh sách <span class="num" id="shareViewListCount">0</span></button>
+                </div>
+              </div>
 
-              <div class="share-course-list" id="shareCourseList"></div>
+              <!-- No-Login Share Code -> Tampermonkey DKMH Helper -->
+              <div class="share-tm-card" id="shareTmCard" hidden aria-label="Chuyển mã lịch sang trợ lý Tampermonkey chỉ đọc">
+                <div class="share-tm-top">
+                  <div class="share-tm-head">
+                    <span id="shareTmInstallState" class="tm-install-state is-missing" aria-live="polite">Chưa cài trợ lý</span>
+                    <span class="share-tm-title">Tô sáng trên MyBK</span>
+                    <span class="pill pill-emerald tm-ro-tag">Chỉ đọc</span>
+                    <span class="share-tm-nologin-pill" id="shareTmNoLoginPill">Không cần đăng nhập</span>
+                  </div>
+                  <div class="share-tm-install-links" id="shareTmInstallLinks">
+                    <a id="btnShareInstallTmExt" class="btn btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer">Cài Tampermonkey ↗</a>
+                    <a id="btnShareInstallTmScript" class="btn btn-secondary btn-xs" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài trợ lý 1 chạm</a>
+                  </div>
+                </div>
+                <div class="share-tm-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnShareLaunchMybkTm">Mở MyBK &amp; Tự tô sáng ↗</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnShareCopyTmJson">Copy JSON cấu hình</button>
+                  <a class="btn btn-ghost btn-xs" id="btnShareDownloadTmScript" href="/static/bkplan-dkmh-highlighter.user.js" download="bkplan-dkmh-highlighter.user.js">Tải .user.js</a>
+                  <a class="btn btn-ghost btn-xs" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Hướng dẫn ↗</a>
+                </div>
+              </div>
 
-              <div class="share-preview-wrap" id="sharePreviewWrap" hidden>
+              <div class="share-preview-wrap" id="sharePreviewWrap" role="tabpanel" aria-labelledby="btnShareViewGrid">
                 <div class="share-preview-head">
-                  <span>Xem nhanh lưới thời khóa biểu</span>
+                  <span class="share-preview-title">Thời khóa biểu tuần</span>
                   <span class="muted num" id="sharePreviewMeta"></span>
                 </div>
+                <div class="share-preview-detail" id="sharePreviewDetail" hidden></div>
                 <div class="share-preview-scroll">
                   <div class="share-preview-grid" id="sharePreviewGrid"></div>
                 </div>
+              </div>
+
+              <div class="share-course-list-wrap" id="shareCourseListWrap" role="tabpanel" aria-labelledby="btnShareViewList" hidden>
+                <div class="share-course-list-bar">
+                  <span class="share-course-list-hint">Chọn môn muốn gửi sang Tampermonkey</span>
+                  <button type="button" class="text-btn share-select-toggle" id="btnShareToggleAllCourses">Bỏ chọn hết</button>
+                </div>
+                <div class="share-course-list" id="shareCourseList"></div>
               </div>
 
               <label class="ui-switch-inline toggle-item share-import-blocks-opt" id="shareImportBlocksWrap" hidden>
@@ -3228,10 +3263,9 @@
                 <span class="ui-switch-label" id="shareImportBlocksLabel">Nhập kèm khối lịch riêng từ mã này</span>
               </label>
 
-              <div class="share-import-actions">
+              <div class="share-import-actions" id="shareFriendMatchActions" hidden>
                 <button type="button" class="btn btn-primary btn-sm" id="btnApplyFriendMatch">⭐ Ghép gần giống nhất</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btnApplyFriendPin">📌 Ghim cứng môn hợp lệ</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="btnToggleSharePreview">👁 Xem lưới lịch</button>
               </div>
             </div>
           </div>
@@ -3423,8 +3457,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208f"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208f"></script>
+  <script src="/static/sfx.js?v=20261208g"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261208g"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

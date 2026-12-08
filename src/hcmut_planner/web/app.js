@@ -1024,7 +1024,10 @@
     shareModal: {
       tab: "export",
       decoded: null,
-      previewVisible: false,
+      viewMode: "grid",
+      selectedCodes: new Set(),
+      focusedCode: "",
+      previewVisible: true,
       openedFromHash: false,
       lastRawCode: "",
     },
@@ -5317,28 +5320,31 @@
       Boolean(installedVer) &&
       !isBreaking &&
       compareSemver(installedVer, TM_EXPECTED_VERSION) < 0;
+    const storeTarget = detectTampermonkeyStoreTarget(
+      typeof navigator !== "undefined" ? navigator.userAgent : ""
+    );
+
+    const applyBadgeState = (el) => {
+      if (!el) return;
+      el.classList.remove("is-ready", "is-outdated", "is-missing");
+      if (!installedVer) {
+        el.classList.add("is-missing");
+        el.textContent = "Chưa cài trợ lý";
+      } else if (isBreaking) {
+        el.classList.add("is-outdated");
+        el.textContent = "Cần cập nhật";
+      } else {
+        el.classList.add("is-ready");
+        el.textContent = "Đã sẵn sàng";
+      }
+    };
 
     if (extBtn) {
-      const target = detectTampermonkeyStoreTarget(
-        typeof navigator !== "undefined" ? navigator.userAgent : ""
-      );
-      extBtn.href = target.url;
-      extBtn.textContent = target.label;
+      extBtn.href = storeTarget.url;
+      extBtn.textContent = storeTarget.label;
       extBtn.hidden = Boolean(installedVer);
     }
-    if (badge) {
-      badge.classList.remove("is-ready", "is-outdated", "is-missing");
-      if (!installedVer) {
-        badge.classList.add("is-missing");
-        badge.textContent = "Chưa cài trợ lý";
-      } else if (isBreaking) {
-        badge.classList.add("is-outdated");
-        badge.textContent = "Cần cập nhật";
-      } else {
-        badge.classList.add("is-ready");
-        badge.textContent = "Đã sẵn sàng";
-      }
-    }
+    applyBadgeState(badge);
     const isReady = Boolean(installedVer && !isBreaking);
     if ($("tmHelperBar")) {
       $("tmHelperBar").classList.toggle("tm-is-ready", isReady);
@@ -5361,6 +5367,36 @@
       } else {
         moreUpdateBtn.hidden = true;
       }
+    }
+
+    // Keep no-login Share -> Tampermonkey card synced live with userscript status
+    const shareBadge = $("shareTmInstallState");
+    const shareCard = $("shareTmCard");
+    const shareLinks = $("shareTmInstallLinks");
+    const shareExtBtn = $("btnShareInstallTmExt");
+    const shareScriptBtn = $("btnShareInstallTmScript");
+    applyBadgeState(shareBadge);
+    if (shareCard) {
+      shareCard.classList.toggle("tm-is-ready", isReady);
+    }
+    if (shareExtBtn) {
+      shareExtBtn.href = storeTarget.url;
+      shareExtBtn.textContent = storeTarget.label;
+      shareExtBtn.hidden = Boolean(installedVer);
+    }
+    if (shareScriptBtn) {
+      if (!installedVer) {
+        shareScriptBtn.hidden = false;
+        shareScriptBtn.textContent = "Cài trợ lý 1 chạm";
+      } else if (isBreaking) {
+        shareScriptBtn.hidden = false;
+        shareScriptBtn.textContent = "Cập nhật trợ lý";
+      } else {
+        shareScriptBtn.hidden = true;
+      }
+    }
+    if (shareLinks) {
+      shareLinks.hidden = isReady;
     }
   }
 
@@ -5571,6 +5607,52 @@
       plan_label: planLabel,
       dot_code: dotCode,
       dot_label: dotLabel,
+      updated_at: Date.now(),
+      targets,
+    };
+  }
+
+  function buildTampermonkeyPayloadFromShare(decoded, selectedCodes = null) {
+    if (!decoded || !Array.isArray(decoded.courses) || !decoded.courses.length) return null;
+    const useSelection = selectedCodes instanceof Set;
+    const eligible = [];
+    let totalCredits = 0;
+    for (const c of decoded.courses) {
+      const code = String(c?.code || "").trim().toUpperCase();
+      if (!/^[A-Z]{2}\d{4}$/.test(code)) continue;
+      if (useSelection && !selectedCodes.has(code)) continue;
+      eligible.push({ ...c, code });
+      totalCredits += Number(c.credits || 0);
+    }
+    if (!eligible.length) return null;
+
+    const dotCode = String(decoded.dotCode || "").trim().toUpperCase();
+    const baseLabel = String(decoded.label || "Lịch chia sẻ").trim() || "Lịch chia sẻ";
+    const tcSuffix = totalCredits > 0 ? ` · ${totalCredits} TC` : "";
+    const planLabel = `${baseLabel} (Mã chia sẻ${tcSuffix})`;
+
+    const targets = eligible.map((c, idx) => {
+      const scheduleStr = (c.slots || [])
+        .map((s) => `T${s.day} (${s.start}–${s.end})`)
+        .join(", ");
+      return {
+        step: `Bước ${idx + 1}`,
+        action: "new",
+        code: c.code,
+        name: String(c.name || "").trim(),
+        from_group: "",
+        to_group: String(c.group || "").trim().toUpperCase(),
+        tight: false,
+        schedule: scheduleStr,
+      };
+    });
+
+    return {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      plan_label: planLabel,
+      dot_code: dotCode,
+      dot_label: dotCode,
       updated_at: Date.now(),
       targets,
     };
@@ -16826,7 +16908,58 @@
     return { hasWorkspace: true, counts, items };
   }
 
-  function renderSharePreviewGrid(decoded, compat) {
+  function getShareCourseToneClass(code, status, toneByCode) {
+    if (status === "exact") return "is-exact";
+    if (status === "course") return "is-course";
+    if (status === "none") return "is-none";
+    const idx = toneByCode.get(code) ?? 0;
+    return `is-tone-${idx % 5}`;
+  }
+
+  function renderSharePreviewDetail(decoded, compat) {
+    const detailEl = $("sharePreviewDetail");
+    if (!detailEl) return;
+    const focusedCode = state.shareModal.focusedCode;
+    if (!decoded || !focusedCode) {
+      detailEl.hidden = true;
+      detailEl.innerHTML = "";
+      return;
+    }
+    const course = (decoded.courses || []).find((c) => c.code === focusedCode);
+    if (!course) {
+      detailEl.hidden = true;
+      detailEl.innerHTML = "";
+      return;
+    }
+    const item = (compat?.items || []).find((it) => it.course.code === focusedCode);
+    const slotStr = (course.slots || [])
+      .map((s) => `T${s.day} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
+      .join(", ");
+    const subParts = [
+      course.code,
+      course.group ? `Nhóm ${course.group}` : "",
+      course.credits ? `${course.credits} TC` : "",
+      slotStr,
+      item?.reason || "",
+    ].filter(Boolean);
+    const isValidTmCode = /^[A-Z]{2}\d{4}$/.test(course.code);
+    const isSelected = state.shareModal.selectedCodes.has(course.code);
+    const actionBtnHtml = isValidTmCode
+      ? `<button type="button" class="btn ${isSelected ? "btn-secondary" : "btn-primary"} btn-xs" data-share-toggle-code="${escapeHtml(course.code)}">${
+          isSelected ? "✓ Đang chọn cho Tampermonkey" : "+ Chọn lại cho Tampermonkey"
+        }</button>`
+      : "";
+
+    detailEl.innerHTML = `
+      <div class="share-detail-main">
+        <span class="share-detail-title">${escapeHtml(course.name)}</span>
+        <span class="share-detail-sub num">${escapeHtml(subParts.join(" · "))}</span>
+      </div>
+      ${actionBtnHtml}`;
+    detailEl.hidden = false;
+  }
+
+  function renderSharePreviewGrid(decoded, compat, toneByCode) {
     const grid = $("sharePreviewGrid");
     const metaEl = $("sharePreviewMeta");
     if (!grid) return;
@@ -16843,18 +16976,31 @@
 
     for (const c of decoded.courses || []) {
       const st = statusByCode.get(c.code) || "preview";
+      const toneCls = getShareCourseToneClass(c.code, st, toneByCode);
+      const isSelected = state.shareModal.selectedCodes.has(c.code);
       for (const s of c.slots || []) {
         if (s.day < 2 || s.day > 7) continue;
         minP = Math.min(minP, s.start);
         maxP = Math.max(maxP, s.end);
+        const periodTag = s.start === s.end ? `T${s.start}` : `T${s.start}–${s.end}`;
+        const metaLine = [s.room, periodTag].filter(Boolean).join(" · ");
         cards.push({
           day: s.day,
           start: s.start,
           end: s.end,
           code: c.code,
-          sub: c.group || s.room || `T${s.start}–${s.end}`,
-          tip: `${c.name} (${c.code}${c.group ? ` · ${c.group}` : ""}) · T${s.day} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
-          cls: st === "exact" ? "is-exact" : st === "course" ? "is-course" : "",
+          courseCode: c.code,
+          group: c.group || "",
+          name: c.name || "",
+          meta: metaLine,
+          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · T${s.day} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
+          cls: [
+            toneCls,
+            !isSelected ? "is-excluded" : "",
+            state.shareModal.focusedCode === c.code ? "is-focused" : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
         });
       }
     }
@@ -16863,13 +17009,20 @@
       if (b.day < 2 || b.day > 7) continue;
       minP = Math.min(minP, b.start_period);
       maxP = Math.max(maxP, b.end_period);
+      const periodTag =
+        b.start_period === b.end_period
+          ? `Tiết ${b.start_period}`
+          : `Tiết ${b.start_period}–${b.end_period}`;
       cards.push({
         day: b.day,
         start: b.start_period,
         end: b.end_period,
         code: b.title,
-        sub: b.kind === "busy" ? "Giờ bận" : b.room || "Tự tạo",
-        tip: `${b.title} · T${b.day} Tiết ${b.start_period}–${b.end_period}${b.room ? ` · ${b.room}` : ""}`,
+        courseCode: "",
+        group: b.kind === "busy" ? "Bận" : "Riêng",
+        name: b.room || "",
+        meta: periodTag,
+        tip: `${b.title} · T${b.day} ${periodTag}${b.room ? ` · ${b.room}` : ""}`,
         cls: "is-block",
       });
     }
@@ -16886,19 +17039,37 @@
       metaEl.textContent = `T2–T7 · Tiết ${minP}–${maxP}`;
     }
 
-    grid.style.gridTemplateColumns = `34px repeat(${days.length}, minmax(56px, 1fr))`;
-    grid.style.gridTemplateRows = `auto repeat(${totalRows}, 22px)`;
+    grid.style.gridTemplateColumns = `48px repeat(${days.length}, minmax(92px, 1fr))`;
+    grid.style.gridTemplateRows = `auto repeat(${totalRows}, 28px)`;
 
     const parts = [`<div class="spg-head" style="grid-column:1;grid-row:1">Tiết</div>`];
     days.forEach((d, idx) => {
-      parts.push(`<div class="spg-head" style="grid-column:${idx + 2};grid-row:1">T${d}</div>`);
+      const lastColCls = idx === days.length - 1 ? " is-last-col" : "";
+      parts.push(
+        `<div class="spg-head${lastColCls}" style="grid-column:${idx + 2};grid-row:1">Thứ ${d}</div>`
+      );
     });
 
     for (let p = minP; p <= maxP; p++) {
       const r = p - minP + 2;
-      parts.push(`<div class="spg-period mono" style="grid-column:1;grid-row:${r}">${p}</div>`);
+      const isLunchAfter = p === 6 && maxP > 6;
+      const isLastRow = p === maxP;
+      const rowMods = [isLunchAfter ? "is-lunch-after" : "", isLastRow ? "is-last-row" : ""]
+        .filter(Boolean)
+        .join(" ");
+      const clockStart = PERIOD_TIMES[p]?.[0] || "";
+      parts.push(
+        `<div class="spg-period mono ${rowMods}" style="grid-column:1;grid-row:${r}"><span>${p}</span>${
+          clockStart ? `<span class="spg-period-clock">${clockStart}</span>` : ""
+        }</div>`
+      );
       days.forEach((_, idx) => {
-        parts.push(`<div class="spg-cell-bg" style="grid-column:${idx + 2};grid-row:${r}"></div>`);
+        const cellMods = [rowMods, idx === days.length - 1 ? "is-last-col" : ""]
+          .filter(Boolean)
+          .join(" ");
+        parts.push(
+          `<div class="spg-cell-bg ${cellMods}" style="grid-column:${idx + 2};grid-row:${r}"></div>`
+        );
       });
     }
 
@@ -16907,24 +17078,83 @@
       if (col < 2) continue;
       const rStart = card.start - minP + 2;
       const rSpan = Math.max(1, card.end - card.start + 1);
+      const spanCls = rSpan >= 3 ? " is-tall" : "";
+      const tag = card.courseCode ? "button" : "div";
+      const attrs = card.courseCode
+        ? `type="button" data-share-card-code="${escapeHtml(card.courseCode)}"`
+        : "";
+      const nameHtml =
+        rSpan >= 2 && card.name
+          ? `<span class="spg-card-name">${escapeHtml(card.name)}</span>`
+          : "";
+      const metaHtml =
+        rSpan >= 3 && card.meta
+          ? `<span class="spg-card-meta num">${escapeHtml(card.meta)}</span>`
+          : "";
       parts.push(
-        `<div class="spg-card ${card.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(card.tip)}">
-          <span class="spg-card-code mono">${escapeHtml(card.code)}</span>
-          <span class="spg-card-sub">${escapeHtml(card.sub)}</span>
-        </div>`
+        `<${tag} ${attrs} class="spg-card ${card.cls}${spanCls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(card.tip)}">
+          <span class="spg-card-top">
+            <span class="spg-card-code mono">${escapeHtml(card.code)}</span>
+            ${card.group ? `<span class="spg-card-group mono">${escapeHtml(card.group)}</span>` : ""}
+          </span>
+          ${nameHtml}
+          ${metaHtml}
+        </${tag}>`
       );
     }
 
     grid.innerHTML = parts.join("");
+    renderSharePreviewDetail(decoded, compat);
   }
 
-  function syncSharePreviewToggleUi() {
-    const wrap = $("sharePreviewWrap");
-    const btn = $("btnToggleSharePreview");
-    const visible = Boolean(state.shareModal.previewVisible);
-    if (wrap) wrap.hidden = !visible;
-    if (btn) {
-      btn.textContent = visible ? "👁 Ẩn lưới lịch" : "👁 Xem lưới lịch";
+  function syncShareViewModeUi() {
+    const mode = state.shareModal.viewMode === "list" ? "list" : "grid";
+    const previewWrap = $("sharePreviewWrap");
+    const listWrap = $("shareCourseListWrap");
+    if (previewWrap) previewWrap.hidden = mode !== "grid";
+    if (listWrap) listWrap.hidden = mode !== "list";
+    document.querySelectorAll("#shareViewSwitch [data-share-view]").forEach((btn) => {
+      const active = btn.dataset.shareView === mode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+  }
+
+  function syncShareTampermonkeyCard(decoded) {
+    const card = $("shareTmCard");
+    const noLoginPill = $("shareTmNoLoginPill");
+    const launchBtn = $("btnShareLaunchMybkTm");
+    const copyBtn = $("btnShareCopyTmJson");
+    const toggleAllBtn = $("btnShareToggleAllCourses");
+    if (!card) return;
+
+    const validCourses = (decoded?.courses || []).filter((c) =>
+      /^[A-Z]{2}\d{4}$/.test(String(c?.code || "").trim().toUpperCase())
+    );
+    if (!decoded || !validCourses.length) {
+      card.hidden = true;
+      return;
+    }
+
+    syncTampermonkeyInstallBadge();
+    const payload = buildTampermonkeyPayloadFromShare(decoded, state.shareModal.selectedCodes);
+    const selectedCount = payload ? payload.targets.length : 0;
+    const allSelected = selectedCount === validCourses.length;
+
+    card.hidden = false;
+    if (noLoginPill) noLoginPill.hidden = Boolean(state.hasWorkspace);
+    if (launchBtn) {
+      launchBtn.disabled = selectedCount === 0;
+      launchBtn.textContent =
+        selectedCount > 0
+          ? `Mở MyBK & Tự tô sáng (${selectedCount} môn) ↗`
+          : "Chọn ít nhất 1 môn để tô sáng";
+    }
+    if (copyBtn) {
+      copyBtn.disabled = selectedCount === 0;
+    }
+    if (toggleAllBtn) {
+      toggleAllBtn.textContent = allSelected ? "Bỏ chọn hết" : "Chọn tất cả";
     }
   }
 
@@ -16932,14 +17162,21 @@
     const wrap = $("shareDecodedWrap");
     const summaryEl = $("shareDecodedSummary");
     const listEl = $("shareCourseList");
+    const listCountEl = $("shareViewListCount");
     const blocksWrap = $("shareImportBlocksWrap");
     const blocksChk = $("shareImportBlocks");
     const blocksLbl = $("shareImportBlocksLabel");
+    const friendActions = $("shareFriendMatchActions");
     const btnMatch = $("btnApplyFriendMatch");
     const btnPin = $("btnApplyFriendPin");
     if (!wrap || !decoded) return;
 
     const compat = classifySharedCourses(decoded);
+    const toneByCode = new Map();
+    decoded.courses.forEach((c, idx) => {
+      toneByCode.set(c.code, idx);
+    });
+
     const totalCredits = decoded.courses.reduce((acc, c) => acc + Number(c.credits || 0), 0);
     const dotPart = decoded.dotCode ? ` · ${escapeHtml(decoded.dotCode)}` : "";
     const metaRight = `${decoded.courses.length} môn · ${totalCredits} TC${decoded.blocks.length ? ` · +${decoded.blocks.length} khối` : ""}`;
@@ -16952,24 +17189,29 @@
           <span class="share-compat-pill is-course num">🟡 ${compat.counts.course} cùng môn</span>
           <span class="share-compat-pill is-none num">⚪ ${compat.counts.none} không học được</span>
         </div>`;
-    } else {
-      pillsHtml = `<div class="muted" style="font-size:12px">Bạn chưa quét MyBK — xem trước thời khóa biểu bên dưới, hoặc quét MyBK / mở ngành mẫu để ghép lịch tự động.</div>`;
     }
 
     if (summaryEl) {
       summaryEl.innerHTML = `
         <div class="share-summary-top">
           <span>${escapeHtml(decoded.label)}${dotPart}</span>
-          <span class="muted num">${escapeHtml(metaRight)}</span>
+          <span class="share-summary-meta num">${escapeHtml(metaRight)}</span>
         </div>
         ${pillsHtml}`;
+    }
+
+    if (listCountEl) {
+      listCountEl.textContent = String(decoded.courses.length);
     }
 
     if (listEl) {
       listEl.innerHTML = compat.items
         .map(({ course, status, reason }) => {
+          const toneCls = getShareCourseToneClass(course.code, status, toneByCode);
+          const isValidTmCode = /^[A-Z]{2}\d{4}$/.test(course.code);
+          const isChecked = isValidTmCode && state.shareModal.selectedCodes.has(course.code);
           const slotStr = (course.slots || [])
-            .map((s) => `T${s.day} (${s.start}–${s.end})`)
+            .map((s) => `T${s.day} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
             .join(", ");
           const subLine = [
             course.code,
@@ -16987,8 +17229,15 @@
           } else if (status === "none") {
             statusHtml = `<span class="share-compat-pill is-none" title="${escapeHtml(reason)}">⚪ Không học được</span>`;
           }
+          const checkHtml = isValidTmCode
+            ? `<input type="checkbox" class="share-course-check" data-share-pick-code="${escapeHtml(course.code)}" ${isChecked ? "checked" : ""} aria-label="Chọn ${escapeHtml(course.code)} cho Tampermonkey">`
+            : "";
           return `
-            <div class="share-course-row">
+            <div class="share-course-row${isValidTmCode && !isChecked ? " is-unchecked" : ""}" data-share-row-code="${escapeHtml(course.code)}">
+              <label class="share-course-pick">
+                ${checkHtml}
+                <span class="share-course-dot ${toneCls}" aria-hidden="true"></span>
+              </label>
               <div class="share-course-main">
                 <span class="share-course-title">${escapeHtml(course.name)}</span>
                 <span class="share-course-sub num">${escapeHtml(subLine)}</span>
@@ -16999,18 +17248,22 @@
         .join("");
     }
 
-    renderSharePreviewGrid(decoded, compat);
-    syncSharePreviewToggleUi();
+    renderSharePreviewGrid(decoded, compat, toneByCode);
+    syncShareViewModeUi();
+    syncShareTampermonkeyCard(decoded);
 
     if (blocksWrap && blocksChk && blocksLbl) {
       const bCount = decoded.blocks.length;
-      blocksWrap.hidden = bCount === 0;
+      blocksWrap.hidden = !compat.hasWorkspace || bCount === 0;
       blocksChk.checked = false; // Always default OFF for privacy/safety
       blocksLbl.textContent = `Nhập kèm ${bCount} khối lịch riêng từ mã này`;
     }
 
     const canApply = Boolean(compat.hasWorkspace && decoded.courses.length > 0);
     const eligibleCount = compat.counts.exact + compat.counts.course;
+    if (friendActions) {
+      friendActions.hidden = !compat.hasWorkspace;
+    }
     if (btnMatch) {
       btnMatch.disabled = !canApply;
       btnMatch.title = canApply
@@ -17043,11 +17296,20 @@
     try {
       const decoded = await decodeShareScheduleCode(inp.value);
       state.shareModal.decoded = decoded;
-      state.shareModal.previewVisible = !state.hasWorkspace;
+      state.shareModal.selectedCodes = new Set(
+        (decoded.courses || [])
+          .map((c) => String(c?.code || "").trim().toUpperCase())
+          .filter((code) => /^[A-Z]{2}\d{4}$/.test(code))
+      );
+      state.shareModal.focusedCode = "";
+      state.shareModal.viewMode = "grid";
+      state.shareModal.previewVisible = true;
       renderDecodedShareView(decoded);
       sfx()?.playPop("in");
     } catch (err) {
       state.shareModal.decoded = null;
+      state.shareModal.selectedCodes = new Set();
+      state.shareModal.focusedCode = "";
       if (wrap) wrap.hidden = true;
       const reason = String(err?.message || "Mã chia sẻ bị hỏng hoặc thiếu ký tự.").trim();
       if (errEl) {
@@ -17167,10 +17429,13 @@
     }
 
     const focusTarget = targetTab === "import" ? $("inpShareCode") : $("btnCopyShareCode");
+    syncTampermonkeyInstallBadge();
     openModal(modal, triggerEl, focusTarget);
 
     if (autoDecode && prefillCode) {
       runShareDecode();
+    } else if (state.shareModal.decoded) {
+      renderDecodedShareView(state.shareModal.decoded);
     }
   }
 
@@ -17384,6 +17649,8 @@
     clearShareHashFromUrl();
     if ($("inpShareCode")) $("inpShareCode").value = "";
     state.shareModal.decoded = null;
+    state.shareModal.selectedCodes = new Set();
+    state.shareModal.focusedCode = "";
     state.shareModal.openedFromHash = false;
     if ($("shareDecodeError")) {
       $("shareDecodeError").hidden = true;
@@ -17400,9 +17667,121 @@
     setTimeout(() => runShareDecode(), 0);
   });
 
-  $("btnToggleSharePreview")?.addEventListener("click", () => {
-    state.shareModal.previewVisible = !state.shareModal.previewVisible;
-    syncSharePreviewToggleUi();
+  function toggleShareCourseSelection(code) {
+    const normCode = String(code || "").trim().toUpperCase();
+    const decoded = state.shareModal.decoded;
+    if (!decoded || !/^[A-Z]{2}\d{4}$/.test(normCode)) return;
+    if (state.shareModal.selectedCodes.has(normCode)) {
+      state.shareModal.selectedCodes.delete(normCode);
+    } else {
+      state.shareModal.selectedCodes.add(normCode);
+    }
+    renderDecodedShareView(decoded);
+  }
+
+  $("shareViewSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-share-view]");
+    if (!btn) return;
+    const nextView = btn.dataset.shareView === "list" ? "list" : "grid";
+    if (state.shareModal.viewMode === nextView) return;
+    state.shareModal.viewMode = nextView;
+    state.shareModal.previewVisible = nextView === "grid";
+    syncShareViewModeUi();
+    sfx()?.playTap();
+  });
+
+  $("sharePreviewGrid")?.addEventListener("click", (e) => {
+    const card = e.target.closest("[data-share-card-code]");
+    if (!card || !state.shareModal.decoded) return;
+    const code = String(card.dataset.shareCardCode || "").trim().toUpperCase();
+    if (!code) return;
+    state.shareModal.focusedCode = state.shareModal.focusedCode === code ? "" : code;
+    renderDecodedShareView(state.shareModal.decoded);
+    sfx()?.playTap();
+  });
+
+  $("sharePreviewDetail")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-share-toggle-code]");
+    if (!btn) return;
+    toggleShareCourseSelection(btn.dataset.shareToggleCode);
+    sfx()?.playTap();
+  });
+
+  $("shareCourseList")?.addEventListener("change", (e) => {
+    const chk = e.target.closest("[data-share-pick-code]");
+    if (!chk || !state.shareModal.decoded) return;
+    const code = String(chk.dataset.sharePickCode || "").trim().toUpperCase();
+    if (!code) return;
+    if (chk.checked) {
+      state.shareModal.selectedCodes.add(code);
+    } else {
+      state.shareModal.selectedCodes.delete(code);
+    }
+    renderDecodedShareView(state.shareModal.decoded);
+    sfx()?.playTap();
+  });
+
+  $("btnShareToggleAllCourses")?.addEventListener("click", () => {
+    const decoded = state.shareModal.decoded;
+    if (!decoded) return;
+    const validCodes = (decoded.courses || [])
+      .map((c) => String(c?.code || "").trim().toUpperCase())
+      .filter((code) => /^[A-Z]{2}\d{4}$/.test(code));
+    const allSelected = validCodes.length > 0 && validCodes.every((c) => state.shareModal.selectedCodes.has(c));
+    state.shareModal.selectedCodes = allSelected ? new Set() : new Set(validCodes);
+    renderDecodedShareView(decoded);
+    sfx()?.playTap();
+  });
+
+  $("btnShareLaunchMybkTm")?.addEventListener("click", () => {
+    const decoded = state.shareModal.decoded;
+    const payload = buildTampermonkeyPayloadFromShare(decoded, state.shareModal.selectedCodes);
+    if (!payload || !payload.targets.length) {
+      showToast("Hãy chọn ít nhất 1 môn hợp lệ để gửi sang Tampermonkey.", "error");
+      return;
+    }
+    pushPayloadToTampermonkey(payload);
+    const hashB64 = encodePayloadToBase64Url(payload);
+    const targetUrl = hashB64 ? `${MYBK_DKMH_URL}#bkplan=${hashB64}` : MYBK_DKMH_URL;
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+    sfx()?.playSuccess();
+    const installedVer = detectInstalledTampermonkeyVersion();
+    showToast(
+      installedVer
+        ? `Đã đẩy ${payload.targets.length} môn từ mã chia sẻ sang Tampermonkey & mở MyBK ĐKMH!`
+        : `Đã mở MyBK ĐKMH kèm cấu hình ${payload.targets.length} môn — bấm "Cài trợ lý 1 chạm" để tự tô sáng!`
+    );
+  });
+
+  $("btnShareCopyTmJson")?.addEventListener("click", async () => {
+    const decoded = state.shareModal.decoded;
+    const payload = buildTampermonkeyPayloadFromShare(decoded, state.shareModal.selectedCodes);
+    if (!payload || !payload.targets.length) {
+      showToast("Hãy chọn ít nhất 1 môn hợp lệ để copy cấu hình Tampermonkey.", "error");
+      return;
+    }
+    const jsonText = JSON.stringify(payload, null, 2);
+    const copied = await copyTextToClipboard(jsonText);
+    if (copied) {
+      sfx()?.playPop("in");
+      showToast(
+        `Đã copy JSON cấu hình Tampermonkey (${payload.targets.length} môn) — dán vào hộp BK Plan trên MyBK ĐKMH.`
+      );
+    } else {
+      showToast("Trình duyệt chặn tự động copy — hãy cấp quyền clipboard rồi thử lại.", "error");
+    }
+  });
+
+  $("btnShareInstallTmExt")?.addEventListener("click", () => {
+    sfx()?.playPop("in");
+    showToast(
+      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý 1 chạm' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
+    );
+  });
+  $("btnShareInstallTmScript")?.addEventListener("click", handleInstallTmClick);
+  $("btnShareDownloadTmScript")?.addEventListener("click", () => {
+    sfx()?.playSuccess();
+    showToast("Đang tải bkplan-dkmh-highlighter.user.js (chỉ đọc 100%)");
   });
 
   $("btnApplyFriendMatch")?.addEventListener("click", () => applyFriendMatchFromDecoded());
