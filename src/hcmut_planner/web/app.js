@@ -1030,6 +1030,7 @@
       previewVisible: true,
       openedFromHash: false,
       lastRawCode: "",
+      decodeSeq: 0,
     },
     customBlocks: [],
     slotCtx: null,
@@ -1245,6 +1246,7 @@
 
   const EXCLUDED_CATEGORY_ORDER = [
     "user_hidden",
+    "time_conflict",
     "filtered",
     "no_section",
     "prereq_gate",
@@ -1273,6 +1275,7 @@
   const EXCLUDED_CATEGORY_LABELS = {
     all: "Tất cả",
     user_hidden: "Đã ẩn bởi bạn",
+    time_conflict: "Trùng lịch / Giờ bận",
     filtered: "Bộ lọc hiện tại",
     no_section: "Không mở / Full",
     prereq_gate: "Tiên quyết / TCTL",
@@ -1316,6 +1319,9 @@
     }
     if (r.includes("tot nghiep") || r.includes("cong tac xa hoi") || r.includes("sinh hoat")) {
       return "grad_cond";
+    }
+    if (r.includes("trung gio") || r.includes("trung lich")) {
+      return "time_conflict";
     }
     return "filtered";
   }
@@ -1824,8 +1830,10 @@
 
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     errRecovery.healthProbeAbort = controller;
+    let abortedByTimeout = false;
     const timeoutId = controller
       ? setTimeout(() => {
+          abortedByTimeout = true;
           try {
             controller.abort();
           } catch {
@@ -1837,6 +1845,7 @@
     let ok = false;
     let inMaintenance = false;
     let retryAfter = null;
+    let externallyAborted = false;
     try {
       const res = await fetch("/health", {
         cache: "no-store",
@@ -1860,6 +1869,9 @@
         retryAfter = parseRetryAfterSeconds(res, data);
       }
     } catch {
+      if (controller && controller.signal?.aborted && !abortedByTimeout) {
+        externallyAborted = true;
+      }
       ok = false;
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -1870,15 +1882,20 @@
       syncRetryButtonsBusy(false);
     }
 
+    if (externallyAborted) {
+      return false;
+    }
+
     if (ok) {
       stopHealthReconnectLoop();
-      errRecovery.healthBackoffIndex = 0;
-      errRecovery.connectionLost = false;
+      const prevBackoff = errRecovery.healthBackoffIndex;
 
       if (errRecovery.bootFailed) {
         try {
           await refreshState();
           errRecovery.bootFailed = false;
+          errRecovery.connectionLost = false;
+          errRecovery.healthBackoffIndex = 0;
           hideAppErrorOverlay(false);
           runPostBootTasks();
           startMybkMonitorStream();
@@ -1890,7 +1907,7 @@
           errRecovery.bootFailed = true;
           errRecovery.connectionLost = true;
           errRecovery.healthBackoffIndex = Math.min(
-            errRecovery.healthBackoffIndex + 1,
+            prevBackoff + 1,
             RECONNECT_BACKOFF_MS.length - 1
           );
           if (bootErr?.status === 503 && bootErr?.code === "MAINTENANCE") {
@@ -1902,6 +1919,9 @@
           return false;
         }
       }
+
+      errRecovery.healthBackoffIndex = 0;
+      errRecovery.connectionLost = false;
 
       if (!monitorState.eventSource) {
         startMybkMonitorStream();
@@ -2071,6 +2091,7 @@
     try {
       const overlay = $("appErrorOverlay");
       if (!overlay) return;
+      if (!overlay.hidden && overlay.dataset.errorKind === "asset") return;
 
       if (!appErrorOverlayOpen) {
         errRecovery.overlayTriggerEl = document.activeElement;
@@ -2150,6 +2171,7 @@
       appErrorOverlayOpen = false;
       return;
     }
+    if (overlay.dataset.errorKind === "asset") return;
     hideStorageResetConfirm(false);
     overlay.hidden = true;
     appErrorOverlayOpen = false;
@@ -3116,7 +3138,9 @@
   function readStepChecks(plan) {
     try {
       const raw = localStorage.getItem(stepStorageKey(plan));
-      return raw ? JSON.parse(raw) : {};
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -4160,6 +4184,19 @@
       $("stageIdleChip").textContent = "";
       $("timetableGrid").innerHTML = "";
       $("stepsTableBody").innerHTML = "";
+      if ($("mobileAgendaList")) $("mobileAgendaList").innerHTML = "";
+      if ($("mobileDayTabs")) $("mobileDayTabs").innerHTML = "";
+      if ($("stepsKeepDetails")) {
+        $("stepsKeepDetails").hidden = true;
+        $("stepsKeepDetails").open = false;
+      }
+      if ($("stepsKeepTableBody")) $("stepsKeepTableBody").innerHTML = "";
+      if ($("tabStepsCount")) {
+        $("tabStepsCount").hidden = true;
+        $("tabStepsCount").textContent = "0";
+      }
+      if ($("stepProgressBadge")) $("stepProgressBadge").hidden = true;
+      if ($("btnResetChecks")) $("btnResetChecks").hidden = true;
       renderBackupModeBar(null);
       renderEditStabilityBar(null);
       renderFriendMatchBar(null);
@@ -5258,7 +5295,7 @@
   }
 
   const TM_MIN_COMPAT_VERSION = "1.2.0";
-  const TM_EXPECTED_VERSION = "1.2.3";
+  const TM_EXPECTED_VERSION = "1.2.4";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -5633,7 +5670,7 @@
 
     const targets = eligible.map((c, idx) => {
       const scheduleStr = (c.slots || [])
-        .map((s) => `T${s.day} (${s.start}–${s.end})`)
+        .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end})`)
         .join(", ");
       return {
         step: `Bước ${idx + 1}`,
@@ -5650,6 +5687,7 @@
     return {
       app: "bk-plan-dkmh-highlighter",
       version: 1,
+      source: "share",
       plan_label: planLabel,
       dot_code: dotCode,
       dot_label: dotCode,
@@ -5937,19 +5975,26 @@
 
     if ($("btnCopyAllCodes")) {
       $("btnCopyAllCodes").onclick = () => {
-        const lines = actionable.map((s) => {
-          const grp = s.action === "ĐỔI NHÓM Đ1" ? `${s.from_group} -> ${s.to_group}` : s.to_group;
-          return `${s.step}: ${s.code} (${grp}) - ${s.name}`;
+        const lines = actionableItems.map(({ st }, idx) => {
+          const grp =
+            st.action === "HỦY MÔN Đ1"
+              ? st.from_group
+                ? `Hủy ${st.from_group}`
+                : "Hủy Đ1"
+              : st.action === "ĐỔI NHÓM Đ1"
+                ? `${st.from_group} -> ${st.to_group}`
+                : st.to_group;
+          return `Bước ${idx + 1}: ${st.code} (${grp}) - ${st.name}`;
         });
         const text = lines.length
           ? lines.join("\n")
-          : plan.steps.map((s) => `${s.code} (${s.to_group})`).join("\n");
+          : (plan.steps || []).map((s) => `${s.code} (${s.to_group || s.from_group || ""})`).join("\n");
         if (navigator.clipboard?.writeText) {
           navigator.clipboard
             .writeText(text)
             .then(() => {
               sfx()?.playPop("in");
-              showToast(`Đã copy danh sách ${lines.length || plan.steps.length} môn để đối chiếu nhanh`);
+              showToast(`Đã copy danh sách ${lines.length || (plan.steps || []).length} môn để đối chiếu nhanh`);
             })
             .catch(() => showToast("Không thể truy cập clipboard", "error"));
         } else {
@@ -9513,13 +9558,19 @@
     }
     state.isSolving = true;
     state.pendingSolve = false;
+    const reqSeq = state.solveSeq;
     $("solvingPill").hidden = false;
     $("stageScroll").classList.add("is-busy");
     updateDrawerLiveStatus();
     try {
       const flt = readFilterFromControls();
       const data = await apiPost("/api/solve", flt);
-      if (!state.pendingSolve && !state.solveDebounceTimer) {
+      if (
+        state.solveSeq === reqSeq &&
+        state.hasWorkspace &&
+        !state.pendingSolve &&
+        !state.solveDebounceTimer
+      ) {
         state.filter = data.filter;
         state.result = data.result;
         resetVariantState();
@@ -9530,17 +9581,21 @@
         pulsePlanRank();
       }
     } catch (err) {
-      $("solveErrorBanner").hidden = false;
-      $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
-      showToast(`Lỗi xếp lịch: ${err.message}`, "error");
+      if (state.solveSeq === reqSeq && state.hasWorkspace) {
+        $("solveErrorBanner").hidden = false;
+        $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
+        showToast(`Lỗi xếp lịch: ${err.message}`, "error");
+      }
     } finally {
       state.isSolving = false;
       $("solvingPill").hidden = true;
       $("stageScroll").classList.remove("is-busy");
       updateDrawerLiveStatus();
-      if (state.pendingSolve) {
+      if (state.pendingSolve && state.hasWorkspace && state.solveSeq === reqSeq) {
         state.pendingSolve = false;
         runSolve();
+      } else {
+        state.pendingSolve = false;
       }
     }
   }
@@ -10017,42 +10072,56 @@
 
       if (wasInline) {
         renderInlineScanBanner("done", { ...scan, percent: 100 });
-        await refreshState();
-        applyBkalAutoDefaults(true);
-        renderInlineScanBanner("hidden");
-        sfx()?.playSuccess();
-        state.lastScanPartialFailed = [];
-        if (partialFailed.length > 0) {
-          showToast(
-            `Đã cập nhật sĩ số · bỏ qua ${partialFailed.length} môn MyBK phản hồi chậm`,
-            "warn"
-          );
-        } else {
-          showToast("Đã cập nhật sĩ số mới nhất");
+        try {
+          await refreshState();
+          applyBkalAutoDefaults(true);
+          renderInlineScanBanner("hidden");
+          sfx()?.playSuccess();
+          state.lastScanPartialFailed = [];
+          if (partialFailed.length > 0) {
+            showToast(
+              `Đã cập nhật sĩ số · bỏ qua ${partialFailed.length} môn MyBK phản hồi chậm`,
+              "warn"
+            );
+          } else {
+            showToast("Đã cập nhật sĩ số mới nhất");
+          }
+        } catch (err) {
+          const msg = err?.message || "Quét xong nhưng không tải được dữ liệu mới từ máy chủ.";
+          renderInlineScanBanner("error", { ...scan, status: "error", stage: "error", error: msg });
+          showToast(msg, "error");
+          setTimeout(() => {
+            if (!isScanStreamActive()) renderInlineScanBanner("hidden");
+          }, 4500);
         }
         return;
       }
 
       renderScanScreen("done", { ...scan, percent: 100 });
-      await refreshState();
-      applyBkalAutoDefaults(true);
-      if (wasTkbOnly) {
-        state.stageView = "bkalendar";
-        state.mobileTab = "bkalendar";
-        state.calExport.source = "current_tkb";
-        state.calExport.pasteExpanded = false;
-        syncCalendarModalUi();
-        await refreshCalendarPreview("current_tkb");
-      }
-      if (state.scanScreenMode === "done") {
-        renderScanScreen("done", {
-          ...scan,
-          percent: 100,
-          student_name: state.studentName || scan.student_name || "",
-        });
-        state.scanAutoEnterTimer = setTimeout(() => {
-          enterWorkspaceFromScanScreen(wasTkbOnly, { alreadyRendered: true });
-        }, 260);
+      try {
+        await refreshState();
+        applyBkalAutoDefaults(true);
+        if (wasTkbOnly) {
+          state.stageView = "bkalendar";
+          state.mobileTab = "bkalendar";
+          state.calExport.source = "current_tkb";
+          state.calExport.pasteExpanded = false;
+          syncCalendarModalUi();
+          await refreshCalendarPreview("current_tkb");
+        }
+        if (state.scanScreenMode === "done") {
+          renderScanScreen("done", {
+            ...scan,
+            percent: 100,
+            student_name: state.studentName || scan.student_name || "",
+          });
+          state.scanAutoEnterTimer = setTimeout(() => {
+            enterWorkspaceFromScanScreen(wasTkbOnly, { alreadyRendered: true });
+          }, 260);
+        }
+      } catch (err) {
+        const msg = err?.message || "Quét xong nhưng không tải được dữ liệu mới từ máy chủ.";
+        renderScanScreen("error", { ...scan, status: "error", stage: "error", error: msg });
       }
       return;
     }
@@ -10100,6 +10169,17 @@
       if (state.scanInlineMode) {
         state.scanInlineMode = false;
         renderInlineScanBanner("hidden");
+      } else if (state.scanScreenMode === "running") {
+        renderScanScreen("error", {
+          ...scan,
+          status: "error",
+          stage: "error",
+          error:
+            scan.error ||
+            "Phiên quét MyBK đã dừng hoặc hết hạn trước khi hoàn tất. Vui lòng thử quét lại.",
+        });
+        state.activeScanOnlyCodes = [];
+        state.activeScanTkbOnly = false;
       }
       return;
     }
@@ -10172,7 +10252,15 @@
             const parsed = JSON.parse(evt.data);
             const scan = parsed?.scan && typeof parsed.scan === "object" ? parsed.scan : parsed;
             state.scanPollErrors = 0;
-            handleScanStatusUpdate(scan, runToken);
+            Promise.resolve(handleScanStatusUpdate(scan, runToken)).catch((err) => {
+              const msg = err?.message || "Lỗi cập nhật tiến trình quét MyBK.";
+              if (state.scanInlineMode) {
+                renderInlineScanBanner("error", { status: "error", stage: "error", error: msg });
+                showToast(msg, "error");
+              } else if (state.scanScreenMode !== "hidden") {
+                renderScanScreen("error", { status: "error", stage: "error", error: msg });
+              }
+            });
           } catch {
             // Ignore malformed keep-alive or partial SSE frames.
           }
@@ -10638,6 +10726,7 @@
     if (anyPopoverOpen) return;
     if (
       !state.hasWorkspace ||
+      state.scanScreenMode !== "hidden" ||
       state.stageView === "gpa" ||
       state.stageView === "bkalendar" ||
       e.ctrlKey ||
@@ -10964,6 +11053,19 @@
       state.selectedRank = 1;
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
+      monitorState.webhook = {
+        loaded: false,
+        loading: false,
+        busy: false,
+        configured: false,
+        masked: "",
+        notify_on: "green",
+        expires_at: null,
+        last_sent_at: null,
+        send_count: 0,
+      };
+      if ($("inpMonitorWebhookUrl")) $("inpMonitorWebhookUrl").value = "";
+      renderMonitorWebhookUi();
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
       renderScanScreen("hidden");
@@ -14111,24 +14213,32 @@
   });
 
   async function handleExportPlan() {
-    const plan = getSelectedPlan();
-    const rank = Number(plan?.rank || state.selectedRank || 1);
-    const variantIndex = getSelectedVariantIndex(rank);
-    const { blob, disposition } = await apiPost("/api/export/plan.csv", {
-      rank,
-      variant_index: variantIndex,
-    });
-    const fallbackName =
-      variantIndex > 1
-        ? `hcmut_plan_${rank}_v${variantIndex}.csv`
-        : `hcmut_plan_${rank}.csv`;
-    downloadCsvBlob(blob, fallbackName, disposition);
+    try {
+      const plan = getSelectedPlan();
+      const rank = Number(plan?.rank || state.selectedRank || 1);
+      const variantIndex = getSelectedVariantIndex(rank);
+      const { blob, disposition } = await apiPost("/api/export/plan.csv", {
+        rank,
+        variant_index: variantIndex,
+      });
+      const fallbackName =
+        variantIndex > 1
+          ? `hcmut_plan_${rank}_v${variantIndex}.csv`
+          : `hcmut_plan_${rank}.csv`;
+      downloadCsvBlob(blob, fallbackName, disposition);
+    } catch (err) {
+      showToast(`Không thể xuất CSV phương án: ${err?.message || "Lỗi kết nối"}`, "error");
+    }
   }
 
   $("btnExportPlanCsv2")?.addEventListener("click", handleExportPlan);
   $("btnExportAllCsv").addEventListener("click", async () => {
-    const { blob, disposition } = await apiPost("/api/export/clusters.csv", {});
-    downloadCsvBlob(blob, "hcmut_clusters.csv", disposition);
+    try {
+      const { blob, disposition } = await apiPost("/api/export/clusters.csv", {});
+      downloadCsvBlob(blob, "hcmut_clusters.csv", disposition);
+    } catch (err) {
+      showToast(`Không thể xuất CSV tất cả phương án: ${err?.message || "Lỗi kết nối"}`, "error");
+    }
   });
 
   /* ---- BKalendar Timetable & Google Calendar Export Modal ---- */
@@ -16491,13 +16601,13 @@
     const order = [];
     for (const [dayStr, items] of Object.entries(plan.day_schedule || {})) {
       const day = Math.round(Number(dayStr));
-      if (!Number.isInteger(day) || day < 2 || day > 7) continue;
+      if (!Number.isInteger(day) || day < 2 || day > 8) continue;
       for (const it of items || []) {
         const code = String(it?.code || "").trim().toUpperCase().slice(0, 24);
         if (!code || code.length < 2) continue;
         const start = Math.round(Number(it.start));
         const end = Math.round(Number(it.end));
-        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 2 || end > 16 || start > end) {
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end > 16 || start > end) {
           continue;
         }
         if (!byCode.has(code)) {
@@ -16563,7 +16673,7 @@
         const day = Math.round(Number(b.day));
         const start = Math.round(Number(b.start_period));
         const end = Math.round(Number(b.end_period));
-        if (day < 2 || day > 7 || start < 2 || end > 16 || start > end) continue;
+        if (day < 2 || day > 8 || start < 1 || end > 16 || start > end) continue;
         const color = CUSTOM_BLOCK_COLORS.has(String(b.color || "").toLowerCase())
           ? String(b.color).toLowerCase()
           : "violet";
@@ -16696,10 +16806,10 @@
         if (
           !Number.isInteger(day) ||
           day < 2 ||
-          day > 7 ||
+          day > 8 ||
           !Number.isInteger(start) ||
           !Number.isInteger(end) ||
-          start < 2 ||
+          start < 1 ||
           end > 16 ||
           start > end
         ) {
@@ -16734,10 +16844,10 @@
         if (
           !Number.isInteger(day) ||
           day < 2 ||
-          day > 7 ||
+          day > 8 ||
           !Number.isInteger(start) ||
           !Number.isInteger(end) ||
-          start < 2 ||
+          start < 1 ||
           end > 16 ||
           start > end
         ) {
@@ -16933,7 +17043,7 @@
     }
     const item = (compat?.items || []).find((it) => it.course.code === focusedCode);
     const slotStr = (course.slots || [])
-      .map((s) => `T${s.day} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
+      .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
       .join(", ");
     const subParts = [
       course.code,
@@ -16969,21 +17079,26 @@
       statusByCode.set(item.course.code, item.status);
     }
 
-    const days = [2, 3, 4, 5, 6, 7];
+    let hasDay8 = false;
     let minP = 16;
-    let maxP = 2;
+    let maxP = 1;
+    let slotlessCount = 0;
     const cards = [];
 
     for (const c of decoded.courses || []) {
       const st = statusByCode.get(c.code) || "preview";
       const toneCls = getShareCourseToneClass(c.code, st, toneByCode);
       const isSelected = state.shareModal.selectedCodes.has(c.code);
-      for (const s of c.slots || []) {
-        if (s.day < 2 || s.day > 7) continue;
+      const cSlots = Array.isArray(c.slots) ? c.slots : [];
+      if (!cSlots.length) slotlessCount += 1;
+      for (const s of cSlots) {
+        if (s.day < 2 || s.day > 8) continue;
+        if (s.day === 8) hasDay8 = true;
         minP = Math.min(minP, s.start);
         maxP = Math.max(maxP, s.end);
         const periodTag = s.start === s.end ? `T${s.start}` : `T${s.start}–${s.end}`;
         const metaLine = [s.room, periodTag].filter(Boolean).join(" · ");
+        const dayLbl = s.day === 8 ? "CN" : `T${s.day}`;
         cards.push({
           day: s.day,
           start: s.start,
@@ -16993,7 +17108,7 @@
           group: c.group || "",
           name: c.name || "",
           meta: metaLine,
-          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · T${s.day} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
+          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · ${dayLbl} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
           cls: [
             toneCls,
             !isSelected ? "is-excluded" : "",
@@ -17006,13 +17121,15 @@
     }
 
     for (const b of decoded.blocks || []) {
-      if (b.day < 2 || b.day > 7) continue;
+      if (b.day < 2 || b.day > 8) continue;
+      if (b.day === 8) hasDay8 = true;
       minP = Math.min(minP, b.start_period);
       maxP = Math.max(maxP, b.end_period);
       const periodTag =
         b.start_period === b.end_period
           ? `Tiết ${b.start_period}`
           : `Tiết ${b.start_period}–${b.end_period}`;
+      const dayLbl = b.day === 8 ? "CN" : `T${b.day}`;
       cards.push({
         day: b.day,
         start: b.start_period,
@@ -17022,21 +17139,25 @@
         group: b.kind === "busy" ? "Bận" : "Riêng",
         name: b.room || "",
         meta: periodTag,
-        tip: `${b.title} · T${b.day} ${periodTag}${b.room ? ` · ${b.room}` : ""}`,
+        tip: `${b.title} · ${dayLbl} ${periodTag}${b.room ? ` · ${b.room}` : ""}`,
         cls: "is-block",
       });
     }
+
+    const days = hasDay8 ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6, 7];
 
     if (minP > maxP) {
       minP = 2;
       maxP = 10;
     }
-    minP = Math.max(2, Math.min(16, minP));
+    minP = Math.max(1, Math.min(16, minP));
     maxP = Math.max(minP, Math.min(16, maxP));
     const totalRows = maxP - minP + 1;
 
     if (metaEl) {
-      metaEl.textContent = `T2–T7 · Tiết ${minP}–${maxP}`;
+      const slotlessSuffix =
+        slotlessCount > 0 ? ` · ${slotlessCount} môn chưa có giờ (xem Danh sách)` : "";
+      metaEl.textContent = `T2–${hasDay8 ? "CN" : "T7"} · Tiết ${minP}–${maxP}${slotlessSuffix}`;
     }
 
     grid.style.gridTemplateColumns = `48px repeat(${days.length}, minmax(92px, 1fr))`;
@@ -17046,7 +17167,7 @@
     days.forEach((d, idx) => {
       const lastColCls = idx === days.length - 1 ? " is-last-col" : "";
       parts.push(
-        `<div class="spg-head${lastColCls}" style="grid-column:${idx + 2};grid-row:1">Thứ ${d}</div>`
+        `<div class="spg-head${lastColCls}" style="grid-column:${idx + 2};grid-row:1">${d === 8 ? "CN" : `Thứ ${d}`}</div>`
       );
     });
 
@@ -17211,13 +17332,13 @@
           const isValidTmCode = /^[A-Z]{2}\d{4}$/.test(course.code);
           const isChecked = isValidTmCode && state.shareModal.selectedCodes.has(course.code);
           const slotStr = (course.slots || [])
-            .map((s) => `T${s.day} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
+            .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
             .join(", ");
           const subLine = [
             course.code,
             course.group ? `Nhóm ${course.group}` : "",
             course.credits ? `${course.credits} TC` : "",
-            slotStr,
+            slotStr || "Chưa có tiết cố định",
           ]
             .filter(Boolean)
             .join(" · ");
@@ -17288,6 +17409,7 @@
     const recoveryEl = $("shareDecodeRecovery");
     const wrap = $("shareDecodedWrap");
     if (!inp) return;
+    const reqSeq = (state.shareModal.decodeSeq = (state.shareModal.decodeSeq || 0) + 1);
     if (errEl) {
       errEl.hidden = true;
       errEl.textContent = "";
@@ -17295,18 +17417,34 @@
     if (recoveryEl) recoveryEl.hidden = true;
     try {
       const decoded = await decodeShareScheduleCode(inp.value);
+      if (reqSeq !== state.shareModal.decodeSeq) return;
+      const courses = Array.isArray(decoded.courses) ? decoded.courses : [];
+      const slotlessCount = courses.filter(
+        (c) => !Array.isArray(c?.slots) || c.slots.length === 0
+      ).length;
+      const hasGridItems =
+        courses.some((c) => Array.isArray(c?.slots) && c.slots.length > 0) ||
+        (Array.isArray(decoded.blocks) && decoded.blocks.length > 0);
       state.shareModal.decoded = decoded;
       state.shareModal.selectedCodes = new Set(
-        (decoded.courses || [])
+        courses
+          .filter((c) => Array.isArray(c?.slots) && c.slots.length > 0)
           .map((c) => String(c?.code || "").trim().toUpperCase())
           .filter((code) => /^[A-Z]{2}\d{4}$/.test(code))
       );
       state.shareModal.focusedCode = "";
-      state.shareModal.viewMode = "grid";
+      state.shareModal.viewMode = hasGridItems ? "grid" : "list";
       state.shareModal.previewVisible = true;
       renderDecodedShareView(decoded);
+      if (slotlessCount > 0) {
+        showToast(
+          `${slotlessCount} môn chưa có khung tiết cố định — xem hoặc chọn ở tab Danh sách.`,
+          "info"
+        );
+      }
       sfx()?.playPop("in");
     } catch (err) {
+      if (reqSeq !== state.shareModal.decodeSeq) return;
       state.shareModal.decoded = null;
       state.shareModal.selectedCodes = new Set();
       state.shareModal.focusedCode = "";
@@ -18396,27 +18534,27 @@
       <div class="cmp-diff-col">
         <div class="cmp-diff-col-head">Chỉ ở #${rankA} (${onlyA.length})</div>
         <div class="cmp-chip-list">
-          ${onlyA.length ? onlyA.map((c) => `<span class="cmp-chip is-a" title="${escapeHtml(c.name)}"><span class="mono">${escapeHtml(c.code)}</span> ${escapeHtml(c.group)}</span>`).join("") : `<span class="muted" style="font-size:11.5px">Không có</span>`}
+          ${onlyA.length ? onlyA.map((c) => `<span class="cmp-chip is-a" title="${escapeHtml(c.name)}"><span class="mono">${escapeHtml(c.code)}</span> ${escapeHtml(c.group)}</span>`).join("") : `<span class="muted" style="font-size:var(--fs-xs)">Không có</span>`}
         </div>
       </div>
       <div class="cmp-diff-col">
         <div class="cmp-diff-col-head">Chung môn · khác nhóm (${swapped.length}) · Giống hệt: ${identicalCount}</div>
         <div class="cmp-chip-list">
-          ${swapped.length ? swapped.map((s) => `<span class="cmp-chip is-swap" title="${escapeHtml(s.name)}"><span class="mono">${escapeHtml(s.code)}</span> ${escapeHtml(s.from)} → ${escapeHtml(s.to)}</span>`).join("") : `<span class="muted" style="font-size:11.5px">Không đổi nhóm</span>`}
+          ${swapped.length ? swapped.map((s) => `<span class="cmp-chip is-swap" title="${escapeHtml(s.name)}"><span class="mono">${escapeHtml(s.code)}</span> ${escapeHtml(s.from)} → ${escapeHtml(s.to)}</span>`).join("") : `<span class="muted" style="font-size:var(--fs-xs)">Không đổi nhóm</span>`}
         </div>
       </div>
       <div class="cmp-diff-col">
         <div class="cmp-diff-col-head">Chỉ ở #${rankB} (${onlyB.length})</div>
         <div class="cmp-chip-list">
-          ${onlyB.length ? onlyB.map((c) => `<span class="cmp-chip is-b" title="${escapeHtml(c.name)}"><span class="mono">${escapeHtml(c.code)}</span> ${escapeHtml(c.group)}</span>`).join("") : `<span class="muted" style="font-size:11.5px">Không có</span>`}
+          ${onlyB.length ? onlyB.map((c) => `<span class="cmp-chip is-b" title="${escapeHtml(c.name)}"><span class="mono">${escapeHtml(c.code)}</span> ${escapeHtml(c.group)}</span>`).join("") : `<span class="muted" style="font-size:var(--fs-xs)">Không có</span>`}
         </div>
       </div>
     `;
 
-    // Compact visual weekly diff grid (T2-T7 x min..max periods)
-    const days = [2, 3, 4, 5, 6, 7];
+    // Compact visual weekly diff grid (T2-T7 / CN x min..max periods, supporting Period 1 & Sunday)
+    let hasDay8 = false;
     let minP = 16;
-    let maxP = 2;
+    let maxP = 1;
     const slotKey = (d, it) =>
       `${d}:${Number(it.start)}:${Number(it.end)}:${String(it.code || "").toUpperCase()}:${normalizeGroupKey(it.group || "")}`;
     const aKeys = new Set();
@@ -18425,10 +18563,12 @@
 
     for (const [dStr, items] of Object.entries(planA.day_schedule || {})) {
       const d = Number(dStr);
-      if (d < 2 || d > 7) continue;
+      if (d < 2 || d > 8) continue;
       for (const it of items || []) {
         const s = Number(it.start);
         const e = Number(it.end);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e > 16 || s > e) continue;
+        if (d === 8) hasDay8 = true;
         minP = Math.min(minP, s);
         maxP = Math.max(maxP, e);
         aKeys.add(slotKey(d, it));
@@ -18436,10 +18576,12 @@
     }
     for (const [dStr, items] of Object.entries(planB.day_schedule || {})) {
       const d = Number(dStr);
-      if (d < 2 || d > 7) continue;
+      if (d < 2 || d > 8) continue;
       for (const it of items || []) {
         const s = Number(it.start);
         const e = Number(it.end);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e > 16 || s > e) continue;
+        if (d === 8) hasDay8 = true;
         minP = Math.min(minP, s);
         maxP = Math.max(maxP, e);
         bKeys.add(slotKey(d, it));
@@ -18449,15 +18591,18 @@
     const seenShared = new Set();
     for (const [dStr, items] of Object.entries(planA.day_schedule || {})) {
       const d = Number(dStr);
-      if (d < 2 || d > 7) continue;
+      if (d < 2 || d > 8) continue;
       for (const it of items || []) {
+        const s = Number(it.start);
+        const e = Number(it.end);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e > 16 || s > e) continue;
         const k = slotKey(d, it);
         const isShared = bKeys.has(k);
         if (isShared) seenShared.add(k);
         entries.push({
           day: d,
-          start: Number(it.start),
-          end: Number(it.end),
+          start: s,
+          end: e,
           code: String(it.code || ""),
           sub: isShared ? `${it.group || ""}` : `A · ${it.group || ""}`,
           cls: isShared ? "is-shared" : "is-a",
@@ -18467,14 +18612,17 @@
     }
     for (const [dStr, items] of Object.entries(planB.day_schedule || {})) {
       const d = Number(dStr);
-      if (d < 2 || d > 7) continue;
+      if (d < 2 || d > 8) continue;
       for (const it of items || []) {
+        const s = Number(it.start);
+        const e = Number(it.end);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e > 16 || s > e) continue;
         const k = slotKey(d, it);
         if (seenShared.has(k)) continue;
         entries.push({
           day: d,
-          start: Number(it.start),
-          end: Number(it.end),
+          start: s,
+          end: e,
           code: String(it.code || ""),
           sub: `B · ${it.group || ""}`,
           cls: "is-b",
@@ -18483,11 +18631,13 @@
       }
     }
 
+    const days = hasDay8 ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6, 7];
+
     if (minP > maxP) {
       minP = 2;
       maxP = 10;
     }
-    minP = Math.max(2, Math.min(16, minP));
+    minP = Math.max(1, Math.min(16, minP));
     maxP = Math.max(minP, Math.min(16, maxP));
     const totalRows = maxP - minP + 1;
 
@@ -18496,7 +18646,7 @@
 
     const parts = [`<div class="spg-head" style="grid-column:1;grid-row:1">Tiết</div>`];
     days.forEach((d, idx) => {
-      parts.push(`<div class="spg-head" style="grid-column:${idx + 2};grid-row:1">T${d}</div>`);
+      parts.push(`<div class="spg-head" style="grid-column:${idx + 2};grid-row:1">${d === 8 ? "CN" : `T${d}`}</div>`);
     });
     for (let p = minP; p <= maxP; p++) {
       const r = p - minP + 2;
@@ -18883,16 +19033,18 @@
     // Collect slots (respecting privacy toggles!)
     const slots = [];
     let hasDay7 = false;
-    let minP = 12;
+    let hasDay8 = false;
+    let minP = 16;
     let maxP = 10;
 
     for (const [dStr, items] of Object.entries(plan.day_schedule || {})) {
       const d = Number(dStr);
-      if (d < 2 || d > 7) continue;
+      if (d < 2 || d > 8) continue;
       if (d === 7 && items?.length) hasDay7 = true;
+      if (d === 8 && items?.length) hasDay8 = true;
       for (const it of items || []) {
-        const s = Math.max(1, Math.min(14, Number(it.start)));
-        const e = Math.max(s, Math.min(14, Number(it.end)));
+        const s = Math.max(1, Math.min(16, Number(it.start)));
+        const e = Math.max(s, Math.min(16, Number(it.end)));
         minP = Math.min(minP, s);
         maxP = Math.max(maxP, e);
         slots.push({
@@ -18915,10 +19067,11 @@
         if (isBusy && !includeBusy) continue;
         if (!isBusy && !includeCustom) continue;
         const d = Number(b.day);
-        if (d < 2 || d > 7) continue;
+        if (d < 2 || d > 8) continue;
         if (d === 7) hasDay7 = true;
-        const s = Math.max(1, Math.min(14, Number(b.start_period)));
-        const e = Math.max(s, Math.min(14, Number(b.end_period)));
+        if (d === 8) hasDay8 = true;
+        const s = Math.max(1, Math.min(16, Number(b.start_period)));
+        const e = Math.max(s, Math.min(16, Number(b.end_period)));
         minP = Math.min(minP, s);
         maxP = Math.max(maxP, e);
         slots.push({
@@ -18934,9 +19087,11 @@
       }
     }
 
-    minP = Math.min(minP, 2);
+    minP = Math.max(1, Math.min(minP, 2));
     maxP = Math.max(maxP, 11);
-    const days = hasDay7 ? [2, 3, 4, 5, 6, 7] : [2, 3, 4, 5, 6];
+    const days = [2, 3, 4, 5, 6];
+    if (hasDay7 || hasDay8) days.push(7);
+    if (hasDay8) days.push(8);
     const isPhone = ratio === "9:16";
 
     const padX = isPhone ? 42 : 56;
@@ -19054,7 +19209,8 @@
     days.forEach((d, idx) => {
       const cx = gridX + pColW + idx * colW + colW / 2;
       ctx.fillStyle = pal.ink;
-      ctx.fillText(isPhone ? `T${d}` : `Thứ ${d}`, cx, gridY + dayHeadH / 2);
+      const dayLbl = d === 8 ? "CN" : isPhone ? `T${d}` : `Thứ ${d}`;
+      ctx.fillText(dayLbl, cx, gridY + dayHeadH / 2);
     });
 
     // Grid lines + period labels
@@ -19077,7 +19233,7 @@
         const clk = PERIOD_TIMES[p]?.[0] || "";
         if (clk) {
           ctx.fillStyle = pal.inkSub;
-          ctx.font = `500 ${isPhone ? 14 : 12.5}px ${MONO}`;
+          ctx.font = `500 ${isPhone ? 14 : 12}px ${MONO}`;
           ctx.fillText(clk, gridX + pColW / 2, cy + (isPhone ? 11 : 9));
         }
       }
@@ -19279,9 +19435,11 @@
     const r = Number($("cmpSelectA")?.value);
     if (Number.isFinite(r)) {
       state.selectedRank = r;
+      closeVariantPopover();
       closeModal($("comparePlansModal"), false);
       renderPlansRail();
       renderSelectedPlanStage();
+      syncSelectedPlanReminders({ refreshPreview: true });
       syncUrlHash();
       sfx()?.playSuccess();
       showToast(`Đã chọn Phương án #${r}`);
@@ -19291,9 +19449,11 @@
     const r = Number($("cmpSelectB")?.value);
     if (Number.isFinite(r)) {
       state.selectedRank = r;
+      closeVariantPopover();
       closeModal($("comparePlansModal"), false);
       renderPlansRail();
       renderSelectedPlanStage();
+      syncSelectedPlanReminders({ refreshPreview: true });
       syncUrlHash();
       sfx()?.playSuccess();
       showToast(`Đã chọn Phương án #${r}`);
@@ -19570,7 +19730,7 @@
     if (!wrap) return;
     const samples = Array.isArray(history) ? history.slice(-20) : [];
     if (!samples.length) {
-      wrap.innerHTML = `<span class="muted" style="font-size:11px">Chưa có dữ liệu độ trễ</span>`;
+      wrap.innerHTML = `<span class="muted" style="font-size:var(--fs-xs)">Chưa có dữ liệu độ trễ</span>`;
       return;
     }
     const W = 320;
@@ -19600,7 +19760,7 @@
         const x = startX + idx * (barW + barGap);
         const y = H - bh;
         const fill = colorFor(s?.status);
-        const title = `${formatMonitorClock(s?.checked_at)} · ${String(s?.status || "--")} · ${formatMonitorLatency(lat)}`;
+        const title = `${formatMonitorClock(s?.at || s?.checked_at || s?.timestamp)} · ${String(s?.status || "--")} · ${formatMonitorLatency(lat)}`;
         return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}"><title>${escapeHtml(title)}</title></rect>`;
       })
       .join("");

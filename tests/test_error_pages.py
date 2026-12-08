@@ -109,7 +109,14 @@ def test_render_error_page_all_statuses_and_theme_security_contract(
         assert 'stroke="var(--brand-arrow, #3ecf8e)"' in rendered
         assert f"<title>{code} — " in rendered
         assert f"HTTP {code}" in rendered
-        assert 'role="alert"' in rendered
+        assert (
+            '<section class="err-card" aria-labelledby="errHeading" aria-describedby="errDesc"'
+            in rendered
+        )
+        assert 'class="err-card" role="alert"' not in rendered
+        assert "--glass-pane" not in rendered
+        assert "--surface-float" not in rendered
+        assert "Object.prototype.hasOwnProperty.call(M, raw)" in rendered
         assert 'id="errPrimaryAction"' in rendered
         assert rendered.count("<main") == 1
         assert rendered.count("<h1") == 1
@@ -169,6 +176,8 @@ def test_render_error_page_all_statuses_and_theme_security_contract(
         ("dark", None, "pure-black", "dark", "#000000"),
         ("light", None, "warm-paper", "light", "#f4f1e8"),
         ("unknown", None, "pure-black", "dark", "#000000"),
+        ("toString", None, "pure-black", "dark", "#000000"),
+        ("constructor", None, "pure-black", "dark", "#000000"),
         *[(tid, None, tid, scheme, color) for tid, scheme, color in EXPECTED_THEMES],
         ("custom", "{bad-json", "pure-black", "dark", "#000000"),
         (
@@ -244,6 +253,17 @@ for (const [t, c, expId, expScheme, expColor] of JSON.parse(presetJson)) {
   }
 }
 
+const requiredCustomVars = [
+  "--canvas",
+  "--accent",
+  "--subcard-bg",
+  "--accent-soft",
+  "--accent-border",
+  "--brand-bg",
+  "--brand-fg",
+  "--brand-border",
+  "--brand-arrow",
+];
 for (const [customVal, expScheme, expCanvas, expAccent] of JSON.parse(customJson)) {
   const res = runBoot("custom", customVal);
   if (
@@ -251,47 +271,48 @@ for (const [customVal, expScheme, expCanvas, expAccent] of JSON.parse(customJson
     res.root.dataset.scheme !== expScheme ||
     res.metaColor !== expCanvas ||
     res.props.get("--canvas") !== expCanvas ||
-    res.props.get("--accent") !== expAccent
+    res.props.get("--accent") !== expAccent ||
+    res.props.has("--glass-pane") ||
+    res.props.has("--surface-float") ||
+    requiredCustomVars.some((k) => !res.props.has(k))
   ) {
-    console.error("BOOT CUSTOM FAIL", { customVal, res });
+    console.error("BOOT CUSTOM FAIL", { customVal, props: Object.fromEntries(res.props) });
     process.exit(1);
   }
 }
 
-// Countdown runtime test: button disabled until 0, live announcer does NOT fire every second
-let intervalFn = null;
-let cleared = false;
-const liveUpdates = [];
-const classes = new Set();
-const cdEl = {
-  getAttribute: (k) => (k === "data-retry-after" ? "12" : null),
-  classList: { add: (c) => classes.add(c) },
-};
-const secEl = { textContent: "12" };
-const visualEl = { textContent: "" };
-const liveEl = {
-  _t: "Vui lòng chờ 12 giây trước khi thử lại.",
-  get textContent() { return this._t; },
-  set textContent(v) { this._t = v; liveUpdates.push(v); },
-};
-const primaryBtn = {
-  disabled: false,
-  textContent: "Thử tải lại trang",
-  attrs: { "data-wait-target": "true" },
-  getAttribute(k) { return this.attrs[k] || null; },
-  setAttribute(k, v) { this.attrs[k] = String(v); },
-  removeAttribute(k) { delete this.attrs[k]; },
-  addEventListener() {},
-};
-const runtimeSandbox = {
-  window: {
-    setInterval: (fn) => { intervalFn = fn; return 77; },
-    clearInterval: (id) => { if (id === 77) cleared = true; },
-    location: { reload() {}, assign() {} },
-    history: { length: 1, back() {} },
-  },
-  document: {
+// Countdown runtime test: wall-clock deadline + visibilitychange + milestone flags
+function runCountdownScenario(initialSec) {
+  let nowMs = 1700000000000;
+  let intervalFn = null;
+  let visibilityFn = null;
+  let cleared = false;
+  const liveUpdates = [];
+  const classes = new Set();
+  const cdEl = {
+    getAttribute: (k) => (k === "data-retry-after" ? String(initialSec) : null),
+    classList: { add: (c) => classes.add(c) },
+  };
+  const secEl = { textContent: String(initialSec) };
+  const visualEl = { textContent: "" };
+  const liveEl = {
+    _t: `Vui lòng chờ ${initialSec} giây trước khi thử lại.`,
+    get textContent() { return this._t; },
+    set textContent(v) { this._t = v; liveUpdates.push(v); },
+  };
+  const primaryBtn = {
+    disabled: false,
+    textContent: "Thử tải lại trang",
+    attrs: { "data-wait-target": "true" },
+    getAttribute(k) { return this.attrs[k] || null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    addEventListener() {},
+  };
+  const docObj = {
+    hidden: false,
     querySelectorAll: () => [],
+    addEventListener: (ev, fn) => { if (ev === "visibilitychange") visibilityFn = fn; },
     getElementById: (id) => ({
       errCountdown: cdEl,
       errCountdownSec: secEl,
@@ -299,20 +320,66 @@ const runtimeSandbox = {
       errCountdownLive: liveEl,
       errPrimaryAction: primaryBtn,
     })[id] || null,
-  },
-};
-vm.runInNewContext(runtimeSrc, runtimeSandbox);
-if (!primaryBtn.disabled || primaryBtn.attrs["aria-disabled"] !== "true") {
+  };
+  const runtimeSandbox = {
+    Date: { now: () => nowMs },
+    window: {
+      setInterval: (fn) => { intervalFn = fn; return 77; },
+      clearInterval: (id) => { if (id === 77) cleared = true; },
+      location: { reload() {}, assign() {} },
+      history: { length: 1, back() {} },
+    },
+    document: docObj,
+  };
+  vm.runInNewContext(runtimeSrc, runtimeSandbox);
+  return {
+    advance(sec) { nowMs += sec * 1000; },
+    tick() { intervalFn(); },
+    wakeVisible() { docObj.hidden = false; if (visibilityFn) visibilityFn(); },
+    get cleared() { return cleared; },
+    primaryBtn,
+    secEl,
+    classes,
+    liveUpdates,
+    hasVisibilityListener: () => Boolean(visibilityFn),
+  };
+}
+
+// Scenario A: normal 1s ticks across 12s
+const sc1 = runCountdownScenario(12);
+if (!sc1.primaryBtn.disabled || sc1.primaryBtn.attrs["aria-disabled"] !== "true") {
   console.error("COUNTDOWN FAIL: primaryBtn not initially disabled");
   process.exit(1);
 }
-for (let i = 0; i < 12; i += 1) intervalFn();
-if (primaryBtn.disabled || !cleared || !classes.has("is-ready")) {
-  console.error("COUNTDOWN FAIL: not re-enabled after 12 ticks", { primaryBtn, cleared, classes: [...classes] });
+if (!sc1.hasVisibilityListener()) {
+  console.error("COUNTDOWN FAIL: missing visibilitychange listener");
   process.exit(1);
 }
-if (liveUpdates.length !== 2) {
-  console.error("COUNTDOWN FAIL: expected 2 polite updates (10s milestone + 0s ready), got", liveUpdates);
+for (let i = 0; i < 12; i += 1) {
+  sc1.advance(1);
+  sc1.tick();
+}
+if (sc1.primaryBtn.disabled || !sc1.cleared || !sc1.classes.has("is-ready")) {
+  console.error("COUNTDOWN FAIL: not re-enabled after 12s wall-clock", { primaryBtn: sc1.primaryBtn, cleared: sc1.cleared });
+  process.exit(1);
+}
+if (sc1.liveUpdates.length !== 2) {
+  console.error("COUNTDOWN FAIL: expected 2 polite updates (10s milestone + 0s ready), got", sc1.liveUpdates);
+  process.exit(1);
+}
+
+// Scenario B: tab sleep jump (45s -> sleep 40s -> wake at 5s -> sleep 5s -> ready)
+const sc2 = runCountdownScenario(45);
+sc2.advance(40);
+sc2.wakeVisible();
+if (sc2.secEl.textContent !== "5" || sc2.liveUpdates.length !== 1) {
+  console.error("COUNTDOWN SLEEP FAIL: expected remaining=5 and 1 milestone update", { sec: sc2.secEl.textContent, live: sc2.liveUpdates });
+  process.exit(1);
+}
+sc2.advance(5);
+sc2.wakeVisible();
+if (sc2.primaryBtn.disabled || !sc2.cleared || !sc2.classes.has("is-ready") || sc2.liveUpdates.length !== 2) {
+  console.error("COUNTDOWN SLEEP FINISH FAIL", { disabled: sc2.primaryBtn.disabled, cleared: sc2.cleared, live: sc2.liveUpdates });
   process.exit(1);
 }
 """
