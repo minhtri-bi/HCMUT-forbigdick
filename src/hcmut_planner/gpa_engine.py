@@ -408,10 +408,13 @@ def simulate_gpa_projection(
         new_gpa4, new_score10, is_completed = _resolve_target_points(item, default_letter="B+")
 
         if is_retake:
-            pts4 += cr * (new_gpa4 - old_gpa4)
-            pts10 += cr * (new_score10 - old_score10)
+            # HCMUT keeps the highest grade across retake attempts (non-negative delta).
+            delta4 = max(0.0, new_gpa4 - old_gpa4)
+            delta10 = max(0.0, new_score10 - old_score10)
+            pts4 += cr * delta4
+            pts10 += cr * delta10
             if is_completed:
-                fixed_pts4 += cr * (new_gpa4 - old_gpa4)
+                fixed_pts4 += cr * delta4
             else:
                 fixed_pts4 -= cr * old_gpa4
                 pending_credits += cr
@@ -455,9 +458,11 @@ def simulate_gpa_projection(
         old_score10 = float(raw_old_10) if raw_old_10 is not None else 0.0
 
         new_gpa4, new_score10, _ = _resolve_target_points(item, default_letter="A")
-        pts4 += cr * (new_gpa4 - old_gpa4)
-        pts10 += cr * (new_score10 - old_score10)
-        fixed_pts4 += cr * (new_gpa4 - old_gpa4)
+        delta4 = max(0.0, new_gpa4 - old_gpa4)
+        delta10 = max(0.0, new_score10 - old_score10)
+        pts4 += cr * delta4
+        pts10 += cr * delta10
+        fixed_pts4 += cr * delta4
 
     projected_gpa4_raw = (pts4 / cr_total) if cr_total > 0 else 0.0
     projected_gpa10_raw = (pts10 / cr_total) if cr_total > 0 else 0.0
@@ -685,9 +690,11 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             if not (t_gpa4 > current_gpa4 + 1e-9 or t_score10 > current_score + 1e-9):
                 continue
             if gpa_credits > 0:
-                proj_4_raw = (total_points_4 + credits * (t_gpa4 - current_gpa4)) / gpa_credits
+                proj_4_raw = (
+                    total_points_4 + credits * max(0.0, t_gpa4 - current_gpa4)
+                ) / gpa_credits
                 proj_10_raw = (
-                    total_points_10 + credits * (t_score10 - current_score)
+                    total_points_10 + credits * max(0.0, t_score10 - current_score)
                 ) / gpa_credits
                 delta_4 = round(proj_4_raw - base_gpa4_raw, 2)
                 proj_4 = round(proj_4_raw, 2)

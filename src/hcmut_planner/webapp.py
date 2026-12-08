@@ -24,6 +24,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,7 +34,7 @@ from time import monotonic
 from time import time as wall_time
 from typing import Any, Literal, Self
 from urllib.error import URLError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from pydantic import (
@@ -108,6 +109,72 @@ _MIME: dict[str, str] = {
     ".svg": "image/svg+xml",
     ".json": "application/json; charset=utf-8",
 }
+_VN_TZ = timezone(timedelta(hours=7))
+
+
+def load_deploy_updates(
+    changelog_path: Path | None = None,
+    *,
+    window_hours: int = 24,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read ``changelog.json``, sort newest-first, and split entries within ``window_hours``."""
+    clamped_hours = max(1, min(168, int(window_hours)))
+    now_utc = (now or datetime.now(UTC)).astimezone(UTC)
+    server_time = now_utc.astimezone(_VN_TZ).isoformat(timespec="seconds")
+    path = changelog_path if changelog_path is not None else (_WEB_DIR / "changelog.json")
+
+    raw_items: list[Any] = []
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                raw_items = loaded
+            elif isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                raw_items = loaded["entries"]
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            raw_items = []
+
+    parsed: list[tuple[datetime, float, dict[str, Any]]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_dt = str(item.get("deployed_at") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not raw_dt or not title:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw_dt)
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_VN_TZ)
+        dt_utc = dt.astimezone(UTC)
+        age_seconds = (now_utc - dt_utc).total_seconds()
+        raw_bullets = item.get("bullets")
+        bullets = (
+            [str(b).strip() for b in raw_bullets if b is not None and str(b).strip()]
+            if isinstance(raw_bullets, list)
+            else []
+        )
+        normalized = dict(item)
+        normalized["id"] = str(item.get("id") or "").strip()
+        normalized["deployed_at"] = raw_dt
+        normalized["title"] = title
+        normalized["bullets"] = bullets
+        normalized["updates_tm_script"] = bool(item.get("updates_tm_script", False))
+        parsed.append((dt_utc, age_seconds, normalized))
+
+    parsed.sort(key=lambda tup: tup[0], reverse=True)
+    max_age = float(clamped_hours * 3600)
+    recent = [entry for _dt, age, entry in parsed if 0.0 <= age <= max_age]
+    all_entries = [entry for _dt, _age, entry in parsed]
+    return {
+        "window_hours": clamped_hours,
+        "server_time": server_time,
+        "recent": recent,
+        "all": all_entries,
+    }
 
 ALLOWED_METHODS = "GET, HEAD, POST"
 MAX_JSON_BODY_BYTES = 2_000_000
@@ -1213,12 +1280,11 @@ class AppState:
                     fallback_prefix=det_pref,
                 )
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
-            has_data_courses = any(c.code in {"CO3135", "CO3029"} for c in ws.courses)
             flt_snap = InteractiveFilter(
                 allowed_prefixes=default_pref,
-                focus_track="data" if has_data_courses else "all",
-                max_workload=3 if has_data_courses else 5,
-                tier2_mode="balanced",
+                focus_track="all",
+                max_workload=5,
+                tier2_mode="prefer_new",
                 retake_min_grade="C+",
                 max_retakes=None,
                 exclude_projects=True,
@@ -1728,9 +1794,7 @@ def _build_calendar_bundle_for_state(
         sem_num, rows = parse_bkalendar_paste(req.raw_paste, semester_hint=req.semester)
     elif req.source == "current_tkb":
         if ws is None or not ws.current_tkb_rows:
-            raise ValueError(
-                "Chưa có Thời khóa biểu hiện tại từ MyBK. Hãy quét MyBK hoặc dán thủ công từ trang TKB MyBK."
-            )
+            raise ValueError("Chưa có TKB MyBK — hãy quét lại hoặc dán tay.")
         rows = list(ws.current_tkb_rows)
         sem_hint = req.semester or ws.active_term or (rows[0].semester if rows else "") or ws.term
         sem_num = parse_semester_number(sem_hint)
@@ -1851,7 +1915,11 @@ def make_handler(
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
+            has_cache_ctl = bool(
+                extra_headers and any(k.lower() == "cache-control" for k in extra_headers)
+            )
+            if not has_cache_ctl:
+                self.send_header("Cache-Control", "no-store")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -2029,7 +2097,8 @@ def make_handler(
             self._run_guarded(self._dispatch_get)
 
         def _dispatch_get(self) -> None:
-            path = urlsplit(self.path).path
+            parsed_url = urlsplit(self.path)
+            path = parsed_url.path
             if path == "/health":
                 with state.lock:
                     has_ws = state.workspace is not None
@@ -2093,6 +2162,39 @@ def make_handler(
                     return
                 mime = _MIME.get(target.suffix.lower(), "application/octet-stream")
                 self._send_bytes(HTTPStatus.OK, target.read_bytes(), mime)
+                return
+
+            if path in {"/docs", "/docs/"}:
+                docs_path = _WEB_DIR / "docs.html"
+                if not docs_path.is_file():
+                    self._send_error(
+                        HTTPStatus.NOT_FOUND,
+                        "Không tìm thấy trang hướng dẫn.",
+                        error_code="NOT_FOUND",
+                        extra_headers={"Cache-Control": "no-cache"},
+                    )
+                    return
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    docs_path.read_bytes(),
+                    _MIME[".html"],
+                    {"Cache-Control": "no-cache"},
+                )
+                return
+
+            if path == "/api/updates":
+                qs = parse_qs(parsed_url.query)
+                raw_win = (qs.get("window_hours") or [""])[0].strip()
+                try:
+                    win_hours = int(raw_win) if raw_win else 24
+                except ValueError:
+                    win_hours = 24
+                payload = load_deploy_updates(window_hours=win_hours)
+                self._send_json(
+                    HTTPStatus.OK,
+                    payload,
+                    {"Cache-Control": "no-cache"},
+                )
                 return
 
             _sid, cur_state, sess_headers = self._resolve_session()
