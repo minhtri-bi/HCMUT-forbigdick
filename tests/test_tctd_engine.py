@@ -317,3 +317,111 @@ def test_solve_interactive_populates_rich_free_elective_audit_and_conflict_warni
     assert search_tctd_catalog_courses(query="IM1021")["items"][0]["eligible"] is True
     assert search_tctd_catalog_courses(query="IM1019")["items"][0]["eligible"] is True
     assert search_tctd_catalog_courses(query="CI3289")["items"][0]["eligible"] is True
+
+
+def test_tctd_schedule_fit_auto_recommend_and_quick_picks() -> None:
+    """High-priority schedule-fitting TCTD courses are auto-recommended and prioritized by solver."""
+    shared = load_shared_courses()
+    ctx = TctdStudentContext(
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        projected_tctl=60,
+        free_elective_quota=9,
+        free_elective_remaining=9,
+    )
+    rec = recommend_tctd_courses(shared, ctx=ctx, mode="recommended", limit=20)
+    picks = rec["quick_picks"]
+    assert len(picks) == 3
+    # Every quick pick for remaining=9 should be a 3-TC course and mutually conflict-free
+    assert all(p["credits"] == 3 for p in picks)
+    pick_codes = {p["code"] for p in picks}
+    assert not ({"IM1021", "CI3289"} <= pick_codes)
+
+    # Solver test: D1 occupies Tue P2-4. IM1021 fits Thu P2-4 -> recommended & chosen;
+    # IM1019 clashes Tue P2-4 -> NOT schedule-fit, NOT recommended.
+    ws = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        program_name="Khoa học Máy tính",
+        faculty_name="Khoa Khoa học và Kỹ thuật Máy tính",
+        earned_credits=60,
+        registered_d1={"CO2013": "L01"},
+        courses=(
+            WorkspaceCourse(
+                code="CO2013",
+                name="Hệ cơ sở dữ liệu",
+                credits=4,
+                canonical_category="major_foundation",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="IM1021",
+                name="Khởi nghiệp",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="IM1019",
+                name="Tiếp thị căn bản",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="CO3999",
+                name="Chuyên đề tự chọn kiểm thử",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2013",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="IM1021",
+                group="L01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="B4-201", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="IM1019",
+                group="L01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-202", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="CO3999",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+        ),
+    )
+
+    # Constrain max_credits=7 so solver must choose ONE 3-TC course alongside 4-TC D1 CO2013
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(min_credits=4, max_credits=7, allow_d1_edits=False),
+    )
+    cand_map = {c["code"]: c for c in res["candidates"]}
+    assert cand_map["IM1021"]["tctd_schedule_fits"] is True
+    assert cand_map["IM1021"]["tctd_recommended"] is True
+    assert cand_map["IM1019"]["tctd_schedule_fits"] is False
+    assert cand_map["IM1019"]["tctd_recommended"] is False
+
+    # IM1021 must appear before CO3999 in Tier-2 candidates and be selected in the top plan
+    tier2_codes = [c["code"] for c in res["candidates"] if c["tier"] == 2]
+    assert tier2_codes.index("IM1021") < tier2_codes.index("CO3999")
+    top_added = {c["code"] for c in res["clusters"][0]["added_courses"]}
+    assert "IM1021" in top_added

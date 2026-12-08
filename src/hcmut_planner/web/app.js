@@ -1088,6 +1088,7 @@
       items: [],
       faculties: [],
       audit: null,
+      quickPicks: [],
       customCodeCandidate: null,
       totalMatched: 0,
       isQlcnStudent: false,
@@ -4048,12 +4049,20 @@
           : c.is_retake
           ? `<span class="pill pill-blue">Cải thiện</span>`
           : `<span class="pill pill-emerald">Tự chọn</span>`;
+        const isTctdRec = Boolean(c.tctd_recommended);
         const outsideRowHtml = isOutsideCtdt
           ? `<div class="pick-outside-row">
-              <span class="pill pill-blue pick-outside-badge" title="Môn Tự chọn tự do (TCTD) ngoài chương trình đào tạo chính">TCTD ngoài ngành</span>
+              <div class="pick-outside-badges">
+                <span class="pill pill-blue pick-outside-badge" title="${escapeHtml(tctdWarnMsg || "Môn Tự chọn tự do (TCTD) ngoài chương trình đào tạo chính")}">TCTD ngoài ngành</span>
+                ${
+                  isTctdRec
+                    ? `<span class="pill pill-emerald pick-outside-badge" title="Môn TCTD ưu tiên cao và có nhóm lớp khớp giờ — đã tự đẩy ưu tiên khi xếp lịch">★ Gợi ý xếp lịch</span>`
+                    : ""
+                }
+              </div>
               ${
-                tctdWarnMsg
-                  ? `<div class="pick-tctd-note is-${tctdWarnSev}" title="${escapeHtml(tctdWarnMsg)}">${tctdWarnSev === "warning" ? "⚠ " : "ℹ "}${escapeHtml(tctdWarnMsg)}</div>`
+                tctdWarnSev === "warning" && tctdWarnMsg
+                  ? `<div class="pick-tctd-note is-warning" title="${escapeHtml(tctdWarnMsg)}">⚠ ${escapeHtml(tctdWarnMsg)}</div>`
                   : ""
               }
             </div>`
@@ -12082,15 +12091,29 @@
           .map((cb) => {
             const isActive = tm.activeCombo && tm.activeCombo === cb.id;
             const isZero = cb.risk_level === "zero";
-            return `<button type="button" class="tctd-combo-chip ${isZero ? "is-zero-risk" : ""} ${isActive ? "is-active" : ""}" data-tctd-combo-action="${escapeHtml(cb.action || "")}" data-tctd-combo-id="${escapeHtml(cb.id || "")}">
-              <span class="tctd-combo-title">${escapeHtml(cb.title || "")}</span>
-              <span class="tctd-combo-hint">${escapeHtml(cb.hint || "")}</span>
-            </button>`;
+            return `<button type="button" class="tctd-combo-chip ${isZero ? "is-zero-risk" : ""} ${isActive ? "is-active" : ""}" data-tctd-combo-action="${escapeHtml(cb.action || "")}" data-tctd-combo-id="${escapeHtml(cb.id || "")}" title="${escapeHtml(cb.hint || cb.title || "")}">${escapeHtml(cb.title || "")}</button>`;
           })
           .join("");
       } else {
         comboEl.hidden = true;
         comboEl.innerHTML = "";
+      }
+    }
+
+    const quickBtn = $("btnTctdQuickPick");
+    if (quickBtn) {
+      const picks = Array.isArray(tm.quickPicks) ? tm.quickPicks : [];
+      const blockedByPublicDemo = Boolean(state.publicDemo && !tm.isDemo);
+      if (rem > 0 && picks.length && !blockedByPublicDemo) {
+        const codesTip = picks.map((p) => p.code).join(", ");
+        quickBtn.hidden = false;
+        quickBtn.disabled = Boolean(tm.submitting || tm.loading);
+        quickBtn.textContent = tm.isDemo
+          ? `⚡ Xếp nhanh ${picks.length} môn`
+          : `⚡ Quét & xếp ${picks.length} môn`;
+        quickBtn.title = `Tự chọn top ${picks.length} môn ưu tiên (${codesTip}) để quét lớp mở và đẩy môn khớp giờ vào xếp lịch`;
+      } else {
+        quickBtn.hidden = true;
       }
     }
   }
@@ -12170,17 +12193,13 @@
     }
     if (footHint) {
       if (blockedByPublicDemo) {
-        footHint.textContent =
-          "Demo công khai chỉ đọc không quét lớp mở MyBK cho file JSON tải lên — hãy dùng dữ liệu mẫu hoặc chạy cục bộ.";
+        footHint.textContent = "Demo chỉ đọc — không quét MyBK cho file tải lên.";
       } else if (isDemo) {
-        footHint.textContent =
-          "Chế độ Demo — tạo lớp mẫu từ danh mục chính thức để thử xếp lịch ngay.";
+        footHint.textContent = "Chế độ Demo · tạo lớp mẫu để xếp lịch ngay.";
       } else if (hasLive) {
-        footHint.textContent =
-          "Đang giữ phiên MyBK — chỉ quét lớp mở cho các mã môn bạn chọn.";
+        footHint.textContent = "Đang giữ phiên MyBK · chỉ quét lớp mở cho môn đã chọn.";
       } else {
-        footHint.textContent =
-          "Chưa có phiên MyBK — bấm nút sẽ mở khung đăng nhập sẵn các mã môn này.";
+        footHint.textContent = "Chưa đăng nhập MyBK · sẽ mở khung đăng nhập sẵn mã môn.";
       }
     }
   }
@@ -12199,37 +12218,32 @@
     }
 
     if (modeNoteEl) {
-      if (tm.isQlcnStudent) {
-        modeNoteEl.textContent = "SV Khoa QLCN: các môn IM* thuộc khoa (ưu tiên TCCN khoa khác)";
-      } else if (tm.mode === "recommended" && !tm.query && !tm.faculty) {
-        modeNoteEl.textContent = "Xếp hạng theo bậc TCTL, tiên quyết & số TC còn thiếu";
-      } else {
-        modeNoteEl.textContent = "Ưu tiên QLCN (IM*) & học phần chính thức ngoài CTĐT";
-      }
+      modeNoteEl.textContent = tm.isQlcnStudent ? "SV Khoa QLCN · ưu tiên TCCN khoa khác" : "";
     }
 
     if (tm.loading && !tm.items.length) {
       if (countEl) countEl.textContent = "Đang tìm...";
-      listEl.innerHTML = `<div class="empty-state">Đang tìm trong danh mục học phần chính thức...</div>`;
+      listEl.innerHTML = `<div class="empty-state">Đang tải...</div>`;
       return;
     }
 
     const items = Array.isArray(tm.items) ? tm.items : [];
-    const customCand = tm.customCodeCandidate && typeof tm.customCodeCandidate === "object" ? tm.customCodeCandidate : null;
+    const customCand =
+      tm.customCodeCandidate && typeof tm.customCodeCandidate === "object"
+        ? tm.customCodeCandidate
+        : null;
     const total = Number(tm.totalMatched || items.length);
     if (countEl) {
       if (!items.length && customCand) {
-        countEl.textContent = "1 mã ngoài danh mục cục bộ";
+        countEl.textContent = "1 mã ngoài danh mục";
       } else {
         countEl.textContent =
-          total > items.length
-            ? `Hiển thị ${items.length}/${total} môn khớp`
-            : `${total} môn khớp`;
+          total > items.length ? `${items.length}/${total} môn` : `${total} môn`;
       }
     }
 
     if (!items.length && !customCand) {
-      listEl.innerHTML = `<div class="empty-state">Không tìm thấy môn phù hợp. Thử từ khóa khác, chuyển tab “Tất cả theo Khoa” hoặc bật “Hiện cả môn không hợp lệ TCTD”.</div>`;
+      listEl.innerHTML = `<div class="empty-state">Không có môn khớp. Thử tab “Tất cả theo Khoa” hoặc bật “Môn không hợp lệ”.</div>`;
       return;
     }
 
@@ -12250,15 +12264,15 @@
 
       let badgeHtml = `<span class="pill pill-neutral tctd-status-badge">Ngoài CTĐT</span>`;
       if (isCustom) {
-        badgeHtml = `<span class="pill pill-blue tctd-status-badge">Quét trực tiếp MyBK</span>`;
+        badgeHtml = `<span class="pill pill-blue tctd-status-badge">Quét MyBK</span>`;
       } else if (kind === "conflict") {
         badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ Trùng ${escapeHtml(conflictWith || "CTĐT")}</span>`;
       } else if (isWarn) {
         badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ Không hợp lệ</span>`;
       } else if (kind === "exempt") {
-        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">Đặc cách · Hợp lệ</span>`;
+        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">Đặc cách</span>`;
       } else if (kind === "qlcn" || String(it.recommended_group || "") === "qlcn_im") {
-        const qlcnLabel = tm.programKnown && !tm.isQlcnStudent ? "QLCN · Hợp lệ" : "QLCN · Toàn trường";
+        const qlcnLabel = tm.programKnown && !tm.isQlcnStudent ? "QLCN · Hợp lệ" : "QLCN";
         badgeHtml = `<span class="pill pill-emerald tctd-status-badge">${qlcnLabel}</span>`;
       } else if (isCautionFound) {
         badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ CSN khoa khác</span>`;
@@ -12269,51 +12283,56 @@
       const gateBadgeHtml = gateWarn
         ? `<span class="pill pill-amber tctd-status-badge">⚠ ${escapeHtml(gateWarn)}</span>`
         : "";
-      const tagsHtml = fitTags.length
-        ? `<div class="tctd-fit-tags">${fitTags
-            .filter((t) => t && t !== gateWarn)
-            .slice(0, 3)
-            .map((t) => {
-              const low = String(t).toLowerCase();
-              const cls =
-                low.includes("vừa khít") || low.includes("đặc cách")
-                  ? "is-good"
-                  : low.includes("dư +") || low.includes("nặng") || low.includes("csn") || low.includes("có phí") || low.includes("cần ") || low.includes("trùng")
-                    ? "is-caution"
-                    : "";
-              return `<span class="tctd-fit-tag ${cls}">${escapeHtml(t)}</span>`;
-            })
-            .join("")}</div>`
-        : "";
+      const inlineTagsHtml = fitTags
+        .filter((t) => t && t !== gateWarn)
+        .slice(0, 2)
+        .map((t) => {
+          const low = String(t).toLowerCase();
+          const cls =
+            low.includes("vừa khít") || low.includes("khớp giờ")
+              ? "is-good"
+              : low.includes("dư +") ||
+                  low.includes("nặng") ||
+                  low.includes("csn") ||
+                  low.includes("có phí") ||
+                  low.includes("cần ") ||
+                  low.includes("trùng")
+                ? "is-caution"
+                : "";
+          return `<span class="tctd-fit-tag ${cls}">${escapeHtml(t)}</span>`;
+        })
+        .join("");
 
       const demoBlocksCustom = isCustom && Boolean(tm.isDemo);
       const disablePick = (!isSel && atLimit) || demoBlocksCustom;
       const btnTitle = demoBlocksCustom
-        ? "Chế độ Demo chỉ tạo lớp mẫu cho môn trong danh mục; đăng nhập MyBK để quét mã ngoài danh mục."
+        ? "Chế độ Demo chỉ hỗ trợ môn trong danh mục; đăng nhập MyBK để quét mã ngoài danh mục."
         : !isSel && atLimit
           ? `Đã đạt giới hạn ${TCTD_MAX_SELECT} môn mỗi lượt`
           : "";
-      const creditText = credits > 0 ? `<span class="tctd-item-credits num">${credits} TC</span>` : "";
+      const creditText =
+        credits > 0 ? `<span class="tctd-item-credits num">${credits} TC</span>` : "";
+      const showInlineNote = Boolean(note && (isWarn || isCautionFound || isCustom));
 
       return `
-          <div class="tctd-item ${isSel ? "is-selected" : ""} ${isWarn || isCautionFound ? "is-warning" : ""} ${isCustom ? "is-custom" : ""}">
+          <div class="tctd-item ${isSel ? "is-selected" : ""} ${isWarn || isCautionFound ? "is-warning" : ""} ${isCustom ? "is-custom" : ""}" title="${escapeHtml(note || name)}">
             <div class="tctd-item-main">
               <div class="tctd-item-top">
                 <span class="tctd-item-code mono">${escapeHtml(code)}</span>
                 ${creditText}
                 ${badgeHtml}
                 ${gateBadgeHtml}
+                ${inlineTagsHtml}
               </div>
               <div class="tctd-item-name">${escapeHtml(name)}</div>
-              ${tagsHtml}
-              ${note ? `<div class="tctd-item-note ${isWarn ? "is-warning" : ""}">${escapeHtml(note)}</div>` : ""}
+              ${showInlineNote ? `<div class="tctd-item-note ${isWarn ? "is-warning" : ""}">${escapeHtml(note)}</div>` : ""}
             </div>
             <button
               type="button"
               class="btn btn-sm ${isSel ? "btn-primary" : "btn-secondary"} tctd-pick-btn"
               data-tctd-toggle="${escapeHtml(code)}"
               ${disablePick ? `disabled title="${escapeHtml(btnTitle)}"` : ""}
-            >${isSel ? "✓ Đã chọn" : isCustom ? "+ Chọn quét" : "+ Chọn"}</button>
+            >${isSel ? "✓ Đã chọn" : isCustom ? "+ Quét" : "+ Chọn"}</button>
           </div>`;
     };
 
@@ -12345,6 +12364,9 @@
       tm.items = Array.isArray(data?.items) ? data.items : [];
       tm.faculties = Array.isArray(data?.faculties) ? data.faculties : [];
       tm.audit = data?.audit && typeof data.audit === "object" ? data.audit : state.result?.free_elective_summary || null;
+      if (Array.isArray(data?.quick_picks) && !tm.query && !tm.faculty) {
+        tm.quickPicks = data.quick_picks;
+      }
       tm.customCodeCandidate =
         data?.custom_code_candidate && typeof data.custom_code_candidate === "object"
           ? data.custom_code_candidate
@@ -12380,6 +12402,7 @@
     tm.faculty = "";
     tm.includeIneligible = false;
     tm.activeCombo = "";
+    tm.quickPicks = [];
     tm.customCodeCandidate = null;
     tm.audit = state.result?.free_elective_summary || null;
     tm.error = "";
@@ -12486,13 +12509,20 @@
       const added = Array.isArray(data.added_codes) ? data.added_codes : [];
       const unhidden = Array.isArray(data.unhidden_codes) ? data.unhidden_codes : [];
       const missing = Array.isArray(data.not_found_codes) ? data.not_found_codes : [];
+      const recSet = new Set(
+        (state.result?.candidates || [])
+          .filter((c) => c && c.tctd_recommended)
+          .map((c) => String(c.code || "").toUpperCase())
+      );
+      const recAdded = added.filter((code) => recSet.has(String(code || "").toUpperCase()));
+      const recSuffix = recAdded.length ? ` · đã ưu tiên xếp ${recAdded.join(", ")}` : "";
       if (added.length && missing.length) {
-        showToast(`Đã thêm ${added.join(", ")} (${missing.join(", ")} chưa có lớp mở).`);
+        showToast(`Đã thêm ${added.join(", ")}${recSuffix} (${missing.join(", ")} chưa có lớp mở).`);
       } else if (added.length) {
         showToast(
           data.mode === "demo"
-            ? `Đã thêm thử ${added.join(", ")} vào lịch (Demo)`
-            : `Đã quét lớp mở & thêm ${added.join(", ")} vào lịch`
+            ? `Đã thêm ${added.join(", ")} (Demo)${recSuffix}`
+            : `Đã quét & thêm ${added.join(", ")}${recSuffix}`
         );
       } else if (unhidden.length && !missing.length) {
         showToast(`Đã bỏ ẩn và khôi phục ${unhidden.join(", ")} vào danh sách môn.`);
@@ -12654,6 +12684,23 @@
     renderTctdSelectedTray();
   });
   $("btnTctdSubmit")?.addEventListener("click", () => {
+    submitTctdSelectedCourses();
+  });
+  $("btnTctdQuickPick")?.addEventListener("click", () => {
+    const tm = state.tctdModal;
+    const picks = Array.isArray(tm.quickPicks) ? tm.quickPicks : [];
+    if (!picks.length || tm.submitting) return;
+    tm.selected.clear();
+    for (const p of picks.slice(0, TCTD_MAX_SELECT)) {
+      const code = String(p.code || "").trim().toUpperCase();
+      if (!code) continue;
+      tm.selected.set(code, {
+        code,
+        name: String(p.name || code),
+        credits: Number(p.credits ?? 3),
+      });
+    }
+    renderTctdSelectedTray();
     submitTctdSelectedCourses();
   });
 

@@ -64,7 +64,11 @@ from .hcmut_rules import (
 from .models import Campus, Grade, Rule, Snapshot
 from .tables import campus as detect_campus
 from .tables import parse_week_mask
-from .tctd_engine import audit_tctd_progress
+from .tctd_engine import (
+    TctdStudentContext,
+    audit_tctd_progress,
+    evaluate_tctd_solver_recommendation,
+)
 
 PERIOD_TIMES: dict[int, str] = {
     1: "06:00 - 06:50",
@@ -3683,6 +3687,71 @@ def solve_interactive(
     pin_errors: list[str] = ctx["pin_errors"]
     busy_lock_warnings: list[dict[str, str]] = ctx["busy_lock_warnings"]
 
+    # Schedule-aware auto-recommendation for eligible outside-CTĐT (TCTD) courses
+    fixed_d1_sections: tuple[WorkspaceSection, ...] = tuple(
+        d1_sec for d1_sec in d1_original_sec.values() if d1_sec is not None
+    )
+
+    def _section_fits_fixed_schedule(sec: WorkspaceSection) -> bool:
+        if sec.is_full or not sec.slots:
+            return False
+        if _section_hits_busy_slots(sec, flt.custom_busy_slots):
+            return False
+        return not any(
+            _sections_conflict(sec, d1_sec, flt.min_gap_periods, flt.forbid_same_day_switch)
+            for d1_sec in fixed_d1_sections
+        )
+
+    tctd_recs_by_code: dict[str, dict[str, Any]] = {}
+    has_any_outside_cand = any(
+        courses_by_code[c].outside_ctdt for c in eligible_new_codes if c in courses_by_code
+    )
+    if has_any_outside_cand:
+        shared_for_rec = load_shared_courses(overlay=catalog_overlay)
+        eff_prog_id_rec = workspace.program_id or (
+            str(program_enrichment.get("program_id") or "") if program_enrichment else ""
+        )
+        enr_map_rec = program_enrichment.get("courses") if program_enrichment else None
+        ctdt_codes_rec = (set(enr_map_rec.keys()) if isinstance(enr_map_rec, dict) else set()) | {
+            code_k
+            for code_k, c_item in courses_by_code.items()
+            if not c_item.outside_ctdt and c_item.canonical_category != "free_elective"
+        }
+        eff_passed_rec = earned_codes | (active_set if flt.assume_current_term_passed else set())
+        taken_rec = eff_passed_rec | set(d1_map)
+        fe_quota_rec = int(block_quotas.get("free_elective", 0))
+        fe_done_rec = int(block_done_credits.get("free_elective", 0))
+        fe_rem_rec = max(0, fe_quota_rec - fe_done_rec) if fe_quota_rec > 0 else 0
+        fe_sat_rec = "free_elective" in satisfied_elective_blocks
+
+        for code in eligible_new_codes:
+            c_obj = courses_by_code.get(code)
+            if c_obj is None or not c_obj.outside_ctdt:
+                continue
+            secs_for_c = usable_sections.get(code, [])
+            sched_fits = any(_section_fits_fixed_schedule(s) for s in secs_for_c)
+            rec_ctx = TctdStudentContext(
+                program_id=eff_prog_id_rec,
+                faculty_name=workspace.faculty_name,
+                ctdt_codes=frozenset(ctdt_codes_rec),
+                taken_codes=frozenset(taken_rec - {code}),
+                effective_passed_codes=frozenset(eff_passed_rec),
+                b23_done=b23_done,
+                projected_tctl=standing.projected_tctl,
+                free_elective_quota=fe_quota_rec,
+                free_elective_remaining=fe_rem_rec,
+                free_elective_satisfied=fe_sat_rec,
+                rank_mode=flt.rank_mode,
+            )
+            tctd_recs_by_code[code] = evaluate_tctd_solver_recommendation(
+                code,
+                c_obj.name,
+                c_obj.credits,
+                str((shared_for_rec.get(code) or {}).get("cat") or ""),
+                ctx=rec_ctx,
+                schedule_fits=sched_fits,
+            )
+
     def _is_overdue_mandatory(code: str) -> bool:
         c_obj = courses_by_code[code]
         a = assessments[code]
@@ -3992,6 +4061,10 @@ def solve_interactive(
                     and code not in force_include_set
                 ):
                     score -= 110 if flt.rank_mode == "on_track" else 55
+                elif (
+                    not a.is_retake and code in tctd_recs_by_code and code not in force_include_set
+                ):
+                    score += int(tctd_recs_by_code[code].get("solver_bonus", 0))
                 if _is_far_future(code):
                     score -= 60 if flt.rank_mode == "on_track" else 20
 
@@ -4441,6 +4514,7 @@ def solve_interactive(
         eligible_new_codes,
         key=lambda c: (
             assessments[c].tier,
+            0 if (tctd_recs_by_code.get(c) or {}).get("recommended") else 1,
             -focus_relevance(assessments[c], flt.focus_track),
             assessments[c].workload,
             c,
@@ -4449,6 +4523,7 @@ def solve_interactive(
         c_obj = courses_by_code[code]
         a = assessments[code]
         secs = usable_sections[code]
+        tctd_rec = tctd_recs_by_code.get(code) or {}
         cand_cat_short, cand_cat_full = course_catalog_label(
             c_obj.code,
             c_obj.name,
@@ -4493,6 +4568,10 @@ def solve_interactive(
                 "force_included": code in force_include_set,
                 "outside_ctdt": bool(c_obj.outside_ctdt),
                 "tctd_warning": _tctd_warning_for(code, c_obj),
+                "tctd_recommended": bool(tctd_rec.get("recommended", False)),
+                "tctd_schedule_fits": bool(tctd_rec.get("schedule_fits", False)),
+                "tctd_fit_score": int(tctd_rec.get("fit_score", 0)),
+                "tctd_fit_tags": list(tctd_rec.get("fit_tags", ())),
                 "open_sections": [
                     {
                         "group": s.label,

@@ -842,12 +842,43 @@ def audit_tctd_progress(
     }
 
 
+def _dedupe_fit_tags(
+    tags: list[str],
+    *,
+    eligibility_kind: str,
+    credits: int,
+    gate_warning: str,
+) -> list[str]:
+    """Keep at most 2 concise, non-redundant micro-tags (omit tokens already in badge/credits)."""
+    redundant: set[str] = {f"{credits} tc"}
+    if eligibility_kind == "qlcn":
+        redundant.add("qlcn")
+    if eligibility_kind == "exempt":
+        redundant.update({"đặc cách", "dac cach"})
+    if gate_warning:
+        redundant.add(gate_warning.casefold())
+
+    out: list[str] = []
+    for raw in tags:
+        t = str(raw).strip()
+        if not t:
+            continue
+        if t.casefold() in redundant:
+            continue
+        if t not in out:
+            out.append(t)
+        if len(out) >= 2:
+            break
+    return out
+
+
 def _score_tctd_candidate(
     *,
     credits: int,
     verdict: TctdVerdict,
     curated_meta: Mapping[str, Any] | None,
     ctx: TctdStudentContext,
+    schedule_fits: bool | None = None,
 ) -> tuple[int, list[str], str]:
     """Compute transparent 0..100 personal fit score, concise UI tags, and credit-delta note."""
     if not verdict.eligible:
@@ -856,7 +887,7 @@ def _score_tctd_candidate(
             tags.append(f"Trùng {verdict.conflict_with}")
         if verdict.gate_warning:
             tags.append(verdict.gate_warning)
-        return 0, tags[:3], ""
+        return 0, tags[:2], ""
 
     score = 0
     tags = []
@@ -875,7 +906,6 @@ def _score_tctd_candidate(
     if not verdict.gate_warning:
         score += 25
     else:
-        tags.append(verdict.gate_warning)
         if "TCTL" not in verdict.gate_warning:
             score += 10
 
@@ -925,13 +955,139 @@ def _score_tctd_candidate(
     else:
         score += 5
 
-    # Append up to 2 curated neutral micro-tags
+    if schedule_fits is True:
+        score = min(100, score + 8)
+        tags.insert(0, "Khớp giờ")
+
+    # Append curated neutral micro-tags
     for t in (curated_meta or {}).get("tags") or ():
         t_str = str(t).strip()
-        if t_str and t_str not in tags and len(tags) < 3:
+        if t_str and t_str not in tags:
             tags.append(t_str)
 
-    return min(100, max(0, score)), tags[:3], credit_delta_note
+    clean_tags = _dedupe_fit_tags(
+        tags,
+        eligibility_kind=verdict.eligibility_kind,
+        credits=credits,
+        gate_warning=verdict.gate_warning,
+    )
+    return min(100, max(0, score)), clean_tags, credit_delta_note
+
+
+def evaluate_tctd_solver_recommendation(
+    code: str,
+    name: str,
+    credits: int,
+    home_cat: str,
+    *,
+    ctx: TctdStudentContext,
+    schedule_fits: bool,
+) -> dict[str, Any]:
+    """Assess whether an eligible outside-CTĐT course should be auto-recommended for scheduling."""
+    curated = load_tctd_curated()
+    curated_courses: Mapping[str, Any] = curated.get("courses") or {}
+    upper = (code or "").strip().upper()
+    curated_meta: Mapping[str, Any] | None = (
+        curated_courses.get(upper) if isinstance(curated_courses.get(upper), Mapping) else None
+    )
+    verdict = evaluate_tctd_eligibility(
+        upper,
+        name,
+        credits,
+        home_cat,
+        ctx=ctx,
+        strict_b23_block=ctx.b23_done,
+    )
+    fit_score, fit_tags, credit_delta = _score_tctd_candidate(
+        credits=credits,
+        verdict=verdict,
+        curated_meta=curated_meta,
+        ctx=ctx,
+        schedule_fits=schedule_fits,
+    )
+    tier = str((curated_meta or {}).get("tier") or "")
+    needs_credits = ctx.free_elective_remaining is not None and ctx.free_elective_remaining > 0
+    safe_kind = verdict.eligibility_kind in {"exempt", "qlcn", "major_elective"}
+    is_recommended = bool(
+        needs_credits
+        and verdict.eligible
+        and safe_kind
+        and not verdict.gate_warning
+        and tier != "caution"
+        and schedule_fits
+        and fit_score >= 68
+    )
+    solver_bonus = 0
+    if is_recommended:
+        solver_bonus = 95 if (tier == "featured" or fit_score >= 82) else 60
+    elif (
+        needs_credits
+        and verdict.eligible
+        and safe_kind
+        and not verdict.gate_warning
+        and schedule_fits
+    ):
+        solver_bonus = 35
+
+    return {
+        "recommended": is_recommended,
+        "fit_score": fit_score,
+        "fit_tags": fit_tags,
+        "credit_delta_note": credit_delta,
+        "schedule_fits": schedule_fits,
+        "solver_bonus": solver_bonus,
+        "eligibility_kind": verdict.eligibility_kind,
+    }
+
+
+def pick_quick_tctd_codes(
+    ranked_items: Iterable[Mapping[str, Any]],
+    *,
+    remaining_credits: int,
+    max_picks: int = 3,
+) -> list[dict[str, Any]]:
+    """Select up to ``max_picks`` top conflict-free, gate-cleared TCTD courses fitting remaining credits."""
+    if remaining_credits <= 0:
+        return []
+    curated = load_tctd_curated()
+    cmap = _conflict_map(curated)
+    target_count = max(1, min(max_picks, math.ceil(remaining_credits / 3)))
+    chosen: list[dict[str, Any]] = []
+    chosen_codes: set[str] = set()
+    acc_credits = 0
+
+    for item in ranked_items:
+        if len(chosen) >= target_count or acc_credits >= remaining_credits:
+            break
+        if not item.get("eligible"):
+            continue
+        if item.get("eligibility_kind") not in {"exempt", "qlcn", "major_elective"}:
+            continue
+        if item.get("gate_warning") or item.get("curated_tier") == "caution":
+            continue
+        code = str(item.get("code") or "").strip().upper()
+        if not code or code in chosen_codes:
+            continue
+        # Avoid selecting two mutually conflicting courses in the same quick bundle
+        if any(other in chosen_codes for other, _ in cmap.get(code, ())):
+            continue
+        cr = int(item.get("credits") or 0)
+        if cr <= 0:
+            continue
+        # Prefer exact 3-TC fits over 4-TC when remaining is divisible by 3
+        if remaining_credits % 3 == 0 and cr == 4 and len(chosen) < target_count:
+            continue
+        chosen.append(
+            {
+                "code": code,
+                "name": str(item.get("name") or code),
+                "credits": cr,
+            }
+        )
+        chosen_codes.add(code)
+        acc_credits += cr
+
+    return chosen
 
 
 def recommend_tctd_courses(
@@ -944,11 +1100,13 @@ def recommend_tctd_courses(
     exclude_codes: Iterable[str] = frozenset(),
     include_ineligible: bool = False,
     limit: int = 40,
+    schedule_fit_codes: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Search and rank HCMUT catalog courses for TCTD with personalized scoring & custom fallback."""
     st = ctx or TctdStudentContext()
     curated = load_tctd_curated()
     curated_courses: Mapping[str, Any] = curated.get("courses") or {}
+    fit_code_set = {str(c).strip().upper() for c in schedule_fit_codes if str(c).strip()}
 
     excluded_set = {
         str(c).strip().upper() for c in exclude_codes if isinstance(c, str) and c.strip()
@@ -1014,11 +1172,13 @@ def recommend_tctd_courses(
             curated_courses.get(upper) if isinstance(curated_courses.get(upper), Mapping) else None
         )
         curated_tier = str((curated_meta or {}).get("tier") or "")
+        sched_fit = True if upper in fit_code_set else None
         fit_score, fit_tags, credit_delta_note = _score_tctd_candidate(
             credits=credits,
             verdict=verdict,
             curated_meta=curated_meta,
             ctx=st,
+            schedule_fits=sched_fit,
         )
 
         # In Recommended browse mode, prefer curated featured courses + strong IM* QLCN fits
@@ -1052,6 +1212,7 @@ def recommend_tctd_courses(
                 "gate_warning": verdict.gate_warning,
                 "conflict_with": verdict.conflict_with,
                 "credit_delta_note": credit_delta_note,
+                "schedule_fits": bool(sched_fit),
                 "in_catalog": True,
             }
         )
@@ -1135,6 +1296,16 @@ def recommend_tctd_courses(
                 "in_catalog": False,
             }
 
+    quick_picks = (
+        pick_quick_tctd_codes(
+            matches,
+            remaining_credits=int(st.free_elective_remaining or 0),
+            max_picks=3,
+        )
+        if (st.free_elective_remaining or 0) > 0
+        else []
+    )
+
     return {
         "items": matches[:eff_limit],
         "faculties": faculties,
@@ -1143,5 +1314,6 @@ def recommend_tctd_courses(
         "student_faculty_id": st.faculty_id,
         "program_known": bool(st.faculty_id or st.program_id),
         "mode": eff_mode,
+        "quick_picks": quick_picks,
         "custom_code_candidate": custom_code_candidate,
     }

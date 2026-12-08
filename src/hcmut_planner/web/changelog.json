@@ -5,7 +5,8 @@
     "title": "Kiểm toán & gợi ý Tự chọn tự do (TCTD) theo hồ sơ & quy chế HK251",
     "bullets": [
       "Thêm TCTD ngoài ngành: kiểm toán đầy đủ tín chỉ tự do đã đạt từ bảng điểm, môn đang học/Đợt 1 và tín chỉ tràn từ Tự chọn chuyên ngành để báo chính xác số TC còn thiếu cùng chiến lược ghép môn.",
-      "Thêm TCTD ngoài ngành: thêm tab Gợi ý cho bạn xếp hạng theo bậc TCTL, tiên quyết, độ khớp tín chỉ và cặp trùng (GE1013 ↔ CI1069, IM1021 ↔ IM1031/CI3289), mở lại 4 môn hợp lệ bị chặn nhầm (GE1013 HK251, IM1021, IM1019, CI3289) và hỗ trợ quét trực tiếp mã ngoài danh mục cục bộ.",
+      "Thêm TCTD ngoài ngành: thêm tab Gợi ý cho bạn xếp hạng theo bậc TCTL, tiên quyết, độ khớp tín chỉ và cặp trùng (GE1013 ↔ CI1069, IM1021 ↔ IM1031/CI3289), tự xác nhận hợp lệ môn QLCN/đặc cách theo khoa của bạn, mở lại 4 môn bị chặn nhầm (GE1013 HK251, IM1021, IM1019, CI3289) và hỗ trợ quét trực tiếp mã ngoài danh mục cục bộ.",
+      "Xếp lịch & Thêm TCTD: tinh gọn giao diện chọn môn TCTD (gỡ chữ thừa), thêm nút Xếp nhanh 1 chạm chọn sẵn top môn ưu tiên không trùng cặp và tự đẩy ưu tiên xếp lịch (★ Gợi ý xếp lịch) cho môn TCTD có lớp mở khớp khung giờ trống.",
       "Tài liệu /docs & nút ? giải thích: cập nhật quy tắc xét TCTD theo QĐ 2928, HĐHV HK222 và mốc HK251 cùng hướng dẫn phân biệt tham khảo cộng đồng với danh sách loại trừ BKeL."
     ],
     "updates_tm_script": false
