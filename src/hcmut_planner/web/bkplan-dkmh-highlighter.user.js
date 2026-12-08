@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.3
+// @version      1.2.4
 // @updateURL    https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @downloadURL  https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
-// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
+// @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự đối chiếu Đ1 khi mở từ mã chia sẻ, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
 // @match        https://mybk.hcmut.edu.vn/dkmh/*
-// @match        https://*.up.railway.app/*
+// @match        https://bk-app.up.railway.app/*
 // @match        http://127.0.0.1:*/*
 // @match        http://localhost:*/*
 // @grant        GM_setValue
@@ -19,7 +19,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.3";
+  const SCRIPT_VERSION = "1.2.4";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -29,6 +29,8 @@
   const ADVANCE_SETTLE_MS = 400;
   const MAX_HASH_PAYLOAD_CHARS = 32768;
   const MAX_TARGETS = 60;
+  const MAX_FUTURE_TS_SKEW_MS = 60000;
+  const ALLOWED_BKPLAN_HOSTS = new Set(["bk-app.up.railway.app", "127.0.0.1", "localhost"]);
 
   const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{4}$/;
   const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{4})\b/;
@@ -74,6 +76,9 @@
   let state = createEmptyState();
   let seenCodes = new Set();
   let liveRegisteredMap = new Map();
+  let liveRegisteredSchedules = new Map();
+  let liveEffectiveTargets = [];
+  let liveExtraConflicts = [];
   let debounceTimer = null;
   let isApplying = false;
   let statusTimer = null;
@@ -97,6 +102,8 @@
     advanceTimer: null,
     waitingAdvanceFrom: "",
     pendingScrollToSearch: false,
+    expandFailedCode: "",
+    searchFailedCode: "",
   };
 
   // HUD & Guide element refs
@@ -106,6 +113,7 @@
   let hudCollapseBtn = null;
   let textareaEl = null;
   let statusEl = null;
+  let hudWarnEl = null;
   let listEl = null;
   let dimCheckboxEl = null;
   let scrollCheckboxEl = null;
@@ -240,9 +248,7 @@
     }
 
     // Hard-reject any element whose text/value/id/name/onclick/href matches write-action keywords
-    const metaBlob = [
-      el.textContent || "",
-      el.value || "",
+    const attrBlob = [
       el.id || "",
       el.getAttribute("name") || "",
       el.getAttribute("onclick") || "",
@@ -250,6 +256,7 @@
       el.getAttribute("title") || "",
       el.getAttribute("aria-label") || "",
     ].join(" ");
+    const metaBlob = [el.textContent || "", el.value || "", attrBlob].join(" ");
     const writeKeywordsRe =
       /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
     const navMutationKeywordsRe =
@@ -306,20 +313,23 @@
       if (!hasReadOnlyNavOnclick && !hasExactNavLabel) {
         return false;
       }
-    } else {
+    } else if (purpose === "search_submit") {
       if (/ketQuaDangKy/i.test(metaBlob) || writeKeywordsRe.test(metaBlob)) {
         return false;
       }
-      if (purpose === "search_submit") {
-        if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
-          return false;
-        }
-      } else if (purpose === "expand_course_row") {
-        if (el.tagName !== "TR") return false;
-        const rowOnclick = String(el.getAttribute("onclick") || "");
-        if (!/getThongTinNhomLopMonHoc\s*\(/i.test(rowOnclick)) {
-          return false;
-        }
+      if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
+        return false;
+      }
+    } else if (purpose === "expand_course_row") {
+      if (el.tagName !== "TR") return false;
+      const rowOnclick = String(el.getAttribute("onclick") || "");
+      if (!/getThongTinNhomLopMonHoc\s*\(/i.test(rowOnclick)) {
+        return false;
+      }
+      // Run writeKeywordsRe against attributes only (not course title textContent such as
+      // "Cơ học lưu chất" or "Chuyển đổi số"), while preserving TR + onclick + panel + writeFnRe guards.
+      if (/ketQuaDangKy/i.test(attrBlob) || writeKeywordsRe.test(attrBlob)) {
+        return false;
       }
     }
 
@@ -332,6 +342,7 @@
 
   function createEmptyState() {
     return {
+      source: "plan",
       planLabel: "",
       dotCode: "",
       dotLabel: "",
@@ -341,6 +352,19 @@
       prefs: Object.assign({}, DEFAULT_PREFS),
       doneCodes: {},
     };
+  }
+
+  function normalizeSource(raw) {
+    return String(raw || "").trim().toLowerCase() === "share" ? "share" : "plan";
+  }
+
+  function clampUpdatedAt(rawVal, fallbackToNow) {
+    const now = Date.now();
+    const rawTs = Number(rawVal);
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      return Math.min(Math.floor(rawTs), now + MAX_FUTURE_TS_SKEW_MS);
+    }
+    return fallbackToNow ? now : 0;
   }
 
   function normalizeCode(raw) {
@@ -354,6 +378,387 @@
       .toUpperCase()
       .replace(/[\s/_-]+/g, "_")
       .replace(/^_+|_+$/g, "");
+  }
+
+  function groupsMatch(targetGrp, domGrp) {
+    const a = normalizeGroup(targetGrp);
+    const b = normalizeGroup(domGrp);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const aParts = a.split("_").filter(Boolean);
+    const bParts = b.split("_").filter(Boolean);
+    if (
+      aParts.length === 1 &&
+      bParts.length === 2 &&
+      bParts[0] === bParts[1] &&
+      aParts[0] === bParts[0]
+    ) {
+      return true;
+    }
+    if (
+      bParts.length === 1 &&
+      aParts.length === 2 &&
+      aParts[0] === aParts[1] &&
+      bParts[0] === aParts[0]
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function targetCoreKey(t) {
+    if (!t) return "";
+    return [
+      String(t.action || ""),
+      normalizeGroup(t.from_group),
+      normalizeGroup(t.to_group),
+    ].join("|");
+  }
+
+  function reconcileDoneCodes(prevDotCode, prevTargets, nextDotCode, nextTargets, currentDone) {
+    if (normalizeDotCode(prevDotCode) !== normalizeDotCode(nextDotCode)) {
+      return {};
+    }
+    const prevByCode = new Map();
+    if (Array.isArray(prevTargets)) {
+      for (let i = 0; i < prevTargets.length; i++) {
+        if (prevTargets[i] && prevTargets[i].code) {
+          prevByCode.set(prevTargets[i].code, targetCoreKey(prevTargets[i]));
+        }
+      }
+    }
+    const nextByCode = new Map();
+    if (Array.isArray(nextTargets)) {
+      for (let i = 0; i < nextTargets.length; i++) {
+        if (nextTargets[i] && nextTargets[i].code) {
+          nextByCode.set(nextTargets[i].code, targetCoreKey(nextTargets[i]));
+        }
+      }
+    }
+    const out = {};
+    const src = currentDone && typeof currentDone === "object" ? currentDone : {};
+    const keys = Object.keys(src);
+    for (let i = 0; i < keys.length; i++) {
+      const code = keys[i];
+      if (!src[code]) continue;
+      if (!prevByCode.has(code) || !nextByCode.has(code)) continue;
+      if (prevByCode.get(code) === nextByCode.get(code)) {
+        out[code] = true;
+      }
+    }
+    return out;
+  }
+
+  function hasSamePlanTargets(existingState, incomingNorm) {
+    if (!existingState || !incomingNorm) return false;
+    if (normalizeDotCode(existingState.dotCode) !== normalizeDotCode(incomingNorm.dot_code)) {
+      return false;
+    }
+    const a = Array.isArray(existingState.targets) ? existingState.targets : [];
+    const b = Array.isArray(incomingNorm.targets) ? incomingNorm.targets : [];
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (
+        normalizeCode(a[i] && a[i].code) !== normalizeCode(b[i] && b[i].code) ||
+        targetCoreKey(a[i]) !== targetCoreKey(b[i])
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function parseDayToken(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (!s) return 0;
+    if (s === "cn" || s === "8" || s === "t8" || /chủ\s*nhật|chu\s*nhat/.test(s)) return 8;
+    const m = /^(?:thứ\s*|thu\s*|t)?([2-8])$/i.exec(s);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function parseExplicitDayCell(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (!s) return 0;
+    if (s === "cn" || /^chủ\s*nhật$|^chu\s*nhat$/.test(s)) return 8;
+    const m = /^(?:thứ|thu|t)\s*([2-8])$/i.exec(s);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function parsePeriodsRange(raw) {
+    const s = String(raw || "").trim();
+    if (!s || /[/:]/.test(s)) return null;
+    if (/[a-zA-Z]/.test(s.replace(/tiết|tiet/gi, ""))) return null;
+    const nums = [];
+    const re = /\d+/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const n = Number(m[0]);
+      if (n >= 1 && n <= 16) nums.push(n);
+      else return null;
+    }
+    if (nums.length === 0) return null;
+    let minP = nums[0];
+    let maxP = nums[0];
+    for (let i = 1; i < nums.length; i++) {
+      if (nums[i] < minP) minP = nums[i];
+      if (nums[i] > maxP) maxP = nums[i];
+    }
+    return { start: minP, end: maxP };
+  }
+
+  function parseScheduleString(scheduleText) {
+    const out = [];
+    const s = String(scheduleText || "");
+    if (!s) return out;
+    const re =
+      /(?:(CN|Chủ\s*nhật|Chu\s*nhat)|(?:Thứ|Thu|T)\s*([2-8]))\s*(?:\(\s*([^)]+)\s*\)|[:\s]+(?:tiết\s*)?(\d{1,2}(?:\s*[-–—]\s*\d{1,2})?))/gi;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const day = m[1] ? 8 : Number(m[2]);
+      if (!(day >= 2 && day <= 8)) continue;
+      const pr = parsePeriodsRange(m[3] || m[4] || "");
+      if (pr) {
+        out.push({ day, start: pr.start, end: pr.end });
+      }
+    }
+    return out;
+  }
+
+  function formatDayShort(day) {
+    return day === 8 ? "CN" : `T${day}`;
+  }
+
+  function formatSlotOverlap(day, start, end) {
+    return `${formatDayShort(day)} (${start}–${end})`;
+  }
+
+  function extractScheduleSlotsFromPanel(panel) {
+    const slots = [];
+    if (!panel || typeof panel.querySelectorAll !== "function") return slots;
+    const seenKeys = new Set();
+    function pushSlot(day, start, end) {
+      if (!(day >= 2 && day <= 8 && start >= 1 && end <= 16 && start <= end)) return;
+      const key = `${day}:${start}:${end}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      slots.push({ day, start, end });
+    }
+
+    const tables = panel.querySelectorAll("table");
+    for (let t = 0; t < tables.length; t++) {
+      const tbl = tables[t];
+      if (tbl.classList && tbl.classList.contains("gridTable")) continue;
+      if (typeof tbl.closest === "function" && tbl.closest("table.gridTable")) continue;
+      let dayColIdx = -1;
+      let periodColIdx = -1;
+      const trs = tbl.querySelectorAll("tr");
+      for (let r = 0; r < trs.length; r++) {
+        const tr = trs[r];
+        if (typeof tr.closest === "function" && tr.closest("table") !== tbl) continue;
+        const ths = [];
+        const kids = tr.children || [];
+        for (let k = 0; k < kids.length; k++) {
+          if (kids[k].tagName === "TH") ths.push(kids[k]);
+        }
+        if (ths.length >= 2) {
+          for (let c = 0; c < ths.length; c++) {
+            const hTxt = String(ths[c].textContent || "").trim().toLowerCase();
+            if (dayColIdx === -1 && /^thứ$|^thu$/.test(hTxt)) dayColIdx = c;
+            if (periodColIdx === -1 && /^tiết|^tiet/.test(hTxt)) periodColIdx = c;
+          }
+          continue;
+        }
+
+        const tds = getDirectCells(tr);
+        if (tds.length === 0) continue;
+
+        if (
+          dayColIdx >= 0 &&
+          periodColIdx >= 0 &&
+          tds.length > Math.max(dayColIdx, periodColIdx)
+        ) {
+          const d = parseDayToken(getCellOwnText(tds[dayColIdx]));
+          const pr = parsePeriodsRange(getCellOwnText(tds[periodColIdx]));
+          if (d && pr) {
+            pushSlot(d, pr.start, pr.end);
+            continue;
+          }
+        }
+
+        let foundPair = false;
+        for (let c = 0; c + 1 < tds.length; c++) {
+          const d = parseExplicitDayCell(getCellOwnText(tds[c]));
+          if (!d) continue;
+          const pr = parsePeriodsRange(getCellOwnText(tds[c + 1]));
+          if (pr) {
+            pushSlot(d, pr.start, pr.end);
+            foundPair = true;
+          }
+        }
+        if (foundPair) continue;
+
+        for (let c = 0; c < tds.length; c++) {
+          const cellSlots = parseScheduleString(getCellOwnText(tds[c]));
+          for (let s = 0; s < cellSlots.length; s++) {
+            pushSlot(cellSlots[s].day, cellSlots[s].start, cellSlots[s].end);
+          }
+        }
+      }
+    }
+    return slots;
+  }
+
+  function reconcileTargetWithLiveDom(target, regMap, isShareSource) {
+    if (!target) return target;
+    const canReconcile =
+      Boolean(isShareSource) || (target.action === "new" && !target.from_group);
+    if (!canReconcile || target.action === "drop_d1" || !target.to_group) {
+      return target;
+    }
+    const regGroups = regMap ? regMap.get(target.code) : null;
+    if (!regGroups || regGroups.size === 0) {
+      return target;
+    }
+    let matchedGrp = "";
+    let firstOtherGrp = "";
+    for (const domGrp of regGroups) {
+      if (groupsMatch(target.to_group, domGrp)) {
+        matchedGrp = domGrp;
+        break;
+      }
+      if (!firstOtherGrp) {
+        firstOtherGrp = domGrp;
+      }
+    }
+    if (matchedGrp) {
+      return Object.assign({}, target, {
+        action: "keep_d1",
+        from_group: matchedGrp,
+        _reconciled: true,
+        _reconciledKind: "matched",
+      });
+    }
+    if (firstOtherGrp) {
+      return Object.assign({}, target, {
+        action: "swap_d1",
+        from_group: firstOtherGrp,
+        to_group: target.to_group,
+        _reconciled: true,
+        _reconciledKind: "upgraded_swap",
+      });
+    }
+    return target;
+  }
+
+  function resolveEffectiveTargets(rawTargets, regMap, isShareSource) {
+    const list = Array.isArray(rawTargets) ? rawTargets : [];
+    const resolved = [];
+    for (let i = 0; i < list.length; i++) {
+      resolved.push(reconcileTargetWithLiveDom(list[i], regMap, isShareSource));
+    }
+    return resolved;
+  }
+
+  function detectExtraRegisteredConflicts(targetMap, regMap, regSchedules) {
+    const conflicts = [];
+    if (!regMap || regMap.size === 0 || !targetMap || targetMap.size === 0) {
+      return conflicts;
+    }
+
+    const targetSlotsList = [];
+    targetMap.forEach((target) => {
+      if (!target || target.action === "drop_d1") return;
+      const slots = parseScheduleString(target.schedule);
+      if (slots.length > 0) {
+        targetSlotsList.push({ target, slots });
+      }
+    });
+
+    regMap.forEach((groups, code) => {
+      if (targetMap.has(code)) return;
+      const groupList = groups && groups.size > 0 ? Array.from(groups) : [];
+      const regSlots = (regSchedules && regSchedules.get(code)) || [];
+      const clashesWith = [];
+      const seenClash = new Set();
+
+      for (let i = 0; i < regSlots.length; i++) {
+        const rs = regSlots[i];
+        for (let j = 0; j < targetSlotsList.length; j++) {
+          const { target, slots } = targetSlotsList[j];
+          for (let k = 0; k < slots.length; k++) {
+            const ts = slots[k];
+            if (rs.day !== ts.day) continue;
+            const ovStart = Math.max(rs.start, ts.start);
+            const ovEnd = Math.min(rs.end, ts.end);
+            if (ovStart <= ovEnd) {
+              const key = `${target.code}:${rs.day}:${ovStart}:${ovEnd}`;
+              if (!seenClash.has(key)) {
+                seenClash.add(key);
+                clashesWith.push({
+                  code: target.code,
+                  to_group: target.to_group || "",
+                  day: rs.day,
+                  start: ovStart,
+                  end: ovEnd,
+                  overlap: formatSlotOverlap(rs.day, ovStart, ovEnd),
+                });
+              }
+            }
+          }
+        }
+      }
+
+      conflicts.push({
+        code,
+        group: groupList[0] || "",
+        groups: groupList,
+        slots: regSlots,
+        clashesWith,
+      });
+    });
+
+    conflicts.sort((a, b) => {
+      const ac = a.clashesWith.length > 0 ? 0 : 1;
+      const bc = b.clashesWith.length > 0 ? 0 : 1;
+      return ac - bc;
+    });
+    return conflicts;
+  }
+
+  function formatExtraConflictsWarning(conflicts, isShareSource) {
+    const list = Array.isArray(conflicts) ? conflicts : [];
+    const relevant = isShareSource
+      ? list
+      : list.filter((c) => c.clashesWith && c.clashesWith.length > 0);
+    if (relevant.length === 0) return "";
+
+    const clashing = relevant.filter((c) => c.clashesWith && c.clashesWith.length > 0);
+    const others = relevant.filter((c) => !c.clashesWith || c.clashesWith.length === 0);
+    const parts = [];
+
+    if (clashing.length > 0) {
+      const items = clashing.slice(0, 3).map((c) => {
+        const first = c.clashesWith[0];
+        const grpPart = c.group ? ` (${c.group})` : "";
+        return `${c.code}${grpPart} trùng ${first.overlap} với ${first.code}`;
+      });
+      const more = clashing.length > 3 ? ` (+${clashing.length - 3} môn)` : "";
+      parts.push(
+        `⚠ Môn Đ1 ngoài lịch trùng giờ: ${items.join("; ")}${more} — kiểm tra tự hủy trước khi bấm Chọn.`
+      );
+    }
+    if (others.length > 0) {
+      const names = others
+        .slice(0, 4)
+        .map((c) => (c.group ? `${c.code} (${c.group})` : c.code));
+      const more = others.length > 4 ? ` (+${others.length - 4})` : "";
+      parts.push(
+        clashing.length > 0
+          ? `Đ1 còn thêm: ${names.join(", ")}${more}.`
+          : `⚠ Đ1 hiện có thêm ${others.length} môn ngoài lịch chia sẻ: ${names.join(", ")}${more} — kiểm tra trùng giờ/tín chỉ trước khi bấm Chọn.`
+      );
+    }
+    return parts.join(" ");
   }
 
   function normalizeDotCode(raw) {
@@ -493,9 +898,7 @@
     const fromGroup = rawFrom && !rawFrom.startsWith("(") ? rawFrom : "";
     const rawTo = String(raw.to_group || raw.to || raw.group || "").trim();
     const toGroup = rawTo && !rawTo.startsWith("(") ? rawTo : "";
-    const hasSwapDiff = Boolean(
-      fromGroup && toGroup && normalizeGroup(fromGroup) !== normalizeGroup(toGroup)
-    );
+    const hasSwapDiff = Boolean(fromGroup && toGroup && !groupsMatch(fromGroup, toGroup));
     const action = normalizeAction(raw.action, hasSwapDiff);
     return {
       step: String(raw.step || "").trim().slice(0, 40),
@@ -547,8 +950,11 @@
     if (obj.app && obj.app !== APP_ID) return null;
     if (!Array.isArray(obj.targets)) return null;
     const targets = dedupeTargets(obj.targets);
-    const rawTs = Number(obj.updated_at || obj.updatedAt);
-    const updatedAt = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : Date.now();
+    const updatedAt = clampUpdatedAt(
+      obj.updated_at !== undefined ? obj.updated_at : obj.updatedAt,
+      true
+    );
+    const source = normalizeSource(obj.source);
     const label = String(obj.plan_label || obj.planLabel || "Phương án BK Plan")
       .trim()
       .slice(0, 200);
@@ -559,6 +965,7 @@
     return {
       app: APP_ID,
       version: 1,
+      source,
       plan_label: label,
       dot_code: dotCode,
       dot_label: dotLabel,
@@ -571,6 +978,7 @@
     return {
       app: APP_ID,
       version: 1,
+      source: state.source || "plan",
       plan_label: state.planLabel || "Phương án BK Plan",
       dot_code: state.dotCode || "",
       dot_label: state.dotLabel || state.dotCode || "",
@@ -592,13 +1000,16 @@
       const doneCodes =
         parsed.doneCodes && typeof parsed.doneCodes === "object" ? parsed.doneCodes : {};
       const targets = Array.isArray(parsed.targets) ? dedupeTargets(parsed.targets) : [];
+      const source = normalizeSource(parsed.source);
       const planLabel = String(parsed.planLabel || parsed.plan_label || "").trim().slice(0, 200);
       const dotCode = normalizeDotCode(parsed.dotCode || parsed.dot_code || "");
       const dotLabel = String(parsed.dotLabel || parsed.dot_label || dotCode || "")
         .trim()
         .slice(0, 120);
-      const rawTs = Number(parsed.updated_at || parsed.updatedAt);
-      const updatedAt = Number.isFinite(rawTs) && rawTs > 0 ? Math.floor(rawTs) : 0;
+      const updatedAt = clampUpdatedAt(
+        parsed.updated_at !== undefined ? parsed.updated_at : parsed.updatedAt,
+        false
+      );
 
       let rawInput = typeof parsed.rawInput === "string" ? parsed.rawInput : "";
       if (!rawInput && targets.length > 0) {
@@ -606,6 +1017,7 @@
           {
             app: APP_ID,
             version: 1,
+            source,
             plan_label: planLabel || "Phương án BK Plan",
             dot_code: dotCode,
             dot_label: dotLabel,
@@ -618,6 +1030,7 @@
       }
 
       return {
+        source,
         planLabel,
         dotCode,
         dotLabel,
@@ -644,6 +1057,7 @@
         JSON.stringify({
           app: APP_ID,
           version: 1,
+          source: state.source || "plan",
           planLabel: state.planLabel,
           plan_label: state.planLabel,
           dotCode: state.dotCode,
@@ -673,10 +1087,22 @@
     stepMachine.statusTone = "info";
     stepMachine.waitingAdvanceFrom = "";
     stepMachine.pendingScrollToSearch = Boolean(opts && opts.scrollToSearch);
+    stepMachine.expandFailedCode = "";
+    stepMachine.searchFailedCode = "";
   }
 
   function adoptIncomingPayload(norm, options) {
     const opts = options || {};
+    const prevDotCode = state.dotCode;
+    const prevTargets = state.targets;
+    state.doneCodes = reconcileDoneCodes(
+      prevDotCode,
+      prevTargets,
+      norm.dot_code || "",
+      norm.targets,
+      state.doneCodes
+    );
+    state.source = normalizeSource(norm.source);
     state.planLabel = norm.plan_label;
     state.dotCode = norm.dot_code || "";
     state.dotLabel = norm.dot_label || norm.dot_code || "";
@@ -712,7 +1138,11 @@
     if (!m || !m[1] || m[1].length > MAX_HASH_PAYLOAD_CHARS) return null;
     const decoded = decodeBase64UrlToUtf8(m[1]);
     if (!decoded) return null;
-    return normalizeV1Payload(decoded);
+    const norm = normalizeV1Payload(decoded);
+    if (norm) {
+      norm.updated_at = Math.min(norm.updated_at, Date.now());
+    }
+    return norm;
   }
 
   function stripBkplanHash() {
@@ -734,7 +1164,15 @@
   function parseUserInput(rawText) {
     const text = String(rawText || "").trim();
     if (!text) {
-      return { ok: true, planLabel: "", dotCode: "", dotLabel: "", targets: [], format: "empty" };
+      return {
+        ok: true,
+        source: "plan",
+        planLabel: "",
+        dotCode: "",
+        dotLabel: "",
+        targets: [],
+        format: "empty",
+      };
     }
 
     if (text.startsWith("{") || text.startsWith("[")) {
@@ -745,6 +1183,7 @@
           if (targets.length > 0) {
             return {
               ok: true,
+              source: "plan",
               planLabel: "Danh sách JSON",
               dotCode: "",
               dotLabel: "",
@@ -772,6 +1211,7 @@
             .slice(0, 120);
           return {
             ok: true,
+            source: normalizeSource(obj.source),
             planLabel: String(obj.plan_label || obj.planLabel || "Phương án BK Plan").trim(),
             dotCode,
             dotLabel,
@@ -848,6 +1288,7 @@
     }
     return {
       ok: true,
+      source: "plan",
       planLabel: "Danh sách thủ công",
       dotCode: state.dotCode || "",
       dotLabel: state.dotLabel || "",
@@ -859,8 +1300,13 @@
   /* ---- BK Plan Origin Bridge (Never Mounts HUD on BK Plan) ---- */
 
   function isBkPlanOrigin() {
-    if (window.location.hostname === "mybk.hcmut.edu.vn") return false;
-    return Boolean(document.getElementById("tmHelperBar") || document.getElementById("viewSteps"));
+    const host = String((window.location && window.location.hostname) || "").toLowerCase();
+    if (!ALLOWED_BKPLAN_HOSTS.has(host)) return false;
+    return Boolean(
+      document.getElementById("tmHelperBar") ||
+        document.getElementById("viewSteps") ||
+        document.getElementById("shareTmCard")
+    );
   }
 
   function bootBkPlanBridge() {
@@ -895,22 +1341,9 @@
   /* ---- Shared MyBK Surface Detection & Registered Panel Parsing ---- */
 
   function isMybkDkmhSurface() {
-    if (
-      window.location.hostname === "mybk.hcmut.edu.vn" &&
-      window.location.pathname.startsWith("/dkmh/")
-    ) {
-      return true;
-    }
-    if (isBkPlanOrigin()) return false;
-    if (
-      document.querySelector(
-        'table.gridTable, tr[onclick*="getThongTinNhomLopMonHoc"], [onclick*="getLichDangKyByDotDKId"], [onclick*="ketQuaDangKyView"], [onclick*="getDanhSachDotDK"], .panel .panel-title'
-      )
-    ) {
-      return true;
-    }
-    if (document.querySelector(SEARCH_INPUT_SELECTOR)) return true;
-    return Boolean(findScreen2CtaButton());
+    const host = String((window.location && window.location.hostname) || "").toLowerCase();
+    const path = String((window.location && window.location.pathname) || "");
+    return host === "mybk.hcmut.edu.vn" && path.toLowerCase().startsWith("/dkmh/");
   }
 
   function clearRowHighlight(tr) {
@@ -943,8 +1376,9 @@
     return null;
   }
 
-  function collectRegisteredGroups() {
-    const regMap = new Map();
+  function collectRegisteredCourseMeta() {
+    const groupsByCode = new Map();
+    const schedulesByCode = new Map();
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
@@ -964,11 +1398,23 @@
         if (!GROUP_CODE_RE.test(firstTxt)) continue;
         const normGrp = normalizeGroup(firstTxt);
         if (!normGrp) continue;
-        if (!regMap.has(code)) regMap.set(code, new Set());
-        regMap.get(code).add(normGrp);
+        if (!groupsByCode.has(code)) groupsByCode.set(code, new Set());
+        groupsByCode.get(code).add(normGrp);
+      }
+      const slots = extractScheduleSlotsFromPanel(panel);
+      if (slots.length > 0) {
+        if (!schedulesByCode.has(code)) schedulesByCode.set(code, []);
+        const dst = schedulesByCode.get(code);
+        for (let s = 0; s < slots.length; s++) {
+          dst.push(slots[s]);
+        }
       }
     }
-    return regMap;
+    return { groupsByCode, schedulesByCode };
+  }
+
+  function collectRegisteredGroups() {
+    return collectRegisteredCourseMeta().groupsByCode;
   }
 
   function findRegisteredPanelByCode(code) {
@@ -1002,18 +1448,42 @@
     if (!target.to_group) return false;
     const groups = regMap ? regMap.get(target.code) : null;
     if (!groups || groups.size === 0) return false;
-    return groups.has(normalizeGroup(target.to_group));
+    for (const domGrp of groups) {
+      if (groupsMatch(target.to_group, domGrp)) return true;
+    }
+    return false;
   }
 
-  function getActionableTargets() {
+  function getEffectiveTargets(regMap) {
+    const mapToUse = regMap || liveRegisteredMap;
+    return resolveEffectiveTargets(state.targets, mapToUse, state.source === "share");
+  }
+
+  function orderTargetsForShare(list) {
+    if (!Array.isArray(list) || state.source !== "share") return list || [];
+    const rank = { drop_d1: 0, swap_d1: 1, new: 2, keep_d1: 3 };
+    const decorated = list.map((t, idx) => ({ t, idx }));
+    decorated.sort((a, b) => {
+      const ra = a.t && a.t.action in rank ? rank[a.t.action] : 9;
+      const rb = b.t && b.t.action in rank ? rank[b.t.action] : 9;
+      if (ra !== rb) return ra - rb;
+      return a.idx - b.idx;
+    });
+    return decorated.map((x) => x.t);
+  }
+
+  function getActionableTargets(effectiveTargets) {
+    const src = Array.isArray(effectiveTargets)
+      ? effectiveTargets
+      : getEffectiveTargets(liveRegisteredMap);
     const out = [];
-    for (let i = 0; i < state.targets.length; i++) {
-      const t = state.targets[i];
+    for (let i = 0; i < src.length; i++) {
+      const t = src[i];
       if (t.action === "new" || t.action === "swap_d1" || t.action === "drop_d1") {
         out.push(t);
       }
     }
-    return out;
+    return orderTargetsForShare(out);
   }
 
   function isTargetDoneOrCompleted(target, regMap) {
@@ -1188,11 +1658,17 @@
     }
 
     const wantedDot = normalizeDotCode(state.dotCode || "");
+    let wantedTermPrefix = "";
+    if (/^(?:HK|DT)\d{3}$/i.test(wantedDot)) {
+      wantedTermPrefix = wantedDot + "_";
+    } else if (/^\d{3}$/.test(wantedDot)) {
+      wantedTermPrefix = "HK" + wantedDot + "_";
+    }
 
     byTable.forEach((rows, tbl) => {
       let bestRow = null;
       let bestDotCode = "";
-      let bestExact = false;
+      let bestTier = -1; // 3 = exact, 2 = open term prefix, 1 = closed term prefix, 0 = general fallback
       let bestScore = -2;
 
       for (let i = 0; i < rows.length; i++) {
@@ -1200,6 +1676,7 @@
         const rowTxt = getRowJoinedText(tr).toUpperCase();
         const clickCand = findScreen1DotClickTarget(tr);
         const oc = String((clickCand || tr).getAttribute("onclick") || "");
+        const rowLockInfo = getScreen1DotLockInfo(clickCand, tr);
         const codes = [];
         DOT_CODE_FIND_RE.lastIndex = 0;
         let match;
@@ -1211,13 +1688,29 @@
         if (wantedDot && codes.indexOf(wantedDot) !== -1) {
           bestRow = tr;
           bestDotCode = wantedDot;
-          bestExact = true;
+          bestTier = 3;
           break;
         }
-        if (!bestExact) {
+
+        if (wantedTermPrefix) {
+          for (let c = 0; c < codes.length; c++) {
+            if (!codes[c].startsWith(wantedTermPrefix)) continue;
+            const tier = rowLockInfo.closed ? 1 : 2;
+            const sc = Math.max(0, scoreFallbackDotCode(codes[c], oc));
+            if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
+              bestTier = tier;
+              bestScore = sc;
+              bestRow = tr;
+              bestDotCode = codes[c];
+            }
+          }
+        }
+
+        if (bestTier <= 0) {
           for (let c = 0; c < codes.length; c++) {
             const sc = scoreFallbackDotCode(codes[c], oc);
-            if (sc > bestScore) {
+            if (bestTier < 0 || sc > bestScore) {
+              bestTier = 0;
               bestScore = sc;
               bestRow = tr;
               bestDotCode = codes[c];
@@ -1317,7 +1810,8 @@
       'button, a, input[type="button"], input[type="submit"], span.btn, div.btn, [onclick*="getDanhSachMonHocDangKy"]'
     );
     const unsafeActionRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
-    const unsafeWordRe = /\b(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)\b/i;
+    const unsafeWordRe =
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
 
     let labelFallback = null;
     for (let i = 0; i < candidates.length; i++) {
@@ -1390,7 +1884,7 @@
     return false;
   }
 
-  function highlightScreen2Cta(hasTargets, regMap, autoScrollOn) {
+  function highlightScreen2Cta(hasTargets, regMap, autoScrollOn, effectiveTargets) {
     const oldCallout = document.getElementById(SCREEN2_CALLOUT_ID);
     if (oldCallout) oldCallout.remove();
     const prevCtas = document.querySelectorAll(".bkplan-tm-cta-target");
@@ -1418,7 +1912,7 @@
     screen2MissingHintShown = false;
     if (!hasTargets) return;
 
-    const actionable = getActionableTargets();
+    const actionable = getActionableTargets(effectiveTargets);
     let newRem = 0;
     let swapRem = 0;
     let dropRem = 0;
@@ -1521,7 +2015,7 @@
     }
 
     const writeGuardRe =
-      /\b(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)\b/i;
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
 
     for (let s = 0; s < scopes.length && !searchBtn; s++) {
       const btns = scopes[s].querySelectorAll(
@@ -1580,6 +2074,7 @@
       const ownerCode = resolveGridTableCourseCode(table);
       if (ownerCode !== target.code) continue;
 
+      let fallbackMatch = null;
       const allTrs = table.querySelectorAll("tr");
       for (let r = 0; r < allTrs.length; r++) {
         const tr = allTrs[r];
@@ -1588,15 +2083,22 @@
         if (tds.length < 8) continue;
         const rawGroup = getCellOwnText(tds[0]);
         if (!GROUP_CODE_RE.test(rawGroup)) continue;
-        if (normTo && normalizeGroup(rawGroup) === normTo) {
+        if (!normTo) continue;
+        const normDom = normalizeGroup(rawGroup);
+        if (normDom === normTo || (!fallbackMatch && groupsMatch(target.to_group, rawGroup))) {
           const seatText = getCellOwnText(tds[1]);
           const seatMatch = SEATS_RE.exec(seatText);
           const isFull = seatMatch
             ? Number(seatMatch[2]) === 0 || Number(seatMatch[1]) >= Number(seatMatch[2])
             : false;
-          return { tableFound: true, groupFound: true, isFull, seatText };
+          const info = { tableFound: true, groupFound: true, isFull, seatText };
+          if (normDom === normTo) {
+            return info;
+          }
+          fallbackMatch = info;
         }
       }
+      if (fallbackMatch) return fallbackMatch;
       return { tableFound: true, groupFound: false, isFull: false, seatText: "" };
     }
     return { tableFound: false, groupFound: false, isFull: false, seatText: "" };
@@ -1675,7 +2177,7 @@
         ? `⏸ Chờ bạn tự bấm "Hủy" ${target.code}${grpPart}`
         : `✓ Đã hủy ${target.code} trên MyBK`;
       stepMachine.statusTone = panel ? "warn" : "ok";
-      renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
+      renderScreen3SearchGuide(searchCtx, liveRegisteredMap, liveEffectiveTargets, liveExtraConflicts);
       return true;
     }
     resetStepMachine(target.code);
@@ -1683,13 +2185,29 @@
     stepMachine.phase = "searched";
     stepMachine.statusText = `🔎 Đang tìm ${target.code}...`;
     stepMachine.statusTone = "info";
-    renderScreen3SearchGuide(searchCtx, liveRegisteredMap);
+    renderScreen3SearchGuide(searchCtx, liveRegisteredMap, liveEffectiveTargets, liveExtraConflicts);
     scrollToSearchArea(searchCtx, true);
     if (searchCtx.button) {
       const btnRef = searchCtx.button;
+      const expectedCode = target.code;
       setTimeout(() => {
+        if (stepMachine.code !== expectedCode) return;
         if (safeReadOnlyInteract(btnRef, "search_submit")) {
           scheduleHighlights();
+        } else if (stepMachine.phase === "searched") {
+          stepMachine.phase = "idle";
+          stepMachine.searchFailedCode = expectedCode;
+          stepMachine.statusText = `Đã điền ${expectedCode} — bấm nút Tìm hoặc Enter để mở danh sách`;
+          stepMachine.statusTone = "warn";
+          const ctxNow = findScreen3SearchControls();
+          if (ctxNow) {
+            renderScreen3SearchGuide(
+              ctxNow,
+              liveRegisteredMap,
+              liveEffectiveTargets,
+              liveExtraConflicts
+            );
+          }
         }
       }, 0);
     }
@@ -1703,8 +2221,9 @@
     }
     const curIdx = actionable.findIndex((t) => t.code === stepMachine.code);
     const prevTarget = curIdx >= 0 ? actionable[curIdx] : null;
-    for (let offset = 1; offset <= actionable.length; offset++) {
-      const cand = actionable[(Math.max(0, curIdx) + offset) % actionable.length];
+    const startIdx = curIdx >= 0 ? curIdx + 1 : 0;
+    for (let offset = 0; offset < actionable.length; offset++) {
+      const cand = actionable[(startIdx + offset) % actionable.length];
       if (!isTargetDoneOrCompleted(cand, regMap)) {
         const cameFromDrop = Boolean(
           prevTarget &&
@@ -1741,13 +2260,23 @@
     topRow.appendChild(statusLine);
     guide.appendChild(topRow);
 
+    const warnLine = createNode("div", "bkplan-tm-sg-warn");
+    warnLine.setAttribute("data-sg-role", "extra-warn");
+    warnLine.setAttribute("role", "status");
+    warnLine.hidden = true;
+    guide.appendChild(warnLine);
+
     const ctrlRow = createNode("div", "bkplan-tm-sg-controls");
 
-    const btnSearch = createNode("button", "bkplan-tm-btn bkplan-tm-btn-primary bkplan-tm-sg-btn", "🔍 Tìm bước này");
+    const btnSearch = createNode(
+      "button",
+      "bkplan-tm-btn bkplan-tm-btn-primary bkplan-tm-sg-btn",
+      "🔍 Tìm bước này"
+    );
     btnSearch.setAttribute("type", "button");
     btnSearch.setAttribute("data-sg-role", "btn-search");
     btnSearch.addEventListener("click", () => {
-      const actionable = getActionableTargets();
+      const actionable = getActionableTargets(liveEffectiveTargets);
       const active =
         actionable.find((t) => t.code === stepMachine.code) ||
         actionable.find((t) => !isTargetDoneOrCompleted(t, liveRegisteredMap));
@@ -1757,11 +2286,15 @@
     });
     ctrlRow.appendChild(btnSearch);
 
-    const btnNext = createNode("button", "bkplan-tm-btn bkplan-tm-btn-ghost bkplan-tm-sg-btn", "Bước tiếp theo →");
+    const btnNext = createNode(
+      "button",
+      "bkplan-tm-btn bkplan-tm-btn-ghost bkplan-tm-sg-btn",
+      "Bước tiếp theo →"
+    );
     btnNext.setAttribute("type", "button");
     btnNext.setAttribute("data-sg-role", "btn-next");
     btnNext.addEventListener("click", () => {
-      const actionable = getActionableTargets();
+      const actionable = getActionableTargets(liveEffectiveTargets);
       advanceToNextStep(actionable, liveRegisteredMap);
       applyHighlights();
     });
@@ -1789,10 +2322,22 @@
     return guide;
   }
 
-  function renderScreen3SearchGuide(searchCtx, regMap) {
+  function renderScreen3SearchGuide(searchCtx, regMap, effectiveTargets, extraConflicts) {
     const existing = document.getElementById(SEARCH_GUIDE_ID);
-    const actionable = getActionableTargets();
-    if (!searchCtx || actionable.length === 0) {
+    const effTargets = Array.isArray(effectiveTargets)
+      ? effectiveTargets
+      : getEffectiveTargets(regMap);
+    const actionable = getActionableTargets(effTargets);
+    const conflicts = Array.isArray(extraConflicts) ? extraConflicts : liveExtraConflicts;
+    const warnText = formatExtraConflictsWarning(conflicts, state.source === "share");
+    const shouldShowDoneBanner =
+      effTargets.length > 0 &&
+      (state.source === "share" ||
+        Boolean(warnText) ||
+        stepMachine.phase === "done_all" ||
+        Boolean(stepMachine.waitingAdvanceFrom));
+
+    if (!searchCtx || (actionable.length === 0 && !shouldShowDoneBanner)) {
       if (existing) existing.remove();
       return;
     }
@@ -1802,13 +2347,35 @@
 
     const badgeEl = guide.querySelector('[data-sg-role="badge"]');
     const statusLineEl = guide.querySelector('[data-sg-role="status"]');
+    const warnEl = guide.querySelector('[data-sg-role="extra-warn"]');
     const btnSearchEl = guide.querySelector('[data-sg-role="btn-search"]');
     const btnNextEl = guide.querySelector('[data-sg-role="btn-next"]');
     const chkAutoEl = guide.querySelector('[data-sg-role="chk-auto"]');
 
     if (chkAutoEl) chkAutoEl.checked = Boolean(state.prefs.autoStepSearch);
+    if (warnEl) {
+      warnEl.textContent = warnText;
+      warnEl.hidden = !warnText;
+    }
 
     const total = actionable.length;
+    if (total === 0) {
+      if (badgeEl) {
+        badgeEl.className = "bkplan-tm-sg-badge is-ok";
+        badgeEl.textContent = `✓ Đã đúng ${effTargets.length}/${effTargets.length} môn`;
+      }
+      if (statusLineEl) {
+        statusLineEl.className = "bkplan-tm-sg-status is-ok";
+        statusLineEl.textContent = `🎉 Đã đủ tất cả ${effTargets.length}/${effTargets.length} môn đúng nhóm trên MyBK!`;
+      }
+      if (btnSearchEl) {
+        btnSearchEl.textContent = "🔍 Tìm bước này";
+        btnSearchEl.disabled = true;
+      }
+      if (btnNextEl) btnNextEl.disabled = true;
+      return;
+    }
+
     let doneCount = 0;
     for (let i = 0; i < total; i++) {
       if (isTargetDoneOrCompleted(actionable[i], regMap)) doneCount += 1;
@@ -1871,10 +2438,14 @@
     if (btnNextEl) btnNextEl.disabled = total <= 1;
   }
 
-  function runScreen3SearchAssistant(regMap) {
+  function runScreen3SearchAssistant(regMap, effectiveTargets, extraConflicts) {
     const searchCtx = findScreen3SearchControls();
-    const actionable = getActionableTargets();
-    if (!searchCtx || actionable.length === 0) {
+    const effTargets = Array.isArray(effectiveTargets)
+      ? effectiveTargets
+      : getEffectiveTargets(regMap);
+    const actionable = getActionableTargets(effTargets);
+    const conflicts = Array.isArray(extraConflicts) ? extraConflicts : liveExtraConflicts;
+    if (!searchCtx || effTargets.length === 0) {
       const oldGuide = document.getElementById(SEARCH_GUIDE_ID);
       if (oldGuide) oldGuide.remove();
       return;
@@ -1882,8 +2453,10 @@
 
     // Check if current active step JUST completed in Danh sách đã đăng ký -> calm 400ms settle advance
     if (stepMachine.code) {
-      const curTarget = actionable.find((t) => t.code === stepMachine.code);
-      if (curTarget && isTargetDoneOrCompleted(curTarget, regMap)) {
+      const curTarget =
+        actionable.find((t) => t.code === stepMachine.code) ||
+        effTargets.find((t) => t.code === stepMachine.code);
+      if (curTarget && (curTarget.action === "keep_d1" || isTargetDoneOrCompleted(curTarget, regMap))) {
         if (stepMachine.waitingAdvanceFrom !== curTarget.code) {
           stepMachine.waitingAdvanceFrom = curTarget.code;
           stepMachine.statusText =
@@ -1894,13 +2467,19 @@
           if (stepMachine.advanceTimer) clearTimeout(stepMachine.advanceTimer);
           stepMachine.advanceTimer = setTimeout(() => {
             stepMachine.advanceTimer = null;
-            advanceToNextStep(getActionableTargets(), liveRegisteredMap);
+            const freshEff = getEffectiveTargets(liveRegisteredMap);
+            advanceToNextStep(getActionableTargets(freshEff), liveRegisteredMap);
             applyHighlights();
           }, ADVANCE_SETTLE_MS);
         }
-        renderScreen3SearchGuide(searchCtx, regMap);
+        renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
         return;
       }
+    }
+
+    if (actionable.length === 0) {
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
+      return;
     }
 
     // Pick initial incomplete active step if none selected or invalid
@@ -1910,7 +2489,7 @@
       if (!activeStep) {
         resetStepMachine("");
         stepMachine.phase = "done_all";
-        renderScreen3SearchGuide(searchCtx, regMap);
+        renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
         return;
       }
       resetStepMachine(activeStep.code);
@@ -1923,7 +2502,7 @@
       stepMachine.phase = "awaiting_user";
       stepMachine.statusText = `⏸ Chờ bạn tự bấm "Hủy" ${activeStep.code}${grpPart}`;
       stepMachine.statusTone = "warn";
-      renderScreen3SearchGuide(searchCtx, regMap);
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
       return;
     }
 
@@ -1953,7 +2532,7 @@
         stepMachine.statusText = `⚠ Không thấy nhóm ${activeStep.to_group} (${activeStep.code}) — chờ kiểm tra`;
         stepMachine.statusTone = "warn";
       }
-      renderScreen3SearchGuide(searchCtx, regMap);
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
       return;
     }
 
@@ -1964,21 +2543,39 @@
         state.prefs.autoStepSearch &&
         stepMachine.phase !== "expanded" &&
         stepMachine.phase !== "awaiting_user" &&
-        stepMachine.phase !== "blocked_full_or_missing"
+        stepMachine.phase !== "blocked_full_or_missing" &&
+        stepMachine.expandFailedCode !== activeStep.code
       ) {
         stepMachine.phase = "expanded";
         stepMachine.statusText = `🔎 Đang mở nhóm lớp ${activeStep.code}...`;
         stepMachine.statusTone = "info";
+        const expectedCode = activeStep.code;
+        const targetGrpHint = activeStep.to_group ? ` ${activeStep.to_group}` : "";
         setTimeout(() => {
+          if (stepMachine.code !== expectedCode) return;
           if (safeReadOnlyInteract(courseRow, "expand_course_row")) {
             scheduleHighlights();
+          } else if (stepMachine.phase === "expanded") {
+            stepMachine.phase = "idle";
+            stepMachine.expandFailedCode = expectedCode;
+            stepMachine.statusText = `Đã thấy ${expectedCode} — bấm trực tiếp vào dòng môn để mở nhóm${targetGrpHint}`;
+            stepMachine.statusTone = "warn";
+            const ctxNow = findScreen3SearchControls();
+            if (ctxNow) {
+              renderScreen3SearchGuide(
+                ctxNow,
+                liveRegisteredMap,
+                liveEffectiveTargets,
+                liveExtraConflicts
+              );
+            }
           }
         }, 0);
-      } else if (stepMachine.phase === "idle") {
+      } else if (stepMachine.phase === "idle" && stepMachine.expandFailedCode !== activeStep.code) {
         stepMachine.statusText = `Đã thấy ${activeStep.code} — bấm mở để chọn ${activeStep.to_group}`;
         stepMachine.statusTone = "info";
       }
-      renderScreen3SearchGuide(searchCtx, regMap);
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
       return;
     }
 
@@ -1987,32 +2584,52 @@
       stepMachine.phase = "blocked_full_or_missing";
       stepMachine.statusText = `⚠ ${activeStep.code} chưa mở hoặc không tìm thấy — chờ kiểm tra`;
       stepMachine.statusTone = "warn";
-      renderScreen3SearchGuide(searchCtx, regMap);
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
       return;
     }
 
     // Auto-fill and trigger read-only search ONCE when idle and autoStepSearch is ON
-    if (state.prefs.autoStepSearch && stepMachine.phase === "idle") {
+    if (
+      state.prefs.autoStepSearch &&
+      stepMachine.phase === "idle" &&
+      stepMachine.searchFailedCode !== activeStep.code
+    ) {
       searchCtx.input.value = activeStep.code;
       stepMachine.phase = "searched";
       stepMachine.statusText = `🔎 Đang tìm ${activeStep.code}...`;
       stepMachine.statusTone = "info";
-      renderScreen3SearchGuide(searchCtx, regMap);
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
       if (!scrolledUpThisPass) {
         scrollToSearchArea(searchCtx, false);
       }
       if (searchCtx.button) {
         const btnRef = searchCtx.button;
+        const expectedCode = activeStep.code;
         setTimeout(() => {
+          if (stepMachine.code !== expectedCode) return;
           if (safeReadOnlyInteract(btnRef, "search_submit")) {
             scheduleHighlights();
+          } else if (stepMachine.phase === "searched") {
+            stepMachine.phase = "idle";
+            stepMachine.searchFailedCode = expectedCode;
+            stepMachine.statusText = `Đã điền ${expectedCode} — bấm nút Tìm hoặc Enter để mở danh sách`;
+            stepMachine.statusTone = "warn";
+            const ctxNow = findScreen3SearchControls();
+            if (ctxNow) {
+              renderScreen3SearchGuide(
+                ctxNow,
+                liveRegisteredMap,
+                liveEffectiveTargets,
+                liveExtraConflicts
+              );
+            }
           }
         }, 0);
       }
       return;
     }
 
-    renderScreen3SearchGuide(searchCtx, regMap);
+    renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
   }
 
   /* ---- Existing Screen 3 Highlighters (Course Rows, Paired gridTable, Registered Panels) ---- */
@@ -2111,11 +2728,14 @@
           }
         } else if (target.action === "keep_d1") {
           row.classList.add("bkplan-tm-row-keep");
-          appendBadge(
-            badgeHost,
-            target.to_group ? `✓ Giữ Đ1: ${target.to_group}` : "✓ Giữ Đ1",
-            "bkplan-tm-badge-teal"
-          );
+          const keepBadge = target._reconciled
+            ? target.to_group
+              ? `✓ Đã đúng nhóm: ${target.to_group}`
+              : "✓ Đã đúng nhóm"
+            : target.to_group
+              ? `✓ Giữ Đ1: ${target.to_group}`
+              : "✓ Giữ Đ1";
+          appendBadge(badgeHost, keepBadge, "bkplan-tm-badge-teal");
         } else {
           row.classList.add("bkplan-tm-row-new");
           appendBadge(
@@ -2156,6 +2776,17 @@
       nextSeen.add(ownerCode);
       const normTo = normalizeGroup(target.to_group);
       const normFrom = normalizeGroup(target.from_group);
+      let hasExactTo = false;
+      let hasExactFrom = false;
+      for (let i = 0; i < outerRows.length; i++) {
+        const tdsCheck = getDirectCells(outerRows[i]);
+        if (tdsCheck.length < 8) continue;
+        const rawG = getCellOwnText(tdsCheck[0]);
+        if (!GROUP_CODE_RE.test(rawG)) continue;
+        const normG = normalizeGroup(rawG);
+        if (normTo && normG === normTo) hasExactTo = true;
+        if (normFrom && normG === normFrom) hasExactFrom = true;
+      }
       let scrollTargetRow = null;
 
       for (let i = 0; i < outerRows.length; i++) {
@@ -2176,7 +2807,16 @@
         const nextRow = i + 1 < outerRows.length ? outerRows[i + 1] : null;
         const pairedRow = isPairedScheduleRow(nextRow) ? nextRow : null;
 
-        if (normTo && normGroup === normTo) {
+        const isToMatch = Boolean(
+          normTo && (hasExactTo ? normGroup === normTo : groupsMatch(target.to_group, rawGroup))
+        );
+        const isFromMatch = Boolean(
+          target.action === "swap_d1" &&
+            normFrom &&
+            (hasExactFrom ? normGroup === normFrom : groupsMatch(target.from_group, rawGroup))
+        );
+
+        if (isToMatch) {
           row.classList.add("bkplan-tm-sec-target", "bkplan-tm-sec-pair-top");
           if (pairedRow) {
             pairedRow.classList.add("bkplan-tm-sec-target", "bkplan-tm-sec-pair-bot");
@@ -2186,7 +2826,7 @@
             appendBadge(tds[1], "⚠ ĐÃ ĐẦY", "bkplan-tm-badge-rose");
           }
           if (!scrollTargetRow) scrollTargetRow = row;
-        } else if (target.action === "swap_d1" && normFrom && normGroup === normFrom) {
+        } else if (isFromMatch) {
           row.classList.add("bkplan-tm-sec-swap-old", "bkplan-tm-sec-pair-top");
           if (pairedRow) {
             pairedRow.classList.add("bkplan-tm-sec-swap-old", "bkplan-tm-sec-pair-bot");
@@ -2218,7 +2858,17 @@
     }
   }
 
-  function highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen) {
+  function highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, extraConflicts) {
+    const clashByCode = new Map();
+    if (Array.isArray(extraConflicts)) {
+      for (let i = 0; i < extraConflicts.length; i++) {
+        const entry = extraConflicts[i];
+        if (entry && entry.code && Array.isArray(entry.clashesWith) && entry.clashesWith.length > 0) {
+          clashByCode.set(entry.code, entry.clashesWith[0]);
+        }
+      }
+    }
+
     const panels = document.querySelectorAll(".panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
@@ -2243,7 +2893,17 @@
 
       if (!hasTargets) continue;
       const target = targetMap.get(code);
-      if (!target) continue;
+      if (!target) {
+        const clash = clashByCode.get(code);
+        if (clash) {
+          appendBadge(
+            titleEl,
+            `⚠ Trùng giờ ${clash.overlap} với ${clash.code}`,
+            "bkplan-tm-badge-amber"
+          );
+        }
+        continue;
+      }
 
       nextSeen.add(code);
       if (target.action === "drop_d1") {
@@ -2252,6 +2912,8 @@
       }
       const normFrom = normalizeGroup(target.from_group);
       const normTo = normalizeGroup(target.to_group);
+      const keepLabel =
+        target.action === "keep_d1" && !target._reconciled ? "✓ Giữ nguyên Đ1" : "✓ Đã đúng nhóm";
       let matchedTargetGroup = false;
       let matchedOldSwapGroup = false;
 
@@ -2263,22 +2925,17 @@
 
         const firstTxt = getCellOwnText(tds[0]);
         if (!GROUP_CODE_RE.test(firstTxt)) continue;
-        const normGrp = normalizeGroup(firstTxt);
 
         if (target.action === "drop_d1") {
-          if (!normFrom || normGrp === normFrom) {
+          if (!normFrom || groupsMatch(target.from_group, firstTxt)) {
             row.classList.add("bkplan-tm-d1-drop");
             appendBadge(tds[0], "✕ CẦN HỦY MÔN Đ1 NÀY", "bkplan-tm-badge-rose");
           }
-        } else if (normTo && normGrp === normTo) {
+        } else if (normTo && groupsMatch(target.to_group, firstTxt)) {
           row.classList.add("bkplan-tm-d1-keep");
-          appendBadge(
-            tds[0],
-            target.action === "keep_d1" ? "✓ Giữ nguyên Đ1" : "✓ Đã đúng nhóm",
-            "bkplan-tm-badge-emerald"
-          );
+          appendBadge(tds[0], keepLabel, "bkplan-tm-badge-emerald");
           matchedTargetGroup = true;
-        } else if (target.action === "swap_d1" && (!normFrom || normGrp === normFrom)) {
+        } else if (target.action === "swap_d1" && (!normFrom || groupsMatch(target.from_group, firstTxt))) {
           row.classList.add("bkplan-tm-d1-swap");
           appendBadge(tds[0], `⇄ Cần đổi → ${target.to_group || "?"}`, "bkplan-tm-badge-amber");
           matchedOldSwapGroup = true;
@@ -2288,15 +2945,11 @@
       if (target.action === "drop_d1") {
         // Title badge already applied above
       } else if (matchedTargetGroup) {
-        appendBadge(
-          titleEl,
-          target.action === "keep_d1" ? "✓ Giữ nguyên Đ1" : "✓ Đã đúng nhóm",
-          "bkplan-tm-badge-emerald"
-        );
+        appendBadge(titleEl, keepLabel, "bkplan-tm-badge-emerald");
       } else if (matchedOldSwapGroup || target.action === "swap_d1") {
         appendBadge(titleEl, `⇄ Cần đổi → ${target.to_group || "?"}`, "bkplan-tm-badge-amber");
       } else if (target.action === "keep_d1") {
-        appendBadge(titleEl, "✓ Giữ nguyên Đ1", "bkplan-tm-badge-emerald");
+        appendBadge(titleEl, keepLabel, "bkplan-tm-badge-emerald");
       }
     }
   }
@@ -2307,31 +2960,44 @@
     if (isApplying) return;
     isApplying = true;
     try {
+      const regMeta = collectRegisteredCourseMeta();
+      liveRegisteredMap = regMeta.groupsByCode;
+      liveRegisteredSchedules = regMeta.schedulesByCode;
+
+      const effectiveTargets = resolveEffectiveTargets(
+        state.targets,
+        liveRegisteredMap,
+        state.source === "share"
+      );
+      liveEffectiveTargets = effectiveTargets;
+
       const targetMap = new Map();
-      for (let i = 0; i < state.targets.length; i++) {
-        targetMap.set(state.targets[i].code, state.targets[i]);
+      for (let i = 0; i < effectiveTargets.length; i++) {
+        targetMap.set(effectiveTargets[i].code, effectiveTargets[i]);
       }
       const hasTargets = targetMap.size > 0;
       const dimOn = Boolean(state.prefs.dimUnrelated);
       const autoScrollOn = Boolean(state.prefs.autoScroll);
       const nextSeen = new Set();
 
-      liveRegisteredMap = collectRegisteredGroups();
+      liveExtraConflicts = hasTargets
+        ? detectExtraRegisteredConflicts(targetMap, liveRegisteredMap, liveRegisteredSchedules)
+        : [];
 
       // Screen 1: Đợt Đăng ký highlight, auto-scroll & read-only nav open (suppressed once Screen 2/3 is visible)
       highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
 
       // Screen 2: Kết quả Đợt 1 CTA highlight, auto-scroll & read-only nav open
-      highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn);
+      highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn, effectiveTargets);
 
       // Screen 3: Course rows, paired gridTable, registered D1/D2 panels + guided sequential search
       highlightCourseSearchRows(targetMap, hasTargets, dimOn, nextSeen);
       highlightExpandedGridTables(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
-      highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen);
+      highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
 
       seenCodes = nextSeen;
-      runScreen3SearchAssistant(liveRegisteredMap);
-      renderChecklist();
+      runScreen3SearchAssistant(liveRegisteredMap, effectiveTargets, liveExtraConflicts);
+      renderChecklist(effectiveTargets, liveExtraConflicts);
     } finally {
       isApplying = false;
     }
@@ -2367,12 +3033,17 @@
     }
   }
 
-  function updateHudHeader() {
+  function updateHudHeader(effectiveTargets) {
     if (!hudEl || !hudSubtitleEl || !hudBodyEl || !hudCollapseBtn) return;
-    const total = state.targets.length;
+    const list = Array.isArray(effectiveTargets)
+      ? effectiveTargets
+      : liveEffectiveTargets.length > 0 || state.targets.length === 0
+        ? liveEffectiveTargets
+        : getEffectiveTargets(liveRegisteredMap);
+    const total = list.length;
     let doneCount = 0;
     for (let i = 0; i < total; i++) {
-      if (isTargetDoneOrCompleted(state.targets[i], liveRegisteredMap)) doneCount += 1;
+      if (isTargetDoneOrCompleted(list[i], liveRegisteredMap)) doneCount += 1;
     }
     if (total > 0) {
       const parts = [];
@@ -2395,15 +3066,26 @@
     );
   }
 
-  function renderChecklist() {
+  function renderChecklist(effectiveTargets, extraConflicts) {
     if (!listEl) return;
-    updateHudHeader();
+    const effRaw = Array.isArray(effectiveTargets)
+      ? effectiveTargets
+      : getEffectiveTargets(liveRegisteredMap);
+    const displayTargets = orderTargetsForShare(effRaw);
+    const conflicts = Array.isArray(extraConflicts) ? extraConflicts : liveExtraConflicts;
+    updateHudHeader(displayTargets);
+
+    if (hudWarnEl) {
+      const warnText = formatExtraConflictsWarning(conflicts, state.source === "share");
+      hudWarnEl.textContent = warnText;
+      hudWarnEl.hidden = !warnText;
+    }
 
     while (listEl.firstChild) {
       listEl.removeChild(listEl.firstChild);
     }
 
-    if (state.targets.length === 0) {
+    if (displayTargets.length === 0) {
       const empty = createNode(
         "div",
         "bkplan-tm-empty",
@@ -2415,8 +3097,8 @@
 
     const hasScreen3Search = Boolean(findScreen3SearchControls());
 
-    for (let i = 0; i < state.targets.length; i++) {
-      const item = state.targets[i];
+    for (let i = 0; i < displayTargets.length; i++) {
+      const item = displayTargets[i];
       const isLiveCompleted = isTargetLiveCompleted(item, liveRegisteredMap);
       const isDone = Boolean(state.doneCodes[item.code]) || isLiveCompleted;
       const isSeen = seenCodes.has(item.code);
@@ -2431,7 +3113,7 @@
         state.doneCodes[item.code] = Boolean(chk.checked);
         saveState();
         row.classList.toggle("is-done", Boolean(chk.checked) || isLiveCompleted);
-        updateHudHeader();
+        updateHudHeader(displayTargets);
       });
       row.appendChild(chk);
 
@@ -2492,7 +3174,9 @@
           : item.action === "swap_d1"
             ? `${item.from_group || "Đ1"} → ${item.to_group || "?"}`
             : item.action === "keep_d1"
-              ? `Giữ ${item.to_group || "Đ1"}`
+              ? item._reconciled
+                ? item.to_group || "Đ1"
+                : `Giữ ${item.to_group || "Đ1"}`
               : item.to_group || "Mới";
       const grpCls =
         item.action === "drop_d1"
@@ -2761,6 +3445,21 @@
       }
       .bkplan-tm-sg-toggle {
         margin-left: auto;
+      }
+      .bkplan-tm-sg-warn,
+      .bkplan-tm-extra-warn {
+        padding: 7px 9px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.45;
+        background: rgba(245, 158, 11, 0.16);
+        border: 1px solid rgba(245, 158, 11, 0.42);
+        color: #fde68a;
+      }
+      .bkplan-tm-sg-warn[hidden],
+      .bkplan-tm-extra-warn[hidden] {
+        display: none !important;
       }
 
       /* Floating Liquid-Glass HUD */
@@ -3171,6 +3870,16 @@
         setStatus(res.error, "err");
         return;
       }
+      const prevDotCode = state.dotCode;
+      const prevTargets = state.targets;
+      state.doneCodes = reconcileDoneCodes(
+        prevDotCode,
+        prevTargets,
+        res.dotCode || "",
+        res.targets,
+        state.doneCodes
+      );
+      state.source = normalizeSource(res.source);
       state.rawInput = textareaEl.value;
       state.planLabel = res.planLabel;
       state.dotCode = res.dotCode || "";
@@ -3206,6 +3915,7 @@
     clearBtn.setAttribute("type", "button");
     clearBtn.addEventListener("click", () => {
       textareaEl.value = "";
+      state.source = "plan";
       state.rawInput = "";
       state.planLabel = "";
       state.dotCode = "";
@@ -3231,6 +3941,12 @@
     statusEl.setAttribute("role", "status");
     statusEl.setAttribute("aria-live", "polite");
     hudBodyEl.appendChild(statusEl);
+
+    hudWarnEl = createNode("div", "bkplan-tm-extra-warn");
+    hudWarnEl.setAttribute("data-tm-role", "extra-warn");
+    hudWarnEl.setAttribute("role", "status");
+    hudWarnEl.hidden = true;
+    hudBodyEl.appendChild(hudWarnEl);
 
     listEl = createNode("div", "bkplan-tm-list");
     hudBodyEl.appendChild(listEl);
@@ -3361,9 +4077,13 @@
 
     const hashPayload = readHashPayload();
     if (hashPayload && hashPayload.targets.length > 0) {
-      adoptIncomingPayload(hashPayload, { persistGm: true });
+      const shouldPersistGm =
+        state.targets.length === 0 || hasSamePlanTargets(state, hashPayload);
+      adoptIncomingPayload(hashPayload, { persistGm: shouldPersistGm });
       stripBkplanHash();
-      initialStatus = `Đã nhận từ BK Plan · Tô sáng ${hashPayload.targets.length} môn`;
+      initialStatus = shouldPersistGm
+        ? `Đã nhận từ BK Plan · Tô sáng ${hashPayload.targets.length} môn`
+        : `Đã nhận từ liên kết · Tô sáng ${hashPayload.targets.length} môn (chỉ áp dụng tab này)`;
     } else {
       const gmRaw = safeGmGetValue(STORAGE_KEY, null);
       const gmPayload = normalizeV1Payload(gmRaw);
