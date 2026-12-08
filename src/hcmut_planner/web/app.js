@@ -8260,15 +8260,16 @@
     }
 
     // 6. Recessed error callout (strict .textContent only)
+    const http5xxMatch = /^HTTP Error (5\d\d)\b/i.exec(rawErr);
+    const displayErr = isSessionExpired
+      ? "Phiên đăng nhập MyBK đã hết hạn hoặc bị đóng từ cổng trường (SESSION_EXPIRED)."
+      : http5xxMatch
+        ? `Cổng MyBK ĐKMH vừa trả về lỗi máy chủ tạm thời (HTTP ${http5xxMatch[1]}). Hãy bấm Thử quét lại sau vài giây.`
+        : rawErr || "Không thể kết nối tới cổng MyBK. Vui lòng thử lại sau ít giây.";
     const errBox = $("scanScreenErrorBox");
     if (errBox) {
       errBox.hidden = mode !== "error";
-      errBox.textContent =
-        mode === "error"
-          ? isSessionExpired
-            ? "Phiên đăng nhập MyBK đã hết hạn hoặc bị đóng từ cổng trường (SESSION_EXPIRED)."
-            : rawErr || "Không thể kết nối tới cổng MyBK. Vui lòng thử lại sau ít giây."
-          : "";
+      errBox.textContent = mode === "error" ? displayErr : "";
     }
 
     // 7. Read-only security telemetry strip
@@ -8423,6 +8424,13 @@
     if (runToken !== state.scanRunToken) return;
     if (scan.student_name) {
       state.studentName = String(scan.student_name).trim();
+    }
+    if (typeof scan.has_mybk_session === "boolean") {
+      state.hasMybkSession = scan.has_mybk_session;
+      if (scan.mybk_session_age_seconds !== undefined) {
+        state.mybkSessionAgeSeconds = scan.mybk_session_age_seconds;
+      }
+      applyDeploymentModeUi();
     }
 
     if (scan.status === "done") {

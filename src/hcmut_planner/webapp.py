@@ -33,7 +33,7 @@ from pathlib import Path
 from time import monotonic
 from time import time as wall_time
 from typing import Any, Literal, Self
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -175,6 +175,7 @@ def load_deploy_updates(
         "recent": recent,
         "all": all_entries,
     }
+
 
 ALLOWED_METHODS = "GET, HEAD, POST"
 MAX_JSON_BODY_BYTES = 2_000_000
@@ -1106,6 +1107,33 @@ def _scan_fn_accepts_ctdt_cache(fn: Callable[..., Any]) -> bool:
     return "cached_ctdt_tkb" in params and "ctdt_tkb_out" in params
 
 
+def _format_scan_worker_error(exc: Exception) -> str:
+    """Format scan worker exceptions into clear, sanitized Vietnamese diagnostics."""
+    if isinstance(exc, HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        raw_url = str(getattr(exc, "url", "") or getattr(exc, "filename", "") or "")
+        path_only = urlsplit(raw_url).path.split(";", 1)[0] if raw_url else ""
+        safe_path = _sanitize_error_path(path_only)
+        path_suffix = f" tại {safe_path}" if safe_path else ""
+        if code >= 500:
+            return (
+                f"Cổng MyBK đang gặp lỗi máy chủ tạm thời (HTTP {code}){path_suffix}. "
+                "Hãy bấm Thử quét lại sau vài giây."
+            )
+        if code == 429:
+            return (
+                f"Cổng MyBK đang giới hạn tần suất truy cập (HTTP 429){path_suffix}. "
+                "Vui lòng chờ vài giây rồi thử quét lại."
+            )
+        if code in {401, 403}:
+            return (
+                f"Phiên truy cập MyBK bị từ chối (HTTP {code}){path_suffix}. "
+                "Vui lòng thử quét lại hoặc đăng nhập lại."
+            )
+        return f"Cổng MyBK trả về lỗi HTTP {code}{path_suffix}. Vui lòng thử quét lại sau vài giây."
+    return str(exc)
+
+
 @dataclass
 class AppState:
     root_dir: Path
@@ -1163,6 +1191,8 @@ class AppState:
             "queue_total": self.scan_progress.queue_total,
             "queue_eta_seconds": self.scan_progress.queue_eta_seconds,
             "partial_failed_codes": list(self.scan_progress.partial_failed_codes),
+            "has_mybk_session": self.has_mybk_session(),
+            "mybk_session_age_seconds": self.mybk_session_age_seconds(),
             "error": self.scan_error,
         }
 
@@ -1651,11 +1681,26 @@ class AppState:
                         self.scan_progress.student_name = ""
                         self._ctdt_tkb_cache = None
                         self._last_username_norm = ""
-                    elif fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
-                        self.mybk_storage_state = fresh_session_box
-                        self.mybk_session_updated_at = monotonic()
+                    else:
+                        if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
+                            self.mybk_storage_state = fresh_session_box
+                            self.mybk_session_updated_at = monotonic()
+                        if (
+                            ctdt_tkb_box
+                            and "ctdt_data" in ctdt_tkb_box
+                            and "tkb_data" in ctdt_tkb_box
+                        ):
+                            self._ctdt_tkb_cache = (
+                                eff_user_norm,
+                                monotonic(),
+                                copy.deepcopy(ctdt_tkb_box["ctdt_data"]),
+                                copy.deepcopy(ctdt_tkb_box["tkb_data"]),
+                                str(ctdt_tkb_box.get("diag_note") or ""),
+                            )
+                        if mode == "credentials" and eff_user_norm:
+                            self._last_username_norm = eff_user_norm
                     self.scan_status = "error"
-                    self.scan_error = str(exc)
+                    self.scan_error = _format_scan_worker_error(exc)
                     self._notify_scan_event_locked()
             finally:
                 _release_scan_slot()
