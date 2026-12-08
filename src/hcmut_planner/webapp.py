@@ -814,6 +814,14 @@ class EmptyRequest(_RequestDto):
     pass
 
 
+class MonitorWebhookSetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    webhook_url: str
+    notify_on: Literal["green", "usable"] = "green"
+    send_test: StrictBool = False
+
+
 class LocalOpenDkmhHighlighterRequest(_RequestDto):
     payload: dict[str, Any]
 
@@ -2904,6 +2912,14 @@ def make_handler(
         ) -> bool:
             token = self.headers.get("X-CSRF-Token", "")
             if not secrets.compare_digest(token, cur_state.csrf_token):
+                try:
+                    raw_len = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    raw_len = 0
+                if 0 < raw_len <= 65_536:
+                    self.rfile.read(raw_len)
+                else:
+                    self.close_connection = True
                 self._send_error(
                     HTTPStatus.FORBIDDEN,
                     "Phiên làm việc không hợp lệ (thiếu CSRF token). Hãy tải lại trang.",
@@ -3050,7 +3066,7 @@ def make_handler(
                 )
                 return
 
-            _sid, cur_state, sess_headers = self._resolve_session()
+            sid, cur_state, sess_headers = self._resolve_session()
 
             if path in {"/", "/index.html"}:
                 html_path = _WEB_DIR / "index.html"
@@ -3113,6 +3129,15 @@ def make_handler(
                 self._send_json(
                     HTTPStatus.OK,
                     {"ok": True, "monitor": eff_monitor.get_snapshot()},
+                    sess_headers,
+                )
+                return
+
+            if path == "/api/monitor/webhook":
+                sub_key = sid or "local"
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "webhook": eff_monitor.get_user_webhook(sub_key)},
                     sess_headers,
                 )
                 return
@@ -3260,6 +3285,124 @@ def make_handler(
                             "accepted": accepted,
                             "retry_after_s": retry_after_s,
                             "monitor": mon_snap,
+                        },
+                        sess_headers,
+                    )
+                    return
+
+                if path == "/api/monitor/webhook":
+                    sub_key = sid or "local"
+                    try:
+                        req_wh = MonitorWebhookSetRequest.model_validate(body)
+                    except ValidationError as exc:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": _format_validation_error(exc)},
+                            sess_headers,
+                        )
+                        return
+                    try:
+                        wh_state = eff_monitor.set_user_webhook(
+                            sub_key,
+                            req_wh.webhook_url,
+                            notify_on=req_wh.notify_on,
+                        )
+                    except ValueError as exc:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": str(exc)},
+                            sess_headers,
+                        )
+                        return
+                    except OverflowError as exc:
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            {"ok": False, "error": str(exc), "code": "RATE_LIMITED"},
+                            sess_headers,
+                        )
+                        return
+                    if req_wh.send_test:
+                        sent, retry_after_s, _test_msg, wh_state = (
+                            eff_monitor.send_user_webhook_test(sub_key)
+                        )
+                        if sent:
+                            msg = "Đã bật & gửi tin thử tới Discord!"
+                        elif retry_after_s > 0:
+                            msg = f"Đã lưu webhook (chờ {retry_after_s}s để gửi tin thử lại)."
+                        else:
+                            msg = "Đã lưu webhook nhưng gửi thử tới Discord thất bại — hãy kiểm tra lại link."
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "webhook": wh_state,
+                                "test_sent": sent,
+                                "retry_after_s": retry_after_s,
+                                "message": msg,
+                            },
+                            sess_headers,
+                        )
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "webhook": wh_state,
+                            "test_sent": False,
+                            "retry_after_s": 0,
+                            "message": "Đã lưu Discord Webhook.",
+                        },
+                        sess_headers,
+                    )
+                    return
+
+                if path == "/api/monitor/webhook/test":
+                    EmptyRequest.model_validate(body)
+                    sub_key = sid or "local"
+                    sent, retry_after_s, msg, wh_state = eff_monitor.send_user_webhook_test(sub_key)
+                    if not wh_state["configured"]:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": msg, "webhook": wh_state},
+                            sess_headers,
+                        )
+                        return
+                    if not sent and retry_after_s > 0:
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            {
+                                "ok": False,
+                                "error": msg,
+                                "code": "RATE_LIMITED",
+                                "retry_after_s": retry_after_s,
+                                "webhook": wh_state,
+                            },
+                            {**sess_headers, "Retry-After": str(retry_after_s)},
+                        )
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "sent": sent,
+                            "retry_after_s": 0,
+                            "webhook": wh_state,
+                            "message": msg,
+                        },
+                        sess_headers,
+                    )
+                    return
+
+                if path == "/api/monitor/webhook/remove":
+                    EmptyRequest.model_validate(body)
+                    sub_key = sid or "local"
+                    wh_state = eff_monitor.remove_user_webhook(sub_key)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "webhook": wh_state,
+                            "message": "Đã tắt báo Discord.",
                         },
                         sess_headers,
                     )

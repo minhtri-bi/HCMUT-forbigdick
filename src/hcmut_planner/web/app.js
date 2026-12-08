@@ -19033,6 +19033,10 @@
      ========================================================================== */
 
   const MONITOR_ALERT_STORAGE_KEY = "bkplan_monitor_alert_v1";
+  const MONITOR_WEBHOOK_DEFAULT_MSG =
+    "Tự báo Discord khi MyBK chuyển Xanh (Ổn định) · Lưu 12h.";
+  const DISCORD_WEBHOOK_CLIENT_RE =
+    /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+(?:\?.*)?$/;
   const monitorState = {
     snapshot: null,
     prevStatus: "",
@@ -19042,6 +19046,17 @@
     cooldownTimer: null,
     cooldownUntil: 0,
     alertEnabled: false,
+    webhook: {
+      loaded: false,
+      loading: false,
+      busy: false,
+      configured: false,
+      masked: "",
+      notify_on: "green",
+      expires_at: null,
+      last_sent_at: null,
+      send_count: 0,
+    },
   };
 
   function loadMonitorAlertPref() {
@@ -19285,6 +19300,18 @@
       }
     }
     if (nextStatus && nextStatus !== "UNKNOWN" && nextStatus !== "STARTING") {
+      if (
+        prevStatus &&
+        prevStatus !== "UP" &&
+        nextStatus === "UP" &&
+        monitorState.webhook.configured &&
+        $("mybkMonitorPopover") &&
+        !$("mybkMonitorPopover").hidden
+      ) {
+        setTimeout(() => {
+          loadMonitorWebhookStatus({ silent: true, preserveMessage: false });
+        }, 800);
+      }
       monitorState.prevStatus = nextStatus;
     }
 
@@ -19323,9 +19350,13 @@
       }
       if (msEl) msEl.textContent = formatMonitorLatency(p.latency_ms);
       if (codeEl) {
-        codeEl.textContent = p.http_status
+        const fullCode = p.http_status
           ? `HTTP ${p.http_status}`
-          : String(p.detail || "--").slice(0, 18);
+          : String(p.detail || "--");
+        codeEl.textContent = p.http_status
+          ? fullCode
+          : fullCode.slice(0, 18);
+        codeEl.title = fullCode;
       }
     };
     updatePortal("monitorDkmh", snap.dkmh);
@@ -19445,6 +19476,266 @@
     scheduleMonitorFallbackPoll(0);
   }
 
+  // Discord Webhook Recovery Alert Controls (inside #mybkMonitorPopover)
+  function setMonitorWebhookFeedback(text, tone = "") {
+    const el = $("monitorWebhookMsg");
+    if (!el) return;
+    el.textContent = text || MONITOR_WEBHOOK_DEFAULT_MSG;
+    el.className = `mwh-feedback${tone === "ok" ? " is-ok" : tone === "err" ? " is-err" : ""}`;
+  }
+
+  function applyMonitorWebhookData(wh) {
+    if (!wh || typeof wh !== "object") return;
+    monitorState.webhook.loaded = true;
+    monitorState.webhook.configured = Boolean(wh.configured);
+    monitorState.webhook.masked = String(wh.masked || "");
+    monitorState.webhook.notify_on = String(wh.notify_on || "green");
+    monitorState.webhook.expires_at = wh.expires_at ? String(wh.expires_at) : null;
+    monitorState.webhook.last_sent_at = wh.last_sent_at ? String(wh.last_sent_at) : null;
+    monitorState.webhook.send_count = Math.max(0, Number(wh.send_count || 0));
+  }
+
+  function buildMonitorWebhookIdleMsg() {
+    const wh = monitorState.webhook;
+    if (!wh.configured) return MONITOR_WEBHOOK_DEFAULT_MSG;
+    if (wh.send_count > 0 && wh.last_sent_at) {
+      return `Đang bật · Đã gửi ${wh.send_count} lần (gần nhất ${formatMonitorClock(wh.last_sent_at)}).`;
+    }
+    if (wh.expires_at) {
+      const hm = formatMonitorClock(wh.expires_at).slice(0, 5);
+      return `Đang bật · Tự báo khi MyBK chuyển Xanh · Lưu tới ${hm}.`;
+    }
+    return "Đang bật · Tự báo Discord khi MyBK chuyển Xanh (Ổn định).";
+  }
+
+  function renderMonitorWebhookUi({ preserveMessage = false } = {}) {
+    const wh = monitorState.webhook;
+    const box = $("monitorWebhookBox");
+    const badge = $("monitorWebhookBadge");
+    const form = $("monitorWebhookForm");
+    const active = $("monitorWebhookActive");
+    const maskedEl = $("monitorWebhookMasked");
+    const inp = $("inpMonitorWebhookUrl");
+    const btnSave = $("btnSaveMonitorWebhook");
+    const btnTest = $("btnTestMonitorWebhook");
+    const btnRemove = $("btnRemoveMonitorWebhook");
+
+    if (box) box.classList.toggle("is-configured", wh.configured);
+    if (badge) {
+      badge.textContent = wh.configured ? "Đã bật" : "Tắt";
+      badge.className = `mwh-status ${wh.configured ? "is-on" : "is-off"}`;
+    }
+    if (form) form.hidden = wh.configured;
+    if (active) active.hidden = !wh.configured;
+    if (maskedEl) {
+      const label = wh.masked || "discord/...";
+      maskedEl.textContent = label;
+      maskedEl.title = label;
+    }
+    if (inp) inp.disabled = wh.busy;
+    if (btnSave) btnSave.disabled = wh.busy;
+    if (btnTest) btnTest.disabled = wh.busy;
+    if (btnRemove) btnRemove.disabled = wh.busy;
+
+    if (!preserveMessage) {
+      setMonitorWebhookFeedback(buildMonitorWebhookIdleMsg(), "");
+    }
+  }
+
+  function setMonitorWebhookExpanded(expanded) {
+    const body = $("monitorWebhookBody");
+    const btn = $("btnToggleMonitorWebhook");
+    const box = $("monitorWebhookBox");
+    if (!body || !btn) return;
+    body.hidden = !expanded;
+    btn.setAttribute("aria-expanded", String(expanded));
+    if (box) box.classList.toggle("is-open", expanded);
+    if (expanded && !monitorState.webhook.configured && $("inpMonitorWebhookUrl")) {
+      $("inpMonitorWebhookUrl").focus();
+    }
+  }
+
+  async function loadMonitorWebhookStatus({ silent = true, preserveMessage = false } = {}) {
+    if (monitorState.webhook.loading) return;
+    monitorState.webhook.loading = true;
+    try {
+      const data = await apiGet("/api/monitor/webhook");
+      if (data?.webhook) {
+        applyMonitorWebhookData(data.webhook);
+        renderMonitorWebhookUi({ preserveMessage: preserveMessage || monitorState.webhook.busy });
+      }
+    } catch (err) {
+      if (!silent) {
+        setMonitorWebhookFeedback(
+          err?.message || "Không tải được trạng thái Discord Webhook.",
+          "err"
+        );
+      }
+    } finally {
+      monitorState.webhook.loading = false;
+    }
+  }
+
+  async function submitMonitorWebhook() {
+    if (monitorState.webhook.busy) return;
+    const inp = $("inpMonitorWebhookUrl");
+    const btnSave = $("btnSaveMonitorWebhook");
+    const rawUrl = String(inp?.value || "").trim();
+    if (!rawUrl) {
+      setMonitorWebhookFeedback("Dán link Discord Webhook vào ô trên trước khi bật.", "err");
+      inp?.focus();
+      return;
+    }
+    if (rawUrl.length > 300 || !DISCORD_WEBHOOK_CLIENT_RE.test(rawUrl)) {
+      setMonitorWebhookFeedback(
+        "Chỉ hỗ trợ link Discord Webhook hợp lệ (https://discord.com/api/webhooks/...).",
+        "err"
+      );
+      inp?.focus();
+      return;
+    }
+
+    monitorState.webhook.busy = true;
+    if (btnSave) btnSave.textContent = "Đang gửi thử...";
+    renderMonitorWebhookUi({ preserveMessage: true });
+    setMonitorWebhookFeedback("Đang lưu và gửi tin thử tới Discord...", "");
+
+    try {
+      const res = await apiPost("/api/monitor/webhook", {
+        webhook_url: rawUrl,
+        notify_on: "green",
+        send_test: true,
+      });
+      if (inp) inp.value = "";
+      if (res?.webhook) applyMonitorWebhookData(res.webhook);
+      if (res?.test_sent === false) {
+        setMonitorWebhookFeedback(
+          res?.message || "Đã lưu webhook nhưng gửi thử tới Discord thất bại — hãy kiểm tra lại link.",
+          "err"
+        );
+      } else {
+        sfx()?.playSuccess();
+        setMonitorWebhookFeedback(
+          res?.message || "Đã bật & gửi tin thử tới Discord!",
+          "ok"
+        );
+      }
+    } catch (err) {
+      const waitS = Number(err?.retryAfter || err?.data?.retry_after_s || 0);
+      const msg =
+        err?.message ||
+        (err?.status === 429 && waitS > 0
+          ? `Vui lòng đợi ${Math.ceil(waitS)}s rồi thử lại.`
+          : "Không thể bật báo Discord lúc này.");
+      setMonitorWebhookFeedback(msg, "err");
+    } finally {
+      monitorState.webhook.busy = false;
+      if (btnSave) btnSave.textContent = "Bật & gửi thử";
+      renderMonitorWebhookUi({ preserveMessage: true });
+    }
+  }
+
+  async function testMonitorWebhook() {
+    if (monitorState.webhook.busy) return;
+    const btnTest = $("btnTestMonitorWebhook");
+    monitorState.webhook.busy = true;
+    if (btnTest) btnTest.textContent = "Đang gửi...";
+    renderMonitorWebhookUi({ preserveMessage: true });
+
+    try {
+      const res = await apiPost("/api/monitor/webhook/test", {});
+      if (res?.webhook) applyMonitorWebhookData(res.webhook);
+      if (res?.sent) {
+        sfx()?.playSuccess();
+        setMonitorWebhookFeedback(res?.message || "Đã gửi tin thử tới Discord!", "ok");
+      } else {
+        setMonitorWebhookFeedback(
+          res?.message || "Gửi thử tới Discord thất bại — hãy kiểm tra lại link.",
+          "err"
+        );
+      }
+    } catch (err) {
+      if (err?.data?.webhook) {
+        applyMonitorWebhookData(err.data.webhook);
+      } else if (err?.status === 400) {
+        loadMonitorWebhookStatus({ silent: true, preserveMessage: true });
+      }
+      const waitS = Number(err?.retryAfter || err?.data?.retry_after_s || 0);
+      const msg =
+        err?.message ||
+        (err?.status === 429 && waitS > 0
+          ? `Vui lòng đợi ${Math.ceil(waitS)}s trước khi gửi thử lại.`
+          : "Không thể gửi tin thử lúc này.");
+      setMonitorWebhookFeedback(msg, "err");
+    } finally {
+      monitorState.webhook.busy = false;
+      if (btnTest) btnTest.textContent = "Thử";
+      renderMonitorWebhookUi({ preserveMessage: true });
+    }
+  }
+
+  async function removeMonitorWebhook() {
+    if (monitorState.webhook.busy) return;
+    const btnRemove = $("btnRemoveMonitorWebhook");
+    const inp = $("inpMonitorWebhookUrl");
+    monitorState.webhook.busy = true;
+    if (btnRemove) btnRemove.textContent = "Đang tắt...";
+    renderMonitorWebhookUi({ preserveMessage: true });
+
+    try {
+      const res = await apiPost("/api/monitor/webhook/remove", {});
+      applyMonitorWebhookData(
+        res?.webhook || {
+          configured: false,
+          masked: "",
+          notify_on: "green",
+          expires_at: null,
+          last_sent_at: null,
+          send_count: 0,
+        }
+      );
+      if (inp) inp.value = "";
+      sfx()?.playTap();
+      setMonitorWebhookFeedback(res?.message || "Đã tắt báo Discord.", "");
+    } catch (err) {
+      setMonitorWebhookFeedback(err?.message || "Không thể tắt webhook lúc này.", "err");
+    } finally {
+      monitorState.webhook.busy = false;
+      if (btnRemove) btnRemove.textContent = "Tắt";
+      renderMonitorWebhookUi({ preserveMessage: true });
+    }
+  }
+
+  $("btnToggleMonitorWebhook")?.addEventListener("click", () => {
+    const body = $("monitorWebhookBody");
+    if (!body) return;
+    const willExpand = body.hidden;
+    setMonitorWebhookExpanded(willExpand);
+    sfx()?.playTap();
+    if (willExpand && !monitorState.webhook.loaded) {
+      loadMonitorWebhookStatus({ silent: true });
+    }
+  });
+
+  $("btnSaveMonitorWebhook")?.addEventListener("click", () => {
+    submitMonitorWebhook();
+  });
+
+  $("inpMonitorWebhookUrl")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitMonitorWebhook();
+    }
+  });
+
+  $("btnTestMonitorWebhook")?.addEventListener("click", () => {
+    testMonitorWebhook();
+  });
+
+  $("btnRemoveMonitorWebhook")?.addEventListener("click", () => {
+    removeMonitorWebhook();
+  });
+
   // Wire Monitor Popover & Controls
   monitorState.alertEnabled = loadMonitorAlertPref();
   if ($("monitorAlertToggle")) {
@@ -19476,6 +19767,7 @@
     if (willOpen) {
       sfx()?.playTap();
       syncMonitorCheckButtonUi();
+      loadMonitorWebhookStatus({ silent: true });
     }
   });
 

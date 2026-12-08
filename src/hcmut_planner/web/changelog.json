@@ -1,5 +1,14 @@
 [
   {
+    "id": "2026-12-08-them-bao-discord-webhook-khi",
+    "deployed_at": "2026-12-08T14:12:23+07:00",
+    "title": "Thêm báo Discord Webhook khi MyBK xanh trở lại",
+    "bullets": [
+      "MyBK Monitor: thêm mục Báo Discord khi web xanh ngay trong bảng theo dõi cổng MyBK (dán link Discord Webhook, gửi thử 1 bấm, tự ping khi cổng chuyển Xanh/Ổn định và tự xóa khỏi RAM sau 12 giờ)."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-tinh-gpa-tu-nhan-dien-nganh",
     "deployed_at": "2026-12-08T13:23:02+07:00",
     "title": "Tính GPA tự nhận diện ngành, đối chiếu tín chỉ CTĐT & dự phóng đến tốt nghiệp",

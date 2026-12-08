@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208e">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208f">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -333,6 +333,43 @@
               <span class="ui-switch-track" aria-hidden="true"></span>
               <span class="ui-switch-label">Báo chuông khi web hồi phục</span>
             </label>
+
+            <div class="monitor-webhook-box" id="monitorWebhookBox">
+              <button type="button" class="monitor-webhook-head" id="btnToggleMonitorWebhook" aria-expanded="false" aria-controls="monitorWebhookBody">
+                <span class="mwh-head-left">
+                  <svg class="mwh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                  </svg>
+                  <span class="mwh-title">Báo Discord khi web xanh</span>
+                </span>
+                <span class="mwh-head-right">
+                  <span class="mwh-status is-off" id="monitorWebhookBadge">Tắt</span>
+                  <svg class="mwh-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
+                </span>
+              </button>
+
+              <div class="monitor-webhook-body" id="monitorWebhookBody" hidden>
+                <div class="mwh-form" id="monitorWebhookForm">
+                  <input type="url" class="mwh-input" id="inpMonitorWebhookUrl" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false" maxlength="300" aria-label="Link Discord Webhook">
+                  <div class="mwh-form-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="btnSaveMonitorWebhook">Bật &amp; gửi thử</button>
+                  </div>
+                </div>
+
+                <div class="mwh-active" id="monitorWebhookActive" hidden>
+                  <span class="mwh-masked mono" id="monitorWebhookMasked">discord/...</span>
+                  <div class="mwh-active-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnTestMonitorWebhook">Thử</button>
+                    <button type="button" class="btn btn-ghost btn-sm mwh-remove-btn" id="btnRemoveMonitorWebhook">Tắt</button>
+                  </div>
+                </div>
+
+                <div class="mwh-feedback" id="monitorWebhookMsg" aria-live="polite">Tự báo Discord khi MyBK chuyển Xanh (Ổn định) · Lưu 12h.</div>
+              </div>
+            </div>
 
             <div class="monitor-pop-foot">
               <button type="button" class="btn btn-secondary btn-sm" id="btnMonitorCheckNow">Kiểm tra ngay</button>
@@ -3386,8 +3423,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208e"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208e"></script>
+  <script src="/static/sfx.js?v=20261208f"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261208f"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

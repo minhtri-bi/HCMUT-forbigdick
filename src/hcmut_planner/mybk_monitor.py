@@ -9,8 +9,10 @@ Designed for both local mode and multi-user Railway deployment:
   CHALLENGE state and applies exponential backoff up to 240s.
 - Supports a 2-tier UTC+7 (Asia/Ho_Chi_Minh) schedule: gentle baseline polling (120-180s,
   waking right at peak_start) and peak registration-window polling (15-25s, floor >=10s).
-- Optional Discord webhook notifications are env-only (never exposed or editable via web UI)
-  and fire strictly on state transitions to prevent spam.
+- Optional Discord webhook notifications support both an optional env-configured operator webhook
+  and RAM-only, per-session student recovery webhooks (strictly Discord HTTPS allowlist, auto-TTL,
+  zero disk persistence, never exposed in monitor snapshots) and fire strictly on state transitions
+  to prevent spam.
 """
 
 from __future__ import annotations
@@ -26,12 +28,14 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 logger = logging.getLogger(__name__)
 
@@ -51,15 +55,40 @@ DEFAULT_SLOW_THRESHOLD_MS = 5000
 MIN_POLL_INTERVAL_SECONDS = 10.0
 CHECK_NOW_COOLDOWN_SECONDS = 12.0
 
+MAX_DISCORD_WEBHOOK_URL_LEN = 300
+MAX_USER_WEBHOOK_SUBSCRIBERS = 200
+USER_WEBHOOK_TTL_SECONDS = 12 * 3600
+USER_WEBHOOK_TEST_COOLDOWN_SECONDS = 10.0
+
+INVALID_DISCORD_WEBHOOK_MSG = (
+    "Chỉ hỗ trợ link Discord Webhook hợp lệ (https://discord.com/api/webhooks/...)."
+)
+USER_WEBHOOK_CAP_MSG = (
+    "Hệ thống tạm đạt giới hạn số lượng nhận báo Discord cùng lúc. Vui lòng thử lại sau."
+)
+
 DEFAULT_PEAK_START = "2026-12-08T09:00:00+07:00"
 DEFAULT_PEAK_END = "2026-12-15T15:00:00+07:00"
 DEFAULT_TARGET_OPEN = "2026-12-08T10:00:00+07:00"
 
 MonitorStatus = Literal["INIT", "UP", "SLOW", "DKMH_OK_SSO_DOWN", "DOWN", "CHALLENGE"]
 MonitorMode = Literal["peak", "baseline", "backoff", "disabled"]
+NotifyOnMode = Literal["green", "usable"]
+DiscordSender = Callable[[str, dict[str, Any]], bool | tuple[bool, int | None]]
 
+_ALLOWED_DISCORD_WEBHOOK_HOSTS = frozenset(
+    {
+        "discord.com",
+        "ptb.discord.com",
+        "canary.discord.com",
+        "discordapp.com",
+        "ptb.discordapp.com",
+        "canary.discordapp.com",
+    }
+)
 DISCORD_WEBHOOK_RE = re.compile(
-    r"^https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/(\d+)/([A-Za-z0-9_\-]+)(?:\?.*)?$"
+    r"^https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/([0-9]+)/([A-Za-z0-9_\-]+)(?:\?[A-Za-z0-9_=&\-]+)?\Z",
+    re.ASCII,
 )
 
 CHALLENGE_PATTERNS: tuple[str, ...] = (
@@ -138,7 +167,41 @@ def classify_body(snippet: str) -> str:
 
 def validate_discord_webhook(url: str) -> bool:
     """Return True iff ``url`` strictly matches Discord's HTTPS webhook URL pattern."""
-    return bool(DISCORD_WEBHOOK_RE.match(url.strip()))
+    if not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > MAX_DISCORD_WEBHOOK_URL_LEN or not cleaned.isascii():
+        return False
+    if not DISCORD_WEBHOOK_RE.fullmatch(cleaned):
+        return False
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (
+        parts.scheme == "https"
+        and host in _ALLOWED_DISCORD_WEBHOOK_HOSTS
+        and parts.port in (None, 443)
+        and parts.username is None
+        and parts.password is None
+        and not parts.fragment
+    )
+
+
+def mask_discord_webhook(url: str) -> str:
+    """Return a safe masked label (``discord/...<last4_of_id>``) with zero token characters."""
+    if not isinstance(url, str):
+        return ""
+    cleaned = url.strip()
+    if not validate_discord_webhook(cleaned):
+        return ""
+    match = DISCORD_WEBHOOK_RE.fullmatch(cleaned)
+    if match is None:
+        return ""
+    webhook_id = match.group(1)
+    tail = webhook_id[-4:] if len(webhook_id) >= 4 else webhook_id
+    return f"discord/...{tail}"
 
 
 def parse_vn_datetime(raw: str, fallback: str) -> datetime:
@@ -585,14 +648,166 @@ def _build_discord_embed(
     return payload
 
 
-def _post_discord_webhook(
-    webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
+@dataclass
+class _UserWebhookSub:
+    url: str
+    masked: str
+    notify_on: NotifyOnMode
+    created_mono: float
+    expires_mono: float
+    expires_at: str
+    last_test_mono: float | None = None
+    last_sent_at: str | None = None
+    send_count: int = 0
+
+
+def _unconfigured_webhook_dict() -> dict[str, Any]:
+    return {
+        "configured": False,
+        "masked": "",
+        "notify_on": "green",
+        "expires_at": None,
+        "last_sent_at": None,
+        "send_count": 0,
+    }
+
+
+def _sub_to_public_dict(sub: _UserWebhookSub) -> dict[str, Any]:
+    return {
+        "configured": True,
+        "masked": sub.masked,
+        "notify_on": sub.notify_on,
+        "expires_at": sub.expires_at,
+        "last_sent_at": sub.last_sent_at,
+        "send_count": sub.send_count,
+    }
+
+
+def _should_notify_user_webhook(
+    notify_on: NotifyOnMode,
+    prev_status: str,
+    new_status: str,
 ) -> bool:
-    if not validate_discord_webhook(webhook_url):
+    if prev_status == new_status:
         return False
+    if new_status == "UP":
+        return True
+    if notify_on == "usable":
+        return new_status in _USABLE_STATUSES and prev_status in {"INIT", "DOWN", "CHALLENGE"}
+    return False
+
+
+def _build_user_recovery_discord_embed(
+    *,
+    prev_status: str,
+    new_status: str,
+    summary: str,
+    advice: str,
+    timestamp_iso: str,
+) -> dict[str, Any]:
+    titles = {
+        "UP": "🟢 MyBK ĐKMH đã XANH (Ổn định)!",
+        "SLOW": "🟡 MyBK ĐKMH đã vào được (Hơi chậm)",
+        "DKMH_OK_SSO_DOWN": "🟡 Cổng ĐKMH đã mở (SSO đang lỗi)",
+    }
+    colors = {
+        "UP": 3066993,
+        "SLOW": 15844367,
+        "DKMH_OK_SSO_DOWN": 15844367,
+    }
+    embed: dict[str, Any] = {
+        "title": titles.get(new_status, f"MyBK ĐKMH: {new_status}"),
+        "description": f"{summary}\n{advice}",
+        "url": DKMH_PROBE_URL,
+        "color": colors.get(new_status, 3447003),
+        "fields": [
+            {"name": "Trạng thái", "value": f"{prev_status} → {new_status}", "inline": True},
+            {"name": "Giờ VN", "value": timestamp_iso, "inline": True},
+        ],
+        "timestamp": timestamp_iso,
+    }
+    return {
+        "username": "BK Plan · MyBK Monitor",
+        "embeds": [embed],
+    }
+
+
+def _build_user_test_discord_embed(
+    *,
+    cur_status: str,
+    cur_summary: str,
+    notify_on: NotifyOnMode,
+    timestamp_iso: str,
+) -> dict[str, Any]:
+    status_labels = {
+        "UP": "🟢 Xanh · Ổn định",
+        "SLOW": "🟡 Chậm (vào được)",
+        "DKMH_OK_SSO_DOWN": "🟡 ĐKMH mở · SSO lỗi",
+        "DOWN": "🔴 Quá tải / Bảo trì",
+        "CHALLENGE": "🟣 Giới hạn truy cập",
+        "INIT": "⚪ Đang khởi động",
+    }
+    target_desc = (
+        "chuyển sang trạng thái **Xanh (Ổn định)**"
+        if notify_on == "green"
+        else "**vào được hoặc chuyển Xanh (Ổn định)**"
+    )
+    embed: dict[str, Any] = {
+        "title": "🔔 Đã kết nối BK Plan · MyBK Monitor",
+        "description": (
+            f"Kết nối thành công! BK Plan sẽ tự động báo tại đây khi cổng MyBK ĐKMH {target_desc}.\n"
+            "Đăng ký chỉ lưu tạm trong RAM và tự động hết hạn sau 12 giờ."
+        ),
+        "url": DKMH_PROBE_URL,
+        "color": 3066993 if cur_status == "UP" else 5793266,
+        "fields": [
+            {
+                "name": "Trạng thái hiện tại",
+                "value": status_labels.get(cur_status, cur_status),
+                "inline": True,
+            },
+            {"name": "Giờ VN", "value": timestamp_iso, "inline": True},
+            {
+                "name": "Chi tiết",
+                "value": cur_summary or "Đang theo dõi cổng MyBK",
+                "inline": False,
+            },
+        ],
+        "timestamp": timestamp_iso,
+    }
+    return {
+        "username": "BK Plan · MyBK Monitor",
+        "embeds": [embed],
+    }
+
+
+def _invoke_discord_sender(
+    sender: DiscordSender, url: str, payload: dict[str, Any]
+) -> tuple[bool, int | None]:
+    try:
+        res = sender(url, payload)
+    except Exception as exc:  # noqa: BLE001 - isolate injected callback without leaking webhook URL
+        logger.debug("Custom discord_sender failed (%s)", type(exc).__name__)
+        return False, None
+    if isinstance(res, tuple) and len(res) == 2:
+        ok_val, code_val = res
+        return bool(ok_val), (int(code_val) if code_val is not None else None)
+    return bool(res), None
+
+
+def _post_discord_webhook_status(
+    webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
+) -> tuple[bool, int | None]:
+    cleaned = webhook_url.strip() if isinstance(webhook_url, str) else ""
+    if not validate_discord_webhook(cleaned):
+        return False, None
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    opener = build_opener(
+        _NoRedirectHandler(),
+        HTTPSHandler(context=ssl.create_default_context()),
+    )
     req = Request(
-        webhook_url,
+        cleaned,
         data=body,
         headers={
             "Content-Type": "application/json; charset=utf-8",
@@ -601,11 +816,25 @@ def _post_discord_webhook(
         method="POST",
     )
     try:
-        with urlopen(req, timeout=timeout_sec) as resp:
-            return 200 <= int(getattr(resp, "status", 200) or 200) < 300
-    except (HTTPError, URLError, TimeoutError, OSError):
-        logger.debug("Discord monitor webhook delivery failed", exc_info=True)
-        return False
+        with opener.open(req, timeout=timeout_sec) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            return 200 <= status < 300, status
+    except HTTPError as exc:
+        status = int(exc.code)
+        with suppress(OSError):
+            exc.close()
+        logger.debug("Discord monitor webhook returned HTTP %s", status)
+        return False, status
+    except (URLError, TimeoutError, OSError):
+        logger.debug("Discord monitor webhook delivery failed")
+        return False, None
+
+
+def _post_discord_webhook(
+    webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
+) -> bool:
+    ok, _status = _post_discord_webhook_status(webhook_url, payload, timeout_sec=timeout_sec)
+    return ok
 
 
 class MybkHealthMonitor:
@@ -627,7 +856,10 @@ class MybkHealthMonitor:
         now_fn: Callable[[], datetime] | None = None,
         monotonic_fn: Callable[[], float] = time.monotonic,
         rng_fn: Callable[[float, float], float] = random.uniform,
-        discord_sender: Callable[[str, dict[str, Any]], bool] | None = None,
+        discord_sender: DiscordSender | None = None,
+        max_user_webhooks: int = MAX_USER_WEBHOOK_SUBSCRIBERS,
+        user_webhook_ttl_seconds: float = USER_WEBHOOK_TTL_SECONDS,
+        user_webhook_test_cooldown_seconds: float = USER_WEBHOOK_TEST_COOLDOWN_SECONDS,
     ) -> None:
         env_enabled = os.environ.get("HCMUT_MONITOR_ENABLED", "1").strip().lower()
         self.enabled: bool = (
@@ -648,6 +880,11 @@ class MybkHealthMonitor:
         self.timeout_sec = max(1.0, float(timeout_sec))
         self.slow_threshold_ms = max(200, int(slow_threshold_ms))
         self.cooldown_seconds = max(1.0, float(cooldown_seconds))
+        self._max_user_webhooks = max(1, int(max_user_webhooks))
+        self._user_webhook_ttl_seconds = max(1.0, float(user_webhook_ttl_seconds))
+        self._user_webhook_test_cooldown_seconds = max(
+            0.0, float(user_webhook_test_cooldown_seconds)
+        )
 
         raw_hook = (
             discord_webhook_url
@@ -702,6 +939,7 @@ class MybkHealthMonitor:
         self._advice = "Hệ thống sẽ tự kiểm tra cổng ĐKMH & SSO chỉ đọc, không dùng tài khoản."
         self._history: deque[dict[str, Any]] = deque(maxlen=24)
         self._transitions: deque[dict[str, Any]] = deque(maxlen=12)
+        self._user_webhooks: dict[str, _UserWebhookSub] = {}
 
     def _initial_mode(self) -> MonitorMode:
         if not self.enabled:
@@ -780,6 +1018,233 @@ class MybkHealthMonitor:
 
         threading.Thread(target=_bg_send, name="mybk-monitor-discord", daemon=True).start()
 
+    def _prune_expired_user_webhooks_locked(self, now_mono: float) -> None:
+        expired_keys = [
+            key for key, sub in self._user_webhooks.items() if now_mono >= sub.expires_mono
+        ]
+        for key in expired_keys:
+            self._user_webhooks.pop(key, None)
+
+    def get_user_webhook(self, subscriber_key: str) -> dict[str, Any]:
+        """Return safe, masked per-session webhook subscription state (zero secret leakage)."""
+        key = str(subscriber_key or "").strip()
+        if not key:
+            return _unconfigured_webhook_dict()
+        now_mono = self._monotonic_fn()
+        with self.lock:
+            self._prune_expired_user_webhooks_locked(now_mono)
+            sub = self._user_webhooks.get(key)
+            if sub is None:
+                return _unconfigured_webhook_dict()
+            return _sub_to_public_dict(sub)
+
+    def set_user_webhook(
+        self,
+        subscriber_key: str,
+        webhook_url: str,
+        *,
+        notify_on: NotifyOnMode = "green",
+    ) -> dict[str, Any]:
+        """Validate and store a RAM-only, TTL-bounded Discord webhook subscription."""
+        key = str(subscriber_key or "").strip()
+        if not key:
+            raise ValueError("Thiếu mã phiên làm việc.")
+        if notify_on not in ("green", "usable"):
+            raise ValueError("Chế độ thông báo không hợp lệ.")
+        cleaned = webhook_url.strip() if isinstance(webhook_url, str) else ""
+        if (
+            not cleaned
+            or len(cleaned) > MAX_DISCORD_WEBHOOK_URL_LEN
+            or not validate_discord_webhook(cleaned)
+        ):
+            raise ValueError(INVALID_DISCORD_WEBHOOK_MSG)
+
+        masked = mask_discord_webhook(cleaned)
+        now_mono = self._monotonic_fn()
+        now_dt = self._now_fn()
+        now_vn = now_dt.replace(tzinfo=VN_TZ) if now_dt.tzinfo is None else now_dt.astimezone(VN_TZ)
+        expires_mono = now_mono + self._user_webhook_ttl_seconds
+        expires_at = (now_vn + timedelta(seconds=self._user_webhook_ttl_seconds)).isoformat(
+            timespec="seconds"
+        )
+
+        with self.lock:
+            self._prune_expired_user_webhooks_locked(now_mono)
+            existing = self._user_webhooks.get(key)
+            if existing is None and len(self._user_webhooks) >= self._max_user_webhooks:
+                raise OverflowError(USER_WEBHOOK_CAP_MSG)
+            if existing is not None and existing.url == cleaned:
+                sub = _UserWebhookSub(
+                    url=cleaned,
+                    masked=masked,
+                    notify_on=notify_on,
+                    created_mono=now_mono,
+                    expires_mono=expires_mono,
+                    expires_at=expires_at,
+                    last_test_mono=existing.last_test_mono,
+                    last_sent_at=existing.last_sent_at,
+                    send_count=existing.send_count,
+                )
+            else:
+                sub = _UserWebhookSub(
+                    url=cleaned,
+                    masked=masked,
+                    notify_on=notify_on,
+                    created_mono=now_mono,
+                    expires_mono=expires_mono,
+                    expires_at=expires_at,
+                )
+            self._user_webhooks[key] = sub
+            return _sub_to_public_dict(sub)
+
+    def remove_user_webhook(self, subscriber_key: str) -> dict[str, Any]:
+        """Remove a session's Discord webhook subscription from RAM."""
+        key = str(subscriber_key or "").strip()
+        now_mono = self._monotonic_fn()
+        with self.lock:
+            self._prune_expired_user_webhooks_locked(now_mono)
+            if key:
+                self._user_webhooks.pop(key, None)
+        return _unconfigured_webhook_dict()
+
+    def send_user_webhook_test(self, subscriber_key: str) -> tuple[bool, int, str, dict[str, Any]]:
+        """Send a cooldown-protected Vietnamese test ping to the session's Discord webhook."""
+        key = str(subscriber_key or "").strip()
+        if not key:
+            return (
+                False,
+                0,
+                "Chưa cấu hình Discord Webhook cho phiên này.",
+                _unconfigured_webhook_dict(),
+            )
+        now_mono = self._monotonic_fn()
+        with self.lock:
+            self._prune_expired_user_webhooks_locked(now_mono)
+            sub = self._user_webhooks.get(key)
+            if sub is None:
+                return (
+                    False,
+                    0,
+                    "Chưa cấu hình Discord Webhook cho phiên này.",
+                    _unconfigured_webhook_dict(),
+                )
+            if sub.last_test_mono is not None:
+                elapsed = now_mono - sub.last_test_mono
+                if elapsed < self._user_webhook_test_cooldown_seconds:
+                    retry_after = max(
+                        1, math.ceil(self._user_webhook_test_cooldown_seconds - elapsed)
+                    )
+                    return (
+                        False,
+                        retry_after,
+                        f"Vui lòng chờ {retry_after} giây trước khi gửi thử lại.",
+                        _sub_to_public_dict(sub),
+                    )
+            sub.last_test_mono = now_mono
+            target_url = sub.url
+            notify_on = sub.notify_on
+            cur_status = self._status
+            cur_summary = self._summary
+
+        now_dt = self._now_fn()
+        now_vn = now_dt.replace(tzinfo=VN_TZ) if now_dt.tzinfo is None else now_dt.astimezone(VN_TZ)
+        now_iso = now_vn.isoformat(timespec="seconds")
+        payload = _build_user_test_discord_embed(
+            cur_status=cur_status,
+            cur_summary=cur_summary,
+            notify_on=notify_on,
+            timestamp_iso=now_iso,
+        )
+
+        sender = self._discord_sender
+        if sender is not None:
+            sent, _status_code = _invoke_discord_sender(sender, target_url, payload)
+        else:
+            sent = _post_discord_webhook(target_url, payload)
+
+        with self.lock:
+            latest = self._user_webhooks.get(key)
+            state_dict = (
+                _sub_to_public_dict(latest) if latest is not None else _unconfigured_webhook_dict()
+            )
+        if sent:
+            return True, 0, "Đã gửi tin thử tới Discord thành công!", state_dict
+        return (
+            False,
+            0,
+            "Không gửi được tin thử tới Discord — hãy kiểm tra lại link webhook.",
+            state_dict,
+        )
+
+    def _notify_user_webhooks_if_needed(
+        self,
+        *,
+        prev_status: str,
+        new_status: str,
+        summary: str,
+        advice: str,
+        timestamp_iso: str,
+    ) -> None:
+        if prev_status == new_status:
+            return
+        now_mono = self._monotonic_fn()
+        targets: list[tuple[str, str]] = []
+        with self.lock:
+            self._prune_expired_user_webhooks_locked(now_mono)
+            for key, sub in self._user_webhooks.items():
+                if _should_notify_user_webhook(sub.notify_on, prev_status, new_status):
+                    targets.append((key, sub.url))
+        if not targets:
+            return
+
+        payload = _build_user_recovery_discord_embed(
+            prev_status=prev_status,
+            new_status=new_status,
+            summary=summary,
+            advice=advice,
+            timestamp_iso=timestamp_iso,
+        )
+        sender = self._discord_sender
+
+        def _deliver_one(key: str, url: str) -> None:
+            if sender is not None:
+                ok, status_code = _invoke_discord_sender(sender, url, payload)
+            else:
+                ok, status_code = _post_discord_webhook_status(url, payload)
+            with self.lock:
+                cur = self._user_webhooks.get(key)
+                if cur is None or cur.url != url:
+                    return
+                if ok:
+                    cur.last_sent_at = timestamp_iso
+                    cur.send_count += 1
+                elif status_code in (401, 404):
+                    self._user_webhooks.pop(key, None)
+
+        if sender is not None:
+            for key, url in targets:
+                _deliver_one(key, url)
+            return
+
+        def _bg_deliver_all() -> None:
+            if len(targets) == 1:
+                _deliver_one(targets[0][0], targets[0][1])
+                return
+            max_workers = min(8, len(targets))
+            with ThreadPoolExecutor(
+                max_workers=max_workers, thread_name_prefix="mybk-user-wh"
+            ) as pool:
+                futures = [pool.submit(_deliver_one, key, url) for key, url in targets]
+                for fut in futures:
+                    try:
+                        fut.result()
+                    except Exception as exc:  # noqa: BLE001 - isolate worker failure without URL leak
+                        logger.debug("User webhook delivery worker error (%s)", type(exc).__name__)
+
+        threading.Thread(
+            target=_bg_deliver_all, name="mybk-monitor-user-webhooks", daemon=True
+        ).start()
+
     def _run_probe_reserved(self) -> float:
         """Execute one two-stage probe (caller MUST have set ``_probe_in_flight = True``)."""
         try:
@@ -854,6 +1319,13 @@ class MybkHealthMonitor:
             self.cond.notify_all()
 
         self._notify_discord_if_needed(
+            prev_status=prev_status,
+            new_status=ev.status,
+            summary=ev.summary,
+            advice=ev.advice,
+            timestamp_iso=now_iso,
+        )
+        self._notify_user_webhooks_if_needed(
             prev_status=prev_status,
             new_status=ev.status,
             summary=ev.summary,
