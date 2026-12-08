@@ -3946,8 +3946,19 @@ def _dkmh_http_worker_count(http: _ReadOnlyHttpClient) -> int:
         return int(default_workers)
 
 
-_TRANSIENT_HTTP_CODES = frozenset({429, 502, 503, 504})
+_TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 _DKMH_SECTION_TIMEOUT_SECONDS = 8.0
+
+
+def _format_dkmh_http_error(action_or_url: str, exc: HTTPError) -> str:
+    """Build a sanitized Vietnamese error message for a failed DKMH endpoint (zero secrets/HTML)."""
+    raw_url = urljoin(URL_DKMH, action_or_url)
+    clean_path = urlsplit(raw_url).path.split(";", 1)[0] or "/dkmh/"
+    code = int(getattr(exc, "code", 500) or 500)
+    return (
+        f"MyBK ({clean_path}) đang trả lỗi HTTP {code} — "
+        "máy chủ ĐKMH có thể đang quá tải hoặc phiên tạm lỗi. Hãy thử quét lại."
+    )
 
 
 def _make_dkmh_http_caller(
@@ -3964,15 +3975,71 @@ def _make_dkmh_http_caller(
     auth_gen = [0]
 
     def _ensure_dkmh_form() -> str:
-        try:
-            status, final_url, html = http.get(URL_DKMH)
-        except HTTPError as exc:
-            if exc.code in {401, 403}:
-                raise ValueError(_SESSION_EXPIRED_MSG) from exc
-            raise
-        if _is_sso_login_response(final_url, html, status):
-            raise ValueError(_SESSION_EXPIRED_MSG)
-        return html
+        retries = max(0, int(max_transient_retries))
+        for attempt in range(retries + 1):
+            try:
+                status, final_url, html = http.get(URL_DKMH)
+            except HTTPError as exc:
+                if exc.code in {401, 403}:
+                    raise ValueError(_SESSION_EXPIRED_MSG) from exc
+                if exc.code in _TRANSIENT_HTTP_CODES:
+                    if aimd is not None:
+                        aimd.on_congestion()
+                    if attempt < retries:
+                        cap = min(2.0, backoff_base * (2**attempt))
+                        sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                        continue
+                raise
+            except (URLError, TimeoutError, OSError):
+                if aimd is not None:
+                    aimd.on_congestion()
+                if attempt < retries:
+                    cap = min(2.0, backoff_base * (2**attempt))
+                    sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                    continue
+                raise
+            if status in _TRANSIENT_HTTP_CODES:
+                if aimd is not None:
+                    aimd.on_congestion()
+                if attempt < retries:
+                    cap = min(2.0, backoff_base * (2**attempt))
+                    sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                    continue
+                raise HTTPError(
+                    URL_DKMH,
+                    status,
+                    f"MyBK transient HTTP {status}",
+                    HTTPMessage(),
+                    None,
+                )
+            if _is_sso_login_response(final_url, html, status):
+                raise ValueError(_SESSION_EXPIRED_MSG)
+            return html
+        raise RuntimeError("Unreachable retry exhaustion")  # pragma: no cover
+
+    def _reprime_struts_session(action: str, my_gen: int, *, tolerate_errors: bool = False) -> None:
+        with reauth_lock:
+            if auth_gen[0] != my_gen:
+                return
+            try:
+                _ensure_dkmh_form()
+                if reauth_ctx["hk_id"] and action not in {
+                    "getDanhSachDotDK.action",
+                    "ketQuaDangKyView.action",
+                }:
+                    http.post_dkmh("ketQuaDangKyView.action", {"hocKyId": reauth_ctx["hk_id"]})
+                if reauth_ctx["dot_id"] and action in {
+                    "getKetQuaDangKy.action",
+                    "searchMonHocDangKy.action",
+                    "getThongTinNhomLopMonHoc.action",
+                }:
+                    http.post_dkmh(
+                        "getDanhSachMonHocDangKy.action", {"dotDKId": reauth_ctx["dot_id"]}
+                    )
+            except (HTTPError, URLError, TimeoutError, OSError):
+                if not tolerate_errors:
+                    raise
+            auth_gen[0] += 1
 
     def _post_with_retry(
         action: str,
@@ -3992,6 +4059,7 @@ def _make_dkmh_http_caller(
 
         def _call_with_transient_retry() -> tuple[int, str, str]:
             retries = max(0, int(max_transient_retries))
+            reprimed_500 = False
             for attempt in range(retries + 1):
                 try:
                     st, final_url, body = _call_once()
@@ -4002,6 +4070,9 @@ def _make_dkmh_http_caller(
                         if attempt < retries:
                             cap = min(2.5, backoff_base * (2**attempt))
                             sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                            if exc.code == 500 and not reprimed_500:
+                                reprimed_500 = True
+                                _reprime_struts_session(action, auth_gen[0], tolerate_errors=True)
                             continue
                     raise
                 except (URLError, TimeoutError, OSError):
@@ -4018,6 +4089,9 @@ def _make_dkmh_http_caller(
                     if attempt < retries:
                         cap = min(2.5, backoff_base * (2**attempt))
                         sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                        if st == 500 and not reprimed_500:
+                            reprimed_500 = True
+                            _reprime_struts_session(action, auth_gen[0], tolerate_errors=True)
                         continue
                     raise HTTPError(
                         urljoin(URL_DKMH, action),
@@ -4032,23 +4106,7 @@ def _make_dkmh_http_caller(
         my_gen = auth_gen[0]
         status, final_url, html = _call_with_transient_retry()
         if _is_sso_login_response(final_url, html, status):
-            with reauth_lock:
-                if auth_gen[0] == my_gen:
-                    _ensure_dkmh_form()
-                    if reauth_ctx["hk_id"] and action not in {
-                        "getDanhSachDotDK.action",
-                        "ketQuaDangKyView.action",
-                    }:
-                        http.post_dkmh("ketQuaDangKyView.action", {"hocKyId": reauth_ctx["hk_id"]})
-                    if reauth_ctx["dot_id"] and action in {
-                        "getKetQuaDangKy.action",
-                        "searchMonHocDangKy.action",
-                        "getThongTinNhomLopMonHoc.action",
-                    }:
-                        http.post_dkmh(
-                            "getDanhSachMonHocDangKy.action", {"dotDKId": reauth_ctx["dot_id"]}
-                        )
-                    auth_gen[0] += 1
+            _reprime_struts_session(action, my_gen, tolerate_errors=False)
             status, final_url, html = _call_with_transient_retry()
             if _is_sso_login_response(final_url, html, status):
                 raise ValueError(_SESSION_EXPIRED_MSG)
@@ -4124,18 +4182,12 @@ def _quick_refresh_dkmh_via_http(
         preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
 
         def _fetch_q_dots(hk_id: str) -> list[dict[str, Any]]:
-            dots_val, from_cache = _SHARED_DKMH_META_CACHE.get_or_fetch(
-                ("dots", str(hk_id)),
-                lambda: parse_dkmh_dot_list_html(
-                    hk_id, _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-                ),
-                ttl_seconds=300.0,
-                negative_ttl_seconds=60.0,
-            )
-            if from_cache:
-                with cache_hits_lock:
-                    shared_cache_hits[0] += 1
-            return list(dots_val)
+            # Always fetch per user session: dot list carries student-specific dotDKHocVienId & is_open.
+            try:
+                dot_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+            except HTTPError as exc:
+                raise RuntimeError(_format_dkmh_http_error("getDanhSachDotDK.action", exc)) from exc
+            return parse_dkmh_dot_list_html(hk_id, dot_html)
 
         cache_hits_lock = threading.Lock()
         shared_cache_hits = [0]
@@ -4195,24 +4247,47 @@ def _quick_refresh_dkmh_via_http(
         term_code = str(chosen_dot["term_code"])
 
         _emit_local("dkmh", 35, f"Đang đọc dữ liệu đợt {dot_dk_name} (chỉ đọc)...")
-        _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+        try:
+            _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+        except HTTPError as exc:
+            raise RuntimeError(_format_dkmh_http_error("ketQuaDangKyView.action", exc)) from exc
         reauth_ctx["hk_id"] = selected_hk_id
 
-        lich_dk_html = _post_with_retry(
-            "getLichDangKy.action",
-            {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
-        )
+        try:
+            lich_dk_html = _post_with_retry(
+                "getLichDangKy.action",
+                {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
+            )
+        except (HTTPError, URLError, TimeoutError, OSError) as exc:
+            logger.warning("MyBK getLichDangKy.action degraded to dot label fallback: %s", exc)
+            lich_dk_html = ""
         dot_start, dot_end = parse_dkmh_schedule_window(lich_dk_html)
         if not dot_start and not dot_end:
             dot_start, dot_end = parse_dkmh_schedule_window(str(chosen_dot.get("label", "")))
         dot_is_open = bool(chosen_dot.get("is_open", False))
         dot_status_note = str(chosen_dot.get("reason") or "").strip()
 
-        _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+        try:
+            _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+        except HTTPError as exc:
+            raise RuntimeError(
+                _format_dkmh_http_error("getDanhSachMonHocDangKy.action", exc)
+            ) from exc
         reauth_ctx["dot_id"] = selected_dot_id
 
-        ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
-        registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+        try:
+            ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
+            registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+        except HTTPError as exc:
+            if not dot_is_open:
+                logger.warning(
+                    "MyBK getKetQuaDangKy.action HTTP %s on closed dot %s; degrading gracefully",
+                    exc.code,
+                    dot_dk_name,
+                )
+                registered_d1 = {}
+            else:
+                raise RuntimeError(_format_dkmh_http_error("getKetQuaDangKy.action", exc)) from exc
 
         quick_set = {c.upper() for c in quick_codes}
         q_cache_ttl = _dkmh_cache_ttl_seconds(quick=True)
@@ -5093,11 +5168,17 @@ def _scan_mybk_via_http(
             56,
             "Đang kiểm tra các đợt đăng ký môn học gần nhất (HTTP chỉ đọc)...",
         )
-        # Reuse Stage-1 initial_form_html when it already contains valid semester options.
-        if initial_form_html and _extract_real_hocky_ids(initial_form_html):
-            form_page_html = initial_form_html
-        else:
+        # Always refresh GET URL_DKMH after Stage 2/3 touched /app/ so Struts2 session is active.
+        try:
             form_page_html = _ensure_dkmh_form()
+        except HTTPError as exc:
+            raise RuntimeError(_format_dkmh_http_error(URL_DKMH, exc)) from exc
+        if (
+            not _extract_real_hocky_ids(form_page_html)
+            and initial_form_html
+            and _extract_real_hocky_ids(initial_form_html)
+        ):
+            form_page_html = initial_form_html
         real_hocky_ids = _extract_real_hocky_ids(form_page_html)
         semester_map = parse_dkmh_semester_map(form_page_html)
         if not real_hocky_ids:
@@ -5117,18 +5198,12 @@ def _scan_mybk_via_http(
         shared_cache_hits = [0]
 
         def _fetch_dots_for_hk(hk_id: str) -> list[dict[str, Any]]:
-            dots_val, from_cache = _SHARED_DKMH_META_CACHE.get_or_fetch(
-                ("dots", str(hk_id)),
-                lambda: parse_dkmh_dot_list_html(
-                    hk_id, _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-                ),
-                ttl_seconds=300.0,
-                negative_ttl_seconds=60.0,
-            )
-            if from_cache:
-                with cache_hits_lock:
-                    shared_cache_hits[0] += 1
-            return list(dots_val)
+            # Always fetch per user session: dot list carries student-specific dotDKHocVienId & is_open.
+            try:
+                dot_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
+            except HTTPError as exc:
+                raise RuntimeError(_format_dkmh_http_error("getDanhSachDotDK.action", exc)) from exc
+            return parse_dkmh_dot_list_html(hk_id, dot_html)
 
         # Probe getDanhSachDotDK.action sequentially, breaking immediately once the newest open dot is found.
         probe_hk_ids = hocky_ids[:8]
@@ -5202,22 +5277,45 @@ def _scan_mybk_via_http(
                 pass
 
         # Stateful DKMH session setup (strictly sequential)
-        _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+        try:
+            _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+        except HTTPError as exc:
+            raise RuntimeError(_format_dkmh_http_error("ketQuaDangKyView.action", exc)) from exc
         reauth_ctx["hk_id"] = selected_hk_id
-        lich_dk_html = _post_with_retry(
-            "getLichDangKy.action",
-            {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
-        )
+        try:
+            lich_dk_html = _post_with_retry(
+                "getLichDangKy.action",
+                {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
+            )
+        except (HTTPError, URLError, TimeoutError, OSError) as exc:
+            logger.warning("MyBK getLichDangKy.action degraded to dot label fallback: %s", exc)
+            lich_dk_html = ""
         dot_start, dot_end = parse_dkmh_schedule_window(lich_dk_html)
         if not dot_start and not dot_end:
             dot_start, dot_end = parse_dkmh_schedule_window(str(chosen_dot.get("label", "")))
         dot_is_open = bool(chosen_dot.get("is_open", False))
         dot_status_note = str(chosen_dot.get("reason") or "").strip()
 
-        _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+        try:
+            _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+        except HTTPError as exc:
+            raise RuntimeError(
+                _format_dkmh_http_error("getDanhSachMonHocDangKy.action", exc)
+            ) from exc
         reauth_ctx["dot_id"] = selected_dot_id
-        ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
-        registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+        try:
+            ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
+            registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+        except HTTPError as exc:
+            if not dot_is_open:
+                logger.warning(
+                    "MyBK getKetQuaDangKy.action HTTP %s on closed dot %s; degrading gracefully",
+                    exc.code,
+                    dot_dk_name,
+                )
+                registered_d1 = {}
+            else:
+                raise RuntimeError(_format_dkmh_http_error("getKetQuaDangKy.action", exc)) from exc
 
         repo_root = root_dir or Path.cwd()
         enrichment = load_local_khmt_enrichment(repo_root)
