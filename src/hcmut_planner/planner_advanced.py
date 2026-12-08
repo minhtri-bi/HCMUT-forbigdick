@@ -20,6 +20,7 @@ from .curriculum_catalog import (
     build_program_enrichment,
     get_program_by_id,
     load_catalog_index,
+    load_shared_courses,
     match_program_for_workspace,
 )
 from .gpa_engine import build_gpa_workspace_summary
@@ -37,6 +38,7 @@ from .hcmut_rules import (
     RetakeThreshold,
     Tier2Mode,
     assess_course,
+    assess_tctd_warning,
     build_plan_ranking_rubric,
     build_program_focus_tracks,
     check_tctl_gate_with_tag,
@@ -180,6 +182,7 @@ class WorkspaceCourse(_Base):
     catalog: str = ""
     canonical_category: str = ""
     is_mandatory: bool | None = None
+    outside_ctdt: bool = False
 
 
 class ScanAudit(_Base):
@@ -2168,7 +2171,17 @@ def _prepare_solve_context(
     for code, c_obj in list(courses_by_code.items()):
         updates: dict[str, Any] = {}
         ec = enr_courses.get(code)
-        if ec is not None:
+        if c_obj.outside_ctdt:
+            eff_outside_cat = c_obj.canonical_category or (
+                "foreign_lang" if code.startswith("LA") else "free_elective"
+            )
+            if not c_obj.canonical_category:
+                updates["canonical_category"] = eff_outside_cat
+            if c_obj.is_mandatory is None or eff_outside_cat == "free_elective":
+                updates["is_mandatory"] = False
+            if c_obj.mandatory_term is not None:
+                updates["mandatory_term"] = None
+        elif ec is not None:
             if not c_obj.canonical_category and ec.get("category"):
                 updates["canonical_category"] = str(ec["category"])
             if c_obj.is_mandatory is None:
@@ -2406,6 +2419,11 @@ def _prepare_solve_context(
         cat = eff_cat or c_obj.canonical_category
         return code_u.startswith("LA") or cat == "foreign_lang"
 
+    def _allows_prefix_fallback(c_obj: WorkspaceCourse, eff_cat: str = "") -> bool:
+        if is_japanese_language_course(c_obj.code, c_obj.name, c_obj.catalog):
+            return False
+        return bool(c_obj.outside_ctdt) or _is_english_or_non_jp_foreign_lang(c_obj, eff_cat)
+
     def _section_allowed_for_course(c_obj: WorkspaceCourse, sec: WorkspaceSection) -> bool:
         if prefixes_cf and not sec.group.casefold().startswith(prefixes_cf):
             return False
@@ -2470,9 +2488,9 @@ def _prepare_solve_context(
         orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
         d1_original_sec[code] = orig
         orig_blocked = orig is not None and _section_is_blocked(code, orig, blocked_keys)
-        is_en_fl = _is_english_or_non_jp_foreign_lang(c_obj)
+        allow_fallback = _allows_prefix_fallback(c_obj)
         orig_valid_jp = (
-            orig is None or is_en_fl or _section_allowed_for_course(c_obj, orig)
+            orig is None or allow_fallback or _section_allowed_for_course(c_obj, orig)
         ) and not orig_blocked
         has_prefix_match = any(_section_allowed_for_course(c_obj, s) for s in all_secs)
         all_open_d1 = [
@@ -2482,7 +2500,10 @@ def _prepare_solve_context(
             and (
                 (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
                 or (
-                    (_section_allowed_for_course(c_obj, s) or (is_en_fl and not has_prefix_match))
+                    (
+                        _section_allowed_for_course(c_obj, s)
+                        or (allow_fallback and not has_prefix_match)
+                    )
                     and (not flt.exclude_full or not s.is_full)
                 )
             )
@@ -2817,9 +2838,7 @@ def _prepare_solve_context(
         prefix_secs = [
             s for s in raw_secs if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
         ]
-        if not prefix_secs and _is_english_or_non_jp_foreign_lang(
-            course, assessment.canonical_category
-        ):
+        if not prefix_secs and _allows_prefix_fallback(course, assessment.canonical_category):
             prefix_secs = list(raw_secs)
 
         if code in locked_map:
@@ -2973,6 +2992,7 @@ def _prepare_solve_context(
         "improvable": improvable,
         "failed_codes": failed_codes,
         "standing": standing,
+        "b23_done": b23_done,
         "block_quotas": block_quotas,
         "block_done_credits": block_done_credits,
         "elective_block_cats": elective_block_cats,
@@ -3390,6 +3410,7 @@ def solve_interactive(
     improvable: dict[str, tuple[Grade, int]] = ctx["improvable"]
     failed_codes: set[str] = ctx["failed_codes"]
     standing: AcademicStanding = ctx["standing"]
+    b23_done: bool = ctx["b23_done"]
     block_quotas: dict[str, int] = ctx["block_quotas"]
     block_done_credits: dict[str, int] = ctx["block_done_credits"]
     elective_block_cats: set[str] = ctx["elective_block_cats"]
@@ -3721,7 +3742,11 @@ def solve_interactive(
                         score += grade_bonus
                 elif eff_tier2_mode == "prefer_new" and flt.rank_mode != "gpa_boost":
                     score += 120
-                if not a.is_retake and a.canonical_category in satisfied_elective_blocks:
+                if (
+                    not a.is_retake
+                    and a.canonical_category in satisfied_elective_blocks
+                    and code not in force_include_set
+                ):
                     score -= 110 if flt.rank_mode == "on_track" else 55
                 if _is_far_future(code):
                     score -= 60 if flt.rank_mode == "on_track" else 20
@@ -4093,6 +4118,32 @@ def solve_interactive(
                     }
                 )
 
+    effective_program_id = workspace.program_id or (
+        str(program_enrichment.get("program_id") or "") if program_enrichment else ""
+    )
+    fe_quota = int(block_quotas.get("free_elective", 0))
+    fe_done = int(block_done_credits.get("free_elective", 0))
+    free_elective_satisfied = "free_elective" in satisfied_elective_blocks
+    shared_courses: dict[str, dict[str, Any]] = (
+        load_shared_courses(overlay=catalog_overlay)
+        if any(c.outside_ctdt for c in courses_by_code.values())
+        else {}
+    )
+
+    def _tctd_warning_for(c_code: str, c_obj: WorkspaceCourse | None) -> dict[str, str] | None:
+        if c_obj is None or not c_obj.outside_ctdt:
+            return None
+        return assess_tctd_warning(
+            c_code,
+            c_obj.name,
+            outside_ctdt=True,
+            canonical_category=c_obj.canonical_category,
+            program_id=effective_program_id,
+            b23_done=b23_done,
+            free_elective_satisfied=free_elective_satisfied,
+            home_category=str((shared_courses.get(c_code) or {}).get("cat") or ""),
+        )
+
     # Candidate assessment summary table for UI picker (Tier 1 Mandatory first, then Tier 2 unified)
     candidate_table = []
     for code in sorted(
@@ -4149,6 +4200,8 @@ def solve_interactive(
                 "chain_depth": int(transitive_unlocks.get(code.upper(), ((), 0))[1]),
                 "pinned": code in pinned_set,
                 "force_included": code in force_include_set,
+                "outside_ctdt": bool(c_obj.outside_ctdt),
+                "tctd_warning": _tctd_warning_for(code, c_obj),
                 "open_sections": [
                     {
                         "group": s.label,
@@ -4164,18 +4217,22 @@ def solve_interactive(
             }
         )
 
-    excluded_list = [
-        {
-            "code": code,
-            "name": courses_by_code[code].name if code in courses_by_code else code,
-            "credits": courses_by_code[code].credits if code in courses_by_code else 0,
-            "reason": reason,
-            "reason_tag": excluded_tags.get(code, reason[:30]),
-            "category": excluded_categories.get(code, "filtered"),
-            "has_sections": bool(sections_by_code.get(code)),
-        }
-        for code, reason in sorted(excluded_reasons.items())
-    ]
+    excluded_list = []
+    for code, reason in sorted(excluded_reasons.items()):
+        ex_obj = courses_by_code.get(code)
+        excluded_list.append(
+            {
+                "code": code,
+                "name": ex_obj.name if ex_obj is not None else code,
+                "credits": ex_obj.credits if ex_obj is not None else 0,
+                "reason": reason,
+                "reason_tag": excluded_tags.get(code, reason[:30]),
+                "category": excluded_categories.get(code, "filtered"),
+                "has_sections": bool(sections_by_code.get(code)),
+                "outside_ctdt": bool(ex_obj.outside_ctdt) if ex_obj is not None else False,
+                "tctd_warning": _tctd_warning_for(code, ex_obj),
+            }
+        )
 
     credit_counts: dict[str, int] = defaultdict(int)
     for cl in clusters_out:
@@ -4283,10 +4340,7 @@ def solve_interactive(
             "term": workspace.term,
             "dot_dk_name": workspace.dot_dk_name,
             "program_name": workspace.program_name,
-            "program_id": (
-                workspace.program_id
-                or (program_enrichment["program_id"] if program_enrichment else "")
-            ),
+            "program_id": effective_program_id,
             "faculty_name": (
                 workspace.faculty_name
                 or (program_enrichment["faculty"] if program_enrichment else "")
@@ -4322,6 +4376,12 @@ def solve_interactive(
         "course_sections": course_sections_out,
         "candidates": candidate_table,
         "excluded": excluded_list,
+        "free_elective_summary": {
+            "quota": fe_quota,
+            "done": fe_done,
+            "remaining": max(0, fe_quota - fe_done),
+            "tuition_flat_limit": 18,
+        },
         "pairwise_conflicts": pairwise_conflicts,
         "gpa_summary": build_gpa_workspace_summary(workspace),
     }

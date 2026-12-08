@@ -3800,6 +3800,359 @@ def build_demo_workspace_for_program(
     )
 
 
+_TCTD_EXACT_CODE_RE = re.compile(r"^[A-Z]{2}\d{4}$")
+_TCTD_B23_MGMT_CODES: frozenset[str] = frozenset({"IM1013", "IM1023", "IM1025", "IM1027", "IM3001"})
+_TCTD_GRAD_NAME_KEYWORDS: tuple[str, ...] = (
+    "thuc tap tot nghiep",
+    "do an chuyen nganh",
+    "luan van tot nghiep",
+    "do an tot nghiep",
+    "khoa luan tot nghiep",
+)
+_TCTD_FACULTY_LABELS: dict[str, str] = {
+    "IM": "QLCN (IM*)",
+    "ME": "Cơ khí (ME*)",
+    "CH": "Hóa (CH*)",
+    "CO": "MT & KHMT (CO*)",
+    "EE": "Điện - ĐT (EE*)",
+    "CI": "Xây dựng (CI*)",
+    "GE": "Địa chất - DK (GE*)",
+    "AS": "KH Ứng dụng (AS*)",
+    "EN": "Môi trường (EN*)",
+    "TR": "GTVT (TR*)",
+    "MA": "Vật liệu (MA*)",
+    "IU": "Bảo dưỡng CN (IU*)",
+}
+_TCTD_ELIGIBLE_IM_NOTE = (
+    "Môn QLCN (IM*) phổ biến toàn trường cho TCTD — kiểm tra BKeL & duyệt CVHT/Khoa."
+)
+_TCTD_ELIGIBLE_OTHER_NOTE = (
+    "Môn ngoài ngành (TCTD) — cần trùng <50%, kiểm tra BKeL & duyệt CVHT/Khoa."
+)
+_DEMO_EXTRA_CS1_WINDOWS: tuple[tuple[int, int, str], ...] = (
+    (3, 2, "B4-205"),
+    (4, 7, "C5-204"),
+    (5, 7, "B1-302"),
+    (7, 2, "C4-202"),
+    (2, 4, "B4-301"),
+    (4, 4, "B1-203"),
+    (6, 4, "C5-301"),
+    (3, 10, "B4-402"),
+    (5, 10, "C4-305"),
+    (2, 7, "B1-404"),
+    (6, 7, "B4-201"),
+    (7, 7, "C5-202"),
+)
+
+
+def is_qlcn_program_id(program_id: str) -> bool:
+    """Return True if ``program_id`` (or program label) belongs to Khoa QLCN (IM)."""
+    raw = (program_id or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if low == "im" or low.startswith(("im__", "qlcn__", "qlcn_")):
+        return True
+    slug = slugify(raw)
+    return "qlcn" in slug or "quan_ly_cong_nghiep" in slug
+
+
+def _tctd_ineligibility_reason(
+    code: str,
+    name: str,
+    credits: int,
+    home_cat: str,
+    *,
+    is_qlcn_student: bool,
+) -> str:
+    """Return concise Vietnamese QĐ 2928 disqualification reason, or '' if potentially eligible."""
+    upper = code.strip().upper()
+    cat = (home_cat or "").strip().lower()
+    nf = fold_vi(name)
+
+    if (
+        credits <= 0
+        or upper.startswith(("ENG_", "SA", "PE", "MI"))
+        or cat in {"pe", "defense", "pe_defense", "grad_condition"}
+    ):
+        return "Không hợp lệ TCTD (QĐ 2928): môn 0 TC, GDTC, GDQP hoặc điều kiện tốt nghiệp."
+    if upper.startswith("LA") or cat == "foreign_lang":
+        return "Không hợp lệ TCTD (QĐ 2928): học phần Ngoại ngữ không tính vào khối Tự chọn tự do."
+    if upper.startswith("SP") or cat == "political_law":
+        return (
+            "Không hợp lệ TCTD (QĐ 2928): môn Lý luận chính trị / Pháp luật đại cương "
+            "không tính TCTD."
+        )
+    if upper.startswith(("MT", "PH")) or cat == "math_science":
+        return (
+            "Không hợp lệ TCTD (QĐ 2928): môn Toán / Khoa học tự nhiên đại cương không tính TCTD."
+        )
+    if cat == "soft_skills_env":
+        return (
+            "Không hợp lệ TCTD (QĐ 2928): môn Kỹ năng mềm / Môi trường thuộc khối đại cương, "
+            "không tính TCTD."
+        )
+    if upper in _TCTD_B23_MGMT_CODES:
+        return (
+            "Không hợp lệ TCTD (QĐ 2928): thuộc nhóm quản lý đại cương B.2.3 "
+            "(chọn theo khối B.2.3, không dùng bổ sung TCTD)."
+        )
+    if cat in {"graduation", "project"} or any(k in nf for k in _TCTD_GRAD_NAME_KEYWORDS):
+        return (
+            "Không hợp lệ TCTD (QĐ 2928): học phần Thực tập / Đồ án / Luận văn tốt nghiệp "
+            "không tính TCTD."
+        )
+    if cat == "intro" or "nhap mon" in nf:
+        return "Không hợp lệ TCTD (QĐ 2928): học phần Nhập môn / Giới thiệu ngành không tính TCTD."
+    if is_qlcn_student and upper.startswith("IM"):
+        return (
+            "Không hợp lệ TCTD (QĐ 2928): sinh viên Khoa QLCN không dùng môn IM* "
+            "cùng khoa để tính TCTD ngoài ngành."
+        )
+    return ""
+
+
+def search_tctd_catalog_courses(
+    *,
+    query: str = "",
+    faculty: str = "",
+    exclude_codes: Iterable[str] = frozenset(),
+    program_id: str = "",
+    include_ineligible: bool = False,
+    limit: int = 40,
+    overlay: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Search official HCMUT catalog courses for Free Elective (TCTD) selection under QĐ 2928."""
+    shared = load_shared_courses(overlay=overlay)
+    excluded_set = {
+        str(c).strip().upper() for c in exclude_codes if isinstance(c, str) and c.strip()
+    }
+    query_clean = (query or "").strip()
+    query_upper = query_clean.upper()
+    query_folded = fold_vi(query_clean)
+    exact_code_query = query_upper if _TCTD_EXACT_CODE_RE.fullmatch(query_upper) else ""
+    faculty_norm = (faculty or "").strip().upper()
+    eff_limit = max(1, min(100, int(limit)))
+    is_qlcn_student = is_qlcn_program_id(program_id)
+
+    faculty_counts: Counter[str] = Counter()
+    matches: list[dict[str, Any]] = []
+
+    for raw_code, info in shared.items():
+        upper = str(raw_code).strip().upper()
+        if not upper or upper in excluded_set:
+            continue
+        name = str(info.get("name") or upper).strip() or upper
+        credits = int(info.get("credits", 0) or 0)
+        home_cat = str(info.get("cat") or "").strip()
+        prefix = upper[:2] if len(upper) >= 2 and upper[:2].isalpha() else ""
+
+        inelig_reason = _tctd_ineligibility_reason(
+            upper, name, credits, home_cat, is_qlcn_student=is_qlcn_student
+        )
+        is_eligible = not inelig_reason
+        if is_eligible and prefix:
+            faculty_counts[prefix] += 1
+
+        is_exact_match = bool(exact_code_query and upper == exact_code_query)
+        if faculty_norm and prefix != faculty_norm:
+            continue
+        if not is_eligible:
+            if is_exact_match:
+                pass
+            elif include_ineligible:
+                if credits <= 0 or upper.startswith("ENG_"):
+                    continue
+            else:
+                continue
+
+        if query_folded:
+            name_folded = fold_vi(name)
+            if query_upper not in upper and query_folded not in name_folded:
+                continue
+
+        if is_eligible:
+            tctd_status = "needs_approval"
+            recommended_group = "qlcn_im" if (prefix == "IM" and not is_qlcn_student) else ""
+            tctd_note = (
+                _TCTD_ELIGIBLE_IM_NOTE
+                if recommended_group == "qlcn_im"
+                else _TCTD_ELIGIBLE_OTHER_NOTE
+            )
+        else:
+            tctd_status = "warning"
+            recommended_group = ""
+            tctd_note = inelig_reason
+
+        matches.append(
+            {
+                "code": upper,
+                "name": name,
+                "credits": credits,
+                "prefix": prefix,
+                "faculty_label": _TCTD_FACULTY_LABELS.get(prefix, f"{prefix} ({prefix}*)")
+                if prefix
+                else "",
+                "home_category": home_cat,
+                "eligible": is_eligible,
+                "tctd_status": tctd_status,
+                "tctd_note": tctd_note,
+                "recommended_group": recommended_group,
+            }
+        )
+
+    prioritize_im = (not query_folded) and (not faculty_norm) and (not is_qlcn_student)
+    matches.sort(
+        key=lambda item: (
+            0 if (exact_code_query and item["code"] == exact_code_query) else 1,
+            0 if item["eligible"] else 1,
+            0 if (prioritize_im and item["prefix"] == "IM") else 1,
+            0 if (query_upper and item["code"].startswith(query_upper)) else 1,
+            item["prefix"],
+            item["code"],
+        )
+    )
+
+    faculties = [
+        {
+            "code": pref,
+            "prefix": pref,
+            "label": _TCTD_FACULTY_LABELS.get(pref, f"{pref} ({pref}*)"),
+            "count": cnt,
+        }
+        for pref, cnt in sorted(
+            faculty_counts.items(),
+            key=lambda kv: (0 if (not is_qlcn_student and kv[0] == "IM") else 1, -kv[1], kv[0]),
+        )
+        if cnt > 0
+    ]
+
+    return {
+        "items": matches[:eff_limit],
+        "faculties": faculties,
+        "total_matched": len(matches),
+        "is_qlcn_student": is_qlcn_student,
+    }
+
+
+def _extract_section_intervals(existing_sections: Iterable[Any]) -> list[tuple[int, int, int]]:
+    """Extract (day, start, end) intervals from WorkspaceSection models or dicts."""
+    intervals: list[tuple[int, int, int]] = []
+    for sec in existing_sections:
+        raw_slots = sec.get("slots", ()) if isinstance(sec, dict) else getattr(sec, "slots", ())
+        for sl in raw_slots or ():
+            if isinstance(sl, dict):
+                day = sl.get("day")
+                start = sl.get("start")
+                end = sl.get("end")
+            else:
+                day = getattr(sl, "day", None)
+                start = getattr(sl, "start", None)
+                end = getattr(sl, "end", None)
+            if isinstance(day, int) and isinstance(start, int) and isinstance(end, int):
+                intervals.append((day, start, end))
+    return intervals
+
+
+def build_demo_extra_course_and_sections(
+    code: str,
+    *,
+    existing_sections: Iterable[Any] = (),
+    outside_ctdt: bool = True,
+    overlay: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """Build an official-catalog course payload and 2 deterministic non-overlapping demo sections."""
+    upper = (code or "").strip().upper()
+    if not upper:
+        return None
+    shared = load_shared_courses(overlay=overlay)
+    base = shared.get(upper)
+    if base is None:
+        return None
+
+    name = str(base.get("name") or upper).strip() or upper
+    raw_credits = int(base.get("credits", 3) or 0)
+    credits = raw_credits if 0 <= raw_credits <= 30 else 3
+    home_cat = str(base.get("cat") or "").strip()
+
+    if upper.startswith("LA"):
+        canonical_cat = "foreign_lang"
+    elif outside_ctdt:
+        canonical_cat = "free_elective"
+    else:
+        canonical_cat = home_cat
+
+    course_payload: dict[str, Any] = {
+        "code": upper,
+        "name": name,
+        "credits": credits,
+        "mandatory_term": None,
+        "groups": (),
+        "rules": (),
+        "catalog": "ctdt",
+        "canonical_category": canonical_cat,
+        "is_mandatory": False,
+        "outside_ctdt": bool(outside_ctdt),
+    }
+
+    dur = max(2, min(4, credits if credits > 0 else 3))
+    occupied = _extract_section_intervals(existing_sections)
+    seed = sum((idx + 1) * ord(ch) for idx, ch in enumerate(upper))
+    n_win = len(_DEMO_EXTRA_CS1_WINDOWS)
+
+    ranked_windows: list[tuple[int, int, int, int, int, str]] = []
+    for offset in range(n_win):
+        w_idx = (seed + offset) % n_win
+        day, start, room = _DEMO_EXTRA_CS1_WINDOWS[w_idx]
+        end = min(16, start + dur - 1)
+        overlap_cnt = sum(
+            1 for o_day, o_st, o_en in occupied if o_day == day and not (end < o_st or start > o_en)
+        )
+        ranked_windows.append((overlap_cnt, offset, day, start, end, room))
+    ranked_windows.sort(key=lambda item: (item[0], item[1]))
+
+    chosen: list[tuple[int, int, int, str]] = []
+    for _ov, _off, day, start, end, room in ranked_windows:
+        if not chosen:
+            chosen.append((day, start, end, room))
+        elif day != chosen[0][0]:
+            chosen.append((day, start, end, room))
+            break
+    if len(chosen) < 2:
+        d0, st0, en0, _r0 = chosen[0]
+        for _ov, _off, day, start, end, room in ranked_windows:
+            if day != d0 or end < st0 or start > en0:
+                chosen.append((day, start, end, room))
+                break
+
+    weeks_full = tuple(range(1, 16))
+    sections_payload: list[dict[str, Any]] = []
+    for grp, (day, start, end, room) in zip(("L01", "L02"), chosen, strict=True):
+        sections_payload.append(
+            {
+                "code": upper,
+                "group": grp,
+                "subgroup": "",
+                "registered": 28,
+                "capacity": 60,
+                "action": "Đăng ký",
+                "slots": [
+                    {
+                        "day": day,
+                        "start": start,
+                        "end": end,
+                        "room": room,
+                        "campus": "CS1",
+                        "weeks": weeks_full,
+                        "weeks_raw": "1-15",
+                    }
+                ],
+            }
+        )
+
+    return course_payload, sections_payload
+
+
 def prune_catalog_data(
     catalog_dict: dict[str, Any],
     *,

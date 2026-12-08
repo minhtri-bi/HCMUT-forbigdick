@@ -1263,6 +1263,10 @@
                 <button type="button" class="credit-chip" data-cand-role="retake">Cải thiện</button>
                 <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
               </div>
+              <button type="button" class="tctd-picker-trigger" id="btnOpenTctdPicker" title="Tìm và thêm môn Tự chọn tự do (TCTD) ngoài CTĐT từ danh mục chính thức HCMUT">
+                <span class="tctd-trigger-label">+ Thêm TCTD ngoài ngành</span>
+                <span class="tctd-trigger-pill num" id="tctdRemainingPill" hidden></span>
+              </button>
             </div>
             <div class="rail-scroll" id="courseCardsList"></div>
           </div>
@@ -1325,6 +1329,7 @@
                 </div>
               </div>
               <span class="stage-tc-metric num" id="stageTcBadge">0 TC</span>
+              <span class="pill pill-amber stage-tuition-hint num" id="stageTuitionHint" hidden title="Vượt khung học phí trọn gói (18 TC/học kỳ) — các tín chỉ vượt sẽ tính phụ trội học phí">&gt;18 TC: phụ trội học phí</span>
 
               <!-- Plan Ranking Rubric Score Pill + Breakdown Popover -->
               <div class="popover-anchor" id="scoreAnchor" hidden>
@@ -2707,6 +2712,76 @@
           <div class="modal-foot-btns">
             <button type="button" class="btn btn-ghost" id="btnCancelCatalogModal">Hủy</button>
             <button type="button" class="btn btn-primary" id="btnLoadProgramDemo" disabled>Tải lịch mẫu ngành này</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Official Catalog Free Elective (TCTD) Picker Modal -->
+    <div class="modal-backdrop" id="tctdPickerModal" hidden role="dialog" aria-modal="true" aria-labelledby="tctdModalTitle">
+      <div class="modal-card tctd-modal-card">
+        <div class="modal-head tctd-modal-head">
+          <div class="tctd-head-copy">
+            <div class="tctd-title-row">
+              <h2 id="tctdModalTitle">Thêm môn Tự chọn tự do (TCTD)</h2>
+              <span class="pill pill-emerald num" id="tctdQuotaBadge" hidden></span>
+            </div>
+            <p class="muted tctd-head-sub">Danh mục học phần chính thức ĐH Bách Khoa (HCMUT)</p>
+          </div>
+          <button type="button" class="icon-btn" id="btnCloseTctdModal" aria-label="Đóng hộp thoại chọn môn TCTD">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+
+        <div class="tctd-modal-body">
+          <div class="info-box tctd-rule-banner" id="tctdRuleBanner">
+            <strong>Quy chế QĐ 2928:</strong> Môn TCTD ngoài ngành cần <strong>&lt;50%</strong> trùng nội dung CTĐT, kiểm tra danh sách loại trừ trên <strong>BKeL</strong> &amp; duyệt <strong>CVHT / BCN Khoa</strong> trước khi ĐKMH.
+          </div>
+
+          <div class="tctd-controls">
+            <div class="tctd-search-row">
+              <div class="rail-search-wrap tctd-search-wrap">
+                <svg class="rail-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="search" id="inpTctdSearch" placeholder="Tìm mã môn hoặc tên môn (VD: IM1021, quản trị, marketing)..." autocomplete="off" spellcheck="false" aria-label="Tìm môn TCTD trong danh mục chính thức">
+              </div>
+              <label class="ui-switch-inline tctd-ineligible-toggle" title="Hiện thêm các môn bị giới hạn hoặc không hợp lệ làm TCTD theo QĐ 2928">
+                <input type="checkbox" class="ui-switch-input" id="chkTctdIncludeIneligible">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label">Hiện cả môn không hợp lệ TCTD</span>
+              </label>
+            </div>
+
+            <div class="tctd-faculty-chips" id="tctdFacultyChips" role="tablist" aria-label="Lọc nhanh theo Khoa / nhóm mã môn"></div>
+          </div>
+
+          <div class="tctd-results-meta">
+            <span class="muted num" id="tctdResultCount">Đang tải danh mục...</span>
+            <span class="muted" id="tctdModeNote"></span>
+          </div>
+
+          <div class="tctd-results-list" id="tctdResultsList" role="region" aria-label="Danh sách môn TCTD phù hợp" aria-live="polite">
+            <div class="empty-state">Đang tải danh mục học phần chính thức...</div>
+          </div>
+
+          <div class="tctd-selected-tray" id="tctdSelectedTray" hidden>
+            <div class="tctd-selected-head">
+              <span class="tctd-selected-title num" id="tctdSelectedCount">Đã chọn 0/10 môn</span>
+              <button type="button" class="text-btn" id="btnClearTctdSelected">Bỏ chọn hết</button>
+            </div>
+            <div class="tctd-selected-chips" id="tctdSelectedChips"></div>
+          </div>
+
+          <div class="alert alert-danger" id="tctdError" hidden role="alert"></div>
+        </div>
+
+        <div class="modal-foot modal-foot-split tctd-modal-foot">
+          <span class="muted tctd-foot-hint" id="tctdFootHint">Chọn tối đa 10 môn mỗi lượt</span>
+          <div class="modal-foot-btns">
+            <button type="button" class="btn btn-ghost" id="btnCancelTctdModal">Hủy</button>
+            <button type="button" class="btn btn-primary" id="btnTctdSubmit" disabled>Quét lớp mở &amp; thêm vào lịch</button>
           </div>
         </div>
       </div>

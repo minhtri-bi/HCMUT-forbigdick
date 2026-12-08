@@ -60,6 +60,7 @@ from .calendar_export import (
     safe_ics_filename,
 )
 from .curriculum_catalog import (
+    build_demo_extra_course_and_sections,
     build_demo_workspace_for_program,
     check_hcmut_page_updates,
     empty_overlay,
@@ -69,6 +70,7 @@ from .curriculum_catalog import (
     load_local_overlay,
     match_program_for_workspace,
     save_local_overlay,
+    search_tctd_catalog_courses,
 )
 from .hcmut_rules import (
     HCMUT_CLASS_PREFIXES,
@@ -85,12 +87,15 @@ from .mybk_scanner import (
     has_valid_mybk_cookies,
     open_dkmh_with_cached_session_browser,
     ping_mybk_session_readonly,
+    quick_fetch_extra_courses_via_http,
     scan_mybk_readonly,
 )
 from .planner_advanced import (
     CustomBusySlot,
     InteractiveFilter,
+    WorkspaceCourse,
     WorkspaceData,
+    WorkspaceSection,
     enumerate_cluster_variants,
     export_clusters_csv,
     export_plan_detail_csv,
@@ -711,6 +716,25 @@ class WorkspaceLoadRequest(_RequestDto):
         return self
 
 
+class FetchExtraCoursesRequest(_RequestDto):
+    codes: list[str] = Field(default_factory=list)
+    force_include: StrictBool = False
+
+    @field_validator("codes", mode="before")
+    @classmethod
+    def _strip_codes(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return [item.strip() if isinstance(item, str) else item for item in value]
+        return value
+
+    @model_validator(mode="after")
+    def _validate_codes(self) -> Self:
+        self.codes = _sanitize_extra_course_codes(self.codes, max_items=10)
+        if not self.codes:
+            raise ValueError("Vui lòng chọn ít nhất 1 mã môn hợp lệ (VD: IM1003).")
+        return self
+
+
 class SolveRequest(InteractiveFilter):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -1138,6 +1162,16 @@ def _scan_fn_accepts_extra_codes(fn: Callable[..., Any]) -> bool:
     return "extra_codes" in params
 
 
+def _fn_accepts_kwarg(fn: Callable[..., Any], kwarg_name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return kwarg_name in params
+
+
 def _format_scan_worker_error(exc: Exception) -> str:
     """Format scan worker exceptions into clear, sanitized Vietnamese diagnostics."""
     if isinstance(exc, HTTPError):
@@ -1245,6 +1279,332 @@ class AppState:
         if not self.has_mybk_session() or self.mybk_session_updated_at is None:
             return None
         return max(0, int(monotonic() - self.mybk_session_updated_at))
+
+    def is_demo_workspace(self) -> bool:
+        if self.public_demo:
+            return True
+        ws = self.workspace
+        if ws is None:
+            return False
+        mode = str(ws.scan_audit.source_mode or "").strip().lower()
+        return mode == "demo" or mode.startswith("catalog_demo:")
+
+    def get_state_payload_locked(self) -> dict[str, Any]:
+        ws = self.workspace
+        res_snap = self.last_result
+        top_plan = (
+            res_snap["clusters"][0]
+            if isinstance(res_snap, dict) and res_snap.get("clusters")
+            else None
+        )
+        dkmh_ev = (
+            build_dkmh_window_event(
+                ws.dot_dk_name,
+                ws.dot_start,
+                ws.dot_end,
+                plan=top_plan,
+                term=ws.term,
+            )
+            if ws is not None and ws.dot_start
+            else None
+        )
+        dkmh_google_url = str(dkmh_ev["google_url"]) if dkmh_ev is not None else ""
+        return {
+            "has_workspace": ws is not None,
+            "has_cache": self.has_cache(),
+            "has_mybk_session": self.has_mybk_session(),
+            "mybk_session_age_seconds": self.mybk_session_age_seconds(),
+            "student_name": self.student_name,
+            "has_current_tkb": bool(ws is not None and ws.current_tkb_rows),
+            "current_tkb_count": len(ws.current_tkb_rows) if ws is not None else 0,
+            "active_term": ws.active_term if ws is not None else "",
+            "google_client_id": (
+                os.environ.get("HCMUT_GOOGLE_CLIENT_ID", "").strip()
+                or DEFAULT_GOOGLE_OAUTH_CLIENT_ID
+            ),
+            "dkmh_google_url": dkmh_google_url,
+            "public_demo": self.public_demo,
+            "is_demo": self.is_demo_workspace(),
+            "cloud_mode": self.cloud_mode,
+            "allow_interactive_browser": not self.cloud_mode,
+            "allow_local_dkmh_browser": bool(not self.cloud_mode and not self.public_demo),
+            "workspace_meta": (
+                {
+                    "term": ws.term,
+                    "dot_dk_name": ws.dot_dk_name,
+                    "available_dots": list(ws.available_dots),
+                    "dot_start": ws.dot_start,
+                    "dot_end": ws.dot_end,
+                    "dot_is_open": ws.dot_is_open,
+                    "dot_status_note": ws.dot_status_note,
+                    "active_term": ws.active_term,
+                    "program_name": ws.program_name,
+                    "program_id": ws.program_id,
+                    "faculty_name": ws.faculty_name,
+                    "cohort_year": ws.cohort_year,
+                    "detected_prefix": ws.detected_prefix,
+                    "available_prefixes": summarize_workspace_prefixes(
+                        s.group for s in ws.sections
+                    ),
+                    "sections_count": len(ws.sections),
+                    "courses_count": len(ws.courses),
+                    "scan_audit": ws.scan_audit.model_dump(),
+                }
+                if ws is not None
+                else None
+            ),
+            "filter": self.last_filter.model_dump(),
+            "result": self.last_result,
+            "scan": self.scan_status_payload_locked(),
+        }
+
+    def get_state_payload(self) -> dict[str, Any]:
+        with self.lock:
+            return self.get_state_payload_locked()
+
+    def search_tctd_catalog(
+        self,
+        *,
+        query: str = "",
+        faculty: str = "",
+        include_ineligible: bool = False,
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        eff_limit = max(1, min(100, int(limit)))
+        with self.lock:
+            ws = self.workspace
+            overlay_snap = self.catalog_overlay
+            inferred_prog_id = ""
+            if isinstance(self.last_result, dict):
+                res_meta = self.last_result.get("workspace_meta")
+                if isinstance(res_meta, dict):
+                    inferred_prog_id = str(res_meta.get("program_id") or "").strip()
+            program_id = (
+                (str(ws.program_id or "").strip() if ws is not None else "")
+                or inferred_prog_id
+                or (str(ws.faculty_name or "").strip() if ws is not None else "")
+                or (str(ws.program_name or "").strip() if ws is not None else "")
+            )
+            exclude_codes: set[str] = set()
+            if ws is not None:
+                for c in ws.courses:
+                    if c.code:
+                        exclude_codes.add(c.code.strip().upper())
+                for code_act in ws.active:
+                    if code_act:
+                        exclude_codes.add(code_act.strip().upper())
+                for g in ws.grades:
+                    if g.code:
+                        exclude_codes.add(g.code.strip().upper())
+            is_demo = self.is_demo_workspace()
+            has_live_session = (not is_demo) and self.has_mybk_session()
+
+        search_kwargs: dict[str, Any] = {
+            "query": query,
+            "faculty": faculty,
+            "exclude_codes": frozenset(exclude_codes),
+            "program_id": program_id,
+            "include_ineligible": include_ineligible,
+            "limit": eff_limit,
+        }
+        if _fn_accepts_kwarg(search_tctd_catalog_courses, "overlay"):
+            search_kwargs["overlay"] = overlay_snap
+
+        res = search_tctd_catalog_courses(**search_kwargs)
+        return {
+            **res,
+            "is_demo": is_demo,
+            "has_live_session": has_live_session,
+        }
+
+    def fetch_extra_courses(
+        self,
+        codes: list[str],
+        *,
+        force_include: bool = False,
+    ) -> dict[str, Any]:
+        clean_codes = _sanitize_extra_course_codes(codes, max_items=10)
+        if not clean_codes:
+            raise ValueError("Vui lòng chọn ít nhất 1 mã môn hợp lệ (VD: IM1003).")
+
+        with self.lock:
+            ws = self.workspace
+            if ws is None:
+                raise ValueError("Chưa nạp dữ liệu lịch học.")
+            is_demo = self.is_demo_workspace()
+            has_live = (not is_demo) and self.has_mybk_session()
+            storage_snap = (
+                copy.deepcopy(self.mybk_storage_state)
+                if has_live and self.mybk_storage_state
+                else None
+            )
+            cur_flt = self.last_filter
+            overlay_snap = self.catalog_overlay
+            queue = self.scan_queue
+            scan_running = self.scan_status == "running"
+
+        if is_demo:
+            new_courses = list(ws.courses)
+            new_sections = list(ws.sections)
+            existing_course_codes = {c.code.strip().upper() for c in new_courses}
+            existing_sec_codes = {s.code.strip().upper() for s in new_sections}
+            existing_sec_keys = {
+                (s.code.strip().upper(), s.group.strip().upper(), s.subgroup.strip().upper())
+                for s in new_sections
+            }
+            added_codes: list[str] = []
+            not_found_codes: list[str] = []
+            build_accepts_overlay = _fn_accepts_kwarg(
+                build_demo_extra_course_and_sections, "overlay"
+            )
+
+            for code in clean_codes:
+                if code in existing_course_codes and code in existing_sec_codes:
+                    continue
+                build_kwargs: dict[str, Any] = {
+                    "existing_sections": tuple(new_sections),
+                    "outside_ctdt": True,
+                }
+                if build_accepts_overlay:
+                    build_kwargs["overlay"] = overlay_snap
+                built = build_demo_extra_course_and_sections(code, **build_kwargs)
+                if built is None:
+                    not_found_codes.append(code)
+                    continue
+                course_dict, sec_dicts = built
+                if code not in existing_course_codes:
+                    new_courses.append(WorkspaceCourse.model_validate(course_dict))
+                    existing_course_codes.add(code)
+                added_sec = False
+                for sd in sec_dicts:
+                    sec_obj = WorkspaceSection.model_validate(sd)
+                    sec_key = (
+                        sec_obj.code.strip().upper(),
+                        sec_obj.group.strip().upper(),
+                        sec_obj.subgroup.strip().upper(),
+                    )
+                    if sec_key not in existing_sec_keys:
+                        new_sections.append(sec_obj)
+                        existing_sec_keys.add(sec_key)
+                        existing_sec_codes.add(sec_obj.code.strip().upper())
+                        added_sec = True
+                if added_sec or code in existing_sec_codes:
+                    added_codes.append(code)
+
+            updated_ws = ws.model_copy(
+                update={
+                    "courses": tuple(new_courses),
+                    "sections": tuple(new_sections),
+                }
+            )
+            updated_flt = cur_flt
+            if force_include:
+                force_targets = [c for c in clean_codes if c not in not_found_codes]
+                if force_targets:
+                    merged_force = tuple(
+                        dict.fromkeys([*cur_flt.force_include_codes, *force_targets])
+                    )
+                    updated_flt = cur_flt.model_copy(update={"force_include_codes": merged_force})
+
+            with self.lock:
+                self.workspace = updated_ws
+                self.workspace_version += 1
+                ws_ver = self.workspace_version
+                self._solve_memo.clear()
+                self.last_filter = updated_flt
+
+            res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
+            with self.lock:
+                if self.workspace_version == ws_ver:
+                    self.last_result = res
+                state_payload = self.get_state_payload_locked()
+
+            return {
+                "ok": True,
+                "mode": "demo",
+                "added_codes": added_codes,
+                "not_found_codes": not_found_codes,
+                "state": state_payload,
+            }
+
+        if storage_snap is None:
+            return {
+                "ok": False,
+                "needs_login": True,
+                "codes": clean_codes,
+                "message": "Cần đăng nhập MyBK để quét lớp mở cho các mã môn vừa chọn.",
+            }
+
+        if scan_running:
+            raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
+
+        ticket: _ScanTicket | None = None
+        fresh_session_box: dict[str, Any] = {}
+        if queue is not None:
+            ticket = queue.acquire()
+        try:
+            updated_ws = quick_fetch_extra_courses_via_http(
+                ws,
+                clean_codes,
+                storage_state=storage_snap,
+                target_dot_hint=ws.dot_dk_name or "",
+                session_out=fresh_session_box,
+            )
+        except (ValueError, RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
+            if "SESSION_EXPIRED" in str(exc):
+                with self.lock:
+                    self.mybk_storage_state = None
+                    self.mybk_session_updated_at = None
+                    self.student_name = ""
+                    self.scan_progress.student_name = ""
+                    self._ctdt_tkb_cache = None
+                    self._last_username_norm = ""
+                return {
+                    "ok": False,
+                    "needs_login": True,
+                    "codes": clean_codes,
+                    "message": "Cần đăng nhập MyBK để quét lớp mở cho các mã môn vừa chọn.",
+                }
+            raise ValueError(_format_scan_worker_error(exc)) from exc
+        finally:
+            if queue is not None and ticket is not None:
+                queue.release(ticket)
+
+        sec_codes_after = {s.code.strip().upper() for s in updated_ws.sections}
+        added_codes = [c for c in clean_codes if c in sec_codes_after]
+        not_found_codes = [c for c in clean_codes if c not in sec_codes_after]
+
+        updated_flt = cur_flt
+        if force_include and added_codes:
+            merged_force = tuple(dict.fromkeys([*cur_flt.force_include_codes, *added_codes]))
+            updated_flt = cur_flt.model_copy(update={"force_include_codes": merged_force})
+
+        with self.lock:
+            self.workspace = updated_ws
+            self.workspace_version += 1
+            ws_ver = self.workspace_version
+            self._solve_memo.clear()
+            self.last_filter = updated_flt
+            if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
+                self.mybk_storage_state = fresh_session_box
+                self.mybk_session_updated_at = monotonic()
+            if not self.is_ephemeral:
+                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                self.cache_path.write_text(updated_ws.model_dump_json(indent=2), encoding="utf-8")
+
+        res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
+        with self.lock:
+            if self.workspace_version == ws_ver:
+                self.last_result = res
+            state_payload = self.get_state_payload_locked()
+
+        return {
+            "ok": True,
+            "mode": "live",
+            "added_codes": added_codes,
+            "not_found_codes": not_found_codes,
+            "state": state_payload,
+        }
 
     def _solve_with_gate_and_memo(
         self,
@@ -2304,76 +2664,29 @@ def make_handler(
                 )
                 return
 
+            if path == "/api/catalog/tctd-search":
+                qs = parse_qs(parsed_url.query)
+                q_str = (qs.get("q") or [""])[0].strip()
+                fac_str = (qs.get("faculty") or [""])[0].strip().upper()
+                raw_inc = (qs.get("include_ineligible") or [""])[0].strip().lower()
+                include_ineligible = raw_inc in {"1", "true", "yes", "on"}
+                raw_limit = (qs.get("limit") or [""])[0].strip()
+                try:
+                    limit_val = int(raw_limit) if raw_limit else 40
+                except ValueError:
+                    limit_val = 40
+                limit_val = max(1, min(100, limit_val))
+                payload = cur_state.search_tctd_catalog(
+                    query=q_str,
+                    faculty=fac_str,
+                    include_ineligible=include_ineligible,
+                    limit=limit_val,
+                )
+                self._send_json(HTTPStatus.OK, payload, sess_headers)
+                return
+
             if path == "/api/state":
-                with cur_state.lock:
-                    ws = cur_state.workspace
-                    res_snap = cur_state.last_result
-                    top_plan = (
-                        res_snap["clusters"][0]
-                        if isinstance(res_snap, dict) and res_snap.get("clusters")
-                        else None
-                    )
-                    dkmh_ev = (
-                        build_dkmh_window_event(
-                            ws.dot_dk_name,
-                            ws.dot_start,
-                            ws.dot_end,
-                            plan=top_plan,
-                            term=ws.term,
-                        )
-                        if ws is not None and ws.dot_start
-                        else None
-                    )
-                    dkmh_google_url = str(dkmh_ev["google_url"]) if dkmh_ev is not None else ""
-                    payload = {
-                        "has_workspace": ws is not None,
-                        "has_cache": cur_state.has_cache(),
-                        "has_mybk_session": cur_state.has_mybk_session(),
-                        "mybk_session_age_seconds": cur_state.mybk_session_age_seconds(),
-                        "student_name": cur_state.student_name,
-                        "has_current_tkb": bool(ws is not None and ws.current_tkb_rows),
-                        "current_tkb_count": len(ws.current_tkb_rows) if ws is not None else 0,
-                        "active_term": ws.active_term if ws is not None else "",
-                        "google_client_id": (
-                            os.environ.get("HCMUT_GOOGLE_CLIENT_ID", "").strip()
-                            or DEFAULT_GOOGLE_OAUTH_CLIENT_ID
-                        ),
-                        "dkmh_google_url": dkmh_google_url,
-                        "public_demo": cur_state.public_demo,
-                        "cloud_mode": cur_state.cloud_mode,
-                        "allow_interactive_browser": not cur_state.cloud_mode,
-                        "allow_local_dkmh_browser": bool(
-                            not cur_state.cloud_mode and not cur_state.public_demo
-                        ),
-                        "workspace_meta": (
-                            {
-                                "term": ws.term,
-                                "dot_dk_name": ws.dot_dk_name,
-                                "available_dots": list(ws.available_dots),
-                                "dot_start": ws.dot_start,
-                                "dot_end": ws.dot_end,
-                                "dot_is_open": ws.dot_is_open,
-                                "dot_status_note": ws.dot_status_note,
-                                "active_term": ws.active_term,
-                                "program_name": ws.program_name,
-                                "program_id": ws.program_id,
-                                "faculty_name": ws.faculty_name,
-                                "cohort_year": ws.cohort_year,
-                                "detected_prefix": ws.detected_prefix,
-                                "available_prefixes": summarize_workspace_prefixes(
-                                    s.group for s in ws.sections
-                                ),
-                                "sections_count": len(ws.sections),
-                                "courses_count": len(ws.courses),
-                                "scan_audit": ws.scan_audit.model_dump(),
-                            }
-                            if ws is not None
-                            else None
-                        ),
-                        "filter": cur_state.last_filter.model_dump(),
-                        "result": cur_state.last_result,
-                        "scan": cur_state.scan_status_payload_locked(),
-                    }
+                payload = cur_state.get_state_payload()
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
                 return
 
@@ -2743,15 +3056,26 @@ def make_handler(
                     )
                     with cur_state.lock:
                         flt_dump = cur_state.last_filter.model_dump()
+                        is_demo_val = cur_state.is_demo_workspace()
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "ok": True,
+                            "is_demo": is_demo_val,
                             "filter": flt_dump,
                             "result": result,
                         },
                         sess_headers,
                     )
+                    return
+
+                if path == "/api/workspace/fetch-extra-courses":
+                    req_extra = FetchExtraCoursesRequest.model_validate(body)
+                    payload = cur_state.fetch_extra_courses(
+                        req_extra.codes,
+                        force_include=bool(req_extra.force_include),
+                    )
+                    self._send_json(HTTPStatus.OK, payload, sess_headers)
                     return
 
                 if path == "/api/solve":

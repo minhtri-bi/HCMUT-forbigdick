@@ -4164,6 +4164,9 @@ def _quick_refresh_dkmh_via_http(
     if client is None and not has_valid_mybk_cookies(storage_state):
         raise ValueError(_SESSION_EXPIRED_MSG)
 
+    quick_codes = tuple(
+        dict.fromkeys(c.strip().upper() for c in quick_codes if isinstance(c, str) and c.strip())
+    )
     eff_prog = prog if prog is not None else ScanProgress()
     emit_lock = threading.Lock()
 
@@ -4589,7 +4592,9 @@ def _quick_refresh_dkmh_via_http(
                 name_c = meta_triple[1] if meta_triple else code
                 tc_c = meta_triple[2] if meta_triple else 3
                 merged_courses.append(
-                    _build_dkmh_workspace_course(code, name_c, tc_c, shared_courses)
+                    _build_dkmh_workspace_course(
+                        code, name_c, tc_c, shared_courses, outside_ctdt=True
+                    )
                 )
 
         q_notes_list = [
@@ -4716,6 +4721,8 @@ def _build_dkmh_workspace_course(
     name_c: str,
     tc_c: int,
     shared_courses: dict[str, dict[str, Any]],
+    *,
+    outside_ctdt: bool = False,
 ) -> WorkspaceCourse:
     """Build a WorkspaceCourse for a DKMH-discovered course absent from CTĐT, using catalog metadata."""
     upper = code.strip().upper()
@@ -4736,16 +4743,31 @@ def _build_dkmh_workspace_course(
             eff_credits = base_cr
         else:
             eff_credits = tc_c if 0 <= tc_c <= 12 else base_cr
-        cat = "foreign_lang" if upper.startswith("LA") else str(base.get("cat") or "")
+        home_cat = str(base.get("cat") or "")
     else:
         eff_name = clean_name or upper
         eff_credits = tc_c if 0 <= tc_c <= 12 else 0
-        cat = "foreign_lang" if upper.startswith("LA") else ""
+        home_cat = ""
+
+    if outside_ctdt:
+        cat = "foreign_lang" if upper.startswith("LA") else "free_elective"
+        return WorkspaceCourse(
+            code=upper,
+            name=eff_name,
+            credits=eff_credits,
+            mandatory_term=None,
+            canonical_category=cat,
+            is_mandatory=False,
+            outside_ctdt=True,
+        )
+
+    cat = "foreign_lang" if upper.startswith("LA") else home_cat
     return WorkspaceCourse(
         code=upper,
         name=eff_name,
         credits=eff_credits,
         canonical_category=cat,
+        outside_ctdt=False,
     )
 
 
@@ -5778,7 +5800,9 @@ def _scan_mybk_via_http(
             shared_courses = load_shared_courses()
             for code in missing_fetched_codes:
                 _, name_c, tc_c = found_ids[code]
-                courses_map[code] = _build_dkmh_workspace_course(code, name_c, tc_c, shared_courses)
+                courses_map[code] = _build_dkmh_workspace_course(
+                    code, name_c, tc_c, shared_courses, outside_ctdt=True
+                )
 
         all_sections: list[WorkspaceSection] = []
         for code in sorted(sections_by_code):
@@ -5932,5 +5956,84 @@ def scan_mybk_readonly(
         raise
     finally:
         # Ensure credentials are never retained even if an exception occurs.
+        username = ""
+        password = ""
+
+
+def quick_fetch_extra_courses_via_http(
+    existing_workspace: WorkspaceData,
+    extra_codes: Iterable[str],
+    *,
+    storage_state: dict[str, Any] | None = None,
+    session: dict[str, Any] | None = None,
+    username: str = "",
+    password: str = "",
+    target_dot_hint: str = "",
+    dot_dk_id: str = "",
+    session_out: dict[str, Any] | None = None,
+    progress_cb: Callable[[ScanProgress], None] | None = None,
+    client: _ReadOnlyHttpClient | None = None,
+) -> WorkspaceData:
+    """Fetch 1-10 extra DKMH courses over pure-HTTP read-only endpoints without rescanning CTĐT/TKB/grades.
+
+    Preserves all existing courses and all sections for courses outside ``extra_codes``,
+    and tags newly discovered non-CTĐT courses with ``outside_ctdt=True`` and
+    ``canonical_category="free_elective"`` (or ``"foreign_lang"`` for ``LA*``).
+    """
+    cleaned_codes = tuple(
+        dict.fromkeys(
+            c.strip().upper()
+            for c in extra_codes
+            if isinstance(c, str) and _COURSE_CODE_RE.fullmatch(c.strip().upper())
+        )
+    )[:10]
+    if not cleaned_codes:
+        raise ValueError("Vui lòng chọn ít nhất 1 mã học phần hợp lệ (VD: IM1003).")
+
+    eff_storage = storage_state if storage_state is not None else session
+    eff_dot_hint = (target_dot_hint or dot_dk_id or "").strip()
+    prog = ScanProgress()
+
+    def _emit(stage: str, pct: int, msg: str) -> None:
+        prog.stage = stage
+        prog.percent = pct
+        prog.message = msg
+        if progress_cb is not None:
+            progress_cb(prog)
+
+    try:
+        if client is not None or has_valid_mybk_cookies(eff_storage):
+            return _quick_refresh_dkmh_via_http(
+                quick_codes=cleaned_codes,
+                existing_workspace=existing_workspace,
+                storage_state=eff_storage,
+                target_dot_hint=eff_dot_hint,
+                session_out=session_out,
+                prog=prog,
+                emit=_emit,
+                client=client,
+                audit_mode="session",
+            )
+        if username.strip() and password:
+            return _scan_mybk_via_http(
+                mode="credentials",
+                audit_mode="credentials",
+                username=username,
+                password=password,
+                target_dot_hint=eff_dot_hint,
+                quick_codes=cleaned_codes,
+                is_quick_refresh=True,
+                existing_workspace=existing_workspace,
+                storage_state=eff_storage,
+                session_out=session_out,
+                prog=prog,
+                emit=_emit,
+            )
+        raise ValueError(_SESSION_EXPIRED_MSG)
+    except Exception:
+        if progress_cb is not None:
+            progress_cb(prog)
+        raise
+    finally:
         username = ""
         password = ""

@@ -41,6 +41,7 @@ from hcmut_planner.calendar_export import (
 from hcmut_planner.cli import _default_local_root
 from hcmut_planner.curriculum_catalog import (
     _safe_https_fetch,
+    build_demo_extra_course_and_sections,
     build_demo_workspace_for_program,
     check_hcmut_page_updates,
     clear_catalog_caches,
@@ -50,11 +51,13 @@ from hcmut_planner.curriculum_catalog import (
     get_program_by_id,
     infer_intake_year,
     infer_target_semester_for_intake,
+    is_qlcn_program_id,
     list_faculties_and_programs,
     load_hcmut_catalog,
     load_local_overlay,
     match_program_for_workspace,
     save_local_overlay,
+    search_tctd_catalog_courses,
 )
 from hcmut_planner.engine import audit as audit_snapshot
 from hcmut_planner.gpa_engine import (
@@ -73,6 +76,7 @@ from hcmut_planner.hcmut_rules import (
     WORKLOAD_RUBRIC,
     WORKLOAD_SCALE,
     assess_course,
+    assess_tctd_warning,
     build_plan_ranking_rubric,
     check_tctl_gate,
     compute_transitive_unlocks,
@@ -96,6 +100,7 @@ from hcmut_planner.mybk_scanner import (
     ALLOWED_DKMH_POST,
     URL_DKMH,
     ScanProgress,
+    _build_dkmh_workspace_course,
     _cookiejar_from_storage_state,
     _expand_sparse_search_prefixes,
     _merge_cookiejar_into_storage_state,
@@ -116,11 +121,13 @@ from hcmut_planner.mybk_scanner import (
     parse_mybk_ctdt_tables,
     parse_mybk_tkb_tables,
     ping_mybk_session_readonly,
+    quick_fetch_extra_courses_via_http,
     scan_mybk_readonly,
     select_latest_dkmh_dot,
 )
 from hcmut_planner.planner_advanced import (
     InteractiveFilter,
+    ScanAudit,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
@@ -132,7 +139,7 @@ from hcmut_planner.planner_advanced import (
     solve_interactive,
 )
 from hcmut_planner.tables import campus, normalize_mybk_grade, parse_tables, parse_week_mask
-from hcmut_planner.webapp import ScanStartRequest, create_server
+from hcmut_planner.webapp import FetchExtraCoursesRequest, ScanStartRequest, create_server
 
 
 @pytest.fixture(autouse=True)
@@ -14448,6 +14455,957 @@ def test_webapp_extra_codes_force_include_api_and_html_js_contract(
         assert "data-unforce-include-code" in js_text
         assert "force_include_codes" in js_text
         assert "parseExtraCourseCodesInput" in js_text
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_tctd_official_catalog_search_qlcn_and_demo_synthesizer():
+    """Verify official TCTD search, QĐ 2928 disqualifications, QLCN filtering, and demo extra synthesizer."""
+    # 1. is_qlcn_program_id distinguishes Khoa QLCN from unrelated "quản lý" programs
+    assert is_qlcn_program_id("im__quan_ly_cong_nghiep__2024") is True
+    assert is_qlcn_program_id("im") is True
+    assert is_qlcn_program_id("IM__logistics__2024") is True
+    assert is_qlcn_program_id("qlcn__2024") is True
+    assert is_qlcn_program_id("Quản lý Công nghiệp") is True
+    assert is_qlcn_program_id("") is False
+    assert is_qlcn_program_id("cse__khoa_hoc_may_tinh__2024") is False
+    assert is_qlcn_program_id("mt__quan_ly_tai_nguyen_va_moi_truong__2024") is False
+
+    # 2. Accent-insensitive + case-insensitive search on official catalog
+    res_acc = search_tctd_catalog_courses(query="kinh te hoc vi mo")
+    assert any(it["code"] == "IM1003" and it["eligible"] is True for it in res_acc["items"])
+    res_code = search_tctd_catalog_courses(query="im1003")
+    assert res_code["items"][0]["code"] == "IM1003"
+    assert res_code["items"][0]["tctd_status"] == "needs_approval"
+
+    # 3. Default search prioritizes IM* for non-QLCN students and excludes IM* for QLCN students
+    res_cse = search_tctd_catalog_courses(program_id="cse__khoa_hoc_may_tinh__2024", limit=20)
+    assert res_cse["is_qlcn_student"] is False
+    assert res_cse["items"]
+    assert res_cse["items"][0]["prefix"] == "IM"
+    assert res_cse["items"][0]["recommended_group"] == "qlcn_im"
+    assert res_cse["faculties"][0]["code"] == "IM"
+
+    for qlcn_pid in ("im__quan_ly_cong_nghiep__2024", "qlcn__2024"):
+        res_qlcn = search_tctd_catalog_courses(program_id=qlcn_pid, limit=40)
+        assert res_qlcn["is_qlcn_student"] is True
+        assert all(it["prefix"] != "IM" for it in res_qlcn["items"])
+        assert all(f["code"] != "IM" for f in res_qlcn["faculties"])
+        assert search_tctd_catalog_courses(faculty="IM", program_id=qlcn_pid)["items"] == []
+        res_qlcn_exact = search_tctd_catalog_courses(query="IM1003", program_id=qlcn_pid)
+        assert len(res_qlcn_exact["items"]) == 1
+        assert res_qlcn_exact["items"][0]["eligible"] is False
+        assert res_qlcn_exact["items"][0]["tctd_status"] == "warning"
+        assert "QLCN" in res_qlcn_exact["items"][0]["tctd_note"]
+
+    # 4. QĐ 2928 disqualifications hidden by default, surfaced with warning on exact 6-char code
+    disallowed_exact_codes = (
+        "MT1003",  # Toán / KHTN đại cương
+        "PH1003",  # Vật lý đại cương
+        "CH1003",  # Hóa đại cương
+        "SP1031",  # LLCT
+        "LA1003",  # Ngoại ngữ
+        "PE1003",  # GDTC (0 TC)
+        "MI1003",  # GDQP (0 TC)
+        "IM1025",  # B.2.3 quản lý đại cương
+        "CO1005",  # Nhập môn
+        "CO4337",  # Đồ án tốt nghiệp
+        "CO3000",  # 0-TC placeholder
+        "EN1003",  # Kỹ năng mềm / Môi trường
+    )
+    for bad_pref in ("MT", "PH", "SP", "LA", "PE", "MI"):
+        assert search_tctd_catalog_courses(faculty=bad_pref)["items"] == []
+    for kw_probe, forbidden in (
+        ("giai tich", "MT1003"),
+        ("triet hoc", "SP1031"),
+        ("anh van", "LA1003"),
+        ("quan ly du an", "IM1025"),
+        ("nhap mon dien toan", "CO1005"),
+        ("do an tot nghiep", "CO4337"),
+        ("con nguoi va moi truong", "EN1003"),
+        ("tu chon tu do", "CO3000"),
+    ):
+        found_codes = {it["code"] for it in search_tctd_catalog_courses(query=kw_probe)["items"]}
+        assert forbidden not in found_codes
+
+    for bad_code in disallowed_exact_codes:
+        res_exact = search_tctd_catalog_courses(query=bad_code.lower())
+        assert len(res_exact["items"]) == 1, f"Expected exact match for {bad_code}"
+        item = res_exact["items"][0]
+        assert item["code"] == bad_code
+        assert item["eligible"] is False
+        assert item["tctd_status"] == "warning"
+        assert "QĐ 2928" in item["tctd_note"]
+
+    # 5. include_ineligible=True includes >0-TC ineligible courses but still hides 0-TC / ENG_* / exclude_codes
+    res_inc_sp = search_tctd_catalog_courses(faculty="SP", include_ineligible=True)
+    assert any(
+        it["code"] == "SP1031" and it["eligible"] is False and it["tctd_status"] == "warning"
+        for it in res_inc_sp["items"]
+    )
+    res_inc_b23 = search_tctd_catalog_courses(query="quan ly du an", include_ineligible=True)
+    assert any(
+        it["code"] == "IM1025" and it["eligible"] is False and it["tctd_status"] == "warning"
+        for it in res_inc_b23["items"]
+    )
+    res_inc_zero = search_tctd_catalog_courses(
+        query="tu chon tu do", include_ineligible=True, limit=100
+    )
+    assert all(
+        it["credits"] > 0 and not it["code"].startswith("ENG_") for it in res_inc_zero["items"]
+    )
+    assert (
+        search_tctd_catalog_courses(
+            query="IM1003", exclude_codes={"IM1003"}, include_ineligible=True
+        )["items"]
+        == []
+    )
+
+    # 6. build_demo_extra_course_and_sections builds valid Tier-2 outside_ctdt course + 2 non-overlapping sections
+    assert build_demo_extra_course_and_sections("ZZ9999") is None
+    existing_blocker = [
+        WorkspaceSection(
+            code="CO2017",
+            group="L01",
+            registered=20,
+            capacity=60,
+            slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-205", campus="CS1"),),
+        )
+    ]
+    built = build_demo_extra_course_and_sections(
+        "im1003", existing_sections=existing_blocker, outside_ctdt=True
+    )
+    assert built is not None
+    course_dict, sec_dicts = built
+    course_obj = WorkspaceCourse.model_validate(course_dict)
+    assert course_obj.code == "IM1003"
+    assert course_obj.credits == 3
+    assert course_obj.catalog == "ctdt"
+    assert course_obj.canonical_category == "free_elective"
+    assert course_obj.is_mandatory is False
+    assert course_obj.mandatory_term is None
+    assert course_obj.outside_ctdt is True
+    tier_check = assess_course(
+        course_obj.code,
+        course_obj.name,
+        course_obj.credits,
+        course_obj.groups,
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category=course_obj.canonical_category,
+        is_mandatory_flag=course_obj.is_mandatory,
+    )
+    assert tier_check.tier == 2
+
+    assert len(sec_dicts) == 2
+    secs = [WorkspaceSection.model_validate(sd) for sd in sec_dicts]
+    assert [s.group for s in secs] == ["L01", "L02"]
+    assert all(s.registered == 28 and s.capacity == 60 for s in secs)
+    assert all(s.slots and s.slots[0].campus == "CS1" for s in secs)
+    sl0, sl1 = secs[0].slots[0], secs[1].slots[0]
+    assert sl0.day != sl1.day or sl0.end < sl1.start or sl1.end < sl0.start
+    # Neither section overlaps the existing blocker slot (day 3, 2..4)
+    for sl in (sl0, sl1):
+        assert sl.day != 3 or sl.end < 2 or sl.start > 4
+
+    built_la = build_demo_extra_course_and_sections("LA1003", outside_ctdt=True)
+    assert built_la is not None
+    la_course = WorkspaceCourse.model_validate(built_la[0])
+    assert la_course.canonical_category == "foreign_lang"
+    assert la_course.outside_ctdt is True
+    assert la_course.is_mandatory is False
+
+
+def test_scanner_outside_ctdt_tagging_and_quick_fetch_extra_courses(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify _build_dkmh_workspace_course outside_ctdt tagging and quick_fetch_extra_courses_via_http preservation."""
+    shared = curriculum_catalog.load_shared_courses()
+
+    # 1. _build_dkmh_workspace_course with outside_ctdt=True vs False
+    c_im_out = _build_dkmh_workspace_course(
+        "im1003", "Kinh tế học vi mô", 3, shared, outside_ctdt=True
+    )
+    assert c_im_out.code == "IM1003"
+    assert c_im_out.canonical_category == "free_elective"
+    assert c_im_out.is_mandatory is False
+    assert c_im_out.mandatory_term is None
+    assert c_im_out.outside_ctdt is True
+
+    c_la_out = _build_dkmh_workspace_course(
+        "la2001", "Anh văn nâng cao", 2, shared, outside_ctdt=True
+    )
+    assert c_la_out.code == "LA2001"
+    assert c_la_out.canonical_category == "foreign_lang"
+    assert c_la_out.is_mandatory is False
+    assert c_la_out.mandatory_term is None
+    assert c_la_out.outside_ctdt is True
+
+    c_im_in = _build_dkmh_workspace_course(
+        "IM1003", "Kinh tế học vi mô", 3, shared, outside_ctdt=False
+    )
+    assert c_im_in.outside_ctdt is False
+    assert c_im_in.canonical_category == str(shared["IM1003"].get("cat") or "")
+
+    # 2. quick_fetch_extra_courses_via_http input & session validation
+    base_ws = _sample_hk262_workspace().model_copy(update={"dot_dk_name": "HK262_D2"})
+    with pytest.raises(ValueError):
+        quick_fetch_extra_courses_via_http(base_ws, ["BAD!", "123"])
+    with pytest.raises(ValueError, match="SESSION_EXPIRED"):
+        quick_fetch_extra_courses_via_http(base_ws, ["IM1003"])
+
+    # 3. Mocked pure-HTTP quick_fetch_extra_courses_via_http preserves existing courses & non-refreshed sections
+    def _forbid_playwright() -> None:
+        raise AssertionError("Playwright must not be launched during pure-HTTP extra fetch")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+
+    im1003_search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 2103)'>"
+        "<td>1</td><td>IM1003</td><td>Kinh tế học vi mô</td><td>3</td></tr>"
+        "</table>"
+    )
+    im1003_sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>L01</td><td>18/60</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 4</td><td>7-9</td><td>C5-204</td><td>CS1</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+    la2001_search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 2199)'>"
+        "<td>1</td><td>LA2001</td><td>Anh văn nâng cao</td><td>2</td></tr>"
+        "</table>"
+    )
+    la2001_sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>L02</td><td>10/35</td><td>2</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 6</td><td>2-3</td><td>B4-205</td><td>CS1</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    class _ExtraTctdOpener:
+        def __init__(self, inner: Any, calls: list[str]) -> None:
+            self._inner = inner
+            self._calls = calls
+
+        def open(self, req: Request, timeout: float = 15.0) -> Any:
+            parts = mybk_scanner.urlsplit(req.full_url)
+            self._calls.append(parts.path)
+            body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
+            if parts.path == "/dkmh/searchMonHocDangKy.action":
+                if "IM1" in body_str.upper():
+                    html_resp = im1003_search_html
+                elif "LA2" in body_str.upper():
+                    html_resp = la2001_search_html
+                else:
+                    return self._inner.open(req, timeout=timeout)
+                hdrs = HTTPMessage()
+                hdrs["Content-Type"] = "text/html; charset=utf-8"
+                r: Any = addinfourl(io.BytesIO(html_resp.encode("utf-8")), hdrs, req.full_url, 200)
+                r.msg = "OK"
+                return r
+            if parts.path == "/dkmh/getThongTinNhomLopMonHoc.action":
+                if "monHocId=2103" in body_str:
+                    sec_resp = im1003_sec_html
+                elif "monHocId=2199" in body_str:
+                    sec_resp = la2001_sec_html
+                else:
+                    return self._inner.open(req, timeout=timeout)
+                hdrs = HTTPMessage()
+                hdrs["Content-Type"] = "text/html; charset=utf-8"
+                r2: Any = addinfourl(io.BytesIO(sec_resp.encode("utf-8")), hdrs, req.full_url, 200)
+                r2.msg = "OK"
+                return r2
+            return self._inner.open(req, timeout=timeout)
+
+    state_q = {
+        "cookies": [
+            {
+                "name": "JSESSIONID",
+                "value": "jsess_tctd_live",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "httpOnly": True,
+                "secure": True,
+                "expires": -1,
+            }
+        ],
+        "origins": [],
+    }
+    calls_log: list[str] = []
+    prog_q = ScanProgress()
+    client_q = _ReadOnlyHttpClient(state_q, prog=prog_q)
+    client_q._opener = _ExtraTctdOpener(
+        _make_fake_mybk_opener(
+            client_q.jar,
+            prog_q,
+            valid_jsess={"jsess_tctd_live"},
+            valid_tgc=set(),
+            next_jsess_seq=[],
+            calls_log=[],
+        ),
+        calls_log,
+    )
+    sess_out: dict[str, Any] = {}
+    orig_courses = list(base_ws.courses)
+    orig_sections = list(base_ws.sections)
+    assert all(c.code not in {"IM1003", "LA2001"} for c in orig_courses)
+
+    ws_out = quick_fetch_extra_courses_via_http(
+        base_ws,
+        [" im1003 ", "INVALID!", "la2001", "IM1003"],
+        session=state_q,
+        session_out=sess_out,
+        client=client_q,
+    )
+    out_courses = {c.code: c for c in ws_out.courses}
+    assert "IM1003" in out_courses and "LA2001" in out_courses
+    assert out_courses["IM1003"].outside_ctdt is True
+    assert out_courses["IM1003"].canonical_category == "free_elective"
+    assert out_courses["IM1003"].is_mandatory is False
+    assert out_courses["IM1003"].mandatory_term is None
+    assert out_courses["LA2001"].outside_ctdt is True
+    assert out_courses["LA2001"].canonical_category == "foreign_lang"
+    assert out_courses["LA2001"].is_mandatory is False
+
+    # Existing courses and non-refreshed sections are preserved verbatim
+    orig_course_codes = {c.code for c in orig_courses}
+    assert [c for c in ws_out.courses if c.code in orig_course_codes] == orig_courses
+    assert [s for s in ws_out.sections if s.code not in {"IM1003", "LA2001"}] == orig_sections
+    assert any(s.code == "IM1003" and s.group == "L01" for s in ws_out.sections)
+    assert any(s.code == "LA2001" and s.group == "L02" for s in ws_out.sections)
+    assert sess_out.get("cookies")
+    # Pure DKMH quick-fetch never hits CTĐT or TKB endpoints
+    assert all("/api/" not in p and "ctdt" not in p.lower() for p in calls_log)
+
+
+def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
+    """Verify assess_tctd_warning, outside_ctdt Tier-2/quota/prefix fallback, ĐHNB JP strictness, and overfill waiver."""
+
+    def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="B4-201", campus="CS1")
+
+    # 1. assess_tctd_warning unit matrix
+    assert assess_tctd_warning("MT1003", "Giải tích 1", outside_ctdt=False) is None
+    assert (
+        assess_tctd_warning(
+            "IM1003",
+            "Kinh tế học vi mô",
+            outside_ctdt=False,
+            program_id="im__quan_ly_cong_nghiep__2024",
+        )
+        is None
+    )
+
+    warning_cases: tuple[tuple[str, str, str, bool, str], ...] = (
+        ("MT1003", "Giải tích 1", "", False, "math_science"),
+        ("SP1031", "Triết học Mác - Lênin", "", False, "political_law"),
+        ("LA1003", "Anh văn 1", "", False, "foreign_lang"),
+        ("PE1003", "Giáo dục thể chất 1", "", False, "pe"),
+        ("MI1003", "Giáo dục quốc phòng", "", False, "defense"),
+        ("CO1005", "Nhập môn Điện toán", "", False, "intro"),
+        ("CO4337", "Đồ án tốt nghiệp", "", False, "graduation"),
+        ("IM1025", "Quản lý dự án cho kỹ sư", "", True, "management"),
+        ("IM1003", "Kinh tế học vi mô", "im__quan_ly_cong_nghiep__2024", False, "major_foundation"),
+        ("IM1003", "Kinh tế học vi mô", "qlcn__2024", False, ""),
+    )
+    for code, name, prog_id, b23_flag, home_cat in warning_cases:
+        warn = assess_tctd_warning(
+            code,
+            name,
+            outside_ctdt=True,
+            program_id=prog_id,
+            b23_done=b23_flag,
+            home_category=home_cat,
+        )
+        assert warn is not None and warn["severity"] == "warning", (code, warn)
+
+    # First B.2.3 (b23_done=False) does not trigger the 2nd-B.2.3 warning
+    first_b23 = assess_tctd_warning(
+        "IM1025",
+        "Quản lý dự án cho kỹ sư",
+        outside_ctdt=True,
+        b23_done=False,
+        home_category="management",
+    )
+    assert first_b23 is not None and first_b23["severity"] == "info"
+
+    info_over = assess_tctd_warning(
+        "IM1003",
+        "Kinh tế học vi mô",
+        outside_ctdt=True,
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        free_elective_satisfied=True,
+        home_category="major_foundation",
+    )
+    assert info_over is not None and info_over["severity"] == "info"
+    assert "Đã đủ định mức TCTD" in info_over["message"]
+
+    info_std = assess_tctd_warning(
+        "IM1003",
+        "Kinh tế học vi mô",
+        outside_ctdt=True,
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        free_elective_satisfied=False,
+        home_category="major_foundation",
+    )
+    assert info_std is not None and info_std["severity"] == "info"
+    assert "Ngoài CTĐT" in info_std["message"]
+
+    # 2. solve_interactive: Tier 2, free_elective quota deduction, prefix fallback (non-D1 + D1 orig), strict ĐHNB JP
+    ws = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(
+                code="IM1013",
+                name="Kinh tế học đại cương",
+                credits=3,
+                groups=("B.2.3",),
+                canonical_category="management",
+                is_mandatory=False,
+            ),
+            # Passed outside-CTĐT course deducts 3 TC from free_elective quota (9 -> 6)
+            WorkspaceCourse(
+                code="IM1007",
+                name="Quản trị đại cương",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            # D1 outside-CTĐT course on L01 deducts 3 TC from free_elective quota (6 -> 3) & keeps L01 orig
+            WorkspaceCourse(
+                code="IM1009",
+                name="Kinh tế học vĩ mô",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            # Candidate outside-CTĐT course stays Tier 2 even if caller passed mandatory_term/is_mandatory=True
+            WorkspaceCourse(
+                code="IM1003",
+                name="Kinh tế học vi mô",
+                credits=3,
+                mandatory_term=4,
+                canonical_category="",
+                is_mandatory=True,
+                outside_ctdt=True,
+            ),
+            # 2nd B.2.3 outside-CTĐT course surfaces "warning" because IM1013 is already passed
+            WorkspaceCourse(
+                code="IM1025",
+                name="Quản lý dự án cho kỹ sư",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            # ĐHNB Japanese with only disallowed L01/A03 must stay strictly excluded
+            WorkspaceCourse(
+                code="LA2025",
+                name="Tiếng Nhật 5",
+                credits=3,
+                mandatory_term=4,
+                canonical_category="foreign_lang",
+            ),
+        ),
+        grades=(
+            Grade(code="IM1013", letter="B", score=7.5),
+            Grade(code="IM1007", letter="B+", score=8.0),
+        ),
+        registered_d1={"IM1009": "L01"},
+        sections=(
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=15, capacity=60, slots=(_sl(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="IM1009", group="L01", registered=20, capacity=60, slots=(_sl(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="IM1009", group="L02", registered=15, capacity=60, slots=(_sl(3, 7, 9),)
+            ),
+            WorkspaceSection(
+                code="IM1003", group="L01", registered=18, capacity=60, slots=(_sl(4, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="IM1025", group="L01", registered=18, capacity=60, slots=(_sl(5, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="L01", registered=10, capacity=35, slots=(_sl(6, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A03", registered=10, capacity=35, slots=(_sl(6, 7, 9),)
+            ),
+        ),
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=9,
+            max_credits=15,
+            allowed_prefixes=("A",),
+            allow_d1_edits=True,
+            max_d1_edits=0,
+        ),
+    )
+    assert res["status"] == "OPTIMAL"
+    assert res["free_elective_summary"] == {
+        "quota": 9,
+        "done": 6,
+        "remaining": 3,
+        "tuition_flat_limit": 18,
+    }
+    cand_map = {c["code"]: c for c in res["candidates"]}
+    excl_map = {e["code"]: e for e in res["excluded"]}
+
+    # IM1003 stays Tier 2 free_elective, falls back to L01, and carries outside_ctdt + info warning
+    assert "IM1003" in cand_map
+    assert cand_map["IM1003"]["tier"] == 2
+    assert cand_map["IM1003"]["outside_ctdt"] is True
+    assert cand_map["IM1003"]["tctd_warning"] is not None
+    assert cand_map["IM1003"]["tctd_warning"]["severity"] == "info"
+    assert [s["group"] for s in cand_map["IM1003"]["open_sections"]] == ["L01"]
+
+    # CO2017 is in-CTĐT -> outside_ctdt=False, tctd_warning=None
+    assert cand_map["CO2017"]["outside_ctdt"] is False
+    assert cand_map["CO2017"]["tctd_warning"] is None
+
+    # 2nd B.2.3 outside-CTĐT course surfaces "warning"
+    im1025_entry = cand_map.get("IM1025") or excl_map.get("IM1025")
+    assert im1025_entry is not None
+    assert im1025_entry["outside_ctdt"] is True
+    assert im1025_entry["tctd_warning"] is not None
+    assert im1025_entry["tctd_warning"]["severity"] == "warning"
+
+    # D1 IM1009 keeps L01 orig and L02 open alternative under allowed_prefixes=("A",)
+    d1_im1009 = next(d for d in res["d1_courses"] if d["code"] == "IM1009")
+    assert d1_im1009["group"] == "L01"
+    assert d1_im1009["alternatives"] >= 1
+    top_plan = res["clusters"][0]
+    im1009_step = next(st for st in top_plan["steps"] if st["code"] == "IM1009")
+    assert im1009_step["action"] == "GIỮ NGUYÊN Đ1"
+    assert im1009_step["to_group"] == "L01"
+    assert any(c["code"] == "IM1003" and c["group"] == "L01" for c in top_plan["added_courses"])
+
+    # ĐHNB Japanese LA2025 stays strictly disallowed despite outside_ctdt prefix fallback
+    assert "LA2025" not in cand_map
+    assert "LA2025" in excl_map
+
+    # 3. force_include_codes waives -55 (balanced) and -110 (on_track) overfill penalty on satisfied elective block
+    me_codes = ("ZZ3001", "ZZ3002", "ZZ3003", "ZZ3004", "ZZ3005")
+    ws_overfill = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(
+                code="IM1007",
+                name="Quản trị đại cương",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="IM1009",
+                name="Kinh tế học vĩ mô",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="IM1011",
+                name="Máy tính trong kinh doanh",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="ZZ3099",
+                name="Tự chọn tự do ngoài ngành",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            *(
+                WorkspaceCourse(
+                    code=c,
+                    name=f"Chuyên đề tự chọn {idx}",
+                    credits=3,
+                    canonical_category="major_elective",
+                    is_mandatory=False,
+                    outside_ctdt=False,
+                )
+                for idx, c in enumerate(me_codes, 1)
+            ),
+        ),
+        grades=(
+            Grade(code="IM1007", letter="A", score=9.0),
+            Grade(code="IM1009", letter="A", score=9.0),
+            Grade(code="IM1011", letter="A", score=9.0),
+        ),
+        sections=(
+            # Non-tight (0 tight penalty) vs 5 tight (-28 tight penalty) on identical time slot
+            WorkspaceSection(
+                code="ZZ3099", group="L01", registered=10, capacity=60, slots=(_sl(2, 2, 4),)
+            ),
+            *(
+                WorkspaceSection(
+                    code=c, group="A01", registered=58, capacity=60, slots=(_sl(2, 2, 4),)
+                )
+                for c in me_codes
+            ),
+        ),
+    )
+    for rank_mode in ("balanced", "on_track"):
+        res_no_force = solve_interactive(
+            ws_overfill,
+            InteractiveFilter(
+                min_credits=3,
+                max_credits=3,
+                allowed_prefixes=("A",),
+                rank_mode=rank_mode,
+                max_clusters=5,
+            ),
+        )
+        assert res_no_force["free_elective_summary"] == {
+            "quota": 9,
+            "done": 9,
+            "remaining": 0,
+            "tuition_flat_limit": 18,
+        }
+        zz_cand = next(c for c in res_no_force["candidates"] if c["code"] == "ZZ3099")
+        assert zz_cand["tctd_warning"] is not None
+        assert zz_cand["tctd_warning"]["severity"] == "info"
+        assert "Đã đủ định mức TCTD" in zz_cand["tctd_warning"]["message"]
+        no_force_picks = {cl["added_courses"][0]["code"] for cl in res_no_force["clusters"]}
+        # Without force_include, -55 / -110 overfill penalty loses to all 5 tight (-28) major electives
+        assert "ZZ3099" not in no_force_picks
+
+        # Force all 6 equally so _FORCE_INCLUDE_BONUS cancels; waiving -55/-110 makes ZZ3099 beat -28
+        res_all_forced = solve_interactive(
+            ws_overfill,
+            InteractiveFilter(
+                min_credits=3,
+                max_credits=3,
+                allowed_prefixes=("A",),
+                rank_mode=rank_mode,
+                max_clusters=5,
+                force_include_codes=("ZZ3099", *me_codes),
+            ),
+        )
+        forced_picks = {cl["added_courses"][0]["code"] for cl in res_all_forced["clusters"]}
+        assert "ZZ3099" in forced_picks
+
+
+def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify /api/catalog/tctd-search, /api/workspace/fetch-extra-courses (demo/400/needs_login/live/expired), and HTML/JS contract."""
+    # 1. DTO validation for FetchExtraCoursesRequest
+    with pytest.raises(ValidationError):
+        FetchExtraCoursesRequest(codes=[])
+    with pytest.raises(ValidationError):
+        FetchExtraCoursesRequest(codes=["BAD!", "123"])
+    dto = FetchExtraCoursesRequest(
+        codes=[" im1003 ", "IM1003", *(f"IM{2000 + i}" for i in range(15))],
+        force_include=True,
+    )
+    assert len(dto.codes) == 10
+    assert dto.codes[0] == "IM1003"
+    assert dto.force_include is True
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        csrf = state.csrf_token
+
+        def _post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+            req = Request(
+                f"{base}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+            with urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        def _get_json(path: str) -> dict[str, Any]:
+            with urlopen(f"{base}{path}", timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        # 2. Load KHMT 2024 demo workspace and test GET /api/catalog/tctd-search
+        _post(
+            "/api/workspace/load",
+            {"source": "program_demo", "program_id": "cse__khoa_hoc_may_tinh__2024"},
+        )
+        st_demo = _get_json("/api/state")
+        assert st_demo["is_demo"] is True
+        assert st_demo["result"]["free_elective_summary"]["tuition_flat_limit"] == 18
+
+        srch_def = _get_json("/api/catalog/tctd-search")
+        assert srch_def["is_demo"] is True
+        assert srch_def["has_live_session"] is False
+        assert srch_def["is_qlcn_student"] is False
+        assert srch_def["items"] and srch_def["items"][0]["prefix"] == "IM"
+        # Existing workspace CTĐT code is filtered out even when queried directly
+        assert _get_json("/api/catalog/tctd-search?q=CO2017")["items"] == []
+        # Faculty filter works
+        srch_me = _get_json("/api/catalog/tctd-search?faculty=ME")
+        assert srch_me["items"] and all(it["prefix"] == "ME" for it in srch_me["items"])
+        # Exact ineligible code (not in workspace) surfaces warning + Vietnamese QĐ 2928 note
+        srch_warn = _get_json("/api/catalog/tctd-search?q=CI1001")
+        assert len(srch_warn["items"]) == 1
+        assert srch_warn["items"][0]["eligible"] is False
+        assert srch_warn["items"][0]["tctd_status"] == "warning"
+        assert "QĐ 2928" in srch_warn["items"][0]["tctd_note"]
+
+        # 3. POST /api/workspace/fetch-extra-courses in Demo mode preserves existing courses/sections & updates state
+        assert state.workspace is not None
+        before_course_codes = {c.code for c in state.workspace.courses}
+        before_sec_keys = {(s.code, s.group, s.subgroup) for s in state.workspace.sections}
+        assert "IM1003" not in before_course_codes
+
+        demo_res = _post(
+            "/api/workspace/fetch-extra-courses",
+            {"codes": [" im1003 ", "ZZ9999"], "force_include": True},
+        )
+        assert demo_res["ok"] is True
+        assert demo_res["mode"] == "demo"
+        assert demo_res["added_codes"] == ["IM1003"]
+        assert demo_res["not_found_codes"] == ["ZZ9999"]
+        after_course_codes = {c.code for c in state.workspace.courses}
+        after_sec_keys = {(s.code, s.group, s.subgroup) for s in state.workspace.sections}
+        assert before_course_codes < after_course_codes
+        assert before_sec_keys < after_sec_keys
+        assert len(after_course_codes) == len(before_course_codes) + 1
+        assert len(after_sec_keys) == len(before_sec_keys) + 2
+
+        st_after_demo = demo_res["state"]
+        assert "IM1003" in st_after_demo["filter"]["force_include_codes"]
+        im_cand = next(c for c in st_after_demo["result"]["candidates"] if c["code"] == "IM1003")
+        assert im_cand["outside_ctdt"] is True
+        assert im_cand["force_included"] is True
+        assert im_cand["tier"] == 2
+        assert im_cand["tctd_warning"] is not None
+        assert im_cand["tctd_warning"]["severity"] == "info"
+
+        # Repeating the same code does not duplicate courses or sections
+        dup_res = _post("/api/workspace/fetch-extra-courses", {"codes": ["IM1003"]})
+        assert dup_res["ok"] is True
+        assert len(state.workspace.courses) == len(after_course_codes)
+        assert len(state.workspace.sections) == len(after_sec_keys)
+
+        # 4. Invalid / empty codes -> HTTP 400
+        for bad_body in ({"codes": []}, {"codes": ["BAD!", "123"]}):
+            req_bad = Request(
+                f"{base}/api/workspace/fetch-extra-courses",
+                data=json.dumps(bad_body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                method="POST",
+            )
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(req_bad, timeout=5)
+            assert exc_info.value.code == 400
+
+        # 5. Non-demo workspace without live session -> needs_login=True
+        live_ws = WorkspaceData(
+            term="HK262",
+            dot_dk_name="HK262_D2",
+            program_id="cse__khoa_hoc_may_tinh__2024",
+            detected_prefix="A",
+            earned_credits=60,
+            scan_audit=ScanAudit(source_mode="http_readonly"),
+            courses=(
+                WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            ),
+            sections=(
+                WorkspaceSection(
+                    code="CO2017",
+                    group="A01",
+                    registered=15,
+                    capacity=60,
+                    slots=(WorkspaceSlot(day=2, start=2, end=4, room="B4-201", campus="CS1"),),
+                ),
+            ),
+        )
+        state.load_workspace(live_ws, save_cache=False)
+        with state.lock:
+            state.mybk_storage_state = None
+            state.mybk_session_updated_at = None
+
+        srch_nondemo = _get_json("/api/catalog/tctd-search?q=IM1003")
+        assert srch_nondemo["is_demo"] is False
+        assert srch_nondemo["has_live_session"] is False
+
+        no_sess_res = _post("/api/workspace/fetch-extra-courses", {"codes": ["IM1003"]})
+        assert no_sess_res["ok"] is False
+        assert no_sess_res["needs_login"] is True
+        assert no_sess_res["codes"] == ["IM1003"]
+
+        # 6. Live session path -> mocked quick_fetch_extra_courses_via_http + SESSION_EXPIRED recovery
+        valid_cookies = {
+            "cookies": [
+                {
+                    "name": "JSESSIONID",
+                    "value": "jsess_live_initial",
+                    "domain": "mybk.hcmut.edu.vn",
+                    "path": "/",
+                    "httpOnly": True,
+                    "secure": True,
+                    "expires": -1,
+                }
+            ],
+            "origins": [],
+        }
+        refreshed_cookies = {
+            "cookies": [
+                {
+                    "name": "JSESSIONID",
+                    "value": "jsess_live_refreshed",
+                    "domain": "mybk.hcmut.edu.vn",
+                    "path": "/",
+                    "httpOnly": True,
+                    "secure": True,
+                    "expires": -1,
+                }
+            ],
+            "origins": [],
+        }
+        with state.lock:
+            state.mybk_storage_state = valid_cookies
+            state.mybk_session_updated_at = time.monotonic()
+
+        live_calls: list[tuple[str, ...]] = []
+
+        def _fake_quick_fetch(
+            existing_workspace: WorkspaceData,
+            extra_codes: Any,
+            *,
+            storage_state: Any = None,
+            target_dot_hint: str = "",
+            session_out: dict[str, Any] | None = None,
+        ) -> WorkspaceData:
+            live_calls.append(tuple(extra_codes))
+            if session_out is not None:
+                session_out.update(refreshed_cookies)
+            return existing_workspace.model_copy(
+                update={
+                    "courses": (
+                        *existing_workspace.courses,
+                        WorkspaceCourse(
+                            code="IM1003",
+                            name="Kinh tế học vi mô",
+                            credits=3,
+                            canonical_category="free_elective",
+                            is_mandatory=False,
+                            outside_ctdt=True,
+                        ),
+                    ),
+                    "sections": (
+                        *existing_workspace.sections,
+                        WorkspaceSection(
+                            code="IM1003",
+                            group="L01",
+                            registered=22,
+                            capacity=60,
+                            slots=(
+                                WorkspaceSlot(day=4, start=7, end=9, room="C5-204", campus="CS1"),
+                            ),
+                        ),
+                    ),
+                }
+            )
+
+        monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _fake_quick_fetch)
+        live_res = _post(
+            "/api/workspace/fetch-extra-courses",
+            {"codes": ["IM1003", "IM9999"], "force_include": True},
+        )
+        assert live_calls == [("IM1003", "IM9999")]
+        assert live_res["ok"] is True
+        assert live_res["mode"] == "live"
+        assert live_res["added_codes"] == ["IM1003"]
+        assert live_res["not_found_codes"] == ["IM9999"]
+        assert state.mybk_storage_state == refreshed_cookies
+        live_im = next(
+            c for c in live_res["state"]["result"]["candidates"] if c["code"] == "IM1003"
+        )
+        assert live_im["outside_ctdt"] is True
+        assert live_im["force_included"] is True
+        assert live_im["tctd_warning"] is not None
+        assert any(c.code == "CO2017" for c in state.workspace.courses)
+        assert any(s.code == "CO2017" and s.group == "A01" for s in state.workspace.sections)
+
+        # SESSION_EXPIRED clears session and returns needs_login=True
+        def _expired_quick_fetch(*args: Any, **kwargs: Any) -> WorkspaceData:
+            raise ValueError("SESSION_EXPIRED: Phiên MyBK đã hết hạn.")
+
+        monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _expired_quick_fetch)
+        exp_res = _post("/api/workspace/fetch-extra-courses", {"codes": ["IM1007"]})
+        assert exp_res["ok"] is False
+        assert exp_res["needs_login"] is True
+        assert exp_res["codes"] == ["IM1007"]
+        assert state.has_mybk_session() is False
+        assert state.mybk_storage_state is None
+
+        # 7. HTML/JS contract: required TCTD hooks present, zero unofficial rumor tabs/copy
+        with urlopen(f"{base}/", timeout=5) as resp:
+            html_text = resp.read().decode("utf-8")
+        for dom_id in (
+            "btnOpenTctdPicker",
+            "tctdPickerModal",
+            "inpTctdSearch",
+            "tctdFacultyChips",
+            "chkTctdIncludeIneligible",
+            "stageTuitionHint",
+        ):
+            assert f'id="{dom_id}"' in html_text
+
+        with urlopen(f"{base}/static/app.js", timeout=5) as resp:
+            js_text = resp.read().decode("utf-8")
+        for js_token in (
+            "/api/catalog/tctd-search",
+            "/api/workspace/fetch-extra-courses",
+            "btnOpenTctdPicker",
+            "tctdPickerModal",
+            "inpTctdSearch",
+            "tctdFacultyChips",
+            "chkTctdIncludeIneligible",
+            "stageTuitionHint",
+            "free_elective_summary",
+            "tctd_warning",
+            "outside_ctdt",
+            "needs_login",
+        ):
+            assert js_token in js_text
+
+        html_low = html_text.lower()
+        js_low = js_text.lower()
+        for forbidden_rumor in ("môn dễ", "mon de", "tin đồn", "review môn", "rumor"):
+            assert forbidden_rumor not in html_low
+            assert forbidden_rumor not in js_low
     finally:
         server.shutdown()
         th.join()
