@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-09-tinh-chinh-chuyen-dong-muot",
+    "deployed_at": "2026-12-09T01:53:46+07:00",
+    "title": "Tinh chỉnh chuyển động mượt, mốc TCTL trên thanh tiến độ, tooltip tức thì & gọn thẻ GPA",
+    "bullets": [
+      "Lộ trình CTĐT: gắn trực tiếp các vạch mốc TCTL theo tỉ lệ ngay trên thanh tiến độ tốt nghiệp toàn khóa và liên kết phát sáng hai chiều khi rê chuột hoặc bấm vào 5 huy hiệu mốc bên dưới.",
+      "Tính GPA: bổ sung nút Thu gọn / Mở rộng danh sách thẻ môn kỳ này (cho phép mở lẻ từng môn để nhập cột điểm) kèm nhãn động mức tăng GPA tích lũy khi nâng +1 bậc chữ (ví dụ B+ → A: +0.06, bấm để đặt nhanh mục tiêu).",
+      "Giao diện & Trợ giúp: nâng cấp hệ thống tooltip dùng chung không còn trễ khi rê liên tiếp giữa các nút/chip (350ms lần đầu, 0ms tức thì trong 400ms), bổ sung thao tác vuốt đóng tự nhiên cho ngăn bộ lọc và các hộp thoại trên điện thoại.",
+      "Cài đặt & Chuyển động: thêm thanh chỉnh âm lượng hiệu ứng trong bảng Cài đặt và tự tôn trọng chế độ Giảm chuyển động (prefers-reduced-motion), chống nhòe màu khi đổi giao diện, thêm hiệu ứng đóng mượt cho hộp thoại/thông báo và chuyển tab tức thì khi thao tác nhanh hoặc dùng phím."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-hieu-ung-mo-noi-sau-cho-tin",
     "deployed_at": "2026-12-09T01:07:29+07:00",
     "title": "Hiệu ứng tiến độ đang học, xổ môn CTĐT kèm SAT, GPA kỳ này & glow khối lịch",

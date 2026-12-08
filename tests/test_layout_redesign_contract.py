@@ -257,3 +257,400 @@ def test_roadmap_block_courses_and_real_cpsat_probe() -> None:
         assert entry["code"] == code
         assert isinstance(entry["feasible"], bool)
         assert isinstance(entry["needs_cap_raise"], bool)
+
+
+def test_group_a_motion_interaction_polish_contracts() -> None:
+    """Verify all 9 Group A motion & interaction polish contracts across CSS, JS, HTML, and SFX."""
+    import re
+
+    css = STYLES_CSS.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    sfx_js = (WEB_DIR / "sfx.js").read_text(encoding="utf-8")
+
+    # A1: Semantic press-scale tokens & zero remaining raw :active scale(0.xx)
+    assert "--press-scale-btn: 0.96;" in css
+    assert "--press-scale-card: 0.985;" in css
+    assert "transform: scale(var(--press-scale-btn));" in css
+    assert "transform: scale(var(--press-scale-card));" in css
+    css_lines = css.splitlines()
+    raw_active_scales = [
+        (i + 1, ln.strip())
+        for i, ln in enumerate(css_lines)
+        if "transform: scale(0." in ln and ":active" in "\n".join(css_lines[max(0, i - 3) : i])
+    ]
+    assert raw_active_scales == [], f"Found raw :active scale rules: {raw_active_scales}"
+
+    # A2: 1-frame theme-switch transition suppression
+    assert "html.is-theme-switching" in css
+    assert "beginThemeTransitionSuppression" in js
+    assert "finishThemeTransitionSuppression" in js
+    assert "is-theme-switching" in js
+
+    # A3: Shorter asymmetric exit transitions (allow-discrete + toast.is-leaving)
+    assert "--dur-exit: 135ms;" in css
+    assert "allow-discrete" in css
+    assert ".modal-backdrop[hidden]" in css
+    assert ".drawer-backdrop[hidden]" in css
+    assert ".popover-card[hidden]" in css
+    assert ".course-popover[hidden]" in css
+    assert ".toast.is-leaving" in css
+    assert "dismissToastEl" in js
+
+    # A4: Dynamic trigger-aware --transform-origin for .inline-help-popover
+    help_idx = css.index(".inline-help-popover {")
+    help_body = css[help_idx : css.index("}", help_idx)]
+    assert "var(--transform-origin" in help_body
+    pos_idx = js.index("function positionInlineHelpPopover(")
+    pos_body = js[pos_idx : pos_idx + 1500]
+    assert "--transform-origin" in pos_body and "dataset.placement" in pos_body
+
+    # A5: Compositor-friendly clip-path on .seg-slider-pill and .gpa-track-bar-proj (no width/left transition)
+    for sel in (
+        ".workspace-mode-switch .seg-slider-pill {",
+        ".rail-mode-tabs .seg-slider-pill {",
+        ".view-switch .seg-slider-pill {",
+        ".gpa-track-bar-proj {",
+    ):
+        idx = css.index(sel)
+        body = css[idx : css.index("}", idx)]
+        assert "clip-path" in body, f"{sel} must transition clip-path"
+        assert "width 240ms" not in body and "width 220ms" not in body and "left 220ms" not in body
+    assert "pill.style.clipPath =" in js
+    assert "projBar.style.clipPath =" in js
+
+    # A6: Skip .stage-view entrance animation on keyboard / high-frequency tab switches
+    assert "body.is-instant-stage-switch .stage-view:not([hidden])" in css
+    assert "markStageSwitchSpeed" in js and "is-instant-stage-switch" in js
+
+    # A7: All 3 previously ungated :hover selectors are now gated in @media (hover: hover) and (pointer: fine)
+    for hover_sel in (
+        ".cb-dkmh-select:hover {",
+        ".cb-dkmh-preset-btn:hover {",
+        ".settings-gear-btn:hover .settings-gear-icon {",
+    ):
+        pos = css.index(hover_sel)
+        prefix = css[max(0, pos - 120) : pos]
+        assert "@media (hover: hover) and (pointer: fine)" in prefix, (
+            f"{hover_sel} must be gated in @media (hover: hover) and (pointer: fine)"
+        )
+
+    # A8: Zero static/idle will-change left in styles.css
+    assert "will-change" not in css
+
+    # A9: prefers-reduced-motion in sfx.js + compact volume slider in Settings Gear popover
+    assert "prefers-reduced-motion: reduce" in sfx_js
+    assert "getVolume" in sfx_js and "setVolume" in sfx_js
+    assert 'id="inpSfxVolume"' in html and 'id="sfxVolumeValue"' in html
+    assert re.search(r"font-size\s*:\s*\d+\.5px", css) is None
+
+
+def test_group_b_ux_upgrades_contracts() -> None:
+    """Verify all 4 Group B student UX upgrades across HTML, CSS, and JS."""
+    css = STYLES_CSS.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # B1: Proportional TCTL ticks on Roadmap overall graduation bar linked with gate pills
+    for marker in (
+        "rm-overall-track-wrap",
+        "rm-overall-ticks",
+        "rm-tctl-tick",
+        "data-tctl-gate-idx",
+        "is-gate-linked",
+        "initRoadmapTctlGateLinking",
+    ):
+        assert marker in js, f"Missing Roadmap TCTL tick marker {marker}"
+    assert ".rm-tctl-tick.is-gate-linked" in css
+    assert ".roadmap-gate-pill.is-gate-linked" in css
+
+    # B2: Shared fast skip-delay tooltip manager (350ms initial / 400ms skip window)
+    assert 'id="bkFastTooltip"' in html and 'role="tooltip"' in html
+    assert ".fast-tooltip" in css and '.fast-tooltip[data-instant="true"]' in css
+    for marker in (
+        "initFastTooltipManager",
+        "OPEN_DELAY_MS = 350",
+        "SKIP_WINDOW_MS = 400",
+        "stashNativeTitle",
+        "restoreNativeTitle",
+    ):
+        assert marker in js, f"Missing Fast Tooltip marker {marker}"
+
+    # B3: Pointer Events swipe-to-dismiss with setPointerCapture, 0.11 velocity & rubber-band damping
+    for marker in (
+        "attachSwipeToDismiss",
+        "initMobileSwipeDismiss",
+        "setPointerCapture",
+        "velocityThreshold = Number(opts.velocityThreshold) || 0.11",
+        "rubberBand",
+        "is-swipe-dragging",
+    ):
+        assert marker in js, f"Missing Swipe-to-Dismiss marker {marker}"
+    assert ".is-swipe-dragging" in css
+
+    # B4: GPA compact/expandable course-card toggle + live +1 letter grade delta cue
+    assert 'id="btnGpaCompactToggle"' in html
+    assert "#gpaActiveSection.is-compact-cards" in css
+    assert ".gpa-next-delta-chip" in css
+    for marker in (
+        "computeCourseNextGradeDelta",
+        "syncGpaNextGradeDeltasInPlace",
+        "data-toggle-course-expand",
+        "data-course-next-delta",
+        "data-bump-grade",
+        "is-compact-cards",
+    ):
+        assert marker in js, f"Missing GPA compact/delta marker {marker}"
+
+
+def test_sfx_reduced_motion_volume_theme_suppression_and_gpa_next_delta_node() -> None:
+    """Node VM behavioral proof for sfx.js reduced-motion/volume, applyTheme suppression, and GPA +1 grade delta."""
+    import json
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+
+    harness = r"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+
+const [sfxPath, appPath] = process.argv.slice(1);
+const sfxSrc = fs.readFileSync(sfxPath, "utf8");
+const appSrc = fs.readFileSync(appPath, "utf8");
+
+// 1. Test sfx.js reduced-motion silence, explicit override, volume clamping & masterGain routing
+function runSfxHarness(reducedMotionMatches) {
+  const store = new Map();
+  let lastMasterGain = null;
+  let synthStarts = 0;
+
+  class FakeAudioCtx {
+    constructor() {
+      this.state = "running";
+      this.currentTime = 0;
+      this.sampleRate = 44100;
+      this.destination = { kind: "dest" };
+    }
+    createGain() {
+      const node = {
+        context: this,
+        isMaster: false,
+        gain: {
+          value: 1,
+          setValueAtTime(v) {
+            this.value = v;
+            if (node.isMaster) lastMasterGain = v;
+          },
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect(target) {
+          if (target === this.context.destination) {
+            this.isMaster = true;
+            lastMasterGain = this.gain.value;
+          }
+        },
+        disconnect() {},
+      };
+      return node;
+    }
+    createBuffer(_ch, len) {
+      const arr = new Float32Array(len);
+      return { getChannelData: () => arr };
+    }
+    createBufferSource() {
+      return { buffer: null, connect() {}, disconnect() {}, start() { synthStarts += 1; }, stop() {} };
+    }
+    createBiquadFilter() {
+      return { type: "", frequency: { setValueAtTime() {} }, Q: { setValueAtTime() {} }, connect() {}, disconnect() {} };
+    }
+    createOscillator() {
+      return {
+        type: "",
+        frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        detune: { setValueAtTime() {} },
+        connect() {},
+        disconnect() {},
+        start() { synthStarts += 1; },
+        stop() {},
+      };
+    }
+  }
+
+  const sandbox = {
+    Math, Number, String, Boolean, Object, Promise, WeakMap, Float32Array,
+    performance: { now: () => 10000 },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    window: {
+      AudioContext: FakeAudioCtx,
+      matchMedia: (q) => ({ matches: q.includes("prefers-reduced-motion") && reducedMotionMatches }),
+    },
+    document: { addEventListener() {} },
+  };
+  vm.runInNewContext(sfxSrc, sandbox);
+  return { api: sandbox.window.BKPlanSFX, store, getStarts: () => synthStarts, getGain: () => lastMasterGain };
+}
+
+// Reduced motion ON -> muted by default, zero playback
+const rm = runSfxHarness(true);
+assert.strictEqual(rm.api.isMuted(), true);
+assert.strictEqual(rm.api.isReducedMotionMuted(), true);
+assert.strictEqual(rm.api.playTap(), false);
+assert.strictEqual(rm.getStarts(), 0);
+// Explicit volume change > 0 unmutes & sets masterGain
+assert.strictEqual(rm.api.setVolume(0.45), 0.45);
+assert.strictEqual(rm.api.getVolume(), 0.45);
+assert.strictEqual(rm.api.isMuted(), false);
+assert.strictEqual(rm.api.playTap(), true);
+assert(rm.getStarts() > 0);
+assert.strictEqual(rm.getGain(), 0.45);
+// Clamping & 0 volume silences
+assert.strictEqual(rm.api.setVolume(5), 1);
+assert.strictEqual(rm.api.setVolume(-2), 0);
+assert.strictEqual(rm.api.isMuted(), true);
+
+// Reduced motion OFF -> enabled by default at volume 1.0
+const normal = runSfxHarness(false);
+assert.strictEqual(normal.api.isMuted(), false);
+assert.strictEqual(normal.api.getVolume(), 1);
+assert.strictEqual(normal.api.playTap(), true);
+
+// 2. Test applyTheme 1-frame transition suppression (.is-theme-switching added & removed on rAF)
+const themeSrc = appSrc.slice(
+  appSrc.indexOf('const THEME_STORAGE_KEY = "bkplan_theme";'),
+  appSrc.indexOf("function prefersReducedMotion()")
+);
+const rootClasses = new Set();
+const rafQueue = [];
+let styleFlushCount = 0;
+const themeSandbox = {
+  localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); } },
+  CustomEvent: function (t, i) { this.type = t; this.detail = i?.detail ?? null; },
+  requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+  cancelAnimationFrame: () => {},
+  window: {
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    getComputedStyle: () => { styleFlushCount += 1; return { backgroundColor: "#000000" }; },
+    dispatchEvent: () => {},
+  },
+  document: {
+    activeElement: null,
+    documentElement: {
+      dataset: { theme: "pure-black", scheme: "dark" },
+      style: { colorScheme: "dark", setProperty() {}, removeProperty() {} },
+      classList: {
+        add: (c) => rootClasses.add(c),
+        remove: (c) => rootClasses.delete(c),
+        contains: (c) => rootClasses.has(c),
+      },
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  },
+};
+themeSandbox.globalThis = themeSandbox;
+vm.runInNewContext(themeSrc, themeSandbox);
+// Initial boot does not trigger unnecessary suppression
+assert.strictEqual(rootClasses.has("is-theme-switching"), false);
+assert.strictEqual(styleFlushCount, 0);
+// Subsequent theme switch adds class, flushes style, then removes on next rAF
+themeSandbox.window.BKPlanTheme.set("warm-paper", true);
+assert.strictEqual(rootClasses.has("is-theme-switching"), true);
+assert.strictEqual(styleFlushCount, 1);
+assert.strictEqual(rafQueue.length, 1);
+rafQueue.shift()();
+assert.strictEqual(rootClasses.has("is-theme-switching"), false);
+
+// 3. Test computeCourseNextGradeDelta exact math (normal, retake, maxed A, excluded)
+const gpaSrc = appSrc.slice(
+  appSrc.indexOf("const GPA_DEFAULT_SCALE = ["),
+  appSrc.indexOf("function findSectionClashes(")
+);
+const gpaSandbox = {
+  state: {
+    workspaceMeta: { program_id: "cs_2024", cohort_year: 2024, active_term: "HK262" },
+    isDemoWorkspace: false,
+    result: {
+      gpa_summary: {
+        current: { earned_credits: 60, gpa_credits: 60, total_points_4: 180, computed_gpa_4: 3.0 },
+        graded_courses: [{ code: "CO2003", credits: 4, letter: "C", gpa4: 2.0, counted_in_gpa: true }],
+        active_courses: [],
+        retake_candidates: [],
+      },
+    },
+    pinnedCodes: new Set(),
+    gpa: { initializedKey: null, calcMode: "components", compactCards: false, expandedCardIds: new Set(), targetCumGpa4: 3.2, activeCourses: [], retakeSelections: {}, showBRetakes: false, auditFilter: "all", nextId: 1 },
+  },
+  $: () => null,
+  document: { querySelectorAll: () => [], querySelector: () => null, activeElement: null },
+  localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); } },
+  escapeHtml: (s) => String(s ?? ""),
+  foldVi: (s) => String(s ?? "").toLowerCase(),
+  formatCohortLabel: (y) => `K${y}`,
+  getCatalogEntries: () => [],
+  pickDefaultCatalogCohort: (c) => c[0],
+  getPlanByRankOrVariant: () => null,
+  showToast: () => {},
+  animateNumberTick: () => {},
+  Math, Number, String, Boolean, Array, Object, Set, Map, JSON,
+};
+vm.createContext(gpaSandbox);
+vm.runInContext(gpaSrc + "\nglobalThis.__g = { computeGpaProjection, computeCourseNextGradeDelta };", gpaSandbox);
+
+const cNormal = { id: "c1", code: "CO2013", name: "CSDL", credits: 4, included: true, targetLetter: "B+", manualScore: null, components: [{ name: "CK", weight: 100, score: null }] };
+const cRetake = { id: "c2", code: "CO2003", name: "CTDL", credits: 4, included: true, is_retake: true, prior_gpa4: 2.0, targetLetter: "D+", manualScore: null, components: [{ name: "CK", weight: 100, score: null }] };
+const cMaxed = { id: "c3", code: "MT1005", name: "GT2", credits: 4, included: true, targetLetter: "A", manualScore: null, components: [{ name: "CK", weight: 100, score: null }] };
+const cExcl = { id: "c4", code: "SP1033", name: "KTCT", credits: 2, included: false, targetLetter: "B", manualScore: null, components: [{ name: "CK", weight: 100, score: null }] };
+gpaSandbox.state.gpa.activeCourses = [cNormal, cRetake, cMaxed, cExcl];
+const proj = gpaSandbox.__g.computeGpaProjection();
+// projGpaCredits = 60 (base) + 4 (cNormal) + 4 (cMaxed) = 68 (retake CO2003 already in base, cExcl excluded)
+assert.strictEqual(proj.projGpaCredits, 68);
+
+const dNormal = gpaSandbox.__g.computeCourseNextGradeDelta(cNormal, proj);
+assert.strictEqual(dNormal.hidden, false);
+assert.strictEqual(dNormal.actionable, true);
+assert.strictEqual(dNormal.nextLetter, "A");
+assert(Math.abs(dNormal.deltaCum - (4 * 0.5) / 68) < 1e-9);
+assert.strictEqual(dNormal.text, "B+ → A: +0.03");
+
+// Retake below prior (D+ 1.5 -> C 2.0 vs prior 2.0): cumulative delta = 0.00!
+const dRetakeBelow = gpaSandbox.__g.computeCourseNextGradeDelta(cRetake, proj);
+assert.strictEqual(dRetakeBelow.nextLetter, "C");
+assert.strictEqual(dRetakeBelow.deltaCum, 0);
+assert.strictEqual(dRetakeBelow.text, "D+ → C: +0.00");
+
+// Retake above prior (C 2.0 -> C+ 2.5 vs prior 2.0): cumulative delta = 4*0.5/68
+cRetake.targetLetter = "C";
+const dRetakeAbove = gpaSandbox.__g.computeCourseNextGradeDelta(cRetake, proj);
+assert.strictEqual(dRetakeAbove.nextLetter, "C+");
+assert(Math.abs(dRetakeAbove.deltaCum - (4 * 0.5) / 68) < 1e-9);
+
+// Maxed A -> Tối đa 4.0, not actionable
+const dMaxed = gpaSandbox.__g.computeCourseNextGradeDelta(cMaxed, proj);
+assert.strictEqual(dMaxed.isMaxed, true);
+assert.strictEqual(dMaxed.actionable, false);
+assert.strictEqual(dMaxed.text, "Tối đa 4.0");
+
+// Excluded -> hidden
+const dExcl = gpaSandbox.__g.computeCourseNextGradeDelta(cExcl, proj);
+assert.strictEqual(dExcl.hidden, true);
+
+console.log(JSON.stringify({ ok: true }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness, str(WEB_DIR / "sfx.js"), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert json.loads(proc.stdout.strip())["ok"] is True

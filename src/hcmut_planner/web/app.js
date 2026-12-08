@@ -488,6 +488,38 @@
     }
   }
 
+  let themeSwitchRafId = 0;
+  let themeSwitchInitialized = false;
+
+  function beginThemeTransitionSuppression(root) {
+    if (!themeSwitchInitialized || !root || !root.classList) return false;
+    root.classList.add("is-theme-switching");
+    if (typeof cancelAnimationFrame === "function" && themeSwitchRafId) {
+      cancelAnimationFrame(themeSwitchRafId);
+      themeSwitchRafId = 0;
+    }
+    return true;
+  }
+
+  function finishThemeTransitionSuppression(root, suppressed) {
+    if (!suppressed || !root || !root.classList) return;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        void window.getComputedStyle(root).backgroundColor;
+      } catch {
+        // Ignore style flush errors in headless sandboxes.
+      }
+    }
+    if (typeof requestAnimationFrame === "function") {
+      themeSwitchRafId = requestAnimationFrame(() => {
+        themeSwitchRafId = 0;
+        root.classList?.remove("is-theme-switching");
+      });
+    } else {
+      root.classList.remove("is-theme-switching");
+    }
+  }
+
   function applyTheme(themeId, persist = false) {
     const id = normalizeThemeId(themeId);
     const root = document.documentElement;
@@ -495,6 +527,7 @@
     const toggleBtn = document.getElementById("btnThemeToggle");
     const triggerLabel = document.getElementById("themeTriggerLabel");
     const triggerSwatches = document.getElementById("themeTriggerSwatches");
+    const suppressed = beginThemeTransitionSuppression(root);
 
     if (id === CUSTOM_THEME_ID) {
       const derived = deriveCustomTheme(customThemeConfig);
@@ -538,6 +571,7 @@
       }
 
       syncCustomStudioUi();
+      finishThemeTransitionSuppression(root, suppressed);
 
       window.dispatchEvent(
         new CustomEvent("bkplan:themechange", {
@@ -594,6 +628,7 @@
     }
 
     syncCustomStudioUi();
+    finishThemeTransitionSuppression(root, suppressed);
 
     window.dispatchEvent(
       new CustomEvent("bkplan:themechange", {
@@ -680,6 +715,7 @@
   };
 
   applyTheme(getStoredTheme(), false);
+  themeSwitchInitialized = true;
 
   try {
     const rtMql = window.matchMedia?.("(prefers-reduced-transparency: reduce)");
@@ -705,17 +741,49 @@
   }
 
   function syncSfxToggleUi() {
+    const engine = sfx();
     const btn = document.getElementById("btnSfxToggle");
-    if (!btn) return;
-    const muted = Boolean(sfx()?.isMuted());
-    btn.classList.toggle("is-muted", muted);
-    btn.setAttribute("aria-pressed", String(!muted));
-    btn.title = muted ? "Bật âm thanh giao diện" : "Tắt âm thanh giao diện";
-    btn.setAttribute("aria-label", muted ? "Bật âm thanh giao diện" : "Tắt âm thanh giao diện");
+    const muted = Boolean(engine?.isMuted());
+    const reducedMuted = Boolean(engine?.isReducedMotionMuted?.());
+    const volPct = Math.round(
+      Math.max(0, Math.min(1, Number(engine?.getVolume?.() ?? 1))) * 100
+    );
+    if (btn) {
+      btn.classList.toggle("is-muted", muted);
+      btn.setAttribute("aria-pressed", String(!muted));
+      const tip = muted
+        ? reducedMuted
+          ? "Tự tắt theo Giảm chuyển động — bấm để bật lại"
+          : "Bật âm thanh giao diện"
+        : "Tắt âm thanh giao diện";
+      btn.title = tip;
+      btn.setAttribute("aria-label", tip);
+    }
     const stateLbl = document.getElementById("sfxStateLabel");
     if (stateLbl) {
-      stateLbl.textContent = muted ? "Đã tắt" : "Đang bật";
+      stateLbl.textContent = muted ? (reducedMuted ? "Giảm CĐ" : "Đã tắt") : "Đang bật";
     }
+    const volSlider = document.getElementById("inpSfxVolume");
+    const volVal = document.getElementById("sfxVolumeValue");
+    const volRow = document.getElementById("sfxVolumeRow");
+    if (volSlider && document.activeElement !== volSlider) {
+      volSlider.value = String(volPct);
+    }
+    if (volVal) {
+      volVal.textContent = muted ? "0%" : `${volPct}%`;
+    }
+    if (volRow) {
+      volRow.classList.toggle("is-muted", muted);
+    }
+  }
+
+  try {
+    const rmSfxMql = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    rmSfxMql?.addEventListener?.("change", () => {
+      syncSfxToggleUi();
+    });
+  } catch {
+    // Ignore unsupported matchMedia listeners.
   }
 
   function runWithViewTransition(updateFn) {
@@ -758,16 +826,19 @@
 
     const width = activeEl.offsetWidth;
     const left = activeEl.offsetLeft;
-    if (width <= 0) {
+    const containerWidth = containerEl.clientWidth || 0;
+    if (width <= 0 || containerWidth <= 0) {
       pill.hidden = true;
       return;
     }
 
     const useInstant = instant || !meta.mounted;
+    const leftInset = Math.max(0, left);
+    const rightInset = Math.max(0, containerWidth - (left + width));
+    const pillRadius = containerEl.classList.contains("rail-mode-tabs") ? "10px" : "9999px";
     pill.classList.toggle("is-instant", useInstant);
     pill.hidden = false;
-    pill.style.width = `${width}px`;
-    pill.style.transform = `translateX(${left}px)`;
+    pill.style.clipPath = `inset(0 ${rightInset.toFixed(1)}px 0 ${leftInset.toFixed(1)}px round ${pillRadius})`;
 
     if (useInstant) {
       void pill.offsetWidth;
@@ -1191,6 +1262,8 @@
       initializedKey: null,
       dataFingerprint: null,
       calcMode: "components",
+      compactCards: false,
+      expandedCardIds: new Set(),
       targetCumGpa4: 3.2,
       activeCourses: [],
       retakeSelections: {},
@@ -1407,29 +1480,44 @@
   }
 
   /* ---- Toast Notifications ---- */
+  function dismissToastEl(toast) {
+    if (!toast || !toast.isConnected || toast.dataset.leaving === "1") return;
+    toast.dataset.leaving = "1";
+    if (prefersReducedMotion()) {
+      toast.remove();
+      return;
+    }
+    toast.classList.add("is-leaving");
+    const finalize = () => {
+      if (toast.isConnected) toast.remove();
+    };
+    toast.addEventListener("transitionend", finalize, { once: true });
+    setTimeout(finalize, 180);
+  }
+
   function showToast(message, type = "info") {
     const region = $("toastRegion");
     if (!region) return;
     if (type === "error") {
-      const existing = Array.from(region.querySelectorAll(".toast.is-error span")).some(
+      const existing = Array.from(region.querySelectorAll(".toast.is-error:not(.is-leaving) span")).some(
         (el) => el.textContent === String(message)
       );
       if (existing) return;
     } else {
-      region.querySelectorAll(".toast:not(.is-error)").forEach((el) => el.remove());
+      region.querySelectorAll(".toast:not(.is-error)").forEach((el) => dismissToastEl(el));
     }
     const toast = document.createElement("div");
     const toneCls = type === "error" ? "is-error" : type === "warn" ? "is-warn" : "";
     toast.className = `toast ${toneCls}`.trim();
     toast.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="toast-close" aria-label="Đóng">×</button>`;
-    toast.querySelector(".toast-close")?.addEventListener("click", () => toast.remove());
+    toast.querySelector(".toast-close")?.addEventListener("click", () => dismissToastEl(toast));
     region.appendChild(toast);
     if (type === "error" && state.scanScreenMode !== "error") {
       sfx()?.playError();
     }
     if (type !== "error") {
       setTimeout(() => {
-        if (toast.isConnected) toast.remove();
+        dismissToastEl(toast);
       }, 2200);
     }
   }
@@ -7059,6 +7147,7 @@
     }
     return {
       calcMode: "components",
+      compactCards: false,
       targetCumGpa4: Math.max(0, Math.min(4, defaultTarget)),
       activeCourses,
       retakeSelections,
@@ -7071,6 +7160,7 @@
     try {
       const payload = {
         calcMode: state.gpa.calcMode,
+        compactCards: Boolean(state.gpa.compactCards),
         targetCumGpa4: state.gpa.targetCumGpa4,
         showBRetakes: state.gpa.showBRetakes,
         retakeSelections: state.gpa.retakeSelections,
@@ -7116,6 +7206,9 @@
     if (restored && typeof restored === "object") {
       if (restored.calcMode === "manual" || restored.calcMode === "components") {
         def.calcMode = restored.calcMode;
+      }
+      if (typeof restored.compactCards === "boolean") {
+        def.compactCards = restored.compactCards;
       }
       if (Number.isFinite(Number(restored.targetCumGpa4))) {
         def.targetCumGpa4 = Math.max(0, Math.min(4, Number(restored.targetCumGpa4)));
@@ -7206,6 +7299,12 @@
     state.gpa.initializedKey = storageKey;
     state.gpa.dataFingerprint = computeGpaDataFingerprint(summary);
     state.gpa.calcMode = def.calcMode;
+    state.gpa.compactCards = Boolean(def.compactCards);
+    if (state.gpa.expandedCardIds instanceof Set) {
+      state.gpa.expandedCardIds.clear();
+    } else {
+      state.gpa.expandedCardIds = new Set();
+    }
     state.gpa.targetCumGpa4 = def.targetCumGpa4;
     state.gpa.activeCourses = def.activeCourses;
     state.gpa.retakeSelections = def.retakeSelections;
@@ -7794,15 +7893,131 @@
     };
   }
 
+  const GPA_NEXT_LETTER_LADDER = ["F", "D", "D+", "C", "C+", "B", "B+", "A"];
+
+  function computeCourseNextGradeDelta(course, p) {
+    const tc = Math.max(0, Number(course?.credits) || 0);
+    if (!course || !course.included || tc <= 0) {
+      return {
+        hidden: true,
+        isMaxed: false,
+        actionable: false,
+        curLetter: "",
+        nextLetter: "",
+        deltaCum: 0,
+        deltaTerm: 0,
+        text: "",
+        title: "",
+      };
+    }
+    const ev = evaluateGpaCourse(course);
+    const rawLetter = String(ev.isCompleted && ev.letter ? ev.letter : course.targetLetter || "B+").toUpperCase();
+    const curGpa4 = ev.isCompleted ? ev.gpa4 : (GPA_LETTER_4[rawLetter] ?? 3.5);
+    if (rawLetter === "A" || rawLetter === "A+" || curGpa4 >= 4.0 - 1e-9) {
+      return {
+        hidden: false,
+        isMaxed: true,
+        actionable: false,
+        curLetter: rawLetter,
+        nextLetter: "",
+        deltaCum: 0,
+        deltaTerm: 0,
+        text: "Tối đa 4.0",
+        title: "Môn này đã đạt mức tối đa 4.0/4.0 theo thang ĐH Bách Khoa",
+      };
+    }
+
+    const ladderIdx = GPA_NEXT_LETTER_LADDER.indexOf(rawLetter);
+    const nextLetter =
+      ladderIdx >= 0 && ladderIdx < GPA_NEXT_LETTER_LADDER.length - 1
+        ? GPA_NEXT_LETTER_LADDER[ladderIdx + 1]
+        : "A";
+    const nextGpa4 = GPA_LETTER_4[nextLetter] ?? 4.0;
+
+    const code = String(course.code || "").trim().toUpperCase();
+    const gradedRec = code
+      ? (p.summary?.graded_courses || []).find(
+          (g) => String(g?.code || "").trim().toUpperCase() === code
+        )
+      : null;
+    const isPriorCounted =
+      (course.is_retake && course.prior_gpa4 != null) ||
+      Boolean(gradedRec && gradedRec.counted_in_gpa);
+    const priorGpa4 =
+      course.prior_gpa4 != null
+        ? Number(course.prior_gpa4)
+        : gradedRec?.gpa4 != null
+          ? Number(gradedRec.gpa4)
+          : 0;
+
+    const gainPts = isPriorCounted
+      ? tc * (Math.max(0, nextGpa4 - priorGpa4) - Math.max(0, curGpa4 - priorGpa4))
+      : tc * Math.max(0, nextGpa4 - curGpa4);
+    const deltaCum = p.projGpaCredits > 0 ? gainPts / p.projGpaCredits : 0;
+    const deltaTerm = p.termCredits > 0 ? (tc * Math.max(0, nextGpa4 - curGpa4)) / p.termCredits : 0;
+    const actionable = !ev.isCompleted;
+    const deltaStr = `+${deltaCum.toFixed(2)}`;
+    const tipParts = [
+      `Nâng 1 bậc ${rawLetter} → ${nextLetter}: GPA tích lũy ${deltaStr}`,
+      p.termCredits > 0 ? `GPA kỳ này +${deltaTerm.toFixed(2)}` : "",
+      isPriorCounted && deltaCum <= 1e-9 ? "(chưa vượt điểm cũ)" : "",
+      actionable ? `Bấm để đổi mục tiêu sang ${nextLetter}` : "",
+    ].filter(Boolean);
+
+    return {
+      hidden: false,
+      isMaxed: false,
+      actionable,
+      curLetter: rawLetter,
+      nextLetter,
+      deltaCum,
+      deltaTerm,
+      text: `${rawLetter} → ${nextLetter}: ${deltaStr}`,
+      title: tipParts.join(" · "),
+    };
+  }
+
+  function syncGpaNextGradeDeltasInPlace(p) {
+    const list = $("gpaActiveList");
+    if (!list) return;
+    for (const course of state.gpa.activeCourses) {
+      const card = list.querySelector(`[data-gpa-course-id="${course.id}"]`);
+      if (!card) continue;
+      const chip = card.querySelector("[data-course-next-delta]");
+      if (!chip) continue;
+      const info = computeCourseNextGradeDelta(course, p);
+      chip.hidden = Boolean(info.hidden);
+      chip.disabled = !info.actionable;
+      chip.className = `gpa-next-delta-chip num${info.isMaxed ? " is-maxed" : ""}${info.actionable ? " is-actionable" : ""}`;
+      chip.dataset.bumpGrade = info.actionable ? info.nextLetter : "";
+      chip.textContent = info.text;
+      chip.title = info.title;
+      chip.setAttribute("aria-label", info.title || info.text);
+    }
+  }
+
   function syncGpaCalcModeUi() {
     const isManual = state.gpa.calcMode === "manual";
+    const isCompact = Boolean(state.gpa.compactCards);
     const section = $("gpaActiveSection");
-    if (section) section.classList.toggle("is-manual-mode", isManual);
+    if (section) {
+      section.classList.toggle("is-manual-mode", isManual);
+      section.classList.toggle("is-compact-cards", isCompact);
+    }
     document.querySelectorAll("#gpaCalcModeSwitch [data-gpa-calc-mode]").forEach((btn) => {
       const on = btn.dataset.gpaCalcMode === state.gpa.calcMode;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-pressed", String(on));
     });
+    const compactBtn = $("btnGpaCompactToggle");
+    if (compactBtn) {
+      compactBtn.classList.toggle("is-active", isCompact);
+      compactBtn.setAttribute("aria-pressed", String(isCompact));
+      compactBtn.textContent = isCompact ? "Mở rộng" : "Thu gọn";
+      compactBtn.title = isCompact
+        ? "Mở rộng toàn bộ thẻ môn để xem đầy đủ bảng cột điểm"
+        : "Thu gọn thẻ môn để quét nhanh GPA và bấm mở rộng từng môn khi cần nhập cột điểm";
+    }
     if ($("gpaActiveHeading")) {
       $("gpaActiveHeading").textContent = "Điểm kỳ này";
     }
@@ -7887,15 +8102,15 @@
     const targetCap = $("gpaTrackTargetCap");
 
     if (curBar) {
-      curBar.style.width = `${curPct.toFixed(2)}%`;
+      const curRight = Math.max(0, 100 - curPct);
+      curBar.style.clipPath = `inset(0 ${curRight.toFixed(2)}% 0 0 round 9999px)`;
     }
     if (projBar) {
       const isGain = p.deltaGpa4 > 0.005;
       const isDrop = p.deltaGpa4 < -0.005;
       const leftPct = Math.min(curPct, projPct);
-      const spanPct = Math.abs(projPct - curPct);
-      projBar.style.left = `${leftPct.toFixed(2)}%`;
-      projBar.style.width = `${spanPct.toFixed(2)}%`;
+      const rightPct = Math.max(0, 100 - Math.max(curPct, projPct));
+      projBar.style.clipPath = `inset(0 ${rightPct.toFixed(2)}% 0 ${leftPct.toFixed(2)}% round 9999px)`;
       projBar.classList.toggle("is-gain", isGain);
       projBar.classList.toggle("is-drop", isDrop);
     }
@@ -8139,6 +8354,7 @@
     }
 
     updateGpaScaleTrackInPlace(p);
+    syncGpaNextGradeDeltasInPlace(p);
     syncGpaRetakeRowsInPlace(p.activeCodeSet);
   }
 
@@ -8222,12 +8438,17 @@
       return;
     }
 
+    const p = computeGpaProjection();
+    const expandedIds = state.gpa.expandedCardIds instanceof Set ? state.gpa.expandedCardIds : new Set();
+
     container.innerHTML = courses
       .map((course) => {
         const ev = evaluateGpaCourse(course);
         const weightOk = Math.abs(ev.weightSum - 100) <= 0.01;
         const weightPillCls = ev.weightSum > 100 ? "pill-crimson" : "pill-amber";
         const formattedRes = formatCourseResultHtml(course, ev);
+        const nextDelta = computeCourseNextGradeDelta(course, p);
+        const isCardExpanded = expandedIds.has(course.id);
         const manualBadge = formatManualBadgeInfo(course, ev);
         const hasManual =
           course.manualScore !== null && course.manualScore !== undefined && course.manualScore !== "";
@@ -8272,7 +8493,7 @@
         const canAddComp = course.components.length < 10;
 
         return `
-          <article class="gpa-course-sheet gpa-course-card ${course.included ? "" : "is-excluded"}" data-gpa-course-id="${escapeHtml(course.id)}">
+          <article class="gpa-course-sheet gpa-course-card ${course.included ? "" : "is-excluded"}${isCardExpanded ? " is-card-expanded" : ""}" data-gpa-course-id="${escapeHtml(course.id)}">
             <div class="gpa-course-head">
               <div class="gpa-course-title-wrap">
                 <input type="checkbox" class="gpa-course-include" data-course-include ${course.included ? "checked" : ""} aria-label="Tính môn ${escapeHtml(course.name)} vào GPA dự kiến">
@@ -8280,6 +8501,9 @@
               </div>
               <div class="gpa-course-head-right">
                 <select class="gpa-target-select num" data-course-target title="${ev.isCompleted ? "Điểm chữ đã quy đổi" : "Mục tiêu điểm chữ"}" aria-label="Điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
+                <button type="button" class="gpa-card-expand-btn" data-toggle-course-expand="${escapeHtml(course.id)}" aria-expanded="${String(isCardExpanded)}" aria-label="${isCardExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${escapeHtml(course.name)}" title="${isCardExpanded ? "Thu gọn cột điểm" : "Mở rộng nhập điểm thành phần"}">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
                 ${
                   canDeleteCourse
                     ? `<button type="button" class="icon-btn" data-remove-course="${escapeHtml(course.id)}" aria-label="Xóa môn khỏi bảng tính" title="Xóa môn">×</button>`
@@ -8315,7 +8539,10 @@
                 <button type="button" class="btn btn-ghost btn-xs" data-add-comp ${canAddComp ? "" : "disabled"}>+ Thêm</button>
                 ${course.components.length >= 8 ? `<span class="muted num">${course.components.length}/10</span>` : ""}
               </div>
-              <div class="gpa-course-result is-${formattedRes.tone}" data-course-result ${formattedRes.hidden ? "hidden" : ""}>${formattedRes.html}</div>
+              <div class="gpa-card-delta-row">
+                <div class="gpa-course-result is-${formattedRes.tone}" data-course-result ${formattedRes.hidden ? "hidden" : ""}>${formattedRes.html}</div>
+                <button type="button" class="gpa-next-delta-chip num${nextDelta.isMaxed ? " is-maxed" : ""}${nextDelta.actionable ? " is-actionable" : ""}" data-course-next-delta data-bump-grade="${escapeHtml(nextDelta.actionable ? nextDelta.nextLetter : "")}" ${nextDelta.hidden ? "hidden" : ""} ${nextDelta.actionable ? "" : "disabled"} title="${escapeHtml(nextDelta.title)}" aria-label="${escapeHtml(nextDelta.title || nextDelta.text)}">${escapeHtml(nextDelta.text)}</button>
+              </div>
               <div class="gpa-manual-bar ${hasManual ? "has-value" : ""}" data-manual-bar>
                 <label class="gpa-manual-label" for="inpManual_${escapeHtml(course.id)}">Điểm tay</label>
                 <input type="number" id="inpManual_${escapeHtml(course.id)}" class="gpa-manual-score-inp mono" data-manual-score min="0" max="10" step="0.1" value="${escapeHtml(manualValStr)}" placeholder="0–10" aria-label="Nhập điểm hệ 10 môn ${escapeHtml(course.name)}">
@@ -9682,15 +9909,21 @@
     if (window.innerWidth <= 768) {
       pop.style.left = "";
       pop.style.top = "";
+      pop.style.setProperty("--transform-origin", "bottom center");
       return;
     }
     const rect = anchorEl.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
     const left = Math.min(window.innerWidth - popRect.width - 14, Math.max(14, rect.left));
     let top = rect.bottom + 8;
+    let placedAbove = false;
     if (top + popRect.height > window.innerHeight - 14) {
       top = Math.max(14, rect.top - popRect.height - 8);
+      placedAbove = true;
     }
+    const anchorCenterX = rect.left + rect.width / 2;
+    const originX = Math.max(14, Math.min((popRect.width || 328) - 14, Math.round(anchorCenterX - left)));
+    pop.style.setProperty("--transform-origin", `${originX}px ${placedAbove ? "100%" : "0%"}`);
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
   }
@@ -10786,6 +11019,7 @@
     }
     pop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
+    syncSfxToggleUi();
     syncCustomStudioUi();
     const isCustom = getActiveThemeId() === CUSTOM_THEME_ID;
     setThemePopoverTab(isCustom ? "custom" : "presets", false);
@@ -11091,11 +11325,25 @@
     }
   });
 
-  // Sonic UX Mute/Unmute Toggle
+  // Sonic UX Mute/Unmute Toggle & Volume Control
   $("btnSfxToggle")?.addEventListener("click", () => {
     const engine = sfx();
     if (!engine) return;
     engine.setMuted(!engine.isMuted());
+    syncSfxToggleUi();
+  });
+  $("inpSfxVolume")?.addEventListener("input", (e) => {
+    const engine = sfx();
+    if (!engine?.setVolume) return;
+    const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+    engine.setVolume(pct / 100, { preview: false });
+    syncSfxToggleUi();
+  });
+  $("inpSfxVolume")?.addEventListener("change", (e) => {
+    const engine = sfx();
+    if (!engine?.setVolume) return;
+    const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+    engine.setVolume(pct / 100, { preview: pct > 0 });
     syncSfxToggleUi();
   });
 
@@ -13829,14 +14077,39 @@
     renderExcludedView();
   });
 
+  let lastStageSwitchAt = 0;
+  let instantStageTimer = null;
+
+  function markStageSwitchSpeed(isInstant) {
+    document.body.classList.toggle("is-instant-stage-switch", Boolean(isInstant));
+    if (instantStageTimer) {
+      clearTimeout(instantStageTimer);
+      instantStageTimer = null;
+    }
+    if (isInstant) {
+      instantStageTimer = setTimeout(() => {
+        document.body.classList.remove("is-instant-stage-switch");
+        instantStageTimer = null;
+      }, 220);
+    }
+  }
+
   document.querySelectorAll(".view-btn").forEach((b) => {
     b.addEventListener("click", (e) => {
       const nextView = b.dataset.view;
       if (!nextView) return;
-      if (isPointerTrigger(e)) sfx()?.playTap();
+      const pointer = isPointerTrigger(e);
+      if (pointer) sfx()?.playTap();
+      const now = performance.now();
+      const isHighFreq = lastStageSwitchAt > 0 && now - lastStageSwitchAt < 900;
+      const isInstantSwitch = !pointer || isHighFreq;
+      lastStageSwitchAt = now;
+      markStageSwitchSpeed(isInstantSwitch);
+
       const isTopModeSwitch = b.classList.contains("workspace-mode-btn");
+      const useViewTransition = isTopModeSwitch && !isInstantSwitch;
       if (nextView === "bkalendar") {
-        if (isTopModeSwitch) {
+        if (useViewTransition) {
           runWithViewTransition(() => openBkalendarView());
         } else {
           openBkalendarView();
@@ -13853,7 +14126,7 @@
         else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
         renderApp();
       };
-      if (isTopModeSwitch) {
+      if (useViewTransition) {
         runWithViewTransition(applyView);
       } else {
         applyView();
@@ -14215,6 +14488,19 @@
     saveGpaStateToStorage();
   });
 
+  $("btnGpaCompactToggle")?.addEventListener("click", () => {
+    state.gpa.compactCards = !state.gpa.compactCards;
+    if (!(state.gpa.expandedCardIds instanceof Set)) {
+      state.gpa.expandedCardIds = new Set();
+    } else {
+      state.gpa.expandedCardIds.clear();
+    }
+    syncGpaCalcModeUi();
+    renderGpaActiveCoursesList();
+    saveGpaStateToStorage();
+    sfx()?.playToggle(state.gpa.compactCards);
+  });
+
   $("gpaActiveList")?.addEventListener("input", (e) => {
     const card = e.target.closest("[data-gpa-course-id]");
     if (!card) return;
@@ -14315,6 +14601,40 @@
     const courseId = card.dataset.gpaCourseId;
     const course = state.gpa.activeCourses.find((c) => c.id === courseId);
     if (!course) return;
+
+    const expandBtn = e.target.closest("[data-toggle-course-expand]");
+    if (expandBtn) {
+      if (!(state.gpa.expandedCardIds instanceof Set)) {
+        state.gpa.expandedCardIds = new Set();
+      }
+      const nextExpanded = !state.gpa.expandedCardIds.has(courseId);
+      if (nextExpanded) state.gpa.expandedCardIds.add(courseId);
+      else state.gpa.expandedCardIds.delete(courseId);
+      card.classList.toggle("is-card-expanded", nextExpanded);
+      expandBtn.setAttribute("aria-expanded", String(nextExpanded));
+      expandBtn.title = nextExpanded ? "Thu gọn cột điểm" : "Mở rộng nhập điểm thành phần";
+      expandBtn.setAttribute(
+        "aria-label",
+        `${nextExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${course.name}`
+      );
+      sfx()?.playTap();
+      return;
+    }
+
+    const bumpBtn = e.target.closest("[data-bump-grade]");
+    if (bumpBtn && !bumpBtn.disabled) {
+      const nextLetter = String(bumpBtn.dataset.bumpGrade || "").trim();
+      if (nextLetter && GPA_TARGET_LETTERS.includes(nextLetter)) {
+        course.targetLetter = nextLetter;
+        const targetSel = card.querySelector("[data-course-target]");
+        if (targetSel) targetSel.value = nextLetter;
+        updateGpaCourseCardInPlace(courseId);
+        updateGpaSummaryInPlace();
+        saveGpaStateToStorage();
+        sfx()?.playTap();
+      }
+      return;
+    }
 
     const removeCourseBtn = e.target.closest("[data-remove-course]");
     if (removeCourseBtn) {
@@ -19313,6 +19633,37 @@
       const earned = Number(ch.total_earned ?? state.result?.standing?.earned_credits ?? 0);
       const active = Number(ch.total_active ?? state.result?.standing?.active_credits ?? 0);
       const req = Math.max(0, Number(ch.total_required ?? 0));
+      const gates = Array.isArray(ch.tctl_gates) ? ch.tctl_gates : [];
+      const parsedGates = gates.map((g, idx) => {
+        const ok = Boolean(g.unlocked ?? g.passed ?? g.met);
+        const rawLbl = String(g.label || g.name || g.gate || g.code || "").trim();
+        const shortLbl = rawLbl.replace(/\s*\([^)]*\)/g, "").trim() || rawLbl;
+        const reqTc = Math.max(0, Number(g.required_tc ?? g.required ?? 0));
+        const curTc = Math.max(0, Number(g.current_tc ?? g.current ?? earned + active));
+        const detail = String(
+          g.detail || (reqTc > 0 ? `${curTc}/${reqTc} TC` : "")
+        ).trim();
+        const shortDetail = reqTc > 0 ? `≥${reqTc} TC` : detail;
+        const pct = req > 0 && reqTc > 0 ? Math.max(2, Math.min(98, (reqTc / req) * 100)) : null;
+        const fullTip = [rawLbl, detail, ok ? "Đã mở khóa" : reqTc > curTc ? `Còn thiếu ${reqTc - curTc} TC` : ""]
+          .filter(Boolean)
+          .join(" · ");
+        return { idx, ok, rawLbl, shortLbl, reqTc, curTc, detail, shortDetail, pct, fullTip };
+      });
+
+      let lastLabeledPct = -99;
+      const ticksHtml =
+        req > 0
+          ? parsedGates
+              .filter((g) => g.pct !== null)
+              .map((g) => {
+                const crowded = g.pct - lastLabeledPct < 6.5;
+                if (!crowded) lastLabeledPct = g.pct;
+                return `<button type="button" class="rm-tctl-tick${g.ok ? " is-unlocked" : ""}${crowded ? " is-label-crowded" : ""}" data-tctl-gate-idx="${g.idx}" style="left:${g.pct.toFixed(2)}%" title="${escapeHtml(g.fullTip)}" aria-label="${escapeHtml(g.fullTip)}"><span class="rm-tctl-tick-stem" aria-hidden="true"></span><span class="rm-tctl-tick-label num">${g.reqTc}</span></button>`;
+              })
+              .join("")
+          : "";
+
       const overallHtml =
         req > 0
           ? (() => {
@@ -19323,28 +19674,27 @@
               const hasActive = activePct > 0;
               const overallTip = `Đã tích lũy ${earned} TC${active > 0 ? ` · Đang học kì này +${active} TC` : ""} / ${req} TC`;
               return `
-                <div class="roadmap-overall-bar" title="${escapeHtml(overallTip)}">
-                  <div class="roadmap-overall-head num">
+                <div class="roadmap-overall-bar">
+                  <div class="roadmap-overall-head num" title="${escapeHtml(overallTip)}">
                     <span>Tiến độ tốt nghiệp toàn khóa</span>
                     <strong>${earned}${active > 0 ? ` <span class="rm-tc-active">+ ${active}</span>` : ""} / ${req} TC (${totalPct}%)</strong>
                   </div>
-                  <div class="rm-progress-track rm-overall-track${hasEarned ? " has-earned" : ""}${hasActive ? " has-active" : ""}" aria-hidden="true">
-                    <div class="rm-progress-earned${hasEarned ? "" : " is-empty"}" style="width:${earnedPct.toFixed(1)}%"></div>
-                    <div class="rm-progress-active${hasActive ? "" : " is-empty"}" style="width:${activePct.toFixed(1)}%"></div>
+                  <div class="rm-overall-track-wrap">
+                    <div class="rm-progress-track rm-overall-track${hasEarned ? " has-earned" : ""}${hasActive ? " has-active" : ""}" aria-hidden="true">
+                      <div class="rm-progress-earned${hasEarned ? "" : " is-empty"}" style="width:${earnedPct.toFixed(1)}%"></div>
+                      <div class="rm-progress-active${hasActive ? "" : " is-empty"}" style="width:${activePct.toFixed(1)}%"></div>
+                    </div>
+                    ${ticksHtml ? `<div class="rm-overall-ticks" role="group" aria-label="Các mốc TCTL trên thanh tiến độ">${ticksHtml}</div>` : ""}
                   </div>
                 </div>`;
             })()
           : "";
-      const gates = Array.isArray(ch.tctl_gates) ? ch.tctl_gates : [];
-      const pillsHtml = gates
-        .map((g) => {
-          const ok = Boolean(g.unlocked ?? g.passed ?? g.met);
-          const rawLbl = String(g.label || g.name || g.gate || "").trim();
-          const shortLbl = rawLbl.replace(/\s*\([^)]*\)/g, "").trim() || rawLbl;
-          const detail = String(g.detail || (g.required ? `${g.current ?? 0}/${g.required} TC` : "")).trim();
-          const fullTip = [rawLbl, detail].filter(Boolean).join(" · ");
-          return `<span class="roadmap-gate-pill ${ok ? "is-unlocked" : ""} num" title="${escapeHtml(fullTip)}">${ok ? "✓" : "🔒"} ${escapeHtml(shortLbl)}${detail ? ` · ${escapeHtml(detail)}` : ""}</span>`;
-        })
+
+      const pillsHtml = parsedGates
+        .map(
+          (g) =>
+            `<span class="roadmap-gate-pill ${g.ok ? "is-unlocked" : ""} num" data-tctl-gate-idx="${g.idx}" tabindex="0" title="${escapeHtml(g.fullTip)}">${g.ok ? "✓" : "🔒"} ${escapeHtml(g.shortLbl)}${g.shortDetail ? ` · ${escapeHtml(g.shortDetail)}` : ""}</span>`
+        )
         .join("");
       gatesEl.innerHTML = `${overallHtml}<div class="roadmap-gates-pills">${pillsHtml}</div>`;
     }
@@ -21810,13 +22160,19 @@
     let left = rect.left + rect.width / 2 - popW / 2;
     left = Math.max(margin, Math.min(vw - popW - margin, left));
 
+    let placedAbove = false;
     let top = rect.bottom + gap;
     if (top + popH > vh - margin && rect.top - gap - popH >= margin) {
       top = rect.top - gap - popH;
+      placedAbove = true;
     } else {
       top = Math.max(margin, Math.min(vh - popH - margin, top));
     }
 
+    const triggerCenterX = rect.left + rect.width / 2;
+    const originX = Math.max(12, Math.min(popW - 12, Math.round(triggerCenterX - left)));
+    pop.style.setProperty("--transform-origin", `${originX}px ${placedAbove ? "100%" : "0%"}`);
+    pop.dataset.placement = placedAbove ? "top" : "bottom";
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
   }
@@ -22163,6 +22519,595 @@
     closeUpdatesPopover();
     $("btnUpdatesPopover")?.focus();
   });
+
+  /* ========================================================================
+     Group B UX Managers:
+     1) Roadmap TCTL Tick <-> Pill Bidirectional Hover/Focus Linking
+     2) Shared Fast Skip-Delay Tooltip (350ms initial, 0ms within 400ms)
+     3) Direct-Manipulation Pointer Events Swipe-to-Dismiss for Mobile Sheets
+     ======================================================================== */
+
+  function initRoadmapTctlGateLinking() {
+    const gatesRoot = $("roadmapTctlGates");
+    if (!gatesRoot || gatesRoot.dataset.tctlLinked === "1") return;
+    gatesRoot.dataset.tctlLinked = "1";
+    let pinnedIdx = null;
+
+    const setLinkedIdx = (idxStr) => {
+      const ticksWrap = gatesRoot.querySelector(".rm-overall-ticks");
+      const active = idxStr != null && idxStr !== "" ? String(idxStr) : null;
+      if (ticksWrap) ticksWrap.classList.toggle("has-linked-gate", active !== null);
+      gatesRoot.querySelectorAll("[data-tctl-gate-idx]").forEach((el) => {
+        el.classList.toggle("is-gate-linked", active !== null && el.dataset.tctlGateIdx === active);
+      });
+    };
+
+    gatesRoot.addEventListener("pointerover", (e) => {
+      if (e.pointerType === "touch") return;
+      const hit = e.target?.closest?.("[data-tctl-gate-idx]");
+      if (hit) setLinkedIdx(hit.dataset.tctlGateIdx);
+    });
+    gatesRoot.addEventListener("pointerout", (e) => {
+      if (e.pointerType === "touch") return;
+      const from = e.target?.closest?.("[data-tctl-gate-idx]");
+      if (!from) return;
+      const to = e.relatedTarget?.closest?.("[data-tctl-gate-idx]");
+      if (!to || !gatesRoot.contains(to)) {
+        setLinkedIdx(pinnedIdx);
+      }
+    });
+    gatesRoot.addEventListener("focusin", (e) => {
+      const hit = e.target?.closest?.("[data-tctl-gate-idx]");
+      if (hit) setLinkedIdx(hit.dataset.tctlGateIdx);
+    });
+    gatesRoot.addEventListener("focusout", (e) => {
+      const to = e.relatedTarget?.closest?.("[data-tctl-gate-idx]");
+      if (!to || !gatesRoot.contains(to)) {
+        pinnedIdx = null;
+        setLinkedIdx(null);
+      }
+    });
+    gatesRoot.addEventListener("click", (e) => {
+      const hit = e.target?.closest?.("[data-tctl-gate-idx]");
+      if (!hit) return;
+      const idx = hit.dataset.tctlGateIdx;
+      pinnedIdx = pinnedIdx === idx ? null : idx;
+      setLinkedIdx(pinnedIdx);
+      sfx()?.playTap();
+    });
+  }
+
+  function initFastTooltipManager() {
+    const tipEl = $("bkFastTooltip");
+    if (!tipEl || tipEl.dataset.wired === "1") return;
+    tipEl.dataset.wired = "1";
+
+    const OPEN_DELAY_MS = 350;
+    const SKIP_WINDOW_MS = 400;
+
+    let activeTarget = null;
+    let openTimer = null;
+    let warmUntil = 0;
+    let isVisible = false;
+
+    const stashNativeTitle = (el) => {
+      if (!el || !el.hasAttribute) return "";
+      const liveTitle = el.getAttribute("title");
+      if (liveTitle != null && liveTitle.trim()) {
+        el.dataset.bkTitle = liveTitle;
+        el.removeAttribute("title");
+        return liveTitle.trim();
+      }
+      if (el.dataset?.bkTitle) return el.dataset.bkTitle.trim();
+      if (el.dataset?.tooltip) return el.dataset.tooltip.trim();
+      return "";
+    };
+
+    const restoreNativeTitle = (el) => {
+      if (!el || !el.dataset || el.dataset.bkTitle === undefined) return;
+      if (!el.hasAttribute("title")) {
+        el.setAttribute("title", el.dataset.bkTitle);
+      }
+      delete el.dataset.bkTitle;
+    };
+
+    const attachDescribedBy = (el) => {
+      if (!el || !el.getAttribute) return;
+      const cur = (el.getAttribute("aria-describedby") || "").trim();
+      const parts = cur ? cur.split(/\s+/).filter(Boolean) : [];
+      if (!parts.includes("bkFastTooltip")) {
+        parts.push("bkFastTooltip");
+        el.setAttribute("aria-describedby", parts.join(" "));
+        el.dataset.bkTipDescribed = "1";
+      }
+    };
+
+    const detachDescribedBy = (el) => {
+      if (!el || !el.dataset || el.dataset.bkTipDescribed !== "1") return;
+      const cur = (el.getAttribute("aria-describedby") || "").trim();
+      const next = cur
+        .split(/\s+/)
+        .filter((tok) => tok && tok !== "bkFastTooltip")
+        .join(" ");
+      if (next) el.setAttribute("aria-describedby", next);
+      else el.removeAttribute("aria-describedby");
+      delete el.dataset.bkTipDescribed;
+    };
+
+    const findTarget = (node) => {
+      if (!node || typeof node.closest !== "function") return null;
+      if (node.closest("#bkFastTooltip")) return null;
+      const el = node.closest("[data-tooltip], [data-bk-title], [title]");
+      if (!el || el.hasAttribute("data-no-fast-tooltip")) return null;
+      const tag = (el.tagName || "").toLowerCase();
+      if (tag === "svg" || tag === "title" || tag === "html" || tag === "body") return null;
+      const txt = (
+        el.getAttribute("title") ||
+        el.dataset?.bkTitle ||
+        el.dataset?.tooltip ||
+        ""
+      ).trim();
+      return txt ? el : null;
+    };
+
+    const positionTooltip = (el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return false;
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+      const margin = 10;
+      const gap = 8;
+
+      tipEl.style.left = `${margin}px`;
+      tipEl.style.top = `${margin}px`;
+      tipEl.hidden = false;
+
+      const tipW = tipEl.offsetWidth || 160;
+      const tipH = tipEl.offsetHeight || 28;
+      let left = rect.left + rect.width / 2 - tipW / 2;
+      left = Math.max(margin, Math.min(vw - tipW - margin, left));
+
+      let placement = "top";
+      let top = rect.top - gap - tipH;
+      if (top < margin && rect.bottom + gap + tipH <= vh - margin) {
+        top = rect.bottom + gap;
+        placement = "bottom";
+      } else {
+        top = Math.max(margin, Math.min(vh - tipH - margin, top));
+      }
+
+      const centerX = rect.left + rect.width / 2;
+      const originX = Math.max(10, Math.min(tipW - 10, Math.round(centerX - left)));
+      tipEl.style.setProperty("--transform-origin", `${originX}px ${placement === "top" ? "100%" : "0%"}`);
+      tipEl.dataset.placement = placement;
+      tipEl.style.left = `${Math.round(left)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
+      return true;
+    };
+
+    const showTooltip = (el, instant) => {
+      if (!el || !el.isConnected) {
+        hideTooltip(false);
+        return;
+      }
+      const text = stashNativeTitle(el);
+      if (!text) {
+        hideTooltip(false);
+        return;
+      }
+      tipEl.textContent = text;
+      if (instant) {
+        tipEl.dataset.instant = "true";
+      } else {
+        delete tipEl.dataset.instant;
+      }
+      if (!positionTooltip(el)) {
+        tipEl.hidden = true;
+        return;
+      }
+      attachDescribedBy(el);
+      isVisible = true;
+    };
+
+    const hideTooltip = (keepWarm = true) => {
+      if (openTimer) {
+        clearTimeout(openTimer);
+        openTimer = null;
+      }
+      if (isVisible) {
+        if (keepWarm) warmUntil = performance.now() + SKIP_WINDOW_MS;
+        else warmUntil = 0;
+        delete tipEl.dataset.instant;
+        tipEl.hidden = true;
+        isVisible = false;
+      }
+      if (activeTarget) {
+        detachDescribedBy(activeTarget);
+        restoreNativeTitle(activeTarget);
+        activeTarget = null;
+      }
+    };
+
+    const enterTarget = (el) => {
+      if (!el) return;
+      if (el === activeTarget && isVisible) {
+        const text = stashNativeTitle(el);
+        if (text && tipEl.textContent !== text) {
+          tipEl.textContent = text;
+          positionTooltip(el);
+        }
+        return;
+      }
+      if (openTimer) {
+        clearTimeout(openTimer);
+        openTimer = null;
+      }
+      const wasVisible = isVisible;
+      if (activeTarget && activeTarget !== el) {
+        detachDescribedBy(activeTarget);
+        restoreNativeTitle(activeTarget);
+      }
+      activeTarget = el;
+      stashNativeTitle(el);
+
+      const isInstant = wasVisible || performance.now() <= warmUntil;
+      if (isInstant) {
+        showTooltip(el, true);
+      } else {
+        openTimer = setTimeout(() => {
+          openTimer = null;
+          if (activeTarget === el) {
+            showTooltip(el, false);
+          }
+        }, OPEN_DELAY_MS);
+      }
+    };
+
+    document.addEventListener(
+      "pointerover",
+      (e) => {
+        if (e.pointerType === "touch") return;
+        const hit = findTarget(e.target);
+        if (hit) enterTarget(hit);
+        else if (activeTarget) hideTooltip(true);
+      },
+      true
+    );
+
+    document.addEventListener(
+      "pointerout",
+      (e) => {
+        if (e.pointerType === "touch" || !activeTarget) return;
+        if (e.relatedTarget && activeTarget.contains(e.relatedTarget)) return;
+        const nextHit = findTarget(e.relatedTarget);
+        if (nextHit && nextHit === activeTarget) return;
+        hideTooltip(true);
+      },
+      true
+    );
+
+    document.addEventListener(
+      "focusin",
+      (e) => {
+        const hit = findTarget(e.target);
+        if (!hit) return;
+        try {
+          if (!hit.matches(":focus-visible")) return;
+        } catch {
+          return;
+        }
+        enterTarget(hit);
+      },
+      true
+    );
+
+    document.addEventListener(
+      "focusout",
+      () => {
+        if (activeTarget) hideTooltip(false);
+      },
+      true
+    );
+
+    document.addEventListener("pointerdown", () => hideTooltip(false), true);
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key === "Escape" || e.key === "Enter" || e.key === " ") {
+          hideTooltip(false);
+        }
+      },
+      true
+    );
+    window.addEventListener("scroll", () => hideTooltip(false), { capture: true, passive: true });
+    window.addEventListener("blur", () => hideTooltip(false));
+  }
+
+  function attachSwipeToDismiss(surfaceEl, opts) {
+    if (!surfaceEl || surfaceEl.dataset.swipeWired === "1") return;
+    surfaceEl.dataset.swipeWired = "1";
+
+    const axis = opts.axis === "x" ? "x" : "y";
+    const backdropEl = opts.backdropEl || null;
+    const isEnabled = typeof opts.isEnabled === "function" ? opts.isEnabled : () => true;
+    const getScrollEl = typeof opts.getScrollEl === "function" ? opts.getScrollEl : () => surfaceEl;
+    const dismissThreshold = Number(opts.dismissThreshold) || 96;
+    const velocityThreshold = Number(opts.velocityThreshold) || 0.11;
+    const onDismiss = typeof opts.onDismiss === "function" ? opts.onDismiss : () => {};
+
+    let activePointerId = null;
+    let isDragging = false;
+    let dismissing = false;
+    let startX = 0;
+    let startY = 0;
+    let dragOrigin = 0;
+    let dragStartTime = 0;
+    let lastRawDelta = 0;
+    let startedInHead = false;
+    let snapTimer = null;
+
+    const resetStyles = () => {
+      if (snapTimer) {
+        clearTimeout(snapTimer);
+        snapTimer = null;
+      }
+      surfaceEl.classList.remove("is-swipe-dragging");
+      surfaceEl.style.transform = "";
+      surfaceEl.style.transition = "";
+      surfaceEl.style.opacity = "";
+      if (backdropEl) {
+        backdropEl.style.opacity = "";
+      }
+    };
+
+    const rubberBand = (over) => {
+      const a = Math.abs(over);
+      return -(a / (1 + a / 72)) * 0.45;
+    };
+
+    const clearPointerState = (pointerId) => {
+      if (pointerId != null) {
+        try {
+          if (surfaceEl.hasPointerCapture?.(pointerId)) {
+            surfaceEl.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore release failures when pointer already ended.
+        }
+      }
+      activePointerId = null;
+      isDragging = false;
+      lastRawDelta = 0;
+      startedInHead = false;
+    };
+
+    surfaceEl.addEventListener("pointerdown", (e) => {
+      if (dismissing || activePointerId !== null) return;
+      if (!isEnabled()) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (e.target?.closest?.("input, select, textarea, option, [contenteditable='true']")) {
+        return;
+      }
+      activePointerId = e.pointerId;
+      isDragging = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      lastRawDelta = 0;
+      startedInHead = Boolean(
+        e.target?.closest?.(".drawer-head, .modal-head, .cp-head, .pop-head")
+      );
+    });
+
+    surfaceEl.addEventListener("pointermove", (e) => {
+      if (dismissing || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+
+      if (!isDragging) {
+        const dist = Math.hypot(dx, dy);
+        if (dist < 8) return;
+        const scrollEl = getScrollEl();
+        const atTop = !scrollEl || scrollEl.scrollTop <= 1;
+
+        if (axis === "x") {
+          if (Math.abs(dx) <= Math.abs(dy) * 1.15) {
+            clearPointerState(null);
+            return;
+          }
+        } else {
+          if (Math.abs(dy) <= Math.abs(dx) * 1.15) {
+            clearPointerState(null);
+            return;
+          }
+          if (!startedInHead && !(dy > 0 && atTop)) {
+            clearPointerState(null);
+            return;
+          }
+        }
+
+        isDragging = true;
+        dragStartTime = performance.now();
+        dragOrigin = axis === "x" ? e.clientX : e.clientY;
+        if (snapTimer) {
+          clearTimeout(snapTimer);
+          snapTimer = null;
+        }
+        surfaceEl.style.transition = "";
+        surfaceEl.classList.add("is-swipe-dragging");
+        try {
+          surfaceEl.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Synthetic pointer events in tests may not support capture.
+        }
+      }
+
+      const currentCoord = axis === "x" ? e.clientX : e.clientY;
+      const rawDelta = currentCoord - dragOrigin;
+      lastRawDelta = rawDelta;
+      const offset = rawDelta >= 0 ? rawDelta : rubberBand(rawDelta);
+
+      surfaceEl.style.transform =
+        axis === "x"
+          ? `translate3d(${offset.toFixed(1)}px, 0, 0)`
+          : `translate3d(0, ${offset.toFixed(1)}px, 0)`;
+
+      if (backdropEl && offset > 0) {
+        const size = (axis === "x" ? surfaceEl.offsetWidth : surfaceEl.offsetHeight) || 360;
+        const ratio = Math.max(0.22, 1 - offset / (size * 1.15));
+        backdropEl.style.opacity = ratio.toFixed(3);
+      } else if (backdropEl) {
+        backdropEl.style.opacity = "";
+      }
+    });
+
+    const handleEnd = (e) => {
+      if (dismissing || e.pointerId !== activePointerId) return;
+      const wasDragging = isDragging;
+      const rawDelta = lastRawDelta;
+      const elapsed = Math.max(1, performance.now() - dragStartTime);
+      const velocity = rawDelta > 0 ? rawDelta / elapsed : 0;
+      const cancelled = e.type === "pointercancel";
+
+      clearPointerState(e.pointerId);
+      if (!wasDragging) return;
+
+      surfaceEl.classList.remove("is-swipe-dragging");
+      const size = (axis === "x" ? surfaceEl.offsetWidth : surfaceEl.offsetHeight) || 360;
+      const threshold = Math.min(dismissThreshold, size * 0.32);
+      const shouldDismiss =
+        !cancelled && rawDelta > 12 && (rawDelta >= threshold || velocity > velocityThreshold);
+
+      if (shouldDismiss) {
+        dismissing = true;
+        if (prefersReducedMotion()) {
+          resetStyles();
+          onDismiss();
+          dismissing = false;
+          return;
+        }
+        surfaceEl.style.transition =
+          "transform 140ms var(--ease-drawer), opacity 140ms var(--ease-out)";
+        surfaceEl.style.transform =
+          axis === "x" ? "translate3d(100%, 0, 0)" : "translate3d(0, 100%, 0)";
+        surfaceEl.style.opacity = "0";
+        if (backdropEl) backdropEl.style.opacity = "0";
+        snapTimer = setTimeout(() => {
+          surfaceEl.style.transition = "none";
+          if (backdropEl) backdropEl.style.transition = "none";
+          onDismiss();
+          void surfaceEl.offsetHeight;
+          resetStyles();
+          if (backdropEl) backdropEl.style.transition = "";
+          dismissing = false;
+        }, 145);
+      } else {
+        surfaceEl.style.transition = prefersReducedMotion()
+          ? "none"
+          : "transform 280ms var(--ease-drawer)";
+        surfaceEl.style.transform = "translate3d(0, 0, 0)";
+        if (backdropEl) backdropEl.style.opacity = "";
+        snapTimer = setTimeout(() => {
+          resetStyles();
+        }, prefersReducedMotion() ? 0 : 290);
+      }
+    };
+
+    surfaceEl.addEventListener("pointerup", handleEnd);
+    surfaceEl.addEventListener("pointercancel", handleEnd);
+  }
+
+  function initMobileSwipeDismiss() {
+    const isMobileViewport = () =>
+      Boolean(window.matchMedia?.("(max-width: 768px)")?.matches || window.innerWidth <= 768);
+
+    // 1. Settings Slide-Over Drawer (horizontal swipe-right on mobile & touch/drag)
+    const settingsBackdrop = $("settingsDrawer");
+    const settingsPanel = settingsBackdrop?.querySelector(".drawer-panel");
+    if (settingsBackdrop && settingsPanel) {
+      attachSwipeToDismiss(settingsPanel, {
+        axis: "x",
+        backdropEl: settingsBackdrop,
+        isEnabled: () => !settingsBackdrop.hidden,
+        getScrollEl: () => settingsPanel.querySelector(".drawer-body"),
+        dismissThreshold: 110,
+        velocityThreshold: 0.11,
+        onDismiss: () => closeModal(settingsBackdrop, false),
+      });
+    }
+
+    // 2. Course Detail Popover (mobile bottom sheet swipe-down)
+    const coursePop = $("coursePopover");
+    if (coursePop) {
+      attachSwipeToDismiss(coursePop, {
+        axis: "y",
+        isEnabled: () => isMobileViewport() && !coursePop.hidden,
+        getScrollEl: () => coursePop,
+        dismissThreshold: 88,
+        velocityThreshold: 0.11,
+        onDismiss: () => closeCoursePopover(),
+      });
+    }
+
+    // 3. Mobile Bottom-Sheet Popovers (rubric, profile, alerts, score, variant)
+    const sheetPopovers = [
+      { id: "rubricPopover", close: () => closeRubricPopover() },
+      {
+        id: "profilePopover",
+        close: () => {
+          if ($("profilePopover")) $("profilePopover").hidden = true;
+          $("btnProfile")?.setAttribute("aria-expanded", "false");
+        },
+      },
+      {
+        id: "alertsPopover",
+        close: () => {
+          if ($("alertsPopover")) $("alertsPopover").hidden = true;
+          $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+        },
+      },
+      {
+        id: "scorePopover",
+        close: () => {
+          if ($("scorePopover")) $("scorePopover").hidden = true;
+          $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+        },
+      },
+      { id: "variantPopover", close: () => closeVariantPopover() },
+    ];
+    for (const spec of sheetPopovers) {
+      const pop = $(spec.id);
+      if (!pop) continue;
+      attachSwipeToDismiss(pop, {
+        axis: "y",
+        isEnabled: () => isMobileViewport() && !pop.hidden,
+        getScrollEl: () => pop,
+        dismissThreshold: 88,
+        velocityThreshold: 0.11,
+        onDismiss: spec.close,
+      });
+    }
+
+    // 4. All Modal Backdrops -> Mobile Bottom-Sheet Swipe-Down
+    document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+      const card = backdrop.querySelector(".modal-card");
+      if (!card) return;
+      attachSwipeToDismiss(card, {
+        axis: "y",
+        backdropEl: backdrop,
+        isEnabled: () => isMobileViewport() && !backdrop.hidden,
+        getScrollEl: () => card,
+        dismissThreshold: 96,
+        velocityThreshold: 0.11,
+        onDismiss: () => closeModal(backdrop, false),
+      });
+    });
+  }
+
+  // Initialize Group B interaction managers once at boot
+  initRoadmapTctlGateLinking();
+  initFastTooltipManager();
+  initMobileSwipeDismiss();
+  syncSfxToggleUi();
 
   // Load persisted custom blocks before initial state hydration
   state.customBlocks = loadCustomBlocks();

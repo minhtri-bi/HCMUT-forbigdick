@@ -4,6 +4,8 @@
   "use strict";
 
   const STORAGE_KEY = "bkplan_sfx";
+  const VOLUME_STORAGE_KEY = "bkplan_sfx_volume";
+  const DEFAULT_VOLUME = 1.0;
   const MIN_GAIN = 0.001;
   const STOP_PAD_SEC = 0.01;
   const NOISE_DURATION_SEC = 0.1;
@@ -18,11 +20,25 @@
   };
 
   let audioCtx = null;
+  let masterGain = null;
   let memoryMuteOverride = null; // Fallback only if localStorage is unavailable
+  let memoryVolumeOverride = null;
   const lastPlayedAt = Object.create(null);
   const noiseBufferCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 
-  /* ---- Preference State (Default ON unless user explicitly muted via #btnSfxToggle) ---- */
+  /* ---- Preference State (Respects prefers-reduced-motion unless explicitly overridden) ---- */
+
+  function prefersReducedMotion() {
+    try {
+      return Boolean(
+        typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      );
+    } catch {
+      return false;
+    }
+  }
 
   function readStoredPref() {
     try {
@@ -46,8 +62,55 @@
     }
   }
 
+  function clampVolume(raw) {
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return DEFAULT_VOLUME;
+    return Math.round(Math.max(0, Math.min(1, num)) * 100) / 100;
+  }
+
+  function readStoredVolume() {
+    try {
+      if (typeof localStorage === "undefined") {
+        return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
+      }
+      const raw = localStorage.getItem(VOLUME_STORAGE_KEY);
+      if (raw === null || raw === "") {
+        return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
+      }
+      const num = Number(raw);
+      return Number.isFinite(num) ? clampVolume(num) : DEFAULT_VOLUME;
+    } catch {
+      return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
+    }
+  }
+
+  function writeStoredVolume(vol) {
+    const clean = clampVolume(vol);
+    memoryVolumeOverride = clean;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(VOLUME_STORAGE_KEY, String(clean));
+      }
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+    return clean;
+  }
+
+  function getVolume() {
+    return readStoredVolume();
+  }
+
+  function isReducedMotionMuted() {
+    return readStoredPref() === null && prefersReducedMotion();
+  }
+
   function isMuted() {
-    return readStoredPref() === "off";
+    const pref = readStoredPref();
+    if (pref === "off") return true;
+    if (pref === "on") return getVolume() <= 0;
+    if (prefersReducedMotion()) return true;
+    return getVolume() <= 0;
   }
 
   /* ---- AudioContext Singleton & Reusable Noise Buffer ---- */
@@ -95,12 +158,30 @@
     if (!Ctor) return null;
     try {
       audioCtx = new Ctor();
+      masterGain = null;
       getNoiseBuffer(audioCtx);
       return audioCtx;
     } catch {
       audioCtx = null;
+      masterGain = null;
       return null;
     }
+  }
+
+  function getMasterOutput(ctx) {
+    if (!ctx) return null;
+    if (typeof ctx.createGain !== "function") return ctx.destination;
+    if (!masterGain || masterGain.context !== ctx) {
+      masterGain = ctx.createGain();
+      masterGain.connect(ctx.destination);
+    }
+    const vol = getVolume();
+    try {
+      masterGain.gain.setValueAtTime(vol, ctx.currentTime || 0);
+    } catch {
+      masterGain.gain.value = vol;
+    }
+    return masterGain;
   }
 
   function unlock() {
@@ -135,12 +216,14 @@
     if (isMuted()) return false;
     const ctx = ensureContext();
     if (!ctx) return false;
+    const out = getMasterOutput(ctx);
+    if (!out) return false;
 
     // Synchronous fast-path when AudioContext is already running
     if (ctx.state === "running") {
       if (!allowPlay(key, minGapMs)) return false;
       const now = ctx.currentTime;
-      synthFn(ctx, ctx.destination, now);
+      synthFn(ctx, out, now);
       return true;
     }
 
@@ -156,8 +239,10 @@
           nowMillis() - tStart < RESUME_MAX_DELAY_MS &&
           allowPlay(key, minGapMs)
         ) {
+          const liveOut = getMasterOutput(audioCtx);
+          if (!liveOut) return;
           const now = audioCtx.currentTime;
-          synthFn(audioCtx, audioCtx.destination, now);
+          synthFn(audioCtx, liveOut, now);
         }
       });
     }
@@ -421,11 +506,40 @@
   function setMuted(next, options = {}) {
     const nextMuted = Boolean(next);
     const silent = Boolean(options && options.silent);
+    if (!nextMuted && getVolume() <= 0) {
+      writeStoredVolume(0.7);
+    }
     writeStoredPref(nextMuted ? "off" : "on");
+    if (audioCtx && masterGain && audioCtx.state !== "closed") {
+      try {
+        masterGain.gain.setValueAtTime(nextMuted ? 0 : getVolume(), audioCtx.currentTime || 0);
+      } catch {
+        masterGain.gain.value = nextMuted ? 0 : getVolume();
+      }
+    }
     if (!nextMuted && !silent) {
       playToggle(true);
     }
     return isMuted();
+  }
+
+  function setVolume(nextVol, options = {}) {
+    const clean = writeStoredVolume(nextVol);
+    const keepMuted = Boolean(options && options.keepMuted);
+    if (clean > 0 && !keepMuted && (readStoredPref() === "off" || isReducedMotionMuted())) {
+      writeStoredPref("on");
+    }
+    if (audioCtx && masterGain && audioCtx.state !== "closed") {
+      try {
+        masterGain.gain.setValueAtTime(isMuted() ? 0 : clean, audioCtx.currentTime || 0);
+      } catch {
+        masterGain.gain.value = isMuted() ? 0 : clean;
+      }
+    }
+    if (options && options.preview && clean > 0 && !isMuted()) {
+      playTap();
+    }
+    return clean;
   }
 
   /* ---- Offline Calibration Measurement (ux-sound §4 & §9) ---- */
@@ -462,15 +576,23 @@
 
   /* ---- Arm Gesture Unlock at Module Import ---- */
 
+  function unlockIfEnabled() {
+    if (isMuted()) return;
+    unlock();
+  }
+
   if (typeof document !== "undefined") {
-    document.addEventListener("pointerdown", unlock, { passive: true });
-    document.addEventListener("keydown", unlock, { passive: true });
+    document.addEventListener("pointerdown", unlockIfEnabled, { passive: true });
+    document.addEventListener("keydown", unlockIfEnabled, { passive: true });
   }
 
   if (typeof window !== "undefined") {
     window.BKPlanSFX = Object.freeze({
       isMuted,
+      isReducedMotionMuted,
       setMuted,
+      getVolume,
+      setVolume,
       unlock,
       playTap,
       playToggle,

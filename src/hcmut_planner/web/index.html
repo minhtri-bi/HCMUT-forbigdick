@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209a">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209b">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -716,6 +716,21 @@
                   </svg>
                   <span class="sfx-state-txt" id="sfxStateLabel">Đang bật</span>
                 </button>
+              </div>
+
+              <div class="settings-sfx-volume-row" id="sfxVolumeRow">
+                <label class="settings-sfx-vol-label" for="inpSfxVolume">Âm lượng</label>
+                <input
+                  type="range"
+                  id="inpSfxVolume"
+                  class="settings-sfx-slider"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value="100"
+                  aria-label="Âm lượng âm thanh giao diện"
+                >
+                <span class="settings-sfx-vol-val num" id="sfxVolumeValue">100%</span>
               </div>
 
               <div class="settings-pref-row">
@@ -2008,8 +2023,8 @@
                 <div class="gpa-scale-track-band" id="gpaScaleTrackBand" aria-label="Thước tiến độ GPA thang 4.0 ĐH Bách Khoa">
                   <div class="gpa-track-canvas">
                     <div class="gpa-track-rail">
-                      <div class="gpa-track-bar-cur" id="gpaTrackCurBar" style="width: 0%"></div>
-                      <div class="gpa-track-bar-proj" id="gpaTrackProjBar" style="left: 0%; width: 0%"></div>
+                      <div class="gpa-track-bar-cur" id="gpaTrackCurBar"></div>
+                      <div class="gpa-track-bar-proj" id="gpaTrackProjBar"></div>
                       <span class="gpa-track-tick" style="left: 62.5%" aria-hidden="true"></span>
                       <span class="gpa-track-tick" style="left: 80%" aria-hidden="true"></span>
                       <span class="gpa-track-tick" style="left: 90%" aria-hidden="true"></span>
@@ -2049,6 +2064,7 @@
                         <button type="button" class="seg-btn is-active" data-gpa-calc-mode="components" aria-pressed="true">Thành phần</button>
                         <button type="button" class="seg-btn" data-gpa-calc-mode="manual" aria-pressed="false">Nhập điểm tay</button>
                       </div>
+                      <button type="button" class="btn btn-secondary btn-sm gpa-density-btn" id="btnGpaCompactToggle" aria-pressed="false" title="Thu gọn thẻ môn để quét nhanh GPA và bấm mở rộng từng môn khi cần nhập cột điểm">Thu gọn</button>
                       <div class="gpa-add-group">
                         <select id="selAddGpaCourse" class="gpa-add-select" aria-label="Chọn môn để thêm vào bảng tính GPA">
                           <option value="">Thêm môn...</option>
@@ -3589,12 +3605,15 @@
     <!-- Centralized Pre-Mounted Live Status Announcer -->
     <div class="sr-only" id="appLiveRegion" role="status" aria-live="polite" aria-atomic="true"></div>
 
+    <!-- Shared Fast Skip-Delay Tooltip -->
+    <div class="fast-tooltip" id="bkFastTooltip" role="tooltip" hidden></div>
+
     <!-- Toast Region -->
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261209a"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261209a"></script>
+  <script src="/static/sfx.js?v=20261209b"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209b"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {
