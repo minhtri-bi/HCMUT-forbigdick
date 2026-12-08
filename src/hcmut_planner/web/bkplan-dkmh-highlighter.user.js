@@ -1576,10 +1576,21 @@
 
   const SWAP_ICON_CLASS_RE =
     /\b(?:fa-exchange(?:-alt)?|fa-right-left|fa-arrows-h|fa-retweet|glyphicon-transfer|glyphicon-sort)\b/i;
-  const SWAP_META_RE = /chuyen|chuyển|doi\s*nhom|đổi\s*nhóm|doinhom|chuyennhom|swap/i;
+  const SWAP_META_RE =
+    /(?:chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|chuyen[_-]nhom|doi\s*nhom|đổi\s*nhóm|doinhom|doi[_-]nhom|(?:^|[^\p{L}\p{N}_])swap(?=$|[^\p{L}\p{N}_]))/iu;
   const TRASH_ICON_CLASS_RE =
     /\b(?:fa-trash(?:-[a-z0-9-]+)?|glyphicon-trash|btn-danger|text-danger)\b/i;
-  const TRASH_META_RE = /(?:huy|hủy|xoa|xóa|delete|remove|trash)/i;
+  const TRASH_META_RE =
+    /(?:^|[^\p{L}\p{N}_])(huy|hủy|xoa|xóa|delete|remove|trash)(?=$|[^\p{L}\p{N}_])/iu;
+  const TRASH_FN_RE =
+    /(?:huyMon|huyDangKy|huyKetQua|huyNhom|huy_mon|xoaMon|xoaKetQua|deleteMon|removeMon)/i;
+
+  function isCollapseToggleControl(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const dt = String(node.getAttribute("data-toggle") || "").trim().toLowerCase();
+    const bsDt = String(node.getAttribute("data-bs-toggle") || "").trim().toLowerCase();
+    return dt === "collapse" || bsDt === "collapse";
+  }
 
   function isTrashOrDropControl(node) {
     if (!node || node.nodeType !== 1) return false;
@@ -1595,7 +1606,7 @@
       node.getAttribute("href") || "",
       node.textContent || "",
     ].join(" ");
-    if (TRASH_META_RE.test(blob)) return true;
+    if (TRASH_META_RE.test(blob) || TRASH_FN_RE.test(blob)) return true;
     if (typeof node.querySelectorAll === "function") {
       const icons = node.querySelectorAll("i, span, svg");
       for (let i = 0; i < icons.length; i++) {
@@ -1616,6 +1627,7 @@
           tag === "BUTTON" ||
           cur.getAttribute("onclick") !== null ||
           cur.getAttribute("role") === "button") &&
+        !isCollapseToggleControl(cur) &&
         !(cur.classList && cur.classList.contains("panel-title")) &&
         !(cur.classList && cur.classList.contains("panel-heading"))
       ) {
@@ -1642,6 +1654,7 @@
         const cand = candidates[i];
         if (!cand || cand.disabled || cand.getAttribute("aria-disabled") === "true") continue;
         if (hudEl && hudEl.contains(cand)) continue;
+        if (isCollapseToggleControl(cand)) continue;
         if (cand.classList && cand.classList.contains("bkplan-tm-badge")) continue;
         if (typeof cand.closest === "function") {
           if (cand.closest(".bkplan-tm-badge") || cand.closest("table")) continue;
@@ -1649,6 +1662,18 @@
         }
         if (!isElementVisible(cand)) continue;
         if (isTrashOrDropControl(cand)) continue;
+
+        const isPlainSpan =
+          cand.tagName === "SPAN" &&
+          cand.getAttribute("onclick") === null &&
+          cand.getAttribute("role") !== "button";
+        if (
+          isPlainSpan &&
+          typeof cand.querySelector === "function" &&
+          cand.querySelector('a, button, [onclick], [role="button"]')
+        ) {
+          continue;
+        }
 
         const cls = String(cand.className || "");
         let hasSwapIcon = SWAP_ICON_CLASS_RE.test(cls);
@@ -1671,19 +1696,15 @@
         const hasSwapMeta = SWAP_META_RE.test(metaBlob);
         if (!hasSwapIcon && !hasSwapMeta) continue;
 
-        if (
-          !hasSwapIcon &&
-          cand.tagName === "SPAN" &&
-          cand.getAttribute("onclick") === null &&
-          cand.getAttribute("role") !== "button" &&
-          COURSE_CODE_FIND_RE.test((cand.textContent || "").toUpperCase())
-        ) {
-          continue;
+        if (!hasSwapIcon) {
+          if (isPlainSpan) continue;
+          if (COURSE_CODE_FIND_RE.test((cand.textContent || "").toUpperCase())) continue;
         }
 
         const resolved = resolveHeadingActionWrapper(cand, scope, null);
         if (
           resolved &&
+          !isCollapseToggleControl(resolved) &&
           isElementVisible(resolved) &&
           !isTrashOrDropControl(resolved) &&
           !(resolved.closest && resolved.closest("table"))
@@ -1700,6 +1721,7 @@
       for (let i = 0; i < headingEls.length; i++) {
         const el = headingEls[i];
         if (!el || !isElementVisible(el)) continue;
+        if (isCollapseToggleControl(el)) continue;
         if (el.classList && el.classList.contains("bkplan-tm-badge")) continue;
         if (
           typeof el.closest === "function" &&
@@ -1721,6 +1743,7 @@
           const el = headingEls[i];
           if (el === trashRoot || trashRoot.contains(el)) break;
           if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") continue;
+          if (isCollapseToggleControl(el)) continue;
           if (el.contains(trashRoot)) continue;
           if (!isElementVisible(el)) continue;
           if (el.classList && el.classList.contains("bkplan-tm-badge")) continue;
@@ -1734,6 +1757,7 @@
           const resolved = resolveHeadingActionWrapper(el, heading, trashRoot);
           if (
             resolved &&
+            !isCollapseToggleControl(resolved) &&
             resolved !== trashRoot &&
             !resolved.contains(trashRoot) &&
             !isTrashOrDropControl(resolved) &&

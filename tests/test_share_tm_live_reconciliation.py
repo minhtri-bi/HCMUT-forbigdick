@@ -2694,6 +2694,123 @@ for (const trapMode of ["modal", "dialog", "chuyenNhom"]) {
   assert.strictEqual(clicks.length, 0, `Zero clicks allowed for ${trapMode} trap`);
 }
 
+// --- PART D: Bug 1 regression — swap button with onclick="chuyenNhomLop(2017)" & title="Chuyển nhóm lớp" MUST NOT be misclassified as trash ---
+{
+  const env = createDomEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "swap_d1", code: "CO2017", from_group: "A01_A02", to_group: "L04_L07" }],
+    },
+  });
+  const { Element, body, clicks, scrolls, advanceTimers } = env;
+
+  const ig = new Element("div", { class: "input-group" });
+  const inp = new Element("input", { id: "msmh", name: "msmh" });
+  const searchBtn = new Element("button", { onclick: "searchMonHoc()" }, "Tìm");
+  ig.appendChild(inp);
+  ig.appendChild(searchBtn);
+  body.appendChild(ig);
+
+  const panel = new Element("div", { class: "panel panel-default" });
+  const head = new Element("div", { class: "panel-heading" });
+  head.appendChild(new Element("h4", { class: "panel-title" }, "CO2017 - Hệ điều hành"));
+  const swapBtn = new Element("a", {
+    id: "btn-chuyen-nhom-lop",
+    onclick: "chuyenNhomLop(2017)",
+    title: "Chuyển nhóm lớp",
+  });
+  swapBtn.appendChild(new Element("i", { class: "fa fa-exchange" }));
+  const trashBtn = new Element("a", {
+    id: "btn-huy-mon",
+    onclick: "huyMon(2017)",
+    title: "Hủy môn",
+  });
+  trashBtn.appendChild(new Element("i", { class: "fa fa-trash" }));
+  head.appendChild(swapBtn);
+  head.appendChild(trashBtn);
+  panel.appendChild(head);
+  const tbl = new Element("table");
+  const tr = new Element("tr");
+  tr.appendChild(new Element("td", {}, "A01_A02"));
+  tbl.appendChild(tr);
+  panel.appendChild(tbl);
+  body.appendChild(panel);
+
+  env.boot();
+  advanceTimers(300);
+
+  assert.strictEqual(
+    swapBtn.classList.contains("bkplan-tm-swap-btn-target"),
+    true,
+    "chuyenNhomLop / Chuyển nhóm lớp button MUST be highlighted as swap target (never classified as trash!)"
+  );
+  assert.strictEqual(trashBtn.classList.contains("bkplan-tm-swap-btn-target"), false);
+  assert.strictEqual(panel.classList.contains("bkplan-tm-d1-swap-active"), true);
+  assert.ok(scrolls.some((s) => s.el === swapBtn), "Must jump straight to chuyenNhomLop ⇄ button");
+  assert.strictEqual(inp.value, "", "Must NOT fall back to typing in #msmh when chuyenNhomLop button exists");
+  assert.strictEqual(clicks.length, 0, "Zero auto-clicks allowed");
+}
+
+// --- PART E: Bug 2 regression — Bootstrap 3 .panel-title collapse links with "Chuyển đổi số" or "Swap & Routing" MUST NOT false-match as ⇄ ---
+for (const tc of [
+  { code: "CO3099", title: "CO3099 - Chuyển đổi số", href: "#c3099" },
+  { code: "CO3011", title: "CO3011 - Swap & Routing", href: "#c3011" },
+]) {
+  const env = createDomEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "swap_d1", code: tc.code, from_group: "L01", to_group: "L02" }],
+    },
+  });
+  const { Element, body, advanceTimers } = env;
+
+  const ig = new Element("div", { class: "input-group" });
+  const inp = new Element("input", { id: "msmh", name: "msmh" });
+  const searchBtn = new Element("button", { onclick: "searchMonHoc()" }, "Tìm");
+  ig.appendChild(inp);
+  ig.appendChild(searchBtn);
+  body.appendChild(ig);
+
+  const panel = new Element("div", { class: "panel panel-default" });
+  const head = new Element("div", { class: "panel-heading" });
+  const h4 = new Element("h4", { class: "panel-title" });
+  const collapseLink = new Element(
+    "a",
+    { "data-toggle": "collapse", href: tc.href },
+    tc.title
+  );
+  h4.appendChild(collapseLink);
+  head.appendChild(h4);
+  panel.appendChild(head);
+  const tbl = new Element("table");
+  const tr = new Element("tr");
+  tr.appendChild(new Element("td", {}, "L01"));
+  tbl.appendChild(tr);
+  panel.appendChild(tbl);
+  body.appendChild(panel);
+
+  env.boot();
+  advanceTimers(300);
+
+  assert.strictEqual(
+    collapseLink.classList.contains("bkplan-tm-swap-btn-target"),
+    false,
+    `Collapse link ${tc.title} must NOT be highlighted as swap button`
+  );
+  assert.strictEqual(
+    inp.value,
+    tc.code,
+    `Course ${tc.title} without ⇄ icon MUST fall back cleanly to #msmh search`
+  );
+  assert.strictEqual(searchBtn._clickCount, 1, `Expected fallback search submit for ${tc.code}`);
+}
+
 console.log("V125_SWAP_MODAL_OK");
 """
     )
