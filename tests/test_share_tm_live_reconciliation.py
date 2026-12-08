@@ -1561,6 +1561,87 @@ const sharePayload = {
   assert.ok(sgWarn && !sgWarn.hidden && sgWarn.textContent.includes("MT1007"));
 }
 
+// --- PART F: Regression for Sunday nested-table cell & Vietnamese words ending in 't' (no ghost T2 clash) ---
+{
+  const sundayRegressionPayload = {
+    app: "bk-plan-dkmh-highlighter",
+    version: 1,
+    source: "share",
+    dot_code: "HK262",
+    targets: [
+      { action: "new", code: "CO2013", to_group: "L02", schedule: "T2 (1–3)" },
+      { action: "new", code: "SP1033", to_group: "A01", schedule: "CN (2–4)" },
+    ],
+  };
+  const env = createDomEnv({ gmPayload: sundayRegressionPayload });
+  const { Element, doc, body, advanceTimers } = env;
+  const ig = new Element("div", { class: "input-group" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+
+  // 1. Sunday panel with NO leading dash ("2 3 4") inside nested table — MUST report ONLY CN (2–4) with SP1033, NOT ghost T2!
+  const { panel: pPh1005 } = makeRegisteredPanel(
+    Element,
+    "PH1005 - Thí nghiệm Vật lý",
+    "L04",
+    [{ day: "Chủ nhật", periods: "2 3 4", room: "H6-201", campus: "CS2" }],
+    "reg-ph1005-nodash"
+  );
+  body.appendChild(pPh1005);
+
+  // 2. Extra panel whose table cells contain Vietnamese words ending in 't' ("Tiết 2 3 4", "Lý thuyết 2 3", "Đợt 2 3-4")
+  //    MUST produce 0 schedule slots and ZERO false T2 clash!
+  const pTextTrap = new Element("div", { class: "panel panel-default", id: "reg-ch1003" });
+  const trapHead = new Element("div", { class: "panel-heading" });
+  trapHead.appendChild(new Element("h4", { class: "panel-title" }, "CH1003 - Hóa đại cương"));
+  pTextTrap.appendChild(trapHead);
+  const trapTbl = new Element("table");
+  const trapTr = new Element("tr");
+  trapTr.appendChild(new Element("td", {}, "L05"));
+  trapTr.appendChild(new Element("td", {}, "Tiết 2 3 4"));
+  trapTr.appendChild(new Element("td", {}, "Lý thuyết 2 3"));
+  trapTr.appendChild(new Element("td", {}, "Đợt 2 3-4"));
+  trapTbl.appendChild(trapTr);
+  pTextTrap.appendChild(trapTbl);
+  body.appendChild(pTextTrap);
+
+  env.boot();
+  advanceTimers(200);
+
+  // PH1005 panel badge & HUD/Guide warnings MUST cite ONLY CN (2–4) with SP1033, never T2 or CO2013!
+  assert.ok(
+    pPh1005.textContent.includes("Trùng giờ CN (2–4) với SP1033"),
+    `Expected CN (2–4) clash on PH1005 panel, got: ${pPh1005.textContent}`
+  );
+  assert.ok(
+    !pPh1005.textContent.includes("T2") && !pPh1005.textContent.includes("CO2013"),
+    `Bogus T2 ghost clash on PH1005 panel: ${pPh1005.textContent}`
+  );
+
+  // CH1003 text-trap panel MUST NOT get a clash badge!
+  assert.ok(
+    !pTextTrap.textContent.includes("Trùng giờ"),
+    `Vietnamese words ending in 't' must produce 0 slots/clashes, got: ${pTextTrap.textContent}`
+  );
+
+  const hudWarn = doc.querySelector('#bkplan-tm-hud [data-tm-role="extra-warn"]');
+  const sgWarn = doc.querySelector('#bkplan-tm-search-guide [data-sg-role="extra-warn"]');
+  for (const warnNode of [hudWarn, sgWarn]) {
+    assert.ok(warnNode && !warnNode.hidden, "Expected extra-D1 warning visible");
+    assert.ok(
+      warnNode.textContent.includes("PH1005 (L04) trùng CN (2–4) với SP1033"),
+      `Expected exact Sunday clash, got: ${warnNode.textContent}`
+    );
+    assert.ok(
+      !warnNode.textContent.includes("trùng T2") && !warnNode.textContent.includes("CH1003 (L05) trùng"),
+      `Unexpected ghost T2 or CH1003 clash in warning: ${warnNode.textContent}`
+    );
+    // CH1003 should appear ONLY in the non-clashing "Đ1 còn thêm" list
+    assert.ok(warnNode.textContent.includes("Đ1 còn thêm: CH1003 (L05)"), warnNode.textContent);
+  }
+}
+
 console.log("SHARE_LIVE_RECONCILIATION_OK");
 """
     )

@@ -511,7 +511,7 @@
     const s = String(scheduleText || "");
     if (!s) return out;
     const re =
-      /(?:(CN|Chủ\s*nhật|Chu\s*nhat)|(?:Thứ|Thu|T)\s*([2-8]))\s*(?:\(\s*([^)]+)\s*\)|[:\s]+(?:tiết\s*)?(\d{1,2}(?:\s*[-–—]\s*\d{1,2})?))/gi;
+      /(?:^|[^\p{L}\p{N}_])(?:(CN|Chủ\s*nhật|Chu\s*nhat)|(?:Thứ|Thu|T)\s*([2-8]))(?=$|[^\p{L}\p{N}_])\s*(?:\(\s*([^)]+)\s*\)|[:\s]+(?:tiết\s*)?(\d{1,2}(?:\s*[-–—]\s*\d{1,2})?)(?=$|[^\p{L}\p{N}_/:]))/giu;
     let m;
     while ((m = re.exec(s)) !== null) {
       const day = m[1] ? 8 : Number(m[2]);
@@ -572,10 +572,15 @@
         const tds = getDirectCells(tr);
         if (tds.length === 0) continue;
 
+        const hasNestedTable = (td) =>
+          Boolean(td && typeof td.querySelector === "function" && td.querySelector("table"));
+
         if (
           dayColIdx >= 0 &&
           periodColIdx >= 0 &&
-          tds.length > Math.max(dayColIdx, periodColIdx)
+          tds.length > Math.max(dayColIdx, periodColIdx) &&
+          !hasNestedTable(tds[dayColIdx]) &&
+          !hasNestedTable(tds[periodColIdx])
         ) {
           const d = parseDayToken(getCellOwnText(tds[dayColIdx]));
           const pr = parsePeriodsRange(getCellOwnText(tds[periodColIdx]));
@@ -587,6 +592,7 @@
 
         let foundPair = false;
         for (let c = 0; c + 1 < tds.length; c++) {
+          if (hasNestedTable(tds[c]) || hasNestedTable(tds[c + 1])) continue;
           const d = parseExplicitDayCell(getCellOwnText(tds[c]));
           if (!d) continue;
           const pr = parsePeriodsRange(getCellOwnText(tds[c + 1]));
@@ -598,6 +604,7 @@
         if (foundPair) continue;
 
         for (let c = 0; c < tds.length; c++) {
+          if (hasNestedTable(tds[c])) continue;
           const cellSlots = parseScheduleString(getCellOwnText(tds[c]));
           for (let s = 0; s < cellSlots.length; s++) {
             pushSlot(cellSlots[s].day, cellSlots[s].start, cellSlots[s].end);
