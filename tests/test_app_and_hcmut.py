@@ -9864,8 +9864,8 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.2\.3\b", body) is not None
-        assert 'SCRIPT_VERSION = "1.2.3"' in body
+        assert re.search(r"@version\s+1\.2\.4\b", body) is not None
+        assert 'SCRIPT_VERSION = "1.2.4"' in body
         assert "@updateURL" in body and "@downloadURL" in body
         assert (
             re.search(
@@ -9874,9 +9874,10 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             )
             is not None
         )
+        assert "*.up.railway.app" not in body
         for match_pat in (
             "https://mybk.hcmut.edu.vn/dkmh/*",
-            "https://*.up.railway.app/*",
+            "https://bk-app.up.railway.app/*",
             "http://127.0.0.1:*/*",
             "http://localhost:*/*",
         ):
@@ -9979,7 +9980,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
         with urlopen(f"{base}/static/app.js") as resp:
             assert resp.status == 200
             app_js = resp.read().decode("utf-8")
-        assert 'TM_EXPECTED_VERSION = "1.2.3"' in app_js
+        assert 'TM_EXPECTED_VERSION = "1.2.4"' in app_js
 
         with urlopen(f"{base}/") as resp:
             assert resp.status == 200

@@ -1,5 +1,20 @@
 [
   {
+    "id": "2026-12-08-tampermonkey-tu-doi-chieu-d1",
+    "deployed_at": "2026-12-08T17:52:59+07:00",
+    "title": "Tampermonkey tự đối chiếu Đ1 từ mã chia sẻ, vá lỗi xếp lịch, GPA, BKalendar & bảo mật",
+    "bullets": [
+      "Trợ lý Tampermonkey & Chia sẻ: tự đối chiếu lịch Đ1 thực tế trên MyBK khi mở từ mã chia sẻ (tự đánh dấu đã đúng nhóm kể cả L01↔L01_L01, tự đổi sang bước Đổi Đ1 nếu khác nhóm, cảnh báo môn Đ1 dư hoặc trùng giờ), hỗ trợ đủ Tiết 1 và Chủ nhật, mở đúng dòng môn tiếng Việt không kẹt và khóa chặt danh sách trang được phép chạy.",
+      "Xếp lịch & Bộ lọc: sửa lỗi bộ giải tự xung đột ở lớp học xen tuần, xử lý chính xác giữ Đ1 chéo nhóm lớp và Phương án B, giữ lại nhóm còn chỗ khi gộp lớp trùng giờ, sắp thứ tự đổi nhóm Đ1 liên hoàn và xuất đủ Tiết 13–16 cùng Thứ 7/Chủ nhật ra file CSV.",
+      "Tính GPA & Lộ trình: không tính nhầm môn chưa có điểm (CH) thành điểm F, sửa dự phóng GPA đến tốt nghiệp khi số tín chỉ vượt khung CTĐT, chuẩn hóa nhận diện ngành Khoa Môi trường/QLCN/KHMT và đồng bộ rào chắn QĐ 2928 (khối B.2.3 và môn TCTD như CO3061).",
+      "BKalendar: sửa lỗi neo lệch năm học với môn HK1 bắt đầu trễ từ tuần 3 trở đi, giữ đúng vị trí tuần thực tế cho từng môn trên nhiều khung tuần khác nhau, hỗ trợ dải tuần có khoảng trắng và năm có 53 tuần ISO.",
+      "MyBK Monitor & Quét MyBK: siết chặt ranh giới chỉ đọc ở mọi đường dẫn MyBK, chống treo luồng và tránh ghi đè dữ liệu rỗng khi MyBK quá tải hoặc lỗi máy chủ 500, tách theo dõi cổng không tạo phiên lưu trữ thừa và tự xóa Discord Webhook ngay khi xóa phiên.",
+      "Giao diện & Trang lỗi: sửa lỗi bấm Sao chép danh sách mã môn trong Trợ lý ĐKMH, khôi phục 2 công tắc quy chế học vụ bấm được trực tiếp (tách nút ? ra ngoài nhãn), căn đều bảng MyBK Monitor trên di động và đảm bảo độ tương phản WCAG AA trên cả Tự phối màu sáng.",
+      "/docs: đồng bộ ngưỡng nhận diện nền sáng/tối cho Tự phối màu và bổ sung hướng dẫn chi tiết MyBK Monitor, Discord Webhook chống spam 5 phút cùng luồng tự đối chiếu Đ1 từ mã chia sẻ."
+    ],
+    "updates_tm_script": true
+  },
+  {
     "id": "2026-12-08-lam-moi-luoi-lich-chia-se-ch",
     "deployed_at": "2026-12-08T15:52:48+07:00",
     "title": "Làm mới lưới lịch chia sẻ & chuyển thẳng mã chia sẻ sang Tampermonkey không cần đăng nhập",
@@ -141,7 +156,7 @@
       "Hệ thống 6 giao diện (mặc định Pure Black): ra mắt 6 bảng màu chọn lọc (Pure Black, Graphite Amber, Obsidian Pine, Noir Burgundy, Warm Paper, Swiss Ash) áp dụng tức thì không chớp màn hình (anti-FOUC) và đồng bộ màu xuất ảnh TKB.",
       "MyBK Monitor (Theo dõi máy chủ trực tiếp): hiển thị trạng thái kết nối MyBK thời gian thực qua SSE ngay trên trang chủ và thanh công cụ, tự tăng tần suất đo theo khung giờ cao điểm ĐKMH (UTC+7).",
       "Xếp lịch (Giữ ổn định nhóm lớp · Minimum-Diff): khi thêm, ghim hoặc bỏ bớt môn học, bộ xếp lịch ưu tiên giữ nguyên tối đa các nhóm lớp đang có thay vì xáo trộn toàn bộ TKB.",
-      "Trợ lý Tampermonkey v1.2.3: mở nhanh đúng Đợt ĐKMH trên màn hình 1 và sửa lỗi cuộn/mở vùng bảng đăng ký chỉ đọc ở màn hình 2 trên trang MyBK."
+      "Trợ lý Tampermonkey: mở nhanh đúng Đợt ĐKMH trên màn hình 1 và sửa lỗi cuộn/mở vùng bảng đăng ký chỉ đọc ở màn hình 2 trên trang MyBK."
     ],
     "updates_tm_script": true
   },

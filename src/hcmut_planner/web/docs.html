@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b111e">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%2309090B'/%3E%3Crect%20x='0.75'%20y='0.75'%20width='30.5'%20height='30.5'%20rx='7.25'%20stroke='%2327272A'%20stroke-width='1.5'%20fill='none'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%233ECF8E'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>Hướng dẫn sử dụng — BK Plan</title>
   <script>
     (() => {
@@ -13,7 +14,7 @@
       let theme = "dark";
       try {
         const stored = localStorage.getItem(KEY);
-        if (stored && LIGHT_IDS[stored]) {
+        if (stored && Object.prototype.hasOwnProperty.call(LIGHT_IDS, stored)) {
           theme = "light";
         } else if (stored === "custom") {
           const cfg = JSON.parse(localStorage.getItem(CUSTOM_KEY) || "null");
@@ -23,9 +24,9 @@
             const n = parseInt(m[1], 16);
             const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
               const s = v / 255;
-              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+              return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
             });
-            if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] > 0.35) theme = "light";
+            if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] >= 0.20) theme = "light";
           }
         }
       } catch {
@@ -1056,6 +1057,16 @@
             </ul>
           </div>
         </div>
+
+        <h3>Theo dõi cổng MyBK (MyBK Monitor) &amp; Báo Discord Webhook</h3>
+        <p>
+          Nút trạng thái <strong>MyBK Monitor</strong> trên thanh đầu trang theo dõi trực tiếp cổng <code>/dkmh/home.action</code> theo thời gian thực để phân biệt rõ lúc cổng Xanh, chậm, quá tải hay bảo trì.
+        </p>
+        <ul>
+          <li><strong>Cách bật báo Discord:</strong> Mở bảng <strong>MyBK Monitor</strong> → dán đường dẫn Discord Webhook lấy từ mục <strong>Tích hợp (Integrations → Webhooks)</strong> trong kênh Discord cá nhân → bấm <strong>Gửi thử</strong> để xác nhận kênh nhận thông báo.</li>
+          <li><strong>Chống spam 5 phút khi cổng chập chờn:</strong> Hệ thống gửi thông báo ngay ở nhịp Xanh đầu tiên, tự sửa im lặng trạng thái ổn định/đóng lại trên cùng tin nhắn Discord đó, khóa chống spam <strong>5 phút</strong> và chỉ báo đợt mới khi cổng thật sự gián đoạn từ 2 nhịp trở lên.</li>
+          <li><strong>Tự xóa sau 12 giờ:</strong> Đường dẫn webhook chỉ giữ tạm trong RAM của phiên hiện tại, tự động xóa hoàn toàn sau <strong>12 giờ</strong> hoặc xóa ngay khi bạn bấm <strong>Xóa phiên</strong> / tắt cảnh báo.</li>
+        </ul>
       </section>
 
       <!-- 2. Planner Modes -->
@@ -1421,8 +1432,13 @@
         </ol>
 
         <div class="callout is-emerald">
-          <span class="callout-title">Chuyển trực tiếp mã chia sẻ sang Tampermonkey không cần đăng nhập</span>
-          Nếu bạn bè đã gửi mã lịch (<code>BK1Z-...</code>) hoặc link <code>#share=...</code>, bạn có thể bấm <strong>Nhập mã lịch &amp; Tampermonkey</strong> ngay tại màn hình chính, chọn lọc các môn muốn đăng ký, rồi bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> (hoặc <strong>Copy JSON cấu hình</strong>) mà không cần đăng nhập MyBK trong BK Plan.
+          <span class="callout-title">Chuyển trực tiếp mã chia sẻ sang Tampermonkey không cần đăng nhập (tự đối chiếu Đ1)</span>
+          Khi mở MyBK từ mã chia sẻ (<code>BK1Z-...</code>) hoặc link <code>#share=...</code>, bạn không cần đăng nhập MyBK trong BK Plan: chỉ cần bấm <strong>Nhập mã lịch &amp; Tampermonkey</strong>, chọn lọc môn (hỗ trợ đầy đủ cả <strong>Tiết 1</strong> và <strong>Chủ nhật</strong>) rồi bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> (hoặc <strong>Copy JSON cấu hình</strong>). Khi vào trang MyBK, trợ lý sẽ tự đọc bảng <strong>Danh sách đã đăng ký (Đ1)</strong> hiện có để tự đối chiếu sống:
+          <ul>
+            <li><strong>Tự nhận đã đúng nhóm:</strong> khớp cả nhóm gọn lẫn nhóm lặp (ví dụ <code>L01</code> ↔ <code>L01_L01</code>) để đánh dấu xong và bỏ qua bước tìm thừa.</li>
+            <li><strong>Tự nâng cấp thành ĐỔI Đ1:</strong> nếu bạn đã đăng ký môn đó ở nhóm khác, trợ lý tự chuyển thành bước đổi nhóm (ví dụ <code>L01 → L02</code>) và tô viền cam đồng bộ trên bảng Đ1 lẫn danh sách nhóm lớp.</li>
+            <li><strong>Cảnh báo môn Đ1 dư / trùng giờ:</strong> nếu trên MyBK có môn Đ1 ngoài lịch chia sẻ hoặc trùng khung tiết với môn mục tiêu, trợ lý hiện dải cảnh báo màu hổ phách nhắc bạn kiểm tra hủy trước khi bấm Chọn — giữ nguyên <strong>100% chỉ đọc</strong>, không tự bấm đăng ký hay hủy.</li>
+          </ul>
         </div>
 
         <div class="callout is-emerald">
@@ -1630,9 +1646,9 @@
               const n = parseInt(m[1], 16);
               const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
                 const s = v / 255;
-                return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
               });
-              if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] > 0.35) return "light";
+              if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] >= 0.20) return "light";
             }
           } catch {
             // Fall through to dark default.

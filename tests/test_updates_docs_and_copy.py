@@ -643,8 +643,39 @@ def test_merged_web_assets_cross_branch_contracts():
     m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
     assert m_meta_ver and m_script_ver and m_expected_ver
-    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.3"
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.4"
     assert "@updateURL" in userscript and "@downloadURL" in userscript
+
+    # 3b. docs.html custom theme luminance parity, 8 anchors, typography, and MyBK Monitor / Share->TM coverage
+    assert "0.04045" in docs_html and ">= 0.20" in docs_html
+    assert "0.03928" not in docs_html and "> 0.35" not in docs_html
+    for anchor in (
+        "quickstart",
+        "planner-modes",
+        "rubric",
+        "dkmh-steps",
+        "excluded",
+        "gpa",
+        "bkalendar",
+        "changelog",
+    ):
+        assert f'id="{anchor}"' in docs_html, f"Missing stable docs anchor #{anchor}"
+    assert "font-style: italic" not in docs_html and "font-style:italic" not in docs_html
+    assert not re.search(r"font-size\s*:\s*\d+\.5px", docs_html)
+    assert not re.search(r"font-size\s*:\s*(?:[0-9]|1[01])px", docs_html)
+    assert "line-height: 1.65" in docs_html
+    quickstart_doc = docs_html[
+        docs_html.index('id="quickstart"') : docs_html.index('id="planner-modes"')
+    ]
+    assert "MyBK Monitor" in quickstart_doc and "Discord Webhook" in quickstart_doc
+    assert "5 phút" in quickstart_doc and "12 giờ" in quickstart_doc
+    dkmh_doc = docs_html[docs_html.index('id="dkmh-steps"') : docs_html.index('id="excluded"')]
+    assert (
+        "L01_L01" in dkmh_doc
+        and "ĐỔI Đ1" in dkmh_doc
+        and "Tiết 1" in dkmh_doc
+        and "Chủ nhật" in dkmh_doc
+    )
 
     # 4. All integrated UI component classes exist in styles.css + typography floor holds
     required_selectors = (
@@ -685,10 +716,15 @@ def test_merged_web_assets_cross_branch_contracts():
     assert 'html[data-theme="dark"] .btn-action' in docs_html
     assert 'html[data-theme="dark"] .top-pill-link:hover' in docs_html
 
-    # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00
+    # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
     assert isinstance(changelog, list) and len(changelog) >= 3
+    assert changelog[0]["updates_tm_script"] is True
+    semver_re = re.compile(r"\bv\d+\.\d+\.\d+\b", re.IGNORECASE)
     for entry in changelog:
         assert entry["id"] and entry["title"]
+        assert not semver_re.search(entry["title"]), f"Raw semver in title: {entry['title']!r}"
+        for bullet in entry.get("bullets", []):
+            assert not semver_re.search(bullet), f"Raw semver in bullet: {bullet!r}"
         assert entry["deployed_at"].endswith("+07:00")
         datetime.fromisoformat(entry["deployed_at"])
 
