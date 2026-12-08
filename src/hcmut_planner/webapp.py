@@ -19,14 +19,15 @@ import re
 import secrets
 import signal
 import threading
+import unicodedata
 import webbrowser
 from collections import OrderedDict, deque
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
@@ -34,7 +35,7 @@ from time import monotonic
 from time import time as wall_time
 from typing import Any, Literal, Self
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from pydantic import (
@@ -187,6 +188,11 @@ def load_deploy_updates(
 
 ALLOWED_METHODS = "GET, HEAD, POST"
 MAX_JSON_BODY_BYTES = 2_000_000
+MAX_CONCURRENT_SSE = 64
+REQUEST_SOCKET_TIMEOUT_SECONDS = 15.0
+SSE_WRITE_TIMEOUT_SECONDS = 5.0
+CLOUD_MAX_SOLVE_TIME_SECONDS = 10.0
+CATALOG_FETCH_COOLDOWN_SECONDS = 30.0
 INTERNAL_ERROR_MESSAGE = "Máy chủ gặp sự cố nội bộ khi xử lý yêu cầu. Vui lòng thử lại sau."
 MAINTENANCE_MESSAGE = "BK Plan đang tạm dừng ngắn hạn để bảo trì. Vui lòng thử lại sau."
 _STATIC_BLOCKED_TEMPLATES = frozenset({"error.html", "index.html"})
@@ -500,6 +506,38 @@ def _accepts_html(accept_header: str, path: str) -> bool:
     return q_html > 0.0 and q_html >= q_json
 
 
+def _safe_urlsplit(raw_url: str) -> SplitResult | None:
+    """Safely split an untrusted URL/request target, returning ``None`` on ``ValueError``."""
+    try:
+        return urlsplit(raw_url)
+    except ValueError:
+        return None
+
+
+def _safe_csv_slug(term: str, *, fallback: str = "plan") -> str:
+    """Return a strict lowercase ASCII slug (``[a-z0-9_-]``) safe for Content-Disposition."""
+    raw = str(term or "").strip()
+    if not raw:
+        return fallback
+    folded = raw.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", folded)
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_only).strip("_-").lower()
+    slug = slug[:48].strip("_-")
+    return slug or fallback
+
+
+def _validate_header_pair(key: str, value: str) -> tuple[str, str]:
+    """Reject CR/LF/NUL characters in HTTP header names or values to prevent response splitting."""
+    k_str = str(key)
+    v_str = str(value)
+    if any(ch in k_str for ch in ("\r", "\n", "\x00")) or any(
+        ch in v_str for ch in ("\r", "\n", "\x00")
+    ):
+        raise ValueError("Invalid HTTP header containing CR/LF control characters.")
+    return k_str, v_str
+
+
 def _strip_control_chars(value: str) -> str:
     return "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
 
@@ -508,7 +546,8 @@ def _sanitize_error_path(raw_path: str) -> str:
     """Strip query/fragment and control chars, drop traversal attempts, and cap length."""
     if not raw_path:
         return ""
-    path_only = urlsplit(raw_path).path
+    parsed = _safe_urlsplit(raw_path)
+    path_only = parsed.path if parsed is not None else raw_path.split("?", 1)[0].split("#", 1)[0]
     cleaned = _strip_control_chars(path_only).strip()
     if not cleaned:
         return ""
@@ -1207,7 +1246,8 @@ def _format_scan_worker_error(exc: Exception) -> str:
     if isinstance(exc, HTTPError):
         code = int(getattr(exc, "code", 0) or 0)
         raw_url = str(getattr(exc, "url", "") or getattr(exc, "filename", "") or "")
-        path_only = urlsplit(raw_url).path.split(";", 1)[0] if raw_url else ""
+        parsed_url = _safe_urlsplit(raw_url) if raw_url else None
+        path_only = parsed_url.path.split(";", 1)[0] if parsed_url is not None else ""
         safe_path = _sanitize_error_path(path_only)
         path_suffix = f" tại {safe_path}" if safe_path else ""
         if code >= 500:
@@ -1308,6 +1348,9 @@ class AppState:
     _orig_program_meta: tuple[str, str, str, int | None, int] | None = field(
         default=None, repr=False
     )
+    _orig_courses: tuple[WorkspaceCourse, ...] | None = field(default=None, repr=False)
+    _auth_generation: int = field(default=0, repr=False)
+    _extra_fetch_in_flight: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         self.scan_event_cond = threading.Condition(self.lock)
@@ -1525,6 +1568,8 @@ class AppState:
             ws = self.workspace
             if ws is None:
                 raise ValueError("Chưa nạp dữ liệu lịch học.")
+            if self._extra_fetch_in_flight:
+                raise ValueError("Đang có lượt tải thêm môn chạy nền; vui lòng chờ hoàn tất.")
             is_demo = self.is_demo_workspace()
             has_live = (not is_demo) and (not self.public_demo) and self.has_mybk_session()
             storage_snap = (
@@ -1536,172 +1581,193 @@ class AppState:
             overlay_snap = self.catalog_overlay
             queue = self.scan_queue
             scan_running = self.scan_status == "running"
-
-        if is_demo:
-            new_courses = list(ws.courses)
-            new_sections = list(ws.sections)
-            existing_course_codes = {c.code.strip().upper() for c in new_courses}
-            existing_sec_codes = {s.code.strip().upper() for s in new_sections}
-            existing_sec_keys = {
-                (s.code.strip().upper(), s.group.strip().upper(), s.subgroup.strip().upper())
-                for s in new_sections
-            }
-            added_codes: list[str] = []
-            not_found_codes: list[str] = []
-            build_accepts_overlay = _fn_accepts_kwarg(
-                build_demo_extra_course_and_sections, "overlay"
-            )
-
-            for code in clean_codes:
-                if code in existing_course_codes and code in existing_sec_codes:
-                    continue
-                build_kwargs: dict[str, Any] = {
-                    "existing_sections": tuple(new_sections),
-                    "outside_ctdt": True,
-                }
-                if build_accepts_overlay:
-                    build_kwargs["overlay"] = overlay_snap
-                built = build_demo_extra_course_and_sections(code, **build_kwargs)
-                if built is None:
-                    not_found_codes.append(code)
-                    continue
-                course_dict, sec_dicts = built
-                if code not in existing_course_codes:
-                    new_courses.append(WorkspaceCourse.model_validate(course_dict))
-                    existing_course_codes.add(code)
-                added_sec = False
-                for sd in sec_dicts:
-                    sec_obj = WorkspaceSection.model_validate(sd)
-                    sec_key = (
-                        sec_obj.code.strip().upper(),
-                        sec_obj.group.strip().upper(),
-                        sec_obj.subgroup.strip().upper(),
-                    )
-                    if sec_key not in existing_sec_keys:
-                        new_sections.append(sec_obj)
-                        existing_sec_keys.add(sec_key)
-                        existing_sec_codes.add(sec_obj.code.strip().upper())
-                        added_sec = True
-                if added_sec or code in existing_sec_codes:
-                    added_codes.append(code)
-
-            updated_ws = ws.model_copy(
-                update={
-                    "courses": tuple(new_courses),
-                    "sections": tuple(new_sections),
-                }
-            )
-            target_codes = [c for c in clean_codes if c not in not_found_codes]
-            updated_flt, unhidden_codes = _update_filter_after_extra_courses(
-                cur_flt, target_codes, force_include=force_include
-            )
-
-            with self.lock:
-                self.workspace = updated_ws
-                self.workspace_version += 1
-                ws_ver = self.workspace_version
-                self._clear_memos_locked()
-                self.last_filter = updated_flt
-
-            res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
-            with self.lock:
-                if self.workspace_version == ws_ver:
-                    self.last_result = res
-                state_payload = self.get_state_payload_locked()
-
-            return {
-                "ok": True,
-                "mode": "demo",
-                "added_codes": added_codes,
-                "unhidden_codes": unhidden_codes,
-                "not_found_codes": not_found_codes,
-                "state": state_payload,
-            }
-
-        if self.public_demo:
-            raise PublicDemoForbiddenError(
-                "Chế độ Demo công khai chỉ đọc không hỗ trợ quét lớp mở MyBK cho file JSON tải lên. "
-                "Hãy chuyển sang dữ liệu mẫu (Demo) hoặc chạy ứng dụng cục bộ để quét MyBK."
-            )
-
-        if storage_snap is None:
-            return {
-                "ok": False,
-                "needs_login": True,
-                "codes": clean_codes,
-                "message": "Cần đăng nhập MyBK để quét lớp mở cho các mã môn vừa chọn.",
-            }
-
-        if scan_running:
-            raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
-
-        ticket: _ScanTicket | None = None
-        fresh_session_box: dict[str, Any] = {}
-        if queue is not None:
-            ticket = queue.acquire()
-        try:
-            updated_ws = quick_fetch_extra_courses_via_http(
-                ws,
-                clean_codes,
-                storage_state=storage_snap,
-                target_dot_hint=ws.dot_dk_name or "",
-                session_out=fresh_session_box,
-            )
-        except (ValueError, RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
-            if "SESSION_EXPIRED" in str(exc):
-                with self.lock:
-                    self.mybk_storage_state = None
-                    self.mybk_session_updated_at = None
-                    self.student_name = ""
-                    self.scan_progress.student_name = ""
-                    self._ctdt_tkb_cache = None
-                    self._last_username_norm = ""
+            auth_gen = self._auth_generation
+            if not is_demo and self.public_demo:
+                raise PublicDemoForbiddenError(
+                    "Chế độ Demo công khai chỉ đọc không hỗ trợ quét lớp mở MyBK cho file JSON tải lên. "
+                    "Hãy chuyển sang dữ liệu mẫu (Demo) hoặc chạy ứng dụng cục bộ để quét MyBK."
+                )
+            if not is_demo and storage_snap is None:
                 return {
                     "ok": False,
                     "needs_login": True,
                     "codes": clean_codes,
                     "message": "Cần đăng nhập MyBK để quét lớp mở cho các mã môn vừa chọn.",
                 }
-            raise ValueError(_format_scan_worker_error(exc)) from exc
+            if not is_demo and scan_running:
+                raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
+            self._extra_fetch_in_flight = True
+
+        try:
+            if is_demo:
+                new_courses = list(ws.courses)
+                new_sections = list(ws.sections)
+                existing_course_codes = {c.code.strip().upper() for c in new_courses}
+                existing_sec_codes = {s.code.strip().upper() for s in new_sections}
+                existing_sec_keys = {
+                    (s.code.strip().upper(), s.group.strip().upper(), s.subgroup.strip().upper())
+                    for s in new_sections
+                }
+                added_codes: list[str] = []
+                not_found_codes: list[str] = []
+                build_accepts_overlay = _fn_accepts_kwarg(
+                    build_demo_extra_course_and_sections, "overlay"
+                )
+
+                for code in clean_codes:
+                    if code in existing_course_codes and code in existing_sec_codes:
+                        continue
+                    build_kwargs: dict[str, Any] = {
+                        "existing_sections": tuple(new_sections),
+                        "outside_ctdt": True,
+                    }
+                    if build_accepts_overlay:
+                        build_kwargs["overlay"] = overlay_snap
+                    built = build_demo_extra_course_and_sections(code, **build_kwargs)
+                    if built is None:
+                        not_found_codes.append(code)
+                        continue
+                    course_dict, sec_dicts = built
+                    if code not in existing_course_codes:
+                        new_courses.append(WorkspaceCourse.model_validate(course_dict))
+                        existing_course_codes.add(code)
+                    added_sec = False
+                    for sd in sec_dicts:
+                        sec_obj = WorkspaceSection.model_validate(sd)
+                        sec_key = (
+                            sec_obj.code.strip().upper(),
+                            sec_obj.group.strip().upper(),
+                            sec_obj.subgroup.strip().upper(),
+                        )
+                        if sec_key not in existing_sec_keys:
+                            new_sections.append(sec_obj)
+                            existing_sec_keys.add(sec_key)
+                            existing_sec_codes.add(sec_obj.code.strip().upper())
+                            added_sec = True
+                    if added_sec or code in existing_sec_codes:
+                        added_codes.append(code)
+
+                updated_ws = ws.model_copy(
+                    update={
+                        "courses": tuple(new_courses),
+                        "sections": tuple(new_sections),
+                    }
+                )
+                target_codes = [c for c in clean_codes if c not in not_found_codes]
+                updated_flt, unhidden_codes = _update_filter_after_extra_courses(
+                    cur_flt, target_codes, force_include=force_include
+                )
+
+                with self.lock:
+                    if self._auth_generation != auth_gen:
+                        return {
+                            "ok": False,
+                            "needs_login": False,
+                            "codes": clean_codes,
+                            "message": "Phiên làm việc đã được đặt lại trong lúc tải môn.",
+                        }
+                    self.workspace = updated_ws
+                    self.workspace_version += 1
+                    ws_ver = self.workspace_version
+                    self._clear_memos_locked()
+                    self.last_filter = updated_flt
+
+                res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
+                with self.lock:
+                    if self.workspace_version == ws_ver and self._auth_generation == auth_gen:
+                        self.last_result = res
+                    state_payload = self.get_state_payload_locked()
+
+                return {
+                    "ok": True,
+                    "mode": "demo",
+                    "added_codes": added_codes,
+                    "unhidden_codes": unhidden_codes,
+                    "not_found_codes": not_found_codes,
+                    "state": state_payload,
+                }
+
+            ticket: _ScanTicket | None = None
+            fresh_session_box: dict[str, Any] = {}
+            if queue is not None:
+                ticket = queue.acquire()
+            try:
+                updated_ws = quick_fetch_extra_courses_via_http(
+                    ws,
+                    clean_codes,
+                    storage_state=storage_snap,
+                    target_dot_hint=ws.dot_dk_name or "",
+                    session_out=fresh_session_box,
+                )
+            except (ValueError, RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
+                if "SESSION_EXPIRED" in str(exc):
+                    with self.lock:
+                        if self._auth_generation == auth_gen:
+                            self.mybk_storage_state = None
+                            self.mybk_session_updated_at = None
+                            self.student_name = ""
+                            self.scan_progress.student_name = ""
+                            self._ctdt_tkb_cache = None
+                            self._last_username_norm = ""
+                            self._auth_generation += 1
+                    return {
+                        "ok": False,
+                        "needs_login": True,
+                        "codes": clean_codes,
+                        "message": "Cần đăng nhập MyBK để quét lớp mở cho các mã môn vừa chọn.",
+                    }
+                raise ValueError(_format_scan_worker_error(exc)) from exc
+            finally:
+                if queue is not None and ticket is not None:
+                    queue.release(ticket)
+
+            sec_codes_after = {s.code.strip().upper() for s in updated_ws.sections}
+            added_codes = [c for c in clean_codes if c in sec_codes_after]
+            not_found_codes = [c for c in clean_codes if c not in sec_codes_after]
+
+            updated_flt, unhidden_codes = _update_filter_after_extra_courses(
+                cur_flt, added_codes, force_include=force_include
+            )
+
+            with self.lock:
+                if self._auth_generation != auth_gen:
+                    return {
+                        "ok": False,
+                        "needs_login": True,
+                        "codes": clean_codes,
+                        "message": "Phiên MyBK đã bị đăng xuất trong lúc tải thêm môn.",
+                    }
+                self.workspace = updated_ws
+                self.workspace_version += 1
+                ws_ver = self.workspace_version
+                self._clear_memos_locked()
+                self.last_filter = updated_flt
+                if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
+                    self.mybk_storage_state = fresh_session_box
+                    self.mybk_session_updated_at = monotonic()
+                if not self.is_ephemeral:
+                    self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    self.cache_path.write_text(
+                        updated_ws.model_dump_json(indent=2), encoding="utf-8"
+                    )
+
+            res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
+            with self.lock:
+                if self.workspace_version == ws_ver and self._auth_generation == auth_gen:
+                    self.last_result = res
+                state_payload = self.get_state_payload_locked()
+
+            return {
+                "ok": True,
+                "mode": "live",
+                "added_codes": added_codes,
+                "unhidden_codes": unhidden_codes,
+                "not_found_codes": not_found_codes,
+                "state": state_payload,
+            }
         finally:
-            if queue is not None and ticket is not None:
-                queue.release(ticket)
-
-        sec_codes_after = {s.code.strip().upper() for s in updated_ws.sections}
-        added_codes = [c for c in clean_codes if c in sec_codes_after]
-        not_found_codes = [c for c in clean_codes if c not in sec_codes_after]
-
-        updated_flt, unhidden_codes = _update_filter_after_extra_courses(
-            cur_flt, added_codes, force_include=force_include
-        )
-
-        with self.lock:
-            self.workspace = updated_ws
-            self.workspace_version += 1
-            ws_ver = self.workspace_version
-            self._clear_memos_locked()
-            self.last_filter = updated_flt
-            if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
-                self.mybk_storage_state = fresh_session_box
-                self.mybk_session_updated_at = monotonic()
-            if not self.is_ephemeral:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self.cache_path.write_text(updated_ws.model_dump_json(indent=2), encoding="utf-8")
-
-        res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
-        with self.lock:
-            if self.workspace_version == ws_ver:
-                self.last_result = res
-            state_payload = self.get_state_payload_locked()
-
-        return {
-            "ok": True,
-            "mode": "live",
-            "added_codes": added_codes,
-            "unhidden_codes": unhidden_codes,
-            "not_found_codes": not_found_codes,
-            "state": state_payload,
-        }
+            with self.lock:
+                self._extra_fetch_in_flight = False
 
     def get_cluster_variants(
         self,
@@ -1806,6 +1872,13 @@ class AppState:
         resolved_idx = int(chosen.get("variant_index") or req_var_idx)
         return chosen, resolved_idx
 
+    def _clamp_filter_for_mode(self, flt: InteractiveFilter) -> InteractiveFilter:
+        if (
+            self.cloud_mode or self.public_demo
+        ) and flt.time_limit_seconds > CLOUD_MAX_SOLVE_TIME_SECONDS:
+            return flt.model_copy(update={"time_limit_seconds": CLOUD_MAX_SOLVE_TIME_SECONDS})
+        return flt
+
     def _solve_with_gate_and_memo(
         self,
         ws: WorkspaceData,
@@ -1817,7 +1890,8 @@ class AppState:
 
         MUST be called WITHOUT holding ``self.lock``.
         """
-        memo_key = (ws_ver, flt.model_dump_json())
+        eff_flt = self._clamp_filter_for_mode(flt)
+        memo_key = (ws_ver, eff_flt.model_dump_json())
         with self.lock:
             cached = self._solve_memo.get(memo_key)
             if cached is not None:
@@ -1827,9 +1901,9 @@ class AppState:
 
         if gate is not None:
             with gate.slot():
-                res = solve_interactive(ws, flt, catalog_overlay=overlay)
+                res = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
         else:
-            res = solve_interactive(ws, flt, catalog_overlay=overlay)
+            res = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
 
         with self.lock:
             if self.workspace_version == ws_ver:
@@ -1845,8 +1919,11 @@ class AppState:
         *,
         save_cache: bool = False,
         custom_busy_slots: tuple[CustomBusySlot, ...] = (),
+        expected_auth_gen: int | None = None,
     ) -> dict[str, Any]:
         with self.lock:
+            if expected_auth_gen is not None and self._auth_generation != expected_auth_gen:
+                return {}
             overlay = self.catalog_overlay
             # Attach matched program_id / faculty_name / cohort_year lazily via Tier 0/1/2/3
             matched_fac_id = ""
@@ -1881,6 +1958,7 @@ class AppState:
                     )
             self.workspace = ws
             self._orig_program_meta = None
+            self._orig_courses = None
             self.workspace_version += 1
             ws_ver = self.workspace_version
             self._clear_memos_locked()
@@ -1923,7 +2001,9 @@ class AppState:
 
         res = self._solve_with_gate_and_memo(ws, flt_snap, overlay, ws_ver)
         with self.lock:
-            if self.workspace_version == ws_ver:
+            if self.workspace_version == ws_ver and (
+                expected_auth_gen is None or self._auth_generation == expected_auth_gen
+            ):
                 self.last_result = res
         return res
 
@@ -1937,6 +2017,7 @@ class AppState:
             overlay_snap = self.catalog_overlay
             cur_flt = self.last_filter
             orig_meta = self._orig_program_meta
+            orig_courses = self._orig_courses
             if orig_meta is None:
                 orig_meta = (
                     ws.program_name,
@@ -1945,6 +2026,8 @@ class AppState:
                     ws.cohort_year,
                     ws.total_credits_required,
                 )
+            if orig_courses is None:
+                orig_courses = ws.courses
             is_demo = self.is_demo_workspace()
 
         def _rebind_courses(
@@ -2079,7 +2162,7 @@ class AppState:
                 + [s.code for s in ws.sections]
             )
             if not student_codes_for_match:
-                student_codes_for_match = [c.code for c in ws.courses]
+                student_codes_for_match = [c.code for c in orig_courses]
             match_query = (
                 f"{orig_pname} {orig_pcode}".strip()
                 if orig_pcode and orig_pcode.upper() not in orig_pname.upper()
@@ -2092,9 +2175,19 @@ class AppState:
                 student_class=ws.student_class,
                 overlay=overlay_snap,
             )
+            orig_codes_upper = {c.code.strip().upper() for c in orig_courses if c.code.strip()}
+            open_sec_codes = {s.code.strip().upper() for s in ws.sections if s.code.strip()}
+            extra_fetched = tuple(
+                c
+                for c in ws.courses
+                if c.code.strip().upper() in open_sec_codes
+                and c.code.strip().upper() not in orig_codes_upper
+            )
+            restored_courses = orig_courses + extra_fetched
             if auto_prog is not None:
                 prog_enr = build_program_enrichment(auto_prog, overlay=overlay_snap)
                 raw_cy = prog_enr.get("cohort_year")
+                base_ws_for_rebind = ws.model_copy(update={"courses": restored_courses})
                 updated_ws = ws.model_copy(
                     update={
                         "program_id": str(prog_enr.get("program_id") or ""),
@@ -2104,7 +2197,7 @@ class AppState:
                         "cohort_year": int(raw_cy) if raw_cy else orig_cy,
                         "total_credits_required": orig_total_req,
                         "manual_program_override": False,
-                        "courses": _rebind_courses(ws, prog_enr),
+                        "courses": _rebind_courses(base_ws_for_rebind, prog_enr),
                     }
                 )
             else:
@@ -2117,11 +2210,13 @@ class AppState:
                         "cohort_year": orig_cy,
                         "total_credits_required": orig_total_req,
                         "manual_program_override": False,
+                        "courses": restored_courses,
                     }
                 )
 
         with self.lock:
             self._orig_program_meta = orig_meta
+            self._orig_courses = orig_courses
             self.workspace = updated_ws
             self.workspace_version += 1
             ws_ver = self.workspace_version
@@ -2144,8 +2239,10 @@ class AppState:
 
     def clear_workspace(self) -> None:
         with self.lock:
+            self._auth_generation += 1
             self.workspace = None
             self._orig_program_meta = None
+            self._orig_courses = None
             self.workspace_version += 1
             self._clear_memos_locked()
             self.last_filter = InteractiveFilter()
@@ -2160,6 +2257,7 @@ class AppState:
 
     def logout_mybk(self) -> None:
         with self.lock:
+            self._auth_generation += 1
             self.mybk_storage_state = None
             self.mybk_session_updated_at = None
             self.student_name = ""
@@ -2197,12 +2295,13 @@ class AppState:
                     "mybk_session_age_seconds": self.mybk_session_age_seconds(),
                 }
             storage_snapshot = self.mybk_storage_state
+            auth_gen = self._auth_generation
             self.last_ping_at = now
 
         status, updated_state = ping_mybk_session_readonly(storage_snapshot)
         finished_at = monotonic()
         with self.lock:
-            if self.mybk_storage_state is storage_snapshot:
+            if self._auth_generation == auth_gen and self.mybk_storage_state is storage_snapshot:
                 if status == "alive" and updated_state is not None:
                     self.mybk_storage_state = updated_state
                     self.mybk_session_updated_at = finished_at
@@ -2221,14 +2320,15 @@ class AppState:
         }
 
     def run_solve(self, flt: InteractiveFilter) -> dict[str, Any]:
+        eff_flt = self._clamp_filter_for_mode(flt)
         with self.lock:
             if self.workspace is None:
                 raise ValueError("Chưa nạp dữ liệu MyBK.")
             ws = self.workspace
             overlay = self.catalog_overlay
             ws_ver = self.workspace_version
-            self.last_filter = flt
-        res = self._solve_with_gate_and_memo(ws, flt, overlay, ws_ver)
+            self.last_filter = eff_flt
+        res = self._solve_with_gate_and_memo(ws, eff_flt, overlay, ws_ver)
         with self.lock:
             if self.workspace_version == ws_ver:
                 self.last_result = res
@@ -2269,7 +2369,11 @@ class AppState:
                 raise ValueError(
                     "SESSION_EXPIRED: Phiên MyBK đã hết hạn hoặc chưa đăng nhập, vui lòng đăng nhập lại."
                 )
-            if mode == "credentials" and eff_user_norm != self._last_username_norm:
+            if mode == "interactive":
+                # Anonymous interactive login has no stable username key; never reuse another user's cache.
+                self._ctdt_tkb_cache = None
+                self._last_username_norm = ""
+            elif mode == "credentials" and eff_user_norm != self._last_username_norm:
                 self._ctdt_tkb_cache = None
             elif mode == "session":
                 eff_user_norm = self._last_username_norm
@@ -2277,6 +2381,7 @@ class AppState:
             cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None
             if (
                 not tkb_only
+                and eff_user_norm
                 and self._ctdt_tkb_cache is not None
                 and self._ctdt_tkb_cache[0] == eff_user_norm
                 and (monotonic() - self._ctdt_tkb_cache[1]) < _CTDT_TKB_SESSION_CACHE_TTL_SECONDS
@@ -2289,6 +2394,7 @@ class AppState:
 
             existing_ws = self.workspace if (only_codes or tkb_only) else None
             existing_flt = self.last_filter if (only_codes or tkb_only) else None
+            auth_gen = self._auth_generation
             self.scan_status = "running"
             self.scan_error = ""
             self.scan_progress = ScanProgress(
@@ -2303,7 +2409,7 @@ class AppState:
 
         def _on_queue_update(pos: int, total: int, eta: int) -> None:
             with self.lock:
-                if self.scan_status != "running":
+                if self.scan_status != "running" or self._auth_generation != auth_gen:
                     return
                 self.scan_progress = ScanProgress(
                     stage="queued",
@@ -2334,6 +2440,7 @@ class AppState:
             slot_released = False
             fresh_session_box: dict[str, Any] = {}
             ctdt_tkb_box: dict[str, Any] = {}
+            scan_kwargs: dict[str, Any] = {}
 
             def _release_scan_slot() -> None:
                 nonlocal slot_released
@@ -2349,6 +2456,8 @@ class AppState:
 
                 def _on_prog(pr: ScanProgress) -> None:
                     with self.lock:
+                        if self._auth_generation != auth_gen:
+                            return
                         if pr.student_name:
                             self.student_name = pr.student_name
                         eff_name = pr.student_name or self.student_name
@@ -2379,45 +2488,70 @@ class AppState:
                 elif sem is not None:
                     if not sem.acquire(blocking=False):
                         with self.lock:
-                            self.scan_progress = ScanProgress(
-                                stage="queued",
-                                percent=3,
-                                message="Đang chờ lượt quét (hệ thống đang phục vụ 1 phiên khác)...",
-                                student_name=self.student_name,
-                            )
-                            self._notify_scan_event_locked()
+                            if self._auth_generation == auth_gen:
+                                self.scan_progress = ScanProgress(
+                                    stage="queued",
+                                    percent=3,
+                                    message="Đang chờ lượt quét (hệ thống đang phục vụ 1 phiên khác)...",
+                                    student_name=self.student_name,
+                                )
+                                self._notify_scan_event_locked()
                         sem.acquire()
                     acquired_sem = True
 
-                scan_kwargs: dict[str, Any] = {
-                    "mode": mode,
-                    "username": u,
-                    "password": p,
-                    "headless": eff_headless,
-                    "root_dir": self.root_dir,
-                    "target_dot_hint": target_dot_hint,
-                    "only_codes": only_codes,
-                    "existing_workspace": existing_ws,
-                    "storage_state": saved_storage_state,
-                    "session_out": fresh_session_box,
-                    "progress_cb": _on_prog,
-                    "tkb_only": tkb_only,
-                }
+                with self.lock:
+                    if self._auth_generation != auth_gen:
+                        self.scan_status = "idle"
+                        self.scan_error = ""
+                        self.scan_progress = ScanProgress()
+                        self._notify_scan_event_locked()
+                        return
+
+                scan_kwargs.update(
+                    {
+                        "mode": mode,
+                        "username": u,
+                        "password": p,
+                        "headless": eff_headless,
+                        "root_dir": self.root_dir,
+                        "target_dot_hint": target_dot_hint,
+                        "only_codes": only_codes,
+                        "existing_workspace": existing_ws,
+                        "storage_state": saved_storage_state,
+                        "session_out": fresh_session_box,
+                        "progress_cb": _on_prog,
+                        "tkb_only": tkb_only,
+                    }
+                )
                 if _scan_fn_accepts_ctdt_cache(scan_mybk_readonly):
                     scan_kwargs["cached_ctdt_tkb"] = cached_ctdt_tkb
                     scan_kwargs["ctdt_tkb_out"] = ctdt_tkb_box
                 if _scan_fn_accepts_extra_codes(scan_mybk_readonly):
                     scan_kwargs["extra_codes"] = extra_codes_snap
 
-                ws = scan_mybk_readonly(**scan_kwargs)
-                u = ""
-                p = ""
+                try:
+                    ws = scan_mybk_readonly(**scan_kwargs)
+                finally:
+                    scan_kwargs.clear()
+                    u = ""
+                    p = ""
 
                 # Decouple FifoScanQueue BEFORE CPU-bound CP-SAT solve so waiting users start scraping immediately!
                 _release_scan_slot()
 
                 with self.lock:
-                    if ctdt_tkb_box and "ctdt_data" in ctdt_tkb_box and "tkb_data" in ctdt_tkb_box:
+                    if self._auth_generation != auth_gen:
+                        self.scan_status = "idle"
+                        self.scan_error = ""
+                        self.scan_progress = ScanProgress()
+                        self._notify_scan_event_locked()
+                        return
+                    if (
+                        eff_user_norm
+                        and ctdt_tkb_box
+                        and "ctdt_data" in ctdt_tkb_box
+                        and "tkb_data" in ctdt_tkb_box
+                    ):
                         self._ctdt_tkb_cache = (
                             eff_user_norm,
                             monotonic(),
@@ -2425,7 +2559,7 @@ class AppState:
                             copy.deepcopy(ctdt_tkb_box["tkb_data"]),
                             str(ctdt_tkb_box.get("diag_note") or ""),
                         )
-                    if mode == "credentials":
+                    if mode == "credentials" and eff_user_norm:
                         self._last_username_norm = eff_user_norm
                     self.scan_progress = ScanProgress(
                         stage="solving",
@@ -2446,8 +2580,15 @@ class AppState:
                         else existing_flt
                     )
                     with self.lock:
+                        if self._auth_generation != auth_gen:
+                            self.scan_status = "idle"
+                            self.scan_error = ""
+                            self.scan_progress = ScanProgress()
+                            self._notify_scan_event_locked()
+                            return
                         self.workspace = ws
                         self._orig_program_meta = None
+                        self._orig_courses = None
                         self.workspace_version += 1
                         ws_ver = self.workspace_version
                         self._clear_memos_locked()
@@ -2463,6 +2604,12 @@ class AppState:
                         overlay_snap = self.catalog_overlay
                     res = self._solve_with_gate_and_memo(ws, eff_flt, overlay_snap, ws_ver)
                     with self.lock:
+                        if self._auth_generation != auth_gen:
+                            self.scan_status = "idle"
+                            self.scan_error = ""
+                            self.scan_progress = ScanProgress()
+                            self._notify_scan_event_locked()
+                            return
                         if self.workspace_version == ws_ver:
                             self.last_result = res
                         self.scan_progress.stage = "done"
@@ -2474,8 +2621,15 @@ class AppState:
                         ws,
                         save_cache=not self.is_ephemeral,
                         custom_busy_slots=busy_slots_snap,
+                        expected_auth_gen=auth_gen,
                     )
                     with self.lock:
+                        if self._auth_generation != auth_gen:
+                            self.scan_status = "idle"
+                            self.scan_error = ""
+                            self.scan_progress = ScanProgress()
+                            self._notify_scan_event_locked()
+                            return
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
@@ -2484,13 +2638,27 @@ class AppState:
                         self.scan_status = "done"
                         self._notify_scan_event_locked()
             except Exception as exc:
+                scan_kwargs.clear()
                 u = ""
                 p = ""
-                if not isinstance(
+                is_expected_err = isinstance(
                     exc, (ValueError, RuntimeError, OSError)
-                ) and not _is_playwright_error(exc):
-                    raise
+                ) or _is_playwright_error(exc)
+                if not is_expected_err:
+                    logger.exception("Unexpected error in MyBK scan worker")
+                    err_msg = (
+                        "Quét MyBK gặp sự cố kết nối hoặc xử lý không mong muốn. "
+                        "Vui lòng thử quét lại."
+                    )
+                else:
+                    err_msg = _format_scan_worker_error(exc)
                 with self.lock:
+                    if self._auth_generation != auth_gen:
+                        self.scan_status = "idle"
+                        self.scan_error = ""
+                        self.scan_progress = ScanProgress()
+                        self._notify_scan_event_locked()
+                        return
                     if "SESSION_EXPIRED" in str(exc):
                         self.mybk_storage_state = None
                         self.mybk_session_updated_at = None
@@ -2503,7 +2671,8 @@ class AppState:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
                         if (
-                            ctdt_tkb_box
+                            eff_user_norm
+                            and ctdt_tkb_box
                             and "ctdt_data" in ctdt_tkb_box
                             and "tkb_data" in ctdt_tkb_box
                         ):
@@ -2517,15 +2686,27 @@ class AppState:
                         if mode == "credentials" and eff_user_norm:
                             self._last_username_norm = eff_user_norm
                     self.scan_status = "error"
-                    self.scan_error = _format_scan_worker_error(exc)
+                    self.scan_error = err_msg
                     self._notify_scan_event_locked()
             finally:
+                scan_kwargs.clear()
+                u = ""
+                p = ""
                 _release_scan_slot()
 
         thread = threading.Thread(target=_worker, args=(username, password), daemon=True)
         username = ""
         password = ""
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            if queue is not None and ticket is not None:
+                queue.release(ticket)
+            with self.lock:
+                self.scan_status = "error"
+                self.scan_error = "Không thể khởi chạy tiến trình quét nền. Vui lòng thử lại."
+                self._notify_scan_event_locked()
+            raise
 
 
 def _load_demo_workspace() -> WorkspaceData:
@@ -2546,6 +2727,8 @@ class SessionManager:
         public_demo: bool,
         ttl_seconds: float | None = None,
         max_sessions: int | None = None,
+        on_evict: Callable[[str], Any] | None = None,
+        demo_template: tuple[WorkspaceData, InteractiveFilter, dict[str, Any]] | None = None,
     ) -> None:
         self.root_dir = root_dir
         self.cloud_mode = cloud_mode
@@ -2570,8 +2753,50 @@ class SessionManager:
         self.scan_semaphore = threading.Semaphore(max_scans)
         self._lock = threading.Lock()
         self.sessions: dict[str, AppState] = {}
+        self._on_evict: Callable[[str], Any] | None = on_evict
+        self._demo_template: tuple[WorkspaceData, InteractiveFilter, dict[str, Any]] | None = None
+        if self.public_demo:
+            if demo_template is not None:
+                self._demo_template = (
+                    copy.deepcopy(demo_template[0]),
+                    copy.deepcopy(demo_template[1]),
+                    copy.deepcopy(demo_template[2]),
+                )
+            else:
+                seed_state = AppState(
+                    root_dir=self.root_dir,
+                    public_demo=True,
+                    cloud_mode=self.cloud_mode,
+                    scan_queue=self.scan_queue,
+                    solve_gate=self.solve_gate,
+                )
+                seed_res = seed_state.load_workspace(_load_demo_workspace(), save_cache=False)
+                assert seed_state.workspace is not None
+                self._demo_template = (
+                    copy.deepcopy(seed_state.workspace),
+                    copy.deepcopy(seed_state.last_filter),
+                    copy.deepcopy(seed_res),
+                )
+
+    def set_evict_callback(self, cb: Callable[[str], Any] | None) -> None:
+        with self._lock:
+            self._on_evict = cb
+
+    def _notify_evicted(self, evicted_sids: list[str]) -> None:
+        if not evicted_sids:
+            return
+        with self._lock:
+            cb = self._on_evict
+        if cb is None:
+            return
+        for evicted_sid in evicted_sids:
+            try:
+                cb(evicted_sid)
+            except Exception:
+                logger.debug("Session eviction callback failed", exc_info=True)
 
     def _new_state(self) -> AppState:
+        """Build a fresh per-browser ``AppState`` (MUST be called WITHOUT holding ``self._lock``)."""
         st = AppState(
             root_dir=self.root_dir,
             public_demo=self.public_demo,
@@ -2579,11 +2804,15 @@ class SessionManager:
             scan_queue=self.scan_queue,
             solve_gate=self.solve_gate,
         )
-        if self.public_demo:
-            st.load_workspace(_load_demo_workspace(), save_cache=False)
+        if self.public_demo and self._demo_template is not None:
+            tmpl_ws, tmpl_flt, tmpl_res = self._demo_template
+            st.workspace = copy.deepcopy(tmpl_ws)
+            st.workspace_version = 1
+            st.last_filter = copy.deepcopy(tmpl_flt)
+            st.last_result = copy.deepcopy(tmpl_res)
         return st
 
-    def _evict_locked(self, now: float) -> None:
+    def _evict_expired_locked(self, now: float) -> list[str]:
         expired = [
             sid
             for sid, st in self.sessions.items()
@@ -2591,6 +2820,10 @@ class SessionManager:
         ]
         for sid in expired:
             self.sessions.pop(sid, None)
+        return expired
+
+    def _evict_locked(self, now: float) -> list[str]:
+        evicted = self._evict_expired_locked(now)
         while len(self.sessions) >= self.max_sessions:
             idle_candidates = [
                 (st.last_seen, sid)
@@ -2600,36 +2833,79 @@ class SessionManager:
             if not idle_candidates:
                 break
             _, oldest_sid = min(idle_candidates)
-            self.sessions.pop(oldest_sid, None)
+            if self.sessions.pop(oldest_sid, None) is not None:
+                evicted.append(oldest_sid)
+        return evicted
+
+    def get_existing(self, sid: str | None) -> tuple[str, AppState] | None:
+        """Read-only lookup for an existing session; never allocates or capacity-evicts."""
+        now = monotonic()
+        with self._lock:
+            expired = self._evict_expired_locked(now)
+            st = self.sessions.get(sid) if sid else None
+            if st is not None and sid:
+                st.last_seen = now
+                found: tuple[str, AppState] | None = (sid, st)
+            else:
+                found = None
+        self._notify_evicted(expired)
+        return found
 
     def get_or_create(self, sid: str | None) -> tuple[str, AppState, bool]:
         now = monotonic()
         with self._lock:
-            self._evict_locked(now)
+            expired = self._evict_expired_locked(now)
             if sid and sid in self.sessions:
                 st = self.sessions[sid]
                 st.last_seen = now
-                return sid, st, False
-            new_sid = secrets.token_urlsafe(24)
-            st = self._new_state()
-            st.last_seen = now
-            st.cookie_issued_at = now
-            self.sessions[new_sid] = st
-            return new_sid, st, True
+                existing_found: tuple[str, AppState, bool] | None = (sid, st, False)
+            else:
+                existing_found = None
+        self._notify_evicted(expired)
+        if existing_found is not None:
+            return existing_found
+
+        # Construct & deepcopy outside self._lock so public_demo never blocks the global lock.
+        new_st = self._new_state()
+        new_sid = secrets.token_urlsafe(24)
+        now_insert = monotonic()
+        with self._lock:
+            evicted = self._evict_locked(now_insert)
+            new_st.last_seen = now_insert
+            new_st.cookie_issued_at = now_insert
+            self.sessions[new_sid] = new_st
+        self._notify_evicted(evicted)
+        return new_sid, new_st, True
 
     def reset_session(self, sid: str) -> AppState:
+        new_st = self._new_state()
         now = monotonic()
         with self._lock:
-            st = self._new_state()
-            st.last_seen = now
-            st.cookie_issued_at = now
-            self.sessions[sid] = st
-            return st
+            new_st.last_seen = now
+            new_st.cookie_issued_at = now
+            self.sessions[sid] = new_st
+            return new_st
+
+    def rotate_session(self, old_sid: str) -> tuple[str, AppState]:
+        """Destroy ``old_sid`` and issue a fresh session ID + state outside the global lock."""
+        new_st = self._new_state()
+        new_sid = secrets.token_urlsafe(24)
+        now = monotonic()
+        with self._lock:
+            self.sessions.pop(old_sid, None)
+            evicted = self._evict_locked(now)
+            new_st.last_seen = now
+            new_st.cookie_issued_at = now
+            self.sessions[new_sid] = new_st
+        self._notify_evicted(evicted)
+        return new_sid, new_st
 
     def active_count(self) -> int:
         with self._lock:
-            self._evict_locked(monotonic())
-            return len(self.sessions)
+            expired = self._evict_expired_locked(monotonic())
+            count = len(self.sessions)
+        self._notify_evicted(expired)
+        return count
 
 
 def _build_calendar_bundle_for_state(
@@ -2705,8 +2981,25 @@ def make_handler(
     monitor: MybkHealthMonitor | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
+    if sessions is not None:
+        sessions.set_evict_callback(eff_monitor.remove_user_webhook)
+    sse_semaphore = threading.BoundedSemaphore(
+        _env_int("HCMUT_MAX_CONCURRENT_SSE", MAX_CONCURRENT_SSE, min_value=1)
+    )
+    catalog_fetch_lock = threading.Lock()
+    catalog_fetch_in_flight = [False]
+    catalog_fetch_last_at = [0.0]
+    catalog_fetch_cooldown = _env_float(
+        "HCMUT_CATALOG_FETCH_COOLDOWN_SECONDS", CATALOG_FETCH_COOLDOWN_SECONDS, min_value=1.0
+    )
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            if hasattr(self, "connection") and self.connection is not None:
+                with suppress(OSError):
+                    self.connection.settimeout(REQUEST_SOCKET_TIMEOUT_SECONDS)
+            super().setup()
+
         def version_string(self) -> str:
             return "BKPlan"
 
@@ -2722,48 +3015,80 @@ def make_handler(
             # Silence default request logging so sensitive URLs or errors never spam console.
             return
 
+        def _client_ip(self) -> str:
+            if state.cloud_mode or state.public_demo:
+                xff = self.headers.get("X-Forwarded-For", "")
+                if xff:
+                    parts = [p.strip() for p in xff.split(",") if p.strip()]
+                    if parts:
+                        return parts[-1][:64]
+            addr = getattr(self, "client_address", None)
+            if isinstance(addr, tuple) and addr:
+                return str(addr[0])[:64]
+            return ""
+
         def _wants_html(self, path: str) -> bool:
             headers = getattr(self, "headers", None)
             accept = headers.get("Accept", "") if headers is not None else ""
             return _accepts_html(accept, path)
 
+        def _extract_sid_cookie(self) -> str | None:
+            raw_cookie = self.headers.get("Cookie", "")
+            if not raw_cookie:
+                return None
+            jar = SimpleCookie()
+            try:
+                jar.load(raw_cookie)
+            except (ValueError, CookieError):
+                return None
+            morsel = jar.get(SessionManager.COOKIE_NAME)
+            return morsel.value if morsel is not None else None
+
+        def _build_session_cookie_header(self, sid: str) -> str:
+            assert sessions is not None
+            is_https = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            max_age = max(60, int(sessions.ttl_seconds))
+            cookie_val = (
+                f"{SessionManager.COOKIE_NAME}={sid}; HttpOnly; SameSite=Lax; Path=/; "
+                f"Max-Age={max_age}"
+            )
+            if is_https:
+                cookie_val += "; Secure"
+            return cookie_val
+
+        def _slide_cookie_headers(self, sid: str, cur_state: AppState) -> dict[str, str]:
+            headers: dict[str, str] = {}
+            now = monotonic()
+            should_emit = False
+            with cur_state.lock:
+                if (now - cur_state.cookie_issued_at) >= 300.0:
+                    cur_state.cookie_issued_at = now
+                    should_emit = True
+            if should_emit:
+                headers["Set-Cookie"] = self._build_session_cookie_header(sid)
+            return headers
+
+        def _peek_session(self) -> tuple[str | None, AppState | None, dict[str, str]]:
+            """Read-only session lookup: never allocates or capacity-evicts cloud sessions."""
+            if sessions is None:
+                return None, state, {}
+            sid_in = self._extract_sid_cookie()
+            found = sessions.get_existing(sid_in)
+            if found is None:
+                return None, None, {}
+            sid, cur_state = found
+            return sid, cur_state, self._slide_cookie_headers(sid, cur_state)
+
         def _resolve_session(self) -> tuple[str | None, AppState, dict[str, str]]:
             if sessions is None:
                 return None, state, {}
-            raw_cookie = self.headers.get("Cookie", "")
-            sid_in: str | None = None
-            if raw_cookie:
-                jar = SimpleCookie()
-                try:
-                    jar.load(raw_cookie)
-                except ValueError:
-                    jar = SimpleCookie()
-                morsel = jar.get(SessionManager.COOKIE_NAME)
-                if morsel is not None:
-                    sid_in = morsel.value
+            sid_in = self._extract_sid_cookie()
             sid, cur_state, is_new = sessions.get_or_create(sid_in)
-            headers: dict[str, str] = {}
-            now = monotonic()
-            should_emit_cookie = is_new
-            if not should_emit_cookie:
+            if is_new:
                 with cur_state.lock:
-                    if (now - cur_state.cookie_issued_at) >= 300.0:
-                        cur_state.cookie_issued_at = now
-                        should_emit_cookie = True
-            else:
-                with cur_state.lock:
-                    cur_state.cookie_issued_at = now
-            if should_emit_cookie:
-                is_https = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
-                max_age = max(60, int(sessions.ttl_seconds))
-                cookie_val = (
-                    f"{SessionManager.COOKIE_NAME}={sid}; HttpOnly; SameSite=Lax; Path=/; "
-                    f"Max-Age={max_age}"
-                )
-                if is_https:
-                    cookie_val += "; Secure"
-                headers["Set-Cookie"] = cookie_val
-            return sid, cur_state, headers
+                    cur_state.cookie_issued_at = monotonic()
+                return sid, cur_state, {"Set-Cookie": self._build_session_cookie_header(sid)}
+            return sid, cur_state, self._slide_cookie_headers(sid, cur_state)
 
         def _send_bytes(
             self,
@@ -2772,18 +3097,20 @@ def make_handler(
             content_type: str,
             extra_headers: dict[str, str] | None = None,
         ) -> None:
+            _validate_header_pair("Content-Type", content_type)
+            validated_extra: list[tuple[str, str]] = []
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    validated_extra.append(_validate_header_pair(k, v))
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            has_cache_ctl = bool(
-                extra_headers and any(k.lower() == "cache-control" for k in extra_headers)
-            )
+            has_cache_ctl = any(k.lower() == "cache-control" for k, _ in validated_extra)
             if not has_cache_ctl:
                 self.send_header("Cache-Control", "no-store")
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
+            for k, v in validated_extra:
+                self.send_header(k, v)
             self.end_headers()
             if getattr(self, "command", "GET") != "HEAD":
                 self.wfile.write(body)
@@ -2814,7 +3141,8 @@ def make_handler(
             raw_path = (
                 request_path if request_path is not None else (getattr(self, "path", "/") or "/")
             )
-            clean_path = urlsplit(raw_path).path or "/"
+            parsed_err = _safe_urlsplit(raw_path)
+            clean_path = (parsed_err.path if parsed_err is not None else "") or "/"
             headers = dict(extra_headers or {})
             retry_secs = _clamp_retry_after(retry_after)
             if retry_secs is not None:
@@ -2907,19 +3235,22 @@ def make_handler(
                 raise TypeError("Dữ liệu JSON phải là object.")
             return data
 
+        def _drain_small_body_or_close(self) -> None:
+            try:
+                raw_len = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                raw_len = 0
+            if 0 < raw_len <= 65_536:
+                self.rfile.read(raw_len)
+            elif raw_len != 0:
+                self.close_connection = True
+
         def _require_csrf(
             self, cur_state: AppState, extra_headers: dict[str, str] | None = None
         ) -> bool:
             token = self.headers.get("X-CSRF-Token", "")
             if not secrets.compare_digest(token, cur_state.csrf_token):
-                try:
-                    raw_len = int(self.headers.get("Content-Length", "0"))
-                except ValueError:
-                    raw_len = 0
-                if 0 < raw_len <= 65_536:
-                    self.rfile.read(raw_len)
-                else:
-                    self.close_connection = True
+                self._drain_small_body_or_close()
                 self._send_error(
                     HTTPStatus.FORBIDDEN,
                     "Phiên làm việc không hợp lệ (thiếu CSRF token). Hãy tải lại trang.",
@@ -2932,13 +3263,17 @@ def make_handler(
         def _run_guarded(self, fn: Callable[[], None]) -> None:
             try:
                 fn()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+                self.close_connection = True
                 return
             except Exception:
+                raw_p = getattr(self, "path", "/") or "/"
+                parsed_p = _safe_urlsplit(raw_p)
+                log_path = parsed_p.path if parsed_p is not None else "<invalid-url>"
                 logger.exception(
                     "Unhandled error in %s %s",
                     getattr(self, "command", "UNKNOWN"),
-                    urlsplit(getattr(self, "path", "/") or "/").path,
+                    log_path,
                 )
                 self._send_internal_error()
 
@@ -2966,7 +3301,14 @@ def make_handler(
             self._run_guarded(self._dispatch_get)
 
         def _dispatch_get(self) -> None:
-            parsed_url = urlsplit(self.path)
+            parsed_url = _safe_urlsplit(self.path)
+            if parsed_url is None:
+                self._send_error(
+                    HTTPStatus.BAD_REQUEST,
+                    "Đường dẫn yêu cầu không hợp lệ.",
+                    error_code="BAD_REQUEST",
+                )
+                return
             path = parsed_url.path
             if path == "/health":
                 with state.lock:
@@ -3018,7 +3360,12 @@ def make_handler(
 
             if path.startswith("/static/"):
                 rel = path.removeprefix("/static/")
-                if "/" in rel or "\\" in rel or ".." in rel or rel in _STATIC_BLOCKED_TEMPLATES:
+                if (
+                    "/" in rel
+                    or "\\" in rel
+                    or ".." in rel
+                    or rel.lower() in _STATIC_BLOCKED_TEMPLATES
+                ):
                     self._send_error(
                         HTTPStatus.NOT_FOUND, "Không tìm thấy tệp.", error_code="NOT_FOUND"
                     )
@@ -3047,7 +3394,11 @@ def make_handler(
                     HTTPStatus.OK,
                     docs_path.read_bytes(),
                     _MIME[".html"],
-                    {"Cache-Control": "no-cache"},
+                    {
+                        "Cache-Control": "no-cache",
+                        "X-Frame-Options": "DENY",
+                        "Referrer-Policy": "no-referrer",
+                    },
                 )
                 return
 
@@ -3066,21 +3417,127 @@ def make_handler(
                 )
                 return
 
-            sid, cur_state, sess_headers = self._resolve_session()
+            if path == "/api/monitor/status":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "monitor": eff_monitor.get_snapshot()},
+                    {"Cache-Control": "no-cache, no-store"},
+                )
+                return
 
+            if path == "/api/monitor/events":
+                if self.command == "HEAD":
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.close_connection = True
+                    return
+                if not sse_semaphore.acquire(blocking=False):
+                    self._send_error(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        "Hệ thống đang có quá nhiều kết nối trực tiếp cùng lúc. Vui lòng thử lại sau vài giây.",
+                        error_code="SSE_LIMIT",
+                        extra_headers={"Cache-Control": "no-cache, no-store"},
+                        retry_after=5,
+                    )
+                    return
+                try:
+                    if hasattr(self, "connection") and self.connection is not None:
+                        with suppress(OSError):
+                            self.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.close_connection = True
+
+                    def _write_monitor_sse(snap: dict[str, Any]) -> None:
+                        ev_json = json.dumps(snap, ensure_ascii=False)
+                        self.wfile.write(f"event: monitor\ndata: {ev_json}\n\n".encode())
+                        self.wfile.flush()
+
+                    try:
+                        with eff_monitor.lock:
+                            last_seq = eff_monitor.event_seq
+                            initial_snap = eff_monitor._snapshot_locked()
+                            running_now = eff_monitor._running
+                        _write_monitor_sse(initial_snap)
+                        if not running_now or eff_monitor.is_stopped():
+                            return
+
+                        deadline = monotonic() + 300.0
+                        while monotonic() < deadline and not eff_monitor.is_stopped():
+                            updated_snap: dict[str, Any] | None = None
+                            with eff_monitor.lock:
+                                if (
+                                    eff_monitor.event_seq == last_seq
+                                    and not eff_monitor.is_stopped()
+                                ):
+                                    eff_monitor.cond.wait(timeout=15.0)
+                                if eff_monitor.is_stopped():
+                                    return
+                                if eff_monitor.event_seq != last_seq:
+                                    last_seq = eff_monitor.event_seq
+                                    updated_snap = eff_monitor._snapshot_locked()
+                            if updated_snap is not None:
+                                _write_monitor_sse(updated_snap)
+                                if not updated_snap.get("running"):
+                                    return
+                            else:
+                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.flush()
+                    except (
+                        BrokenPipeError,
+                        ConnectionResetError,
+                        ConnectionAbortedError,
+                        TimeoutError,
+                        OSError,
+                    ):
+                        return
+                finally:
+                    sse_semaphore.release()
+                return
+
+            # Explicit bootstrap routes: ONLY these allocate a new cloud session.
             if path in {"/", "/index.html"}:
+                _sid, cur_state, sess_headers = self._resolve_session()
                 html_path = _WEB_DIR / "index.html"
                 page_html = html_path.read_text(encoding="utf-8").replace(
                     "__CSRF_TOKEN__", cur_state.csrf_token
                 )
                 self._send_bytes(
-                    HTTPStatus.OK, page_html.encode("utf-8"), _MIME[".html"], sess_headers
+                    HTTPStatus.OK,
+                    page_html.encode("utf-8"),
+                    _MIME[".html"],
+                    {
+                        **sess_headers,
+                        "X-Frame-Options": "DENY",
+                        "Referrer-Policy": "no-referrer",
+                    },
                 )
                 return
 
+            if path == "/api/state":
+                _sid, cur_state, sess_headers = self._resolve_session()
+                payload = cur_state.get_state_payload()
+                self._send_json(HTTPStatus.OK, payload, sess_headers)
+                return
+
+            # Read-only session-scoped GET routes: peek only, never allocate/evict cloud sessions.
             if path == "/api/catalog/programs":
-                with cur_state.lock:
-                    overlay_snap = cur_state.catalog_overlay
+                _sid, cur_state_opt, sess_headers = self._peek_session()
+                if cur_state_opt is not None:
+                    with cur_state_opt.lock:
+                        overlay_snap = cur_state_opt.catalog_overlay
+                else:
+                    overlay_snap = empty_overlay()
                 catalog_tree = list_faculties_and_programs(overlay=overlay_snap)
                 self._send_json(
                     HTTPStatus.OK,
@@ -3094,6 +3551,7 @@ def make_handler(
                 return
 
             if path == "/api/catalog/tctd-search":
+                _sid, cur_state_opt, sess_headers = self._peek_session()
                 qs = parse_qs(parsed_url.query)
                 q_str = (qs.get("q") or [""])[0].strip()
                 fac_str = (qs.get("faculty") or [""])[0].strip().upper()
@@ -3105,7 +3563,8 @@ def make_handler(
                 except ValueError:
                     limit_val = 40
                 limit_val = max(1, min(100, limit_val))
-                payload = cur_state.search_tctd_catalog(
+                target_state = cur_state_opt if cur_state_opt is not None else state
+                payload = target_state.search_tctd_catalog(
                     query=q_str,
                     faculty=fac_str,
                     include_ineligible=include_ineligible,
@@ -3114,154 +3573,183 @@ def make_handler(
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
                 return
 
-            if path == "/api/state":
-                payload = cur_state.get_state_payload()
-                self._send_json(HTTPStatus.OK, payload, sess_headers)
-                return
-
             if path == "/api/scan/status":
-                with cur_state.lock:
-                    payload = cur_state.scan_status_payload_locked()
+                _sid, cur_state_opt, sess_headers = self._peek_session()
+                if cur_state_opt is not None:
+                    with cur_state_opt.lock:
+                        payload = cur_state_opt.scan_status_payload_locked()
+                else:
+                    payload = {
+                        "status": "idle",
+                        "stage": "",
+                        "percent": 0,
+                        "message": "",
+                        "allowed_requests": 0,
+                        "blocked_requests": 0,
+                        "blocked_urls": [],
+                        "student_name": "",
+                        "queue_position": 0,
+                        "queue_total": 0,
+                        "queue_eta_seconds": 0,
+                        "partial_failed_codes": [],
+                        "has_mybk_session": False,
+                        "mybk_session_age_seconds": None,
+                        "error": "",
+                    }
                 self._send_json(HTTPStatus.OK, payload, sess_headers)
-                return
-
-            if path == "/api/monitor/status":
-                self._send_json(
-                    HTTPStatus.OK,
-                    {"ok": True, "monitor": eff_monitor.get_snapshot()},
-                    sess_headers,
-                )
                 return
 
             if path == "/api/monitor/webhook":
-                sub_key = sid or "local"
+                sid, _cur_state_opt, sess_headers = self._peek_session()
+                if sessions is not None and sid is None:
+                    wh_payload = eff_monitor.get_user_webhook("")
+                else:
+                    wh_payload = eff_monitor.get_user_webhook(sid or "local")
                 self._send_json(
                     HTTPStatus.OK,
-                    {"ok": True, "webhook": eff_monitor.get_user_webhook(sub_key)},
+                    {"ok": True, "webhook": wh_payload},
                     sess_headers,
                 )
                 return
 
-            if path == "/api/monitor/events":
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("Connection", "keep-alive")
-                self.send_header("X-Accel-Buffering", "no")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                for k, v in sess_headers.items():
-                    self.send_header(k, v)
-                self.end_headers()
-                self.close_connection = True
-                if self.command == "HEAD":
-                    return
-
-                def _write_monitor_sse(snap: dict[str, Any]) -> None:
-                    ev_json = json.dumps(snap, ensure_ascii=False)
-                    self.wfile.write(f"event: monitor\ndata: {ev_json}\n\n".encode())
-                    self.wfile.flush()
-
-                try:
-                    with eff_monitor.lock:
-                        last_seq = eff_monitor.event_seq
-                        initial_snap = eff_monitor._snapshot_locked()
-                        running_now = eff_monitor._running
-                    _write_monitor_sse(initial_snap)
-                    if not running_now or eff_monitor.is_stopped():
-                        return
-
-                    deadline = monotonic() + 300.0
-                    while monotonic() < deadline and not eff_monitor.is_stopped():
-                        updated_snap: dict[str, Any] | None = None
-                        with eff_monitor.lock:
-                            if eff_monitor.event_seq == last_seq and not eff_monitor.is_stopped():
-                                eff_monitor.cond.wait(timeout=15.0)
-                            if eff_monitor.is_stopped():
-                                return
-                            if eff_monitor.event_seq != last_seq:
-                                last_seq = eff_monitor.event_seq
-                                updated_snap = eff_monitor._snapshot_locked()
-                        if updated_snap is not None:
-                            _write_monitor_sse(updated_snap)
-                            if not updated_snap.get("running"):
-                                return
-                        else:
-                            self.wfile.write(b": keepalive\n\n")
-                            self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                    return
-                return
-
             if path == "/api/scan/events":
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("Connection", "keep-alive")
-                self.send_header("X-Accel-Buffering", "no")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                for k, v in sess_headers.items():
-                    self.send_header(k, v)
-                self.end_headers()
-                # Ensure BaseHTTPRequestHandler closes the socket once the SSE stream finishes
-                # (send_header("Connection", "keep-alive") flips close_connection=False).
-                self.close_connection = True
+                _sid, cur_state_opt, sess_headers = self._peek_session()
                 if self.command == "HEAD":
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    for k, v in sess_headers.items():
+                        _validate_header_pair(k, v)
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.close_connection = True
                     return
-
-                def _write_sse_status(scan_dict: dict[str, Any], has_ws_flag: bool) -> None:
-                    ev_json = json.dumps(
-                        {"scan": scan_dict, "has_workspace": has_ws_flag},
-                        ensure_ascii=False,
+                if not sse_semaphore.acquire(blocking=False):
+                    self._send_error(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        "Hệ thống đang có quá nhiều kết nối trực tiếp cùng lúc. Vui lòng thử lại sau vài giây.",
+                        error_code="SSE_LIMIT",
+                        extra_headers=sess_headers,
+                        retry_after=5,
                     )
-                    self.wfile.write(f"event: status\ndata: {ev_json}\n\n".encode())
-                    self.wfile.flush()
-
-                try:
-                    with cur_state.lock:
-                        last_seq = cur_state.scan_event_seq
-                        cur_scan = cur_state.scan_status_payload_locked()
-                        has_ws_now = cur_state.workspace is not None
-                    _write_sse_status(cur_scan, has_ws_now)
-                    if cur_scan["status"] in {"done", "error", "idle"}:
-                        return
-
-                    deadline = monotonic() + 300.0
-                    while monotonic() < deadline:
-                        updated_payload: tuple[dict[str, Any], bool] | None = None
-                        with cur_state.lock:
-                            if cur_state.scan_event_seq == last_seq:
-                                cur_state.scan_event_cond.wait(timeout=10.0)
-                            if cur_state.scan_event_seq != last_seq:
-                                last_seq = cur_state.scan_event_seq
-                                updated_payload = (
-                                    cur_state.scan_status_payload_locked(),
-                                    cur_state.workspace is not None,
-                                )
-                        if updated_payload is not None:
-                            scan_snap, has_ws_snap = updated_payload
-                            _write_sse_status(scan_snap, has_ws_snap)
-                            if scan_snap["status"] in {"done", "error", "idle"}:
-                                return
-                        else:
-                            self.wfile.write(b": keepalive\n\n")
-                            self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     return
+                try:
+                    if hasattr(self, "connection") and self.connection is not None:
+                        with suppress(OSError):
+                            self.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
+                    for k, v in sess_headers.items():
+                        _validate_header_pair(k, v)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    for k, v in sess_headers.items():
+                        self.send_header(k, v)
+                    self.end_headers()
+                    # Ensure BaseHTTPRequestHandler closes the socket once the SSE stream finishes
+                    # (send_header("Connection", "keep-alive") flips close_connection=False).
+                    self.close_connection = True
+
+                    def _write_sse_status(scan_dict: dict[str, Any], has_ws_flag: bool) -> None:
+                        ev_json = json.dumps(
+                            {"scan": scan_dict, "has_workspace": has_ws_flag},
+                            ensure_ascii=False,
+                        )
+                        self.wfile.write(f"event: status\ndata: {ev_json}\n\n".encode())
+                        self.wfile.flush()
+
+                    try:
+                        if cur_state_opt is None:
+                            _write_sse_status(
+                                {
+                                    "status": "idle",
+                                    "stage": "",
+                                    "percent": 0,
+                                    "message": "",
+                                    "allowed_requests": 0,
+                                    "blocked_requests": 0,
+                                    "blocked_urls": [],
+                                    "student_name": "",
+                                    "queue_position": 0,
+                                    "queue_total": 0,
+                                    "queue_eta_seconds": 0,
+                                    "partial_failed_codes": [],
+                                    "has_mybk_session": False,
+                                    "mybk_session_age_seconds": None,
+                                    "error": "",
+                                },
+                                False,
+                            )
+                            return
+
+                        with cur_state_opt.lock:
+                            last_seq = cur_state_opt.scan_event_seq
+                            cur_scan = cur_state_opt.scan_status_payload_locked()
+                            has_ws_now = cur_state_opt.workspace is not None
+                        _write_sse_status(cur_scan, has_ws_now)
+                        if cur_scan["status"] in {"done", "error", "idle"}:
+                            return
+
+                        deadline = monotonic() + 300.0
+                        while monotonic() < deadline:
+                            updated_payload: tuple[dict[str, Any], bool] | None = None
+                            with cur_state_opt.lock:
+                                if cur_state_opt.scan_event_seq == last_seq:
+                                    cur_state_opt.scan_event_cond.wait(timeout=10.0)
+                                if cur_state_opt.scan_event_seq != last_seq:
+                                    last_seq = cur_state_opt.scan_event_seq
+                                    updated_payload = (
+                                        cur_state_opt.scan_status_payload_locked(),
+                                        cur_state_opt.workspace is not None,
+                                    )
+                            if updated_payload is not None:
+                                scan_snap, has_ws_snap = updated_payload
+                                _write_sse_status(scan_snap, has_ws_snap)
+                                if scan_snap["status"] in {"done", "error", "idle"}:
+                                    return
+                            else:
+                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.flush()
+                    except (
+                        BrokenPipeError,
+                        ConnectionResetError,
+                        ConnectionAbortedError,
+                        TimeoutError,
+                        OSError,
+                    ):
+                        return
+                finally:
+                    sse_semaphore.release()
                 return
 
+            # Unknown GET routes must NEVER create or evict cloud sessions.
             self._send_error(
                 HTTPStatus.NOT_FOUND,
                 "Endpoint không tồn tại.",
                 error_code="NOT_FOUND",
-                extra_headers=sess_headers,
             )
 
         def do_POST(self) -> None:
             self._run_guarded(self._dispatch_post)
 
         def _dispatch_post(self) -> None:
-            path = urlsplit(self.path).path
+            parsed_url = _safe_urlsplit(self.path)
+            if parsed_url is None:
+                self._drain_small_body_or_close()
+                self._send_error(
+                    HTTPStatus.BAD_REQUEST,
+                    "Đường dẫn yêu cầu không hợp lệ.",
+                    error_code="BAD_REQUEST",
+                )
+                return
+            path = parsed_url.path
             if _is_maintenance_mode():
+                self._drain_small_body_or_close()
                 self._send_error(
                     HTTPStatus.SERVICE_UNAVAILABLE,
                     MAINTENANCE_MESSAGE,
@@ -3269,7 +3757,16 @@ def make_handler(
                     retry_after=_maintenance_retry_after(),
                 )
                 return
-            sid, cur_state, sess_headers = self._resolve_session()
+            sid, cur_state_opt, sess_headers = self._peek_session()
+            if cur_state_opt is None:
+                self._drain_small_body_or_close()
+                self._send_error(
+                    HTTPStatus.FORBIDDEN,
+                    "Phiên làm việc không hợp lệ (thiếu CSRF token). Hãy tải lại trang.",
+                    error_code="CSRF_INVALID",
+                )
+                return
+            cur_state = cur_state_opt
             if not self._require_csrf(cur_state, sess_headers):
                 return
             try:
@@ -3290,110 +3787,139 @@ def make_handler(
                     )
                     return
 
-                if path == "/api/monitor/webhook":
-                    sub_key = sid or "local"
-                    try:
-                        req_wh = MonitorWebhookSetRequest.model_validate(body)
-                    except ValidationError as exc:
-                        self._send_json(
-                            HTTPStatus.BAD_REQUEST,
-                            {"ok": False, "error": _format_validation_error(exc)},
-                            sess_headers,
+                if path in {
+                    "/api/monitor/webhook",
+                    "/api/monitor/webhook/test",
+                    "/api/monitor/webhook/remove",
+                }:
+                    if cur_state.public_demo:
+                        raise PublicDemoForbiddenError(
+                            "Chế độ Demo công khai chỉ đọc không hỗ trợ cấu hình Discord Webhook."
                         )
-                        return
-                    try:
-                        wh_state = eff_monitor.set_user_webhook(
-                            sub_key,
-                            req_wh.webhook_url,
-                            notify_on=req_wh.notify_on,
-                        )
-                    except ValueError as exc:
-                        self._send_json(
-                            HTTPStatus.BAD_REQUEST,
-                            {"ok": False, "error": str(exc)},
-                            sess_headers,
-                        )
-                        return
-                    except OverflowError as exc:
+                    client_ip = self._client_ip()
+                    ip_ok, ip_retry_s = eff_monitor.check_webhook_ip_rate_limit(client_ip)
+                    if not ip_ok:
                         self._send_json(
                             HTTPStatus.TOO_MANY_REQUESTS,
-                            {"ok": False, "error": str(exc), "code": "RATE_LIMITED"},
-                            sess_headers,
+                            {
+                                "ok": False,
+                                "error": (
+                                    f"Bạn thao tác quá nhanh. Vui lòng chờ {ip_retry_s} giây "
+                                    "rồi thử lại."
+                                ),
+                                "code": "RATE_LIMITED",
+                                "retry_after_s": ip_retry_s,
+                            },
+                            {**sess_headers, "Retry-After": str(ip_retry_s)},
                         )
                         return
-                    if req_wh.send_test:
-                        sent, retry_after_s, _test_msg, wh_state = (
-                            eff_monitor.send_user_webhook_test(sub_key)
-                        )
-                        if sent:
-                            msg = "Đã bật & gửi tin thử tới Discord!"
-                        elif retry_after_s > 0:
-                            msg = f"Đã lưu webhook (chờ {retry_after_s}s để gửi tin thử lại)."
-                        else:
-                            msg = "Đã lưu webhook nhưng gửi thử tới Discord thất bại — hãy kiểm tra lại link."
+
+                    if path == "/api/monitor/webhook":
+                        sub_key = sid or "local"
+                        try:
+                            req_wh = MonitorWebhookSetRequest.model_validate(body)
+                        except ValidationError as exc:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"ok": False, "error": _format_validation_error(exc)},
+                                sess_headers,
+                            )
+                            return
+                        try:
+                            wh_state = eff_monitor.set_user_webhook(
+                                sub_key,
+                                req_wh.webhook_url,
+                                notify_on=req_wh.notify_on,
+                                client_ip=client_ip,
+                            )
+                        except ValueError as exc:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"ok": False, "error": str(exc)},
+                                sess_headers,
+                            )
+                            return
+                        except OverflowError as exc:
+                            self._send_json(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                {"ok": False, "error": str(exc), "code": "RATE_LIMITED"},
+                                sess_headers,
+                            )
+                            return
+                        if req_wh.send_test:
+                            sent, retry_after_s, _test_msg, wh_state = (
+                                eff_monitor.send_user_webhook_test(sub_key, client_ip=client_ip)
+                            )
+                            if sent:
+                                msg = "Đã bật & gửi tin thử tới Discord!"
+                            elif retry_after_s > 0:
+                                msg = f"Đã lưu webhook (chờ {retry_after_s}s để gửi tin thử lại)."
+                            else:
+                                msg = "Đã lưu webhook nhưng gửi thử tới Discord thất bại — hãy kiểm tra lại link."
+                            self._send_json(
+                                HTTPStatus.OK,
+                                {
+                                    "ok": True,
+                                    "webhook": wh_state,
+                                    "test_sent": sent,
+                                    "retry_after_s": retry_after_s,
+                                    "message": msg,
+                                },
+                                sess_headers,
+                            )
+                            return
                         self._send_json(
                             HTTPStatus.OK,
                             {
                                 "ok": True,
                                 "webhook": wh_state,
-                                "test_sent": sent,
-                                "retry_after_s": retry_after_s,
+                                "test_sent": False,
+                                "retry_after_s": 0,
+                                "message": "Đã lưu Discord Webhook.",
+                            },
+                            sess_headers,
+                        )
+                        return
+
+                    if path == "/api/monitor/webhook/test":
+                        EmptyRequest.model_validate(body)
+                        sub_key = sid or "local"
+                        sent, retry_after_s, msg, wh_state = eff_monitor.send_user_webhook_test(
+                            sub_key, client_ip=client_ip
+                        )
+                        if not wh_state["configured"]:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"ok": False, "error": msg, "webhook": wh_state},
+                                sess_headers,
+                            )
+                            return
+                        if not sent and retry_after_s > 0:
+                            self._send_json(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                {
+                                    "ok": False,
+                                    "error": msg,
+                                    "code": "RATE_LIMITED",
+                                    "retry_after_s": retry_after_s,
+                                    "webhook": wh_state,
+                                },
+                                {**sess_headers, "Retry-After": str(retry_after_s)},
+                            )
+                            return
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "sent": sent,
+                                "retry_after_s": 0,
+                                "webhook": wh_state,
                                 "message": msg,
                             },
                             sess_headers,
                         )
                         return
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "webhook": wh_state,
-                            "test_sent": False,
-                            "retry_after_s": 0,
-                            "message": "Đã lưu Discord Webhook.",
-                        },
-                        sess_headers,
-                    )
-                    return
 
-                if path == "/api/monitor/webhook/test":
-                    EmptyRequest.model_validate(body)
-                    sub_key = sid or "local"
-                    sent, retry_after_s, msg, wh_state = eff_monitor.send_user_webhook_test(sub_key)
-                    if not wh_state["configured"]:
-                        self._send_json(
-                            HTTPStatus.BAD_REQUEST,
-                            {"ok": False, "error": msg, "webhook": wh_state},
-                            sess_headers,
-                        )
-                        return
-                    if not sent and retry_after_s > 0:
-                        self._send_json(
-                            HTTPStatus.TOO_MANY_REQUESTS,
-                            {
-                                "ok": False,
-                                "error": msg,
-                                "code": "RATE_LIMITED",
-                                "retry_after_s": retry_after_s,
-                                "webhook": wh_state,
-                            },
-                            {**sess_headers, "Retry-After": str(retry_after_s)},
-                        )
-                        return
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "sent": sent,
-                            "retry_after_s": 0,
-                            "webhook": wh_state,
-                            "message": msg,
-                        },
-                        sess_headers,
-                    )
-                    return
-
-                if path == "/api/monitor/webhook/remove":
                     EmptyRequest.model_validate(body)
                     sub_key = sid or "local"
                     wh_state = eff_monitor.remove_user_webhook(sub_key)
@@ -3409,12 +3935,18 @@ def make_handler(
                     return
 
                 if path == "/api/session/clear":
+                    EmptyRequest.model_validate(body)
+                    eff_monitor.remove_user_webhook(sid or "local")
                     if sessions is not None and sid is not None:
-                        new_state = sessions.reset_session(sid)
+                        new_sid, new_state = sessions.rotate_session(sid)
+                        rot_headers = {
+                            **sess_headers,
+                            "Set-Cookie": self._build_session_cookie_header(new_sid),
+                        }
                         self._send_json(
                             HTTPStatus.OK,
                             {"ok": True, "csrf_token": new_state.csrf_token},
-                            sess_headers,
+                            rot_headers,
                         )
                     else:
                         cur_state.clear_workspace()
@@ -3524,26 +4056,61 @@ def make_handler(
                         )
                         return
                     req_fetch = CatalogFetchRequest.model_validate(body)
-                    with cur_state.lock:
-                        overlay_snap = cur_state.catalog_overlay
-                    raw_cache_dir = (
-                        None
-                        if cur_state.is_ephemeral
-                        else (cur_state.root_dir / "data" / "hcmut_pdfs_raw")
-                    )
-                    updated_overlay, sync_summary = fetch_and_ingest_hcmut_updates(
-                        req_fetch.keys,
-                        min_cohort=2020,
-                        overlay=overlay_snap,
-                        raw_pdf_cache_dir=raw_cache_dir,
-                        max_items=8,
-                    )
-                    with cur_state.lock:
-                        cur_state.catalog_overlay = updated_overlay
-                        cur_state.workspace_version += 1
-                        cur_state._clear_memos_locked()
-                    if not cur_state.is_ephemeral:
-                        save_local_overlay(cur_state.root_dir, updated_overlay)
+                    now_fetch = monotonic()
+                    with catalog_fetch_lock:
+                        if catalog_fetch_in_flight[0]:
+                            self._send_error(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                "Đang có tiến trình tải CTĐT chạy nền. Vui lòng chờ hoàn tất.",
+                                error_code="RATE_LIMITED",
+                                extra_headers=sess_headers,
+                                retry_after=5,
+                            )
+                            return
+                        if (
+                            catalog_fetch_last_at[0] > 0.0
+                            and (now_fetch - catalog_fetch_last_at[0]) < catalog_fetch_cooldown
+                        ):
+                            wait_s = max(
+                                1,
+                                math.ceil(
+                                    catalog_fetch_cooldown - (now_fetch - catalog_fetch_last_at[0])
+                                ),
+                            )
+                            self._send_error(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                f"Vui lòng chờ {wait_s} giây trước khi tải thêm CTĐT mới.",
+                                error_code="RATE_LIMITED",
+                                extra_headers=sess_headers,
+                                retry_after=wait_s,
+                            )
+                            return
+                        catalog_fetch_in_flight[0] = True
+                    try:
+                        with cur_state.lock:
+                            overlay_snap = cur_state.catalog_overlay
+                        raw_cache_dir = (
+                            None
+                            if cur_state.is_ephemeral
+                            else (cur_state.root_dir / "data" / "hcmut_pdfs_raw")
+                        )
+                        updated_overlay, sync_summary = fetch_and_ingest_hcmut_updates(
+                            req_fetch.keys,
+                            min_cohort=2020,
+                            overlay=overlay_snap,
+                            raw_pdf_cache_dir=raw_cache_dir,
+                            max_items=8,
+                        )
+                        with cur_state.lock:
+                            cur_state.catalog_overlay = updated_overlay
+                            cur_state.workspace_version += 1
+                            cur_state._clear_memos_locked()
+                        if not cur_state.is_ephemeral:
+                            save_local_overlay(cur_state.root_dir, updated_overlay)
+                    finally:
+                        with catalog_fetch_lock:
+                            catalog_fetch_in_flight[0] = False
+                            catalog_fetch_last_at[0] = monotonic()
                     ingested_out = [
                         {
                             "program_id": str(item.get("program_id") or item.get("key") or ""),
@@ -3649,7 +4216,7 @@ def make_handler(
                     return
 
                 if path == "/api/solve":
-                    flt = SolveRequest.model_validate(body)
+                    flt = cur_state._clamp_filter_for_mode(SolveRequest.model_validate(body))
                     result = cur_state.run_solve(flt)
                     self._send_json(
                         HTTPStatus.OK,
@@ -3686,7 +4253,7 @@ def make_handler(
                             sess_headers,
                         )
                         return
-                    eff_flt = (
+                    eff_flt = cur_state._clamp_filter_for_mode(
                         SolveRequest.model_validate(req_var.filter)
                         if isinstance(req_var.filter, dict) and req_var.filter
                         else last_flt
@@ -3718,7 +4285,8 @@ def make_handler(
                         raise ValueError("Chưa có kế hoạch để xuất CSV.")
                     csv_bytes = export_plan_detail_csv(chosen, ws.term)
                     var_suffix = f"_v{resolved_var_idx}" if resolved_var_idx > 1 else ""
-                    fname = f"hcmut_{ws.term.lower()}_plan_{chosen['rank']}{var_suffix}.csv"
+                    term_slug = _safe_csv_slug(ws.term)
+                    fname = f"hcmut_{term_slug}_plan_{chosen['rank']}{var_suffix}.csv"
                     self._send_bytes(
                         HTTPStatus.OK,
                         csv_bytes,
@@ -3728,13 +4296,15 @@ def make_handler(
                     return
 
                 if path == "/api/export/clusters.csv":
+                    EmptyRequest.model_validate(body)
                     with cur_state.lock:
                         res = cur_state.last_result
                         ws = cur_state.workspace
                     if not res or not ws:
                         raise ValueError("Chưa có dữ liệu cụm môn để xuất CSV.")
                     csv_bytes = export_clusters_csv(res)
-                    fname = f"hcmut_{ws.term.lower()}_clusters.csv"
+                    term_slug = _safe_csv_slug(ws.term)
+                    fname = f"hcmut_{term_slug}_clusters.csv"
                     self._send_bytes(
                         HTTPStatus.OK,
                         csv_bytes,
@@ -3973,8 +4543,16 @@ def create_server(
         state.catalog_overlay = load_local_overlay(root)
     sessions: SessionManager | None = None
     if is_public_demo:
-        state.load_workspace(_load_demo_workspace(), save_cache=False)
-        sessions = SessionManager(root_dir=root, cloud_mode=False, public_demo=True)
+        demo_res = state.load_workspace(_load_demo_workspace(), save_cache=False)
+        demo_tmpl = (
+            (state.workspace, state.last_filter, demo_res) if state.workspace is not None else None
+        )
+        sessions = SessionManager(
+            root_dir=root,
+            cloud_mode=False,
+            public_demo=True,
+            demo_template=demo_tmpl,
+        )
     elif is_cloud_mode:
         sessions = SessionManager(root_dir=root, cloud_mode=True, public_demo=False)
     elif preload_workspace is not None and preload_workspace.exists():
