@@ -6,6 +6,7 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
+from unicodedata import normalize
 
 from .hcmut_rules import assess_course, course_catalog_label, reconcile_earned_credits
 
@@ -44,7 +45,17 @@ REPRESENTATIVE_SCORES: dict[str, float] = {
     "F": 2.0,
 }
 
-_EXEMPT_LETTERS: frozenset[str] = frozenset({"MT", "DT"})
+_EXEMPT_LETTER_CANONICAL: dict[str, str] = {
+    "MT": "MT",
+    "M": "MT",
+    "MIỄN": "MT",
+    "MIEN": "MT",
+    "DT": "DT",
+    "Đ": "DT",
+    "ĐẠT": "DT",
+    "DAT": "DT",
+}
+_EXEMPT_LETTERS: frozenset[str] = frozenset(_EXEMPT_LETTER_CANONICAL)
 _NON_GPA_FAIL_LETTERS: frozenset[str] = frozenset({"KD", "KĐ", "RT", "CT", "V", "VT"})
 _RETAKE_CANDIDATE_LETTERS: frozenset[str] = frozenset({"F", "D", "D+", "C", "C+", "B"})
 _RETAKE_TARGET_LETTERS: tuple[str, ...] = ("B", "B+", "A", "A+")
@@ -559,11 +570,11 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
         cat_short, _ = course_catalog_label(code, name, groups, raw_catalog)
         is_group_k = "K" in groups
 
-        letter_raw = (grade.letter or "").strip().upper()
+        letter_raw = normalize("NFC", (grade.letter or "").strip()).upper()
         is_exempt = letter_raw in _EXEMPT_LETTERS
 
         if is_exempt:
-            letter: str | None = letter_raw
+            letter: str | None = _EXEMPT_LETTER_CANONICAL[letter_raw]
             score: float | None = None
             gpa4: float | None = None
             counted_in_gpa = False

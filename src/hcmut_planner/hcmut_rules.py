@@ -1068,7 +1068,15 @@ def assess_course(
         )
     else:
         is_mandatory_group = (
-            any(g in {"A", "B.1", "C", "D", "I"} for g in groups) and not spec_groups
+            (
+                eff_cat == "foreign_lang"
+                or (
+                    eff_cat not in {"management", "major_elective", "free_elective"}
+                    and any(g in {"A", "B.1", "B.2", "B.3", "C", "D", "I"} for g in groups)
+                )
+            )
+            and not spec_groups
+            and not project
         )
     is_due_mandatory = (
         mandatory_term is not None

@@ -1008,6 +1008,7 @@
     selectedRank: 1,
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
+    forceIncludeCodes: new Set(),
     lockedGroups: {},
     blockedSections: [],
     anchorPlanCourses: [],
@@ -1198,6 +1199,23 @@
     "completed",
     "grad_cond",
   ];
+
+  const FORCE_INCLUDABLE_EXCLUDED_CATS = new Set(["completed", "prereq_gate", "filtered"]);
+
+  function parseExtraCourseCodesInput(raw) {
+    const items = Array.isArray(raw) ? raw : String(raw || "").split(/[\s,;]+/);
+    const out = [];
+    const seen = new Set();
+    for (const item of items) {
+      const code = String(item || "").trim().toUpperCase();
+      if (/^[A-Z]{2}\d{4}$/.test(code) && !seen.has(code)) {
+        seen.add(code);
+        out.push(code);
+        if (out.length >= 20) break;
+      }
+    }
+    return out;
+  }
 
   const EXCLUDED_CATEGORY_LABELS = {
     all: "Tất cả",
@@ -2683,6 +2701,7 @@
         isCoreDefault &&
         state.pinnedCodes.size === 0 &&
         state.excludedCodes.size === 0 &&
+        state.forceIncludeCodes.size === 0 &&
         Object.keys(state.lockedGroups || {}).length === 0 &&
         state.friendMatchMode === "off" &&
         state.blockedSections.length === 0 &&
@@ -2797,6 +2816,11 @@
 
     state.pinnedCodes = new Set(flt.pinned_codes || []);
     state.excludedCodes = new Set(flt.excluded_codes || []);
+    state.forceIncludeCodes = new Set(
+      (Array.isArray(flt.force_include_codes) ? flt.force_include_codes : [])
+        .map((c) => String(c || "").trim().toUpperCase())
+        .filter(Boolean)
+    );
     state.lockedGroups =
       flt.locked_groups && typeof flt.locked_groups === "object"
         ? { ...flt.locked_groups }
@@ -2912,6 +2936,7 @@
       forbid_same_day_switch: $("chkForbidSwitch").checked,
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
+      force_include_codes: Array.from(state.forceIncludeCodes),
       locked_groups: { ...state.lockedGroups },
       blocked_sections: (state.blockedSections || []).slice(0, 60).map((b) => ({
         code: String(b.code || "").trim().toUpperCase(),
@@ -2969,6 +2994,11 @@
         `<button type="button" class="pill pill-btn pill-blue mono" data-unlock-group="${escapeHtml(code)}" title="Bỏ khóa nhóm ${escapeHtml(grp)} cho ${escapeHtml(code)}">🔒 ${escapeHtml(code)}: ${escapeHtml(grp)} ×</button>`
       );
     }
+    for (const code of state.forceIncludeCodes) {
+      items.push(
+        `<button type="button" class="pill pill-btn pill-amber" data-unforce-include-code="${escapeHtml(code)}" title="Bỏ ép môn ${escapeHtml(code)} vào danh sách nghiệm">Đang ép vào nghiệm: ${escapeHtml(code)} ×</button>`
+      );
+    }
     for (const code of state.pinnedCodes) {
       items.push(
         `<button type="button" class="pill pill-btn pill-emerald" data-unpin="${escapeHtml(code)}">Ghim: ${escapeHtml(code)} ×</button>`
@@ -2984,6 +3014,20 @@
     }
     box.hidden = items.length === 0;
     wrap.innerHTML = items.join("");
+  }
+
+  function unforceIncludeCourse(rawCode) {
+    const code = String(rawCode || "").trim().toUpperCase();
+    if (!code) return;
+    captureEditStabilityAnchor({ excludeCodes: [code] });
+    state.forceIncludeCodes.delete(code);
+    state.pinnedCodes.delete(code);
+    delete state.lockedGroups[code];
+    resetVariantState();
+    sfx()?.playPop("out");
+    renderPinChips();
+    showToast(`Đã bỏ ép ${code} khỏi danh sách nghiệm`);
+    runSolve();
   }
 
   function scheduleAutoSolve(delayMs = 0) {
@@ -3367,6 +3411,9 @@
     if (headlessToggle) headlessToggle.hidden = !allowInteractive;
     if ($("inpDotHint")?.closest(".field-group")) {
       $("inpDotHint").closest(".field-group").hidden = demoMode;
+    }
+    if ($("inpScanExtraCodes")?.closest(".field-group")) {
+      $("inpScanExtraCodes").closest(".field-group").hidden = demoMode;
     }
     if ($("btnStartScan")) $("btnStartScan").hidden = demoMode || useSavedSession;
     const quickSeatBtn = $("btnQuickSeatCheck");
@@ -3767,6 +3814,7 @@
     listEl.innerHTML = cands
       .map((c) => {
         const isPinned = state.pinnedCodes.has(c.code);
+        const isForced = state.forceIncludeCodes.has(c.code);
         const tierBadge = c.is_failed_retake
           ? `<span class="pill pill-amber">Học lại</span>`
           : c.tier === 1
@@ -3774,6 +3822,9 @@
           : c.is_retake
           ? `<span class="pill pill-blue">Cải thiện</span>`
           : `<span class="pill pill-emerald">Tự chọn</span>`;
+        const forcedChipHtml = isForced
+          ? `<button type="button" class="pill pill-btn pill-amber pick-force-pill" data-unforce-include-code="${escapeHtml(c.code)}" title="Bỏ ép môn ${escapeHtml(c.code)} khỏi danh sách nghiệm">Đang ép vào nghiệm ×</button>`
+          : "";
         const factorsTip = (c.workload_factors || []).join(" · ");
         const catMeta = c.catalog ? ` · ${escapeHtml(c.catalog)}` : "";
         const unlocksList = Array.isArray(c.unlocks_codes) ? c.unlocks_codes : [];
@@ -3806,6 +3857,7 @@
                 ${isPinned ? "★ Đã ghim" : "★ Ghim"}
               </button>
               <button type="button" class="btn btn-danger-ghost btn-sm" data-add-exclude="${escapeHtml(c.code)}">✕ Bỏ</button>
+              ${forcedChipHtml}
             </div>
           </div>`;
       })
@@ -5938,12 +5990,24 @@
       const droppedD1Set = getDroppedD1CodeSet();
       tbody.innerHTML = visibleEntries
         .map(({ item: e, cat }) => {
-          const isUserHidden = cat === "user_hidden" || state.excludedCodes.has(e.code);
+          const codeUp = String(e.code || "").trim().toUpperCase();
+          const isUserHidden =
+            cat === "user_hidden" || state.excludedCodes.has(codeUp) || state.excludedCodes.has(e.code);
           const isDroppedD1 =
-            droppedD1Set.has(String(e.code || "").trim().toUpperCase()) ||
-            (isUserHidden && isKnownD1CourseCode(e.code));
+            droppedD1Set.has(codeUp) ||
+            (isUserHidden && isKnownD1CourseCode(codeUp));
           const unhideBtn = isUserHidden
-            ? `<button type="button" class="excluded-unhide-btn${isDroppedD1 ? " is-restore-d1" : ""}" data-unhide-code="${escapeHtml(e.code)}">${isDroppedD1 ? "Khôi phục Đ1" : "Bỏ ẩn"}</button>`
+            ? `<button type="button" class="excluded-unhide-btn${isDroppedD1 ? " is-restore-d1" : ""}" data-unhide-code="${escapeHtml(codeUp)}">${isDroppedD1 ? "Khôi phục Đ1" : "Bỏ ẩn"}</button>`
+            : "";
+          const canForceInclude =
+            !isUserHidden &&
+            FORCE_INCLUDABLE_EXCLUDED_CATS.has(cat) &&
+            e.has_sections !== false;
+          const isAlreadyForced = state.forceIncludeCodes.has(codeUp);
+          const forceIncludeBtn = canForceInclude
+            ? isAlreadyForced
+              ? `<button type="button" class="excluded-force-btn is-active" data-unforce-include-code="${escapeHtml(codeUp)}" title="Bỏ ép môn ${escapeHtml(codeUp)} khỏi danh sách nghiệm">Đang ép vào nghiệm ×</button>`
+              : `<button type="button" class="excluded-force-btn" data-force-include-code="${escapeHtml(codeUp)}" title="Đưa môn ${escapeHtml(codeUp)} vào tập ứng viên xếp lịch">+ Đưa vào nghiệm</button>`
             : "";
           const fullReason = String(e.reason || "").trim();
           const shortTag = String(e.reason_tag || fullReason).trim();
@@ -5962,6 +6026,7 @@
                       : ""
                   }
                   ${unhideBtn}
+                  ${forceIncludeBtn}
                 </div>
               </td>
             </tr>`;
@@ -7765,6 +7830,7 @@
         captureEditStabilityAnchor({ excludeCodes: [slot.code] });
         state.excludedCodes.add(slot.code);
         state.pinnedCodes.delete(slot.code);
+        state.forceIncludeCodes.delete(slot.code);
         delete state.lockedGroups[slot.code];
         sfx()?.playPop("out");
         showToast(`Đã xóa ${slot.code} — đang giải lại lịch!`);
@@ -7993,6 +8059,9 @@
       state.creditFilter = "ALL";
       state.clusterQuery = "";
       state.selectedRank = 1;
+      state.pinnedCodes.clear();
+      state.excludedCodes.clear();
+      state.forceIncludeCodes.clear();
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
@@ -8742,6 +8811,7 @@
       forbid_same_day_switch: false,
       pinned_codes: [],
       excluded_codes: [],
+      force_include_codes: [],
       locked_groups: {},
       blocked_sections: [],
       anchor_plan_courses: [],
@@ -9389,6 +9459,7 @@
       state.studentName = "";
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
+      state.forceIncludeCodes.clear();
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
@@ -10050,6 +10121,7 @@
       state.selectedRank = 1;
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
+      state.forceIncludeCodes.clear();
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
@@ -10250,6 +10322,7 @@
       headless: true,
       targetDotHint: $("inpDotHint").value,
       onlyCodes: state.quickRefreshCodes,
+      extraCodes: parseExtraCourseCodesInput($("inpScanExtraCodes")?.value || ""),
       tkbOnly: state.tkbOnlyScan,
       errorEl: $("loginFormError"),
       submitBtnEl: $("btnRescanWithSession"),
@@ -10387,6 +10460,7 @@
     headless,
     targetDotHint,
     onlyCodes,
+    extraCodes = [],
     tkbOnly = false,
     errorEl,
     passInputEl,
@@ -10397,6 +10471,7 @@
     const resolvedMode =
       mode === "session" ? "session" : state.allowInteractiveBrowser ? mode : "credentials";
     const normalizedOnlyCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
+    const normalizedExtraCodes = parseExtraCourseCodesInput(extraCodes);
     const busySlots = getCustomBusySlotsPayload();
     const payload = {
       mode: resolvedMode,
@@ -10408,6 +10483,9 @@
     };
     if (normalizedOnlyCodes.length) {
       payload.only_codes = normalizedOnlyCodes;
+    }
+    if (normalizedExtraCodes.length) {
+      payload.extra_codes = normalizedExtraCodes;
     }
     if (busySlots.length) {
       payload.custom_busy_slots = busySlots;
@@ -10431,6 +10509,7 @@
       mode: resolvedMode,
       targetDotHint: payload.target_dot_hint,
       onlyCodes: normalizedOnlyCodes,
+      extraCodes: normalizedExtraCodes,
       tkbOnly: Boolean(tkbOnly),
     };
     if (closeLoginModal) closeModal($("loginModal"), false);
@@ -10528,6 +10607,7 @@
 
   $("loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const extraCodes = parseExtraCourseCodesInput($("inpScanExtraCodes")?.value || "");
     if (state.hasMybkSession && !state.forceAccountSwitch && !state.publicDemo) {
       await submitMybkScan({
         mode: "session",
@@ -10536,6 +10616,7 @@
         headless: true,
         targetDotHint: $("inpDotHint").value,
         onlyCodes: state.quickRefreshCodes,
+        extraCodes,
         tkbOnly: state.tkbOnlyScan,
         errorEl: $("loginFormError"),
         submitBtnEl: $("btnRescanWithSession"),
@@ -10550,6 +10631,7 @@
       headless: $("chkHeadless").checked,
       targetDotHint: $("inpDotHint").value,
       onlyCodes: state.quickRefreshCodes,
+      extraCodes,
       tkbOnly: state.tkbOnlyScan,
       errorEl: $("loginFormError"),
       passInputEl: $("inpMybkPass"),
@@ -10566,6 +10648,7 @@
       password: $("inpLandingPass").value,
       headless: $("chkLandingHeadless")?.checked,
       targetDotHint: $("inpLandingDotHint")?.value || "",
+      extraCodes: parseExtraCourseCodesInput($("inpLandingExtraCodes")?.value || ""),
       errorEl: $("landingFormError"),
       passInputEl: $("inpLandingPass"),
       submitBtnEl: $("btnLandingSubmit"),
@@ -10593,6 +10676,7 @@
       headless: false,
       targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
       onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
+      extraCodes: Array.isArray(meta.extraCodes) ? meta.extraCodes : [],
       tkbOnly: Boolean(meta.tkbOnly),
       submitBtnEl: $("btnScanRetryEdge"),
       closeLoginModal: false,
@@ -10612,6 +10696,7 @@
         headless: true,
         targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
         onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
+        extraCodes: Array.isArray(meta.extraCodes) ? meta.extraCodes : [],
         tkbOnly: Boolean(meta.tkbOnly),
         submitBtnEl: $("btnScanRetry"),
         closeLoginModal: false,
@@ -10914,6 +10999,7 @@
       state.selectedRank = 1;
       state.pinnedCodes.clear();
       state.excludedCodes.clear();
+      state.forceIncludeCodes.clear();
       state.lockedGroups = {};
       state.blockedSections = [];
       state.anchorPlanCourses = [];
@@ -10945,6 +11031,11 @@
   });
 
   $("courseCardsList").addEventListener("click", (e) => {
+    const unforceBtn = e.target.closest("[data-unforce-include-code]");
+    if (unforceBtn) {
+      unforceIncludeCourse(unforceBtn.dataset.unforceIncludeCode);
+      return;
+    }
     const pinBtn = e.target.closest("[data-toggle-pin]");
     if (pinBtn) {
       const code = pinBtn.dataset.togglePin;
@@ -10971,6 +11062,7 @@
       captureEditStabilityAnchor({ excludeCodes: [code] });
       state.excludedCodes.add(code);
       state.pinnedCodes.delete(code);
+      state.forceIncludeCodes.delete(code);
       delete state.lockedGroups[code];
       resetVariantState();
       sfx()?.playPop("out");
@@ -10981,6 +11073,11 @@
   });
 
   $("pinChips").addEventListener("click", (e) => {
+    const unforceBtn = e.target.closest("[data-unforce-include-code]");
+    if (unforceBtn) {
+      unforceIncludeCourse(unforceBtn.dataset.unforceIncludeCode);
+      return;
+    }
     const unlockBtn = e.target.closest("[data-unlock-group]");
     if (unlockBtn) {
       const code = unlockBtn.dataset.unlockGroup;
@@ -11023,6 +11120,7 @@
   $("btnClearPins").addEventListener("click", () => {
     state.pinnedCodes.clear();
     state.excludedCodes.clear();
+    state.forceIncludeCodes.clear();
     state.lockedGroups = {};
     clearEditStabilityAnchor();
     state.selectedRank = 1;
@@ -11995,6 +12093,25 @@
   });
 
   $("excludedTableBody")?.addEventListener("click", (e) => {
+    const forceBtn = e.target.closest("[data-force-include-code]");
+    if (forceBtn) {
+      const code = String(forceBtn.dataset.forceIncludeCode || "").trim().toUpperCase();
+      if (!code) return;
+      captureEditStabilityAnchor({ excludeCodes: [code] });
+      state.forceIncludeCodes.add(code);
+      state.excludedCodes.delete(code);
+      resetVariantState();
+      renderPinChips();
+      sfx()?.playPop("in");
+      showToast(`Đã đưa ${code} vào danh sách ứng viên & xếp lại lịch!`);
+      runSolve();
+      return;
+    }
+    const unforceBtn = e.target.closest("[data-unforce-include-code]");
+    if (unforceBtn) {
+      unforceIncludeCourse(unforceBtn.dataset.unforceIncludeCode);
+      return;
+    }
     const btn = e.target.closest("[data-unhide-code]");
     if (!btn) return;
     const code = btn.dataset.unhideCode || "";

@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from itertools import combinations
 from time import monotonic
 from typing import Any, Literal, Self
+from unicodedata import normalize
 
 from ortools.sat.python import cp_model
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -81,7 +82,7 @@ PERIOD_TIMES: dict[int, str] = {
 
 _PHYSICAL_CAMPUSES = {"CS1", "CS2"}
 _PASS_LETTERS = {"A+", "A"}
-_EXEMPT_LETTERS = {"MT", "DT"}
+_EXEMPT_LETTERS = {"MT", "DT", "M", "MIỄN", "MIEN", "Đ", "ĐẠT", "DAT"}
 _IMPROVABLE_LETTERS = {"B+", "B", "C+", "C", "D+", "D"}
 _FAIL_LETTERS = {"F", "KD", "KĐ", "RT", "CT", "V", "VT"}
 _IMPROVE_WEIGHT = {"D": 40, "D+": 32, "C": 24, "C+": 14, "B": 8, "B+": 4}
@@ -243,6 +244,10 @@ _ANCHOR_BACKUP_KEEP_COURSE_BONUS = 12_000
 _ANCHOR_BACKUP_EXTRA_COURSE_PENALTY = -12_000
 _ANCHOR_BACKUP_KEEP_SECTION_BONUS = 10_000
 
+# Objective preference for user force-included courses (e.g. already-passed/exempt English
+# explicitly brought into candidate/solution generation without hard-pinning every cluster).
+_FORCE_INCLUDE_BONUS = 650
+
 
 def _norm_group_key(group: str) -> str:
     """Normalize group/subgroup tokens so A01_A01, A01-A01, A01/A01 match cleanly."""
@@ -306,6 +311,7 @@ class InteractiveFilter(_Base):
     forbid_same_day_switch: bool = False
     pinned_codes: tuple[str, ...] = ()
     excluded_codes: tuple[str, ...] = ()
+    force_include_codes: tuple[str, ...] = ()
     locked_groups: dict[str, str] = Field(default_factory=dict)
     custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=60)
     friend_targets: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
@@ -316,6 +322,16 @@ class InteractiveFilter(_Base):
     rank_mode: RankMode = "balanced"
     max_clusters: int = Field(default=80, ge=5, le=200)
     time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
+
+    @field_validator("force_include_codes", mode="after")
+    @classmethod
+    def _validate_force_include_codes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        cleaned: list[str] = []
+        for raw in value:
+            code = str(raw).strip().upper()
+            if code and code not in cleaned:
+                cleaned.append(code)
+        return tuple(cleaned)
 
     @field_validator("locked_groups", mode="after")
     @classmethod
@@ -418,7 +434,7 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
     allowed_letters = _RETAKE_THRESHOLDS.get(retake_min_grade, _RETAKE_THRESHOLDS["C+"])
     score_ceil = _RETAKE_SCORE_CEILING.get(retake_min_grade, 7.0)
     if grade.letter:
-        lt = grade.letter.upper()
+        lt = normalize("NFC", grade.letter.strip()).upper()
         if lt in _PASS_LETTERS:
             return "passed", 0
         if lt in _EXEMPT_LETTERS:
@@ -792,7 +808,9 @@ def _compute_safe_steps(
         step_no += 1
 
     for code, cur_grp in d1_map.items():
-        chosen = d1_chosen[code]
+        chosen = d1_chosen.get(code)
+        if chosen is None:
+            continue
         if chosen.group != cur_grp and chosen.label != cur_grp:
             steps.append(
                 {
@@ -835,7 +853,26 @@ def _compute_safe_steps(
         step_no += 1
 
     for code, cur_grp in d1_map.items():
-        chosen = d1_chosen[code]
+        chosen = d1_chosen.get(code)
+        if chosen is None or not chosen.slots:
+            steps.append(
+                {
+                    "step": "Giữ nguyên",
+                    "action": "GIỮ NGUYÊN Đ1",
+                    "code": code,
+                    "name": "",
+                    "credits": 0,
+                    "from_group": cur_grp,
+                    "to_group": chosen.label if chosen is not None else cur_grp,
+                    "seats": _seat_fmt(chosen) if chosen is not None else "?",
+                    "tight": False,
+                    "schedule": "Chưa có dữ liệu lịch ĐKMH",
+                    "weeks": "",
+                    "note": "Giữ nguyên nhóm Đ1 (chưa có dữ liệu lịch lớp để kiểm tra trùng giờ)",
+                    "note_detail": "",
+                }
+            )
+            continue
         if chosen.group == cur_grp or chosen.label == cur_grp:
             steps.append(
                 {
@@ -2207,6 +2244,8 @@ def _prepare_solve_context(
     d1_dropped_map = {c: grp for c, grp in raw_d1_map.items() if c in excluded_user}
     d1_map = {c: grp for c, grp in raw_d1_map.items() if c not in excluded_user}
     pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
+    force_include_set = {c.upper() for c in flt.force_include_codes} - excluded_user
+    override_set = pinned_set | force_include_set
 
     eff_tier2_mode: Tier2Mode = (
         "new_only"
@@ -2360,6 +2399,13 @@ def _prepare_solve_context(
         else None
     )
 
+    def _is_english_or_non_jp_foreign_lang(c_obj: WorkspaceCourse, eff_cat: str = "") -> bool:
+        code_u = c_obj.code.strip().upper()
+        if is_japanese_language_course(code_u, c_obj.name, c_obj.catalog):
+            return False
+        cat = eff_cat or c_obj.canonical_category
+        return code_u.startswith("LA") or cat == "foreign_lang"
+
     def _section_allowed_for_course(c_obj: WorkspaceCourse, sec: WorkspaceSection) -> bool:
         if prefixes_cf and not sec.group.casefold().startswith(prefixes_cf):
             return False
@@ -2400,6 +2446,7 @@ def _prepare_solve_context(
         )
     d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
     lock_errors: list[str] = []
+    lock_error_codes: set[str] = set()
 
     def _sort_open_sections_for_ui(
         c_code: str, secs: list[WorkspaceSection]
@@ -2423,9 +2470,11 @@ def _prepare_solve_context(
         orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
         d1_original_sec[code] = orig
         orig_blocked = orig is not None and _section_is_blocked(code, orig, blocked_keys)
+        is_en_fl = _is_english_or_non_jp_foreign_lang(c_obj)
         orig_valid_jp = (
-            orig is None or _section_allowed_for_course(c_obj, orig)
+            orig is None or is_en_fl or _section_allowed_for_course(c_obj, orig)
         ) and not orig_blocked
+        has_prefix_match = any(_section_allowed_for_course(c_obj, s) for s in all_secs)
         all_open_d1 = [
             s
             for s in all_secs
@@ -2433,7 +2482,7 @@ def _prepare_solve_context(
             and (
                 (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
                 or (
-                    _section_allowed_for_course(c_obj, s)
+                    (_section_allowed_for_course(c_obj, s) or (is_en_fl and not has_prefix_match))
                     and (not flt.exclude_full or not s.is_full)
                 )
             )
@@ -2447,6 +2496,7 @@ def _prepare_solve_context(
 
         if code in locked_map:
             want_grp = locked_map[code]
+            want_norm = _norm_group_key(want_grp)
             locked_hit = next(
                 (
                     s
@@ -2459,7 +2509,12 @@ def _prepare_solve_context(
                     s
                     for s in all_secs
                     if not _section_is_blocked(code, s, blocked_keys)
-                    and (s.label.upper() == want_grp or s.group.upper() == want_grp)
+                    and (
+                        s.label.upper() == want_grp
+                        or s.group.upper() == want_grp
+                        or _norm_group_key(s.label) == want_norm
+                        or _norm_group_key(s.group) == want_norm
+                    )
                 ),
                 None,
             )
@@ -2467,9 +2522,14 @@ def _prepare_solve_context(
                 usable_sections[code] = [locked_hit]
             else:
                 lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
+                lock_error_codes.add(code)
                 usable_sections[code] = [orig] if (orig is not None and not orig_blocked) else []
-        elif not flt.allow_d1_edits and orig is not None and not orig_blocked:
-            usable_sections[code] = [orig]
+        elif not flt.allow_d1_edits and not orig_blocked:
+            usable_sections[code] = (
+                [orig]
+                if orig is not None
+                else [WorkspaceSection(code=code, group=cur_grp, slots=())]
+            )
         else:
             d1_candidates = all_open_d1
             d1_pref_grp = cur_grp if orig_valid_jp else None
@@ -2490,6 +2550,13 @@ def _prepare_solve_context(
                 preferred_group_norm=friend_map.get(code, ""),
                 anchor_group_norm=anchor_map.get(code, ""),
             )
+
+        if not usable_sections.get(code) and code not in lock_error_codes:
+            if orig_blocked:
+                lock_errors.append(f"{code}: tất cả nhóm lớp Đ1 đã bị đánh dấu hết chỗ")
+                lock_error_codes.add(code)
+            else:
+                usable_sections[code] = [WorkspaceSection(code=code, group=cur_grp, slots=())]
 
         d1_secs_for_periods = usable_sections.get(code, []) or all_secs
         d1_weekly_periods = _min_weekly_periods(d1_secs_for_periods) if c_obj.credits > 0 else 0
@@ -2542,7 +2609,7 @@ def _prepare_solve_context(
             continue
 
         is_retake = code in improvable
-        if code in earned_codes and not is_retake:
+        if code in earned_codes and not is_retake and code not in force_include_set:
             g = grades_by_code[code]
             grade_lbl = g.letter or g.score
             if code in non_gpa_passed:
@@ -2561,7 +2628,7 @@ def _prepare_solve_context(
                     short_grade if len(short_grade) <= 30 else "Đã đạt",
                 )
             continue
-        if is_retake and eff_tier2_mode == "new_only":
+        if is_retake and eff_tier2_mode == "new_only" and code not in force_include_set:
             g = grades_by_code[code]
             _exclude(
                 code,
@@ -2574,6 +2641,7 @@ def _prepare_solve_context(
         if (
             not is_retake
             and b23_done
+            and code not in force_include_set
             and is_management_b23(
                 code,
                 course.groups,
@@ -2594,7 +2662,7 @@ def _prepare_solve_context(
             not is_retake
             and course_pe_part is not None
             and course_pe_part in pe_done_parts
-            and code not in pinned_set
+            and code not in override_set
         ):
             _exclude(
                 code,
@@ -2604,7 +2672,7 @@ def _prepare_solve_context(
             )
             continue
 
-        if flt.enforce_tctl_gate and not is_retake and code not in pinned_set:
+        if flt.enforce_tctl_gate and not is_retake and code not in override_set:
             gate_hit = check_tctl_gate_with_tag(
                 code,
                 standing,
@@ -2627,7 +2695,7 @@ def _prepare_solve_context(
                 tq_codes.append(target)
             elif rule.kind == "recommended" and target not in earned_codes:
                 unmet_kn.append(target)
-        if tq_blockers and code not in pinned_set:
+        if tq_blockers and code not in override_set:
             tq_tag = (
                 f"Thiếu TQ: {tq_codes[0]}"
                 if len(tq_codes) == 1
@@ -2673,7 +2741,7 @@ def _prepare_solve_context(
             eff_tier2_mode == "retake_only"
             and assessment.tier == 2
             and not is_retake
-            and code not in pinned_set
+            and code not in override_set
         ):
             _exclude(
                 code,
@@ -2683,7 +2751,7 @@ def _prepare_solve_context(
             )
             continue
 
-        if flt.exclude_projects and assessment.is_project and code not in pinned_set:
+        if flt.exclude_projects and assessment.is_project and code not in override_set:
             _exclude(
                 code,
                 "filtered",
@@ -2694,7 +2762,7 @@ def _prepare_solve_context(
         if (
             flt.exclude_unmet_kn_specialty
             and assessment.is_unmet_kn_specialty
-            and code not in pinned_set
+            and code not in override_set
         ):
             kn_tag = (
                 f"Thiếu KN: {unmet_kn[0]}"
@@ -2712,7 +2780,7 @@ def _prepare_solve_context(
                 kn_tag,
             )
             continue
-        if flt.exclude_political_skip and assessment.is_political_skip and code not in pinned_set:
+        if flt.exclude_political_skip and assessment.is_political_skip and code not in override_set:
             _exclude(
                 code,
                 "filtered",
@@ -2720,7 +2788,7 @@ def _prepare_solve_context(
                 "Chưa học môn CT trước",
             )
             continue
-        if not is_retake and assessment.workload > flt.max_workload and code not in pinned_set:
+        if not is_retake and assessment.workload > flt.max_workload and code not in override_set:
             _exclude(
                 code,
                 "filtered",
@@ -2731,7 +2799,7 @@ def _prepare_solve_context(
         if (
             flt.focus_track == "no_specialty"
             and assessment.specialty_groups
-            and code not in pinned_set
+            and code not in override_set
         ):
             _exclude(
                 code,
@@ -2745,9 +2813,70 @@ def _prepare_solve_context(
         if not raw_secs:
             _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này", "Không mở lớp")
             continue
+
         prefix_secs = [
             s for s in raw_secs if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
         ]
+        if not prefix_secs and _is_english_or_non_jp_foreign_lang(
+            course, assessment.canonical_category
+        ):
+            prefix_secs = list(raw_secs)
+
+        if code in locked_map:
+            want_grp = locked_map[code]
+            want_norm = _norm_group_key(want_grp)
+            locked_hit = next(
+                (
+                    s
+                    for s in raw_secs
+                    if not _section_is_blocked(code, s, blocked_keys)
+                    and (s.label.upper() == want_grp or s.group.upper() == want_grp)
+                ),
+                None,
+            ) or next(
+                (
+                    s
+                    for s in raw_secs
+                    if not _section_is_blocked(code, s, blocked_keys)
+                    and (
+                        _norm_group_key(s.label) == want_norm
+                        or _norm_group_key(s.group) == want_norm
+                    )
+                ),
+                None,
+            )
+            if locked_hit is not None:
+                if dhnb_jp_rule is not None and is_japanese_language_course(
+                    course.code, course.name, course.catalog
+                ):
+                    pref_for_ui = [
+                        s
+                        for s in prefix_secs
+                        if section_matches_dhnb_japanese_rule(
+                            s.group, dhnb_jp_rule["allowed_groups"]
+                        )
+                    ]
+                else:
+                    pref_for_ui = prefix_secs
+                ui_open = [
+                    s
+                    for s in pref_for_ui
+                    if (not flt.exclude_full or not s.is_full)
+                    and not _section_is_blocked(code, s, blocked_keys)
+                ]
+                if locked_hit not in ui_open:
+                    ui_open = [locked_hit, *ui_open]
+                course_sections_out[code] = [
+                    _serialize_course_section(s, is_d1_original=False)
+                    for s in _sort_open_sections_for_ui(code, ui_open)
+                ]
+                usable_sections[code] = [locked_hit]
+                eligible_new_codes.append(code)
+            else:
+                lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
+                lock_error_codes.add(code)
+            continue
+
         if not prefix_secs:
             _exclude(
                 code,
@@ -2800,53 +2929,29 @@ def _prepare_solve_context(
             _serialize_course_section(s, is_d1_original=False)
             for s in _sort_open_sections_for_ui(code, open_secs)
         ]
-        if code in locked_map:
-            want_grp = locked_map[code]
-            locked_hit = next(
-                (
-                    s
-                    for s in open_secs
-                    if s.label.upper() == want_grp or s.group.upper() == want_grp
-                ),
-                None,
-            ) or next(
-                (
-                    s
-                    for s in raw_secs
-                    if not _section_is_blocked(code, s, blocked_keys)
-                    and (s.label.upper() == want_grp or s.group.upper() == want_grp)
-                ),
-                None,
-            )
-            if locked_hit is not None:
-                usable_sections[code] = [locked_hit]
-                eligible_new_codes.append(code)
-            else:
-                lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
-        else:
-            avail_secs = (
-                [s for s in open_secs if not _section_hits_busy_slots(s, flt.custom_busy_slots)]
-                if flt.custom_busy_slots
-                else open_secs
-            )
-            if not avail_secs:
-                _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu", "Trùng giờ bận")
-                continue
-            usable_sections[code] = _dedup_identical_sections(
-                code,
-                avail_secs,
-                None,
-                preferred_group_norm=friend_map.get(code, ""),
-                anchor_group_norm=anchor_map.get(code, ""),
-            )
-            eligible_new_codes.append(code)
+        avail_secs = (
+            [s for s in open_secs if not _section_hits_busy_slots(s, flt.custom_busy_slots)]
+            if flt.custom_busy_slots
+            else open_secs
+        )
+        if not avail_secs:
+            _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu", "Trùng giờ bận")
+            continue
+        usable_sections[code] = _dedup_identical_sections(
+            code,
+            avail_secs,
+            None,
+            preferred_group_norm=friend_map.get(code, ""),
+            anchor_group_norm=anchor_map.get(code, ""),
+        )
+        eligible_new_codes.append(code)
 
     pin_errors = [
         *lock_errors,
         *(
             f"{c}: {excluded_reasons.get(c, 'không tìm thấy')}"
             for c in sorted(pinned_set)
-            if c not in usable_sections and c not in d1_map and c not in locked_map
+            if c not in usable_sections and c not in d1_map and c not in lock_error_codes
         ),
     ]
 
@@ -2862,6 +2967,7 @@ def _prepare_solve_context(
         "d1_map": d1_map,
         "locked_map": locked_map,
         "pinned_set": pinned_set,
+        "force_include_set": force_include_set,
         "eff_tier2_mode": eff_tier2_mode,
         "earned_codes": earned_codes,
         "improvable": improvable,
@@ -2876,6 +2982,7 @@ def _prepare_solve_context(
         "excluded_tags": excluded_tags,
         "excluded_categories": excluded_categories,
         "assessments": assessments,
+        "sections_by_code": sections_by_code,
         "usable_sections": usable_sections,
         "course_sections": course_sections_out,
         "eligible_new_codes": eligible_new_codes,
@@ -2940,7 +3047,8 @@ def enumerate_cluster_variants(
     anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
     effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
     pinned_set: set[str] = ctx["pinned_set"]
-    requested_new_codes = (pinned_set | set(d1_map)) - set(anchor_map)
+    force_include_set: set[str] = ctx["force_include_set"]
+    requested_new_codes = (pinned_set | force_include_set | set(d1_map)) - set(anchor_map)
     for code in all_codes:
         secs = list(usable_sections.get(code, ()))
         prim_grp = primary_groups.get(code, "")
@@ -3276,6 +3384,7 @@ def solve_interactive(
     d1_map: dict[str, str] = ctx["d1_map"]
     locked_map: dict[str, str] = ctx["locked_map"]
     pinned_set: set[str] = ctx["pinned_set"]
+    force_include_set: set[str] = ctx["force_include_set"]
     eff_tier2_mode: Tier2Mode = ctx["eff_tier2_mode"]
     earned_codes: set[str] = ctx["earned_codes"]
     improvable: dict[str, tuple[Grade, int]] = ctx["improvable"]
@@ -3290,6 +3399,7 @@ def solve_interactive(
     excluded_tags: dict[str, str] = ctx["excluded_tags"]
     excluded_categories: dict[str, str] = ctx["excluded_categories"]
     assessments: dict[str, CourseAssessment] = ctx["assessments"]
+    sections_by_code: dict[str, list[WorkspaceSection]] = ctx["sections_by_code"]
     usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
     course_sections_out: dict[str, list[dict[str, Any]]] = ctx["course_sections"]
     eligible_new_codes: list[str] = ctx["eligible_new_codes"]
@@ -3300,7 +3410,7 @@ def solve_interactive(
     anchor_map: dict[str, str] = ctx["anchor_map"]
     anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
     effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
-    requested_new_codes = (pinned_set | set(d1_map)) - set(anchor_map)
+    requested_new_codes = (pinned_set | force_include_set | set(d1_map)) - set(anchor_map)
     blocked_keys: set[tuple[str, str]] = ctx["blocked_keys"]
     unlocks_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_by_code"]
     unlocks_tq_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_tq_by_code"]
@@ -3528,7 +3638,11 @@ def solve_interactive(
 
         # Optional cap on maximum retake courses in one term
         if flt.max_retakes is not None:
-            retake_vars = [take_var[c] for c in eligible_new_codes if assessments[c].is_retake]
+            retake_vars = [
+                take_var[c]
+                for c in eligible_new_codes
+                if assessments[c].is_retake and c not in force_include_set
+            ]
             if retake_vars:
                 model.add(sum(retake_vars) <= flt.max_retakes)
 
@@ -3565,7 +3679,9 @@ def solve_interactive(
             c_obj = courses_by_code[code]
             a = assessments[code]
             if c_obj.credits == 0:
-                if code in failed_codes or a.tier == 1:
+                if code in force_include_set:
+                    course_scores.append(500 * take_var[code])
+                elif code in failed_codes or a.tier == 1:
                     course_scores.append(380 * take_var[code])
                 elif pe_part(code, c_obj.name, c_obj.groups) is not None:
                     course_scores.append(220 * take_var[code])
@@ -3623,6 +3739,8 @@ def solve_interactive(
                 r.kind == "recommended" and r.code.upper() not in earned_codes for r in c_obj.rules
             ):
                 score -= 20
+            if code in force_include_set:
+                score += _FORCE_INCLUDE_BONUS
             course_scores.append(score * take_var[code])
 
         # Section-level tie-breakers (avoid tight seats / full seats) + soft friend/anchor bonuses
@@ -3648,7 +3766,7 @@ def solve_interactive(
             for code in eligible_new_codes:
                 if code in anchor_map:
                     terms.append(keep_course_bonus * take_var[code])
-                elif code not in pinned_set:
+                elif code not in pinned_set and code not in force_include_set:
                     terms.append(extra_course_penalty * take_var[code])
             for (code, _idx), (v, s) in sec_vars.items():
                 anchor_grp = anchor_map.get(code, "")
@@ -4030,6 +4148,7 @@ def solve_interactive(
                 ),
                 "chain_depth": int(transitive_unlocks.get(code.upper(), ((), 0))[1]),
                 "pinned": code in pinned_set,
+                "force_included": code in force_include_set,
                 "open_sections": [
                     {
                         "group": s.label,
@@ -4053,6 +4172,7 @@ def solve_interactive(
             "reason": reason,
             "reason_tag": excluded_tags.get(code, reason[:30]),
             "category": excluded_categories.get(code, "filtered"),
+            "has_sections": bool(sections_by_code.get(code)),
         }
         for code, reason in sorted(excluded_reasons.items())
     ]
@@ -4123,7 +4243,7 @@ def solve_interactive(
                 "name": courses_by_code[code].name,
                 "credits": courses_by_code[code].credits,
                 "group": grp,
-                "alternatives": len(usable_sections.get(code, [])),
+                "alternatives": sum(1 for s in usable_sections.get(code, []) if s.slots),
                 "unlocks_codes": list(unlocks_by_code.get(code, ())),
                 "unlocks_tq_codes": list(unlocks_tq_by_code.get(code, ())),
                 "transitive_unlocks_tq_count": len(trans_codes),

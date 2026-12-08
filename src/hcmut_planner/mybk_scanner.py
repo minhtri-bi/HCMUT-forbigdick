@@ -29,6 +29,7 @@ import ssl
 import sys
 import threading
 import time
+import unicodedata
 import zlib
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Generator, Iterable
@@ -79,7 +80,11 @@ from .calendar_export import (
     extract_tkb_rows_from_json,
     parse_tkb_rows_from_tables,
 )
-from .curriculum_catalog import build_program_enrichment, match_program_for_workspace
+from .curriculum_catalog import (
+    build_program_enrichment,
+    load_shared_courses,
+    match_program_for_workspace,
+)
 from .hcmut_rules import (
     detect_class_prefix_from_progress,
     evaluate_standing,
@@ -96,7 +101,7 @@ from .planner_advanced import (
     WorkspaceSlot,
 )
 from .tables import campus as detect_campus
-from .tables import normalize_mybk_grade, parse_week_mask
+from .tables import canonicalize_mybk_grade_letter, normalize_mybk_grade, parse_week_mask
 
 SSO_HOST = "sso.hcmut.edu.vn"
 MYBK_HOST = "mybk.hcmut.edu.vn"
@@ -205,6 +210,10 @@ _STATIC_EXT = (
     ".map",
 )
 _COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{4})\b")
+_CTDT_ENGLISH_CODES: frozenset[str] = frozenset({"LA1003", "LA1005", "LA1007", "LA1009"})
+_PASSED_GRADE_LETTERS: frozenset[str] = frozenset(
+    {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"}
+)
 
 
 def is_request_allowed_readonly(method: str, url: str) -> bool:
@@ -669,7 +678,7 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
             # Standard MyBK CTĐT row order after (Mã MH, Tên MH): [Điểm số, Điểm chữ, Số TC, ...]
             # Handle both 3-col and 4+ col tables gracefully.
             for cell in tail:
-                up = cell.upper()
+                up = unicodedata.normalize("NFC", cell).upper()
                 if up in {
                     "A+",
                     "A",
@@ -682,6 +691,12 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
                     "F",
                     "MT",
                     "DT",
+                    "M",
+                    "MIỄN",
+                    "MIEN",
+                    "Đ",
+                    "ĐẠT",
+                    "DAT",
                     "KD",
                     "KĐ",
                     "RT",
@@ -2417,6 +2432,7 @@ def _normalize_ctdt_api_grade(
     if not letter_str and not score_str:
         return None, None
 
+    canon_letter = canonicalize_mybk_grade_letter(letter_str)
     if score_str:
         try:
             num_score = float(score_str.replace(",", "."))
@@ -2424,9 +2440,7 @@ def _normalize_ctdt_api_grade(
             num_score = None
         if num_score is not None and num_score > 10.0:
             mapped_letter = _HCMUT_SPECIAL_SCORE_CODES.get(num_score)
-            clean_lt = (
-                (letter_str.upper() or mapped_letter) if (letter_str or mapped_letter) else None
-            )
+            clean_lt = (canon_letter or mapped_letter) if (canon_letter or mapped_letter) else None
             return clean_lt, None
 
     lt_n, sc_n = normalize_mybk_grade(letter_str or None, score_str or None)
@@ -2578,8 +2592,13 @@ def parse_mybk_ctdt_api_json(
                 row.get("diemchu") if row.get("diemchu") is not None else row.get("diemChu")
             )
             score_val = row.get("diemso") if row.get("diemso") is not None else row.get("diemSo")
+            ctdt_diem_dat_raw = (
+                row.get("diemdat") if row.get("diemdat") is not None else row.get("diemDat")
+            )
             try:
                 lt_n, sc_n = _normalize_ctdt_api_grade(letter_val, score_val)
+                if lt_n is None and sc_n is None and _is_diem_dat_passed(ctdt_diem_dat_raw):
+                    lt_n = "DT"
                 if lt_n is not None or sc_n is not None:
                     grades[code] = Grade(
                         code=code,
@@ -2618,15 +2637,26 @@ def parse_mybk_ctdt_api_json(
 
         letter_val = row.get("diemChu") if row.get("diemChu") is not None else row.get("diemchu")
         score_val = row.get("diemSo") if row.get("diemSo") is not None else row.get("diemso")
+        diem_dat_raw = row.get("diemDat") if row.get("diemDat") is not None else row.get("diemdat")
+        diem_dat = _is_diem_dat_passed(diem_dat_raw)
         try:
             lt_n, sc_n = _normalize_ctdt_api_grade(letter_val, score_val)
+            synthesized_dt = lt_n is None and sc_n is None and diem_dat
+            if synthesized_dt:
+                lt_n = "DT"
             if lt_n is not None or sc_n is not None:
                 prev_g = grades.get(code)
-                diem_dat_raw = (
-                    row.get("diemDat") if row.get("diemDat") is not None else row.get("diemdat")
+                prev_is_passed = prev_g is not None and (
+                    (canonicalize_mybk_grade_letter(prev_g.letter) or "") in _PASSED_GRADE_LETTERS
+                    or (not prev_g.letter and prev_g.score is not None and prev_g.score >= 4.0)
                 )
-                diem_dat = _is_diem_dat_passed(diem_dat_raw)
-                if prev_g is None or (prev_g.letter is None and lt_n is not None) or diem_dat:
+                if synthesized_dt:
+                    should_set = prev_g is None or not prev_is_passed
+                else:
+                    should_set = (
+                        prev_g is None or (prev_g.letter is None and lt_n is not None) or diem_dat
+                    )
+                if should_set:
                     grades[code] = Grade(
                         code=code,
                         letter=lt_n,
@@ -3473,7 +3503,7 @@ def _expand_sparse_search_prefixes(
         prefixes.update({f"{fac}10", f"{fac}20", f"{fac}30"})
         if fac == "CO":
             prefixes.add("CO31")
-    prefixes.update({"SP10", "IM10", "MT10", "MT20", "LA20"})
+    prefixes.update({"SP10", "IM10", "MT10", "MT20", "LA10", "LA20"})
     return sorted(prefixes)
 
 
@@ -4218,16 +4248,21 @@ def _quick_refresh_dkmh_via_http(
         q_cache_ttl = _dkmh_cache_ttl_seconds(quick=True)
 
         q_found: dict[str, str] = {}
+        q_found_meta: dict[str, tuple[str, str, int]] = {}
         for qc in quick_codes:
             hit_mh, cached_mh = _SHARED_MONHOC_ID_CACHE.get(("monhoc_id", str(selected_dot_id), qc))
             if hit_mh and isinstance(cached_mh, tuple) and cached_mh:
                 q_found[qc] = str(cached_mh[0])
+                if len(cached_mh) >= 3:
+                    q_found_meta[qc] = (str(cached_mh[0]), str(cached_mh[1]), int(cached_mh[2]))
+                else:
+                    q_found_meta[qc] = (str(cached_mh[0]), qc, 3)
                 with cache_hits_lock:
                     shared_cache_hits[0] += 1
 
         unknown_quick = sorted(c for c in quick_set if c not in q_found)
         q_prefixes, q_prefix_expected = _build_adaptive_search_prefixes(unknown_quick)
-        q_prefixes = q_prefixes[:12]
+        q_prefixes = q_prefixes[:25]
 
         def _fetch_q_prefix(pref: str, *, bypass: bool = False) -> dict[str, tuple[str, str, int]]:
             def _load() -> dict[str, tuple[str, str, int]]:
@@ -4330,6 +4365,7 @@ def _quick_refresh_dkmh_via_http(
                             for c_code, triple in parsed_map.items():
                                 if c_code in quick_set:
                                     q_found[c_code] = triple[0]
+                                    q_found_meta[c_code] = triple
                                     if c_code not in scheduled_q:
                                         scheduled_q.add(c_code)
                                         attempted_ops += 1
@@ -4386,6 +4422,7 @@ def _quick_refresh_dkmh_via_http(
                     for c_code, triple in parsed_map.items():
                         if c_code in quick_set:
                             q_found[c_code] = triple[0]
+                            q_found_meta[c_code] = triple
                 for idx_q, code in enumerate(sorted(q_found), 1):
                     _emit_local(
                         "dkmh_sections",
@@ -4413,6 +4450,7 @@ def _quick_refresh_dkmh_via_http(
                 for c_code, triple in parsed_map.items():
                     if c_code in quick_set:
                         q_found[c_code] = triple[0]
+                        q_found_meta[c_code] = triple
                 if len(pref) == 3 and len(parsed_map) >= 40:
                     missed = [
                         c
@@ -4463,6 +4501,22 @@ def _quick_refresh_dkmh_via_http(
             s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes
         ]
         merged_sections.extend(refreshed_sections)
+
+        existing_course_codes = {c.code.upper() for c in existing_workspace.courses}
+        missing_refreshed_codes = [
+            c for c in sorted(refreshed_codes) if c not in existing_course_codes
+        ]
+        merged_courses = list(existing_workspace.courses)
+        if missing_refreshed_codes:
+            shared_courses = load_shared_courses()
+            for code in missing_refreshed_codes:
+                meta_triple = q_found_meta.get(code)
+                name_c = meta_triple[1] if meta_triple else code
+                tc_c = meta_triple[2] if meta_triple else 3
+                merged_courses.append(
+                    _build_dkmh_workspace_course(code, name_c, tc_c, shared_courses)
+                )
+
         q_notes_list = [
             (
                 f"Quét nhanh sĩ số chỉ đọc 100% — HTTP trực tiếp (0 Chromium): "
@@ -4502,6 +4556,7 @@ def _quick_refresh_dkmh_via_http(
                 "dot_end": dot_end or existing_workspace.dot_end,
                 "dot_is_open": dot_is_open,
                 "dot_status_note": dot_status_note,
+                "courses": tuple(merged_courses),
                 "registered_d1": registered_d1 or existing_workspace.registered_d1,
                 "sections": tuple(merged_sections),
                 "scan_audit": ScanAudit(
@@ -4581,6 +4636,44 @@ def _build_adaptive_search_prefixes(
     return prefixes, prefix_expected
 
 
+def _build_dkmh_workspace_course(
+    code: str,
+    name_c: str,
+    tc_c: int,
+    shared_courses: dict[str, dict[str, Any]],
+) -> WorkspaceCourse:
+    """Build a WorkspaceCourse for a DKMH-discovered course absent from CTĐT, using catalog metadata."""
+    upper = code.strip().upper()
+    base = shared_courses.get(upper)
+    clean_name = name_c.strip() if name_c else ""
+    if base is not None:
+        base_name = str(base.get("name") or "").strip()
+        if clean_name and clean_name != upper and len(clean_name) > len(base_name):
+            eff_name = clean_name
+        else:
+            eff_name = base_name or clean_name or upper
+        base_cr = int(base.get("credits", 0))
+        # Use catalog credits when DKMH row fell back to bare placeholder (name==code or default 3 != catalog)
+        # or reported 0 while catalog has positive credits; otherwise preserve explicit DKMH credits.
+        if ((clean_name == upper or tc_c == 3) and 0 <= base_cr <= 12) or (
+            tc_c <= 0 and base_cr > 0
+        ):
+            eff_credits = base_cr
+        else:
+            eff_credits = tc_c if 0 <= tc_c <= 12 else base_cr
+        cat = "foreign_lang" if upper.startswith("LA") else str(base.get("cat") or "")
+    else:
+        eff_name = clean_name or upper
+        eff_credits = tc_c if 0 <= tc_c <= 12 else 0
+        cat = "foreign_lang" if upper.startswith("LA") else ""
+    return WorkspaceCourse(
+        code=upper,
+        name=eff_name,
+        credits=eff_credits,
+        canonical_category=cat,
+    )
+
+
 def _prepare_course_enrichment(
     *,
     ctdt_data: dict[str, Any],
@@ -4628,13 +4721,21 @@ def _prepare_course_enrichment(
             f"({prog_enr['cohort']} · {prog_enr['faculty']})."
         )
         for code, meta in prog_enr["courses"].items():
+            code_u = code.strip().upper()
             valid_rules = tuple(
                 Rule.model_validate(r)
                 for r in meta.get("rules", ())
                 if re.fullmatch(r"^[A-Z][A-Z0-9_]{1,19}$", str(r.get("code", "")))
             )
+            eff_cat = "foreign_lang" if code_u.startswith("LA") else str(meta.get("category") or "")
+            meta_mand = bool(meta.get("mandatory", False))
             if code in courses_map:
                 old = courses_map[code]
+                eff_mand = (
+                    (bool(old.is_mandatory) or meta_mand)
+                    if code_u in _CTDT_ENGLISH_CODES
+                    else meta_mand
+                )
                 courses_map[code] = WorkspaceCourse(
                     code=code,
                     name=old.name if len(old.name) > len(str(meta["name"])) else str(meta["name"]),
@@ -4645,8 +4746,8 @@ def _prepare_course_enrichment(
                     groups=tuple(meta.get("groups", ())),
                     rules=valid_rules,
                     catalog=old.catalog,
-                    canonical_category=str(meta.get("category") or ""),
-                    is_mandatory=bool(meta.get("mandatory", False)),
+                    canonical_category=eff_cat,
+                    is_mandatory=eff_mand,
                 )
             else:
                 courses_map[code] = WorkspaceCourse(
@@ -4656,8 +4757,8 @@ def _prepare_course_enrichment(
                     mandatory_term=meta.get("mandatory_term"),
                     groups=tuple(meta.get("groups", ())),
                     rules=valid_rules,
-                    canonical_category=str(meta.get("category") or ""),
-                    is_mandatory=bool(meta.get("mandatory", False)),
+                    canonical_category=eff_cat,
+                    is_mandatory=meta_mand,
                 )
     else:
         prog_low = prog_raw_name.lower()
@@ -4667,6 +4768,8 @@ def _prepare_course_enrichment(
             or cs_major_codes >= 2
         )
         for code, meta in enrichment.items():
+            code_u = code.strip().upper()
+            enr_cat = "foreign_lang" if code_u.startswith("LA") else ""
             if code in courses_map:
                 old = courses_map[code]
                 courses_map[code] = WorkspaceCourse(
@@ -4679,6 +4782,12 @@ def _prepare_course_enrichment(
                     groups=tuple(meta.get("groups", ())),
                     rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
                     catalog=old.catalog,
+                    canonical_category=enr_cat or old.canonical_category,
+                    is_mandatory=(
+                        (bool(old.is_mandatory) or meta.get("mandatory_term") is not None)
+                        if code_u in _CTDT_ENGLISH_CODES
+                        else old.is_mandatory
+                    ),
                 )
             elif is_cs_student:
                 courses_map[code] = WorkspaceCourse(
@@ -4688,7 +4797,20 @@ def _prepare_course_enrichment(
                     mandatory_term=meta.get("mandatory_term"),
                     groups=tuple(meta.get("groups", ())),
                     rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
+                    canonical_category=enr_cat,
+                    is_mandatory=(
+                        meta.get("mandatory_term") is not None
+                        if code_u in _CTDT_ENGLISH_CODES
+                        else None
+                    ),
                 )
+
+    for code, c_obj in list(courses_map.items()):
+        if (
+            code.strip().upper() in _CTDT_ENGLISH_CODES
+            and c_obj.canonical_category != "foreign_lang"
+        ):
+            courses_map[code] = c_obj.model_copy(update={"canonical_category": "foreign_lang"})
 
     matched_faculty_id = (
         str(matched_prog.get("faculty_id") or "") if matched_prog is not None else ""
@@ -4707,22 +4829,22 @@ def _prepare_course_enrichment(
 
     grades_map: dict[str, Grade] = ctdt_data["grades"]
     active_set = set(tkb_data["active"])
-    passed_letters = {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"}
 
     def _is_grad_cond(c_obj: WorkspaceCourse) -> bool:
         if c_obj.canonical_category == "grad_condition":
             return True
         return (not c_obj.canonical_category) and ("K" in c_obj.groups)
 
+    def _is_grade_passed(g: Grade) -> bool:
+        canon_lt = canonicalize_mybk_grade_letter(g.letter) or ""
+        return canon_lt in _PASSED_GRADE_LETTERS or (
+            not canon_lt and g.score is not None and g.score >= 4.0
+        )
+
     computed_ctdt_earned = sum(
         courses_map[c].credits
         for c, g in grades_map.items()
-        if c in courses_map
-        and not _is_grad_cond(courses_map[c])
-        and (
-            (g.letter or "").upper() in passed_letters
-            or (not g.letter and g.score is not None and g.score >= 4.0)
-        )
+        if c in courses_map and not _is_grad_cond(courses_map[c]) and _is_grade_passed(g)
     )
     reconciled_earned, tctl_fix_note = reconcile_earned_credits(
         ctdt_data["earned_credits"],
@@ -4737,12 +4859,7 @@ def _prepare_course_enrichment(
     )
     standing = evaluate_standing(earned_est, active_est, True)
 
-    earned_codes = {
-        c
-        for c, g in grades_map.items()
-        if (g.letter or "").upper() in passed_letters
-        or (not g.letter and g.score is not None and g.score >= 4.0)
-    }
+    earned_codes = {c for c, g in grades_map.items() if _is_grade_passed(g)}
     effective_passed = earned_codes | active_set
     protected_set = set(registered_d1) | {
         c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
@@ -4756,11 +4873,14 @@ def _prepare_course_enrichment(
             continue
         if code in active_set or _is_grad_cond(c_obj):
             continue
+        if code.strip().upper() in _CTDT_ENGLISH_CODES:
+            wanted_codes.add(code)
+            continue
         g = grades_map.get(code)
         if g is not None:
-            lt = (g.letter or "").upper()
-            is_imp = lt in {"C+", "C", "D+", "D"} or (
-                not lt and g.score is not None and 4.0 <= g.score < 7.0
+            lt = canonicalize_mybk_grade_letter(g.letter) or ""
+            is_imp = lt in {"B+", "B", "C+", "C", "D+", "D"} or (
+                not lt and g.score is not None and 4.0 <= g.score < 8.5
             )
             is_fail = lt in {"F", "KD", "KĐ", "RT", "CT", "V", "VT"} or (
                 not lt and g.score is not None and g.score < 4.0
@@ -4795,9 +4915,11 @@ def _prepare_course_enrichment(
                 "SP10",
                 "IM10",
                 "MT10",
+                "LA10",
+                "LA20",
             ]
         else:
-            search_prefixes = ["CO20", "CO30", "CO31", "SP10", "IM10", "MT10", "LA20"]
+            search_prefixes = ["CO20", "CO30", "CO31", "SP10", "IM10", "MT10", "LA10", "LA20"]
 
     return {
         "courses_map": courses_map,
@@ -4933,6 +5055,7 @@ def _scan_mybk_via_http(
     root_dir: Path | None = None,
     target_dot_hint: str = "",
     quick_codes: tuple[str, ...] = (),
+    extra_codes: tuple[str, ...] = (),
     is_quick_refresh: bool = False,
     existing_workspace: WorkspaceData | None = None,
     storage_state: dict[str, Any] | None = None,
@@ -4996,8 +5119,9 @@ def _scan_mybk_via_http(
         if is_quick_refresh and existing_workspace is not None:
             username = ""
             password = ""
+            merged_quick_codes = tuple(dict.fromkeys((*quick_codes, *extra_codes)))
             return _quick_refresh_dkmh_via_http(
-                quick_codes=quick_codes,
+                quick_codes=merged_quick_codes,
                 existing_workspace=existing_workspace,
                 storage_state=storage_state,
                 target_dot_hint=target_dot_hint,
@@ -5221,12 +5345,13 @@ def _scan_mybk_via_http(
 
         repo_root = root_dir or Path.cwd()
         enrichment = load_local_khmt_enrichment(repo_root)
+        merged_protected_codes = tuple(dict.fromkeys((*quick_codes, *extra_codes)))
         enriched = _prepare_course_enrichment(
             ctdt_data=ctdt_data,
             tkb_data=tkb_data,
             registered_d1=registered_d1,
             enrichment=enrichment,
-            protected_codes=quick_codes,
+            protected_codes=merged_protected_codes,
         )
         courses_map: dict[str, WorkspaceCourse] = enriched["courses_map"]
         grades_map: dict[str, Grade] = enriched["grades_map"]
@@ -5234,7 +5359,7 @@ def _scan_mybk_via_http(
         standing = enriched["standing"]
         wanted_codes: set[str] = enriched["wanted_codes"]
         is_sparse_ctdt = bool(enriched["is_sparse_ctdt"])
-        target_codes = wanted_codes | set(registered_d1)
+        target_codes = wanted_codes | set(registered_d1) | set(merged_protected_codes)
 
         # Resolve any wanted courses already indexed in shared public monHocId cache (0 prefix POST!)
         found_ids: dict[str, tuple[str, str, int]] = {}
@@ -5251,13 +5376,19 @@ def _scan_mybk_via_http(
 
         unknown_wanted = sorted(target_codes - pre_resolved_codes)
         adaptive_prefixes, prefix_expected = _build_adaptive_search_prefixes(unknown_wanted)
+        protected_unknown = sorted(
+            (set(registered_d1) | set(merged_protected_codes)) - pre_resolved_codes
+        )
+        protected_prefixes = [
+            p for p in adaptive_prefixes if any(c.startswith(p) for c in protected_unknown)
+        ]
         if is_sparse_ctdt:
             raw_prefixes = list(enriched["search_prefixes"])
-            search_prefixes: list[str] = list(dict.fromkeys([*adaptive_prefixes, *raw_prefixes]))[
-                :60
-            ]
+            search_prefixes: list[str] = list(
+                dict.fromkeys([*protected_prefixes, *adaptive_prefixes, *raw_prefixes])
+            )[:60]
         else:
-            search_prefixes = adaptive_prefixes[:60]
+            search_prefixes = list(dict.fromkeys([*protected_prefixes, *adaptive_prefixes]))[:60]
 
         dkmh_cache_ttl = _dkmh_cache_ttl_seconds(quick=False)
         swr_stale_ttl = 300.0 if dkmh_cache_ttl > 0.0 else 0.0
@@ -5542,13 +5673,14 @@ def _scan_mybk_via_http(
             prog.partial_failed_codes = sorted(failed_codes)
 
         to_fetch = sorted(scheduled_courses)
-        for code in to_fetch:
-            if code in found_ids:
+        missing_fetched_codes = [
+            code for code in to_fetch if code in found_ids and code not in courses_map
+        ]
+        if missing_fetched_codes:
+            shared_courses = load_shared_courses()
+            for code in missing_fetched_codes:
                 _, name_c, tc_c = found_ids[code]
-                if code not in courses_map:
-                    courses_map[code] = WorkspaceCourse(
-                        code=code, name=name_c or code, credits=tc_c
-                    )
+                courses_map[code] = _build_dkmh_workspace_course(code, name_c, tc_c, shared_courses)
 
         all_sections: list[WorkspaceSection] = []
         for code in sorted(sections_by_code):
@@ -5592,6 +5724,7 @@ def scan_mybk_readonly(
     root_dir: Path | None = None,
     target_dot_hint: str = "",
     only_codes: tuple[str, ...] = (),
+    extra_codes: tuple[str, ...] = (),
     existing_workspace: WorkspaceData | None = None,
     storage_state: dict[str, Any] | None = None,
     session_out: dict[str, Any] | None = None,
@@ -5606,7 +5739,16 @@ def scan_mybk_readonly(
     prog = ScanProgress()
     quick_codes = tuple(
         dict.fromkeys(
-            c.strip().upper() for c in only_codes if _COURSE_CODE_RE.fullmatch(c.strip().upper())
+            c.strip().upper()
+            for c in only_codes
+            if isinstance(c, str) and _COURSE_CODE_RE.fullmatch(c.strip().upper())
+        )
+    )
+    extra_codes_norm = tuple(
+        dict.fromkeys(
+            c.strip().upper()
+            for c in extra_codes
+            if isinstance(c, str) and _COURSE_CODE_RE.fullmatch(c.strip().upper())
         )
     )
     is_quick_refresh = bool((not tkb_only) and quick_codes and existing_workspace is not None)
@@ -5629,8 +5771,9 @@ def scan_mybk_readonly(
             and storage_state
             and existing_workspace is not None
         ):
+            merged_quick_codes = tuple(dict.fromkeys((*quick_codes, *extra_codes_norm)))
             return _quick_refresh_dkmh_via_http(
-                quick_codes=quick_codes,
+                quick_codes=merged_quick_codes,
                 existing_workspace=existing_workspace,
                 storage_state=storage_state,
                 target_dot_hint=target_dot_hint,
@@ -5654,6 +5797,7 @@ def scan_mybk_readonly(
                 root_dir=root_dir,
                 target_dot_hint=target_dot_hint,
                 quick_codes=quick_codes,
+                extra_codes=extra_codes_norm,
                 is_quick_refresh=is_quick_refresh,
                 existing_workspace=existing_workspace,
                 storage_state=captured_state,
@@ -5673,6 +5817,7 @@ def scan_mybk_readonly(
             root_dir=root_dir,
             target_dot_hint=target_dot_hint,
             quick_codes=quick_codes,
+            extra_codes=extra_codes_norm,
             is_quick_refresh=is_quick_refresh,
             existing_workspace=existing_workspace,
             storage_state=storage_state,

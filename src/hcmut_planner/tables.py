@@ -106,22 +106,44 @@ def campus(label: str, room: str) -> Campus:
     return "UNKNOWN"
 
 
+_EXEMPT_PASS_LETTER_ALIASES: dict[str, str] = {
+    "M": "MT",
+    "MIỄN": "MT",
+    "MIEN": "MT",
+    "Đ": "DT",
+    "ĐẠT": "DT",
+    "DAT": "DT",
+}
+
+
+def canonicalize_mybk_grade_letter(letter: str | None) -> str | None:
+    """Normalize MyBK grade letter aliases (M/MIỄN/MIEN -> MT, Đ/ĐẠT/DAT -> DT)."""
+    raw = unicodedata.normalize("NFC", letter or "").strip().upper()
+    if not raw or raw in {"--", "-", "N/A"}:
+        return None
+    return _EXEMPT_PASS_LETTER_ALIASES.get(raw, raw)
+
+
 def normalize_mybk_grade(
     letter: str | None, score: str | float | None
 ) -> tuple[str | None, float | None]:
-    """Normalize MyBK CTĐT special numeric codes (12=MT, 21=DT, 13/15/17/--=ungraded)."""
-    clean_letter = (letter or "").strip().upper() or None
-    if clean_letter in {"--", "-", "N/A"}:
-        clean_letter = None
+    """Normalize MyBK CTĐT special numeric codes (12=MT, 21=DT, 13/15/17/--=ungraded) and exempt aliases."""
+    raw_letter = unicodedata.normalize("NFC", letter or "").strip().upper()
+    is_exempt_alias = raw_letter in _EXEMPT_PASS_LETTER_ALIASES
+    clean_letter = canonicalize_mybk_grade_letter(letter)
+    if is_exempt_alias:
+        return clean_letter, None
     if score is None:
         return clean_letter, None
-    raw_score = str(score).strip().replace(",", ".")
+    raw_score = unicodedata.normalize("NFC", str(score)).strip().replace(",", ".")
     if raw_score in {"", "--", "-", "N/A"}:
         return clean_letter, None
     try:
         numeric = float(raw_score)
     except ValueError:
         upper = raw_score.upper()
+        if upper in _EXEMPT_PASS_LETTER_ALIASES:
+            return clean_letter or _EXEMPT_PASS_LETTER_ALIASES[upper], None
         if upper in {"MT", "DT", "RT", "CH", "VT", "A+", "A", "B+", "B", "C+", "C", "D+", "D", "F"}:
             return clean_letter or upper, None
         raise ValueError(f"invalid score value: {score!r}") from None

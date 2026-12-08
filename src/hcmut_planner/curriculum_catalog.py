@@ -370,6 +370,8 @@ def classify_canonical_category(
         return "grad_condition"
     if upper.startswith("SK"):
         return "soft_skills_env"
+    if upper.startswith("LA"):
+        return "foreign_lang"
 
     # 2. Course-name graduation / PE / defense cues
     if any(k in nf for k in ("dieu kien tieng anh", "hoat dong sinh vien", "chuan dau ra")):
@@ -3461,6 +3463,7 @@ def build_program_enrichment(
 
     for code, pinfo in program.get("courses", {}).items():
         base = global_courses.get(code, {})
+        code_u = code.strip().upper()
         rules_expanded = [
             {
                 "code": str(r[0]).upper(),
@@ -3469,12 +3472,20 @@ def build_program_enrichment(
             for r in pinfo.get("r", [])
             if isinstance(r, (list, tuple)) and len(r) >= 2
         ]
+        eff_category = (
+            "foreign_lang"
+            if code_u.startswith("LA")
+            else str(pinfo.get("cat") or base.get("cat") or "major_foundation")
+        )
+        eff_mandatory = bool(pinfo.get("m", False))
+        if code_u in {"LA1003", "LA1005", "LA1007", "LA1009"} and pinfo.get("t") is not None:
+            eff_mandatory = True
         expanded_courses[code] = {
             "name": str(base.get("name") or code),
             "credits": int(base.get("credits", 0)),
             "groups": list(pinfo.get("g", [])),
-            "category": str(pinfo.get("cat") or base.get("cat") or "major_foundation"),
-            "mandatory": bool(pinfo.get("m", False)),
+            "category": eff_category,
+            "mandatory": eff_mandatory,
             "mandatory_term": pinfo.get("t"),
             "rules": rules_expanded,
             "lab": bool(base.get("lab", False)),
