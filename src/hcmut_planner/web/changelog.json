@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-08-lam-moi-luoi-lich-chia-se-ch",
+    "deployed_at": "2026-12-08T15:52:48+07:00",
+    "title": "Làm mới lưới lịch chia sẻ & chuyển thẳng mã chia sẻ sang Tampermonkey không cần đăng nhập",
+    "bullets": [
+      "Chia sẻ & Ghép lịch bạn bè: thiết kế lại lưới thời khóa biểu tuần sắc nét (khối màu đục có thanh nhấn, giờ từng tiết, đường ngăn nghỉ trưa, tách tab Lưới lịch / Danh sách không còn bị cắt hay tràn thanh cuộn) và bấm vào từng môn để xem chi tiết.",
+      "Trợ lý Tampermonkey không cần đăng nhập: cho phép chọn lọc từng môn từ mã chia sẻ BK1Z-... hoặc link #share=... rồi mở thẳng MyBK ĐKMH để tự tô sáng hoặc sao chép JSON cấu hình mà không cần đăng nhập MyBK trong BK Plan."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-sua-loi-mybk-monitor-bao-xan",
     "deployed_at": "2026-12-08T15:02:53+07:00",
     "title": "Sửa báo xanh nhầm & chống spam Discord Webhook khi MyBK chập chờn",
