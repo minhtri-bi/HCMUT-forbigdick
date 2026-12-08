@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import gzip
+import html as html_mod
 import io
 import json
 import logging
@@ -153,6 +154,8 @@ _SPA_MUTATION_KEYWORDS = (
     "swap",
     "doi-nhom",
     "doinhom",
+    "chon",
+    "hieuchinh",
 )
 _SAFE_FONT_HOSTS = frozenset({"fonts.googleapis.com", "fonts.gstatic.com"})
 
@@ -219,8 +222,65 @@ _PASSED_GRADE_LETTERS: frozenset[str] = frozenset(
 )
 
 
+_TRAILING_JSESSIONID_RE = re.compile(r";jsessionid=[A-Za-z0-9._-]+$", re.IGNORECASE)
+_FORBIDDEN_ENCODED_PATH_RE = re.compile(
+    r"%(?:2e|2f|5c|3b|0[0-9a-f]|1[0-9a-f]|7f)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_and_validate_path(raw_path: str) -> str | None:
+    """Validate and normalize a URL path for strict read-only policy enforcement.
+
+    Rejects path traversal (``..``), backslashes, duplicate slashes, ASCII control characters,
+    encoded traversal/separator escapes (``%2e``, ``%2f``, ``%5c``, ``%3b``, control bytes),
+    and any matrix parameter other than a single trailing ``;jsessionid=...`` at path end.
+    """
+    if not isinstance(raw_path, str):
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_path):
+        return None
+    if "\\" in raw_path or "//" in raw_path or ".." in raw_path:
+        return None
+    if _FORBIDDEN_ENCODED_PATH_RE.search(raw_path):
+        return None
+    clean_path = _TRAILING_JSESSIONID_RE.sub("", raw_path)
+    if ";" in clean_path:
+        return None
+    if any(seg in {".", ".."} for seg in clean_path.split("/")):
+        return None
+    return clean_path
+
+
+def _sanitize_path_for_log(url: str) -> str:
+    """Format a URL's path with matrix parameters (e.g. ``;jsessionid=``) and control chars stripped."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    safe_path = (parts.path or "/").split(";", 1)[0]
+    safe_path = "".join(ch for ch in safe_path if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    return safe_path or "/"
+
+
+def _sanitize_url_for_log(url: str) -> str:
+    """Format a URL as ``host + path`` with query string, fragment, and matrix params stripped."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = (parts.hostname or "").lower()
+    safe_path = (parts.path or "/").split(";", 1)[0]
+    safe_path = "".join(ch for ch in safe_path if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    if host:
+        return f"{host}{safe_path}"
+    return safe_path or "<unknown>"
+
+
 def is_request_allowed_readonly(method: str, url: str) -> bool:
     """Exact positive read-only policy for MyBK SSO, SPA (CTĐT/TKB), and DKMH."""
+    if not isinstance(url, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return False
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -231,7 +291,10 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
         return False
     host = (parts.hostname or "").lower()
     m = method.upper()
-    clean_path = parts.path.split(";", 1)[0]
+    clean_path = _normalize_and_validate_path(parts.path)
+    if clean_path is None:
+        return False
+    low_path = clean_path.lower()
 
     # 1. HCMUT CAS SSO login
     if host == SSO_HOST:
@@ -242,12 +305,12 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
     # 2. MyBK Portal (SPA + DKMH)
     if host != MYBK_HOST:
         # Allow safe static CDN fonts/CSS GETs only; block unknown third-party writes.
-        return m == "GET" and (host in _SAFE_FONT_HOSTS or clean_path.endswith(_STATIC_EXT))
+        return m == "GET" and (host in _SAFE_FONT_HOSTS or low_path.endswith(_STATIC_EXT))
 
-    # 2a. Strict positive allowlist for /dkmh/ (NEVER relaxed)
-    if clean_path.startswith("/dkmh/"):
+    # 2a. Strict positive allowlist for /dkmh/ (NEVER relaxed, case-insensitive match)
+    if "/dkmh/" in low_path or low_path.startswith("/dkmh"):
         if m == "GET":
-            return clean_path in ALLOWED_DKMH_GET or clean_path.endswith(_STATIC_EXT)
+            return clean_path in ALLOWED_DKMH_GET or low_path.endswith(_STATIC_EXT)
         if m == "POST":
             return clean_path in ALLOWED_DKMH_POST
         return False
@@ -257,9 +320,13 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
     if m in {"GET", "HEAD", "OPTIONS"}:
         return True
     if m == "POST" and clean_path.startswith(("/app/", "/api/")):
-        low = clean_path.lower()
-        return not any(kw in low for kw in _SPA_MUTATION_KEYWORDS)
+        return not any(kw in low_path for kw in _SPA_MUTATION_KEYWORDS)
     return False
+
+
+def _scrub_sections_for_shared_cache(secs: list[WorkspaceSection]) -> list[WorkspaceSection]:
+    """Strip student-specific ``action`` text before caching sections across shared users."""
+    return [s.model_copy(update={"action": ""}) if s.action else s for s in secs]
 
 
 def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
@@ -1063,6 +1130,7 @@ class _SingleFlightTTLCache:
         self._store: OrderedDict[tuple[Any, ...], tuple[float, float, Any, bool]] = OrderedDict()
         self._inflight: dict[tuple[Any, ...], _InFlightSlot] = {}
         self._revalidating: set[tuple[Any, ...]] = set()
+        self._swr_executor: ThreadPoolExecutor | None = None
         self._hits = 0
         self._misses = 0
         self._coalesced = 0
@@ -1080,6 +1148,7 @@ class _SingleFlightTTLCache:
         ttl_seconds: float,
         stale_ttl_seconds: float = 0.0,
         negative_ttl_seconds: float = 0.0,
+        preserve_non_empty: bool = False,
     ) -> bool:
         now = time.monotonic()
         is_non_empty = bool(val)
@@ -1091,6 +1160,10 @@ class _SingleFlightTTLCache:
             self._evict_overflow_locked()
             return True
         if (not is_non_empty) and negative_ttl_seconds > 0.0:
+            if preserve_non_empty:
+                existing = self._store.get(key)
+                if existing is not None and bool(existing[2]):
+                    return False
             neg_exp = now + negative_ttl_seconds
             self._store[key] = (neg_exp, neg_exp, copy.deepcopy(val), True)
             self._store.move_to_end(key)
@@ -1133,34 +1206,69 @@ class _SingleFlightTTLCache:
                 negative_ttl_seconds=negative_ttl_seconds,
             )
 
-    def _spawn_background_revalidate(
+    def _get_swr_executor(self) -> ThreadPoolExecutor:
+        with self._lock:
+            if self._swr_executor is None:
+                self._swr_executor = ThreadPoolExecutor(
+                    max_workers=2,
+                    thread_name_prefix="hcmut-dkmh-swr",
+                )
+            return self._swr_executor
+
+    def _run_revalidate(
         self,
         key: tuple[Any, ...],
         fetch_fn: Callable[[], Any],
         *,
         ttl_seconds: float,
         stale_ttl_seconds: float,
-        negative_ttl_seconds: float,
-    ) -> None:
+    ) -> tuple[bool, Any]:
+        try:
+            fresh_val = fetch_fn()
+            with self._lock:
+                stored_ok = self._write_locked(
+                    key,
+                    fresh_val,
+                    ttl_seconds=ttl_seconds,
+                    stale_ttl_seconds=stale_ttl_seconds,
+                    negative_ttl_seconds=0.0,
+                    preserve_non_empty=True,
+                )
+            return stored_ok, fresh_val
+        finally:
+            with self._lock:
+                self._revalidating.discard(key)
+
+    def _schedule_revalidate(
+        self,
+        key: tuple[Any, ...],
+        fetch_fn: Callable[[], Any],
+        *,
+        ttl_seconds: float,
+        stale_ttl_seconds: float,
+        revalidation_executor: ThreadPoolExecutor | None = None,
+    ) -> Future[Any] | None:
+        executor = (
+            revalidation_executor if revalidation_executor is not None else self._get_swr_executor()
+        )
+
         def _bg() -> None:
             try:
-                fresh_val = fetch_fn()
-                with self._lock:
-                    self._write_locked(
-                        key,
-                        fresh_val,
-                        ttl_seconds=ttl_seconds,
-                        stale_ttl_seconds=stale_ttl_seconds,
-                        negative_ttl_seconds=negative_ttl_seconds,
-                    )
+                self._run_revalidate(
+                    key,
+                    fetch_fn,
+                    ttl_seconds=ttl_seconds,
+                    stale_ttl_seconds=stale_ttl_seconds,
+                )
             except Exception:
-                logger.debug("Background SWR revalidation failed for key %r", key, exc_info=True)
-            finally:
-                with self._lock:
-                    self._revalidating.discard(key)
+                logger.debug("Bounded SWR revalidation failed for key %r", key, exc_info=True)
 
-        t = threading.Thread(target=_bg, daemon=True)
-        t.start()
+        try:
+            return executor.submit(_bg)
+        except RuntimeError:
+            with self._lock:
+                self._revalidating.discard(key)
+            return None
 
     def get_or_fetch(
         self,
@@ -1171,6 +1279,8 @@ class _SingleFlightTTLCache:
         stale_ttl_seconds: float = 0.0,
         negative_ttl_seconds: float = 0.0,
         bypass_cache: bool = False,
+        sync_revalidate: bool = False,
+        revalidation_executor: ThreadPoolExecutor | None = None,
     ) -> tuple[Any, bool]:
         if ttl_seconds <= 0.0 and negative_ttl_seconds <= 0.0:
             return fetch_fn(), False
@@ -1195,12 +1305,13 @@ class _SingleFlightTTLCache:
                             break
                         if now < stale_exp:
                             self._store.move_to_end(key)
-                            self._hits += 1
-                            self._stale_hits += 1
                             stale_hit_val = copy.deepcopy(val)
                             if key not in self._revalidating and key not in self._inflight:
                                 self._revalidating.add(key)
                                 spawn_swr = True
+                            if not (sync_revalidate and spawn_swr):
+                                self._hits += 1
+                                self._stale_hits += 1
                             break
                         self._store.pop(key, None)
                     wait_slot = self._inflight.get(key)
@@ -1210,16 +1321,6 @@ class _SingleFlightTTLCache:
                         self._misses += 1
                         hit_val = None
                         break
-                if stale_hit_val is not None:
-                    if spawn_swr:
-                        self._spawn_background_revalidate(
-                            key,
-                            fetch_fn,
-                            ttl_seconds=ttl_seconds,
-                            stale_ttl_seconds=stale_ttl_seconds,
-                            negative_ttl_seconds=negative_ttl_seconds,
-                        )
-                    return stale_hit_val, True
                 # Wait outside lock for leader to finish.
                 finished = wait_slot.event.wait(timeout=20.0)
                 if finished and wait_slot.ok:
@@ -1241,12 +1342,50 @@ class _SingleFlightTTLCache:
 
             if stale_hit_val is not None:
                 if spawn_swr:
-                    self._spawn_background_revalidate(
+                    if sync_revalidate:
+                        try:
+                            stored_ok, fresh_val = self._run_revalidate(
+                                key,
+                                fetch_fn,
+                                ttl_seconds=ttl_seconds,
+                                stale_ttl_seconds=stale_ttl_seconds,
+                            )
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            logger.debug(
+                                "Synchronous SWR revalidation failed for key %r",
+                                key,
+                                exc_info=True,
+                            )
+                            with self._lock:
+                                self._hits += 1
+                                self._stale_hits += 1
+                            return stale_hit_val, True
+                        except Exception:
+                            logger.debug(
+                                "Synchronous SWR revalidation failed for key %r",
+                                key,
+                                exc_info=True,
+                            )
+                            with self._lock:
+                                self._hits += 1
+                                self._stale_hits += 1
+                            return stale_hit_val, True
+                        if stored_ok:
+                            with self._lock:
+                                self._misses += 1
+                            return fresh_val, False
+                        with self._lock:
+                            self._hits += 1
+                            self._stale_hits += 1
+                        return stale_hit_val, True
+                    self._schedule_revalidate(
                         key,
                         fetch_fn,
                         ttl_seconds=ttl_seconds,
                         stale_ttl_seconds=stale_ttl_seconds,
-                        negative_ttl_seconds=negative_ttl_seconds,
+                        revalidation_executor=revalidation_executor,
                     )
                 return stale_hit_val, True
             if has_hit:
@@ -1669,14 +1808,17 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
         return False
     host = (parts.hostname or "").lower()
     m = method.upper()
-    clean_path = parts.path.split(";", 1)[0]
+    clean_path = _normalize_and_validate_path(parts.path)
+    if clean_path is None:
+        return False
+    low_path = clean_path.lower()
     if host == SSO_HOST:
         if clean_path == "/cas/login" and m in {"GET", "POST"}:
             return True
         return m == "GET" and clean_path.startswith("/cas/")
     if host != MYBK_HOST:
         return False
-    if clean_path.startswith("/dkmh/"):
+    if "/dkmh/" in low_path or low_path.startswith("/dkmh"):
         if m == "GET":
             return clean_path in ALLOWED_DKMH_GET
         if m == "POST":
@@ -1685,8 +1827,7 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
     if clean_path == "/app" or clean_path.startswith("/app/"):
         if m != "GET":
             return False
-        low = clean_path.lower()
-        return not any(kw in low for kw in _SPA_MUTATION_KEYWORDS)
+        return not any(kw in low_path for kw in _SPA_MUTATION_KEYWORDS)
     if clean_path == "/my/homeSSO.action":
         return m == "GET"
     if clean_path.startswith("/api/"):
@@ -1904,6 +2045,8 @@ def _upgrade_safe_mybk_app_http_url(method: str, url: str) -> str | None:
     """Return an ``https://`` URL if ``url`` is a safe read-only MyBK ``/app/`` or ``/my/homeSSO.action`` HTTP GET."""
     if method.upper() != "GET":
         return None
+    if not isinstance(url, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return None
     try:
         res_parts = urlsplit(url)
     except ValueError:
@@ -1912,9 +2055,14 @@ def _upgrade_safe_mybk_app_http_url(method: str, url: str) -> str | None:
         return None
     res_hostname = (res_parts.hostname or "").lower()
     res_port = res_parts.port
-    res_clean_path = res_parts.path.split(";", 1)[0]
+    res_clean_path = _normalize_and_validate_path(res_parts.path)
+    if res_clean_path is None:
+        return None
+    low_path = res_clean_path.lower()
+    if "/dkmh/" in low_path or low_path.startswith("/dkmh"):
+        return None
     is_safe_app_get = (res_clean_path == "/app" or res_clean_path.startswith("/app/")) and not any(
-        kw in res_clean_path.lower() for kw in _SPA_MUTATION_KEYWORDS
+        kw in low_path for kw in _SPA_MUTATION_KEYWORDS
     )
     is_my_sso_get = res_clean_path == "/my/homeSSO.action"
     if res_hostname == MYBK_HOST and res_port in (None, 80) and (is_safe_app_get or is_my_sso_get):
@@ -1938,15 +2086,20 @@ class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
     def _record_blocked(self, method: str, url: str) -> None:
         if self.prog is None:
             return
+        safe_path = _sanitize_path_for_log(url)
         with self._lock:
             self.prog.blocked_requests += 1
             if len(self.prog.blocked_urls) < 25:
-                self.prog.blocked_urls.append(f"{method} {urlsplit(url).path}")
+                self.prog.blocked_urls.append(f"{method} {safe_path}")
 
     def _record_allowed(self, url: str) -> None:
         if self.prog is None:
             return
-        if urlsplit(url).path.split(";", 1)[0].endswith(".action"):
+        try:
+            clean_p = urlsplit(url).path.split(";", 1)[0]
+        except ValueError:
+            clean_p = ""
+        if clean_p.endswith(".action"):
             with self._lock:
                 self.prog.allowed_requests += 1
 
@@ -1971,7 +2124,9 @@ class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
             resolved = upgraded
         if not _is_http_client_request_allowed(next_method, resolved):
             self._record_blocked(next_method, resolved)
-            raise ValueError(f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {next_method} {resolved}")
+            raise ValueError(
+                f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {next_method} {_sanitize_url_for_log(resolved)}"
+            )
 
         new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
         if new_req is None:
@@ -1981,7 +2136,7 @@ class _ReadOnlyRedirectHandler(HTTPRedirectHandler):
         if not _is_http_client_request_allowed(actual_method, actual_url):
             self._record_blocked(actual_method, actual_url)
             raise ValueError(
-                f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {actual_method} {actual_url}"
+                f"Chặn chuyển hướng ngoài danh mục chỉ đọc: {actual_method} {_sanitize_url_for_log(actual_url)}"
             )
         self._record_allowed(actual_url)
         return new_req
@@ -2045,12 +2200,14 @@ class _ReadOnlyHttpClient:
 
     def _check_allowed(self, method: str, url: str) -> None:
         if not _is_http_client_request_allowed(method, url):
+            safe_loc = _sanitize_url_for_log(url)
+            safe_path = _sanitize_path_for_log(url)
             if self.prog is not None:
                 with self._prog_lock:
                     self.prog.blocked_requests += 1
                     if len(self.prog.blocked_urls) < 25:
-                        self.prog.blocked_urls.append(f"{method.upper()} {urlsplit(url).path}")
-            raise ValueError(f"Chặn yêu cầu ngoài danh mục chỉ đọc: {method.upper()} {url}")
+                        self.prog.blocked_urls.append(f"{method.upper()} {safe_path}")
+            raise ValueError(f"Chặn yêu cầu ngoài danh mục chỉ đọc: {method.upper()} {safe_loc}")
 
     def request(
         self,
@@ -4240,6 +4397,90 @@ def _dkmh_http_worker_count(http: _ReadOnlyHttpClient) -> int:
 _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 _DKMH_SECTION_TIMEOUT_SECONDS = 8.0
 
+_DKMH_OVERLOAD_PHRASES: tuple[str, ...] = (
+    "he thong dkmh dang qua tai",
+    "he thong dang qua tai",
+    "he thong qua tai",
+    "may chu dang qua tai",
+    "server dang qua tai",
+    "he thong dkmh dang dong",
+    "dkmh dang dong",
+    "he thong dang dong",
+    "he thong dang bao tri",
+    "dang bao tri he thong",
+    "he thong tam dong",
+    "tam ngung phuc vu",
+    "qua nhieu nguoi truy cap",
+    "system is overloaded",
+    "temporarily unavailable",
+    "service unavailable",
+    "too many requests",
+    "502 bad gateway",
+    "503 service",
+    "504 gateway",
+    "http status 500",
+    "internal server error",
+    "struts problem report",
+    "apache tomcat",
+)
+_DKMH_OVERLOAD_WAIT_RE = re.compile(
+    r"vui\s+long\s+cho\s+\d+\s*giay(?:\s+roi\s+thu\s+lai)?",
+    re.ASCII,
+)
+_DKMH_NO_CLASS_PHRASES: tuple[str, ...] = (
+    "khong co nhom",
+    "chua mo lop",
+    "khong mo lop",
+    "khong tim thay",
+    "khong co du lieu",
+    "chua co nhom",
+    "khong co lop",
+    "0 nhom",
+)
+
+
+def _fold_dkmh_html_ascii(text: str) -> str:
+    """Unescape HTML entities, fold Vietnamese diacritics, and collapse whitespace."""
+    unescaped = html_mod.unescape(text)
+    folded = unescaped.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", folded)
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+    return re.sub(r"\s+", " ", plain).strip()
+
+
+def _is_dkmh_transient_http200(action: str, body: str) -> bool:
+    """Return True when a MyBK DKMH HTTP 200 body signals overload, empty, or missing markup."""
+    act_name = action.rsplit("/", 1)[-1]
+    stripped = body.strip() if isinstance(body, str) else ""
+    if not stripped:
+        return act_name in {
+            "getThongTinNhomLopMonHoc.action",
+            "searchMonHocDangKy.action",
+            "getDanhSachDotDK.action",
+            "dangKyMonHocForm.action",
+        }
+    low_raw = stripped.lower()
+    # Never misclassify responses carrying legitimate DKMH markup for that action.
+    if act_name == "getThongTinNhomLopMonHoc.action" and "gridtable" in low_raw:
+        return False
+    if act_name == "searchMonHocDangKy.action" and "getthongtinnhomlopmonhoc(" in low_raw:
+        return False
+    if act_name == "getDanhSachDotDK.action" and "getlichdangkybydotdkid(" in low_raw:
+        return False
+    if act_name == "dangKyMonHocForm.action" and "getdanhsachdotdk(" in low_raw:
+        return False
+
+    folded = _fold_dkmh_html_ascii(stripped)
+    if any(phrase in folded for phrase in _DKMH_OVERLOAD_PHRASES):
+        return True
+    if _DKMH_OVERLOAD_WAIT_RE.search(folded):
+        return True
+    return (
+        act_name == "getThongTinNhomLopMonHoc.action"
+        and "<table" not in low_raw
+        and not any(phrase in folded for phrase in _DKMH_NO_CLASS_PHRASES)
+    )
+
 
 def _format_dkmh_http_error(action_or_url: str, exc: HTTPError) -> str:
     """Build a sanitized Vietnamese error message for a failed DKMH endpoint (zero secrets/HTML)."""
@@ -4264,6 +4505,8 @@ def _make_dkmh_http_caller(
     """Create thread-safe ``(_ensure_dkmh_form, _post_with_retry)`` with CAS re-auth & AIMD retries."""
     reauth_lock = threading.Lock()
     auth_gen = [0]
+    reprime_ready = threading.Event()
+    reprime_ready.set()
 
     def _ensure_dkmh_form() -> str:
         retries = max(0, int(max_transient_retries))
@@ -4305,6 +4548,20 @@ def _make_dkmh_http_caller(
                 )
             if _is_sso_login_response(final_url, html, status):
                 raise ValueError(_SESSION_EXPIRED_MSG)
+            if status == 200 and _is_dkmh_transient_http200("dangKyMonHocForm.action", html):
+                if aimd is not None:
+                    aimd.on_congestion()
+                if attempt < retries:
+                    cap = min(2.0, backoff_base * (2**attempt))
+                    sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                    continue
+                raise HTTPError(
+                    URL_DKMH,
+                    503,
+                    "MyBK transient HTTP 200 overload/empty response",
+                    HTTPMessage(),
+                    None,
+                )
             return html
         raise RuntimeError("Unreachable retry exhaustion")  # pragma: no cover
 
@@ -4312,25 +4569,61 @@ def _make_dkmh_http_caller(
         with reauth_lock:
             if auth_gen[0] != my_gen:
                 return
+            reprime_ready.clear()
             try:
                 _ensure_dkmh_form()
                 if reauth_ctx["hk_id"] and action not in {
                     "getDanhSachDotDK.action",
                     "ketQuaDangKyView.action",
                 }:
-                    http.post_dkmh("ketQuaDangKyView.action", {"hocKyId": reauth_ctx["hk_id"]})
+                    st_kq, url_kq, html_kq = http.post_dkmh(
+                        "ketQuaDangKyView.action", {"hocKyId": reauth_ctx["hk_id"]}
+                    )
+                    if _is_sso_login_response(url_kq, html_kq, st_kq):
+                        raise ValueError(_SESSION_EXPIRED_MSG)
+                    if st_kq in _TRANSIENT_HTTP_CODES or (
+                        st_kq == 200
+                        and _is_dkmh_transient_http200("ketQuaDangKyView.action", html_kq)
+                    ):
+                        raise HTTPError(
+                            urljoin(URL_DKMH, "ketQuaDangKyView.action"),
+                            st_kq if st_kq in _TRANSIENT_HTTP_CODES else 503,
+                            "MyBK transient re-prime error",
+                            HTTPMessage(),
+                            None,
+                        )
                 if reauth_ctx["dot_id"] and action in {
                     "getKetQuaDangKy.action",
                     "searchMonHocDangKy.action",
                     "getThongTinNhomLopMonHoc.action",
                 }:
-                    http.post_dkmh(
+                    st_dm, url_dm, html_dm = http.post_dkmh(
                         "getDanhSachMonHocDangKy.action", {"dotDKId": reauth_ctx["dot_id"]}
                     )
-            except (HTTPError, URLError, TimeoutError, OSError):
+                    if _is_sso_login_response(url_dm, html_dm, st_dm):
+                        raise ValueError(_SESSION_EXPIRED_MSG)
+                    if st_dm in _TRANSIENT_HTTP_CODES or (
+                        st_dm == 200
+                        and _is_dkmh_transient_http200("getDanhSachMonHocDangKy.action", html_dm)
+                    ):
+                        raise HTTPError(
+                            urljoin(URL_DKMH, "getDanhSachMonHocDangKy.action"),
+                            st_dm if st_dm in _TRANSIENT_HTTP_CODES else 503,
+                            "MyBK transient re-prime error",
+                            HTTPMessage(),
+                            None,
+                        )
+                auth_gen[0] += 1
+            except HTTPError as exc:
+                if exc.code in {401, 403}:
+                    raise ValueError(_SESSION_EXPIRED_MSG) from exc
                 if not tolerate_errors:
                     raise
-            auth_gen[0] += 1
+            except (URLError, TimeoutError, OSError):
+                if not tolerate_errors:
+                    raise
+            finally:
+                reprime_ready.set()
 
     def _post_with_retry(
         action: str,
@@ -4339,8 +4632,10 @@ def _make_dkmh_http_caller(
         timeout: float | None = None,
     ) -> str:
         def _call_once() -> tuple[int, str, str]:
+            reprime_ready.wait(timeout=30.0)
             slot_cm = aimd.slot() if aimd is not None else nullcontext()
             with slot_cm:
+                reprime_ready.wait(timeout=30.0)
                 try:
                     return http.post_dkmh(action, data, timeout=timeout)
                 except HTTPError as exc:
@@ -4348,10 +4643,12 @@ def _make_dkmh_http_caller(
                         return exc.code, str(exc.url or URL_DKMH), ""
                     raise
 
-        def _call_with_transient_retry() -> tuple[int, str, str]:
+        def _call_with_transient_retry() -> tuple[int, str, str, int]:
             retries = max(0, int(max_transient_retries))
             reprimed_500 = False
             for attempt in range(retries + 1):
+                reprime_ready.wait(timeout=30.0)
+                attempt_gen = auth_gen[0]
                 try:
                     st, final_url, body = _call_once()
                 except HTTPError as exc:
@@ -4363,7 +4660,7 @@ def _make_dkmh_http_caller(
                             sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                             if exc.code == 500 and not reprimed_500:
                                 reprimed_500 = True
-                                _reprime_struts_session(action, auth_gen[0], tolerate_errors=True)
+                                _reprime_struts_session(action, attempt_gen, tolerate_errors=True)
                             continue
                     raise
                 except (URLError, TimeoutError, OSError):
@@ -4382,7 +4679,7 @@ def _make_dkmh_http_caller(
                         sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                         if st == 500 and not reprimed_500:
                             reprimed_500 = True
-                            _reprime_struts_session(action, auth_gen[0], tolerate_errors=True)
+                            _reprime_struts_session(action, attempt_gen, tolerate_errors=True)
                         continue
                     raise HTTPError(
                         urljoin(URL_DKMH, action),
@@ -4391,14 +4688,31 @@ def _make_dkmh_http_caller(
                         HTTPMessage(),
                         None,
                     )
-                return st, final_url, body
+                if (
+                    st == 200
+                    and not _is_sso_login_response(final_url, body, st)
+                    and _is_dkmh_transient_http200(action, body)
+                ):
+                    if aimd is not None:
+                        aimd.on_congestion()
+                    if attempt < retries:
+                        cap = min(2.5, backoff_base * (2**attempt))
+                        sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
+                        continue
+                    raise HTTPError(
+                        urljoin(URL_DKMH, action),
+                        503,
+                        "MyBK transient HTTP 200 overload/empty response",
+                        HTTPMessage(),
+                        None,
+                    )
+                return st, final_url, body, attempt_gen
             raise RuntimeError("Unreachable retry exhaustion")  # pragma: no cover
 
-        my_gen = auth_gen[0]
-        status, final_url, html = _call_with_transient_retry()
+        status, final_url, html, last_gen = _call_with_transient_retry()
         if _is_sso_login_response(final_url, html, status):
-            _reprime_struts_session(action, my_gen, tolerate_errors=False)
-            status, final_url, html = _call_with_transient_retry()
+            _reprime_struts_session(action, last_gen, tolerate_errors=False)
+            status, final_url, html, _ = _call_with_transient_retry()
             if _is_sso_login_response(final_url, html, status):
                 raise ValueError(_SESSION_EXPIRED_MSG)
         if aimd is not None:
@@ -4569,9 +4883,11 @@ def _quick_refresh_dkmh_via_http(
             ) from exc
         reauth_ctx["dot_id"] = selected_dot_id
 
+        ketqua_ok = False
         try:
             ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
             registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+            ketqua_ok = True
         except HTTPError as exc:
             if not dot_is_open:
                 logger.warning(
@@ -4601,7 +4917,7 @@ def _quick_refresh_dkmh_via_http(
 
         unknown_quick = sorted(c for c in quick_set if c not in q_found)
         q_prefixes, q_prefix_expected = _build_adaptive_search_prefixes(unknown_quick)
-        q_prefixes = q_prefixes[:25]
+        q_prefixes = q_prefixes[:40]
 
         def _fetch_q_prefix(pref: str, *, bypass: bool = False) -> dict[str, tuple[str, str, int]]:
             def _load() -> dict[str, tuple[str, str, int]]:
@@ -4620,6 +4936,7 @@ def _quick_refresh_dkmh_via_http(
                 _load,
                 ttl_seconds=q_cache_ttl,
                 bypass_cache=bypass,
+                sync_revalidate=True,
             )
             if from_cache:
                 with cache_hits_lock:
@@ -4635,16 +4952,19 @@ def _quick_refresh_dkmh_via_http(
         def _fetch_q_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
             secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
                 ("course", str(selected_dot_id), code.upper()),
-                lambda: parse_dkmh_sections_html(
-                    code,
-                    _post_with_retry(
-                        "getThongTinNhomLopMonHoc.action",
-                        {"monHocId": mh_id},
-                        timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
-                    ),
+                lambda: _scrub_sections_for_shared_cache(
+                    parse_dkmh_sections_html(
+                        code,
+                        _post_with_retry(
+                            "getThongTinNhomLopMonHoc.action",
+                            {"monHocId": mh_id},
+                            timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                        ),
+                    )
                 ),
                 ttl_seconds=q_cache_ttl,
-                negative_ttl_seconds=min(60.0, q_cache_ttl) if q_cache_ttl > 0.0 else 0.0,
+                negative_ttl_seconds=0.0,
+                sync_revalidate=True,
             )
             if from_cache:
                 with cache_hits_lock:
@@ -4667,6 +4987,7 @@ def _quick_refresh_dkmh_via_http(
         est_total_q = max(1, len(quick_codes))
 
         if workers > 1 and (len(q_prefixes) + len(q_found)) > 1:
+            q_prefix_hits_count = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
                 for code, mh_id in sorted(q_found.items()):
@@ -4701,6 +5022,7 @@ def _quick_refresh_dkmh_via_http(
                                         failed_codes.add(exp_c)
                                 continue
 
+                            q_prefix_hits_count += len(parsed_map)
                             for c_code, triple in parsed_map.items():
                                 if c_code in quick_set:
                                     q_found[c_code] = triple[0]
@@ -4751,24 +5073,66 @@ def _quick_refresh_dkmh_via_http(
                                 f"Đang cập nhật sĩ số {key_str} ({completed_q}/{max(len(scheduled_q), 1)})...",
                             )
 
-            if q_prefixes and not q_found and failed_ops == 0:
+            if q_prefixes and q_prefix_hits_count == 0 and failed_ops == 0:
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
                 _ensure_dkmh_form()
                 _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
-                for pref in q_prefixes:
-                    parsed_map = _fetch_q_prefix(pref, bypass=True)
+                q_retry_queue = list(q_prefixes)
+                q_retry_searched = set(q_prefixes)
+                while q_retry_queue:
+                    pref = q_retry_queue.pop(0)
+                    attempted_ops += 1
+                    try:
+                        parsed_map = _fetch_q_prefix(pref, bypass=True)
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        failed_ops += 1
+                        for exp_c in q_prefix_expected.get(pref, ()):
+                            if exp_c not in scheduled_q:
+                                failed_codes.add(exp_c)
+                        continue
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        failed_ops += 1
+                        for exp_c in q_prefix_expected.get(pref, ()):
+                            if exp_c not in scheduled_q:
+                                failed_codes.add(exp_c)
+                        continue
                     for c_code, triple in parsed_map.items():
                         if c_code in quick_set:
                             q_found[c_code] = triple[0]
                             q_found_meta[c_code] = triple
-                for idx_q, code in enumerate(sorted(q_found), 1):
+                    if len(pref) == 3 and len(parsed_map) >= 40:
+                        missed = [
+                            c
+                            for c in q_prefix_expected.get(pref, ())
+                            if c not in parsed_map and c not in q_found
+                        ]
+                        for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                            if p4 not in q_retry_searched:
+                                q_retry_searched.add(p4)
+                                q_prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
+                                q_retry_queue.append(p4)
+                retry_q_codes = sorted(c for c in q_found if c not in sections_by_code)
+                for idx_q, code in enumerate(retry_q_codes, 1):
                     _emit_local(
                         "dkmh_sections",
-                        65 + int(30 * idx_q / max(1, len(q_found))),
-                        f"Đang cập nhật sĩ số {code} ({idx_q}/{len(q_found)})...",
+                        65 + int(30 * idx_q / max(1, len(retry_q_codes))),
+                        f"Đang cập nhật sĩ số {code} ({idx_q}/{len(retry_q_codes)})...",
                     )
-                    sections_by_code[code] = _fetch_q_sections(code, q_found[code])
+                    scheduled_q.add(code)
+                    attempted_ops += 1
+                    try:
+                        sections_by_code[code] = _fetch_q_sections(code, q_found[code])
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        failed_ops += 1
+                        failed_codes.add(code)
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        failed_ops += 1
+                        failed_codes.add(code)
         else:
             q_queue = list(q_prefixes)
             while q_queue:
@@ -4843,7 +5207,9 @@ def _quick_refresh_dkmh_via_http(
 
         existing_course_codes = {c.code.upper() for c in existing_workspace.courses}
         missing_refreshed_codes = [
-            c for c in sorted(refreshed_codes) if c not in existing_course_codes
+            c
+            for c in sorted(refreshed_codes)
+            if c not in existing_course_codes and sections_by_code.get(c)
         ]
         merged_courses = list(existing_workspace.courses)
         if missing_refreshed_codes:
@@ -4898,7 +5264,7 @@ def _quick_refresh_dkmh_via_http(
                 "dot_is_open": dot_is_open,
                 "dot_status_note": dot_status_note,
                 "courses": tuple(merged_courses),
-                "registered_d1": registered_d1 or existing_workspace.registered_d1,
+                "registered_d1": registered_d1 if ketqua_ok else existing_workspace.registered_d1,
                 "sections": tuple(merged_sections),
                 "scan_audit": ScanAudit(
                     source_mode=f"mybk_quick_{audit_mode}",
@@ -5532,33 +5898,57 @@ def _scan_mybk_via_http(
                 initial_form_html=initial_form_html,
             )
 
-        # Stage 2 & 3: Reuse per-session RAM CTĐT/TKB cache on warm rescan, or fetch via /app/ + /api/ DAG
-        if (not tkb_only) and cached_ctdt_tkb is not None:
-            ctdt_data = copy.deepcopy(cached_ctdt_tkb[0])
-            tkb_data = copy.deepcopy(cached_ctdt_tkb[1])
-            app_diag_note = f"{cached_ctdt_tkb[2]} [ctdt_tkb=ram_cache]".strip()
+        # Stage 2 & 3: Reuse per-session RAM CTĐT and TKB caches independently on warm rescan
+        cached_ctdt_raw = cached_ctdt_tkb[0] if cached_ctdt_tkb is not None else None
+        cached_tkb_raw = cached_ctdt_tkb[1] if cached_ctdt_tkb is not None else None
+        cached_diag_raw = cached_ctdt_tkb[2] if cached_ctdt_tkb is not None else ""
+        reuse_ctdt = bool(
+            (not tkb_only) and isinstance(cached_ctdt_raw, dict) and cached_ctdt_raw.get("courses")
+        )
+        reuse_tkb = bool(
+            (not tkb_only)
+            and isinstance(cached_tkb_raw, dict)
+            and (cached_tkb_raw.get("tkb_rows") or cached_tkb_raw.get("active"))
+        )
+
+        if (
+            reuse_ctdt
+            and reuse_tkb
+            and isinstance(cached_ctdt_raw, dict)
+            and isinstance(cached_tkb_raw, dict)
+        ):
+            ctdt_data = copy.deepcopy(cached_ctdt_raw)
+            tkb_data = copy.deepcopy(cached_tkb_raw)
+            app_diag_note = f"{cached_diag_raw} [ctdt_tkb=ram_cache]".strip()
             _emit_safe("ctdt", 48, "Đang dùng lại CTĐT & TKB trong phiên RAM (bỏ qua 7 API)...")
         else:
             ctdt_data, tkb_data, app_diag_note = _fetch_ctdt_and_tkb_via_http(
                 http,
                 mode=mode,
-                need_ctdt=not tkb_only,
-                need_tkb=True,
+                need_ctdt=(not tkb_only) and (not reuse_ctdt),
+                need_tkb=tkb_only or (not reuse_tkb),
                 emit=_emit_safe,
                 username=username,
                 password=password,
                 initial_app_response=initial_app_response,
                 prog=prog,
             )
-            if (
-                ctdt_tkb_out is not None
-                and not tkb_only
-                and (ctdt_data.get("courses") or tkb_data.get("tkb_rows"))
-            ):
+            if reuse_ctdt and isinstance(cached_ctdt_raw, dict):
+                ctdt_data = copy.deepcopy(cached_ctdt_raw)
+                app_diag_note = f"{app_diag_note} [ctdt=ram_cache]".strip()
+            if reuse_tkb and isinstance(cached_tkb_raw, dict):
+                tkb_data = copy.deepcopy(cached_tkb_raw)
+                app_diag_note = f"{app_diag_note} [tkb=ram_cache]".strip()
+            if ctdt_tkb_out is not None and not tkb_only:
                 ctdt_tkb_out.clear()
-                ctdt_tkb_out["ctdt_data"] = copy.deepcopy(ctdt_data)
-                ctdt_tkb_out["tkb_data"] = copy.deepcopy(tkb_data)
-                ctdt_tkb_out["diag_note"] = app_diag_note
+                has_ctdt = bool(ctdt_data.get("courses"))
+                has_tkb = bool(tkb_data.get("tkb_rows") or tkb_data.get("active"))
+                if has_ctdt:
+                    ctdt_tkb_out["ctdt_data"] = copy.deepcopy(ctdt_data)
+                if has_tkb:
+                    ctdt_tkb_out["tkb_data"] = copy.deepcopy(tkb_data)
+                if has_ctdt or has_tkb:
+                    ctdt_tkb_out["diag_note"] = app_diag_note
         # Immediately scrub credentials once Stage 1 + Stage 2 /app/ CAS handshake complete.
         username = ""
         password = ""
@@ -5856,7 +6246,6 @@ def _scan_mybk_via_http(
 
         dkmh_cache_ttl = _dkmh_cache_ttl_seconds(quick=False)
         swr_stale_ttl = 300.0 if dkmh_cache_ttl > 0.0 else 0.0
-        neg_cache_ttl = 60.0 if dkmh_cache_ttl > 0.0 else 0.0
 
         def _fetch_prefix(pref: str, *, bypass: bool = False) -> dict[str, tuple[str, str, int]]:
             parsed_map, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
@@ -5871,6 +6260,7 @@ def _scan_mybk_via_http(
                 ttl_seconds=dkmh_cache_ttl,
                 stale_ttl_seconds=swr_stale_ttl,
                 bypass_cache=bypass,
+                sync_revalidate=True,
             )
             if from_cache:
                 with cache_hits_lock:
@@ -5886,17 +6276,20 @@ def _scan_mybk_via_http(
         def _fetch_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
             secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
                 ("course", str(selected_dot_id), code.upper()),
-                lambda: parse_dkmh_sections_html(
-                    code,
-                    _post_with_retry(
-                        "getThongTinNhomLopMonHoc.action",
-                        {"monHocId": mh_id},
-                        timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
-                    ),
+                lambda: _scrub_sections_for_shared_cache(
+                    parse_dkmh_sections_html(
+                        code,
+                        _post_with_retry(
+                            "getThongTinNhomLopMonHoc.action",
+                            {"monHocId": mh_id},
+                            timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                        ),
+                    )
                 ),
                 ttl_seconds=dkmh_cache_ttl,
                 stale_ttl_seconds=swr_stale_ttl,
-                negative_ttl_seconds=neg_cache_ttl,
+                negative_ttl_seconds=0.0,
+                sync_revalidate=True,
             )
             if from_cache:
                 with cache_hits_lock:
@@ -5920,6 +6313,7 @@ def _scan_mybk_via_http(
         est_total_courses = max(1, len(target_codes))
 
         if workers > 1 and (len(search_prefixes) + len(pre_resolved_codes)) > 1:
+            prefix_hits_count = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
                 prefix_inflight = 0
@@ -5964,6 +6358,7 @@ def _scan_mybk_via_http(
                                         failed_codes.add(exp_c)
                                 continue
 
+                            prefix_hits_count += len(parsed_map)
                             found_ids.update(parsed_map)
 
                             # Stream newly discovered target courses into the SAME warm pool immediately!
@@ -6041,14 +6436,59 @@ def _scan_mybk_via_http(
                                     pool.submit(_fetch_sections, c_extra, found_ids[c_extra][0])
                                 ] = ("course", c_extra)
 
-            if search_prefixes and not found_ids and failed_ops == 0:
+            if search_prefixes and prefix_hits_count == 0 and failed_ops == 0:
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
                 _ensure_dkmh_form()
                 _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
                 _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
-                for pref in search_prefixes:
-                    found_ids.update(_fetch_prefix(pref, bypass=True))
-                retry_codes = sorted(c for c in found_ids if c in target_codes)
+                retry_p_queue = list(search_prefixes)
+                retry_searched = set(search_prefixes)
+                while retry_p_queue:
+                    pref = retry_p_queue.pop(0)
+                    attempted_ops += 1
+                    try:
+                        parsed_map = _fetch_prefix(pref, bypass=True)
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        failed_ops += 1
+                        for exp_c in prefix_expected.get(pref, ()):
+                            if exp_c not in scheduled_courses:
+                                failed_codes.add(exp_c)
+                        continue
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        failed_ops += 1
+                        for exp_c in prefix_expected.get(pref, ()):
+                            if exp_c not in scheduled_courses:
+                                failed_codes.add(exp_c)
+                        continue
+                    found_ids.update(parsed_map)
+                    if len(pref) == 3 and len(parsed_map) >= 40:
+                        missed = [
+                            c
+                            for c in prefix_expected.get(pref, ())
+                            if c not in parsed_map and c not in found_ids
+                        ]
+                        for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                            if p4 not in retry_searched:
+                                retry_searched.add(p4)
+                                prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
+                                retry_p_queue.append(p4)
+                retry_targets = {c for c in found_ids if c in target_codes}
+                if is_sparse_ctdt:
+                    extra_open_retry = [
+                        c
+                        for c in sorted(found_ids)
+                        if c not in wanted_codes
+                        and c not in registered_d1
+                        and c not in active_set
+                        and c not in grades_map
+                        and not (
+                            re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80
+                        )
+                    ]
+                    retry_targets.update(extra_open_retry[:45])
+                retry_codes = sorted(c for c in retry_targets if c not in sections_by_code)
                 for idx_r, code in enumerate(retry_codes, 1):
                     _emit_safe(
                         "dkmh_sections",
@@ -6056,7 +6496,17 @@ def _scan_mybk_via_http(
                         f"Đang quét lịch lớp {code} ({idx_r}/{len(retry_codes)})...",
                     )
                     scheduled_courses.add(code)
-                    sections_by_code[code] = _fetch_sections(code, found_ids[code][0])
+                    attempted_ops += 1
+                    try:
+                        sections_by_code[code] = _fetch_sections(code, found_ids[code][0])
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        failed_ops += 1
+                        failed_codes.add(code)
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        failed_ops += 1
+                        failed_codes.add(code)
         else:
             p_queue = list(search_prefixes)
             while p_queue:
