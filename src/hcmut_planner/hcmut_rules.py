@@ -756,6 +756,11 @@ def is_project_course(code: str, name: str, credits: int, groups: tuple[str, ...
     return code.upper() in {"CO3009", "CO3099", "CO3101", "CO3103", "CO3105", "CO3107", "CO3109"}
 
 
+B23_MANAGEMENT_CODES: frozenset[str] = frozenset(
+    {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
+)
+
+
 def is_management_b23(
     code: str,
     groups: tuple[str, ...] = (),
@@ -772,11 +777,13 @@ def is_management_b23(
     prefs = {p.strip().upper() for p in primary_prefixes if p and p.strip()}
     if "IM" in prefs and re.fullmatch(r"IM[234]\d{3}", upper):
         return False
-    if canonical_category:
-        return canonical_category == "management"
+    if canonical_category == "management":
+        return True
+    if canonical_category and canonical_category != "free_elective":
+        return False
     if "B.2.3" in groups:
         return True
-    return upper in {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
+    return upper in B23_MANAGEMENT_CODES
 
 
 # Standard HCMUT Physical Education (Giáo dục Thể chất — Block J) part codes.
@@ -1495,23 +1502,30 @@ def is_khmt_major(
     prog_f = fold_vi(program_name or "")
     prog_u = (program_name or "").strip().upper()
     cls_u = (student_class or "").strip().upper()
-    prog_tokens = set(re.findall(r"[a-z0-9]+", prog_f))
 
-    if (
-        pid_low.startswith("cse__ky_thuat_may_tinh")
-        or "ky thuat may tinh" in f"{major_f} {prog_f}"
-        or "7480106" in prog_u
-        or "ktmt" in prog_tokens
-    ):
+    if pid_low.startswith("cse__ky_thuat_may_tinh"):
+        return False
+    if pid_low.startswith("cse__khoa_hoc_may_tinh"):
+        return True
+    if "7480106" in prog_u:
+        return False
+    if "7480101" in prog_u:
+        return True
+
+    # Strip the CSE faculty title ("Khoa Khoa học và Kỹ thuật Máy tính") before KTMT checks.
+    cse_faculty_re = r"khoa\s+hoc\s+(?:va|&)\s+ky\s+thuat\s+may\s+tinh"
+    clean_major_f = re.sub(cse_faculty_re, " ", major_f)
+    clean_prog_f = re.sub(cse_faculty_re, " ", prog_f)
+    clean_tokens = set(re.findall(r"[a-z0-9]+", f"{clean_major_f} {clean_prog_f}"))
+
+    if "ky thuat may tinh" in f"{clean_major_f} {clean_prog_f}" or "ktmt" in clean_tokens:
         return False
 
     if (
-        pid_low.startswith("cse__khoa_hoc_may_tinh")
-        or "khoa hoc may tinh" in major_f
-        or "khoa hoc may tinh" in prog_f
-        or "7480101" in prog_u
-        or "khmtdhnb" in prog_f.replace(" ", "")
-        or "khmt" in prog_tokens
+        "khoa hoc may tinh" in clean_major_f
+        or "khoa hoc may tinh" in clean_prog_f
+        or "khmtdhnb" in clean_prog_f.replace(" ", "")
+        or "khmt" in clean_tokens
         or bool(re.search(r"KHM", cls_u))
     ):
         return True
@@ -1526,7 +1540,7 @@ def normalize_section_base_group(group: str) -> str:
     raw = (group or "").strip().upper()
     if not raw:
         return ""
-    token = re.split(r"[\s_/]+", raw, maxsplit=1)[0]
+    token = re.split(r"[\s_/-]+", raw, maxsplit=1)[0]
     m = re.fullmatch(r"A0?(\d+)", token)
     if m:
         return f"A{int(m.group(1)):02d}"
@@ -2770,7 +2784,7 @@ def infer_student_registration_profile(
     }
 
 
-_TCTD_B23_CODES: frozenset[str] = frozenset({"IM1013", "IM1023", "IM1025", "IM1027", "IM3001"})
+_TCTD_B23_CODES: frozenset[str] = B23_MANAGEMENT_CODES
 _TCTD_DISALLOWED_HOME_CATEGORIES: frozenset[str] = frozenset(
     {
         "math_science",
@@ -2786,16 +2800,29 @@ _TCTD_DISALLOWED_HOME_CATEGORIES: frozenset[str] = frozenset(
         "project",
     }
 )
-_TCTD_DISALLOWED_CODE_PREFIXES: frozenset[str] = frozenset(
-    {"LA", "PE", "MI", "SP", "SA", "MT", "PH"}
-)
+_TCTD_DISALLOWED_CODE_PREFIXES: frozenset[str] = frozenset({"LA", "PE", "MI", "SP", "SA"})
+_TCTD_DISALLOWED_LEVEL1_PREFIXES: frozenset[str] = frozenset({"MT", "PH"})
 _TCTD_DISALLOWED_NAME_PHRASES: tuple[str, ...] = (
-    "nhap mon",
     "thuc tap tot nghiep",
     "do an chuyen nganh",
     "luan van tot nghiep",
     "do an tot nghiep",
 )
+_TCTD_INTRO_ORIENTATION_PHRASES: tuple[str, ...] = (
+    "nhap mon ve ky thuat",
+    "nhap mon ky thuat",
+    "nhap mon dien toan",
+    "nhap mon nganh",
+    "gioi thieu nganh",
+)
+
+
+def _is_tctd_disallowed_intro(upper: str, folded_name: str, home_cat: str) -> bool:
+    if home_cat == "intro":
+        return True
+    if any(phrase in folded_name for phrase in _TCTD_INTRO_ORIENTATION_PHRASES):
+        return True
+    return "nhap mon" in folded_name and bool(re.fullmatch(r"[A-Z]{2}1\d{3}", upper))
 
 
 def _is_qlcn_program(program_id: str) -> bool:
@@ -2803,7 +2830,7 @@ def _is_qlcn_program(program_id: str) -> bool:
     pid = (program_id or "").strip().lower()
     if not pid:
         return False
-    if pid.startswith("im__"):
+    if pid == "im" or pid.startswith(("im__", "qlcn__", "qlcn_")):
         return True
     folded = fold_vi(pid)
     return "qlcn" in folded or "quan_ly_cong_nghiep" in pid or "quan ly cong nghiep" in folded
@@ -2851,8 +2878,10 @@ def assess_tctd_warning(
         eff_home in _TCTD_DISALLOWED_HOME_CATEGORIES
         or eff_canonical in _TCTD_DISALLOWED_HOME_CATEGORIES
         or upper[:2] in _TCTD_DISALLOWED_CODE_PREFIXES
+        or (upper[:2] in _TCTD_DISALLOWED_LEVEL1_PREFIXES and (len(upper) < 3 or upper[2] == "1"))
         or upper.startswith("ENG_")
         or any(phrase in nf for phrase in _TCTD_DISALLOWED_NAME_PHRASES)
+        or _is_tctd_disallowed_intro(upper, nf, eff_home)
     ):
         return {
             "severity": "warning",

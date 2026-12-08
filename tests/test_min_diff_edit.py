@@ -698,3 +698,73 @@ def test_http_api_solve_variants_and_backup_stability_contract(tmp_path: Path) -
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_plan_b_blocked_d1_and_subgroup_anchor_consistency() -> None:
+    """Plan B blocked D1 orig enumerates variants at max_d1_edits=0 and aligns subgroup anchor matches."""
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Operating Systems", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO2039", name="Advanced Prog", credits=3, mandatory_term=4),
+        ),
+        registered_d1={"CO2017": "A01"},
+        sections=(
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=60,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A03",
+                registered=18,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="H6-203", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2039",
+                group="A01",
+                subgroup="TH1",
+                registered=12,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="H6-301", campus="CS2"),),
+            ),
+        ),
+    )
+    flt = InteractiveFilter(
+        min_credits=6,
+        max_credits=12,
+        allowed_prefixes=("A",),
+        allow_d1_edits=False,
+        max_d1_edits=0,
+        max_workload=5,
+        blocked_sections=(BlockedSection(code="CO2017", group="A01"),),
+        anchor_plan_courses=(
+            FriendTargetCourse(code="CO2017", group="A01"),
+            FriendTargetCourse(code="CO2039", group="A01"),
+        ),
+        anchor_mode="auto",
+    )
+    res = solve_interactive(ws, flt)
+    assert res["status"] == "OPTIMAL"
+    assert res["anchor_mode"] == "backup"
+    top = res["clusters"][0]
+    assert top["variant_count"] == 2
+    # Anchored CO2039 group "A01" matches section label "A01/TH1" cleanly (0 swap on CO2039)
+    assert top["anchor_diff"]["kept_exact_groups"] == 1
+    assert top["anchor_diff"]["section_diff_count"] == 1
+    variants = enumerate_cluster_variants(ws, flt, top, max_variants=10)
+    assert len(variants) == 2
