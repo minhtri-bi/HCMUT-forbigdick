@@ -1,4 +1,4 @@
-"""Regression tests for Share -> Tampermonkey v1.2.4 live D1 reconciliation and security fixes.
+"""Regression tests for Share -> Tampermonkey v1.2.5 live D1 reconciliation, stability, and security fixes.
 
 Covers:
 - H-SEC-2: strict @match (no wildcard *.up.railway.app), isBkPlanOrigin allowlist,
@@ -8,9 +8,16 @@ Covers:
   ("Cơ học lưu chất", "Chuyển đổi số") while preserving write guards & deadlock recovery
 - M-TM-3: doneCodes reconciliation on adoptIncomingPayload and HUD Apply
 - L-TM-1: Unicode word-boundary guards for Vietnamese write keywords on Screen 2 & 3
-- Share -> TM v1.2.4 Live D1 Reconciliation: source="share", groupsMatch (L01 <-> L01_L01,
+- Share -> TM live D1 reconciliation: source="share", groupsMatch (L01 <-> L01_L01,
   non-matching L01 vs L01_L02), dynamic keep_d1 / swap_d1 upgrade, drop_d1 -> swap_d1 -> new
   ordering, extra/clashing registered D1 warning strip (T2 & CN), Screen 1 term-prefix match
+- TM v1.2.5 stability fixes:
+  - Fix A: MutationObserver takeRecords() flushed before isApplying = false + Text node (nodeType === 3) handling
+  - Fix B: No Screen 2 re-scroll hijack, logical session-key Set guards across AJAX DOM replacements,
+    passive user-scroll pause guard (wheel/touch/keys) vs forced manual scroll, sticky hasEnteredScreen3 guard
+  - Fix C: Nested .panel wrapper isolation (isLeafCoursePanel + direct title/row/table ownership)
+  - Fix D: Duplicate legacy script takeover & rose HUD alert + subtitle warning, idempotent modern re-boot abort
+  - CSS hygiene for .tm-setup-strip and /docs#dkmh-steps Allow User Scripts documentation
 """
 
 from __future__ import annotations
@@ -451,9 +458,18 @@ function createDomEnv(opts = {}) {
   class FakeMutationObserver {
     constructor(cb) {
       this._cb = cb;
+      this.takeRecordsCount = 0;
+      this.onTakeRecords = null;
     }
     observe() {
       observers.push(this);
+    }
+    takeRecords() {
+      this.takeRecordsCount += 1;
+      if (typeof this.onTakeRecords === "function") {
+        this.onTakeRecords(this);
+      }
+      return [];
     }
     disconnect() {}
   }
@@ -509,6 +525,13 @@ function createDomEnv(opts = {}) {
     }
   }
 
+  function dispatchWindowEvent(evt, payload = {}) {
+    const fns = winListeners.get(evt) || [];
+    for (const fn of fns) {
+      fn(payload);
+    }
+  }
+
   function triggerGmChange(key, newVal) {
     const oldVal = gmStore.has(key) ? gmStore.get(key) : null;
     const serialized = typeof newVal === "string" ? newVal : JSON.stringify(newVal);
@@ -558,11 +581,14 @@ function createDomEnv(opts = {}) {
 
   return {
     Element,
+    TextNode,
     doc,
     body,
     win,
     clicks,
     scrolls,
+    observers,
+    timers,
     gmStore,
     gmSetCalls,
     lsStore,
@@ -571,6 +597,7 @@ function createDomEnv(opts = {}) {
     advanceTimers,
     triggerMutation,
     dispatchWindowMessage,
+    dispatchWindowEvent,
     triggerGmChange,
     boot: () => vm.runInNewContext(source, sandbox, { filename: scriptPath }),
   };
@@ -640,13 +667,20 @@ def _run_node_test(body_js: str) -> str:
     return proc.stdout
 
 
-def test_userscript_v124_static_security_and_readonly_invariants() -> None:
-    """Verify v1.2.4 headers, single .click( gate, no wildcard @match, CSS hygiene, and Unicode regexes."""
+def test_userscript_v125_static_security_and_readonly_invariants() -> None:
+    """Verify v1.2.5 headers, single .click( gate, no wildcard @match, CSS hygiene, styles.css, and docs.html."""
     body = USERSCRIPT_PATH.read_text(encoding="utf-8")
 
     # 1. Version & update URLs
-    assert re.search(r"@version\s+1\.2\.4\b", body) is not None
-    assert 'SCRIPT_VERSION = "1.2.4"' in body
+    assert re.search(r"@version\s+1\.2\.5\b", body) is not None
+    assert 'SCRIPT_VERSION = "1.2.5"' in body
+    assert (
+        re.search(
+            r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
+            body,
+        )
+        is not None
+    )
     assert (
         re.search(
             r"@updateURL\s+https://bk-app\.up\.railway\.app/static/bkplan-dkmh-highlighter\.user\.js\b",
@@ -674,7 +708,7 @@ def test_userscript_v124_static_security_and_readonly_invariants() -> None:
             f"Missing @match {match_pat!r}"
         )
 
-    # 3. Forbidden tokens absent
+    # 3. Forbidden tokens absent + no legacy onrender.com URLs or host allowlist entries
     for tok in (
         "GM_xmlhttpRequest",
         "GM.xmlHttpRequest",
@@ -691,9 +725,16 @@ def test_userscript_v124_static_security_and_readonly_invariants() -> None:
         ".innerHTML",
         "dangKy.action",
         "huyKetQuaDangKy",
-        "onrender.com",
     ):
         assert tok not in body, f"Forbidden token {tok!r} present in userscript"
+
+    m_header = re.search(r"// ==UserScript==[\s\S]*?// ==/UserScript==", body)
+    assert m_header is not None
+    assert "onrender.com" not in m_header.group(0), "Legacy onrender.com must not appear in header"
+    m_hosts = re.search(r"ALLOWED_BKPLAN_HOSTS\s*=\s*new Set\([^\)]+\)", body)
+    assert m_hosts is not None
+    assert "onrender.com" not in m_hosts.group(0), "Legacy onrender.com must not be allowed host"
+    assert re.search(r"https?://[^\s\"']*onrender\.com", body) is None
 
     # 4. Exactly ONE .click( call residing strictly inside safeReadOnlyInteract()
     assert body.count(".click(") == 1
@@ -728,6 +769,7 @@ def test_userscript_v124_static_security_and_readonly_invariants() -> None:
     m_style = re.search(r"style\.textContent\s*=\s*`([\s\S]*?)`;", body)
     assert m_style is not None
     css = m_style.group(1)
+    assert ".bkplan-tm-dup-warn" in css
     assert "font-style: italic" not in css
     assert "transition: all" not in css
     assert "http://" not in css and "https://" not in css
@@ -738,6 +780,50 @@ def test_userscript_v124_static_security_and_readonly_invariants() -> None:
         )
     css_without_interp = re.sub(r"\$\{[^}]+\}", "", css)
     assert css_without_interp.count("{") == css_without_interp.count("}")
+
+    # 7. styles.css Allow User Scripts setup strip selectors + strict CSS hygiene
+    styles_css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+    for sel in (
+        ".tm-setup-strip",
+        ".tm-setup-strip[hidden]",
+        ".tm-setup-steps",
+        ".tm-setup-step",
+        ".tm-setup-num",
+        ".tm-setup-code",
+        ".tm-setup-copy-btn",
+        "@media (max-width: 640px)",
+    ):
+        assert sel in styles_css, f"Missing setup strip selector {sel!r} in styles.css"
+    assert "font-style: italic" not in styles_css
+    assert "transition: all" not in styles_css
+    assert "http://" not in styles_css and "https://" not in styles_css
+    assert re.search(r"font-size\s*:\s*\d+\.5px", styles_css) is None
+    for fs_m in re.finditer(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", styles_css):
+        assert float(fs_m.group(1)) >= 11.0, f"Font size below 11px in styles.css: {fs_m.group(0)}"
+    assert styles_css.count("{") == styles_css.count("}")
+
+    # 8. docs.html #dkmh-steps Allow User Scripts & duplicate legacy script guidance
+    docs_html = (WEB_DIR / "docs.html").read_text(encoding="utf-8")
+    for anchor in (
+        "quickstart",
+        "planner-modes",
+        "rubric",
+        "dkmh-steps",
+        "excluded",
+        "gpa",
+        "bkalendar",
+        "changelog",
+    ):
+        assert f'id="{anchor}"' in docs_html, f"Missing docs anchor #{anchor}"
+    dkmh_doc = docs_html[docs_html.index('id="dkmh-steps"') : docs_html.index('id="excluded"')]
+    assert "Allow User Scripts" in dkmh_doc
+    assert "Chi tiết (Details)" in dkmh_doc
+    assert "chrome://extensions" in dkmh_doc and "edge://extensions" in dkmh_doc
+    assert "Developer Mode" in dkmh_doc
+    assert "@updateURL" in dkmh_doc and "@downloadURL" in dkmh_doc
+    assert "Tampermonkey Dashboard" in dkmh_doc and "onrender.com" in dkmh_doc
+    assert re.search(r"font-size\s*:\s*\d+\.5px", docs_html) is None
+    assert re.search(r"font-size\s*:\s*(?:[0-9]|10)px", docs_html) is None
 
 
 def test_h_sec_2_and_m_tm_1_origin_allowlist_clamping_and_hash_safety() -> None:
@@ -826,7 +912,7 @@ def test_h_sec_2_and_m_tm_1_origin_allowlist_clamping_and_hash_safety() -> None:
   env.body.appendChild(new env.Element("div", { id: "tmHelperBar" }));
   env.boot();
 
-  assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.4");
+  assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.5");
   env.dispatchWindowMessage({
     type: "bkplan-tm-push",
     payload: {
@@ -859,7 +945,7 @@ def test_h_sec_2_and_m_tm_1_origin_allowlist_clamping_and_hash_safety() -> None:
     });
     env.body.appendChild(new env.Element("div", { id: "viewSteps" }));
     env.boot();
-    assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.4");
+    assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.5");
     env.dispatchWindowMessage({
       type: "bkplan-tm-push",
       payload: {
@@ -1193,7 +1279,7 @@ console.log("MTM3_DONE_CODES_OK");
 
 
 def test_share_live_d1_reconciliation_groups_match_conflicts_and_screen1() -> None:
-    """Verify full Share -> TM v1.2.4 live D1 reconciliation across Screen 1, Screen 2, and Screen 3."""
+    """Verify full Share -> TM v1.2.5 live D1 reconciliation across Screen 1, Screen 2, and Screen 3."""
     out = _run_node_test(
         r"""
 const sharePayload = {
@@ -1646,3 +1732,591 @@ console.log("SHARE_LIVE_RECONCILIATION_OK");
 """
     )
     assert "SHARE_LIVE_RECONCILIATION_OK" in out
+
+
+def test_v125_nested_panel_wrapper_isolation() -> None:
+    """Verify Fix C: 2 outer .panel wrappers around leaf course .panels have zero cross-course pollution."""
+    out = _run_node_test(
+        r"""
+const payload = {
+  app: "bk-plan-dkmh-highlighter",
+  version: 1,
+  source: "share",
+  dot_code: "HK262_D2",
+  updated_at: 1770000000000,
+  targets: [
+    { action: "drop_d1", code: "CO1005", from_group: "L01", to_group: "" },
+    { action: "new", code: "CO2003", to_group: "L01", schedule: "T4 (5–6)" },
+    { action: "new", code: "CO2013", to_group: "L02", schedule: "T3 (1–3)" },
+    { action: "new", code: "SP1033", to_group: "A01", schedule: "T5 (7–9)" },
+  ],
+};
+
+const env = createDomEnv({ gmPayload: payload });
+const { Element, doc, body, scrolls, advanceTimers } = env;
+
+// Screen 3 search bar
+const ig = new Element("div", { class: "input-group" });
+ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+body.appendChild(ig);
+
+// Real MyBK DOM: 2 outer .panel wrappers around leaf course .panels!
+const outerPanel1 = new Element("div", { class: "panel panel-primary", id: "outer-panel-1" });
+const outerHeading = new Element("div", { class: "panel-heading" });
+outerHeading.appendChild(new Element("h4", { class: "panel-title" }, "Danh sách đã đăng ký"));
+outerPanel1.appendChild(outerHeading);
+const outerBody1 = new Element("div", { class: "panel-body" });
+// Outer panel 2 has NO own .panel-title (real MyBK trap where querySelector(".panel-title") used to grab first child!)
+const outerPanel2 = new Element("div", { class: "panel panel-default", id: "outer-panel-2" });
+const outerBody2 = new Element("div", { class: "panel-body" });
+
+// Leaf 1: CO1005 (drop_d1, L01, Thứ 2 1-3)
+const { panel: leafCo1005 } = makeRegisteredPanel(
+  Element,
+  "CO1005 - Nhập môn điện toán",
+  "L01",
+  [{ day: "Thứ 2", periods: "1 2 3", room: "H6-101", campus: "CS2" }],
+  "leaf-co1005"
+);
+
+// Leaf 2: CO2003 (reconciles to keep_d1 via L01_L01 <-> L01, Thứ 4 5-6)
+const { panel: leafCo2003 } = makeRegisteredPanel(
+  Element,
+  "CO2003 - CTDL & GT",
+  "L01_L01",
+  [{ day: "Thứ 4", periods: "5 6", room: "H6-202", campus: "CS2" }],
+  "leaf-co2003"
+);
+
+// Leaf 3: MT1007 (extra D1 course NOT in plan, L03, Thứ 5 7-9 -> clashes ONLY with SP1033!)
+const { panel: leafMt1007 } = makeRegisteredPanel(
+  Element,
+  "MT1007 - Đại số tuyến tính",
+  "L03",
+  [{ day: "Thứ 5", periods: "7 8 9", room: "H6-303", campus: "CS2" }],
+  "leaf-mt1007"
+);
+
+// Leaf 4: CO2013 single-cell group row (tds.length === 1) -> must still be recognized as L02!
+const leafCo2013 = new Element("div", { class: "panel panel-default", id: "leaf-co2013" });
+const head2013 = new Element("div", { class: "panel-heading" });
+head2013.appendChild(new Element("h4", { class: "panel-title" }, "CO2013 - Hệ CSDL"));
+leafCo2013.appendChild(head2013);
+const tbl2013 = new Element("table");
+const tr2013 = new Element("tr");
+tr2013.appendChild(new Element("td", {}, "L02"));
+tbl2013.appendChild(tr2013);
+leafCo2013.appendChild(tbl2013);
+
+outerBody2.appendChild(leafCo1005);
+outerBody2.appendChild(leafCo2003);
+outerBody2.appendChild(leafMt1007);
+outerBody2.appendChild(leafCo2013);
+outerPanel2.appendChild(outerBody2);
+outerBody1.appendChild(outerPanel2);
+outerPanel1.appendChild(outerBody1);
+body.appendChild(outerPanel1);
+
+// Also pre-tag outerPanel2 with stray bkplan-tm-d1-drop to ensure it gets cleaned up!
+outerPanel2.classList.add("bkplan-tm-d1-drop");
+
+env.boot();
+advanceTimers(250);
+
+// 1. Only leaf CO1005 gets bkplan-tm-d1-drop; outer wrappers MUST NOT!
+assert.strictEqual(outerPanel1.classList.contains("bkplan-tm-d1-drop"), false, "outerPanel1 must NOT get drop class");
+assert.strictEqual(outerPanel2.classList.contains("bkplan-tm-d1-drop"), false, "outerPanel2 must NOT get drop class");
+assert.strictEqual(leafCo1005.classList.contains("bkplan-tm-d1-drop"), true, "leafCo1005 MUST get drop class");
+
+// 2. scrollToDropPanel (findRegisteredPanelByCode) MUST scroll strictly to leafCo1005, NEVER outer wrappers!
+assert.ok(scrolls.length >= 1, "Expected automatic scroll to CO1005 leaf drop panel");
+assert.strictEqual(scrolls[0].el, leafCo1005, "Scroll target must be leafCo1005, not outer wrapper");
+
+// 3. No cross-course group pollution: CO2003 & single-cell CO2013 both recognized cleanly as done
+assert.ok(leafCo2003.textContent.includes("✓ Đã đúng nhóm"), `leafCo2003: ${leafCo2003.textContent}`);
+assert.ok(leafCo2013.textContent.includes("✓ Đã đúng nhóm"), `leafCo2013: ${leafCo2013.textContent}`);
+assert.ok(!leafCo2003.textContent.includes("CẦN HỦY"), "CO2003 must not get drop badge");
+
+// 4. No cross-course schedule pollution: MT1007 clashes ONLY with SP1033 on T5 (7-9), never T2/CO1005 or T4/CO2003
+assert.ok(
+  leafMt1007.textContent.includes("Trùng giờ T5 (7–9) với SP1033"),
+  `Expected T5 (7–9) SP1033 clash on MT1007, got: ${leafMt1007.textContent}`
+);
+assert.ok(
+  !leafMt1007.textContent.includes("T2") && !leafMt1007.textContent.includes("CO2003"),
+  `Cross-course schedule pollution detected on MT1007: ${leafMt1007.textContent}`
+);
+
+// 5. HUD header shows 2/4 xong (CO2003 + CO2013 done; CO1005 drop + SP1033 new remaining)
+const sub = doc.querySelector("#bkplan-tm-hud .bkplan-tm-sub");
+assert.ok(sub && sub.textContent.includes("2/4 xong"), `Unexpected HUD subtitle: ${sub && sub.textContent}`);
+
+console.log("V125_NESTED_PANELS_OK");
+"""
+    )
+    assert "V125_NESTED_PANELS_OK" in out
+
+
+def test_v125_mutation_observer_take_records_and_text_node_isolation() -> None:
+    """Verify Fix A: takeRecords() runs before isApplying = false and Text nodes inside own UI never loop."""
+    out = _run_node_test(
+        r"""
+const payload = {
+  app: "bk-plan-dkmh-highlighter",
+  version: 1,
+  dot_code: "HK262_D2",
+  updated_at: 1770000000000,
+  targets: [{ action: "new", code: "CO2003", to_group: "L01" }],
+};
+
+const env = createDomEnv({ gmPayload: payload });
+const { Element, TextNode, doc, body, observers, timers, advanceTimers, triggerMutation } = env;
+
+// Screen 2 button with callout + a course row so own badges exist in DOM
+const ctaWrap = new Element("div");
+const ctaBtn = new Element("button", { onclick: "getDanhSachMonHocDangKy(this)" }, "ĐĂNG KÝ/ HIỆU CHỈNH");
+ctaWrap.appendChild(ctaBtn);
+body.appendChild(ctaWrap);
+
+// Disable auto-nav so no unrelated 350ms click timer clouds timer counts
+env.lsStore.set(
+  "bkplan_dkmh_targets_v1",
+  JSON.stringify({
+    app: "bk-plan-dkmh-highlighter",
+    version: 1,
+    source: "plan",
+    dotCode: "HK262_D2",
+    updated_at: 1770000000000,
+    targets: payload.targets,
+    doneCodes: {},
+    prefs: { dimUnrelated: true, autoScroll: false, autoStepSearch: false, collapsed: false },
+  })
+);
+
+env.boot();
+advanceTimers(4000);
+assert.strictEqual(timers.size, 0, "Expected 0 pending timers after initial status fade");
+assert.strictEqual(observers.length, 1, "Expected exactly 1 MutationObserver");
+const obs = observers[0];
+assert.ok(obs.takeRecordsCount >= 1, `Expected takeRecords() called during initial applyHighlights, got ${obs.takeRecordsCount}`);
+
+// 1. Prove takeRecords() is called STRICTLY BEFORE isApplying = false:
+//    During takeRecords(), synchronously invoke the observer callback with an external node.
+//    Because isApplying MUST still be true inside takeRecords(), the callback MUST ignore it and schedule 0 timers!
+let probeFired = false;
+const externalProbe = new Element("div", { id: "probe-during-takerecords" }, "external");
+obs.onTakeRecords = (self) => {
+  probeFired = true;
+  self._cb([{ target: body, addedNodes: [externalProbe], removedNodes: [] }]);
+};
+
+const realChange = new Element("div", { id: "real-change" }, "mybk update");
+body.appendChild(realChange);
+triggerMutation(body, [realChange], []);
+assert.strictEqual(timers.size, 1, "Real external mutation should schedule 1 debounced highlight");
+const beforeCount = obs.takeRecordsCount;
+advanceTimers(150);
+obs.onTakeRecords = null;
+
+assert.strictEqual(probeFired, true, "takeRecords() hook must have run");
+assert.ok(obs.takeRecordsCount > beforeCount, "takeRecords() count must increment on applyHighlights");
+assert.strictEqual(
+  timers.size,
+  0,
+  `takeRecords() must run BEFORE isApplying = false (expected 0 follow-up timers, got ${timers.size})`
+);
+
+// 2. TextNode (nodeType === 3) mutations inside HUD, .bkplan-tm-badge, and #bkplan-tm-screen2-callout MUST NOT trigger scheduleHighlights()
+const hud = doc.getElementById("bkplan-tm-hud");
+const callout = doc.getElementById("bkplan-tm-screen2-callout");
+assert.ok(hud && callout, "Expected HUD and Screen 2 callout");
+
+const txtInHud = new TextNode("HUD text update");
+txtInHud.parentElement = hud;
+triggerMutation(body, [txtInHud], []);
+assert.strictEqual(timers.size, 0, "TextNode inside HUD must NOT re-trigger scheduleHighlights");
+
+const txtInCallout = new TextNode("Callout text update");
+txtInCallout.parentElement = callout;
+triggerMutation(callout, [txtInCallout], []);
+triggerMutation(ctaWrap, [txtInCallout], []);
+assert.strictEqual(timers.size, 0, "TextNode inside #bkplan-tm-screen2-callout must NOT re-trigger");
+
+const standaloneBadge = new Element("span", { class: "bkplan-tm-badge bkplan-tm-badge-emerald" });
+const tdHost = new Element("td");
+tdHost.appendChild(standaloneBadge);
+body.appendChild(tdHost);
+const txtInBadge = new TextNode("★ BK Plan");
+txtInBadge.parentElement = standaloneBadge;
+triggerMutation(standaloneBadge, [txtInBadge], []);
+triggerMutation(tdHost, [txtInBadge], []);
+assert.strictEqual(timers.size, 0, "TextNode inside .bkplan-tm-badge must NOT re-trigger");
+
+// 3. Detached external TextNode on body DOES trigger scheduleHighlights (not blindly ignored)
+const extText = new TextNode("MyBK AJAX text");
+extText.parentElement = tdHost;
+triggerMutation(tdHost, [extText], []);
+assert.strictEqual(timers.size, 1, "External TextNode change should still schedule highlight");
+
+console.log("V125_OBSERVER_TEXTNODE_OK");
+"""
+    )
+    assert "V125_OBSERVER_TEXTNODE_OK" in out
+
+
+def test_v125_scroll_ajax_stability_and_screen3_sticky_latch() -> None:
+    """Verify Fix B: no Screen 2 re-scroll hijack, AJAX Set guards, wheel pause vs manual forceScroll, and sticky Screen 3."""
+    out = _run_node_test(
+        r"""
+// --- PART 1: Screen 2 CTA scrolls ONCE, never re-scrolls on subsequent applyHighlights when off-screen, and respects wheel pause ---
+{
+  const env = createDomEnv({
+    nowMs: 1770000000000,
+    lsState: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      source: "plan",
+      dotCode: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "new", code: "SP1033", to_group: "A01" }],
+      doneCodes: {},
+      prefs: { dimUnrelated: true, autoScroll: true, autoStepSearch: false, collapsed: false },
+    },
+  });
+  const { Element, body, scrolls, advanceTimers, triggerMutation, dispatchWindowEvent } = env;
+  const wrap = new Element("div");
+  const ctaBtn = new Element("button", { onclick: "getDanhSachMonHocDangKy(this)" }, "ĐĂNG KÝ/ HIỆU CHỈNH");
+  // Place CTA off-screen below fold
+  ctaBtn._rect = { top: 1200, bottom: 1240, left: 0, right: 200, width: 200, height: 40 };
+  wrap.appendChild(ctaBtn);
+  body.appendChild(wrap);
+
+  env.boot();
+  assert.strictEqual(scrolls.length, 1, "Initial Screen 2 landing should scroll CTA into view once");
+
+  // User manually scrolls with mouse wheel -> 250ms & 650ms follow-up scroll checks MUST be suppressed!
+  dispatchWindowEvent("wheel", {});
+  advanceTimers(800);
+  assert.strictEqual(scrolls.length, 1, "Wheel scroll MUST suppress 250ms/650ms follow-up Screen 2 scrolls");
+
+  // Wait past 5000ms user-scroll cooldown and trigger external DOM mutation while CTA is STILL off-screen
+  advanceTimers(6000);
+  const ajaxNoise = new Element("div", {}, "ajax tick");
+  body.appendChild(ajaxNoise);
+  triggerMutation(body, [ajaxNoise], []);
+  advanceTimers(300);
+  assert.strictEqual(
+    scrolls.length,
+    1,
+    `Screen 2 CTA must NEVER re-scroll on subsequent applyHighlights (got ${scrolls.length})`
+  );
+}
+
+// --- PART 2: Replacing table.gridTable & drop .panel DOM nodes via AJAX does NOT re-scroll same step ---
+{
+  const env = createDomEnv({
+    nowMs: 1770000000000,
+    lsState: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      source: "plan",
+      dotCode: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [
+        { action: "drop_d1", code: "CO1005", from_group: "L01", to_group: "" },
+        { action: "new", code: "SP1033", to_group: "A01" },
+      ],
+      doneCodes: {},
+      prefs: { dimUnrelated: true, autoScroll: true, autoStepSearch: false, collapsed: false },
+    },
+  });
+  const { Element, doc, body, scrolls, advanceTimers, triggerMutation } = env;
+
+  const ig = new Element("div", { class: "input-group" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+
+  function buildGrid(id) {
+    const resTbl = new Element("table", { id: "res-" + id });
+    const courseTr = new Element("tr", { onclick: "getThongTinNhomLopMonHoc(this, 1)" });
+    courseTr.appendChild(new Element("td", {}, "1"));
+    courseTr.appendChild(new Element("td", {}, "SP1033"));
+    courseTr.appendChild(new Element("td", {}, "KTCT"));
+    const hostTr = new Element("tr");
+    const hostTd = new Element("td");
+    const grid = new Element("table", { class: "gridTable", id: "grid-" + id });
+    const secTr = new Element("tr", { id: "sec-" + id });
+    for (const txt of ["A01", "10/50", "CN", "C1", "GV", "LT", "CS1", "T2"]) {
+      secTr.appendChild(new Element("td", {}, txt));
+    }
+    grid.appendChild(secTr);
+    hostTd.appendChild(grid);
+    hostTr.appendChild(hostTd);
+    resTbl.appendChild(courseTr);
+    resTbl.appendChild(hostTr);
+    return { resTbl, secTr };
+  }
+
+  let { panel: dropPanel1 } = makeRegisteredPanel(Element, "CO1005 - NMDT", "L01", [], "drop-1");
+  let { resTbl: res1, secTr: sec1 } = buildGrid("1");
+  body.appendChild(dropPanel1);
+  body.appendChild(res1);
+
+  env.boot();
+  advanceTimers(200);
+  const initialDropScrolls = scrolls.filter((s) => s.el === dropPanel1).length;
+  const initialGridScrolls = scrolls.filter((s) => s.el === sec1).length;
+  assert.strictEqual(initialDropScrolls, 1, "Expected 1 initial scroll to drop panel");
+  assert.strictEqual(initialGridScrolls, 1, "Expected 1 initial scroll to gridTable target row");
+  const totalAfterBoot = scrolls.length;
+
+  // Simulate MyBK AJAX replacing BOTH dropPanel and table.gridTable with brand-new DOM nodes!
+  dropPanel1.remove();
+  res1.remove();
+  const { panel: dropPanel2 } = makeRegisteredPanel(Element, "CO1005 - NMDT", "L01", [], "drop-2");
+  const { resTbl: res2 } = buildGrid("2");
+  body.appendChild(dropPanel2);
+  body.appendChild(res2);
+  triggerMutation(body, [dropPanel2, res2], [dropPanel1, res1]);
+  advanceTimers(300);
+
+  assert.strictEqual(
+    scrolls.length,
+    totalAfterBoot,
+    `Replacing drop .panel & table.gridTable DOM nodes for same step must NOT re-scroll (before=${totalAfterBoot}, after=${scrolls.length})`
+  );
+
+  // Explicit manual HUD ↓ drop button (forceScroll = true) MUST still scroll immediately!
+  const dropBtn = doc.querySelector(".bkplan-tm-drop-btn");
+  assert.ok(dropBtn, "Expected manual HUD drop scroll button");
+  dropBtn.click();
+  assert.strictEqual(scrolls.length, totalAfterBoot + 1, "Manual forceScroll button must still scroll");
+  assert.strictEqual(scrolls[scrolls.length - 1].el, dropPanel2);
+}
+
+// --- PART 3: Passive wheel/keydown pause guard blocks auto-scroll during cooldown while forceScroll works ---
+{
+  const env = createDomEnv({
+    nowMs: 1770000000000,
+    lsState: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      source: "plan",
+      dotCode: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "drop_d1", code: "CO1005", from_group: "L01", to_group: "" }],
+      doneCodes: {},
+      prefs: { dimUnrelated: true, autoScroll: true, autoStepSearch: false, collapsed: false },
+    },
+  });
+  const { Element, doc, body, scrolls, advanceTimers, triggerMutation, dispatchWindowEvent } = env;
+  const ig = new Element("div", { class: "input-group" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+
+  env.boot();
+  advanceTimers(200);
+  assert.strictEqual(scrolls.length, 0);
+
+  // User scrolls with wheel, then CO1005 drop panel appears via AJAX within 5s cooldown
+  dispatchWindowEvent("wheel", {});
+  const { panel: dropPanel } = makeRegisteredPanel(Element, "CO1005 - NMDT", "L01", [], "drop-late");
+  body.appendChild(dropPanel);
+  triggerMutation(body, [dropPanel], []);
+  advanceTimers(300);
+  assert.strictEqual(scrolls.length, 0, "Auto-scroll MUST pause during 5s wheel cooldown");
+
+  // Manual forceScroll button (HUD ↓) works immediately even during cooldown!
+  const dropBtn = doc.querySelector(".bkplan-tm-drop-btn");
+  assert.ok(dropBtn, "Expected HUD ↓ drop button");
+  dropBtn.click();
+  assert.strictEqual(scrolls.length, 1, "Manual forceScroll button MUST scroll even during wheel cooldown");
+  assert.strictEqual(scrolls[0].el, dropPanel);
+
+  // Keydown ArrowDown inside INPUT must NOT trigger scroll cooldown; outside INPUT DOES trigger cooldown
+  const inputEl = doc.getElementById("msmh");
+  advanceTimers(6000);
+  dispatchWindowEvent("keydown", { key: "ArrowDown", target: inputEl });
+  // Trigger a new plan so drop scroll key is fresh
+  env.triggerGmChange("bkplan_dkmh_targets_v1", {
+    app: "bk-plan-dkmh-highlighter",
+    version: 1,
+    dot_code: "HK262_D2",
+    updated_at: env.getNow() + 1000,
+    targets: [{ action: "drop_d1", code: "CO1005", from_group: "L01", to_group: "" }],
+  });
+  advanceTimers(200);
+  assert.strictEqual(
+    scrolls.length,
+    2,
+    "ArrowDown inside <input> must NOT pause auto-scroll"
+  );
+}
+
+// --- PART 4: Sticky hasEnteredScreen3 prevents Screen 1/2 bounce-back on transient Screen 3 AJAX reload ---
+{
+  const env = createDomEnv({
+    nowMs: 1770000000000,
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "new", code: "SP1033", to_group: "A01" }],
+    },
+  });
+  const { Element, body, clicks, scrolls, advanceTimers, triggerMutation } = env;
+
+  // Start on Screen 3 with search input present
+  const ig = new Element("div", { class: "input-group", id: "s3-ig" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+
+  // Hidden/background Screen 1 dot row and Screen 2 CTA also in DOM
+  const dotTbl = new Element("table");
+  const dotRow = new Element("tr", {
+    id: "dot-s1",
+    onclick: "getLichDangKyByDotDKId(this, 102, 502, false, '')",
+  });
+  dotRow.appendChild(new Element("td", {}, "HK262_D2"));
+  dotTbl.appendChild(dotRow);
+  body.appendChild(dotTbl);
+
+  const s2Wrap = new Element("div");
+  const s2Cta = new Element("button", { id: "s2-cta", onclick: "getDanhSachMonHocDangKy(this)" }, "ĐĂNG KÝ/ HIỆU CHỈNH");
+  s2Wrap.appendChild(s2Cta);
+  body.appendChild(s2Wrap);
+
+  env.boot();
+  advanceTimers(200);
+  assert.strictEqual(dotRow._clickCount, 0);
+  assert.strictEqual(s2Cta._clickCount, 0);
+
+  // Same-plan stale/equal GM sync MUST NOT reset hasEnteredScreen3!
+  env.triggerGmChange("bkplan_dkmh_targets_v1", {
+    app: "bk-plan-dkmh-highlighter",
+    version: 1,
+    dot_code: "HK262_D2",
+    updated_at: 1770000000000,
+    targets: [{ action: "new", code: "SP1033", to_group: "A01" }],
+  });
+
+  // Simulate brief Screen 3 AJAX reload removing #msmh temporarily!
+  const scrollsBefore = scrolls.length;
+  ig.remove();
+  triggerMutation(body, [], [ig]);
+  advanceTimers(2000);
+
+  assert.strictEqual(dotRow._clickCount, 0, "hasEnteredScreen3 MUST block Screen 1 dot bounce-back click");
+  assert.strictEqual(s2Cta._clickCount, 0, "hasEnteredScreen3 MUST block Screen 2 CTA bounce-back click");
+  assert.strictEqual(scrolls.length, scrollsBefore, "hasEnteredScreen3 MUST block Screen 1/2 bounce-back scroll");
+}
+
+console.log("V125_SCROLL_AJAX_SCREEN3_OK");
+"""
+    )
+    assert "V125_SCROLL_AJAX_SCREEN3_OK" in out
+
+
+def test_v125_duplicate_legacy_script_takeover_and_modern_idempotency() -> None:
+    """Verify Fix D: legacy unversioned/older DOM nodes are replaced with rose alert + subtitle warning, and 2nd v1.2.5 aborts."""
+    out = _run_node_test(
+        r"""
+// --- PART 1: Pre-existing legacy (unversioned) #bkplan-tm-style & #bkplan-tm-hud takeover ---
+{
+  const env = createDomEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      plan_label: "Phương án #1",
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "new", code: "SP1033", to_group: "A01" }],
+    },
+  });
+  const { Element, doc, body, observers, advanceTimers } = env;
+
+  // Simulate v1.0/v1.1 legacy script having already mounted style + HUD without data-bkplan-tm-version
+  const legacyStyle = new Element("style", { id: "bkplan-tm-style" }, "/* old v1.0 */");
+  doc.head.appendChild(legacyStyle);
+  const legacyHud = new Element("aside", { id: "bkplan-tm-hud" }, "Old Legacy HUD");
+  body.appendChild(legacyHud);
+
+  env.boot();
+  advanceTimers(200);
+
+  // 1. Active version stamped on <html>
+  assert.strictEqual(doc.documentElement.dataset.bkplanTmActiveVersion, "1.2.5");
+
+  // 2. Style and HUD replaced by v1.2.5 tagged nodes
+  const newStyle = doc.getElementById("bkplan-tm-style");
+  const newHud = doc.getElementById("bkplan-tm-hud");
+  assert.ok(newStyle && newStyle !== legacyStyle, "Legacy style MUST be replaced");
+  assert.strictEqual(newStyle.getAttribute("data-bkplan-tm-version"), "1.2.5");
+  assert.ok(newHud && newHud !== legacyHud, "Legacy HUD MUST be replaced");
+  assert.strictEqual(newHud.getAttribute("data-bkplan-tm-version"), "1.2.5");
+
+  // 3. Persistent rose alert banner visible at top of .bkplan-tm-body
+  const dupWarn = newHud.querySelector('.bkplan-tm-dup-warn[role="alert"]');
+  assert.ok(dupWarn && !dupWarn.hidden, "Expected visible rose duplicate-script alert banner");
+  assert.strictEqual(
+    newHud.querySelector(".bkplan-tm-body").children[0],
+    dupWarn,
+    "Duplicate warning banner must be first child at top of hudBodyEl"
+  );
+  assert.ok(
+    dupWarn.textContent.includes("Phát hiện bản script BK Plan cũ (v1.0/v1.1)") &&
+      dupWarn.textContent.includes("@namespace onrender.com"),
+    `Unexpected dup-warn copy: ${dupWarn.textContent}`
+  );
+
+  // 4. Subtitle includes " · ⚠ Trùng bản cũ" even when HUD is collapsed!
+  const sub = newHud.querySelector(".bkplan-tm-sub");
+  assert.ok(sub && sub.textContent.includes(" · ⚠ Trùng bản cũ"), `Subtitle: ${sub && sub.textContent}`);
+  const collapseBtn = newHud.querySelector(".bkplan-tm-collapse-btn");
+  collapseBtn.click();
+  assert.strictEqual(newHud.classList.contains("is-collapsed"), true);
+  assert.ok(sub.textContent.includes(" · ⚠ Trùng bản cũ"), "Collapsed HUD subtitle must retain duplicate warning");
+
+  // 5. Booting a SECOND v1.2.5 instance aborts cleanly (same HUD node, no extra observer)
+  const obsCountBefore = observers.length;
+  env.boot();
+  assert.strictEqual(doc.getElementById("bkplan-tm-hud"), newHud, "2nd v1.2.5 boot must NOT replace HUD");
+  assert.strictEqual(observers.length, obsCountBefore, "2nd v1.2.5 boot must NOT attach duplicate observer");
+}
+
+// --- PART 2: Older versioned (1.2.4) DOM nodes are also taken over with warning ---
+{
+  const env = createDomEnv({});
+  const { Element, doc, body } = env;
+  const oldHud = new Element("aside", { id: "bkplan-tm-hud", "data-bkplan-tm-version": "1.2.4" }, "v1.2.4");
+  body.appendChild(oldHud);
+
+  env.boot();
+  const curHud = doc.getElementById("bkplan-tm-hud");
+  assert.ok(curHud && curHud !== oldHud, "Older v1.2.4 HUD must be replaced by v1.2.5");
+  assert.strictEqual(curHud.getAttribute("data-bkplan-tm-version"), "1.2.5");
+  const dupWarn = curHud.querySelector(".bkplan-tm-dup-warn");
+  assert.ok(dupWarn && !dupWarn.hidden, "Taking over older v1.2.4 HUD should display duplicate warning");
+}
+
+// --- PART 3: Clean single v1.2.5 boot hides dup-warn and omits warning from subtitle ---
+{
+  const env = createDomEnv({});
+  const { doc } = env;
+  env.boot();
+  const hud = doc.getElementById("bkplan-tm-hud");
+  const dupWarn = hud.querySelector(".bkplan-tm-dup-warn");
+  const sub = hud.querySelector(".bkplan-tm-sub");
+  assert.strictEqual(dupWarn.hidden, true, "Clean boot must keep dup-warn hidden");
+  assert.ok(!sub.textContent.includes("Trùng bản cũ"), `Clean boot subtitle should not warn: ${sub.textContent}`);
+}
+
+console.log("V125_DUPLICATE_TAKEOVER_OK");
+"""
+    )
+    assert "V125_DUPLICATE_TAKEOVER_OK" in out

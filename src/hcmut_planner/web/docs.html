@@ -1427,8 +1427,12 @@
         </p>
         <ol>
           <li><strong>Cài tiện ích Tampermonkey:</strong> Tải miễn phí từ <a href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer">Chrome Web Store</a> (dùng được cho cả Google Chrome, Microsoft Edge, Brave, Cốc Cốc).</li>
-          <li><strong>Bật quyền chạy User Scripts trên Chrome/Edge:</strong> Mở trang Quản lý tiện ích mở rộng (<code>chrome://extensions</code> hoặc <code>edge://extensions</code>) → bật <strong>Chế độ nhà phát triển (Developer Mode)</strong> ở góc phải trên, hoặc vào <em>Chi tiết (Details)</em> của Tampermonkey và bật <strong>Allow User Scripts</strong>.</li>
-          <li><strong>Cài script 1 chạm:</strong> Bấm <a href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài script BK Plan (.user.js)</a> và chọn <em>Install / Update</em>. Script đã tích hợp sẵn địa chỉ cập nhật tự động (<code>@updateURL</code> / <code>@downloadURL</code>) nên Tampermonkey sẽ tự kiểm tra bản mới mà không cần cài tay lại mỗi lần có bản vá nhỏ.</li>
+          <li><strong>Bật quyền Allow User Scripts (bắt buộc trên Chrome/Edge Manifest V3 mới):</strong> Mở trang Quản lý tiện ích mở rộng (<code>chrome://extensions</code> trên Chrome/Brave/Cốc Cốc hoặc <code>edge://extensions</code> trên Edge) → bấm <strong>Chi tiết (Details)</strong> ở thẻ Tampermonkey → gạt bật <strong>Allow User Scripts</strong> (Cho phép tập lệnh người dùng). Với trình duyệt đời cũ chưa có công tắc này, hãy bật <strong>Chế độ nhà phát triển (Developer Mode)</strong> ở góc trên cùng.</li>
+          <li><strong>Cài script 1 chạm:</strong> Bấm <a href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài script BK Plan (.user.js)</a> và chọn <em>Install / Update</em>. Script đã tích hợp sẵn địa chỉ cập nhật tự động (<code>@updateURL</code> / <code>@downloadURL</code>) nên Tampermonkey sẽ tự kiểm tra bản mới mà không cần cài tay lại mỗi lần có bản vá nhỏ.
+            <ul>
+              <li><strong>Nếu từng cài bản cũ từ <code>onrender.com</code>:</strong> Khi khung trợ lý trên MyBK hiện cảnh báo màu đỏ về trùng bản script cũ, hãy mở <strong>Tampermonkey Dashboard</strong>, xóa bản cũ (<code>@namespace</code> trỏ về <code>onrender.com</code>), chỉ giữ đúng 1 bản mới nhất rồi nhấn <code>F5</code>.</li>
+            </ul>
+          </li>
         </ol>
 
         <div class="callout is-emerald">

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.4
+// @version      1.2.5
 // @updateURL    https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @downloadURL  https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự đối chiếu Đ1 khi mở từ mã chia sẻ, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
@@ -19,7 +19,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.4";
+  const SCRIPT_VERSION = "1.2.5";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -47,6 +47,7 @@
   const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
   const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
   const SCREEN2_NAV_COOLDOWN_MS = 4000;
+  const USER_SCROLL_COOLDOWN_MS = 5000;
   const SEARCH_INPUT_SELECTOR =
     'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
 
@@ -82,16 +83,22 @@
   let debounceTimer = null;
   let isApplying = false;
   let statusTimer = null;
+  let mutationObserver = null;
+  let lastUserScrollAt = 0;
+  let userScrollListenersAttached = false;
+  let hasEnteredScreen3 = false;
+  let duplicateLegacyScriptDetected = false;
 
-  let scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  let scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  let clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let autoClickedScreen1Keys = new Set();
+  let autoClickedScreen2Keys = new Set();
+  let autoScrolledDotKeys = new Set();
+  let autoScrolledScreen2Keys = new Set();
+  let autoScrolledGridKeys = new Set();
+  let autoScrolledDropKeys = new Set();
+  let autoScrolledSearchKeys = new Set();
   let lastScreen1NavClickAt = 0;
-  let scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  let clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   let lastScreen2NavClickAt = 0;
   let screen2MissingHintShown = false;
-  let scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
 
   // Screen 3 sequential guided search state machine (non-spam, hard-stops at manual "Chọn")
   const stepMachine = {
@@ -111,6 +118,7 @@
   let hudSubtitleEl = null;
   let hudBodyEl = null;
   let hudCollapseBtn = null;
+  let hudDupWarnEl = null;
   let textareaEl = null;
   let statusEl = null;
   let hudWarnEl = null;
@@ -340,6 +348,105 @@
 
   /* ---- Utilities ---- */
 
+  function compareSemver(a, b) {
+    const pa = String(a || "")
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "")
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(3, pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va !== vb) return va > vb ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function getPlanSessionKey() {
+    const dot = normalizeDotCode(state.dotCode || "");
+    const ts = Number(state.updatedAt) || 0;
+    const targetsSig = Array.isArray(state.targets)
+      ? state.targets.map((t) => `${t.code}:${targetCoreKey(t)}`).join(",")
+      : "";
+    return `${dot}|${ts}|${targetsSig}`;
+  }
+
+  function resetAutoSessionGuards() {
+    autoClickedScreen1Keys = new Set();
+    autoClickedScreen2Keys = new Set();
+    autoScrolledDotKeys = new Set();
+    autoScrolledScreen2Keys = new Set();
+    autoScrolledGridKeys = new Set();
+    autoScrolledDropKeys = new Set();
+    autoScrolledSearchKeys = new Set();
+    lastScreen1NavClickAt = 0;
+    lastScreen2NavClickAt = 0;
+    screen2MissingHintShown = false;
+    hasEnteredScreen3 = false;
+  }
+
+  function markUserScroll() {
+    lastUserScrollAt = Date.now();
+  }
+
+  function attachUserScrollListeners() {
+    if (userScrollListenersAttached) return;
+    userScrollListenersAttached = true;
+    const passiveOpts = { passive: true };
+    try {
+      window.addEventListener("wheel", markUserScroll, passiveOpts);
+      window.addEventListener("touchstart", markUserScroll, passiveOpts);
+      window.addEventListener("touchmove", markUserScroll, passiveOpts);
+      window.addEventListener(
+        "keydown",
+        (ev) => {
+          if (!ev) return;
+          const target = ev.target;
+          const tag = target && target.tagName ? String(target.tagName).toUpperCase() : "";
+          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+          if (target && target.isContentEditable) return;
+          const key = ev.key || "";
+          if (
+            key === "ArrowUp" ||
+            key === "ArrowDown" ||
+            key === "PageUp" ||
+            key === "PageDown" ||
+            key === "Home" ||
+            key === "End" ||
+            key === " " ||
+            key === "Spacebar"
+          ) {
+            markUserScroll();
+          }
+        },
+        passiveOpts
+      );
+    } catch {
+      // Ignore listener errors in restricted environments.
+    }
+  }
+
+  function canAutoScrollNow() {
+    if (!state.prefs.autoScroll) return false;
+    if (!lastUserScrollAt) return true;
+    return Date.now() - lastUserScrollAt >= USER_SCROLL_COOLDOWN_MS;
+  }
+
+  function isLeafCoursePanel(panel) {
+    if (!panel || panel.nodeType !== 1) return false;
+    if (hudEl && hudEl.contains(panel)) return false;
+    if (typeof panel.querySelector === "function" && panel.querySelector(".panel")) {
+      return false;
+    }
+    return true;
+  }
+
   function createEmptyState() {
     return {
       source: "plan",
@@ -548,13 +655,21 @@
     for (let t = 0; t < tables.length; t++) {
       const tbl = tables[t];
       if (tbl.classList && tbl.classList.contains("gridTable")) continue;
-      if (typeof tbl.closest === "function" && tbl.closest("table.gridTable")) continue;
+      if (typeof tbl.closest === "function") {
+        if (tbl.closest("table.gridTable")) continue;
+        const tblPanel = tbl.closest(".panel");
+        if (tblPanel && tblPanel !== panel) continue;
+      }
       let dayColIdx = -1;
       let periodColIdx = -1;
       const trs = tbl.querySelectorAll("tr");
       for (let r = 0; r < trs.length; r++) {
         const tr = trs[r];
-        if (typeof tr.closest === "function" && tr.closest("table") !== tbl) continue;
+        if (typeof tr.closest === "function") {
+          if (tr.closest("table") !== tbl) continue;
+          const trPanel = tr.closest(".panel");
+          if (trPanel && trPanel !== panel) continue;
+        }
         const ths = [];
         const kids = tr.children || [];
         for (let k = 0; k < kids.length; k++) {
@@ -1102,6 +1217,9 @@
     const opts = options || {};
     const prevDotCode = state.dotCode;
     const prevTargets = state.targets;
+    const isDifferentPlan =
+      !hasSamePlanTargets(state, norm) ||
+      (Number(norm.updated_at) || 0) > (Number(state.updatedAt) || 0);
     state.doneCodes = reconcileDoneCodes(
       prevDotCode,
       prevTargets,
@@ -1116,16 +1234,10 @@
     state.updatedAt = norm.updated_at;
     state.targets = norm.targets;
     state.rawInput = JSON.stringify(norm, null, 2);
-    scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-    scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-    clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-    lastScreen1NavClickAt = 0;
-    scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-    clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-    lastScreen2NavClickAt = 0;
-    screen2MissingHintShown = false;
-    scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-    resetStepMachine("");
+    if (isDifferentPlan) {
+      resetAutoSessionGuards();
+      resetStepMachine("");
+    }
     if (textareaEl) {
       textareaEl.value = state.rawInput;
     }
@@ -1389,18 +1501,22 @@
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      if (hudEl && hudEl.contains(panel)) continue;
+      if (!isLeafCoursePanel(panel)) continue;
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
+      if (typeof titleEl.closest === "function" && titleEl.closest(".panel") !== panel) continue;
       const m = COURSE_CODE_FIND_RE.exec((titleEl.textContent || "").toUpperCase());
       if (!m) continue;
       const code = m[1];
       const rows = panel.querySelectorAll("table tr");
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r];
-        if (row.closest("table.gridTable")) continue;
+        if (typeof row.closest === "function") {
+          if (row.closest("table.gridTable")) continue;
+          if (row.closest(".panel") !== panel) continue;
+        }
         const tds = getDirectCells(row);
-        if (tds.length < 2) continue;
+        if (tds.length === 0) continue;
         const firstTxt = getCellOwnText(tds[0]);
         if (!GROUP_CODE_RE.test(firstTxt)) continue;
         const normGrp = normalizeGroup(firstTxt);
@@ -1429,10 +1545,11 @@
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      if (hudEl && hudEl.contains(panel)) continue;
+      if (!isLeafCoursePanel(panel)) continue;
       if (panel.querySelector("table.gridTable")) continue;
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
+      if (typeof titleEl.closest === "function" && titleEl.closest(".panel") !== panel) continue;
       const m = COURSE_CODE_FIND_RE.exec((titleEl.textContent || "").toUpperCase());
       if (m && m[1] === code) {
         return panel;
@@ -1648,10 +1765,12 @@
 
     if (candidateRows.length === 0) return;
 
-    const onScreen2Or3 = Boolean(findScreen3SearchControls() || isScreen2D1TableVisible(regMap));
-    const allowDotAutoScroll = Boolean(autoScrollOn && !onScreen2Or3);
+    const onScreen2Or3 = Boolean(
+      hasEnteredScreen3 || findScreen3SearchControls() || isScreen2D1TableVisible(regMap)
+    );
+    const allowDotAutoScroll = Boolean(autoScrollOn && !onScreen2Or3 && canAutoScrollNow());
     const allowDotAutoNav = Boolean(
-      hasTargets && !onScreen2Or3 && state.prefs.autoStepSearch !== false
+      hasTargets && !onScreen2Or3 && !hasEnteredScreen3 && state.prefs.autoStepSearch !== false
     );
 
     // Group rows by enclosing table
@@ -1743,13 +1862,14 @@
 
       const clickTarget = findScreen1DotClickTarget(bestRow);
       const lockInfo = getScreen1DotLockInfo(clickTarget, bestRow);
+      const dotSessionKey = getPlanSessionKey() + "|" + (bestDotCode || "screen1_dot");
       const canAutoNav = Boolean(
         allowDotAutoNav &&
+          !hasEnteredScreen3 &&
           clickTarget &&
           !lockInfo.closed &&
           isElementVisible(clickTarget) &&
-          clickedScreen1Dots &&
-          !clickedScreen1Dots.has(clickTarget) &&
+          !autoClickedScreen1Keys.has(dotSessionKey) &&
           Date.now() - lastScreen1NavClickAt >= SCREEN1_NAV_COOLDOWN_MS
       );
 
@@ -1779,8 +1899,8 @@
         }
       }
 
-      if (allowDotAutoScroll && scrolledDotTables && !scrolledDotTables.has(tbl)) {
-        scrolledDotTables.add(tbl);
+      if (allowDotAutoScroll && canAutoScrollNow() && !autoScrolledDotKeys.has(dotSessionKey)) {
+        autoScrolledDotKeys.add(dotSessionKey);
         try {
           bestRow.scrollIntoView({
             behavior: prefersReducedMotion() ? "auto" : "smooth",
@@ -1792,10 +1912,11 @@
       }
 
       if (canAutoNav && clickTarget) {
-        clickedScreen1Dots.add(clickTarget);
+        autoClickedScreen1Keys.add(dotSessionKey);
         lastScreen1NavClickAt = Date.now();
         setTimeout(() => {
           if (
+            hasEnteredScreen3 ||
             findScreen3SearchControls() ||
             isScreen2D1TableVisible(collectRegisteredGroups()) ||
             !clickTarget.isConnected
@@ -1936,11 +2057,12 @@
 
     if (totalRem > 0) {
       ctaBtn.classList.add("bkplan-tm-cta-target");
+      const ctaSessionKey = getPlanSessionKey() + "|screen2_cta";
       const canAutoNav = Boolean(
         autoScrollOn &&
+          !hasEnteredScreen3 &&
           state.prefs.autoStepSearch !== false &&
-          clickedScreen2Ctas &&
-          !clickedScreen2Ctas.has(ctaBtn) &&
+          !autoClickedScreen2Keys.has(ctaSessionKey) &&
           Date.now() - lastScreen2NavClickAt >= SCREEN2_NAV_COOLDOWN_MS
       );
 
@@ -1957,32 +2079,41 @@
         ctaBtn.parentElement.insertBefore(callout, ctaBtn.nextSibling);
       }
 
-      if (autoScrollOn) {
-        const firstScroll = Boolean(scrolledScreen2Ctas && !scrolledScreen2Ctas.has(ctaBtn));
-        if (firstScroll) {
-          scrolledScreen2Ctas.add(ctaBtn);
+      if (autoScrollOn && canAutoScrollNow() && !hasEnteredScreen3) {
+        if (!autoScrolledScreen2Keys.has(ctaSessionKey)) {
+          autoScrolledScreen2Keys.add(ctaSessionKey);
           scrollScreen2CtaIntoView(ctaBtn);
           // Reliable follow-up checks in case MyBK AJAX layout shifts push CTA below fold
           setTimeout(() => {
-            if (!findScreen3SearchControls() && ctaBtn.isConnected && !isElementInViewport(ctaBtn)) {
+            if (
+              !hasEnteredScreen3 &&
+              !findScreen3SearchControls() &&
+              canAutoScrollNow() &&
+              ctaBtn.isConnected &&
+              !isElementInViewport(ctaBtn)
+            ) {
               scrollScreen2CtaIntoView(ctaBtn);
             }
           }, 250);
           setTimeout(() => {
-            if (!findScreen3SearchControls() && ctaBtn.isConnected && !isElementInViewport(ctaBtn)) {
+            if (
+              !hasEnteredScreen3 &&
+              !findScreen3SearchControls() &&
+              canAutoScrollNow() &&
+              ctaBtn.isConnected &&
+              !isElementInViewport(ctaBtn)
+            ) {
               scrollScreen2CtaIntoView(ctaBtn);
             }
           }, 650);
-        } else if (!isElementInViewport(ctaBtn)) {
-          scrollScreen2CtaIntoView(ctaBtn);
         }
       }
 
       if (canAutoNav) {
-        clickedScreen2Ctas.add(ctaBtn);
+        autoClickedScreen2Keys.add(ctaSessionKey);
         lastScreen2NavClickAt = Date.now();
         setTimeout(() => {
-          if (findScreen3SearchControls() || !ctaBtn.isConnected) return;
+          if (hasEnteredScreen3 || findScreen3SearchControls() || !ctaBtn.isConnected) return;
           if (safeReadOnlyInteract(ctaBtn, "open_screen3_nav")) {
             scheduleHighlights();
           }
@@ -2053,6 +2184,7 @@
     }
 
     const effectiveGroup = searchBtn && group.contains(searchBtn) ? group : group.parentElement || group;
+    hasEnteredScreen3 = true;
     return {
       input: searchInput,
       button: searchBtn,
@@ -2132,11 +2264,9 @@
     if (!target) return null;
     const panel = findRegisteredPanelByCode(target.code);
     if (!panel) return null;
-    if (
-      forceScroll ||
-      (state.prefs.autoScroll && scrolledDropPanels && !scrolledDropPanels.has(panel))
-    ) {
-      if (scrolledDropPanels) scrolledDropPanels.add(panel);
+    const dropScrollKey = getPlanSessionKey() + "|" + target.code;
+    if (forceScroll || (canAutoScrollNow() && !autoScrolledDropKeys.has(dropScrollKey))) {
+      autoScrolledDropKeys.add(dropScrollKey);
       try {
         panel.scrollIntoView({
           behavior: prefersReducedMotion() ? "auto" : "smooth",
@@ -2149,9 +2279,13 @@
     return panel;
   }
 
-  function scrollToSearchArea(searchCtx, forceScroll) {
+  function scrollToSearchArea(searchCtx, forceScroll, stepCode) {
     if (!searchCtx) return false;
-    if (!forceScroll && !state.prefs.autoScroll) return false;
+    if (!forceScroll && !canAutoScrollNow()) return false;
+    const searchScrollKey = stepCode ? getPlanSessionKey() + "|" + stepCode : "";
+    if (!forceScroll && searchScrollKey && autoScrolledSearchKeys.has(searchScrollKey)) {
+      return false;
+    }
     const guideEl = document.getElementById(SEARCH_GUIDE_ID) || ensureSearchGuideDom(searchCtx);
     const targetEl =
       (guideEl && guideEl.isConnected && isElementVisible(guideEl) ? guideEl : null) ||
@@ -2161,6 +2295,9 @@
       searchCtx.input;
     if (!targetEl || !targetEl.isConnected) return false;
     if (!forceScroll && isElementInViewport(targetEl)) return false;
+    if (searchScrollKey) {
+      autoScrolledSearchKeys.add(searchScrollKey);
+    }
     try {
       targetEl.scrollIntoView({
         behavior: prefersReducedMotion() ? "auto" : "smooth",
@@ -2193,7 +2330,7 @@
     stepMachine.statusText = `🔎 Đang tìm ${target.code}...`;
     stepMachine.statusTone = "info";
     renderScreen3SearchGuide(searchCtx, liveRegisteredMap, liveEffectiveTargets, liveExtraConflicts);
-    scrollToSearchArea(searchCtx, true);
+    scrollToSearchArea(searchCtx, true, target.code);
     if (searchCtx.button) {
       const btnRef = searchCtx.button;
       const expectedCode = target.code;
@@ -2517,9 +2654,10 @@
     let scrolledUpThisPass = false;
     if (stepMachine.pendingScrollToSearch) {
       stepMachine.pendingScrollToSearch = false;
-      if (state.prefs.autoScroll) {
+      const searchStepKey = getPlanSessionKey() + "|" + activeStep.code;
+      if (canAutoScrollNow() && !autoScrolledSearchKeys.has(searchStepKey)) {
         ensureSearchGuideDom(searchCtx);
-        scrolledUpThisPass = scrollToSearchArea(searchCtx, true);
+        scrolledUpThisPass = scrollToSearchArea(searchCtx, true, activeStep.code);
       }
     }
 
@@ -2607,7 +2745,7 @@
       stepMachine.statusTone = "info";
       renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
       if (!scrolledUpThisPass) {
-        scrollToSearchArea(searchCtx, false);
+        scrollToSearchArea(searchCtx, false, activeStep.code);
       }
       if (searchCtx.button) {
         const btnRef = searchCtx.button;
@@ -2851,8 +2989,14 @@
         if (pairedRow) i += 1;
       }
 
-      if (scrollTargetRow && autoScrollOn && scrolledTables && !scrolledTables.has(table)) {
-        scrolledTables.add(table);
+      const gridScrollKey = getPlanSessionKey() + "|" + ownerCode + "|" + normTo;
+      if (
+        scrollTargetRow &&
+        autoScrollOn &&
+        canAutoScrollNow() &&
+        !autoScrolledGridKeys.has(gridScrollKey)
+      ) {
+        autoScrolledGridKeys.add(gridScrollKey);
         try {
           scrollTargetRow.scrollIntoView({
             behavior: prefersReducedMotion() ? "auto" : "smooth",
@@ -2881,9 +3025,11 @@
       const panel = panels[p];
       if (hudEl && hudEl.contains(panel)) continue;
       panel.classList.remove("bkplan-tm-d1-drop");
+      if (!isLeafCoursePanel(panel)) continue;
 
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
+      if (typeof titleEl.closest === "function" && titleEl.closest(".panel") !== panel) continue;
 
       const oldTitleBadges = titleEl.querySelectorAll(".bkplan-tm-badge");
       for (let b = 0; b < oldTitleBadges.length; b++) oldTitleBadges[b].remove();
@@ -2894,7 +3040,10 @@
 
       const rows = panel.querySelectorAll("table tr");
       for (let r = 0; r < rows.length; r++) {
-        if (rows[r].closest("table.gridTable")) continue;
+        if (typeof rows[r].closest === "function") {
+          if (rows[r].closest("table.gridTable")) continue;
+          if (rows[r].closest(".panel") !== panel) continue;
+        }
         clearRowHighlight(rows[r]);
       }
 
@@ -2926,7 +3075,10 @@
 
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r];
-        if (row.closest("table.gridTable")) continue;
+        if (typeof row.closest === "function") {
+          if (row.closest("table.gridTable")) continue;
+          if (row.closest(".panel") !== panel) continue;
+        }
         const tds = getDirectCells(row);
         if (tds.length === 0) continue;
 
@@ -2967,7 +3119,19 @@
     if (isApplying) return;
     isApplying = true;
     try {
-      const regMeta = collectRegisteredCourseMeta();
+      // Latch Screen 3 presence as early as possible before Screen 1/2 highlighters
+      try {
+        findScreen3SearchControls();
+      } catch {
+        // Non-fatal search control check error.
+      }
+
+      let regMeta = { groupsByCode: new Map(), schedulesByCode: new Map() };
+      try {
+        regMeta = collectRegisteredCourseMeta();
+      } catch {
+        // Non-fatal registered course parse error.
+      }
       liveRegisteredMap = regMeta.groupsByCode;
       liveRegisteredSchedules = regMeta.schedulesByCode;
 
@@ -2987,25 +3151,68 @@
       const autoScrollOn = Boolean(state.prefs.autoScroll);
       const nextSeen = new Set();
 
-      liveExtraConflicts = hasTargets
-        ? detectExtraRegisteredConflicts(targetMap, liveRegisteredMap, liveRegisteredSchedules)
-        : [];
+      try {
+        liveExtraConflicts = hasTargets
+          ? detectExtraRegisteredConflicts(targetMap, liveRegisteredMap, liveRegisteredSchedules)
+          : [];
+      } catch {
+        liveExtraConflicts = [];
+      }
 
       // Screen 1: Đợt Đăng ký highlight, auto-scroll & read-only nav open (suppressed once Screen 2/3 is visible)
-      highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
+      try {
+        highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
+      } catch {
+        // Non-fatal Screen 1 highlight error.
+      }
 
       // Screen 2: Kết quả Đợt 1 CTA highlight, auto-scroll & read-only nav open
-      highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn, effectiveTargets);
+      try {
+        highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn, effectiveTargets);
+      } catch {
+        // Non-fatal Screen 2 highlight error.
+      }
 
       // Screen 3: Course rows, paired gridTable, registered D1/D2 panels + guided sequential search
-      highlightCourseSearchRows(targetMap, hasTargets, dimOn, nextSeen);
-      highlightExpandedGridTables(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
-      highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
+      try {
+        highlightCourseSearchRows(targetMap, hasTargets, dimOn, nextSeen);
+      } catch {
+        // Non-fatal Screen 3 course row error.
+      }
+      try {
+        highlightExpandedGridTables(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
+      } catch {
+        // Non-fatal Screen 3 gridTable error.
+      }
+      try {
+        highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
+      } catch {
+        // Non-fatal Screen 3 registered panel error.
+      }
 
       seenCodes = nextSeen;
-      runScreen3SearchAssistant(liveRegisteredMap, effectiveTargets, liveExtraConflicts);
-      renderChecklist(effectiveTargets, liveExtraConflicts);
+      try {
+        runScreen3SearchAssistant(liveRegisteredMap, effectiveTargets, liveExtraConflicts);
+      } catch {
+        // Non-fatal Screen 3 assistant error.
+      }
+      try {
+        renderChecklist(effectiveTargets, liveExtraConflicts);
+      } catch {
+        try {
+          updateHudHeader(effectiveTargets);
+        } catch {
+          // Ignore HUD fallback header update error.
+        }
+      }
     } finally {
+      if (mutationObserver && typeof mutationObserver.takeRecords === "function") {
+        try {
+          mutationObserver.takeRecords();
+        } catch {
+          // Ignore observer flush errors.
+        }
+      }
       isApplying = false;
     }
   }
@@ -3052,14 +3259,18 @@
     for (let i = 0; i < total; i++) {
       if (isTargetDoneOrCompleted(list[i], liveRegisteredMap)) doneCount += 1;
     }
+    if (hudDupWarnEl) {
+      hudDupWarnEl.hidden = !duplicateLegacyScriptDetected;
+    }
+    const dupSuffix = duplicateLegacyScriptDetected ? " · ⚠ Trùng bản cũ" : "";
     if (total > 0) {
       const parts = [];
       if (state.dotCode) parts.push(state.dotCode);
       if (state.planLabel) parts.push(state.planLabel);
       parts.push(`${doneCount}/${total} xong`);
-      hudSubtitleEl.textContent = parts.join(" · ");
+      hudSubtitleEl.textContent = parts.join(" · ") + dupSuffix;
     } else {
-      hudSubtitleEl.textContent = "Chưa nạp phương án";
+      hudSubtitleEl.textContent = "Chưa nạp phương án" + dupSuffix;
     }
 
     const collapsed = Boolean(state.prefs.collapsed);
@@ -3228,9 +3439,22 @@
   }
 
   function injectStyles() {
-    if (document.getElementById(STYLE_ID)) return;
+    const existing = document.getElementById(STYLE_ID);
+    if (existing) {
+      const existingVer = String(existing.getAttribute("data-bkplan-tm-version") || "").trim();
+      if (existingVer && compareSemver(existingVer, SCRIPT_VERSION) >= 0) {
+        return;
+      }
+      duplicateLegacyScriptDetected = true;
+      try {
+        existing.remove();
+      } catch {
+        if (existing.parentElement) existing.parentElement.removeChild(existing);
+      }
+    }
     const style = document.createElement("style");
     style.id = STYLE_ID;
+    style.setAttribute("data-bkplan-tm-version", SCRIPT_VERSION);
     style.textContent = `
       /* BK Plan Read-Only 3-Screen MyBK DKMH Highlighter v${SCRIPT_VERSION} */
       tr.bkplan-tm-row-new > td {
@@ -3466,6 +3690,19 @@
       }
       .bkplan-tm-sg-warn[hidden],
       .bkplan-tm-extra-warn[hidden] {
+        display: none !important;
+      }
+      .bkplan-tm-dup-warn {
+        padding: 8px 10px;
+        border-radius: 9px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.45;
+        background: rgba(244, 63, 94, 0.2);
+        border: 1px solid rgba(251, 113, 133, 0.55);
+        color: #ffe4e6;
+      }
+      .bkplan-tm-dup-warn[hidden] {
         display: none !important;
       }
 
@@ -3830,10 +4067,23 @@
   }
 
   function mountHud() {
-    if (document.getElementById(HUD_ID)) return;
+    const existing = document.getElementById(HUD_ID);
+    if (existing) {
+      const existingVer = String(existing.getAttribute("data-bkplan-tm-version") || "").trim();
+      if (existingVer && compareSemver(existingVer, SCRIPT_VERSION) >= 0) {
+        return;
+      }
+      duplicateLegacyScriptDetected = true;
+      try {
+        existing.remove();
+      } catch {
+        if (existing.parentElement) existing.parentElement.removeChild(existing);
+      }
+    }
 
     hudEl = createNode("aside");
     hudEl.id = HUD_ID;
+    hudEl.setAttribute("data-bkplan-tm-version", SCRIPT_VERSION);
     hudEl.setAttribute("aria-label", "BK Plan Trợ lý tô sáng MyBK DKMH");
 
     const head = createNode("div", "bkplan-tm-head");
@@ -3857,6 +4107,16 @@
     hudEl.appendChild(head);
 
     hudBodyEl = createNode("div", "bkplan-tm-body");
+
+    hudDupWarnEl = createNode(
+      "div",
+      "bkplan-tm-dup-warn",
+      "⚠ Phát hiện bản script BK Plan cũ (v1.0/v1.1) đang chạy song song! Mở Tampermonkey Dashboard và xóa bản cũ (@namespace onrender.com) rồi F5 để hết giật/nhảy."
+    );
+    hudDupWarnEl.setAttribute("data-tm-role", "dup-warn");
+    hudDupWarnEl.setAttribute("role", "alert");
+    hudDupWarnEl.hidden = !duplicateLegacyScriptDetected;
+    hudBodyEl.appendChild(hudDupWarnEl);
 
     textareaEl = createNode("textarea", "bkplan-tm-textarea");
     textareaEl.setAttribute("rows", "3");
@@ -3893,15 +4153,9 @@
       state.dotLabel = res.dotLabel || res.dotCode || "";
       state.targets = res.targets;
       state.updatedAt = Date.now();
-      scrolledTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-      scrolledDotTables = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-      clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       lastScreen1NavClickAt = 0;
-      scrolledScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-      clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       lastScreen2NavClickAt = 0;
       screen2MissingHintShown = false;
-      scrolledDropPanels = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       resetStepMachine("");
       saveState();
       if (res.targets.length > 0) {
@@ -3930,10 +4184,9 @@
       state.targets = [];
       state.doneCodes = {};
       state.updatedAt = Date.now();
-      clickedScreen1Dots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       lastScreen1NavClickAt = 0;
-      clickedScreen2Ctas = typeof WeakSet !== "undefined" ? new WeakSet() : null;
       lastScreen2NavClickAt = 0;
+      screen2MissingHintShown = false;
       resetStepMachine("");
       saveState();
       safeGmSetValue(STORAGE_KEY, "");
@@ -4009,7 +4262,11 @@
   /* ---- MutationObserver & Live Sync Listeners ---- */
 
   function isOwnMutationNode(node) {
-    if (!node || node.nodeType !== 1) return false;
+    if (!node) return false;
+    if (node.nodeType === 3) {
+      return Boolean(node.parentElement && isOwnMutationNode(node.parentElement));
+    }
+    if (node.nodeType !== 1) return false;
     if (
       node.id === HUD_ID ||
       node.id === STYLE_ID ||
@@ -4022,28 +4279,67 @@
     if (hudEl && hudEl.contains(node)) return true;
     const guide = document.getElementById(SEARCH_GUIDE_ID);
     if (guide && guide.contains(node)) return true;
+    const callout = document.getElementById(SCREEN2_CALLOUT_ID);
+    if (callout && callout.contains(node)) return true;
+    if (
+      typeof node.closest === "function" &&
+      (node.closest("#" + SCREEN2_CALLOUT_ID) || node.closest(".bkplan-tm-badge"))
+    ) {
+      return true;
+    }
     return false;
   }
 
   function startObserver() {
     if (typeof MutationObserver === "undefined" || !document.body) return;
+    if (mutationObserver) {
+      try {
+        mutationObserver.disconnect();
+      } catch {
+        // Ignore observer disconnect errors.
+      }
+      mutationObserver = null;
+    }
     const observer = new MutationObserver((mutations) => {
       if (isApplying) return;
       const guide = document.getElementById(SEARCH_GUIDE_ID);
+      const callout = document.getElementById(SCREEN2_CALLOUT_ID);
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
-        if (hudEl && hudEl.contains(m.target)) continue;
-        if (guide && guide.contains(m.target)) continue;
+        const target = m.target;
+        if (target) {
+          if (hudEl && hudEl.contains(target)) continue;
+          if (guide && guide.contains(target)) continue;
+          if (callout && callout.contains(target)) continue;
+          if (
+            target.nodeType === 1 &&
+            ((target.classList && target.classList.contains("bkplan-tm-badge")) ||
+              (typeof target.closest === "function" &&
+                (target.closest("#" + SCREEN2_CALLOUT_ID) ||
+                  target.closest(".bkplan-tm-badge"))))
+          ) {
+            continue;
+          }
+          if (
+            target.nodeType === 3 &&
+            target.parentElement &&
+            isOwnMutationNode(target.parentElement)
+          ) {
+            continue;
+          }
+        }
         let externalChange = false;
-        for (let a = 0; a < m.addedNodes.length; a++) {
-          if (!isOwnMutationNode(m.addedNodes[a])) {
+        const added = m.addedNodes || [];
+        for (let a = 0; a < added.length; a++) {
+          if (!isOwnMutationNode(added[a])) {
             externalChange = true;
             break;
           }
         }
         if (!externalChange) {
-          for (let r = 0; r < m.removedNodes.length; r++) {
-            if (!isOwnMutationNode(m.removedNodes[r])) {
+          const removed = m.removedNodes || [];
+          for (let r = 0; r < removed.length; r++) {
+            if (!isOwnMutationNode(removed[r])) {
               externalChange = true;
               break;
             }
@@ -4055,6 +4351,7 @@
         }
       }
     });
+    mutationObserver = observer;
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
@@ -4064,6 +4361,9 @@
       const norm = normalizeV1Payload(newVal);
       if (!norm || norm.targets.length === 0) return;
       if (norm.updated_at && norm.updated_at < state.updatedAt) return;
+      if (hasSamePlanTargets(state, norm) && (norm.updated_at || 0) <= (state.updatedAt || 0)) {
+        return;
+      }
       adoptIncomingPayload(norm, { persistGm: false });
       setStatus(`Đã đồng bộ từ BK Plan · ${norm.targets.length} môn`, "ok");
     });
@@ -4073,12 +4373,35 @@
       if (!ev.data || typeof ev.data !== "object" || ev.data.type !== "bkplan-local-sync") return;
       const norm = normalizeV1Payload(ev.data.payload);
       if (!norm || norm.targets.length === 0) return;
+      if (hasSamePlanTargets(state, norm) && (norm.updated_at || 0) <= (state.updatedAt || 0)) {
+        return;
+      }
       adoptIncomingPayload(norm, { persistGm: false });
       setStatus(`Đã đồng bộ từ BK Plan · ${norm.targets.length} môn`, "ok");
     });
   }
 
   function bootMybkSurface() {
+    const activeVer =
+      document.documentElement && document.documentElement.dataset
+        ? String(document.documentElement.dataset.bkplanTmActiveVersion || "").trim()
+        : "";
+    if (activeVer && compareSemver(activeVer, SCRIPT_VERSION) >= 0) {
+      return;
+    }
+    if (activeVer && compareSemver(activeVer, SCRIPT_VERSION) < 0) {
+      duplicateLegacyScriptDetected = true;
+    }
+    try {
+      if (document.documentElement && document.documentElement.dataset) {
+        document.documentElement.dataset.bkplanTmActiveVersion = SCRIPT_VERSION;
+      }
+    } catch {
+      // Ignore dataset write errors.
+    }
+
+    attachUserScrollListeners();
+
     state = loadState();
     let initialStatus = "";
 
