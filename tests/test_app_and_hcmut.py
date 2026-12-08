@@ -13491,3 +13491,964 @@ def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
     assert 'const DEFAULT_TIER2_MODE = "prefer_new";' in js
     m_fn = re.search(r"function getDefaultFocusTrack\(\)\s*\{[^}]+\}", js, flags=re.DOTALL)
     assert m_fn is not None and '"data"' not in m_fn.group(0)
+
+
+def test_exempt_pass_grade_aliases_and_diemdat_unlock_english_prereqs():
+    """M/MIỄN/MIEN/Đ/ĐẠT/DAT aliases and diemDat=1 unlock LA1005 while preserving real grade D."""
+    from hcmut_planner.mybk_scanner import parse_mybk_ctdt_api_json
+    from hcmut_planner.tables import canonicalize_mybk_grade_letter
+
+    # 1. tables.py canonicalization & normalization (NFC + NFD + case-insensitive, D stays D)
+    for alias in ("M", "m", "MIỄN", "MIEN", "Mie\u0302\u0303n"):
+        assert canonicalize_mybk_grade_letter(alias) == "MT"
+        assert normalize_mybk_grade(alias, None) == ("MT", None)
+        assert normalize_mybk_grade(None, alias) == ("MT", None)
+    for alias in ("Đ", "đ", "ĐẠT", "DAT", "Đa\u0323t"):
+        assert canonicalize_mybk_grade_letter(alias) == "DT"
+        assert normalize_mybk_grade(alias, None) == ("DT", None)
+        assert normalize_mybk_grade(None, alias) == ("DT", None)
+    assert canonicalize_mybk_grade_letter("D") == "D"
+    assert normalize_mybk_grade("D", "4.5") == ("D", 4.5)
+
+    # 2. mybk_scanner.py HTML table parser
+    ctdt_html = parse_mybk_ctdt_tables(
+        "Ngành: Khoa học Máy tính\nSố tín chỉ tích lũy: 20/128",
+        [
+            [
+                ["1", "LA1003", "Anh văn 1", "--", "M", "2"],
+                ["2", "LA1005", "Anh văn 2", "--", "MIỄN", "2"],
+                ["3", "MI1003", "GDQP", "--", "Đ", "0"],
+                ["4", "PE1003", "GDTC 1", "--", "ĐẠT", "0"],
+                ["5", "MT1003", "Giải tích 1", "4.5", "D", "4"],
+            ]
+        ],
+    )
+    assert ctdt_html["grades"]["LA1003"].letter == "MT"
+    assert ctdt_html["grades"]["LA1005"].letter == "MT"
+    assert ctdt_html["grades"]["MI1003"].letter == "DT"
+    assert ctdt_html["grades"]["PE1003"].letter == "DT"
+    assert ctdt_html["grades"]["MT1003"].letter == "D"
+    assert ctdt_html["grades"]["MT1003"].score == pytest.approx(4.5)
+
+    # 3. mybk_scanner.py API JSON parser (aliases + diemDat=1 fallback without clobbering MT)
+    ctdt_api = parse_mybk_ctdt_api_json(
+        student_info={"code": "2510001", "classCode": "MT25KH01"},
+        ctdt_info={"tenctdt": "Khoa học Máy tính", "sotctl": "20/128"},
+        ctdt_rows=[
+            {"mamonhoc": "LA1003", "tenmonhoc": "Anh văn 1", "sotc": 2, "diemchu": "M"},
+            {
+                "mamonhoc": "LA1005",
+                "tenmonhoc": "Anh văn 2",
+                "sotc": 2,
+                "diemchu": "",
+                "diemso": None,
+                "diemdat": 1,
+            },
+            {
+                "mamonhoc": "MT1003",
+                "tenmonhoc": "Giải tích 1",
+                "sotc": 4,
+                "diemchu": "D",
+                "diemso": 4.5,
+            },
+        ],
+        grade_rows=[
+            # Empty letter/score with diemDat=1 must NOT overwrite existing MT on LA1003
+            {"maMonHoc": "LA1003", "diemChu": "", "diemSo": None, "diemDat": 1},
+            {"maMonHoc": "LA1007", "diemChu": "Đ", "diemSo": None, "diemDat": True},
+            {"maMonHoc": "LA1009", "diemChu": "", "diemSo": None, "diemDat": 1},
+        ],
+    )
+    assert ctdt_api["grades"]["LA1003"].letter == "MT"
+    assert ctdt_api["grades"]["LA1005"].letter == "DT"
+    assert ctdt_api["grades"]["LA1007"].letter == "DT"
+    assert ctdt_api["grades"]["LA1009"].letter == "DT"
+    assert ctdt_api["grades"]["MT1003"].letter == "D"
+    assert ctdt_api["grades"]["MT1003"].score == pytest.approx(4.5)
+
+    # 4. planner_advanced._grade_kind
+    for alias in ("M", "MIỄN", "MIEN", "Đ", "ĐẠT", "DAT", "Đa\u0323t"):
+        assert _grade_kind(Grade(code="LA1003", letter=alias)) == ("exempt", 0)
+    assert _grade_kind(Grade(code="MT1003", letter="D", score=4.5)) == ("improvable", 40)
+
+    # 5. engine.audit unlocks LA1005 when LA1003 has M or Đ, while D remains improvable
+    for exempt_lt in ("M", "Đ"):
+        snap = Snapshot(
+            schema_version=1,
+            term="262",
+            courses=(
+                Course(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+                Course(
+                    code="LA1005",
+                    name="Anh văn 2",
+                    credits=2,
+                    mandatory_term=2,
+                    rules=(Rule(kind="prerequisite", code="LA1003"),),
+                ),
+                Course(code="MT1003", name="Giải tích 1", credits=4, mandatory_term=1),
+            ),
+            grades=(
+                Grade(code="LA1003", letter=exempt_lt),
+                Grade(code="MT1003", letter="D", score=4.5),
+            ),
+            active=(),
+            blocks={},
+            sections=(),
+        )
+        audited = audit_snapshot(snap, Profile(offering_term="262", target_semester=2))
+        cand_map = {c.course.code: c for c in audited.candidates}
+        assert "LA1003" not in cand_map
+        assert "LA1005" in cand_map
+        assert cand_map["MT1003"].improvement is True
+        assert cand_map["MT1003"].bonus == 40
+
+    # 6. gpa_engine.build_gpa_workspace_summary + solve_interactive end-to-end unlock
+    for exempt_lt, expected_canon in (("M", "MT"), ("Đ", "DT")):
+        ws = WorkspaceData(
+            term="HK262",
+            earned_credits=10,
+            courses=(
+                WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+                WorkspaceCourse(
+                    code="LA1005",
+                    name="Anh văn 2",
+                    credits=2,
+                    mandatory_term=2,
+                    rules=(Rule(kind="prerequisite", code="LA1003"),),
+                ),
+                WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4, mandatory_term=1),
+            ),
+            grades=(
+                Grade(code="LA1003", letter=exempt_lt),
+                Grade(code="MT1003", letter="D", score=4.5),
+            ),
+            sections=(
+                WorkspaceSection(
+                    code="LA1005",
+                    group="L01",
+                    registered=10,
+                    capacity=35,
+                    slots=(WorkspaceSlot(day=2, start=2, end=3, room="B4-201", campus="CS1"),),
+                ),
+                WorkspaceSection(
+                    code="MT1003",
+                    group="L01",
+                    registered=10,
+                    capacity=60,
+                    slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-202", campus="CS1"),),
+                ),
+            ),
+        )
+        gpa_sum = build_gpa_workspace_summary(ws)
+        by_code = {row["code"]: row for row in gpa_sum["graded_courses"]}
+        assert by_code["LA1003"]["letter"] == expected_canon
+        assert by_code["LA1003"]["is_exempt"] is True
+        assert by_code["LA1003"]["counted_in_gpa"] is False
+        assert by_code["MT1003"]["letter"] == "D"
+        assert by_code["MT1003"]["is_exempt"] is False
+        assert by_code["MT1003"]["counted_in_gpa"] is True
+        assert gpa_sum["current"]["exempt_credits"] == 2
+
+        res = solve_interactive(
+            ws, InteractiveFilter(min_credits=2, max_credits=10, allowed_prefixes=("L",))
+        )
+        assert res["status"] == "OPTIMAL"
+        cand_codes = {c["code"] for c in res["candidates"]}
+        excl_map = {e["code"]: e for e in res["excluded"]}
+        assert "LA1005" in cand_codes
+        assert "LA1003" in excl_map and excl_map["LA1003"]["category"] == "completed"
+
+
+def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """CTĐT English & B/B+ survive pruning, extra_codes/quick_refresh append LA2001, LA* stays foreign_lang."""
+    from hcmut_planner.curriculum_catalog import (
+        build_program_enrichment,
+        classify_canonical_category,
+    )
+
+    # 1. _prepare_course_enrichment: CTĐT English retained even when MT/DT/A/B+ unless active; B/B+ retained
+    courses = {
+        "LA1003": WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, is_mandatory=True),
+        "LA1005": WorkspaceCourse(
+            code="LA1005",
+            name="Anh văn 2",
+            credits=2,
+            is_mandatory=True,
+            rules=(Rule(kind="prerequisite", code="LA1003"),),
+        ),
+        "LA1007": WorkspaceCourse(
+            code="LA1007",
+            name="Anh văn 3",
+            credits=2,
+            is_mandatory=True,
+            rules=(Rule(kind="prerequisite", code="LA1005"),),
+        ),
+        "LA1009": WorkspaceCourse(
+            code="LA1009",
+            name="Anh văn 4",
+            credits=2,
+            is_mandatory=True,
+            rules=(Rule(kind="prerequisite", code="LA1007"),),
+        ),
+        "CO1005": WorkspaceCourse(code="CO1005", name="Nhập môn điện toán", credits=3),
+        "CO2017": WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),
+        "CO2039": WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3),
+    }
+    ctdt_data = {
+        "program_name": "Synthetic English Pruning Program",
+        "student_class": "ZZ2501",
+        "earned_credits": 30,
+        "gpa_4": 3.4,
+        "gpa_10": 8.2,
+        "courses": courses,
+        "grades": {
+            "LA1003": Grade(code="LA1003", letter="MT"),
+            "LA1005": Grade(code="LA1005", letter="DT"),
+            "LA1007": Grade(code="LA1007", letter="A", score=8.8),
+            "LA1009": Grade(code="LA1009", letter="B+", score=8.0),
+            "CO1005": Grade(code="CO1005", letter="A", score=9.0),
+            "CO2017": Grade(code="CO2017", letter="B", score=7.5),
+            "CO2039": Grade(code="CO2039", letter="B+", score=8.2),
+        },
+    }
+    tkb_data = {
+        "active_term": "HK261",
+        "student_class": "ZZ2501",
+        "active": [],
+        "active_courses": {},
+        "detected_prefix": "L",
+        "tkb_rows": [],
+    }
+    enr_all = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_data,
+        tkb_data=tkb_data,
+        registered_d1={},
+        enrichment={},
+    )
+    wanted_all = enr_all["wanted_codes"]
+    assert {"LA1003", "LA1005", "LA1007", "LA1009"} <= wanted_all
+    assert {"CO2017", "CO2039"} <= wanted_all  # B / B+ retained for retake alignment
+    assert "CO1005" not in wanted_all  # Non-English A pruned
+    for la_code in ("LA1003", "LA1005", "LA1007", "LA1009"):
+        assert enr_all["courses_map"][la_code].canonical_category == "foreign_lang"
+
+    # When LA1007 is in active_set, it IS skipped from wanted_codes
+    tkb_active_la = {**tkb_data, "active": ["LA1007"]}
+    enr_active = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_data,
+        tkb_data=tkb_active_la,
+        registered_d1={},
+        enrichment={},
+    )
+    assert "LA1007" not in enr_active["wanted_codes"]
+    assert {"LA1003", "LA1005", "LA1009"} <= enr_active["wanted_codes"]
+    assert "LA10" in _expand_sparse_search_prefixes(set(), {}, set())
+
+    # 2. Full HTTP scan with extra_codes + quick_refresh appending non-CTĐT LA2001
+    la2001_search_html = (
+        "<table>"
+        "<tr onclick='getThongTinNhomLopMonHoc(this, 1099)'>"
+        "<td>1</td><td>LA2001</td><td>Anh văn nâng cao</td><td>2</td></tr>"
+        "</table>"
+    )
+    la2001_sec_html = (
+        '<table class="gridTable">'
+        "<tr><td>L01</td><td>12/35</td><td>2</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+        "<tr><td colspan='8'><table><tr><td>Thứ 5</td><td>2-3</td><td>B4-205</td><td>CS1</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+        "</table>"
+    )
+
+    class _ExtraCourseOpener:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def open(self, req: Request, timeout: float = 15.0) -> Any:
+            parts = mybk_scanner.urlsplit(req.full_url)
+            body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
+            if parts.path == "/dkmh/searchMonHocDangKy.action" and "LA2" in body_str.upper():
+                hdrs = HTTPMessage()
+                hdrs["Content-Type"] = "text/html; charset=utf-8"
+                r: Any = addinfourl(
+                    io.BytesIO(la2001_search_html.encode("utf-8")), hdrs, req.full_url, code=200
+                )
+                r.msg = "OK"
+                return r
+            if (
+                parts.path == "/dkmh/getThongTinNhomLopMonHoc.action"
+                and "monHocId=1099" in body_str
+            ):
+                hdrs = HTTPMessage()
+                hdrs["Content-Type"] = "text/html; charset=utf-8"
+                r2: Any = addinfourl(
+                    io.BytesIO(la2001_sec_html.encode("utf-8")), hdrs, req.full_url, code=200
+                )
+                r2.msg = "OK"
+                return r2
+            return self._inner.open(req, timeout=timeout)
+
+    def _forbid_playwright() -> None:
+        raise AssertionError("Playwright must not be launched during HTTP tests")
+
+    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    real_client_cls = _ReadOnlyHttpClient
+
+    def _full_client(
+        storage_state: Any, *, prog: Any = None, timeout: float = 15.0, opener: Any = None
+    ):
+        c = real_client_cls(storage_state, prog=prog, timeout=timeout)
+        base_op = _make_full_pure_http_mybk_opener(c.jar, prog or ScanProgress(), calls_log=[])
+        c._opener = _ExtraCourseOpener(base_op)
+        return c
+
+    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _full_client)
+    ws_full = scan_mybk_readonly(
+        mode="credentials",
+        username="sv2510001",
+        password="secret_pw",
+        extra_codes=("la2001", "LA2001", "BAD!!"),
+    )
+    full_courses = {c.code: c for c in ws_full.courses}
+    assert "LA2001" in full_courses
+    assert full_courses["LA2001"].canonical_category == "foreign_lang"
+    assert full_courses["LA2001"].credits == 2
+    assert any(s.code == "LA2001" and s.group == "L01" for s in ws_full.sections)
+
+    # Quick refresh via HTTP appends non-CTĐT LA2001 into existing_workspace.courses
+    mybk_scanner.clear_shared_dkmh_cache()
+    base_ws = _sample_hk262_workspace().model_copy(update={"dot_dk_name": "HK262_D2"})
+    assert all(c.code != "LA2001" for c in base_ws.courses)
+    state_q = {
+        "cookies": [
+            {
+                "name": "JSESSIONID",
+                "value": "jsess_live_la",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "httpOnly": True,
+                "secure": True,
+                "expires": -1,
+            }
+        ],
+        "origins": [],
+    }
+    prog_q = ScanProgress()
+    c_q = real_client_cls(state_q, prog=prog_q)
+    c_q._opener = _ExtraCourseOpener(
+        _make_fake_mybk_opener(
+            c_q.jar,
+            prog_q,
+            valid_jsess={"jsess_live_la"},
+            valid_tgc=set(),
+            next_jsess_seq=[],
+            calls_log=[],
+        )
+    )
+    ws_quick = _quick_refresh_dkmh_via_http(
+        quick_codes=("CO2017", "LA2001"),
+        existing_workspace=base_ws,
+        storage_state=state_q,
+        prog=prog_q,
+        client=c_q,
+    )
+    quick_courses = {c.code: c for c in ws_quick.courses}
+    assert "LA2001" in quick_courses
+    assert quick_courses["LA2001"].canonical_category == "foreign_lang"
+    assert quick_courses["LA2001"].credits == 2
+    assert any(s.code == "LA2001" and s.group == "L01" for s in ws_quick.sections)
+
+    # 3. classify_canonical_category & build_program_enrichment preserve LA* as foreign_lang
+    assert (
+        classify_canonical_category(
+            "LA1003", "Anh văn 1", "Điều kiện tốt nghiệp", parent_title="Chuẩn đầu ra"
+        )
+        == "foreign_lang"
+    )
+    assert (
+        classify_canonical_category("ENG_B1", "Điều kiện tiếng Anh", "Điều kiện")
+        == "grad_condition"
+    )
+    assert classify_canonical_category("SA0002", "Công tác xã hội", "Hoạt động") == "grad_condition"
+
+    prog_real = get_program_by_id("as__co_ky_thuat__2021")
+    assert prog_real is not None
+    enr_real = build_program_enrichment(prog_real)
+    la_real = {k: v for k, v in enr_real["courses"].items() if k.startswith("LA")}
+    assert la_real and all(v["category"] == "foreign_lang" for v in la_real.values())
+
+    enr_synth = build_program_enrichment(
+        {
+            "id": "synth__test__2026",
+            "faculty_id": "mt",
+            "faculty_name": "KH&KTMT",
+            "name": "Test",
+            "cohort": "2026",
+            "courses": {
+                "LA1003": {"cat": "grad_condition", "m": False, "t": 1, "g": ["B.2"], "r": []},
+                "LA2025": {"cat": "grad_condition", "m": False, "t": None, "g": ["B.2"], "r": []},
+            },
+        }
+    )
+    assert enr_synth["courses"]["LA1003"]["category"] == "foreign_lang"
+    assert enr_synth["courses"]["LA1003"]["mandatory"] is True
+    assert enr_synth["courses"]["LA2025"]["category"] == "foreign_lang"
+
+
+def test_solver_force_include_codes_and_excluded_has_sections():
+    """force_include_codes unlocks passed/prereq-blocked/0-TC LA* courses while respecting excluded_codes."""
+
+    def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="B4-201", campus="CS1")
+
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        earned_credits=24,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+            WorkspaceCourse(
+                code="LA1005",
+                name="Anh văn 2",
+                credits=2,
+                mandatory_term=2,
+                rules=(Rule(kind="prerequisite", code="LA1015"),),
+            ),
+            WorkspaceCourse(code="LA1007", name="Anh văn 3", credits=2, mandatory_term=3),
+            WorkspaceCourse(code="LA1009", name="Anh văn 4", credits=2, mandatory_term=4),
+            WorkspaceCourse(
+                code="LA1011", name="Anh văn chuyên ngành", credits=2, mandatory_term=4
+            ),
+            WorkspaceCourse(
+                code="LA2001",
+                name="Anh văn bổ trợ",
+                credits=0,
+                is_mandatory=False,
+                canonical_category="foreign_lang",
+            ),
+        ),
+        grades=(
+            Grade(code="LA1003", letter="MT"),
+            Grade(code="LA1007", letter="A", score=8.8),
+            Grade(code="LA1009", letter="B", score=7.4),
+            Grade(code="LA1011", letter="B", score=7.3),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2017", group="L01", registered=15, capacity=60, slots=(_sl(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA1003", group="L01", registered=10, capacity=35, slots=(_sl(2, 7, 8),)
+            ),
+            WorkspaceSection(
+                code="LA1005", group="L01", registered=10, capacity=35, slots=(_sl(3, 2, 3),)
+            ),
+            WorkspaceSection(
+                code="LA1007", group="L01", registered=10, capacity=35, slots=(_sl(4, 2, 3),)
+            ),
+            WorkspaceSection(
+                code="LA1011", group="L01", registered=10, capacity=35, slots=(_sl(5, 2, 3),)
+            ),
+            WorkspaceSection(
+                code="LA2001", group="L01", registered=10, capacity=35, slots=(_sl(6, 2, 3),)
+            ),
+        ),
+    )
+
+    # 1. Default behavior unchanged when force_include_codes=()
+    res_def = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=14,
+            allowed_prefixes=("L",),
+            tier2_mode="new_only",
+            allow_retake=False,
+            max_retakes=0,
+        ),
+    )
+    assert res_def["status"] == "OPTIMAL"
+    excl_def = {e["code"]: e for e in res_def["excluded"]}
+    assert excl_def["LA1003"]["has_sections"] is True
+    assert excl_def["LA1005"]["has_sections"] is True
+    assert excl_def["LA1007"]["has_sections"] is True
+    assert excl_def["LA1009"]["has_sections"] is False  # No sections in workspace
+    cand_def = {c["code"] for c in res_def["candidates"]}
+    assert not ({"LA1003", "LA1005", "LA1007", "LA1011"} & cand_def)
+    # 0-TC Tier-2 LA2001 is not picked by default
+    assert all(
+        all(c["code"] != "LA2001" for c in cl["added_courses"]) for cl in res_def["clusters"]
+    )
+
+    # 2. Forcing MT (LA1003), prereq-blocked (LA1005), A (LA1007), B (LA1011), and 0-TC Tier-2 (LA2001)
+    # works even under max_retakes=0 and tier2_mode="new_only"
+    flt_force = InteractiveFilter(
+        min_credits=3,
+        max_credits=14,
+        allowed_prefixes=("L",),
+        tier2_mode="new_only",
+        allow_retake=False,
+        max_retakes=0,
+        force_include_codes=("la1003", "LA1005", "LA1007", "LA1011", "LA2001"),
+    )
+    assert flt_force.force_include_codes == ("LA1003", "LA1005", "LA1007", "LA1011", "LA2001")
+    res_force = solve_interactive(ws, flt_force)
+    assert res_force["status"] == "OPTIMAL"
+    cands_force = {c["code"]: c for c in res_force["candidates"]}
+    for code in ("LA1003", "LA1005", "LA1007", "LA1011", "LA2001"):
+        assert code in cands_force and cands_force[code]["force_included"] is True
+    top_codes = {c["code"] for c in res_force["clusters"][0]["added_courses"]}
+    assert {"LA1003", "LA1005", "LA1007", "LA1011"} <= top_codes
+    assert any(
+        {"LA1003", "LA1005", "LA1007", "LA1011", "LA2001"}
+        <= {c["code"] for c in cl["added_courses"]}
+        for cl in res_force["clusters"]
+    )
+
+    # 3. excluded_codes always takes precedence over force_include_codes
+    res_excl = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=14,
+            allowed_prefixes=("L",),
+            force_include_codes=("LA1003", "LA1005"),
+            excluded_codes=("LA1003",),
+        ),
+    )
+    assert res_excl["status"] == "OPTIMAL"
+    excl_after = {e["code"]: e for e in res_excl["excluded"]}
+    assert "LA1003" in excl_after and excl_after["LA1003"]["category"] == "user_hidden"
+    assert all(c["code"] != "LA1003" for c in res_excl["candidates"])
+    assert any(c["code"] == "LA1005" for c in res_excl["candidates"])
+
+
+def test_solver_english_allowed_prefixes_fallback_vs_strict_dhnb_japanese():
+    """English falls back when allowed_prefixes misses L01 (non-D1 & D1), while ĐHNB Japanese stays strict."""
+
+    def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="B4-201", campus="CS1")
+
+    # 1. Non-D1 LA1005 (only L01, unlocked via LA1003 MT) + ĐHNB Japanese LA2025 (L01/A03 only)
+    ws_non_d1 = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        courses=(
+            WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+            WorkspaceCourse(code="LA1005", name="Anh văn 2", credits=2, mandatory_term=2),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="LA2025", name="Tiếng Nhật 3", credits=3, mandatory_term=4),
+        ),
+        grades=(Grade(code="LA1003", letter="MT"),),
+        sections=(
+            WorkspaceSection(
+                code="LA1005", group="L01", registered=12, capacity=35, slots=(_sl(3, 2, 3),)
+            ),
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=18, capacity=60, slots=(_sl(4, 2, 4),)
+            ),
+            # For KHMT ĐHNB, only A01/A02 are permitted; L01 & A03 must stay strictly disallowed!
+            WorkspaceSection(
+                code="LA2025", group="L01", registered=10, capacity=35, slots=(_sl(5, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="LA2025", group="A03", registered=10, capacity=35, slots=(_sl(6, 2, 4),)
+            ),
+        ),
+    )
+
+    res = solve_interactive(
+        ws_non_d1,
+        InteractiveFilter(
+            min_credits=4,
+            max_credits=14,
+            allowed_prefixes=("A",),
+        ),
+    )
+    assert res["status"] == "OPTIMAL"
+    assert res["clusters"]
+    # Non-D1 LA1005 falls back to L01 under allowed_prefixes=("A",)
+    cand_map = {c["code"]: c for c in res["candidates"]}
+    assert "LA1005" in cand_map
+    assert [s["group"] for s in cand_map["LA1005"]["open_sections"]] == ["L01"]
+    top = res["clusters"][0]
+    la1005_pick = next(c for c in top["added_courses"] if c["code"] == "LA1005")
+    assert la1005_pick["group"] == "L01"
+    # ĐHNB Japanese LA2025 does NOT fall back to L01 or A03
+    assert "LA2025" not in cand_map
+    excl_map = {e["code"]: e for e in res["excluded"]}
+    assert "LA2025" in excl_map
+
+    # 2. D1 LA1003 registered at L01 with A02 open under allow_d1_edits=True, max_d1_edits=0
+    ws_d1 = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=42,
+        courses=(
+            WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        ),
+        registered_d1={"LA1003": "L01"},
+        sections=(
+            WorkspaceSection(
+                code="LA1003", group="L01", registered=20, capacity=35, slots=(_sl(2, 2, 3),)
+            ),
+            WorkspaceSection(
+                code="LA1003", group="A02", registered=15, capacity=35, slots=(_sl(2, 7, 8),)
+            ),
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=18, capacity=60, slots=(_sl(4, 2, 4),)
+            ),
+        ),
+    )
+    res_d1 = solve_interactive(
+        ws_d1,
+        InteractiveFilter(
+            min_credits=4,
+            max_credits=14,
+            allowed_prefixes=("A",),
+            allow_d1_edits=True,
+            max_d1_edits=0,
+        ),
+    )
+    assert res_d1["status"] == "OPTIMAL"
+    assert res_d1["clusters"]
+    la1003_step = next(st for st in res_d1["clusters"][0]["steps"] if st["code"] == "LA1003")
+    assert la1003_step["action"] == "GIỮ NGUYÊN Đ1"
+    assert la1003_step["to_group"] == "L01"
+
+    # 3. When an A-prefix section exists for LA1005, non-D1 keeps only the matching prefix subset
+    ws_with_a = ws_non_d1.model_copy(
+        update={
+            "sections": (
+                *ws_non_d1.sections,
+                WorkspaceSection(
+                    code="LA1005", group="A01", registered=10, capacity=35, slots=(_sl(3, 7, 8),)
+                ),
+            )
+        }
+    )
+    res_with_a = solve_interactive(
+        ws_with_a,
+        InteractiveFilter(
+            min_credits=4,
+            max_credits=14,
+            allowed_prefixes=("A",),
+        ),
+    )
+    la1005_secs = {
+        s["group"]
+        for c in res_with_a["candidates"]
+        if c["code"] == "LA1005"
+        for s in c["open_sections"]
+    }
+    assert la1005_secs == {"A01"}
+
+
+def test_core_solver_and_rules_bug_fixes_d1_missing_sections_locked_groups_and_assess_tier():
+    """Verify Bug A (D1 missing sections), Bug B (locked_groups prefix order & no silent drop), Bug C (assess_course Tier 1)."""
+    from hcmut_planner.planner_advanced import enumerate_cluster_variants
+
+    def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
+        return WorkspaceSlot(day=day, start=start, end=end, room="B4-201", campus="CS1")
+
+    # Bug A: D1 English course with 0 sections in workspace.sections must not crash with KeyError
+    ws_bug_a = WorkspaceData(
+        term="HK262",
+        earned_credits=24,
+        courses=(
+            WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        ),
+        registered_d1={"LA1003": "L01"},
+        sections=(
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=15, capacity=60, slots=(_sl(2, 2, 4),)
+            ),
+        ),
+    )
+    for allow_edits in (True, False):
+        flt_a = InteractiveFilter(
+            min_credits=5,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            allow_d1_edits=allow_edits,
+            max_d1_edits=1 if allow_edits else 0,
+        )
+        res_a = solve_interactive(ws_bug_a, flt_a)
+        assert res_a["status"] == "OPTIMAL"
+        assert res_a["summary"]["d1_credits"] == 2
+        d1_la = next(d for d in res_a["d1_courses"] if d["code"] == "LA1003")
+        assert d1_la["group"] == "L01" and d1_la["alternatives"] == 0
+        top_a = res_a["clusters"][0]
+        la_step = next(st for st in top_a["steps"] if st["code"] == "LA1003")
+        assert la_step["action"] == "GIỮ NGUYÊN Đ1" and la_step["to_group"] == "L01"
+        variants = enumerate_cluster_variants(ws_bug_a, flt_a, top_a)
+        assert variants
+
+    # Bug B: locked_groups resolves L01 before prefix filter drops it, and never silently drops invalid/excluded locks
+    ws_bug_b = WorkspaceData(
+        term="HK262",
+        earned_credits=24,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CH1003", name="Hóa đại cương", credits=3, mandatory_term=2),
+            WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4, mandatory_term=1),
+        ),
+        grades=(Grade(code="MT1003", letter="A", score=9.0),),
+        sections=(
+            WorkspaceSection(
+                code="CO2017", group="A01", registered=15, capacity=60, slots=(_sl(2, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="CH1003", group="L01", registered=15, capacity=60, slots=(_sl(3, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="MT1003", group="A01", registered=15, capacity=60, slots=(_sl(4, 2, 4),)
+            ),
+        ),
+    )
+    # B1: Non-D1 CH1003 has only L01 under allowed_prefixes=("A",); locking L01 succeeds
+    res_b_ok = solve_interactive(
+        ws_bug_b,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            locked_groups={"CH1003": "L01"},
+        ),
+    )
+    assert res_b_ok["status"] == "OPTIMAL"
+    assert res_b_ok["clusters"]
+    for cl in res_b_ok["clusters"]:
+        ch_pick = next(c for c in cl["added_courses"] if c["code"] == "CH1003")
+        assert ch_pick["group"] == "L01"
+
+    # B2: Locking an excluded course (completed MT1003) or unknown group must return INFEASIBLE + pin_errors
+    for bad_lock in ({"MT1003": "A01"}, {"CH1003": "Z99"}):
+        res_b_bad = solve_interactive(
+            ws_bug_b,
+            InteractiveFilter(
+                min_credits=3,
+                max_credits=12,
+                allowed_prefixes=("A",),
+                locked_groups=bad_lock,
+            ),
+        )
+        assert res_b_bad["status"] == "INFEASIBLE"
+        assert res_b_bad["pin_errors"]
+        bad_code = next(iter(bad_lock))
+        assert any(bad_code in err for err in res_b_bad["pin_errors"])
+
+    # Bug C: assess_course treats unenriched LA* and non-elective B.2 as Tier 1 without promoting is_mandatory=False or IM1013
+    a_la = assess_course(
+        "LA1005",
+        "Anh văn 2",
+        2,
+        (),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="",
+        is_mandatory_flag=None,
+    )
+    assert a_la.tier == 1
+
+    a_b2 = assess_course(
+        "SP1039",
+        "Lịch sử Đảng",
+        2,
+        ("B.2",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="",
+        is_mandatory_flag=None,
+    )
+    assert a_b2.tier == 1
+
+    a_opt_la = assess_course(
+        "LA2001",
+        "Anh văn bổ trợ",
+        2,
+        ("B.2",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="",
+        is_mandatory_flag=False,
+    )
+    assert a_opt_la.tier == 2
+
+    a_im = assess_course(
+        "IM1013",
+        "Kinh tế học Đại cương",
+        3,
+        ("B.2",),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+        canonical_category="",
+        is_mandatory_flag=None,
+    )
+    assert a_im.tier == 2
+
+
+def test_webapp_extra_codes_force_include_api_and_html_js_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify /api/scan/start extra_codes, /api/state has_sections & force_include_codes, /api/solve, and UI hooks."""
+    # 1. ScanStartRequest sanitizes extra_codes (uppercase, dedupe, drop invalid, cap at 20)
+    many_codes = [f"LA{1000 + i}" for i in range(25)]
+    req_dto = ScanStartRequest(
+        mode="credentials",
+        username="sv2510001",
+        password="secret",
+        extra_codes=[" la1003 ", "bad!", "LA1003", *many_codes],
+    )
+    assert len(req_dto.extra_codes) == 20
+    assert req_dto.extra_codes[0] == "LA1003"
+    assert "bad!" not in req_dto.extra_codes
+
+    # 2. Live localhost HTTP server end-to-end checks
+    captured_scan_kwargs: dict[str, Any] = {}
+    scan_done = threading.Event()
+    ws_english = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        earned_credits=24,
+        courses=(
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+            WorkspaceCourse(code="LA1009", name="Anh văn 4", credits=2, mandatory_term=4),
+        ),
+        grades=(
+            Grade(code="LA1003", letter="MT"),
+            Grade(code="LA1009", letter="MT"),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2017",
+                group="L01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="B4-201", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="LA1003",
+                group="L01",
+                registered=12,
+                capacity=35,
+                slots=(WorkspaceSlot(day=3, start=2, end=3, room="B4-205", campus="CS1"),),
+            ),
+        ),
+    )
+
+    def _fake_scan(**kwargs: Any) -> WorkspaceData:
+        captured_scan_kwargs.update(kwargs)
+        scan_done.set()
+        return ws_english
+
+    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan)
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        csrf = state.csrf_token
+
+        # POST /api/scan/start forwards sanitized extra_codes
+        req_scan = Request(
+            f"{base}/api/scan/start",
+            data=json.dumps(
+                {
+                    "mode": "credentials",
+                    "username": "sv2510001",
+                    "password": "secret",
+                    "extra_codes": [" la1003 ", "INVALID", "la2001", "LA1003"],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_scan, timeout=5) as resp:
+            assert resp.status == 202
+        assert scan_done.wait(timeout=5.0)
+        assert captured_scan_kwargs.get("extra_codes") == ("LA1003", "LA2001")
+
+        # Wait briefly for scan worker thread to finish storing workspace/result
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with urlopen(f"{base}/api/state", timeout=5) as resp:
+                st_data = json.loads(resp.read().decode("utf-8"))
+            if st_data["scan"]["status"] == "done" and st_data["has_workspace"]:
+                break
+            time.sleep(0.05)
+
+        assert st_data["scan"]["status"] == "done"
+        assert st_data["filter"]["force_include_codes"] == []
+        excl_map = {e["code"]: e for e in st_data["result"]["excluded"]}
+        assert excl_map["LA1003"]["has_sections"] is True
+        assert excl_map["LA1009"]["has_sections"] is False
+
+        # POST /api/solve applies force_include_codes end-to-end
+        req_solve = Request(
+            f"{base}/api/solve",
+            data=json.dumps(
+                {
+                    "min_credits": 3,
+                    "max_credits": 14,
+                    "allowed_prefixes": ["L"],
+                    "force_include_codes": ["la1003"],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with urlopen(req_solve, timeout=5) as resp:
+            solved = json.loads(resp.read().decode("utf-8"))
+        assert solved["ok"] is True
+        res_s = solved["result"]
+        assert res_s["status"] == "OPTIMAL"
+        assert any(
+            c["code"] == "LA1003" and c["force_included"] is True for c in res_s["candidates"]
+        )
+        assert any(
+            any(c["code"] == "LA1003" for c in cl["added_courses"]) for cl in res_s["clusters"]
+        )
+        with urlopen(f"{base}/api/state", timeout=5) as resp:
+            st_after = json.loads(resp.read().decode("utf-8"))
+        assert st_after["filter"]["force_include_codes"] == ["LA1003"]
+
+        # HTML & JS contract hooks
+        with urlopen(f"{base}/", timeout=5) as resp:
+            html_text = resp.read().decode("utf-8")
+        assert 'id="inpScanExtraCodes"' in html_text
+        assert 'id="inpLandingExtraCodes"' in html_text
+        assert 'id="scanExtraCodesGroup"' in html_text
+
+        with urlopen(f"{base}/static/app.js", timeout=5) as resp:
+            js_text = resp.read().decode("utf-8")
+        assert "data-force-include-code" in js_text
+        assert "data-unforce-include-code" in js_text
+        assert "force_include_codes" in js_text
+        assert "parseExtraCourseCodesInput" in js_text
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()

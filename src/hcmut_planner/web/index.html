@@ -1130,11 +1130,16 @@
 
             <details class="landing-advanced" id="landingAdvancedDot">
               <summary>
-                <span class="adv-summary-label">Chọn đợt đăng ký <span class="muted">(tự chọn mới nhất)</span></span>
+                <span class="adv-summary-label">Tùy chọn quét nâng cao <span class="muted">(đợt ĐKMH, mã môn quét thêm)</span></span>
               </summary>
               <div class="field-group landing-dot-field">
                 <label for="inpLandingDotHint">Mã kỳ &amp; đợt ĐKMH</label>
                 <input type="text" id="inpLandingDotHint" list="dotHintList" placeholder="vd: HK262_D2, HK271_D1" class="mono">
+              </div>
+              <div class="field-group landing-dot-field">
+                <label for="inpLandingExtraCodes">Mã môn quét thêm <span class="label-hint">(tùy chọn)</span></label>
+                <input type="text" id="inpLandingExtraCodes" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="VD: LA1003, LA1005, LA2001" class="mono">
+                <p class="scan-extra-hint">Quét thêm môn Tiếng Anh đã đạt/miễn, môn cải thiện hoặc môn ngoài CTĐT.</p>
               </div>
             </details>
 
@@ -2599,6 +2604,12 @@
             <label for="inpDotHint">Đợt ĐKMH (tự chọn mới nhất)</label>
             <input type="text" id="inpDotHint" list="dotHintList" placeholder="vd: HK262_D2, HK271_D1" class="mono">
             <datalist id="dotHintList"></datalist>
+          </div>
+
+          <div class="field-group" id="scanExtraCodesGroup">
+            <label for="inpScanExtraCodes">Mã môn quét thêm <span class="label-hint">(tùy chọn)</span></label>
+            <input type="text" id="inpScanExtraCodes" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="VD: LA1003, LA1005, LA2001" class="mono">
+            <p class="scan-extra-hint">Quét thêm môn Tiếng Anh đã đạt/miễn, môn cải thiện hoặc môn ngoài CTĐT.</p>
           </div>
 
           <div id="publicDemoNote" class="info-box" hidden>

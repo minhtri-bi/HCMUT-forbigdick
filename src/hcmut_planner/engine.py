@@ -77,17 +77,18 @@ class _GradeStatus(StrEnum):
 
 
 _IMPROVEMENT_BONUS = {"C+": 10, "C": 20, "D+": 30, "D": 40}
+_EXEMPT_LETTERS = frozenset({"MT", "DT", "M", "MIỄN", "MIEN", "Đ", "ĐẠT", "DAT"})
 _EARNED = {_GradeStatus.PASSED, _GradeStatus.IMPROVABLE, _GradeStatus.EXEMPT}
 
 
 def _grade_status(grade: Grade) -> _GradeStatus:
     if grade.letter is not None:
-        letter = grade.letter.upper()
+        letter = normalize("NFC", grade.letter.strip()).upper()
         if letter in _IMPROVEMENT_BONUS:
             return _GradeStatus.IMPROVABLE
         if letter in {"B", "B+", "A", "A+"}:
             return _GradeStatus.PASSED
-        if letter in {"MT", "DT"}:
+        if letter in _EXEMPT_LETTERS:
             return _GradeStatus.EXEMPT
         if letter in {"RT", "CH", "VT"}:
             return _GradeStatus.INCOMPLETE

@@ -632,6 +632,25 @@ def render_error_page(
     return rendered.encode("utf-8")
 
 
+_COURSE_CODE_RE = re.compile(r"^[A-Z]{2}\d{4}$")
+
+
+def _sanitize_extra_course_codes(raw_codes: Any, *, max_items: int = 20) -> list[str]:
+    """Normalize, validate ([A-Z]{2}\\d{4}), deduplicate, and cap extra course codes."""
+    cleaned: list[str] = []
+    if not isinstance(raw_codes, (list, tuple)):
+        return cleaned
+    for raw in raw_codes:
+        if not isinstance(raw, str):
+            continue
+        code = raw.strip().upper()
+        if _COURSE_CODE_RE.fullmatch(code) and code not in cleaned:
+            cleaned.append(code)
+            if len(cleaned) >= max_items:
+                break
+    return cleaned
+
+
 class _RequestDto(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -645,6 +664,7 @@ class ScanStartRequest(_RequestDto):
     headless: StrictBool = True
     target_dot_hint: str = ""
     only_codes: list[str] = Field(default_factory=list, max_length=20)
+    extra_codes: list[str] = Field(default_factory=list)
     tkb_only: StrictBool = False
     custom_busy_slots: list[CustomBusySlot] = Field(default_factory=list, max_length=64)
 
@@ -655,7 +675,7 @@ class ScanStartRequest(_RequestDto):
             return value.strip()
         return value
 
-    @field_validator("only_codes", mode="before")
+    @field_validator("only_codes", "extra_codes", mode="before")
     @classmethod
     def _strip_only_codes_items(cls, value: Any) -> Any:
         if isinstance(value, list):
@@ -672,6 +692,7 @@ class ScanStartRequest(_RequestDto):
             if c and c not in cleaned:
                 cleaned.append(c)
         self.only_codes = cleaned
+        self.extra_codes = _sanitize_extra_course_codes(self.extra_codes, max_items=20)
         return self
 
 
@@ -1107,6 +1128,16 @@ def _scan_fn_accepts_ctdt_cache(fn: Callable[..., Any]) -> bool:
     return "cached_ctdt_tkb" in params and "ctdt_tkb_out" in params
 
 
+def _scan_fn_accepts_extra_codes(fn: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return "extra_codes" in params
+
+
 def _format_scan_worker_error(exc: Exception) -> str:
     """Format scan worker exceptions into clear, sanitized Vietnamese diagnostics."""
     if isinstance(exc, HTTPError):
@@ -1431,6 +1462,7 @@ class AppState:
         headless: bool = True,
         target_dot_hint: str = "",
         only_codes: tuple[str, ...] = (),
+        extra_codes: tuple[str, ...] = (),
         tkb_only: bool = False,
         custom_busy_slots: tuple[CustomBusySlot, ...] = (),
     ) -> None:
@@ -1440,6 +1472,7 @@ class AppState:
             )
         eff_headless = True if self.cloud_mode else headless
         eff_user_norm = _normalize_hcmut_username(username) if mode == "credentials" else ""
+        extra_codes_snap = tuple(_sanitize_extra_course_codes(extra_codes, max_items=20))
         busy_slots_snap = tuple(custom_busy_slots[:60])
         with self.lock:
             if self.scan_status == "running":
@@ -1592,6 +1625,8 @@ class AppState:
                 if _scan_fn_accepts_ctdt_cache(scan_mybk_readonly):
                     scan_kwargs["cached_ctdt_tkb"] = cached_ctdt_tkb
                     scan_kwargs["ctdt_tkb_out"] = ctdt_tkb_box
+                if _scan_fn_accepts_extra_codes(scan_mybk_readonly):
+                    scan_kwargs["extra_codes"] = extra_codes_snap
 
                 ws = scan_mybk_readonly(**scan_kwargs)
                 u = ""
@@ -2558,6 +2593,7 @@ def make_handler(
                         headless=req_scan.headless,
                         target_dot_hint=req_scan.target_dot_hint,
                         only_codes=tuple(req_scan.only_codes),
+                        extra_codes=tuple(req_scan.extra_codes),
                         tkb_only=req_scan.tkb_only,
                         custom_busy_slots=tuple(req_scan.custom_busy_slots),
                     )
