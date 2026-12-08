@@ -851,25 +851,94 @@
 
   function initGlowSpotlight() {
     if (!window.matchMedia?.("(hover: hover) and (pointer: fine)")?.matches) return;
+    const DIRECT_SEL =
+      ".glow-surface, .plan-card, .slot-block, .agenda-card, .bkal-grid-card, .rm-block-card";
+    const PROX_CONTAINER_SEL =
+      ".topbar, .steps-topbar-right, .tm-helper-controls, .filter-bar, .gpa-toolbar, .gpa-target-presets, .bkal-unified-header, .bkal-source-tabs, .roadmap-blocks-grid, .timetable-grid, .bkal-week-grid, .modal-foot, .landing-actions, .left-rail-foot, .rm-detail-list";
+    const PROX_TARGET_SEL =
+      ".btn:not(:disabled), .icon-btn:not(:disabled), .workspace-mode-btn, .steps-sort-btn, .cal-source-tab, .gpa-preset-chip, .slot-block, .bkal-grid-card, .rm-block-card";
+    const PROX_RADIUS = 115;
+
     let activeCard = null;
+    const activeProx = new Set();
     let pendingEvent = null;
     let rafId = null;
+
+    const clearProx = () => {
+      for (const el of activeProx) {
+        el.classList.remove("is-prox-glow");
+        el.style.removeProperty("--glow-prox");
+      }
+      activeProx.clear();
+    };
+
+    const clearAll = () => {
+      if (activeCard) {
+        activeCard.classList.remove("is-glow-active");
+        activeCard = null;
+      }
+      clearProx();
+    };
 
     const flush = () => {
       rafId = null;
       const ev = pendingEvent;
       pendingEvent = null;
       if (!ev) return;
-      const card = ev.target?.closest?.(".glow-surface, .plan-card.is-selected") || null;
+      if (prefersReducedMotion()) {
+        clearAll();
+        return;
+      }
+
+      const cx = ev.clientX;
+      const cy = ev.clientY;
+      const targetEl = ev.target instanceof Element ? ev.target : null;
+
+      // 1. Direct card / timetable block / surface spotlight
+      const card = targetEl?.closest?.(DIRECT_SEL) || null;
       if (activeCard && activeCard !== card) {
         activeCard.classList.remove("is-glow-active");
       }
       activeCard = card;
-      if (!card) return;
-      const rect = card.getBoundingClientRect();
-      card.style.setProperty("--glow-x", `${(ev.clientX - rect.left).toFixed(1)}px`);
-      card.style.setProperty("--glow-y", `${(ev.clientY - rect.top).toFixed(1)}px`);
-      card.classList.add("is-glow-active");
+      if (card) {
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty("--glow-x", `${(cx - rect.left).toFixed(1)}px`);
+        card.style.setProperty("--glow-y", `${(cy - rect.top).toFixed(1)}px`);
+        card.classList.add("is-glow-active");
+      }
+
+      // 2. Proximity border/surface reveal near interactive buttons & grid blocks
+      const nextProx = new Set();
+      const container = targetEl?.closest?.(PROX_CONTAINER_SEL) || null;
+      if (container) {
+        const candidates = container.querySelectorAll(PROX_TARGET_SEL);
+        const cap = Math.min(candidates.length, 48);
+        for (let i = 0; i < cap; i += 1) {
+          const el = candidates[i];
+          if (el.hidden) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const dx = cx < rect.left ? rect.left - cx : cx > rect.right ? cx - rect.right : 0;
+          const dy = cy < rect.top ? rect.top - cy : cy > rect.bottom ? cy - rect.bottom : 0;
+          const dist = Math.hypot(dx, dy);
+          if (dist <= PROX_RADIUS) {
+            const prox = Math.pow(1 - dist / PROX_RADIUS, 1.45);
+            el.style.setProperty("--glow-x", `${(cx - rect.left).toFixed(1)}px`);
+            el.style.setProperty("--glow-y", `${(cy - rect.top).toFixed(1)}px`);
+            el.style.setProperty("--glow-prox", prox.toFixed(3));
+            el.classList.add("is-prox-glow");
+            nextProx.add(el);
+          }
+        }
+      }
+      for (const prevEl of activeProx) {
+        if (!nextProx.has(prevEl)) {
+          prevEl.classList.remove("is-prox-glow");
+          prevEl.style.removeProperty("--glow-prox");
+        }
+      }
+      activeProx.clear();
+      for (const el of nextProx) activeProx.add(el);
     };
 
     document.addEventListener(
@@ -881,16 +950,8 @@
       },
       { passive: true }
     );
-    document.addEventListener(
-      "pointerleave",
-      () => {
-        if (activeCard) {
-          activeCard.classList.remove("is-glow-active");
-          activeCard = null;
-        }
-      },
-      { passive: true }
-    );
+    document.addEventListener("pointerleave", clearAll, { passive: true });
+    window.addEventListener("blur", clearAll, { passive: true });
   }
 
   syncSfxToggleUi();
@@ -5536,13 +5597,25 @@
     if ($("tmHelperBar")) {
       $("tmHelperBar").classList.toggle("tm-is-ready", isReady);
     }
+    const launchBtn = $("btnLaunchMybkHighlight");
+    if (launchBtn) {
+      launchBtn.classList.toggle("is-tm-ready", isReady);
+      launchBtn.classList.toggle("is-tm-missing", !installedVer);
+      launchBtn.title = isReady
+        ? "Trợ lý Tampermonkey đã sẵn sàng — mở MyBK ĐKMH và tự động tô sáng từng môn"
+        : "Mở MyBK ĐKMH kèm dữ liệu phương án (cài thêm Trợ lý ở bên dưới để tự tô sáng)";
+    }
     if (installBtn) {
       if (!installedVer) {
         installBtn.hidden = false;
         installBtn.textContent = "Cài trợ lý";
+        installBtn.classList.add("btn-primary");
+        installBtn.classList.remove("btn-secondary");
       } else if (isBreaking) {
         installBtn.hidden = false;
         installBtn.textContent = "Cập nhật trợ lý";
+        installBtn.classList.add("btn-primary");
+        installBtn.classList.remove("btn-secondary");
       } else {
         installBtn.hidden = true;
       }
@@ -6043,7 +6116,7 @@
     if (keepDetails && keepBody) {
       $("stepsTableBody").innerHTML = actionableItems.length
         ? actionableItems.map((item) => renderStepRow(item, false)).join("")
-        : `<tr><td colspan="10" class="steps-all-kept-cell">Không có thao tác ĐKMH cần bấm cho phương án này — tất cả môn Đợt 1 đều giữ nguyên.</td></tr>`;
+        : `<tr><td colspan="10" class="steps-all-kept-cell"><span class="steps-all-kept-pill">✓ Đã khớp Đợt 1</span> Không có thao tác ĐKMH cần bấm cho phương án này — tất cả môn Đợt 1 đều giữ nguyên.</td></tr>`;
       if (keepItems.length) {
         keepDetails.hidden = false;
         keepDetails.open = actionableItems.length === 0;
@@ -7391,6 +7464,10 @@
     let activeIncludedCredits = 0;
     let activeFailedRetakeCredits = 0;
     let pendingActiveCount = 0;
+    let termCredits = 0;
+    let termPoints4 = 0;
+    let termPoints10 = 0;
+    let termCompletedCount = 0;
     const activeCodeSet = new Set();
 
     for (const course of state.gpa.activeCourses) {
@@ -7429,6 +7506,11 @@
       const courseScore10 = ev.isCompleted
         ? ev.final10
         : GPA_LETTER_REP10[course.targetLetter] ?? 8.2;
+
+      termCredits += tc;
+      termPoints4 += tc * courseGpa4;
+      termPoints10 += tc * courseScore10;
+      if (ev.isCompleted) termCompletedCount += 1;
 
       if (isPriorCounted) {
         if (isPriorFailed) activeFailedRetakeCredits += tc;
@@ -7553,6 +7635,10 @@
         ? Math.min(4.0, (projPoints4 + gradFutureCredits * 4.0) / gradAfterActiveDenom)
         : projGpa4;
 
+    const termGpa4 = termCredits > 0 ? termPoints4 / termCredits : null;
+    const termGpa10 = termCredits > 0 ? termPoints10 / termCredits : null;
+    const termClass = termGpa4 != null ? classifyGpa4(termGpa4) : null;
+
     const curClass = classifyGpa4(curGpa4);
     const projClass = classifyGpa4(projGpa4);
     const rankUp =
@@ -7568,6 +7654,11 @@
       curGpa4,
       curGpa10,
       baseGpaCredits,
+      termGpa4,
+      termGpa10,
+      termCredits,
+      termCompletedCount,
+      termClass,
       projGpaCredits,
       projPoints4,
       projGpa4,
@@ -7880,6 +7971,52 @@
       } else {
         $("gpaCurGap").hidden = true;
         $("gpaCurGap").textContent = "";
+      }
+    }
+
+    // Ledger Col 1b: Current Semester GPA (GPA kỳ này)
+    const hasTermGpa = p.termGpa4 != null && Number.isFinite(p.termGpa4) && p.termCredits > 0;
+    if ($("gpaTerm4")) {
+      if (hasTermGpa) {
+        animateNumberTick($("gpaTerm4"), p.termGpa4, (v) => v.toFixed(2));
+      } else {
+        $("gpaTerm4").textContent = "--";
+      }
+    }
+    if ($("gpaTerm10")) {
+      $("gpaTerm10").textContent =
+        hasTermGpa && p.termGpa10 != null && Number.isFinite(p.termGpa10)
+          ? `Hệ 10: ${p.termGpa10.toFixed(2)}`
+          : "Hệ 10: --";
+    }
+    if ($("gpaTermCredits")) {
+      $("gpaTermCredits").textContent = `${p.activeIncludedCount} môn · ${p.termCredits} TC kỳ này`;
+    }
+    if ($("gpaTermClassPill")) {
+      if (hasTermGpa && p.termClass) {
+        $("gpaTermClassPill").textContent = p.termClass.label;
+        $("gpaTermClassPill").className = `pill ${gpaClassPillTone(p.termClass.label)}`;
+      } else {
+        $("gpaTermClassPill").textContent = "--";
+        $("gpaTermClassPill").className = "pill pill-neutral";
+      }
+    }
+    if ($("gpaTermNote")) {
+      if (!hasTermGpa) {
+        $("gpaTermNote").textContent = "Chọn hoặc thêm môn để tính";
+      } else if (p.termCompletedCount >= p.activeIncludedCount) {
+        $("gpaTermNote").textContent = `Đã chốt ${p.termCompletedCount}/${p.activeIncludedCount} môn`;
+      } else if (p.termCompletedCount > 0) {
+        $("gpaTermNote").textContent = `Đã nhập ${p.termCompletedCount}/${p.activeIncludedCount} môn · còn lại theo mục tiêu`;
+      } else {
+        $("gpaTermNote").textContent = "Tính theo mục tiêu điểm chữ";
+      }
+    }
+    if ($("gpaActiveTermPill")) {
+      $("gpaActiveTermPill").hidden = !hasTermGpa;
+      if (hasTermGpa) {
+        const s10 = p.termGpa10 != null && Number.isFinite(p.termGpa10) ? ` · Hệ 10: ${p.termGpa10.toFixed(2)}` : "";
+        $("gpaActiveTermPill").textContent = `GPA kỳ này: ${p.termGpa4.toFixed(2)}${s10}`;
       }
     }
 
@@ -8380,8 +8517,23 @@
         if ($("gpaReconRemainingVal")) {
           $("gpaReconRemainingVal").textContent = `Còn lại: ${remAfter} TC`;
         }
-        if ($("gpaReconBarEarned")) $("gpaReconBarEarned").style.width = `${earnedPct.toFixed(1)}%`;
-        if ($("gpaReconBarActive")) $("gpaReconBarActive").style.width = `${activePct.toFixed(1)}%`;
+        const earnedEl = $("gpaReconBarEarned");
+        const activeEl = $("gpaReconBarActive");
+        const trackEl = earnedEl?.parentElement || activeEl?.parentElement || null;
+        const hasEarned = earnedPct > 0;
+        const hasActive = activePct > 0;
+        if (trackEl) {
+          trackEl.classList.toggle("has-earned", hasEarned);
+          trackEl.classList.toggle("has-active", hasActive);
+        }
+        if (earnedEl) {
+          earnedEl.style.width = `${earnedPct.toFixed(1)}%`;
+          earnedEl.classList.toggle("is-empty", !hasEarned);
+        }
+        if (activeEl) {
+          activeEl.style.width = `${activePct.toFixed(1)}%`;
+          activeEl.classList.toggle("is-empty", !hasActive);
+        }
       } else {
         progWrap.hidden = true;
       }
@@ -8415,7 +8567,9 @@
       if (activeNew > 0 || activeRetake > 0) {
         const activeTxt =
           activeRetake > 0 ? `${activeNew} TC mới (+${activeRetake} TC học lại)` : `${activeNew} TC mới`;
-        pills.push(`<span class="gpa-recon-pill is-accent">Đang học: <strong>${escapeHtml(activeTxt)}</strong></span>`);
+        pills.push(
+          `<span class="gpa-recon-pill rm-pill-active rm-legend-pill"><span class="rm-legend-swatch is-active" aria-hidden="true"></span>Đang học: <strong>${escapeHtml(activeTxt)}</strong></span>`
+        );
       }
       if (totalReq > 0) {
         pills.push(`<span class="gpa-recon-pill">Còn lại: <strong>${remAfter} TC</strong></span>`);
@@ -13894,28 +14048,144 @@
     showToast(`Đã thêm ${src.name || code} (${code}) vào bảng tính GPA`);
   });
 
-  $("btnAddCustomGpaCourse")?.addEventListener("click", () => {
+  let gpaCustomPresetKey = "20/30/50";
+
+  function syncGpaCustomModalUi() {
+    const crVal = Math.max(1, Math.min(12, Math.round(Number($("inpGpaCustomCredits")?.value) || 3)));
+    document.querySelectorAll("#gpaCustomCourseModal [data-custom-tc]").forEach((btn) => {
+      const match = Number(btn.dataset.customTc) === crVal;
+      btn.classList.toggle("is-active", match);
+      btn.setAttribute("aria-pressed", String(match));
+    });
+    document.querySelectorAll("#gpaCustomWeightPresets [data-custom-preset]").forEach((btn) => {
+      const match = btn.dataset.customPreset === gpaCustomPresetKey;
+      btn.classList.toggle("is-active", match);
+      btn.setAttribute("aria-pressed", String(match));
+    });
+    const isRetake = Boolean($("chkGpaCustomRetake")?.checked);
+    if ($("gpaCustomPriorRow")) $("gpaCustomPriorRow").hidden = !isRetake;
+  }
+
+  function openGpaCustomCourseModal(triggerEl = null) {
+    const modal = $("gpaCustomCourseModal");
+    if (!modal) return;
     const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
-    state.gpa.activeCourses.push({
+    gpaCustomPresetKey = "20/30/50";
+    if ($("inpGpaCustomName")) {
+      $("inpGpaCustomName").value = "";
+      $("inpGpaCustomName").placeholder = `vd: Môn tùy chỉnh ${customNum}`;
+    }
+    if ($("inpGpaCustomCode")) $("inpGpaCustomCode").value = "";
+    if ($("inpGpaCustomCredits")) $("inpGpaCustomCredits").value = "3";
+    if ($("selGpaCustomTarget")) $("selGpaCustomTarget").value = "B+";
+    if ($("inpGpaCustomScore10")) $("inpGpaCustomScore10").value = "";
+    if ($("chkGpaCustomRetake")) $("chkGpaCustomRetake").checked = false;
+    if ($("selGpaCustomPrior")) $("selGpaCustomPrior").value = "C";
+    if ($("gpaCustomModalErr")) {
+      $("gpaCustomModalErr").hidden = true;
+      $("gpaCustomModalErr").textContent = "";
+    }
+    syncGpaCustomModalUi();
+    openModal(modal, triggerEl, $("inpGpaCustomName"));
+  }
+
+  $("btnAddCustomGpaCourse")?.addEventListener("click", (e) => {
+    openGpaCustomCourseModal(e.currentTarget);
+  });
+
+  $("btnCloseGpaCustomModal")?.addEventListener("click", () => closeModal($("gpaCustomCourseModal"), true));
+  $("btnCancelGpaCustomModal")?.addEventListener("click", () => closeModal($("gpaCustomCourseModal"), true));
+  $("gpaCustomCourseModal")?.addEventListener("click", (e) => {
+    if (e.target === $("gpaCustomCourseModal")) closeModal($("gpaCustomCourseModal"), true);
+    const tcBtn = e.target.closest("[data-custom-tc]");
+    if (tcBtn) {
+      if ($("inpGpaCustomCredits")) $("inpGpaCustomCredits").value = String(tcBtn.dataset.customTc || 3);
+      sfx()?.playTap();
+      syncGpaCustomModalUi();
+      return;
+    }
+    const presetBtn = e.target.closest("[data-custom-preset]");
+    if (presetBtn) {
+      gpaCustomPresetKey = String(presetBtn.dataset.customPreset || "20/30/50");
+      sfx()?.playTap();
+      syncGpaCustomModalUi();
+    }
+  });
+  $("inpGpaCustomCredits")?.addEventListener("input", syncGpaCustomModalUi);
+  $("chkGpaCustomRetake")?.addEventListener("change", () => {
+    sfx()?.playToggle(Boolean($("chkGpaCustomRetake")?.checked));
+    syncGpaCustomModalUi();
+  });
+
+  $("gpaCustomCourseForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const errEl = $("gpaCustomModalErr");
+    const showErr = (msg) => {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = msg;
+      }
+    };
+    if (errEl) errEl.hidden = true;
+
+    const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
+    const rawName = String($("inpGpaCustomName")?.value || "").trim();
+    const name = rawName || `Môn tùy chỉnh ${customNum}`;
+    const code = String($("inpGpaCustomCode")?.value || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+    const credits = Math.round(Number($("inpGpaCustomCredits")?.value));
+    if (!Number.isFinite(credits) || credits < 1 || credits > 12) {
+      showErr("Số tín chỉ phải nằm trong khoảng 1 – 12 TC.");
+      $("inpGpaCustomCredits")?.focus();
+      return;
+    }
+    const targetLetter = String($("selGpaCustomTarget")?.value || "B+").trim();
+    const rawScore = String($("inpGpaCustomScore10")?.value || "").trim();
+    let manualScore = null;
+    if (rawScore !== "") {
+      const parsed = Number(rawScore);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+        showErr("Điểm hệ 10 phải nằm trong khoảng 0 – 10.");
+        $("inpGpaCustomScore10")?.focus();
+        return;
+      }
+      manualScore = Math.round(parsed * 100) / 100;
+    }
+    const isRetake = Boolean($("chkGpaCustomRetake")?.checked);
+    const priorLetter = String($("selGpaCustomPrior")?.value || "C").trim();
+    const priorGpa4 = isRetake ? (GPA_LETTER_4[priorLetter] ?? 2.0) : null;
+    const priorScore = isRetake ? (GPA_LETTER_REP10[priorLetter] ?? 6.0) : null;
+    const presetDefs = GPA_WEIGHT_PRESETS[gpaCustomPresetKey] || GPA_WEIGHT_PRESETS["20/30/50"];
+
+    const newCourse = {
       id: nextGpaUid("crs"),
-      code: "",
-      name: `Môn tùy chỉnh ${customNum}`,
-      credits: 3,
+      code,
+      name,
+      credits,
       catalog: "Tùy chỉnh",
       source: "custom",
       is_custom: true,
       is_user_added: true,
-      is_retake: false,
-      prior_gpa4: null,
-      prior_score: null,
+      is_retake: isRetake,
+      prior_gpa4: priorGpa4,
+      prior_score: priorScore,
       included: true,
-      targetLetter: "B+",
-      manualScore: null,
-      components: cloneDefaultComponents(null),
-    });
+      targetLetter,
+      manualScore,
+      components: cloneDefaultComponents(presetDefs),
+    };
+    state.gpa.activeCourses.push(newCourse);
+    if (manualScore !== null && state.gpa.calcMode !== "manual") {
+      state.gpa.calcMode = "manual";
+      syncGpaCalcModeUi();
+    }
+    closeModal($("gpaCustomCourseModal"), false);
     renderGpaActiveCoursesList();
     updateGpaSummaryInPlace();
     saveGpaStateToStorage();
+    sfx()?.playPop("in");
+    showToast(`Đã thêm ${name}${code ? ` (${code})` : ""} · ${credits} TC vào bảng tính GPA`);
+    const insertedCard = document.querySelector(`[data-gpa-course-id="${newCourse.id}"]`);
+    insertedCard?.scrollIntoView?.({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
   });
 
   $("btnResetGpaState")?.addEventListener("click", () => {
@@ -18736,6 +19006,277 @@
     return { count: 0, codes: [], depth: 0 };
   }
 
+  let roadmapExpandedCat = null;
+  const roadmapSatCache = new Map();
+  const roadmapSatInFlight = new Set();
+
+  function getRoadmapFilterSignature() {
+    try {
+      const flt = readFilterFromControls();
+      return JSON.stringify({
+        min: flt.min_credits,
+        max: flt.max_credits,
+        pre: flt.allowed_prefixes,
+        pin: [...state.pinnedCodes].sort(),
+        exc: [...state.excludedCodes].sort(),
+        d1: flt.allow_d1_edits,
+        md1: flt.max_d1_edits,
+        ef: flt.exclude_full,
+        w: flt.max_workload,
+        g: flt.min_gap_periods,
+        sd: flt.forbid_same_day_switch,
+      });
+    } catch {
+      return `${[...state.pinnedCodes].sort().join(",")}|${[...state.excludedCodes].sort().join(",")}`;
+    }
+  }
+
+  function renderRoadmapBlockDetailHtml(blk, satSig) {
+    const courses = Array.isArray(blk.courses) ? blk.courses : [];
+    const gradedMap = new Map();
+    for (const gc of state.result?.gpa_summary?.graded_courses || []) {
+      const cu = String(gc?.code || "").trim().toUpperCase();
+      if (cu) gradedMap.set(cu, gc);
+    }
+    const excludedMap = new Map();
+    for (const ex of state.result?.excluded || []) {
+      const cu = String(ex?.code || "").trim().toUpperCase();
+      if (cu && !excludedMap.has(cu)) excludedMap.set(cu, ex);
+    }
+
+    const earnedList = courses.filter((c) => c.status === "earned");
+    const activeList = courses.filter((c) => c.status === "active" || c.status === "planned");
+    const eligibleList = courses.filter((c) => c.status === "eligible");
+    const lockedList = courses.filter((c) => c.status === "locked");
+
+    const earnedTc = Number(blk.earned || 0);
+    const activeTc = Number(blk.active || 0) + Number(blk.planned || 0);
+    const reqTc = Number(blk.required || 0);
+    const remTc = Math.max(0, reqTc - earnedTc - activeTc);
+    const cat = String(blk.category || "");
+
+    const earnedHtml = earnedList.length
+      ? earnedList
+          .map((c) => {
+            const g = gradedMap.get(c.code);
+            const gText = g?.letter
+              ? `${g.letter}${g.score != null && Number.isFinite(Number(g.score)) ? ` · ${Number(g.score).toFixed(1)}` : ""}`
+              : "✓ Đạt";
+            return `
+              <div class="rm-detail-chip is-earned">
+                <span class="rm-detail-code mono">${escapeHtml(c.code)}</span>
+                <span class="rm-detail-name">${escapeHtml(c.name)}</span>
+                <span class="rm-detail-meta num">${c.credits} TC</span>
+                <span class="pill pill-emerald rm-detail-grade num">${escapeHtml(gText)}</span>
+              </div>`;
+          })
+          .join("")
+      : `<div class="rm-detail-empty">Chưa có môn hoàn thành trong khối này.</div>`;
+
+    const activeHtml = activeList.length
+      ? activeList
+          .map((c) => {
+            const tag = c.status === "planned" ? "Dự kiến trong lịch" : "Đang học kì này";
+            return `
+              <div class="rm-detail-chip is-active">
+                <span class="rm-detail-code mono">${escapeHtml(c.code)}</span>
+                <span class="rm-detail-name">${escapeHtml(c.name)}</span>
+                <span class="rm-detail-meta num">${c.credits} TC</span>
+                <span class="pill rm-pill-active rm-legend-pill"><span class="rm-legend-swatch is-active" aria-hidden="true"></span>${tag}</span>
+              </div>`;
+          })
+          .join("")
+      : "";
+
+    const satCacheKey = `${satSig}::${cat}`;
+    const satMap = roadmapSatCache.get(satCacheKey) || null;
+    const isCheckingSat = roadmapSatInFlight.has(satCacheKey);
+
+    const eligibleHtml = eligibleList.length
+      ? eligibleList
+          .map((c) => {
+            const code = c.code;
+            const isPinned = state.pinnedCodes.has(code);
+            const sat = satMap ? satMap[code] : null;
+            let satBadgeHtml = isCheckingSat
+              ? `<span class="pill pill-neutral rm-sat-pill is-loading">Đang kiểm tra SAT...</span>`
+              : `<span class="pill pill-neutral rm-sat-pill">Mở lớp kỳ này</span>`;
+            let actionBtnHtml = `<button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-xs" data-roadmap-block-add="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "+ Thêm vào lịch"}</button>`;
+            let schedPreviewHtml = "";
+
+            if (sat) {
+              if (sat.feasible && !sat.needs_cap_raise) {
+                satBadgeHtml = `<span class="pill pill-emerald rm-sat-pill">✓ SAT thỏa</span>`;
+                if (sat.group || sat.schedule) {
+                  schedPreviewHtml = `<span class="rm-sat-sched num">${escapeHtml([sat.group, sat.schedule].filter(Boolean).join(" · "))}</span>`;
+                }
+                actionBtnHtml = `<button type="button" class="btn ${isPinned ? "btn-secondary" : "btn-primary"} btn-xs" data-roadmap-block-add="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "+ Thêm vào lịch"}</button>`;
+              } else if (sat.feasible && sat.needs_cap_raise) {
+                const needCap = Number(sat.needed_max_credits || 21);
+                satBadgeHtml = `<span class="pill pill-amber rm-sat-pill num">⚡ SAT thỏa nếu nới trần ${needCap} TC</span>`;
+                if (sat.group || sat.schedule) {
+                  schedPreviewHtml = `<span class="rm-sat-sched num">${escapeHtml([sat.group, sat.schedule].filter(Boolean).join(" · "))}</span>`;
+                }
+                actionBtnHtml = `<button type="button" class="btn btn-secondary btn-xs" data-roadmap-block-add="${escapeHtml(code)}" data-roadmap-raise-cap="${needCap}">${isPinned ? "★ Đã ghim" : `+ Nới ${needCap} TC & thêm`}</button>`;
+              } else {
+                satBadgeHtml = `<span class="pill pill-crimson rm-sat-pill" title="${escapeHtml(sat.reason || "Không thỏa SAT")}">✕ Chưa thỏa SAT</span>`;
+                actionBtnHtml = isPinned
+                  ? `<button type="button" class="btn btn-secondary btn-xs" data-roadmap-block-add="${escapeHtml(code)}">Bỏ ghim</button>`
+                  : "";
+              }
+            }
+
+            const unlockTag =
+              c.unlocks_count > 0
+                ? `<span class="pill pill-blue num">🔗 Mở ${c.unlocks_count} môn</span>`
+                : "";
+            return `
+              <div class="rm-detail-row${sat?.feasible ? " is-sat-ok" : ""}">
+                <div class="rm-detail-row-main">
+                  <div class="rm-detail-row-top">
+                    <span class="rm-detail-code mono">${escapeHtml(code)}</span>
+                    <strong class="rm-detail-name">${escapeHtml(c.name)}</strong>
+                    <span class="rm-detail-meta num">${c.credits} TC</span>
+                    ${unlockTag}
+                  </div>
+                  <div class="rm-detail-row-sub">
+                    ${satBadgeHtml}
+                    ${schedPreviewHtml}
+                  </div>
+                </div>
+                <div class="rm-detail-row-actions">
+                  ${actionBtnHtml}
+                </div>
+              </div>`;
+          })
+          .join("")
+      : `<div class="rm-detail-empty">${
+          remTc <= 0
+            ? "Khối kiến thức này đã đủ số tín chỉ yêu cầu."
+            : "Không có môn mở lớp phù hợp thêm vào lịch ở kỳ đang quét."
+        }</div>`;
+
+    const lockedHtml = lockedList.length
+      ? `
+        <details class="rm-detail-locked-details">
+          <summary class="rm-detail-locked-summary">Chưa mở / chưa đủ điều kiện (${lockedList.length} môn)</summary>
+          <div class="rm-detail-chips">
+            ${lockedList
+              .slice(0, 24)
+              .map((c) => {
+                const ex = excludedMap.get(c.code);
+                const why = String(ex?.reason_tag || ex?.reason || "Chưa mở kỳ này").trim();
+                return `
+                  <div class="rm-detail-chip is-locked" title="${escapeHtml(why)}">
+                    <span class="rm-detail-code mono">${escapeHtml(c.code)}</span>
+                    <span class="rm-detail-name">${escapeHtml(c.name)}</span>
+                    <span class="rm-detail-meta num">${c.credits} TC</span>
+                    <span class="pill pill-neutral rm-detail-reason">${escapeHtml(why)}</span>
+                  </div>`;
+              })
+              .join("")}
+            ${lockedList.length > 24 ? `<span class="muted num">+${lockedList.length - 24} môn khác trong CTĐT</span>` : ""}
+          </div>
+        </details>`
+      : "";
+
+    const tctdShortcut =
+      cat === "free_elective"
+        ? `<button type="button" class="btn btn-primary btn-xs" id="btnRoadmapOpenTctd">+ Chọn TCTD ngoài ngành</button>`
+        : "";
+
+    return `
+      <section class="rm-block-detail glow-surface" id="rmBlockDetailPanel" data-detail-category="${escapeHtml(cat)}" aria-label="Chi tiết khối ${escapeHtml(blk.label || cat)}">
+        <div class="rm-detail-head">
+          <div class="rm-detail-title-wrap">
+            <h3>${escapeHtml(blk.label || cat)}</h3>
+            <span class="pill ${remTc <= 0 ? "pill-emerald" : "pill-neutral"} num">${
+              remTc <= 0 ? "✓ Đủ chuẩn khối" : `Còn thiếu ${remTc} TC`
+            }</span>
+            <span class="muted num">Đã đạt ${earnedTc} TC${activeTc > 0 ? ` · Đang học +${activeTc} TC` : ""} / ${reqTc} TC</span>
+          </div>
+          <div class="rm-detail-head-actions">
+            ${tctdShortcut}
+            <button type="button" class="icon-btn rm-detail-close" data-roadmap-close-detail aria-label="Đóng chi tiết khối">✕</button>
+          </div>
+        </div>
+
+        <div class="rm-detail-sections">
+          <div class="rm-detail-group">
+            <div class="rm-detail-group-head">
+              <strong>✓ Đã hoàn thành (${earnedList.length} môn)</strong>
+            </div>
+            <div class="rm-detail-chips">${earnedHtml}</div>
+          </div>
+
+          ${
+            activeHtml
+              ? `<div class="rm-detail-group">
+                   <div class="rm-detail-group-head">
+                     <strong>◐ Đang học kì này (${activeList.length} môn)</strong>
+                   </div>
+                   <div class="rm-detail-chips">${activeHtml}</div>
+                 </div>`
+              : ""
+          }
+
+          <div class="rm-detail-group">
+            <div class="rm-detail-group-head">
+              <strong>✦ Gợi ý thêm vào lịch — Kiểm tra CP-SAT (${eligibleList.length} môn mở lớp)</strong>
+              ${
+                eligibleList.length > 0 && !isCheckingSat
+                  ? `<button type="button" class="btn btn-ghost btn-xs" data-roadmap-recheck-sat="${escapeHtml(cat)}">Kiểm tra lại SAT</button>`
+                  : ""
+              }
+            </div>
+            <div class="rm-detail-list">${eligibleHtml}</div>
+            ${lockedHtml}
+          </div>
+        </div>
+      </section>`;
+  }
+
+  async function triggerRoadmapBlockSatCheck(blk, forceRecheck = false) {
+    if (!blk) return;
+    const cat = String(blk.category || "");
+    const courses = Array.isArray(blk.courses) ? blk.courses : [];
+    const eligibleCodes = courses
+      .filter((c) => c.status === "eligible" && c.code)
+      .map((c) => String(c.code).trim().toUpperCase())
+      .slice(0, 8);
+    if (!eligibleCodes.length) return;
+
+    const satSig = getRoadmapFilterSignature();
+    const cacheKey = `${satSig}::${cat}`;
+    if (!forceRecheck && roadmapSatCache.has(cacheKey)) return;
+    if (roadmapSatInFlight.has(cacheKey)) return;
+
+    roadmapSatInFlight.add(cacheKey);
+    if (roadmapExpandedCat === cat) renderRoadmapView();
+    try {
+      let curFilter = null;
+      try {
+        curFilter = readFilterFromControls();
+      } catch {
+        curFilter = null;
+      }
+      const resp = await apiPost("/api/roadmap/check-sat", {
+        codes: eligibleCodes,
+        filter: curFilter,
+      });
+      if (resp && resp.results && typeof resp.results === "object") {
+        roadmapSatCache.set(cacheKey, resp.results);
+      }
+    } catch {
+      // Fail gracefully without crashing roadmap view
+    } finally {
+      roadmapSatInFlight.delete(cacheKey);
+      if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+        renderRoadmapView();
+      }
+    }
+  }
+
   function renderRoadmapView() {
     const totalsEl = $("roadmapTotalsBar");
     const gatesEl = $("roadmapTctlGates");
@@ -18759,8 +19300,8 @@
       const active = Number(ch.total_active ?? state.result?.standing?.active_credits ?? 0);
       const req = Number(ch.total_required ?? 0);
       const parts = [
-        `<span class="pill pill-emerald num">Đã tích lũy: ${earned} TC</span>`,
-        `<span class="pill pill-blue num">Đang học: ${active} TC</span>`,
+        `<span class="pill pill-emerald rm-legend-pill num"><span class="rm-legend-swatch is-earned" aria-hidden="true"></span>Đã tích lũy: ${earned} TC</span>`,
+        `<span class="pill rm-pill-active rm-legend-pill num"><span class="rm-legend-swatch is-active" aria-hidden="true"></span>Đang học: ${active} TC</span>`,
       ];
       if (req > 0) {
         parts.push(`<span class="pill pill-neutral num">Yêu cầu CTĐT: ${req} TC</span>`);
@@ -18778,15 +19319,18 @@
               const earnedPct = Math.max(0, Math.min(100, (earned / req) * 100));
               const activePct = Math.max(0, Math.min(100 - earnedPct, (active / req) * 100));
               const totalPct = Math.min(100, Math.round(((earned + active) / req) * 100));
+              const hasEarned = earnedPct > 0;
+              const hasActive = activePct > 0;
+              const overallTip = `Đã tích lũy ${earned} TC${active > 0 ? ` · Đang học kì này +${active} TC` : ""} / ${req} TC`;
               return `
-                <div class="roadmap-overall-bar">
+                <div class="roadmap-overall-bar" title="${escapeHtml(overallTip)}">
                   <div class="roadmap-overall-head num">
                     <span>Tiến độ tốt nghiệp toàn khóa</span>
-                    <strong>${earned}${active > 0 ? ` + ${active}` : ""} / ${req} TC (${totalPct}%)</strong>
+                    <strong>${earned}${active > 0 ? ` <span class="rm-tc-active">+ ${active}</span>` : ""} / ${req} TC (${totalPct}%)</strong>
                   </div>
-                  <div class="rm-progress-track rm-overall-track" aria-hidden="true">
-                    <div class="rm-progress-earned" style="width:${earnedPct.toFixed(1)}%"></div>
-                    <div class="rm-progress-active" style="width:${activePct.toFixed(1)}%"></div>
+                  <div class="rm-progress-track rm-overall-track${hasEarned ? " has-earned" : ""}${hasActive ? " has-active" : ""}" aria-hidden="true">
+                    <div class="rm-progress-earned${hasEarned ? "" : " is-empty"}" style="width:${earnedPct.toFixed(1)}%"></div>
+                    <div class="rm-progress-active${hasActive ? "" : " is-empty"}" style="width:${activePct.toFixed(1)}%"></div>
                   </div>
                 </div>`;
             })()
@@ -18809,35 +19353,73 @@
     if (!blocks.length) {
       blocksEl.innerHTML = `<div class="empty-state">Không có thông tin khối kiến thức.</div>`;
     } else {
-      blocksEl.innerHTML = blocks
-        .map((blk) => {
-          const earned = Number(blk.earned || 0);
-          const activePlanned = Number(blk.active || 0) + Number(blk.planned || 0);
-          const req = Math.max(1, Number(blk.required || 0));
-          const earnedPct = Math.max(0, Math.min(100, (earned / req) * 100));
-          const activePct = Math.max(0, Math.min(100 - earnedPct, (activePlanned / req) * 100));
-          const totalDone = earned + activePlanned;
-          const pctLabel =
-            blk.required > 0
-              ? `${Math.min(100, Math.round((totalDone / Number(blk.required)) * 100))}%`
-              : `${earned} TC`;
-          const blockTip = `Đã đạt ${earned} TC${activePlanned > 0 ? ` · Đang/dự kiến +${activePlanned} TC` : ""}`;
-          return `
-            <article class="rm-block-card" title="${escapeHtml(blockTip)}">
-              <div class="rm-block-top rm-block-head">
-                <span class="rm-block-name">${escapeHtml(blk.label || blk.category || "Khối kiến thức")}</span>
-                <span class="rm-block-tc num">${earned}${activePlanned > 0 ? `+${activePlanned}` : ""}/${Number(blk.required || 0)} TC</span>
-              </div>
-              <div class="rm-progress-track" aria-hidden="true">
-                <div class="rm-progress-earned" style="width:${earnedPct.toFixed(1)}%"></div>
-                <div class="rm-progress-active" style="width:${activePct.toFixed(1)}%"></div>
-              </div>
-              <div class="rm-block-sub num">
+      const satSig = getRoadmapFilterSignature();
+      const expandedIdx = blocks.findIndex((b) => String(b.category || "") === roadmapExpandedCat);
+      if (roadmapExpandedCat && expandedIdx === -1) {
+        roadmapExpandedCat = null;
+      }
+      let cols = 1;
+      try {
+        const gtc = window.getComputedStyle(blocksEl).gridTemplateColumns || "";
+        const trackCount = gtc.trim().split(/\s+/).filter(Boolean).length;
+        if (trackCount >= 1) cols = trackCount;
+      } catch {
+        cols = 1;
+      }
+      const insertAfterIdx =
+        expandedIdx >= 0 ? Math.min(blocks.length - 1, Math.floor(expandedIdx / cols) * cols + cols - 1) : -1;
+
+      const htmlParts = [];
+      blocks.forEach((blk, idx) => {
+        const cat = String(blk.category || "");
+        const isExpanded = cat && cat === roadmapExpandedCat;
+        const earned = Number(blk.earned || 0);
+        const activePlanned = Number(blk.active || 0) + Number(blk.planned || 0);
+        const req = Math.max(1, Number(blk.required || 0));
+        const earnedPct = Math.max(0, Math.min(100, (earned / req) * 100));
+        const activePct = Math.max(0, Math.min(100 - earnedPct, (activePlanned / req) * 100));
+        const hasEarned = earnedPct > 0;
+        const hasActive = activePct > 0;
+        const totalDone = earned + activePlanned;
+        const isComplete = blk.required > 0 && earned >= Number(blk.required);
+        const pctLabel =
+          blk.required > 0
+            ? `${Math.min(100, Math.round((totalDone / Number(blk.required)) * 100))}%`
+            : `${earned} TC`;
+        const openCount = Array.isArray(blk.courses)
+          ? blk.courses.filter((c) => c.status === "eligible").length
+          : 0;
+        const blockTip = `Bấm để xem danh sách môn · Đã đạt ${earned} TC${activePlanned > 0 ? ` · Đang học/dự kiến +${activePlanned} TC` : ""}${openCount > 0 ? ` · ${openCount} môn mở kỳ này` : ""}`;
+        const activeHint =
+          activePlanned > 0
+            ? `<span class="rm-block-active-hint"><span class="rm-legend-swatch is-active" aria-hidden="true"></span>Đang học +${activePlanned} TC</span>`
+            : openCount > 0 && !isComplete
+              ? `<span class="rm-block-open-hint">${openCount} môn mở</span>`
+              : `<span class="rm-block-open-hint">${isExpanded ? "Thu gọn" : "Xem môn"}</span>`;
+        htmlParts.push(`
+          <article class="rm-block-card is-interactive${isExpanded ? " is-expanded" : ""}${isComplete ? " is-complete" : ""}" role="button" tabindex="0" aria-expanded="${String(Boolean(isExpanded))}" data-roadmap-block="${escapeHtml(cat)}" title="${escapeHtml(blockTip)}">
+            <div class="rm-block-top rm-block-head">
+              <span class="rm-block-name">${isComplete ? '<span class="rm-block-check" aria-hidden="true">✓</span>' : ""}${escapeHtml(blk.label || blk.category || "Khối kiến thức")}</span>
+              <span class="rm-block-tc num">${earned}${activePlanned > 0 ? `<span class="rm-tc-active">+${activePlanned}</span>` : ""}/${Number(blk.required || 0)} TC</span>
+            </div>
+            <div class="rm-progress-track${hasEarned ? " has-earned" : ""}${hasActive ? " has-active" : ""}" aria-hidden="true">
+              <div class="rm-progress-earned${hasEarned ? "" : " is-empty"}" style="width:${earnedPct.toFixed(1)}%"></div>
+              <div class="rm-progress-active${hasActive ? "" : " is-empty"}" style="width:${activePct.toFixed(1)}%"></div>
+            </div>
+            <div class="rm-block-sub num">
+              ${activeHint}
+              <span class="rm-block-sub-right">
                 <strong class="rm-block-pct">${escapeHtml(pctLabel)}</strong>
-              </div>
-            </article>`;
-        })
-        .join("");
+                <svg class="rm-block-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </span>
+            </div>
+          </article>`);
+
+        if (idx === insertAfterIdx && expandedIdx >= 0) {
+          htmlParts.push(renderRoadmapBlockDetailHtml(blocks[expandedIdx], satSig));
+        }
+      });
+      blocksEl.innerHTML = htmlParts.join("");
     }
 
     const courseNameByCode = new Map();
@@ -19977,6 +20559,114 @@
     renderApp();
     syncUrlHash();
   });
+
+  const handleRoadmapBlockToggle = (cat) => {
+    if (!cat) return;
+    roadmapExpandedCat = roadmapExpandedCat === cat ? null : cat;
+    sfx()?.playTap();
+    renderRoadmapView();
+    if (roadmapExpandedCat) {
+      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
+        ? state.result.curriculum_health.blocks
+        : [];
+      const blk = blocks.find((b) => String(b.category || "") === roadmapExpandedCat);
+      if (blk) {
+        triggerRoadmapBlockSatCheck(blk, false);
+      }
+      $("rmBlockDetailPanel")?.scrollIntoView?.({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
+
+  $("roadmapBlocksGrid")?.addEventListener("click", (e) => {
+    const closeBtn = e.target.closest("[data-roadmap-close-detail]");
+    if (closeBtn) {
+      roadmapExpandedCat = null;
+      sfx()?.playTap();
+      renderRoadmapView();
+      return;
+    }
+    const tctdBtn = e.target.closest("#btnRoadmapOpenTctd");
+    if (tctdBtn) {
+      openTctdPickerModal(tctdBtn);
+      return;
+    }
+    const recheckBtn = e.target.closest("[data-roadmap-recheck-sat]");
+    if (recheckBtn) {
+      const cat = String(recheckBtn.dataset.roadmapRecheckSat || "");
+      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
+        ? state.result.curriculum_health.blocks
+        : [];
+      const blk = blocks.find((b) => String(b.category || "") === cat);
+      if (blk) {
+        sfx()?.playTap();
+        triggerRoadmapBlockSatCheck(blk, true);
+      }
+      return;
+    }
+    const addBtn = e.target.closest("[data-roadmap-block-add]");
+    if (addBtn) {
+      const code = String(addBtn.dataset.roadmapBlockAdd || "").trim().toUpperCase();
+      if (!code) return;
+      const raiseCap = Number(addBtn.dataset.roadmapRaiseCap || 0);
+      if (state.pinnedCodes.has(code)) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
+        state.pinnedCodes.delete(code);
+        sfx()?.playPop("out");
+        showToast(`Đã bỏ ghim ${code}`);
+      } else {
+        captureEditStabilityAnchor();
+        if (Number.isFinite(raiseCap) && raiseCap > 0 && $("inpMaxTc")) {
+          const curMax = Number($("inpMaxTc").value || 18);
+          if (raiseCap > curMax) {
+            $("inpMaxTc").value = String(Math.min(30, raiseCap));
+            if ($("drawerMaxTc")) $("drawerMaxTc").value = $("inpMaxTc").value;
+          }
+        }
+        state.pinnedCodes.add(code);
+        state.excludedCodes.delete(code);
+        sfx()?.playPop("in");
+        showToast(
+          raiseCap > 0
+            ? `Đã nới trần ${raiseCap} TC & ghim ${code} vào lịch!`
+            : `Đã ghim ${code} vào lịch (SAT thỏa) — đang xếp lại!`
+        );
+      }
+      resetVariantState();
+      renderPinChips();
+      renderRoadmapView();
+      runSolve();
+      return;
+    }
+    const card = e.target.closest("[data-roadmap-block]");
+    if (card) {
+      handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
+    }
+  });
+
+  $("roadmapBlocksGrid")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest("[data-roadmap-block]");
+    if (!card || e.target !== card) return;
+    e.preventDefault();
+    handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
+  });
+
+  let roadmapResizeTimer = null;
+  window.addEventListener(
+    "resize",
+    () => {
+      if (!roadmapExpandedCat || state.stageView !== "roadmap") return;
+      if (roadmapResizeTimer) clearTimeout(roadmapResizeTimer);
+      roadmapResizeTimer = setTimeout(() => {
+        roadmapResizeTimer = null;
+        if (roadmapExpandedCat && state.stageView === "roadmap") renderRoadmapView();
+      }, 120);
+    },
+    { passive: true }
+  );
 
   $("roadmapBottlenecksList")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-roadmap-pin]");

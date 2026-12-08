@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208m">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209a">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1625,17 +1625,19 @@
                     </div>
                   </div>
                   <div class="steps-topbar-right">
-                    <button type="button" class="btn btn-primary btn-sm" id="btnLaunchMybkHighlight" disabled title="Mở MyBK ĐKMH kèm tự động tô sáng từng môn của phương án này">
-                      Mở MyBK ↗
+                    <button type="button" class="btn btn-primary btn-sm steps-launch-btn" id="btnLaunchMybkHighlight" disabled title="Mở MyBK ĐKMH kèm tự động tô sáng từng môn của phương án này">
+                      <svg class="btn-inline-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                      <span>Mở MyBK ↗</span>
                     </button>
                     <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnOpenLocalCachedDkmh" hidden title="Mở cửa sổ Edge đã đăng nhập sẵn MyBK và tự động tô sáng (chỉ đọc 100%)">
                       Mở Edge
                     </button>
-                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnQuickSeatCheck" title="Kiểm tra nhanh sĩ số lớp mở trực tiếp từ MyBK">
+                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm steps-seat-btn" id="btnQuickSeatCheck" title="Kiểm tra nhanh sĩ số lớp mở trực tiếp từ MyBK">
                       <span class="session-live-dot" id="quickSeatLiveDot" hidden aria-hidden="true"></span>
+                      <svg class="btn-inline-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
                       <span id="quickSeatLabel">Sĩ số</span>
                     </button>
-                    <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" id="btnOpenMybkDkmh" title="Mở trang ĐKMH MyBK thường">Trang ĐKMH ↗</a>
+                    <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm steps-raw-dkmh-link" id="btnOpenMybkDkmh" title="Mở trang ĐKMH MyBK thường (không tự tô sáng)">Trang ĐKMH ↗</a>
                     <div class="popover-anchor steps-more-anchor" id="stepsMoreAnchor">
                       <button type="button" class="btn btn-secondary btn-sm" id="btnStepsMoreMenu" aria-expanded="false" aria-haspopup="dialog" aria-controls="stepsMorePopover" title="Copy mã môn, xuất Excel/CSV hoặc đặt lại checklist">
                         <span>Xuất</span>
@@ -1685,7 +1687,7 @@
                       </div>
                       <div class="tm-helper-controls">
                         <a id="btnInstallTmExtension" class="btn btn-soft btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer" title="Cài tiện ích mở rộng Tampermonkey trên trình duyệt">Tampermonkey ↗</a>
-                        <a class="btn btn-secondary btn-xs tm-primary-install-btn" id="btnInstallTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" title="Cài script trợ lý tô sáng ĐKMH chỉ đọc vào Tampermonkey">Cài trợ lý</a>
+                        <a class="btn btn-primary btn-xs tm-primary-install-btn" id="btnInstallTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" title="Cài script trợ lý tô sáng ĐKMH chỉ đọc vào Tampermonkey">Cài trợ lý</a>
                         <button type="button" class="icon-btn tm-settings-toggle" id="btnToggleTmSettings" aria-expanded="false" aria-controls="tmAdvancedActions" title="Cấu hình trợ lý, tải .user.js &amp; hướng dẫn">
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"></circle>
@@ -1919,8 +1921,8 @@
                       <strong id="gpaReconRemainingVal">Còn lại: --</strong>
                     </div>
                     <div class="gpa-recon-track" aria-hidden="true">
-                      <div class="gpa-recon-bar-earned" id="gpaReconBarEarned" style="width: 0%"></div>
-                      <div class="gpa-recon-bar-active" id="gpaReconBarActive" style="width: 0%"></div>
+                      <div class="gpa-recon-bar-earned is-empty" id="gpaReconBarEarned" style="width: 0%"></div>
+                      <div class="gpa-recon-bar-active is-empty" id="gpaReconBarActive" style="width: 0%"></div>
                     </div>
                   </div>
                   <div class="gpa-recon-pills num" id="gpaReconPills"></div>
@@ -1947,6 +1949,21 @@
                       <button type="button" class="inline-help-btn" id="btnGpaCreditsHelp" data-help-key="gpa_credits" data-help-anchor="gpa" aria-label="Giải thích TC GPA, TCTL và làm tròn MyBK" title="Giải thích TC GPA &amp; TCTL">?</button>
                     </div>
                     <div class="gpa-kpi-note" id="gpaCurGap"></div>
+                  </article>
+
+                  <!-- Col 1b: Current Semester GPA (GPA kỳ này) -->
+                  <article class="gpa-ledger-col is-term glow-surface" id="gpaTermCard">
+                    <div class="gpa-kpi-head">
+                      <span class="gpa-kpi-label">GPA kỳ này</span>
+                      <span class="pill pill-emerald" id="gpaTermClassPill">--</span>
+                    </div>
+                    <div class="gpa-kpi-main">
+                      <span class="gpa-big-num num" id="gpaTerm4">--</span>
+                      <span class="gpa-big-denom num">/ 4.0</span>
+                    </div>
+                    <div class="gpa-kpi-sub num" id="gpaTerm10">Hệ 10: --</div>
+                    <div class="gpa-kpi-meta num" id="gpaTermCredits">0 môn · 0 TC kỳ này</div>
+                    <div class="gpa-kpi-note" id="gpaTermNote"></div>
                   </article>
 
                   <!-- Col 2: Projected GPA -->
@@ -2021,7 +2038,10 @@
                 <section class="gpa-pane gpa-active-panel gpa-section" id="gpaActiveSection" aria-labelledby="gpaActiveHeading">
                   <div class="gpa-pane-head">
                     <div>
-                      <h2 id="gpaActiveHeading">Điểm kỳ này</h2>
+                      <div class="gpa-pane-title-row">
+                        <h2 id="gpaActiveHeading">Điểm kỳ này</h2>
+                        <span class="pill pill-emerald num gpa-active-term-pill" id="gpaActiveTermPill" hidden>GPA kỳ này: --</span>
+                      </div>
                       <p class="muted num" id="gpaActiveSubtitle">0 môn · 0 TC</p>
                     </div>
                     <div class="gpa-toolbar">
@@ -3411,6 +3431,100 @@
       </div>
     </div>
 
+    <!-- Custom GPA Course Popup Modal -->
+    <div class="modal-backdrop" id="gpaCustomCourseModal" hidden role="dialog" aria-modal="true" aria-labelledby="gpaCustomModalTitle">
+      <div class="modal-card gpa-custom-modal-card glow-surface">
+        <div class="modal-head">
+          <div>
+            <h2 id="gpaCustomModalTitle">Thêm môn tùy chỉnh</h2>
+            <p class="muted">Nhập thông tin môn học để tính trực tiếp vào GPA kỳ này và GPA tích lũy.</p>
+          </div>
+          <button type="button" class="icon-btn" id="btnCloseGpaCustomModal" aria-label="Đóng hộp thoại thêm môn tùy chỉnh">✕</button>
+        </div>
+
+        <form id="gpaCustomCourseForm" class="modal-body gpa-custom-form" novalidate>
+          <div class="gpa-custom-row-2">
+            <div class="field-group">
+              <label for="inpGpaCustomName">Tên môn học</label>
+              <input type="text" id="inpGpaCustomName" maxlength="100" placeholder="vd: Mạng máy tính, Kinh tế đại cương..." autocomplete="off">
+            </div>
+            <div class="field-group">
+              <label for="inpGpaCustomCode">Mã môn <span class="muted">(tùy chọn)</span></label>
+              <input type="text" id="inpGpaCustomCode" class="mono" maxlength="16" placeholder="vd: CO3093" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+
+          <div class="gpa-custom-row-2">
+            <div class="field-group">
+              <label for="inpGpaCustomCredits">Số tín chỉ</label>
+              <div class="gpa-custom-credits-wrap">
+                <input type="number" id="inpGpaCustomCredits" class="num" min="1" max="12" step="1" value="3">
+                <div class="gpa-custom-credit-chips" role="group" aria-label="Chọn nhanh tín chỉ">
+                  <button type="button" class="gpa-preset-chip num" data-custom-tc="2">2 TC</button>
+                  <button type="button" class="gpa-preset-chip num is-active" data-custom-tc="3">3 TC</button>
+                  <button type="button" class="gpa-preset-chip num" data-custom-tc="4">4 TC</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="selGpaCustomTarget">Mục tiêu điểm chữ</label>
+              <select id="selGpaCustomTarget">
+                <option value="A+">A+ (4.0 · ≥9.5)</option>
+                <option value="A">A (4.0 · ≥8.5)</option>
+                <option value="B+" selected>B+ (3.5 · ≥8.0)</option>
+                <option value="B">B (3.0 · ≥7.0)</option>
+                <option value="C+">C+ (2.5 · ≥6.5)</option>
+                <option value="C">C (2.0 · ≥5.5)</option>
+                <option value="D+">D+ (1.5 · ≥5.0)</option>
+                <option value="D">D (1.0 · ≥4.0)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="gpa-custom-row-2">
+            <div class="field-group">
+              <label for="inpGpaCustomScore10">Điểm hệ 10 hiện có <span class="muted">(tùy chọn)</span></label>
+              <input type="number" id="inpGpaCustomScore10" class="num" min="0" max="10" step="0.1" placeholder="Để trống nếu dùng mục tiêu">
+            </div>
+            <div class="field-group">
+              <label>Tỉ lệ điểm thành phần</label>
+              <div class="gpa-custom-preset-row" id="gpaCustomWeightPresets" role="group" aria-label="Chọn nhanh tỉ lệ điểm thành phần">
+                <button type="button" class="gpa-preset-chip num is-active" data-custom-preset="20/30/50">20/30/50</button>
+                <button type="button" class="gpa-preset-chip num" data-custom-preset="10/20/20/50">10/20/20/50</button>
+                <button type="button" class="gpa-preset-chip num" data-custom-preset="30/70">30/70</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="gpa-custom-retake-box">
+            <label class="ui-switch-inline">
+              <input type="checkbox" class="ui-switch-input" id="chkGpaCustomRetake">
+              <span class="ui-switch-track" aria-hidden="true"></span>
+              <span class="ui-switch-label">Đây là môn học cải thiện / học lại</span>
+            </label>
+            <div class="gpa-custom-prior-row" id="gpaCustomPriorRow" hidden>
+              <label for="selGpaCustomPrior">Điểm cũ trước khi học lại</label>
+              <select id="selGpaCustomPrior">
+                <option value="F">F (0.0)</option>
+                <option value="D">D (1.0)</option>
+                <option value="D+">D+ (1.5)</option>
+                <option value="C" selected>C (2.0)</option>
+                <option value="C+">C+ (2.5)</option>
+                <option value="B">B (3.0)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="alert alert-danger" id="gpaCustomModalErr" hidden role="alert"></div>
+
+          <div class="modal-foot modal-foot-split gpa-custom-modal-foot">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCancelGpaCustomModal">Hủy</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btnConfirmGpaCustomCourse">Thêm môn</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Reusable Tier-2 Inline Help Popover -->
     <div class="popover-card inline-help-popover" id="inlineHelpPopover" hidden role="dialog" aria-labelledby="inlineHelpTitle">
       <div class="inline-help-head">
@@ -3479,8 +3593,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208m"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208m"></script>
+  <script src="/static/sfx.js?v=20261209a"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209a"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

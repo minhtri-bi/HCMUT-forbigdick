@@ -117,3 +117,143 @@ def test_mobile_monitor_popover_and_chrome_typography_floor() -> None:
         body = _rule_body(selector)
         assert "font-size: var(--fs-xs);" in body, f"{selector} must use var(--fs-xs)"
         assert "11px" not in body and "--fs-grid-tag" not in body
+
+
+def test_roadmap_and_gpa_appended_active_progress_effect_contract() -> None:
+    """In-progress semester credits render as a translucent striped emerald continuation across all themes."""
+    css = STYLES_CSS.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # Unified translucent emerald continuation (never raw --accent which can vanish on light custom themes)
+    active_idx = css.index(".rm-progress-active,\n.gpa-recon-bar-active {")
+    active_end = css.index("}", active_idx)
+    active_body = css[active_idx:active_end]
+    assert "var(--emerald)" in active_body
+    assert "var(--accent)" not in active_body
+
+    # GPU-composited entrance & hero-only drift gated by prefers-reduced-motion + forced-colors fallback
+    assert "@keyframes activeProgressDrift" in css
+    assert "@keyframes activeSegmentExtend" in css
+    assert (
+        "translate3d("
+        in css[
+            css.index("@keyframes activeProgressDrift") : css.index(
+                "@keyframes activeProgressDrift"
+            )
+            + 160
+        ]
+    )
+    assert (
+        ".rm-overall-track .rm-progress-active::before,\n  .gpa-recon-track .gpa-recon-bar-active::before {\n    animation: activeProgressDrift"
+        in css
+    )
+    assert ".rm-block-card:hover .rm-progress-active::before {" in css
+    assert (
+        ".rm-progress-active,\n  .gpa-recon-bar-active,\n  .rm-progress-active::before,\n  .gpa-recon-bar-active::before {\n    animation: none !important;"
+        in css
+    )
+    assert ".rm-legend-swatch.is-active" in css
+    assert ".rm-pill-active" in css
+    assert ".rm-block-active-hint" in css
+    assert (
+        "font-size: var(--fs-xs);"
+        in css[
+            css.index(".rm-block-active-hint {") : css.index(
+                "}", css.index(".rm-block-active-hint {")
+            )
+        ]
+    )
+
+    # JS renders matching legend swatches, empty-segment guards, and track join classes
+    for marker in (
+        "rm-pill-active",
+        "rm-legend-swatch is-active",
+        "rm-tc-active",
+        "rm-block-active-hint",
+        'classList.toggle("has-earned"',
+        'classList.toggle("has-active"',
+    ):
+        assert marker in js
+
+    # Initial GPA bar segments start hidden before hydration
+    assert 'class="gpa-recon-bar-earned is-empty" id="gpaReconBarEarned"' in html
+    assert 'class="gpa-recon-bar-active is-empty" id="gpaReconBarActive"' in html
+
+
+def test_dkmh_cta_hierarchy_gpa_term_custom_modal_and_proximity_glow_contracts() -> None:
+    """Verify ĐKMH button hierarchy, Semester GPA + Custom Modal, Roadmap detail, and block/button glow."""
+    css = STYLES_CSS.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # 1. ĐKMH primary CTA & status states
+    assert "steps-launch-btn" in html
+    assert "steps-raw-dkmh-link" in html
+    assert "is-tm-ready" in js and "is-tm-missing" in js
+    assert "steps-all-kept-pill" in js and ".steps-all-kept-pill" in css
+
+    # 2. Semester GPA (GPA kỳ này) & Custom GPA Course Popup Modal
+    for marker in (
+        'id="gpaTermCard"',
+        'id="gpaTerm4"',
+        'id="gpaTerm10"',
+        'id="gpaTermCredits"',
+        'id="gpaTermClassPill"',
+        'id="gpaActiveTermPill"',
+        'id="gpaCustomCourseModal"',
+        'id="gpaCustomCourseForm"',
+        'id="inpGpaCustomName"',
+        'id="inpGpaCustomCredits"',
+        'id="chkGpaCustomRetake"',
+        'id="btnConfirmGpaCustomCourse"',
+    ):
+        assert marker in html, f"Missing GPA marker {marker}"
+    assert "openGpaCustomCourseModal" in js
+    assert "termGpa4" in js and "termGpa10" in js
+
+    # 3. Expandable Roadmap block cards & CP-SAT feasibility probe
+    for marker in (
+        "renderRoadmapBlockDetailHtml",
+        "triggerRoadmapBlockSatCheck",
+        "/api/roadmap/check-sat",
+        "data-roadmap-block=",
+        "data-roadmap-block-add=",
+        "rmBlockDetailPanel",
+    ):
+        assert marker in js, f"Missing Roadmap interactive marker {marker}"
+    assert ".rm-block-detail {" in css and "grid-column: 1 / -1;" in css
+
+    # 4. Timetable block glow (Main + BKalendar) & button proximity spotlight
+    assert ".slot-block.is-glow-active::before" in css
+    assert ".bkal-grid-card.is-glow-active::before" in css
+    assert ".btn:not(:disabled).is-prox-glow::before" in css
+    assert "PROX_RADIUS" in js and "is-prox-glow" in js
+
+
+def test_roadmap_block_courses_and_real_cpsat_probe() -> None:
+    """Backend enriches each curriculum_health block with courses and probes real CP-SAT feasibility."""
+    from hcmut_planner.webapp import AppState, RoadmapCheckSatRequest, _load_demo_workspace
+
+    app_state = AppState(root_dir=Path(__file__).resolve().parents[1])
+    res = app_state.load_workspace(_load_demo_workspace(), save_cache=False)
+    ch = res["curriculum_health"]
+    blocks = ch["blocks"]
+    assert blocks and all(isinstance(b.get("courses"), list) for b in blocks)
+
+    eligible_codes: list[str] = []
+    for blk in blocks:
+        for item in blk["courses"]:
+            assert {"code", "name", "credits", "status", "has_open_sections"} <= set(item)
+            if item["status"] == "eligible" and len(eligible_codes) < 3:
+                eligible_codes.append(item["code"])
+
+    assert eligible_codes, "Demo workspace should expose eligible roadmap courses"
+    req = RoadmapCheckSatRequest.model_validate({"codes": eligible_codes})
+    sat = app_state.check_roadmap_sat_candidates(req.codes)
+    assert sat["ok"] is True
+    assert set(sat["results"]) == set(eligible_codes)
+    for code, entry in sat["results"].items():
+        assert entry["code"] == code
+        assert isinstance(entry["feasible"], bool)
+        assert isinstance(entry["needs_cap_raise"], bool)

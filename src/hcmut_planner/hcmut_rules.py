@@ -1950,9 +1950,27 @@ def evaluate_curriculum_health(
     )
     quotas = compute_canonical_block_quotas(program, courses_by_code, primary_prefixes=prefs)
 
+    # Downstream TQ/HT unlock graph (shared by per-block course lists & bottleneck table)
+    tq_unlocks: dict[str, set[str]] = defaultdict(set)
+    for code, c in courses_by_code.items():
+        if code in earned_codes:
+            continue
+        for rule in getattr(c, "rules", ()):
+            kind = getattr(rule, "kind", "")
+            req_code = str(getattr(rule, "code", "")).upper()
+            if kind in {"prerequisite", "prior"} and req_code and req_code != code:
+                tq_unlocks[req_code].add(code)
+
+    transitive_tq = compute_transitive_unlocks(tq_unlocks)
+    d1_set_norm = {c.upper() for c in d1_codes} if d1_codes is not None else set()
+    elig_set_norm = {c.upper() for c in eligible_codes} if eligible_codes is not None else set()
+
     earned_by_cat: dict[str, int] = defaultdict(int)
     active_by_cat: dict[str, int] = defaultdict(int)
     planned_by_cat: dict[str, int] = defaultdict(int)
+    courses_by_cat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    _status_rank = {"earned": 0, "active": 1, "planned": 2, "eligible": 3, "locked": 4}
 
     for code, c in courses_by_code.items():
         cr = int(getattr(c, "credits", 0) or 0)
@@ -1966,12 +1984,37 @@ def evaluate_curriculum_health(
         )
         if cat in {"pe", "defense", "grad_condition"}:
             continue
+        code_u = str(code).strip().upper()
         if code in earned_codes:
             earned_by_cat[cat] += cr
+            c_status = "earned"
         elif code in active_codes:
             active_by_cat[cat] += cr
+            c_status = "active"
         elif code in planned_codes:
             planned_by_cat[cat] += cr
+            c_status = "planned"
+        elif code_u in elig_set_norm:
+            c_status = "eligible"
+        else:
+            c_status = "locked"
+
+        m_term_raw = getattr(c, "mandatory_term", None)
+        m_term_val = int(m_term_raw) if m_term_raw is not None else None
+        is_mand_raw = getattr(c, "is_mandatory", None)
+        trans_codes_for_c = transitive_tq.get(code_u, ((), 0))[0]
+        courses_by_cat[cat].append(
+            {
+                "code": code_u,
+                "name": str(getattr(c, "name", code_u) or code_u).strip(),
+                "credits": cr,
+                "status": c_status,
+                "mandatory_term": m_term_val,
+                "is_mandatory": bool(is_mand_raw) if is_mand_raw is not None else False,
+                "has_open_sections": code_u in elig_set_norm,
+                "unlocks_count": len(trans_codes_for_c),
+            }
+        )
 
     blocks: list[dict[str, Any]] = []
     for cat in _BLOCK_DISPLAY_ORDER:
@@ -1979,8 +2022,17 @@ def evaluate_curriculum_health(
         e_cr = earned_by_cat.get(cat, 0)
         a_cr = active_by_cat.get(cat, 0)
         p_cr = planned_by_cat.get(cat, 0)
+        cat_courses = courses_by_cat.get(cat, [])
         if req <= 0 and (e_cr + a_cr + p_cr) <= 0:
             continue
+        cat_courses.sort(
+            key=lambda item: (
+                _status_rank.get(str(item["status"]), 9),
+                -int(item["unlocks_count"]) if item["status"] == "eligible" else 0,
+                int(item["mandatory_term"]) if item["mandatory_term"] is not None else 99,
+                str(item["code"]),
+            )
+        )
         label = CANONICAL_CATEGORY_LABELS.get(cat, (cat, cat))[0]
         pct = (
             round(min(100.0, 100.0 * (e_cr + a_cr) / req), 1)
@@ -1996,6 +2048,7 @@ def evaluate_curriculum_health(
                 "planned": p_cr,
                 "required": req,
                 "pct": pct,
+                "courses": cat_courses,
             }
         )
 
@@ -2034,20 +2087,6 @@ def evaluate_curriculum_health(
     overdue_courses = overdue_courses[:12]
 
     # Downstream TQ/HT bottleneck courses (uncompleted courses blocking >=1 uncompleted course via TQ/HT)
-    tq_unlocks: dict[str, set[str]] = defaultdict(set)
-    for code, c in courses_by_code.items():
-        if code in earned_codes:
-            continue
-        for rule in getattr(c, "rules", ()):
-            kind = getattr(rule, "kind", "")
-            req_code = str(getattr(rule, "code", "")).upper()
-            if kind in {"prerequisite", "prior"} and req_code and req_code != code:
-                tq_unlocks[req_code].add(code)
-
-    transitive_tq = compute_transitive_unlocks(tq_unlocks)
-    d1_set_norm = {c.upper() for c in d1_codes} if d1_codes is not None else set()
-    elig_set_norm = {c.upper() for c in eligible_codes} if eligible_codes is not None else set()
-
     bottlenecks: list[dict[str, Any]] = []
     for req_code, targets in tq_unlocks.items():
         if req_code in done_or_active or req_code not in courses_by_code:

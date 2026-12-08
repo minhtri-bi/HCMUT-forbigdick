@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-09-hieu-ung-mo-noi-sau-cho-tin",
+    "deployed_at": "2026-12-09T01:07:29+07:00",
+    "title": "Hiệu ứng tiến độ đang học, xổ môn CTĐT kèm SAT, GPA kỳ này & glow khối lịch",
+    "bullets": [
+      "Lộ trình & Tính GPA: thêm thanh tiến độ xanh mờ sọc chéo chuyển động nhẹ nối liền ngay sau phần đã tích lũy, kèm chú thích Đang học và chấm màu đồng bộ trên cả 6 giao diện lẫn Tự phối màu sáng/tối.",
+      "Lộ trình CTĐT: bấm trực tiếp vào từng khối kiến thức để xổ ra danh sách môn đã hoàn thành (kèm điểm), môn đang học kì này và tự kiểm tra CP-SAT cho môn mở lớp kèm nút thêm ngay vào lịch khi thỏa ràng buộc.",
+      "Tính GPA: bổ sung thẻ GPA kỳ này (hệ 4, hệ 10, xếp loại & số tín chỉ kỳ này) song song GPA tích lũy, đồng thời nâng cấp nút + Tùy chỉnh thành hộp thoại popup nhập nhanh tên môn, tín chỉ, tỉ lệ thành phần và học cải thiện.",
+      "Trợ lý ĐKMH: phân tầng rõ vai trò nút Mở MyBK ↗ (theo trạng thái Tampermonkey), nút Cài trợ lý, làm mới Sĩ số và liên kết Trang ĐKMH ↗ phụ để tránh nhầm thao tác chính.",
+      "Thời khóa biểu Xếp lịch & BKalendar: thêm hiệu ứng phát sáng theo con trỏ trên từng khối lịch theo màu vai trò/Google Calendar kết hợp ánh viền gần nút khi di chuột (tự tắt khi bật Giảm chuyển động)."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-kiem-toan-goi-y-tu-chon-tu-d",
     "deployed_at": "2026-12-08T23:25:09+07:00",
     "title": "Kiểm toán & gợi ý Tự chọn tự do (TCTD) theo hồ sơ & quy chế HK251",

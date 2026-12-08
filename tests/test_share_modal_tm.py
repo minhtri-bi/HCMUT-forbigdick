@@ -86,7 +86,7 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", index_html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", index_html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208m"
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261209a"
     assert 'const TM_EXPECTED_VERSION = "1.2.5";' in app_js
     assert 'const TM_MIN_COMPAT_VERSION = "1.2.0";' in app_js
 

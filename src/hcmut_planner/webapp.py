@@ -799,6 +799,37 @@ class SolveRequest(InteractiveFilter):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class RoadmapCheckSatRequest(_RequestDto):
+    codes: list[str] = Field(default_factory=list)
+    filter: dict[str, Any] | None = None
+
+    @field_validator("codes", mode="before")
+    @classmethod
+    def _strip_codes(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return [item.strip() if isinstance(item, str) else item for item in value]
+        return value
+
+    @model_validator(mode="after")
+    def _validate_codes(self) -> Self:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in self.codes:
+            code = str(raw).strip().upper()
+            if not re.fullmatch(r"[A-Z][A-Z0-9]{3,11}", code):
+                continue
+            if code in seen:
+                continue
+            seen.add(code)
+            cleaned.append(code)
+            if len(cleaned) >= 8:
+                break
+        self.codes = cleaned
+        if not self.codes:
+            raise ValueError("Cần ít nhất 1 mã môn hợp lệ để kiểm tra SAT.")
+        return self
+
+
 class PlanVariantsRequest(_RequestDto):
     rank: int = Field(default=1, ge=1, le=500)
     filter: dict[str, Any] | None = None
@@ -2430,6 +2461,108 @@ class AppState:
             if self.workspace_version == ws_ver:
                 self.last_result = res
         return res
+
+    def check_roadmap_sat_candidates(
+        self,
+        codes: list[str],
+        flt: InteractiveFilter | None = None,
+    ) -> dict[str, Any]:
+        """Probe CP-SAT feasibility for adding each candidate course to the current filter."""
+        with self.lock:
+            if self.workspace is None:
+                raise ValueError("Chưa nạp dữ liệu MyBK.")
+            ws = self.workspace
+            overlay = self.catalog_overlay
+            base_flt = self._clamp_filter_for_mode(flt or self.last_filter)
+            gate = self.solve_gate
+
+        credits_map: dict[str, int] = {
+            c.code.strip().upper(): int(c.credits or 0) for c in ws.courses
+        }
+
+        def _probe_once(probe_flt: InteractiveFilter) -> dict[str, Any]:
+            if gate is not None:
+                with gate.slot():
+                    return solve_interactive(ws, probe_flt, catalog_overlay=overlay)
+            return solve_interactive(ws, probe_flt, catalog_overlay=overlay)
+
+        def _extract_match(res: dict[str, Any], target_code: str) -> dict[str, Any] | None:
+            clusters = res.get("clusters") or []
+            if not clusters:
+                return None
+            top = clusters[0]
+            group = ""
+            schedule = ""
+            seats = ""
+            for st in top.get("steps") or ():
+                if str(st.get("code") or "").strip().upper() == target_code:
+                    group = str(st.get("to_group") or st.get("group") or "").strip()
+                    schedule = str(st.get("schedule") or "").strip()
+                    seats = str(st.get("seats") or "").strip()
+                    break
+            return {
+                "plans_count": len(clusters),
+                "total_credits": int(top.get("total_credits") or 0),
+                "score": float(top.get("score") or 0.0),
+                "group": group,
+                "schedule": schedule,
+                "seats": seats,
+            }
+
+        items: dict[str, dict[str, Any]] = {}
+        for raw_code in codes:
+            code = str(raw_code).strip().upper()
+            if not code or code in items:
+                continue
+            pinned = tuple(dict.fromkeys((*base_flt.pinned_codes, code)))
+            excluded = tuple(c for c in base_flt.excluded_codes if c.strip().upper() != code)
+            probe_flt = base_flt.model_copy(
+                update={
+                    "pinned_codes": pinned,
+                    "excluded_codes": excluded,
+                    "max_clusters": 5,
+                    "time_limit_seconds": 1.0,
+                }
+            )
+            res = _probe_once(probe_flt)
+            matched = _extract_match(res, code)
+            if matched is not None:
+                items[code] = {
+                    "code": code,
+                    "feasible": True,
+                    "needs_cap_raise": False,
+                    "needed_max_credits": base_flt.max_credits,
+                    **matched,
+                }
+                continue
+
+            # Retry once with raised max_credits to distinguish credit-cap vs time-clash UNSAT
+            course_cr = max(1, credits_map.get(code, 3))
+            raised_cap = min(30, max(base_flt.max_credits + course_cr, base_flt.min_credits))
+            if raised_cap > base_flt.max_credits:
+                cap_flt = probe_flt.model_copy(update={"max_credits": raised_cap})
+                cap_res = _probe_once(cap_flt)
+                cap_match = _extract_match(cap_res, code)
+                if cap_match is not None:
+                    needed = max(base_flt.max_credits + 1, int(cap_match["total_credits"]))
+                    items[code] = {
+                        "code": code,
+                        "feasible": True,
+                        "needs_cap_raise": True,
+                        "needed_max_credits": min(30, needed),
+                        **cap_match,
+                    }
+                    continue
+
+            items[code] = {
+                "code": code,
+                "feasible": False,
+                "needs_cap_raise": False,
+                "needed_max_credits": base_flt.max_credits,
+                "reason": "Trùng lịch hoặc không thỏa ràng buộc lọc hiện tại",
+            }
+
+        return {"ok": True, "results": items}
 
     def start_scan(
         self,
@@ -4333,6 +4466,22 @@ def make_handler(
                         {"ok": True, "filter": flt.model_dump(), "result": result},
                         sess_headers,
                     )
+                    return
+
+                if path == "/api/roadmap/check-sat":
+                    req_sat = RoadmapCheckSatRequest.model_validate(body)
+                    eff_flt = (
+                        cur_state._clamp_filter_for_mode(
+                            SolveRequest.model_validate(req_sat.filter)
+                        )
+                        if isinstance(req_sat.filter, dict) and req_sat.filter
+                        else None
+                    )
+                    sat_payload = cur_state.check_roadmap_sat_candidates(
+                        req_sat.codes,
+                        flt=eff_flt,
+                    )
+                    self._send_json(HTTPStatus.OK, sat_payload, sess_headers)
                     return
 
                 if path == "/api/plan/variants":
