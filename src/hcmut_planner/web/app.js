@@ -19034,7 +19034,7 @@
 
   const MONITOR_ALERT_STORAGE_KEY = "bkplan_monitor_alert_v1";
   const MONITOR_WEBHOOK_DEFAULT_MSG =
-    "Tự báo Discord khi MyBK chuyển Xanh (Ổn định) · Lưu 12h.";
+    "Ping ngay khi Xanh · chống spam 5p · tự cập nhật tin · lưu 12h.";
   const DISCORD_WEBHOOK_CLIENT_RE =
     /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+(?:\?.*)?$/;
   const monitorState = {
@@ -19503,9 +19503,9 @@
     }
     if (wh.expires_at) {
       const hm = formatMonitorClock(wh.expires_at).slice(0, 5);
-      return `Đang bật · Tự báo khi MyBK chuyển Xanh · Lưu tới ${hm}.`;
+      return `Đang bật · Ping khi Xanh (chống spam 5p) · Lưu tới ${hm}.`;
     }
-    return "Đang bật · Tự báo Discord khi MyBK chuyển Xanh (Ổn định).";
+    return "Đang bật · Ping khi Xanh · tự cập nhật tin (chống spam 5p).";
   }
 
   function renderMonitorWebhookUi({ preserveMessage = false } = {}) {
