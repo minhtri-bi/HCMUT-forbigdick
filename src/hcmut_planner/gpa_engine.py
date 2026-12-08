@@ -347,6 +347,58 @@ def _resolve_target_points(
     )
 
 
+def _solve_required_term_avg_gpa4(
+    fixed_pts4: float,
+    cr_total: int,
+    target_cum: float,
+    pending_items: Sequence[tuple[int, float]],
+) -> tuple[float | None, float, str]:
+    """Solve F(x) = fixed_pts4 + sum(cr * max(0, x - floor)) = target_cum * cr_total exactly.
+
+    Each pending item is ``(credits, floor_gpa4)`` where ``floor_gpa4 = 0.0`` for new courses
+    and ``clamp(old_gpa4, 0.0, 4.0)`` for retakes (HCMUT keep-highest-grade floor).
+    """
+    pending_credits = sum(cr for cr, _ in pending_items)
+    if pending_credits <= 0 or cr_total <= 0:
+        max_achievable_raw = (fixed_pts4 / cr_total) if cr_total > 0 else 0.0
+        status = "already_met" if max_achievable_raw >= target_cum - 1e-9 else "impossible"
+        return (None, round(max_achievable_raw, 2), status)
+
+    max_pts4 = fixed_pts4 + sum(cr * max(0.0, 4.0 - flr) for cr, flr in pending_items)
+    max_achievable_gpa4 = round(max_pts4 / cr_total, 2)
+    target_pts4 = target_cum * cr_total
+    if target_pts4 <= fixed_pts4 + 1e-9:
+        return (0.0, max_achievable_gpa4, "already_met")
+
+    sorted_items = sorted(pending_items, key=lambda it: it[1])
+    cur_x = sorted_items[0][1]
+    cur_pts = fixed_pts4
+    slope = 0
+    req_raw: float | None = None
+    idx = 0
+    n_items = len(sorted_items)
+    while idx < n_items:
+        x_k = sorted_items[idx][1]
+        if x_k > cur_x and slope > 0:
+            next_pts = cur_pts + slope * (x_k - cur_x)
+            if target_pts4 <= next_pts + 1e-9:
+                req_raw = cur_x + (target_pts4 - cur_pts) / slope
+                break
+            cur_pts = next_pts
+        cur_x = x_k
+        while idx < n_items and sorted_items[idx][1] <= x_k + 1e-12:
+            slope += sorted_items[idx][0]
+            idx += 1
+    if req_raw is None:
+        req_raw = cur_x + (target_pts4 - cur_pts) / slope
+
+    if req_raw <= 1e-9:
+        return (0.0, max_achievable_gpa4, "already_met")
+    if req_raw <= 4.0 + 1e-9:
+        return (round(req_raw, 2), max_achievable_gpa4, "feasible")
+    return (round(req_raw, 2), max_achievable_gpa4, "impossible")
+
+
 def simulate_gpa_projection(
     summary: dict[str, Any],
     retakes: Sequence[dict[str, Any]] = (),
@@ -376,10 +428,11 @@ def simulate_gpa_projection(
     pts4 = base_pts4
     pts10 = base_pts10
 
-    # Reverse-solver accumulators: fixed_pts4 includes base + retakes + already-completed active courses
-    # (minus old points of pending active retakes); pending_credits is unfinished active credit load.
+    # Reverse-solver accumulators: fixed_pts4 is the guaranteed floor (base + standalone retakes
+    # + completed active courses); pending_items holds (credits, floor_gpa4) for unfinished courses.
     fixed_pts4 = base_pts4
     pending_credits = 0
+    pending_items: list[tuple[int, float]] = []
     seen_codes: set[str] = set()
 
     # 1. Active courses take precedence when a course appears in both active_targets and retakes.
@@ -427,7 +480,7 @@ def simulate_gpa_projection(
             if is_completed:
                 fixed_pts4 += cr * delta4
             else:
-                fixed_pts4 -= cr * old_gpa4
+                pending_items.append((cr, max(0.0, min(4.0, old_gpa4))))
                 pending_credits += cr
         else:
             cr_total += cr
@@ -436,6 +489,7 @@ def simulate_gpa_projection(
             if is_completed:
                 fixed_pts4 += cr * new_gpa4
             else:
+                pending_items.append((cr, 0.0))
                 pending_credits += cr
 
     # 2. Retakes replace prior points without increasing credit denominator; skip if already in active.
@@ -483,27 +537,9 @@ def simulate_gpa_projection(
     projected_classification = classify_gpa4(projected_gpa4)
 
     target_cum = max(0.0, min(4.0, float(target_cum_gpa4)))
-    if pending_credits <= 0:
-        required_term_avg_gpa4: float | None = None
-        max_achievable_raw = (fixed_pts4 / cr_total) if cr_total > 0 else 0.0
-        max_achievable_gpa4 = round(max_achievable_raw, 2)
-        target_status = "already_met" if max_achievable_raw >= target_cum - 1e-9 else "impossible"
-    else:
-        max_achievable_raw = (
-            (fixed_pts4 + pending_credits * 4.0) / cr_total if cr_total > 0 else 0.0
-        )
-        max_achievable_gpa4 = round(max_achievable_raw, 2)
-        needed_pts4 = target_cum * cr_total - fixed_pts4
-        req_raw = needed_pts4 / pending_credits
-        if req_raw <= 1e-9:
-            required_term_avg_gpa4 = 0.0
-            target_status = "already_met"
-        elif req_raw <= 4.0 + 1e-9:
-            required_term_avg_gpa4 = round(req_raw, 2)
-            target_status = "feasible"
-        else:
-            required_term_avg_gpa4 = round(req_raw, 2)
-            target_status = "impossible"
+    required_term_avg_gpa4, max_achievable_gpa4, target_status = _solve_required_term_avg_gpa4(
+        fixed_pts4, cr_total, target_cum, pending_items
+    )
 
     return {
         "projected_gpa4": projected_gpa4,

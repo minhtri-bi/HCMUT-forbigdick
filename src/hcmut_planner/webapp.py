@@ -42,6 +42,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictInt,
     ValidationError,
     field_validator,
     model_validator,
@@ -195,6 +196,10 @@ _ERR_TOKEN_RE = re.compile(
 
 class PayloadTooLargeError(ValueError):
     """Raised when an HTTP request body exceeds the 2 MB limit."""
+
+
+class PublicDemoForbiddenError(PermissionError):
+    """Raised when a live MyBK action is attempted in public_demo mode."""
 
 
 @dataclass(frozen=True)
@@ -752,6 +757,7 @@ class PlanVariantsRequest(_RequestDto):
 
 class ExportPlanRequest(_RequestDto):
     rank: int = Field(default=1, ge=1, le=500)
+    variant_index: StrictInt = Field(default=1, ge=1, le=30)
 
 
 class CustomCalendarBlock(_RequestDto):
@@ -776,6 +782,7 @@ class CustomCalendarBlock(_RequestDto):
 class CalendarExportRequest(_RequestDto):
     source: Literal["current_tkb", "plan", "paste", "dkmh_window"] = "current_tkb"
     rank: int = Field(default=1, ge=1, le=200)
+    variant_index: StrictInt = Field(default=1, ge=1, le=30)
     raw_paste: str = Field(default="", max_length=120_000)
     semester: str = Field(default="", max_length=32)
     include_dkmh_window: StrictBool = True
@@ -1199,6 +1206,42 @@ def _format_scan_worker_error(exc: Exception) -> str:
     return str(exc)
 
 
+def _update_filter_after_extra_courses(
+    cur_flt: InteractiveFilter,
+    target_codes: list[str],
+    *,
+    force_include: bool = False,
+) -> tuple[InteractiveFilter, list[str]]:
+    """Unhide added/restored codes from excluded_codes and optionally force-include them."""
+    target_set = {c.strip().upper() for c in target_codes if c and c.strip()}
+    if not target_set:
+        return cur_flt, []
+
+    unhidden_codes: list[str] = []
+    next_excluded_list: list[str] = []
+    for raw_ex in cur_flt.excluded_codes:
+        norm_ex = raw_ex.strip().upper()
+        if norm_ex in target_set:
+            if norm_ex not in unhidden_codes:
+                unhidden_codes.append(norm_ex)
+        else:
+            next_excluded_list.append(raw_ex)
+
+    updates: dict[str, Any] = {}
+    next_excluded = tuple(next_excluded_list)
+    if next_excluded != cur_flt.excluded_codes:
+        updates["excluded_codes"] = next_excluded
+
+    if force_include:
+        merged_force = tuple(dict.fromkeys([*cur_flt.force_include_codes, *target_codes]))
+        if merged_force != cur_flt.force_include_codes:
+            updates["force_include_codes"] = merged_force
+
+    if not updates:
+        return cur_flt, unhidden_codes
+    return cur_flt.model_copy(update=updates), unhidden_codes
+
+
 @dataclass
 class AppState:
     root_dir: Path
@@ -1229,6 +1272,9 @@ class AppState:
     _solve_memo: OrderedDict[tuple[int, str], dict[str, Any]] = field(
         default_factory=OrderedDict, repr=False
     )
+    _variants_memo: OrderedDict[tuple[int, str, int, int], list[dict[str, Any]]] = field(
+        default_factory=OrderedDict, repr=False
+    )
     # Strictly private per-session RAM cache: (username_norm, fetched_at, ctdt_data, tkb_data, diag_note)
     _ctdt_tkb_cache: tuple[str, float, dict[str, Any], dict[str, Any], str] | None = field(
         default=None, repr=False
@@ -1237,6 +1283,10 @@ class AppState:
 
     def __post_init__(self) -> None:
         self.scan_event_cond = threading.Condition(self.lock)
+
+    def _clear_memos_locked(self) -> None:
+        self._solve_memo.clear()
+        self._variants_memo.clear()
 
     def _notify_scan_event_locked(self) -> None:
         self.scan_event_seq += 1
@@ -1281,8 +1331,6 @@ class AppState:
         return max(0, int(monotonic() - self.mybk_session_updated_at))
 
     def is_demo_workspace(self) -> bool:
-        if self.public_demo:
-            return True
         ws = self.workspace
         if ws is None:
             return False
@@ -1397,7 +1445,7 @@ class AppState:
                     if g.code:
                         exclude_codes.add(g.code.strip().upper())
             is_demo = self.is_demo_workspace()
-            has_live_session = (not is_demo) and self.has_mybk_session()
+            has_live_session = (not is_demo) and (not self.public_demo) and self.has_mybk_session()
 
         search_kwargs: dict[str, Any] = {
             "query": query,
@@ -1415,6 +1463,7 @@ class AppState:
             **res,
             "is_demo": is_demo,
             "has_live_session": has_live_session,
+            "public_demo": self.public_demo,
         }
 
     def fetch_extra_courses(
@@ -1432,7 +1481,7 @@ class AppState:
             if ws is None:
                 raise ValueError("Chưa nạp dữ liệu lịch học.")
             is_demo = self.is_demo_workspace()
-            has_live = (not is_demo) and self.has_mybk_session()
+            has_live = (not is_demo) and (not self.public_demo) and self.has_mybk_session()
             storage_snap = (
                 copy.deepcopy(self.mybk_storage_state)
                 if has_live and self.mybk_storage_state
@@ -1497,20 +1546,16 @@ class AppState:
                     "sections": tuple(new_sections),
                 }
             )
-            updated_flt = cur_flt
-            if force_include:
-                force_targets = [c for c in clean_codes if c not in not_found_codes]
-                if force_targets:
-                    merged_force = tuple(
-                        dict.fromkeys([*cur_flt.force_include_codes, *force_targets])
-                    )
-                    updated_flt = cur_flt.model_copy(update={"force_include_codes": merged_force})
+            target_codes = [c for c in clean_codes if c not in not_found_codes]
+            updated_flt, unhidden_codes = _update_filter_after_extra_courses(
+                cur_flt, target_codes, force_include=force_include
+            )
 
             with self.lock:
                 self.workspace = updated_ws
                 self.workspace_version += 1
                 ws_ver = self.workspace_version
-                self._solve_memo.clear()
+                self._clear_memos_locked()
                 self.last_filter = updated_flt
 
             res = self._solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
@@ -1523,9 +1568,16 @@ class AppState:
                 "ok": True,
                 "mode": "demo",
                 "added_codes": added_codes,
+                "unhidden_codes": unhidden_codes,
                 "not_found_codes": not_found_codes,
                 "state": state_payload,
             }
+
+        if self.public_demo:
+            raise PublicDemoForbiddenError(
+                "Chế độ Demo công khai chỉ đọc không hỗ trợ quét lớp mở MyBK cho file JSON tải lên. "
+                "Hãy chuyển sang dữ liệu mẫu (Demo) hoặc chạy ứng dụng cục bộ để quét MyBK."
+            )
 
         if storage_snap is None:
             return {
@@ -1574,16 +1626,15 @@ class AppState:
         added_codes = [c for c in clean_codes if c in sec_codes_after]
         not_found_codes = [c for c in clean_codes if c not in sec_codes_after]
 
-        updated_flt = cur_flt
-        if force_include and added_codes:
-            merged_force = tuple(dict.fromkeys([*cur_flt.force_include_codes, *added_codes]))
-            updated_flt = cur_flt.model_copy(update={"force_include_codes": merged_force})
+        updated_flt, unhidden_codes = _update_filter_after_extra_courses(
+            cur_flt, added_codes, force_include=force_include
+        )
 
         with self.lock:
             self.workspace = updated_ws
             self.workspace_version += 1
             ws_ver = self.workspace_version
-            self._solve_memo.clear()
+            self._clear_memos_locked()
             self.last_filter = updated_flt
             if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                 self.mybk_storage_state = fresh_session_box
@@ -1602,9 +1653,113 @@ class AppState:
             "ok": True,
             "mode": "live",
             "added_codes": added_codes,
+            "unhidden_codes": unhidden_codes,
             "not_found_codes": not_found_codes,
             "state": state_payload,
         }
+
+    def get_cluster_variants(
+        self,
+        rank: int,
+        *,
+        flt: InteractiveFilter | None = None,
+        max_variants: int = 24,
+    ) -> list[dict[str, Any]]:
+        """Enumerate (and LRU-cache) conflict-free variants for one solved cluster rank.
+
+        MUST be called WITHOUT holding ``self.lock``.
+        """
+        eff_max = max(1, min(30, int(max_variants)))
+        with self.lock:
+            ws = self.workspace
+            res_snap = self.last_result
+            last_flt = self.last_filter
+            overlay_snap = self.catalog_overlay
+            ws_ver = self.workspace_version
+            if ws is None or not isinstance(res_snap, dict):
+                return []
+            target_cluster = next(
+                (
+                    cl
+                    for cl in res_snap.get("clusters", ())
+                    if isinstance(cl, dict) and int(cl.get("rank", 0)) == rank
+                ),
+                None,
+            )
+            if target_cluster is None:
+                return []
+            eff_flt = flt if flt is not None else (last_flt or InteractiveFilter())
+            memo_key = (ws_ver, eff_flt.model_dump_json(), int(rank), eff_max)
+            cached = self._variants_memo.get(memo_key)
+            if cached is not None:
+                self._variants_memo.move_to_end(memo_key)
+                return copy.deepcopy(cached)
+            cluster_snap = copy.deepcopy(target_cluster)
+
+        variants = enumerate_cluster_variants(
+            ws,
+            eff_flt,
+            cluster_snap,
+            max_variants=eff_max,
+            catalog_overlay=overlay_snap,
+        )
+        with self.lock:
+            if self.workspace_version == ws_ver:
+                self._variants_memo[memo_key] = copy.deepcopy(variants)
+                self._variants_memo.move_to_end(memo_key)
+                while len(self._variants_memo) > 8:
+                    self._variants_memo.popitem(last=False)
+        return variants
+
+    def resolve_plan_variant(
+        self,
+        rank: int,
+        variant_index: int = 1,
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Resolve a cluster plan + concrete variant_index for CSV / BKalendar export.
+
+        Fast-paths ``variant_index <= 1`` directly to Variant #1 (base cluster) without
+        re-enumeration, and safely falls back to Variant #1 if out of bounds or empty.
+        MUST be called WITHOUT holding ``self.lock``.
+        """
+        with self.lock:
+            ws = self.workspace
+            res_snap = self.last_result
+            if not isinstance(res_snap, dict):
+                return None, 1
+            clusters = res_snap.get("clusters")
+            if not isinstance(clusters, list) or not clusters:
+                return None, 1
+            base_cluster = next(
+                (c for c in clusters if isinstance(c, dict) and int(c.get("rank", 0)) == rank),
+                clusters[0] if isinstance(clusters[0], dict) else None,
+            )
+            if base_cluster is None:
+                return None, 1
+            base_snap = copy.deepcopy(base_cluster)
+            base_rank = int(base_snap.get("rank", rank))
+
+        req_var_idx = int(variant_index)
+        if req_var_idx <= 1 or ws is None:
+            return base_snap, 1
+
+        eff_max = max(24, min(30, req_var_idx))
+        variants = self.get_cluster_variants(base_rank, max_variants=eff_max)
+        if not variants:
+            return base_snap, 1
+
+        chosen = next(
+            (
+                v
+                for idx, v in enumerate(variants, start=1)
+                if isinstance(v, dict) and int(v.get("variant_index") or idx) == req_var_idx
+            ),
+            None,
+        )
+        if chosen is None:
+            return base_snap, 1
+        resolved_idx = int(chosen.get("variant_index") or req_var_idx)
+        return chosen, resolved_idx
 
     def _solve_with_gate_and_memo(
         self,
@@ -1678,7 +1833,7 @@ class AppState:
             self.workspace = ws
             self.workspace_version += 1
             ws_ver = self.workspace_version
-            self._solve_memo.clear()
+            self._clear_memos_locked()
             # Align default filter prefix with workspace's detected prefix, falling back smartly
             # via multi-signal detection if detected_prefix is missing or absent from open sections.
             det_pref = ws.detected_prefix.strip().upper() if ws.detected_prefix else ""
@@ -1726,7 +1881,7 @@ class AppState:
         with self.lock:
             self.workspace = None
             self.workspace_version += 1
-            self._solve_memo.clear()
+            self._clear_memos_locked()
             self.last_filter = InteractiveFilter()
             self.last_result = None
             self.mybk_storage_state = None
@@ -2028,7 +2183,7 @@ class AppState:
                         self.workspace = ws
                         self.workspace_version += 1
                         ws_ver = self.workspace_version
-                        self._solve_memo.clear()
+                        self._clear_memos_locked()
                         self.last_filter = eff_flt
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
@@ -2216,14 +2371,12 @@ def _build_calendar_bundle_for_state(
     """Resolve schedule source + DKMH window for calendar preview and .ics export."""
     with cur_state.lock:
         ws = cur_state.workspace
-        res = cur_state.last_result
 
-    chosen_plan: dict[str, Any] | None = None
-    if isinstance(res, dict) and res.get("clusters"):
-        chosen_plan = next(
-            (c for c in res["clusters"] if c.get("rank") == req.rank),
-            res["clusters"][0],
-        )
+    needs_plan_variant = req.source in {"plan", "dkmh_window"} or bool(req.include_dkmh_window)
+    chosen_plan, resolved_var_idx = cur_state.resolve_plan_variant(
+        req.rank,
+        req.variant_index if needs_plan_variant else 1,
+    )
 
     dot_dk_name = ws.dot_dk_name if ws is not None else ""
     dot_start = req.custom_dkmh_start or (ws.dot_start if ws is not None else "")
@@ -2275,6 +2428,7 @@ def _build_calendar_bundle_for_state(
             "Định dạng thời gian mở ĐKMH không hợp lệ (hãy dùng dạng DD/MM/YYYY HH:MM)."
         )
     bundle["selected_rank"] = chosen_plan.get("rank") if isinstance(chosen_plan, dict) else None
+    bundle["selected_variant_index"] = resolved_var_idx if isinstance(chosen_plan, dict) else None
     return bundle
 
 
@@ -2985,7 +3139,7 @@ def make_handler(
                     with cur_state.lock:
                         cur_state.catalog_overlay = updated_overlay
                         cur_state.workspace_version += 1
-                        cur_state._solve_memo.clear()
+                        cur_state._clear_memos_locked()
                     if not cur_state.is_ephemeral:
                         save_local_overlay(cur_state.root_dir, updated_overlay)
                     ingested_out = [
@@ -3094,7 +3248,6 @@ def make_handler(
                         ws = cur_state.workspace
                         res_snap = cur_state.last_result
                         last_flt = cur_state.last_filter
-                        overlay_snap = cur_state.catalog_overlay
                     if ws is None or not isinstance(res_snap, dict):
                         self._send_json(
                             HTTPStatus.BAD_REQUEST,
@@ -3122,12 +3275,10 @@ def make_handler(
                         if isinstance(req_var.filter, dict) and req_var.filter
                         else last_flt
                     )
-                    variants = enumerate_cluster_variants(
-                        ws,
-                        eff_flt,
-                        target_cluster,
+                    variants = cur_state.get_cluster_variants(
+                        req_var.rank,
+                        flt=eff_flt,
                         max_variants=req_var.max_variants,
-                        catalog_overlay=overlay_snap,
                     )
                     self._send_json(
                         HTTPStatus.OK,
@@ -3142,18 +3293,16 @@ def make_handler(
 
                 if path == "/api/export/plan.csv":
                     req_exp = ExportPlanRequest.model_validate(body)
-                    rank = req_exp.rank
                     with cur_state.lock:
-                        res = cur_state.last_result
                         ws = cur_state.workspace
-                    if not res or not ws or not res.get("clusters"):
-                        raise ValueError("Chưa có kế hoạch để xuất CSV.")
-                    chosen = next(
-                        (c for c in res["clusters"] if c["rank"] == rank),
-                        res["clusters"][0],
+                    chosen, resolved_var_idx = cur_state.resolve_plan_variant(
+                        req_exp.rank, req_exp.variant_index
                     )
+                    if not chosen or not ws:
+                        raise ValueError("Chưa có kế hoạch để xuất CSV.")
                     csv_bytes = export_plan_detail_csv(chosen, ws.term)
-                    fname = f"hcmut_{ws.term.lower()}_plan_{chosen['rank']}.csv"
+                    var_suffix = f"_v{resolved_var_idx}" if resolved_var_idx > 1 else ""
+                    fname = f"hcmut_{ws.term.lower()}_plan_{chosen['rank']}{var_suffix}.csv"
                     self._send_bytes(
                         HTTPStatus.OK,
                         csv_bytes,
@@ -3224,6 +3373,7 @@ def make_handler(
                                 "events": clean_events,
                                 "dkmh_reminder": bundle["dkmh_reminder"],
                                 "selected_rank": bundle.get("selected_rank"),
+                                "selected_variant_index": bundle.get("selected_variant_index"),
                             },
                             sess_headers,
                         )
@@ -3330,6 +3480,13 @@ def make_handler(
                     error_code="QUEUE_FULL",
                     extra_headers=sess_headers,
                     retry_after=5,
+                )
+            except PublicDemoForbiddenError as exc:
+                self._send_error(
+                    HTTPStatus.FORBIDDEN,
+                    str(exc),
+                    error_code="PUBLIC_DEMO",
+                    extra_headers=sess_headers,
                 )
             except ValidationError as exc:
                 self._send_error(

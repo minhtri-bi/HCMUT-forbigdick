@@ -1006,14 +1006,29 @@ def build_dkmh_window_event(
         steps = plan.get("steps")
         rank_val = plan.get("rank")
         tc_val = plan.get("total_credits")
+        raw_var_idx = plan.get("variant_index")
+        raw_var_total = plan.get("variant_total") or plan.get("variant_count")
+        var_idx = (
+            int(raw_var_idx)
+            if isinstance(raw_var_idx, int) and not isinstance(raw_var_idx, bool)
+            else 1
+        )
+        var_total = (
+            int(raw_var_total)
+            if isinstance(raw_var_total, int) and not isinstance(raw_var_total, bool)
+            else 1
+        )
+        var_suffix = f" · Cách {var_idx}/{var_total}" if var_idx > 1 and var_total > 1 else ""
         has_steps = isinstance(steps, list) and bool(steps)
         if rank_val is not None or has_steps:
             desc_lines.append("")
         if rank_val is not None:
             if tc_val is not None:
-                desc_lines.append(f"Phương án đang chọn: Phương án #{rank_val} ({tc_val} TC)")
+                desc_lines.append(
+                    f"Phương án đang chọn: Phương án #{rank_val}{var_suffix} ({tc_val} TC)"
+                )
             else:
-                desc_lines.append(f"Phương án đang chọn: Phương án #{rank_val}")
+                desc_lines.append(f"Phương án đang chọn: Phương án #{rank_val}{var_suffix}")
         if has_steps:
             desc_lines.append("Danh sách thao tác dự kiến:")
             for idx, st in enumerate(steps[:12], 1):

@@ -126,6 +126,7 @@ from hcmut_planner.mybk_scanner import (
     select_latest_dkmh_dot,
 )
 from hcmut_planner.planner_advanced import (
+    CustomBusySlot,
     InteractiveFilter,
     ScanAudit,
     WorkspaceCourse,
@@ -15410,3 +15411,938 @@ def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _make_variants_workspace().model_copy(
+        update={
+            "dot_dk_name": "HK262_D2",
+            "dot_start": "20/04/2026 08:00",
+            "dot_end": "22/04/2026 17:00",
+        }
+    )
+    server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
+    st.load_workspace(ws, save_cache=False)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _post_raw(path: str, payload: dict[str, Any]) -> tuple[int, bytes, Any]:
+        req = Request(
+            f"{base}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
+            method="POST",
+        )
+        with urlopen(req, timeout=10) as resp:
+            return resp.status, resp.read(), resp.headers
+
+    try:
+        # 1. Solve with allow_d1_edits=True so rank=1 has >= 2 variants
+        status, raw_solve, _ = _post_raw(
+            "/api/solve",
+            {
+                "allowed_prefixes": ["A"],
+                "min_credits": 8,
+                "max_credits": 12,
+                "max_workload": 5,
+                "allow_d1_edits": True,
+                "max_d1_edits": 1,
+            },
+        )
+        assert status == 200
+        solved = json.loads(raw_solve.decode("utf-8"))
+        assert solved["result"]["clusters"]
+
+        # 2. StrictInt validation on ExportPlanRequest & CalendarExportRequest (bool, str, 0, 31 -> 400)
+        for bad_idx in (True, "2", 0, 31):
+            for endpoint, base_body in (
+                ("/api/export/plan.csv", {"rank": 1}),
+                ("/api/calendar/preview", {"source": "plan", "rank": 1}),
+            ):
+                with pytest.raises(HTTPError) as exc_bad:
+                    _post_raw(endpoint, {**base_body, "variant_index": bad_idx})
+                assert exc_bad.value.code == 400, (endpoint, bad_idx)
+
+        # 3. Populate variants memo via /api/plan/variants
+        real_enum = webapp.enumerate_cluster_variants
+        enum_calls = 0
+
+        def _spy_enum(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            nonlocal enum_calls
+            enum_calls += 1
+            return real_enum(*args, **kwargs)
+
+        monkeypatch.setattr(webapp, "enumerate_cluster_variants", _spy_enum)
+
+        st_var, raw_var, _ = _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
+        assert st_var == 200
+        var_data = json.loads(raw_var.decode("utf-8"))
+        variants = var_data["variants"]
+        assert len(variants) >= 2
+        assert enum_calls == 1
+
+        v1_groups = {s["code"]: s["to_group"] for s in variants[0]["steps"] if s.get("to_group")}
+        v2_groups = {s["code"]: s["to_group"] for s in variants[1]["steps"] if s.get("to_group")}
+        diff_codes = [c for c in v2_groups if v2_groups[c] != v1_groups.get(c)]
+        assert diff_codes, (v1_groups, v2_groups)
+        diff_code = diff_codes[0]
+        v2_grp = v2_groups[diff_code]
+
+        # 4. Fast-path variant_index=1 skips enumerator & keeps base CSV filename
+        enum_calls = 0
+        st_csv1, raw_csv1, hdr_csv1 = _post_raw(
+            "/api/export/plan.csv", {"rank": 1, "variant_index": 1}
+        )
+        assert st_csv1 == 200
+        assert enum_calls == 0
+        cd1 = hdr_csv1.get("Content-Disposition", "")
+        assert f'filename="hcmut_{ws.term.lower()}_plan_1.csv"' in cd1
+        csv1_text = raw_csv1.decode("utf-8-sig")
+        assert v1_groups[diff_code] in csv1_text
+
+        # 5. Variant #2 hits _variants_memo (0 extra enumerator calls) across CSV, preview, and ICS
+        st_csv2, raw_csv2, hdr_csv2 = _post_raw(
+            "/api/export/plan.csv", {"rank": 1, "variant_index": 2}
+        )
+        assert st_csv2 == 200
+        assert enum_calls == 0
+        cd2 = hdr_csv2.get("Content-Disposition", "")
+        assert f'filename="hcmut_{ws.term.lower()}_plan_1_v2.csv"' in cd2
+        csv2_text = raw_csv2.decode("utf-8-sig")
+        assert v2_grp in csv2_text
+
+        cal_v2_body = {
+            "source": "plan",
+            "rank": 1,
+            "variant_index": 2,
+            "plan_scope": "full_semester",
+            "include_dkmh_window": True,
+        }
+        st_prev2, raw_prev2, _ = _post_raw("/api/calendar/preview", cal_v2_body)
+        assert st_prev2 == 200
+        assert enum_calls == 0
+        prev2 = json.loads(raw_prev2.decode("utf-8"))
+        assert prev2["selected_variant_index"] == 2
+        ev_groups = {str(ev.get("group", "")) for ev in prev2["events"]}
+        assert v2_grp in ev_groups
+        dkmh_descs = [
+            str(ev.get("description", "")) for ev in prev2["events"] if ev.get("is_dkmh_reminder")
+        ]
+        assert dkmh_descs and f" · Cách 2/{len(variants)}" in dkmh_descs[0]
+
+        st_ics2, raw_ics2, _ = _post_raw("/api/export/calendar.ics", cal_v2_body)
+        assert st_ics2 == 200
+        assert enum_calls == 0
+        ics2_unfolded = re.sub(r"\r?\n[ \t]", "", raw_ics2.decode("utf-8"))
+        assert v2_grp in ics2_unfolded
+        assert f"Cách 2/{len(variants)}" in ics2_unfolded
+
+        # 6. Out-of-range variant_index=30 safely falls back to Variant #1 without 500
+        st_oob_csv, _, hdr_oob = _post_raw("/api/export/plan.csv", {"rank": 1, "variant_index": 30})
+        assert st_oob_csv == 200
+        assert f'filename="hcmut_{ws.term.lower()}_plan_1.csv"' in hdr_oob.get(
+            "Content-Disposition", ""
+        )
+        st_oob_prev, raw_oob_prev, _ = _post_raw(
+            "/api/calendar/preview",
+            {"source": "plan", "rank": 1, "variant_index": 30, "include_dkmh_window": True},
+        )
+        assert st_oob_prev == 200
+        assert json.loads(raw_oob_prev.decode("utf-8"))["selected_variant_index"] == 1
+
+        # 7. _variants_memo clears on workspace reload and misses on filter change
+        with st.lock:
+            assert len(st._variants_memo) >= 1
+        st.load_workspace(ws, save_cache=False)
+        with st.lock:
+            assert len(st._variants_memo) == 0
+        enum_calls = 0
+        _post_raw(
+            "/api/solve",
+            {
+                "allowed_prefixes": ["A"],
+                "min_credits": 8,
+                "max_credits": 12,
+                "max_workload": 5,
+                "allow_d1_edits": True,
+                "max_d1_edits": 1,
+            },
+        )
+        _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
+        assert enum_calls == 1
+        _post_raw(
+            "/api/solve",
+            {
+                "allowed_prefixes": ["A"],
+                "min_credits": 8,
+                "max_credits": 12,
+                "max_workload": 5,
+                "allow_d1_edits": False,
+                "max_d1_edits": 0,
+            },
+        )
+        _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
+        assert enum_calls == 2
+    finally:
+        server.shutdown()
+        th.join()
+        server.server_close()
+
+
+def test_audit_h4_failed_and_improvable_exempt_from_academic_gates_only() -> None:
+    ws = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=40,  # < 55 -> unlocks_3xxx=False
+        courses=(
+            WorkspaceCourse(
+                code="CO3029",
+                name="Khai phá Dữ liệu",
+                credits=3,
+                groups=("F.1",),
+                rules=(
+                    Rule(kind="prerequisite", code="CO9001"),
+                    Rule(kind="recommended", code="CO9002"),
+                ),
+            ),
+            WorkspaceCourse(
+                code="CO3065",
+                name="CNPM nâng cao",
+                credits=3,
+                groups=("F.2",),
+                rules=(
+                    Rule(kind="prior", code="CO9003"),
+                    Rule(kind="recommended", code="CO9004"),
+                ),
+            ),
+            WorkspaceCourse(code="SP1035", name="Chủ nghĩa XHKH", credits=2, groups=("B.1",)),
+            WorkspaceCourse(
+                code="CO3061",
+                name="Nhập môn Trí tuệ Nhân tạo",
+                credits=3,
+                groups=("F.5",),
+                rules=(Rule(kind="prerequisite", code="CO9001"),),
+            ),
+            WorkspaceCourse(code="CO3099", name="Đồ án Tổng hợp", credits=1, groups=("E.1",)),
+            WorkspaceCourse(
+                code="IM1023", name="Quản lý sản xuất cho kỹ sư", credits=3, groups=("B.2.3",)
+            ),
+            WorkspaceCourse(
+                code="IM1025", name="Quản lý dự án cho kỹ sư", credits=3, groups=("B.2.3",)
+            ),
+        ),
+        grades=(
+            Grade(code="CO3029", letter="F", score=2.5, attempted=True),
+            Grade(code="CO3065", letter="C", score=6.0, attempted=True),
+            Grade(code="SP1035", letter="F", score=2.0, attempted=True),
+            Grade(code="CO3099", letter="F", score=2.0, attempted=True),
+            Grade(code="IM1023", letter="F", score=2.5, attempted=True),
+            Grade(code="IM1025", letter="A", score=9.0, attempted=True),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO3029",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO3065",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-102", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="SP1035",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=4, start=2, end=3, room="C6-201", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="CO3061",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="H6-103", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO3099",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=6, start=2, end=3, room="H6-104", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="IM1023",
+                group="A01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="H6-105", campus="CS2"),),
+            ),
+        ),
+    )
+
+    # 1. Failed & improvable courses bypass TCTL, TQ/HT, unmet KN, and political skip;
+    #    ungraded courses, satisfied B.2.3, and exclude_projects remain enforced.
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=2,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            enforce_tctl_gate=True,
+            exclude_unmet_kn_specialty=True,
+            exclude_political_skip=True,
+            exclude_projects=True,
+            tier2_mode="balanced",
+            max_workload=5,
+        ),
+    )
+    cand_codes = {c["code"] for c in res["candidates"]}
+    excl_by_code = {e["code"]: e for e in res["excluded"]}
+    assert {"CO3029", "CO3065", "SP1035"} <= cand_codes
+    assert "CO3061" in excl_by_code and excl_by_code["CO3061"]["category"] == "prereq_gate"
+    assert "CO3099" in excl_by_code and excl_by_code["CO3099"]["category"] == "filtered"
+    assert "IM1023" in excl_by_code and excl_by_code["IM1023"]["category"] == "completed"
+
+    # 2. focus_track="no_specialty" still filters failed/improvable specialty unless overridden
+    res_nospec = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=2,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            focus_track="no_specialty",
+            tier2_mode="balanced",
+            max_workload=5,
+        ),
+    )
+    excl_nospec = {e["code"]: e for e in res_nospec["excluded"]}
+    assert "CO3029" in excl_nospec and excl_nospec["CO3029"]["category"] == "filtered"
+    assert "CO3065" in excl_nospec and excl_nospec["CO3065"]["category"] == "filtered"
+
+    res_override = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=2,
+            max_credits=12,
+            allowed_prefixes=("A",),
+            focus_track="no_specialty",
+            exclude_projects=True,
+            force_include_codes=("CO3029", "CO3099", "IM1023"),
+            tier2_mode="balanced",
+            max_workload=5,
+        ),
+    )
+    ov_cands = {c["code"] for c in res_override["candidates"]}
+    assert {"CO3029", "CO3099", "IM1023"} <= ov_cands
+
+
+def test_audit_m1_course_sections_hits_busy_sorting_and_busy_lock_warnings() -> None:
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(code="SP1033", name="Kinh tế chính trị", credits=2, mandatory_term=4),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO3065", name="CNPM nâng cao", credits=3, mandatory_term=4),
+        ),
+        registered_d1={"SP1033": "A01"},
+        sections=(
+            # D1 SP1033: A01 (D1 orig, busy T2 P2-4), A02 (free T4 P2-4), A03 (busy T2 P3-5)
+            WorkspaceSection(
+                code="SP1033",
+                group="A01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="SP1033",
+                group="A02",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="H1-102", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="SP1033",
+                group="A03",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=3, end=5, room="H1-103", campus="CS2"),),
+            ),
+            # CO2017: A01 (busy T2 P2-4), A02 (free T4 P7-9), A03 (free T6 P7-9)
+            WorkspaceSection(
+                code="CO2017",
+                group="A01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=7, end=9, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A03",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="H6-203", campus="CS2"),),
+            ),
+            # CO3065: only A01 (busy T2 P2-4) -> excluded by busy, retained in course_sections
+            WorkspaceSection(
+                code="CO3065",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-301", campus="CS2"),),
+            ),
+        ),
+    )
+
+    busy = (CustomBusySlot(day=2, start_period=2, end_period=4),)
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=2,
+            max_credits=10,
+            allowed_prefixes=("A",),
+            max_workload=5,
+            custom_busy_slots=busy,
+        ),
+    )
+    assert res["status"] == "OPTIMAL"
+    assert res["pin_errors"] == []
+    assert res["busy_lock_warnings"] == []
+
+    # CO3065 retained in course_sections with hits_busy=True
+    assert res["course_sections"]["CO3065"][0]["hits_busy"] is True
+
+    # CO2017 sorts non-busy (A02, A03) before busy (A01)
+    co2017_secs = res["course_sections"]["CO2017"]
+    assert [s["group"] for s in co2017_secs] == ["A02", "A03", "A01"]
+    assert [s["hits_busy"] for s in co2017_secs] == [False, False, True]
+
+    # D1 SP1033 keeps D1 original (A01) first even when busy, then free (A02), then busy (A03)
+    sp_secs = res["course_sections"]["SP1033"]
+    assert [s["group"] for s in sp_secs] == ["A01", "A02", "A03"]
+    assert [s["is_d1_original"] for s in sp_secs] == [True, False, False]
+    assert [s["hits_busy"] for s in sp_secs] == [True, False, True]
+
+    # Locking busy sections stays OPTIMAL with zero pin_errors and emits busy_lock_warnings
+    res_locked = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=2,
+            max_credits=10,
+            allowed_prefixes=("A",),
+            max_workload=5,
+            custom_busy_slots=busy,
+            locked_groups={"CO3065": "A01", "SP1033": "A02"},
+        ),
+    )
+    assert res_locked["status"] == "OPTIMAL"
+    assert res_locked["pin_errors"] == []
+    assert len(res_locked["busy_lock_warnings"]) == 1
+    warn = res_locked["busy_lock_warnings"][0]
+    assert warn["code"] == "CO3065" and warn["group"] == "A01"
+    assert "trùng giờ bận" in warn["reason"]
+
+    # Also verify D1 locked onto a busy group emits a non-blocking warning
+    res_d1_busy_lock = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=2,
+            max_credits=10,
+            allowed_prefixes=("A",),
+            max_workload=5,
+            custom_busy_slots=busy,
+            locked_groups={"SP1033": "A03"},
+        ),
+    )
+    assert res_d1_busy_lock["status"] == "OPTIMAL"
+    assert res_d1_busy_lock["pin_errors"] == []
+    assert any(
+        w["code"] == "SP1033" and w["group"] == "A03"
+        for w in res_d1_busy_lock["busy_lock_warnings"]
+    )
+
+
+def test_audit_m2_scanner_active_est_no_double_count_passed_retake() -> None:
+    courses = {
+        "MT1005": WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4),
+        "PH1003": WorkspaceCourse(code="PH1003", name="Vật lý 1", credits=4),
+        "ZZ3001": WorkspaceCourse(code="ZZ3001", name="Chuyên ngành năm 3", credits=3),
+    }
+    base_ctdt = {
+        "program_name": "Synthetic Scanner Test",
+        "student_class": "ZZ2501",
+        "earned_credits": 52,
+        "gpa_4": 3.0,
+        "gpa_10": 7.5,
+        "courses": courses,
+        "grades": {
+            "MT1005": Grade(code="MT1005", letter="C", score=6.0),
+            "PH1003": Grade(code="PH1003", letter="F", score=2.0),
+        },
+    }
+
+    # 1. Active retake of already-passed MT1005 (C) must NOT add to active_credits / projected_tctl
+    enr_passed_retake = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=base_ctdt,
+        tkb_data={
+            "active_term": "HK261",
+            "student_class": "ZZ2501",
+            "active": ["MT1005"],
+            "active_courses": {},
+            "detected_prefix": "A",
+            "tkb_rows": [],
+        },
+        registered_d1={},
+        enrichment={},
+    )
+    st_pass = enr_passed_retake["standing"]
+    assert st_pass.active_credits == 0
+    assert st_pass.projected_tctl == 52
+    assert st_pass.unlocks_3xxx is False
+    assert "ZZ3001" not in enr_passed_retake["wanted_codes"]
+
+    # 2. Active retake of failed PH1003 (F) IS counted, while passed MT1005 is still excluded
+    enr_mixed = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=base_ctdt,
+        tkb_data={
+            "active_term": "HK261",
+            "student_class": "ZZ2501",
+            "active": ["MT1005", "PH1003"],
+            "active_courses": {},
+            "detected_prefix": "A",
+            "tkb_rows": [],
+        },
+        registered_d1={},
+        enrichment={},
+    )
+    st_mix = enr_mixed["standing"]
+    assert st_mix.active_credits == 4
+    assert st_mix.projected_tctl == 56
+    assert st_mix.unlocks_3xxx is True
+    assert "ZZ3001" in enr_mixed["wanted_codes"]
+
+
+def test_audit_m3_max_workload_enforced_on_heavy_retakes_option_a() -> None:
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="A",
+        target_semester=4,
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(
+                code="CO3005", name="Nguyên lý Ngôn ngữ Lập trình", credits=4, groups=("C",)
+            ),
+            WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4, groups=("A",)),
+        ),
+        grades=(
+            Grade(code="CO3005", letter="C", score=6.0, attempted=True),
+            Grade(code="MT1005", letter="C", score=6.0, attempted=True),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO3005",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=5, room="H6-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="MT1005",
+                group="A01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=5, room="H1-101", campus="CS2"),),
+            ),
+        ),
+    )
+
+    # CO3005 retake still has workload=4/5 after -2đ discount -> excluded at max_workload=3;
+    # MT1005 retake has workload=2/5 -> remains eligible.
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=4,
+            max_credits=8,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            tier2_mode="balanced",
+        ),
+    )
+    cand_codes = {c["code"] for c in res["candidates"]}
+    excl_map = {e["code"]: e for e in res["excluded"]}
+    assert "MT1005" in cand_codes
+    assert "CO3005" not in cand_codes
+    assert "CO3005" in excl_map
+    assert excl_map["CO3005"]["category"] == "filtered"
+    assert "vượt ngưỡng" in excl_map["CO3005"]["reason"]
+
+    # Explicit override (force_include_codes) allows CO3005 back in
+    res_ov = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=4,
+            max_credits=8,
+            allowed_prefixes=("A",),
+            max_workload=3,
+            tier2_mode="balanced",
+            force_include_codes=("CO3005",),
+        ),
+    )
+    assert "CO3005" in {c["code"] for c in res_ov["candidates"]}
+
+
+def test_audit_m6_fetch_extra_courses_unhides_excluded_and_public_demo_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Public demo server with preloaded demo workspace (session-isolated cloud mode):
+    #    succeeds (200) and unhides excluded codes on both new and already-present courses.
+    srv_demo, _ = create_server(
+        host="0.0.0.0", port=0, root_dir=tmp_path / "pub_demo", public_demo=True
+    )
+    base_demo = f"http://127.0.0.1:{srv_demo.server_address[1]}"
+    th_demo = threading.Thread(target=srv_demo.serve_forever, daemon=True)
+    th_demo.start()
+
+    def _post_with_opener(
+        opener: Any, base_url: str, csrf: str, path: str, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        req = Request(
+            f"{base_url}{path}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            method="POST",
+        )
+        with opener.open(req, timeout=10) as resp:
+            assert resp.status == 200
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        jar_demo = CookieJar()
+        op_demo = build_opener(HTTPCookieProcessor(jar_demo))
+        with op_demo.open(f"{base_demo}/", timeout=10) as r_home:
+            m_csrf = re.search(
+                r'name="csrf-token" content="([^"]+)"', r_home.read().decode("utf-8")
+            )
+        assert m_csrf is not None
+        csrf_demo = m_csrf.group(1)
+
+        with op_demo.open(f"{base_demo}/api/state", timeout=10) as r_st:
+            init_st = json.loads(r_st.read().decode("utf-8"))
+        assert init_st["is_demo"] is True
+        assert init_st["public_demo"] is True
+
+        # Put IM1003 in excluded_codes via /api/solve before fetching it
+        _post_with_opener(
+            op_demo,
+            base_demo,
+            csrf_demo,
+            "/api/solve",
+            {
+                "allowed_prefixes": [],
+                "min_credits": 6,
+                "max_credits": 22,
+                "max_workload": 5,
+                "excluded_codes": ["IM1003"],
+            },
+        )
+        demo_add = _post_with_opener(
+            op_demo,
+            base_demo,
+            csrf_demo,
+            "/api/workspace/fetch-extra-courses",
+            {"codes": ["IM1003"], "force_include": True},
+        )
+        assert demo_add["ok"] is True
+        assert demo_add["mode"] == "demo"
+        assert demo_add["unhidden_codes"] == ["IM1003"]
+        assert "IM1003" not in demo_add["state"]["filter"]["excluded_codes"]
+        assert any(c["code"] == "IM1003" for c in demo_add["state"]["result"]["candidates"])
+
+        # Already-present code re-excluded then fetched again must ALSO be unhidden
+        _post_with_opener(
+            op_demo,
+            base_demo,
+            csrf_demo,
+            "/api/solve",
+            {
+                "allowed_prefixes": [],
+                "min_credits": 6,
+                "max_credits": 22,
+                "max_workload": 5,
+                "excluded_codes": ["IM1003"],
+            },
+        )
+        demo_readd = _post_with_opener(
+            op_demo,
+            base_demo,
+            csrf_demo,
+            "/api/workspace/fetch-extra-courses",
+            {"codes": ["IM1003"], "force_include": False},
+        )
+        assert demo_readd["ok"] is True
+        assert demo_readd["unhidden_codes"] == ["IM1003"]
+        assert "IM1003" not in demo_readd["state"]["filter"]["excluded_codes"]
+
+        # 2. Public demo server with uploaded real (non-demo) JSON workspace -> 403 PUBLIC_DEMO
+        real_ws = _sample_hk262_workspace().model_copy(
+            update={
+                "scan_audit": ScanAudit(source_mode="mybk_live_http", read_only_verified=True),
+            }
+        )
+        loaded_real = _post_with_opener(
+            op_demo,
+            base_demo,
+            csrf_demo,
+            "/api/workspace/load",
+            {"source": "json", "workspace": real_ws.model_dump(mode="json")},
+        )
+        assert loaded_real["ok"] is True
+
+        with op_demo.open(f"{base_demo}/api/state", timeout=10) as r_st2:
+            real_st = json.loads(r_st2.read().decode("utf-8"))
+        assert real_st["is_demo"] is False
+        assert real_st["public_demo"] is True
+
+        with op_demo.open(f"{base_demo}/api/catalog/tctd-search?q=IM", timeout=10) as resp:
+            assert resp.status == 200
+            search_res = json.loads(resp.read().decode("utf-8"))
+        assert search_res["is_demo"] is False
+        assert search_res["public_demo"] is True
+        assert search_res["has_live_session"] is False
+
+        req_forbid = Request(
+            f"{base_demo}/api/workspace/fetch-extra-courses",
+            data=json.dumps({"codes": ["IM1003"], "force_include": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_demo},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_403:
+            op_demo.open(req_forbid, timeout=10)
+        assert exc_403.value.code == 403
+        err_payload = json.loads(exc_403.value.read().decode("utf-8"))
+        assert err_payload.get("code") == "PUBLIC_DEMO"
+        assert "csrf" not in str(err_payload.get("error", "")).lower()
+    finally:
+        srv_demo.shutdown()
+        th_demo.join()
+        srv_demo.server_close()
+
+    # 3. Live mode also strips added codes from cur_flt.excluded_codes & returns unhidden_codes
+    srv_live, st_live = create_server(
+        host="127.0.0.1", port=0, root_dir=tmp_path / "live_srv", public_demo=False
+    )
+    base_live = f"http://127.0.0.1:{srv_live.server_address[1]}"
+    th_live = threading.Thread(target=srv_live.serve_forever, daemon=True)
+    th_live.start()
+    try:
+        live_ws = _sample_hk262_workspace().model_copy(
+            update={"scan_audit": ScanAudit(source_mode="mybk_live_http", read_only_verified=True)}
+        )
+        st_live.load_workspace(live_ws, save_cache=False)
+        st_live.mybk_storage_state = {"cookies": [{"name": "JSESSIONID", "value": "live_sid"}]}
+        st_live.mybk_session_updated_at = time.monotonic()
+        with st_live.lock:
+            st_live.last_filter = InteractiveFilter(
+                allowed_prefixes=("A",),
+                min_credits=8,
+                max_credits=18,
+                max_workload=5,
+                excluded_codes=("IM1003",),
+            )
+
+        def _fake_live_fetch(
+            existing_workspace: WorkspaceData,
+            extra_codes: Any,
+            *,
+            storage_state: Any = None,
+            target_dot_hint: str = "",
+            session_out: dict[str, Any] | None = None,
+        ) -> WorkspaceData:
+            return existing_workspace.model_copy(
+                update={
+                    "courses": (
+                        *existing_workspace.courses,
+                        WorkspaceCourse(
+                            code="IM1003",
+                            name="Kinh tế học vi mô",
+                            credits=3,
+                            canonical_category="free_elective",
+                            is_mandatory=False,
+                            outside_ctdt=True,
+                        ),
+                    ),
+                    "sections": (
+                        *existing_workspace.sections,
+                        WorkspaceSection(
+                            code="IM1003",
+                            group="L01",
+                            registered=10,
+                            capacity=60,
+                            slots=(
+                                WorkspaceSlot(day=5, start=7, end=9, room="C5-204", campus="CS1"),
+                            ),
+                        ),
+                    ),
+                }
+            )
+
+        monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _fake_live_fetch)
+        req_live = Request(
+            f"{base_live}/api/workspace/fetch-extra-courses",
+            data=json.dumps({"codes": ["IM1003"], "force_include": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": st_live.csrf_token},
+            method="POST",
+        )
+        with urlopen(req_live, timeout=10) as resp_live:
+            assert resp_live.status == 200
+            live_res = json.loads(resp_live.read().decode("utf-8"))
+        assert live_res["ok"] is True
+        assert live_res["mode"] == "live"
+        assert live_res["unhidden_codes"] == ["IM1003"]
+        assert "IM1003" not in (st_live.last_filter.excluded_codes if st_live.last_filter else ())
+        assert any(c["code"] == "IM1003" for c in live_res["state"]["result"]["candidates"])
+    finally:
+        srv_live.shutdown()
+        th_live.join()
+        srv_live.server_close()
+
+
+def test_audit_l1_gpa_reverse_solver_pending_retake_floor_and_piecewise_exactness() -> None:
+    from hcmut_planner.gpa_engine import _solve_required_term_avg_gpa4
+
+    # 1. Pending active retake (3 TC C=2.0) on GPA 3.05: target <= 3.05 MUST be already_met (0.0)
+    s_ret = {
+        "current": {"gpa_credits": 20, "total_points_4": 61.0, "total_points_10": 152.5},
+        "graded_courses": [
+            {
+                "code": "MT1005",
+                "credits": 3,
+                "gpa4": 2.0,
+                "score": 6.0,
+                "counted_in_gpa": True,
+            }
+        ],
+    }
+    for tgt in (2.80, 3.00, 3.05):
+        proj = simulate_gpa_projection(
+            s_ret,
+            active_targets=[{"code": "MT1005", "credits": 3, "target_letter": "B+"}],
+            target_cum_gpa4=tgt,
+        )
+        assert proj["target_status"] == "already_met", (tgt, proj)
+        assert proj["required_term_avg_gpa4"] == 0.0
+        assert proj["max_achievable_gpa4"] == 3.35
+
+    proj_310 = simulate_gpa_projection(
+        s_ret,
+        active_targets=[{"code": "MT1005", "credits": 3, "target_letter": "B+"}],
+        target_cum_gpa4=3.10,
+    )
+    assert proj_310["target_status"] == "feasible"
+    assert proj_310["required_term_avg_gpa4"] == 2.33
+
+    proj_350 = simulate_gpa_projection(
+        s_ret,
+        active_targets=[{"code": "MT1005", "credits": 3, "target_letter": "B+"}],
+        target_cum_gpa4=3.50,
+    )
+    assert proj_350["target_status"] == "impossible"
+    assert proj_350["required_term_avg_gpa4"] == 5.0
+    assert proj_350["max_achievable_gpa4"] == 3.35
+
+    # 2. Mixed pending new (3 TC, floor 0) + pending retake (3 TC, floor 3.0) piecewise-linear exactness
+    s_mix = {
+        "current": {"gpa_credits": 20, "total_points_4": 60.0, "total_points_10": 150.0},
+        "graded_courses": [
+            {
+                "code": "CO2017",
+                "credits": 3,
+                "gpa4": 3.0,
+                "score": 7.5,
+                "counted_in_gpa": True,
+            }
+        ],
+    }
+    mix_targets = [
+        {"code": "CO2003", "credits": 3, "target_letter": "B+"},
+        {"code": "CO2017", "credits": 3, "target_letter": "B+"},
+    ]
+    assert (
+        simulate_gpa_projection(s_mix, active_targets=mix_targets, target_cum_gpa4=2.60)[
+            "target_status"
+        ]
+        == "already_met"
+    )
+    p_mix_low = simulate_gpa_projection(s_mix, active_targets=mix_targets, target_cum_gpa4=2.80)
+    assert p_mix_low["target_status"] == "feasible"
+    assert p_mix_low["required_term_avg_gpa4"] == 1.47
+    p_mix_high = simulate_gpa_projection(s_mix, active_targets=mix_targets, target_cum_gpa4=3.05)
+    assert p_mix_high["target_status"] == "feasible"
+    assert p_mix_high["required_term_avg_gpa4"] == 3.19
+
+    # 3. Multi-floor pending retakes + new course: verify F(req) == target * cr_total across segments
+    pending_multi = [(3, 0.0), (3, 1.0), (4, 2.5)]
+    fixed_pts4 = 50.0
+    cr_total = 23
+    for tgt in (2.30, 2.55, 2.95, 3.30):
+        req_r, max_ach, st_r = _solve_required_term_avg_gpa4(
+            fixed_pts4, cr_total, tgt, pending_multi
+        )
+        assert req_r is not None
+        assert st_r == "feasible"
+        assert max_ach == round((50.0 + 3 * 4.0 + 3 * 3.0 + 4 * 1.5) / cr_total, 2)
+        achieved_pts = fixed_pts4 + sum(cr * max(0.0, req_r - flr) for cr, flr in pending_multi)
+        # req_r is rounded to 2 decimals -> max residual <= 0.005 * sum(credits) = 0.05
+        assert abs(achieved_pts - tgt * cr_total) <= 0.05 + 1e-9, (tgt, req_r, achieved_pts)
+
+    # 4. Degenerate retake of already-A (4.0) course: zero division safe + exact max_achievable
+    s_deg = {
+        "current": {"gpa_credits": 20, "total_points_4": 60.0, "total_points_10": 150.0},
+        "graded_courses": [
+            {
+                "code": "MT1003",
+                "credits": 3,
+                "gpa4": 4.0,
+                "score": 9.0,
+                "counted_in_gpa": True,
+            }
+        ],
+    }
+    p_deg_met = simulate_gpa_projection(
+        s_deg,
+        active_targets=[{"code": "MT1003", "credits": 3, "target_letter": "A"}],
+        target_cum_gpa4=3.00,
+    )
+    assert p_deg_met["target_status"] == "already_met"
+    assert p_deg_met["required_term_avg_gpa4"] == 0.0
+    assert p_deg_met["max_achievable_gpa4"] == 3.0
+
+    p_deg_imp = simulate_gpa_projection(
+        s_deg,
+        active_targets=[{"code": "MT1003", "credits": 3, "target_letter": "A"}],
+        target_cum_gpa4=3.20,
+    )
+    assert p_deg_imp["target_status"] == "impossible"
+    assert p_deg_imp["max_achievable_gpa4"] == 3.0
+    assert p_deg_imp["required_term_avg_gpa4"] is not None
+    assert p_deg_imp["required_term_avg_gpa4"] > 4.0

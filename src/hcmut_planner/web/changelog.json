@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-08-slot-picker-variant-export-gpa-fixes",
+    "deployed_at": "2026-12-08T11:54:27+07:00",
+    "title": "Sửa tìm/chèn môn DKMH, xuất đúng Cách xếp 2/N, cổng học lại & tính GPA mục tiêu",
+    "bullets": [
+      "Chèn môn DKMH theo tiết: sửa lỗi tìm kiếm trả về 0 kết quả theo mã môn/tên/nhóm/phòng, bỏ báo trùng ảo với chính môn đang thay khi bấm ★ Môn khác, tự đặt lại bộ lọc Chỉ hiện không trùng và thêm bộ chọn thứ/tiết cùng nút buổi nhanh (Sáng, Chiều, Tối, Cả ngày) ngay trong danh sách môn.",
+      "Xếp lịch & Kiểm tra trùng: đồng bộ kiểm tra khoảng đệm chuyển cơ sở (CS1↔CS2), khung Giờ bận và hiển thị đầy đủ tên/số TC môn bị ẩn hoặc Đ1; miễn cổng TCTL/tiên quyết/song hành/LLCT cho môn học lại hoặc rớt F, áp dụng đồng nhất giới hạn độ nặng cho môn cải thiện và không cộng trùng TC môn đang học lại vào TCTL dự kiến.",
+      "Xuất CSV, BKalendar & Ghép lịch bạn bè: xuất đúng Cách xếp 2/N đang chọn ở file CSV chi tiết, xem trước BKalendar, file .ics, ảnh PNG và mã chia sẻ; sửa lỗi tự báo trùng nhóm lớp cũ của chính bạn khi ghép lịch theo mã của bạn bè.",
+      "Nới bộ lọc & Chọn môn TCTD ngoài ngành: nút khôi phục khi chưa có phương án chỉ nới rộng điều kiện (không siết ngược độ nặng từ 5 xuống 4), tự bỏ ẩn môn đã loại khi nạp lại từ danh mục TCTD ngoài ngành và chặn tạo lớp mẫu lên file JSON thật ở chế độ Demo công khai.",
+      "Tính GPA mục tiêu: sửa công thức tính điểm trung bình cần đạt khi có môn học lại chưa có điểm để giữ đúng mức sàn điểm cũ (không thấp hơn điểm đã đạt) và đồng bộ kết quả giữa giao diện với máy chủ."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-free-elective-tctd-picker",
     "deployed_at": "2026-12-08T10:56:00+07:00",
     "title": "Bộ chọn môn Tự chọn tự do (TCTD) ngoài ngành & rào chắn QĐ 2928",

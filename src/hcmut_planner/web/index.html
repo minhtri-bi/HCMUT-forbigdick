@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208c">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208d">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1293,7 +1293,7 @@
         <main class="stage" aria-label="Thời khóa biểu">
           <div class="stage-bar">
             <div class="stage-bar-left">
-              <button type="button" class="icon-btn sidebar-toggle-btn" id="btnToggleSidebar" aria-pressed="false" aria-label="Thu gọn hoặc mở rộng cột phương án" title="Thu gọn / mở rộng cột trái ([)">
+              <button type="button" class="icon-btn sidebar-toggle-btn" id="btnToggleSidebar" aria-pressed="false" aria-label="Thu gọn hoặc mở rộng cột phương án" title="Thu gọn cột phương án (B)">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2"></rect>
                   <line x1="9" y1="3" x2="9" y2="21"></line>
@@ -2941,8 +2941,57 @@
           <!-- Tab 2: DKMH Courses Matching This Slot -->
           <div id="cbTabDkmh" role="tabpanel" aria-labelledby="cbTabBtnDkmh" hidden>
             <div class="cb-dkmh-toolbar">
+              <div class="cb-dkmh-range-row">
+                <select id="cbDkmhDay" class="cb-dkmh-select" aria-label="Chọn thứ">
+                  <option value="2">Thứ 2</option>
+                  <option value="3">Thứ 3</option>
+                  <option value="4">Thứ 4</option>
+                  <option value="5">Thứ 5</option>
+                  <option value="6">Thứ 6</option>
+                  <option value="7">Thứ 7</option>
+                  <option value="8">Chủ nhật</option>
+                </select>
+                <select id="cbDkmhStartPeriod" class="cb-dkmh-select num" aria-label="Từ tiết">
+                  <option value="1">Từ T1</option>
+                  <option value="2">Từ T2</option>
+                  <option value="3">Từ T3</option>
+                  <option value="4">Từ T4</option>
+                  <option value="5">Từ T5</option>
+                  <option value="6">Từ T6</option>
+                  <option value="7">Từ T7</option>
+                  <option value="8">Từ T8</option>
+                  <option value="9">Từ T9</option>
+                  <option value="10">Từ T10</option>
+                  <option value="11">Từ T11</option>
+                  <option value="12">Từ T12</option>
+                  <option value="13">Từ T13</option>
+                  <option value="14">Từ T14</option>
+                </select>
+                <select id="cbDkmhEndPeriod" class="cb-dkmh-select num" aria-label="Đến tiết">
+                  <option value="1">Đến T1</option>
+                  <option value="2">Đến T2</option>
+                  <option value="3">Đến T3</option>
+                  <option value="4">Đến T4</option>
+                  <option value="5">Đến T5</option>
+                  <option value="6">Đến T6</option>
+                  <option value="7">Đến T7</option>
+                  <option value="8">Đến T8</option>
+                  <option value="9">Đến T9</option>
+                  <option value="10">Đến T10</option>
+                  <option value="11">Đến T11</option>
+                  <option value="12">Đến T12</option>
+                  <option value="13">Đến T13</option>
+                  <option value="14">Đến T14</option>
+                </select>
+              </div>
+              <div class="cb-dkmh-presets" id="cbDkmhRangePresets" role="group" aria-label="Chọn nhanh buổi học">
+                <button type="button" class="cb-dkmh-preset-btn num" data-cb-range="2-6" aria-pressed="false">Sáng (2–6)</button>
+                <button type="button" class="cb-dkmh-preset-btn num" data-cb-range="7-11" aria-pressed="false">Chiều (7–11)</button>
+                <button type="button" class="cb-dkmh-preset-btn num" data-cb-range="12-14" aria-pressed="false">Tối (12–14)</button>
+                <button type="button" class="cb-dkmh-preset-btn" data-cb-range="1-14" aria-pressed="false">Cả ngày</button>
+              </div>
               <div class="cb-dkmh-slot-pill num" id="cbDkmhSlotInfo">Thứ 2 · Tiết 2–3</div>
-              <input type="search" id="cbDkmhSearch" class="cb-dkmh-search" placeholder="Lọc mã môn, tên môn, nhóm lớp..." aria-label="Tìm môn DKMH học giờ này">
+              <input type="search" id="cbDkmhSearch" class="cb-dkmh-search" placeholder="Lọc mã môn, tên môn, nhóm, phòng..." aria-label="Tìm môn DKMH học giờ này">
               <label class="ui-switch-inline cb-dkmh-noclash">
                 <input type="checkbox" class="ui-switch-input" id="cbDkmhNoClashOnly">
                 <span class="ui-switch-track" aria-hidden="true"></span>
@@ -3241,8 +3290,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208c"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208c"></script>
+  <script src="/static/sfx.js?v=20261208d"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261208d"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

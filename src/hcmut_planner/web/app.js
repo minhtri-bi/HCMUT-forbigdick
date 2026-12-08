@@ -1038,6 +1038,7 @@
       endPeriod: 3,
       color: "violet",
       sourceGrid: "timetable",
+      replacingCourse: null,
     },
     variantsCache: new Map(),
     activeVariantByRank: {},
@@ -1166,6 +1167,11 @@
     const nameFold = foldVi(nameRaw);
     const nameWords = splitUnicodeWords(nameRaw);
     const nameWordsFold = nameWords.map((w) => foldVi(w));
+    const extraRaw = String(item?.extra ?? "").trim().normalize("NFC").toLowerCase();
+    const extraFold = extraRaw ? foldVi(extraRaw) : "";
+    const extraParts = extraFold ? extraFold.split(/\s+/).filter(Boolean) : [];
+    const extraWords = extraRaw ? splitUnicodeWords(extraRaw) : [];
+    const extraWordsFold = extraWords.length ? extraWords.map((w) => foldVi(w)) : [];
 
     let totalScore = 0;
     for (const tok of tokens) {
@@ -1185,11 +1191,30 @@
         } else if (nameWords.some((w) => w.startsWith(tok))) {
           tokScore = Math.max(tokScore, 60);
         }
+        if (extraRaw) {
+          if (extraWords.some((w) => w.startsWith(tok))) {
+            tokScore = Math.max(tokScore, 55);
+          } else if (extraRaw.includes(tok)) {
+            tokScore = Math.max(tokScore, 50);
+          }
+        }
       } else {
         if (nameWordsFold[0]?.startsWith(tokFold)) {
           tokScore = Math.max(tokScore, 80);
         } else if (nameWordsFold.some((w) => w.startsWith(tokFold))) {
           tokScore = Math.max(tokScore, 55);
+        }
+        if (extraFold) {
+          if (extraParts.some((p) => p === tokFold)) {
+            tokScore = Math.max(tokScore, 90);
+          } else if (
+            extraParts.some((p) => p.startsWith(tokFold)) ||
+            extraWordsFold.some((w) => w.startsWith(tokFold))
+          ) {
+            tokScore = Math.max(tokScore, 70);
+          } else if (extraFold.includes(tokFold)) {
+            tokScore = Math.max(tokScore, 50);
+          }
         }
       }
 
@@ -2769,6 +2794,9 @@
       } else if (Number($("selMaxWorkload")?.value) < 4) {
         relaxBtn.textContent = "Nới độ nặng ≤ 4";
         relaxBtn.dataset.relax = "workload4";
+      } else if (Number($("selMaxWorkload")?.value) === 4) {
+        relaxBtn.textContent = "Độ nặng mọi mức";
+        relaxBtn.dataset.relax = "workload5";
       } else {
         relaxBtn.textContent = "Đặt lại mặc định";
         relaxBtn.dataset.relax = "reset";
@@ -3148,7 +3176,7 @@
     $("btnLoadCache").hidden = !state.hasCache;
     $("btnLandingCache").hidden = !state.hasCache;
     const hasClusters = Boolean(state.result && state.result.clusters?.length);
-    if ($("btnExportPlanCsv")) $("btnExportPlanCsv").disabled = !hasClusters;
+    if ($("btnExportPlanCsv2")) $("btnExportPlanCsv2").disabled = !hasClusters;
     $("btnExportAllCsv").disabled = !hasClusters;
 
     const isLanding = !state.hasWorkspace || !state.result;
@@ -3648,14 +3676,38 @@
     }
     if (!res.clusters.length) {
       box.hidden = false;
+      const curMaxW = Number($("selMaxWorkload")?.value || DEFAULT_MAX_WORKLOAD);
+      const hasD1 = Array.isArray(res.d1_courses) && res.d1_courses.length > 0;
+      const curD1Edits = Number($("inpMaxD1Edits")?.value ?? 0);
+      const actions = [];
+      if (curMaxW < 4) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Nới độ nặng ≤ 4</button>`
+        );
+      } else if (curMaxW === 4) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="workload5">Độ nặng mọi mức</button>`
+        );
+      }
+      if ($("chkForbidSwitch")?.checked) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="allow_switch">Bỏ cấm chuyển CS</button>`
+        );
+      }
+      if (hasD1 && ($("chkKeepD1")?.checked || !Number.isFinite(curD1Edits) || curD1Edits < 3)) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi 3 lớp Đợt 1</button>`
+        );
+      }
+      if ($("chkStrictRules")?.checked) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tắt cổng TCTL</button>`
+        );
+      }
+      actions.push(`<button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Mặc định</button>`);
       box.innerHTML = `
         <div><strong>Chưa tìm được lịch phù hợp.</strong> Thử nới nhẹ một điều kiện:</div>
-        <div class="recovery-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Độ nặng Khá nặng</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="d1edits3">Cho đổi 3 lớp Đợt 1</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tắt cổng TCTL</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Mặc định</button>
-        </div>`;
+        <div class="recovery-actions">${actions.join("")}</div>`;
       return;
     }
     box.hidden = true;
@@ -3923,6 +3975,8 @@
   function resetVariantState() {
     state.variantsCache.clear();
     state.activeVariantByRank = {};
+    state.calExport.preview = null;
+    state.calExport.previewKey = "";
     state.solveSeq += 1;
     closeVariantPopover();
   }
@@ -4039,9 +4093,10 @@
   }
 
   async function selectVariantByIndex(rank, targetIdx) {
+    const seqAtStart = state.solveSeq;
     try {
       const variants = await fetchVariantsForRank(rank);
-      if (!variants.length) return;
+      if (state.solveSeq !== seqAtStart || !variants.length) return;
       const clamped = Math.max(1, Math.min(variants.length, targetIdx));
       const chosen =
         variants.find((v, i) => Number(v.variant_index || i + 1) === clamped) ||
@@ -4057,7 +4112,9 @@
       syncSelectedPlanReminders({ refreshPreview: true });
       pulsePlanRank();
     } catch (err) {
-      showToast(`Không thể tải cách xếp khác: ${err.message}`, "error");
+      if (state.solveSeq === seqAtStart) {
+        showToast(`Không thể tải cách xếp khác: ${err.message}`, "error");
+      }
     }
   }
 
@@ -4096,7 +4153,10 @@
     $("btnPrevPlan").disabled = idx <= 0;
     $("btnNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
     if ($("stepsPlanLabel")) {
-      $("stepsPlanLabel").textContent = `Phương án #${baseCluster.rank}/${clusters.length} · ${plan.total_credits} TC`;
+      const varIdx = Number(plan.variant_index || 1);
+      const varTotal = Math.max(1, Number(plan.variant_total || baseCluster.variant_count || 1));
+      const varSuffix = varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
+      $("stepsPlanLabel").textContent = `Phương án #${baseCluster.rank}/${clusters.length}${varSuffix} · ${plan.total_credits} TC`;
     }
     if ($("btnStepsPrevPlan")) $("btnStepsPrevPlan").disabled = idx <= 0;
     if ($("btnStepsNextPlan")) $("btnStepsNextPlan").disabled = idx < 0 || idx >= clusters.length - 1;
@@ -4199,6 +4259,16 @@
     if (plan.kn_warnings && plan.kn_warnings.length) {
       alerts.push(
         `<div class="alert alert-amber"><strong>Khuyến nghị học trước:</strong> ${escapeHtml(plan.kn_warnings.join(" ; "))}</div>`
+      );
+    }
+    const busyLockWarns = Array.isArray(state.result?.busy_lock_warnings)
+      ? state.result.busy_lock_warnings
+      : [];
+    if (busyLockWarns.length) {
+      alerts.push(
+        `<div class="alert alert-amber"><strong>Nhóm khóa đè giờ bận:</strong> ${escapeHtml(
+          busyLockWarns.map((w) => w?.reason || `${w?.code || ""} (${w?.group || ""})`).join(" ; ")
+        )}</div>`
       );
     }
     if (alerts.length) {
@@ -4978,6 +5048,17 @@
     return base;
   }
 
+  function getSelectedVariantIndex(rankOverride = null) {
+    const clusters = state.result?.clusters || [];
+    const targetRank =
+      rankOverride != null && Number.isFinite(Number(rankOverride))
+        ? Number(rankOverride)
+        : Number(state.selectedRank || clusters[0]?.rank || 1);
+    const activeVar = state.activeVariantByRank?.[targetRank];
+    const raw = Number(activeVar?.variant_index || 1);
+    return Number.isFinite(raw) ? Math.max(1, Math.min(30, Math.round(raw))) : 1;
+  }
+
   function parseViDateTimeHcm(raw, defaultHour = 8, defaultMinute = 0) {
     if (!raw) return null;
     const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(String(raw).trim());
@@ -5035,8 +5116,11 @@
     if (plan && Array.isArray(plan.steps) && plan.steps.length) {
       descLines.push("");
       const rankNum = plan.rank != null ? plan.rank : state.selectedRank || 1;
+      const varIdx = Number(plan.variant_index || 1);
+      const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
+      const varPart = varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
       const tcPart = plan.total_credits != null ? ` (${plan.total_credits} TC)` : "";
-      descLines.push(`Phương án đang chọn: Phương án #${rankNum}${tcPart}`);
+      descLines.push(`Phương án đang chọn: Phương án #${rankNum}${varPart}${tcPart}`);
       descLines.push("Danh sách thao tác dự kiến:");
       const shown = plan.steps.slice(0, 12);
       let idx = 0;
@@ -6619,6 +6703,63 @@
     };
   }
 
+  function solveRequiredTermAvgGpa4(fixedPts4, crTotal, targetCum, pendingItems) {
+    let pendingCredits = 0;
+    for (const item of pendingItems || []) {
+      pendingCredits += Number(item?.credits || 0);
+    }
+    if (pendingCredits <= 0 || crTotal <= 0) {
+      const maxRaw = crTotal > 0 ? fixedPts4 / crTotal : 0.0;
+      const status = maxRaw >= targetCum - 1e-9 ? "already_met" : "impossible";
+      return { required: null, maxAchievable: maxRaw, status };
+    }
+
+    let maxPts4 = fixedPts4;
+    for (const item of pendingItems) {
+      maxPts4 += item.credits * Math.max(0.0, 4.0 - item.floor);
+    }
+    const maxAchievable = maxPts4 / crTotal;
+    const targetPts4 = targetCum * crTotal;
+    if (targetPts4 <= fixedPts4 + 1e-9) {
+      return { required: 0.0, maxAchievable, status: "already_met" };
+    }
+
+    const sorted = [...pendingItems].sort((a, b) => a.floor - b.floor);
+    let curX = sorted[0].floor;
+    let curPts = fixedPts4;
+    let slope = 0;
+    let reqRaw = null;
+    let idx = 0;
+    const nItems = sorted.length;
+    while (idx < nItems) {
+      const xK = sorted[idx].floor;
+      if (xK > curX && slope > 0) {
+        const nextPts = curPts + slope * (xK - curX);
+        if (targetPts4 <= nextPts + 1e-9) {
+          reqRaw = curX + (targetPts4 - curPts) / slope;
+          break;
+        }
+        curPts = nextPts;
+      }
+      curX = xK;
+      while (idx < nItems && sorted[idx].floor <= xK + 1e-12) {
+        slope += sorted[idx].credits;
+        idx += 1;
+      }
+    }
+    if (reqRaw === null) {
+      reqRaw = curX + (targetPts4 - curPts) / slope;
+    }
+
+    if (reqRaw <= 1e-9) {
+      return { required: 0.0, maxAchievable, status: "already_met" };
+    }
+    if (reqRaw <= 4.0 + 1e-9) {
+      return { required: reqRaw, maxAchievable, status: "feasible" };
+    }
+    return { required: reqRaw, maxAchievable, status: "impossible" };
+  }
+
   function computeGpaProjection() {
     const summary = getFallbackGpaSummary();
     const cur = summary.current || {};
@@ -6652,7 +6793,7 @@
     let fixedDeltaPts4 = 0;
     let pendingNewCredits = 0;
     let pendingTotalCredits = 0;
-    let pendingRetakePriorPts4 = 0;
+    const pendingItems = [];
 
     let activeIncludedCount = 0;
     let activeIncludedCredits = 0;
@@ -6703,7 +6844,7 @@
         } else {
           pendingActiveCount += 1;
           pendingTotalCredits += tc;
-          pendingRetakePriorPts4 += tc * priorGpa4;
+          pendingItems.push({ credits: tc, floor: Math.max(0, Math.min(4, priorGpa4)) });
         }
       } else {
         addedGpaCredits += tc;
@@ -6716,6 +6857,7 @@
           pendingActiveCount += 1;
           pendingNewCredits += tc;
           pendingTotalCredits += tc;
+          pendingItems.push({ credits: tc, floor: 0 });
         }
       }
     }
@@ -6757,14 +6899,11 @@
 
     const targetCum = Math.max(0, Math.min(4, Number(state.gpa.targetCumGpa4) || 0));
     const totalCreditsWithPending = baseGpaCredits + fixedAddedCredits + pendingNewCredits;
-    const baseWithoutPendingPts4 = basePoints4 + fixedDeltaPts4 - pendingRetakePriorPts4;
-    const neededPendingPts4 = targetCum * totalCreditsWithPending - baseWithoutPendingPts4;
-    const requiredTermAvg =
-      pendingTotalCredits > 0 ? neededPendingPts4 / pendingTotalCredits : null;
-    const maxPossibleGpa4 =
-      totalCreditsWithPending > 0
-        ? (baseWithoutPendingPts4 + 4.0 * pendingTotalCredits) / totalCreditsWithPending
-        : projGpa4;
+    const fixedPts4 = basePoints4 + fixedDeltaPts4;
+    const rev = solveRequiredTermAvgGpa4(fixedPts4, totalCreditsWithPending, targetCum, pendingItems);
+    const requiredTermAvg = rev.required;
+    const maxPossibleGpa4 = totalCreditsWithPending > 0 ? rev.maxAchievable : projGpa4;
+    const targetStatus = rev.status;
 
     const curClass = classifyGpa4(curGpa4);
     const projClass = classifyGpa4(projGpa4);
@@ -6793,6 +6932,8 @@
       selectedRetakeCount,
       retakeOnlyDelta4,
       targetCum,
+      fixedPts4,
+      targetStatus,
       requiredTermAvg,
       maxPossibleGpa4,
       activeCodeSet,
@@ -7486,9 +7627,15 @@
 
   function autoAssignCourseTargets() {
     const p = computeGpaProjection();
+    const gradedByCode = new Map();
+    for (const g of p.summary?.graded_courses || []) {
+      if (g?.code) gradedByCode.set(String(g.code).trim().toUpperCase(), g);
+    }
+
     const pendingEntries = [];
     for (const course of state.gpa.activeCourses) {
-      if (!course.included || (Number(course.credits) || 0) <= 0) continue;
+      const tc = Math.max(0, Number(course.credits) || 0);
+      if (!course.included || tc <= 0) continue;
       const ev = evaluateGpaCourse(course);
       if (ev.isCompleted) continue;
 
@@ -7498,9 +7645,24 @@
         if (filtered.length) achievable = filtered;
         else achievable = ["D"];
       }
+      const code = String(course.code || "").trim().toUpperCase();
+      const gradedRec = code ? gradedByCode.get(code) : null;
+      const isPriorCounted =
+        (course.is_retake && course.prior_gpa4 != null) ||
+        Boolean(gradedRec && gradedRec.counted_in_gpa);
+      const rawPrior =
+        course.prior_gpa4 != null
+          ? Number(course.prior_gpa4)
+          : gradedRec?.gpa4 != null
+            ? Number(gradedRec.gpa4)
+            : 0;
+      const floor = isPriorCounted ? Math.max(0, Math.min(4, Number.isFinite(rawPrior) ? rawPrior : 0)) : 0;
+
       pendingEntries.push({
         course,
         ev,
+        credits: tc,
+        floor,
         achievable,
         stepIdx: 0,
       });
@@ -7511,34 +7673,40 @@
       return;
     }
 
-    const totalPendingCredits = pendingEntries.reduce((acc, e) => acc + Number(e.course.credits || 0), 0);
-    const targetAvg = p.requiredTermAvg ?? 3.2;
-
-    const currentAvg = () => {
-      let pts = 0;
+    const targetPts4 = p.targetCum * p.projGpaCredits;
+    const achievedPts = () => {
+      let pts = p.fixedPts4;
       for (const e of pendingEntries) {
-        const l = e.achievable[e.stepIdx];
-        pts += Number(e.course.credits || 0) * (GPA_LETTER_4[l] ?? 0);
+        const g4 = GPA_LETTER_4[e.achievable[e.stepIdx]] ?? 0;
+        pts += e.credits * Math.max(0, g4 - e.floor);
       }
-      return totalPendingCredits > 0 ? pts / totalPendingCredits : 0;
+      return pts;
+    };
+    const nextImprovingIdx = (entry) => {
+      for (let i = entry.stepIdx + 1; i < entry.achievable.length; i += 1) {
+        const g4 = GPA_LETTER_4[entry.achievable[i]] ?? 0;
+        if (g4 > entry.floor + 1e-9) return i;
+      }
+      return -1;
     };
 
-    // Start at the lowest achievable step and evenly bump the lowest-grade course (prefer higher credits)
+    // Start at the lowest achievable step and evenly bump the lowest effective-grade course (prefer higher credits)
     let guard = 0;
-    while (currentAvg() < targetAvg - 1e-9 && guard < 200) {
+    while (achievedPts() < targetPts4 - 1e-9 && guard < 200) {
       guard += 1;
-      const candidates = pendingEntries.filter((e) => e.stepIdx < e.achievable.length - 1);
+      const candidates = pendingEntries.filter((e) => nextImprovingIdx(e) !== -1);
       if (!candidates.length) break;
       candidates.sort((a, b) => {
-        const gA = GPA_LETTER_4[a.achievable[a.stepIdx]] ?? 0;
-        const gB = GPA_LETTER_4[b.achievable[b.stepIdx]] ?? 0;
-        if (gA !== gB) return gA - gB;
-        return (Number(b.course.credits) || 0) - (Number(a.course.credits) || 0);
+        const gA = Math.max(a.floor, GPA_LETTER_4[a.achievable[a.stepIdx]] ?? 0);
+        const gB = Math.max(b.floor, GPA_LETTER_4[b.achievable[b.stepIdx]] ?? 0);
+        if (Math.abs(gA - gB) > 1e-9) return gA - gB;
+        return b.credits - a.credits;
       });
-      candidates[0].stepIdx += 1;
+      const pick = candidates[0];
+      pick.stepIdx = nextImprovingIdx(pick);
     }
 
-    const reached = currentAvg() >= targetAvg - 1e-9;
+    const reached = achievedPts() >= targetPts4 - 1e-9;
     for (const e of pendingEntries) {
       const nextLetter = e.achievable[e.stepIdx];
       e.course.targetLetter = nextLetter;
@@ -7560,32 +7728,127 @@
     }
   }
 
-  function findSectionClashes(sec, courseCode, curPlan) {
+  function findSectionClashes(sec, courseCode, curPlan, opts = {}) {
     const secSlots = Array.isArray(sec?.slots) ? sec.slots : [];
-    if (!secSlots.length || !curPlan?.day_schedule) return [];
-    const clashes = [];
-    const seen = new Set();
-    for (const dayArr of Object.values(curPlan.day_schedule)) {
-      if (!Array.isArray(dayArr)) continue;
-      for (const other of dayArr) {
-        if (!other || other.code === courseCode) continue;
-        const oDay = Number(other.day);
-        const oStart = Number(other.start);
-        const oEnd = Number(other.end);
-        for (const s of secSlots) {
-          if (
-            Number(s.day) === oDay &&
-            oStart <= Number(s.end) &&
-            Number(s.start) <= oEnd
-          ) {
-            if (!seen.has(other.code)) {
-              seen.add(other.code);
-              clashes.push(String(other.code));
+    if (!secSlots.length && !sec?.hits_busy) return [];
+
+    const ignored = new Set();
+    const selfNorm = String(courseCode || "").trim().toUpperCase();
+    if (selfNorm) ignored.add(selfNorm);
+    for (const c of opts.ignoreCodes || []) {
+      const norm = String(c || "").trim().toUpperCase();
+      if (norm) ignored.add(norm);
+    }
+
+    const resolveMinGap = () => {
+      if (
+        opts.minGapPeriods !== undefined &&
+        opts.minGapPeriods !== null &&
+        String(opts.minGapPeriods).trim() !== ""
+      ) {
+        const n = Number(opts.minGapPeriods);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
+      }
+      const domEl = $("inpMinGap");
+      if (domEl && String(domEl.value ?? "").trim() !== "") {
+        const n = Number(domEl.value);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
+      }
+      if (
+        state.filter?.min_gap_periods !== undefined &&
+        state.filter?.min_gap_periods !== null
+      ) {
+        const n = Number(state.filter.min_gap_periods);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
+      }
+      return 2;
+    };
+    const minGap = resolveMinGap();
+    const forbidSwitch =
+      opts.forbidSameDaySwitch !== undefined
+        ? Boolean(opts.forbidSameDaySwitch)
+        : $("chkForbidSwitch")
+          ? Boolean($("chkForbidSwitch").checked)
+          : Boolean(state.filter?.forbid_same_day_switch);
+
+    const isPhysicalCampusSwitch = (cA, cB) => {
+      const a = String(cA || "").trim().toUpperCase();
+      const b = String(cB || "").trim().toUpperCase();
+      return (a === "CS1" && b === "CS2") || (a === "CS2" && b === "CS1");
+    };
+
+    const courseClashKind = new Map();
+    if (secSlots.length && curPlan?.day_schedule) {
+      for (const dayArr of Object.values(curPlan.day_schedule)) {
+        if (!Array.isArray(dayArr)) continue;
+        for (const other of dayArr) {
+          if (!other) continue;
+          const otherCode = String(other.code || "").trim().toUpperCase();
+          if (!otherCode || ignored.has(otherCode)) continue;
+          const oDay = Number(other.day);
+          const oStart = Number(other.start);
+          const oEnd = Number(other.end);
+          for (const s of secSlots) {
+            if (Number(s.day) !== oDay) continue;
+            const sStart = Number(s.start);
+            const sEnd = Number(s.end);
+            const gap = Math.max(sStart, oStart) - Math.min(sEnd, oEnd) - 1;
+            if (gap < 0) {
+              courseClashKind.set(otherCode, "overlap");
+            } else if (
+              isPhysicalCampusSwitch(s.campus, other.campus) &&
+              (forbidSwitch || gap < minGap)
+            ) {
+              if (!courseClashKind.has(otherCode)) {
+                courseClashKind.set(otherCode, "travel");
+              }
             }
           }
         }
       }
     }
+
+    const clashes = [];
+    for (const [codeKey, kind] of courseClashKind.entries()) {
+      clashes.push(kind === "travel" ? `${codeKey} (CS1↔CS2)` : codeKey);
+    }
+
+    const customBlocks = Array.isArray(opts.customBlocks)
+      ? opts.customBlocks
+      : Array.isArray(state.customBlocks)
+        ? state.customBlocks
+        : [];
+    const seenBusyLabels = new Set();
+    let matchedBusy = false;
+    if (secSlots.length && customBlocks.length) {
+      for (const b of customBlocks) {
+        if (!b || !b.avoid_conflict) continue;
+        const bDay = Number(b.day);
+        const bStart = Number(b.start_period);
+        const bEnd = Number(b.end_period);
+        const hits = secSlots.some(
+          (s) =>
+            Number(s.day) === bDay &&
+            Number(s.start) <= bEnd &&
+            bStart <= Number(s.end)
+        );
+        if (hits) {
+          matchedBusy = true;
+          const lbl =
+            b.kind === "busy"
+              ? "Giờ bận"
+              : String(b.title || "").trim().slice(0, 18) || "Khối riêng";
+          if (!seenBusyLabels.has(lbl)) {
+            seenBusyLabels.add(lbl);
+            clashes.push(lbl);
+          }
+        }
+      }
+    }
+    if (Boolean(sec?.hits_busy) && !matchedBusy && !seenBusyLabels.has("Giờ bận")) {
+      clashes.push("Giờ bận");
+    }
+
     return clashes;
   }
 
@@ -8059,10 +8322,7 @@
       state.isDemoWorkspace = Boolean(data.is_demo);
     } else if (rawMeta) {
       const srcMode = String(rawMeta?.scan_audit?.source_mode || "").toLowerCase();
-      state.isDemoWorkspace =
-        Boolean(state.publicDemo) || srcMode === "demo" || srcMode.startsWith("catalog_demo:");
-    } else if (data.public_demo !== undefined) {
-      state.isDemoWorkspace = Boolean(state.publicDemo);
+      state.isDemoWorkspace = srcMode === "demo" || srcMode.startsWith("catalog_demo:");
     }
     if (data.result !== undefined) {
       state.result = data.result;
@@ -8967,9 +9227,6 @@
     if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
       closeInlineHelpPopover();
     }
-    if ($("tmMoreMenu") && !$("tmMoreMenu").hidden) {
-      closeTmMoreMenu();
-    }
     pop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
     syncCustomStudioUi();
@@ -9019,13 +9276,6 @@
       !e.target.closest("[data-open-updates-pop]")
     ) {
       closeUpdatesPopover();
-    }
-    if (
-      $("tmMoreMenu") &&
-      !$("tmMoreMenu").hidden &&
-      !e.target.closest("#tmMoreWrap")
-    ) {
-      closeTmMoreMenu();
     }
     if (!$("profilePopover").hidden && !e.target.closest("#profileAnchor")) {
       $("profilePopover").hidden = true;
@@ -9174,9 +9424,6 @@
       if ($("updatesPopover") && !$("updatesPopover").hidden) {
         closeUpdatesPopover();
       }
-      if ($("tmMoreMenu") && !$("tmMoreMenu").hidden) {
-        closeTmMoreMenu();
-      }
       if (!$("coursePopover").hidden) closeCoursePopover();
       if (!$("profilePopover").hidden) {
         $("profilePopover").hidden = true;
@@ -9222,7 +9469,6 @@
       ($("themePopover") && !$("themePopover").hidden) ||
       ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) ||
       ($("updatesPopover") && !$("updatesPopover").hidden) ||
-      ($("tmMoreMenu") && !$("tmMoreMenu").hidden) ||
       ($("profilePopover") && !$("profilePopover").hidden) ||
       ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) ||
       ($("alertsPopover") && !$("alertsPopover").hidden) ||
@@ -10378,11 +10624,14 @@
         .join("");
     }
 
-    const isDemo = Boolean(tm.isDemo || state.isDemoWorkspace || state.publicDemo);
-    const hasLive = Boolean(tm.hasLiveSession || (!isDemo && state.hasMybkSession));
+    const isDemo = Boolean(tm.isDemo);
+    const blockedByPublicDemo = Boolean(state.publicDemo && !isDemo);
+    const hasLive = Boolean(tm.hasLiveSession || (!isDemo && !state.publicDemo && state.hasMybkSession));
     if (submitBtn) {
-      submitBtn.disabled = selCount === 0 || tm.submitting;
-      if (tm.submitting) {
+      submitBtn.disabled = blockedByPublicDemo || selCount === 0 || tm.submitting;
+      if (blockedByPublicDemo) {
+        submitBtn.textContent = "Chỉ xem trong Demo công khai";
+      } else if (tm.submitting) {
         submitBtn.textContent = isDemo ? "Đang thêm môn mẫu..." : "Đang quét lớp mở MyBK...";
       } else {
         submitBtn.textContent = isDemo
@@ -10391,7 +10640,10 @@
       }
     }
     if (footHint) {
-      if (isDemo) {
+      if (blockedByPublicDemo) {
+        footHint.textContent =
+          "Demo công khai chỉ đọc không quét lớp mở MyBK cho file JSON tải lên — hãy dùng dữ liệu mẫu hoặc chạy cục bộ.";
+      } else if (isDemo) {
         footHint.textContent =
           "Chế độ Demo — tạo lớp mẫu từ danh mục chính thức để thử xếp lịch ngay.";
       } else if (hasLive) {
@@ -10504,7 +10756,8 @@
       tm.totalMatched = Number(data?.total_matched ?? tm.items.length);
       tm.isQlcnStudent = Boolean(data?.is_qlcn_student);
       tm.isDemo = Boolean(data?.is_demo);
-      tm.hasLiveSession = Boolean(data?.has_live_session);
+      if (data?.public_demo !== undefined) state.publicDemo = Boolean(data.public_demo);
+      tm.hasLiveSession = Boolean(data?.has_live_session && !state.publicDemo);
       tm.loading = false;
       renderTctdFacultyChips();
       renderTctdResultsList();
@@ -10530,8 +10783,8 @@
     tm.error = "";
     tm.submitting = false;
     tm.selected.clear();
-    tm.isDemo = Boolean(state.isDemoWorkspace || state.publicDemo);
-    tm.hasLiveSession = Boolean(!tm.isDemo && state.hasMybkSession);
+    tm.isDemo = Boolean(state.isDemoWorkspace);
+    tm.hasLiveSession = Boolean(!tm.isDemo && !state.publicDemo && state.hasMybkSession);
 
     if ($("inpTctdSearch")) $("inpTctdSearch").value = "";
     if ($("chkTctdIncludeIneligible")) $("chkTctdIncludeIneligible").checked = false;
@@ -10559,6 +10812,16 @@
   }
 
   function openLoginModalWithExtraCodes(codes, message) {
+    if (state.publicDemo) {
+      const msg =
+        message ||
+        "Chế độ Demo công khai chỉ đọc không hỗ trợ quét lớp mở MyBK cho file JSON tải lên. Hãy chuyển sang dữ liệu mẫu (Demo) hoặc chạy ứng dụng cục bộ.";
+      state.tctdModal.error = msg;
+      renderTctdResultsList();
+      renderTctdSelectedTray();
+      showToast(msg, "error");
+      return;
+    }
     const cleanCodes = parseExtraCourseCodesInput(
       Array.isArray(codes) ? codes.join(", ") : String(codes || "")
     );
@@ -10593,6 +10856,14 @@
     const tm = state.tctdModal;
     const codes = Array.from(tm.selected.keys());
     if (!codes.length || tm.submitting) return;
+    if (state.publicDemo && !tm.isDemo) {
+      tm.error =
+        "Chế độ Demo công khai chỉ đọc không hỗ trợ quét lớp mở MyBK cho file JSON tải lên. Hãy chuyển sang dữ liệu mẫu (Demo) hoặc chạy ứng dụng cục bộ.";
+      renderTctdResultsList();
+      renderTctdSelectedTray();
+      showToast(tm.error, "error");
+      return;
+    }
 
     tm.submitting = true;
     tm.error = "";
@@ -10625,6 +10896,7 @@
       sfx()?.playPop("in");
 
       const added = Array.isArray(data.added_codes) ? data.added_codes : [];
+      const unhidden = Array.isArray(data.unhidden_codes) ? data.unhidden_codes : [];
       const missing = Array.isArray(data.not_found_codes) ? data.not_found_codes : [];
       if (added.length && missing.length) {
         showToast(`Đã thêm ${added.join(", ")} (${missing.join(", ")} chưa có lớp mở).`);
@@ -10634,6 +10906,10 @@
             ? `Đã thêm thử ${added.join(", ")} vào lịch (Demo)`
             : `Đã quét lớp mở & thêm ${added.join(", ")} vào lịch`
         );
+      } else if (unhidden.length && !missing.length) {
+        showToast(`Đã bỏ ẩn và khôi phục ${unhidden.join(", ")} vào danh sách môn.`);
+      } else if (unhidden.length && missing.length) {
+        showToast(`Đã khôi phục ${unhidden.join(", ")} (${missing.join(", ")} chưa có lớp mở).`);
       } else if (missing.length) {
         showToast(`Chưa tìm thấy lớp mở cho: ${missing.join(", ")}`, "error");
       } else {
@@ -10644,6 +10920,10 @@
         tm.submitting = false;
         openLoginModalWithExtraCodes(err.data.codes || codes, err.data.message);
         return;
+      }
+      if (err?.status === 403 && err?.data?.code === "PUBLIC_DEMO") {
+        state.publicDemo = true;
+        tm.isDemo = false;
       }
       tm.error = err.message || "Không thể thêm môn TCTD.";
       renderTctdResultsList();
@@ -11356,7 +11636,9 @@
     } else if (action === "allow_switch") {
       cur.forbid_same_day_switch = false;
     } else if (action === "workload4") {
-      cur.max_workload = 4;
+      cur.max_workload = Math.max(Number(cur.max_workload) || 0, 4);
+    } else if (action === "workload5") {
+      cur.max_workload = 5;
     }
     applyFilterToControls(cur);
     runSolve();
@@ -11503,7 +11785,7 @@
       applyBkalAutoDefaults(true);
       showToast(`Đã nạp dữ liệu từ ${file.name}`);
     } catch (err) {
-      showToast(err.message || "File JSON không đúng định dạng WorkspaceData", true);
+      showToast(err.message || "File JSON không đúng định dạng WorkspaceData", "error");
     } finally {
       e.target.value = "";
     }
@@ -12429,30 +12711,6 @@
     }
   });
 
-  function closeTmMoreMenu() {
-    if ($("tmMoreMenu")) $("tmMoreMenu").hidden = true;
-    $("btnTmMore")?.setAttribute("aria-expanded", "false");
-  }
-
-  $("btnTmMore")?.addEventListener("click", () => {
-    const menu = $("tmMoreMenu");
-    if (!menu) return;
-    const willOpen = menu.hidden;
-    if (willOpen) {
-      const wrapRect = $("tmMoreWrap")?.getBoundingClientRect();
-      menu.classList.toggle("is-align-left", Boolean(wrapRect && wrapRect.right < 212));
-    }
-    menu.hidden = !willOpen;
-    $("btnTmMore").setAttribute("aria-expanded", String(willOpen));
-    sfx()?.playTap();
-  });
-
-  $("tmMoreMenu")?.addEventListener("click", (e) => {
-    if (e.target.closest(".tm-more-item")) {
-      closeTmMoreMenu();
-    }
-  });
-
   $("btnInstallTmExtension")?.addEventListener("click", () => {
     sfx()?.playPop("in");
     showToast(
@@ -12513,10 +12771,15 @@
     clearEditStabilityAnchor();
     cur.anchor_mode = state.anchorMode;
     cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
-    if (action === "workload4") cur.max_workload = 4;
-    else if (action === "d1edits3") {
+    if (action === "workload4") {
+      cur.max_workload = Math.max(Number(cur.max_workload) || 0, 4);
+    } else if (action === "workload5") {
+      cur.max_workload = 5;
+    } else if (action === "allow_switch") {
+      cur.forbid_same_day_switch = false;
+    } else if (action === "d1edits3") {
       cur.allow_d1_edits = true;
-      cur.max_d1_edits = 3;
+      cur.max_d1_edits = Math.max(Number(cur.max_d1_edits) || 0, 3);
     } else if (action === "notctl") {
       cur.enforce_tctl_gate = false;
       cur.exclude_unmet_kn_specialty = false;
@@ -12625,13 +12888,20 @@
   });
 
   async function handleExportPlan() {
+    const plan = getSelectedPlan();
+    const rank = Number(plan?.rank || state.selectedRank || 1);
+    const variantIndex = getSelectedVariantIndex(rank);
     const { blob, disposition } = await apiPost("/api/export/plan.csv", {
-      rank: state.selectedRank,
+      rank,
+      variant_index: variantIndex,
     });
-    downloadCsvBlob(blob, `hcmut_plan_${state.selectedRank}.csv`, disposition);
+    const fallbackName =
+      variantIndex > 1
+        ? `hcmut_plan_${rank}_v${variantIndex}.csv`
+        : `hcmut_plan_${rank}.csv`;
+    downloadCsvBlob(blob, fallbackName, disposition);
   }
 
-  $("btnExportPlanCsv")?.addEventListener("click", handleExportPlan);
   $("btnExportPlanCsv2")?.addEventListener("click", handleExportPlan);
   $("btnExportAllCsv").addEventListener("click", async () => {
     const { blob, disposition } = await apiPost("/api/export/clusters.csv", {});
@@ -12681,11 +12951,16 @@
       : 15;
     const rankVal = Number(overrides.rank ?? state.selectedRank ?? 1);
     const safeRank = Number.isFinite(rankVal) ? Math.max(1, Math.min(200, Math.round(rankVal))) : 1;
+    const varVal = Number(overrides.variant_index ?? getSelectedVariantIndex(safeRank));
+    const safeVariantIndex = Number.isFinite(varVal)
+      ? Math.max(1, Math.min(30, Math.round(varVal)))
+      : 1;
 
     return {
       source: effectiveSource,
       plan_scope: overrides.plan_scope || state.calExport.planScope || "current_week",
       rank: safeRank,
+      variant_index: safeVariantIndex,
       raw_paste: effectiveSource === "paste" ? rawPaste.slice(0, 120000) : "",
       semester: String(overrides.semester ?? $("inpCalSemester")?.value ?? "").trim().slice(0, 32),
       include_dkmh_window:
@@ -12706,15 +12981,23 @@
   function computeCalPayloadKey(overrides = {}) {
     const payload = buildCalendarExportPayload(overrides);
     const clusters = state.result?.clusters || [];
+    const selectedPlan = getSelectedPlan();
+    const activeForRank = state.activeVariantByRank?.[payload.rank] || null;
     const plan =
-      clusters.find((c) => c.rank === payload.rank) ||
-      getSelectedPlan();
+      selectedPlan &&
+      Number(selectedPlan.rank) === payload.rank &&
+      Number(selectedPlan.variant_index || 1) === payload.variant_index
+        ? selectedPlan
+        : activeForRank && Number(activeForRank.variant_index || 1) === payload.variant_index
+          ? activeForRank
+          : clusters.find((c) => c.rank === payload.rank) || selectedPlan;
     const stepsSig = (plan?.steps || [])
       .map((s) => `${s.code || ""}:${s.group || s.to_group || ""}:${s.action_label || s.action || ""}`)
       .join("|");
     return JSON.stringify({
       payload,
       planRank: plan?.rank ?? null,
+      planVariant: Number(plan?.variant_index || payload.variant_index || 1),
       planCredits: plan?.total_credits ?? null,
       stepsSig,
     });
@@ -12746,7 +13029,9 @@
     if (
       refreshPreview &&
       state.stageView === "bkalendar" &&
-      (state.calExport.source === "plan" || state.calExport.source === "dkmh_window")
+      (state.calExport.source === "plan" ||
+        state.calExport.source === "dkmh_window" ||
+        Boolean($("chkCalIncludeDkmh")?.checked))
     ) {
       scheduleCalendarPreview(80);
     }
@@ -12802,7 +13087,9 @@
       defaultSem = state.activeTerm || meta?.term || "";
     } else if (src === "plan") {
       const termShort = formatTermShort(meta?.term);
-      defaultName = `TKB Phương án #${plan?.rank || 1}${termShort ? ` · ${termShort}` : ""}`;
+      const varIdx = Number(plan?.variant_index || 1);
+      const varPart = varIdx > 1 ? ` (Cách ${varIdx})` : "";
+      defaultName = `TKB Phương án #${plan?.rank || 1}${varPart}${termShort ? ` · ${termShort}` : ""}`;
       defaultSem = meta?.term || "";
     } else if (src === "dkmh_window") {
       const dotName = (meta?.dot_dk_name || meta?.term || "").trim();
@@ -12871,8 +13158,10 @@
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-selected", String(on));
     });
+    const planVarIdx = Number(plan?.variant_index || 1);
+    const planVarTag = planVarIdx > 1 ? ` · C${planVarIdx}` : "";
     if ($("tabCalPlan")) {
-      $("tabCalPlan").textContent = plan ? `Phương án #${plan.rank}` : "Phương án";
+      $("tabCalPlan").textContent = plan ? `Phương án #${plan.rank}${planVarTag}` : "Phương án";
     }
 
     if ($("calPaneCurrentTkb")) $("calPaneCurrentTkb").hidden = src !== "current_tkb";
@@ -12919,7 +13208,7 @@
     if ($("calDkmhTitle")) $("calDkmhTitle").textContent = dotName;
     if ($("calDkmhPlanBadge")) {
       $("calDkmhPlanBadge").textContent = plan
-        ? `Kèm PA #${plan.rank} (${plan.total_credits} TC · ${plan.steps?.length || 0} môn)`
+        ? `Kèm PA #${plan.rank}${planVarTag} (${plan.total_credits} TC · ${plan.steps?.length || 0} môn)`
         : "Chỉ nhắc giờ mở";
     }
 
@@ -13529,8 +13818,11 @@
     const plan = getSelectedPlan();
     const planLabelEl = $("exportMenuPlanLabel");
     if (planLabelEl) {
+      const varIdx = Number(plan?.variant_index || 1);
+      const varTotal = Math.max(1, Number(plan?.variant_total || plan?.variant_count || 1));
+      const varPart = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
       planLabelEl.textContent = plan
-        ? `Phương án #${plan.rank} · ${plan.total_credits} TC`
+        ? `Phương án #${plan.rank}${varPart} · ${plan.total_credits} TC`
         : "Phương án đang chọn";
     }
     const dkmhLink = $("btnQuickExportDkmhGcal");
@@ -13884,34 +14176,98 @@
   function getCourseMetaLookup() {
     const byCode = new Map();
     const curPlan = getSelectedPlan();
+    const normCode = (raw) => String(raw || "").trim().toUpperCase();
+    for (const d of state.result?.d1_courses || []) {
+      const k = normCode(d?.code);
+      if (k) {
+        byCode.set(k, {
+          ...d,
+          code: k,
+          name: d.name || k,
+          credits: Number(d.credits || 0),
+          isD1: true,
+        });
+      }
+    }
     for (const c of state.result?.candidates || []) {
-      if (c?.code) byCode.set(c.code, c);
+      const k = normCode(c?.code);
+      if (!k) continue;
+      const prev = byCode.get(k);
+      byCode.set(k, {
+        ...c,
+        code: k,
+        name: c.name || prev?.name || k,
+        credits: Number(c.credits ?? prev?.credits ?? 0),
+        isD1: Boolean(prev?.isD1),
+      });
     }
     for (const c of curPlan?.added_courses || []) {
-      if (c?.code && !byCode.has(c.code)) byCode.set(c.code, c);
+      const k = normCode(c?.code);
+      if (k && !byCode.has(k)) {
+        byCode.set(k, {
+          ...c,
+          code: k,
+          name: c.name || k,
+          credits: Number(c.credits || 0),
+          isD1: false,
+        });
+      }
     }
     for (const st of curPlan?.steps || []) {
-      if (st?.code && !byCode.has(st.code)) {
-        byCode.set(st.code, {
-          code: st.code,
-          name: st.name || st.code,
-          credits: st.credits || 0,
-          isD1: st.action === "GIỮ Đ1" || st.action === "ĐỔI NHÓM Đ1",
+      const k = normCode(st?.code);
+      if (k && !byCode.has(k)) {
+        const act = String(st.action || "").trim().toUpperCase();
+        byCode.set(k, {
+          code: k,
+          name: st.name || k,
+          credits: Number(st.credits || 0),
+          isD1: act === "GIỮ NGUYÊN Đ1" || act === "GIỮ Đ1" || act === "ĐỔI NHÓM Đ1",
+        });
+      }
+    }
+    for (const ex of state.result?.excluded || []) {
+      const k = normCode(ex?.code);
+      if (k && !byCode.has(k)) {
+        byCode.set(k, {
+          code: k,
+          name: ex.name || k,
+          credits: Number(ex.credits || 0),
+          isD1: false,
+          excludedCategory: ex.category || "",
+          excludedReason: ex.reason_tag || ex.reason || "",
+        });
+      }
+    }
+    for (const d of state.result?.d1_dropped || []) {
+      const k = normCode(d?.code);
+      if (k && !byCode.has(k)) {
+        byCode.set(k, {
+          code: k,
+          name: d.name || k,
+          credits: Number(d.credits || 0),
+          isD1: true,
         });
       }
     }
     return byCode;
   }
 
-  function findMatchingDkmhSectionsForSlot(day, startP, endP, { query = "", noClashOnly = false } = {}) {
+  function findMatchingDkmhSectionsForSlot(
+    day,
+    startP,
+    endP,
+    { query = "", noClashOnly = false, ignoreCodes = [] } = {}
+  ) {
     const allSecs = state.result?.course_sections || {};
     const metaMap = getCourseMetaLookup();
     const curPlan = getSelectedPlan();
     const qNorm = String(query || "").trim();
     const out = [];
 
-    for (const [code, secList] of Object.entries(allSecs)) {
+    for (const [rawCode, secList] of Object.entries(allSecs)) {
       if (!Array.isArray(secList) || !secList.length) continue;
+      const code = String(rawCode || "").trim().toUpperCase();
+      if (!code) continue;
       const meta = metaMap.get(code) || {};
       const courseName = String(meta.name || code);
       const credits = Number(meta.credits || 0);
@@ -13927,16 +14283,18 @@
         );
         if (!matchesSlot) continue;
 
+        let searchScore = 1;
         if (qNorm) {
-          const hay = `${code} ${courseName} ${sec.group || ""} ${sec.room || ""}`;
-          const matched =
-            typeof matchesCourseSearch === "function"
-              ? matchesCourseSearch(qNorm, code, courseName, `${sec.group || ""} ${sec.room || ""}`)
-              : hay.toLowerCase().includes(qNorm.toLowerCase());
-          if (!matched) continue;
+          const extra = [sec.group, sec.room, sec.campus].filter(Boolean).join(" ");
+          searchScore = matchesCourseSearch(qNorm, {
+            code,
+            name: courseName,
+            extra,
+          });
+          if (!searchScore) continue;
         }
 
-        const clashes = findSectionClashes(sec, code, curPlan);
+        const clashes = findSectionClashes(sec, code, curPlan, { ignoreCodes });
         if (noClashOnly && clashes.length > 0) continue;
 
         out.push({
@@ -13946,6 +14304,7 @@
           isD1Course,
           sec,
           clashes,
+          searchScore,
         });
       }
     }
@@ -13954,6 +14313,7 @@
       const ca = a.clashes.length > 0 ? 1 : 0;
       const cb = b.clashes.length > 0 ? 1 : 0;
       if (ca !== cb) return ca - cb;
+      if (qNorm && a.searchScore !== b.searchScore) return b.searchScore - a.searchScore;
       const remA = Number(a.sec.remaining ?? 0);
       const remB = Number(b.sec.remaining ?? 0);
       if (remA !== remB) return remB - remA;
@@ -14008,22 +14368,51 @@
     menu.style.top = `${Math.round(top)}px`;
   }
 
-  function syncCbTimePreview() {
-    const day = Number($("cbDay")?.value || 2);
-    let sP = Number($("cbStartPeriod")?.value || 2);
-    let eP = Number($("cbEndPeriod")?.value || sP);
-    if (eP < sP) {
-      eP = sP;
-      if ($("cbEndPeriod")) $("cbEndPeriod").value = String(eP);
-    }
-    state.cbModal.day = day;
-    state.cbModal.startPeriod = sP;
-    state.cbModal.endPeriod = eP;
-    const label = formatSlotRangeLabel(day, sP, eP);
+  function applyCbSlotRange(day, startP, endP, { rerenderDkmh = false } = {}) {
+    const safeDay = Math.max(2, Math.min(8, Math.round(Number(day) || 2)));
+    const safeStart = Math.max(1, Math.min(14, Math.round(Number(startP) || 2)));
+    const safeEnd = Math.max(safeStart, Math.min(14, Math.round(Number(endP) || safeStart)));
+
+    if ($("cbDay")) $("cbDay").value = String(safeDay);
+    if ($("cbStartPeriod")) $("cbStartPeriod").value = String(safeStart);
+    if ($("cbEndPeriod")) $("cbEndPeriod").value = String(safeEnd);
+    if ($("cbDkmhDay")) $("cbDkmhDay").value = String(safeDay);
+    if ($("cbDkmhStartPeriod")) $("cbDkmhStartPeriod").value = String(safeStart);
+    if ($("cbDkmhEndPeriod")) $("cbDkmhEndPeriod").value = String(safeEnd);
+
+    state.cbModal.day = safeDay;
+    state.cbModal.startPeriod = safeStart;
+    state.cbModal.endPeriod = safeEnd;
+
+    const label = formatSlotRangeLabel(safeDay, safeStart, safeEnd);
     if ($("cbTimePreview")) $("cbTimePreview").textContent = label;
     if ($("cbDkmhSlotInfo")) $("cbDkmhSlotInfo").textContent = label;
-    const totalCount = findMatchingDkmhSectionsForSlot(day, sP, eP).length;
+
+    const rangeKey = `${safeStart}-${safeEnd}`;
+    document.querySelectorAll("#cbDkmhRangePresets [data-cb-range]").forEach((btn) => {
+      const on = btn.dataset.cbRange === rangeKey;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    const replacing = state.cbModal.replacingCourse || null;
+    const ignoreCodes = replacing?.code ? [replacing.code] : [];
+    const totalCount = findMatchingDkmhSectionsForSlot(safeDay, safeStart, safeEnd, { ignoreCodes }).length;
     if ($("cbTabDkmhCount")) $("cbTabDkmhCount").textContent = String(totalCount);
+
+    if (rerenderDkmh && state.cbModal.tab === "dkmh") {
+      renderCbDkmhList();
+    }
+  }
+
+  function syncCbTimePreview(source = "custom") {
+    const dayEl = source === "dkmh" ? $("cbDkmhDay") : $("cbDay");
+    const startEl = source === "dkmh" ? $("cbDkmhStartPeriod") : $("cbStartPeriod");
+    const endEl = source === "dkmh" ? $("cbDkmhEndPeriod") : $("cbEndPeriod");
+    const day = Number(dayEl?.value || state.cbModal.day || 2);
+    const sP = Number(startEl?.value || state.cbModal.startPeriod || 2);
+    const eP = Number(endEl?.value || sP);
+    applyCbSlotRange(day, sP, eP, { rerenderDkmh: state.cbModal.tab === "dkmh" });
   }
 
   function syncCbColorSwatches(color) {
@@ -14057,7 +14446,13 @@
     const { day, startPeriod, endPeriod } = state.cbModal;
     const query = $("cbDkmhSearch")?.value || "";
     const noClashOnly = Boolean($("cbDkmhNoClashOnly")?.checked);
-    const items = findMatchingDkmhSectionsForSlot(day, startPeriod, endPeriod, { query, noClashOnly });
+    const replacing = state.cbModal.replacingCourse || null;
+    const ignoreCodes = replacing?.code ? [replacing.code] : [];
+    const items = findMatchingDkmhSectionsForSlot(day, startPeriod, endPeriod, {
+      query,
+      noClashOnly,
+      ignoreCodes,
+    });
 
     if (!items.length) {
       const emptyMsg = !state.result?.course_sections || !Object.keys(state.result.course_sections).length
@@ -14075,7 +14470,6 @@
       return;
     }
 
-    const replacing = state.cbModal.replacingCourse || null;
     const sortedItems = replacing
       ? [...items].sort((a, b) => {
           const aSame =
@@ -14170,19 +14564,18 @@
     if ($("cbCode")) $("cbCode").value = existing ? existing.code : "";
     if ($("cbRoom")) $("cbRoom").value = existing ? existing.room : "";
     if ($("cbNote")) $("cbNote").value = existing ? existing.note : "";
-    if ($("cbDay")) $("cbDay").value = String(existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2)));
+    const initDay = existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2));
     const initStart = existing ? existing.start_period : Math.max(1, Math.min(14, Number(startPeriod) || 2));
     const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(14, Number(endPeriod) || initStart));
-    if ($("cbStartPeriod")) $("cbStartPeriod").value = String(initStart);
-    if ($("cbEndPeriod")) $("cbEndPeriod").value = String(initEnd);
     if ($("cbAvoidConflict")) $("cbAvoidConflict").checked = existing ? Boolean(existing.avoid_conflict) : true;
     if ($("cbIncludeCalendar")) $("cbIncludeCalendar").checked = existing ? Boolean(existing.include_in_calendar) : true;
     if ($("btnCbDelete")) $("btnCbDelete").hidden = !Boolean(existing);
     if ($("btnCbSave")) $("btnCbSave").textContent = existing ? "Lưu thay đổi" : "Lưu khối";
     if ($("cbDkmhSearch")) $("cbDkmhSearch").value = "";
+    if ($("cbDkmhNoClashOnly")) $("cbDkmhNoClashOnly").checked = false;
 
     syncCbColorSwatches(existing ? existing.color : "violet");
-    syncCbTimePreview();
+    applyCbSlotRange(initDay, initStart, initEnd);
     setCustomBlockModalTab(existing ? "custom" : tab);
 
     openModal(modal, triggerEl, existing || tab === "custom" ? $("cbTitle") : $("cbDkmhSearch"));
@@ -14586,9 +14979,23 @@
 
   ["cbDay", "cbStartPeriod", "cbEndPeriod"].forEach((id) => {
     $(id)?.addEventListener("change", () => {
-      syncCbTimePreview();
-      if (state.cbModal.tab === "dkmh") renderCbDkmhList();
+      syncCbTimePreview("custom");
     });
+  });
+
+  ["cbDkmhDay", "cbDkmhStartPeriod", "cbDkmhEndPeriod"].forEach((id) => {
+    $(id)?.addEventListener("change", () => {
+      syncCbTimePreview("dkmh");
+    });
+  });
+
+  $("cbDkmhRangePresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cb-range]");
+    if (!btn) return;
+    const parts = String(btn.dataset.cbRange || "").split("-").map(Number);
+    if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) return;
+    applyCbSlotRange(state.cbModal.day || 2, parts[0], parts[1], { rerenderDkmh: true });
+    sfx()?.playTap();
   });
 
   $("cbColorSwatches")?.addEventListener("click", (e) => {
@@ -14909,7 +15316,10 @@
     )
       .trim()
       .slice(0, 32);
-    const planLabel = `Phương án #${Number(plan.rank || 1)}`.slice(0, 48);
+    const varIdx = Number(plan.variant_index || 1);
+    const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
+    const varSuffix = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+    const planLabel = `Phương án #${Number(plan.rank || 1)}${varSuffix}`.slice(0, 48);
     const courses = buildShareCourseTuplesFromPlan(plan);
 
     // STRICT PRIVACY DEFAULT: zero PII, zero notes, and omit `b` unless explicitly opted in.
@@ -15547,8 +15957,11 @@
       state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || ""
     ).trim();
     if ($("sharePlanSummary")) {
+      const varIdx = Number(plan.variant_index || 1);
+      const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
+      const varSuffix = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
       const parts = [
-        `Phương án #${Number(plan.rank || 1)}`,
+        `Phương án #${Number(plan.rank || 1)}${varSuffix}`,
         `${Number(plan.total_credits || 0)} TC`,
         `${res.courseCount} môn`,
         dotCode,
@@ -15690,12 +16103,17 @@
     if (!decoded || !state.hasWorkspace || !decoded.courses.length) return;
     const compat = classifySharedCourses(decoded);
 
-    const occupiedSlots = [];
-    // Include existing locked groups so we don't pin colliding friend sections.
-    for (const [code, grp] of Object.entries(state.lockedGroups || {})) {
-      const secs = state.result?.course_sections?.[code] || [];
+    const occupiedByCode = new Map();
+    // Track existing locked groups by course code so friend's section for the same course
+    // replaces our own old lock instead of self-clashing (and frees old slots for later courses).
+    for (const [rawCode, grp] of Object.entries(state.lockedGroups || {})) {
+      const normCode = String(rawCode || "").trim().toUpperCase();
+      if (!normCode) continue;
+      const secs = state.result?.course_sections?.[normCode] || state.result?.course_sections?.[rawCode] || [];
       const found = secs.find((s) => normalizeGroupKey(s?.group) === normalizeGroupKey(grp));
-      if (found?.slots) occupiedSlots.push(...found.slots);
+      if (Array.isArray(found?.slots) && found.slots.length) {
+        occupiedByCode.set(normCode, found.slots);
+      }
     }
 
     const ordered = [
@@ -15709,17 +16127,22 @@
     const touchedFriendCodes = [];
 
     for (const item of ordered) {
-      const code = item.course.code;
+      const code = String(item.course.code || "").trim().toUpperCase();
+      if (!code) continue;
       if (item.status === "exact" && item.matchedSection) {
         const secSlots = Array.isArray(item.matchedSection.slots) ? item.matchedSection.slots : [];
-        if (slotsOverlapRanges(secSlots, occupiedSlots)) {
+        const otherOccupied = [];
+        for (const [occCode, slots] of occupiedByCode.entries()) {
+          if (occCode !== code) otherOccupied.push(...slots);
+        }
+        if (slotsOverlapRanges(secSlots, otherOccupied)) {
           skippedClash += 1;
           continue;
         }
         state.lockedGroups[code] = item.matchedSection.group;
         state.excludedCodes.delete(code);
         if (!item.isD1) state.pinnedCodes.add(code);
-        occupiedSlots.push(...secSlots);
+        occupiedByCode.set(code, secSlots);
         touchedFriendCodes.push(code);
         pinnedExact += 1;
       } else if (item.status === "course") {
@@ -17006,7 +17429,12 @@
       state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || "HK"
     ).trim();
     const titleStr = `BK Plan · Phương án #${Number(plan.rank || 1)}`;
+    const varIdx = Number(plan.variant_index || 1);
+    const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
     const subParts = [`${Number(plan.total_credits || 0)} TC`, dotCode];
+    if (varIdx > 1 && varTotal > 1) {
+      subParts.splice(1, 0, isPhone ? `C${varIdx}` : `Cách ${varIdx}/${varTotal}`);
+    }
     if (!hideIdentity && state.studentName) {
       subParts.unshift(state.studentName);
     }
@@ -17414,7 +17842,10 @@
     const plan = getSelectedPlan();
     if (!canvas || !plan) return;
     const ratioSlug = String(state.pngModal.ratio || "16:9").replace(":", "x");
-    const filename = `bkplan-tkb-pa${Number(plan.rank || 1)}-${ratioSlug}.png`;
+    const rankNum = Number(plan.rank || 1);
+    const varIdx = getSelectedVariantIndex(rankNum);
+    const varSlug = varIdx > 1 ? `-v${varIdx}` : "";
+    const filename = `bkplan-tkb-pa${rankNum}${varSlug}-${ratioSlug}.png`;
     const triggerUrl = (url, revoke = false) => {
       const a = document.createElement("a");
       a.href = url;

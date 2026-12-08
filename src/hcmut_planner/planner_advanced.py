@@ -1596,7 +1596,12 @@ def _format_periods_label(sec: WorkspaceSection) -> str:
     )
 
 
-def _serialize_course_section(sec: WorkspaceSection, *, is_d1_original: bool) -> dict[str, Any]:
+def _serialize_course_section(
+    sec: WorkspaceSection,
+    *,
+    is_d1_original: bool,
+    hits_busy: bool = False,
+) -> dict[str, Any]:
     days = sorted({sl.day for sl in sec.slots})
     rooms = list(dict.fromkeys(sl.room for sl in sec.slots if sl.room))
     campuses = list(dict.fromkeys(sl.campus for sl in sec.slots if sl.campus != "UNKNOWN"))
@@ -1606,6 +1611,7 @@ def _serialize_course_section(sec: WorkspaceSection, *, is_d1_original: bool) ->
     return {
         "group": sec.label,
         "is_d1_original": is_d1_original,
+        "hits_busy": bool(hits_busy),
         "days": days,
         "day_labels": _format_day_labels(sec),
         "periods_label": _format_periods_label(sec),
@@ -2465,6 +2471,7 @@ def _prepare_solve_context(
     d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
     lock_errors: list[str] = []
     lock_error_codes: set[str] = set()
+    busy_lock_warnings: list[dict[str, str]] = []
 
     def _sort_open_sections_for_ui(
         c_code: str, secs: list[WorkspaceSection]
@@ -2474,6 +2481,7 @@ def _prepare_solve_context(
             secs,
             key=lambda s: (
                 not (cur_d1 is not None and (s.group == cur_d1 or s.label == cur_d1)),
+                _section_hits_busy_slots(s, flt.custom_busy_slots),
                 min((sl.day for sl in s.slots), default=9),
                 min((sl.start for sl in s.slots), default=99),
                 s.label,
@@ -2511,7 +2519,11 @@ def _prepare_solve_context(
         if not all_open_d1 and orig is not None and not orig_blocked:
             all_open_d1 = [orig]
         course_sections_out[code] = [
-            _serialize_course_section(s, is_d1_original=(s.group == cur_grp or s.label == cur_grp))
+            _serialize_course_section(
+                s,
+                is_d1_original=(s.group == cur_grp or s.label == cur_grp),
+                hits_busy=_section_hits_busy_slots(s, flt.custom_busy_slots),
+            )
             for s in _sort_open_sections_for_ui(code, all_open_d1)
         ]
 
@@ -2541,6 +2553,14 @@ def _prepare_solve_context(
             )
             if locked_hit is not None:
                 usable_sections[code] = [locked_hit]
+                if _section_hits_busy_slots(locked_hit, flt.custom_busy_slots):
+                    busy_lock_warnings.append(
+                        {
+                            "code": code,
+                            "group": locked_hit.label,
+                            "reason": f"{code} ({locked_hit.label}) trùng giờ bận tự đánh dấu",
+                        }
+                    )
             else:
                 lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
                 lock_error_codes.add(code)
@@ -2630,6 +2650,8 @@ def _prepare_solve_context(
             continue
 
         is_retake = code in improvable
+        is_failed = code in failed_codes
+        is_prior_attempted = is_retake or is_failed
         if code in earned_codes and not is_retake and code not in force_include_set:
             g = grades_by_code[code]
             grade_lbl = g.letter or g.score
@@ -2693,7 +2715,7 @@ def _prepare_solve_context(
             )
             continue
 
-        if flt.enforce_tctl_gate and not is_retake and code not in override_set:
+        if flt.enforce_tctl_gate and not is_prior_attempted and code not in override_set:
             gate_hit = check_tctl_gate_with_tag(
                 code,
                 standing,
@@ -2716,7 +2738,7 @@ def _prepare_solve_context(
                 tq_codes.append(target)
             elif rule.kind == "recommended" and target not in earned_codes:
                 unmet_kn.append(target)
-        if tq_blockers and code not in override_set:
+        if tq_blockers and not is_prior_attempted and code not in override_set:
             tq_tag = (
                 f"Thiếu TQ: {tq_codes[0]}"
                 if len(tq_codes) == 1
@@ -2746,7 +2768,7 @@ def _prepare_solve_context(
             mandatory_term=course.mandatory_term,
             target_semester=workspace.target_semester,
             has_lab_subgroup=any("_" in s.group for s in raw_secs_for_course),
-            is_failed_retake=(code in failed_codes),
+            is_failed_retake=is_failed,
             weekly_periods=min_weekly_periods,
             unlocks_codes=unlocks_by_code.get(code, ()),
             unlocks_tq_codes=unlocks_tq_by_code.get(code, ()),
@@ -2783,6 +2805,7 @@ def _prepare_solve_context(
         if (
             flt.exclude_unmet_kn_specialty
             and assessment.is_unmet_kn_specialty
+            and not is_prior_attempted
             and code not in override_set
         ):
             kn_tag = (
@@ -2801,7 +2824,12 @@ def _prepare_solve_context(
                 kn_tag,
             )
             continue
-        if flt.exclude_political_skip and assessment.is_political_skip and code not in override_set:
+        if (
+            flt.exclude_political_skip
+            and assessment.is_political_skip
+            and not is_prior_attempted
+            and code not in override_set
+        ):
             _exclude(
                 code,
                 "filtered",
@@ -2809,7 +2837,7 @@ def _prepare_solve_context(
                 "Chưa học môn CT trước",
             )
             continue
-        if not is_retake and assessment.workload > flt.max_workload and code not in override_set:
+        if assessment.workload > flt.max_workload and code not in override_set:
             _exclude(
                 code,
                 "filtered",
@@ -2886,11 +2914,23 @@ def _prepare_solve_context(
                 if locked_hit not in ui_open:
                     ui_open = [locked_hit, *ui_open]
                 course_sections_out[code] = [
-                    _serialize_course_section(s, is_d1_original=False)
+                    _serialize_course_section(
+                        s,
+                        is_d1_original=False,
+                        hits_busy=_section_hits_busy_slots(s, flt.custom_busy_slots),
+                    )
                     for s in _sort_open_sections_for_ui(code, ui_open)
                 ]
                 usable_sections[code] = [locked_hit]
                 eligible_new_codes.append(code)
+                if _section_hits_busy_slots(locked_hit, flt.custom_busy_slots):
+                    busy_lock_warnings.append(
+                        {
+                            "code": code,
+                            "group": locked_hit.label,
+                            "reason": f"{code} ({locked_hit.label}) trùng giờ bận tự đánh dấu",
+                        }
+                    )
             else:
                 lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
                 lock_error_codes.add(code)
@@ -2945,7 +2985,11 @@ def _prepare_solve_context(
             continue
 
         course_sections_out[code] = [
-            _serialize_course_section(s, is_d1_original=False)
+            _serialize_course_section(
+                s,
+                is_d1_original=False,
+                hits_busy=_section_hits_busy_slots(s, flt.custom_busy_slots),
+            )
             for s in _sort_open_sections_for_ui(code, open_secs)
         ]
         avail_secs = (
@@ -3019,6 +3063,7 @@ def _prepare_solve_context(
         "transitive_unlocks": transitive_unlocks,
         "d1_credits": d1_credits,
         "pin_errors": pin_errors,
+        "busy_lock_warnings": busy_lock_warnings,
     }
 
 
@@ -3439,6 +3484,7 @@ def solve_interactive(
     solvable_codes = set(eligible_new_codes) | set(d1_map)
     d1_credits: int = ctx["d1_credits"]
     pin_errors: list[str] = ctx["pin_errors"]
+    busy_lock_warnings: list[dict[str, str]] = ctx["busy_lock_warnings"]
 
     def _is_overdue_mandatory(code: str) -> bool:
         c_obj = courses_by_code[code]
@@ -4315,6 +4361,7 @@ def solve_interactive(
     return {
         "status": status_label,
         "pin_errors": pin_errors,
+        "busy_lock_warnings": busy_lock_warnings,
         "rank_mode": flt.rank_mode,
         "anchor_mode": effective_anchor_mode,
         "focus_tracks": focus_tracks,

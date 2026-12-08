@@ -4938,10 +4938,11 @@ def _prepare_course_enrichment(
             not canon_lt and g.score is not None and g.score >= 4.0
         )
 
+    earned_codes = {c for c, g in grades_map.items() if _is_grade_passed(g)}
     computed_ctdt_earned = sum(
         courses_map[c].credits
-        for c, g in grades_map.items()
-        if c in courses_map and not _is_grad_cond(courses_map[c]) and _is_grade_passed(g)
+        for c in earned_codes
+        if c in courses_map and not _is_grad_cond(courses_map[c])
     )
     reconciled_earned, tctl_fix_note = reconcile_earned_credits(
         ctdt_data["earned_credits"],
@@ -4951,12 +4952,10 @@ def _prepare_course_enrichment(
     earned_est = reconciled_earned if reconciled_earned is not None else computed_ctdt_earned
     active_est = sum(
         courses_map[c].credits
-        for c in active_set
+        for c in (active_set - earned_codes)
         if c in courses_map and not _is_grad_cond(courses_map[c])
     )
     standing = evaluate_standing(earned_est, active_est, True)
-
-    earned_codes = {c for c, g in grades_map.items() if _is_grade_passed(g)}
     effective_passed = earned_codes | active_set
     protected_set = set(registered_d1) | {
         c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
