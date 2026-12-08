@@ -708,7 +708,7 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
     cf = fold_vi(cleaned)
     if cf.startswith(("stt", "ma hoc phan", "ma mon hoc", "ghi chu", "x - cot loi")):
         return None
-    if re.match(r"^\d+\s+[A-Z]{2}\d{4}\b", cleaned):
+    if re.match(r"^\d+\s+[A-Z]{2}\d{3}[0-9A-Z]\b", cleaned):
         return None
 
     # Check [BB] / [TC] marker anywhere near the end
@@ -1105,7 +1105,7 @@ def _parse_spanning_cell_lines(
                 # Could be a heading fragment or the Vietnamese name above a course line
                 lookahead_has_code = (
                     i + 1 < len(lines)
-                    and re.match(r"^(?:\d+(?:\.\d+)?\s+)?[A-Z]{2}\d{4}\s+\d", lines[i + 1])
+                    and re.match(r"^(?:\d+(?:\.\d+)?\s+)?[A-Z]{2}\d{3}[0-9A-Z]\s+\d", lines[i + 1])
                     is not None
                 )
                 if lookahead_has_code or pending_title_lines:

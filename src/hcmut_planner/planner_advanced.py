@@ -2074,7 +2074,20 @@ def _build_cluster_from_assignment(
         all_chosen, usable_sections, flt.min_gap_periods, flt.forbid_same_day_switch
     )
 
-    tc_total = d1_credits + sum(c.credits for c, _, _ in sorted_add)
+    zc_by_add: dict[str, ZeroCreditClassification] = {
+        c.code: classify_zero_credit_course(
+            c.code,
+            c.name,
+            credits=c.credits,
+            groups=c.groups,
+            canonical_category=c.canonical_category,
+            raw_catalog=c.catalog,
+        )
+        for c, _, _ in sorted_add
+    }
+    tc_total = d1_credits + sum(
+        0 if zc_by_add[c.code].is_zero_credit else c.credits for c, _, _ in sorted_add
+    )
     max_w = max((a.workload for _, _, a in sorted_add), default=1)
     avg_w = (
         round(sum(a.workload for _, _, a in sorted_add) / len(sorted_add), 1) if sorted_add else 1.0
@@ -2238,22 +2251,8 @@ def _build_cluster_from_assignment(
                     (transitive_unlocks or {}).get(c.code.upper(), ((), 0))[0][:12]
                 ),
                 "chain_depth": int((transitive_unlocks or {}).get(c.code.upper(), ((), 0))[1]),
-                "zero_credit_bucket": classify_zero_credit_course(
-                    c.code,
-                    c.name,
-                    credits=c.credits,
-                    groups=c.groups,
-                    canonical_category=c.canonical_category,
-                    raw_catalog=c.catalog,
-                ).bucket,
-                "zero_credit_badge": classify_zero_credit_course(
-                    c.code,
-                    c.name,
-                    credits=c.credits,
-                    groups=c.groups,
-                    canonical_category=c.canonical_category,
-                    raw_catalog=c.catalog,
-                ).bucket_label,
+                "zero_credit_bucket": zc_by_add[c.code].bucket,
+                "zero_credit_badge": zc_by_add[c.code].bucket_label,
                 "reason": a.reason,
             }
             for c, s, a in sorted_add
@@ -2585,7 +2584,23 @@ def _prepare_solve_context(
     eff_faculty_name = workspace.faculty_name or (
         str(program_enrichment.get("faculty") or "") if program_enrichment else ""
     )
-    d1_credits_early = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
+
+    def _effective_plan_credits(c_obj: WorkspaceCourse) -> int:
+        if c_obj.credits <= 0:
+            return 0
+        zc_tmp = classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+        )
+        return 0 if zc_tmp.is_zero_credit else c_obj.credits
+
+    d1_credits_early = sum(
+        _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
+    )
     track_profile: StudentTrackProfile = resolve_student_track_profile(
         program_name=workspace.program_name,
         program_id=effective_program_id_early,
@@ -2740,7 +2755,9 @@ def _prepare_solve_context(
             (s for s in d_secs if s.group == d_grp or s.label == d_grp),
             None,
         )
-    d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
+    d1_credits = sum(
+        _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
+    )
     lock_errors: list[str] = []
     lock_error_codes: set[str] = set()
     busy_lock_warnings: list[dict[str, str]] = []
@@ -4046,7 +4063,7 @@ def solve_interactive(
                     pol.cap_group_limit if cur_lim is None else max(cur_lim, pol.cap_group_limit)
                 )
         for grp_key, grp_codes in zc_cap_groups.items():
-            pinned_in_grp = sum(1 for c in grp_codes if c in pinned_set)
+            pinned_in_grp = sum(1 for c in grp_codes if c in pinned_set or c in force_include_set)
             eff_lim = max(zc_cap_limits.get(grp_key, 1), pinned_in_grp)
             if len(grp_codes) > eff_lim:
                 model.add(sum(take_var[c] for c in grp_codes) <= eff_lim)
@@ -4149,7 +4166,13 @@ def solve_interactive(
             day_used_vars,
         ) = _build_cp_model(eligible_new_codes, track_days=(flt.rank_mode == "free_days"))
         total_tc_expr = d1_credits + sum(
-            courses_by_code[c].credits * take_var[c] for c in eligible_new_codes
+            (
+                0
+                if (c in zero_credit_policies or courses_by_code[c].credits <= 0)
+                else courses_by_code[c].credits
+            )
+            * take_var[c]
+            for c in eligible_new_codes
         )
         model.add(total_tc_expr >= flt.min_credits)
         model.add(total_tc_expr <= flt.max_credits)
@@ -4196,8 +4219,8 @@ def solve_interactive(
         for code in eligible_new_codes:
             c_obj = courses_by_code[code]
             a = assessments[code]
-            if c_obj.credits == 0:
-                pol = zero_credit_policies.get(code)
+            pol = zero_credit_policies.get(code)
+            if c_obj.credits == 0 or pol is not None:
                 if code in force_include_set:
                     course_scores.append(500 * take_var[code])
                 elif pol is not None:
@@ -4466,7 +4489,9 @@ def solve_interactive(
             adj = _friend_adjusted_rubric_score(float(c["rubric_score"]), fm, flt.friend_match_mode)
             return (-adj, -exact, -courses)
 
-        zc_boost_mode = flt.zero_credit_mode == "include" or bool(flt.zero_credit_buckets)
+        zc_boost_mode = flt.zero_credit_mode == "include" or (
+            flt.zero_credit_mode == "auto" and bool(flt.zero_credit_buckets)
+        )
         zc_target_buckets = set(flt.zero_credit_buckets)
 
         def _requested_zc_count(c: dict[str, Any]) -> int:
@@ -4474,8 +4499,6 @@ def solve_interactive(
                 return 0
             cnt = 0
             for item in c["added_courses"]:
-                if int(item.get("credits") or 0) != 0:
-                    continue
                 b_id = str(item.get("zero_credit_bucket") or "").strip().lower()
                 if not b_id:
                     continue

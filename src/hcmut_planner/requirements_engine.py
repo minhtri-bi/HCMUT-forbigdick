@@ -169,9 +169,15 @@ EXIT_LANGUAGE_ALIASES: dict[str, frozenset[str]] = {
 NON_COURSE_CERT_PREFIXES: tuple[str, ...] = ("ENG_", "JPN_", "FRA_", "CNTT", "MOS")
 
 
+_NON_CNTN_D3_PREFIXES = frozenset({"PE", "MI", "SA", "SK", "SP", "LA"})
+
+
 def is_cntn_d3_code(code: str) -> bool:
     """Return True iff ``code`` matches HCMUT CNTN D.3 extension code pattern ``^[A-Z]{2}\\d{3}[A-Z]$``."""
-    return bool(CNTN_D3_RE.fullmatch((code or "").strip().upper()))
+    upper = (code or "").strip().upper()
+    if len(upper) != 6 or upper[:2] in _NON_CNTN_D3_PREFIXES:
+        return False
+    return bool(CNTN_D3_RE.fullmatch(upper))
 
 
 def is_shcd_schedulable_code(code: str) -> bool:
@@ -424,67 +430,90 @@ def resolve_student_track_profile(
         k in folded_names for k in ("phap van", "tieng phap")
     )
 
-    # 1. Track resolution (high-specificity signals first)
+    def _match_class_track(cls_u: str) -> TrackId | None:
+        if not cls_u:
+            return None
+        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})VP\d", cls_u):
+            return "PFIEV"
+        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})TN\d", cls_u):
+            return "CNTN"
+        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})(?:DT|CN)\d", cls_u):
+            return "CTQT"
+        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})NB(?:\d|$)", cls_u) or re.search(
+            r"NB\d+[A-Z]?$", cls_u
+        ):
+            return "DHNB"
+        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})TT\d", cls_u):
+            return "CTTT"
+        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})CC\d", cls_u):
+            return "CTTA"
+        return None
+
+    cls_track = _match_class_track(upper_cls)
+    explicit_cq_d1 = "L" in d1_prefixes and not (d1_prefixes - {"L"})
+
+    # 1. Track resolution (enrolled identity signals first; transient allowed_prefixes filter only as fallback)
     track: TrackId = "CQ"
     reason = "Hệ Tiêu chuẩn / Đại trà (mặc định)"
 
     if (
         eff_fid == "vp"
+        or cls_track == "PFIEV"
         or any(k in folded_prog for k in ("pfiev", "viet phap", "_vp_"))
         or "_VP_" in upper_prog
         or "VP" in d1_prefixes
         or pref_u == "VP"
-        or "VP" in allow_u
-        or bool(re.search(r"(?:^|[\s_-])VP\d", upper_cls))
-        or has_french
+        or (has_french and not explicit_cq_d1 and pref_u != "L")
     ):
         track = "PFIEV"
         reason = "Nhận diện hệ Việt - Pháp (PFIEV / VP)"
     elif (
         has_cntn_d3
+        or cls_track == "CNTN"
         or any(k in folded_prog for k in ("tai nang", "kstn", "cntn", "_tn_"))
         or "_TN_" in upper_prog
         or "TN" in d1_prefixes
         or pref_u == "TN"
-        or "TN" in allow_u
-        or bool(re.search(r"(?:^|[\s_-])TN\d", upper_cls))
     ):
         track = "CNTN"
         reason = "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
     elif (
         has_ctqt_nut_jp
+        or cls_track == "CTQT"
         or any(
             k in folded_prog
             for k in ("chuyen tiep quoc te", "ctqt", "dao tao quoc te", "nagaoka", "_dt_", "_cn_")
         )
-        or bool({"CN", "DT"} & (d1_prefixes | allow_u))
+        or bool({"CN", "DT"} & d1_prefixes)
         or pref_u in {"CN", "DT"}
     ):
         track = "CTQT"
         reason = "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
     elif (
-        has_dhnb_jp
+        cls_track == "DHNB"
         or any(k in folded_prog for k in ("dhnb", "dinh huong nhat", "nhat ban"))
-        or "tieng nhat" in folded_names
-        or "van hoa nhat" in folded_names
-        or bool(re.search(r"NB\d*$", upper_cls))
         or "A" in d1_prefixes
+        or (
+            (has_dhnb_jp or "tieng nhat" in folded_names or "van hoa nhat" in folded_names)
+            and not explicit_cq_d1
+            and pref_u != "L"
+        )
     ):
         track = "DHNB"
         reason = "Nhận diện hệ Định hướng Nhật Bản (ĐHNB / nhóm A)"
     elif (
         eff_fid == "tt"
+        or cls_track == "CTTT"
         or any(k in folded_prog for k in ("tien tien", "cttt", "_tt_"))
         or "_TT_" in upper_prog
         or "TT" in d1_prefixes
         or pref_u == "TT"
-        or "TT" in allow_u
-        or bool(re.search(r"(?:^|[\s_-])TT\d", upper_cls))
     ):
         track = "CTTT"
         reason = "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
     elif (
-        any(
+        cls_track == "CTTA"
+        or any(
             k in folded_prog
             for k in (
                 "giang day bang tieng anh",
@@ -499,8 +528,6 @@ def resolve_student_track_profile(
         or "_CC_" in upper_prog
         or "CC" in d1_prefixes
         or pref_u == "CC"
-        or allow_u == {"CC"}
-        or bool(re.search(r"(?:^|[\s_-])CC\d", upper_cls))
     ):
         track = "CTTA"
         reason = "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
@@ -509,6 +536,26 @@ def resolve_student_track_profile(
     ):
         track = "SN"
         reason = "Nhận diện hệ Song ngành / Đặc thù (SN)"
+    elif not upper_cls and not d1_prefixes and pref_u not in {"L", "K"} and allow_u:
+        # Only fall back to transient allowed_prefixes when NO enrolled student signal exists
+        if "VP" in allow_u:
+            track = "PFIEV"
+            reason = "Nhận diện hệ Việt - Pháp (PFIEV / VP)"
+        elif "TN" in allow_u:
+            track = "CNTN"
+            reason = "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
+        elif {"CN", "DT"} & allow_u:
+            track = "CTQT"
+            reason = "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
+        elif "TT" in allow_u:
+            track = "CTTT"
+            reason = "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
+        elif allow_u == {"CC"}:
+            track = "CTTA"
+            reason = "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
+        else:
+            track = "CQ"
+            reason = "Hệ Tiêu chuẩn / Đại trà (CQ / L)"
     else:
         track = "CQ"
         reason = "Hệ Tiêu chuẩn / Đại trà (CQ / L)"
@@ -899,19 +946,24 @@ def evaluate_credit_floor_warning(
         for item in plan_items:
             if isinstance(item, Mapping):
                 c_code = str(item.get("code") or "").strip().upper()
+                c_name = str(item.get("name") or "")
                 c_cr = int(item.get("credits") or 0)
             else:
                 c_code = str(getattr(item, "code", "") or "").strip().upper()
+                c_name = str(getattr(item, "name", "") or "")
                 c_cr = int(getattr(item, "credits", 0) or 0)
-            if (
-                c_cr > 0
-                and c_code not in CREDIT_FLOOR_EXCLUDED_CODES
-                and not is_cntn_d3_code(c_code)
-            ):
+            if c_cr <= 0:
+                continue
+            zc = classify_zero_credit_course(c_code, c_name, credits=c_cr)
+            if zc.counts_toward_credit_floor:
                 recomputed += c_cr
         floor_credits = recomputed
 
-    below_plan = floor_credits is not None and 0 < floor_credits < floor
+    below_plan = (
+        floor_credits is not None
+        and floor_credits < floor
+        and (floor_credits > 0 or bool(plan_items))
+    )
     below_filter = min_credits is not None and 0 < min_credits < floor
     below_floor = below_plan or (floor_credits is None and below_filter)
 
@@ -1183,10 +1235,14 @@ def audit_student_requirements(
 
     # 4. K<=2024 OISP Skills (SP1041 + 1/9 Social Skills)
     sp_soft_earned = _codes_in("sp_oisp", earned_set, "sp_soft")
-    sp_soft_pending = _codes_in("sp_oisp", eff_active | d1_set, "sp_soft")
+    sp_soft_active = _codes_in("sp_oisp", eff_active, "sp_soft")
+    sp_soft_d1 = _codes_in("sp_oisp", d1_set, "sp_soft")
+    sp_soft_pending = sorted(set(sp_soft_active) | set(sp_soft_d1))
     sp_soft_done = bool(sp_soft_earned or sp_soft_pending)
     sp_soc_earned = _codes_in("sp_oisp", earned_set, "sp_social")
-    sp_soc_pending = _codes_in("sp_oisp", eff_active | d1_set, "sp_social")
+    sp_soc_active = _codes_in("sp_oisp", eff_active, "sp_social")
+    sp_soc_d1 = _codes_in("sp_oisp", d1_set, "sp_social")
+    sp_soc_pending = sorted(set(sp_soc_active) | set(sp_soc_d1))
     sp_soc_done = bool(sp_soc_earned or sp_soc_pending)
     sp_planned = _codes_in("sp_oisp", planned_set)
     if (
@@ -1196,8 +1252,11 @@ def audit_student_requirements(
         or _codes_in("sp_oisp", all_known_codes)
     ):
         sp_done_cnt = int(bool(sp_soft_earned)) + int(bool(sp_soc_earned))
-        sp_pend_cnt = int(not sp_soft_earned and bool(sp_soft_pending)) + int(
-            not sp_soc_earned and bool(sp_soc_pending)
+        sp_active_cnt = int(not sp_soft_earned and bool(sp_soft_active)) + int(
+            not sp_soc_earned and bool(sp_soc_active)
+        )
+        sp_d1_cnt = int(not sp_soft_earned and not sp_soft_active and bool(sp_soft_d1)) + int(
+            not sp_soc_earned and not sp_soc_active and bool(sp_soc_d1)
         )
         sp_eff = int(sp_soft_done) + int(sp_soc_done)
         missing_parts_txt: list[str] = []
@@ -1211,8 +1270,8 @@ def audit_student_requirements(
                 "label": "Kỹ năng OISP K≤24 (SP1041 + 1/9 KNXH)",
                 "short_label": "KN OISP",
                 "done": sp_done_cnt,
-                "active": sp_pend_cnt,
-                "d1": 0,
+                "active": sp_active_cnt,
+                "d1": sp_d1_cnt,
                 "planned": min(max(0, 2 - sp_eff), len(sp_planned)),
                 "effective_done": sp_eff,
                 "quota": 2,
@@ -1280,7 +1339,9 @@ def audit_student_requirements(
         )
 
     jpc_earned = _codes_in("jp_culture", earned_set)
-    jpc_pending = _codes_in("jp_culture", eff_active | d1_set)
+    jpc_active = _codes_in("jp_culture", eff_active)
+    jpc_d1 = _codes_in("jp_culture", d1_set)
+    jpc_pending = sorted(set(jpc_active) | set(jpc_d1))
     jpc_planned = _codes_in("jp_culture", planned_set)
     if (
         profile.requires_jp_culture
@@ -1295,8 +1356,8 @@ def audit_student_requirements(
                 "label": "Văn hóa Nhật (SP1043)",
                 "short_label": "Văn hóa Nhật",
                 "done": min(1, len(jpc_earned)),
-                "active": min(1, len(jpc_pending)) if not jpc_earned else 0,
-                "d1": 0,
+                "active": min(1, len(jpc_active)) if not jpc_earned else 0,
+                "d1": min(1, len(jpc_d1)) if not (jpc_earned or jpc_active) else 0,
                 "planned": min(1, len(jpc_planned)) if jpc_eff == 0 else 0,
                 "effective_done": jpc_eff,
                 "quota": 1,
@@ -1570,7 +1631,12 @@ def audit_student_requirements(
                 else ("action_needed" if profile.academic_year >= 4 else "upcoming")
             )
             y4_src = "mybk"
-            y4_prog = f"Toán-KHTN {ms_done}/{ms_req} · QL {mg_done}/{mg_req} TC"
+            y4_parts: list[str] = []
+            if ms_req > 0:
+                y4_parts.append(f"Toán-KHTN {ms_done}/{ms_req} TC")
+            if mg_req > 0:
+                y4_parts.append(f"QL {mg_done}/{mg_req} TC")
+            y4_prog = " · ".join(y4_parts)
         else:
             y4_status = "self_check"
             y4_src = "self_check"
@@ -1784,7 +1850,7 @@ def solver_policy_for_course(
             exclude_tag="Đang ẩn môn 0 TC",
         )
 
-    # 4. Per-group CP-SAT cap computation: <= min(remaining_quota, max_per_term)
+    # 4. Per-group CP-SAT cap computation: <= min(remaining_quota, max(0, max_per_term - d1_in_term))
     cap_key = sub or bucket or "other_zero"
     cap_limit = 1
     if bucket == "pe":
@@ -1794,20 +1860,34 @@ def solver_policy_for_course(
         sk_b = bucket_map.get("sk_skills") or {}
         raw_rem = sk_b.get("remaining")
         rem = int(raw_rem) if isinstance(raw_rem, (int, float)) else max(1, profile.sk_quota or 1)
+        sk_d1 = int(sk_b.get("d1") or 0)
+        rem_term = max(0, max(1, profile.sk_max_per_term) - sk_d1)
         cap_key = "sk_skills"
-        cap_limit = max(1, min(rem, max(1, profile.sk_max_per_term)))
+        cap_limit = (
+            max(1, min(rem, max(1, profile.sk_max_per_term)))
+            if is_failed_retake
+            else min(rem, rem_term)
+        )
     elif bucket == "sp_oisp":
         cap_key = sub  # sp_soft (<=1) separate from sp_social (<=1)
         cap_limit = 1
     elif bucket == "jp_lang":
+        jp_b = bucket_map.get("jp_lang") or {}
+        jp_d1 = int(jp_b.get("d1") or 0)
+        jp_max = 2 if (profile.jp_curriculum_variant == "dhnb_k25" or is_failed_retake) else 1
         cap_key = "jp_lang"
-        cap_limit = 2 if (profile.jp_curriculum_variant == "dhnb_k25" or is_failed_retake) else 1
+        cap_limit = max(1, jp_max - jp_d1) if is_failed_retake else max(0, jp_max - jp_d1)
     elif bucket == "cntn_d3":
+        cntn_b = bucket_map.get("cntn_d3") or {}
+        cntn_d1 = int(cntn_b.get("d1") or 0)
+        cntn_max = int(_CNTN_CFG.get("max_per_term") or 3)
         cap_key = "cntn_d3"
-        cap_limit = int(_CNTN_CFG.get("max_per_term") or 3)
+        cap_limit = max(1, cntn_max - cntn_d1) if is_failed_retake else max(0, cntn_max - cntn_d1)
     elif bucket in {"jp_culture", "defense", "shcd", "remedial_en"}:
+        b_info = bucket_map.get(bucket) or {}
+        b_d1 = int(b_info.get("d1") or 0)
         cap_key = bucket
-        cap_limit = 1
+        cap_limit = max(1, 1 - b_d1) if is_failed_retake else max(0, 1 - b_d1)
     else:
         cap_key = f"zero_{classification.code}"
         cap_limit = 1
@@ -1820,7 +1900,7 @@ def solver_policy_for_course(
             allow_in_cp_sat=True,
             cp_sat_bonus=500,
             cap_group_key=cap_key,
-            cap_group_limit=cap_limit,
+            cap_group_limit=max(1, cap_limit),
         )
     if is_pinned or is_anchored:
         return ZeroCreditSolverPolicy(
@@ -1836,6 +1916,14 @@ def solver_policy_for_course(
             cp_sat_bonus=0,
             cap_group_key=cap_key,
             cap_group_limit=cap_limit,
+        )
+
+    if cap_limit <= 0 and not is_failed_retake:
+        return ZeroCreditSolverPolicy(
+            allow_in_cp_sat=False,
+            cp_sat_bonus=0,
+            cap_group_key=cap_key,
+            cap_group_limit=0,
         )
 
     if is_failed_retake:

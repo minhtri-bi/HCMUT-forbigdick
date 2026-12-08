@@ -1076,3 +1076,308 @@ def test_frontend_zero_credit_dom_css_docs_and_node_gpa_helper() -> None:
         check=True,
     )
     assert "NODE_GPA_PARITY_OK" in proc.stdout
+
+    # 5. Execute parseExtraCourseCodesInput directly in Node.js to confirm CNTN D.3 support
+    p_start = app_js.index("function parseExtraCourseCodesInput")
+    p_end = app_js.index("const EXCLUDED_CATEGORY_LABELS", p_start)
+    parse_script = (
+        app_js[p_start:p_end]
+        + "\n"
+        + """
+        const got = parseExtraCourseCodesInput("CO200B, ee100e; CO2003 BAD 1234");
+        if (JSON.stringify(got) !== JSON.stringify(["CO200B", "EE100E", "CO2003"])) {
+          console.error("PARSE_MISMATCH", got);
+          process.exit(1);
+        }
+        console.log("NODE_EXTRA_PARSE_OK");
+        """
+    )
+    proc2 = subprocess.run(
+        ["node", "-e", parse_script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "NODE_EXTRA_PARSE_OK" in proc2.stdout
+
+
+def test_class_code_track_detection_and_filter_prefix_isolation() -> None:
+    """Verify real HCMUT <FACULTY><YY><TRACK><SEQ> class parsing, filter prefix isolation, and cohort edges."""
+    for cls, pname, exp in (
+        ("MT25TN01", "Khoa học Máy tính (2025)", "CNTN"),
+        ("MT25CC01", "Khoa học Máy tính (2025)", "CTTA"),
+        ("DD24TT01", "Kỹ thuật Điện - Điện tử (2024)", "CTTT"),
+        ("MT25VP01", "Khoa học Máy tính (2025)", "PFIEV"),
+        ("MT24NB01A", "Khoa học Máy tính (2024)", "DHNB"),
+        ("DD25DT01", "Kỹ thuật Điện (2025)", "CTQT"),
+        ("MT25CN01", "Khoa học Máy tính (2025)", "CTQT"),
+        ("MT24CNPM01", "Khoa học Máy tính (2024)", "CQ"),
+    ):
+        prof = resolve_student_track_profile(
+            program_name=pname,
+            student_class=cls,
+            detected_prefix="",
+        )
+        assert prof.track == exp, f"{cls} resolved to {prof.track}, expected {exp}"
+
+    # Transient UI prefix filter (allowed_prefixes) must NOT overwrite confirmed CQ enrollment
+    prof_cq_filtered = resolve_student_track_profile(
+        program_name="Khoa học Máy tính (2025)",
+        student_class="MT25KH01",
+        detected_prefix="L",
+        allowed_prefixes=("CC",),
+    )
+    assert prof_cq_filtered.track == "CQ"
+    assert prof_cq_filtered.sk_quota == 1
+    assert prof_cq_filtered.mos_required is False
+
+    # Cohort boundary edges: K20 (<K21 CNTTCB), K22 CTTA (<K23 MOS), K23 DHNB (<K24 MOS)
+    prof_k20 = resolve_student_track_profile(
+        program_name="Khoa học Máy tính (2020)",
+        student_class="MT20KH01",
+        detected_prefix="L",
+    )
+    assert prof_k20.cnttcb_required is False
+    assert prof_k20.k24_gened_gates_applicable is False
+
+    prof_ctta_k22 = resolve_student_track_profile(
+        program_name="KHMT Giảng dạy bằng Tiếng Anh (2022)",
+        student_class="MT22CC01",
+        detected_prefix="CC",
+    )
+    assert prof_ctta_k22.mos_required is False
+
+    # Non-faculty prefixes (LA/SK/SP/PE/MI/SA) must never match CNTN D.3
+    for bad_d3 in ("LA100A", "SK100A", "SP100A", "PE100A", "MI100A", "SA100A"):
+        assert is_cntn_d3_code(bad_d3) is False
+
+
+def test_solver_d1_zero_credit_caps_spurious_credits_and_only_zero_floor() -> None:
+    """Verify D1 in-term cap subtraction, spurious non-zero credits on 0-TC courses, and 0-TC-only floor warning."""
+    core_courses = (
+        _course("CO1005", "Nhập môn Điện toán", 3),
+        _course("MT1003", "Giải tích 1", 4),
+        _course("PH1003", "Vật lý 1", 4),
+    )
+    core_sections = (
+        _sec("CO1005", "CC01", 2, 2, 4),
+        _sec("MT1003", "CC01", 3, 2, 5),
+        _sec("PH1003", "CC01", 4, 2, 5),
+    )
+
+    # 1. K25 CTTA student already has 2 SK in D1 (sk_max_per_term=2) -> CP-SAT adds 0 more unpinned SK
+    ws_d1_sk = WorkspaceData(
+        term="HK251",
+        program_name="KHMT Giảng dạy bằng Tiếng Anh (2025)",
+        student_class="MT25CC01",
+        detected_prefix="CC",
+        courses=core_courses
+        + (
+            _course("SK1001", "SK 1", 0, category="soft_skills_env"),
+            _course("SK1003", "SK 2", 0, category="soft_skills_env"),
+            _course("SK2001", "SK 3", 0, category="soft_skills_env"),
+            _course("SK2003", "SK 4", 0, category="soft_skills_env"),
+        ),
+        sections=core_sections
+        + (
+            _sec("SK1001", "CC01", 2, 7, 8),
+            _sec("SK1003", "CC01", 3, 7, 8),
+            _sec("SK2001", "CC01", 4, 7, 8),
+            _sec("SK2003", "CC01", 5, 7, 8),
+        ),
+        registered_d1={"SK1001": "CC01", "SK1003": "CC01"},
+    )
+    res_d1_sk = solve_interactive(
+        ws_d1_sk,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("CC",),
+            zero_credit_mode="include",
+            zero_credit_buckets=("sk_skills",),
+        ),
+    )
+    assert res_d1_sk["clusters"]
+    added_sk = [
+        c["code"] for c in res_d1_sk["clusters"][0]["added_courses"] if c["code"].startswith("SK")
+    ]
+    assert added_sk == [], f"D1 already has 2 SK (max_per_term=2); got extra {added_sk}"
+
+    # 2. Intrinsically 0-TC courses with spurious MyBK credits (MI1003=8, PE1041=1, LA0017=2)
+    ws_spurious = WorkspaceData(
+        term="HK251",
+        program_name="Khoa học Máy tính (2025)",
+        student_class="MT25KH01",
+        detected_prefix="L",
+        courses=(
+            _course("CO1005", "NMĐT", 3),
+            _course("MT1003", "GT1", 4),
+            _course("PH1003", "VL1", 4),
+            _course("LA0017", "Anh văn cơ bản 1", 2, category="foreign_lang"),
+            _course("MI1003", "Giáo dục Quốc phòng", 8, category="defense"),
+            _course("PE1041", "Cầu lông HP2", 1, category="pe", groups=("J.2",)),
+        ),
+        sections=(
+            _sec("CO1005", "L01", 2, 2, 4),
+            _sec("MT1003", "L01", 3, 2, 5),
+            _sec("PH1003", "L01", 4, 2, 5),
+            _sec("LA0017", "L01", 5, 2, 4),
+            _sec("MI1003", "L01", 5, 7, 8),
+            _sec("PE1041", "L01", 6, 2, 3),
+        ),
+    )
+    res_pin_only = solve_interactive(
+        ws_spurious,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("L",),
+            zero_credit_mode="pin_only",
+        ),
+    )
+    assert res_pin_only["clusters"]
+    picked_po = {c["code"] for c in res_pin_only["clusters"][0]["added_courses"]}
+    assert not (picked_po & {"LA0017", "MI1003", "PE1041"})
+    assert res_pin_only["clusters"][0]["total_credits"] == 11
+
+    # Even if MI1003(8) + PE1041(1) are pinned, they must NOT inflate credit floor or total_credits
+    res_pinned_mi = solve_interactive(
+        ws_spurious,
+        InteractiveFilter(
+            min_credits=7,
+            max_credits=12,
+            allowed_prefixes=("L",),
+            pinned_codes=("MI1003", "PE1041"),
+        ),
+    )
+    assert res_pinned_mi["clusters"]
+    assert res_pinned_mi["clusters"][0]["total_credits"] <= 11
+
+    # 3. Non-empty plan with ONLY 0-TC courses triggers <11 TC warning; MI1003(8)+PE1041(1) excluded from floor
+    w_only_zero = evaluate_credit_floor_warning(
+        plan_courses=[
+            {"code": "PE1041", "credits": 1},
+            {"code": "MI1003", "credits": 8},
+            {"code": "LA0017", "credits": 2},
+        ]
+    )
+    assert w_only_zero["below_floor"] is True
+    assert w_only_zero["plan_floor_credits"] == 0
+    assert "11 TC" in w_only_zero["warning"]
+
+    # 4. D1 dropped PE HP1 unlocks another HP1 sport
+    ws_pe_drop = WorkspaceData(
+        term="HK251",
+        program_name="KHMT Giảng dạy bằng Tiếng Anh (2024)",
+        student_class="MT24CC01",
+        detected_prefix="CC",
+        courses=core_courses
+        + (
+            _course("PE1001", "Bóng chuyền HP1", 0, category="pe", groups=("J.1",)),
+            _course("PE1009", "Bóng rổ HP1", 0, category="pe", groups=("J.1",)),
+        ),
+        sections=core_sections
+        + (
+            _sec("PE1001", "CC01", 2, 7, 8),
+            _sec("PE1009", "CC01", 5, 2, 3),
+        ),
+        registered_d1={"PE1001": "CC01"},
+    )
+    res_drop = solve_interactive(
+        ws_pe_drop,
+        InteractiveFilter(
+            min_credits=11,
+            max_credits=18,
+            allowed_prefixes=("CC",),
+            excluded_codes=("PE1001",),
+        ),
+    )
+    assert any(c["code"] == "PE1009" for c in res_drop["candidates"])
+
+    # 5. Audit d1 vs active separation for SP OISP & JP Culture, and clean K24 Y4 progress formatting
+    prof_dhnb_k24 = resolve_student_track_profile(
+        program_name="KHMT Định hướng Nhật Bản (2024)",
+        student_class="MT24NB01",
+        detected_prefix="A",
+    )
+    audit_d1 = audit_student_requirements(
+        profile=prof_dhnb_k24,
+        courses_by_code={
+            "SP1041": _course("SP1041", "Kỹ năng mềm", 0, category="soft_skills_env"),
+            "SP1043": _course("SP1043", "Văn hóa Nhật", 0, category="soft_skills_env"),
+        },
+        earned_codes=set(),
+        d1_codes={"SP1041", "SP1043"},
+        block_quotas={"math_science": 30, "management": 0},
+        block_done_credits={"math_science": 23, "management": 0},
+    )
+    bmap_d1 = {b["id"]: b for b in audit_d1["buckets"]}
+    assert bmap_d1["sp_oisp"]["d1"] == 1
+    assert bmap_d1["sp_oisp"]["active"] == 0
+    assert bmap_d1["jp_culture"]["d1"] == 1
+    assert bmap_d1["jp_culture"]["active"] == 0
+    mmap_d1 = {m["id"]: m for m in audit_d1["milestones"]}
+    assert "0/0" not in mmap_d1["k24_gened_y4"]["progress_label"]
+
+
+def test_mybk_scanner_cntn_d3_exit_certs_and_pre_scrape_pruning() -> None:
+    """Verify mybk_scanner parses CNTN D.3 & exit certs and preserves SK3xxx/LA3xxx/SA0004 in pre-scrape pruning."""
+    from hcmut_planner import mybk_scanner
+
+    ctdt_rows = [
+        {"mamonhoc": "CO200B", "tenmonhoc": "Mở rộng CTDL (D.3)", "sotc": 0},
+        {"mamonhoc": "SK3001", "tenmonhoc": "Kỹ năng viết đề án", "sotc": 0},
+        {"mamonhoc": "LA3029", "tenmonhoc": "Tiếng Nhật 5 (KT)", "sotc": 0},
+        {"mamonhoc": "SA0004", "tenmonhoc": "SHCD định kỳ", "sotc": 0},
+        {"mamonhoc": "SA4001", "tenmonhoc": "Công tác xã hội", "sotc": 0},
+        {"mamonhoc": "ENG_GC_600", "tenmonhoc": "Chuẩn đầu ra TA", "sotc": 0},
+        {"mamonhoc": "CNTTCB", "tenmonhoc": "Chứng chỉ Tin học CB", "sotc": 0},
+        {"mamonhoc": "CO3005", "tenmonhoc": "Nguyên lý NNLT", "sotc": 4},
+    ]
+    grade_rows = [
+        {"maMonHoc": "CO200B", "tenMonHoc": "Mở rộng CTDL", "soTinChi": 0, "diemChu": "DT"},
+        {"maMonHoc": "ENG_GC_600", "tenMonHoc": "Chuẩn TA", "soTinChi": 0, "diemChu": "DT"},
+        {"maMonHoc": "CNTTCB", "tenMonHoc": "CNTTCB", "soTinChi": 0, "diemChu": "DT"},
+    ]
+    parsed = mybk_scanner.parse_mybk_ctdt_api_json({}, {}, ctdt_rows, grade_rows)
+    assert {"CO200B", "ENG_GC_600", "CNTTCB", "SA0004", "SK3001", "LA3029"} <= set(
+        parsed["courses"]
+    )
+    assert {"CO200B", "ENG_GC_600", "CNTTCB"} <= set(parsed["grades"])
+
+    # Pre-scrape pruning for Year-1 student (12 TCTL) keeps SK3001, LA3029, SA0004, unpassed EE100E,
+    # while pruning SA4001, ENG_GC_600, CNTTCB, and credit-bearing 3xxx CO3005.
+    courses_prune = dict(parsed["courses"])
+    courses_prune["EE100E"] = WorkspaceCourse(code="EE100E", name="Mở rộng Mạch (D.3)", credits=0)
+    enriched = mybk_scanner._prepare_course_enrichment(
+        ctdt_data={
+            "program_name": "Kỹ sư Tài năng KHMT (2025)",
+            "student_class": "MT25TN01",
+            "earned_credits": 12,
+            "gpa_4": 3.5,
+            "gpa_10": 8.5,
+            "courses": courses_prune,
+            "grades": parsed["grades"],
+        },
+        tkb_data={
+            "active_term": "HK251",
+            "student_class": "MT25TN01",
+            "active": [],
+            "active_courses": {},
+            "detected_prefix": "TN",
+            "tkb_rows": [],
+        },
+        registered_d1={},
+        enrichment={},
+    )
+    wanted = enriched["wanted_codes"]
+    assert {"EE100E", "SK3001", "LA3029", "SA0004"} <= wanted
+    assert not (wanted & {"SA4001", "ENG_GC_600", "CNTTCB", "CO3005"})
+
+    # DKMH search HTML parser recognizes CNTN D.3 codes
+    html_search = (
+        '<table><tr onclick="getThongTinNhomLopMonHoc(this, 99123)">'
+        "<td>1</td><td>CO200B</td><td>Mở rộng CTDL</td><td>0</td></tr></table>"
+    )
+    found = mybk_scanner._parse_dkmh_search_all_ids(html_search)
+    assert "CO200B" in found and found["CO200B"][0] == "99123"

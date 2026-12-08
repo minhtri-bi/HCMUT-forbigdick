@@ -21032,6 +21032,12 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   color: var(--emerald-ink);
 }
 
+.rm-ms-state-dot.is-info {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
+}
+
 .rm-ms-state-dot.is-warn {
   background: var(--amber-soft);
   border: 1px solid var(--amber-border);

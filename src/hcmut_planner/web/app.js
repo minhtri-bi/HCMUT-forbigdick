@@ -1270,7 +1270,7 @@
     const seen = new Set();
     for (const item of items) {
       const code = String(item || "").trim().toUpperCase();
-      if (/^[A-Z]{2}\d{4}$/.test(code) && !seen.has(code)) {
+      if (/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code) && !seen.has(code)) {
         seen.add(code);
         out.push(code);
         if (out.length >= 20) break;
@@ -2652,9 +2652,11 @@
       (forbidSwitch ? 1 : minGap !== 2 ? 1 : 0) +
       (!excludeProjects ? 1 : 0);
     const zcMode = String(f.zero_credit_mode || "auto").trim().toLowerCase() || "auto";
-    const zcBuckets = Array.isArray(f.zero_credit_buckets)
-      ? f.zero_credit_buckets.filter((b) => String(b || "").trim())
-      : [];
+    const zcBucketsActive = zcMode !== "pin_only" && zcMode !== "exclude";
+    const zcBuckets =
+      zcBucketsActive && Array.isArray(f.zero_credit_buckets)
+        ? f.zero_credit_buckets.filter((b) => String(b || "").trim())
+        : [];
     const advCount =
       (!excludeFull ? 1 : 0) +
       (!assumePassed ? 1 : 0) +
@@ -3053,6 +3055,8 @@
         : state.anchorMode === "edit" && (state.anchorPlanCourses || []).length > 0
           ? "edit"
           : "none";
+    const zcModeCtrl = $("selZeroCreditMode")?.value || "auto";
+    const zcBucketsActiveCtrl = zcModeCtrl !== "pin_only" && zcModeCtrl !== "exclude";
     return {
       focus_track: $("selFocus").value,
       rank_mode: $("selRankMode")?.value || "balanced",
@@ -3075,8 +3079,8 @@
       exclude_unmet_kn_specialty: strictRules,
       exclude_political_skip: strictRules,
       enforce_dhnb_japanese_groups: strictRules,
-      zero_credit_mode: $("selZeroCreditMode")?.value || "auto",
-      zero_credit_buckets: Array.from(state.zeroCreditBuckets),
+      zero_credit_mode: zcModeCtrl,
+      zero_credit_buckets: zcBucketsActiveCtrl ? Array.from(state.zeroCreditBuckets) : [],
       forbid_same_day_switch: $("chkForbidSwitch").checked,
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
@@ -6230,7 +6234,7 @@
           new Set(
             plan.steps
               .map((s) => String(s.code || "").trim().toUpperCase())
-              .filter((c) => /^[A-Z]{2}\d{4}$/.test(c))
+              .filter((c) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(c))
           )
         );
         if (!codes.length) {
@@ -19048,20 +19052,23 @@
         const id = String(m.id || "").trim();
         const isMybk = m.verification_source === "mybk";
         const isMybkDone = isMybk && m.status === "verified_mybk";
+        const isMybkUpcoming = isMybk && m.status === "upcoming";
         const isSelfChecked = !isMybk && Boolean(selfChecks[id]);
         if (isMybkDone) mybkDoneCount += 1;
         if (isSelfChecked) selfCheckedCount += 1;
 
         const sourceBadge = isMybkDone
           ? `<span class="pill pill-emerald rm-ms-source-pill" title="Đã xác nhận trực tiếp từ dữ liệu bảng điểm / CTĐT MyBK">✓ MyBK</span>`
-          : isMybk
-            ? `<span class="pill pill-amber rm-ms-source-pill" title="Đối chiếu từ MyBK: chưa hoàn thành mốc này">MyBK · Thiếu</span>`
-            : isSelfChecked
-              ? `<span class="pill pill-blue rm-ms-source-pill" title="Bạn đã tự đánh dấu trên trình duyệt này (MyBK không cung cấp dữ liệu xác thực tự động)">Đã tự tick</span>`
-              : `<span class="pill pill-neutral rm-ms-source-pill" title="Tự kiểm tra trên BKeL / sổ tay (không phải xác nhận từ MyBK)">Tự tick</span>`;
+          : isMybkUpcoming
+            ? `<span class="pill pill-blue rm-ms-source-pill" title="Đối chiếu từ MyBK: đang tiến độ, chưa đến hạn mốc này">MyBK · Theo lộ trình</span>`
+            : isMybk
+              ? `<span class="pill pill-amber rm-ms-source-pill" title="Đối chiếu từ MyBK: chưa hoàn thành mốc này">MyBK · Thiếu</span>`
+              : isSelfChecked
+                ? `<span class="pill pill-blue rm-ms-source-pill" title="Bạn đã tự đánh dấu trên trình duyệt này (MyBK không cung cấp dữ liệu xác thực tự động)">Đã tự tick</span>`
+                : `<span class="pill pill-neutral rm-ms-source-pill" title="Tự kiểm tra trên BKeL / sổ tay (không phải xác nhận từ MyBK)">Tự tick</span>`;
 
         const controlHtml = isMybk
-          ? `<span class="rm-ms-state-dot ${isMybkDone ? "is-done" : "is-warn"}" aria-hidden="true">${isMybkDone ? "✓" : "!"}</span>`
+          ? `<span class="rm-ms-state-dot ${isMybkDone ? "is-done" : isMybkUpcoming ? "is-info" : "is-warn"}" aria-hidden="true">${isMybkDone ? "✓" : isMybkUpcoming ? "•" : "!"}</span>`
           : `<input type="checkbox" class="rm-ms-check" data-milestone-check="${escapeHtml(id)}" ${isSelfChecked ? "checked" : ""} aria-label="Tự đánh dấu ${escapeHtml(m.label || id)}">`;
 
         const subMeta = [m.target_stage, m.blocks, m.progress_label]
