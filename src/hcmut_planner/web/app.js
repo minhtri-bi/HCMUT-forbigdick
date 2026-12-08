@@ -766,11 +766,12 @@
     const volSlider = document.getElementById("inpSfxVolume");
     const volVal = document.getElementById("sfxVolumeValue");
     const volRow = document.getElementById("sfxVolumeRow");
+    const displayPct = muted ? 0 : volPct;
     if (volSlider && document.activeElement !== volSlider) {
-      volSlider.value = String(volPct);
+      volSlider.value = String(displayPct);
     }
     if (volVal) {
-      volVal.textContent = muted ? "0%" : `${volPct}%`;
+      volVal.textContent = `${displayPct}%`;
     }
     if (volRow) {
       volRow.classList.toggle("is-muted", muted);
@@ -7977,11 +7978,22 @@
     };
   }
 
+  function getGpaExpandTooltip(expanded, isManual = state.gpa.calcMode === "manual") {
+    if (expanded) {
+      return isManual ? "Thu gọn ô nhập điểm tay" : "Thu gọn cột điểm";
+    }
+    return isManual ? "Mở rộng nhập điểm tay" : "Mở rộng nhập điểm thành phần";
+  }
+
   function syncGpaNextGradeDeltasInPlace(p) {
     const list = $("gpaActiveList");
     if (!list) return;
     for (const course of state.gpa.activeCourses) {
-      const card = list.querySelector(`[data-gpa-course-id="${course.id}"]`);
+      const safeId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(String(course.id))
+          : String(course.id).replace(/"/g, '\\"');
+      const card = list.querySelector(`[data-gpa-course-id="${safeId}"]`);
       if (!card) continue;
       const chip = card.querySelector("[data-course-next-delta]");
       if (!chip) continue;
@@ -8015,9 +8027,19 @@
       compactBtn.setAttribute("aria-pressed", String(isCompact));
       compactBtn.textContent = isCompact ? "Mở rộng" : "Thu gọn";
       compactBtn.title = isCompact
-        ? "Mở rộng toàn bộ thẻ môn để xem đầy đủ bảng cột điểm"
-        : "Thu gọn thẻ môn để quét nhanh GPA và bấm mở rộng từng môn khi cần nhập cột điểm";
+        ? isManual
+          ? "Mở rộng toàn bộ thẻ môn để hiển thị ô nhập điểm tay"
+          : "Mở rộng toàn bộ thẻ môn để xem đầy đủ bảng cột điểm"
+        : isManual
+          ? "Thu gọn thẻ môn để quét nhanh GPA và bấm mở rộng từng môn khi cần nhập điểm tay"
+          : "Thu gọn thẻ môn để quét nhanh GPA và bấm mở rộng từng môn khi cần nhập cột điểm";
     }
+    $("gpaActiveList")
+      ?.querySelectorAll("[data-toggle-course-expand]")
+      .forEach((btn) => {
+        const exp = btn.getAttribute("aria-expanded") === "true";
+        btn.title = getGpaExpandTooltip(exp, isManual);
+      });
     if ($("gpaActiveHeading")) {
       $("gpaActiveHeading").textContent = "Điểm kỳ này";
     }
@@ -8501,7 +8523,7 @@
               </div>
               <div class="gpa-course-head-right">
                 <select class="gpa-target-select num" data-course-target title="${ev.isCompleted ? "Điểm chữ đã quy đổi" : "Mục tiêu điểm chữ"}" aria-label="Điểm chữ môn ${escapeHtml(course.name)}">${targetOpts}</select>
-                <button type="button" class="gpa-card-expand-btn" data-toggle-course-expand="${escapeHtml(course.id)}" aria-expanded="${String(isCardExpanded)}" aria-label="${isCardExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${escapeHtml(course.name)}" title="${isCardExpanded ? "Thu gọn cột điểm" : "Mở rộng nhập điểm thành phần"}">
+                <button type="button" class="gpa-card-expand-btn" data-toggle-course-expand="${escapeHtml(course.id)}" aria-expanded="${String(isCardExpanded)}" aria-label="${isCardExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${escapeHtml(course.name)}" title="${escapeHtml(getGpaExpandTooltip(isCardExpanded))}">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
                 ${
@@ -8554,6 +8576,7 @@
           </article>`;
       })
       .join("");
+    pruneDisconnectedFastTooltip();
   }
 
   function formatRetakeImpactInfo(cand, targetLetter, baseGpaCredits, curGpa4) {
@@ -9905,27 +9928,36 @@
       triggerSeatLossBackup(slot.code, slot.group, slot.name);
     });
 
-    pop.hidden = false;
-    if (window.innerWidth <= 768) {
+    const rect = anchorEl.getBoundingClientRect();
+    const isMobile = window.innerWidth <= 768;
+    if (isMobile) {
+      pop.dataset.placement = "bottom";
       pop.style.left = "";
       pop.style.top = "";
       pop.style.setProperty("--transform-origin", "bottom center");
+      pop.hidden = false;
       return;
     }
-    const rect = anchorEl.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const left = Math.min(window.innerWidth - popRect.width - 14, Math.max(14, rect.left));
+    const estAbove = rect.bottom + 240 > window.innerHeight - 14 && rect.top > 180;
+    pop.dataset.placement = estAbove ? "top" : "bottom";
+    pop.hidden = false;
+    const popW = pop.offsetWidth || 328;
+    const popH = pop.offsetHeight || 220;
+    const left = Math.min(window.innerWidth - popW - 14, Math.max(14, rect.left));
     let top = rect.bottom + 8;
     let placedAbove = false;
-    if (top + popRect.height > window.innerHeight - 14) {
-      top = Math.max(14, rect.top - popRect.height - 8);
+    if (top + popH > window.innerHeight - 14 && rect.top - popH - 8 >= 14) {
+      top = Math.max(14, rect.top - popH - 8);
       placedAbove = true;
+    } else {
+      top = Math.max(14, Math.min(window.innerHeight - popH - 14, top));
     }
     const anchorCenterX = rect.left + rect.width / 2;
-    const originX = Math.max(14, Math.min((popRect.width || 328) - 14, Math.round(anchorCenterX - left)));
+    const originX = Math.max(14, Math.min(popW - 14, Math.round(anchorCenterX - left)));
+    pop.dataset.placement = placedAbove ? "top" : "bottom";
     pop.style.setProperty("--transform-origin", `${originX}px ${placedAbove ? "100%" : "0%"}`);
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
   }
 
   function closeCoursePopover() {
@@ -14078,20 +14110,12 @@
   });
 
   let lastStageSwitchAt = 0;
-  let instantStageTimer = null;
 
   function markStageSwitchSpeed(isInstant) {
+    // Keep body.is-instant-stage-switch active until the next slow switch to a different view.
+    // Removing it via a timer while the view is visible causes animation-name none -> stageViewEnter
+    // and replays the entrance keyframe late.
     document.body.classList.toggle("is-instant-stage-switch", Boolean(isInstant));
-    if (instantStageTimer) {
-      clearTimeout(instantStageTimer);
-      instantStageTimer = null;
-    }
-    if (isInstant) {
-      instantStageTimer = setTimeout(() => {
-        document.body.classList.remove("is-instant-stage-switch");
-        instantStageTimer = null;
-      }, 220);
-    }
   }
 
   document.querySelectorAll(".view-btn").forEach((b) => {
@@ -14100,14 +14124,17 @@
       if (!nextView) return;
       const pointer = isPointerTrigger(e);
       if (pointer) sfx()?.playTap();
+      const isAlreadyActive = state.stageView === nextView;
       const now = performance.now();
       const isHighFreq = lastStageSwitchAt > 0 && now - lastStageSwitchAt < 900;
       const isInstantSwitch = !pointer || isHighFreq;
       lastStageSwitchAt = now;
-      markStageSwitchSpeed(isInstantSwitch);
+      if (!isAlreadyActive) {
+        markStageSwitchSpeed(isInstantSwitch);
+      }
 
       const isTopModeSwitch = b.classList.contains("workspace-mode-btn");
-      const useViewTransition = isTopModeSwitch && !isInstantSwitch;
+      const useViewTransition = isTopModeSwitch && !isInstantSwitch && !isAlreadyActive;
       if (nextView === "bkalendar") {
         if (useViewTransition) {
           runWithViewTransition(() => openBkalendarView());
@@ -14612,7 +14639,7 @@
       else state.gpa.expandedCardIds.delete(courseId);
       card.classList.toggle("is-card-expanded", nextExpanded);
       expandBtn.setAttribute("aria-expanded", String(nextExpanded));
-      expandBtn.title = nextExpanded ? "Thu gọn cột điểm" : "Mở rộng nhập điểm thành phần";
+      expandBtn.title = getGpaExpandTooltip(nextExpanded);
       expandBtn.setAttribute(
         "aria-label",
         `${nextExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${course.name}`
@@ -19651,15 +19678,26 @@
         return { idx, ok, rawLbl, shortLbl, reqTc, curTc, detail, shortDetail, pct, fullTip };
       });
 
+      const crowdedIdxSet = new Set();
       let lastLabeledPct = -99;
+      parsedGates
+        .filter((g) => g.pct !== null)
+        .sort((a, b) => a.pct - b.pct || a.idx - b.idx)
+        .forEach((g) => {
+          if (g.pct - lastLabeledPct < 6.5) {
+            crowdedIdxSet.add(g.idx);
+          } else {
+            lastLabeledPct = g.pct;
+          }
+        });
+
       const ticksHtml =
         req > 0
           ? parsedGates
               .filter((g) => g.pct !== null)
               .map((g) => {
-                const crowded = g.pct - lastLabeledPct < 6.5;
-                if (!crowded) lastLabeledPct = g.pct;
-                return `<button type="button" class="rm-tctl-tick${g.ok ? " is-unlocked" : ""}${crowded ? " is-label-crowded" : ""}" data-tctl-gate-idx="${g.idx}" style="left:${g.pct.toFixed(2)}%" title="${escapeHtml(g.fullTip)}" aria-label="${escapeHtml(g.fullTip)}"><span class="rm-tctl-tick-stem" aria-hidden="true"></span><span class="rm-tctl-tick-label num">${g.reqTc}</span></button>`;
+                const crowded = crowdedIdxSet.has(g.idx);
+                return `<button type="button" class="rm-tctl-tick${g.ok ? " is-unlocked" : ""}${crowded ? " is-label-crowded" : ""}" data-tctl-gate-idx="${g.idx}" aria-pressed="false" style="left:${g.pct.toFixed(2)}%" title="${escapeHtml(g.fullTip)}" aria-label="${escapeHtml(g.fullTip)}"><span class="rm-tctl-tick-stem" aria-hidden="true"></span><span class="rm-tctl-tick-label num">${g.reqTc}</span></button>`;
               })
               .join("")
           : "";
@@ -19693,10 +19731,12 @@
       const pillsHtml = parsedGates
         .map(
           (g) =>
-            `<span class="roadmap-gate-pill ${g.ok ? "is-unlocked" : ""} num" data-tctl-gate-idx="${g.idx}" tabindex="0" title="${escapeHtml(g.fullTip)}">${g.ok ? "✓" : "🔒"} ${escapeHtml(g.shortLbl)}${g.shortDetail ? ` · ${escapeHtml(g.shortDetail)}` : ""}</span>`
+            `<span class="roadmap-gate-pill ${g.ok ? "is-unlocked" : ""} num" role="button" aria-pressed="false" data-tctl-gate-idx="${g.idx}" tabindex="0" title="${escapeHtml(g.fullTip)}">${g.ok ? "✓" : "🔒"} ${escapeHtml(g.shortLbl)}${g.shortDetail ? ` · ${escapeHtml(g.shortDetail)}` : ""}</span>`
         )
         .join("");
+      gatesEl.dataset.pinnedGateIdx = "";
       gatesEl.innerHTML = `${overallHtml}<div class="roadmap-gates-pills">${pillsHtml}</div>`;
+      pruneDisconnectedFastTooltip();
     }
 
     const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
@@ -22152,6 +22192,8 @@
     pop.style.position = "fixed";
     pop.style.left = `${margin}px`;
     pop.style.top = `${margin}px`;
+    const estAbove = rect.bottom + gap + 140 > vh - margin && rect.top - gap - 140 >= margin;
+    pop.dataset.placement = estAbove ? "top" : "bottom";
     pop.hidden = false;
 
     const popW = pop.offsetWidth || 280;
@@ -22527,19 +22569,50 @@
      3) Direct-Manipulation Pointer Events Swipe-to-Dismiss for Mobile Sheets
      ======================================================================== */
 
+  let fastTooltipPruneFn = null;
+
+  function pruneDisconnectedFastTooltip() {
+    if (typeof fastTooltipPruneFn === "function") {
+      fastTooltipPruneFn();
+    }
+  }
+
   function initRoadmapTctlGateLinking() {
     const gatesRoot = $("roadmapTctlGates");
     if (!gatesRoot || gatesRoot.dataset.tctlLinked === "1") return;
     gatesRoot.dataset.tctlLinked = "1";
-    let pinnedIdx = null;
+
+    const getPinnedIdx = () => {
+      const raw = gatesRoot.dataset.pinnedGateIdx;
+      return raw != null && raw !== "" ? String(raw) : null;
+    };
+
+    const setPinnedIdx = (idxStr) => {
+      gatesRoot.dataset.pinnedGateIdx = idxStr != null && idxStr !== "" ? String(idxStr) : "";
+    };
 
     const setLinkedIdx = (idxStr) => {
       const ticksWrap = gatesRoot.querySelector(".rm-overall-ticks");
       const active = idxStr != null && idxStr !== "" ? String(idxStr) : null;
+      const pinned = getPinnedIdx();
       if (ticksWrap) ticksWrap.classList.toggle("has-linked-gate", active !== null);
       gatesRoot.querySelectorAll("[data-tctl-gate-idx]").forEach((el) => {
-        el.classList.toggle("is-gate-linked", active !== null && el.dataset.tctlGateIdx === active);
+        const matchActive = active !== null && el.dataset.tctlGateIdx === active;
+        const matchPinned = pinned !== null && el.dataset.tctlGateIdx === pinned;
+        el.classList.toggle("is-gate-linked", matchActive);
+        if (el.hasAttribute("aria-pressed")) {
+          el.setAttribute("aria-pressed", String(matchPinned));
+        }
       });
+    };
+
+    const togglePinForHit = (hit) => {
+      if (!hit) return;
+      const idx = hit.dataset.tctlGateIdx;
+      const next = getPinnedIdx() === idx ? null : idx;
+      setPinnedIdx(next);
+      setLinkedIdx(next);
+      sfx()?.playTap();
     };
 
     gatesRoot.addEventListener("pointerover", (e) => {
@@ -22553,7 +22626,7 @@
       if (!from) return;
       const to = e.relatedTarget?.closest?.("[data-tctl-gate-idx]");
       if (!to || !gatesRoot.contains(to)) {
-        setLinkedIdx(pinnedIdx);
+        setLinkedIdx(getPinnedIdx());
       }
     });
     gatesRoot.addEventListener("focusin", (e) => {
@@ -22563,17 +22636,21 @@
     gatesRoot.addEventListener("focusout", (e) => {
       const to = e.relatedTarget?.closest?.("[data-tctl-gate-idx]");
       if (!to || !gatesRoot.contains(to)) {
-        pinnedIdx = null;
+        setPinnedIdx(null);
         setLinkedIdx(null);
       }
     });
     gatesRoot.addEventListener("click", (e) => {
       const hit = e.target?.closest?.("[data-tctl-gate-idx]");
       if (!hit) return;
-      const idx = hit.dataset.tctlGateIdx;
-      pinnedIdx = pinnedIdx === idx ? null : idx;
-      setLinkedIdx(pinnedIdx);
-      sfx()?.playTap();
+      togglePinForHit(hit);
+    });
+    gatesRoot.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const hit = e.target?.closest?.(".roadmap-gate-pill[data-tctl-gate-idx]");
+      if (!hit) return;
+      e.preventDefault();
+      togglePinForHit(hit);
     });
   }
 
@@ -22658,6 +22735,8 @@
       const margin = 10;
       const gap = 8;
 
+      const estPlacement = rect.top - gap - 32 < margin && rect.bottom + gap + 32 <= vh - margin ? "bottom" : "top";
+      tipEl.dataset.placement = estPlacement;
       tipEl.style.left = `${margin}px`;
       tipEl.style.top = `${margin}px`;
       tipEl.hidden = false;
@@ -22728,15 +22807,28 @@
       }
     };
 
+    fastTooltipPruneFn = () => {
+      if (activeTarget && !activeTarget.isConnected) {
+        hideTooltip(false);
+      }
+    };
+
     const enterTarget = (el) => {
       if (!el) return;
-      if (el === activeTarget && isVisible) {
-        const text = stashNativeTitle(el);
-        if (text && tipEl.textContent !== text) {
-          tipEl.textContent = text;
-          positionTooltip(el);
+      if (el === activeTarget) {
+        if (isVisible) {
+          const text = stashNativeTitle(el);
+          if (text && tipEl.textContent !== text) {
+            tipEl.textContent = text;
+            positionTooltip(el);
+          }
+          return;
         }
-        return;
+        if (openTimer !== null) {
+          // Moving across child nodes (<svg>, <span>) inside the same trigger must not reset the 350ms timer.
+          stashNativeTitle(el);
+          return;
+        }
       }
       if (openTimer) {
         clearTimeout(openTimer);
@@ -22775,9 +22867,24 @@
     );
 
     document.addEventListener(
+      "pointermove",
+      (e) => {
+        if (e.pointerType === "touch" || !activeTarget) return;
+        if (!activeTarget.isConnected) {
+          hideTooltip(false);
+        }
+      },
+      { capture: true, passive: true }
+    );
+
+    document.addEventListener(
       "pointerout",
       (e) => {
         if (e.pointerType === "touch" || !activeTarget) return;
+        if (!activeTarget.isConnected) {
+          hideTooltip(false);
+          return;
+        }
         if (e.relatedTarget && activeTarget.contains(e.relatedTarget)) return;
         const nextHit = findTarget(e.relatedTarget);
         if (nextHit && nextHit === activeTarget) return;
@@ -22803,8 +22910,11 @@
 
     document.addEventListener(
       "focusout",
-      () => {
-        if (activeTarget) hideTooltip(false);
+      (e) => {
+        if (!activeTarget) return;
+        if (e.target === activeTarget || activeTarget.contains(e.target)) {
+          hideTooltip(true);
+        }
       },
       true
     );
@@ -22841,10 +22951,66 @@
     let startX = 0;
     let startY = 0;
     let dragOrigin = 0;
-    let dragStartTime = 0;
     let lastRawDelta = 0;
     let startedInHead = false;
+    let startTarget = null;
     let snapTimer = null;
+    let velocitySamples = [];
+
+    const hasScrolledAncestor = (targetNode) => {
+      let node = targetNode;
+      while (node && node !== document.body && node !== document.documentElement) {
+        if (node.scrollTop > 1) {
+          const style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+          const oy = style ? style.overflowY : "";
+          if (
+            (oy === "auto" || oy === "scroll" || oy === "overlay" || node === surfaceEl) &&
+            node.scrollHeight > node.clientHeight + 1
+          ) {
+            return true;
+          }
+        }
+        if (node === surfaceEl) break;
+        node = node.parentElement;
+      }
+      const fallbackScroll = getScrollEl();
+      if (fallbackScroll && fallbackScroll.scrollTop > 1) {
+        return true;
+      }
+      return false;
+    };
+
+    const recordSample = (coord, now) => {
+      velocitySamples.push({ coord, t: now });
+      const cutoff = now - 100;
+      while (velocitySamples.length > 2 && velocitySamples[0].t < cutoff) {
+        velocitySamples.shift();
+      }
+    };
+
+    const computeReleaseVelocity = (now) => {
+      if (velocitySamples.length < 2) return 0;
+      const latest = velocitySamples[velocitySamples.length - 1];
+      if (now - latest.t > 90) return 0;
+      let ref = velocitySamples[0];
+      for (let i = velocitySamples.length - 2; i >= 0; i--) {
+        ref = velocitySamples[i];
+        if (latest.t - ref.t >= 20) break;
+      }
+      const dt = Math.max(1, latest.t - ref.t);
+      return (latest.coord - ref.coord) / dt;
+    };
+
+    const suppressNextClick = () => {
+      const stopper = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      surfaceEl.addEventListener("click", stopper, true);
+      setTimeout(() => {
+        surfaceEl.removeEventListener("click", stopper, true);
+      }, 60);
+    };
 
     const resetStyles = () => {
       if (snapTimer) {
@@ -22879,11 +23045,13 @@
       isDragging = false;
       lastRawDelta = 0;
       startedInHead = false;
+      startTarget = null;
+      velocitySamples = [];
     };
 
     surfaceEl.addEventListener("pointerdown", (e) => {
       if (dismissing || activePointerId !== null) return;
-      if (!isEnabled()) return;
+      if (!isEnabled(e)) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       if (e.target?.closest?.("input, select, textarea, option, [contenteditable='true']")) {
         return;
@@ -22893,6 +23061,8 @@
       startX = e.clientX;
       startY = e.clientY;
       lastRawDelta = 0;
+      startTarget = e.target || null;
+      velocitySamples = [];
       startedInHead = Boolean(
         e.target?.closest?.(".drawer-head, .modal-head, .cp-head, .pop-head")
       );
@@ -22902,12 +23072,12 @@
       if (dismissing || e.pointerId !== activePointerId) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
+      const now = performance.now();
 
       if (!isDragging) {
         const dist = Math.hypot(dx, dy);
         if (dist < 8) return;
-        const scrollEl = getScrollEl();
-        const atTop = !scrollEl || scrollEl.scrollTop <= 1;
+        const atTop = !hasScrolledAncestor(startTarget);
 
         if (axis === "x") {
           if (Math.abs(dx) <= Math.abs(dy) * 1.15) {
@@ -22926,8 +23096,8 @@
         }
 
         isDragging = true;
-        dragStartTime = performance.now();
         dragOrigin = axis === "x" ? e.clientX : e.clientY;
+        velocitySamples = [{ coord: dragOrigin, t: now }];
         if (snapTimer) {
           clearTimeout(snapTimer);
           snapTimer = null;
@@ -22944,6 +23114,7 @@
       const currentCoord = axis === "x" ? e.clientX : e.clientY;
       const rawDelta = currentCoord - dragOrigin;
       lastRawDelta = rawDelta;
+      recordSample(currentCoord, now);
       const offset = rawDelta >= 0 ? rawDelta : rubberBand(rawDelta);
 
       surfaceEl.style.transform =
@@ -22960,28 +23131,51 @@
       }
     });
 
+    // Prevent browser vertical scroll/pull-to-refresh from hijacking an active touch sheet drag
+    surfaceEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (isDragging && e.cancelable) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
     const handleEnd = (e) => {
       if (dismissing || e.pointerId !== activePointerId) return;
       const wasDragging = isDragging;
       const rawDelta = lastRawDelta;
-      const elapsed = Math.max(1, performance.now() - dragStartTime);
-      const velocity = rawDelta > 0 ? rawDelta / elapsed : 0;
+      const now = performance.now();
+      const endCoord = axis === "x" ? e.clientX : e.clientY;
+      if (wasDragging && Number.isFinite(endCoord)) {
+        const last = velocitySamples[velocitySamples.length - 1];
+        if (!last || Math.abs(endCoord - last.coord) > 0.5) {
+          recordSample(endCoord, now);
+        }
+      }
+      const velocity = wasDragging ? computeReleaseVelocity(now) : 0;
       const cancelled = e.type === "pointercancel";
 
       clearPointerState(e.pointerId);
       if (!wasDragging) return;
 
+      suppressNextClick();
       surfaceEl.classList.remove("is-swipe-dragging");
       const size = (axis === "x" ? surfaceEl.offsetWidth : surfaceEl.offsetHeight) || 360;
       const threshold = Math.min(dismissThreshold, size * 0.32);
+      const pullingBack = velocity < -0.18;
       const shouldDismiss =
-        !cancelled && rawDelta > 12 && (rawDelta >= threshold || velocity > velocityThreshold);
+        !cancelled &&
+        !pullingBack &&
+        rawDelta > 12 &&
+        (rawDelta >= threshold || velocity > velocityThreshold);
 
       if (shouldDismiss) {
         dismissing = true;
         if (prefersReducedMotion()) {
           resetStyles();
-          onDismiss();
+          if (isEnabled(e)) onDismiss();
           dismissing = false;
           return;
         }
@@ -22991,10 +23185,14 @@
           axis === "x" ? "translate3d(100%, 0, 0)" : "translate3d(0, 100%, 0)";
         surfaceEl.style.opacity = "0";
         if (backdropEl) backdropEl.style.opacity = "0";
+        const stillOpenAtDismiss = () => (backdropEl ? !backdropEl.hidden : !surfaceEl.hidden);
         snapTimer = setTimeout(() => {
+          snapTimer = null;
           surfaceEl.style.transition = "none";
           if (backdropEl) backdropEl.style.transition = "none";
-          onDismiss();
+          if (stillOpenAtDismiss()) {
+            onDismiss();
+          }
           void surfaceEl.offsetHeight;
           resetStyles();
           if (backdropEl) backdropEl.style.transition = "";
@@ -23019,15 +23217,17 @@
   function initMobileSwipeDismiss() {
     const isMobileViewport = () =>
       Boolean(window.matchMedia?.("(max-width: 768px)")?.matches || window.innerWidth <= 768);
+    const isTouchOrMobile = (e) =>
+      isMobileViewport() || Boolean(e && e.pointerType && e.pointerType !== "mouse");
 
-    // 1. Settings Slide-Over Drawer (horizontal swipe-right on mobile & touch/drag)
+    // 1. Settings Slide-Over Drawer (horizontal swipe-right on mobile viewport or touch/pen input)
     const settingsBackdrop = $("settingsDrawer");
     const settingsPanel = settingsBackdrop?.querySelector(".drawer-panel");
     if (settingsBackdrop && settingsPanel) {
       attachSwipeToDismiss(settingsPanel, {
         axis: "x",
         backdropEl: settingsBackdrop,
-        isEnabled: () => !settingsBackdrop.hidden,
+        isEnabled: (e) => !settingsBackdrop.hidden && isTouchOrMobile(e),
         getScrollEl: () => settingsPanel.querySelector(".drawer-body"),
         dismissThreshold: 110,
         velocityThreshold: 0.11,

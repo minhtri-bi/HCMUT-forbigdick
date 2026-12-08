@@ -7966,10 +7966,19 @@ html[data-theme="swiss-ash"] .seat-lvl-4 {
     overlay var(--dur-exit) allow-discrete;
 }
 
+.course-popover[data-placement="top"][hidden] {
+  transform: scale(0.985) translateY(4px);
+}
+
 @starting-style {
   .course-popover {
     opacity: 0;
     transform: scale(0.96) translateY(-4px);
+  }
+
+  .course-popover[data-placement="top"] {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
   }
 }
 
@@ -20966,8 +20975,17 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     animation: reducedFadeIn 140ms var(--ease-out) both !important;
   }
 
+  .modal-backdrop,
+  .drawer-backdrop,
   .popover-card,
-  .course-popover,
+  .course-popover {
+    transform: none !important;
+    transition:
+      opacity 120ms var(--ease-out),
+      display 120ms allow-discrete,
+      overlay 120ms allow-discrete !important;
+  }
+
   .modal-card,
   .drawer-panel,
   .toast,
@@ -20975,7 +20993,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   .excluded-cross-banner,
   .scan-screen-queue-pill {
     transform: none !important;
-    transition: opacity 140ms var(--ease-out) !important;
+    transition: opacity 120ms var(--ease-out) !important;
   }
 }
 
@@ -21976,6 +21994,20 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 }
 
 @media (max-width: 768px) {
+  .modal-card {
+    overscroll-behavior-y: contain;
+  }
+
+  .modal-card > .modal-head,
+  .course-popover > .cp-head,
+  .rubric-popover > .pop-head,
+  .profile-popover > .pop-head,
+  .alerts-popover > .pop-head,
+  .score-popover > .pop-head,
+  .variant-popover > .pop-head {
+    touch-action: none;
+  }
+
   .course-popover::before,
   .rubric-popover::before,
   .profile-popover::before,
@@ -22061,7 +22093,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 #gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-weight-bar,
 #gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-comp-table,
 #gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-course-foot-top,
-#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-manual-bar {
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-manual-bar,
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-course-foot:not(:has(.gpa-course-result:not([hidden]), .gpa-next-delta-chip:not([hidden]))) {
   display: none;
 }
 

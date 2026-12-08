@@ -359,6 +359,9 @@ def test_group_b_ux_upgrades_contracts() -> None:
         "data-tctl-gate-idx",
         "is-gate-linked",
         "initRoadmapTctlGateLinking",
+        "crowdedIdxSet",
+        'role="button" aria-pressed="false"',
+        "pinnedGateIdx",
     ):
         assert marker in js, f"Missing Roadmap TCTL tick marker {marker}"
     assert ".rm-tctl-tick.is-gate-linked" in css
@@ -373,10 +376,12 @@ def test_group_b_ux_upgrades_contracts() -> None:
         "SKIP_WINDOW_MS = 400",
         "stashNativeTitle",
         "restoreNativeTitle",
+        "pruneDisconnectedFastTooltip",
+        "if (openTimer !== null)",
     ):
         assert marker in js, f"Missing Fast Tooltip marker {marker}"
 
-    # B3: Pointer Events swipe-to-dismiss with setPointerCapture, 0.11 velocity & rubber-band damping
+    # B3: Pointer Events swipe-to-dismiss with setPointerCapture, rolling 0.11 velocity & rubber-band damping
     for marker in (
         "attachSwipeToDismiss",
         "initMobileSwipeDismiss",
@@ -384,9 +389,27 @@ def test_group_b_ux_upgrades_contracts() -> None:
         "velocityThreshold = Number(opts.velocityThreshold) || 0.11",
         "rubberBand",
         "is-swipe-dragging",
+        "computeReleaseVelocity",
+        "hasScrolledAncestor",
+        "suppressNextClick",
+        "isTouchOrMobile",
     ):
         assert marker in js, f"Missing Swipe-to-Dismiss marker {marker}"
     assert ".is-swipe-dragging" in css
+    assert ".modal-card > .modal-head," in css
+    assert "touch-action: none;" in css
+
+    # A6 regression: markStageSwitchSpeed must NOT clear body.is-instant-stage-switch via setTimeout
+    mark_idx = js.index("function markStageSwitchSpeed(")
+    mark_body = js[mark_idx : js.index("}", mark_idx) + 1]
+    assert "setTimeout" not in mark_body, (
+        "Removing is-instant-stage-switch on a timer replays stageViewEnter late"
+    )
+
+    # A9 regression: muted SFX slider thumb matches 0% readout
+    sync_sfx_idx = js.index("function syncSfxToggleUi(")
+    sync_sfx_body = js[sync_sfx_idx : sync_sfx_idx + 1400]
+    assert "const displayPct = muted ? 0 : volPct;" in sync_sfx_body
 
     # B4: GPA compact/expandable course-card toggle + live +1 letter grade delta cue
     assert 'id="btnGpaCompactToggle"' in html
@@ -395,6 +418,7 @@ def test_group_b_ux_upgrades_contracts() -> None:
     for marker in (
         "computeCourseNextGradeDelta",
         "syncGpaNextGradeDeltasInPlace",
+        "getGpaExpandTooltip",
         "data-toggle-course-expand",
         "data-course-next-delta",
         "data-bump-grade",
