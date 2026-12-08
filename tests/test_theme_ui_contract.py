@@ -246,6 +246,8 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
         (None, None, "pure-black", "dark", "#000000"),
         ("", None, "pure-black", "dark", "#000000"),
         ("unknown-theme", None, "pure-black", "dark", "#000000"),
+        ("toString", None, "pure-black", "dark", "#000000"),
+        ("constructor", None, "pure-black", "dark", "#000000"),
         ("dark", None, "pure-black", "dark", "#000000"),
         ("light", None, "warm-paper", "light", "#f4f1e8"),
         *[(tid, None, tid, scheme, color) for tid, scheme, color in EXPECTED_THEMES],
@@ -612,3 +614,71 @@ assert(api.get() === "custom" && reset.canvas === "#000000" && reset.surface ===
         check=False,
     )
     assert run_proc.returncode == 0, run_proc.stderr or run_proc.stdout
+
+
+def test_wcag_aa_accent_ink_and_on_emerald_rose_css_tokens() -> None:
+    """[M-CSS-2] Active text buttons/tabs use --accent-ink; GPA gain/drop tags use --on-emerald/--on-rose."""
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+
+    def _rule_bodies(selector_prefix: str) -> list[str]:
+        bodies: list[str] = []
+        pos = 0
+        while True:
+            idx = css.find(selector_prefix, pos)
+            if idx == -1:
+                break
+            open_b = css.index("{", idx)
+            close_b = css.index("}", open_b)
+            bodies.append(css[open_b + 1 : close_b])
+            pos = close_b + 1
+        assert bodies, f"Selector not found: {selector_prefix}"
+        return bodies
+
+    def _rule_body(selector_prefix: str) -> str:
+        return _rule_bodies(selector_prefix)[0]
+
+    for sel in (".text-btn {", ".rail-tab.is-active {", ".view-switch .view-btn.is-active {"):
+        bodies = _rule_bodies(sel)
+        assert any("color: var(--accent-ink);" in b for b in bodies), f"{sel} missing --accent-ink"
+        assert all("color: var(--accent);" not in b for b in bodies), f"{sel} still uses --accent"
+    assert "color: var(--on-emerald);" in _rule_body(
+        ".gpa-track-dot-proj.is-gain .gpa-track-dot-tag {"
+    )
+    assert "color: var(--on-rose);" in _rule_body(
+        ".gpa-track-dot-proj.is-drop .gpa-track-dot-tag {"
+    )
+
+    # All 6 curated themes + custom dark/light baselines define --on-emerald and --on-rose with >= 4.5:1 AA
+    assert css.count("--on-emerald:") == 8
+    assert css.count("--on-rose:") == 8
+
+    def _rel_lum(hex_str: str) -> float:
+        r, g, b = (int(hex_str[i : i + 2], 16) / 255.0 for i in (1, 3, 5))
+
+        def _lin(c: float) -> float:
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+    def _contrast(a: str, b: str) -> float:
+        la, lb = _rel_lum(a), _rel_lum(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+    for theme_sel in (
+        'html[data-theme="pure-black"]',
+        'html[data-theme="graphite-amber"]',
+        'html[data-theme="obsidian-pine"]',
+        'html[data-theme="noir-burgundy"]',
+        'html[data-theme="warm-paper"]',
+        'html[data-theme="swiss-ash"]',
+        'html[data-theme="custom"][data-scheme="dark"]',
+        'html[data-theme="custom"][data-scheme="light"]',
+    ):
+        body = _rule_body(theme_sel)
+        em = re.search(r"--emerald:\s*(#[0-9a-f]{6})", body, re.IGNORECASE)
+        on_em = re.search(r"--on-emerald:\s*(#[0-9a-f]{6})", body, re.IGNORECASE)
+        ro = re.search(r"--rose:\s*(#[0-9a-f]{6})", body, re.IGNORECASE)
+        on_ro = re.search(r"--on-rose:\s*(#[0-9a-f]{6})", body, re.IGNORECASE)
+        assert em and on_em and ro and on_ro, f"Missing tokens in {theme_sel}"
+        assert _contrast(em.group(1), on_em.group(1)) >= 4.5, f"AA fail emerald in {theme_sel}"
+        assert _contrast(ro.group(1), on_ro.group(1)) >= 4.5, f"AA fail rose in {theme_sel}"

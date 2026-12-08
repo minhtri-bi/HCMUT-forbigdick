@@ -932,11 +932,440 @@ def test_l2_l3_l4_static_html_css_js_readme_contracts() -> None:
     assert "6-criterion Workload Rubric" in readme
     assert "5-criterion Workload Rubric" not in readme
 
-    # Cache-buster sync across all 3 static assets + TM_EXPECTED_VERSION untouched
+    # Cache-buster sync across all 3 static assets + TM_EXPECTED_VERSION synced to 1.2.4
     m_css = re.search(r"/static/styles\.css\?v=(\w+)", html)
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208h"
-    assert 'TM_EXPECTED_VERSION = "1.2.3"' in js
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208i"
+    assert 'TM_EXPECTED_VERSION = "1.2.4"' in js
     assert "state.lastFilter" not in js
+
+
+def test_audit_24h_frontend_static_contracts() -> None:
+    """Static regression guards for H-BUG-1..2, M-HTML-1, M-FE-6, and L-HTML/FE."""
+    js = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # H-BUG-1: no stale `actionable.map` reference in #btnCopyAllCodes
+    assert "actionable.map(" not in js
+    assert "actionableItems.map((" in js
+
+    # H-BUG-2: #chkAssumePassed and #chkStrictRules live inside <div class="ui-switch-card ...">
+    # with explicit <label for="..."> and NO .inline-help-btn inside any <label>.
+    for chk_id in ("chkAssumePassed", "chkStrictRules"):
+        assert f'<label for="{chk_id}"' in html
+        assert f'id="{chk_id}"' in html
+    for label_match in re.finditer(r"<label\b[^>]*>[\s\S]*?</label>", html):
+        assert "inline-help-btn" not in label_match.group(0), (
+            f"Found inline-help-btn nested inside <label>: {label_match.group(0)[:120]}"
+        )
+
+    # M-HTML-1: #assetFallbackGuard injects <style id="assetFallbackStyle"> instead of inline ov.style.cssText
+    guard_block = html[html.index('id="assetFallbackGuard"') :]
+    assert "assetFallbackStyle" in guard_block
+    assert ".app-error-overlay[hidden]" in guard_block
+    assert "ov.style.cssText" not in guard_block
+
+    # L-HTML: prototype-safe theme map lookup + role="alert" on #loginFormError
+    assert "Object.prototype.hasOwnProperty.call(M, raw)" in html
+    assert 'id="loginFormError" role="alert"' in html
+
+    # M-FE-6: #btnClearSession resets monitorState.webhook & Compare Pick syncs reminders + closes variant popover
+    clear_idx = js.index('$("btnClearSession")?.addEventListener')
+    clear_block = js[clear_idx : clear_idx + 1800]
+    assert "monitorState.webhook =" in clear_block
+    assert "inpMonitorWebhookUrl" in clear_block
+    assert "renderMonitorWebhookUi()" in clear_block
+
+    cmp_pick_idx = js.index('$("btnComparePickA")?.addEventListener')
+    cmp_pick_block = js[cmp_pick_idx : cmp_pick_idx + 1200]
+    assert cmp_pick_block.count("closeVariantPopover()") == 2
+    assert cmp_pick_block.count("syncSelectedPlanReminders({ refreshPreview: true })") == 2
+
+    # L-FE: zero inline 11.5px or 11px font-sizes; global shortcuts skip active scanScreen; SSE .catch
+    assert "font-size:11.5px" not in js
+    assert "font-size:11px" not in js
+    assert 'state.scanScreenMode !== "hidden"' in js
+    assert "Promise.resolve(handleScanStatusUpdate(scan, runToken)).catch(" in js
+
+    # PNG canvas exporter supports Period 1 & Sunday (day=8 -> CN)
+    png_idx = js.index("function renderTimetableToCanvas(")
+    png_end = js.index("function refreshExportPngPreview(", png_idx)
+    png_block = js[png_idx:png_end]
+    assert "hasDay8" in png_block
+    assert 'd === 8 ? "CN"' in png_block
+    assert "Math.max(1, Math.min(minP, 2))" in png_block
+
+
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_audit_24h_frontend_runtime_fixes_node() -> None:
+    """Node-VM behavioral tests for H-BUG-1, M-FE-1..6, and L-FE fixes in app.js."""
+    script = (
+        _SLICE_HELPER_JS
+        + r"""
+const code = [
+  sliceBetween("function foldVi(", "function formatYearVi("),
+  sliceBetween("function stopHealthReconnectLoop(", "function setAppShellSiblingsInert("),
+  sliceBetween("function showAppErrorOverlay(", "function openCorruptStorageDialog("),
+  sliceBetween("function stepStorageKey(", "function computeStudentInitials("),
+  sliceBetween("function renderSelectedPlanStage(", "function getSlotSeatStats("),
+  sliceBetween("function renderD2StepsChecklist(", "function renderExcludedView("),
+  sliceBetween("async function runSolve(", "async function loadWorkspace("),
+  sliceBetween("async function handleScanStatusUpdate(", "function scheduleScanFallbackPoll("),
+  sliceBetween("async function handleExportPlan(", "/* ---- BKalendar Timetable"),
+  sliceBetween("function countPlanStudyDays(", "function openComparePlansModal("),
+  sliceBetween("function renderMonitorSparkline(", "function syncMonitorCheckButtonUi("),
+].join("\n\n");
+
+const copiedTexts = [];
+const toasts = [];
+const scanScreenCalls = [];
+const inlineBannerCalls = [];
+const connBarCalls = [];
+let refreshStateImpl = async () => {};
+let apiPostImpl = async () => ({});
+let fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ status: "ok", maintenance: false }) });
+let renderAppCount = 0;
+
+const makeEl = (extra = {}) => ({
+  hidden: false,
+  disabled: false,
+  open: true,
+  textContent: "",
+  innerHTML: "",
+  value: "",
+  style: {},
+  dataset: {},
+  attrs: {},
+  classList: {
+    _s: new Set(),
+    add(c) { this._s.add(c); },
+    remove(c) { this._s.delete(c); },
+    toggle(c, v) { if (v) this._s.add(c); else this._s.delete(c); },
+    contains(c) { return this._s.has(c); },
+  },
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  getAttribute(k) { return this.attrs[k] || null; },
+  querySelectorAll() { return []; },
+  addEventListener() {},
+  focus() {},
+  ...extra,
+});
+
+const dom = new Proxy({}, {
+  get(target, prop) {
+    if (!(prop in target)) target[prop] = makeEl();
+    return target[prop];
+  },
+});
+
+const lsStore = new Map();
+const sandbox = {
+  RECONNECT_BACKOFF_MS: [2000, 4000, 8000, 15000],
+  CSRF_RELOAD_MESSAGE: "csrf",
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  fetch: (...args) => fetchImpl(...args),
+  navigator: {
+    onLine: true,
+    clipboard: { writeText: (t) => { copiedTexts.push(t); return Promise.resolve(); } },
+  },
+  localStorage: {
+    getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+    setItem: (k, v) => lsStore.set(k, String(v)),
+  },
+  document: {
+    hidden: false,
+    activeElement: null,
+    querySelectorAll: () => [],
+  },
+  $: (id) => dom[id],
+  escapeHtml: (s) => String(s ?? ""),
+  sfx: () => ({ playPop() {}, playSuccess() {}, playError() {}, playToggle() {} }),
+  showToast: (m, t = "info") => toasts.push({ m, t }),
+  announceStatus: () => {},
+  buildDisconnectMessage: (m) => `msg:${m}`,
+  parseRetryAfterSeconds: () => null,
+  setConnectionBarState: (m, opts) => {
+    sandbox.errRecovery.connState = m;
+    connBarCalls.push({ m, opts });
+  },
+  setAppShellSiblingsInert: () => {},
+  inspectCorruptStorageKeys: () => [],
+  hideStorageResetConfirm: () => {},
+  runPostBootTasks: () => {},
+  startMybkMonitorStream: () => {},
+  refreshState: () => refreshStateImpl(),
+  apiPost: (...args) => apiPostImpl(...args),
+  downloadCsvBlob: () => {},
+  getSelectedPlan: () => sandbox.state._plan || null,
+  getSelectedVariantIndex: () => 1,
+  getPlanByRankOrVariant: (rank) =>
+    (sandbox.state.result?.clusters || []).find((c) => c.rank === rank) || null,
+  extractPlanCourseGroupsList: (plan) => plan.added_courses || [],
+  normalizeGroupKey: (g) => String(g || "").trim().toUpperCase(),
+  formatMonitorClock: (iso) => (iso ? `CLK(${iso})` : "--:--:--"),
+  formatMonitorLatency: (ms) => `${ms}ms`,
+  syncTampermonkeyHelper: () => {},
+  splitStepNoteAndDetail: (st) => ({ shortNote: st.note || "", detailNote: "" }),
+  getOrderedPlanSteps: (plan) =>
+    (plan.steps || []).map((st, i) => ({
+      st,
+      isActionable: st.action !== "GIỮ NGUYÊN Đ1",
+      actionKey: `${st.code}:${i}`,
+      hotness: null,
+    })),
+  renderVariantControls: () => {},
+  renderBackupModeBar: () => {},
+  renderEditStabilityBar: () => {},
+  renderFriendMatchBar: () => {},
+  renderPlanDock: () => {},
+  readFilterFromControls: () => ({}),
+  applyFilterToControls: () => {},
+  resetVariantState: () => { sandbox.state.solveSeq += 1; },
+  renderApp: () => { renderAppCount += 1; },
+  syncSelectedPlanReminders: () => {},
+  pulsePlanRank: () => {},
+  updateDrawerLiveStatus: () => {},
+  applyDeploymentModeUi: () => {},
+  stopScanProgressStream: () => {},
+  applyBkalAutoDefaults: () => {},
+  syncCalendarModalUi: () => {},
+  refreshCalendarPreview: async () => {},
+  enterWorkspaceFromScanScreen: () => {},
+  handleSessionExpired: () => {},
+  isScanStreamActive: () => false,
+  renderScanProgressUi: () => {},
+  renderScanScreen: (mode, scan) => {
+    sandbox.state.scanScreenMode = mode;
+    scanScreenCalls.push({ mode, scan });
+  },
+  renderInlineScanBanner: (mode, scan) => {
+    inlineBannerCalls.push({ mode, scan });
+  },
+  monitorState: { eventSource: null },
+  appErrorOverlayDepth: 0,
+  appErrorOverlayOpen: false,
+  errRecovery: {
+    connState: "",
+    connectionLost: false,
+    bootFailed: false,
+    healthBackoffIndex: 0,
+    healthProbeInFlight: false,
+    healthReconnectTimer: null,
+    healthProbeAbort: null,
+    overlayDismissible: false,
+    pendingResetScope: "corrupt",
+    corruptStorageKeys: [],
+    overlayTriggerEl: null,
+  },
+  state: {
+    hasWorkspace: true,
+    selectedRank: 1,
+    solveSeq: 1,
+    isSolving: false,
+    pendingSolve: false,
+    solveDebounceTimer: null,
+    stepsSortMode: "hot",
+    stepsKeepExpanded: false,
+    scanRunToken: 1,
+    handledDoneScanToken: 0,
+    scanInlineMode: false,
+    scanScreenMode: "hidden",
+    activeScanOnlyCodes: [],
+    activeScanTkbOnly: false,
+    quickRefreshCodes: [],
+    tkbOnlyScan: false,
+    lastScanMeta: { tkbOnly: true, onlyCodes: [] },
+    excludedCodes: new Set(),
+    workspaceMeta: { term: "HK262" },
+    gpa: { initializedKey: null },
+    calExport: { source: "current_tkb", pasteExpanded: false },
+    compareModal: { rankA: 1, rankB: 2 },
+    activeVariantByRank: {},
+    result: { clusters: [] },
+  },
+};
+
+vm.runInNewContext(
+  code +
+    "\nglobalThis.__api = { EXCLUDED_CATEGORY_ORDER, FORCE_INCLUDABLE_EXCLUDED_CATS, inferExcludedCategory, stopHealthReconnectLoop, markConnectionRecoveredIfNeeded, probeServerHealth, showAppErrorOverlay, hideAppErrorOverlay, readStepChecks, renderSelectedPlanStage, renderD2StepsChecklist, runSolve, handleScanStatusUpdate, handleExportPlan, renderComparePlansContent, renderMonitorSparkline };",
+  sandbox
+);
+const api = sandbox.__api;
+
+(async () => {
+  // 1. H-BUG-1: #btnCopyAllCodes works with actionableItems including HỦY MÔN Đ1
+  const planSteps = {
+    cluster_id: "c1",
+    steps: [
+      { step: "Bước 9", action: "ĐĂNG KÝ MỚI Đ2", code: "CO2013", name: "CSDL", credits: 4, to_group: "L01", seats: "10/50", schedule: "T2" },
+      { step: "Bước 8", action: "ĐỔI NHÓM Đ1", code: "MT1003", name: "Giải tích", credits: 4, from_group: "A01", to_group: "A02", seats: "5/50", schedule: "T3" },
+      { step: "Bước 7", action: "HỦY MÔN Đ1", code: "PH1003", name: "Vật lý", credits: 4, from_group: "L03", to_group: "", seats: "-", schedule: "-" },
+    ],
+  };
+  api.renderD2StepsChecklist(planSteps);
+  dom.btnCopyAllCodes.onclick();
+  assert.strictEqual(copiedTexts.length, 1);
+  assert.strictEqual(
+    copiedTexts[0],
+    "Bước 1: CO2013 (L01) - CSDL\nBước 2: MT1003 (A01 -> A02) - Giải tích\nBước 3: PH1003 (Hủy L03) - Vật lý"
+  );
+
+  // 2. M-FE-3: readStepChecks safely returns {} on "null" / "[]" / corrupt JSON
+  lsStore.set("hcmut_d2_checks::HK262::c1", "null");
+  eqJson(api.readStepChecks(planSteps), {});
+  lsStore.set("hcmut_d2_checks::HK262::c1", "[1,2]");
+  eqJson(api.readStepChecks(planSteps), {});
+  lsStore.set("hcmut_d2_checks::HK262::c1", "{bad");
+  eqJson(api.readStepChecks(planSteps), {});
+
+  // 3. L-FE: time_conflict category excluded from FORCE_INCLUDABLE_EXCLUDED_CATS
+  assert(api.EXCLUDED_CATEGORY_ORDER.includes("time_conflict"));
+  assert(!api.FORCE_INCLUDABLE_EXCLUDED_CATS.has("time_conflict"));
+  assert.strictEqual(api.inferExcludedCategory({ code: "CO3065", category: "time_conflict", reason: "Trùng giờ bận" }), "time_conflict");
+
+  // 4. L-FE: 0 plans clears mobileAgendaList, mobileDayTabs, stepsKeepDetails, stepsKeepTableBody, tabStepsCount
+  dom.mobileAgendaList.innerHTML = "<div>stale</div>";
+  dom.mobileDayTabs.innerHTML = "<button>stale</button>";
+  dom.stepsKeepDetails.hidden = false;
+  dom.stepsKeepDetails.open = true;
+  dom.stepsKeepTableBody.innerHTML = "<tr>stale</tr>";
+  dom.tabStepsCount.hidden = false;
+  dom.tabStepsCount.textContent = "5";
+  sandbox.state._plan = null;
+  sandbox.state.result = { clusters: [] };
+  api.renderSelectedPlanStage();
+  assert.strictEqual(dom.mobileAgendaList.innerHTML, "");
+  assert.strictEqual(dom.mobileDayTabs.innerHTML, "");
+  assert.strictEqual(dom.stepsKeepDetails.hidden, true);
+  assert.strictEqual(dom.stepsKeepDetails.open, false);
+  assert.strictEqual(dom.stepsKeepTableBody.innerHTML, "");
+  assert.strictEqual(dom.tabStepsCount.hidden, true);
+  assert.strictEqual(dom.tabStepsCount.textContent, "0");
+
+  // 5. L-FE: showAppErrorOverlay & hideAppErrorOverlay no-op when dataset.errorKind === "asset"
+  dom.appErrorOverlay.hidden = false;
+  dom.appErrorOverlay.dataset.errorKind = "asset";
+  dom.appErrorTitle.textContent = "ASSET BROKEN";
+  api.showAppErrorOverlay({ kind: "runtime", title: "OVERWRITE", force: true });
+  assert.strictEqual(dom.appErrorTitle.textContent, "ASSET BROKEN");
+  api.hideAppErrorOverlay(false);
+  assert.strictEqual(dom.appErrorOverlay.hidden, false, "Asset fallback overlay must not be hidden");
+  dom.appErrorOverlay.dataset.errorKind = "";
+  dom.appErrorOverlay.hidden = true;
+
+  // 6. M-FE-1: handleScanStatusUpdate idle -> recoverable error; done + refreshState reject -> error
+  sandbox.state.scanScreenMode = "running";
+  sandbox.state.scanInlineMode = false;
+  await api.handleScanStatusUpdate({ status: "idle" }, 1);
+  assert.strictEqual(sandbox.state.scanScreenMode, "error");
+  assert.strictEqual(sandbox.state.lastScanMeta.tkbOnly, true, "Must preserve lastScanMeta CTĐT/TKB UI");
+
+  sandbox.state.scanRunToken = 2;
+  sandbox.state.scanScreenMode = "running";
+  refreshStateImpl = async () => { throw new Error("boom refresh"); };
+  await api.handleScanStatusUpdate({ status: "done" }, 2);
+  assert.strictEqual(sandbox.state.scanScreenMode, "error");
+  assert(scanScreenCalls[scanScreenCalls.length - 1].scan.error.includes("boom refresh"));
+  refreshStateImpl = async () => {};
+
+  // 7. M-FE-2: external abort from stopHealthReconnectLoop does NOT flip connectionLost back to true
+  sandbox.errRecovery.connectionLost = true;
+  fetchImpl = (_url, opts) => new Promise((_res, rej) => {
+    opts.signal.addEventListener("abort", () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      rej(err);
+    });
+  });
+  const probePromise = api.probeServerHealth({ manual: false });
+  api.markConnectionRecoveredIfNeeded();
+  const probeRes = await probePromise;
+  assert.strictEqual(probeRes, false);
+  assert.strictEqual(sandbox.errRecovery.connectionLost, false, "External abort must not re-set connectionLost");
+  assert.strictEqual(sandbox.errRecovery.connState, "recovered");
+
+  // M-FE-2: prevBackoff preserved across failing refreshState when bootFailed=true
+  sandbox.errRecovery.bootFailed = true;
+  sandbox.errRecovery.connectionLost = true;
+  sandbox.errRecovery.healthBackoffIndex = 1;
+  fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ status: "ok", maintenance: false }) });
+  refreshStateImpl = async () => { throw new Error("state 500"); };
+  const bootFailRes = await api.probeServerHealth({ manual: false });
+  assert.strictEqual(bootFailRes, false);
+  assert.strictEqual(sandbox.errRecovery.healthBackoffIndex, 2, "Backoff must increment from prevBackoff=1 to 2");
+  api.stopHealthReconnectLoop();
+  refreshStateImpl = async () => {};
+  const bootOkRes = await api.probeServerHealth({ manual: false });
+  assert.strictEqual(bootOkRes, true);
+  assert.strictEqual(sandbox.errRecovery.healthBackoffIndex, 0);
+  assert.strictEqual(sandbox.errRecovery.bootFailed, false);
+
+  // 8. M-FE-4: runSolve drops stale response when solveSeq changes mid-flight
+  let resolveSolve = null;
+  apiPostImpl = () => new Promise((r) => { resolveSolve = r; });
+  sandbox.state.hasWorkspace = true;
+  sandbox.state.solveSeq = 10;
+  renderAppCount = 0;
+  const solvePromise = api.runSolve();
+  sandbox.state.solveSeq = 11; // Workspace changed while solve in flight
+  resolveSolve({ filter: { min_credits: 12 }, result: { clusters: [{ rank: 1 }] } });
+  await solvePromise;
+  assert.strictEqual(renderAppCount, 0, "Stale runSolve response must NOT render");
+
+  // 9. M-FE-5: handleExportPlan catches errors and shows error toast
+  apiPostImpl = async () => { throw new Error("HTTP 500"); };
+  toasts.length = 0;
+  await api.handleExportPlan();
+  assert(toasts.some((t) => t.t === "error" && t.m.includes("HTTP 500")));
+
+  // 10. M-FE-6: renderMonitorSparkline reads s.at & uses var(--fs-xs); Compare grid supports Period 1 + CN
+  api.renderMonitorSparkline([]);
+  assert(dom.monitorSparkline.innerHTML.includes("var(--fs-xs)"));
+  api.renderMonitorSparkline([{ at: "2026-12-08T10:00:00+07:00", status: "UP", latency_ms: 120 }]);
+  assert(dom.monitorSparkline.innerHTML.includes("CLK(2026-12-08T10:00:00+07:00)"));
+
+  sandbox.state.result = {
+    clusters: [
+      {
+        rank: 1,
+        total_credits: 4,
+        rubric_score: 90,
+        d1_edits: 0,
+        campus_switches: 0,
+        free_days: 4,
+        heavy_count: 0,
+        added_courses: [{ code: "CO2013", name: "CSDL", group: "L01" }],
+        day_schedule: { "2": [{ code: "CO2013", name: "CSDL", group: "L01", start: 1, end: 2 }] },
+      },
+      {
+        rank: 2,
+        total_credits: 4,
+        rubric_score: 85,
+        d1_edits: 0,
+        campus_switches: 0,
+        free_days: 4,
+        heavy_count: 0,
+        added_courses: [{ code: "CO2013", name: "CSDL", group: "L02" }],
+        day_schedule: { "8": [{ code: "CO2013", name: "CSDL", group: "L02", start: 2, end: 4 }] },
+      },
+    ],
+  };
+  dom.cmpSelectA.value = "1";
+  dom.cmpSelectB.value = "2";
+  api.renderComparePlansContent();
+  assert(dom.cmpDiffGrid.innerHTML.includes(">CN</div>"), "Compare grid must add CN column for Sunday");
+  assert(dom.cmpDiffGrid.innerHTML.includes("grid-row:2 / span 2"), "Period 1 must render on grid-row:2, not header row 1");
+  assert(!dom.cmpCourseDiff.innerHTML.includes("11.5px"), "Compare diff must not use 11.5px");
+
+  console.log(JSON.stringify({ ok: true }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    )
+    assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True

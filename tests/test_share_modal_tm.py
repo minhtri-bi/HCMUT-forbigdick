@@ -71,12 +71,14 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
     # 4. Compare Plans modal cards also keep opaque backing
     assert "linear-gradient(var(--accent-soft), var(--accent-soft)), var(--card-bg)" in styles_css
 
-    # 5. Cache-buster synchronized across all 3 static assets
+    # 5. Cache-buster synchronized across all 3 static assets + TM version contract
     m_css = re.search(r"/static/styles\.css\?v=(\w+)", index_html)
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", index_html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", index_html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1)
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208i"
+    assert 'const TM_EXPECTED_VERSION = "1.2.4";' in app_js
+    assert 'const TM_MIN_COMPAT_VERSION = "1.2.0";' in app_js
 
     # 6. Tier-3 docs updated under stable anchors
     assert "Chuyển trực tiếp mã chia sẻ sang Tampermonkey không cần đăng nhập" in docs_html
@@ -140,7 +142,10 @@ const decoded = {{
       group: "A05",
       credits: 2,
       name: "Kinh tế chính trị Mác - Lênin",
-      slots: [{{ day: 4, start: 8, end: 9, room: "B4-201", campus: "CS1" }}],
+      slots: [
+        {{ day: 4, start: 1, end: 2, room: "B4-201", campus: "CS1" }},
+        {{ day: 8, start: 2, end: 4, room: "H6-101", campus: "CS2" }},
+      ],
     }},
     {{
       code: "CUSTOM_BAD",
@@ -155,11 +160,12 @@ const decoded = {{
   ],
 }};
 
-// 1. Full payload conversion (skips non-HCMUT course code and private blocks)
+// 1. Full payload conversion (skips non-HCMUT course code and private blocks; source="share"; CN for day 8)
 const fullPayload = buildTampermonkeyPayloadFromShare(decoded);
 assert(fullPayload, "Expected non-null payload");
 assert.strictEqual(fullPayload.app, "bk-plan-dkmh-highlighter");
 assert.strictEqual(fullPayload.version, 1);
+assert.strictEqual(fullPayload.source, "share");
 assert.strictEqual(fullPayload.dot_code, "HK262_D2");
 assert.strictEqual(fullPayload.targets.length, 3);
 assert.strictEqual(fullPayload.targets[0].code, "MT1005");
@@ -168,6 +174,7 @@ assert.strictEqual(fullPayload.targets[0].action, "new");
 assert.strictEqual(fullPayload.targets[1].code, "CO2039");
 assert.strictEqual(fullPayload.targets[1].to_group, "A01_A02");
 assert.strictEqual(fullPayload.targets[1].schedule, "T4 (5–6), T5 (8–12)");
+assert.strictEqual(fullPayload.targets[2].schedule, "T4 (1–2), CN (2–4)");
 
 // 2. Subset selection conversion
 const partialPayload = buildTampermonkeyPayloadFromShare(decoded, new Set(["CO2039", "SP1033"]));
@@ -266,3 +273,147 @@ console.log("SHARE_TM_ROUNDTRIP_OK");
         f"Node harness failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     )
     assert "SHARE_TM_ROUNDTRIP_OK" in proc.stdout
+
+
+def test_share_codec_period1_sunday_decode_seq_and_slotless_node():
+    """Verify Period 1, Sunday (day=8 -> CN), decodeSeq race guard, and slotless handling."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js not available in PATH")
+
+    app_js_path = WEB_DIR / "app.js"
+    harness = r"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function sliceBetween(startMarker, endMarker) {
+  const s = src.indexOf(startMarker);
+  assert(s !== -1, `Start marker not found: ${startMarker}`);
+  const e = src.indexOf(endMarker, s);
+  assert(e !== -1, `End marker not found: ${endMarker}`);
+  return src.slice(s, e);
+}
+
+const code = [
+  sliceBetween("const SHARE_MAX_INPUT_LEN =", "function classifySharedCourses("),
+  sliceBetween("function getShareCourseToneClass(", "function syncShareViewModeUi("),
+  sliceBetween("async function runShareDecode(", "async function refreshShareExportCode("),
+].join("\n\n");
+
+const toasts = [];
+const dom = {
+  sharePreviewGrid: { style: {}, innerHTML: "" },
+  sharePreviewMeta: { textContent: "" },
+  sharePreviewDetail: { hidden: true, innerHTML: "" },
+  inpShareCode: { value: "" },
+  shareDecodeError: { hidden: true, textContent: "" },
+  shareDecodeRecovery: { hidden: true },
+  shareDecodedWrap: { hidden: true },
+};
+
+const sandbox = {
+  TextEncoder,
+  TextDecoder,
+  btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+  atob: (s) => Buffer.from(s, "base64").toString("binary"),
+  Uint8Array,
+  PERIOD_TIMES: { 1: ["06:00", "06:50"], 2: ["07:00", "07:50"], 3: ["08:00", "08:50"] },
+  CUSTOM_BLOCK_COLORS: new Set(["violet", "emerald", "amber", "rose", "cobalt", "slate"]),
+  $: (id) => dom[id] || null,
+  escapeHtml: (s) => String(s ?? ""),
+  sfx: () => ({ playPop() {}, playError() {} }),
+  showToast: (m, t) => toasts.push({ m, t }),
+  renderDecodedShareView: () => {},
+  state: {
+    activeTerm: "HK262",
+    workspaceMeta: { dot_dk_name: "HK262_D2", term: "HK262" },
+    result: { candidates: [{ code: "PE1003", name: "Bóng đá", credits: 0 }], d1_courses: [] },
+    customBlocks: [
+      { title: "CLB CN", code: "", day: 8, start_period: 1, end_period: 2, room: "Sân", color: "emerald", kind: "custom", avoid_conflict: false },
+    ],
+    shareModal: { selectedCodes: new Set(["PE1003"]), focusedCode: "", viewMode: "grid", previewVisible: true, decoded: null, decodeSeq: 0 },
+  },
+};
+
+const ctx = vm.createContext(sandbox);
+vm.runInContext(
+  code + "\nglobalThis.__api = { buildShareCourseTuplesFromPlan, encodeShareScheduleCode, decodeShareScheduleCode, renderSharePreviewGrid, runShareDecode };",
+  ctx
+);
+const api = ctx.__api;
+
+(async () => {
+  // 1. Roundtrip Period 1 & Sunday (day=8) for both courses and custom blocks
+  const plan = {
+    rank: 1,
+    total_credits: 3,
+    day_schedule: {
+      "2": [{ code: "PE1003", group: "L01", name: "Bóng đá", start: 1, end: 2, room: "Sân 1", campus: "CS2" }],
+      "8": [{ code: "CO2013", group: "L02", name: "Hệ CSDL", start: 2, end: 4, room: "H6-201", campus: "CS2" }],
+    },
+    steps: [{ code: "CO2013", name: "Hệ CSDL", credits: 4, to_group: "L02" }],
+  };
+  const tuples = api.buildShareCourseTuplesFromPlan(plan);
+  assert.strictEqual(tuples.length, 2);
+  const enc = await api.encodeShareScheduleCode(plan, { includeCustom: true });
+  const dec = await api.decodeShareScheduleCode(enc.code);
+  assert.strictEqual(dec.courses.length, 2);
+  assert.strictEqual(dec.courses[0].slots[0].start, 1);
+  assert.strictEqual(dec.courses[1].slots[0].day, 8);
+  assert.strictEqual(dec.blocks.length, 1);
+  assert.strictEqual(dec.blocks[0].day, 8);
+  assert.strictEqual(dec.blocks[0].start_period, 1);
+
+  // 2. renderSharePreviewGrid includes dynamic CN column & starts at Period 1 (grid-row:2)
+  api.renderSharePreviewGrid(dec, { items: [] }, new Map([["PE1003", 0], ["CO2013", 1]]));
+  assert(dom.sharePreviewGrid.innerHTML.includes(">CN</div>"), "Expected CN day header");
+  assert(dom.sharePreviewGrid.innerHTML.includes("grid-row:2 / span 2"), "Period 1 card must start at grid-row:2");
+  assert(dom.sharePreviewMeta.textContent.includes("T2–CN · Tiết 1–4"), dom.sharePreviewMeta.textContent);
+
+  // Without Sunday, CN column must be omitted
+  const noSunDec = { ...dec, courses: [dec.courses[0]], blocks: [] };
+  api.renderSharePreviewGrid(noSunDec, { items: [] }, new Map([["PE1003", 0]]));
+  assert(!dom.sharePreviewGrid.innerHTML.includes(">CN</div>"), "CN column should be omitted without Sunday slots");
+
+  // 3. Slotless course is NOT auto-selected & triggers notice
+  const slotlessPayload = { v: 1, d: "HK262", l: "Test", c: [["CO4029", "L01", 4, "Đồ án", []], ["CO2013", "L01", 4, "CSDL", [[2, 2, 4, "H6", "CS2"]]]] };
+  const b64 = Buffer.from(JSON.stringify(slotlessPayload), "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  dom.inpShareCode.value = "BK1-" + b64;
+  await api.runShareDecode();
+  assert(!sandbox.state.shareModal.selectedCodes.has("CO4029"), "Slotless course must not be auto-selected");
+  assert(sandbox.state.shareModal.selectedCodes.has("CO2013"), "Scheduled course should be selected");
+  assert(toasts.some((t) => t.m.includes("chưa có khung tiết")), "Expected slotless notice toast");
+
+  // 4. decodeSeq drops stale out-of-order decode resolution
+  let resolveFirst = null;
+  let callIdx = 0;
+  ctx.__mockDecode = () => {
+    callIdx += 1;
+    if (callIdx === 1) return new Promise((r) => { resolveFirst = r; });
+    return Promise.resolve({ version: 1, dotCode: "NEW", label: "Newest", courses: [{ code: "MT1003", group: "L01", credits: 4, name: "GT1", slots: [{ day: 2, start: 2, end: 4 }] }], blocks: [] });
+  };
+  vm.runInContext("decodeShareScheduleCode = __mockDecode;", ctx);
+  const p1 = api.runShareDecode();
+  const p2 = api.runShareDecode();
+  await p2;
+  assert.strictEqual(sandbox.state.shareModal.decoded.label, "Newest");
+  resolveFirst({ version: 1, dotCode: "OLD", label: "Stale", courses: [], blocks: [] });
+  await p1;
+  assert.strictEqual(sandbox.state.shareModal.decoded.label, "Newest", "Stale decode overwrote newer decode");
+  console.log("SHARE_CODEC_EDGE_OK");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness, str(app_js_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "SHARE_CODEC_EDGE_OK" in proc.stdout

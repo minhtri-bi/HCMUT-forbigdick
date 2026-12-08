@@ -81,8 +81,16 @@
               : "radial-gradient(ellipse 62% 52% at 14% 10%, " + rgba(aRgb, 0.09) + ", transparent 62%), radial-gradient(ellipse 54% 48% at 86% 88%, " + rgba(sRgb, 0.18) + ", transparent 60%)";
           var reduceAlpha = false;
           try { reduceAlpha = !!(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches); } catch (e) {}
-          var paneRgb = mix(cRgb, sRgb, 0.65);
-          var fltRgb = mix(sRgb, [255, 255, 255], isLight ? 0.50 : 0.03);
+          var subcardBg = !isLight ? toHex(mix(cRgb, sRgb, 0.55)) : toHex(mix(cRgb, [18, 18, 22], 0.03));
+          var accentHover = !isLight
+            ? (aLum > 0.85 ? "#ffffff" : toHex(mix(aRgb, [255, 255, 255], 0.14)))
+            : (aLum < 0.04 ? toHex(mix(aRgb, [255, 255, 255], 0.12)) : toHex(mix(aRgb, [9, 9, 11], 0.14)));
+          var brandBg = !isLight ? toHex(mix(sRgb, aRgb, 0.14)) : ac;
+          var brandBgLum = lum(rgb(brandBg));
+          var brandFg = !isLight ? ink : onAcc;
+          var brandArrow = !isLight
+            ? (aLum > 0.78 ? "#3ecf8e" : (cr(aLum, brandBgLum) >= 3.0 ? ac : ink))
+            : (cr(lum([62, 207, 142]), brandBgLum) >= 3.0 ? "#3ecf8e" : onAcc);
           var setP = el.style && el.style.setProperty ? el.style.setProperty.bind(el.style) : function (k, v) { el.style[k] = v; };
           el.dataset.theme = "custom";
           el.dataset.scheme = scheme;
@@ -94,15 +102,21 @@
           setP("--ink-secondary", ink2);
           setP("--ink-muted", inkM);
           setP("--accent", ac);
+          setP("--accent-hover", accentHover);
           setP("--on-accent", onAcc);
+          setP("--accent-soft", rgba(aRgb, !isLight ? 0.14 : 0.11));
+          setP("--accent-border", rgba(aRgb, !isLight ? 0.34 : 0.30));
+          setP("--brand-bg", brandBg);
+          setP("--brand-fg", brandFg);
+          setP("--brand-border", rgba(aRgb, !isLight ? 0.30 : 0.32));
+          setP("--brand-arrow", brandArrow);
           setP("--card-bg", sf);
-          setP("--glass-pane", rgba(paneRgb, reduceAlpha ? 1 : (isLight ? 0.88 : 0.92)));
+          setP("--subcard-bg", subcardBg);
           setP("--glass-card", rgba(sRgb, reduceAlpha ? 1 : (isLight ? 0.94 : 0.95)));
-          setP("--surface-float", rgba(fltRgb, reduceAlpha ? 1 : (isLight ? 0.98 : 0.97)));
           return;
         }
       }
-      var id = M[raw] ? raw : "pure-black";
+      var id = Object.prototype.hasOwnProperty.call(M, raw) ? raw : "pure-black";
       var info = M[id];
       el.dataset.theme = id;
       el.dataset.scheme = info[0];
@@ -159,8 +173,6 @@
       --card-bg: #121214;
       --subcard-bg: #0c0c0e;
       --glass-card: rgba(18, 18, 20, 0.96);
-      --glass-pane: rgba(10, 10, 11, 0.94);
-      --surface-float: rgba(16, 16, 18, 0.97);
       --glass-border: rgba(255, 255, 255, 0.11);
       --glass-border-strong: rgba(255, 255, 255, 0.18);
       --hairline: rgba(255, 255, 255, 0.08);
@@ -204,8 +216,6 @@
       --card-bg: #211e1b;
       --subcard-bg: #181614;
       --glass-card: rgba(33, 30, 27, 0.92);
-      --glass-pane: rgba(25, 23, 21, 0.90);
-      --surface-float: rgba(33, 29, 26, 0.96);
       --glass-border: rgba(245, 235, 218, 0.10);
       --glass-border-strong: rgba(245, 235, 218, 0.18);
       --hairline: rgba(245, 235, 218, 0.08);
@@ -249,8 +259,6 @@
       --card-bg: #13201a;
       --subcard-bg: #0c1510;
       --glass-card: rgba(19, 32, 26, 0.92);
-      --glass-pane: rgba(13, 22, 18, 0.90);
-      --surface-float: rgba(18, 31, 24, 0.96);
       --glass-border: rgba(215, 242, 226, 0.10);
       --glass-border-strong: rgba(215, 242, 226, 0.18);
       --hairline: rgba(215, 242, 226, 0.08);
@@ -294,8 +302,6 @@
       --card-bg: #211519;
       --subcard-bg: #170e11;
       --glass-card: rgba(33, 21, 25, 0.92);
-      --glass-pane: rgba(24, 15, 18, 0.90);
-      --surface-float: rgba(33, 21, 25, 0.96);
       --glass-border: rgba(247, 224, 230, 0.10);
       --glass-border-strong: rgba(247, 224, 230, 0.18);
       --hairline: rgba(247, 224, 230, 0.08);
@@ -340,8 +346,6 @@
       --card-bg: #fcfbf7;
       --subcard-bg: #f3efe5;
       --glass-card: rgba(252, 251, 247, 0.92);
-      --glass-pane: rgba(250, 248, 242, 0.84);
-      --surface-float: rgba(254, 253, 249, 0.97);
       --glass-border: rgba(30, 28, 25, 0.10);
       --glass-border-strong: rgba(30, 28, 25, 0.16);
       --hairline: rgba(30, 28, 25, 0.08);
@@ -383,8 +387,6 @@
       --card-bg: #ffffff;
       --subcard-bg: #f4f4f6;
       --glass-card: #ffffff;
-      --glass-pane: rgba(250, 250, 251, 0.94);
-      --surface-float: #ffffff;
       --glass-border: rgba(20, 20, 22, 0.10);
       --glass-border-strong: rgba(20, 20, 22, 0.16);
       --hairline: rgba(20, 20, 22, 0.08);
@@ -806,7 +808,7 @@
 </head>
 <body>
   <main class="err-stage">
-    <section class="err-card" role="alert" aria-labelledby="errHeading" aria-describedby="errDesc" data-status="__ERR_STATUS_CODE__" data-tone="__ERR_TONE__">
+    <section class="err-card" aria-labelledby="errHeading" aria-describedby="errDesc" data-status="__ERR_STATUS_CODE__" data-tone="__ERR_TONE__">
       <div class="err-top">
         <a class="brand-link" href="/" aria-label="Về trang chủ BK Plan">
           <span class="brand-mark" aria-hidden="true">
@@ -869,7 +871,10 @@
       var initial = parseInt(cd.getAttribute("data-retry-after") || "0", 10);
       if (!isFinite(initial) || initial <= 0) return;
 
-      var remaining = initial;
+      var deadline = Date.now() + initial * 1000;
+      var announced30 = false;
+      var announced10 = false;
+      var done = false;
       var secEl = document.getElementById("errCountdownSec");
       var visualEl = document.getElementById("errCountdownVisual");
       var liveEl = document.getElementById("errCountdownLive");
@@ -890,18 +895,32 @@
         }
       }
 
-      syncWaitingButton(remaining);
-      var timerId = window.setInterval(function () {
-        remaining -= 1;
+      var timerId = null;
+
+      function tickCountdown() {
+        if (done) return;
+        var remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
         if (remaining > 0) {
           if (secEl) secEl.textContent = String(remaining);
           syncWaitingButton(remaining);
-          if (liveEl && ((remaining === 30 && initial > 30) || (remaining === 10 && initial > 10))) {
-            liveEl.textContent = "Còn " + remaining + " giây nữa để thử lại.";
+          if (liveEl) {
+            if (remaining <= 10 && initial > 10 && !announced10) {
+              announced10 = true;
+              announced30 = true;
+              liveEl.textContent = "Còn " + remaining + " giây nữa để thử lại.";
+            } else if (remaining <= 30 && initial > 30 && !announced30) {
+              announced30 = true;
+              liveEl.textContent = "Còn " + remaining + " giây nữa để thử lại.";
+            }
           }
           return;
         }
-        window.clearInterval(timerId);
+        done = true;
+        if (timerId !== null) {
+          window.clearInterval(timerId);
+          timerId = null;
+        }
+        if (secEl) secEl.textContent = "0";
         cd.classList.add("is-ready");
         if (visualEl) {
           visualEl.textContent = "Đã hết thời gian chờ. Bạn có thể thử tải lại ngay bây giờ.";
@@ -910,7 +929,15 @@
           liveEl.textContent = "Đã hết thời gian chờ. Nút thử tải lại trang đã sẵn sàng.";
         }
         syncWaitingButton(0);
-      }, 1000);
+      }
+
+      syncWaitingButton(initial);
+      timerId = window.setInterval(tickCountdown, 1000);
+      if (document.addEventListener) {
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden) tickCountdown();
+        });
+      }
     })();
   </script>
 </body>
