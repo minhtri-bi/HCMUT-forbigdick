@@ -6958,7 +6958,7 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
     assert ws.dot_dk_name == "HK262_D2"
     assert any(s.code == "CO2017" and s.registered == 25 for s in ws.sections)
 
-    # Verify Stage 4 reused Stage-1 initial_form_html (no redundant GET URL_DKMH after /api/)
+    # Verify Stage 4 refreshes DKMH form (GET /dkmh/dangKyMonHocForm.action after Stage 2-3 /api/ calls)
     paths_only = [p for _m, p, _q, _b, _c in trace]
     last_api_idx = max(i for i, p in enumerate(paths_only) if p.startswith("/api/"))
     dkmh_get_indices = [
@@ -6967,7 +6967,7 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
         if m == "GET" and p == "/dkmh/dangKyMonHocForm.action"
     ]
     assert dkmh_get_indices
-    assert not any(i > last_api_idx for i in dkmh_get_indices)
+    assert any(i > last_api_idx for i in dkmh_get_indices)
 
     # Sequential probe in descending hk_id order stops immediately once newest open dot is found
     assert probed_hk_order == ["710"]
