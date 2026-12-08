@@ -26,6 +26,7 @@ import re
 import ssl
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -41,10 +42,10 @@ logger = logging.getLogger(__name__)
 
 VN_TZ = timezone(timedelta(hours=7))
 
-DKMH_PROBE_URL = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
+DKMH_PROBE_URL = "https://mybk.hcmut.edu.vn/dkmh/home.action"
 DEFAULT_SSO_PROBE_URL = (
     "https://sso.hcmut.edu.vn/cas/login?"
-    "service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action"
+    "service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2Fhome.action"
 )
 USER_AGENT = "BKPlan-MyBK-HealthMonitor/1.0 (+read-only)"
 
@@ -102,6 +103,26 @@ CHALLENGE_PATTERNS: tuple[str, ...] = (
     "rate limit",
 )
 
+OVERLOAD_PATTERNS: tuple[str, ...] = (
+    "he thong dkmh dang dong",
+    "dkmh dang dong",
+    "he thong dang dong",
+    "he thong dkmh dang qua tai",
+    "he thong dang qua tai",
+    "he thong dang bao tri",
+    "dang bao tri he thong",
+    "he thong tam dong",
+    "tam ngung phuc vu",
+    "qua nhieu nguoi truy cap",
+    "system is overloaded",
+    "temporarily unavailable",
+)
+
+_OVERLOAD_WAIT_RE = re.compile(
+    r"vui\s+long\s+cho\s+\d+\s*giay(?:\s+roi\s+thu\s+lai)?",
+    re.ASCII,
+)
+
 SERVER_ERROR_PATTERNS: tuple[str, ...] = (
     "502 bad gateway",
     "503 service",
@@ -151,14 +172,27 @@ class HealthEvaluation:
     sso: dict[str, Any]
 
 
+def _fold_vn_ascii(text: str) -> str:
+    """Fold Vietnamese diacritics and casing to plain lowercase ASCII for reliable matching."""
+    folded = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", folded)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
 def classify_body(snippet: str) -> str:
-    """Classify response snippet into CLEAN, CHALLENGE, or SERVER_ERROR."""
+    """Classify response snippet into CLEAN, CHALLENGE, OVERLOAD, or SERVER_ERROR."""
     if not snippet:
         return "CLEAN"
     lower = snippet.lower()
     for pattern in CHALLENGE_PATTERNS:
         if pattern in lower:
             return "CHALLENGE"
+    folded = _fold_vn_ascii(snippet)
+    for pattern in OVERLOAD_PATTERNS:
+        if pattern in folded:
+            return "OVERLOAD"
+    if _OVERLOAD_WAIT_RE.search(folded):
+        return "OVERLOAD"
     for pattern in SERVER_ERROR_PATTERNS:
         if pattern in lower:
             return "SERVER_ERROR"
@@ -377,6 +411,25 @@ def evaluate_health(
             sso=sso_info,
         )
 
+    if dkmh.body_class == "OVERLOAD":
+        dkmh_info = _portal_dict(
+            ok=False,
+            http_status=dkmh.status_code,
+            latency_ms=dkmh.latency_ms,
+            detail=f"HTTP {dkmh.status_code} (ĐKMH đang đông)",
+        )
+        sso_info = _portal_dict(
+            ok=None, http_status=None, latency_ms=None, detail="Chưa đo (ĐKMH đang đông)"
+        )
+        return HealthEvaluation(
+            status="DOWN",
+            summary=f"Cổng ĐKMH đang đông / quá tải (HTTP {dkmh.status_code})",
+            advice="MyBK đang giới hạn truy cập ('Hệ thống ĐKMH đang đông, vui lòng chờ thử lại'). Bật chuông hoặc báo Discord để nhận thông báo khi cổng mở lại.",
+            latency_ms=dkmh.latency_ms,
+            dkmh=dkmh_info,
+            sso=sso_info,
+        )
+
     if dkmh.status_code >= 500 or dkmh.body_class == "SERVER_ERROR":
         dkmh_info = _portal_dict(
             ok=False,
@@ -475,7 +528,11 @@ def evaluate_health(
                 dkmh=dkmh_info,
                 sso=sso_info,
             )
-        if sso.status_code >= 500 or sso.body_class == "SERVER_ERROR" or sso.status_code != 200:
+        if (
+            sso.status_code >= 500
+            or sso.body_class in {"SERVER_ERROR", "OVERLOAD"}
+            or sso.status_code != 200
+        ):
             sso_info = _portal_dict(
                 ok=False,
                 http_status=sso.status_code,
@@ -548,7 +605,7 @@ def run_two_stage_probe(
         not dkmh.reachable
         or dkmh.status_code in (403, 429)
         or dkmh.status_code >= 500
-        or dkmh.body_class in {"CHALLENGE", "SERVER_ERROR"}
+        or dkmh.body_class in {"CHALLENGE", "SERVER_ERROR", "OVERLOAD"}
     ):
         return evaluate_health(dkmh, None, slow_threshold_ms=slow_threshold_ms)
 

@@ -1,5 +1,14 @@
 [
   {
+    "id": "2026-12-08-sua-loi-mybk-monitor-bao-xan",
+    "deployed_at": "2026-12-08T15:02:53+07:00",
+    "title": "Sửa lỗi MyBK Monitor báo xanh nhầm khi ĐKMH đang đông",
+    "bullets": [
+      "MyBK Monitor: chuyển điểm đo sang cổng thực tế /dkmh/home.action và nhận diện thông báo quá tải ('Hệ thống ĐKMH đang đông, vui lòng chờ...') ở cả HTTP 503 lẫn HTTP 200 để tránh báo xanh nhầm và chỉ bắn Discord Webhook khi web thật sự mở lại."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-them-bao-discord-webhook-khi",
     "deployed_at": "2026-12-08T14:12:23+07:00",
     "title": "Thêm báo Discord Webhook khi MyBK xanh trở lại",

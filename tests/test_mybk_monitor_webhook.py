@@ -794,3 +794,82 @@ def test_webapp_monitor_webhook_cloud_multi_session_isolation_and_presession_inv
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_mybk_monitor_probes_home_action_and_detects_dkmh_overload_banners():
+    """Guard against false-green UP when /dkmh/home.action returns DKMH crowd-control banners."""
+    assert DKMH_PROBE_URL == "https://mybk.hcmut.edu.vn/dkmh/home.action"
+
+    # Both HTTP 503 and HTTP 200 overload text (ASCII and Vietnamese diacritics) -> OVERLOAD
+    overload_samples = (
+        "He thong DKMH dang dong, vui long cho 30 giay roi thu lai.",
+        "He thong DKMH dang dong, vui long cho 10 giay roi thu lai",
+        "Hệ thống ĐKMH đang đông, vui lòng chờ 15 giây rồi thử lại.",
+        "Hệ thống đang quá tải, vui lòng quay lại sau.",
+        "Hệ thống đang bảo trì định kỳ.",
+        "Vui lòng chờ 20 giây rồi thử lại",
+    )
+    for sample in overload_samples:
+        assert mybk_monitor.classify_body(sample) == "OVERLOAD", f"Missed overload: {sample!r}"
+
+    # Normal healthy HTML stays CLEAN
+    assert (
+        mybk_monitor.classify_body(
+            "<html><head><title>HCMUT - Central Authentication Service</title></head><body>Vui lòng đăng nhập</body></html>"
+        )
+        == "CLEAN"
+    )
+    assert mybk_monitor.classify_body("<html><body>Đăng ký môn học HK262</body></html>") == "CLEAN"
+
+    # Regression: HTTP 503 and HTTP 200 with DKMH overload banner must evaluate to DOWN (never UP)
+    # and must NOT probe SSO or trigger green-recovery Discord webhook.
+    probed_urls: list[str] = []
+    sent: list[tuple[str, dict[str, Any]]] = []
+    fake_mono = [500.0]
+    mode = ["OVERLOAD_503"]
+
+    def _probe(url: str, _timeout: float) -> ProbeResult:
+        probed_urls.append(url)
+        if url == DKMH_PROBE_URL:
+            if mode[0] == "OVERLOAD_503":
+                return ProbeResult(True, 503, 190, body_class="OVERLOAD")
+            if mode[0] == "OVERLOAD_200":
+                return ProbeResult(True, 200, 140, body_class="OVERLOAD")
+            return ProbeResult(True, 200, 180, body_class="CLEAN")
+        return ProbeResult(True, 200, 150, body_class="CLEAN")
+
+    mon = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_probe,
+        now_fn=lambda: datetime(2026, 12, 8, 15, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: fake_mono[0],
+        discord_sender=lambda url, payload: sent.append((url, payload)) or True,
+    )
+    mon.set_user_webhook("sess-overload", VALID_HOOK_A, notify_on="green")
+
+    ok1, _, snap1 = mon.trigger_check_now()
+    assert ok1 is True
+    assert snap1["status"] == "DOWN"
+    assert snap1["dkmh"]["ok"] is False
+    assert "đang đông" in snap1["dkmh"]["detail"]
+    assert probed_urls == [DKMH_PROBE_URL]
+    assert sent == []
+
+    fake_mono[0] += 15.0
+    mode[0] = "OVERLOAD_200"
+    ok2, _, snap2 = mon.trigger_check_now()
+    assert ok2 is True
+    assert snap2["status"] == "DOWN"
+    assert snap2["dkmh"]["ok"] is False
+    assert snap2["dkmh"]["http_status"] == 200
+    assert sent == []
+
+    # Only when /dkmh/home.action + SSO are both cleanly healthy does it transition DOWN -> UP & notify!
+    fake_mono[0] += 15.0
+    mode[0] = "UP"
+    ok3, _, snap3 = mon.trigger_check_now()
+    assert ok3 is True
+    assert snap3["status"] == "UP"
+    assert len(sent) == 1
+    assert sent[0][0] == VALID_HOOK_A
