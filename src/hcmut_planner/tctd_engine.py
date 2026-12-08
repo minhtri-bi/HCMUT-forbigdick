@@ -59,9 +59,7 @@ TCTD_FACULTY_LABELS: dict[str, str] = {
     "IU": "Bảo dưỡng CN (IU*)",
 }
 
-_ELIGIBLE_IM_NOTE = (
-    "Ngoài CTĐT (TCTD) — môn QLCN (IM*) phổ biến toàn trường, kiểm tra BKeL & duyệt CVHT/Khoa."
-)
+_ELIGIBLE_IM_NOTE = "Ngoài CTĐT (TCTD) — môn QLCN (IM*) được chấp nhận toàn trường (HĐHV HK222) cho SV ngoài Khoa QLCN."
 _ELIGIBLE_OTHER_NOTE = (
     "Ngoài CTĐT (TCTD) — cần trùng <50%, kiểm tra danh sách loại trừ BKeL & duyệt CVHT/Khoa."
 )
@@ -1142,6 +1140,8 @@ def recommend_tctd_courses(
         "faculties": faculties,
         "total_matched": len(matches),
         "is_qlcn_student": st.is_qlcn_student,
+        "student_faculty_id": st.faculty_id,
+        "program_known": bool(st.faculty_id or st.program_id),
         "mode": eff_mode,
         "custom_code_candidate": custom_code_candidate,
     }

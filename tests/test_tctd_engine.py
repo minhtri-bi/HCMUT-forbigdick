@@ -215,6 +215,9 @@ def test_tctd_recommender_tctl_gates_credit_fit_and_custom_code_fallback() -> No
     )
     rec_n2 = recommend_tctd_courses(shared, ctx=ctx_n2, mode="recommended", limit=30)
     assert rec_n2["mode"] == "recommended"
+    assert rec_n2["program_known"] is True
+    assert rec_n2["student_faculty_id"] == "cse"
+    assert rec_n2["is_qlcn_student"] is False
     assert rec_n2["items"]
     # Zero caution_foundation items in recommended browse mode
     assert all(it["eligibility_kind"] != "caution_foundation" for it in rec_n2["items"])

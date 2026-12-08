@@ -1091,6 +1091,7 @@
       customCodeCandidate: null,
       totalMatched: 0,
       isQlcnStudent: false,
+      programKnown: false,
       isDemo: false,
       hasLiveSession: false,
       loading: false,
@@ -12247,7 +12248,7 @@
       const fitTags = Array.isArray(it.fit_tags) ? it.fit_tags : [];
       const isSel = tm.selected.has(code);
 
-      let badgeHtml = `<span class="pill pill-neutral tctd-status-badge">Cần duyệt CVHT</span>`;
+      let badgeHtml = `<span class="pill pill-neutral tctd-status-badge">Ngoài CTĐT</span>`;
       if (isCustom) {
         badgeHtml = `<span class="pill pill-blue tctd-status-badge">Quét trực tiếp MyBK</span>`;
       } else if (kind === "conflict") {
@@ -12255,9 +12256,10 @@
       } else if (isWarn) {
         badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ Không hợp lệ</span>`;
       } else if (kind === "exempt") {
-        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">Đặc cách</span>`;
+        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">Đặc cách · Hợp lệ</span>`;
       } else if (kind === "qlcn" || String(it.recommended_group || "") === "qlcn_im") {
-        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">QLCN · Cần duyệt</span>`;
+        const qlcnLabel = tm.programKnown && !tm.isQlcnStudent ? "QLCN · Hợp lệ" : "QLCN · Toàn trường";
+        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">${qlcnLabel}</span>`;
       } else if (isCautionFound) {
         badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ CSN khoa khác</span>`;
       } else if (kind === "major_elective") {
@@ -12349,6 +12351,7 @@
           : null;
       tm.totalMatched = Number(data?.total_matched ?? tm.items.length);
       tm.isQlcnStudent = Boolean(data?.is_qlcn_student);
+      tm.programKnown = Boolean(data?.program_known);
       tm.isDemo = Boolean(data?.is_demo);
       if (data?.public_demo !== undefined) state.publicDemo = Boolean(data.public_demo);
       tm.hasLiveSession = Boolean(data?.has_live_session && !state.publicDemo);
