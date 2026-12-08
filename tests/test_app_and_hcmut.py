@@ -14984,12 +14984,21 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
         ),
     )
     assert res["status"] == "OPTIMAL"
-    assert res["free_elective_summary"] == {
+    fe_summary = res["free_elective_summary"]
+    assert {
+        "quota": fe_summary["quota"],
+        "done": fe_summary["done"],
+        "remaining": fe_summary["remaining"],
+        "tuition_flat_limit": fe_summary["tuition_flat_limit"],
+    } == {
         "quota": 9,
         "done": 6,
         "remaining": 3,
         "tuition_flat_limit": 18,
     }
+    assert fe_summary["status"] == "almost_done"
+    assert fe_summary["breakdown"]["earned_direct"] == 3
+    assert fe_summary["breakdown"]["d1"] == 3
     cand_map = {c["code"]: c for c in res["candidates"]}
     excl_map = {e["code"]: e for e in res["excluded"]}
 
@@ -15107,12 +15116,19 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
                 max_clusters=5,
             ),
         )
-        assert res_no_force["free_elective_summary"] == {
+        fe_nf = res_no_force["free_elective_summary"]
+        assert {
+            "quota": fe_nf["quota"],
+            "done": fe_nf["done"],
+            "remaining": fe_nf["remaining"],
+            "tuition_flat_limit": fe_nf["tuition_flat_limit"],
+        } == {
             "quota": 9,
             "done": 9,
             "remaining": 0,
             "tuition_flat_limit": 18,
         }
+        assert fe_nf["status"] == "satisfied"
         zz_cand = next(c for c in res_no_force["candidates"] if c["code"] == "ZZ3099")
         assert zz_cand["tctd_warning"] is not None
         assert zz_cand["tctd_warning"]["severity"] == "info"

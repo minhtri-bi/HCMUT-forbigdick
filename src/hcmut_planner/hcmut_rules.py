@@ -18,6 +18,11 @@ from typing import Any, Literal
 from unicodedata import combining, normalize
 
 from .curriculum_catalog import infer_student_intake_year, infer_target_semester_for_intake
+from .tctd_engine import (
+    TctdStudentContext,
+    evaluate_tctd_eligibility,
+    is_qlcn_program,
+)
 
 FocusTrack = str
 LEGACY_FOCUS_TRACKS: tuple[str, ...] = (
@@ -2784,56 +2789,9 @@ def infer_student_registration_profile(
     }
 
 
-_TCTD_B23_CODES: frozenset[str] = B23_MANAGEMENT_CODES
-_TCTD_DISALLOWED_HOME_CATEGORIES: frozenset[str] = frozenset(
-    {
-        "math_science",
-        "political_law",
-        "foreign_lang",
-        "pe_defense",
-        "pe",
-        "defense",
-        "graduation",
-        "grad_condition",
-        "soft_skills_env",
-        "intro",
-        "project",
-    }
-)
-_TCTD_DISALLOWED_CODE_PREFIXES: frozenset[str] = frozenset({"LA", "PE", "MI", "SP", "SA"})
-_TCTD_DISALLOWED_LEVEL1_PREFIXES: frozenset[str] = frozenset({"MT", "PH"})
-_TCTD_DISALLOWED_NAME_PHRASES: tuple[str, ...] = (
-    "thuc tap tot nghiep",
-    "do an chuyen nganh",
-    "luan van tot nghiep",
-    "do an tot nghiep",
-)
-_TCTD_INTRO_ORIENTATION_PHRASES: tuple[str, ...] = (
-    "nhap mon ve ky thuat",
-    "nhap mon ky thuat",
-    "nhap mon dien toan",
-    "nhap mon nganh",
-    "gioi thieu nganh",
-)
-
-
-def _is_tctd_disallowed_intro(upper: str, folded_name: str, home_cat: str) -> bool:
-    if home_cat == "intro":
-        return True
-    if any(phrase in folded_name for phrase in _TCTD_INTRO_ORIENTATION_PHRASES):
-        return True
-    return "nhap mon" in folded_name and bool(re.fullmatch(r"[A-Z]{2}1\d{3}", upper))
-
-
 def _is_qlcn_program(program_id: str) -> bool:
     """Return True if ``program_id`` identifies Khoa Quản lý Công nghiệp (QLCN)."""
-    pid = (program_id or "").strip().lower()
-    if not pid:
-        return False
-    if pid == "im" or pid.startswith(("im__", "qlcn__", "qlcn_")):
-        return True
-    folded = fold_vi(pid)
-    return "qlcn" in folded or "quan_ly_cong_nghiep" in pid or "quan ly cong nghiep" in folded
+    return is_qlcn_program(program_id)
 
 
 def assess_tctd_warning(
@@ -2846,65 +2804,41 @@ def assess_tctd_warning(
     b23_done: bool = False,
     free_elective_satisfied: bool = False,
     home_category: str = "",
+    credits: int = 3,
+    taken_codes: Iterable[str] = (),
+    ctdt_codes: Iterable[str] = (),
+    faculty_name: str = "",
 ) -> dict[str, str] | None:
-    """Assess HCMUT QĐ 2928 Điều 2 Mục 6 eligibility notice for an outside-CTĐT (TCTD) course."""
+    """Assess HCMUT QĐ 2928 + HK222/HK251 eligibility notice for an outside-CTĐT (TCTD) course."""
     if not outside_ctdt:
         return None
 
     upper = (code or "").strip().upper()
-    nf = fold_vi(name or "")
     eff_home = (home_category or "").strip() or _infer_fallback_category(upper, name or "", ())
-    eff_canonical = (canonical_category or "").strip()
-
-    if upper.startswith("IM") and _is_qlcn_program(program_id):
-        return {
-            "severity": "warning",
-            "message": (
-                "Không hợp lệ làm TCTD (QĐ 2928): sinh viên Khoa QLCN không được tính "
-                "học phần IM* làm Tự chọn tự do ngoài ngành."
-            ),
-        }
-
-    if upper in _TCTD_B23_CODES and b23_done:
-        return {
-            "severity": "warning",
-            "message": (
-                "Không hợp lệ làm TCTD (QĐ 2928): đã hoàn thành khối Quản lý đại cương B.2.3 — "
-                "không được lấy môn B.2.3 thứ hai tính vào Tự chọn tự do."
-            ),
-        }
-
-    if (
-        eff_home in _TCTD_DISALLOWED_HOME_CATEGORIES
-        or eff_canonical in _TCTD_DISALLOWED_HOME_CATEGORIES
-        or upper[:2] in _TCTD_DISALLOWED_CODE_PREFIXES
-        or (upper[:2] in _TCTD_DISALLOWED_LEVEL1_PREFIXES and (len(upper) < 3 or upper[2] == "1"))
-        or upper.startswith("ENG_")
-        or any(phrase in nf for phrase in _TCTD_DISALLOWED_NAME_PHRASES)
-        or _is_tctd_disallowed_intro(upper, nf, eff_home)
-    ):
-        return {
-            "severity": "warning",
-            "message": (
-                "Không hợp lệ làm TCTD (QĐ 2928 Điều 2 Mục 6): thuộc nhóm Đại cương / LLCT / "
-                "Ngoại ngữ nền / GDTC-QP / Nhập môn / Tốt nghiệp."
-            ),
-        }
-
-    if free_elective_satisfied:
-        return {
-            "severity": "info",
-            "message": (
-                "Đã đủ định mức TCTD — môn học thêm chỉ thay môn tự chọn điểm thấp trong nhóm "
-                "(không cộng dồn vô hạn vào ĐTBTLN)."
-            ),
-        }
-
-    return {
-        "severity": "info",
-        "message": (
-            "Ngoài CTĐT (TCTD) — kiểm tra danh sách loại trừ trên BKeL & xác nhận CVHT/Khoa trước khi ĐKMH."
+    ctx = TctdStudentContext(
+        program_id=program_id,
+        faculty_name=faculty_name,
+        ctdt_codes=frozenset(str(c).strip().upper() for c in ctdt_codes if str(c).strip()),
+        taken_codes=frozenset(
+            str(c).strip().upper()
+            for c in taken_codes
+            if str(c).strip() and str(c).strip().upper() != upper
         ),
+        b23_done=b23_done,
+        free_elective_satisfied=free_elective_satisfied,
+    )
+    verdict = evaluate_tctd_eligibility(
+        upper,
+        name or "",
+        credits=credits,
+        home_cat=eff_home,
+        ctx=ctx,
+        canonical_category=canonical_category,
+        strict_b23_block=b23_done,
+    )
+    return {
+        "severity": verdict.severity,
+        "message": verdict.note,
     }
 
 

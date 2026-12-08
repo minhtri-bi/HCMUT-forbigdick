@@ -1,0 +1,316 @@
+"""Comprehensive unit and integration tests for the unified TCTD Advisor Framework."""
+
+from __future__ import annotations
+
+from hcmut_planner.curriculum_catalog import load_shared_courses, search_tctd_catalog_courses
+from hcmut_planner.models import Grade
+from hcmut_planner.planner_advanced import (
+    InteractiveFilter,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+    solve_interactive,
+)
+from hcmut_planner.tctd_engine import (
+    TctdStudentContext,
+    audit_tctd_progress,
+    evaluate_tctd_eligibility,
+    recommend_tctd_courses,
+)
+
+
+def test_tctd_hk251_exemptions_disallowed_and_conflict_pairs() -> None:
+    """Verify GE1013/IM1021/IM1019/CI3289 unblocked, EN1003/IM3051 blocked, and overlap guards."""
+    cse_ctx = TctdStudentContext(
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        ctdt_codes=frozenset({"CO1005", "CO2003", "MT1003", "IM1025"}),
+        taken_codes=frozenset({"MT1003", "CO1005"}),
+        effective_passed_codes=frozenset({"MT1003", "CO1005"}),
+        projected_tctl=60,
+        free_elective_quota=9,
+        free_elective_remaining=9,
+    )
+
+    # 1. Previously false-blocked courses are now eligible for CSE students
+    ge = evaluate_tctd_eligibility("GE1013", "Khoa học trái đất", 4, "math_science", ctx=cse_ctx)
+    assert ge.eligible is True
+    assert ge.eligibility_kind == "exempt"
+    assert ge.tctd_status == "needs_approval"
+
+    im1021 = evaluate_tctd_eligibility("IM1021", "Khởi nghiệp", 3, "management", ctx=cse_ctx)
+    assert im1021.eligible is True
+    assert im1021.eligibility_kind == "exempt"
+    assert im1021.recommended_group == "qlcn_im"
+
+    im1019 = evaluate_tctd_eligibility("IM1019", "Tiếp thị căn bản", 3, "intro", ctx=cse_ctx)
+    assert im1019.eligible is True
+    assert im1019.eligibility_kind == "qlcn"
+
+    ci3289 = evaluate_tctd_eligibility("CI3289", "Lãnh đạo và khởi nghiệp", 3, "intro", ctx=cse_ctx)
+    assert ci3289.eligible is True
+    assert ci3289.eligibility_kind == "major_elective"
+
+    # 2. GE1013 blocked for Geology, QLCN, and Construction curricula containing CI1069
+    ge_student = TctdStudentContext(program_id="ge__ky_thuat_dia_chat__2024")
+    assert (
+        evaluate_tctd_eligibility(
+            "GE1013", "Khoa học trái đất", 4, "math_science", ctx=ge_student
+        ).eligible
+        is False
+    )
+
+    qlcn_student = TctdStudentContext(program_id="im__quan_ly_cong_nghiep__2024")
+    assert (
+        evaluate_tctd_eligibility(
+            "GE1013", "Khoa học trái đất", 4, "math_science", ctx=qlcn_student
+        ).eligible
+        is False
+    )
+    assert (
+        evaluate_tctd_eligibility(
+            "IM1021", "Khởi nghiệp", 3, "management", ctx=qlcn_student
+        ).eligible
+        is False
+    )
+
+    xd_ctx = TctdStudentContext(
+        program_id="xd__ky_thuat_xay_dung__2024",
+        ctdt_codes=frozenset({"CI1069"}),
+    )
+    assert (
+        evaluate_tctd_eligibility(
+            "GE1013", "Khoa học trái đất", 4, "math_science", ctx=xd_ctx
+        ).eligible
+        is False
+    )
+
+    # 3. Conflict pair detection against taken_codes
+    ctx_with_ci1069 = TctdStudentContext(
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        taken_codes=frozenset({"CI1069"}),
+    )
+    ge_conf = evaluate_tctd_eligibility(
+        "GE1013", "Khoa học trái đất", 4, "math_science", ctx=ctx_with_ci1069
+    )
+    assert ge_conf.eligible is False
+    assert ge_conf.eligibility_kind == "conflict"
+    assert ge_conf.conflict_with == "CI1069"
+
+    ctx_with_im1021 = TctdStudentContext(
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        taken_codes=frozenset({"IM1021"}),
+    )
+    ci_conf = evaluate_tctd_eligibility(
+        "CI3289", "Lãnh đạo và khởi nghiệp", 3, "intro", ctx=ctx_with_im1021
+    )
+    assert ci_conf.eligible is False
+    assert ci_conf.eligibility_kind == "conflict"
+    assert ci_conf.conflict_with == "IM1021"
+
+    ctx_with_im1031 = TctdStudentContext(
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        taken_codes=frozenset({"IM1031"}),
+    )
+    im21_conf = evaluate_tctd_eligibility(
+        "IM1021", "Khởi nghiệp", 3, "management", ctx=ctx_with_im1031
+    )
+    assert im21_conf.eligible is False
+    assert im21_conf.conflict_with == "IM1031"
+
+    # 4. Term-specific disallowed courses remain blocked
+    assert (
+        evaluate_tctd_eligibility(
+            "IM3051", "Đạo đức kinh doanh", 3, "major_core", ctx=cse_ctx
+        ).eligible
+        is False
+    )
+    assert (
+        evaluate_tctd_eligibility(
+            "EN1003", "Con người và môi trường", 3, "soft_skills_env", ctx=cse_ctx
+        ).eligible
+        is False
+    )
+
+    # 5. Non-QLCN major_foundation is marked caution_foundation (visible in all, excluded in recommended)
+    ee_found = evaluate_tctd_eligibility(
+        "EE2003", "Mạch điện 1", 3, "major_foundation", ctx=cse_ctx
+    )
+    assert ee_found.eligible is True
+    assert ee_found.eligibility_kind == "caution_foundation"
+
+
+def test_tctd_audit_counts_outside_grades_and_major_elective_overflow() -> None:
+    """Audit must count passed outside-CTĐT grades and major_elective overflow credits."""
+    shared = load_shared_courses()
+    courses_by_code = {
+        "CO3027": WorkspaceCourse(
+            code="CO3027",
+            name="Thương mại điện tử",
+            credits=3,
+            canonical_category="major_elective",
+            is_mandatory=False,
+        ),
+        "CO3029": WorkspaceCourse(
+            code="CO3029",
+            name="Khai phá dữ liệu",
+            credits=3,
+            canonical_category="major_elective",
+            is_mandatory=False,
+        ),
+        "CO3061": WorkspaceCourse(
+            code="CO3061",
+            name="Nhập môn Trí tuệ Nhân tạo",
+            credits=3,
+            canonical_category="major_elective",
+            is_mandatory=False,
+        ),
+    }
+    # Major elective quota = 6 TC, student passed 9 TC -> 3 TC overflow!
+    # Plus student passed outside-CTĐT IM1021 (3 TC) not even present in courses_by_code!
+    # Plus student passed outside-CTĐT EN1003 (3 TC) which is ineligible -> must NOT be counted!
+    grades = [
+        Grade(code="CO3027", letter="A", score=9.0),
+        Grade(code="CO3029", letter="B+", score=8.0),
+        Grade(code="CO3061", letter="A", score=8.7),
+        Grade(code="IM1021", letter="A", score=8.8),
+        Grade(code="EN1003", letter="A", score=9.0),
+    ]
+
+    audit = audit_tctd_progress(
+        block_quotas={"free_elective": 9, "major_elective": 6},
+        courses_by_code=courses_by_code,
+        grades=grades,
+        active_codes=(),
+        d1_codes=(),
+        shared_courses=shared,
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        projected_tctl=70,
+        has_open_major_electives=True,
+    )
+
+    assert audit["quota"] == 9
+    assert audit["breakdown"]["earned_direct"] == 3  # IM1021
+    assert audit["breakdown"]["earned_overflow"] == 3  # 9 - 6 major_elective overflow
+    assert audit["done"] == 6
+    assert audit["remaining"] == 3
+    assert audit["status"] == "almost_done"
+    assert any(c["code"] == "IM1021" and c["source"] == "grade" for c in audit["counted_courses"])
+    assert any(c["source"] == "overflow" and c["credits"] == 3 for c in audit["counted_courses"])
+    assert any(c["code"] == "EN1003" for c in audit["ineligible_outside_courses"])
+    combo_ids = {cb["id"] for cb in audit["combos"]}
+    assert {"exact_3tc", "major_overflow", "earth_science_mix"} <= combo_ids
+
+
+def test_tctd_recommender_tctl_gates_credit_fit_and_custom_code_fallback() -> None:
+    """Recommender hides non-QLCN foundation in recommended mode, flags gates, and supports custom codes."""
+    shared = load_shared_courses()
+    # Sophomore (40 TCTL): 3xxx/4xxx courses get gate_warning and rank below 1xxx/2xxx
+    ctx_n2 = TctdStudentContext(
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        effective_passed_codes=frozenset({"MT1003", "CO1005"}),
+        projected_tctl=40,
+        free_elective_quota=9,
+        free_elective_remaining=9,
+    )
+    rec_n2 = recommend_tctd_courses(shared, ctx=ctx_n2, mode="recommended", limit=30)
+    assert rec_n2["mode"] == "recommended"
+    assert rec_n2["items"]
+    # Zero caution_foundation items in recommended browse mode
+    assert all(it["eligibility_kind"] != "caution_foundation" for it in rec_n2["items"])
+    # Top item for 40-TCTL student must have no TCTL gate warning
+    assert rec_n2["items"][0]["gate_warning"] == ""
+    assert rec_n2["items"][0]["prefix"] == "IM"
+
+    # GE1013 (4 TC) gets "Dư +1 TC" when remaining=9 (9 % 3 == 0)
+    ge_res = recommend_tctd_courses(shared, ctx=ctx_n2, query="GE1013", mode="all")
+    assert len(ge_res["items"]) == 1
+    assert ge_res["items"][0]["eligible"] is True
+    assert ge_res["items"][0]["credit_delta_note"] == "Dư +1 TC"
+
+    # CH4125 (4xxx + CH1003 prereq) gets both TCTL and CH1003 gate warning for N2 student without CH1003
+    ch_res = recommend_tctd_courses(shared, ctx=ctx_n2, query="CH4125", mode="all")
+    assert len(ch_res["items"]) == 1
+    assert "85 TCTL" in ch_res["items"][0]["gate_warning"]
+    assert "CH1003" in ch_res["items"][0]["gate_warning"]
+
+    # Custom code outside local catalog (e.g. ME4625) returns custom_code_candidate
+    custom_res = recommend_tctd_courses(shared, ctx=ctx_n2, query="ME4625", mode="all")
+    assert custom_res["items"] == []
+    cand = custom_res["custom_code_candidate"]
+    assert cand is not None
+    assert cand["code"] == "ME4625"
+    assert cand["in_catalog"] is False
+    assert cand["eligible"] is True
+    assert "85 TCTL" in cand["gate_warning"]
+
+    # Disallowed custom prefix (e.g. SP9999) does NOT produce a custom fallback card
+    bad_custom = recommend_tctd_courses(shared, ctx=ctx_n2, query="SP9999", mode="all")
+    assert bad_custom["custom_code_candidate"] is None
+
+
+def test_solve_interactive_populates_rich_free_elective_audit_and_conflict_warning() -> None:
+    """solve_interactive integrates TCTD audit (including outside grades) and conflict warnings."""
+    ws = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        program_name="Khoa học Máy tính",
+        faculty_name="Khoa Khoa học và Kỹ thuật Máy tính",
+        earned_credits=60,
+        grades=(
+            Grade(code="IM1021", letter="A", score=9.0),
+            Grade(code="CI1069", letter="B+", score=8.0),
+        ),
+        courses=(
+            WorkspaceCourse(
+                code="CO3027",
+                name="Thương mại điện tử",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+            WorkspaceCourse(
+                code="GE1013",
+                name="Khoa học trái đất",
+                credits=4,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO3027",
+                group="L01",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="GE1013",
+                group="L01",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=5, room="B4-201", campus="CS1"),),
+            ),
+        ),
+    )
+
+    res = solve_interactive(ws, InteractiveFilter(min_credits=3, max_credits=15))
+    fe = res["free_elective_summary"]
+    assert fe["quota"] == 9
+    assert fe["done"] >= 3  # IM1021 passed outside CTĐT counted!
+    assert fe["status"] in {"almost_done", "needs_plan"}
+    assert any(c["code"] == "IM1021" for c in fe["counted_courses"])
+
+    # GE1013 candidate must carry a warning because CI1069 was already taken
+    ge_cands = [c for c in res["candidates"] if c["code"] == "GE1013"]
+    assert ge_cands
+    assert ge_cands[0]["tctd_warning"]["severity"] == "warning"
+    assert "CI1069" in ge_cands[0]["tctd_warning"]["message"]
+
+    # Backward-compatible catalog wrapper also unblocks GE1013 and IM1021
+    assert search_tctd_catalog_courses(query="GE1013")["items"][0]["eligible"] is True
+    assert search_tctd_catalog_courses(query="IM1021")["items"][0]["eligible"] is True
+    assert search_tctd_catalog_courses(query="IM1019")["items"][0]["eligible"] is True
+    assert search_tctd_catalog_courses(query="CI3289")["items"][0]["eligible"] is True

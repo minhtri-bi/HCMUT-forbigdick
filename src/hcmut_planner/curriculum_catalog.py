@@ -41,6 +41,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import pdfplumber
 
+from .tctd_engine import (
+    TctdStudentContext,
+    is_qlcn_program,
+    recommend_tctd_courses,
+)
+
 if TYPE_CHECKING:
     from .planner_advanced import WorkspaceData
 
@@ -3907,42 +3913,6 @@ def build_demo_workspace_for_program(
     )
 
 
-_TCTD_EXACT_CODE_RE = re.compile(r"^[A-Z]{2}\d{4}$")
-_TCTD_B23_MGMT_CODES: frozenset[str] = _B23_MGMT_CODES
-_TCTD_INTRO_ORIENTATION_PHRASES: tuple[str, ...] = (
-    "nhap mon ve ky thuat",
-    "nhap mon ky thuat",
-    "nhap mon dien toan",
-    "nhap mon nganh",
-    "gioi thieu nganh",
-)
-_TCTD_GRAD_NAME_KEYWORDS: tuple[str, ...] = (
-    "thuc tap tot nghiep",
-    "do an chuyen nganh",
-    "luan van tot nghiep",
-    "do an tot nghiep",
-    "khoa luan tot nghiep",
-)
-_TCTD_FACULTY_LABELS: dict[str, str] = {
-    "IM": "QLCN (IM*)",
-    "ME": "Cơ khí (ME*)",
-    "CH": "Hóa (CH*)",
-    "CO": "MT & KHMT (CO*)",
-    "EE": "Điện - ĐT (EE*)",
-    "CI": "Xây dựng (CI*)",
-    "GE": "Địa chất - DK (GE*)",
-    "AS": "KH Ứng dụng (AS*)",
-    "EN": "Môi trường (EN*)",
-    "TR": "GTVT (TR*)",
-    "MA": "Vật liệu (MA*)",
-    "IU": "Bảo dưỡng CN (IU*)",
-}
-_TCTD_ELIGIBLE_IM_NOTE = (
-    "Môn QLCN (IM*) phổ biến toàn trường cho TCTD — kiểm tra BKeL & duyệt CVHT/Khoa."
-)
-_TCTD_ELIGIBLE_OTHER_NOTE = (
-    "Môn ngoài ngành (TCTD) — cần trùng <50%, kiểm tra BKeL & duyệt CVHT/Khoa."
-)
 _DEMO_EXTRA_CS1_WINDOWS: tuple[tuple[int, int, str], ...] = (
     (3, 2, "B4-205"),
     (4, 7, "C5-204"),
@@ -3961,75 +3931,7 @@ _DEMO_EXTRA_CS1_WINDOWS: tuple[tuple[int, int, str], ...] = (
 
 def is_qlcn_program_id(program_id: str) -> bool:
     """Return True if ``program_id`` (or program label) belongs to Khoa QLCN (IM)."""
-    raw = (program_id or "").strip()
-    if not raw:
-        return False
-    low = raw.lower()
-    if low == "im" or low.startswith(("im__", "qlcn__", "qlcn_")):
-        return True
-    slug = slugify(raw)
-    return "qlcn" in slug or "quan_ly_cong_nghiep" in slug
-
-
-def _tctd_ineligibility_reason(
-    code: str,
-    name: str,
-    credits: int,
-    home_cat: str,
-    *,
-    is_qlcn_student: bool,
-) -> str:
-    """Return concise Vietnamese QĐ 2928 disqualification reason, or '' if potentially eligible."""
-    upper = code.strip().upper()
-    cat = (home_cat or "").strip().lower()
-    nf = fold_vi(name)
-
-    if (
-        credits <= 0
-        or upper.startswith(("ENG_", "SA", "PE", "MI"))
-        or cat in {"pe", "defense", "pe_defense", "grad_condition"}
-    ):
-        return "Không hợp lệ TCTD (QĐ 2928): môn 0 TC, GDTC, GDQP hoặc điều kiện tốt nghiệp."
-    if upper.startswith("LA") or cat == "foreign_lang":
-        return "Không hợp lệ TCTD (QĐ 2928): học phần Ngoại ngữ không tính vào khối Tự chọn tự do."
-    if upper.startswith("SP") or cat == "political_law":
-        return (
-            "Không hợp lệ TCTD (QĐ 2928): môn Lý luận chính trị / Pháp luật đại cương "
-            "không tính TCTD."
-        )
-    if (
-        upper.startswith(("MT", "PH")) and (len(upper) < 3 or upper[2] == "1")
-    ) or cat == "math_science":
-        return (
-            "Không hợp lệ TCTD (QĐ 2928): môn Toán / Khoa học tự nhiên đại cương không tính TCTD."
-        )
-    if cat == "soft_skills_env":
-        return (
-            "Không hợp lệ TCTD (QĐ 2928): môn Kỹ năng mềm / Môi trường thuộc khối đại cương, "
-            "không tính TCTD."
-        )
-    if upper in _TCTD_B23_MGMT_CODES:
-        return (
-            "Không hợp lệ TCTD (QĐ 2928): thuộc nhóm quản lý đại cương B.2.3 "
-            "(chọn theo khối B.2.3, không dùng bổ sung TCTD)."
-        )
-    if cat in {"graduation", "project"} or any(k in nf for k in _TCTD_GRAD_NAME_KEYWORDS):
-        return (
-            "Không hợp lệ TCTD (QĐ 2928): học phần Thực tập / Đồ án / Luận văn tốt nghiệp "
-            "không tính TCTD."
-        )
-    if (
-        cat == "intro"
-        or any(p in nf for p in _TCTD_INTRO_ORIENTATION_PHRASES)
-        or ("nhap mon" in nf and bool(re.fullmatch(r"[A-Z]{2}1\d{3}", upper)))
-    ):
-        return "Không hợp lệ TCTD (QĐ 2928): học phần Nhập môn / Giới thiệu ngành không tính TCTD."
-    if is_qlcn_student and upper.startswith("IM"):
-        return (
-            "Không hợp lệ TCTD (QĐ 2928): sinh viên Khoa QLCN không dùng môn IM* "
-            "cùng khoa để tính TCTD ngoài ngành."
-        )
-    return ""
+    return is_qlcn_program(program_id)
 
 
 def search_tctd_catalog_courses(
@@ -4041,118 +3943,26 @@ def search_tctd_catalog_courses(
     include_ineligible: bool = False,
     limit: int = 40,
     overlay: dict[str, Any] | None = None,
+    mode: str = "all",
+    student_context: TctdStudentContext | None = None,
 ) -> dict[str, Any]:
-    """Search official HCMUT catalog courses for Free Elective (TCTD) selection under QĐ 2928."""
+    """Search official HCMUT catalog courses for Free Elective (TCTD) selection via tctd_engine."""
     shared = load_shared_courses(overlay=overlay)
-    excluded_set = {
-        str(c).strip().upper() for c in exclude_codes if isinstance(c, str) and c.strip()
-    }
-    query_clean = (query or "").strip()
-    query_upper = query_clean.upper()
-    query_folded = fold_vi(query_clean)
-    exact_code_query = query_upper if _TCTD_EXACT_CODE_RE.fullmatch(query_upper) else ""
-    faculty_norm = (faculty or "").strip().upper()
-    eff_limit = max(1, min(100, int(limit)))
-    is_qlcn_student = is_qlcn_program_id(program_id)
-
-    faculty_counts: Counter[str] = Counter()
-    matches: list[dict[str, Any]] = []
-
-    for raw_code, info in shared.items():
-        upper = str(raw_code).strip().upper()
-        if not upper or upper in excluded_set:
-            continue
-        name = str(info.get("name") or upper).strip() or upper
-        credits = int(info.get("credits", 0) or 0)
-        home_cat = str(info.get("cat") or "").strip()
-        prefix = upper[:2] if len(upper) >= 2 and upper[:2].isalpha() else ""
-
-        inelig_reason = _tctd_ineligibility_reason(
-            upper, name, credits, home_cat, is_qlcn_student=is_qlcn_student
-        )
-        is_eligible = not inelig_reason
-        if is_eligible and prefix:
-            faculty_counts[prefix] += 1
-
-        is_exact_match = bool(exact_code_query and upper == exact_code_query)
-        if faculty_norm and prefix != faculty_norm:
-            continue
-        if not is_eligible:
-            if is_exact_match:
-                pass
-            elif include_ineligible:
-                if credits <= 0 or upper.startswith("ENG_"):
-                    continue
-            else:
-                continue
-
-        if query_folded:
-            name_folded = fold_vi(name)
-            if query_upper not in upper and query_folded not in name_folded:
-                continue
-
-        if is_eligible:
-            tctd_status = "needs_approval"
-            recommended_group = "qlcn_im" if (prefix == "IM" and not is_qlcn_student) else ""
-            tctd_note = (
-                _TCTD_ELIGIBLE_IM_NOTE
-                if recommended_group == "qlcn_im"
-                else _TCTD_ELIGIBLE_OTHER_NOTE
-            )
-        else:
-            tctd_status = "warning"
-            recommended_group = ""
-            tctd_note = inelig_reason
-
-        matches.append(
-            {
-                "code": upper,
-                "name": name,
-                "credits": credits,
-                "prefix": prefix,
-                "faculty_label": _TCTD_FACULTY_LABELS.get(prefix, f"{prefix} ({prefix}*)")
-                if prefix
-                else "",
-                "home_category": home_cat,
-                "eligible": is_eligible,
-                "tctd_status": tctd_status,
-                "tctd_note": tctd_note,
-                "recommended_group": recommended_group,
-            }
-        )
-
-    prioritize_im = (not query_folded) and (not faculty_norm) and (not is_qlcn_student)
-    matches.sort(
-        key=lambda item: (
-            0 if (exact_code_query and item["code"] == exact_code_query) else 1,
-            0 if item["eligible"] else 1,
-            0 if (prioritize_im and item["prefix"] == "IM") else 1,
-            0 if (query_upper and item["code"].startswith(query_upper)) else 1,
-            item["prefix"],
-            item["code"],
-        )
+    ctx = (
+        student_context
+        if student_context is not None
+        else TctdStudentContext(program_id=program_id)
     )
-
-    faculties = [
-        {
-            "code": pref,
-            "prefix": pref,
-            "label": _TCTD_FACULTY_LABELS.get(pref, f"{pref} ({pref}*)"),
-            "count": cnt,
-        }
-        for pref, cnt in sorted(
-            faculty_counts.items(),
-            key=lambda kv: (0 if (not is_qlcn_student and kv[0] == "IM") else 1, -kv[1], kv[0]),
-        )
-        if cnt > 0
-    ]
-
-    return {
-        "items": matches[:eff_limit],
-        "faculties": faculties,
-        "total_matched": len(matches),
-        "is_qlcn_student": is_qlcn_student,
-    }
+    return recommend_tctd_courses(
+        shared,
+        ctx=ctx,
+        query=query,
+        faculty=faculty,
+        mode=mode,
+        exclude_codes=exclude_codes,
+        include_ineligible=include_ineligible,
+        limit=limit,
+    )
 
 
 def _extract_section_intervals(existing_sections: Iterable[Any]) -> list[tuple[int, int, int]]:

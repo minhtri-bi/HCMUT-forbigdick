@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "updated_term": "HK251",
+  "catalog_category_overrides": {
+    "IM1019": "major_foundation",
+    "CI3289": "major_elective"
+  },
+  "exempt_whole_school": {
+    "IM1021": {
+      "effective_term": "HK222",
+      "excluded_faculties": ["im"],
+      "label": "Đặc cách toàn trường (trừ QLCN)",
+      "note": "Đặc cách TCTD toàn trường (trừ Khoa QLCN); kiểm tra danh sách loại trừ BKeL & duyệt CVHT."
+    },
+    "GE1013": {
+      "effective_term": "HK251",
+      "excluded_faculties": ["ge", "im"],
+      "excluded_if_ctdt_has": ["GE1013", "CI1069"],
+      "label": "Đặc cách toàn trường (HK251)",
+      "note": "Đặc cách TCTD toàn trường từ HK251 (4 TC, trừ Địa chất/QLCN/Xây dựng trùng CI1069); kiểm tra BKeL & CVHT."
+    }
+  },
+  "disallowed_overrides": {
+    "EN1003": {
+      "effective_term": "HK223",
+      "reason": "Không hợp lệ TCTD (QĐ 2928): EN1003 không còn tính TCTD từ HK223 (thuộc khối Đại cương / Môi trường)."
+    },
+    "IM3051": {
+      "effective_term": "HK251",
+      "reason": "Không hợp lệ TCTD (QĐ 2928): IM3051 chuyển sang nhóm Con người & Môi trường từ HK251, không còn tính TCTD."
+    }
+  },
+  "conflict_pairs": [
+    {
+      "codes": ["GE1013", "CI1069"],
+      "effective_term": "HK251",
+      "reason": "Trùng ≥50% nội dung Khoa học Trái đất (GE1013 ↔ CI1069)."
+    },
+    {
+      "codes": ["IM1021", "IM1031"],
+      "effective_term": "HK241",
+      "reason": "Trùng nội dung Khởi nghiệp (IM1021 ↔ IM1031)."
+    },
+    {
+      "codes": ["IM1021", "CI3289"],
+      "effective_term": "HK251",
+      "reason": "Trùng nội dung Khởi nghiệp theo danh mục HK251 (IM1021 ↔ CI3289)."
+    },
+    {
+      "codes": ["IM1033", "IM1011"],
+      "effective_term": "HK241",
+      "reason": "Cùng học phần (IM1011 là mã cũ của IM1033 Công nghệ số trong kinh doanh)."
+    }
+  ],
+  "courses": {
+    "IM1021": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Đặc cách", "3 TC"],
+      "short_note": "Đặc cách toàn trường (trừ QLCN); cần tập trung trên lớp để đạt A (tham khảo cộng đồng)."
+    },
+    "IM3047": {
+      "tier": "featured",
+      "workload_hint": 1,
+      "tags": ["Không GK", "QLCN"],
+      "short_note": "CSN QLCN thiên kỹ năng mềm, không thi GK, có điểm danh & BTL nhóm (tham khảo cộng đồng)."
+    },
+    "IM1019": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Điểm danh 20%", "QLCN"],
+      "short_note": "CSN QLCN dễ tiếp cận nhưng cần đi học đủ để không mất 20% điểm quá trình (tham khảo cộng đồng)."
+    },
+    "IM1003": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Không TQ", "QLCN"],
+      "short_note": "CSN QLCN phổ biến, không tiên quyết, nền tảng kinh tế vi mô."
+    },
+    "IM1007": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Không TQ", "QLCN"],
+      "short_note": "CSN QLCN, không tiên quyết, thiên lý thuyết quản trị & thuyết trình nhóm."
+    },
+    "IM1009": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "known_prereqs_kn": ["IM1003"],
+      "tags": ["KN IM1003", "QLCN"],
+      "short_note": "CSN QLCN, không chặn tiên quyết cứng, nền tảng kinh tế vĩ mô."
+    },
+    "IM1015": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Không TQ", "QLCN"],
+      "short_note": "CSN QLCN, không tiên quyết, tính toán kế toán tài chính rõ ràng."
+    },
+    "IM2039": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Không TQ", "QLCN"],
+      "short_note": "TCCN QLCN; có BTL thực hành thương mại điện tử + thi trắc nghiệm CK."
+    },
+    "IM2041": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Không TQ", "QLCN"],
+      "short_note": "TCCN QLCN bậc năm 2, không tiên quyết."
+    },
+    "IM1033": {
+      "tier": "featured",
+      "workload_hint": 3,
+      "tags": ["Không GK", "Thi CK tiếng Anh"],
+      "short_note": "Mã cũ IM1011; không GK, làm web + khóa DataCamp, thi CK tiếng Anh đem tài liệu."
+    },
+    "GE1013": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["Đặc cách HK251", "Thực địa · có phí"],
+      "short_note": "4 TC; nhiều quiz + lab đá/bản đồ + thực địa 3N2Đ có phí tự túc (tham khảo cộng đồng)."
+    },
+    "IM3029": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["TCCN QLCN", "Bám slide"],
+      "short_note": "TCCN nhóm B QLCN; bài tập nhóm + BTL tìm hiểu doanh nghiệp, thi bám slide."
+    },
+    "CH4079": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "known_prereqs": ["CH1003"],
+      "tags": ["Không GK", "Đem tài liệu"],
+      "short_note": "TCCN Khoa Hóa; không GK, 2 lần thuyết trình, CK đem tài liệu (cần kiểm tra CH1003)."
+    },
+    "CH4125": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "known_prereqs": ["CH1003"],
+      "tags": ["Đem tài liệu", "TCCN Hóa"],
+      "short_note": "TCCN Khoa Hóa; thi đem tài liệu, cần hoàn thành CH1003 (Hóa đại cương)."
+    },
+    "CO4031": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "known_prereqs_kn": ["CO2013"],
+      "tags": ["TCCN Máy tính", "Nhẹ code"],
+      "short_note": "TCCN Khoa MT; BTL dùng thư viện sẵn, thi bám slide (tham khảo cộng đồng)."
+    },
+    "CO3043": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["TCCN Máy tính", "Đem tài liệu"],
+      "short_note": "TCCN Khoa MT; thực hành UI/API/Mobile, thi mở tài liệu giấy (tham khảo cộng đồng)."
+    },
+    "CO3027": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["TCCN Máy tính", "Thuần lý thuyết"],
+      "short_note": "TCCN Khoa MT; thuần lý thuyết, nên ghép đủ nhóm cho BTL web."
+    },
+    "CI3289": {
+      "tier": "featured",
+      "workload_hint": 2,
+      "tags": ["TCCN Xây dựng", "Tránh trùng IM1021"],
+      "short_note": "TCCN nhóm C Xây dựng; không đăng ký nếu đã học IM1021 (trùng từ HK251)."
+    },
+    "IM1029": {
+      "tier": "caution",
+      "workload_hint": 4,
+      "tags": ["Nặng ngoài ngành", "QLCN"],
+      "short_note": "Vẫn tính TCTD (trừ QLCN) nhưng BTL nhà máy & bài tập khá nặng với ngoài ngành."
+    },
+    "EN3099": {
+      "tier": "caution",
+      "workload_hint": 4,
+      "known_prereqs_kn": ["CH1003"],
+      "tags": ["Nặng ngoài ngành", "Có GK + Lab"],
+      "short_note": "Có thi GK, BTL thuyết trình và thí nghiệm; khó tiếp cận với sinh viên ngoài Khoa MT."
+    }
+  }
+}

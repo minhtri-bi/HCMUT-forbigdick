@@ -106,6 +106,7 @@ from .planner_advanced import (
     solve_interactive,
     workspace_from_snapshot,
 )
+from .tctd_engine import TctdStudentContext
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
 DEFAULT_GOOGLE_OAUTH_CLIENT_ID = (
@@ -1524,37 +1525,100 @@ class AppState:
         *,
         query: str = "",
         faculty: str = "",
+        mode: str = "all",
         include_ineligible: bool = False,
         limit: int = 40,
     ) -> dict[str, Any]:
         eff_limit = max(1, min(100, int(limit)))
+        eff_mode = "recommended" if (mode or "").strip().lower() == "recommended" else "all"
         with self.lock:
             ws = self.workspace
             overlay_snap = self.catalog_overlay
+            cur_flt = self.last_filter
             inferred_prog_id = ""
+            fe_summary: dict[str, Any] | None = None
+            projected_tctl: int | None = None
             if isinstance(self.last_result, dict):
-                res_meta = self.last_result.get("workspace_meta")
+                res_meta = self.last_result.get("summary") or self.last_result.get("workspace_meta")
                 if isinstance(res_meta, dict):
                     inferred_prog_id = str(res_meta.get("program_id") or "").strip()
+                raw_fe = self.last_result.get("free_elective_summary")
+                if isinstance(raw_fe, dict):
+                    fe_summary = copy.deepcopy(raw_fe)
+                raw_st = self.last_result.get("standing")
+                if isinstance(raw_st, dict) and raw_st.get("projected_tctl") is not None:
+                    projected_tctl = int(raw_st["projected_tctl"])
             program_id = (
                 (str(ws.program_id or "").strip() if ws is not None else "")
                 or inferred_prog_id
                 or (str(ws.faculty_name or "").strip() if ws is not None else "")
                 or (str(ws.program_name or "").strip() if ws is not None else "")
             )
+            faculty_name = str(ws.faculty_name or "").strip() if ws is not None else ""
             exclude_codes: set[str] = set()
+            ctdt_codes: set[str] = set()
+            taken_codes: set[str] = set()
+            effective_passed_codes: set[str] = set()
             if ws is not None:
                 for c in ws.courses:
                     if c.code:
-                        exclude_codes.add(c.code.strip().upper())
+                        cu = c.code.strip().upper()
+                        exclude_codes.add(cu)
+                        if not c.outside_ctdt and c.canonical_category != "free_elective":
+                            ctdt_codes.add(cu)
                 for code_act in ws.active:
                     if code_act:
-                        exclude_codes.add(code_act.strip().upper())
+                        cu = code_act.strip().upper()
+                        exclude_codes.add(cu)
+                        taken_codes.add(cu)
+                        if cur_flt.assume_current_term_passed:
+                            effective_passed_codes.add(cu)
                 for g in ws.grades:
                     if g.code:
-                        exclude_codes.add(g.code.strip().upper())
+                        cu = g.code.strip().upper()
+                        exclude_codes.add(cu)
+                        if (g.letter or "").strip().upper() not in {
+                            "F",
+                            "RT",
+                            "VT",
+                            "CT",
+                            "CH",
+                            "I",
+                            "W",
+                        }:
+                            taken_codes.add(cu)
+                            effective_passed_codes.add(cu)
+                for d1_code in ws.registered_d1:
+                    if d1_code:
+                        taken_codes.add(str(d1_code).strip().upper())
             is_demo = self.is_demo_workspace()
             has_live_session = (not is_demo) and (not self.public_demo) and self.has_mybk_session()
+
+        if program_id and "__" in program_id:
+            matched_prog = get_program_by_id(program_id, overlay=overlay_snap)
+            if isinstance(matched_prog, dict):
+                for p_code in matched_prog.get("courses") or ():
+                    ctdt_codes.add(str(p_code).strip().upper())
+
+        fe_quota = int((fe_summary or {}).get("quota") or 0)
+        fe_rem = (
+            int(fe_summary["remaining"])
+            if isinstance(fe_summary, dict) and fe_summary.get("remaining") is not None
+            else None
+        )
+        fe_sat = bool(fe_summary and fe_summary.get("status") == "satisfied")
+        student_ctx = TctdStudentContext(
+            program_id=program_id,
+            faculty_name=faculty_name,
+            ctdt_codes=frozenset(ctdt_codes),
+            taken_codes=frozenset(taken_codes),
+            effective_passed_codes=frozenset(effective_passed_codes),
+            projected_tctl=projected_tctl,
+            free_elective_quota=fe_quota,
+            free_elective_remaining=fe_rem,
+            free_elective_satisfied=fe_sat,
+            rank_mode=cur_flt.rank_mode,
+        )
 
         search_kwargs: dict[str, Any] = {
             "query": query,
@@ -1566,10 +1630,15 @@ class AppState:
         }
         if _fn_accepts_kwarg(search_tctd_catalog_courses, "overlay"):
             search_kwargs["overlay"] = overlay_snap
+        if _fn_accepts_kwarg(search_tctd_catalog_courses, "mode"):
+            search_kwargs["mode"] = eff_mode
+        if _fn_accepts_kwarg(search_tctd_catalog_courses, "student_context"):
+            search_kwargs["student_context"] = student_ctx
 
         res = search_tctd_catalog_courses(**search_kwargs)
         return {
             **res,
+            "audit": fe_summary,
             "is_demo": is_demo,
             "has_live_session": has_live_session,
             "public_demo": self.public_demo,
@@ -3593,6 +3662,8 @@ def make_handler(
                 qs = parse_qs(parsed_url.query)
                 q_str = (qs.get("q") or [""])[0].strip()
                 fac_str = (qs.get("faculty") or [""])[0].strip().upper()
+                raw_mode = (qs.get("mode") or ["all"])[0].strip().lower()
+                mode_val = "recommended" if raw_mode == "recommended" else "all"
                 raw_inc = (qs.get("include_ineligible") or [""])[0].strip().lower()
                 include_ineligible = raw_inc in {"1", "true", "yes", "on"}
                 raw_limit = (qs.get("limit") or [""])[0].strip()
@@ -3605,6 +3676,7 @@ def make_handler(
                 payload = target_state.search_tctd_catalog(
                     query=q_str,
                     faculty=fac_str,
+                    mode=mode_val,
                     include_ineligible=include_ineligible,
                     limit=limit_val,
                 )

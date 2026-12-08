@@ -64,6 +64,7 @@ from .hcmut_rules import (
 from .models import Campus, Grade, Rule, Snapshot
 from .tables import campus as detect_campus
 from .tables import parse_week_mask
+from .tctd_engine import audit_tctd_progress
 
 PERIOD_TIMES: dict[int, str] = {
     1: "06:00 - 06:50",
@@ -2471,6 +2472,31 @@ def _prepare_solve_context(
         cat_d = c_obj.canonical_category
         if cat_d:
             block_done_credits[cat_d] += c_obj.credits
+
+    effective_program_id_early = workspace.program_id or (
+        str(program_enrichment.get("program_id") or "") if program_enrichment else ""
+    )
+    shared_courses_catalog = load_shared_courses(overlay=catalog_overlay)
+    tctd_audit_early = audit_tctd_progress(
+        block_quotas=block_quotas,
+        courses_by_code=courses_by_code,
+        grades=workspace.grades,
+        active_codes=active_set,
+        d1_codes=set(d1_map),
+        shared_courses=shared_courses_catalog,
+        program_enrichment=program_enrichment,
+        program_id=effective_program_id_early,
+        faculty_name=workspace.faculty_name,
+        primary_prefixes=primary_prefixes,
+        b23_done=b23_done,
+        projected_tctl=standing.projected_tctl,
+        assume_current_term_passed=flt.assume_current_term_passed,
+    )
+    block_done_credits["free_elective"] = max(
+        int(block_done_credits.get("free_elective", 0)),
+        int(tctd_audit_early["done"]),
+    )
+
     elective_block_cats = {"management", "free_elective", "major_elective"}
     satisfied_elective_blocks: set[str] = {
         cat
@@ -4349,14 +4375,47 @@ def solve_interactive(
     effective_program_id = workspace.program_id or (
         str(program_enrichment.get("program_id") or "") if program_enrichment else ""
     )
-    fe_quota = int(block_quotas.get("free_elective", 0))
-    fe_done = int(block_done_credits.get("free_elective", 0))
-    free_elective_satisfied = "free_elective" in satisfied_elective_blocks
-    shared_courses: dict[str, dict[str, Any]] = (
-        load_shared_courses(overlay=catalog_overlay)
-        if any(c.outside_ctdt for c in courses_by_code.values())
-        else {}
+    shared_courses_catalog = load_shared_courses(overlay=catalog_overlay)
+    has_open_major_electives = any(
+        courses_by_code[c].canonical_category == "major_elective"
+        and not courses_by_code[c].outside_ctdt
+        for c in eligible_new_codes
+        if c in courses_by_code
     )
+    planned_extra_for_tctd = (
+        tuple(c["code"] for c in clusters_out[0].get("added_courses", ())) if clusters_out else ()
+    )
+    tctd_audit_final = audit_tctd_progress(
+        block_quotas=block_quotas,
+        courses_by_code=courses_by_code,
+        grades=workspace.grades,
+        active_codes=active_set,
+        d1_codes=set(d1_map),
+        shared_courses=shared_courses_catalog,
+        program_enrichment=program_enrichment,
+        program_id=effective_program_id,
+        faculty_name=workspace.faculty_name,
+        primary_prefixes=primary_prefixes,
+        b23_done=b23_done,
+        projected_tctl=standing.projected_tctl,
+        assume_current_term_passed=flt.assume_current_term_passed,
+        has_open_major_electives=has_open_major_electives,
+        planned_extra_codes=planned_extra_for_tctd,
+    )
+    free_elective_satisfied = (
+        tctd_audit_final["status"] == "satisfied" or "free_elective" in satisfied_elective_blocks
+    )
+    taken_codes_for_tctd = (
+        earned_codes | (active_set if flt.assume_current_term_passed else set()) | set(d1_map)
+    )
+    enr_course_map = program_enrichment.get("courses") if program_enrichment else None
+    ctdt_codes_for_tctd = (
+        set(enr_course_map.keys()) if isinstance(enr_course_map, dict) else set()
+    ) | {
+        code
+        for code, c_item in courses_by_code.items()
+        if not c_item.outside_ctdt and c_item.canonical_category != "free_elective"
+    }
 
     def _tctd_warning_for(c_code: str, c_obj: WorkspaceCourse | None) -> dict[str, str] | None:
         if c_obj is None or not c_obj.outside_ctdt:
@@ -4369,7 +4428,11 @@ def solve_interactive(
             program_id=effective_program_id,
             b23_done=b23_done,
             free_elective_satisfied=free_elective_satisfied,
-            home_category=str((shared_courses.get(c_code) or {}).get("cat") or ""),
+            home_category=str((shared_courses_catalog.get(c_code) or {}).get("cat") or ""),
+            credits=c_obj.credits,
+            taken_codes=taken_codes_for_tctd,
+            ctdt_codes=ctdt_codes_for_tctd,
+            faculty_name=workspace.faculty_name,
         )
 
     # Candidate assessment summary table for UI picker (Tier 1 Mandatory first, then Tier 2 unified)
@@ -4632,12 +4695,7 @@ def solve_interactive(
         "course_sections": course_sections_out,
         "candidates": candidate_table,
         "excluded": excluded_list,
-        "free_elective_summary": {
-            "quota": fe_quota,
-            "done": fe_done,
-            "remaining": max(0, fe_quota - fe_done),
-            "tuition_flat_limit": 18,
-        },
+        "free_elective_summary": tctd_audit_final,
         "pairwise_conflicts": pairwise_conflicts,
         "gpa_summary": build_gpa_workspace_summary(
             workspace,

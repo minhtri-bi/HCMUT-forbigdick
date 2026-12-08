@@ -781,16 +781,36 @@ def test_h_bug_11_12_13_m_rule_1_2_and_l_rule() -> None:
     )
     assert is_khmt_major(program_id="cse__ky_thuat_may_tinh__2024", program_name="7480106") is False
 
-    # H-BUG-12: Canonical 8-code B.2.3 set unified & canonical_category='free_elective' does NOT bypass
+    # H-BUG-12: Canonical 8-code B.2.3 set unified & canonical_category='free_elective' does NOT bypass;
+    # 7 strict B.2.3 codes stay blocked for TCTD while IM1021 is a whole-school TCTD exemption (except QLCN/conflict).
     expected_b23 = {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
     assert B23_MANAGEMENT_CODES == expected_b23
     for code in ("IM1021", "IM1031", "ME1019", "IM1023"):
         assert is_management_b23(code, (), canonical_category="free_elective") is True
+    for code in ("IM1031", "ME1019", "IM1023"):
         warn = assess_tctd_warning(code, "Quản lý", outside_ctdt=True, b23_done=True)
         assert warn is not None and warn["severity"] == "warning"
         res_search = search_tctd_catalog_courses(query=code)
         if res_search["items"]:
             assert res_search["items"][0]["eligible"] is False
+    # IM1021 whole-school exemption: eligible for non-QLCN without conflict, warned for QLCN or IM1031 conflict
+    im1021_ok = assess_tctd_warning(
+        "IM1021",
+        "Khởi nghiệp",
+        outside_ctdt=True,
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        b23_done=True,
+    )
+    assert im1021_ok is not None and im1021_ok["severity"] == "info"
+    im1021_conflict = assess_tctd_warning(
+        "IM1021",
+        "Khởi nghiệp",
+        outside_ctdt=True,
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        b23_done=True,
+        taken_codes=("IM1031",),
+    )
+    assert im1021_conflict is not None and im1021_conflict["severity"] == "warning"
 
     # H-BUG-13: MT faculty must not be hijacked by CSE MOET substring; im/ch/mt faculties auto-detect via 2xxx-4xxx
     mt_match = match_program_for_workspace(

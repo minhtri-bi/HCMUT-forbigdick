@@ -1080,11 +1080,15 @@
     catalogUpdatesError: null,
     catalogUpdatesFetchingKeys: new Set(),
     tctdModal: {
+      mode: "recommended",
       query: "",
       faculty: "",
       includeIneligible: false,
+      activeCombo: "",
       items: [],
       faculties: [],
+      audit: null,
+      customCodeCandidate: null,
       totalMatched: 0,
       isQlcnStudent: false,
       isDemo: false,
@@ -3981,12 +3985,19 @@
     const rem = Number(fe?.remaining || 0);
     const quota = Number(fe?.quota || 0);
     const done = Number(fe?.done || 0);
-    if (rem > 0) {
+    if (quota > 0 && rem > 0) {
       pillEl.hidden = false;
-      pillEl.textContent = `thiếu ${rem} TC`;
+      pillEl.classList.remove("is-complete");
+      pillEl.textContent = `thiếu ${rem}/${quota} TC`;
       pillEl.title = `Định mức TCTD: ${done}/${quota} TC (còn thiếu ${rem} TC)`;
+    } else if (quota > 0 && rem <= 0) {
+      pillEl.hidden = false;
+      pillEl.classList.add("is-complete");
+      pillEl.textContent = `đủ ${done}/${quota} TC ✓`;
+      pillEl.title = `Đã đủ định mức TCTD (${done}/${quota} TC)`;
     } else {
       pillEl.hidden = true;
+      pillEl.classList.remove("is-complete");
       pillEl.textContent = "";
       pillEl.title = "";
     }
@@ -11979,6 +11990,123 @@
   /* ---- Official Catalog Free Elective (TCTD) Picker Modal ---- */
   const TCTD_MAX_SELECT = 10;
 
+  function renderTctdAuditAndCombos() {
+    const tm = state.tctdModal;
+    const fe = tm.audit || state.result?.free_elective_summary || null;
+    const quotaBadge = $("tctdQuotaBadge");
+    const stripEl = $("tctdAuditStrip");
+    const comboEl = $("tctdComboBar");
+
+    const quota = Number(fe?.quota || 0);
+    const done = Number(fe?.done || 0);
+    const rem = Number(fe?.remaining || 0);
+    const status = String(
+      fe?.status || (quota <= 0 ? "not_required" : rem > 0 ? "needs_plan" : "satisfied")
+    );
+
+    if (quotaBadge) {
+      if (quota > 0) {
+        quotaBadge.hidden = false;
+        quotaBadge.textContent = rem > 0 ? `Thiếu ${rem}/${quota} TC` : `Đủ ${done}/${quota} TC ✓`;
+        quotaBadge.classList.toggle("pill-amber", rem > 0);
+        quotaBadge.classList.toggle("pill-emerald", rem <= 0);
+      } else if (fe) {
+        quotaBadge.hidden = false;
+        quotaBadge.textContent = "Không yêu cầu TCTD";
+        quotaBadge.classList.remove("pill-amber", "pill-emerald");
+      } else {
+        quotaBadge.hidden = true;
+      }
+    }
+
+    if (stripEl) {
+      if (!fe) {
+        stripEl.hidden = true;
+        stripEl.innerHTML = "";
+      } else if (status === "not_required") {
+        stripEl.hidden = false;
+        stripEl.innerHTML = `<div class="tctd-audit-metrics"><span>CTĐT hiện tại không tách khối Tự chọn tự do riêng (0 TC). Bạn vẫn có thể tra cứu môn ngoài ngành nếu cần.</span></div>`;
+      } else {
+        const bd = fe.breakdown || {};
+        const earned = Number(bd.earned_total ?? done);
+        const pending = Number(bd.active || 0) + Number(bd.d1 || 0);
+        const pct = quota > 0 ? Math.min(100, Math.round((done / quota) * 100)) : 100;
+        const counted = Array.isArray(fe.counted_courses) ? fe.counted_courses : [];
+        const inelig = Array.isArray(fe.ineligible_outside_courses)
+          ? fe.ineligible_outside_courses
+          : [];
+        const srcLabels = {
+          grade: "Bảng điểm",
+          overflow: "Tràn TCCN",
+          overflow_pending: "Tràn TCCN (dự kiến)",
+          active: "Đang học",
+          d1: "Đợt 1",
+          plan: "Phương án",
+        };
+        let detailsHtml = "";
+        if (counted.length || inelig.length) {
+          const rows = [
+            ...counted.map(
+              (c) =>
+                `<div class="tctd-audit-course-row"><span><strong class="mono">${escapeHtml(c.code)}</strong> · ${escapeHtml(c.name || c.code)}</span><span class="num">+${Number(c.credits || 0)} TC · ${escapeHtml(srcLabels[c.source] || "TCTD")}</span></div>`
+            ),
+            ...inelig.map(
+              (c) =>
+                `<div class="tctd-audit-course-row is-ineligible" title="${escapeHtml(c.reason || "")}"><span><strong class="mono">${escapeHtml(c.code)}</strong> · ${escapeHtml(c.name || c.code)}</span><span>⚠ Không tính TCTD</span></div>`
+            ),
+          ].join("");
+          detailsHtml = `<details class="tctd-audit-details"><summary>Chi tiết nguồn tín chỉ (${counted.length} đã tính${inelig.length ? ` · ${inelig.length} chưa tính` : ""}) ▾</summary><div class="tctd-audit-course-list">${rows}</div></details>`;
+        }
+        stripEl.hidden = false;
+        stripEl.innerHTML = `
+          <div class="tctd-audit-top">
+            <div class="tctd-audit-metrics num">
+              <span class="tctd-audit-pill ${earned > 0 ? "is-done" : ""}">Đã đạt ${earned} TC</span>
+              ${pending > 0 ? `<span class="tctd-audit-pill">Đang học / Đ1: ${pending} TC</span>` : ""}
+              <span class="tctd-audit-pill ${rem > 0 ? "is-need" : "is-done"}">${rem > 0 ? `Còn thiếu ${rem}/${quota} TC` : `Đã đủ ${done}/${quota} TC ✓`}</span>
+            </div>
+          </div>
+          <div class="tctd-audit-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Tiến độ tín chỉ tự chọn tự do">
+            <div class="tctd-audit-fill ${rem <= 0 ? "is-complete" : ""}" style="width:${pct}%"></div>
+          </div>
+          ${detailsHtml}`;
+      }
+    }
+
+    if (comboEl) {
+      const combos = Array.isArray(fe?.combos) ? fe.combos : [];
+      if (rem > 0 && combos.length) {
+        comboEl.hidden = false;
+        comboEl.innerHTML = combos
+          .map((cb) => {
+            const isActive = tm.activeCombo && tm.activeCombo === cb.id;
+            const isZero = cb.risk_level === "zero";
+            return `<button type="button" class="tctd-combo-chip ${isZero ? "is-zero-risk" : ""} ${isActive ? "is-active" : ""}" data-tctd-combo-action="${escapeHtml(cb.action || "")}" data-tctd-combo-id="${escapeHtml(cb.id || "")}">
+              <span class="tctd-combo-title">${escapeHtml(cb.title || "")}</span>
+              <span class="tctd-combo-hint">${escapeHtml(cb.hint || "")}</span>
+            </button>`;
+          })
+          .join("");
+      } else {
+        comboEl.hidden = true;
+        comboEl.innerHTML = "";
+      }
+    }
+  }
+
+  function renderTctdModeTabs() {
+    const tm = state.tctdModal;
+    document.querySelectorAll("#tctdModeTabs [data-tctd-mode]").forEach((btn) => {
+      const on = btn.dataset.tctdMode === tm.mode;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    const facWrap = $("tctdFacultyChips");
+    if (facWrap) {
+      facWrap.hidden = tm.mode === "recommended" && !tm.faculty;
+    }
+  }
+
   function renderTctdFacultyChips() {
     const container = $("tctdFacultyChips");
     if (!container) return;
@@ -11997,6 +12125,7 @@
       })
       .join("");
     container.innerHTML = allChip + facChips;
+    renderTctdModeTabs();
   }
 
   function renderTctdSelectedTray() {
@@ -12069,9 +12198,13 @@
     }
 
     if (modeNoteEl) {
-      modeNoteEl.textContent = tm.isQlcnStudent
-        ? "SV Khoa QLCN: các môn IM* là môn thuộc khoa (không tính TCTD ngoài ngành)"
-        : "Ưu tiên nhóm QLCN (IM*) & học phần chính thức ngoài CTĐT";
+      if (tm.isQlcnStudent) {
+        modeNoteEl.textContent = "SV Khoa QLCN: các môn IM* thuộc khoa (ưu tiên TCCN khoa khác)";
+      } else if (tm.mode === "recommended" && !tm.query && !tm.faculty) {
+        modeNoteEl.textContent = "Xếp hạng theo bậc TCTL, tiên quyết & số TC còn thiếu";
+      } else {
+        modeNoteEl.textContent = "Ưu tiên QLCN (IM*) & học phần chính thức ngoài CTĐT";
+      }
     }
 
     if (tm.loading && !tm.items.length) {
@@ -12081,56 +12214,112 @@
     }
 
     const items = Array.isArray(tm.items) ? tm.items : [];
+    const customCand = tm.customCodeCandidate && typeof tm.customCodeCandidate === "object" ? tm.customCodeCandidate : null;
     const total = Number(tm.totalMatched || items.length);
     if (countEl) {
-      countEl.textContent =
-        total > items.length
-          ? `Hiển thị ${items.length}/${total} môn khớp`
-          : `${total} môn khớp`;
+      if (!items.length && customCand) {
+        countEl.textContent = "1 mã ngoài danh mục cục bộ";
+      } else {
+        countEl.textContent =
+          total > items.length
+            ? `Hiển thị ${items.length}/${total} môn khớp`
+            : `${total} môn khớp`;
+      }
     }
 
-    if (!items.length) {
-      listEl.innerHTML = `<div class="empty-state">Không tìm thấy môn phù hợp. Thử từ khóa khác hoặc bật “Hiện cả môn không hợp lệ TCTD”.</div>`;
+    if (!items.length && !customCand) {
+      listEl.innerHTML = `<div class="empty-state">Không tìm thấy môn phù hợp. Thử từ khóa khác, chuyển tab “Tất cả theo Khoa” hoặc bật “Hiện cả môn không hợp lệ TCTD”.</div>`;
       return;
     }
 
     const atLimit = tm.selected.size >= TCTD_MAX_SELECT;
-    listEl.innerHTML = items
-      .map((it) => {
-        const code = String(it.code || "").trim().toUpperCase();
-        const name = String(it.name || code).trim();
-        const credits = Number(it.credits ?? 0);
-        const status = String(it.tctd_status || "needs_approval");
-        const isWarn = status === "warning";
-        const isQlcnRec = String(it.recommended_group || "") === "qlcn_im" && !isWarn;
-        const note = String(it.tctd_note || "").trim();
-        const isSel = tm.selected.has(code);
-        const badgeHtml = isWarn
-          ? `<span class="pill pill-amber tctd-status-badge">⚠ Không hợp lệ / Cảnh báo</span>`
-          : isQlcnRec
-            ? `<span class="pill pill-emerald tctd-status-badge">QLCN · Cần duyệt</span>`
-            : `<span class="pill pill-neutral tctd-status-badge">Cần duyệt CVHT</span>`;
-        const disablePick = !isSel && atLimit;
-        return `
-          <div class="tctd-item ${isSel ? "is-selected" : ""} ${isWarn ? "is-warning" : ""}">
+    const renderCard = (it, isCustom = false) => {
+      const code = String(it.code || "").trim().toUpperCase();
+      const name = String(it.name || code).trim();
+      const credits = Number(it.credits ?? 0);
+      const status = String(it.tctd_status || "needs_approval");
+      const kind = String(it.eligibility_kind || "");
+      const isWarn = status === "warning" || kind === "conflict" || kind === "blocked";
+      const isCautionFound = kind === "caution_foundation";
+      const gateWarn = String(it.gate_warning || "").trim();
+      const conflictWith = String(it.conflict_with || "").trim();
+      const note = String(it.tctd_note || "").trim();
+      const fitTags = Array.isArray(it.fit_tags) ? it.fit_tags : [];
+      const isSel = tm.selected.has(code);
+
+      let badgeHtml = `<span class="pill pill-neutral tctd-status-badge">Cần duyệt CVHT</span>`;
+      if (isCustom) {
+        badgeHtml = `<span class="pill pill-blue tctd-status-badge">Quét trực tiếp MyBK</span>`;
+      } else if (kind === "conflict") {
+        badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ Trùng ${escapeHtml(conflictWith || "CTĐT")}</span>`;
+      } else if (isWarn) {
+        badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ Không hợp lệ</span>`;
+      } else if (kind === "exempt") {
+        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">Đặc cách</span>`;
+      } else if (kind === "qlcn" || String(it.recommended_group || "") === "qlcn_im") {
+        badgeHtml = `<span class="pill pill-emerald tctd-status-badge">QLCN · Cần duyệt</span>`;
+      } else if (isCautionFound) {
+        badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ CSN khoa khác</span>`;
+      } else if (kind === "major_elective") {
+        badgeHtml = `<span class="pill pill-neutral tctd-status-badge">TCCN khoa khác</span>`;
+      }
+
+      const gateBadgeHtml = gateWarn
+        ? `<span class="pill pill-amber tctd-status-badge">⚠ ${escapeHtml(gateWarn)}</span>`
+        : "";
+      const tagsHtml = fitTags.length
+        ? `<div class="tctd-fit-tags">${fitTags
+            .filter((t) => t && t !== gateWarn)
+            .slice(0, 3)
+            .map((t) => {
+              const low = String(t).toLowerCase();
+              const cls =
+                low.includes("vừa khít") || low.includes("đặc cách")
+                  ? "is-good"
+                  : low.includes("dư +") || low.includes("nặng") || low.includes("csn") || low.includes("có phí") || low.includes("cần ") || low.includes("trùng")
+                    ? "is-caution"
+                    : "";
+              return `<span class="tctd-fit-tag ${cls}">${escapeHtml(t)}</span>`;
+            })
+            .join("")}</div>`
+        : "";
+
+      const demoBlocksCustom = isCustom && Boolean(tm.isDemo);
+      const disablePick = (!isSel && atLimit) || demoBlocksCustom;
+      const btnTitle = demoBlocksCustom
+        ? "Chế độ Demo chỉ tạo lớp mẫu cho môn trong danh mục; đăng nhập MyBK để quét mã ngoài danh mục."
+        : !isSel && atLimit
+          ? `Đã đạt giới hạn ${TCTD_MAX_SELECT} môn mỗi lượt`
+          : "";
+      const creditText = credits > 0 ? `<span class="tctd-item-credits num">${credits} TC</span>` : "";
+
+      return `
+          <div class="tctd-item ${isSel ? "is-selected" : ""} ${isWarn || isCautionFound ? "is-warning" : ""} ${isCustom ? "is-custom" : ""}">
             <div class="tctd-item-main">
               <div class="tctd-item-top">
                 <span class="tctd-item-code mono">${escapeHtml(code)}</span>
-                <span class="tctd-item-credits num">${credits} TC</span>
+                ${creditText}
                 ${badgeHtml}
+                ${gateBadgeHtml}
               </div>
               <div class="tctd-item-name">${escapeHtml(name)}</div>
+              ${tagsHtml}
               ${note ? `<div class="tctd-item-note ${isWarn ? "is-warning" : ""}">${escapeHtml(note)}</div>` : ""}
             </div>
             <button
               type="button"
               class="btn btn-sm ${isSel ? "btn-primary" : "btn-secondary"} tctd-pick-btn"
               data-tctd-toggle="${escapeHtml(code)}"
-              ${disablePick ? 'disabled title="Đã đạt giới hạn 10 môn mỗi lượt"' : ""}
-            >${isSel ? "✓ Đã chọn" : "+ Chọn"}</button>
+              ${disablePick ? `disabled title="${escapeHtml(btnTitle)}"` : ""}
+            >${isSel ? "✓ Đã chọn" : isCustom ? "+ Chọn quét" : "+ Chọn"}</button>
           </div>`;
-      })
-      .join("");
+    };
+
+    const htmlParts = items.map((it) => renderCard(it, false));
+    if (customCand) {
+      htmlParts.push(renderCard(customCand, true));
+    }
+    listEl.innerHTML = htmlParts.join("");
   }
 
   async function fetchTctdCatalogSearch() {
@@ -12142,6 +12331,7 @@
     renderTctdResultsList();
 
     const params = new URLSearchParams();
+    params.set("mode", tm.mode || "recommended");
     if (tm.query) params.set("q", tm.query);
     if (tm.faculty) params.set("faculty", tm.faculty);
     params.set("include_ineligible", tm.includeIneligible ? "1" : "0");
@@ -12152,12 +12342,18 @@
       if (mySeq !== tm.reqSeq) return;
       tm.items = Array.isArray(data?.items) ? data.items : [];
       tm.faculties = Array.isArray(data?.faculties) ? data.faculties : [];
+      tm.audit = data?.audit && typeof data.audit === "object" ? data.audit : state.result?.free_elective_summary || null;
+      tm.customCodeCandidate =
+        data?.custom_code_candidate && typeof data.custom_code_candidate === "object"
+          ? data.custom_code_candidate
+          : null;
       tm.totalMatched = Number(data?.total_matched ?? tm.items.length);
       tm.isQlcnStudent = Boolean(data?.is_qlcn_student);
       tm.isDemo = Boolean(data?.is_demo);
       if (data?.public_demo !== undefined) state.publicDemo = Boolean(data.public_demo);
       tm.hasLiveSession = Boolean(data?.has_live_session && !state.publicDemo);
       tm.loading = false;
+      renderTctdAuditAndCombos();
       renderTctdFacultyChips();
       renderTctdResultsList();
       renderTctdSelectedTray();
@@ -12176,9 +12372,13 @@
       clearTimeout(tm.debounceTimer);
       tm.debounceTimer = null;
     }
+    tm.mode = "recommended";
     tm.query = "";
     tm.faculty = "";
     tm.includeIneligible = false;
+    tm.activeCombo = "";
+    tm.customCodeCandidate = null;
+    tm.audit = state.result?.free_elective_summary || null;
     tm.error = "";
     tm.submitting = false;
     tm.selected.clear();
@@ -12189,22 +12389,8 @@
     if ($("chkTctdIncludeIneligible")) $("chkTctdIncludeIneligible").checked = false;
     if ($("tctdError")) $("tctdError").hidden = true;
 
-    const quotaBadge = $("tctdQuotaBadge");
-    if (quotaBadge) {
-      const fe = state.result?.free_elective_summary || null;
-      const quota = Number(fe?.quota || 0);
-      const done = Number(fe?.done || 0);
-      const rem = Number(fe?.remaining || 0);
-      if (quota > 0) {
-        quotaBadge.hidden = false;
-        quotaBadge.textContent = rem > 0 ? `Thiếu ${rem}/${quota} TC TCTD` : `Đủ ${done}/${quota} TC TCTD`;
-        quotaBadge.classList.toggle("pill-amber", rem > 0);
-        quotaBadge.classList.toggle("pill-emerald", rem <= 0);
-      } else {
-        quotaBadge.hidden = true;
-      }
-    }
-
+    renderTctdAuditAndCombos();
+    renderTctdModeTabs();
     renderTctdSelectedTray();
     openModal($("tctdPickerModal"), triggerEl, $("inpTctdSearch"));
     fetchTctdCatalogSearch();
@@ -12356,6 +12542,55 @@
       fetchTctdCatalogSearch();
     }, 220);
   });
+  $("tctdModeTabs")?.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-tctd-mode]");
+    if (!tab) return;
+    const nextMode = tab.dataset.tctdMode === "all" ? "all" : "recommended";
+    if (state.tctdModal.mode === nextMode) return;
+    state.tctdModal.mode = nextMode;
+    if (nextMode === "recommended") {
+      state.tctdModal.faculty = "";
+    }
+    renderTctdModeTabs();
+    fetchTctdCatalogSearch();
+  });
+  $("tctdComboBar")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tctd-combo-action]");
+    if (!btn) return;
+    const action = String(btn.dataset.tctdComboAction || "");
+    const comboId = String(btn.dataset.tctdComboId || "");
+    const tm = state.tctdModal;
+    if (action === "filter_major_elective") {
+      closeModal($("tctdPickerModal"), false);
+      state.candidateRoleFilter = "elective";
+      state.candidateQuery = "";
+      if ($("inpCandidateSearch")) $("inpCandidateSearch").value = "";
+      if (window.innerWidth <= 768) {
+        state.mobileTab = "courses";
+        applyMobileTabUi?.();
+      } else if ($("btnTabCourses")) {
+        $("btnTabCourses").click();
+      }
+      renderCoursePickerRail();
+      showToast("Đã lọc các môn Tự chọn chuyên ngành đang mở của ngành bạn.");
+      return;
+    }
+    tm.activeCombo = comboId;
+    if (action === "focus_ge1013") {
+      tm.mode = "all";
+      tm.faculty = "";
+      tm.query = "GE1013";
+      if ($("inpTctdSearch")) $("inpTctdSearch").value = "GE1013";
+    } else if (action === "filter_3tc") {
+      tm.mode = "recommended";
+      tm.faculty = "";
+      tm.query = "";
+      if ($("inpTctdSearch")) $("inpTctdSearch").value = "";
+    }
+    renderTctdAuditAndCombos();
+    renderTctdModeTabs();
+    fetchTctdCatalogSearch();
+  });
   $("chkTctdIncludeIneligible")?.addEventListener("change", (e) => {
     state.tctdModal.includeIneligible = Boolean(e.target.checked);
     fetchTctdCatalogSearch();
@@ -12364,8 +12599,9 @@
     const chip = e.target.closest("[data-tctd-faculty]");
     if (!chip) return;
     const nextFac = String(chip.dataset.tctdFaculty || "").toUpperCase();
-    if (state.tctdModal.faculty === nextFac) return;
+    if (state.tctdModal.faculty === nextFac && state.tctdModal.mode === "all") return;
     state.tctdModal.faculty = nextFac;
+    state.tctdModal.mode = "all";
     renderTctdFacultyChips();
     fetchTctdCatalogSearch();
   });
@@ -12383,7 +12619,11 @@
         showToast(`Chỉ chọn tối đa ${TCTD_MAX_SELECT} môn mỗi lượt.`);
         return;
       }
-      const match = tm.items.find((it) => String(it.code || "").trim().toUpperCase() === code);
+      const match =
+        tm.items.find((it) => String(it.code || "").trim().toUpperCase() === code) ||
+        (tm.customCodeCandidate && String(tm.customCodeCandidate.code || "").toUpperCase() === code
+          ? tm.customCodeCandidate
+          : null);
       tm.selected.set(code, {
         code,
         name: match?.name || code,
@@ -20722,6 +20962,15 @@
     }
 
     const STATIC_HELP = {
+      tctd_advisor: {
+        title: "Kiểm toán & Gợi ý Tự chọn tự do (TCTD)",
+        lines: [
+          "Tự động cộng cả môn TCTD ngoài CTĐT đã đạt trong bảng điểm lẫn tín chỉ học vượt Tự chọn chuyên ngành (tràn sang TCTD).",
+          "Xếp hạng gợi ý theo QĐ 2928 + cập nhật HK251 (đặc cách IM1021, GE1013; loại EN1003, IM3051), bậc TCTL (3xxx/4xxx) và cặp trùng nội dung.",
+          "Nhãn độ nhẹ/hình thức thi là tham khảo cộng đồng — luôn kiểm tra danh sách loại trừ BKeL và hỏi CVHT trước khi đăng ký.",
+        ],
+        anchor: "planner-modes",
+      },
       calendar_custom_block: {
         title: "Thêm khối & Chèn môn nhanh",
         lines: [

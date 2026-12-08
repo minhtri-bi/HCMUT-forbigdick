@@ -733,11 +733,15 @@ def test_merged_web_assets_cross_branch_contracts():
     assert 'html[data-theme="dark"] .top-pill-link:hover' in docs_html
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
-    assert isinstance(changelog, list) and len(changelog) >= 3
-    assert changelog[0]["updates_tm_script"] is True
+    assert isinstance(changelog, list) and len(changelog) >= 4
+    assert changelog[0]["updates_tm_script"] is False
+    assert "TCTD" in changelog[0]["title"]
     assert len(changelog[0].get("bullets", [])) >= 3
-    assert any("Allow User Scripts" in b for b in changelog[0].get("bullets", []))
-    assert any(e.get("updates_tm_script") is True for e in changelog)
+    assert any(
+        e.get("updates_tm_script") is True
+        and any("Allow User Scripts" in b for b in e.get("bullets", []))
+        for e in changelog
+    )
     semver_re = re.compile(r"\bv\d+\.\d+\.\d+\b", re.IGNORECASE)
     for entry in changelog:
         assert entry["id"] and entry["title"]
