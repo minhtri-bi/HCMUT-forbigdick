@@ -41,6 +41,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import pdfplumber
 
+from .requirements_engine import (
+    ALL_JAPANESE_LANGUAGE_CODES,
+    NON_COURSE_CERT_PREFIXES,
+    OISP_ALL_ZERO_SP_CODES,
+    REMEDIAL_ENGLISH_CODES,
+    is_cntn_d3_code,
+)
 from .tctd_engine import (
     TctdStudentContext,
     is_qlcn_program,
@@ -138,7 +145,21 @@ _B23_MGMT_CODES: frozenset[str] = frozenset(
 )
 _MOET_CODE_RE = re.compile(r"(?<!\d)(7\d{6})(?!\d)")
 _MAX_SYNC_FETCH_BYTES = 25 * 1024 * 1024
-_COURSE_CODE_RE = re.compile(r"^(?:[A-Z]{2}\d{4}|ENG_GC(?:_\d+)?|SA\d{4})$")
+_COURSE_CODE_RE = re.compile(
+    r"^(?:[A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})$"
+)
+
+
+def _is_intrinsic_zero_credit_code(code_u: str) -> bool:
+    """Return True if an HCMUT course code is intrinsically 0-credit / non-GPA."""
+    if code_u.startswith(("PE", "MI", "SA", "SK", *NON_COURSE_CERT_PREFIXES)):
+        return True
+    return (
+        is_cntn_d3_code(code_u)
+        or code_u in ALL_JAPANESE_LANGUAGE_CODES
+        or code_u in OISP_ALL_ZERO_SP_CODES
+        or code_u in REMEDIAL_ENGLISH_CODES
+    )
 
 
 def _is_major_course_code(
@@ -208,9 +229,15 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
                 pass
 
 
-_COURSE_CODE_INLINE_RE = re.compile(r"\b([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?|SA\d{4})\b")
-_PAREN_REL_RE = re.compile(r"\b([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?)\s*\(\s*(TQ|HT|SHT|SH|KN)\s*\)")
-_BRACKET_REL_RE = re.compile(r"\b(TQ|HT|SHT|SH|KN)\s*\[\s*([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?)\s*\]")
+_COURSE_CODE_INLINE_RE = re.compile(
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\b"
+)
+_PAREN_REL_RE = re.compile(
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB)\s*\(\s*(TQ|HT|SHT|SH|KN)\s*\)"
+)
+_BRACKET_REL_RE = re.compile(
+    r"\b(TQ|HT|SHT|SH|KN)\s*\[\s*([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB)\s*\]"
+)
 
 _BLOCK_HEADING_RE = re.compile(
     r"^([A-Z](?:\s*\.\s*\d+|\d+)*(?:\s*-\s*\d+(?:\.\d+)*)?)\s*\.\s*(.+)$"
@@ -449,12 +476,14 @@ def classify_canonical_category(
         return "pe"
     if upper.startswith("MI"):
         return "defense"
-    if upper.startswith(("ENG_", "SA")):
+    if upper.startswith(("SA", *NON_COURSE_CERT_PREFIXES)):
         return "grad_condition"
-    if upper.startswith("SK"):
+    if upper.startswith("SK") or upper in OISP_ALL_ZERO_SP_CODES:
         return "soft_skills_env"
     if upper.startswith("LA"):
         return "foreign_lang"
+    if is_cntn_d3_code(upper):
+        return "major_core" if upper[2:3] in {"3", "4"} else "major_foundation"
 
     # 2. Course-name graduation / PE / defense cues
     if any(k in nf for k in ("dieu kien tieng anh", "hoat dong sinh vien", "chuan dau ra")):
@@ -679,7 +708,7 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
     cf = fold_vi(cleaned)
     if cf.startswith(("stt", "ma hoc phan", "ma mon hoc", "ghi chu", "x - cot loi")):
         return None
-    if re.match(r"^\d+\s+[A-Z]{2}\d{4}\b", cleaned):
+    if re.match(r"^\d+\s+[A-Z]{2}\d{3}[0-9A-Z]\b", cleaned):
         return None
 
     # Check [BB] / [TC] marker anywhere near the end
@@ -1022,7 +1051,7 @@ def _parse_spanning_cell_lines(
     while i < len(lines):
         ln = lines[i]
         m_row = re.match(
-            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?|SA\d{4})\s+(\d{1,2})\b(.*)$",
+            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\s+(\d{1,2})\b(.*)$",
             ln,
         )
         if m_row:
@@ -1076,7 +1105,7 @@ def _parse_spanning_cell_lines(
                 # Could be a heading fragment or the Vietnamese name above a course line
                 lookahead_has_code = (
                     i + 1 < len(lines)
-                    and re.match(r"^(?:\d+(?:\.\d+)?\s+)?[A-Z]{2}\d{4}\s+\d", lines[i + 1])
+                    and re.match(r"^(?:\d+(?:\.\d+)?\s+)?[A-Z]{2}\d{3}[0-9A-Z]\s+\d", lines[i + 1])
                     is not None
                 )
                 if lookahead_has_code or pending_title_lines:
@@ -1774,7 +1803,7 @@ def _fallback_parse_page_text(
 
         # Match: "1 MT1003 Giải tích 1 4 ..." or "1 MT1003 4 ..."
         m = re.match(
-            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?|SA\d{4})\s+(.*)$",
+            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\s+(.*)$",
             ln,
         )
         if m:
@@ -1790,7 +1819,7 @@ def _fallback_parse_page_text(
                     cm = cand_m
                     break
             credits = int(cm.group(1)) if cm else 0
-            if code.startswith(("PE", "MI", "SA", "SK", "ENG_")):
+            if _is_intrinsic_zero_credit_code(code):
                 credits = 0
             # Extract name before credit digit if present, else use prev_vi
             name_part = rest[: cm.start()].strip() if cm else ""
@@ -2292,8 +2321,8 @@ def build_catalog_bundle(
             if global_course_name_votes[code_u]
             else code_u
         )
-        # Non-credit universal HCMUT blocks (PE, Defense, Student Activities, Skills, Grad conditions)
-        if code_u.startswith(("PE", "MI", "SA", "SK", "ENG_")):
+        # Non-credit universal HCMUT blocks (PE, Defense, Student Activities, Skills, CNTN D.3, 0-TC JP/SP, Grad conditions)
+        if _is_intrinsic_zero_credit_code(code_u):
             cred_best = 0
         else:
             cred_votes = global_course_credit_votes[code_u]
@@ -4859,9 +4888,7 @@ def fetch_and_ingest_hcmut_updates(
         new_base_courses: dict[str, dict[str, Any]] = {}
         for code_u, info in sorted(prog_courses.items()):
             name_v = _clean(info["name"]) or code_u
-            cred_v = (
-                0 if code_u.startswith(("PE", "MI", "SA", "SK", "ENG_")) else int(info["credits"])
-            )
+            cred_v = 0 if _is_intrinsic_zero_credit_code(code_u) else int(info["credits"])
             cat_v = str(info["cat"])
             flags = _course_flags(name_v, cred_v, cat_v)
             new_base_courses[code_u] = {

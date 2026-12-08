@@ -104,6 +104,11 @@ from .planner_advanced import (
     WorkspaceSection,
     WorkspaceSlot,
 )
+from .requirements_engine import (
+    ALL_JAPANESE_LANGUAGE_CODES,
+    classify_zero_credit_course,
+    is_shcd_schedulable_code,
+)
 from .tables import campus as detect_campus
 from .tables import canonicalize_mybk_grade_letter, normalize_mybk_grade, parse_week_mask
 
@@ -215,7 +220,10 @@ _STATIC_EXT = (
     ".ttf",
     ".map",
 )
-_COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{4})\b")
+_COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{3}[0-9A-Z])\b")
+_CTDT_OR_GRADE_CODE_RE = re.compile(
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|ENG_B[12]|JPN_(?:GC|N[23])|FRA_(?:GC|B1)|CNTT[A-Z0-9_]*|MOS(?:_[A-Z0-9]+)?)\b"
+)
 _CTDT_ENGLISH_CODES: frozenset[str] = frozenset({"LA1003", "LA1005", "LA1007", "LA1009"})
 _PASSED_GRADE_LETTERS: frozenset[str] = frozenset(
     {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"}
@@ -868,14 +876,14 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
             code = ""
             if len(row) >= 3:
                 for idx, cell in enumerate(row[:4]):
-                    m = _COURSE_CODE_RE.fullmatch(cell.strip().upper())
+                    m = _CTDT_OR_GRADE_CODE_RE.fullmatch(cell.strip().upper())
                     if m:
                         code_idx = idx
                         code = m.group(1)
                         break
                 if code_idx < 0:
                     for idx, cell in enumerate(row[:4]):
-                        m = _COURSE_CODE_RE.search(cell.strip().upper())
+                        m = _CTDT_OR_GRADE_CODE_RE.search(cell.strip().upper())
                         if m:
                             code_idx = idx
                             code = m.group(1)
@@ -2931,7 +2939,7 @@ def parse_mybk_ctdt_api_json(
                 or row.get("code")
                 or ""
             ).strip()
-            m_code = _COURSE_CODE_RE.search(raw_code.upper())
+            m_code = _CTDT_OR_GRADE_CODE_RE.search(raw_code.upper())
             if not m_code:
                 continue
             code = m_code.group(1)
@@ -3015,7 +3023,7 @@ def parse_mybk_ctdt_api_json(
             or row.get("courseCode")
             or ""
         ).strip()
-        m_code = _COURSE_CODE_RE.search(raw_code.upper())
+        m_code = _CTDT_OR_GRADE_CODE_RE.search(raw_code.upper())
         if not m_code:
             continue
         code = m_code.group(1)
@@ -3919,7 +3927,7 @@ def _parse_dkmh_search_all_ids(search_html: str) -> dict[str, tuple[str, str, in
         name_c = ""
         tc_c = 3
         for idx_c, cell in enumerate(cells):
-            if re.fullmatch(r"[A-Z]{2}\d{4}", cell.strip().upper()):
+            if re.fullmatch(r"[A-Z]{2}\d{3}[0-9A-Z]", cell.strip().upper()):
                 code = cell.strip().upper()
                 if idx_c + 1 < len(cells):
                     name_c = cells[idx_c + 1]
@@ -5749,9 +5757,15 @@ def _prepare_course_enrichment(
     active_set = set(tkb_data["active"])
 
     def _is_grad_cond(c_obj: WorkspaceCourse) -> bool:
-        if c_obj.canonical_category == "grad_condition":
-            return True
-        return (not c_obj.canonical_category) and ("K" in c_obj.groups)
+        zc = classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+        )
+        return not zc.schedulable
 
     def _is_non_tctl(c_obj: WorkspaceCourse) -> bool:
         return is_non_gpa_course(
@@ -5817,12 +5831,18 @@ def _prepare_course_enrichment(
             if _has_unsatisfied_strict_prereq(c_obj, effective_passed):
                 pruned_count += 1
                 continue
-            if re.fullmatch(r"[A-Z]{2}3\d{3}", code) and not standing.unlocks_3xxx:
-                pruned_count += 1
-                continue
-            if re.fullmatch(r"[A-Z]{2}4\d{3}", code) and standing.projected_tctl < 80:
-                pruned_count += 1
-                continue
+            exempt_tctl_zero = (
+                code.startswith("SK")
+                or code in ALL_JAPANESE_LANGUAGE_CODES
+                or is_shcd_schedulable_code(code)
+            )
+            if not exempt_tctl_zero:
+                if re.fullmatch(r"[A-Z]{2}3\d{3}", code) and not standing.unlocks_3xxx:
+                    pruned_count += 1
+                    continue
+                if re.fullmatch(r"[A-Z]{2}4\d{3}", code) and standing.projected_tctl < 80:
+                    pruned_count += 1
+                    continue
             if _is_capstone_or_thesis_course(c_obj) and standing.projected_tctl < 90:
                 pruned_count += 1
                 continue

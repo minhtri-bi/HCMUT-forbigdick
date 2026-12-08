@@ -18,6 +18,17 @@ from typing import Any, Literal
 from unicodedata import combining, normalize
 
 from .curriculum_catalog import infer_student_intake_year, infer_target_semester_for_intake
+from .requirements_engine import (
+    ALL_JAPANESE_LANGUAGE_CODES,
+    JP_CULTURE_CODE,
+    NON_COURSE_CERT_PREFIXES,
+    OISP_ALL_ZERO_SP_CODES,
+    OISP_SOCIAL_SKILL_CODES,
+    REMEDIAL_ENGLISH_CODES,
+    SK_SUPPLEMENTARY_CODES,
+    is_cntn_d3_code,
+    is_shcd_schedulable_code,
+)
 from .tctd_engine import (
     TctdStudentContext,
     evaluate_tctd_eligibility,
@@ -713,6 +724,13 @@ def check_tctl_gate_with_tag(
             "Cần ≥85 TCTL",
         )
 
+    if (
+        upper.startswith("SK")
+        or upper in ALL_JAPANESE_LANGUAGE_CODES
+        or is_shcd_schedulable_code(upper)
+    ):
+        return None
+
     if re.fullmatch(r"[A-Z]{2}4\d{3}", upper) and not standing.unlocks_4xxx:
         return (
             (
@@ -861,11 +879,18 @@ def is_non_gpa_category_or_code(
     *,
     canonical_category: str = "",
 ) -> bool:
-    """Return True if a course is intrinsically non-GPA (GDTC, GDQP, SHCD/grad_condition, SK/SA/ENG_)."""
+    """Return True if a course is intrinsically non-GPA (GDTC, GDQP, SHCD/grad_condition, CNTN D.3, 0-TC JP/SK/SP/remedial)."""
     if canonical_category in {"pe", "defense", "grad_condition"}:
         return True
     upper = code.strip().upper()
-    if upper.startswith(("SK", "SA", "PE", "MI", "ENG_")):
+    if upper.startswith(("SK", "SA", "PE", "MI", *NON_COURSE_CERT_PREFIXES)):
+        return True
+    if (
+        is_cntn_d3_code(upper)
+        or upper in ALL_JAPANESE_LANGUAGE_CODES
+        or upper in OISP_ALL_ZERO_SP_CODES
+        or upper in REMEDIAL_ENGLISH_CODES
+    ):
         return True
     if pe_part(upper, name, groups) is not None:
         return True
@@ -998,10 +1023,12 @@ def _infer_fallback_category(
         return "pe"
     if upper.startswith("MI") or ("I" in groups and not prefs):
         return "defense"
-    if upper.startswith(("SA", "ENG_")) or ("K" in groups and not prefs):
+    if upper.startswith(("SA", *NON_COURSE_CERT_PREFIXES)) or ("K" in groups and not prefs):
         return "grad_condition"
-    if upper.startswith("SK"):
+    if upper.startswith("SK") or upper in OISP_ALL_ZERO_SP_CODES:
         return "soft_skills_env"
+    if is_cntn_d3_code(upper):
+        return "major_core" if upper[2:3] in {"3", "4"} else "major_foundation"
     if any(
         k in nf
         for k in (
@@ -1456,29 +1483,12 @@ def focus_relevance(assessment: CourseAssessment, focus: FocusTrack) -> int:
     return 0
 
 
-_JAPANESE_CODES = frozenset(
-    {
-        "LA1045",
-        "LA1047",
-        "LA2017",
-        "LA2019",
-        "LA2021",
-        "LA2023",
-        "LA2025",
-        "LA2027",
-        "LA3025",
-        "LA3027",
-        "LA4007",
-        "LA4009",
-    }
-)
+_JAPANESE_CODES = ALL_JAPANESE_LANGUAGE_CODES
 _POLITICAL_CODES = frozenset({"SP1007", "SP1031", "SP1033", "SP1035", "SP1037", "SP1039", "SP1073"})
 _MAJOR_MANDATORY_CODES = frozenset({"CO2017", "CO3001", "CO3005", "CO3093"})
 _MAJOR_FOUNDATION_CODES = frozenset({"CO1023", "CO1027", "CO2003", "CO2007", "CO2013", "CO2039"})
 
-JAPANESE_LANGUAGE_CODES: frozenset[str] = _JAPANESE_CODES | frozenset(
-    {"LA1053", "LA1055", "LA1057"}
-)
+JAPANESE_LANGUAGE_CODES: frozenset[str] = ALL_JAPANESE_LANGUAGE_CODES
 
 
 def is_japanese_language_course(code: str, name: str = "", raw_catalog: str = "") -> bool:
@@ -1688,6 +1698,16 @@ def course_catalog_label(
 
     # 3. Canonical category from universal catalog
     if eff_cat in CANONICAL_CATEGORY_LABELS:
+        if is_cntn_d3_code(code_u):
+            return ("CNTN D.3", "Học phần mở rộng CNTN (D.3)")
+        if is_shcd_schedulable_code(code_u):
+            return ("SHCD", "Sinh hoạt công dân")
+        if code_u in REMEDIAL_ENGLISH_CODES:
+            return ("AV cơ bản", "Anh văn cơ bản (CCAS_0)")
+        if code_u in OISP_SOCIAL_SKILL_CODES:
+            return ("Kỹ năng XH", "Kỹ năng xã hội OISP")
+        if code_u in SK_SUPPLEMENTARY_CODES or code_u.startswith("SK"):
+            return ("Kỹ năng", "Kỹ năng bổ trợ")
         if eff_cat == "foreign_lang" and ("tieng nhat" in name_f or code_u in _JAPANESE_CODES):
             return ("Tiếng Nhật", "Tiếng Nhật")
         if eff_cat == "math_science":
@@ -1706,6 +1726,16 @@ def course_catalog_label(
         return CANONICAL_CATEGORY_LABELS[eff_cat]
 
     # 4. Smart legacy fallback for cached JSON / demo / programs without CTĐT section headers
+    if is_cntn_d3_code(code_u):
+        return ("CNTN D.3", "Học phần mở rộng CNTN (D.3)")
+    if is_shcd_schedulable_code(code_u):
+        return ("SHCD", "Sinh hoạt công dân")
+    if code_u in REMEDIAL_ENGLISH_CODES:
+        return ("AV cơ bản", "Anh văn cơ bản (CCAS_0)")
+    if code_u in OISP_SOCIAL_SKILL_CODES:
+        return ("Kỹ năng XH", "Kỹ năng xã hội OISP")
+    if code_u in SK_SUPPLEMENTARY_CODES or code_u.startswith("SK"):
+        return ("Kỹ năng", "Kỹ năng bổ trợ")
     if "tieng nhat" in name_f or code_u in _JAPANESE_CODES:
         return ("Tiếng Nhật", "Tiếng Nhật")
     if code_u == "SP1043" or "van hoa nhat" in name_f:
@@ -2196,7 +2226,7 @@ def evaluate_curriculum_health(
 # Smart Student Profile & Registration Recommender
 # ---------------------------------------------------------------------------
 
-_JP_DETECT_CODES = _JAPANESE_CODES | frozenset({"SP1043", "LA1053", "LA1055", "LA1057"})
+_JP_DETECT_CODES = ALL_JAPANESE_LANGUAGE_CODES | frozenset({JP_CULTURE_CODE})
 _GEN_ED_CODE_PREFIXES = frozenset(
     {"MT", "PH", "CH", "SP", "LA", "PE", "MI", "SA", "SK", "EN", "IM"}
 )

@@ -12,6 +12,18 @@
     "updates_tm_script": false
   },
   {
+    "id": "2026-12-09-khung-mon-0-tc-bat-buoc-theo",
+    "deployed_at": "2026-12-09T01:24:00+07:00",
+    "title": "Khung môn 0 TC bắt buộc theo hệ & khóa, bộ lọc 0 TC và bảng chuẩn tốt nghiệp ở Lộ trình",
+    "bullets": [
+      "Xếp lịch & Lọc thêm: thêm 4 chế độ xếp môn 0 TC (Tự động, Ưu tiên gom, Chỉ khi ghim, Ẩn 0 TC), lọc theo 9 nhóm 0 TC và tự ẩn nhóm đã đủ định mức (GDTC, GDQP, SK1001–SK4003, SP1041/KNXH) kèm giới hạn an toàn từng nhóm trong CP-SAT.",
+      "Xếp lịch & Chọn môn: thêm chip lọc 0 TC, nhãn phân nhóm trên thẻ môn, ưu tiên giữ môn 0 TC học lại chưa qua (F/KD) và cảnh báo sàn tối thiểu 11 TC/học kỳ chính (loại trừ môn 0 TC, CNTN D.3 và LA0017/LA0019, ghi rõ ngoại lệ kỳ cuối / lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ).",
+      "Lộ trình: thêm thẻ Môn 0 TC & Chuẩn theo hệ tự nhận diện 8 hệ đào tạo × khóa K≤24 / K25+ (CNTN D.3, 34 mã Tiếng Nhật + SP1043 cho ĐHNB/CTQT Nhật, SK K25+ theo mốc Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4, SP OISP, GDTC nhóm CC/L, SHCD có lịch) và danh sách mốc tốt nghiệp (CTXH Năm 2: 4 · Năm 3: 8 · Năm 4/ĐATN: 12 · TN: 15 ngày, chuẩn ngoại ngữ theo hệ gồm song ngữ ENG_GT_700 + FRA_GC cho PFIEV, 3 đợt Thực tập Công nhân · Thực tập Kỹ thuật · Thực tập Kỹ sư) tách rõ trạng thái ✓ MyBK với Tự tick lưu cục bộ.",
+      "Tính GPA & /docs: đồng bộ loại trừ khỏi GPA cho toàn bộ mã mở rộng CNTN D.3, 34 mã Tiếng Nhật, kỹ năng OISP/SK và Anh văn cơ bản; bổ sung bảng tra cứu đầy đủ quy chế 0 TC & chuẩn tốt nghiệp tại /docs#rubric."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-hieu-ung-mo-noi-sau-cho-tin",
     "deployed_at": "2026-12-09T01:07:29+07:00",
     "title": "Hiệu ứng tiến độ đang học, xổ môn CTĐT kèm SAT, GPA kỳ này & glow khối lịch",

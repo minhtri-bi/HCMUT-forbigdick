@@ -62,6 +62,19 @@ from .hcmut_rules import (
     validate_focus_track,
 )
 from .models import Campus, Grade, Rule, Snapshot
+from .requirements_engine import (
+    ZERO_CREDIT_BUCKET_IDS,
+    StudentTrackProfile,
+    ZeroCreditBucket,
+    ZeroCreditClassification,
+    ZeroCreditMode,
+    ZeroCreditSolverPolicy,
+    audit_student_requirements,
+    classify_zero_credit_course,
+    evaluate_credit_floor_warning,
+    resolve_student_track_profile,
+    solver_policy_for_course,
+)
 from .tables import campus as detect_campus
 from .tables import parse_week_mask
 from .tctd_engine import (
@@ -334,6 +347,8 @@ class InteractiveFilter(_Base):
     exclude_unmet_kn_specialty: bool = True
     exclude_political_skip: bool = True
     enforce_dhnb_japanese_groups: bool = True
+    zero_credit_mode: ZeroCreditMode = "auto"
+    zero_credit_buckets: tuple[ZeroCreditBucket, ...] = ()
     focus_track: FocusTrack = "all"
     max_workload: int = Field(default=5, ge=1, le=5)
     min_gap_periods: int = Field(default=2, ge=0, le=12)
@@ -380,6 +395,32 @@ class InteractiveFilter(_Base):
     @classmethod
     def _validate_focus_track(cls, value: str) -> str:
         return validate_focus_track(value)
+
+    @field_validator("zero_credit_buckets", mode="before")
+    @classmethod
+    def _validate_zero_credit_buckets(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            raw_items: list[Any] = [value]
+        elif isinstance(value, (list, tuple, set)):
+            raw_items = list(value)
+        else:
+            raise TypeError("Danh sách nhóm môn 0 TC không hợp lệ.")
+        valid_set = set(ZERO_CREDIT_BUCKET_IDS)
+        cleaned: list[str] = []
+        for raw in raw_items:
+            if not isinstance(raw, str):
+                raise TypeError("Mã nhóm môn 0 TC phải là chuỗi ký tự.")
+            token = raw.strip().lower()
+            if not token:
+                continue
+            if token not in valid_set:
+                valid_str = ", ".join(ZERO_CREDIT_BUCKET_IDS)
+                raise ValueError(f"Nhóm môn 0 TC '{token}' không hợp lệ (chỉ nhận: {valid_str}).")
+            if token not in cleaned:
+                cleaned.append(token)
+        return tuple(cleaned)
 
     @field_validator("allowed_prefixes", mode="after")
     @classmethod
@@ -2033,7 +2074,20 @@ def _build_cluster_from_assignment(
         all_chosen, usable_sections, flt.min_gap_periods, flt.forbid_same_day_switch
     )
 
-    tc_total = d1_credits + sum(c.credits for c, _, _ in sorted_add)
+    zc_by_add: dict[str, ZeroCreditClassification] = {
+        c.code: classify_zero_credit_course(
+            c.code,
+            c.name,
+            credits=c.credits,
+            groups=c.groups,
+            canonical_category=c.canonical_category,
+            raw_catalog=c.catalog,
+        )
+        for c, _, _ in sorted_add
+    }
+    tc_total = d1_credits + sum(
+        0 if zc_by_add[c.code].is_zero_credit else c.credits for c, _, _ in sorted_add
+    )
     max_w = max((a.workload for _, _, a in sorted_add), default=1)
     avg_w = (
         round(sum(a.workload for _, _, a in sorted_add) / len(sorted_add), 1) if sorted_add else 1.0
@@ -2115,12 +2169,15 @@ def _build_cluster_from_assignment(
         1,
     )
 
+    floor_info = evaluate_credit_floor_warning(plan_courses=[c for c, _ in all_chosen])
+
     return {
         "rank": rank_idx,
         "cluster_id": "+".join(sorted(c.code for c, _, _ in sorted_add)) or "D1_ONLY",
         "total_credits": tc_total,
         "d1_credits": d1_credits,
         "added_credits": tc_total - d1_credits,
+        "credit_floor_warning": floor_info["warning"],
         "focus_hits": focus_hits,
         "has_retake": bool(retake_hits),
         "retake_codes": retake_hits,
@@ -2194,6 +2251,8 @@ def _build_cluster_from_assignment(
                     (transitive_unlocks or {}).get(c.code.upper(), ((), 0))[0][:12]
                 ),
                 "chain_depth": int((transitive_unlocks or {}).get(c.code.upper(), ((), 0))[1]),
+                "zero_credit_bucket": zc_by_add[c.code].bucket,
+                "zero_credit_badge": zc_by_add[c.code].bucket_label,
                 "reason": a.reason,
             }
             for c, s, a in sorted_add
@@ -2218,7 +2277,7 @@ def _prepare_solve_context(
     for sec in workspace.sections:
         code = sec.code.upper()
         if code not in courses_by_code:
-            fallback_tc = 0 if code.startswith(("PE", "MI", "SA", "SK")) else 3
+            fallback_tc = 0 if classify_zero_credit_course(code, credits=3).is_zero_credit else 3
             courses_by_code[code] = WorkspaceCourse(code=code, name=code, credits=fallback_tc)
     for code in workspace.registered_d1:
         upper = code.upper()
@@ -2329,9 +2388,15 @@ def _prepare_solve_context(
     def _is_noncredit_grad_condition(c_obj: WorkspaceCourse | None) -> bool:
         if c_obj is None:
             return False
-        if c_obj.canonical_category == "grad_condition":
-            return True
-        return (not c_obj.canonical_category) and ("K" in c_obj.groups)
+        zc = classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+        )
+        return not zc.schedulable
 
     def _is_non_tctl_course(c_obj: WorkspaceCourse | None) -> bool:
         if c_obj is None:
@@ -2510,6 +2575,64 @@ def _prepare_solve_context(
     if b23_done:
         satisfied_elective_blocks.add("management")
 
+    eff_cohort_year = workspace.cohort_year or (
+        int(program_enrichment["cohort_year"])
+        if program_enrichment and program_enrichment.get("cohort_year")
+        else None
+    )
+    eff_faculty_id = str(program_enrichment.get("faculty_id") or "") if program_enrichment else ""
+    eff_faculty_name = workspace.faculty_name or (
+        str(program_enrichment.get("faculty") or "") if program_enrichment else ""
+    )
+
+    def _effective_plan_credits(c_obj: WorkspaceCourse) -> int:
+        if c_obj.credits <= 0:
+            return 0
+        zc_tmp = classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+        )
+        return 0 if zc_tmp.is_zero_credit else c_obj.credits
+
+    d1_credits_early = sum(
+        _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
+    )
+    track_profile: StudentTrackProfile = resolve_student_track_profile(
+        program_name=workspace.program_name,
+        program_id=effective_program_id_early,
+        program_code=workspace.program_code,
+        faculty_id=eff_faculty_id,
+        faculty_name=eff_faculty_name,
+        student_class=workspace.student_class,
+        detected_prefix=workspace.detected_prefix,
+        allowed_prefixes=flt.allowed_prefixes,
+        cohort_year=eff_cohort_year,
+        course_codes=set(courses_by_code) | earned_codes | active_set | set(d1_map),
+        course_names=[c.name for c in courses_by_code.values()],
+        registered_d1=d1_map,
+        target_semester=workspace.target_semester,
+        projected_tctl=standing.projected_tctl,
+        primary_prefixes=primary_prefixes,
+    )
+    requirements_audit_early = audit_student_requirements(
+        profile=track_profile,
+        courses_by_code=courses_by_code,
+        earned_codes=earned_codes,
+        active_codes=active_set,
+        d1_codes=set(d1_map),
+        assume_current_term_passed=flt.assume_current_term_passed,
+        block_quotas=block_quotas,
+        block_done_credits=block_done_credits,
+        d1_credits=d1_credits_early,
+        min_credits=flt.min_credits,
+    )
+    zero_credit_classes: dict[str, ZeroCreditClassification] = {}
+    zero_credit_policies: dict[str, ZeroCreditSolverPolicy] = {}
+
     sections_by_code: dict[str, list[WorkspaceSection]] = defaultdict(list)
     for sec in workspace.sections:
         sections_by_code[sec.code.upper()].append(sec)
@@ -2579,6 +2702,19 @@ def _prepare_solve_context(
     def _allows_prefix_fallback(c_obj: WorkspaceCourse, eff_cat: str = "") -> bool:
         if is_japanese_language_course(c_obj.code, c_obj.name, c_obj.catalog):
             return False
+        zc = classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=eff_cat or c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+            profile=track_profile,
+        )
+        if zc.bucket in {"pe", "defense", "sk_skills", "sp_oisp", "shcd", "remedial_en"}:
+            return True
+        if zc.bucket == "cntn_d3" and track_profile.requires_cntn_d3:
+            return True
         return bool(c_obj.outside_ctdt) or _is_english_or_non_jp_foreign_lang(c_obj, eff_cat)
 
     def _section_allowed_for_course(c_obj: WorkspaceCourse, sec: WorkspaceSection) -> bool:
@@ -2619,7 +2755,9 @@ def _prepare_solve_context(
             (s for s in d_secs if s.group == d_grp or s.label == d_grp),
             None,
         )
-    d1_credits = sum(courses_by_code[c].credits for c in d1_map if c in courses_by_code)
+    d1_credits = sum(
+        _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
+    )
     lock_errors: list[str] = []
     lock_error_codes: set[str] = set()
     busy_lock_warnings: list[dict[str, str]] = []
@@ -2869,20 +3007,37 @@ def _prepare_solve_context(
             )
             continue
 
-        course_pe_part = pe_part(code, course.name, course.groups)
-        if (
-            not is_retake
-            and course_pe_part is not None
-            and course_pe_part in pe_done_parts
-            and code not in override_set
-        ):
-            _exclude(
-                code,
-                "completed",
-                f"Đã hoàn thành Giáo dục Thể chất (Học phần {course_pe_part})",
-                f"Đã xong GDTC HP{course_pe_part}",
+        zc = classify_zero_credit_course(
+            code,
+            course.name,
+            credits=course.credits,
+            groups=course.groups,
+            canonical_category=course.canonical_category,
+            raw_catalog=course.catalog,
+            profile=track_profile,
+        )
+        zero_credit_classes[code] = zc
+        if zc.is_zero_credit and not is_retake:
+            pre_policy = solver_policy_for_course(
+                zc,
+                profile=track_profile,
+                requirements_audit=requirements_audit_early,
+                zero_credit_mode=flt.zero_credit_mode,
+                zero_credit_buckets=flt.zero_credit_buckets,
+                is_failed_retake=is_failed,
+                is_tier1=False,
+                is_pinned=(code in pinned_set),
+                is_force_included=(code in force_include_set),
+                is_anchored=(code in anchor_map),
             )
-            continue
+            if pre_policy.exclude:
+                _exclude(
+                    code,
+                    pre_policy.exclude_category,
+                    pre_policy.exclude_reason,
+                    pre_policy.exclude_tag,
+                )
+                continue
 
         if flt.enforce_tctl_gate and not is_prior_attempted and code not in override_set:
             gate_hit = check_tctl_gate_with_tag(
@@ -3036,7 +3191,12 @@ def _prepare_solve_context(
             s for s in raw_secs if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
         ]
         if not prefix_secs and _allows_prefix_fallback(course, assessment.canonical_category):
-            prefix_secs = list(raw_secs)
+            if zc.bucket == "pe":
+                pe_pref_cf = track_profile.expected_pe_prefix.casefold()
+                pe_preferred = [s for s in raw_secs if s.group.casefold().startswith(pe_pref_cf)]
+                prefix_secs = pe_preferred or list(raw_secs)
+            else:
+                prefix_secs = list(raw_secs)
 
         if code in locked_map:
             want_grp = locked_map[code]
@@ -3091,6 +3251,19 @@ def _prepare_solve_context(
                     for s in _sort_open_sections_for_ui(code, ui_open)
                 ]
                 usable_sections[code] = [locked_hit]
+                if zc.is_zero_credit:
+                    zero_credit_policies[code] = solver_policy_for_course(
+                        zc,
+                        profile=track_profile,
+                        requirements_audit=requirements_audit_early,
+                        zero_credit_mode=flt.zero_credit_mode,
+                        zero_credit_buckets=flt.zero_credit_buckets,
+                        is_failed_retake=is_failed,
+                        is_tier1=(assessment.tier == 1),
+                        is_pinned=True,
+                        is_force_included=(code in force_include_set),
+                        is_anchored=(code in anchor_map),
+                    )
                 eligible_new_codes.append(code)
                 if _section_hits_busy_slots(locked_hit, flt.custom_busy_slots):
                     busy_lock_warnings.append(
@@ -3176,6 +3349,19 @@ def _prepare_solve_context(
             preferred_group_norm=friend_map.get(code, ""),
             anchor_group_norm=anchor_map.get(code, ""),
         )
+        if zc.is_zero_credit:
+            zero_credit_policies[code] = solver_policy_for_course(
+                zc,
+                profile=track_profile,
+                requirements_audit=requirements_audit_early,
+                zero_credit_mode=flt.zero_credit_mode,
+                zero_credit_buckets=flt.zero_credit_buckets,
+                is_failed_retake=is_failed,
+                is_tier1=(assessment.tier == 1),
+                is_pinned=(code in pinned_set),
+                is_force_included=(code in force_include_set),
+                is_anchored=(code in anchor_map),
+            )
         eligible_new_codes.append(code)
 
     pin_errors = [
@@ -3234,6 +3420,10 @@ def _prepare_solve_context(
         "d1_credits": d1_credits,
         "pin_errors": pin_errors,
         "busy_lock_warnings": busy_lock_warnings,
+        "track_profile": track_profile,
+        "requirements_audit_early": requirements_audit_early,
+        "zero_credit_classes": zero_credit_classes,
+        "zero_credit_policies": zero_credit_policies,
     }
 
 
@@ -3686,6 +3876,9 @@ def solve_interactive(
     d1_credits: int = ctx["d1_credits"]
     pin_errors: list[str] = ctx["pin_errors"]
     busy_lock_warnings: list[dict[str, str]] = ctx["busy_lock_warnings"]
+    track_profile: StudentTrackProfile = ctx["track_profile"]
+    zero_credit_classes: dict[str, ZeroCreditClassification] = ctx["zero_credit_classes"]
+    zero_credit_policies: dict[str, ZeroCreditSolverPolicy] = ctx["zero_credit_policies"]
 
     # Schedule-aware auto-recommendation for eligible outside-CTĐT (TCTD) courses
     fixed_d1_sections: tuple[WorkspaceSection, ...] = tuple(
@@ -3857,15 +4050,23 @@ def solve_interactive(
         if len(b23_vars) > 1:
             model.add(sum(b23_vars) <= 1)
 
-        # Max 1 Physical Education sport per part (J.1 / J.2 / J.3)
-        for part in (1, 2, 3):
-            pe_vars = [
-                take_var[c]
-                for c in extra_codes
-                if pe_part(c, courses_by_code[c].name, courses_by_code[c].groups) == part
-            ]
-            if len(pe_vars) > 1:
-                model.add(sum(pe_vars) <= 1)
+        # Per-group zero-credit cap constraints: <= min(remaining_quota, max_per_term)
+        # (protects pinned courses in the same group from spurious INFEASIBLE)
+        zc_cap_groups: dict[str, list[str]] = defaultdict(list)
+        zc_cap_limits: dict[str, int] = {}
+        for c in extra_codes:
+            pol = zero_credit_policies.get(c)
+            if pol is not None and pol.cap_group_key:
+                zc_cap_groups[pol.cap_group_key].append(c)
+                cur_lim = zc_cap_limits.get(pol.cap_group_key)
+                zc_cap_limits[pol.cap_group_key] = (
+                    pol.cap_group_limit if cur_lim is None else max(cur_lim, pol.cap_group_limit)
+                )
+        for grp_key, grp_codes in zc_cap_groups.items():
+            pinned_in_grp = sum(1 for c in grp_codes if c in pinned_set or c in force_include_set)
+            eff_lim = max(zc_cap_limits.get(grp_key, 1), pinned_in_grp)
+            if len(grp_codes) > eff_lim:
+                model.add(sum(take_var[c] for c in grp_codes) <= eff_lim)
 
         # Pairwise time & campus-travel conflicts
         cell_map: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
@@ -3965,7 +4166,13 @@ def solve_interactive(
             day_used_vars,
         ) = _build_cp_model(eligible_new_codes, track_days=(flt.rank_mode == "free_days"))
         total_tc_expr = d1_credits + sum(
-            courses_by_code[c].credits * take_var[c] for c in eligible_new_codes
+            (
+                0
+                if (c in zero_credit_policies or courses_by_code[c].credits <= 0)
+                else courses_by_code[c].credits
+            )
+            * take_var[c]
+            for c in eligible_new_codes
         )
         model.add(total_tc_expr >= flt.min_credits)
         model.add(total_tc_expr <= flt.max_credits)
@@ -4012,13 +4219,17 @@ def solve_interactive(
         for code in eligible_new_codes:
             c_obj = courses_by_code[code]
             a = assessments[code]
-            if c_obj.credits == 0:
+            pol = zero_credit_policies.get(code)
+            if c_obj.credits == 0 or pol is not None:
                 if code in force_include_set:
                     course_scores.append(500 * take_var[code])
+                elif pol is not None:
+                    if pol.allow_in_cp_sat:
+                        course_scores.append(pol.cp_sat_bonus * take_var[code])
+                    else:
+                        model.add(take_var[code] == 0)
                 elif code in failed_codes or a.tier == 1:
                     course_scores.append(380 * take_var[code])
-                elif pe_part(code, c_obj.name, c_obj.groups) is not None:
-                    course_scores.append(220 * take_var[code])
                 elif code not in pinned_set and code not in anchor_map:
                     model.add(take_var[code] == 0)
                 else:
@@ -4278,11 +4489,82 @@ def solve_interactive(
             adj = _friend_adjusted_rubric_score(float(c["rubric_score"]), fm, flt.friend_match_mode)
             return (-adj, -exact, -courses)
 
+        zc_boost_mode = flt.zero_credit_mode == "include" or (
+            flt.zero_credit_mode == "auto" and bool(flt.zero_credit_buckets)
+        )
+        zc_target_buckets = set(flt.zero_credit_buckets)
+
+        def _requested_zc_count(c: dict[str, Any]) -> int:
+            if not zc_boost_mode:
+                return 0
+            cnt = 0
+            for item in c["added_courses"]:
+                b_id = str(item.get("zero_credit_bucket") or "").strip().lower()
+                if not b_id:
+                    continue
+                if zc_target_buckets:
+                    if b_id in zc_target_buckets:
+                        cnt += 1
+                else:
+                    cnt += 1
+            return cnt
+
+        def _is_zero_credit_item(item: dict[str, Any]) -> bool:
+            return int(item.get("credits", 0)) <= 0 or bool(
+                str(item.get("zero_credit_bucket") or "").strip()
+            )
+
+        def _credit_t1_count(c: dict[str, Any]) -> int:
+            return sum(
+                1
+                for item in c["added_courses"]
+                if not _is_zero_credit_item(item)
+                and (item.get("tier") == 1 or item.get("is_failed_retake"))
+            )
+
+        def _failed_zc_retake_count(c: dict[str, Any]) -> int:
+            if flt.zero_credit_mode not in {"auto", "include"}:
+                return 0
+            return sum(
+                1
+                for item in c["added_courses"]
+                if item.get("is_failed_retake") and _is_zero_credit_item(item)
+            )
+
+        cluster_dominating_failed_zc: dict[int, int] = {}
+        if flt.zero_credit_mode in {"auto", "include"}:
+            cl_metrics = [
+                (
+                    id(cl),
+                    int(cl["total_credits"]),
+                    _credit_t1_count(cl),
+                    int(cl.get("overdue_taken_count", 0)),
+                    _failed_zc_retake_count(cl),
+                )
+                for cl in clusters_out
+            ]
+            if any(f_cnt > 0 for _, _, _, _, f_cnt in cl_metrics):
+                for cid, tc, ct1, ov, f_cnt in cl_metrics:
+                    dom_max = f_cnt
+                    for _, o_tc, o_ct1, o_ov, o_f in cl_metrics:
+                        if o_f > dom_max and o_tc >= tc and o_ct1 >= ct1 and o_ov >= ov:
+                            dom_max = o_f
+                    cluster_dominating_failed_zc[cid] = dom_max
+
         def _cluster_sort_key(c: dict[str, Any]) -> tuple[Any, ...]:
             t1_cnt = sum(
                 1 for x in c["added_courses"] if x["tier"] == 1 or x.get("is_failed_retake")
             )
+            zc_cnt = _requested_zc_count(c)
+            failed_zc_cnt = _failed_zc_retake_count(c)
+            dropped_failed_zc = max(
+                0,
+                cluster_dominating_failed_zc.get(id(c), 0) - failed_zc_cnt,
+            )
+            eff_score = float(c["rubric_score"]) + (4.0 * min(3, zc_cnt) if zc_boost_mode else 0.0)
             base_tail = (
+                -failed_zc_cnt,
+                -zc_cnt,
                 -t1_cnt,
                 -c["total_credits"],
                 c["d1_edits_count"],
@@ -4299,7 +4581,8 @@ def solve_interactive(
                     int(ad.get("section_diff_count", len(ad.get("swapped_groups", ())))),
                     -int(ad.get("kept_exact_groups", 0)),
                     *_friend_sort_prefix(c),
-                    -float(c["rubric_score"]),
+                    dropped_failed_zc,
+                    -eff_score,
                     *base_tail,
                 )
             if anchor_map and effective_anchor_mode == "backup":
@@ -4310,12 +4593,13 @@ def solve_interactive(
                     -int(ad.get("kept_courses", 0)),
                     -int(ad.get("kept_exact_groups", 0)),
                     *_friend_sort_prefix(c),
-                    -float(c["rubric_score"]),
+                    dropped_failed_zc,
+                    -eff_score,
                     *base_tail,
                 )
             if friend_map:
-                return (*_friend_sort_prefix(c), -float(c["rubric_score"]), *base_tail)
-            return (-float(c["rubric_score"]), *base_tail)
+                return (*_friend_sort_prefix(c), dropped_failed_zc, -eff_score, *base_tail)
+            return (dropped_failed_zc, -eff_score, *base_tail)
 
         clusters_out.sort(key=_cluster_sort_key)
         d1_codes_list = [c for c in d1_map if c in courses_by_code]
@@ -4524,6 +4808,15 @@ def solve_interactive(
         a = assessments[code]
         secs = usable_sections[code]
         tctd_rec = tctd_recs_by_code.get(code) or {}
+        zc_cand = zero_credit_classes.get(code) or classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+            profile=track_profile,
+        )
         cand_cat_short, cand_cat_full = course_catalog_label(
             c_obj.code,
             c_obj.name,
@@ -4572,6 +4865,9 @@ def solve_interactive(
                 "tctd_schedule_fits": bool(tctd_rec.get("schedule_fits", False)),
                 "tctd_fit_score": int(tctd_rec.get("fit_score", 0)),
                 "tctd_fit_tags": list(tctd_rec.get("fit_tags", ())),
+                "zero_credit_bucket": zc_cand.bucket,
+                "zero_credit_badge": zc_cand.bucket_label,
+                "zero_credit_mandatory": bool(zc_cand.mandatory_for_profile),
                 "open_sections": [
                     {
                         "group": s.label,
@@ -4704,6 +5000,31 @@ def solve_interactive(
                 }
             )
 
+    top_plan_courses: list[dict[str, Any]] = [
+        {"code": item["code"], "credits": item["credits"]} for item in d1_courses_out
+    ]
+    top_plan_added_codes: set[str] = set()
+    if clusters_out:
+        for added_item in clusters_out[0].get("added_courses", ()):
+            top_plan_courses.append({"code": added_item["code"], "credits": added_item["credits"]})
+            top_plan_added_codes.add(str(added_item["code"]).upper())
+
+    requirements_audit_final = audit_student_requirements(
+        profile=track_profile,
+        courses_by_code=courses_by_code,
+        earned_codes=earned_codes,
+        active_codes=active_set,
+        d1_codes=set(d1_map),
+        planned_codes=top_plan_added_codes,
+        assume_current_term_passed=flt.assume_current_term_passed,
+        block_quotas=block_quotas,
+        block_done_credits=block_done_credits,
+        plan_credits=int(clusters_out[0]["total_credits"]) if clusters_out else None,
+        plan_courses=top_plan_courses if clusters_out else (),
+        d1_credits=d1_credits,
+        min_credits=flt.min_credits,
+    )
+
     return {
         "status": status_label,
         "pin_errors": pin_errors,
@@ -4718,6 +5039,7 @@ def solve_interactive(
         "workload_rubric": list(WORKLOAD_RUBRIC),
         "workload_scale": list(WORKLOAD_SCALE),
         "curriculum_health": curriculum_health,
+        "requirements_audit": requirements_audit_final,
         "student_profile": student_profile,
         "standing": {
             "earned_credits": standing.earned_credits,

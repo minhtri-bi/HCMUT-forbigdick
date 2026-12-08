@@ -737,10 +737,16 @@ def test_merged_web_assets_cross_branch_contracts():
     assert changelog[0]["updates_tm_script"] is False
     assert "mốc TCTL" in changelog[0]["title"]
     assert len(changelog[0].get("bullets", [])) >= 4
+    assert any("0 TC" in e.get("title", "") and len(e.get("bullets", [])) >= 3 for e in changelog)
     assert any(
         "GPA kỳ này" in e.get("title", "") and len(e.get("bullets", [])) >= 5 for e in changelog
     )
-    assert any("TCTD" in e.get("title", "") for e in changelog)
+    assert any(
+        e.get("updates_tm_script") is False
+        and "TCTD" in e.get("title", "")
+        and len(e.get("bullets", [])) >= 3
+        for e in changelog
+    )
     assert any(
         e.get("updates_tm_script") is True
         and any("Allow User Scripts" in b for b in e.get("bullets", []))

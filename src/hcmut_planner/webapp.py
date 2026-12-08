@@ -684,11 +684,11 @@ def render_error_page(
     return rendered.encode("utf-8")
 
 
-_COURSE_CODE_RE = re.compile(r"^[A-Z]{2}\d{4}$")
+_COURSE_CODE_RE = re.compile(r"^[A-Z]{2}\d{3}[0-9A-Z]$")
 
 
 def _sanitize_extra_course_codes(raw_codes: Any, *, max_items: int = 20) -> list[str]:
-    """Normalize, validate ([A-Z]{2}\\d{4}), deduplicate, and cap extra course codes."""
+    """Normalize, validate ([A-Z]{2}\\d{3}[0-9A-Z], incl. CNTN D.3), deduplicate, and cap extra course codes."""
     cleaned: list[str] = []
     if not isinstance(raw_codes, (list, tuple)):
         return cleaned
@@ -1544,6 +1544,9 @@ class AppState:
             ),
             "filter": self.last_filter.model_dump(),
             "result": self.last_result,
+            "requirements_audit": (
+                res_snap.get("requirements_audit") if isinstance(res_snap, dict) else None
+            ),
             "scan": self.scan_status_payload_locked(),
         }
 
@@ -4463,7 +4466,12 @@ def make_handler(
                     result = cur_state.run_solve(flt)
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True, "filter": flt.model_dump(), "result": result},
+                        {
+                            "ok": True,
+                            "filter": flt.model_dump(),
+                            "result": result,
+                            "requirements_audit": result.get("requirements_audit"),
+                        },
                         sess_headers,
                     )
                     return
