@@ -21,6 +21,7 @@ import gzip
 import io
 import json
 import logging
+import math
 import os
 import queue
 import random
@@ -31,7 +32,7 @@ import threading
 import time
 import unicodedata
 import zlib
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
@@ -89,6 +90,8 @@ from .hcmut_rules import (
     detect_class_prefix_from_progress,
     evaluate_standing,
     infer_student_semesters,
+    is_non_gpa_category_or_code,
+    is_non_gpa_course,
     load_local_khmt_enrichment,
     reconcile_earned_credits,
 )
@@ -583,6 +586,137 @@ _STUDENT_CLASS_LABEL_RE = re.compile(
 )
 
 
+_PASS_LETTER_GPA4_ORDER: dict[str, tuple[float, int]] = {
+    "A+": (4.0, 9),
+    "A": (4.0, 8),
+    "B+": (3.5, 7),
+    "B": (3.0, 6),
+    "C+": (2.5, 5),
+    "C": (2.0, 4),
+    "D+": (1.5, 3),
+    "D": (1.0, 2),
+}
+_NON_GPA_FAIL_SET: frozenset[str] = frozenset({"KD", "KĐ", "RT", "CT", "V", "VT"})
+
+
+def _score10_to_letter_gpa4_order(score: float) -> tuple[float, int] | None:
+    """Convert a 10-point numeric score (half-up 1 decimal) to (gpa4, letter_order) if >= 4.0."""
+    rounded = math.floor(max(0.0, min(10.0, float(score))) * 10.0 + 0.5 + 1e-9) / 10.0
+    if rounded >= 9.5 - 1e-9:
+        return (4.0, 9)
+    if rounded >= 8.5 - 1e-9:
+        return (4.0, 8)
+    if rounded >= 8.0 - 1e-9:
+        return (3.5, 7)
+    if rounded >= 7.0 - 1e-9:
+        return (3.0, 6)
+    if rounded >= 6.5 - 1e-9:
+        return (2.5, 5)
+    if rounded >= 5.5 - 1e-9:
+        return (2.0, 4)
+    if rounded >= 5.0 - 1e-9:
+        return (1.5, 3)
+    if rounded >= 4.0 - 1e-9:
+        return (1.0, 2)
+    return None
+
+
+def _grade_rank_key(
+    letter: str | None,
+    score: float | None,
+    *,
+    synthesized_dt: bool = False,
+) -> tuple[int, float, int, float, int]:
+    """Compare grades under HCMUT keep-highest-grade policy: passing > exempt > F > non-GPA fail > empty."""
+    canon = canonicalize_mybk_grade_letter(letter) or ""
+    sc_val = float(score) if score is not None else -1.0
+    if canon in _PASS_LETTER_GPA4_ORDER:
+        g4, order = _PASS_LETTER_GPA4_ORDER[canon]
+        return (4, g4, order, sc_val, 1)
+    if not canon and score is not None:
+        inferred = _score10_to_letter_gpa4_order(score)
+        if inferred is not None:
+            return (4, inferred[0], inferred[1], sc_val, 0)
+        return (2, 0.0, 1, sc_val, 0)
+    if canon == "MT":
+        return (3, 3.0, 0, -1.0, 1)
+    if canon == "DT":
+        return (3, 1.0 if synthesized_dt else 2.0, 0, -1.0, 0 if synthesized_dt else 1)
+    if canon == "F":
+        return (2, 0.0, 1, sc_val, 1)
+    if canon in _NON_GPA_FAIL_SET:
+        return (1, 0.0, 0, sc_val, 1)
+    if canon:
+        return (0, 0.0, 0, sc_val, 1)
+    return (0, -1.0, 0, -1.0, 0)
+
+
+def _merge_best_grade(
+    prev: Grade | None,
+    code: str,
+    letter: str | None,
+    score: float | None,
+    *,
+    synthesized_dt: bool = False,
+    attempts: int | None = None,
+) -> Grade:
+    """Return the higher-ranked Grade under HCMUT rules while carrying forward attempt count."""
+    cand_attempts = max(
+        1, int(attempts if attempts is not None else (prev.attempts if prev else 1))
+    )
+    if prev is None:
+        return Grade(code=code, letter=letter, score=score, attempted=True, attempts=cand_attempts)
+    prev_key = _grade_rank_key(prev.letter, prev.score)
+    cand_key = _grade_rank_key(letter, score, synthesized_dt=synthesized_dt)
+    if cand_key > prev_key:
+        return Grade(code=code, letter=letter, score=score, attempted=True, attempts=cand_attempts)
+    if cand_attempts != prev.attempts:
+        return prev.model_copy(update={"attempts": cand_attempts})
+    return prev
+
+
+def _parse_credit_pair(val: Any) -> tuple[int | None, int | None]:
+    """Parse MyBK 'earned/required' credit strings (e.g. '50/132') -> (50, 132) or (50, None)."""
+    if val is None or isinstance(val, bool):
+        return None, None
+    if isinstance(val, (int, float)):
+        return int(val), None
+    s = str(val).strip()
+    if not s:
+        return None, None
+    m = re.match(r"(\d+)(?:\.\d+)?(?:\s*/\s*(\d+)(?:\.\d+)?)?", s)
+    if not m:
+        return None, None
+    num = int(m.group(1))
+    den = int(m.group(2)) if m.group(2) else None
+    return num, den
+
+
+def _parse_cohort_year_opt(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        yr = int(val)
+        return yr if 2000 <= yr <= 2099 else None
+    s = str(val).strip()
+    if not s:
+        return None
+    m = re.search(r"\b(20\d{2})\b", s)
+    if m:
+        return int(m.group(1))
+    mk = re.search(r"\bK(1\d|2\d|3\d)\b", s, re.IGNORECASE)
+    if mk:
+        return 2000 + int(mk.group(1))
+    return None
+
+
+def _extract_program_code_from_text(text: str) -> str:
+    if not text:
+        return ""
+    m = re.search(r"\b(DH_[A-Z0-9_]+_20\d{2})\b", text.upper())
+    return m.group(1) if m else ""
+
+
 def _extract_student_class(page_text: str) -> str:
     """Extract HCMUT student class code (e.g. MT25KH01, DD24TD1, CK23CD1) from MyBK page text."""
     if not page_text:
@@ -592,19 +726,46 @@ def _extract_student_class(page_text: str) -> str:
 
 
 def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dict[str, Any]:
-    """Extract courses, grades, earned credits, GPA, and program name from MyBK CTĐT DOM."""
+    """Extract courses, grades, earned/required credits, GPA, and program metadata from MyBK CTĐT DOM."""
     program_name = ""
     m_prog = re.search(r"(?:Ngành|Chương trình đào tạo)\s*:\s*([^\n]+)", page_text)
     if m_prog:
         program_name = m_prog.group(1).strip()
+    program_code = ""
+    m_pcode = re.search(r"(?:Mã\s*CTĐT|Mã\s*chương trình)\s*:\s*([^\n]+)", page_text, re.IGNORECASE)
+    if m_pcode:
+        program_code = m_pcode.group(1).strip()
+    if not program_code:
+        program_code = _extract_program_code_from_text(program_name or page_text)
+    faculty_name = ""
+    m_fac = re.search(r"(?:Khoa|Đơn vị quản lý)\s*:\s*([^\n]+)", page_text)
+    if m_fac:
+        faculty_name = m_fac.group(1).strip()
+    cohort_year: int | None = None
+    m_coh = re.search(r"(?:Năm áp dụng|Khóa)\s*:\s*([^\n]+)", page_text, re.IGNORECASE)
+    if m_coh:
+        cohort_year = _parse_cohort_year_opt(m_coh.group(1))
     student_class = _extract_student_class(page_text)
 
     earned_credits: int | None = None
+    total_credits_required = 0
     m_tc = re.search(
-        r"(?:Số tín chỉ tích lũy|Tín chỉ tích lũy)\s*[:\-]?\s*(\d+)", page_text, re.IGNORECASE
+        r"(?:Số tín chỉ tích lũy|Tín chỉ tích lũy)\s*[:\-]?\s*(\d+)(?:\s*/\s*(\d+))?",
+        page_text,
+        re.IGNORECASE,
     )
     if m_tc:
         earned_credits = int(m_tc.group(1))
+        if m_tc.group(2):
+            total_credits_required = int(m_tc.group(2))
+    if total_credits_required <= 0:
+        m_tot = re.search(
+            r"(?:Tổng số tín chỉ|Số tín chỉ yêu cầu|Tổng TC)\s*[:\-]?\s*(\d{2,3})",
+            page_text,
+            re.IGNORECASE,
+        )
+        if m_tot:
+            total_credits_required = int(m_tot.group(1))
 
     gpa_4: float | None = None
     gpa_10: float | None = None
@@ -750,14 +911,30 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
                 try:
                     lt_n, sc_n = normalize_mybk_grade(letter_raw, score_raw)
                     if lt_n is not None or sc_n is not None:
-                        grades[code] = Grade(code=code, letter=lt_n, score=sc_n, attempted=True)
+                        prev_g = grades.get(code)
+                        if prev_g is None:
+                            grades[code] = Grade(
+                                code=code, letter=lt_n, score=sc_n, attempted=True, attempts=1
+                            )
+                        else:
+                            is_distinct_attempt = (prev_g.letter or "") != (
+                                lt_n or ""
+                            ) or prev_g.score != sc_n
+                            next_attempts = prev_g.attempts + (1 if is_distinct_attempt else 0)
+                            grades[code] = _merge_best_grade(
+                                prev_g, code, lt_n, sc_n, attempts=next_attempts
+                            )
                 except ValueError:
                     pass
 
     return {
         "program_name": program_name,
+        "program_code": program_code,
+        "faculty_name": faculty_name,
+        "cohort_year": cohort_year,
         "student_class": student_class,
         "earned_credits": earned_credits,
+        "total_credits_required": total_credits_required,
         "gpa_4": gpa_4,
         "gpa_10": gpa_10,
         "courses": courses,
@@ -2502,18 +2679,72 @@ def parse_mybk_ctdt_api_json(
         c_info = ctdt_info[0]
 
     _, _, student_class, fallback_major = _extract_student_profile_from_info(s_info)
+    program_code = str(
+        c_info.get("mactdt") or c_info.get("maCtdt") or c_info.get("programCode") or ""
+    ).strip()
     program_name = str(
         c_info.get("tenctdt")
         or c_info.get("tenCtdt")
         or c_info.get("programName")
-        or c_info.get("mactdt")
+        or program_code
         or fallback_major
         or ""
     ).strip()
-    earned_credits = _parse_int_opt(
+    if not program_code:
+        program_code = _extract_program_code_from_text(program_name)
+
+    raw_fac = (
+        c_info.get("tenkhoa")
+        or c_info.get("tenKhoa")
+        or c_info.get("facultyName")
+        or s_info.get("facultyName")
+        or s_info.get("tenKhoa")
+        or ""
+    )
+    if not str(raw_fac).strip():
+        nested_fac = s_info.get("faculty") or s_info.get("khoa")
+        if isinstance(nested_fac, dict):
+            raw_fac = (
+                nested_fac.get("nameVi")
+                or nested_fac.get("tenKhoa")
+                or nested_fac.get("name")
+                or ""
+            )
+    faculty_name = str(raw_fac).strip()
+
+    cohort_year = _parse_cohort_year_opt(
+        c_info.get("namapdung")
+        if c_info.get("namapdung") is not None
+        else (
+            c_info.get("namApDung")
+            or c_info.get("cohortYear")
+            or s_info.get("cohortYear")
+            or s_info.get("khoaHoc")
+        )
+    )
+
+    raw_sotctl = (
         c_info.get("sotctl")
         if c_info.get("sotctl") is not None
         else (c_info.get("soTcTl") or c_info.get("earnedCredits"))
+    )
+    earned_credits, parsed_total_req = _parse_credit_pair(raw_sotctl)
+    if parsed_total_req is None:
+        for tot_key in (
+            "tongtc",
+            "tongTc",
+            "tongSoTc",
+            "tongSoTinChi",
+            "soTcYeuCau",
+            "soTinChiYeuCau",
+            "totalCredits",
+        ):
+            if c_info.get(tot_key) is not None:
+                parsed_total_req = _parse_int_opt(c_info.get(tot_key))
+                if parsed_total_req is not None:
+                    break
+    total_credits_required = (
+        parsed_total_req if (parsed_total_req is not None and parsed_total_req > 0) else 0
     )
     gpa_4 = _parse_float_opt(
         c_info.get("tbtlhe4")
@@ -2597,21 +2828,26 @@ def parse_mybk_ctdt_api_json(
             )
             try:
                 lt_n, sc_n = _normalize_ctdt_api_grade(letter_val, score_val)
-                if lt_n is None and sc_n is None and _is_diem_dat_passed(ctdt_diem_dat_raw):
+                ctdt_synthesized_dt = (
+                    lt_n is None and sc_n is None and _is_diem_dat_passed(ctdt_diem_dat_raw)
+                )
+                if ctdt_synthesized_dt:
                     lt_n = "DT"
                 if lt_n is not None or sc_n is not None:
-                    grades[code] = Grade(
-                        code=code,
-                        letter=lt_n,
-                        score=sc_n,
-                        attempted=True,
+                    grades[code] = _merge_best_grade(
+                        grades.get(code),
+                        code,
+                        lt_n,
+                        sc_n,
+                        synthesized_dt=ctdt_synthesized_dt,
                     )
             except ValueError:
                 pass
 
     flat_grades = _flatten_grade_items(grade_rows)
     flat_grades.sort(key=lambda item: str(item.get("maHocKy") or item.get("mahocky") or ""))
-    for row in flat_grades:
+    grade_row_attempt_keys: dict[str, set[tuple[str, str, float | None]]] = defaultdict(set)
+    for row_idx, row in enumerate(flat_grades):
         raw_code = str(
             row.get("maMonHoc")
             or row.get("mamonhoc")
@@ -2631,7 +2867,9 @@ def parse_mybk_ctdt_api_json(
         )
         credits_val = tc_parsed if (tc_parsed is not None and 0 <= tc_parsed <= 12) else 0
         if code not in courses:
-            courses[code] = WorkspaceCourse(code=code, name=name or code, credits=credits_val)
+            courses[code] = WorkspaceCourse(
+                code=code, name=name or code, credits=credits_val, outside_ctdt=True
+            )
         elif courses[code].credits == 0 and credits_val > 0:
             courses[code] = courses[code].model_copy(update={"credits": credits_val})
 
@@ -2639,30 +2877,24 @@ def parse_mybk_ctdt_api_json(
         score_val = row.get("diemSo") if row.get("diemSo") is not None else row.get("diemso")
         diem_dat_raw = row.get("diemDat") if row.get("diemDat") is not None else row.get("diemdat")
         diem_dat = _is_diem_dat_passed(diem_dat_raw)
+        row_hk = str(row.get("maHocKy") or row.get("mahocky") or row.get("hocKy") or "").strip()
         try:
             lt_n, sc_n = _normalize_ctdt_api_grade(letter_val, score_val)
             synthesized_dt = lt_n is None and sc_n is None and diem_dat
             if synthesized_dt:
                 lt_n = "DT"
             if lt_n is not None or sc_n is not None:
-                prev_g = grades.get(code)
-                prev_is_passed = prev_g is not None and (
-                    (canonicalize_mybk_grade_letter(prev_g.letter) or "") in _PASSED_GRADE_LETTERS
-                    or (not prev_g.letter and prev_g.score is not None and prev_g.score >= 4.0)
+                attempt_key = (row_hk if row_hk else f"row:{row_idx}", lt_n or "", sc_n)
+                grade_row_attempt_keys[code].add(attempt_key)
+                next_attempts = max(1, len(grade_row_attempt_keys[code]))
+                grades[code] = _merge_best_grade(
+                    grades.get(code),
+                    code,
+                    lt_n,
+                    sc_n,
+                    synthesized_dt=synthesized_dt,
+                    attempts=next_attempts,
                 )
-                if synthesized_dt:
-                    should_set = prev_g is None or not prev_is_passed
-                else:
-                    should_set = (
-                        prev_g is None or (prev_g.letter is None and lt_n is not None) or diem_dat
-                    )
-                if should_set:
-                    grades[code] = Grade(
-                        code=code,
-                        letter=lt_n,
-                        score=sc_n,
-                        attempted=True,
-                    )
         except ValueError:
             pass
 
@@ -2720,16 +2952,17 @@ def parse_mybk_ctdt_api_json(
             if term_row.get("diemTBTLChung") is not None
             else term_row.get("diemTbtlChung")
         )
-        if tbtl_chung is not None:
-            if tbtl_chung <= 4.0 and not has_explicit_gpa4 and gpa_4 is None:
-                gpa_4 = tbtl_chung
-            elif gpa_10 is None:
-                gpa_10 = tbtl_chung
+        if tbtl_chung is not None and gpa_10 is None:
+            gpa_10 = tbtl_chung
 
     return {
         "program_name": program_name,
+        "program_code": program_code,
+        "faculty_name": faculty_name,
+        "cohort_year": cohort_year,
         "student_class": student_class,
         "earned_credits": earned_credits,
+        "total_credits_required": total_credits_required,
         "gpa_4": gpa_4,
         "gpa_10": gpa_10,
         "courses": courses,
@@ -2926,8 +3159,12 @@ def _fetch_ctdt_and_tkb_via_http(
     """Fetch MyBK CTĐT and TKB via pure HTTP (Layer A: JSON API; Layer B: HTML fallback)."""
     ctdt_data: dict[str, Any] = {
         "program_name": "",
+        "program_code": "",
+        "faculty_name": "",
+        "cohort_year": None,
         "student_class": "",
         "earned_credits": None,
+        "total_credits_required": 0,
         "gpa_4": None,
         "gpa_10": None,
         "courses": {},
@@ -3330,11 +3567,31 @@ def _fetch_ctdt_and_tkb_via_http(
                             )
                     merged_grades: dict[str, Grade] = dict(ctdt_data["grades"])
                     for code_g, grade_g in parsed_html_ctdt["grades"].items():
-                        if code_g not in merged_grades:
+                        prev_mg = merged_grades.get(code_g)
+                        if prev_mg is None:
                             merged_grades[code_g] = grade_g
+                        else:
+                            merged_grades[code_g] = _merge_best_grade(
+                                prev_mg,
+                                code_g,
+                                grade_g.letter,
+                                grade_g.score,
+                                attempts=max(prev_mg.attempts, grade_g.attempts),
+                            )
                     ctdt_data = {
                         "program_name": ctdt_data["program_name"]
                         or parsed_html_ctdt["program_name"],
+                        "program_code": ctdt_data.get("program_code")
+                        or parsed_html_ctdt.get("program_code")
+                        or "",
+                        "faculty_name": ctdt_data.get("faculty_name")
+                        or parsed_html_ctdt.get("faculty_name")
+                        or "",
+                        "cohort_year": (
+                            ctdt_data.get("cohort_year")
+                            if ctdt_data.get("cohort_year") is not None
+                            else parsed_html_ctdt.get("cohort_year")
+                        ),
                         "student_class": ctdt_data["student_class"]
                         or parsed_html_ctdt["student_class"]
                         or student_class,
@@ -3342,6 +3599,10 @@ def _fetch_ctdt_and_tkb_via_http(
                             ctdt_data["earned_credits"]
                             if ctdt_data["earned_credits"] is not None
                             else parsed_html_ctdt["earned_credits"]
+                        ),
+                        "total_credits_required": (
+                            int(ctdt_data.get("total_credits_required") or 0)
+                            or int(parsed_html_ctdt.get("total_credits_required") or 0)
                         ),
                         "gpa_4": (
                             ctdt_data["gpa_4"]
@@ -4791,27 +5052,38 @@ def _prepare_course_enrichment(
             courses_map[act_code] = prev_c.model_copy(update={"credits": act_tc})
 
     prog_raw_name = ctdt_data.get("program_name") or ""
+    prog_raw_code = str(ctdt_data.get("program_code") or "").strip()
+    match_name_query = (
+        f"{prog_raw_name} {prog_raw_code}".strip()
+        if prog_raw_code and prog_raw_code.upper() not in prog_raw_name.upper()
+        else prog_raw_name
+    )
+    raw_ctdt_cohort = ctdt_data.get("cohort_year")
+    preferred_cohort = int(raw_ctdt_cohort) if raw_ctdt_cohort else None
     detected_student_class = str(
         tkb_data.get("student_class") or ctdt_data.get("student_class") or ""
     ).strip()
     all_seen_codes = set(courses_map) | set(registered_d1) | set(tkb_data["active"])
     matched_prog = match_program_for_workspace(
-        prog_raw_name,
+        match_name_query,
         all_seen_codes,
+        preferred_cohort=preferred_cohort,
         student_class=detected_student_class,
     )
     matched_program_id = ""
-    matched_faculty_name = ""
-    matched_cohort_year: int | None = None
+    matched_program_code = prog_raw_code
+    matched_faculty_name = str(ctdt_data.get("faculty_name") or "").strip()
+    matched_cohort_year: int | None = preferred_cohort
     matched_primary_prefixes: list[str] = []
     matched_prog_note = ""
 
     if matched_prog is not None:
         prog_enr = build_program_enrichment(matched_prog)
         matched_program_id = str(prog_enr.get("program_id") or "")
-        matched_faculty_name = str(prog_enr.get("faculty") or "")
+        matched_program_code = prog_raw_code or str(prog_enr.get("program_code") or "")
+        matched_faculty_name = str(prog_enr.get("faculty") or "") or matched_faculty_name
         raw_cy = prog_enr.get("cohort_year")
-        matched_cohort_year = int(raw_cy) if raw_cy else None
+        matched_cohort_year = int(raw_cy) if raw_cy else matched_cohort_year
         matched_primary_prefixes = list(prog_enr.get("primary_prefixes") or [])
         matched_prog_note = (
             f"Khớp CTĐT chính thức: {prog_enr['major']} "
@@ -4826,6 +5098,11 @@ def _prepare_course_enrichment(
             )
             eff_cat = "foreign_lang" if code_u.startswith("LA") else str(meta.get("category") or "")
             meta_mand = bool(meta.get("mandatory", False))
+            meta_credits = int(meta["credits"])
+            meta_groups = tuple(meta.get("groups", ()))
+            force_zero_non_gpa = meta_credits == 0 and is_non_gpa_category_or_code(
+                code_u, str(meta["name"]), meta_groups, canonical_category=eff_cat
+            )
             if code in courses_map:
                 old = courses_map[code]
                 eff_mand = (
@@ -4833,29 +5110,34 @@ def _prepare_course_enrichment(
                     if code_u in _CTDT_ENGLISH_CODES
                     else meta_mand
                 )
+                eff_credits = (
+                    0
+                    if force_zero_non_gpa
+                    else (old.credits if (old.credits > 0 or meta_credits == 0) else meta_credits)
+                )
                 courses_map[code] = WorkspaceCourse(
                     code=code,
                     name=old.name if len(old.name) > len(str(meta["name"])) else str(meta["name"]),
-                    credits=old.credits
-                    if (old.credits > 0 or int(meta["credits"]) == 0)
-                    else int(meta["credits"]),
+                    credits=eff_credits,
                     mandatory_term=meta.get("mandatory_term"),
-                    groups=tuple(meta.get("groups", ())),
+                    groups=meta_groups,
                     rules=valid_rules,
                     catalog=old.catalog,
                     canonical_category=eff_cat,
                     is_mandatory=eff_mand,
+                    outside_ctdt=False,
                 )
             else:
                 courses_map[code] = WorkspaceCourse(
                     code=code,
                     name=str(meta["name"]),
-                    credits=int(meta["credits"]),
+                    credits=meta_credits,
                     mandatory_term=meta.get("mandatory_term"),
-                    groups=tuple(meta.get("groups", ())),
+                    groups=meta_groups,
                     rules=valid_rules,
                     canonical_category=eff_cat,
                     is_mandatory=meta_mand,
+                    outside_ctdt=False,
                 )
     else:
         prog_low = prog_raw_name.lower()
@@ -4867,16 +5149,24 @@ def _prepare_course_enrichment(
         for code, meta in enrichment.items():
             code_u = code.strip().upper()
             enr_cat = "foreign_lang" if code_u.startswith("LA") else ""
+            meta_credits = int(meta["credits"])
+            meta_groups = tuple(meta.get("groups", ()))
+            force_zero_non_gpa = meta_credits == 0 and is_non_gpa_category_or_code(
+                code_u, str(meta["name"]), meta_groups, canonical_category=enr_cat
+            )
             if code in courses_map:
                 old = courses_map[code]
+                eff_credits = (
+                    0
+                    if force_zero_non_gpa
+                    else (old.credits if (old.credits > 0 or meta_credits == 0) else meta_credits)
+                )
                 courses_map[code] = WorkspaceCourse(
                     code=code,
                     name=old.name if len(old.name) > len(str(meta["name"])) else str(meta["name"]),
-                    credits=old.credits
-                    if (old.credits > 0 or int(meta["credits"]) == 0)
-                    else int(meta["credits"]),
+                    credits=eff_credits,
                     mandatory_term=meta.get("mandatory_term"),
-                    groups=tuple(meta.get("groups", ())),
+                    groups=meta_groups,
                     rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
                     catalog=old.catalog,
                     canonical_category=enr_cat or old.canonical_category,
@@ -4885,14 +5175,15 @@ def _prepare_course_enrichment(
                         if code_u in _CTDT_ENGLISH_CODES
                         else old.is_mandatory
                     ),
+                    outside_ctdt=old.outside_ctdt,
                 )
             elif is_cs_student:
                 courses_map[code] = WorkspaceCourse(
                     code=code,
                     name=str(meta["name"]),
-                    credits=int(meta["credits"]),
+                    credits=meta_credits,
                     mandatory_term=meta.get("mandatory_term"),
-                    groups=tuple(meta.get("groups", ())),
+                    groups=meta_groups,
                     rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
                     canonical_category=enr_cat,
                     is_mandatory=(
@@ -4932,6 +5223,15 @@ def _prepare_course_enrichment(
             return True
         return (not c_obj.canonical_category) and ("K" in c_obj.groups)
 
+    def _is_non_tctl(c_obj: WorkspaceCourse) -> bool:
+        return is_non_gpa_course(
+            c_obj.code,
+            c_obj.name,
+            c_obj.credits,
+            c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+        )
+
     def _is_grade_passed(g: Grade) -> bool:
         canon_lt = canonicalize_mybk_grade_letter(g.letter) or ""
         return canon_lt in _PASSED_GRADE_LETTERS or (
@@ -4942,7 +5242,7 @@ def _prepare_course_enrichment(
     computed_ctdt_earned = sum(
         courses_map[c].credits
         for c in earned_codes
-        if c in courses_map and not _is_grad_cond(courses_map[c])
+        if c in courses_map and not _is_non_tctl(courses_map[c])
     )
     reconciled_earned, tctl_fix_note = reconcile_earned_credits(
         ctdt_data["earned_credits"],
@@ -4953,7 +5253,7 @@ def _prepare_course_enrichment(
     active_est = sum(
         courses_map[c].credits
         for c in (active_set - earned_codes)
-        if c in courses_map and not _is_grad_cond(courses_map[c])
+        if c in courses_map and not _is_non_tctl(courses_map[c])
     )
     standing = evaluate_standing(earned_est, active_est, True)
     effective_passed = earned_codes | active_set
@@ -5024,6 +5324,7 @@ def _prepare_course_enrichment(
         "detected_student_class": detected_student_class,
         "detected_prefix": detected_prefix,
         "matched_program_id": matched_program_id,
+        "matched_program_code": matched_program_code,
         "matched_faculty_name": matched_faculty_name,
         "matched_cohort_year": matched_cohort_year,
         "matched_prog_note": matched_prog_note,
@@ -5117,8 +5418,10 @@ def _finalize_workspace_from_scan(
         active_term=tkb_data["active_term"],
         program_name=ctdt_data["program_name"] or "Chương trình đào tạo HCMUT",
         program_id=enriched["matched_program_id"],
+        program_code=enriched.get("matched_program_code") or ctdt_data.get("program_code") or "",
         faculty_name=enriched["matched_faculty_name"],
         cohort_year=enriched["matched_cohort_year"],
+        total_credits_required=int(ctdt_data.get("total_credits_required") or 0),
         student_class=enriched["detected_student_class"],
         detected_prefix=enriched["detected_prefix"],
         target_semester=inferred_target_sem,
@@ -5272,6 +5575,21 @@ def _scan_mybk_via_http(
                 f"Đã quét {len(tkb_rows_out)} buổi học từ TKB MyBK ({tkb_data['active_term'] or 'kỳ hiện tại'}).",
             )
             if existing_workspace is not None:
+                merged_courses_tkb: dict[str, WorkspaceCourse] = {
+                    c.code.upper(): c for c in existing_workspace.courses
+                }
+                for act_code, (act_name, act_tc) in tkb_data.get("active_courses", {}).items():
+                    cu = act_code.strip().upper()
+                    if cu and cu not in merged_courses_tkb:
+                        merged_courses_tkb[cu] = WorkspaceCourse(
+                            code=cu, name=act_name or cu, credits=max(0, int(act_tc or 0))
+                        )
+                for row_t in tkb_rows_out:
+                    cu = row_t.code.strip().upper()
+                    if cu and cu not in merged_courses_tkb:
+                        merged_courses_tkb[cu] = WorkspaceCourse(
+                            code=cu, name=row_t.name or cu, credits=max(0, int(row_t.credits or 0))
+                        )
                 return existing_workspace.model_copy(
                     update={
                         "current_tkb_rows": tkb_rows_out,
@@ -5281,9 +5599,32 @@ def _scan_mybk_via_http(
                             if tkb_data["active"]
                             else existing_workspace.active
                         ),
+                        "courses": tuple(merged_courses_tkb.values()),
                     }
                 )
             eff_term = tkb_data["active_term"] or "HK261"
+            tkb_courses_map: dict[str, WorkspaceCourse] = {}
+            for act_code, (act_name, act_tc) in tkb_data.get("active_courses", {}).items():
+                cu = act_code.strip().upper()
+                if cu:
+                    tkb_courses_map[cu] = WorkspaceCourse(
+                        code=cu, name=act_name or cu, credits=max(0, int(act_tc or 0))
+                    )
+            for row_t in tkb_rows_out:
+                cu = row_t.code.strip().upper()
+                if not cu:
+                    continue
+                prev_c = tkb_courses_map.get(cu)
+                if prev_c is None:
+                    tkb_courses_map[cu] = WorkspaceCourse(
+                        code=cu, name=row_t.name or cu, credits=max(0, int(row_t.credits or 0))
+                    )
+                elif prev_c.credits == 0 and row_t.credits > 0:
+                    tkb_courses_map[cu] = prev_c.model_copy(update={"credits": int(row_t.credits)})
+            tkb_student_class = str(
+                tkb_data.get("student_class") or ctdt_data.get("student_class") or ""
+            ).strip()
+            tkb_prog_name = str(ctdt_data.get("program_name") or "").strip()
             tkb_notes = [
                 (
                     f"Quét TKB chỉ đọc 100% — HTTP trực tiếp (0 Chromium): "
@@ -5295,6 +5636,10 @@ def _scan_mybk_via_http(
             return WorkspaceData(
                 term=eff_term,
                 active_term=eff_term,
+                program_name=tkb_prog_name,
+                student_class=tkb_student_class,
+                detected_prefix=str(tkb_data.get("detected_prefix") or "A"),
+                courses=tuple(tkb_courses_map.values()),
                 active=tuple(tkb_data["active"]),
                 current_tkb_rows=tkb_rows_out,
                 scan_audit=ScanAudit(

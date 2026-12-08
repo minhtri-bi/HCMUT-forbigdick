@@ -1495,11 +1495,25 @@
           Xuất sắc (<code>≥ 3.60</code>), Giỏi (<code>≥ 3.20</code>), Khá (<code>≥ 2.50</code>), Trung bình (<code>≥ 2.00</code>), Yếu / Cảnh báo (<code>&lt; 2.00</code>).
         </p>
 
+        <h3>Tự nhận diện ngành, đối chiếu tín chỉ CTĐT &amp; Bảng điểm</h3>
+        <ul>
+          <li><strong>Tự động khớp ngành &amp; khóa CTĐT:</strong> Ngay khi quét MyBK, tab <em>Tính GPA</em> tự nhận diện Ngành, Khoa, Khóa và tổng tín chỉ yêu cầu tốt nghiệp từ CTĐT chính thức (hoặc tổng tín chỉ MyBK) để đối chiếu trực tiếp với bảng điểm của bạn. Nếu cần đối chiếu lại với khóa/ngành khác, bấm <strong>Đổi CTĐT</strong> ngay trên thanh đầu trang — dữ liệu điểm MyBK vẫn được giữ nguyên.</li>
+          <li><strong>Đối chiếu tách bạch từng nhóm tín chỉ:</strong> Hệ thống tách rõ <strong>TCTL / Tổng TC CTĐT</strong>, <strong>TC tính GPA</strong>, <strong>Miễn / Không tính GPA</strong> (<code>MT</code>, <code>DT</code>, <code>0 TC</code>, GDTC/GDQP), <strong>Ngoài CTĐT</strong>, <strong>Đang học</strong> (tách riêng tín chỉ học mới và tín chỉ học lại), và <strong>TC còn lại đến tốt nghiệp</strong>.</li>
+          <li><strong>Đối chiếu từng môn trong bảng điểm:</strong> Mở mục <em>Đối chiếu bảng điểm &amp; tín chỉ</em> để lọc nhanh theo <em>Tính GPA</em>, <em>Miễn / Không tính GPA</em>, <em>Ngoài CTĐT</em>, hoặc <em>Điểm F / Học lại</em> cùng khối kiến thức CTĐT và số lần học của từng môn.</li>
+          <li><strong>Lấy môn trực tiếp từ tab Xếp lịch:</strong> Bấm <strong>Lấy từ Xếp lịch</strong> trong mục <em>Điểm kỳ này</em> để nạp các học phần tính GPA từ phương án thời khóa biểu đang chọn vào mô phỏng điểm (tự bỏ qua môn <code>0 TC</code> và không trùng lặp môn đã có).</li>
+        </ul>
+
         <h3>Quy tắc làm tròn &amp; Giải thích các chỉ số</h3>
         <ul>
-          <li><strong>Làm tròn 0.5 lên (half-up):</strong> Điểm tổng kết môn thang 10 được làm tròn đến 1 chữ số thập phân với mốc <code>0.05</code> làm tròn lên — ví dụ <code>7.95 → 8.0 (B+)</code>, <code>8.45 → 8.5 (A)</code>.</li>
+          <li><strong>Làm tròn 0.5 lên (half-up):</strong> Điểm tổng kết môn thang 10 được làm tròn đến 1 chữ số thập phân với mốc <code>0.05</code> làm tròn lên — ví dụ <code>7.95 → 8.0 (B+)</code>, <code>8.45 → 8.5 (A)</code>. Bộ giải điểm thành phần cũng tính đúng theo ngưỡng làm tròn <code>0.05</code> này.</li>
           <li><strong>Vì sao <code>TC GPA ≠ TCTL</code>?</strong> <strong>TCTL</strong> (tín chỉ tích lũy) cộng cả các môn được miễn (<code>MT</code>, <code>DT</code> như Tiếng Anh đầu vào). Ngược lại, <strong>TC GPA</strong> là mẫu số tính điểm trung bình — <em>loại trừ</em> các môn miễn (<code>MT</code>, <code>DT</code>), môn thuộc <strong>nhóm <code>K</code></strong>, môn <strong><code>0 TC</code></strong> (GDTC, GDQP, Kỹ năng...) và trạng thái không tính điểm (<code>KD</code>, <code>RT</code>, <code>CT</code>, <code>V</code>, <code>VT</code>). Vì thế môn <code>0 TC</code> đã đạt không bao giờ được đề xuất học cải thiện.</li>
           <li><strong>Chênh lệch nhẹ với nhãn <code>MyBK X.X</code>:</strong> Cổng MyBK hiển thị GPA tích lũy làm tròn <strong>1 chữ số thập phân</strong> (ví dụ <code>3.2</code>), còn BK Plan tính chính xác 2 chữ số (ví dụ <code>3.18</code>) trực tiếp từ từng môn có điểm để bạn theo dõi đúng độ tăng khi mô phỏng.</li>
+        </ul>
+
+        <h3>Mục tiêu GPA 2 tầm nhìn &amp; Quy chế hạ bậc bằng tốt nghiệp</h3>
+        <ul>
+          <li><strong>Giải mục tiêu theo học kỳ &amp; đến tốt nghiệp:</strong> Khi nhập mục tiêu tích lũy (ví dụ <code>3.20 Giỏi</code> hoặc <code>3.60 Xuất sắc</code>), hệ thống đồng thời tính điểm trung bình cần đạt trong <em>học kỳ này</em> và trên <em>toàn bộ số tín chỉ CTĐT còn lại đến tốt nghiệp</em>. Nếu mục tiêu vượt trần của 1 học kỳ, thanh kết quả sẽ hiển thị rõ mức tối đa kỳ này kèm điểm trung bình cần duy trì cho các tín chỉ còn lại.</li>
+          <li><strong>Lưu ý quy chế học lại vượt 5% tổng tín chỉ CTĐT:</strong> Theo quy chế đào tạo, nếu tổng số tín chỉ phải học lại vượt quá <strong>5%</strong> tổng tín chỉ toàn khóa của CTĐT, hạng bằng tốt nghiệp Xuất sắc / Giỏi có thể bị <strong>hạ 1 bậc</strong>. Khi tỷ lệ này vượt ngưỡng, thanh đối chiếu CTĐT sẽ hiển thị nhãn cảnh báo màu vàng để bạn chủ động cân nhắc kế hoạch cải thiện.</li>
         </ul>
 
         <h3>Chiến lược học cải thiện điểm hiệu quả</h3>

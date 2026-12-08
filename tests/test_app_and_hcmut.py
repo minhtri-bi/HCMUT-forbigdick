@@ -2542,15 +2542,15 @@ def test_gpa_course_target_flexible_components():
     assert res_a["weight_valid"] is True
     assert res_a["remaining_weight"] == 50.0
     assert res_a["remaining_names"] == ["Cuối kỳ"]
-    assert res_a["required_avg"] == 8.88
+    assert res_a["required_avg"] == 8.78
     assert res_a["status"] == "stretch"
     assert res_a["max_possible_score"] == 9.1
     assert res_a["max_possible_letter"] == "A"
     matrix_map = {m["letter"]: m for m in res_a["targets_matrix"]}
     assert [m["letter"] for m in res_a["targets_matrix"]] == ["D", "C", "C+", "B", "B+", "A", "A+"]
     assert matrix_map["D"]["status"] == "guaranteed" and matrix_map["D"]["required_avg"] == 0.0
-    assert matrix_map["B+"]["status"] == "feasible" and matrix_map["B+"]["required_avg"] == 7.88
-    assert matrix_map["A+"]["status"] == "impossible" and matrix_map["A+"]["required_avg"] == 10.88
+    assert matrix_map["B+"]["status"] == "feasible" and matrix_map["B+"]["required_avg"] == 7.78
+    assert matrix_map["A+"]["status"] == "impossible" and matrix_map["A+"]["required_avg"] == 10.78
 
     # 2. Flexible add (+1 -> 4 components) and remove (-2 -> 2 components, and 1 component)
     four_comps = [
@@ -2563,7 +2563,7 @@ def test_gpa_course_target_flexible_components():
     assert res_4["weight_valid"] is True
     assert res_4["remaining_weight"] == 70.0
     assert res_4["remaining_names"] == ["Giữa kỳ", "Cuối kỳ"]
-    assert res_4["required_avg"] == 7.71
+    assert res_4["required_avg"] == 7.65
     assert res_4["status"] == "feasible"
 
     two_comps = [
@@ -2572,7 +2572,7 @@ def test_gpa_course_target_flexible_components():
     ]
     res_2_imp = calculate_course_target(two_comps, target_letter="A+")
     assert res_2_imp["status"] == "impossible"
-    assert res_2_imp["required_avg"] == 11.43
+    assert res_2_imp["required_avg"] == 11.36
     assert res_2_imp["max_possible_score"] == 8.5
     assert res_2_imp["max_possible_letter"] == "A"
 
@@ -2588,7 +2588,7 @@ def test_gpa_course_target_flexible_components():
         {"name": "TP 10", "weight": 10, "score": None}
     ]
     res_10 = calculate_course_target(ten_comps, target_letter="B+")
-    assert res_10["weight_valid"] is True and res_10["required_avg"] == 8.0
+    assert res_10["weight_valid"] is True and res_10["required_avg"] == 7.5
 
     with pytest.raises(ValueError, match="10"):
         calculate_course_target(

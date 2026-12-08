@@ -842,6 +842,45 @@ def pe_part(code: str, name: str, groups: tuple[str, ...]) -> int | None:
     return None
 
 
+def is_non_gpa_category_or_code(
+    code: str,
+    name: str = "",
+    groups: tuple[str, ...] = (),
+    *,
+    canonical_category: str = "",
+) -> bool:
+    """Return True if a course is intrinsically non-GPA (GDTC, GDQP, SHCD/grad_condition, SK/SA/ENG_)."""
+    if canonical_category in {"pe", "defense", "grad_condition"}:
+        return True
+    upper = code.strip().upper()
+    if upper.startswith(("SK", "SA", "PE", "MI", "ENG_")):
+        return True
+    if pe_part(upper, name, groups) is not None:
+        return True
+    return not canonical_category and any(
+        g in {"I", "J", "K"} or g.startswith("J.") for g in groups
+    )
+
+
+def is_non_gpa_course(
+    code: str,
+    name: str = "",
+    credits: int = 0,
+    groups: tuple[str, ...] = (),
+    *,
+    canonical_category: str = "",
+) -> bool:
+    """Return True for 0-credit or non-GPA courses (PE, Quốc phòng, K, SA/SK, ENG_) across all faculties."""
+    if credits <= 0:
+        return True
+    return is_non_gpa_category_or_code(
+        code,
+        name,
+        groups,
+        canonical_category=canonical_category,
+    )
+
+
 def is_retake_eligible_course(
     code: str,
     name: str,
@@ -851,17 +890,12 @@ def is_retake_eligible_course(
     canonical_category: str = "",
 ) -> bool:
     """Return False for 0-credit or non-GPA courses (PE, Quốc phòng, K, SA/SK) across all faculties."""
-    if credits <= 0:
-        return False
-    if canonical_category in {"pe", "defense", "grad_condition"}:
-        return False
-    upper = code.strip().upper()
-    if upper.startswith(("SK", "SA", "PE", "MI", "ENG_")):
-        return False
-    if pe_part(upper, name, groups) is not None:
-        return False
-    return not (
-        not canonical_category and any(g in {"I", "J", "K"} or g.startswith("J.") for g in groups)
+    return not is_non_gpa_course(
+        code,
+        name,
+        credits,
+        groups,
+        canonical_category=canonical_category,
     )
 
 
@@ -1866,6 +1900,7 @@ def evaluate_curriculum_health(
     primary_prefixes: Iterable[str] = (),
     eligible_codes: set[str] | None = None,
     d1_codes: set[str] | None = None,
+    workspace_total_credits: int = 0,
 ) -> dict[str, Any]:
     """Rubric 3: Evaluate Curriculum Progress, Overdue KHGD, TQ/HT Bottlenecks & TCTL Gates."""
     faculty_str = (
@@ -1879,9 +1914,17 @@ def evaluate_curriculum_health(
         if program
         else (f"Khóa {cohort_year}" if cohort_year else "")
     )
-    total_req = int(program.get("total_credits") or 0) if program else 0
-    if total_req <= 0:
+    catalog_total_req = int(program.get("total_credits") or 0) if program else 0
+    ws_total_req = int(workspace_total_credits or 0)
+    if catalog_total_req > 0:
+        total_req = catalog_total_req
+        total_credits_source = "catalog"
+    elif ws_total_req > 0:
+        total_req = ws_total_req
+        total_credits_source = "mybk"
+    else:
         total_req = 128
+        total_credits_source = "fallback"
 
     prefs = tuple(primary_prefixes) or (
         tuple(program.get("primary_prefixes", ())) if program else ()
@@ -2078,6 +2121,7 @@ def evaluate_curriculum_health(
         "cohort": cohort_str,
         "total_credits_required": total_req,
         "total_required": total_req,
+        "total_credits_source": total_credits_source,
         "earned_credits": standing.earned_credits,
         "total_earned": standing.earned_credits,
         "active_credits": standing.active_credits,

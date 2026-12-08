@@ -63,6 +63,7 @@ from .calendar_export import (
 from .curriculum_catalog import (
     build_demo_extra_course_and_sections,
     build_demo_workspace_for_program,
+    build_program_enrichment,
     check_hcmut_page_updates,
     empty_overlay,
     fetch_and_ingest_hcmut_updates,
@@ -76,9 +77,10 @@ from .curriculum_catalog import (
 from .hcmut_rules import (
     HCMUT_CLASS_PREFIXES,
     detect_class_prefix_from_progress,
+    is_non_gpa_category_or_code,
     summarize_workspace_prefixes,
 )
-from .models import Snapshot
+from .models import Rule, Snapshot
 from .mybk_monitor import MybkHealthMonitor
 from .mybk_scanner import (
     ScanProgress,
@@ -721,6 +723,19 @@ class WorkspaceLoadRequest(_RequestDto):
         return self
 
 
+class WorkspaceProgramRequest(_RequestDto):
+    program_id: str | None = ""
+
+    @field_validator("program_id", mode="before")
+    @classmethod
+    def _clean_program_id(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise TypeError("Mã chương trình đào tạo (program_id) không hợp lệ.")
+        return value.strip()
+
+
 class FetchExtraCoursesRequest(_RequestDto):
     codes: list[str] = Field(default_factory=list)
     force_include: StrictBool = False
@@ -1280,6 +1295,11 @@ class AppState:
         default=None, repr=False
     )
     _last_username_norm: str = field(default="", repr=False)
+    # Original auto-detected/MyBK program metadata before manual CTĐT override:
+    # (program_name, program_code, faculty_name, cohort_year, total_credits_required)
+    _orig_program_meta: tuple[str, str, str, int | None, int] | None = field(
+        default=None, repr=False
+    )
 
     def __post_init__(self) -> None:
         self.scan_event_cond = threading.Condition(self.lock)
@@ -1388,8 +1408,25 @@ class AppState:
                     "active_term": ws.active_term,
                     "program_name": ws.program_name,
                     "program_id": ws.program_id,
+                    "program_code": ws.program_code,
                     "faculty_name": ws.faculty_name,
                     "cohort_year": ws.cohort_year,
+                    "student_class": ws.student_class,
+                    "total_credits_required": (
+                        ws.total_credits_required
+                        or (
+                            int(res_snap["curriculum_health"]["total_credits_required"])
+                            if isinstance(res_snap, dict)
+                            and isinstance(res_snap.get("curriculum_health"), dict)
+                            and res_snap["curriculum_health"].get("total_credits_required")
+                            else 0
+                        )
+                    ),
+                    "manual_program_override": bool(ws.manual_program_override),
+                    "earned_credits": ws.earned_credits,
+                    "gpa_4": ws.gpa_4,
+                    "gpa_10": ws.gpa_10,
+                    "source_mode": ws.scan_audit.source_mode,
                     "detected_prefix": ws.detected_prefix,
                     "available_prefixes": summarize_workspace_prefixes(
                         s.group for s in ws.sections
@@ -1806,11 +1843,14 @@ class AppState:
             # Attach matched program_id / faculty_name / cohort_year lazily via Tier 0/1/2/3
             matched_fac_id = ""
             if not ws.program_id or not ws.faculty_name:
+                match_name_query = ws.program_name
+                if ws.program_code and ws.program_code.upper() not in match_name_query.upper():
+                    match_name_query = f"{match_name_query} {ws.program_code}".strip()
                 prog = (
                     get_program_by_id(ws.program_id, overlay=overlay)
                     if ws.program_id
                     else match_program_for_workspace(
-                        ws.program_name,
+                        match_name_query,
                         [c.code for c in ws.courses] + list(ws.registered_d1),
                         preferred_cohort=ws.cohort_year,
                         student_class=ws.student_class,
@@ -1822,6 +1862,7 @@ class AppState:
                     ws = ws.model_copy(
                         update={
                             "program_id": ws.program_id or str(prog.get("id") or ""),
+                            "program_code": ws.program_code or str(prog.get("program_code") or ""),
                             "faculty_name": ws.faculty_name or str(prog.get("faculty") or ""),
                             "cohort_year": (
                                 ws.cohort_year
@@ -1831,6 +1872,7 @@ class AppState:
                         }
                     )
             self.workspace = ws
+            self._orig_program_meta = None
             self.workspace_version += 1
             ws_ver = self.workspace_version
             self._clear_memos_locked()
@@ -1877,9 +1919,225 @@ class AppState:
                 self.last_result = res
         return res
 
+    def set_workspace_program(self, program_id: str) -> dict[str, Any]:
+        """Re-bind the live workspace to a selected catalog CTĐT (or reset to auto-detect) without losing grades."""
+        clean_pid = str(program_id or "").strip()
+        with self.lock:
+            ws = self.workspace
+            if ws is None:
+                raise ValueError("Chưa nạp dữ liệu MyBK hoặc workspace.")
+            overlay_snap = self.catalog_overlay
+            cur_flt = self.last_filter
+            orig_meta = self._orig_program_meta
+            if orig_meta is None:
+                orig_meta = (
+                    ws.program_name,
+                    ws.program_code,
+                    ws.faculty_name,
+                    ws.cohort_year,
+                    ws.total_credits_required,
+                )
+            is_demo = self.is_demo_workspace()
+
+        def _rebind_courses(
+            base_ws: WorkspaceData,
+            prog_enr: dict[str, Any] | None,
+        ) -> tuple[WorkspaceCourse, ...]:
+            existing_map = {c.code.strip().upper(): c for c in base_ws.courses if c.code.strip()}
+            student_codes = (
+                {g.code.strip().upper() for g in base_ws.grades if g.code.strip()}
+                | {c.strip().upper() for c in base_ws.active if c.strip()}
+                | {k.strip().upper() for k in base_ws.registered_d1 if k.strip()}
+                | {s.code.strip().upper() for s in base_ws.sections if s.code.strip()}
+            )
+            if prog_enr is None:
+                return tuple(existing_map.values())
+
+            rebound: dict[str, WorkspaceCourse] = {}
+            enr_courses: dict[str, dict[str, Any]] = prog_enr.get("courses") or {}
+            enr_codes_upper = {k.strip().upper() for k in enr_courses}
+            english_codes = {"LA1003", "LA1005", "LA1007", "LA1009"}
+
+            for raw_code, meta in enr_courses.items():
+                code_u = raw_code.strip().upper()
+                valid_rules = tuple(
+                    Rule.model_validate(r)
+                    for r in meta.get("rules", ())
+                    if re.fullmatch(r"^[A-Z][A-Z0-9_]{1,19}$", str(r.get("code", "")))
+                )
+                eff_cat = (
+                    "foreign_lang" if code_u.startswith("LA") else str(meta.get("category") or "")
+                )
+                meta_mand = bool(meta.get("mandatory", False))
+                meta_credits = int(meta.get("credits", 0))
+                meta_groups = tuple(meta.get("groups", ()))
+                force_zero_non_gpa = meta_credits == 0 and is_non_gpa_category_or_code(
+                    code_u, str(meta.get("name") or code_u), meta_groups, canonical_category=eff_cat
+                )
+                old = existing_map.get(code_u)
+                if old is not None:
+                    eff_mand = (
+                        (bool(old.is_mandatory) or meta_mand)
+                        if code_u in english_codes
+                        else meta_mand
+                    )
+                    eff_credits = (
+                        0
+                        if force_zero_non_gpa
+                        else (
+                            old.credits if (old.credits > 0 or meta_credits == 0) else meta_credits
+                        )
+                    )
+                    rebound[code_u] = WorkspaceCourse(
+                        code=code_u,
+                        name=(
+                            old.name
+                            if len(old.name) > len(str(meta.get("name") or ""))
+                            else str(meta.get("name") or code_u)
+                        ),
+                        credits=eff_credits,
+                        mandatory_term=meta.get("mandatory_term"),
+                        groups=meta_groups,
+                        rules=valid_rules,
+                        catalog=old.catalog,
+                        canonical_category=eff_cat,
+                        is_mandatory=eff_mand,
+                        outside_ctdt=False,
+                    )
+                else:
+                    rebound[code_u] = WorkspaceCourse(
+                        code=code_u,
+                        name=str(meta.get("name") or code_u),
+                        credits=meta_credits,
+                        mandatory_term=meta.get("mandatory_term"),
+                        groups=meta_groups,
+                        rules=valid_rules,
+                        canonical_category=eff_cat,
+                        is_mandatory=meta_mand,
+                        outside_ctdt=False,
+                    )
+
+            for code_u in sorted(student_codes - enr_codes_upper):
+                old = existing_map.get(code_u)
+                if old is None:
+                    continue
+                if old.canonical_category in {"pe", "defense", "grad_condition"}:
+                    eff_out_cat = old.canonical_category
+                elif code_u.startswith("LA"):
+                    eff_out_cat = "foreign_lang"
+                else:
+                    eff_out_cat = "free_elective"
+                rebound[code_u] = old.model_copy(
+                    update={
+                        "mandatory_term": None,
+                        "is_mandatory": False,
+                        "canonical_category": eff_out_cat,
+                        "outside_ctdt": True,
+                    }
+                )
+            return tuple(rebound.values())
+
+        if clean_pid:
+            prog = get_program_by_id(clean_pid, overlay=overlay_snap)
+            if prog is None:
+                raise LookupError(f"Không tìm thấy chương trình đào tạo '{clean_pid}'.")
+            prog_enr = build_program_enrichment(prog, overlay=overlay_snap)
+            major_label = str(prog_enr.get("major") or "").strip()
+            cohort_label = str(prog_enr.get("cohort") or "").strip()
+            new_prog_name = (
+                f"{major_label} ({cohort_label})"
+                if (major_label and cohort_label)
+                else (major_label or ws.program_name)
+            )
+            raw_cy = prog_enr.get("cohort_year")
+            updated_ws = ws.model_copy(
+                update={
+                    "program_id": str(prog_enr.get("program_id") or clean_pid),
+                    "program_name": new_prog_name,
+                    "program_code": str(prog_enr.get("program_code") or ""),
+                    "faculty_name": str(prog_enr.get("faculty") or ""),
+                    "cohort_year": int(raw_cy) if raw_cy else None,
+                    "total_credits_required": int(prog_enr.get("total_credits") or 0),
+                    "manual_program_override": True,
+                    "courses": _rebind_courses(ws, prog_enr),
+                }
+            )
+        else:
+            orig_pname, orig_pcode, orig_fac, orig_cy, orig_total_req = orig_meta
+            student_codes_for_match = (
+                [g.code for g in ws.grades]
+                + list(ws.active)
+                + list(ws.registered_d1)
+                + [s.code for s in ws.sections]
+            )
+            if not student_codes_for_match:
+                student_codes_for_match = [c.code for c in ws.courses]
+            match_query = (
+                f"{orig_pname} {orig_pcode}".strip()
+                if orig_pcode and orig_pcode.upper() not in orig_pname.upper()
+                else orig_pname
+            )
+            auto_prog = match_program_for_workspace(
+                match_query,
+                student_codes_for_match,
+                preferred_cohort=orig_cy,
+                student_class=ws.student_class,
+                overlay=overlay_snap,
+            )
+            if auto_prog is not None:
+                prog_enr = build_program_enrichment(auto_prog, overlay=overlay_snap)
+                raw_cy = prog_enr.get("cohort_year")
+                updated_ws = ws.model_copy(
+                    update={
+                        "program_id": str(prog_enr.get("program_id") or ""),
+                        "program_name": orig_pname or str(prog_enr.get("major") or ""),
+                        "program_code": orig_pcode or str(prog_enr.get("program_code") or ""),
+                        "faculty_name": str(prog_enr.get("faculty") or "") or orig_fac,
+                        "cohort_year": int(raw_cy) if raw_cy else orig_cy,
+                        "total_credits_required": orig_total_req,
+                        "manual_program_override": False,
+                        "courses": _rebind_courses(ws, prog_enr),
+                    }
+                )
+            else:
+                updated_ws = ws.model_copy(
+                    update={
+                        "program_id": "",
+                        "program_name": orig_pname,
+                        "program_code": orig_pcode,
+                        "faculty_name": orig_fac,
+                        "cohort_year": orig_cy,
+                        "total_credits_required": orig_total_req,
+                        "manual_program_override": False,
+                    }
+                )
+
+        with self.lock:
+            self._orig_program_meta = orig_meta
+            self.workspace = updated_ws
+            self.workspace_version += 1
+            ws_ver = self.workspace_version
+            self._clear_memos_locked()
+            if not self.is_ephemeral and not is_demo:
+                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                self.cache_path.write_text(updated_ws.model_dump_json(indent=2), encoding="utf-8")
+
+        res = self._solve_with_gate_and_memo(updated_ws, cur_flt, overlay_snap, ws_ver)
+        with self.lock:
+            if self.workspace_version == ws_ver:
+                self.last_result = res
+            state_payload = self.get_state_payload_locked()
+
+        return {
+            "ok": True,
+            "workspace_meta": state_payload["workspace_meta"],
+            "result": res,
+        }
+
     def clear_workspace(self) -> None:
         with self.lock:
             self.workspace = None
+            self._orig_program_meta = None
             self.workspace_version += 1
             self._clear_memos_locked()
             self.last_filter = InteractiveFilter()
@@ -2181,6 +2439,7 @@ class AppState:
                     )
                     with self.lock:
                         self.workspace = ws
+                        self._orig_program_meta = None
                         self.workspace_version += 1
                         ws_ver = self.workspace_version
                         self._clear_memos_locked()
@@ -3221,6 +3480,20 @@ def make_handler(
                         },
                         sess_headers,
                     )
+                    return
+
+                if path == "/api/workspace/program":
+                    req_prog = WorkspaceProgramRequest.model_validate(body)
+                    try:
+                        payload = cur_state.set_workspace_program(req_prog.program_id or "")
+                    except LookupError as exc:
+                        self._send_json(
+                            HTTPStatus.NOT_FOUND,
+                            {"error": str(exc)},
+                            sess_headers,
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, payload, sess_headers)
                     return
 
                 if path == "/api/workspace/fetch-extra-courses":

@@ -691,3 +691,139 @@ def test_merged_web_assets_cross_branch_contracts():
         assert entry["id"] and entry["title"]
         assert entry["deployed_at"].endswith("+07:00")
         datetime.fromisoformat(entry["deployed_at"])
+
+
+def test_gpa_major_credit_reconciliation_frontend_and_docs_contract():
+    import subprocess
+
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (web_dir / "styles.css").read_text(encoding="utf-8")
+    docs_html = (web_dir / "docs.html").read_text(encoding="utf-8")
+
+    for marker in (
+        'id="gpaProgramStrip"',
+        'id="gpaProgramTitle"',
+        'id="gpaProgramSourcePill"',
+        'id="btnGpaChangeProgram"',
+        'id="gpaProgramPicker"',
+        'id="btnGpaApplyProgram"',
+        'id="btnGpaResetProgram"',
+        'id="gpaCreditRecon"',
+        'id="gpaReconPills"',
+        'id="gpaTargetGradSub"',
+        'id="btnGpaImportPlan"',
+        'id="gpaAuditDetails"',
+        'id="gpaAuditFilters"',
+        'id="gpaAuditTableBody"',
+    ):
+        assert marker in index_html, f"Missing GPA reconciliation marker in index.html: {marker}"
+
+    for sel in (
+        ".gpa-program-strip",
+        ".gpa-program-picker",
+        ".gpa-credit-recon",
+        ".gpa-recon-pills",
+        ".gpa-grad-horizon-note",
+        ".gpa-audit-filters",
+        ".gpa-audit-table",
+    ):
+        assert sel in styles_css, f"Missing GPA CSS selector: {sel}"
+
+    for tok in (
+        "/api/workspace/program",
+        "resolveGpaProgramContext",
+        "resolveGpaCreditReconciliation",
+        "renderGpaProgramStrip",
+        "renderGpaAuditTable",
+        "importSelectedPlanCoursesToGpa",
+        "isNonGpaCourseClient",
+    ):
+        assert tok in app_js, f"Missing GPA JS symbol/endpoint: {tok}"
+    assert "g4 * 2.5" not in app_js
+
+    gpa_doc = docs_html[docs_html.index('id="gpa"') : docs_html.index('id="bkalendar"')]
+    assert "Đổi CTĐT" in gpa_doc
+    assert "Lấy từ Xếp lịch" in gpa_doc
+    assert "5%" in gpa_doc
+
+    # Verify JS GPA math & isolation invariants directly in Node
+    node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const slice = src.slice(src.indexOf("const GPA_DEFAULT_SCALE = ["), src.indexOf("function findSectionClashes("));
+const sandbox = {
+  state: {
+    workspaceMeta: { program_id: "cs_2024", cohort_year: 2024, active_term: "HK252", source_mode: "live_mybk" },
+    isDemoWorkspace: false,
+    result: {},
+    pinnedCodes: new Set(),
+    gpa: { initializedKey: null, dataFingerprint: null, calcMode: "components", targetCumGpa4: 3.2, activeCourses: [], retakeSelections: {}, showBRetakes: false, auditFilter: "all", programPickerOpen: false, programPickerSaving: false, programPickerFacultyId: "ALL", programPickerQuery: "", programPickerMajorKey: null, nextId: 1 },
+  },
+  $: () => null,
+  document: { querySelectorAll: () => [], querySelector: () => null, activeElement: null },
+  localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
+  escapeHtml: (s) => String(s ?? ""),
+  foldVi: (s) => String(s ?? "").toLowerCase(),
+  formatCohortLabel: (y) => `K${String(y).slice(-2)}`,
+  getCatalogEntries: () => [],
+  pickDefaultCatalogCohort: (c) => c[0],
+  getPlanByRankOrVariant: () => null,
+  showToast: () => {},
+  animateNumberTick: () => {},
+  Math, Number, String, Boolean, Array, Object, Set, Map, JSON,
+};
+vm.createContext(sandbox);
+vm.runInContext(slice + "\nglobalThis.__g = { roundHalfUp1, evaluateGpaCourse, buildDefaultGpaState, getGpaStorageKey, initGpaStateForWorkspace, computeGpaProjection, isNonGpaCourseClient, getFallbackGpaSummary };", sandbox);
+const g = sandbox.__g;
+
+const ev = g.evaluateGpaCourse({ manualScore: null, targetLetter: "B+", components: [{ name: "GK", weight: 50, score: 6.0 }, { name: "CK", weight: 50, score: null }] });
+if (ev.targetOutcome.kind !== "needed" || ev.targetOutcome.required !== 9.9) throw new Error("half-up 0.05 mismatch");
+
+const def375 = g.buildDefaultGpaState({ current: { computed_gpa_4: 3.75, next_tier_gpa4: null }, active_courses: [], retake_candidates: [] });
+if (def375.targetCumGpa4 !== 3.75) throw new Error("default target >=3.60 mismatch");
+
+const sum = { current: { earned_credits: 60, gpa_credits: 60, total_points_4: 180, computed_gpa_4: 3.0 }, active_courses: [{ code: "CO2013", name: "CSDL", credits: 4 }] };
+sandbox.state.isDemoWorkspace = true;
+const kDemo = g.getGpaStorageKey(sum);
+sandbox.state.isDemoWorkspace = false;
+const kLive = g.getGpaStorageKey(sum);
+if (kDemo === kLive || !kDemo.includes("_demo_") || !kLive.includes("_live_")) throw new Error("cache key collision");
+
+sandbox.state.result = { standing: { gpa_4: 3.2, earned_credits: 60, active_credits: 15 } };
+if (g.getFallbackGpaSummary().current.computed_gpa_10 !== null) throw new Error("fallback gpa10 fabricated");
+
+if (!g.isNonGpaCourseClient({ code: "PE1003", credits: 0 }) || !g.isNonGpaCourseClient({ code: "MI1003", credits: 3 }) || g.isNonGpaCourseClient({ code: "CO2013", credits: 4 })) {
+  throw new Error("non-GPA filter mismatch");
+}
+
+// Parity with gpa_engine.py: failed_gpa_credits (4 TC) already in gpa_credits (64) must not inflate grad denominator (128, not 132)
+sandbox.state.result = {
+  gpa_summary: {
+    current: { earned_credits: 60, gpa_credits: 64, failed_gpa_credits: 4, total_points_4: 180, total_points_10: 450, computed_gpa_4: 2.81, computed_gpa_10: 7.03 },
+    program_context: { program_id: "cs_2024", major: "KHMT", total_credits_required: 128 },
+    credit_reconciliation: { total_required: 128, earned_tctl: 60, gpa_credits: 64, failed_gpa_credits: 4, remaining_to_graduate_now: 68, remaining_after_active: 68 },
+    graduation_horizon: { remaining_gpa_credits_now: 68, remaining_gpa_credits_after_active: 68 },
+    active_courses: [],
+    retake_candidates: [],
+    graded_courses: [],
+  },
+};
+const kf = g.getGpaStorageKey(sandbox.state.result.gpa_summary);
+g.initGpaStateForWorkspace(kf, sandbox.state.result.gpa_summary, true);
+sandbox.state.gpa.targetCumGpa4 = 3.2;
+const pf = g.computeGpaProjection();
+const expectedReq = (3.2 * 128 - 180) / 68;
+const expectedMax = Math.min(4.0, (180 + 68 * 4.0) / 128);
+if (Math.abs(pf.gradAfterActiveRequired - expectedReq) > 1e-6) throw new Error("failed_gpa_credits denom mismatch: " + pf.gradAfterActiveRequired);
+if (Math.abs(pf.gradAfterActiveMax - expectedMax) > 1e-6) throw new Error("failed_gpa_credits max mismatch: " + pf.gradAfterActiveMax);
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(web_dir / "app.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node GPA invariant test failed: {proc.stderr}"

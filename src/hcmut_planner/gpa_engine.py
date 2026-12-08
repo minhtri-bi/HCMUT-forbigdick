@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from unicodedata import normalize
 
-from .hcmut_rules import assess_course, course_catalog_label, reconcile_earned_credits
+from .hcmut_rules import (
+    CANONICAL_CATEGORY_LABELS,
+    _infer_fallback_category,
+    assess_course,
+    course_catalog_label,
+    is_non_gpa_course,
+    reconcile_earned_credits,
+)
 
 if TYPE_CHECKING:
-    from .planner_advanced import WorkspaceData, WorkspaceSection
+    from .planner_advanced import WorkspaceCourse, WorkspaceData, WorkspaceSection
 
 # Official HCMUT 10-point -> Letter -> 4.0 GPA conversion scale (descending order).
 HCMUT_GRADE_SCALE: tuple[dict[str, Any], ...] = (
@@ -127,6 +134,20 @@ def _target_status_for_required(required: float) -> str:
     return "impossible"
 
 
+def _required_avg_for_cutoff(known_points: float, rem_ratio: float, target_min: float) -> float:
+    """Solve minimal 2-decimal remaining score `x` such that round_score_1(known + rem*x) >= target_min."""
+    if round_score_1(known_points) >= target_min - 1e-9:
+        return 0.0
+    eff_target = max(0.0, target_min - 0.05)
+    raw = (eff_target - known_points) / rem_ratio
+    if raw <= 1e-9:
+        return 0.0
+    req = math.ceil(raw * 100.0 - 1e-9) / 100.0
+    while req <= 10.0 + 1e-9 and round_score_1(known_points + req * rem_ratio) < target_min - 1e-9:
+        req = round(req + 0.01, 2)
+    return req
+
+
 def calculate_course_target(
     components: Sequence[dict[str, Any]],
     target_letter: str = "B+",
@@ -235,9 +256,8 @@ def calculate_course_target(
         }
 
     rem_ratio = remaining_weight / 100.0
-    required_raw = (target_min - known_points) / rem_ratio
-    status = _target_status_for_required(required_raw)
-    required_avg = 0.0 if required_raw <= 1e-9 else round(required_raw, 2)
+    required_avg = _required_avg_for_cutoff(known_points, rem_ratio, target_min)
+    status = _target_status_for_required(required_avg)
 
     max_possible_score = round_score_1(known_points + 10.0 * rem_ratio)
     max_possible_letter = str(score_to_grade(max_possible_score)["letter"])
@@ -246,14 +266,14 @@ def calculate_course_target(
     for lt in _MATRIX_TARGET_LETTERS:
         row = _SCALE_BY_LETTER[lt]
         t_min = float(row["min_score"])
-        req = (t_min - known_points) / rem_ratio
+        req = _required_avg_for_cutoff(known_points, rem_ratio, t_min)
         req_status = _target_status_for_required(req)
         targets_matrix.append(
             {
                 "letter": lt,
                 "min_score": t_min,
                 "gpa4": float(row["gpa4"]),
-                "required_avg": 0.0 if req <= 1e-9 else round(req, 2),
+                "required_avg": req,
                 "status": req_status,
             }
         )
@@ -565,9 +585,41 @@ def _retake_priority(letter: str, credits: int) -> tuple[str, str]:
     return ("optional", "Tùy chọn")
 
 
-def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
-    """Build complete HCMUT GPA analytics, retake leverage rankings, and active/D1 course lists."""
-    courses_by_code = {c.code.upper(): c for c in workspace.courses}
+_GRADUATION_HORIZON_TARGETS: tuple[tuple[float, str], ...] = (
+    (2.5, "Khá"),
+    (3.0, "Mục tiêu 3.0"),
+    (3.2, "Giỏi"),
+    (3.6, "Xuất sắc"),
+)
+
+
+def build_gpa_workspace_summary(
+    workspace: WorkspaceData,
+    *,
+    courses_by_code: Mapping[str, WorkspaceCourse] | None = None,
+    program_enrichment: Mapping[str, Any] | None = None,
+    curriculum_health: Mapping[str, Any] | None = None,
+    student_profile: Mapping[str, Any] | None = None,
+    planned_courses: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build complete HCMUT GPA analytics, CTĐT credit reconciliation, graduation horizon & retake rankings."""
+    eff_courses: dict[str, WorkspaceCourse] = {c.code.upper(): c for c in workspace.courses}
+    if courses_by_code is not None:
+        for raw_k, c_val in courses_by_code.items():
+            eff_courses[str(raw_k).strip().upper()] = c_val
+
+    raw_prog_courses = program_enrichment.get("courses") if program_enrichment else None
+    prog_course_codes: set[str] = (
+        {str(k).strip().upper() for k in raw_prog_courses}
+        if isinstance(raw_prog_courses, Mapping)
+        else set()
+    )
+    primary_prefixes: tuple[str, ...] = (
+        tuple(str(p).strip().upper() for p in (program_enrichment.get("primary_prefixes") or ()))
+        if program_enrichment
+        else ()
+    )
+
     sections_by_code: dict[str, list[WorkspaceSection]] = defaultdict(list)
     for sec in workspace.sections:
         sections_by_code[sec.code.upper()].append(sec)
@@ -582,8 +634,21 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
 
     d1_map = {k.strip().upper(): v for k, v in workspace.registered_d1.items() if k.strip()}
 
+    def _course_in_ctdt(code_u: str, c_obj: WorkspaceCourse | None) -> bool:
+        if c_obj is None:
+            return (code_u in prog_course_codes) if prog_course_codes else False
+        if c_obj.outside_ctdt:
+            return False
+        if prog_course_codes:
+            return (code_u in prog_course_codes) or bool(c_obj.catalog)
+        return True
+
     gpa_credits = 0
     exempt_credits = 0
+    failed_gpa_credits = 0
+    non_gpa_excluded_credits = 0
+    outside_ctdt_credits = 0
+    outside_ctdt_earned_credits = 0
     computed_earned = 0
     total_points_4 = 0.0
     total_points_10 = 0.0
@@ -598,13 +663,29 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             continue
         seen_grades.add(code)
 
-        c_obj = courses_by_code.get(code)
+        c_obj = eff_courses.get(code)
         credits = c_obj.credits if c_obj is not None else 0
         name = c_obj.name if c_obj is not None else code
         groups = c_obj.groups if c_obj is not None else ()
         raw_catalog = c_obj.catalog if c_obj is not None else ""
+        raw_canonical_cat = c_obj.canonical_category if c_obj is not None else ""
         cat_short, _ = course_catalog_label(code, name, groups, raw_catalog)
-        is_group_k = "K" in groups
+        category = raw_canonical_cat or _infer_fallback_category(
+            code, name, groups, primary_prefixes
+        )
+        block_label = (
+            CANONICAL_CATEGORY_LABELS[category][0]
+            if category in CANONICAL_CATEGORY_LABELS
+            else cat_short
+        )
+        non_gpa = is_non_gpa_course(
+            code, name, credits, groups, canonical_category=raw_canonical_cat
+        )
+        in_ctdt = _course_in_ctdt(code, c_obj)
+        attempts = max(1, int(getattr(grade, "attempts", 1) or 1))
+        retake_credits = (
+            credits * (attempts - 1) if (not non_gpa and credits > 0 and attempts > 1) else 0
+        )
 
         letter_raw = normalize("NFC", (grade.letter or "").strip()).upper()
         is_exempt = letter_raw in _EXEMPT_LETTERS
@@ -614,10 +695,17 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             score: float | None = None
             gpa4: float | None = None
             counted_in_gpa = False
-            if not is_group_k:
+            earned_codes.add(code)
+            if non_gpa:
+                non_gpa_excluded_credits += credits
+                gpa_status = "non_gpa"
+            else:
                 exempt_credits += credits
                 computed_earned += credits
-                earned_codes.add(code)
+                gpa_status = "exempt"
+                if not in_ctdt:
+                    outside_ctdt_credits += credits
+                    outside_ctdt_earned_credits += credits
         elif letter_raw in _SCALE_BY_LETTER:
             row = _SCALE_BY_LETTER[letter_raw]
             letter = str(row["letter"])
@@ -629,18 +717,35 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             )
             if letter != "F":
                 earned_codes.add(code)
-                if not is_group_k:
+                if not non_gpa:
                     computed_earned += credits
-            counted_in_gpa = credits > 0 and not is_group_k
+            counted_in_gpa = not non_gpa
             if counted_in_gpa:
                 gpa_credits += credits
                 total_points_4 += credits * gpa4
                 total_points_10 += credits * score
+                if letter == "F":
+                    failed_gpa_credits += credits
+                    gpa_status = "failed_in_gpa"
+                elif not in_ctdt:
+                    gpa_status = "outside_ctdt"
+                else:
+                    gpa_status = "counted"
+                if not in_ctdt:
+                    outside_ctdt_credits += credits
+                    if letter != "F":
+                        outside_ctdt_earned_credits += credits
+            else:
+                non_gpa_excluded_credits += credits
+                gpa_status = "non_gpa"
         elif letter_raw in _NON_GPA_FAIL_LETTERS:
             letter = letter_raw
             score = round_score_1(grade.score) if grade.score is not None else None
             gpa4 = 0.0
             counted_in_gpa = False
+            gpa_status = "non_gpa"
+            if non_gpa:
+                non_gpa_excluded_credits += credits
         elif grade.score is not None:
             score = round_score_1(grade.score)
             row = score_to_grade(score)
@@ -648,13 +753,27 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             gpa4 = float(row["gpa4"])
             if letter != "F":
                 earned_codes.add(code)
-                if not is_group_k:
+                if not non_gpa:
                     computed_earned += credits
-            counted_in_gpa = credits > 0 and not is_group_k
+            counted_in_gpa = not non_gpa
             if counted_in_gpa:
                 gpa_credits += credits
                 total_points_4 += credits * gpa4
                 total_points_10 += credits * score
+                if letter == "F":
+                    failed_gpa_credits += credits
+                    gpa_status = "failed_in_gpa"
+                elif not in_ctdt:
+                    gpa_status = "outside_ctdt"
+                else:
+                    gpa_status = "counted"
+                if not in_ctdt:
+                    outside_ctdt_credits += credits
+                    if letter != "F":
+                        outside_ctdt_earned_credits += credits
+            else:
+                non_gpa_excluded_credits += credits
+                gpa_status = "non_gpa"
         else:
             continue
 
@@ -668,6 +787,12 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             "gpa4": gpa4,
             "counted_in_gpa": counted_in_gpa,
             "is_exempt": is_exempt,
+            "in_ctdt": in_ctdt,
+            "block_label": block_label,
+            "category": category,
+            "gpa_status": gpa_status,
+            "attempts": attempts,
+            "retake_credits": retake_credits,
         }
         graded_courses.append(graded_entry)
         if counted_in_gpa:
@@ -709,7 +834,7 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             (sum(sl.end - sl.start + 1 for sl in s.slots) for s in raw_secs if s.slots),
             default=0,
         )
-        c_obj = courses_by_code.get(code)
+        c_obj = eff_courses.get(code)
         groups = c_obj.groups if c_obj is not None else ()
         assessment = assess_course(
             code,
@@ -787,8 +912,14 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
     )
 
     def _build_course_card(code: str, source: str) -> dict[str, Any] | None:
-        c_obj = courses_by_code.get(code)
-        if c_obj is None or c_obj.credits <= 0 or "K" in c_obj.groups:
+        c_obj = eff_courses.get(code)
+        if c_obj is None or is_non_gpa_course(
+            code,
+            c_obj.name,
+            c_obj.credits,
+            c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+        ):
             return None
         cat_short, _ = course_catalog_label(code, c_obj.name, c_obj.groups, c_obj.catalog)
         prior = counted_graded_by_code.get(code)
@@ -800,8 +931,10 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             "catalog": cat_short,
             "source": source,
             "is_retake": is_retake,
+            "prior_letter": prior["letter"] if prior is not None else None,
             "prior_gpa4": prior["gpa4"] if prior is not None else None,
             "prior_score": prior["score"] if prior is not None else None,
+            "in_ctdt": _course_in_ctdt(code, c_obj),
             "default_components": default_course_components(),
         }
 
@@ -822,6 +955,237 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             d1_extra_courses.append(card)
 
     active_credits = sum(int(c["credits"]) for c in active_courses)
+    active_new_credits = sum(int(c["credits"]) for c in active_courses if not c["is_retake"])
+    active_retake_credits = sum(int(c["credits"]) for c in active_courses if c["is_retake"])
+
+    planned_courses_out: list[dict[str, Any]] = []
+    planned_seen: set[str] = set()
+    raw_planned_iter: Sequence[Mapping[str, Any]] = (
+        planned_courses if planned_courses is not None else d1_extra_courses
+    )
+    for p_item in raw_planned_iter:
+        p_code = str(p_item.get("code") or "").strip().upper()
+        if not p_code or p_code in active_card_codes or p_code in planned_seen:
+            continue
+        c_obj = eff_courses.get(p_code)
+        p_name = str(p_item.get("name") or (c_obj.name if c_obj is not None else p_code)).strip()
+        raw_cr = p_item.get("credits")
+        p_credits = (
+            int(raw_cr) if raw_cr is not None else (c_obj.credits if c_obj is not None else 0)
+        )
+        p_groups = c_obj.groups if c_obj is not None else ()
+        p_cat = c_obj.canonical_category if c_obj is not None else ""
+        if is_non_gpa_course(p_code, p_name, p_credits, p_groups, canonical_category=p_cat):
+            continue
+        prior = counted_graded_by_code.get(p_code)
+        is_retake_p = prior is not None or bool(p_item.get("is_retake", False))
+        p_source = str(p_item.get("source") or ("d1" if p_code in d1_map else "plan"))
+        planned_seen.add(p_code)
+        planned_courses_out.append(
+            {
+                "code": p_code,
+                "name": p_name,
+                "credits": p_credits,
+                "is_retake": is_retake_p,
+                "prior_letter": (
+                    prior["letter"] if prior is not None else (p_item.get("prior_letter") or None)
+                ),
+                "prior_gpa4": (prior["gpa4"] if prior is not None else p_item.get("prior_gpa4")),
+                "in_ctdt": _course_in_ctdt(p_code, c_obj),
+                "source": p_source,
+            }
+        )
+
+    planned_new_credits = sum(int(c["credits"]) for c in planned_courses_out if not c["is_retake"])
+    planned_retake_credits = sum(int(c["credits"]) for c in planned_courses_out if c["is_retake"])
+
+    # Resolve program_context with priority: program_enrichment > student_profile / curriculum_health > workspace
+    raw_prog_det = (
+        student_profile.get("program_detection") if isinstance(student_profile, Mapping) else None
+    )
+    prog_det: Mapping[str, Any] = raw_prog_det if isinstance(raw_prog_det, Mapping) else {}
+    ctx_program_id = (
+        str((program_enrichment or {}).get("program_id") or "").strip()
+        or str(prog_det.get("program_id") or "").strip()
+        or str(workspace.program_id or "").strip()
+    )
+    ctx_program_code = (
+        str(workspace.program_code or "").strip()
+        or str((program_enrichment or {}).get("program_code") or "").strip()
+    )
+    ctx_major = (
+        str((program_enrichment or {}).get("major") or "").strip()
+        or str(prog_det.get("major") or "").strip()
+        or str((curriculum_health or {}).get("major") or "").strip()
+        or str(workspace.program_name or "").strip()
+        or "CTĐT HCMUT"
+    )
+    ctx_faculty = (
+        str((program_enrichment or {}).get("faculty") or "").strip()
+        or str(prog_det.get("faculty") or "").strip()
+        or str((curriculum_health or {}).get("faculty") or "").strip()
+        or str(workspace.faculty_name or "").strip()
+    )
+    raw_cy = (
+        (program_enrichment or {}).get("cohort_year")
+        or prog_det.get("cohort_year")
+        or workspace.cohort_year
+    )
+    ctx_cohort_year = int(raw_cy) if raw_cy else None
+    ctx_cohort = (
+        str((program_enrichment or {}).get("cohort") or "").strip()
+        or str(prog_det.get("cohort") or "").strip()
+        or str((curriculum_health or {}).get("cohort") or "").strip()
+        or (f"Khóa {ctx_cohort_year}" if ctx_cohort_year else "")
+    )
+    ctx_applicable_label = str(prog_det.get("applicable_label") or "").strip() or ctx_cohort
+    is_manual_override = bool(workspace.manual_program_override)
+    if is_manual_override and ctx_program_id:
+        ctx_confidence = 100
+        ctx_match_source = "manual"
+    elif program_enrichment or ctx_program_id:
+        ctx_confidence = int(prog_det.get("confidence_pct") or 95)
+        ctx_match_source = "catalog"
+    elif workspace.program_name or workspace.program_code:
+        ctx_confidence = int(prog_det.get("confidence_pct") or 0)
+        ctx_match_source = "mybk"
+    else:
+        ctx_confidence = 0
+        ctx_match_source = "fallback"
+
+    health_req = int((curriculum_health or {}).get("total_credits_required") or 0)
+    health_src = str((curriculum_health or {}).get("total_credits_source") or "").strip()
+    cat_req = int((program_enrichment or {}).get("total_credits") or 0)
+    ws_req = int(workspace.total_credits_required or 0)
+    if health_req > 0 and health_src in {"catalog", "mybk", "fallback"}:
+        total_required = health_req
+        total_credits_source = health_src
+    elif cat_req > 0:
+        total_required = cat_req
+        total_credits_source = "catalog"
+    elif ws_req > 0:
+        total_required = ws_req
+        total_credits_source = "mybk"
+    else:
+        total_required = 128
+        total_credits_source = "fallback"
+
+    program_context = {
+        "program_id": ctx_program_id,
+        "program_code": ctx_program_code,
+        "major": ctx_major,
+        "faculty": ctx_faculty,
+        "cohort": ctx_cohort,
+        "cohort_year": ctx_cohort_year,
+        "applicable_label": ctx_applicable_label,
+        "confidence_pct": ctx_confidence,
+        "match_source": ctx_match_source,
+        "is_manual_override": is_manual_override,
+        "total_credits_required": total_required,
+        "total_credits_source": total_credits_source,
+    }
+
+    # Credit reconciliation & HCMUT >5% retake graduation-honors risk
+    remaining_to_graduate_now = max(0, total_required - earned_credits)
+    remaining_after_active = max(0, remaining_to_graduate_now - active_new_credits)
+
+    retake_from_history = sum(int(g["retake_credits"]) for g in graded_courses)
+    unretaken_failed_credits = sum(
+        int(g["credits"])
+        for g in graded_courses
+        if g["counted_in_gpa"]
+        and g["letter"] == "F"
+        and int(g["attempts"]) == 1
+        and str(g["code"]) not in active_card_codes
+    )
+    retake_total_credits = retake_from_history + active_retake_credits + unretaken_failed_credits
+    retake_ratio_pct = (
+        round(100.0 * retake_total_credits / total_required, 2) if total_required > 0 else 0.0
+    )
+    retake_exceeds_5pct = retake_ratio_pct > 5.0 + 1e-9
+
+    credit_reconciliation = {
+        "total_required": total_required,
+        "earned_tctl": earned_credits,
+        "gpa_credits": gpa_credits,
+        "exempt_credits": exempt_credits,
+        "failed_gpa_credits": failed_gpa_credits,
+        "non_gpa_excluded_credits": non_gpa_excluded_credits,
+        "outside_ctdt_credits": outside_ctdt_credits,
+        "outside_ctdt_earned_credits": outside_ctdt_earned_credits,
+        "active_new_credits": active_new_credits,
+        "active_retake_credits": active_retake_credits,
+        "planned_new_credits": planned_new_credits,
+        "planned_retake_credits": planned_retake_credits,
+        "remaining_to_graduate_now": remaining_to_graduate_now,
+        "remaining_after_active": remaining_after_active,
+        "retake_total_credits": retake_total_credits,
+        "retake_ratio_pct": retake_ratio_pct,
+        "retake_exceeds_5pct": retake_exceeds_5pct,
+    }
+
+    # Graduation-horizon GPA solver across remaining CTĐT credits
+    # Failed (F) courses are already in gpa_credits with 0 points, so passing them fills
+    # remaining TCTL without increasing the final graduation GPA credit denominator.
+    remaining_gpa_credits_now = remaining_to_graduate_now
+    remaining_gpa_credits_after_active = remaining_after_active
+    new_gpa_denom_remaining = max(0, remaining_gpa_credits_now - failed_gpa_credits)
+    final_gpa_credits = gpa_credits + new_gpa_denom_remaining
+    if final_gpa_credits > 0:
+        max_possible_grad_raw = min(
+            4.0, (total_points_4 + remaining_gpa_credits_now * 4.0) / final_gpa_credits
+        )
+        max_possible_gpa4_at_graduation = round(max_possible_grad_raw, 2)
+    else:
+        max_possible_gpa4_at_graduation = 4.0
+
+    horizon_targets: list[dict[str, Any]] = []
+    active_assumed_gpa4 = base_gpa4_raw if gpa_credits > 0 else 3.0
+    for t_val, t_label in _GRADUATION_HORIZON_TARGETS:
+        if remaining_gpa_credits_now <= 0:
+            req_all: float | None = 0.0 if computed_gpa_4 >= t_val - 1e-9 else None
+        else:
+            raw_req_all = (t_val * final_gpa_credits - total_points_4) / remaining_gpa_credits_now
+            req_all = 0.0 if raw_req_all <= 1e-9 else round(raw_req_all, 2)
+
+        if active_new_credits <= 0:
+            req_after: float | None = req_all
+        elif remaining_gpa_credits_after_active <= 0:
+            proj_done = (
+                (total_points_4 + active_new_credits * active_assumed_gpa4) / final_gpa_credits
+                if final_gpa_credits > 0
+                else 0.0
+            )
+            req_after = 0.0 if proj_done >= t_val - 1e-9 else None
+        else:
+            pts_after_active = total_points_4 + active_new_credits * active_assumed_gpa4
+            raw_req_after = (
+                t_val * final_gpa_credits - pts_after_active
+            ) / remaining_gpa_credits_after_active
+            req_after = 0.0 if raw_req_after <= 1e-9 else round(raw_req_after, 2)
+
+        feasible = (
+            max_possible_gpa4_at_graduation >= t_val - 1e-9
+            if remaining_gpa_credits_now > 0
+            else (computed_gpa_4 >= t_val - 1e-9)
+        )
+        horizon_targets.append(
+            {
+                "target_gpa4": t_val,
+                "label": t_label,
+                "required_avg_gpa4_all_remaining": req_all,
+                "required_avg_gpa4_after_active": req_after,
+                "feasible": feasible,
+            }
+        )
+
+    graduation_horizon = {
+        "remaining_gpa_credits_now": remaining_gpa_credits_now,
+        "remaining_gpa_credits_after_active": remaining_gpa_credits_after_active,
+        "max_possible_gpa4_at_graduation": max_possible_gpa4_at_graduation,
+        "retake_honors_downgrade_risk": retake_exceeds_5pct,
+        "targets": horizon_targets,
+    }
 
     return {
         "scale": [dict(row) for row in HCMUT_GRADE_SCALE],
@@ -830,6 +1194,9 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             "gpa_credits": gpa_credits,
             "exempt_credits": exempt_credits,
             "active_credits": active_credits,
+            "active_new_credits": active_new_credits,
+            "active_retake_credits": active_retake_credits,
+            "failed_gpa_credits": failed_gpa_credits,
             "total_points_4": round(total_points_4, 2),
             "total_points_10": round(total_points_10, 2),
             "computed_gpa_4": computed_gpa_4,
@@ -840,6 +1207,10 @@ def build_gpa_workspace_summary(workspace: WorkspaceData) -> dict[str, Any]:
             "next_tier_label": next_tier_label,
             "next_tier_gpa4": next_tier_gpa4,
         },
+        "program_context": program_context,
+        "credit_reconciliation": credit_reconciliation,
+        "graduation_horizon": graduation_horizon,
+        "planned_courses": planned_courses_out,
         "graded_courses": graded_courses,
         "retake_candidates": retake_candidates,
         "active_courses": active_courses,

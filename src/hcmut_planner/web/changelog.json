@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-08-tinh-gpa-tu-nhan-dien-nganh",
+    "deployed_at": "2026-12-08T13:23:02+07:00",
+    "title": "Tính GPA tự nhận diện ngành, đối chiếu tín chỉ CTĐT & dự phóng đến tốt nghiệp",
+    "bullets": [
+      "Tính GPA: tự nhận diện Ngành/Khoa/Khóa CTĐT sau khi quét MyBK, hiển thị thanh tiến độ TCTL, tách bạch TC tính GPA, miễn/0 TC, ngoài CTĐT, đang học mới/học lại và cho phép Đổi CTĐT đối chiếu mà không mất bảng điểm.",
+      "Tính GPA: nâng cấp bộ giải mục tiêu 2 tầm nhìn (Học kỳ này + Đến tốt nghiệp theo số tín chỉ CTĐT còn lại), thêm nút Lấy từ Xếp lịch, bảng đối chiếu từng môn đã có điểm và cảnh báo quy chế học lại vượt 5% tín chỉ.",
+      "Tính GPA: sửa lỗi chọn nhầm môn 0 TC thành 3 TC, sửa ngưỡng làm tròn 0.5 lên ở cột điểm thành phần, đồng bộ GPA 2 chữ số giữa Hồ sơ và Tính GPA, đồng thời tách bộ nhớ đệm giữa bản mẫu và MyBK thực.",
+      "/docs: bổ sung hướng dẫn đối chiếu tín chỉ CTĐT, mục tiêu GPA 2 tầm nhìn, đối chiếu bảng điểm và quy chế hạ bậc bằng tốt nghiệp tại mục Quy chế GPA."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-slot-picker-variant-export-gpa-fixes",
     "deployed_at": "2026-12-08T11:54:27+07:00",
     "title": "Sửa tìm/chèn môn DKMH, xuất đúng Cách xếp 2/N, cổng học lại & tính GPA mục tiêu",

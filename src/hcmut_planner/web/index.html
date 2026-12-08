@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208d">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208e">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1821,6 +1821,68 @@
 
             <!-- View 4: Dedicated Full-Canvas GPA Strategy Studio -->
             <section class="stage-view" id="viewGpa" hidden aria-label="Công cụ Tính và Chiến lược GPA">
+              <!-- Auto-Detected Major & CTĐT Credit Reconciliation Strip -->
+              <section class="gpa-program-strip glow-surface" id="gpaProgramStrip" aria-label="Ngành học và đối chiếu tín chỉ CTĐT">
+                <div class="gpa-program-head">
+                  <div class="gpa-program-ident">
+                    <div class="gpa-program-title-row">
+                      <strong class="gpa-program-title" id="gpaProgramTitle">Chưa xác định CTĐT</strong>
+                      <span class="pill pill-neutral" id="gpaProgramSourcePill">Tự nhận diện</span>
+                    </div>
+                    <div class="gpa-program-meta num" id="gpaProgramMeta">--</div>
+                  </div>
+                  <div class="gpa-program-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnGpaChangeProgram" aria-expanded="false" aria-controls="gpaProgramPicker">Đổi CTĐT</button>
+                    <button type="button" class="inline-help-btn" id="btnGpaProgramHelp" data-help-key="gpaCredits" data-help-anchor="gpa" aria-label="Giải thích đối chiếu tín chỉ CTĐT và TC GPA" title="Giải thích đối chiếu CTĐT &amp; TC GPA">?</button>
+                  </div>
+                </div>
+
+                <!-- Inline Live CTĐT Program Picker (keeps live MyBK transcript intact) -->
+                <div class="gpa-program-picker" id="gpaProgramPicker" hidden role="region" aria-label="Chọn ngành và khóa CTĐT để đối chiếu">
+                  <div class="gpa-program-picker-grid">
+                    <div class="field-group">
+                      <label for="inpGpaProgSearch">Tìm ngành / mã CTĐT</label>
+                      <input type="search" id="inpGpaProgSearch" placeholder="vd: KHMT, Cơ khí, Điện, K24..." autocomplete="off" spellcheck="false">
+                    </div>
+                    <div class="field-group">
+                      <label for="selGpaProgFaculty">Khoa / Đơn vị</label>
+                      <select id="selGpaProgFaculty" aria-label="Lọc CTĐT theo Khoa">
+                        <option value="ALL">Tất cả 13 Khoa</option>
+                      </select>
+                    </div>
+                    <div class="field-group">
+                      <label for="selGpaProgMajor">Ngành đào tạo</label>
+                      <select id="selGpaProgMajor" aria-label="Chọn ngành đối chiếu"></select>
+                    </div>
+                    <div class="field-group">
+                      <label for="selGpaProgCohort">Khóa CTĐT</label>
+                      <select id="selGpaProgCohort" aria-label="Chọn khóa CTĐT đối chiếu"></select>
+                    </div>
+                  </div>
+                  <div class="alert alert-danger" id="gpaProgramPickerErr" hidden role="alert"></div>
+                  <div class="gpa-program-picker-foot">
+                    <button type="button" class="btn btn-primary btn-sm" id="btnGpaApplyProgram">Áp dụng CTĐT</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnGpaResetProgram" hidden>Tự nhận diện lại</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnGpaCancelProgram">Đóng</button>
+                  </div>
+                </div>
+
+                <!-- CTĐT Credit Reconciliation Progress & Metric Pills -->
+                <div class="gpa-credit-recon" id="gpaCreditRecon">
+                  <div class="gpa-recon-progress" id="gpaReconProgress" hidden>
+                    <div class="gpa-recon-progress-head num">
+                      <span id="gpaReconTctlVal">TCTL: --</span>
+                      <strong id="gpaReconRemainingVal">Còn lại: --</strong>
+                    </div>
+                    <div class="gpa-recon-track" aria-hidden="true">
+                      <div class="gpa-recon-bar-earned" id="gpaReconBarEarned" style="width: 0%"></div>
+                      <div class="gpa-recon-bar-active" id="gpaReconBarActive" style="width: 0%"></div>
+                    </div>
+                  </div>
+                  <div class="gpa-recon-pills num" id="gpaReconPills"></div>
+                </div>
+              </section>
+
               <!-- Unified Glass Academic Ledger (Single Hero Plane + Interactive HCMUT 4.0 Scale Track) -->
               <div class="gpa-ledger">
                 <div class="gpa-ledger-cols">
@@ -1838,7 +1900,7 @@
                     <div class="gpa-kpi-sub num" id="gpaCur10">Hệ 10: --</div>
                     <div class="gpa-kpi-meta num">
                       <span id="gpaCurCredits">-- TC GPA</span>
-                      <button type="button" class="inline-help-btn" id="btnGpaCreditsHelp" data-help-key="gpa_credits" aria-label="Giải thích TC GPA, TCTL và làm tròn MyBK" title="Giải thích TC GPA &amp; TCTL">?</button>
+                      <button type="button" class="inline-help-btn" id="btnGpaCreditsHelp" data-help-key="gpa_credits" data-help-anchor="gpa" aria-label="Giải thích TC GPA, TCTL và làm tròn MyBK" title="Giải thích TC GPA &amp; TCTL">?</button>
                     </div>
                     <div class="gpa-kpi-note" id="gpaCurGap"></div>
                   </article>
@@ -1877,6 +1939,7 @@
                         <button type="button" class="btn btn-primary btn-sm" id="btnAutoAssignTargets">Chia mục tiêu</button>
                       </div>
                     </div>
+                    <div class="gpa-grad-horizon-note num" id="gpaTargetGradSub" hidden></div>
                   </article>
                 </div>
 
@@ -1928,6 +1991,7 @@
                         </select>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnAddSelectedGpaCourse">+ Thêm</button>
                       </div>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnGpaImportPlan" title="Nhập các môn từ phương án đang chọn ở tab Xếp lịch">Lấy từ Xếp lịch</button>
                       <button type="button" class="btn btn-secondary btn-sm" id="btnAddCustomGpaCourse">+ Tùy chỉnh</button>
                       <button type="button" class="btn btn-danger-ghost btn-sm" id="btnResetGpaState">Đặt lại</button>
                     </div>
@@ -1954,6 +2018,38 @@
                   <div class="gpa-retake-list" id="gpaRetakeList"></div>
                 </aside>
               </div>
+
+              <!-- Collapsible Transcript & CTĐT Credit Audit -->
+              <details class="gpa-scale-details gpa-audit-details" id="gpaAuditDetails">
+                <summary class="gpa-scale-summary">
+                  <span id="gpaAuditSummaryTitle">Đối chiếu bảng điểm &amp; tín chỉ (0 môn)</span>
+                  <span class="muted num" id="gpaAuditSummaryMeta">--</span>
+                </summary>
+                <div class="gpa-audit-body">
+                  <div class="gpa-audit-filters" id="gpaAuditFilters" role="group" aria-label="Lọc danh sách môn đã có điểm">
+                    <button type="button" class="gpa-audit-chip is-active num" data-gpa-audit-filter="all" aria-pressed="true">Tất cả</button>
+                    <button type="button" class="gpa-audit-chip num" data-gpa-audit-filter="counted" aria-pressed="false">Tính GPA</button>
+                    <button type="button" class="gpa-audit-chip num" data-gpa-audit-filter="exempt_non_gpa" aria-pressed="false">Miễn / Không tính GPA</button>
+                    <button type="button" class="gpa-audit-chip num" data-gpa-audit-filter="outside_ctdt" aria-pressed="false">Ngoài CTĐT</button>
+                    <button type="button" class="gpa-audit-chip num" data-gpa-audit-filter="failed_retake" aria-pressed="false">Điểm F / Học lại</button>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="data-table gpa-audit-table">
+                      <thead>
+                        <tr>
+                          <th>Mã môn</th>
+                          <th>Tên môn</th>
+                          <th>TC</th>
+                          <th>Điểm</th>
+                          <th>Khối CTĐT / Trạng thái</th>
+                          <th>Lần học</th>
+                        </tr>
+                      </thead>
+                      <tbody id="gpaAuditTableBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
 
               <!-- Collapsible Official HCMUT Grading Scale -->
               <details class="gpa-scale-details">
@@ -3290,8 +3386,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208d"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208d"></script>
+  <script src="/static/sfx.js?v=20261208e"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261208e"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

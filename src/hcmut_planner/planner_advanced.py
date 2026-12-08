@@ -52,6 +52,7 @@ from .hcmut_rules import (
     infer_student_registration_profile,
     is_japanese_language_course,
     is_management_b23,
+    is_non_gpa_course,
     is_retake_eligible_course,
     pe_part,
     reconcile_earned_credits,
@@ -205,8 +206,11 @@ class WorkspaceData(_Base):
     active_term: str = ""
     program_name: str = ""
     program_id: str = ""
+    program_code: str = ""
     faculty_name: str = ""
     cohort_year: int | None = None
+    total_credits_required: int = Field(default=0, ge=0, le=300)
+    manual_program_override: bool = False
     student_class: str = ""
     detected_prefix: str = "A"
     target_semester: int = 4
@@ -2125,10 +2129,19 @@ def _prepare_solve_context(
     if workspace.program_id:
         matched_prog = get_program_by_id(workspace.program_id, overlay=catalog_overlay)
     if matched_prog is None and (
-        workspace.program_name or workspace.student_class or courses_by_code
+        workspace.program_name
+        or workspace.program_code
+        or workspace.student_class
+        or courses_by_code
     ):
+        match_name_query = workspace.program_name
+        if (
+            workspace.program_code
+            and workspace.program_code.upper() not in match_name_query.upper()
+        ):
+            match_name_query = f"{match_name_query} {workspace.program_code}".strip()
         matched_prog = match_program_for_workspace(
-            workspace.program_name,
+            match_name_query,
             list(courses_by_code) + list(workspace.registered_d1),
             preferred_cohort=workspace.cohort_year,
             student_class=workspace.student_class,
@@ -2220,6 +2233,17 @@ def _prepare_solve_context(
             return True
         return (not c_obj.canonical_category) and ("K" in c_obj.groups)
 
+    def _is_non_tctl_course(c_obj: WorkspaceCourse | None) -> bool:
+        if c_obj is None:
+            return False
+        return is_non_gpa_course(
+            c_obj.code,
+            c_obj.name,
+            c_obj.credits,
+            c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+        )
+
     grades_by_code = {g.code.upper(): g for g in workspace.grades}
     active_set = {c.upper() for c in workspace.active}
     raw_d1_map = {k.upper(): v for k, v in workspace.registered_d1.items()}
@@ -2285,11 +2309,11 @@ def _prepare_solve_context(
         c_cat = c_obj.canonical_category if c_obj else ""
         if kind in {"passed", "exempt"}:
             earned_codes.add(code)
-            if not _is_noncredit_grad_condition(c_obj):
+            if not _is_non_tctl_course(c_obj):
                 computed_earned += c_credits
         elif kind == "improvable":
             earned_codes.add(code)
-            if not _is_noncredit_grad_condition(c_obj):
+            if not _is_non_tctl_course(c_obj):
                 computed_earned += c_credits
             c_name = c_obj.name if c_obj else code
             if is_retake_eligible_course(
@@ -2304,10 +2328,12 @@ def _prepare_solve_context(
     computed_active = sum(
         courses_by_code[c].credits
         for c in (active_set - earned_codes)
-        if c in courses_by_code and not _is_noncredit_grad_condition(courses_by_code[c])
+        if c in courses_by_code and not _is_non_tctl_course(courses_by_code[c])
     )
     eff_earned, _ = reconcile_earned_credits(
-        workspace.earned_credits, computed_earned, total_courses=0
+        workspace.earned_credits,
+        computed_earned,
+        total_courses=len(workspace.courses),
     )
     standing: AcademicStanding = evaluate_standing(
         earned_credits=eff_earned if eff_earned is not None else computed_earned,
@@ -4302,6 +4328,7 @@ def solve_interactive(
         primary_prefixes=primary_prefixes,
         eligible_codes=set(eligible_new_codes),
         d1_codes=set(d1_map),
+        workspace_total_credits=workspace.total_credits_required,
     )
     focus_tracks = build_program_focus_tracks(
         program_enrichment,
@@ -4358,6 +4385,27 @@ def solve_interactive(
             }
         )
 
+    planned_courses_for_gpa: list[dict[str, Any]] = [
+        {
+            "code": item["code"],
+            "name": item["name"],
+            "credits": item["credits"],
+            "source": "d1",
+        }
+        for item in d1_courses_out
+    ]
+    if clusters_out:
+        for added_item in clusters_out[0].get("added_courses", ()):
+            planned_courses_for_gpa.append(
+                {
+                    "code": added_item["code"],
+                    "name": added_item["name"],
+                    "credits": added_item["credits"],
+                    "is_retake": bool(added_item.get("is_retake", False)),
+                    "source": "plan",
+                }
+            )
+
     return {
         "status": status_label,
         "pin_errors": pin_errors,
@@ -4388,6 +4436,11 @@ def solve_interactive(
             "dot_dk_name": workspace.dot_dk_name,
             "program_name": workspace.program_name,
             "program_id": effective_program_id,
+            "program_code": (
+                workspace.program_code
+                or (str(program_enrichment.get("program_code") or "") if program_enrichment else "")
+            ),
+            "total_credits_required": int(curriculum_health["total_credits_required"]),
             "faculty_name": (
                 workspace.faculty_name
                 or (program_enrichment["faculty"] if program_enrichment else "")
@@ -4430,7 +4483,14 @@ def solve_interactive(
             "tuition_flat_limit": 18,
         },
         "pairwise_conflicts": pairwise_conflicts,
-        "gpa_summary": build_gpa_workspace_summary(workspace),
+        "gpa_summary": build_gpa_workspace_summary(
+            workspace,
+            courses_by_code=courses_by_code,
+            program_enrichment=program_enrichment,
+            curriculum_health=curriculum_health,
+            student_profile=student_profile,
+            planned_courses=planned_courses_for_gpa,
+        ),
     }
 
 

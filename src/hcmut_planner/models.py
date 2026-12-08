@@ -1,9 +1,17 @@
 """Reviewed, normalized inputs. No cookies, identity fields or arbitrary request URLs."""
 
 import re
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 
 def canonical_term(value: str) -> str:
@@ -51,6 +59,14 @@ class Grade(Model):
     letter: Text | None = None
     score: Annotated[float, Field(ge=0, le=10)] | None = None
     attempted: bool = False  # Confirmed completion of attendance, not just enrollment.
+    attempts: Annotated[int, Field(ge=1, le=20)] = 1
+
+    @model_serializer(mode="wrap")
+    def _serialize_grade(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("attempts") == 1:
+            data.pop("attempts", None)
+        return data
 
 
 class Slot(Model):

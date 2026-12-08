@@ -1118,11 +1118,18 @@
     },
     gpa: {
       initializedKey: null,
+      dataFingerprint: null,
       calcMode: "components",
       targetCumGpa4: 3.2,
       activeCourses: [],
       retakeSelections: {},
       showBRetakes: false,
+      auditFilter: "all",
+      programPickerOpen: false,
+      programPickerSaving: false,
+      programPickerFacultyId: "ALL",
+      programPickerQuery: "",
+      programPickerMajorKey: null,
       nextId: 1,
     },
   };
@@ -3334,8 +3341,22 @@
       $("popProgramMeta").title = [cls.reason, semInfo.tip].filter(Boolean).join(" · ");
     }
     if ($("metricGpa")) {
-      const hasGpa = st.gpa_4 != null && Number.isFinite(Number(st.gpa_4));
-      $("metricGpa").textContent = hasGpa ? `${Number(st.gpa_4).toFixed(2)}/4` : "--";
+      const gpaCur = res.gpa_summary?.current;
+      const computedG4 =
+        gpaCur &&
+        Number(gpaCur.gpa_credits || 0) > 0 &&
+        gpaCur.computed_gpa_4 != null &&
+        Number.isFinite(Number(gpaCur.computed_gpa_4))
+          ? Number(gpaCur.computed_gpa_4)
+          : null;
+      const metricG4 =
+        computedG4 != null
+          ? computedG4
+          : st.gpa_4 != null && Number.isFinite(Number(st.gpa_4))
+            ? Number(st.gpa_4)
+            : null;
+      const hasGpa = metricG4 != null;
+      $("metricGpa").textContent = hasGpa ? `${metricG4.toFixed(2)}/4` : "--";
       $("metricGpa").classList.toggle("is-accent", hasGpa);
     }
     if ($("metricProjected")) {
@@ -6331,21 +6352,245 @@
     return `${prefix}_${state.gpa.nextId}`;
   }
 
-  function getGpaStorageKey() {
+  const GPA_NON_GPA_PREFIXES = ["PE", "MI", "SA", "SK", "ENG_"];
+  const GPA_NON_GPA_CATEGORIES = new Set(["pe", "defense", "grad_condition"]);
+
+  function isNonGpaCourseClient(course) {
+    if (!course || typeof course !== "object") return true;
+    const rawCredits = Number(course.credits);
+    if (!Number.isFinite(rawCredits) || rawCredits <= 0) return true;
+    if (course.counted_in_gpa === false) return true;
+    const st = String(course.gpa_status || "").toLowerCase();
+    if (st === "exempt" || st === "non_gpa") return true;
+    const cat = String(course.category || course.canonical_category || "").toLowerCase();
+    if (GPA_NON_GPA_CATEGORIES.has(cat)) return true;
+    const code = String(course.code || "").trim().toUpperCase();
+    if (code && GPA_NON_GPA_PREFIXES.some((p) => code.startsWith(p))) return true;
+    return false;
+  }
+
+  function hashShortHex(str) {
+    let h = 0x811c9dc5;
+    const s = String(str ?? "");
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function resolveGpaProgramContext(summary) {
+    const raw = summary?.program_context;
     const meta = state.workspaceMeta || {};
+    const ch = state.result?.curriculum_health || {};
+    const pd = state.result?.student_profile?.program_detection || {};
+    const totalReq = Number(
+      raw?.total_credits_required ??
+        ch.total_credits_required ??
+        ch.total_required ??
+        meta.total_credits_required ??
+        0
+    );
+    return {
+      program_id: String(raw?.program_id || pd.program_id || meta.program_id || "").trim(),
+      program_code: String(raw?.program_code || meta.program_code || "").trim(),
+      major: String(raw?.major || pd.major || ch.major || meta.program_name || "").trim(),
+      faculty: String(raw?.faculty || pd.faculty || ch.faculty || meta.faculty_name || "").trim(),
+      cohort: String(raw?.cohort || pd.cohort || ch.cohort || "").trim(),
+      cohort_year:
+        raw?.cohort_year != null
+          ? Number(raw.cohort_year)
+          : pd.cohort_year != null
+            ? Number(pd.cohort_year)
+            : meta.cohort_year != null
+              ? Number(meta.cohort_year)
+              : null,
+      applicable_label: String(raw?.applicable_label || pd.applicable_label || "").trim(),
+      confidence_pct:
+        raw?.confidence_pct != null
+          ? Number(raw.confidence_pct)
+          : pd.confidence_pct != null
+            ? Number(pd.confidence_pct)
+            : null,
+      match_source: String(raw?.match_source || pd.reason || "").trim(),
+      is_manual_override: Boolean(raw?.is_manual_override ?? meta.manual_program_override),
+      total_credits_required: Number.isFinite(totalReq) && totalReq > 0 ? totalReq : 0,
+      total_credits_source: String(raw?.total_credits_source || ch.total_credits_source || "").trim(),
+    };
+  }
+
+  function resolveGpaCreditReconciliation(summary, progCtx = null) {
+    const raw = summary?.credit_reconciliation;
+    const ctx = progCtx || resolveGpaProgramContext(summary);
+    const cur = summary?.current || {};
+    const ch = state.result?.curriculum_health || {};
+    const st = state.result?.standing || {};
+    const graded = Array.isArray(summary?.graded_courses) ? summary.graded_courses : [];
+
+    const totalReq = Number(
+      raw?.total_required ?? ctx.total_credits_required ?? ch.total_required ?? ch.total_credits_required ?? 0
+    );
+    const earnedTctl = Number(
+      raw?.earned_tctl ?? cur.earned_credits ?? ch.total_earned ?? ch.earned_credits ?? st.earned_credits ?? 0
+    );
+    const gpaCredits = Number(raw?.gpa_credits ?? cur.gpa_credits ?? 0);
+    const exemptCredits = Number(raw?.exempt_credits ?? cur.exempt_credits ?? 0);
+    const failedGpaCredits = Number(
+      raw?.failed_gpa_credits ??
+        cur.failed_gpa_credits ??
+        graded.reduce(
+          (acc, g) =>
+            acc +
+            (String(g.letter || "").toUpperCase() === "F" && g.counted_in_gpa
+              ? Math.max(0, Number(g.credits) || 0)
+              : 0),
+          0
+        )
+    );
+    const nonGpaExcluded = Number(
+      raw?.non_gpa_excluded_credits ??
+        graded.reduce((acc, g) => {
+          const lt = String(g.letter || "").toUpperCase();
+          if (lt === "MT" || lt === "DT") return acc;
+          return acc + (g.counted_in_gpa === false ? Math.max(0, Number(g.credits) || 0) : 0);
+        }, 0)
+    );
+    const outsideCtdt = Number(
+      raw?.outside_ctdt_credits ??
+        graded.reduce((acc, g) => acc + (g.in_ctdt === false ? Math.max(0, Number(g.credits) || 0) : 0), 0)
+    );
+    const outsideCtdtEarned = Number(raw?.outside_ctdt_earned_credits ?? 0);
+    const activeNew = Number(
+      raw?.active_new_credits ?? cur.active_new_credits ?? st.active_credits ?? ch.total_active ?? 0
+    );
+    const activeRetake = Number(
+      raw?.active_retake_credits ??
+        cur.active_retake_credits ??
+        Math.max(0, Number(cur.active_credits ?? 0) - activeNew)
+    );
+    const plannedNew = Number(raw?.planned_new_credits ?? 0);
+    const plannedRetake = Number(raw?.planned_retake_credits ?? 0);
+    const remNow =
+      raw?.remaining_to_graduate_now != null
+        ? Math.max(0, Number(raw.remaining_to_graduate_now))
+        : totalReq > 0
+          ? Math.max(0, totalReq - earnedTctl)
+          : 0;
+    const remAfterActive =
+      raw?.remaining_after_active != null
+        ? Math.max(0, Number(raw.remaining_after_active))
+        : totalReq > 0
+          ? Math.max(0, totalReq - earnedTctl - activeNew)
+          : 0;
+    const retakeTotal = Number(
+      raw?.retake_total_credits ??
+        graded.reduce(
+          (acc, g) =>
+            acc +
+            (Number(g.retake_credits || 0) ||
+              (Number(g.attempts || 1) > 1 ? Math.max(0, Number(g.credits) || 0) : 0)),
+          0
+        )
+    );
+    const retakeRatioPct =
+      raw?.retake_ratio_pct != null
+        ? Number(raw.retake_ratio_pct)
+        : totalReq > 0
+          ? Math.round((retakeTotal / totalReq) * 1000) / 10
+          : 0;
+    const retakeExceeds5 = Boolean(
+      raw?.retake_exceeds_5pct ??
+        summary?.graduation_horizon?.retake_honors_downgrade_risk ??
+        (totalReq > 0 && retakeRatioPct > 5.0)
+    );
+
+    return {
+      total_required: totalReq,
+      earned_tctl: earnedTctl,
+      gpa_credits: gpaCredits,
+      exempt_credits: exemptCredits,
+      failed_gpa_credits: failedGpaCredits,
+      non_gpa_excluded_credits: nonGpaExcluded,
+      outside_ctdt_credits: outsideCtdt,
+      outside_ctdt_earned_credits: outsideCtdtEarned,
+      active_new_credits: activeNew,
+      active_retake_credits: activeRetake,
+      planned_new_credits: plannedNew,
+      planned_retake_credits: plannedRetake,
+      remaining_to_graduate_now: remNow,
+      remaining_after_active: remAfterActive,
+      retake_total_credits: retakeTotal,
+      retake_ratio_pct: retakeRatioPct,
+      retake_exceeds_5pct: retakeExceeds5,
+    };
+  }
+
+  function computeGpaDataFingerprint(summary) {
+    const cur = summary?.current || {};
+    const progCtx = resolveGpaProgramContext(summary);
+    const activeSig = (summary?.active_courses || [])
+      .map((c) => `${String(c.code || "").toUpperCase()}:${Number(c.credits) || 0}:${c.is_retake ? 1 : 0}`)
+      .sort()
+      .join(",");
+    const gradedSig = (summary?.graded_courses || [])
+      .map(
+        (g) =>
+          `${String(g.code || "").toUpperCase()}:${String(g.letter || "")}:${Number(g.attempts || 1)}:${g.in_ctdt === false ? 0 : 1}`
+      )
+      .sort()
+      .join(",");
+    return hashShortHex(
+      [
+        progCtx.program_id,
+        progCtx.total_credits_required,
+        progCtx.is_manual_override ? 1 : 0,
+        Number(cur.earned_credits ?? 0),
+        Number(cur.gpa_credits ?? 0),
+        Math.round(Number(cur.total_points_4 ?? 0) * 100),
+        cur.mybk_gpa_4 ?? "",
+        activeSig,
+        gradedSig,
+        (summary?.retake_candidates || []).length,
+        (summary?.d1_extra_courses || []).length,
+        (state.result?.candidates || []).length,
+      ].join("|")
+    );
+  }
+
+  function getGpaStorageKey(summary = null) {
+    const meta = state.workspaceMeta || {};
+    const sum = summary || getFallbackGpaSummary();
+    const progCtx = resolveGpaProgramContext(sum);
+    const cur = sum?.current || {};
+    const srcMode = String(meta.source_mode || meta.scan_audit?.source_mode || "").toLowerCase();
+    const isDemo = Boolean(
+      state.isDemoWorkspace || srcMode === "demo" || srcMode.startsWith("catalog_demo:")
+    );
+    const modeTag = isDemo ? "demo" : "live";
     const prog =
-      String(meta.program_id || meta.program_code || meta.program_name || "hcmut")
+      String(progCtx.program_id || meta.program_id || meta.program_code || meta.program_name || "hcmut")
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "_")
         .replace(/^_|_$/g, "") || "hcmut";
+    const cohort =
+      String(progCtx.cohort_year ?? meta.cohort_year ?? "0")
+        .trim()
+        .replace(/[^0-9a-zA-Z]+/g, "") || "0";
     const term =
       String(meta.active_term || meta.dot_dk_name || meta.term || "term")
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "_")
         .replace(/^_|_$/g, "") || "term";
-    return `hcmut_gpa_studio_v1_${prog}_${term}`;
+    const activeCodes = (sum?.active_courses || [])
+      .map((c) => `${String(c.code || "").toUpperCase()}:${Number(c.credits) || 0}`)
+      .sort()
+      .join(",");
+    const txHash = hashShortHex(
+      `${Number(cur.earned_credits ?? 0)}|${Number(cur.gpa_credits ?? 0)}|${Math.round(Number(cur.total_points_4 ?? 0) * 100)}|${activeCodes}`
+    );
+    return `hcmut_gpa_studio_v1_${modeTag}_${prog}_${cohort}_${term}_${txHash}`;
   }
 
   function getFallbackGpaSummary() {
@@ -6353,6 +6598,8 @@
     if (raw && raw.current) return raw;
     const st = state.result?.standing || {};
     const g4 = Number(st.gpa_4 ?? 0);
+    const hasG10 = st.gpa_10 != null && Number.isFinite(Number(st.gpa_10));
+    const g10 = hasG10 ? Number(st.gpa_10) : null;
     const earned = Number(st.earned_credits ?? 0);
     const cls = classifyGpa4(g4);
     return {
@@ -6362,12 +6609,15 @@
         gpa_credits: earned,
         exempt_credits: 0,
         active_credits: Number(st.active_credits ?? 0),
+        active_new_credits: Number(st.active_credits ?? 0),
+        active_retake_credits: 0,
+        failed_gpa_credits: 0,
         total_points_4: earned * g4,
-        total_points_10: earned * (g4 * 2.5),
+        total_points_10: g10 != null ? earned * g10 : null,
         computed_gpa_4: g4,
-        computed_gpa_10: g4 * 2.5,
+        computed_gpa_10: g10,
         mybk_gpa_4: st.gpa_4 ?? null,
-        mybk_gpa_10: null,
+        mybk_gpa_10: g10,
         classification: cls.label,
         next_tier_label: cls.nextLabel,
         next_tier_gpa4: cls.nextThreshold,
@@ -6376,6 +6626,7 @@
       retake_candidates: [],
       active_courses: [],
       d1_extra_courses: [],
+      planned_courses: [],
     };
   }
 
@@ -6414,27 +6665,32 @@
 
   function buildDefaultGpaState(summary) {
     const cur = summary?.current || {};
+    const curG4Val = Number(cur.computed_gpa_4 ?? 0);
     const defaultTarget =
       cur.next_tier_gpa4 != null && Number.isFinite(Number(cur.next_tier_gpa4))
         ? Number(cur.next_tier_gpa4)
-        : 3.2;
-    const activeCourses = (summary?.active_courses || []).map((c) => ({
-      id: nextGpaUid("crs"),
-      code: String(c.code || "").trim().toUpperCase(),
-      name: String(c.name || c.code || "Môn học"),
-      credits: Math.max(0, Number(c.credits) || 0),
-      catalog: String(c.catalog || ""),
-      source: c.source || "active",
-      is_custom: false,
-      is_user_added: false,
-      is_retake: Boolean(c.is_retake),
-      prior_gpa4: c.prior_gpa4 != null ? Number(c.prior_gpa4) : null,
-      prior_score: c.prior_score != null ? Number(c.prior_score) : null,
-      included: true,
-      targetLetter: "B+",
-      manualScore: null,
-      components: cloneDefaultComponents(c.default_components),
-    }));
+        : curG4Val >= 3.6 - 1e-9
+          ? Math.min(4.0, Math.max(3.6, Number(curG4Val.toFixed(2))))
+          : 3.2;
+    const activeCourses = (summary?.active_courses || [])
+      .filter((c) => !isNonGpaCourseClient(c))
+      .map((c) => ({
+        id: nextGpaUid("crs"),
+        code: String(c.code || "").trim().toUpperCase(),
+        name: String(c.name || c.code || "Môn học"),
+        credits: Math.max(0, Number(c.credits) || 0),
+        catalog: String(c.catalog || ""),
+        source: c.source || "active",
+        is_custom: false,
+        is_user_added: false,
+        is_retake: Boolean(c.is_retake),
+        prior_gpa4: c.prior_gpa4 != null ? Number(c.prior_gpa4) : null,
+        prior_score: c.prior_score != null ? Number(c.prior_score) : null,
+        included: true,
+        targetLetter: "B+",
+        manualScore: null,
+        components: cloneDefaultComponents(c.default_components),
+      }));
     const retakeSelections = {};
     for (const cand of summary?.retake_candidates || []) {
       const code = String(cand.code || "").trim().toUpperCase();
@@ -6528,7 +6784,7 @@
         }
       }
       if (Array.isArray(restored.activeCourses)) {
-        const validCourses = restored.activeCourses
+        const validRestored = restored.activeCourses
           .filter((c) => c && typeof c === "object" && Array.isArray(c.components) && c.components.length >= 1)
           .map((c) => ({
             id: nextGpaUid("crs"),
@@ -6550,13 +6806,48 @@
                 : null,
             components: cloneDefaultComponents(c.components),
           }));
-        if (validCourses.length || def.activeCourses.length === 0) {
-          def.activeCourses = validCourses;
+
+        // Reconcile restored edits onto fresh backend active_courses without discarding newly scanned courses
+        const restoredByCode = new Map();
+        const extraRestored = [];
+        for (const rc of validRestored) {
+          if (rc.code && !rc.is_custom && !restoredByCode.has(rc.code)) {
+            restoredByCode.set(rc.code, rc);
+          } else {
+            extraRestored.push(rc);
+          }
         }
+        const merged = [];
+        const usedCodes = new Set();
+        for (const fresh of def.activeCourses) {
+          const prev = fresh.code ? restoredByCode.get(fresh.code) : null;
+          if (prev) {
+            merged.push({
+              ...fresh,
+              included: prev.included,
+              targetLetter: prev.targetLetter,
+              manualScore: prev.manualScore,
+              components: prev.components,
+            });
+          } else {
+            merged.push(fresh);
+          }
+          if (fresh.code) usedCodes.add(fresh.code);
+        }
+        for (const rc of validRestored) {
+          if (rc.is_custom) {
+            merged.push(rc);
+          } else if (rc.is_user_added && rc.code && !usedCodes.has(rc.code) && rc.credits > 0) {
+            merged.push(rc);
+            usedCodes.add(rc.code);
+          }
+        }
+        def.activeCourses = merged;
       }
     }
 
     state.gpa.initializedKey = storageKey;
+    state.gpa.dataFingerprint = computeGpaDataFingerprint(summary);
     state.gpa.calcMode = def.calcMode;
     state.gpa.targetCumGpa4 = def.targetCumGpa4;
     state.gpa.activeCourses = def.activeCourses;
@@ -6671,11 +6962,12 @@
 
     const calcForLetter = (letter) => {
       const cutoff = GPA_CUTOFFS[letter] ?? 7.0;
-      const rawReq = (cutoff - earnedWeighted) / remFrac;
-      if (rawReq <= 1e-9) {
+      if (roundHalfUp1(earnedWeighted) >= cutoff - 1e-9) {
         return { kind: "guaranteed", required: 0, tone: "emerald" };
       }
-      if (maxFinal10 < cutoff - 1e-9 || (rawReq > 10.0 + 1e-9 && maxFinal10 < cutoff - 1e-9)) {
+      const rawTarget = cutoff > 0 ? Math.max(0, cutoff - 0.05) : 0;
+      const rawReq = (rawTarget - earnedWeighted) / remFrac;
+      if (maxFinal10 < cutoff - 1e-9) {
         return {
           kind: "impossible",
           required: rawReq,
@@ -6684,7 +6976,10 @@
           tone: "rose",
         };
       }
-      const req = Math.min(10.0, rawReq);
+      let req = Math.max(0, Math.min(10.0, Math.ceil((rawReq - 1e-9) * 10) / 10));
+      if (roundHalfUp1(earnedWeighted + req * remFrac) < cutoff - 1e-9 && req < 10.0) {
+        req = Math.min(10.0, Math.round((req + 0.1) * 10) / 10);
+      }
       const tone = req <= 7.0 ? "emerald" : req <= 8.5 ? "blue" : "amber";
       return { kind: "needed", required: req, tone };
     };
@@ -6763,21 +7058,34 @@
   function computeGpaProjection() {
     const summary = getFallbackGpaSummary();
     const cur = summary.current || {};
+    const progCtx =
+      typeof resolveGpaProgramContext === "function"
+        ? resolveGpaProgramContext(summary)
+        : summary?.program_context || { total_credits_required: 0 };
+    const recon =
+      typeof resolveGpaCreditReconciliation === "function"
+        ? resolveGpaCreditReconciliation(summary, progCtx)
+        : summary?.credit_reconciliation || {
+            total_required: Number(progCtx.total_credits_required || 0),
+            failed_gpa_credits: Number(cur.failed_gpa_credits || 0),
+            remaining_to_graduate_now: 0,
+          };
     const baseGpaCredits = Number(cur.gpa_credits ?? 0);
     const basePoints4 = Number(cur.total_points_4 ?? 0);
-    const basePoints10 = Number(cur.total_points_10 ?? 0);
+    const hasBasePoints10 = cur.total_points_10 != null && Number.isFinite(Number(cur.total_points_10));
+    const basePoints10 = hasBasePoints10 ? Number(cur.total_points_10) : null;
     const curGpa4 =
-      cur.computed_gpa_4 != null
+      cur.computed_gpa_4 != null && Number.isFinite(Number(cur.computed_gpa_4))
         ? Number(cur.computed_gpa_4)
         : baseGpaCredits > 0
           ? basePoints4 / baseGpaCredits
           : 0;
     const curGpa10 =
-      cur.computed_gpa_10 != null
+      cur.computed_gpa_10 != null && Number.isFinite(Number(cur.computed_gpa_10))
         ? Number(cur.computed_gpa_10)
-        : baseGpaCredits > 0
+        : baseGpaCredits > 0 && basePoints10 != null
           ? basePoints10 / baseGpaCredits
-          : 0;
+          : null;
 
     const gradedByCode = new Map();
     for (const gc of summary.graded_courses || []) {
@@ -6797,6 +7105,7 @@
 
     let activeIncludedCount = 0;
     let activeIncludedCredits = 0;
+    let activeFailedRetakeCredits = 0;
     let pendingActiveCount = 0;
     const activeCodeSet = new Set();
 
@@ -6826,6 +7135,9 @@
           : gradedRec?.score != null
             ? Number(gradedRec.score)
             : 0;
+      const isPriorFailed =
+        isPriorCounted &&
+        (String(gradedRec?.letter || "").toUpperCase() === "F" || priorGpa4 <= 1e-9);
 
       const courseGpa4 = ev.isCompleted
         ? ev.gpa4
@@ -6835,6 +7147,7 @@
         : GPA_LETTER_REP10[course.targetLetter] ?? 8.2;
 
       if (isPriorCounted) {
+        if (isPriorFailed) activeFailedRetakeCredits += tc;
         const d4 = tc * Math.max(0, courseGpa4 - priorGpa4);
         const d10 = tc * Math.max(0, courseScore10 - priorScore10);
         deltaPoints4 += d4;
@@ -6863,6 +7176,7 @@
     }
 
     let selectedRetakeCount = 0;
+    let selectedFailedRetakeCredits = 0;
     let retakeDeltaPts4 = 0;
     let retakeDeltaPts10 = 0;
     for (const cand of summary.retake_candidates || []) {
@@ -6873,6 +7187,9 @@
       if (activeCodeSet.has(code)) continue;
       selectedRetakeCount += 1;
       const tc = Math.max(0, Number(cand.credits) || 0);
+      if (String(cand.current_letter || "").toUpperCase() === "F") {
+        selectedFailedRetakeCredits += tc;
+      }
       const tgt = sel.targetLetter || defaultRetakeTarget(cand.current_letter);
       const proj = cand.projections?.[tgt];
       const tgtGpa4 = proj?.gpa4 != null ? Number(proj.gpa4) : GPA_LETTER_4[tgt] ?? 4.0;
@@ -6891,11 +7208,14 @@
 
     const projGpaCredits = baseGpaCredits + addedGpaCredits;
     const projPoints4 = basePoints4 + deltaPoints4;
-    const projPoints10 = basePoints10 + deltaPoints10;
+    const projPoints10 = basePoints10 != null ? basePoints10 + deltaPoints10 : null;
     const projGpa4 = projGpaCredits > 0 ? projPoints4 / projGpaCredits : curGpa4;
-    const projGpa10 = projGpaCredits > 0 ? projPoints10 / projGpaCredits : curGpa10;
+    const projGpa10 =
+      projGpaCredits > 0 && projPoints10 != null
+        ? projPoints10 / projGpaCredits
+        : curGpa10;
     const deltaGpa4 = projGpa4 - curGpa4;
-    const retakeOnlyDelta4 = baseGpaCredits > 0 ? retakeDeltaPts4 / baseGpaCredits : 0;
+    const retakeOnlyDelta4 = projGpaCredits > 0 ? retakeDeltaPts4 / projGpaCredits : 0;
 
     const targetCum = Math.max(0, Math.min(4, Number(state.gpa.targetCumGpa4) || 0));
     const totalCreditsWithPending = baseGpaCredits + fixedAddedCredits + pendingNewCredits;
@@ -6904,6 +7224,50 @@
     const requiredTermAvg = rev.required;
     const maxPossibleGpa4 = totalCreditsWithPending > 0 ? rev.maxAchievable : projGpa4;
     const targetStatus = rev.status;
+
+    // Horizon 2: Graduation target over remaining CTĐT credits
+    // Parity with gpa_engine.py: failed_gpa_credits (F) are already in baseGpaCredits with 0 pts,
+    // so passing them fills remaining TCTL without increasing the final graduation GPA denominator.
+    const gh = summary.graduation_horizon || null;
+    const failedGpaCredits = Math.max(
+      0,
+      Number(recon.failed_gpa_credits ?? cur.failed_gpa_credits ?? 0)
+    );
+    const studioFailedRetakeCredits = Math.min(
+      failedGpaCredits,
+      activeFailedRetakeCredits + selectedFailedRetakeCredits
+    );
+    const baseRemBeforeActive =
+      gh?.remaining_gpa_credits_now != null && Number.isFinite(Number(gh.remaining_gpa_credits_now))
+        ? Math.max(0, Number(gh.remaining_gpa_credits_now))
+        : recon.total_required > 0
+          ? Math.max(0, recon.remaining_to_graduate_now)
+          : 0;
+    const hasGradHorizon = recon.total_required > 0 || baseRemBeforeActive > 0;
+    const gradFutureCredits = hasGradHorizon
+      ? Math.max(0, baseRemBeforeActive - addedGpaCredits - studioFailedRetakeCredits)
+      : 0;
+    const unretakenFailedFuture = Math.max(0, failedGpaCredits - studioFailedRetakeCredits);
+    const futureNewGpaDenom = Math.max(0, gradFutureCredits - unretakenFailedFuture);
+    const gradPendingItems = [
+      ...pendingItems,
+      ...(gradFutureCredits > 0 ? [{ credits: gradFutureCredits, floor: 0 }] : []),
+    ];
+    const gradAllRemainingCredits = pendingTotalCredits + gradFutureCredits;
+    const gradTotalCredits = totalCreditsWithPending + futureNewGpaDenom;
+    const gradRev =
+      hasGradHorizon && gradAllRemainingCredits > 0
+        ? solveRequiredTermAvgGpa4(fixedPts4, gradTotalCredits, targetCum, gradPendingItems)
+        : null;
+    const gradAfterActiveDenom = projGpaCredits + futureNewGpaDenom;
+    const gradAfterActiveRequired =
+      hasGradHorizon && gradFutureCredits > 0
+        ? (targetCum * gradAfterActiveDenom - projPoints4) / gradFutureCredits
+        : null;
+    const gradAfterActiveMax =
+      hasGradHorizon && gradFutureCredits > 0 && gradAfterActiveDenom > 0
+        ? Math.min(4.0, (projPoints4 + gradFutureCredits * 4.0) / gradAfterActiveDenom)
+        : projGpa4;
 
     const curClass = classifyGpa4(curGpa4);
     const projClass = classifyGpa4(projGpa4);
@@ -6915,10 +7279,13 @@
     return {
       summary,
       cur,
+      progCtx,
+      recon,
       curGpa4,
       curGpa10,
       baseGpaCredits,
       projGpaCredits,
+      projPoints4,
       projGpa4,
       projGpa10,
       deltaGpa4,
@@ -6936,6 +7303,12 @@
       targetStatus,
       requiredTermAvg,
       maxPossibleGpa4,
+      hasGradHorizon,
+      gradFutureCredits,
+      gradAllRemainingCredits,
+      gradRev,
+      gradAfterActiveRequired,
+      gradAfterActiveMax,
       activeCodeSet,
     };
   }
@@ -7202,7 +7575,10 @@
         $("gpaCurMybk").hidden = true;
       }
     }
-    if ($("gpaCur10")) $("gpaCur10").textContent = `Hệ 10: ${p.curGpa10.toFixed(2)}`;
+    if ($("gpaCur10")) {
+      $("gpaCur10").textContent =
+        p.curGpa10 != null && Number.isFinite(p.curGpa10) ? `Hệ 10: ${p.curGpa10.toFixed(2)}` : "Hệ 10: --";
+    }
     if ($("gpaCurCredits")) {
       $("gpaCurCredits").textContent = `${p.baseGpaCredits} TC GPA`;
     }
@@ -7240,24 +7616,46 @@
         $("gpaRankUpPill").hidden = true;
       }
     }
-    if ($("gpaProj10")) $("gpaProj10").textContent = `Hệ 10: ${p.projGpa10.toFixed(2)}`;
+    if ($("gpaProj10")) {
+      $("gpaProj10").textContent =
+        p.projGpa10 != null && Number.isFinite(p.projGpa10) ? `Hệ 10: ${p.projGpa10.toFixed(2)}` : "Hệ 10: --";
+    }
     if ($("gpaProjCredits")) {
       $("gpaProjCredits").textContent = `${p.projGpaCredits} TC GPA`;
     }
 
-    // Ledger Col 3: Target Cumulative GPA Reverse-Solver Verdict
+    // Ledger Col 3: 2-Horizon Target Cumulative GPA Reverse-Solver Verdict
     document.querySelectorAll("#gpaTargetPresets [data-gpa-target]").forEach((btn) => {
       const val = Number(btn.dataset.gpaTarget);
       btn.classList.toggle("is-active", Math.abs(val - p.targetCum) < 0.005);
     });
 
     const verdictEl = $("gpaTargetVerdict");
+    const gradSubEl = $("gpaTargetGradSub");
+    let gradSubText = "";
     if (verdictEl) {
       verdictEl.classList.remove("is-emerald", "is-blue", "is-amber", "is-rose");
       if (p.pendingTotalCredits <= 0) {
         if (p.projGpa4 >= p.targetCum - 1e-9) {
           verdictEl.classList.add("is-emerald");
           verdictEl.textContent = `Đạt mục tiêu ${p.targetCum.toFixed(2)}`;
+          if (p.hasGradHorizon && p.gradFutureCredits > 0 && p.gradAfterActiveRequired != null) {
+            const maint = Math.max(0, p.gradAfterActiveRequired);
+            gradSubText =
+              maint <= 1e-9
+                ? `Đã chắc mốc ${p.targetCum.toFixed(2)} qua ${p.gradFutureCredits} TC còn lại`
+                : `Giữ đến TN (${p.gradFutureCredits} TC còn lại): TB ≥ ${Math.min(4, maint).toFixed(2)}`;
+          }
+        } else if (p.hasGradHorizon && p.gradFutureCredits > 0 && p.gradAfterActiveRequired != null) {
+          if (p.gradAfterActiveRequired <= 4.0 + 1e-9) {
+            const need = Math.max(0, p.gradAfterActiveRequired);
+            const tone = need <= 3.0 ? "is-emerald" : need <= 3.6 ? "is-blue" : "is-amber";
+            verdictEl.classList.add(tone);
+            verdictEl.textContent = `Cần TB ${need.toFixed(2)} (${describeRequiredTermBand(need)}) cho ${p.gradFutureCredits} TC còn lại`;
+          } else {
+            verdictEl.classList.add("is-rose");
+            verdictEl.textContent = `Tối đa đến TN: ${p.gradAfterActiveMax.toFixed(2)} (${p.gradFutureCredits} TC) · cần cải thiện`;
+          }
         } else {
           verdictEl.classList.add("is-amber");
           verdictEl.textContent = `Dự kiến ${p.projGpa4.toFixed(2)} · cần cải thiện`;
@@ -7265,15 +7663,41 @@
       } else if (p.requiredTermAvg <= 1e-9) {
         verdictEl.classList.add("is-emerald");
         verdictEl.textContent = `Đạt mục tiêu ${p.targetCum.toFixed(2)}`;
+        if (p.hasGradHorizon && p.gradFutureCredits > 0 && p.gradRev?.required != null) {
+          const maint = Math.max(0, p.gradRev.required);
+          if (maint > 1e-9 && maint <= 4.0 + 1e-9) {
+            gradSubText = `Đến TN (${p.gradAllRemainingCredits} TC còn lại): TB ≥ ${maint.toFixed(2)}`;
+          }
+        }
       } else if (p.requiredTermAvg <= 4.0 + 1e-9) {
         const tone = p.requiredTermAvg <= 3.0 ? "is-emerald" : p.requiredTermAvg <= 3.6 ? "is-blue" : "is-amber";
         verdictEl.classList.add(tone);
         const band = describeRequiredTermBand(p.requiredTermAvg);
         verdictEl.textContent = `Cần TB ${p.requiredTermAvg.toFixed(2)} (${band}) · ${p.pendingTotalCredits} TC`;
+        if (p.hasGradHorizon && p.gradFutureCredits > 0 && p.gradRev) {
+          if (p.gradRev.required != null && p.gradRev.required <= 4.0 + 1e-9) {
+            gradSubText = `Đến TN (${p.gradAllRemainingCredits} TC còn lại): cần TB ${Math.max(0, p.gradRev.required).toFixed(2)}`;
+          } else {
+            gradSubText = `Tối đa đến TN (${p.gradAllRemainingCredits} TC): ${p.gradRev.maxAchievable.toFixed(2)}`;
+          }
+        }
+      } else if (p.hasGradHorizon && p.gradFutureCredits > 0 && p.gradRev) {
+        if (p.gradRev.required != null && p.gradRev.required <= 4.0 + 1e-9) {
+          const needGrad = Math.max(0, p.gradRev.required);
+          verdictEl.classList.add(needGrad <= 3.3 ? "is-blue" : "is-amber");
+          verdictEl.textContent = `Kỳ này tối đa ${p.maxPossibleGpa4.toFixed(2)} · Cần TB ${needGrad.toFixed(2)} cho ${p.gradAllRemainingCredits} TC còn lại`;
+        } else {
+          verdictEl.classList.add("is-rose");
+          verdictEl.textContent = `Kỳ này tối đa ${p.maxPossibleGpa4.toFixed(2)} · Tối đa đến TN: ${p.gradRev.maxAchievable.toFixed(2)} (cần cải thiện)`;
+        }
       } else {
         verdictEl.classList.add("is-rose");
         verdictEl.textContent = `Tối đa ${p.maxPossibleGpa4.toFixed(2)} · cần cải thiện`;
       }
+    }
+    if (gradSubEl) {
+      gradSubEl.hidden = !gradSubText;
+      gradSubEl.textContent = gradSubText;
     }
 
     if ($("btnAutoAssignTargets")) {
@@ -7327,9 +7751,19 @@
     const seen = new Set(existingCodes);
     for (const c of summary.d1_extra_courses || []) {
       const code = String(c.code || "").toUpperCase();
-      if (!code || seen.has(code)) continue;
+      if (!code || seen.has(code) || isNonGpaCourseClient(c)) continue;
       seen.add(code);
       d1Opts.push(
+        `<option value="${escapeHtml(code)}">${escapeHtml(c.name)} (${escapeHtml(code)} · ${c.credits} TC)</option>`
+      );
+    }
+
+    const plannedOpts = [];
+    for (const c of summary.planned_courses || []) {
+      const code = String(c.code || "").toUpperCase();
+      if (!code || seen.has(code) || isNonGpaCourseClient(c)) continue;
+      seen.add(code);
+      plannedOpts.push(
         `<option value="${escapeHtml(code)}">${escapeHtml(c.name)} (${escapeHtml(code)} · ${c.credits} TC)</option>`
       );
     }
@@ -7337,7 +7771,7 @@
     const otherOpts = [];
     for (const c of [...(state.result?.candidates || []), ...(summary.retake_candidates || [])]) {
       const code = String(c.code || "").toUpperCase();
-      if (!code || seen.has(code)) continue;
+      if (!code || seen.has(code) || isNonGpaCourseClient(c)) continue;
       seen.add(code);
       otherOpts.push(
         `<option value="${escapeHtml(code)}">${escapeHtml(c.name)} (${escapeHtml(code)} · ${c.credits} TC)</option>`
@@ -7347,6 +7781,9 @@
     const parts = [`<option value="">Thêm môn...</option>`];
     if (d1Opts.length) {
       parts.push(`<optgroup label="Môn đã ĐK Đợt 1">${d1Opts.join("")}</optgroup>`);
+    }
+    if (plannedOpts.length) {
+      parts.push(`<optgroup label="Môn trong phương án Xếp lịch">${plannedOpts.join("")}</optgroup>`);
     }
     if (otherOpts.length) {
       parts.push(`<optgroup label="Môn mở trong kỳ / Cải thiện">${otherOpts.join("")}</optgroup>`);
@@ -7580,6 +8017,620 @@
       .join("");
   }
 
+  function renderGpaProgramStrip() {
+    const strip = $("gpaProgramStrip");
+    if (!strip) return;
+    const summary = getFallbackGpaSummary();
+    const progCtx = resolveGpaProgramContext(summary);
+    const recon = resolveGpaCreditReconciliation(summary, progCtx);
+
+    const titleEl = $("gpaProgramTitle");
+    const metaEl = $("gpaProgramMeta");
+    const srcPill = $("gpaProgramSourcePill");
+    const resetBtn = $("btnGpaResetProgram");
+
+    const majorName = progCtx.major || "Chưa xác định CTĐT";
+    const cohortTxt =
+      progCtx.applicable_label ||
+      progCtx.cohort ||
+      (progCtx.cohort_year ? formatCohortLabel(progCtx.cohort_year) : "");
+    const metaParts = [progCtx.faculty, cohortTxt, progCtx.program_code ? `Mã ${progCtx.program_code}` : ""]
+      .filter(Boolean);
+
+    if (titleEl) titleEl.textContent = majorName;
+    if (metaEl) metaEl.textContent = metaParts.length ? metaParts.join(" · ") : "Đối chiếu mặc định HCMUT";
+
+    if (srcPill) {
+      let label = "Chưa khớp CTĐT";
+      let cls = "pill pill-neutral";
+      if (progCtx.is_manual_override) {
+        label = "Chọn thủ công";
+        cls = "pill pill-amber";
+      } else if (progCtx.program_id || progCtx.major) {
+        label = "Tự nhận diện";
+        cls = "pill pill-emerald";
+      }
+      srcPill.textContent = label;
+      srcPill.className = cls;
+      const tipParts = [];
+      if (progCtx.confidence_pct != null && Number.isFinite(progCtx.confidence_pct)) {
+        tipParts.push(`Độ tin cậy ${Math.round(progCtx.confidence_pct)}%`);
+      }
+      if (progCtx.match_source) {
+        const matchMap = {
+          manual: "Chọn thủ công",
+          catalog: "Khớp danh mục CTĐT",
+          mybk: "Đọc từ MyBK",
+          fallback: "Mặc định HCMUT",
+        };
+        tipParts.push(matchMap[progCtx.match_source] || progCtx.match_source);
+      }
+      if (progCtx.total_credits_source) {
+        const srcMap = { catalog: "CTĐT chính thức", mybk: "MyBK", fallback: "Mặc định" };
+        tipParts.push(`Tổng TC: ${srcMap[progCtx.total_credits_source] || progCtx.total_credits_source}`);
+      }
+      srcPill.title = tipParts.join(" · ");
+    }
+
+    if (resetBtn) {
+      resetBtn.hidden = !progCtx.is_manual_override;
+    }
+
+    // Credit Reconciliation Progress Bar
+    const progWrap = $("gpaReconProgress");
+    const totalReq = Number(recon.total_required || 0);
+    const earned = Number(recon.earned_tctl || 0);
+    const activeNew = Number(recon.active_new_credits || 0);
+    const activeRetake = Number(recon.active_retake_credits || 0);
+    const remAfter = Number(recon.remaining_after_active || 0);
+
+    if (progWrap) {
+      if (totalReq > 0) {
+        progWrap.hidden = false;
+        const pct = Math.min(100, Math.round((earned / totalReq) * 100));
+        const earnedPct = Math.max(0, Math.min(100, (earned / totalReq) * 100));
+        const activePct = Math.max(0, Math.min(100 - earnedPct, (activeNew / totalReq) * 100));
+        if ($("gpaReconTctlVal")) {
+          $("gpaReconTctlVal").textContent = `TCTL: ${earned} / ${totalReq} TC (${pct}%)`;
+        }
+        if ($("gpaReconRemainingVal")) {
+          $("gpaReconRemainingVal").textContent = `Còn lại: ${remAfter} TC`;
+        }
+        if ($("gpaReconBarEarned")) $("gpaReconBarEarned").style.width = `${earnedPct.toFixed(1)}%`;
+        if ($("gpaReconBarActive")) $("gpaReconBarActive").style.width = `${activePct.toFixed(1)}%`;
+      } else {
+        progWrap.hidden = true;
+      }
+    }
+
+    // Scannable Reconciliation Metric Pills
+    const pillsEl = $("gpaReconPills");
+    if (pillsEl) {
+      const pills = [];
+      if (totalReq <= 0) {
+        pills.push(`<span class="gpa-recon-pill">TCTL: <strong>${earned} TC</strong></span>`);
+      }
+      pills.push(`<span class="gpa-recon-pill">TC tính GPA: <strong>${recon.gpa_credits}</strong></span>`);
+      const exemptNonGpa = Number(recon.exempt_credits || 0) + Number(recon.non_gpa_excluded_credits || 0);
+      if (exemptNonGpa > 0) {
+        const subTip = [
+          recon.exempt_credits > 0 ? `Miễn MT/DT: ${recon.exempt_credits} TC` : "",
+          recon.non_gpa_excluded_credits > 0 ? `Không tính GPA: ${recon.non_gpa_excluded_credits} TC` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        pills.push(
+          `<span class="gpa-recon-pill" title="${escapeHtml(subTip)}">Miễn / Không tính GPA: <strong>${exemptNonGpa}</strong></span>`
+        );
+      }
+      if (Number(recon.outside_ctdt_credits || 0) > 0) {
+        pills.push(
+          `<span class="gpa-recon-pill is-muted" title="Các môn có trong bảng điểm nhưng ngoài khung CTĐT đang đối chiếu">Ngoài CTĐT: <strong>${recon.outside_ctdt_credits}</strong></span>`
+        );
+      }
+      if (activeNew > 0 || activeRetake > 0) {
+        const activeTxt =
+          activeRetake > 0 ? `${activeNew} TC mới (+${activeRetake} TC học lại)` : `${activeNew} TC mới`;
+        pills.push(`<span class="gpa-recon-pill is-accent">Đang học: <strong>${escapeHtml(activeTxt)}</strong></span>`);
+      }
+      if (totalReq > 0) {
+        pills.push(`<span class="gpa-recon-pill">Còn lại: <strong>${remAfter} TC</strong></span>`);
+      }
+      if (recon.retake_exceeds_5pct) {
+        const ratioTxt =
+          recon.retake_ratio_pct != null && Number.isFinite(recon.retake_ratio_pct)
+            ? `${recon.retake_total_credits} TC học lại (${recon.retake_ratio_pct.toFixed(1)}% CTĐT > 5%) — theo quy chế có thể bị hạ 1 bậc bằng tốt nghiệp Khá/Giỏi/Xuất sắc.`
+            : "Tổng tín chỉ học lại vượt 5% CTĐT — lưu ý quy chế hạ bậc bằng tốt nghiệp.";
+        pills.push(
+          `<span class="pill pill-amber num gpa-recon-warn" title="${escapeHtml(ratioTxt)}">Học lại &gt;5% TC · lưu ý hạ bậc TN</span>`
+        );
+      }
+      pillsEl.innerHTML = pills.join("");
+    }
+
+    // Update Import from Plan button tooltip with active plan rank
+    const importBtn = $("btnGpaImportPlan");
+    if (importBtn) {
+      const plan = getPlanByRankOrVariant(state.selectedRank);
+      importBtn.title = plan
+        ? `Nhập các môn từ Phương án #${plan.rank} (${plan.total_credits} TC) ở tab Xếp lịch`
+        : "Nhập các môn từ phương án đang chọn ở tab Xếp lịch";
+    }
+  }
+
+  function getFilteredGpaProgramEntries() {
+    const all = getCatalogEntries();
+    const facFilter = state.gpa.programPickerFacultyId || "ALL";
+    const q = foldVi(state.gpa.programPickerQuery).trim();
+    return all.filter((entry) => {
+      if (facFilter !== "ALL" && entry.facultyId !== facFilter) return false;
+      if (!q) return true;
+      const hay = foldVi(
+        `${entry.facultyName} ${entry.majorName} ${entry.majorId} ${entry.cohorts
+          .map(
+            (c) =>
+              `${c.cohort || ""} ${c.cohort_year || ""} ${c.applicable_label || ""} ${c.k_range || ""} ${c.program_id || ""} ${c.program_code || ""}`
+          )
+          .join(" ")}`
+      );
+      return hay.includes(q);
+    });
+  }
+
+  function renderGpaProgramPickerCohorts() {
+    const majSel = $("selGpaProgMajor");
+    const cohSel = $("selGpaProgCohort");
+    const applyBtn = $("btnGpaApplyProgram");
+    if (!cohSel) return;
+
+    const entries = getCatalogEntries();
+    const chosenKey = majSel?.value || state.gpa.programPickerMajorKey;
+    const chosen = entries.find((e) => e.majorKey === chosenKey);
+    if (!chosen || !chosen.cohorts.length) {
+      cohSel.innerHTML = `<option value="">Chọn ngành trước</option>`;
+      cohSel.disabled = true;
+      if (applyBtn) applyBtn.disabled = true;
+      return;
+    }
+
+    const activeProgId = resolveGpaProgramContext(getFallbackGpaSummary()).program_id;
+    const prevVal = cohSel.value;
+    cohSel.disabled = false;
+    cohSel.innerHTML = chosen.cohorts
+      .map((c) => {
+        const lbl =
+          String(c.applicable_label || "").trim() ||
+          String(c.cohort || "").trim() ||
+          formatCohortLabel(c.cohort_year || c.program_id);
+        const tcPart = c.total_credits != null ? ` · ${c.total_credits} TC` : "";
+        return `<option value="${escapeHtml(String(c.program_id))}">${escapeHtml(lbl)}${escapeHtml(tcPart)}</option>`;
+      })
+      .join("");
+
+    const validIds = new Set(chosen.cohorts.map((c) => String(c.program_id)));
+    if (prevVal && validIds.has(prevVal)) {
+      cohSel.value = prevVal;
+    } else if (activeProgId && validIds.has(activeProgId)) {
+      cohSel.value = activeProgId;
+    } else {
+      const defCohort = pickDefaultCatalogCohort(chosen.cohorts);
+      cohSel.value = String((defCohort || chosen.cohorts[0]).program_id);
+    }
+    if (applyBtn) applyBtn.disabled = !cohSel.value || state.gpa.programPickerSaving;
+  }
+
+  function renderGpaProgramPickerOptions() {
+    const facSel = $("selGpaProgFaculty");
+    const majSel = $("selGpaProgMajor");
+    if (!facSel || !majSel) return;
+
+    const faculties = Array.isArray(state.catalogPrograms?.faculties)
+      ? state.catalogPrograms.faculties
+      : [];
+    const facOpts = [`<option value="ALL">Tất cả ${faculties.length || 13} Khoa</option>`];
+    for (const f of faculties) {
+      facOpts.push(`<option value="${escapeHtml(String(f.id ?? ""))}">${escapeHtml(String(f.name ?? ""))}</option>`);
+    }
+    facSel.innerHTML = facOpts.join("");
+    facSel.value = state.gpa.programPickerFacultyId || "ALL";
+
+    const filtered = getFilteredGpaProgramEntries();
+    if (!filtered.length) {
+      state.gpa.programPickerMajorKey = null;
+      majSel.innerHTML = `<option value="">Không có ngành khớp</option>`;
+      majSel.disabled = true;
+      renderGpaProgramPickerCohorts();
+      return;
+    }
+
+    if (!filtered.some((e) => e.majorKey === state.gpa.programPickerMajorKey)) {
+      state.gpa.programPickerMajorKey = filtered[0].majorKey;
+    }
+    majSel.disabled = false;
+    majSel.innerHTML = filtered
+      .map(
+        (e) =>
+          `<option value="${escapeHtml(e.majorKey)}">${escapeHtml(e.majorName)}${
+            state.gpa.programPickerFacultyId === "ALL" && e.facultyName ? ` — ${escapeHtml(e.facultyName)}` : ""
+          }</option>`
+      )
+      .join("");
+    majSel.value = state.gpa.programPickerMajorKey;
+    renderGpaProgramPickerCohorts();
+  }
+
+  function closeGpaProgramPicker() {
+    state.gpa.programPickerOpen = false;
+    const panel = $("gpaProgramPicker");
+    const btn = $("btnGpaChangeProgram");
+    if (panel) panel.hidden = true;
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if ($("gpaProgramPickerErr")) $("gpaProgramPickerErr").hidden = true;
+  }
+
+  async function openGpaProgramPicker() {
+    const panel = $("gpaProgramPicker");
+    const btn = $("btnGpaChangeProgram");
+    const errEl = $("gpaProgramPickerErr");
+    if (!panel) return;
+    if (errEl) errEl.hidden = true;
+
+    state.gpa.programPickerOpen = true;
+    panel.hidden = false;
+    if (btn) btn.setAttribute("aria-expanded", "true");
+
+    if (!state.catalogPrograms) {
+      if ($("selGpaProgMajor")) {
+        $("selGpaProgMajor").innerHTML = `<option value="">Đang tải 68 ngành...</option>`;
+        $("selGpaProgMajor").disabled = true;
+      }
+      if ($("selGpaProgCohort")) {
+        $("selGpaProgCohort").innerHTML = `<option value="">Đang tải...</option>`;
+        $("selGpaProgCohort").disabled = true;
+      }
+      if ($("btnGpaApplyProgram")) $("btnGpaApplyProgram").disabled = true;
+      try {
+        const data = await apiGet("/api/catalog/programs");
+        if (!data || !Array.isArray(data.faculties)) {
+          throw new Error("Danh mục CTĐT không hợp lệ.");
+        }
+        state.catalogPrograms = data;
+      } catch (err) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = `Không tải được danh mục ngành: ${err.message}`;
+        }
+        return;
+      }
+    }
+
+    // Pre-select currently matched program
+    const activeProgId = resolveGpaProgramContext(getFallbackGpaSummary()).program_id;
+    state.gpa.programPickerQuery = "";
+    state.gpa.programPickerFacultyId = "ALL";
+    if ($("inpGpaProgSearch")) $("inpGpaProgSearch").value = "";
+    if (activeProgId) {
+      const match = getCatalogEntries().find((e) =>
+        e.cohorts.some((c) => String(c.program_id) === activeProgId)
+      );
+      if (match) {
+        state.gpa.programPickerMajorKey = match.majorKey;
+      }
+    }
+    renderGpaProgramPickerOptions();
+    $("inpGpaProgSearch")?.focus();
+  }
+
+  async function applyGpaProgramOverride(programId) {
+    if (state.gpa.programPickerSaving) return;
+    const errEl = $("gpaProgramPickerErr");
+    const applyBtn = $("btnGpaApplyProgram");
+    const resetBtn = $("btnGpaResetProgram");
+    if (errEl) errEl.hidden = true;
+
+    state.gpa.programPickerSaving = true;
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = "Đang đối chiếu...";
+    }
+    if (resetBtn) resetBtn.disabled = true;
+
+    try {
+      const data = await apiPost("/api/workspace/program", { program_id: programId || "" });
+      if (!data || data.ok === false) {
+        throw new Error(data?.message || data?.error || "Không thể cập nhật CTĐT đối chiếu.");
+      }
+      closeGpaProgramPicker();
+      state.gpa.initializedKey = null;
+      state.gpa.dataFingerprint = null;
+      if (data.workspace_meta !== undefined || data.result !== undefined) {
+        applyStatePayload({ ...data, has_workspace: true }, { applyHash: false });
+      } else {
+        await refreshState();
+      }
+      const nextCtx = resolveGpaProgramContext(getFallbackGpaSummary());
+      showToast(
+        programId
+          ? `Đã đối chiếu CTĐT: ${nextCtx.major || programId}`
+          : `Đã khôi phục tự nhận diện CTĐT (${nextCtx.major || "HCMUT"})`
+      );
+    } catch (err) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = err.message || "Không thể đổi CTĐT đối chiếu.";
+      }
+      showToast(`Không thể đổi CTĐT: ${err.message}`, "error");
+    } finally {
+      state.gpa.programPickerSaving = false;
+      if (applyBtn) {
+        applyBtn.textContent = "Áp dụng CTĐT";
+        applyBtn.disabled = !$("selGpaProgCohort")?.value;
+      }
+      if (resetBtn) resetBtn.disabled = false;
+    }
+  }
+
+  function classifyGpaAuditItem(item) {
+    const rawStatus = String(item?.gpa_status || "").toLowerCase();
+    const letter = String(item?.letter || "").trim().toUpperCase();
+    const inCtdt = item?.in_ctdt !== false;
+    const counted = Boolean(item?.counted_in_gpa);
+    const attempts = Math.max(1, Number(item?.attempts) || 1);
+    const retakeTc = Math.max(0, Number(item?.retake_credits) || 0);
+
+    let status = rawStatus;
+    if (!status) {
+      if (letter === "MT" || letter === "DT") status = "exempt";
+      else if (letter === "F" && counted) status = "failed_in_gpa";
+      else if (!counted) status = "non_gpa";
+      else if (!inCtdt) status = "outside_ctdt";
+      else status = "counted";
+    }
+
+    const isCounted = counted || status === "counted" || status === "failed_in_gpa";
+    const isExemptOrNonGpa = status === "exempt" || status === "non_gpa" || (!counted && status !== "outside_ctdt");
+    const isOutside = !inCtdt || status === "outside_ctdt";
+    const isFailedOrRetake = letter === "F" || status === "failed_in_gpa" || attempts > 1 || retakeTc > 0;
+
+    return { status, letter, inCtdt, counted, attempts, isCounted, isExemptOrNonGpa, isOutside, isFailedOrRetake };
+  }
+
+  function renderGpaAuditTable() {
+    const detailsEl = $("gpaAuditDetails");
+    const tbody = $("gpaAuditTableBody");
+    if (!detailsEl || !tbody) return;
+    const summary = getFallbackGpaSummary();
+    const graded = Array.isArray(summary.graded_courses) ? summary.graded_courses : [];
+
+    const enriched = graded.map((item) => ({ item, meta: classifyGpaAuditItem(item) }));
+    const counts = {
+      all: enriched.length,
+      counted: enriched.filter((e) => e.meta.isCounted).length,
+      exempt_non_gpa: enriched.filter((e) => e.meta.isExemptOrNonGpa).length,
+      outside_ctdt: enriched.filter((e) => e.meta.isOutside).length,
+      failed_retake: enriched.filter((e) => e.meta.isFailedOrRetake).length,
+    };
+
+    if ($("gpaAuditSummaryTitle")) {
+      $("gpaAuditSummaryTitle").textContent = `Đối chiếu bảng điểm & tín chỉ (${counts.all} môn)`;
+    }
+    if ($("gpaAuditSummaryMeta")) {
+      const metaParts = [`${counts.counted} tính GPA`];
+      if (counts.exempt_non_gpa > 0) metaParts.push(`${counts.exempt_non_gpa} miễn/0 TC`);
+      if (counts.outside_ctdt > 0) metaParts.push(`${counts.outside_ctdt} ngoài CTĐT`);
+      if (counts.failed_retake > 0) metaParts.push(`${counts.failed_retake} F/học lại`);
+      $("gpaAuditSummaryMeta").textContent = counts.all > 0 ? metaParts.join(" · ") : "Chưa có dữ liệu bảng điểm";
+    }
+
+    const filterLabels = {
+      all: "Tất cả",
+      counted: "Tính GPA",
+      exempt_non_gpa: "Miễn / Không tính GPA",
+      outside_ctdt: "Ngoài CTĐT",
+      failed_retake: "Điểm F / Học lại",
+    };
+    const activeFilter = state.gpa.auditFilter || "all";
+    document.querySelectorAll("#gpaAuditFilters [data-gpa-audit-filter]").forEach((btn) => {
+      const fk = btn.dataset.gpaAuditFilter;
+      const on = fk === activeFilter;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.textContent = `${filterLabels[fk] || fk} (${counts[fk] ?? 0})`;
+    });
+
+    const filtered = enriched.filter(({ meta }) => {
+      if (activeFilter === "counted") return meta.isCounted;
+      if (activeFilter === "exempt_non_gpa") return meta.isExemptOrNonGpa;
+      if (activeFilter === "outside_ctdt") return meta.isOutside;
+      if (activeFilter === "failed_retake") return meta.isFailedOrRetake;
+      return true;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted gpa-audit-empty">Không có môn nào khớp bộ lọc này.</td></tr>`;
+      return;
+    }
+
+    const statusBadge = (meta) => {
+      if (meta.status === "exempt") return `<span class="gpa-audit-tag is-neutral">Miễn (${escapeHtml(meta.letter || "MT")})</span>`;
+      if (meta.status === "non_gpa") return `<span class="gpa-audit-tag is-neutral">Không tính GPA</span>`;
+      if (meta.status === "failed_in_gpa") return `<span class="gpa-audit-tag is-rose">Chưa đạt · Tính GPA</span>`;
+      if (meta.status === "outside_ctdt") {
+        return meta.counted
+          ? `<span class="gpa-audit-tag is-amber">Ngoài CTĐT · Tính GPA</span>`
+          : `<span class="gpa-audit-tag is-amber">Ngoài CTĐT</span>`;
+      }
+      return `<span class="gpa-audit-tag is-emerald">Tính GPA</span>`;
+    };
+
+    tbody.innerHTML = filtered
+      .map(({ item, meta }) => {
+        const code = String(item.code || "").trim().toUpperCase();
+        const name = String(item.name || code || "Môn học").trim();
+        const credits = Math.max(0, Number(item.credits) || 0);
+        const letter = meta.letter || "--";
+        const gpa4Str =
+          item.gpa4 != null && Number.isFinite(Number(item.gpa4))
+            ? Number(item.gpa4).toFixed(1)
+            : "--";
+        const scoreStr =
+          item.score != null && Number.isFinite(Number(item.score))
+            ? Number(item.score).toFixed(1)
+            : "";
+        const gradeTone =
+          letter === "F"
+            ? "is-rose"
+            : ["A+", "A", "B+"].includes(letter)
+              ? "is-emerald"
+              : ["D", "D+", "C"].includes(letter)
+                ? "is-amber"
+                : "is-neutral";
+        const blockTxt = String(item.block_label || item.catalog || "").trim();
+        const blockHtml = blockTxt
+          ? `<span class="gpa-audit-block">${escapeHtml(blockTxt)}</span>`
+          : !meta.inCtdt
+            ? `<span class="gpa-audit-block is-muted">Ngoài CTĐT</span>`
+            : "";
+        const extraOutsideBadge =
+          !meta.inCtdt && meta.status !== "outside_ctdt"
+            ? `<span class="gpa-audit-tag is-amber">Ngoài CTĐT</span>`
+            : "";
+        const attemptsHtml =
+          meta.attempts > 1
+            ? `<span class="pill pill-amber num">${meta.attempts} lần</span>`
+            : `<span class="num muted">1</span>`;
+
+        return `
+          <tr>
+            <td class="mono"><strong>${escapeHtml(code)}</strong></td>
+            <td class="gpa-audit-name-cell">${escapeHtml(name)}</td>
+            <td class="num">${credits}</td>
+            <td class="num">
+              <span class="gpa-audit-grade ${gradeTone}">${escapeHtml(letter)}</span>
+              <span class="muted">${escapeHtml(gpa4Str)}${scoreStr ? ` (${escapeHtml(scoreStr)})` : ""}</span>
+            </td>
+            <td>
+              <div class="gpa-audit-status-cell">
+                ${blockHtml}
+                ${statusBadge(meta)}
+                ${extraOutsideBadge}
+              </div>
+            </td>
+            <td class="num">${attemptsHtml}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  function importSelectedPlanCoursesToGpa() {
+    const summary = getFallbackGpaSummary();
+    const plan = getPlanByRankOrVariant(state.selectedRank);
+    const existingCodes = new Set(
+      state.gpa.activeCourses.map((c) => String(c.code || "").trim().toUpperCase()).filter(Boolean)
+    );
+    const gradedByCode = new Map();
+    for (const g of summary.graded_courses || []) {
+      const c = String(g.code || "").trim().toUpperCase();
+      if (c) gradedByCode.set(c, g);
+    }
+    const retakeByCode = new Map();
+    for (const r of summary.retake_candidates || []) {
+      const c = String(r.code || "").trim().toUpperCase();
+      if (c) retakeByCode.set(c, r);
+    }
+
+    const rawList = [];
+    let sourceLabel = "phương án Xếp lịch";
+    if (plan) {
+      sourceLabel = `Phương án #${plan.rank}`;
+      const steps = Array.isArray(plan.steps) ? plan.steps : [];
+      if (steps.length) {
+        for (const st of steps) {
+          if (!st || String(st.action || "").trim().toUpperCase() === "HỦY MÔN Đ1") continue;
+          rawList.push(st);
+        }
+      } else if (Array.isArray(plan.added_courses) && plan.added_courses.length) {
+        for (const c of plan.added_courses) rawList.push(c);
+      }
+    }
+    if (!rawList.length && Array.isArray(summary.planned_courses)) {
+      for (const c of summary.planned_courses) rawList.push(c);
+    }
+
+    if (!rawList.length) {
+      showToast("Chưa có phương án xếp lịch để nhập môn vào bảng tính GPA.", "warn");
+      return;
+    }
+
+    let addedCount = 0;
+    let skippedNonGpa = 0;
+    for (const src of rawList) {
+      const code = String(src.code || "").trim().toUpperCase();
+      if (!code || existingCodes.has(code)) continue;
+      if (isNonGpaCourseClient(src)) {
+        skippedNonGpa += 1;
+        continue;
+      }
+      const credits = Number(src.credits);
+      if (!Number.isFinite(credits) || credits <= 0) {
+        skippedNonGpa += 1;
+        continue;
+      }
+      const gradedMatch = gradedByCode.get(code);
+      const retakeMatch = retakeByCode.get(code);
+      const isRetake = Boolean(
+        src.is_retake || retakeMatch || (gradedMatch && gradedMatch.counted_in_gpa)
+      );
+      const priorGpa4 =
+        src.prior_gpa4 != null
+          ? Number(src.prior_gpa4)
+          : retakeMatch?.current_gpa4 != null
+            ? Number(retakeMatch.current_gpa4)
+            : gradedMatch?.gpa4 != null
+              ? Number(gradedMatch.gpa4)
+              : null;
+      const priorScore =
+        src.prior_score != null
+          ? Number(src.prior_score)
+          : retakeMatch?.current_score != null
+            ? Number(retakeMatch.current_score)
+            : gradedMatch?.score != null
+              ? Number(gradedMatch.score)
+              : null;
+
+      state.gpa.activeCourses.push({
+        id: nextGpaUid("crs"),
+        code,
+        name: String(src.name || code),
+        credits,
+        catalog: String(src.catalog || ""),
+        source: "plan",
+        is_custom: false,
+        is_user_added: true,
+        is_retake: isRetake,
+        prior_gpa4: priorGpa4,
+        prior_score: priorScore,
+        included: true,
+        targetLetter: "B+",
+        manualScore: null,
+        components: cloneDefaultComponents(src.default_components),
+      });
+      existingCodes.add(code);
+      addedCount += 1;
+    }
+
+    if (addedCount > 0) {
+      renderGpaAddCourseSelect();
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      const skipNote = skippedNonGpa > 0 ? ` (bỏ qua ${skippedNonGpa} môn 0 TC/không tính GPA)` : "";
+      showToast(`Đã thêm ${addedCount} môn từ ${sourceLabel}${skipNote}`);
+    } else {
+      showToast(`Tất cả môn tính GPA trong ${sourceLabel} đã có sẵn trong bảng tính.`);
+    }
+  }
+
   function renderGpaScaleTable() {
     const tbody = $("gpaScaleTableBody");
     if (!tbody) return;
@@ -7605,23 +8656,38 @@
     if ($("chkGpaShowB")) {
       $("chkGpaShowB").checked = state.gpa.showBRetakes;
     }
+    renderGpaProgramStrip();
     renderGpaAddCourseSelect();
     syncGpaCalcModeUi();
     renderGpaActiveCoursesList();
     renderGpaRetakesList();
+    renderGpaAuditTable();
     renderGpaScaleTable();
     updateGpaSummaryInPlace();
   }
 
   function syncGpaStudioWithWorkspace() {
     if (!$("viewGpa")) return;
-    const key = getGpaStorageKey();
     const summary = getFallbackGpaSummary();
+    const key = getGpaStorageKey(summary);
+    const fp = computeGpaDataFingerprint(summary);
     if (state.gpa.initializedKey !== key) {
+      closeGpaProgramPicker();
       initGpaStateForWorkspace(key, summary, false);
       renderGpaFull();
       return;
     }
+    if (state.gpa.dataFingerprint !== fp) {
+      state.gpa.dataFingerprint = fp;
+      renderGpaProgramStrip();
+      renderGpaAddCourseSelect();
+      renderGpaRetakesList();
+      renderGpaAuditTable();
+      updateGpaSummaryInPlace();
+      return;
+    }
+    renderGpaProgramStrip();
+    renderGpaAddCourseSelect();
     updateGpaSummaryInPlace();
   }
 
@@ -8313,15 +9379,23 @@
     const rawMeta = data.workspace_meta ? { ...data.workspace_meta } : null;
     if (rawMeta) {
       if (data.program_id && !rawMeta.program_id) rawMeta.program_id = data.program_id;
+      if (data.program_code && !rawMeta.program_code) rawMeta.program_code = data.program_code;
       if (data.faculty_name && !rawMeta.faculty_name) rawMeta.faculty_name = data.faculty_name;
       if (data.cohort_year != null && rawMeta.cohort_year == null) rawMeta.cohort_year = data.cohort_year;
       if (data.program_name && !rawMeta.program_name) rawMeta.program_name = data.program_name;
+      if (data.total_credits_required != null && rawMeta.total_credits_required == null) {
+        rawMeta.total_credits_required = data.total_credits_required;
+      }
+      if (data.manual_program_override !== undefined && rawMeta.manual_program_override === undefined) {
+        rawMeta.manual_program_override = Boolean(data.manual_program_override);
+      }
+      if (data.source_mode && !rawMeta.source_mode) rawMeta.source_mode = data.source_mode;
     }
     if (data.workspace_meta !== undefined) state.workspaceMeta = rawMeta;
     if (data.is_demo !== undefined) {
       state.isDemoWorkspace = Boolean(data.is_demo);
     } else if (rawMeta) {
-      const srcMode = String(rawMeta?.scan_audit?.source_mode || "").toLowerCase();
+      const srcMode = String(rawMeta?.source_mode || rawMeta?.scan_audit?.source_mode || "").toLowerCase();
       state.isDemoWorkspace = srcMode === "demo" || srcMode.startsWith("catalog_demo:");
     }
     if (data.result !== undefined) {
@@ -12042,6 +13116,63 @@
     autoAssignCourseTargets();
   });
 
+  $("btnGpaChangeProgram")?.addEventListener("click", () => {
+    if (state.gpa.programPickerOpen) {
+      closeGpaProgramPicker();
+    } else {
+      openGpaProgramPicker();
+    }
+  });
+
+  $("btnGpaCancelProgram")?.addEventListener("click", () => {
+    closeGpaProgramPicker();
+    $("btnGpaChangeProgram")?.focus();
+  });
+
+  $("inpGpaProgSearch")?.addEventListener("input", (e) => {
+    state.gpa.programPickerQuery = e.target.value || "";
+    renderGpaProgramPickerOptions();
+  });
+
+  $("selGpaProgFaculty")?.addEventListener("change", (e) => {
+    state.gpa.programPickerFacultyId = e.target.value || "ALL";
+    renderGpaProgramPickerOptions();
+  });
+
+  $("selGpaProgMajor")?.addEventListener("change", (e) => {
+    state.gpa.programPickerMajorKey = e.target.value || null;
+    renderGpaProgramPickerCohorts();
+  });
+
+  $("selGpaProgCohort")?.addEventListener("change", () => {
+    if ($("btnGpaApplyProgram")) {
+      $("btnGpaApplyProgram").disabled = !$("selGpaProgCohort")?.value || state.gpa.programPickerSaving;
+    }
+  });
+
+  $("btnGpaApplyProgram")?.addEventListener("click", () => {
+    const pid = String($("selGpaProgCohort")?.value || "").trim();
+    if (!pid) return;
+    applyGpaProgramOverride(pid);
+  });
+
+  $("btnGpaResetProgram")?.addEventListener("click", () => {
+    applyGpaProgramOverride("");
+  });
+
+  $("btnGpaImportPlan")?.addEventListener("click", () => {
+    importSelectedPlanCoursesToGpa();
+  });
+
+  $("gpaAuditFilters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gpa-audit-filter]");
+    if (!btn) return;
+    const nextFilter = btn.dataset.gpaAuditFilter || "all";
+    if (state.gpa.auditFilter === nextFilter) return;
+    state.gpa.auditFilter = nextFilter;
+    renderGpaAuditTable();
+  });
+
   $("btnAddSelectedGpaCourse")?.addEventListener("click", () => {
     const sel = $("selAddGpaCourse");
     const code = String(sel?.value || "").trim().toUpperCase();
@@ -12057,14 +13188,23 @@
     const d1Match = (summary.d1_extra_courses || []).find(
       (c) => String(c.code || "").toUpperCase() === code
     );
+    const planMatch = (summary.planned_courses || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
     const candMatch = (state.result?.candidates || []).find(
       (c) => String(c.code || "").toUpperCase() === code
     );
     const retakeMatch = (summary.retake_candidates || []).find(
       (c) => String(c.code || "").toUpperCase() === code
     );
-    const src = d1Match || candMatch || retakeMatch;
+    const src = d1Match || planMatch || candMatch || retakeMatch;
     if (!src) return;
+
+    const rawCredits = Number(src.credits);
+    if (!Number.isFinite(rawCredits) || rawCredits <= 0 || isNonGpaCourseClient(src)) {
+      showToast(`Môn ${code} có 0 TC hoặc không tính GPA nên không thể thêm vào bảng tính.`, "warn");
+      return;
+    }
 
     const gradedMatch = (summary.graded_courses || []).find(
       (g) => String(g.code || "").toUpperCase() === code
@@ -12093,9 +13233,9 @@
       id: nextGpaUid("crs"),
       code,
       name: String(src.name || code),
-      credits: Math.max(1, Number(src.credits) || 3),
+      credits: rawCredits,
       catalog: String(src.catalog || ""),
-      source: src.source || (d1Match ? "d1" : "catalog"),
+      source: src.source || (d1Match ? "d1" : planMatch ? "plan" : "catalog"),
       is_custom: false,
       is_user_added: true,
       is_retake: isRetake,
@@ -12139,13 +13279,14 @@
   });
 
   $("btnResetGpaState")?.addEventListener("click", () => {
-    const key = getGpaStorageKey();
+    const summary = getFallbackGpaSummary();
+    const key = getGpaStorageKey(summary);
     try {
       localStorage.removeItem(key);
     } catch {
       // Ignore storage errors.
     }
-    initGpaStateForWorkspace(key, getFallbackGpaSummary(), true);
+    initGpaStateForWorkspace(key, summary, true);
     renderGpaFull();
     showToast("Đã đặt lại Công cụ Tính GPA về mặc định");
   });
@@ -18502,21 +19643,28 @@
 
   function resolveInlineHelpSpec(triggerEl) {
     const key = String(triggerEl?.dataset?.helpKey || "").trim();
-    if (key === "gpa_credits") {
+    if (key === "gpa_credits" || key === "gpaCredits") {
       const p = computeGpaProjection();
       const cur = p.cur || {};
-      const earned = cur.earned_credits ?? p.baseGpaCredits;
-      const exempt = Number(cur.exempt_credits || 0);
+      const recon = p.recon || {};
+      const earned = recon.earned_tctl ?? cur.earned_credits ?? p.baseGpaCredits;
+      const reqTotal = Number(recon.total_required || 0);
+      const exempt = Number(recon.exempt_credits ?? cur.exempt_credits ?? 0);
+      const nonGpa = Number(recon.non_gpa_excluded_credits || 0);
+      const outside = Number(recon.outside_ctdt_credits || 0);
       const lines = [
-        `TC GPA (${p.baseGpaCredits} TC) có thể thấp hơn TCTL (${earned} TC)${exempt > 0 ? ` (gồm ${exempt} TC miễn MT/DT)` : ""} vì môn miễn, môn 0 TC và nhóm K (GDTC/GDQP) không tính vào điểm trung bình.`,
+        `TC GPA (${p.baseGpaCredits} TC) có thể khác TCTL (${earned}${reqTotal > 0 ? `/${reqTotal}` : ""} TC)${exempt + nonGpa > 0 ? ` do ${exempt + nonGpa} TC miễn (MT/DT) hoặc không tính GPA (GDTC/GDQP/0 TC)` : " vì môn miễn, môn 0 TC và nhóm K (GDTC/GDQP) không tính vào điểm trung bình"}.`,
       ];
+      if (outside > 0) {
+        lines.push(`Có ${outside} TC ngoài CTĐT hiện đối chiếu — kiểm tra trong mục Đối chiếu bảng điểm hoặc bấm Đổi CTĐT nếu chọn nhầm khóa.`);
+      }
       if (cur.mybk_gpa_4 != null && Number.isFinite(Number(cur.mybk_gpa_4))) {
         lines.push(
           `MyBK làm tròn GPA 1 chữ số thập phân (${Number(cur.mybk_gpa_4).toFixed(1)}), còn BK Plan giữ 2 chữ số (${p.curGpa4.toFixed(2)}) để mô phỏng chính xác.`
         );
       }
       return {
-        title: "TC GPA, TCTL & Làm tròn MyBK",
+        title: "Đối chiếu CTĐT, TC GPA & Làm tròn MyBK",
         lines,
         anchor: "gpa",
       };
