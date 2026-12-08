@@ -26,6 +26,7 @@ import re
 import ssl
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -34,17 +35,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 logger = logging.getLogger(__name__)
 
 VN_TZ = timezone(timedelta(hours=7))
 
-DKMH_PROBE_URL = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
+DKMH_PROBE_URL = "https://mybk.hcmut.edu.vn/dkmh/home.action"
 DEFAULT_SSO_PROBE_URL = (
     "https://sso.hcmut.edu.vn/cas/login?"
-    "service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action"
+    "service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2Fhome.action"
 )
 USER_AGENT = "BKPlan-MyBK-HealthMonitor/1.0 (+read-only)"
 
@@ -59,6 +60,10 @@ MAX_DISCORD_WEBHOOK_URL_LEN = 300
 MAX_USER_WEBHOOK_SUBSCRIBERS = 200
 USER_WEBHOOK_TTL_SECONDS = 12 * 3600
 USER_WEBHOOK_TEST_COOLDOWN_SECONDS = 10.0
+USER_WEBHOOK_ALERT_COOLDOWN_SECONDS = 300.0
+USER_WEBHOOK_REARM_DOWN_STREAK = 2
+USER_WEBHOOK_LIVE_EDIT_WINDOW_SECONDS = 900.0
+USER_WEBHOOK_STABLE_UP_STREAK = 3
 
 INVALID_DISCORD_WEBHOOK_MSG = (
     "Chỉ hỗ trợ link Discord Webhook hợp lệ (https://discord.com/api/webhooks/...)."
@@ -74,7 +79,14 @@ DEFAULT_TARGET_OPEN = "2026-12-08T10:00:00+07:00"
 MonitorStatus = Literal["INIT", "UP", "SLOW", "DKMH_OK_SSO_DOWN", "DOWN", "CHALLENGE"]
 MonitorMode = Literal["peak", "baseline", "backoff", "disabled"]
 NotifyOnMode = Literal["green", "usable"]
-DiscordSender = Callable[[str, dict[str, Any]], bool | tuple[bool, int | None]]
+DiscordSender = Callable[
+    [str, dict[str, Any]],
+    bool | tuple[bool, int | None] | tuple[bool, int | None, str | None],
+]
+DiscordEditor = Callable[[str, str, dict[str, Any]], bool | tuple[bool, int | None]]
+
+_DISCORD_MESSAGE_ID_RE = re.compile(r"^[0-9]{10,25}\Z", re.ASCII)
+_DISCORD_THREAD_ID_RE = re.compile(r"^[0-9]{10,25}\Z", re.ASCII)
 
 _ALLOWED_DISCORD_WEBHOOK_HOSTS = frozenset(
     {
@@ -100,6 +112,26 @@ CHALLENGE_PATTERNS: tuple[str, ...] = (
     "g-recaptcha",
     "too many requests",
     "rate limit",
+)
+
+OVERLOAD_PATTERNS: tuple[str, ...] = (
+    "he thong dkmh dang dong",
+    "dkmh dang dong",
+    "he thong dang dong",
+    "he thong dkmh dang qua tai",
+    "he thong dang qua tai",
+    "he thong dang bao tri",
+    "dang bao tri he thong",
+    "he thong tam dong",
+    "tam ngung phuc vu",
+    "qua nhieu nguoi truy cap",
+    "system is overloaded",
+    "temporarily unavailable",
+)
+
+_OVERLOAD_WAIT_RE = re.compile(
+    r"vui\s+long\s+cho\s+\d+\s*giay(?:\s+roi\s+thu\s+lai)?",
+    re.ASCII,
 )
 
 SERVER_ERROR_PATTERNS: tuple[str, ...] = (
@@ -151,14 +183,27 @@ class HealthEvaluation:
     sso: dict[str, Any]
 
 
+def _fold_vn_ascii(text: str) -> str:
+    """Fold Vietnamese diacritics and casing to plain lowercase ASCII for reliable matching."""
+    folded = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", folded)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
 def classify_body(snippet: str) -> str:
-    """Classify response snippet into CLEAN, CHALLENGE, or SERVER_ERROR."""
+    """Classify response snippet into CLEAN, CHALLENGE, OVERLOAD, or SERVER_ERROR."""
     if not snippet:
         return "CLEAN"
     lower = snippet.lower()
     for pattern in CHALLENGE_PATTERNS:
         if pattern in lower:
             return "CHALLENGE"
+    folded = _fold_vn_ascii(snippet)
+    for pattern in OVERLOAD_PATTERNS:
+        if pattern in folded:
+            return "OVERLOAD"
+    if _OVERLOAD_WAIT_RE.search(folded):
+        return "OVERLOAD"
     for pattern in SERVER_ERROR_PATTERNS:
         if pattern in lower:
             return "SERVER_ERROR"
@@ -377,6 +422,25 @@ def evaluate_health(
             sso=sso_info,
         )
 
+    if dkmh.body_class == "OVERLOAD":
+        dkmh_info = _portal_dict(
+            ok=False,
+            http_status=dkmh.status_code,
+            latency_ms=dkmh.latency_ms,
+            detail=f"HTTP {dkmh.status_code} (ĐKMH đang đông)",
+        )
+        sso_info = _portal_dict(
+            ok=None, http_status=None, latency_ms=None, detail="Chưa đo (ĐKMH đang đông)"
+        )
+        return HealthEvaluation(
+            status="DOWN",
+            summary=f"Cổng ĐKMH đang đông / quá tải (HTTP {dkmh.status_code})",
+            advice="MyBK đang giới hạn truy cập ('Hệ thống ĐKMH đang đông, vui lòng chờ thử lại'). Bật chuông hoặc báo Discord để nhận thông báo khi cổng mở lại.",
+            latency_ms=dkmh.latency_ms,
+            dkmh=dkmh_info,
+            sso=sso_info,
+        )
+
     if dkmh.status_code >= 500 or dkmh.body_class == "SERVER_ERROR":
         dkmh_info = _portal_dict(
             ok=False,
@@ -475,7 +539,11 @@ def evaluate_health(
                 dkmh=dkmh_info,
                 sso=sso_info,
             )
-        if sso.status_code >= 500 or sso.body_class == "SERVER_ERROR" or sso.status_code != 200:
+        if (
+            sso.status_code >= 500
+            or sso.body_class in {"SERVER_ERROR", "OVERLOAD"}
+            or sso.status_code != 200
+        ):
             sso_info = _portal_dict(
                 ok=False,
                 http_status=sso.status_code,
@@ -548,7 +616,7 @@ def run_two_stage_probe(
         not dkmh.reachable
         or dkmh.status_code in (403, 429)
         or dkmh.status_code >= 500
-        or dkmh.body_class in {"CHALLENGE", "SERVER_ERROR"}
+        or dkmh.body_class in {"CHALLENGE", "SERVER_ERROR", "OVERLOAD"}
     ):
         return evaluate_health(dkmh, None, slow_threshold_ms=slow_threshold_ms)
 
@@ -659,6 +727,13 @@ class _UserWebhookSub:
     last_test_mono: float | None = None
     last_sent_at: str | None = None
     send_count: int = 0
+    armed: bool = True
+    down_streak_since_alert: int = 0
+    last_alert_mono: float | None = None
+    last_message_id: str | None = None
+    episode_started_at: str | None = None
+    episode_started_mono: float | None = None
+    last_edited_state: str | None = None
 
 
 def _unconfigured_webhook_dict() -> dict[str, Any]:
@@ -697,6 +772,26 @@ def _should_notify_user_webhook(
     return False
 
 
+def _format_vn_hhmm(timestamp_iso: str | None) -> str:
+    if not timestamp_iso:
+        return "--:--"
+    try:
+        dt = datetime.fromisoformat(timestamp_iso).astimezone(VN_TZ)
+        return dt.strftime("%H:%M")
+    except ValueError:
+        return timestamp_iso[11:16] if len(timestamp_iso) >= 16 else "--:--"
+
+
+def _format_duration_short(seconds: float) -> str:
+    secs = max(1, round(seconds))
+    if secs < 60:
+        return f"~{secs}s"
+    mins, rem = divmod(secs, 60)
+    if rem == 0 or mins >= 10:
+        return f"~{mins}p"
+    return f"~{mins}p{rem:02d}s"
+
+
 def _build_user_recovery_discord_embed(
     *,
     prev_status: str,
@@ -704,9 +799,11 @@ def _build_user_recovery_discord_embed(
     summary: str,
     advice: str,
     timestamp_iso: str,
+    down_streak: int = 0,
+    cooldown_seconds: float = USER_WEBHOOK_ALERT_COOLDOWN_SECONDS,
 ) -> dict[str, Any]:
     titles = {
-        "UP": "🟢 MyBK ĐKMH đã XANH (Ổn định)!",
+        "UP": "🟢 MyBK ĐKMH vừa mở Xanh!",
         "SLOW": "🟡 MyBK ĐKMH đã vào được (Hơi chậm)",
         "DKMH_OK_SSO_DOWN": "🟡 Cổng ĐKMH đã mở (SSO đang lỗi)",
     }
@@ -715,9 +812,17 @@ def _build_user_recovery_discord_embed(
         "SLOW": 15844367,
         "DKMH_OK_SSO_DOWN": 15844367,
     }
+    desc_lines = [summary]
+    if new_status == "UP" and down_streak >= 1:
+        desc_lines.append(
+            f"Vừa hồi phục sau {down_streak} nhịp lỗi — vào ĐKMH ngay! "
+            "Tin này sẽ tự cập nhật im lặng theo độ ổn định."
+        )
+    else:
+        desc_lines.append(advice)
     embed: dict[str, Any] = {
         "title": titles.get(new_status, f"MyBK ĐKMH: {new_status}"),
-        "description": f"{summary}\n{advice}",
+        "description": "\n".join(desc_lines),
         "url": DKMH_PROBE_URL,
         "color": colors.get(new_status, 3447003),
         "fields": [
@@ -726,10 +831,89 @@ def _build_user_recovery_discord_embed(
         ],
         "timestamp": timestamp_iso,
     }
+    if cooldown_seconds > 0:
+        cd_min = max(1, round(cooldown_seconds / 60.0))
+        embed["footer"] = {
+            "text": f"Chống spam {cd_min}p · Tự cập nhật im lặng trên tin này khi trạng thái đổi"
+        }
     return {
         "username": "BK Plan · MyBK Monitor",
         "embeds": [embed],
     }
+
+
+def _build_user_live_edit_discord_embed(
+    *,
+    new_status: str,
+    up_streak: int,
+    summary: str,
+    advice: str,
+    timestamp_iso: str,
+    episode_started_at: str | None,
+    episode_elapsed_s: float | None,
+    cooldown_seconds: float = USER_WEBHOOK_ALERT_COOLDOWN_SECONDS,
+) -> dict[str, Any]:
+    """Build a PATCH-safe Discord payload (embeds only, zero ping) for in-place status updates."""
+    opened_hm = _format_vn_hhmm(episode_started_at)
+    if new_status == "UP":
+        if up_streak >= USER_WEBHOOK_STABLE_UP_STREAK:
+            title = f"🟢 MyBK ĐKMH đang XANH ỔN ĐỊNH ({up_streak} nhịp liên tiếp ✓)"
+            desc = (
+                f"{summary}\n"
+                f"Cổng đã giữ xanh ổn định từ {opened_hm} — sẵn sàng đăng nhập & đăng ký môn."
+            )
+        elif up_streak >= 2:
+            title = f"🟢 MyBK ĐKMH đang giữ Xanh ({up_streak} nhịp liên tiếp)"
+            desc = f"{summary}\n{advice}"
+        else:
+            title = "🟢 MyBK ĐKMH bật Xanh lại (đang chập chờn)"
+            desc = (
+                f"{summary}\n"
+                "Cổng vừa mở xanh trở lại trong cửa sổ chống spam — đang cập nhật im lặng tại tin này."
+            )
+        color = 3066993
+    elif new_status == "SLOW":
+        title = f"🟡 Đợt mở lúc {opened_hm} đang chậm lại"
+        desc = f"{summary}\n{advice}"
+        color = 15844367
+    elif new_status == "DKMH_OK_SSO_DOWN":
+        title = f"🟡 ĐKMH còn mở · SSO CAS lỗi (từ {opened_hm})"
+        desc = f"{summary}\n{advice}"
+        color = 15844367
+    elif new_status == "CHALLENGE":
+        title = f"🟣 Đợt mở lúc {opened_hm} tạm bị giới hạn truy cập"
+        desc = f"{summary}\nBK Plan tự giãn nhịp đo và đang canh đợt xanh tiếp theo."
+        color = 10181046
+    else:
+        dur_suffix = (
+            f" ({_format_duration_short(episode_elapsed_s)})"
+            if episode_elapsed_s is not None
+            else ""
+        )
+        title = f"🔴 Đợt mở lúc {opened_hm} vừa đóng lại{dur_suffix}"
+        desc = (
+            f"{summary}\n"
+            "Hệ thống vừa quá tải/chập chờn trở lại — BK Plan đang canh đợt xanh tiếp theo."
+        )
+        color = 15158332
+
+    embed: dict[str, Any] = {
+        "title": title,
+        "description": desc,
+        "url": DKMH_PROBE_URL,
+        "color": color,
+        "fields": [
+            {"name": "Hiện tại", "value": new_status, "inline": True},
+            {"name": "Cập nhật", "value": timestamp_iso, "inline": True},
+        ],
+        "timestamp": timestamp_iso,
+    }
+    if cooldown_seconds > 0:
+        cd_min = max(1, round(cooldown_seconds / 60.0))
+        embed["footer"] = {
+            "text": f"Cập nhật trực tiếp (không ping lại) · Đợt mở lúc {opened_hm} · Chống spam {cd_min}p"
+        }
+    return {"embeds": [embed]}
 
 
 def _build_user_test_discord_embed(
@@ -755,7 +939,8 @@ def _build_user_test_discord_embed(
     embed: dict[str, Any] = {
         "title": "🔔 Đã kết nối BK Plan · MyBK Monitor",
         "description": (
-            f"Kết nối thành công! BK Plan sẽ tự động báo tại đây khi cổng MyBK ĐKMH {target_desc}.\n"
+            f"Kết nối thành công! BK Plan sẽ ping ngay ở nhịp đầu tiên khi cổng MyBK ĐKMH {target_desc}, "
+            "sau đó tự cập nhật im lặng trên cùng tin đó và chống spam trong 5 phút.\n"
             "Đăng ký chỉ lưu tạm trong RAM và tự động hết hạn sau 12 giờ."
         ),
         "url": DKMH_PROBE_URL,
@@ -781,13 +966,87 @@ def _build_user_test_discord_embed(
     }
 
 
+def _build_discord_post_url(webhook_url: str, *, wait: bool = False) -> str:
+    cleaned = webhook_url.strip() if isinstance(webhook_url, str) else ""
+    if not validate_discord_webhook(cleaned):
+        return ""
+    if not wait:
+        return cleaned
+    parts = urlsplit(cleaned)
+    host = (parts.hostname or "").lower()
+    query_items = [
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if k != "wait"
+    ]
+    query_items.append(("wait", "true"))
+    return f"https://{host}{parts.path}?{urlencode(query_items)}"
+
+
+def _build_discord_edit_url(webhook_url: str, message_id: str) -> str:
+    cleaned = webhook_url.strip() if isinstance(webhook_url, str) else ""
+    msg_id = message_id.strip() if isinstance(message_id, str) else ""
+    if not validate_discord_webhook(cleaned) or not _DISCORD_MESSAGE_ID_RE.fullmatch(msg_id):
+        return ""
+    match = DISCORD_WEBHOOK_RE.fullmatch(cleaned)
+    if match is None:
+        return ""
+    parts = urlsplit(cleaned)
+    host = (parts.hostname or "").lower()
+    wid, token = match.group(1), match.group(2)
+    base = f"https://{host}/api/webhooks/{wid}/{token}/messages/{msg_id}"
+    thread_items = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=False)
+        if k == "thread_id" and _DISCORD_THREAD_ID_RE.fullmatch(v)
+    ]
+    if thread_items:
+        return f"{base}?{urlencode(thread_items)}"
+    return base
+
+
+def _extract_discord_message_id(raw_bytes: bytes) -> str | None:
+    if not raw_bytes:
+        return None
+    try:
+        data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    msg_id = str(data.get("id") or "").strip()
+    return msg_id if _DISCORD_MESSAGE_ID_RE.fullmatch(msg_id) else None
+
+
 def _invoke_discord_sender(
     sender: DiscordSender, url: str, payload: dict[str, Any]
-) -> tuple[bool, int | None]:
+) -> tuple[bool, int | None, str | None]:
     try:
         res = sender(url, payload)
     except Exception as exc:  # noqa: BLE001 - isolate injected callback without leaking webhook URL
         logger.debug("Custom discord_sender failed (%s)", type(exc).__name__)
+        return False, None, None
+    if isinstance(res, tuple):
+        if len(res) == 3:
+            ok_val, code_val, raw_msg_id = res
+            msg_id = (
+                raw_msg_id.strip()
+                if isinstance(raw_msg_id, str)
+                and _DISCORD_MESSAGE_ID_RE.fullmatch(raw_msg_id.strip())
+                else None
+            )
+            return bool(ok_val), (int(code_val) if code_val is not None else None), msg_id
+        if len(res) == 2:
+            ok_val, code_val = res
+            return bool(ok_val), (int(code_val) if code_val is not None else None), None
+    return bool(res), None, None
+
+
+def _invoke_discord_editor(
+    editor: DiscordEditor, url: str, message_id: str, payload: dict[str, Any]
+) -> tuple[bool, int | None]:
+    try:
+        res = editor(url, message_id, payload)
+    except Exception as exc:  # noqa: BLE001 - isolate injected callback without leaking webhook URL
+        logger.debug("Custom discord_editor failed (%s)", type(exc).__name__)
         return False, None
     if isinstance(res, tuple) and len(res) == 2:
         ok_val, code_val = res
@@ -795,19 +1054,23 @@ def _invoke_discord_sender(
     return bool(res), None
 
 
-def _post_discord_webhook_status(
-    webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
-) -> tuple[bool, int | None]:
-    cleaned = webhook_url.strip() if isinstance(webhook_url, str) else ""
-    if not validate_discord_webhook(cleaned):
-        return False, None
+def _post_discord_webhook_ex(
+    webhook_url: str,
+    payload: dict[str, Any],
+    *,
+    wait: bool = False,
+    timeout_sec: float = 8.0,
+) -> tuple[bool, int | None, str | None]:
+    target_url = _build_discord_post_url(webhook_url, wait=wait)
+    if not target_url:
+        return False, None, None
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     opener = build_opener(
         _NoRedirectHandler(),
         HTTPSHandler(context=ssl.create_default_context()),
     )
     req = Request(
-        cleaned,
+        target_url,
         data=body,
         headers={
             "Content-Type": "application/json; charset=utf-8",
@@ -818,15 +1081,74 @@ def _post_discord_webhook_status(
     try:
         with opener.open(req, timeout=timeout_sec) as resp:
             status = int(getattr(resp, "status", 200) or 200)
-            return 200 <= status < 300, status
+            ok = 200 <= status < 300
+            read_fn = getattr(resp, "read", None)
+            msg_id = (
+                _extract_discord_message_id(read_fn(8192))
+                if (ok and wait and callable(read_fn))
+                else None
+            )
+            return ok, status, msg_id
     except HTTPError as exc:
         status = int(exc.code)
         with suppress(OSError):
             exc.close()
         logger.debug("Discord monitor webhook returned HTTP %s", status)
-        return False, status
+        return False, status, None
     except (URLError, TimeoutError, OSError):
         logger.debug("Discord monitor webhook delivery failed")
+        return False, None, None
+
+
+def _post_discord_webhook_status(
+    webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
+) -> tuple[bool, int | None]:
+    ok, status, _msg_id = _post_discord_webhook_ex(
+        webhook_url, payload, wait=False, timeout_sec=timeout_sec
+    )
+    return ok, status
+
+
+def _patch_discord_webhook_message(
+    webhook_url: str,
+    message_id: str,
+    payload: dict[str, Any],
+    timeout_sec: float = 8.0,
+) -> tuple[bool, int | None]:
+    target_url = _build_discord_edit_url(webhook_url, message_id)
+    if not target_url:
+        return False, None
+    patch_body_dict: dict[str, Any] = {}
+    if "embeds" in payload:
+        patch_body_dict["embeds"] = payload["embeds"]
+    if "content" in payload:
+        patch_body_dict["content"] = payload["content"]
+    body = json.dumps(patch_body_dict, ensure_ascii=False).encode("utf-8")
+    opener = build_opener(
+        _NoRedirectHandler(),
+        HTTPSHandler(context=ssl.create_default_context()),
+    )
+    req = Request(
+        target_url,
+        data=body,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": USER_AGENT,
+        },
+        method="PATCH",
+    )
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            return 200 <= status < 300, status
+    except HTTPError as exc:
+        status = int(exc.code)
+        with suppress(OSError):
+            exc.close()
+        logger.debug("Discord monitor webhook edit returned HTTP %s", status)
+        return False, status
+    except (URLError, TimeoutError, OSError):
+        logger.debug("Discord monitor webhook edit failed")
         return False, None
 
 
@@ -857,9 +1179,13 @@ class MybkHealthMonitor:
         monotonic_fn: Callable[[], float] = time.monotonic,
         rng_fn: Callable[[float, float], float] = random.uniform,
         discord_sender: DiscordSender | None = None,
+        discord_editor: DiscordEditor | None = None,
         max_user_webhooks: int = MAX_USER_WEBHOOK_SUBSCRIBERS,
         user_webhook_ttl_seconds: float = USER_WEBHOOK_TTL_SECONDS,
         user_webhook_test_cooldown_seconds: float = USER_WEBHOOK_TEST_COOLDOWN_SECONDS,
+        user_webhook_alert_cooldown_seconds: float = USER_WEBHOOK_ALERT_COOLDOWN_SECONDS,
+        user_webhook_rearm_down_streak: int = USER_WEBHOOK_REARM_DOWN_STREAK,
+        user_webhook_live_edit_window_seconds: float = USER_WEBHOOK_LIVE_EDIT_WINDOW_SECONDS,
     ) -> None:
         env_enabled = os.environ.get("HCMUT_MONITOR_ENABLED", "1").strip().lower()
         self.enabled: bool = (
@@ -885,6 +1211,13 @@ class MybkHealthMonitor:
         self._user_webhook_test_cooldown_seconds = max(
             0.0, float(user_webhook_test_cooldown_seconds)
         )
+        self._user_webhook_alert_cooldown_seconds = max(
+            0.0, float(user_webhook_alert_cooldown_seconds)
+        )
+        self._user_webhook_rearm_down_streak = max(0, int(user_webhook_rearm_down_streak))
+        self._user_webhook_live_edit_window_seconds = max(
+            0.0, float(user_webhook_live_edit_window_seconds)
+        )
 
         raw_hook = (
             discord_webhook_url
@@ -908,6 +1241,7 @@ class MybkHealthMonitor:
         self._monotonic_fn = monotonic_fn
         self._rng_fn = rng_fn
         self._discord_sender = discord_sender
+        self._discord_editor = discord_editor
 
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
@@ -920,6 +1254,8 @@ class MybkHealthMonitor:
         self._last_probe_mono = 0.0
         self._next_check_mono: float | None = None
         self._challenge_streak = 0
+        self._up_streak = 0
+        self._down_streak = 0
 
         self._status: MonitorStatus = "INIT"
         self._mode: MonitorMode = self._initial_mode()
@@ -1084,6 +1420,13 @@ class MybkHealthMonitor:
                     last_test_mono=existing.last_test_mono,
                     last_sent_at=existing.last_sent_at,
                     send_count=existing.send_count,
+                    armed=existing.armed,
+                    down_streak_since_alert=existing.down_streak_since_alert,
+                    last_alert_mono=existing.last_alert_mono,
+                    last_message_id=existing.last_message_id,
+                    episode_started_at=existing.episode_started_at,
+                    episode_started_mono=existing.episode_started_mono,
+                    last_edited_state=existing.last_edited_state,
                 )
             else:
                 sub = _UserWebhookSub(
@@ -1158,7 +1501,7 @@ class MybkHealthMonitor:
 
         sender = self._discord_sender
         if sender is not None:
-            sent, _status_code = _invoke_discord_sender(sender, target_url, payload)
+            sent, _status_code, _msg_id = _invoke_discord_sender(sender, target_url, payload)
         else:
             sent = _post_discord_webhook(target_url, payload)
 
@@ -1184,33 +1527,100 @@ class MybkHealthMonitor:
         summary: str,
         advice: str,
         timestamp_iso: str,
+        now_mono: float,
+        prev_down_streak: int,
+        up_streak: int,
     ) -> None:
-        if prev_status == new_status:
-            return
-        now_mono = self._monotonic_fn()
-        targets: list[tuple[str, str]] = []
+        post_targets: list[tuple[str, str, dict[str, Any]]] = []
+        patch_targets: list[tuple[str, str, str, str, dict[str, Any]]] = []
+        alert_cooldown = self._user_webhook_alert_cooldown_seconds
+        rearm_streak = self._user_webhook_rearm_down_streak
+        edit_window = self._user_webhook_live_edit_window_seconds
+
         with self.lock:
             self._prune_expired_user_webhooks_locked(now_mono)
             for key, sub in self._user_webhooks.items():
-                if _should_notify_user_webhook(sub.notify_on, prev_status, new_status):
-                    targets.append((key, sub.url))
-        if not targets:
+                if not sub.armed:
+                    if rearm_streak <= 0:
+                        sub.armed = True
+                    elif new_status in {"DOWN", "CHALLENGE"}:
+                        sub.down_streak_since_alert += 1
+                        if sub.down_streak_since_alert >= rearm_streak:
+                            sub.armed = True
+                    elif new_status == "UP":
+                        # Isolated 1-sample red blip never accumulates into a fake outage.
+                        sub.down_streak_since_alert = 0
+                elif (
+                    rearm_streak > 0
+                    and sub.last_alert_mono is not None
+                    and new_status == "UP"
+                    and up_streak >= USER_WEBHOOK_STABLE_UP_STREAK
+                ):
+                    # Recovered and stabilized during cooldown; require a fresh real outage to re-arm.
+                    sub.armed = False
+                    sub.down_streak_since_alert = 0
+
+                recovery_edge = _should_notify_user_webhook(sub.notify_on, prev_status, new_status)
+                cooldown_ok = (
+                    sub.last_alert_mono is None
+                    or (now_mono - sub.last_alert_mono) >= alert_cooldown
+                )
+                if recovery_edge and sub.armed and cooldown_ok:
+                    payload = _build_user_recovery_discord_embed(
+                        prev_status=prev_status,
+                        new_status=new_status,
+                        summary=summary,
+                        advice=advice,
+                        timestamp_iso=timestamp_iso,
+                        down_streak=max(prev_down_streak, sub.down_streak_since_alert),
+                        cooldown_seconds=alert_cooldown,
+                    )
+                    post_targets.append((key, sub.url, payload))
+                    continue
+
+                if (
+                    sub.last_message_id
+                    and sub.episode_started_mono is not None
+                    and edit_window > 0.0
+                    and (now_mono - sub.episode_started_mono) <= edit_window
+                ):
+                    if new_status == "UP":
+                        if up_streak >= USER_WEBHOOK_STABLE_UP_STREAK:
+                            edit_state_key = "UP:STABLE"
+                        elif up_streak >= 2:
+                            edit_state_key = f"UP:{up_streak}"
+                        else:
+                            edit_state_key = "UP:FLAP"
+                    else:
+                        edit_state_key = new_status
+                    if edit_state_key != sub.last_edited_state:
+                        elapsed_s = max(1.0, now_mono - sub.episode_started_mono)
+                        edit_payload = _build_user_live_edit_discord_embed(
+                            new_status=new_status,
+                            up_streak=up_streak,
+                            summary=summary,
+                            advice=advice,
+                            timestamp_iso=timestamp_iso,
+                            episode_started_at=sub.episode_started_at,
+                            episode_elapsed_s=elapsed_s,
+                            cooldown_seconds=alert_cooldown,
+                        )
+                        patch_targets.append(
+                            (key, sub.url, sub.last_message_id, edit_state_key, edit_payload)
+                        )
+
+        if not post_targets and not patch_targets:
             return
 
-        payload = _build_user_recovery_discord_embed(
-            prev_status=prev_status,
-            new_status=new_status,
-            summary=summary,
-            advice=advice,
-            timestamp_iso=timestamp_iso,
-        )
         sender = self._discord_sender
+        editor = self._discord_editor
+        use_sync = sender is not None or editor is not None
 
-        def _deliver_one(key: str, url: str) -> None:
+        def _deliver_post(key: str, url: str, payload: dict[str, Any]) -> None:
             if sender is not None:
-                ok, status_code = _invoke_discord_sender(sender, url, payload)
+                ok, status_code, msg_id = _invoke_discord_sender(sender, url, payload)
             else:
-                ok, status_code = _post_discord_webhook_status(url, payload)
+                ok, status_code, msg_id = _post_discord_webhook_ex(url, payload, wait=True)
             with self.lock:
                 cur = self._user_webhooks.get(key)
                 if cur is None or cur.url != url:
@@ -1218,23 +1628,58 @@ class MybkHealthMonitor:
                 if ok:
                     cur.last_sent_at = timestamp_iso
                     cur.send_count += 1
+                    cur.armed = rearm_streak <= 0
+                    cur.down_streak_since_alert = 0
+                    cur.last_alert_mono = now_mono
+                    cur.last_message_id = msg_id
+                    cur.episode_started_at = timestamp_iso
+                    cur.episode_started_mono = now_mono
+                    cur.last_edited_state = f"{new_status}:1"
                 elif status_code in (401, 404):
                     self._user_webhooks.pop(key, None)
 
-        if sender is not None:
-            for key, url in targets:
-                _deliver_one(key, url)
+        def _deliver_patch(
+            key: str, url: str, message_id: str, edit_state_key: str, payload: dict[str, Any]
+        ) -> None:
+            if editor is not None:
+                ok, status_code = _invoke_discord_editor(editor, url, message_id, payload)
+            elif sender is not None:
+                # Test injected discord_sender without discord_editor: never hit live Discord.
+                return
+            else:
+                ok, status_code = _patch_discord_webhook_message(url, message_id, payload)
+            with self.lock:
+                cur = self._user_webhooks.get(key)
+                if cur is None or cur.url != url or cur.last_message_id != message_id:
+                    return
+                if ok:
+                    cur.last_edited_state = edit_state_key
+                elif status_code in (401, 403, 404):
+                    # Old message was deleted or cannot be edited; keep webhook subscription intact.
+                    cur.last_message_id = None
+
+        if use_sync:
+            for key, url, payload in post_targets:
+                _deliver_post(key, url, payload)
+            for key, url, message_id, edit_state_key, edit_payload in patch_targets:
+                _deliver_patch(key, url, message_id, edit_state_key, edit_payload)
             return
 
         def _bg_deliver_all() -> None:
-            if len(targets) == 1:
-                _deliver_one(targets[0][0], targets[0][1])
+            total = len(post_targets) + len(patch_targets)
+            if total == 1:
+                if post_targets:
+                    _deliver_post(*post_targets[0])
+                else:
+                    _deliver_patch(*patch_targets[0])
                 return
-            max_workers = min(8, len(targets))
+            max_workers = min(8, total)
             with ThreadPoolExecutor(
                 max_workers=max_workers, thread_name_prefix="mybk-user-wh"
             ) as pool:
-                futures = [pool.submit(_deliver_one, key, url) for key, url in targets]
+                futures = [pool.submit(_deliver_post, *item) for item in post_targets] + [
+                    pool.submit(_deliver_patch, *item) for item in patch_targets
+                ]
                 for fut in futures:
                     try:
                         fut.result()
@@ -1271,10 +1716,22 @@ class MybkHealthMonitor:
 
         with self.lock:
             prev_status = self._status
+            prev_down_streak = self._down_streak
             if ev.status == "CHALLENGE":
                 self._challenge_streak += 1
             else:
                 self._challenge_streak = 0
+
+            if ev.status == "UP":
+                self._up_streak += 1
+                self._down_streak = 0
+            elif ev.status in {"DOWN", "CHALLENGE"}:
+                self._down_streak += 1
+                self._up_streak = 0
+            else:
+                self._up_streak = 0
+                self._down_streak = 0
+            cur_up_streak = self._up_streak
 
             next_delay, next_mode = compute_next_interval_seconds(
                 now_vn,
@@ -1331,6 +1788,9 @@ class MybkHealthMonitor:
             summary=ev.summary,
             advice=ev.advice,
             timestamp_iso=now_iso,
+            now_mono=now_mono,
+            prev_down_streak=prev_down_streak,
+            up_streak=cur_up_streak,
         )
         return next_delay
 

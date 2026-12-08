@@ -187,6 +187,8 @@ def test_user_webhook_green_only_transitions_and_env_isolation():
         now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
         monotonic_fn=lambda: fake_mono[0],
         discord_sender=lambda url, payload: sent.append((url, payload)) or True,
+        user_webhook_alert_cooldown_seconds=0.0,
+        user_webhook_rearm_down_streak=0,
     )
 
     wh = mon.set_user_webhook("sess-green", VALID_HOOK_A, notify_on="green")
@@ -214,7 +216,7 @@ def test_user_webhook_green_only_transitions_and_env_isolation():
     assert len(sent) == 1
     assert sent[0][0] == VALID_HOOK_A
     embed0 = sent[0][1]["embeds"][0]
-    assert embed0["title"] == "🟢 MyBK ĐKMH đã XANH (Ổn định)!"
+    assert embed0["title"] == "🟢 MyBK ĐKMH vừa mở Xanh!"
     assert embed0["url"] == DKMH_PROBE_URL
     assert "content" not in sent[0][1]  # No @everyone spam
 
@@ -267,6 +269,8 @@ def test_user_webhook_usable_mode_transitions():
         now_fn=lambda: datetime(2026, 12, 8, 10, 5, 0, tzinfo=VN_TZ),
         monotonic_fn=lambda: fake_mono[0],
         discord_sender=lambda url, payload: sent.append((url, payload)) or True,
+        user_webhook_alert_cooldown_seconds=0.0,
+        user_webhook_rearm_down_streak=0,
     )
     mon.set_user_webhook("sess-usable", VALID_HOOK_B, notify_on="usable")
 
@@ -458,14 +462,68 @@ def test_user_webhook_dead_401_404_auto_cleanup_and_http_status(monkeypatch: pyt
     monkeypatch.setattr(mybk_monitor, "build_opener", lambda *_a: _FakeOpener204())
     assert _post_discord_webhook_status(hook_404, {"embeds": []}) == (True, 204)
 
+    # Also test real _post_discord_webhook_ex(wait=True) + _patch_discord_webhook_message
+    captured_reqs: list[Request] = []
+
+    class _FakeRespWithBody:
+        def __init__(self, status: int, body: bytes = b"") -> None:
+            self.status = status
+            self._body = body
+
+        def read(self, _n: int = -1) -> bytes:
+            return self._body
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    class _FakeOpenerCapture:
+        def __init__(self, status: int, body: bytes = b"") -> None:
+            self._status = status
+            self._body = body
+
+        def open(self, req: Request, timeout: float = 8.0) -> Any:
+            captured_reqs.append(req)
+            return _FakeRespWithBody(self._status, self._body)
+
+    monkeypatch.setattr(
+        mybk_monitor,
+        "build_opener",
+        lambda *_a: _FakeOpenerCapture(200, b'{"id": "1357924680135792468"}'),
+    )
+    ok_ex, st_ex, mid_ex = mybk_monitor._post_discord_webhook_ex(
+        hook_404, {"username": "BK Plan", "embeds": [{"title": "UP"}]}, wait=True
+    )
+    assert (ok_ex, st_ex, mid_ex) == (True, 200, "1357924680135792468")
+    assert captured_reqs[-1].get_method() == "POST"
+    assert "wait=true" in captured_reqs[-1].full_url
+
+    monkeypatch.setattr(mybk_monitor, "build_opener", lambda *_a: _FakeOpenerCapture(200, b"{}"))
+    ok_patch, st_patch = mybk_monitor._patch_discord_webhook_message(
+        hook_404,
+        "1357924680135792468",
+        {"username": "ShouldStrip", "embeds": [{"title": "Edited"}]},
+    )
+    assert (ok_patch, st_patch) == (True, 200)
+    assert captured_reqs[-1].get_method() == "PATCH"
+    assert captured_reqs[-1].full_url.endswith("/messages/1357924680135792468")
+    patch_sent_body = json.loads((captured_reqs[-1].data or b"{}").decode("utf-8"))
+    assert "username" not in patch_sent_body
+    assert patch_sent_body["embeds"] == [{"title": "Edited"}]
+
     # Verify background thread auto-removal when discord_sender is None
     done_ev = threading.Event()
 
-    def _fake_post_status(_url: str, _payload: dict[str, Any], timeout_sec: float = 8.0):
+    def _fake_post_ex(
+        _url: str, _payload: dict[str, Any], *, wait: bool = False, timeout_sec: float = 8.0
+    ):
+        assert wait is True
         done_ev.set()
-        return False, 404
+        return False, 404, None
 
-    monkeypatch.setattr(mybk_monitor, "_post_discord_webhook_status", _fake_post_status)
+    monkeypatch.setattr(mybk_monitor, "_post_discord_webhook_ex", _fake_post_ex)
     bg_state = ["DOWN"]
     bg_mono = [100.0]
     bg_mon = MybkHealthMonitor(
@@ -794,3 +852,218 @@ def test_webapp_monitor_webhook_cloud_multi_session_isolation_and_presession_inv
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_mybk_monitor_probes_home_action_and_detects_dkmh_overload_banners():
+    """Guard against false-green UP when /dkmh/home.action returns DKMH crowd-control banners."""
+    assert DKMH_PROBE_URL == "https://mybk.hcmut.edu.vn/dkmh/home.action"
+
+    # Both HTTP 503 and HTTP 200 overload text (ASCII and Vietnamese diacritics) -> OVERLOAD
+    overload_samples = (
+        "He thong DKMH dang dong, vui long cho 30 giay roi thu lai.",
+        "He thong DKMH dang dong, vui long cho 10 giay roi thu lai",
+        "Hệ thống ĐKMH đang đông, vui lòng chờ 15 giây rồi thử lại.",
+        "Hệ thống đang quá tải, vui lòng quay lại sau.",
+        "Hệ thống đang bảo trì định kỳ.",
+        "Vui lòng chờ 20 giây rồi thử lại",
+    )
+    for sample in overload_samples:
+        assert mybk_monitor.classify_body(sample) == "OVERLOAD", f"Missed overload: {sample!r}"
+
+    # Normal healthy HTML stays CLEAN
+    assert (
+        mybk_monitor.classify_body(
+            "<html><head><title>HCMUT - Central Authentication Service</title></head><body>Vui lòng đăng nhập</body></html>"
+        )
+        == "CLEAN"
+    )
+    assert mybk_monitor.classify_body("<html><body>Đăng ký môn học HK262</body></html>") == "CLEAN"
+
+    # Regression: HTTP 503 and HTTP 200 with DKMH overload banner must evaluate to DOWN (never UP)
+    # and must NOT probe SSO or trigger green-recovery Discord webhook.
+    probed_urls: list[str] = []
+    sent: list[tuple[str, dict[str, Any]]] = []
+    fake_mono = [500.0]
+    mode = ["OVERLOAD_503"]
+
+    def _probe(url: str, _timeout: float) -> ProbeResult:
+        probed_urls.append(url)
+        if url == DKMH_PROBE_URL:
+            if mode[0] == "OVERLOAD_503":
+                return ProbeResult(True, 503, 190, body_class="OVERLOAD")
+            if mode[0] == "OVERLOAD_200":
+                return ProbeResult(True, 200, 140, body_class="OVERLOAD")
+            return ProbeResult(True, 200, 180, body_class="CLEAN")
+        return ProbeResult(True, 200, 150, body_class="CLEAN")
+
+    mon = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_probe,
+        now_fn=lambda: datetime(2026, 12, 8, 15, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: fake_mono[0],
+        discord_sender=lambda url, payload: sent.append((url, payload)) or True,
+    )
+    mon.set_user_webhook("sess-overload", VALID_HOOK_A, notify_on="green")
+
+    ok1, _, snap1 = mon.trigger_check_now()
+    assert ok1 is True
+    assert snap1["status"] == "DOWN"
+    assert snap1["dkmh"]["ok"] is False
+    assert "đang đông" in snap1["dkmh"]["detail"]
+    assert probed_urls == [DKMH_PROBE_URL]
+    assert sent == []
+
+    fake_mono[0] += 15.0
+    mode[0] = "OVERLOAD_200"
+    ok2, _, snap2 = mon.trigger_check_now()
+    assert ok2 is True
+    assert snap2["status"] == "DOWN"
+    assert snap2["dkmh"]["ok"] is False
+    assert snap2["dkmh"]["http_status"] == 200
+    assert sent == []
+
+    # Only when /dkmh/home.action + SSO are both cleanly healthy does it transition DOWN -> UP & notify!
+    fake_mono[0] += 15.0
+    mode[0] = "UP"
+    ok3, _, snap3 = mon.trigger_check_now()
+    assert ok3 is True
+    assert snap3["status"] == "UP"
+    assert len(sent) == 1
+    assert sent[0][0] == VALID_HOOK_A
+
+
+def test_user_webhook_antiflapping_cooldown_hysteresis_and_live_edit():
+    """Verify instant leading-edge ping, 5m cooldown, >=2 DOWN re-arm, and silent PATCH live-edits."""
+    fake_mono = [1000.0]
+    probe_state = ["DOWN"]
+    posts: list[tuple[str, dict[str, Any]]] = []
+    edits: list[tuple[str, str, dict[str, Any]]] = []
+    next_msg_id = [1000000000000000001]
+    edit_status_override: list[tuple[bool, int | None] | None] = [None]
+
+    def _sender(url: str, payload: dict[str, Any]) -> tuple[bool, int | None, str | None]:
+        posts.append((url, payload))
+        mid = str(next_msg_id[0])
+        next_msg_id[0] += 1
+        return True, 200, mid
+
+    def _editor(url: str, msg_id: str, payload: dict[str, Any]) -> tuple[bool, int | None]:
+        edits.append((url, msg_id, payload))
+        if edit_status_override[0] is not None:
+            return edit_status_override[0]
+        return True, 200
+
+    mon = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_make_stateful_probe(probe_state),
+        now_fn=lambda: datetime(2026, 12, 8, 15, 31, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: fake_mono[0],
+        discord_sender=_sender,
+        discord_editor=_editor,
+    )
+    mon.set_user_webhook("sess-flap", VALID_HOOK_A, notify_on="green")
+
+    def _step(state: str, dt: float = 20.0) -> None:
+        fake_mono[0] += dt
+        probe_state[0] = state
+        ok, _, _ = mon.trigger_check_now()
+        assert ok is True
+
+    # 1. Extended outage (4 consecutive DOWNs): completely silent
+    for _ in range(4):
+        _step("DOWN")
+    assert len(posts) == 0 and len(edits) == 0
+
+    # 2. First GREEN sample: instant 0-delay leading-edge PING mentioning outage streak!
+    _step("UP")
+    assert len(posts) == 1 and len(edits) == 0
+    assert "vừa mở Xanh" in posts[0][1]["embeds"][0]["title"]
+    assert "4 nhịp lỗi" in posts[0][1]["embeds"][0]["description"]
+    first_mid = "1000000000000000001"
+
+    # 3. Consecutive UP #2 & UP #3 silently PATCH the same message; UP #4 is deduplicated (0 calls)
+    _step("UP")
+    assert len(posts) == 1 and len(edits) == 1
+    assert edits[0][1] == first_mid
+    assert "username" not in edits[0][2]
+    assert "2 nhịp liên tiếp" in edits[0][2]["embeds"][0]["title"]
+
+    _step("UP")
+    assert len(posts) == 1 and len(edits) == 2
+    assert "XANH ỔN ĐỊNH" in edits[1][2]["embeds"][0]["title"]
+
+    _step("UP")
+    assert len(posts) == 1 and len(edits) == 2  # Deduped: stays quiet once stable!
+
+    # 4. Drops back to DOWN x2: silently PATCHes existing message once to "vừa đóng lại", 0 pings
+    _step("DOWN")
+    assert len(posts) == 1 and len(edits) == 3
+    assert "vừa đóng lại" in edits[2][2]["embeds"][0]["title"]
+    _step("DOWN")
+    assert len(posts) == 1 and len(edits) == 3  # Deduped while staying DOWN
+
+    # 5. Flaps back UP inside 5-minute cooldown -> NO new ping, silently PATCHes message to green
+    _step("UP")
+    assert len(posts) == 1 and len(edits) == 4
+    assert "bật Xanh lại" in edits[3][2]["embeds"][0]["title"]
+
+    # 6. Stabilizes UP x3 during cooldown (disarms old outage), then >5m later has a 1-red glitch & SLOW glitch:
+    _step("UP")
+    _step("UP")
+    assert len(posts) == 1
+    _step("SLOW", dt=320.0)  # Past 5m cooldown, but SLOW is not a full outage!
+    _step("UP")
+    assert len(posts) == 1  # Zero spam on UP -> SLOW -> UP!
+
+    _step("DOWN")  # Only 1 isolated red blip (< 2 re-arm threshold)
+    _step("UP")
+    assert len(posts) == 1  # Zero spam on isolated 1-red blip!
+
+    # 7. Real new outage (>= 2 consecutive DOWNs) after cooldown -> next UP fires NEW PING #2!
+    _step("DOWN")
+    _step("DOWN")
+    _step("UP")
+    assert len(posts) == 2
+    assert mon.get_user_webhook("sess-flap")["send_count"] == 2
+
+    # 8. If Discord returns 404 on PATCH (user deleted old message), clear message_id but keep subscriber!
+    edit_status_override[0] = (False, 404)
+    edits_before = len(edits)
+    _step("DOWN")
+    assert len(edits) == edits_before + 1
+    assert mon.get_user_webhook("sess-flap")["configured"] is True
+    # Subsequent transitions stop trying to PATCH the deleted message
+    _step("UP")
+    assert len(edits) == edits_before + 1
+
+
+def test_discord_post_and_edit_url_builders_and_ssrf_safety():
+    """Verify ?wait=true and PATCH /messages/{id} URL builders enforce strict Discord allowlist."""
+    # Preserves thread_id while appending wait=true
+    hook_with_thread = f"{VALID_HOOK_A}?thread_id=998877665544332211"
+    post_url = mybk_monitor._build_discord_post_url(hook_with_thread, wait=True)
+    assert post_url.startswith(f"{VALID_HOOK_A}?")
+    assert "thread_id=998877665544332211" in post_url
+    assert "wait=true" in post_url
+
+    # Edit URL places /messages/{id} before query, preserves numeric thread_id, drops wait
+    edit_url = mybk_monitor._build_discord_edit_url(
+        f"{VALID_HOOK_A}?wait=true&thread_id=998877665544332211",
+        "1234567890123456789",
+    )
+    assert edit_url == f"{VALID_HOOK_A}/messages/1234567890123456789?thread_id=998877665544332211"
+
+    # Rejects traversal / non-numeric message IDs / non-Discord URLs
+    assert mybk_monitor._build_discord_edit_url(VALID_HOOK_A, "../123456789012") == ""
+    assert mybk_monitor._build_discord_edit_url(VALID_HOOK_A, "abc1234567890") == ""
+    assert (
+        mybk_monitor._build_discord_edit_url(
+            "https://evil.example/api/webhooks/1/a", "123456789012"
+        )
+        == ""
+    )
+    assert (
+        mybk_monitor._build_discord_post_url("http://127.0.0.1/api/webhooks/1/a", wait=True) == ""
+    )
