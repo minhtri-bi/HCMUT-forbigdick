@@ -24,13 +24,13 @@ EXPECTED_THEMES = [
 EXPECTED_CUSTOM_BASES = ["#000000", "#111114", "#f4f1e8", "#ffffff"]
 EXPECTED_CUSTOM_ACCENTS = [
     "#f4f4f5",
-    "#e5a53a",
-    "#3ecf8e",
-    "#e56b7f",
+    "#f0b84c",
+    "#38d9c4",
+    "#e27ec0",
     "#a78bfa",
     "#fb923c",
-    "#2dd4bf",
-    "#3b82f6",
+    "#34d399",
+    "#60a5fa",
 ]
 
 EXPECTED_CUSTOM_CSS_VARS = [
@@ -60,10 +60,22 @@ EXPECTED_CUSTOM_CSS_VARS = [
     "--glass-pane",
     "--glass-card",
     "--glass-elevated",
+    "--glass-well",
     "--glass-hover",
     "--surface-calm",
     "--surface-float",
     "--surface-disabled",
+    "--blur-recessed",
+    "--blur-pane",
+    "--blur-card",
+    "--blur-elevated",
+    "--glass-border",
+    "--glass-border-strong",
+    "--border-float",
+    "--hairline",
+    "--hairline-strong",
+    "--specular-rim",
+    "--specular-rim-soft",
     "--control-bg",
     "--control-bg-hover",
     "--card-bg",
@@ -72,10 +84,60 @@ EXPECTED_CUSTOM_CSS_VARS = [
     "--table-bg",
     "--table-head-bg",
     "--seg-active-bg",
+    "--btn-sec-bg",
+    "--btn-sec-hover",
+    "--bar-tint",
+    "--well-hover",
     "--select-option-bg",
     "--toast-bg",
+    "--switch-track",
+    "--switch-track-border",
     "--switch-thumb-checked",
+    "--seat-tag-bg",
     "--gpa-dot-ring",
+    "--scrollbar-thumb",
+    "--scrollbar-thumb-hover",
+    "--shadow-sm",
+    "--shadow-md",
+    "--shadow-lg",
+    "--shadow-float",
+    "--control-radius",
+    "--radius-sm",
+    "--radius-md",
+    "--radius-lg",
+    "--radius-xl",
+    "--radius-2xl",
+    "--emerald",
+    "--emerald-live",
+    "--on-emerald",
+    "--emerald-soft",
+    "--emerald-border",
+    "--emerald-ink",
+    "--amber",
+    "--amber-soft",
+    "--amber-border",
+    "--amber-ink",
+    "--rose",
+    "--on-rose",
+    "--rose-soft",
+    "--rose-border",
+    "--rose-ink",
+    "--teal",
+    "--teal-soft",
+    "--teal-border",
+    "--teal-ink",
+    "--slot-d1-dot",
+    "--slot-d1-bg",
+    "--slot-d1-border",
+    "--slot-d1-ink",
+    "--slot-swap-bg",
+    "--slot-swap-border",
+    "--slot-focus-bg",
+    "--slot-focus-border",
+    "--slot-retake-bg",
+    "--slot-retake-border",
+    "--slot-light-bg",
+    "--slot-light-border",
 ]
 
 FORBIDDEN_OCEAN_BLUE_RE = re.compile(
@@ -167,6 +229,23 @@ def test_index_html_default_pure_black_and_switcher_contract() -> None:
         'id="customAccentBtnSample"',
         'id="customContrastAccentVal"',
         'id="customContrastAccentGrade"',
+        'id="customContrastSepVal"',
+        'id="customContrastSepGrade"',
+        'id="customCraftControls"',
+        'id="customSurfaceStyleGroup"',
+        'id="customRadiusGroup"',
+        'id="customSlotPaletteGroup"',
+        'id="customAtmosphereGroup"',
+        'id="customAutoGuard"',
+        'id="customGuardBadge"',
+        'id="customSavedSection"',
+        'id="customSavedList"',
+        'id="btnCustomSavePreset"',
+        'id="customImportRow"',
+        'id="inpCustomThemeCode"',
+        'id="btnCustomImportApply"',
+        'id="btnCustomCopyCode"',
+        'id="btnCustomPasteCode"',
         'id="btnCustomSeedFromPreset"',
         'id="btnCustomReset"',
     ):
@@ -182,10 +261,14 @@ def test_index_html_default_pure_black_and_switcher_contract() -> None:
     found_accents = re.findall(r'data-custom-accent="([^"]+)"', html)
     assert [a.lower() for a in found_accents] == EXPECTED_CUSTOM_ACCENTS
 
-    # Zero ocean-blue leftovers in HTML & JS
+    # Zero ocean-blue leftovers in HTML, JS & Docs
     assert FORBIDDEN_OCEAN_BLUE_RE.search(html) is None
     js = APP_JS.read_text(encoding="utf-8")
     assert FORBIDDEN_OCEAN_BLUE_RE.search(js) is None
+    docs = (WEB_DIR / "docs.html").read_text(encoding="utf-8")
+    assert FORBIDDEN_OCEAN_BLUE_RE.search(docs) is None
+    for theme_id, _, _ in EXPECTED_THEMES:
+        assert f'html[data-theme="{theme_id}"]' in docs
 
 
 def test_app_js_theme_api_and_canvas_palettes_contract() -> None:
@@ -278,7 +361,7 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
             "storedCustom": json.dumps(
                 {
                     "canvas": "#000000",
-                    "surface": "#121214",
+                    "surface": "#18181f",
                     "autoSurface": True,
                     "accent": "#A78BFA",
                 }
@@ -286,7 +369,7 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
             "expScheme": "dark",
             "expCanvas": "#000000",
             "expAccent": "#a78bfa",
-            "expCardBg": "#121214",
+            "expCardBg": "#18181f",
             "expInk": "#f5f5f7",
             "expOnAccent": "#09090b",
             "expMesh": "none",
@@ -294,12 +377,12 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
         {
             "name": "valid-light-auto",
             "storedCustom": json.dumps(
-                {"canvas": "#F5F2EB", "autoSurface": True, "accent": "#8B4A1E"}
+                {"canvas": "#F5F2EB", "autoSurface": True, "accent": "#703517"}
             ),
             "expScheme": "light",
             "expCanvas": "#f5f2eb",
-            "expAccent": "#8b4a1e",
-            "expCardBg": "#fcfbf9",
+            "expAccent": "#703517",
+            "expCardBg": "#fdfcfb",
             "expInk": "#141416",
             "expOnAccent": "#ffffff",
             "expMesh": None,
@@ -311,15 +394,33 @@ def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
                     "canvas": "#0d1117",
                     "surface": "#1a2230",
                     "autoSurface": False,
-                    "accent": "#3ECF8E",
+                    "accent": "#38D9C4",
                 }
             ),
             "expScheme": "dark",
             "expCanvas": "#0d1117",
-            "expAccent": "#3ecf8e",
+            "expAccent": "#38d9c4",
             "expCardBg": "#1a2230",
             "expInk": "#f5f5f7",
             "expOnAccent": "#09090b",
+            "expMesh": None,
+        },
+        {
+            "name": "anti-clash-white-on-white-accent",
+            "storedCustom": json.dumps(
+                {
+                    "canvas": "#FFFFFF",
+                    "autoSurface": True,
+                    "accent": "#F4F4F5",
+                    "autoGuard": True,
+                }
+            ),
+            "expScheme": "light",
+            "expCanvas": "#ffffff",
+            "expAccent": None,
+            "expCardBg": "#ffffff",
+            "expInk": "#141416",
+            "expOnAccent": "#ffffff",
             "expMesh": None,
         },
     ]
@@ -411,7 +512,8 @@ for (const c of customCases) {
   }
   if (
     props.get("--canvas") !== c.expCanvas ||
-    props.get("--accent") !== c.expAccent ||
+    (c.expAccent !== null && props.get("--accent") !== c.expAccent) ||
+    (c.expAccent === null && props.get("--accent") === "#f4f4f5") ||
     props.get("--card-bg") !== c.expCardBg ||
     props.get("--ink") !== c.expInk ||
     props.get("--on-accent") !== c.expOnAccent ||
@@ -576,20 +678,58 @@ assert(backToAuto.autoSurface === true && backToAuto.surface !== "#e8e0d0", "re-
 
 // 4. Exhaustive WCAG AA >= 4.5:1 guarantee for --on-accent across tricky accents (including crossover grays)
 const accentSamples = [
-  "#000000", "#ffffff", "#f4f4f5", "#e5a53a", "#3ecf8e", "#e56b7f",
-  "#a78bfa", "#fb923c", "#2dd4bf", "#3b82f6", "#8b4a1e", "#facc15",
+  "#000000", "#ffffff", "#f4f4f5", "#f0b84c", "#38d9c4", "#e27ec0",
+  "#a78bfa", "#fb923c", "#34d399", "#60a5fa", "#703517", "#facc15",
   "#737373", "#757575", "#767676", "#777777", "#787878", "#797979", "#808080",
 ];
 for (const acc of accentSamples) {
-  api.setCustom({ canvas: "#000000", accent: acc }, false);
+  api.setCustom({ canvas: "#000000", accent: acc, autoGuard: false }, false);
+  const effAcc = props.get("--accent");
   const onAcc = props.get("--on-accent");
-  const ratio = contrast(acc, onAcc);
+  const ratio = contrast(effAcc, onAcc);
   assert(ratio >= 4.5, `WCAG AA failed for accent=${acc} onAccent=${onAcc} ratio=${ratio.toFixed(2)}`);
 }
 
+// 4b. Anti-Clash Guard: rescues white-on-white accent (#ffffff + #f4f4f5), inverted manual surface polarity, and semantic clash
+api.setCustom({ canvas: "#ffffff", accent: "#f4f4f5", autoSurface: true, autoGuard: true }, false);
+const rescuedAcc = props.get("--accent");
+assert(rescuedAcc !== "#f4f4f5", "Anti-Clash Guard must rescue #f4f4f5 accent on #ffffff canvas");
+assert(contrast(rescuedAcc, "#ffffff") >= 3.3, `Rescued accent contrast too low: ${contrast(rescuedAcc, "#ffffff").toFixed(2)}`);
+assert(contrast(rescuedAcc, props.get("--on-accent")) >= 4.5, "Rescued accent button ink must pass AA");
+
+api.setCustom({ canvas: "#f4f1e8", surface: "#111114", autoSurface: false, accent: "#703517", autoGuard: true }, false);
+assert(contrast(props.get("--ink"), props.get("--card-bg")) >= 7.0, "Anti-Clash Guard must protect readability against opposite-polarity manual surface");
+
+// 4c. Craft axes (surfaceStyle, radiusPreset, slotPalette, atmosphere) + share code round-trip + saved presets
+api.setCustom({
+  canvas: "#141923",
+  accent: "#38d9c4",
+  surfaceStyle: "solid",
+  radiusPreset: "sharp",
+  slotPalette: "vivid",
+  atmosphere: "clean",
+  autoGuard: true,
+}, true);
+assert(props.get("--blur-pane") === "none", "solid surfaceStyle must disable blur");
+assert(props.get("--control-radius") === "6px", "sharp radiusPreset must set 6px control radius");
+assert(props.get("--bg-mesh") === "none", "clean atmosphere must disable bg-mesh");
+
+const code = api.encodeCustomCode();
+assert(code.startsWith("BKTHEME1:"), "share code must have BKTHEME1 prefix");
+const decoded = api.decodeCustomCode(code);
+assert(decoded && decoded.canvas === "#141923" && decoded.surfaceStyle === "solid" && decoded.radiusPreset === "sharp" && decoded.slotPalette === "vivid" && decoded.atmosphere === "clean", "decodeCustomCode round-trip failed");
+assert(api.decodeCustomCode("BKTHEME1:bad-code") === null, "malformed code must return null");
+assert(api.decodeCustomCode("<script>alert(1)</script>") === null, "XSS payload code must return null");
+
+const savedList = api.saveCustomPreset("Ocean Lab");
+assert(savedList.length === 1 && savedList[0].name === "Ocean Lab", "saveCustomPreset failed");
+assert(api.listSavedCustom().length === 1, "listSavedCustom failed");
+const afterDel = api.deleteCustomPreset(savedList[0].id);
+assert(afterDel.length === 0, "deleteCustomPreset failed");
+
 // 5. CRITICAL CLEANUP: switching back to presets removes 100% of inline --* properties!
 for (const preset of ["pure-black", "warm-paper", "obsidian-pine"]) {
-  api.setCustom({ canvas: "#111114", accent: "#fb923c" }, false);
+  api.setCustom({ canvas: "#111114", accent: "#fb923c", surfaceStyle: "glass", radiusPreset: "soft" }, false);
   assert(props.size === expectedVars.length, "precondition custom vars applied");
   api.set(preset, true);
   assert(api.get() === preset, `expected preset ${preset}`);
@@ -600,9 +740,9 @@ for (const preset of ["pure-black", "warm-paper", "obsidian-pine"]) {
 
 // 6. seedCustomFrom & resetCustom
 const seeded = api.seedCustomFrom("obsidian-pine", true);
-assert(api.get() === "custom" && seeded.canvas === "#070d0a" && seeded.accent === "#3ecf8e", "seedCustomFrom failed");
+assert(api.get() === "custom" && seeded.canvas === "#070d0a" && seeded.accent === "#38d9c4", "seedCustomFrom failed");
 const reset = api.resetCustom(true);
-assert(api.get() === "custom" && reset.canvas === "#000000" && reset.surface === "#121214" && reset.accent === "#f4f4f5" && reset.autoSurface === true, "resetCustom failed");
+assert(api.get() === "custom" && reset.canvas === "#000000" && reset.surface === "#18181f" && reset.accent === "#f4f4f5" && reset.autoSurface === true && reset.surfaceStyle === "layered" && reset.autoGuard === true, "resetCustom failed");
 """
 
     run_proc = subprocess.run(
@@ -682,3 +822,61 @@ def test_wcag_aa_accent_ink_and_on_emerald_rose_css_tokens() -> None:
         assert em and on_em and ro and on_ro, f"Missing tokens in {theme_sel}"
         assert _contrast(em.group(1), on_em.group(1)) >= 4.5, f"AA fail emerald in {theme_sel}"
         assert _contrast(ro.group(1), on_ro.group(1)) >= 4.5, f"AA fail rose in {theme_sel}"
+
+
+def test_curated_themes_monotonic_elevation_and_semantic_separation() -> None:
+    """All 6 curated themes maintain distinct 5-tier surfaces and >=65 RGB distance from semantic roles."""
+    import math
+
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+
+    def _hex_rgb(h: str) -> tuple[int, int, int]:
+        return (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16))
+
+    def _rgb_dist(a: str, b: str) -> float:
+        ra, rb = _hex_rgb(a), _hex_rgb(b)
+        return math.sqrt(sum((x - y) ** 2 for x, y in zip(ra, rb, strict=True)))
+
+    def _lum(h: str) -> float:
+        def _lin(c: int) -> float:
+            s = c / 255.0
+            return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+
+        r, g, b = _hex_rgb(h)
+        return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+    def _parse_rgb_like(raw: str) -> str:
+        m_hex = re.search(r"#[0-9a-f]{6}", raw, re.IGNORECASE)
+        if m_hex:
+            return m_hex.group(0).lower()
+        m_rgba = re.search(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", raw)
+        assert m_rgba, f"Cannot parse color: {raw}"
+        return f"#{int(m_rgba.group(1)):02x}{int(m_rgba.group(2)):02x}{int(m_rgba.group(3)):02x}"
+
+    for theme_id, scheme, _ in EXPECTED_THEMES:
+        idx = css.index(f'html[data-theme="{theme_id}"]')
+        body = css[css.index("{", idx) + 1 : css.index("}", idx)]
+        tokens = {
+            m.group(1): m.group(2).strip() for m in re.finditer(r"(--[a-z0-9-]+):\s*([^;]+);", body)
+        }
+        accent = _parse_rgb_like(tokens["--accent"])
+        for sem in ("--emerald", "--amber", "--rose", "--teal"):
+            sem_hex = _parse_rgb_like(tokens[sem])
+            dist = _rgb_dist(accent, sem_hex)
+            assert dist >= 65.0, (
+                f"{theme_id} accent {accent} clashes with {sem} {sem_hex} (dist={dist:.1f})"
+            )
+
+        canvas = _parse_rgb_like(tokens["--canvas"])
+        recessed = _parse_rgb_like(tokens["--glass-recessed"])
+        pane = _parse_rgb_like(tokens["--glass-pane"])
+        card = _parse_rgb_like(tokens["--card-bg"])
+        elev = _parse_rgb_like(tokens["--surface-float"])
+        if scheme == "dark":
+            assert _lum(canvas) < _lum(recessed) < _lum(pane) < _lum(card) < _lum(elev), (
+                f"Dark surface elevation not strictly monotonic in {theme_id}"
+            )
+        else:
+            assert _lum(recessed) < _lum(canvas) < _lum(pane) < _lum(card) <= _lum(elev), (
+                f"Light surface elevation hierarchy broken in {theme_id}"
+            )

@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-09-nang-cap-6-bo-giao-dien-phan",
+    "deployed_at": "2026-12-09T10:32:56+07:00",
+    "title": "Nâng cấp 6 bộ giao diện phân tầng 5 mức, Custom Theme Studio chống trùng màu & đồng bộ /docs",
+    "bullets": [
+      "Giao diện & 6 bộ màu: thiết kế lại thang bề mặt 5 tầng rõ độ sâu (Nền, Hộc, Khung, Thẻ, Hộp nổi) và tách hoàn toàn màu nhấn khỏi màu trạng thái chỗ trống/cảnh báo/học lại trên Rừng đêm, Than chì, Đỏ vang và Giấy ấm.",
+      "Custom Theme Studio: bổ sung tùy chỉnh Chất liệu bề mặt (Tầng/Kính/Phẳng/Nét), Bo góc, phong cách Ô lịch, Ánh nền, cơ chế Chống trùng màu tự động đo 3 chỉ số (Chữ/Thẻ, Nút, Tách lớp), lưu tối đa 6 bộ phối riêng và sao chép/dán mã chia sẻ BKTHEME1.",
+      "/docs & Trang lỗi: loại bỏ toàn bộ nền xanh dương cũ trên trang Hướng dẫn /docs và đồng bộ đầy đủ cả 6 bộ màu cùng cấu hình Tự phối màu theo thời gian thực."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-loc-chat-ma-he-lop-a-l-cc-vp",
     "deployed_at": "2026-12-09T09:40:08+07:00",
     "title": "Lọc chặt mã hệ lớp (A/L/CC/VP/TT/TN...) cho môn TCTD và khớp chính xác ranh giới nhóm lớp",

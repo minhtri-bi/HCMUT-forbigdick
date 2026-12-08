@@ -1,90 +1,134 @@
 <!doctype html>
-<html lang="vi">
+<html lang="vi" data-theme="pure-black" data-scheme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b111e">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%2309090B'/%3E%3Crect%20x='0.75'%20y='0.75'%20width='30.5'%20height='30.5'%20rx='7.25'%20stroke='%2327272A'%20stroke-width='1.5'%20fill='none'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%233ECF8E'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%2309090B'/%3E%3Crect%20x='0.75'%20y='0.75'%20width='30.5'%20height='30.5'%20rx='7.25'%20stroke='%2327272A'%20stroke-width='1.5'%20fill='none'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>Hướng dẫn sử dụng — BK Plan</title>
   <script>
-    (() => {
-      const KEY = "bkplan_theme";
-      const CUSTOM_KEY = "bkplan_custom_theme_v1";
-      const LIGHT_IDS = { "warm-paper": true, "swiss-ash": true, light: true };
-      let theme = "dark";
-      try {
-        const stored = localStorage.getItem(KEY);
-        if (stored && Object.prototype.hasOwnProperty.call(LIGHT_IDS, stored)) {
-          theme = "light";
-        } else if (stored === "custom") {
-          const cfg = JSON.parse(localStorage.getItem(CUSTOM_KEY) || "null");
-          const hex = cfg && typeof cfg.canvas === "string" ? cfg.canvas.trim() : "";
-          const m = /^#([0-9a-f]{6})$/i.exec(hex);
-          if (m) {
-            const n = parseInt(m[1], 16);
-            const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
-              const s = v / 255;
-              return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-            });
-            if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] >= 0.20) theme = "light";
-          }
-        }
-      } catch {
-        // Ignore storage errors.
+    (function () {
+      var M = {
+        "pure-black": ["dark", "#000000"],
+        "graphite-amber": ["dark", "#121110"],
+        "obsidian-pine": ["dark", "#070d0a"],
+        "noir-burgundy": ["dark", "#0f090b"],
+        "warm-paper": ["light", "#f4f1e8"],
+        "swiss-ash": ["light", "#f3f3f4"]
+      };
+      var HEX = /^#[0-9a-f]{6}$/i;
+      function hexOk(v) { return typeof v === "string" && HEX.test(v.trim()) ? v.trim().toLowerCase() : null; }
+      function rgb(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
+      function toHex(c) { return "#" + c.map(function (v) { return Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"); }).join(""); }
+      function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t].map(Math.round); }
+      function lum(c) {
+        var f = function (v) { var s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
       }
-      document.documentElement.dataset.theme = theme;
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", theme === "dark" ? "#0b111e" : "#dce4f0");
+      function cr(la, lb) { return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); }
+      function rgba(c, a) { return "rgba(" + c[0] + ", " + c[1] + ", " + c[2] + ", " + a + ")"; }
+      function autoSurf(cv, isLight, style) {
+        var cRgb = rgb(cv);
+        if (!isLight) return cv === "#000000" ? (style === "contrast" ? "#1d1d26" : "#18181f") : toHex(mix(cRgb, [255, 255, 255], style === "contrast" ? 0.145 : 0.115));
+        return lum(cRgb) > 0.94 ? "#ffffff" : toHex(mix(cRgb, [255, 255, 255], style === "contrast" ? 0.88 : 0.80));
+      }
+      function guardAcc(aRgb, cRgb, sRgb, isLight) {
+        var minC = function (col) { var l = lum(col); return Math.min(cr(l, lum(cRgb)), cr(l, lum(sRgb))); };
+        if (minC(aRgb) >= 2.8) return aRgb;
+        var tgt = isLight ? [20, 20, 24] : [245, 245, 247];
+        var minT = isLight ? 4.8 : 4.5;
+        var best = aRgb;
+        for (var i = 1; i <= 14; i += 1) { best = mix(aRgb, tgt, i / 14); if (minC(best) >= minT) break; }
+        return best;
+      }
+      function ensureInk(base, cRgb, sRgb, isLight, minR) {
+        var minC = function (col) { var l = lum(col); return Math.min(cr(l, lum(cRgb)), cr(l, lum(sRgb))); };
+        if (minC(base) >= minR) return toHex(base);
+        var tgt = isLight ? [9, 9, 11] : [255, 255, 255];
+        var best = base;
+        for (var i = 1; i <= 12; i += 1) { best = mix(base, tgt, i / 12); if (minC(best) >= minR) break; }
+        return toHex(best);
+      }
+      var el = document.documentElement;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      var raw = "";
+      try { raw = localStorage.getItem("bkplan_theme") || ""; } catch (e) {}
+      if (raw === "dark") raw = "pure-black";
+      else if (raw === "light") raw = "warm-paper";
+      if (raw === "custom") {
+        var cfg = null;
+        try { cfg = JSON.parse(localStorage.getItem("bkplan_custom_theme_v1") || "null"); } catch (e) { cfg = null; }
+        var cv = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? hexOk(cfg.canvas) : null;
+        var ac = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? hexOk(cfg.accent) : null;
+        if (cv && ac) {
+          var style = cfg.surfaceStyle === "glass" || cfg.surfaceStyle === "solid" || cfg.surfaceStyle === "contrast" ? cfg.surfaceStyle : "layered";
+          var atmos = cfg.atmosphere === "clean" || cfg.atmosphere === "ambient" ? cfg.atmosphere : "subtle";
+          var autoGuard = cfg.autoGuard !== false;
+          var cRgb = rgb(cv);
+          var cLum = lum(cRgb);
+          var isLight = cLum >= 0.20;
+          var scheme = isLight ? "light" : "dark";
+          var autoS = cfg.autoSurface !== false;
+          var sf = !autoS ? hexOk(cfg.surface) : null;
+          if (!sf) sf = autoSurf(cv, isLight, style);
+          var sRgb = rgb(sf);
+          if (autoGuard && !autoS && (lum(sRgb) >= 0.20) !== isLight) {
+            sf = autoSurf(cv, isLight, style);
+            sRgb = rgb(sf);
+          }
+          var aRgb = rgb(ac);
+          var effARgb = autoGuard ? guardAcc(aRgb, cRgb, sRgb, isLight) : aRgb;
+          var effAc = toHex(effARgb);
+          var aLum = lum(effARgb);
+          var cDark = cr(aLum, lum([9, 9, 11]));
+          var cLight = cr(aLum, 1);
+          var onAcc = cLight >= 4.5 && cLight >= cDark * 0.85 ? "#ffffff" : (cDark >= cLight ? (cDark >= 4.5 ? "#09090b" : "#000000") : (cLight >= 4.5 ? "#ffffff" : "#000000"));
+          var accInk = ensureInk(effARgb, cRgb, sRgb, isLight, 4.5);
+          var ink = ensureInk(isLight ? [20, 20, 22] : [245, 245, 247], cRgb, sRgb, isLight, 7.0);
+          var ink2 = ensureInk(isLight ? [70, 70, 78] : [194, 194, 204], cRgb, sRgb, isLight, 5.0);
+          var inkM = ensureInk(isLight ? [91, 91, 101] : [146, 146, 158], cRgb, sRgb, isLight, 4.5);
+          var paneRgb = isLight ? (cLum > 0.94 ? [245, 246, 249] : mix(cRgb, sRgb, 0.56)) : mix(cRgb, sRgb, 0.62);
+          var recRgb = isLight ? (cLum > 0.94 ? [232, 235, 240] : mix(cRgb, [16, 16, 22], 0.065)) : mix(cRgb, sRgb, 0.34);
+          var bTint = isLight ? mix([16, 16, 22], cRgb, 0.12) : mix([255, 255, 255], sRgb, 0.14);
+          el.dataset.theme = "custom";
+          el.dataset.scheme = scheme;
+          el.style.colorScheme = scheme;
+          if (meta) meta.setAttribute("content", cv);
+          var sp = function (k, v) { el.style.setProperty(k, v); };
+          sp("--canvas", cv);
+          sp("--canvas-glow-1", atmos === "clean" || (cv === "#000000" && atmos !== "ambient") ? "transparent" : rgba(effARgb, atmos === "ambient" ? 0.13 : 0.065));
+          sp("--canvas-glow-2", atmos === "clean" || (cv === "#000000" && atmos !== "ambient") ? "transparent" : rgba(sRgb, atmos === "ambient" ? 0.22 : 0.12));
+          sp("--ink", ink);
+          sp("--ink-secondary", ink2);
+          sp("--ink-muted", inkM);
+          sp("--accent", effAc);
+          sp("--accent-hover", isLight ? toHex(mix(effARgb, [9, 9, 11], 0.14)) : toHex(mix(effARgb, [255, 255, 255], 0.14)));
+          sp("--on-accent", onAcc);
+          sp("--accent-soft", rgba(effARgb, isLight ? 0.11 : 0.15));
+          sp("--accent-border", rgba(effARgb, isLight ? 0.32 : 0.38));
+          sp("--accent-ink", accInk);
+          sp("--glass-bar", rgba(paneRgb, style === "solid" ? 1 : 0.92));
+          sp("--glass-card", rgba(sRgb, style === "solid" ? 1 : 0.96));
+          sp("--glass-sub", rgba(recRgb, style === "solid" ? 1 : 0.92));
+          sp("--glass-border", rgba(bTint, style === "contrast" ? 0.22 : 0.14));
+          sp("--hairline", rgba(bTint, style === "contrast" ? 0.18 : 0.11));
+          sp("--hairline-soft", rgba(bTint, style === "contrast" ? 0.12 : 0.075));
+          sp("--table-head", rgba(recRgb, 0.96));
+          sp("--table-stripe", rgba(paneRgb, 0.65));
+          sp("--code-bg", rgba(bTint, isLight ? 0.075 : 0.09));
+          return;
+        }
+      }
+      var id = Object.prototype.hasOwnProperty.call(M, raw) ? raw : "pure-black";
+      var info = M[id];
+      el.dataset.theme = id;
+      el.dataset.scheme = info[0];
+      el.style.colorScheme = info[0];
+      if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
   <style>
     :root {
-      color-scheme: light;
-
-      --canvas: #dce4f0;
-      --canvas-glow-1: rgba(0, 102, 220, 0.12);
-      --canvas-glow-2: rgba(13, 118, 136, 0.1);
-      --ink: #1b2434;
-      --ink-secondary: #334155;
-      --ink-muted: #475569;
-
-      --accent: #0058c4;
-      --accent-hover: #00469e;
-      --accent-soft: rgba(0, 88, 196, 0.1);
-      --accent-border: rgba(0, 88, 196, 0.28);
-      --accent-ink: #004499;
-
-      --emerald-soft: rgba(12, 124, 89, 0.11);
-      --emerald-border: rgba(12, 124, 89, 0.28);
-      --emerald-ink: #065f46;
-
-      --amber-soft: rgba(180, 83, 9, 0.11);
-      --amber-border: rgba(180, 83, 9, 0.28);
-      --amber-ink: #7c3a04;
-
-      --rose-soft: rgba(190, 24, 60, 0.1);
-      --rose-border: rgba(190, 24, 60, 0.28);
-      --rose-ink: #881337;
-
-      --glass-bar: rgba(244, 248, 254, 0.84);
-      --glass-card: rgba(255, 255, 255, 0.82);
-      --glass-sub: rgba(244, 248, 253, 0.86);
-      --glass-border: rgba(255, 255, 255, 0.84);
-      --hairline: rgba(27, 36, 52, 0.11);
-      --hairline-soft: rgba(27, 36, 52, 0.07);
-      --table-head: rgba(235, 242, 252, 0.88);
-      --table-stripe: rgba(244, 248, 254, 0.55);
-      --code-bg: rgba(27, 36, 52, 0.07);
-
-      --shadow-sm:
-        inset 0 1px 0 rgba(255, 255, 255, 0.92),
-        0 1px 2px rgba(27, 36, 52, 0.05),
-        0 8px 20px -6px rgba(27, 36, 52, 0.08);
-      --shadow-md:
-        inset 0 1px 0 rgba(255, 255, 255, 0.95),
-        0 4px 12px rgba(27, 36, 52, 0.05),
-        0 18px 36px -14px rgba(27, 36, 52, 0.12);
-
       --radius-sm: 10px;
       --radius-md: 14px;
       --radius-lg: 18px;
@@ -95,52 +139,295 @@
       --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", monospace;
     }
 
-    html[data-theme="dark"] {
+    :root,
+    html[data-theme="pure-black"],
+    html[data-theme="dark"],
+    html[data-theme="custom"][data-scheme="dark"] {
       color-scheme: dark;
 
-      --canvas: #0b111e;
-      --canvas-glow-1: rgba(59, 150, 255, 0.14);
-      --canvas-glow-2: rgba(45, 212, 191, 0.09);
-      --ink: #eaf0f9;
-      --ink-secondary: #c2d0e4;
-      --ink-muted: #93a5c2;
+      --canvas: #000000;
+      --canvas-glow-1: transparent;
+      --canvas-glow-2: transparent;
+      --ink: #f5f5f7;
+      --ink-secondary: #c2c2cc;
+      --ink-muted: #92929e;
 
-      --accent: #4da3ff;
-      --accent-hover: #74b8ff;
-      --accent-soft: rgba(59, 150, 255, 0.18);
-      --accent-border: rgba(96, 168, 255, 0.38);
-      --accent-ink: #93c8ff;
+      --accent: #f4f4f5;
+      --accent-hover: #ffffff;
+      --on-accent: #09090b;
+      --accent-soft: rgba(244, 244, 245, 0.11);
+      --accent-border: rgba(244, 244, 245, 0.30);
+      --accent-ink: #ffffff;
 
-      --emerald-soft: rgba(16, 185, 129, 0.18);
-      --emerald-border: rgba(52, 211, 153, 0.38);
-      --emerald-ink: #6ee7b7;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.34);
+      --emerald-ink: #7bf0c2;
 
-      --amber-soft: rgba(245, 158, 11, 0.18);
-      --amber-border: rgba(251, 191, 36, 0.38);
-      --amber-ink: #fcd34d;
+      --amber-soft: rgba(240, 168, 58, 0.15);
+      --amber-border: rgba(240, 168, 58, 0.35);
+      --amber-ink: #fad189;
 
-      --rose-soft: rgba(244, 63, 94, 0.18);
-      --rose-border: rgba(251, 113, 133, 0.38);
-      --rose-ink: #fda4af;
+      --rose-soft: rgba(240, 104, 125, 0.15);
+      --rose-border: rgba(240, 104, 125, 0.35);
+      --rose-ink: #fca6b4;
 
-      --glass-bar: rgba(15, 23, 38, 0.84);
-      --glass-card: rgba(22, 32, 52, 0.78);
-      --glass-sub: rgba(16, 24, 41, 0.8);
+      --glass-bar: rgba(17, 17, 22, 0.94);
+      --glass-card: rgba(24, 24, 31, 0.96);
+      --glass-sub: rgba(12, 12, 16, 0.94);
       --glass-border: rgba(255, 255, 255, 0.13);
-      --hairline: rgba(255, 255, 255, 0.12);
-      --hairline-soft: rgba(255, 255, 255, 0.07);
-      --table-head: rgba(27, 39, 63, 0.86);
-      --table-stripe: rgba(17, 26, 44, 0.56);
+      --hairline: rgba(255, 255, 255, 0.11);
+      --hairline-soft: rgba(255, 255, 255, 0.075);
+      --table-head: #14141a;
+      --table-stripe: rgba(17, 17, 22, 0.72);
       --code-bg: rgba(255, 255, 255, 0.09);
 
       --shadow-sm:
-        inset 0 1px 0 rgba(255, 255, 255, 0.13),
-        0 2px 8px rgba(4, 8, 18, 0.3),
-        0 10px 24px -6px rgba(4, 8, 18, 0.36);
+        inset 0 1px 0 rgba(255, 255, 255, 0.09),
+        0 2px 10px rgba(0, 0, 0, 0.65);
       --shadow-md:
-        inset 0 1px 0 rgba(255, 255, 255, 0.15),
-        0 4px 14px rgba(4, 8, 18, 0.36),
-        0 20px 42px -14px rgba(4, 8, 18, 0.5);
+        inset 0 1px 0 rgba(255, 255, 255, 0.11),
+        0 12px 30px rgba(0, 0, 0, 0.78);
+    }
+
+    html[data-theme="graphite-amber"] {
+      color-scheme: dark;
+
+      --canvas: #121110;
+      --canvas-glow-1: rgba(240, 184, 76, 0.07);
+      --canvas-glow-2: rgba(168, 124, 68, 0.06);
+      --ink: #f6f2eb;
+      --ink-secondary: #cbc3b8;
+      --ink-muted: #a59c90;
+
+      --accent: #f0b84c;
+      --accent-hover: #f7c766;
+      --on-accent: #161005;
+      --accent-soft: rgba(240, 184, 76, 0.15);
+      --accent-border: rgba(240, 184, 76, 0.38);
+      --accent-ink: #fad37f;
+
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.34);
+      --emerald-ink: #7eedc0;
+
+      --amber-soft: rgba(239, 120, 40, 0.16);
+      --amber-border: rgba(239, 120, 40, 0.38);
+      --amber-ink: #fdb57c;
+
+      --rose-soft: rgba(240, 99, 120, 0.15);
+      --rose-border: rgba(240, 99, 120, 0.36);
+      --rose-ink: #fba4b2;
+
+      --glass-bar: rgba(32, 29, 26, 0.94);
+      --glass-card: rgba(41, 37, 33, 0.96);
+      --glass-sub: rgba(25, 23, 21, 0.92);
+      --glass-border: rgba(248, 236, 218, 0.14);
+      --hairline: rgba(248, 236, 218, 0.12);
+      --hairline-soft: rgba(248, 236, 218, 0.08);
+      --table-head: #221f1c;
+      --table-stripe: rgba(32, 29, 26, 0.65);
+      --code-bg: rgba(248, 236, 218, 0.09);
+
+      --shadow-sm:
+        inset 0 1px 0 rgba(255, 244, 224, 0.09),
+        0 2px 10px rgba(0, 0, 0, 0.46);
+      --shadow-md:
+        inset 0 1px 0 rgba(255, 244, 224, 0.11),
+        0 12px 30px rgba(0, 0, 0, 0.58);
+    }
+
+    html[data-theme="obsidian-pine"] {
+      color-scheme: dark;
+
+      --canvas: #070d0a;
+      --canvas-glow-1: rgba(56, 217, 196, 0.075);
+      --canvas-glow-2: rgba(36, 128, 92, 0.06);
+      --ink: #edf6f1;
+      --ink-secondary: #b8cec1;
+      --ink-muted: #94b0a0;
+
+      --accent: #38d9c4;
+      --accent-hover: #5be6d4;
+      --on-accent: #031917;
+      --accent-soft: rgba(56, 217, 196, 0.15);
+      --accent-border: rgba(56, 217, 196, 0.38);
+      --accent-ink: #7ef2e2;
+
+      --emerald-soft: rgba(74, 222, 128, 0.14);
+      --emerald-border: rgba(74, 222, 128, 0.34);
+      --emerald-ink: #8cf5b0;
+
+      --amber-soft: rgba(235, 176, 68, 0.15);
+      --amber-border: rgba(235, 176, 68, 0.35);
+      --amber-ink: #f9d48c;
+
+      --rose-soft: rgba(240, 107, 130, 0.15);
+      --rose-border: rgba(240, 107, 130, 0.36);
+      --rose-ink: #fba8b7;
+
+      --glass-bar: rgba(18, 32, 26, 0.94);
+      --glass-card: rgba(24, 43, 35, 0.96);
+      --glass-sub: rgba(12, 22, 18, 0.92);
+      --glass-border: rgba(215, 245, 230, 0.14);
+      --hairline: rgba(215, 245, 230, 0.12);
+      --hairline-soft: rgba(215, 245, 230, 0.08);
+      --table-head: #14231c;
+      --table-stripe: rgba(18, 32, 26, 0.65);
+      --code-bg: rgba(215, 245, 230, 0.09);
+
+      --shadow-sm:
+        inset 0 1px 0 rgba(215, 250, 234, 0.09),
+        0 2px 10px rgba(0, 0, 0, 0.50);
+      --shadow-md:
+        inset 0 1px 0 rgba(215, 250, 234, 0.11),
+        0 12px 30px rgba(0, 0, 0, 0.62);
+    }
+
+    html[data-theme="noir-burgundy"] {
+      color-scheme: dark;
+
+      --canvas: #0f090b;
+      --canvas-glow-1: rgba(226, 126, 192, 0.075);
+      --canvas-glow-2: rgba(146, 52, 92, 0.06);
+      --ink: #f8eef1;
+      --ink-secondary: #d1bcc3;
+      --ink-muted: #ad949d;
+
+      --accent: #e27ec0;
+      --accent-hover: #ee97d0;
+      --on-accent: #190714;
+      --accent-soft: rgba(226, 126, 192, 0.16);
+      --accent-border: rgba(226, 126, 192, 0.38);
+      --accent-ink: #f7b2de;
+
+      --emerald-soft: rgba(60, 210, 150, 0.14);
+      --emerald-border: rgba(60, 210, 150, 0.34);
+      --emerald-ink: #82ecbf;
+
+      --amber-soft: rgba(235, 169, 70, 0.15);
+      --amber-border: rgba(235, 169, 70, 0.35);
+      --amber-ink: #f9d18e;
+
+      --rose-soft: rgba(242, 78, 99, 0.16);
+      --rose-border: rgba(242, 78, 99, 0.38);
+      --rose-ink: #ff9da9;
+
+      --glass-bar: rgba(33, 20, 26, 0.94);
+      --glass-card: rgba(44, 27, 35, 0.96);
+      --glass-sub: rgba(24, 15, 19, 0.92);
+      --glass-border: rgba(248, 224, 234, 0.14);
+      --hairline: rgba(248, 224, 234, 0.12);
+      --hairline-soft: rgba(248, 224, 234, 0.08);
+      --table-head: #24161c;
+      --table-stripe: rgba(33, 20, 26, 0.65);
+      --code-bg: rgba(248, 224, 234, 0.09);
+
+      --shadow-sm:
+        inset 0 1px 0 rgba(255, 232, 242, 0.09),
+        0 2px 10px rgba(0, 0, 0, 0.48);
+      --shadow-md:
+        inset 0 1px 0 rgba(255, 232, 242, 0.11),
+        0 12px 30px rgba(0, 0, 0, 0.60);
+    }
+
+    html[data-theme="warm-paper"],
+    html[data-theme="light"] {
+      color-scheme: light;
+
+      --canvas: #f4f1e8;
+      --canvas-glow-1: rgba(210, 188, 152, 0.22);
+      --canvas-glow-2: rgba(220, 202, 172, 0.18);
+      --ink: #1e1b18;
+      --ink-secondary: #4c463e;
+      --ink-muted: #625a50;
+
+      --accent: #703517;
+      --accent-hover: #5a2910;
+      --on-accent: #ffffff;
+      --accent-soft: rgba(112, 53, 23, 0.10);
+      --accent-border: rgba(112, 53, 23, 0.30);
+      --accent-ink: #5c2a11;
+
+      --emerald-soft: rgba(18, 117, 82, 0.10);
+      --emerald-border: rgba(18, 117, 82, 0.28);
+      --emerald-ink: #0b543a;
+
+      --amber-soft: rgba(189, 112, 4, 0.11);
+      --amber-border: rgba(189, 112, 4, 0.28);
+      --amber-ink: #754103;
+
+      --rose-soft: rgba(199, 34, 77, 0.10);
+      --rose-border: rgba(199, 34, 77, 0.28);
+      --rose-ink: #861530;
+
+      --glass-bar: rgba(249, 246, 239, 0.92);
+      --glass-card: #fffefa;
+      --glass-sub: #e7e1d3;
+      --glass-border: rgba(46, 38, 28, 0.13);
+      --hairline: rgba(46, 38, 28, 0.11);
+      --hairline-soft: rgba(46, 38, 28, 0.08);
+      --table-head: #ebe5d8;
+      --table-stripe: rgba(249, 246, 239, 0.72);
+      --code-bg: rgba(46, 38, 28, 0.08);
+
+      --shadow-sm:
+        inset 0 1px 0 rgba(255, 255, 255, 0.90),
+        0 1px 2px rgba(46, 38, 28, 0.07),
+        0 4px 12px -4px rgba(46, 38, 28, 0.09);
+      --shadow-md:
+        inset 0 1px 0 rgba(255, 255, 255, 0.92),
+        0 3px 8px rgba(46, 38, 28, 0.07),
+        0 14px 30px -10px rgba(46, 38, 28, 0.12);
+    }
+
+    html[data-theme="swiss-ash"],
+    html[data-theme="custom"][data-scheme="light"] {
+      color-scheme: light;
+
+      --canvas: #f3f3f4;
+      --canvas-glow-1: transparent;
+      --canvas-glow-2: transparent;
+      --ink: #141416;
+      --ink-secondary: #46464e;
+      --ink-muted: #5b5b65;
+
+      --accent: #141416;
+      --accent-hover: #2c2c32;
+      --on-accent: #ffffff;
+      --accent-soft: rgba(20, 20, 22, 0.08);
+      --accent-border: rgba(20, 20, 22, 0.26);
+      --accent-ink: #141416;
+
+      --emerald-soft: rgba(15, 117, 81, 0.10);
+      --emerald-border: rgba(15, 117, 81, 0.26);
+      --emerald-ink: #095238;
+
+      --amber-soft: rgba(176, 91, 6, 0.105);
+      --amber-border: rgba(176, 91, 6, 0.27);
+      --amber-ink: #753a03;
+
+      --rose-soft: rgba(190, 34, 68, 0.10);
+      --rose-border: rgba(190, 34, 68, 0.26);
+      --rose-ink: #85132c;
+
+      --glass-bar: rgba(249, 250, 251, 0.94);
+      --glass-card: #ffffff;
+      --glass-sub: #e6e7eb;
+      --glass-border: rgba(20, 20, 26, 0.13);
+      --hairline: rgba(20, 20, 26, 0.11);
+      --hairline-soft: rgba(20, 20, 26, 0.08);
+      --table-head: #e9eaee;
+      --table-stripe: rgba(249, 250, 251, 0.80);
+      --code-bg: rgba(20, 20, 26, 0.075);
+
+      --shadow-sm:
+        0 0 0 1px rgba(20, 20, 26, 0.05),
+        0 1px 2px rgba(20, 20, 26, 0.06),
+        0 4px 12px -4px rgba(20, 20, 26, 0.08);
+      --shadow-md:
+        0 0 0 1px rgba(20, 20, 26, 0.05),
+        0 2px 8px rgba(20, 20, 26, 0.06),
+        0 14px 28px -10px rgba(20, 20, 26, 0.11);
     }
 
     *,
@@ -284,12 +571,12 @@
 
     .top-pill-link:hover {
       background: var(--accent);
-      color: #ffffff;
+      color: var(--on-accent);
       border-color: var(--accent);
     }
 
     html[data-theme="dark"] .top-pill-link:hover {
-      color: #081326;
+      color: var(--on-accent);
     }
 
     .theme-btn {
@@ -813,7 +1100,7 @@
       padding: 7px 13px;
       border-radius: var(--radius-sm);
       background: var(--accent);
-      color: #ffffff;
+      color: var(--on-accent);
       border: 1px solid var(--accent);
       text-decoration: none;
       font-family: inherit;
@@ -824,12 +1111,12 @@
 
     .btn-action:hover {
       background: var(--accent-hover);
-      color: #ffffff;
+      color: var(--on-accent);
     }
 
     html[data-theme="dark"] .btn-action,
     html[data-theme="dark"] .btn-action:hover {
-      color: #081326;
+      color: var(--on-accent);
     }
 
     .btn-secondary {
@@ -1066,6 +1353,16 @@
           <li><strong>Cách bật báo Discord:</strong> Mở bảng <strong>MyBK Monitor</strong> → dán đường dẫn Discord Webhook lấy từ mục <strong>Tích hợp (Integrations → Webhooks)</strong> trong kênh Discord cá nhân → bấm <strong>Gửi thử</strong> để xác nhận kênh nhận thông báo.</li>
           <li><strong>Chống spam 5 phút khi cổng chập chờn:</strong> Hệ thống gửi thông báo ngay ở nhịp Xanh đầu tiên, tự sửa im lặng trạng thái ổn định/đóng lại trên cùng tin nhắn Discord đó, khóa chống spam <strong>5 phút</strong> và chỉ báo đợt mới khi cổng thật sự gián đoạn từ 2 nhịp trở lên.</li>
           <li><strong>Tự xóa sau 12 giờ:</strong> Đường dẫn webhook chỉ giữ tạm trong RAM của phiên hiện tại, tự động xóa hoàn toàn sau <strong>12 giờ</strong> hoặc xóa ngay khi bạn bấm <strong>Xóa phiên</strong> / tắt cảnh báo.</li>
+        </ul>
+
+        <h3>Giao diện 6 bộ màu &amp; Custom Theme Studio chống trùng màu</h3>
+        <p>
+          Nút <strong>Cài đặt</strong> góc phải cho phép đổi giữa 6 bộ màu phân tầng 5 mức (tách rõ nền, hộc, khung, thẻ và hộp nổi) với màu nhấn tách biệt khỏi màu trạng thái chỗ trống/cảnh báo/học lại.
+        </p>
+        <ul>
+          <li><strong>Tự phối màu chuyên sâu:</strong> Ngoài 3 kênh Nền/Bề mặt/Màu nhấn, bạn tùy chỉnh được <strong>Chất liệu</strong> (Tầng / Kính / Phẳng / Nét), <strong>Bo góc</strong> (Gọn / Vừa / Mềm), <strong>Ô lịch</strong> (Hài hòa / Rõ nét / Tối giản) và <strong>Ánh nền</strong>.</li>
+          <li><strong>Chống trùng màu tự động:</strong> Hệ thống tự đo cả 3 chỉ số <code>Chữ / Thẻ</code>, <code>Nút</code> và <code>Tách lớp</code>, đồng thời tự tách màu nhấn hoặc màu ô lịch khi có nguy cơ lẫn vào màu nền.</li>
+          <li><strong>Lưu &amp; chia sẻ mã:</strong> Lưu tối đa 6 bộ phối riêng ngay trên máy hoặc bấm <strong>Chép mã / Dán mã</strong> (<code>BKTHEME1:...</code>) để gửi bạn bè; trang <code>/docs</code> và trang lỗi tự đồng bộ cùng bộ màu.</li>
         </ul>
       </section>
 
@@ -1713,68 +2010,105 @@
       const mobileToc = document.getElementById("mobileToc");
 
       const CUSTOM_THEME_KEY = "bkplan_custom_theme_v1";
-      const LIGHT_THEME_IDS = new Set(["warm-paper", "swiss-ash", "light"]);
+      const DOC_THEMES = [
+        { id: "pure-black", label: "Đen thuần", scheme: "dark", color: "#000000" },
+        { id: "graphite-amber", label: "Than chì", scheme: "dark", color: "#121110" },
+        { id: "obsidian-pine", label: "Rừng đêm", scheme: "dark", color: "#070d0a" },
+        { id: "noir-burgundy", label: "Đỏ vang", scheme: "dark", color: "#0f090b" },
+        { id: "warm-paper", label: "Giấy ấm", scheme: "light", color: "#f4f1e8" },
+        { id: "swiss-ash", label: "Tối giản", scheme: "light", color: "#f3f3f4" },
+      ];
+      const DOC_THEME_MAP = Object.fromEntries(DOC_THEMES.map((t) => [t.id, t]));
+      const DOC_CUSTOM_VARS = [
+        "--canvas", "--canvas-glow-1", "--canvas-glow-2",
+        "--ink", "--ink-secondary", "--ink-muted",
+        "--accent", "--accent-hover", "--on-accent",
+        "--accent-soft", "--accent-border", "--accent-ink",
+        "--glass-bar", "--glass-card", "--glass-sub",
+        "--glass-border", "--hairline", "--hairline-soft",
+        "--table-head", "--table-stripe", "--code-bg",
+      ];
 
-      function resolveDocTheme(stored) {
-        const clean = String(stored || "").trim();
-        if (clean && LIGHT_THEME_IDS.has(clean)) return "light";
-        if (clean === "custom") {
-          try {
-            const cfg = JSON.parse(localStorage.getItem(CUSTOM_THEME_KEY) || "null");
-            const hex = cfg && typeof cfg.canvas === "string" ? cfg.canvas.trim() : "";
-            const m = /^#([0-9a-f]{6})$/i.exec(hex);
-            if (m) {
-              const n = parseInt(m[1], 16);
-              const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
-                const s = v / 255;
-                return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-              });
-              if (0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2] >= 0.20) return "light";
-            }
-          } catch {
-            // Fall through to dark default.
-          }
-        }
-        return "dark";
+      function clearDocCustomVars() {
+        const st = document.documentElement.style;
+        DOC_CUSTOM_VARS.forEach((v) => st.removeProperty(v));
+      }
+
+      function normalizeDocThemeId(raw) {
+        const clean = String(raw || "").trim();
+        if (clean === "dark") return "pure-black";
+        if (clean === "light") return "warm-paper";
+        if (clean === "custom") return "custom";
+        return Object.prototype.hasOwnProperty.call(DOC_THEME_MAP, clean) ? clean : "pure-black";
       }
 
       function readStoredTheme() {
         try {
-          return resolveDocTheme(localStorage.getItem(THEME_STORAGE_KEY));
+          return normalizeDocThemeId(localStorage.getItem(THEME_STORAGE_KEY));
         } catch {
-          return "dark";
+          return "pure-black";
         }
       }
 
-      function applyTheme(theme, persist) {
-        const next = theme === "light" ? "light" : "dark";
-        document.documentElement.dataset.theme = next;
+      function syncThemeButtonUi(themeId, scheme) {
+        const isDark = scheme === "dark";
+        if (btnTheme) btnTheme.setAttribute("aria-pressed", String(isDark));
+        if (themeIcon) themeIcon.textContent = isDark ? "☀" : "☾";
+        if (themeLabel) {
+          themeLabel.textContent =
+            themeId === "custom" ? "Tự phối" : DOC_THEME_MAP[themeId]?.label || "Đen thuần";
+        }
+      }
+
+      function applyTheme(themeId, persist) {
+        const id = normalizeDocThemeId(themeId);
+        const root = document.documentElement;
         const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", next === "dark" ? "#0b111e" : "#dce4f0");
-        if (btnTheme) btnTheme.setAttribute("aria-pressed", String(next === "dark"));
-        if (themeIcon) themeIcon.textContent = next === "dark" ? "☀" : "☾";
-        if (themeLabel) themeLabel.textContent = next === "dark" ? "Chế độ sáng" : "Chế độ tối";
+        if (id === "custom") {
+          const scheme = root.dataset.scheme === "light" ? "light" : "dark";
+          syncThemeButtonUi("custom", scheme);
+          return;
+        }
+        clearDocCustomVars();
+        const info = DOC_THEME_MAP[id] || DOC_THEME_MAP["pure-black"];
+        root.dataset.theme = info.id;
+        root.dataset.scheme = info.scheme;
+        root.style.colorScheme = info.scheme;
+        if (meta) meta.setAttribute("content", info.color);
+        syncThemeButtonUi(info.id, info.scheme);
         if (persist) {
           try {
-            localStorage.setItem(THEME_STORAGE_KEY, next === "light" ? "warm-paper" : "pure-black");
+            localStorage.setItem(THEME_STORAGE_KEY, info.id);
           } catch {
             // Ignore storage errors.
           }
         }
       }
 
-      applyTheme(readStoredTheme(), false);
+      const initialTheme = readStoredTheme();
+      if (initialTheme === "custom" && document.documentElement.dataset.theme === "custom") {
+        syncThemeButtonUi("custom", document.documentElement.dataset.scheme === "light" ? "light" : "dark");
+      } else {
+        applyTheme(initialTheme, false);
+      }
 
       if (btnTheme) {
         btnTheme.addEventListener("click", () => {
-          const cur = document.documentElement.dataset.theme === "light" ? "light" : "dark";
-          applyTheme(cur === "dark" ? "light" : "dark", true);
+          const cur = normalizeDocThemeId(document.documentElement.dataset.theme);
+          const idx = DOC_THEMES.findIndex((t) => t.id === cur);
+          const next = DOC_THEMES[(idx + 1 + DOC_THEMES.length) % DOC_THEMES.length];
+          applyTheme(next.id, true);
         });
       }
 
       window.addEventListener("storage", (ev) => {
         if (ev.key === THEME_STORAGE_KEY || ev.key === CUSTOM_THEME_KEY) {
-          applyTheme(readStoredTheme(), false);
+          const next = readStoredTheme();
+          if (next === "custom") {
+            window.location.reload();
+          } else {
+            applyTheme(next, false);
+          }
         }
       });
 
