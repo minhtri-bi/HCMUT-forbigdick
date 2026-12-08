@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -124,7 +125,83 @@ _KHMT_SPECIALTY_LABELS: dict[str, str] = {
 }
 
 _GEN_ED_PREFIXES = frozenset({"MT", "PH", "CH", "SP", "LA", "PE", "MI", "SA", "SK", "EN", "IM"})
+_ALWAYS_GEN_ED_PREFIXES = frozenset({"SP", "LA", "PE", "MI", "SA", "SK"})
+_SHARED_FACULTY_GEN_ED_PREFIXES = frozenset({"MT", "PH", "CH", "EN", "IM"})
+_B23_MGMT_CODES: frozenset[str] = frozenset(
+    {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
+)
+_MOET_CODE_RE = re.compile(r"(?<!\d)(7\d{6})(?!\d)")
+_MAX_SYNC_FETCH_BYTES = 25 * 1024 * 1024
 _COURSE_CODE_RE = re.compile(r"^(?:[A-Z]{2}\d{4}|ENG_GC(?:_\d+)?|SA\d{4})$")
+
+
+def _is_major_course_code(
+    code: str,
+    primary_prefixes: Iterable[str] = (),
+    *,
+    levels: str = "1234",
+) -> bool:
+    """Return True if ``code`` is a discriminating major course code.
+
+    Excludes pure general-education prefixes (SP/LA/PE/MI/SA/SK) at all levels. For shared
+    faculty prefixes (MT/PH/CH/EN/IM), keeps 2xxx-4xxx upper-level courses (and any prefix in
+    ``primary_prefixes``) so im, ch, mt, and as faculties match accurately.
+    """
+    if not re.fullmatch(rf"[A-Z]{{2}}[{levels}]\d{{3}}", code):
+        return False
+    pref = code[:2]
+    if pref in _ALWAYS_GEN_ED_PREFIXES:
+        return False
+    if pref in _SHARED_FACULTY_GEN_ED_PREFIXES:
+        if code[2] in "234":
+            return True
+        return pref in primary_prefixes
+    return True
+
+
+def _program_code_matches(upper_name: str, pcode: str) -> bool:
+    """Return True only on exact/authoritative program_code or 7-digit MOET code matches."""
+    if not upper_name or not pcode:
+        return False
+    if pcode == upper_name:
+        return True
+    if len(pcode) >= 7 and pcode in upper_name:
+        return True
+    if len(upper_name) >= 7 and "_" in upper_name and upper_name in pcode:
+        return True
+    name_moet = set(_MOET_CODE_RE.findall(upper_name))
+    if name_moet:
+        pcode_moet = set(_MOET_CODE_RE.findall(pcode))
+        if name_moet & pcode_moet:
+            return True
+    return False
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write ``data`` to ``path`` using a unique temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(data)
+            tf.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 _COURSE_CODE_INLINE_RE = re.compile(r"\b([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?|SA\d{4})\b")
 _PAREN_REL_RE = re.compile(r"\b([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?)\s*\(\s*(TQ|HT|SHT|SH|KN)\s*\)")
 _BRACKET_REL_RE = re.compile(r"\b(TQ|HT|SHT|SH|KN)\s*\[\s*([A-Z]{2}\d{4}|ENG_GC(?:_\d+)?)\s*\]")
@@ -574,10 +651,7 @@ def classify_canonical_category(
         or upper in {"PH1003", "PH1007", "CH1003"}
     ):
         return "math_science"
-    if (
-        upper in {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
-        and faculty_id != "im"
-    ):
+    if upper in _B23_MGMT_CODES and faculty_id != "im":
         return "management"
 
     # Generic major course level fallback
@@ -2456,8 +2530,9 @@ def _compute_signature_codes(
     """Select up to 12 discriminating non-gen-ed 2xxx/3xxx course codes per program for Tier 0."""
     doc_freq: Counter[str] = Counter()
     for prog in programs.values():
+        primary_prefs = set(prog.get("primary_prefixes", []))
         for code in prog.get("courses", {}):
-            if re.fullmatch(r"[A-Z]{2}[23]\d{3}", code) and code[:2] not in _GEN_ED_PREFIXES:
+            if _is_major_course_code(code, primary_prefs, levels="23"):
                 doc_freq[code] += 1
 
     sigs: dict[str, list[str]] = {}
@@ -2681,9 +2756,7 @@ def save_local_overlay(root_dir: Path, overlay: dict[str, Any]) -> None:
     }
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     gz = gzip.compress(raw, compresslevel=6)
-    tmp = path.with_suffix(".gz.tmp")
-    tmp.write_bytes(gz)
-    tmp.replace(path)
+    _atomic_write_bytes(path, gz)
 
 
 def merge_program_into_overlay(
@@ -2845,10 +2918,11 @@ def _merge_overlay_into_index(
         cohorts_list: list[dict[str, Any]] = maj_node["cohorts"]
         c_year = int(prog.get("cohort_year") or 0)
         c_label = str(prog.get("cohort") or str(c_year))
+        prog_primary = set(prog.get("primary_prefixes", []))
         sig_codes = [
             c
             for c in sorted(prog.get("courses", {}))
-            if re.fullmatch(r"[A-Z]{2}[23]\d{3}", c) and c[:2] not in _GEN_ED_PREFIXES
+            if _is_major_course_code(c, prog_primary, levels="23")
         ][:12]
         fids = {
             k: str(v)
@@ -3223,19 +3297,60 @@ def _score_programs_for_workspace(
     if not programs:
         return None, -1.0
 
-    # Stage 1: exact / strong program_code match
+    # Stage 1: exact / authoritative program_code or 7-digit MOET code match
+    stage1_matched_majors: set[tuple[str, str]] = set()
     if upper_name:
         code_matches: list[tuple[float, dict[str, Any]]] = []
         for prog in programs.values():
             pcode = str(prog.get("program_code") or "").upper()
-            if pcode and (pcode == upper_name or pcode in upper_name or upper_name in pcode):
-                bonus = 100.0
+            if _program_code_matches(upper_name, pcode):
+                fac_id = str(prog.get("faculty_id") or "")
+                maj_name = str(prog.get("major") or "")
+                stage1_matched_majors.add((fac_id, maj_name))
                 c_yr = int(prog.get("cohort_year") or 0)
+                # Never let a future cohort (e.g. 2026 Format-2 PDF carrying the MOET code)
+                # short-circuit away from a matching earlier cohort (e.g. 2024 Format-1 PDF).
+                if inferred_cohort and c_yr > inferred_cohort and pcode != upper_name:
+                    continue
+                bonus = 100.0
+                if pcode == upper_name:
+                    bonus += 20.0
                 if inferred_cohort:
                     if c_yr == inferred_cohort:
                         bonus += 25.0
                     elif c_yr > inferred_cohort:
                         bonus -= 20.0
+                    else:
+                        bonus -= min(12.0, (inferred_cohort - c_yr) * 1.5)
+                maj_folded = fold_vi(maj_name)
+                is_vp_prog = fac_id == "vp" or "viet phap" in maj_folded or "pfiev" in maj_folded
+                is_tt_prog = fac_id == "tt" or "tien tien" in maj_folded
+                is_dual_prog = "song nganh" in maj_folded
+                if wants_vp == is_vp_prog:
+                    bonus += 6.0 if wants_vp else 2.0
+                else:
+                    bonus -= 10.0
+                if wants_tt == is_tt_prog:
+                    bonus += 6.0 if wants_tt else 2.0
+                else:
+                    bonus -= 10.0
+                if wants_dual == is_dual_prog:
+                    bonus += 6.0 if wants_dual else 1.0
+                else:
+                    bonus -= 10.0
+                prog_codes = set(prog.get("courses", {}).keys())
+                if ws_codes and prog_codes:
+                    all_union = len(ws_codes | prog_codes)
+                    if all_union:
+                        bonus += 15.0 * (len(ws_codes & prog_codes) / all_union)
+                    if ws_major_codes:
+                        prog_prefs = set(prog.get("primary_prefixes", []))
+                        prog_major = {c for c in prog_codes if _is_major_course_code(c, prog_prefs)}
+                        if prog_major:
+                            m_inter = len(ws_major_codes & prog_major)
+                            m_union = len(ws_major_codes | prog_major)
+                            bonus += 15.0 * (m_inter / m_union)
+                            bonus += 15.0 * (m_inter / len(ws_major_codes))
                 code_matches.append((bonus, prog))
         if code_matches:
             code_matches.sort(key=lambda x: (-x[0], -int(x[1].get("cohort_year", 0))))
@@ -3270,6 +3385,8 @@ def _score_programs_for_workspace(
             major_years=major_years_map.get(key_fm, (c_year,)),
             inferred_cohort=inferred_cohort,
         )
+        if key_fm in stage1_matched_majors:
+            score += 60.0
 
         prog_codes = set(prog.get("courses", {}).keys())
         if ws_codes and prog_codes:
@@ -3278,19 +3395,15 @@ def _score_programs_for_workspace(
             if all_union:
                 score += 40.0 * (all_inter / all_union)
 
+            prog_prefs = set(prog.get("primary_prefixes", []))
             if ws_major_codes:
-                prog_major_codes = {
-                    c
-                    for c in prog_codes
-                    if re.fullmatch(r"[A-Z]{2}\d{4}", c) and c[:2] not in _GEN_ED_PREFIXES
-                }
+                prog_major_codes = {c for c in prog_codes if _is_major_course_code(c, prog_prefs)}
                 if prog_major_codes:
                     m_inter = len(ws_major_codes & prog_major_codes)
                     m_union = len(ws_major_codes | prog_major_codes)
                     score += 55.0 * (m_inter / m_union)
                     score += 25.0 * (m_inter / len(ws_major_codes))
 
-            prog_prefs = set(prog.get("primary_prefixes", []))
             if ws_prefs and prog_prefs and (ws_prefs & prog_prefs):
                 score += 12.0 * (len(ws_prefs & prog_prefs) / len(ws_prefs | prog_prefs))
 
@@ -3321,9 +3434,7 @@ def match_program_for_workspace(
     folded_name = fold_vi(raw_name)
     upper_name = raw_name.upper()
     ws_codes = {c.strip().upper() for c in course_codes if c and c.strip()}
-    ws_major_codes = {
-        c for c in ws_codes if re.fullmatch(r"[A-Z]{2}\d{4}", c) and c[:2] not in _GEN_ED_PREFIXES
-    }
+    ws_major_codes = {c for c in ws_codes if _is_major_course_code(c)}
     inferred_cohort = (
         preferred_cohort
         if preferred_cohort is not None
@@ -3371,11 +3482,7 @@ def match_program_for_workspace(
             maj_years = [int(c.get("cohort_year", 0)) for c in cohorts]
             for coh in cohorts:
                 pcode = str(coh.get("program_code") or "").upper()
-                if (
-                    upper_name
-                    and pcode
-                    and (pcode == upper_name or pcode in upper_name or upper_name in pcode)
-                ):
+                if _program_code_matches(upper_name, pcode):
                     code_hit_faculties.add(fac_id)
                     best_f = max(best_f, 150.0)
                     continue
@@ -3801,7 +3908,14 @@ def build_demo_workspace_for_program(
 
 
 _TCTD_EXACT_CODE_RE = re.compile(r"^[A-Z]{2}\d{4}$")
-_TCTD_B23_MGMT_CODES: frozenset[str] = frozenset({"IM1013", "IM1023", "IM1025", "IM1027", "IM3001"})
+_TCTD_B23_MGMT_CODES: frozenset[str] = _B23_MGMT_CODES
+_TCTD_INTRO_ORIENTATION_PHRASES: tuple[str, ...] = (
+    "nhap mon ve ky thuat",
+    "nhap mon ky thuat",
+    "nhap mon dien toan",
+    "nhap mon nganh",
+    "gioi thieu nganh",
+)
 _TCTD_GRAD_NAME_KEYWORDS: tuple[str, ...] = (
     "thuc tap tot nghiep",
     "do an chuyen nganh",
@@ -3883,7 +3997,9 @@ def _tctd_ineligibility_reason(
             "Không hợp lệ TCTD (QĐ 2928): môn Lý luận chính trị / Pháp luật đại cương "
             "không tính TCTD."
         )
-    if upper.startswith(("MT", "PH")) or cat == "math_science":
+    if (
+        upper.startswith(("MT", "PH")) and (len(upper) < 3 or upper[2] == "1")
+    ) or cat == "math_science":
         return (
             "Không hợp lệ TCTD (QĐ 2928): môn Toán / Khoa học tự nhiên đại cương không tính TCTD."
         )
@@ -3902,7 +4018,11 @@ def _tctd_ineligibility_reason(
             "Không hợp lệ TCTD (QĐ 2928): học phần Thực tập / Đồ án / Luận văn tốt nghiệp "
             "không tính TCTD."
         )
-    if cat == "intro" or "nhap mon" in nf:
+    if (
+        cat == "intro"
+        or any(p in nf for p in _TCTD_INTRO_ORIENTATION_PHRASES)
+        or ("nhap mon" in nf and bool(re.fullmatch(r"[A-Z]{2}1\d{3}", upper)))
+    ):
         return "Không hợp lệ TCTD (QĐ 2928): học phần Nhập môn / Giới thiệu ngành không tính TCTD."
     if is_qlcn_student and upper.startswith("IM"):
         return (
@@ -4262,6 +4382,12 @@ def _validate_sync_url(url: str) -> str:
         raise ValueError(f"Blocked non-HTTPS sync URL: {url!r}")
     if parsed.username or parsed.password:
         raise ValueError(f"Blocked sync URL with embedded credentials: {url!r}")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError(f"Blocked sync URL with invalid port: {url!r}") from None
+    if port not in (None, 443):
+        raise ValueError(f"Blocked non-443 sync port {port!r} in URL: {url!r}")
     host = (parsed.hostname or "").lower()
     if host not in _ALLOWED_SYNC_HOSTS:
         raise ValueError(f"Blocked non-allowlisted sync host {host!r} in URL: {url!r}")
@@ -4290,6 +4416,7 @@ def _safe_https_fetch(
     *,
     timeout: int = 25,
     cookie_jar: http.cookiejar.CookieJar | None = None,
+    max_bytes: int = _MAX_SYNC_FETCH_BYTES,
 ) -> tuple[bytes, str]:
     """Fetch HTTPS content strictly from `_ALLOWED_SYNC_HOSTS` across initial URL & all redirects."""
     checked_url = _validate_sync_url(url)
@@ -4308,7 +4435,9 @@ def _safe_https_fetch(
     with opener.open(checked_url, timeout=timeout) as resp:
         final_url = str(resp.geturl() or checked_url)
         _validate_sync_url(final_url)
-        payload = resp.read()
+        payload = resp.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise ValueError(f"Sync response exceeded {max_bytes} byte limit for {final_url!r}")
         content_type = str(resp.headers.get("Content-Type") or "")
     return payload, content_type
 
@@ -4570,26 +4699,24 @@ def fetch_remote_hcmut_index(*, timeout: int = 25) -> dict[str, Any]:
         khgd = _extract_td_drive_links(rest[3])
 
         # Group into per-(major, cohort_year) entries with normalized `file_ids`
-        cohorts_grouped: dict[tuple[int, str], dict[str, Any]] = {}
+        cohorts_grouped: dict[int, dict[str, Any]] = {}
         for kind, links in (("combined", comb), ("ctdt", ctdt), ("khgd", khgd)):
             for item in links:
-                k = (int(item["cohort_year"]), str(item["cohort"]))
+                c_yr = int(item["cohort_year"])
                 rec = cohorts_grouped.setdefault(
-                    k,
+                    c_yr,
                     {
                         "faculty_id": fac_id,
                         "faculty": current_faculty,
                         "major": major,
                         "cohort": str(item["cohort"]),
-                        "cohort_year": int(item["cohort_year"]),
+                        "cohort_year": c_yr,
                         "file_ids": {},
                     },
                 )
                 rec["file_ids"][kind] = str(item["file_id"])
 
-        for (c_yr, _c_lbl), rec in sorted(
-            cohorts_grouped.items(), key=lambda kv: (-kv[0][0], kv[0][1])
-        ):
+        for c_yr, rec in sorted(cohorts_grouped.items(), key=lambda kv: -kv[0]):
             pid = f"{fac_id}__{slugify(major)}__{c_yr}"
             rec["key"] = pid
             rows.append(rec)
@@ -4787,10 +4914,7 @@ def _download_drive_pdf_bytes_safe(
             pdf_start = raw.find(b"%PDF-")
             payload = raw[pdf_start:] if pdf_start > 0 else raw
             if cache_path is not None:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = cache_path.with_suffix(".pdf.tmp")
-                tmp.write_bytes(payload)
-                tmp.replace(cache_path)
+                _atomic_write_bytes(cache_path, payload)
             return payload
 
         if "html" in ctype.lower() or raw[:200].lstrip().startswith(b"<"):
@@ -4808,10 +4932,7 @@ def _download_drive_pdf_bytes_safe(
                     pdf_start = raw2.find(b"%PDF-")
                     payload = raw2[pdf_start:] if pdf_start > 0 else raw2
                     if cache_path is not None:
-                        cache_path.parent.mkdir(parents=True, exist_ok=True)
-                        tmp = cache_path.with_suffix(".pdf.tmp")
-                        tmp.write_bytes(payload)
-                        tmp.replace(cache_path)
+                        _atomic_write_bytes(cache_path, payload)
                     return payload
     return None
 

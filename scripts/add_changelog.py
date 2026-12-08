@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -71,7 +73,12 @@ def add_changelog_entry(
 
     clean_bullets = [b.strip() for b in (bullets or []) if b and b.strip()]
 
-    now_vn = (now or datetime.now(_VN_TZ)).astimezone(_VN_TZ)
+    if now is None:
+        now_vn = datetime.now(_VN_TZ)
+    elif now.tzinfo is None:
+        now_vn = now.replace(tzinfo=_VN_TZ)
+    else:
+        now_vn = now.astimezone(_VN_TZ)
     if deployed_at and deployed_at.strip():
         parsed = datetime.fromisoformat(deployed_at.strip())
         if parsed.tzinfo is None:
@@ -84,7 +91,7 @@ def add_changelog_entry(
 
     existing: list[dict[str, Any]] = []
     if path.exists():
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, list):
             raise ValueError(f"{path} must contain a JSON array.")
         existing = [item for item in raw if isinstance(item, dict)]
@@ -102,10 +109,28 @@ def add_changelog_entry(
 
     updated = [entry, *existing]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(updated, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    serialized = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(serialized)
+            tf.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return entry
 
 

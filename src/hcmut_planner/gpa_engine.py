@@ -438,7 +438,13 @@ def simulate_gpa_projection(
             counted_graded[str(row["code"]).strip().upper()] = row
 
     known_credits: dict[str, int] = {}
-    for src_key in ("active_courses", "d1_extra_courses", "graded_courses", "retake_candidates"):
+    for src_key in (
+        "active_courses",
+        "d1_extra_courses",
+        "planned_courses",
+        "graded_courses",
+        "retake_candidates",
+    ):
         for row in summary.get(src_key, ()):
             c_code = str(row.get("code") or "").strip().upper()
             if c_code and c_code not in known_credits and row.get("credits") is not None:
@@ -683,9 +689,6 @@ def build_gpa_workspace_summary(
         )
         in_ctdt = _course_in_ctdt(code, c_obj)
         attempts = max(1, int(getattr(grade, "attempts", 1) or 1))
-        retake_credits = (
-            credits * (attempts - 1) if (not non_gpa and credits > 0 and attempts > 1) else 0
-        )
 
         letter_raw = normalize("NFC", (grade.letter or "").strip()).upper()
         is_exempt = letter_raw in _EXEMPT_LETTERS
@@ -746,7 +749,7 @@ def build_gpa_workspace_summary(
             gpa_status = "non_gpa"
             if non_gpa:
                 non_gpa_excluded_credits += credits
-        elif grade.score is not None:
+        elif not letter_raw and grade.score is not None:
             score = round_score_1(grade.score)
             row = score_to_grade(score)
             letter = str(row["letter"])
@@ -776,6 +779,10 @@ def build_gpa_workspace_summary(
                 gpa_status = "non_gpa"
         else:
             continue
+
+        retake_credits = (
+            credits * (attempts - 1) if (counted_in_gpa and credits > 0 and attempts > 1) else 0
+        )
 
         graded_entry = {
             "code": code,
@@ -957,6 +964,9 @@ def build_gpa_workspace_summary(
     active_credits = sum(int(c["credits"]) for c in active_courses)
     active_new_credits = sum(int(c["credits"]) for c in active_courses if not c["is_retake"])
     active_retake_credits = sum(int(c["credits"]) for c in active_courses if c["is_retake"])
+    active_failed_retake_credits = sum(
+        int(c["credits"]) for c in active_courses if c["is_retake"] and c.get("prior_letter") == "F"
+    )
 
     planned_courses_out: list[dict[str, Any]] = []
     planned_seen: set[str] = set()
@@ -1043,7 +1053,7 @@ def build_gpa_workspace_summary(
     if is_manual_override and ctx_program_id:
         ctx_confidence = 100
         ctx_match_source = "manual"
-    elif program_enrichment or ctx_program_id:
+    elif program_enrichment:
         ctx_confidence = int(prog_det.get("confidence_pct") or 95)
         ctx_match_source = "catalog"
     elif workspace.program_name or workspace.program_code:
@@ -1086,17 +1096,15 @@ def build_gpa_workspace_summary(
     }
 
     # Credit reconciliation & HCMUT >5% retake graduation-honors risk
+    active_tctl_gain_credits = active_new_credits + active_failed_retake_credits
     remaining_to_graduate_now = max(0, total_required - earned_credits)
-    remaining_after_active = max(0, remaining_to_graduate_now - active_new_credits)
+    remaining_after_active = max(0, remaining_to_graduate_now - active_tctl_gain_credits)
 
     retake_from_history = sum(int(g["retake_credits"]) for g in graded_courses)
     unretaken_failed_credits = sum(
         int(g["credits"])
         for g in graded_courses
-        if g["counted_in_gpa"]
-        and g["letter"] == "F"
-        and int(g["attempts"]) == 1
-        and str(g["code"]) not in active_card_codes
+        if g["counted_in_gpa"] and g["letter"] == "F" and str(g["code"]) not in active_card_codes
     )
     retake_total_credits = retake_from_history + active_retake_credits + unretaken_failed_credits
     retake_ratio_pct = (
@@ -1137,10 +1145,19 @@ def build_gpa_workspace_summary(
         )
         max_possible_gpa4_at_graduation = round(max_possible_grad_raw, 2)
     else:
+        max_possible_grad_raw = 4.0
         max_possible_gpa4_at_graduation = 4.0
+
+    gpa_credits_after_active = gpa_credits + active_new_credits
+    remaining_failed_after_active = max(0, failed_gpa_credits - active_failed_retake_credits)
+    new_gpa_denom_after_active = max(
+        0, remaining_gpa_credits_after_active - remaining_failed_after_active
+    )
+    final_gpa_credits_after_active = gpa_credits_after_active + new_gpa_denom_after_active
 
     horizon_targets: list[dict[str, Any]] = []
     active_assumed_gpa4 = base_gpa4_raw if gpa_credits > 0 else 3.0
+    pts_after_active = total_points_4 + active_tctl_gain_credits * active_assumed_gpa4
     for t_val, t_label in _GRADUATION_HORIZON_TARGETS:
         if remaining_gpa_credits_now <= 0:
             req_all: float | None = 0.0 if computed_gpa_4 >= t_val - 1e-9 else None
@@ -1148,24 +1165,23 @@ def build_gpa_workspace_summary(
             raw_req_all = (t_val * final_gpa_credits - total_points_4) / remaining_gpa_credits_now
             req_all = 0.0 if raw_req_all <= 1e-9 else round(raw_req_all, 2)
 
-        if active_new_credits <= 0:
+        if active_tctl_gain_credits <= 0:
             req_after: float | None = req_all
         elif remaining_gpa_credits_after_active <= 0:
             proj_done = (
-                (total_points_4 + active_new_credits * active_assumed_gpa4) / final_gpa_credits
-                if final_gpa_credits > 0
+                (pts_after_active / gpa_credits_after_active)
+                if gpa_credits_after_active > 0
                 else 0.0
             )
             req_after = 0.0 if proj_done >= t_val - 1e-9 else None
         else:
-            pts_after_active = total_points_4 + active_new_credits * active_assumed_gpa4
             raw_req_after = (
-                t_val * final_gpa_credits - pts_after_active
+                t_val * final_gpa_credits_after_active - pts_after_active
             ) / remaining_gpa_credits_after_active
             req_after = 0.0 if raw_req_after <= 1e-9 else round(raw_req_after, 2)
 
         feasible = (
-            max_possible_gpa4_at_graduation >= t_val - 1e-9
+            max_possible_grad_raw >= t_val - 1e-9
             if remaining_gpa_credits_now > 0
             else (computed_gpa_4 >= t_val - 1e-9)
         )

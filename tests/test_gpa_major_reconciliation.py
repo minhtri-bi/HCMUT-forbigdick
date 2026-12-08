@@ -791,3 +791,35 @@ def test_webapp_live_program_override_and_pre_session_invariants(tmp_path: Path)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_gpa_reconciliation_pending_ch_and_active_failed_retake_horizon():
+    """Pending CH grades stay ignored and active failed retakes reduce remaining_after_active."""
+    ws = WorkspaceData(
+        term="HK262",
+        total_credits_required=128,
+        earned_credits=120,
+        courses=(
+            WorkspaceCourse(code="CO1001", name="Core A", credits=30),
+            WorkspaceCourse(code="CO1002", name="Core B", credits=30),
+            WorkspaceCourse(code="CO1003", name="Core C", credits=30),
+            WorkspaceCourse(code="CO1004", name="Core D", credits=30),
+            WorkspaceCourse(code="CO2003", name="CTDL", credits=4),
+            WorkspaceCourse(code="CO2013", name="CSDL Pending", credits=4),
+        ),
+        grades=(
+            Grade(code="CO1001", letter="A", score=8.8),
+            Grade(code="CO1002", letter="A", score=8.8),
+            Grade(code="CO1003", letter="B+", score=8.2),
+            Grade(code="CO1004", letter="B+", score=8.2),
+            Grade(code="CO2003", letter="F", score=2.0),
+            Grade(code="CO2013", letter="CH", score=0.0),
+        ),
+        active=("CO2003",),
+    )
+    summary = build_gpa_workspace_summary(ws)
+    assert summary["current"]["failed_gpa_credits"] == 4
+    assert "CO2013" not in {g["code"] for g in summary["graded_courses"]}
+    assert summary["credit_reconciliation"]["remaining_to_graduate_now"] == 8
+    assert summary["credit_reconciliation"]["remaining_after_active"] == 4
+    assert summary["graduation_horizon"]["remaining_gpa_credits_after_active"] == 4

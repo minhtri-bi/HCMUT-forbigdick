@@ -65,7 +65,12 @@ def parse_week_mask(mask: str) -> tuple[int, ...]:
     cleaned = mask.strip()
     if not cleaned:
         return ()
-    if not re.fullmatch(r"[0-9-]+", cleaned) or "-" not in cleaned:
+    if (
+        not re.fullmatch(r"[0-9-]+", cleaned)
+        or "-" not in cleaned
+        or re.fullmatch(r"\d{1,2}-\d{1,2}", cleaned)
+        or (len(cleaned) < 8 and "--" not in cleaned)
+    ):
         return _weeks(cleaned)
     weeks = tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
     return weeks
@@ -144,7 +149,26 @@ def normalize_mybk_grade(
         upper = raw_score.upper()
         if upper in _EXEMPT_PASS_LETTER_ALIASES:
             return clean_letter or _EXEMPT_PASS_LETTER_ALIASES[upper], None
-        if upper in {"MT", "DT", "RT", "CH", "VT", "A+", "A", "B+", "B", "C+", "C", "D+", "D", "F"}:
+        if upper in {
+            "MT",
+            "DT",
+            "RT",
+            "CH",
+            "VT",
+            "CT",
+            "KD",
+            "KĐ",
+            "V",
+            "A+",
+            "A",
+            "B+",
+            "B",
+            "C+",
+            "C",
+            "D+",
+            "D",
+            "F",
+        }:
             return clean_letter or upper, None
         raise ValueError(f"invalid score value: {score!r}") from None
     if numeric == 12.0:

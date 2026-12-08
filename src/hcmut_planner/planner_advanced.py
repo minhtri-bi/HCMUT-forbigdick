@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import heapq
 import io
 import re
 from collections import defaultdict
@@ -143,6 +144,22 @@ class WorkspaceSlot(_Base):
     campus: Campus = "UNKNOWN"
     weeks: tuple[int, ...] = ()
     weeks_raw: str = ""
+
+    @model_validator(mode="after")
+    def _validate_period_order(self) -> Self:
+        if self.start > self.end:
+            raise ValueError("start period exceeds end period")
+        return self
+
+
+def _safe_parse_week_mask(raw: str) -> tuple[int, ...]:
+    """Parse a week mask/range safely, returning () on unrecognized free-text."""
+    if not raw:
+        return ()
+    try:
+        return parse_week_mask(raw)
+    except ValueError:
+        return ()
 
 
 class WorkspaceSection(_Base):
@@ -509,12 +526,25 @@ def _build_friend_target_map(targets: Sequence[FriendTargetCourse]) -> dict[str,
     return out
 
 
+def _group_label_matches_target(group_label: str, target_grp_norm: str) -> bool:
+    """Match a section/plan group label consistently with CP-SAT subgroup semantics."""
+    if not target_grp_norm:
+        return False
+    cur_norm = _norm_group_key(group_label)
+    if cur_norm == target_grp_norm:
+        return True
+    if "/" in group_label:
+        base_part = group_label.split("/", 1)[0]
+        if _norm_group_key(base_part) == target_grp_norm:
+            return True
+    return "_" not in target_grp_norm and cur_norm.startswith(f"{target_grp_norm}_")
+
+
 def _section_matches_friend_group(sec: WorkspaceSection, target_grp_norm: str) -> bool:
     if not target_grp_norm:
         return False
-    return (
-        _norm_group_key(sec.label) == target_grp_norm
-        or _norm_group_key(sec.group) == target_grp_norm
+    return _group_label_matches_target(sec.label, target_grp_norm) or _group_label_matches_target(
+        sec.group, target_grp_norm
     )
 
 
@@ -560,7 +590,7 @@ def _compute_friend_match_stats(
         if code not in plan_courses:
             continue
         matched_codes.append(code)
-        if target_grp and _norm_group_key(plan_courses[code]) == target_grp:
+        if target_grp and _group_label_matches_target(plan_courses[code], target_grp):
             exact_group_codes.append(code)
     return {
         "mode": mode,
@@ -648,7 +678,7 @@ def _compute_anchor_diff(
             continue
         kept_courses += 1
         cur_grp = plan_courses[code]
-        if not target_norm or _norm_group_key(cur_grp) == target_norm:
+        if not target_norm or _group_label_matches_target(cur_grp, target_norm):
             kept_exact_groups += 1
         else:
             swapped_groups.append(
@@ -715,6 +745,21 @@ def _dedup_identical_sections(
                 chosen_special.append(anc[0])
         if chosen_special:
             kept.extend(chosen_special)
+            if all(s.is_full or s.is_tight for s in chosen_special):
+                open_cands = [s for s in group_secs if s not in chosen_special and not s.is_full]
+                if open_cands:
+                    open_cands.sort(
+                        key=lambda s: (
+                            s.is_tight,
+                            -(
+                                (s.capacity - s.registered)
+                                if s.capacity is not None and s.registered is not None
+                                else 0
+                            ),
+                            s.label,
+                        )
+                    )
+                    kept.append(open_cands[0])
             continue
         # Prefer the section with most remaining seats.
         group_secs.sort(
@@ -814,29 +859,72 @@ def _compute_safe_steps(
         )
         step_no += 1
 
+    raw_swaps: list[tuple[str, str, WorkspaceSection]] = []
     for code, cur_grp in d1_map.items():
         chosen = d1_chosen.get(code)
         if chosen is None:
             continue
         if chosen.group != cur_grp and chosen.label != cur_grp:
-            steps.append(
-                {
-                    "step": f"Bước {step_no}",
-                    "action": "ĐỔI NHÓM Đ1",
-                    "code": code,
-                    "name": "",  # Filled by caller with course name
-                    "credits": 0,
-                    "from_group": cur_grp,
-                    "to_group": chosen.label,
-                    "seats": _seat_fmt(chosen),
-                    "tight": chosen.is_tight,
-                    "schedule": _slot_fmt(chosen),
-                    "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in chosen.slots),
-                    "note": f"Đổi nhóm {cur_grp} → {chosen.label}",
-                    "note_detail": "",
-                }
-            )
-            step_no += 1
+            raw_swaps.append((code, cur_grp, chosen))
+
+    # Topologically sort dependent D1 swaps: if swap B's new slot conflicts with swap A's old slot,
+    # A must move out first (edge A -> B) so MyBK does not reject B with a timetable overlap.
+    ordered_swaps: list[tuple[str, str, WorkspaceSection, bool]] = []
+    if len(raw_swaps) <= 1:
+        ordered_swaps = [(c, cg, ch, False) for c, cg, ch in raw_swaps]
+    else:
+        n_sw = len(raw_swaps)
+        adj_sw: list[list[int]] = [[] for _ in range(n_sw)]
+        indeg_sw: list[int] = [0] * n_sw
+        for i, (code_u, _cg_u, _ch_u) in enumerate(raw_swaps):
+            orig_u = d1_original.get(code_u)
+            if orig_u is None:
+                continue
+            for j, (_code_v, _cg_v, chosen_v) in enumerate(raw_swaps):
+                if i == j:
+                    continue
+                if _sections_conflict(chosen_v, orig_u, min_gap, forbid_switch):
+                    adj_sw[i].append(j)
+                    indeg_sw[j] += 1
+        ready: list[int] = [idx for idx in range(n_sw) if indeg_sw[idx] == 0]
+        heapq.heapify(ready)
+        visited_sw: set[int] = set()
+        while ready:
+            u_idx = heapq.heappop(ready)
+            visited_sw.add(u_idx)
+            c_u, cg_u, ch_u = raw_swaps[u_idx]
+            ordered_swaps.append((c_u, cg_u, ch_u, False))
+            for v_idx in adj_sw[u_idx]:
+                indeg_sw[v_idx] -= 1
+                if indeg_sw[v_idx] == 0:
+                    heapq.heappush(ready, v_idx)
+        for idx, (c_rem, cg_rem, ch_rem) in enumerate(raw_swaps):
+            if idx not in visited_sw:
+                ordered_swaps.append((c_rem, cg_rem, ch_rem, True))
+
+    for code, cur_grp, chosen, is_cycle_swap in ordered_swaps:
+        steps.append(
+            {
+                "step": f"Bước {step_no}",
+                "action": "ĐỔI NHÓM Đ1",
+                "code": code,
+                "name": "",  # Filled by caller with course name
+                "credits": 0,
+                "from_group": cur_grp,
+                "to_group": chosen.label,
+                "seats": _seat_fmt(chosen),
+                "tight": chosen.is_tight,
+                "schedule": _slot_fmt(chosen),
+                "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in chosen.slots),
+                "note": f"Đổi nhóm {cur_grp} → {chosen.label}",
+                "note_detail": (
+                    "Đổi chéo khung giờ với môn Đ1 khác — cần hủy tạm 1 môn trên MyBK rồi đăng ký lại"
+                    if is_cycle_swap
+                    else ""
+                ),
+            }
+        )
+        step_no += 1
 
     after_note = "Sau khi đổi/hủy Đ1" if dropped_map else "Sau khi đổi nhóm Đ1"
     for course, sec, assess in after_add:
@@ -1354,8 +1442,9 @@ def score_plan_rubric(
 
     # 8. seat_safety (W8) — combines remaining ratio (cap-reg)/cap AND absolute remaining seats
     w_seat = weights["seat_safety"]
-    full_cnt = sum(1 for w in tight_warnings if "ĐÃ ĐẦY" in w)
-    tight_cnt = len(tight_warnings) - full_cnt
+    seat_tight_warnings = [w for w in tight_warnings if "lệch quy tắc Tiếng Nhật" not in str(w)]
+    full_cnt = sum(1 for w in seat_tight_warnings if "ĐÃ ĐẦY" in w)
+    tight_cnt = len(seat_tight_warnings) - full_cnt
 
     seat_pairs: list[tuple[int, int]] = []
     raw_pairs = cluster.get("section_seats")
@@ -1366,8 +1455,8 @@ def score_plan_rubric(
                     seat_pairs.append((int(pair[0]), int(pair[1])))
                 except (TypeError, ValueError):
                     pass
-    if not seat_pairs and tight_warnings:
-        for w_txt in tight_warnings:
+    if not seat_pairs and seat_tight_warnings:
+        for w_txt in seat_tight_warnings:
             m_seat = re.search(r"\((\d+)\s*/\s*(\d+)\)", str(w_txt))
             if m_seat:
                 seat_pairs.append((int(m_seat.group(1)), int(m_seat.group(2))))
@@ -1632,7 +1721,7 @@ def _serialize_course_section(
                 "end": sl.end,
                 "room": sl.room,
                 "campus": sl.campus,
-                "weeks": list(sl.weeks or (parse_week_mask(sl.weeks_raw) if sl.weeks_raw else ())),
+                "weeks": list(sl.weeks or _safe_parse_week_mask(sl.weeks_raw)),
             }
             for sl in sec.slots
         ],
@@ -1649,6 +1738,7 @@ def _enumerate_section_assignments(
     max_d1_edits: int,
     min_gap_periods: int,
     forbid_same_day_switch: bool,
+    uncounted_d1_codes: set[str] | frozenset[str] = frozenset(),
     max_raw: int = 240,
     max_nodes: int = 4000,
     count_only_cap: int | None = None,
@@ -1683,10 +1773,15 @@ def _enumerate_section_assignments(
         c = ordered[idx]
         cur_d1 = d1_map.get(c)
         is_locked = c in locked_map
+        is_uncounted = c in uncounted_d1_codes
         for sec in candidate_sections[c]:
-            # User-explicit locked D1 swaps are always allowed even when max_d1_edits == 0
+            # User-explicit locked D1 swaps and blocked-orig D1 backups are exempt from max_d1_edits
             is_counted_d1_edit = (
-                cur_d1 is not None and not is_locked and sec.group != cur_d1 and sec.label != cur_d1
+                cur_d1 is not None
+                and not is_locked
+                and not is_uncounted
+                and sec.group != cur_d1
+                and sec.label != cur_d1
             )
             next_edits = d1_edits_used + (1 if is_counted_d1_edit else 0)
             if next_edits > eff_max_edits:
@@ -1812,7 +1907,7 @@ def _build_cluster_from_assignment(
         else:
             role = "light"
         for sl in sec.slots:
-            parsed_weeks = sl.weeks or (parse_week_mask(sl.weeks_raw) if sl.weeks_raw else ())
+            parsed_weeks = sl.weeks or _safe_parse_week_mask(sl.weeks_raw)
             start_week = min(parsed_weeks) if parsed_weeks else None
             item = {
                 "code": course.code,
@@ -2514,6 +2609,7 @@ def _prepare_solve_context(
             ),
         )
 
+    uncounted_d1_codes: set[str] = set()
     for code, cur_grp in d1_map.items():
         if code not in courses_by_code:
             continue
@@ -2521,10 +2617,18 @@ def _prepare_solve_context(
         all_secs = sections_by_code.get(code, [])
         orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
         d1_original_sec[code] = orig
-        orig_blocked = orig is not None and _section_is_blocked(code, orig, blocked_keys)
+        orig_blocked = (orig is not None and _section_is_blocked(code, orig, blocked_keys)) or (
+            orig is None and (code, _norm_group_key(cur_grp)) in blocked_keys
+        )
+        if orig_blocked:
+            uncounted_d1_codes.add(code)
         allow_fallback = _allows_prefix_fallback(c_obj)
         orig_valid_jp = (
-            orig is None or allow_fallback or _section_allowed_for_course(c_obj, orig)
+            dhnb_jp_rule is None
+            or not is_japanese_language_course(c_obj.code, c_obj.name, c_obj.catalog)
+            or section_matches_dhnb_japanese_rule(
+                orig.group if orig is not None else cur_grp, dhnb_jp_rule["allowed_groups"]
+            )
         ) and not orig_blocked
         has_prefix_match = any(_section_allowed_for_course(c_obj, s) for s in all_secs)
         all_open_d1 = [
@@ -2591,23 +2695,32 @@ def _prepare_solve_context(
                 lock_errors.append(f"{code}: không tìm thấy nhóm khóa '{want_grp}'")
                 lock_error_codes.add(code)
                 usable_sections[code] = [orig] if (orig is not None and not orig_blocked) else []
-        elif not flt.allow_d1_edits and not orig_blocked:
+        elif (not flt.allow_d1_edits or flt.max_d1_edits == 0) and not orig_blocked:
             usable_sections[code] = (
                 [orig]
                 if orig is not None
                 else [WorkspaceSection(code=code, group=cur_grp, slots=())]
             )
         else:
-            d1_candidates = all_open_d1
+            d1_candidates = list(all_open_d1)
             d1_pref_grp = cur_grp if orig_valid_jp else None
+            if orig is None and orig_valid_jp:
+                d1_candidates.append(WorkspaceSection(code=code, group=cur_grp, slots=()))
             if flt.custom_busy_slots:
                 non_busy_d1 = [
-                    s for s in all_open_d1 if not _section_hits_busy_slots(s, flt.custom_busy_slots)
+                    s
+                    for s in d1_candidates
+                    if not _section_hits_busy_slots(s, flt.custom_busy_slots)
                 ]
                 if non_busy_d1:
                     d1_candidates = non_busy_d1
-                    if orig is not None and _section_hits_busy_slots(orig, flt.custom_busy_slots):
-                        d1_pref_grp = None
+                    if (
+                        orig is not None
+                        and orig_valid_jp
+                        and orig not in d1_candidates
+                        and _section_hits_busy_slots(orig, flt.custom_busy_slots)
+                    ):
+                        d1_candidates.append(orig)
                 elif orig is not None and not orig_blocked:
                     d1_candidates = [orig]
             usable_sections[code] = _dedup_identical_sections(
@@ -3084,6 +3197,7 @@ def _prepare_solve_context(
         "anchor_display_groups": anchor_display_groups,
         "effective_anchor_mode": effective_anchor_mode,
         "blocked_keys": blocked_keys,
+        "uncounted_d1_codes": uncounted_d1_codes,
         "unlocks_by_code": unlocks_by_code,
         "unlocks_tq_by_code": unlocks_tq_by_code,
         "transitive_unlocks": transitive_unlocks,
@@ -3137,6 +3251,8 @@ def enumerate_cluster_variants(
     anchor_map: dict[str, str] = ctx["anchor_map"]
     anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
     effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
+    blocked_keys: set[tuple[str, str]] = ctx["blocked_keys"]
+    uncounted_d1_codes: set[str] = ctx["uncounted_d1_codes"]
     pinned_set: set[str] = ctx["pinned_set"]
     force_include_set: set[str] = ctx["force_include_set"]
     requested_new_codes = (pinned_set | force_include_set | set(d1_map)) - set(anchor_map)
@@ -3154,15 +3270,42 @@ def enumerate_cluster_variants(
                 ),
                 None,
             )
-            if prim_sec is not None and (
-                code in locked_map or not _section_hits_busy_slots(prim_sec, flt.custom_busy_slots)
+            if (
+                prim_sec is not None
+                and code not in locked_map
+                and not _section_is_blocked(code, prim_sec, blocked_keys)
+                and not _section_hits_busy_slots(prim_sec, flt.custom_busy_slots)
             ):
                 secs.insert(0, prim_sec)
+        if flt.custom_busy_slots and code in d1_map and code not in locked_map and len(secs) > 1:
+            prim_hit = next(
+                (
+                    s
+                    for s in secs
+                    if prim_grp
+                    and (s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper())
+                ),
+                None,
+            )
+            if prim_hit is not None and not _section_hits_busy_slots(
+                prim_hit, flt.custom_busy_slots
+            ):
+                non_busy_secs = [
+                    s for s in secs if not _section_hits_busy_slots(s, flt.custom_busy_slots)
+                ]
+                if non_busy_secs:
+                    secs = non_busy_secs
         if not secs:
             return []
         anchor_grp_norm = anchor_map.get(code, "") if effective_anchor_mode != "none" else ""
-        if anchor_grp_norm and len(secs) > 1:
-            secs.sort(key=lambda s: not _section_matches_friend_group(s, anchor_grp_norm))
+        friend_grp_norm = friend_map.get(code, "")
+        if (anchor_grp_norm or friend_grp_norm) and len(secs) > 1:
+            secs.sort(
+                key=lambda s: (
+                    not (anchor_grp_norm and _section_matches_friend_group(s, anchor_grp_norm)),
+                    not (friend_grp_norm and _section_matches_friend_group(s, friend_grp_norm)),
+                )
+            )
         cand_secs[code] = secs
 
     # Ensure every course in all_codes has an assessment (in case filter changed slightly)
@@ -3194,6 +3337,7 @@ def enumerate_cluster_variants(
         max_d1_edits=flt.max_d1_edits,
         min_gap_periods=flt.min_gap_periods,
         forbid_same_day_switch=flt.forbid_same_day_switch,
+        uncounted_d1_codes=uncounted_d1_codes,
         max_raw=240,
         max_nodes=4000,
     )
@@ -3351,10 +3495,15 @@ def enumerate_cluster_variants(
         fm_prefix: tuple[Any, ...] = ()
         if friend_map:
             fm = cl_item.get("friend_match") or {}
-            fm_prefix = (
-                -int(fm.get("matched_exact_groups", 0)),
-                -int(fm.get("matched_courses", 0)),
-            )
+            exact = int(fm.get("matched_exact_groups", 0))
+            courses = int(fm.get("matched_courses", 0))
+            if flt.friend_match_mode == "max_match":
+                fm_prefix = (-exact, -courses)
+            else:
+                adj = _friend_adjusted_rubric_score(
+                    float(cl_item["rubric_score"]), fm, flt.friend_match_mode
+                )
+                fm_prefix = (-adj, -exact, -courses)
         if anchor_map and effective_anchor_mode == "edit":
             ad = cl_item.get("anchor_diff") or {}
             return (
@@ -3383,18 +3532,14 @@ def enumerate_cluster_variants(
     # then round-robin across distinct (days_signature, d1_swap_signature) buckets.
     primary_entry = next(
         (x for x in scored_variants if primary_sig is not None and x[0] == primary_sig),
-        scored_variants[0],
+        min(scored_variants, key=_variant_sort_key),
     )
     if anchor_map and effective_anchor_mode != "none":
         primary_entry = min(scored_variants, key=_variant_sort_key)
     elif friend_map:
-        best_exact = max(
-            int((x[2].get("friend_match") or {}).get("matched_exact_groups", 0))
-            for x in scored_variants
-        )
-        cur_exact = int((primary_entry[2].get("friend_match") or {}).get("matched_exact_groups", 0))
-        if cur_exact < best_exact:
-            primary_entry = min(scored_variants, key=_variant_sort_key)
+        best_entry = min(scored_variants, key=_variant_sort_key)
+        if _variant_sort_key(best_entry) < _variant_sort_key(primary_entry):
+            primary_entry = best_entry
     if primary_sig is None or primary_entry[0] != primary_sig:
         primary_groups = {c: sec.label for c, sec in primary_entry[1].items()}
 
@@ -3503,7 +3648,7 @@ def solve_interactive(
     anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
     effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
     requested_new_codes = (pinned_set | force_include_set | set(d1_map)) - set(anchor_map)
-    blocked_keys: set[tuple[str, str]] = ctx["blocked_keys"]
+    uncounted_d1_codes: set[str] = ctx["uncounted_d1_codes"]
     unlocks_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_by_code"]
     unlocks_tq_by_code: dict[str, tuple[str, ...]] = ctx["unlocks_tq_by_code"]
     transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = ctx["transitive_unlocks"]
@@ -3569,10 +3714,7 @@ def solve_interactive(
             secs = usable_sections.get(code, [])
             if not secs:
                 continue
-            orig_d1_sec = d1_original_sec.get(code)
-            orig_d1_blocked = orig_d1_sec is not None and _section_is_blocked(
-                code, orig_d1_sec, blocked_keys
-            )
+            orig_d1_blocked = code in uncounted_d1_codes
             c_vars = []
             for idx, s in enumerate(secs):
                 v = model.new_bool_var(f"d1_{code}_{idx}")
@@ -3634,9 +3776,13 @@ def solve_interactive(
         cell_map: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
         day_entries: dict[int, list[tuple[str, cp_model.IntVar, WorkspaceSlot]]] = defaultdict(list)
         for code, _idx, v, s in all_sec_entries:
+            seen_cells: set[tuple[int, int]] = set()
             for sl in s.slots:
                 for p in range(sl.start, sl.end + 1):
-                    cell_map[(sl.day, p)].append(v)
+                    cell = (sl.day, p)
+                    if cell not in seen_cells:
+                        seen_cells.add(cell)
+                        cell_map[cell].append(v)
                 day_entries[sl.day].append((code, v, sl))
 
         for vs in cell_map.values():
@@ -3678,7 +3824,7 @@ def solve_interactive(
             if len(p_map) >= 2:
                 occ = []
                 for p in sorted(p_map):
-                    vs = p_map[p]
+                    vs = list({id(x): x for x in p_map[p]}.values())
                     if len(vs) == 1:
                         occ.append((p, vs[0]))
                     else:
@@ -3869,7 +4015,14 @@ def solve_interactive(
                 anchor_grp = anchor_map.get(code, "")
                 if anchor_grp and _section_matches_friend_group(s, anchor_grp):
                     terms.append(keep_section_bonus * v)
-        for v, s in sec_vars.values():
+        for (code, _idx), (v, s) in sec_vars.items():
+            if (
+                flt.custom_busy_slots
+                and code in d1_map
+                and code not in locked_map
+                and _section_hits_busy_slots(s, flt.custom_busy_slots)
+            ):
+                terms.append(-50_000 * v)
             if s.is_full:
                 terms.append(-200 * v)
             elif s.is_tight:
@@ -3950,7 +4103,7 @@ def solve_interactive(
                 )
             else:
                 break
-    elif pin_errors:
+    else:
         status_label = "INFEASIBLE"
 
     has_d1 = bool(d1_map)
@@ -4083,6 +4236,7 @@ def solve_interactive(
                 max_d1_edits=flt.max_d1_edits,
                 min_gap_periods=flt.min_gap_periods,
                 forbid_same_day_switch=flt.forbid_same_day_switch,
+                uncounted_d1_codes=uncounted_d1_codes,
                 max_nodes=1200,
                 count_only_cap=24,
             )
@@ -4099,6 +4253,8 @@ def solve_interactive(
                 canonical_category=courses_by_code[c].canonical_category,
                 primary_prefixes=primary_prefixes,
             )
+            and pe_part(c, courses_by_code[c].name, courses_by_code[c].groups) is None
+            and courses_by_code[c].canonical_category != "pe"
         ],
         key=lambda c: (
             c not in pinned_set,
@@ -4556,14 +4712,17 @@ def export_plan_detail_csv(plan: dict[str, Any], term: str) -> bytes:
     w.writerow(["Tiết", "Khung giờ", *day_headers])
 
     cell_text: dict[tuple[int, int], list[str]] = defaultdict(list)
+    max_p = 12
     for d_str, items in plan["day_schedule"].items():
         d = int(d_str)
         for it in items:
             label = f"{it['name']} ({it['code']} - {it['group']}) | {it['room'] or it['campus']}"
-            for p in range(it["start"], it["end"] + 1):
+            end_p = int(it["end"])
+            max_p = max(max_p, end_p)
+            for p in range(it["start"], end_p + 1):
                 cell_text[(d, p)].append(label)
 
-    for p in range(1, 13):
+    for p in range(1, max(12, max_p) + 1):
         row_cells = [_csv_safe("\n".join(cell_text.get((d, p), ()))) for d in days]
         if p == 1 and not any(row_cells):
             continue
@@ -4576,6 +4735,11 @@ def export_clusters_csv(result: dict[str, Any]) -> bytes:
     """Export all ranked unique clusters with full Vietnamese course names as UTF-8 BOM CSV."""
     buf = io.StringIO()
     w = csv.writer(buf)
+    clusters = result["clusters"]
+    has_sat = any("7" in cl.get("day_schedule", {}) for cl in clusters)
+    has_sun = any("8" in cl.get("day_schedule", {}) for cl in clusters)
+    days = list(range(2, 7)) + ([7] if has_sat else []) + ([8] if has_sun else [])
+    day_headers = ["Chủ nhật" if d == 8 else f"Thứ {d}" for d in days]
     w.writerow(
         [
             "Hạng",
@@ -4589,14 +4753,10 @@ def export_clusters_csv(result: dict[str, Any]) -> bytes:
             "Cảnh báo KN",
             "Cảnh báo sĩ số",
             "Cụm môn thêm Đợt 2 (Tên đầy đủ)",
-            "Thứ 2",
-            "Thứ 3",
-            "Thứ 4",
-            "Thứ 5",
-            "Thứ 6",
+            *day_headers,
         ]
     )
-    for cl in result["clusters"]:
+    for cl in clusters:
         added_str = " + ".join(
             f"{c['name']} ({c['code']}, {c['credits']}TC, {c['group']})"
             for c in cl["added_courses"]
@@ -4607,7 +4767,7 @@ def export_clusters_csv(result: dict[str, Any]) -> bytes:
             else "Giữ nguyên Đ1"
         )
         days_cols = []
-        for d in range(2, 7):
+        for d in days:
             items = cl["day_schedule"].get(str(d), [])
             days_cols.append(
                 _csv_safe(
@@ -4683,7 +4843,7 @@ def build_workspace_from_d2_capture(
                 rm = str(sl.get("room") or "")
                 cs_raw = str(sl.get("cs") or sl.get("campus") or "")
                 wk_raw = str(sl.get("weeks") or "")
-                wk_tuple = parse_week_mask(wk_raw) if wk_raw else ()
+                wk_tuple = _safe_parse_week_mask(wk_raw)
                 camp = detect_campus(cs_raw, rm)
                 slots.append(
                     WorkspaceSlot(

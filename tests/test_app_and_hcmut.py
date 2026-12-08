@@ -14516,8 +14516,13 @@ def test_tctd_official_catalog_search_qlcn_and_demo_synthesizer():
         "CO3000",  # 0-TC placeholder
         "EN1003",  # Kỹ năng mềm / Môi trường
     )
-    for bad_pref in ("MT", "PH", "SP", "LA", "PE", "MI"):
+    for bad_pref in ("SP", "LA", "PE", "MI"):
         assert search_tctd_catalog_courses(faculty=bad_pref)["items"] == []
+    for gen_ed_pref in ("MT", "PH"):
+        assert all(
+            not it["code"].startswith(f"{gen_ed_pref}1")
+            for it in search_tctd_catalog_courses(faculty=gen_ed_pref)["items"]
+        )
     for kw_probe, forbidden in (
         ("giai tich", "MT1003"),
         ("triet hoc", "SP1031"),
