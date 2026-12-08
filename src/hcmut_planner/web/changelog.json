@@ -1,13 +1,40 @@
 [
   {
-    "id": "2026-12-07-ui-docs",
-    "deployed_at": "2026-12-07T23:35:00+07:00",
-    "title": "Gọn chữ & sắc nét hơn, thêm trang Hướng dẫn /docs và tự cập nhật",
+    "id": "2026-12-08-ui-readability-docs",
+    "deployed_at": "2026-12-08T01:24:00+07:00",
+    "title": "Nâng cỡ chữ chuẩn WCAG AA, gọn Trợ lý ĐKMH, thêm /docs & tự cập nhật",
     "bullets": [
-      "Hệ thống 6 giao diện (mặc định Pure Black), nâng cỡ chữ tối thiểu, bỏ cỡ chữ lẻ .5px và tăng độ tương phản chuẩn WCAG AA.",
-      "Thu gọn bảng Trợ lý ĐKMH (gộp các môn giữ nguyên Đợt 1, đồng bộ hướng dẫn theo chế độ sắp xếp) và cắt chữ thừa trên Lộ trình, Tính GPA, BKalendar.",
-      "Ra mắt trang Hướng dẫn chi tiết /docs liên kết qua nút ? trên từng mục cùng thanh Cập nhật 24h tự ẩn sau 1 ngày.",
-      "Trợ lý Tampermonkey v1.2.3 mở nhanh đúng Đợt ĐKMH, bổ sung tự động kiểm tra cập nhật và rút gọn trạng thái hiển thị trên trang MyBK."
+      "Toàn bộ giao diện: nâng cỡ chữ tối thiểu ≥12px (bỏ cỡ chữ lẻ .5px), tăng độ tương phản chuẩn WCAG AA (≥4.5:1) trên cả 6 giao diện có sẵn lẫn Tự phối Sáng/Tối và nới giãn dòng tiếng Việt dễ đọc hơn.",
+      "Trợ lý ĐKMH: đồng bộ hướng dẫn theo chế độ sắp xếp đang chọn, gộp danh sách môn Giữ nguyên Đ1 để tập trung vào bước cần thao tác, rút gọn cột Ghi chú kèm nút ? giải thích và ẩn số phiên bản kỹ thuật thừa.",
+      "BKalendar: sửa lỗi đếm thiếu số tuần nghỉ lễ (EXDATE) ở chế độ danh sách và gập gọn chi tiết lỗi OAuth để dễ xử lý.",
+      "Tính GPA: đồng bộ thang điểm chuẩn Bách Khoa (nhãn Yếu / Cảnh báo khi < 2.0) và đảm bảo học cải thiện điểm thấp hơn không làm giảm GPA tích lũy.",
+      "Lộ trình: tinh giản tiêu đề, cắt phần chữ thừa và gắn nút ? liên kết thẳng tới phần giải thích khối kiến thức & cổng TCTL trên /docs.",
+      "Trang Hướng dẫn /docs: ra mắt tài liệu độc lập gồm 8 chuyên mục (#quickstart đến #changelog), tự đồng bộ giao diện Sáng/Tối và liên kết trực tiếp qua nút ? trên từng khu vực.",
+      "Thông báo cập nhật 24h: hiển thị các bản cập nhật trong 24 giờ gần nhất trên trang chủ và thanh công cụ, hỗ trợ ẩn từng mục và tự động lưu trữ vào /docs#changelog sau 24 giờ.",
+      "Trợ lý Tampermonkey: bổ sung tự kiểm tra & cập nhật ngầm (@updateURL/@downloadURL) kèm nút Cập nhật trợ lý 1 chạm ngay trong thông báo khi có bản script mới."
+    ],
+    "updates_tm_script": true
+  },
+  {
+    "id": "2026-12-08-layout-custom-theme",
+    "deployed_at": "2026-12-08T01:05:00+07:00",
+    "title": "Điều hướng 5 tab gọn gàng, góc Cài đặt & Custom Theme Studio",
+    "bullets": [
+      "Thanh điều hướng & Góc Cài đặt: hợp nhất còn 1 thanh điều hướng 5 tab (Xếp lịch, Trợ lý ĐKMH, Lộ trình, Tính GPA, BKalendar) và gom đổi giao diện, âm thanh, nhãn chỉ đọc cùng phím tắt vào nút Cài đặt góc phải.",
+      "Thanh bên thu gọn & chế độ toàn khung: thêm nút thu gọn/mở rộng thanh phương án (phím tắt B, mở lọc nhanh bằng F) và mở rộng toàn khung cho Trợ lý ĐKMH, Môn bị loại, Lộ trình và BKalendar.",
+      "Custom Theme Studio (Tự phối màu): chọn mã màu HEX cho nền, thẻ và màu nhấn theo sở thích, tự nhận diện chế độ Sáng/Tối, đo tương phản WCAG theo thời gian thực và đồng bộ màu khi xuất ảnh TKB PNG 2×."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-07-themes-monitor-mindiff",
+    "deployed_at": "2026-12-07T23:50:00+07:00",
+    "title": "6 giao diện Pure Black, MyBK Monitor trực tiếp & giữ ổn định nhóm lớp",
+    "bullets": [
+      "Hệ thống 6 giao diện (mặc định Pure Black): ra mắt 6 bảng màu chọn lọc (Pure Black, Graphite Amber, Obsidian Pine, Noir Burgundy, Warm Paper, Swiss Ash) áp dụng tức thì không chớp màn hình (anti-FOUC) và đồng bộ màu xuất ảnh TKB.",
+      "MyBK Monitor (Theo dõi máy chủ trực tiếp): hiển thị trạng thái kết nối MyBK thời gian thực qua SSE ngay trên trang chủ và thanh công cụ, tự tăng tần suất đo theo khung giờ cao điểm ĐKMH (UTC+7).",
+      "Xếp lịch (Giữ ổn định nhóm lớp · Minimum-Diff): khi thêm, ghim hoặc bỏ bớt môn học, bộ xếp lịch ưu tiên giữ nguyên tối đa các nhóm lớp đang có thay vì xáo trộn toàn bộ TKB.",
+      "Trợ lý Tampermonkey v1.2.3: mở nhanh đúng Đợt ĐKMH trên màn hình 1 và sửa lỗi cuộn/mở vùng bảng đăng ký chỉ đọc ở màn hình 2 trên trang MyBK."
     ],
     "updates_tm_script": true
   },
