@@ -46,9 +46,15 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
             "btnShareViewList",
         ), f"Unused DOM id={dom_id} in app.js"
 
-    # 2. Landing entry button advertises Share + Tampermonkey no-login entry cleanly
+    # 2. Landing entry button advertises Share + Tampermonkey no-login entry cleanly via minimalist label + full tooltip
     assert 'id="btnOpenShareFromAuth"' in index_html
-    assert "Nhập mã lịch &amp; Tampermonkey" in index_html
+    share_auth_m = re.search(
+        r'<button[^>]*id="btnOpenShareFromAuth"[^>]*>[\s\S]*?</button>',
+        index_html,
+    )
+    assert share_auth_m is not None
+    assert "<span>Mã lịch</span>" in share_auth_m.group(0)
+    assert "Tampermonkey" in share_auth_m.group(0) and 'title="' in share_auth_m.group(0)
 
     # 3. Redesign CSS contracts: opaque card composite surface + hairline table grid + lunch divider
     assert ".share-preview-grid .spg-cell-bg.is-lunch-after" in styles_css
@@ -76,7 +82,7 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", index_html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", index_html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208i"
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261208j"
     assert 'const TM_EXPECTED_VERSION = "1.2.4";' in app_js
     assert 'const TM_MIN_COMPAT_VERSION = "1.2.0";' in app_js
 

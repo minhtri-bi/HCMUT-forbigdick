@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-08-toi-gian-nhan-nut-giao-dien",
+    "deployed_at": "2026-12-08T20:42:24+07:00",
+    "title": "Tối giản nhãn nút giao diện gọn 1–2 chữ trên toàn bộ ứng dụng",
+    "bullets": [
+      "Trang chủ & Đăng nhập: rút gọn các nút ghép dài (Mã lịch, Quét MyBK, Nâng cao, Nhập JSON, Dùng thử) và giữ đầy đủ chú thích khi rê chuột.",
+      "Không gian xếp lịch & Các hộp thoại: đồng bộ nhãn gọn 1–2 chữ cho ĐKMH, Chia sẻ, MyBK Monitor, Hồ sơ và chọn môn TCTD (Mở MyBK ↗, Xuất, Cài trợ lý, Copy JSON, Xóa phiên, Quét thêm)."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-tampermonkey-tu-doi-chieu-d1",
     "deployed_at": "2026-12-08T17:52:59+07:00",
     "title": "Tampermonkey tự đối chiếu Đ1 từ mã chia sẻ, vá lỗi xếp lịch, GPA, BKalendar & bảo mật",

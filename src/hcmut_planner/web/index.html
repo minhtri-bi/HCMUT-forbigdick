@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208i">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208j">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -355,7 +355,7 @@
                 <div class="mwh-form" id="monitorWebhookForm">
                   <input type="url" class="mwh-input" id="inpMonitorWebhookUrl" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false" maxlength="300" aria-label="Link Discord Webhook">
                   <div class="mwh-form-actions">
-                    <button type="button" class="btn btn-primary btn-sm" id="btnSaveMonitorWebhook">Bật &amp; gửi thử</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btnSaveMonitorWebhook" title="Lưu link Discord Webhook và gửi tin nhắn thử ngay">Bật</button>
                   </div>
                 </div>
 
@@ -372,7 +372,7 @@
             </div>
 
             <div class="monitor-pop-foot">
-              <button type="button" class="btn btn-secondary btn-sm" id="btnMonitorCheckNow">Kiểm tra ngay</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnMonitorCheckNow" title="Kiểm tra trực tiếp trạng thái cổng MyBK ngay">Kiểm tra</button>
               <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="btnMonitorOpenDkmh">Mở ĐKMH ↗</a>
             </div>
           </div>
@@ -791,10 +791,10 @@
             </details>
 
             <div class="profile-pop-actions">
-              <button type="button" class="btn btn-secondary btn-sm profile-catalog-btn" id="btnOpenCatalogPop">Đổi ngành mẫu (68 ngành)</button>
+              <button type="button" class="btn btn-secondary btn-sm profile-catalog-btn" id="btnOpenCatalogPop" title="Đổi sang ngành và khóa CTĐT mẫu trong danh mục 68 ngành Bách Khoa">Đổi ngành</button>
               <div class="pop-foot" id="cloudSessionFoot" hidden>
-                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnLogoutMybk" hidden>Đăng xuất phiên MyBK</button>
-                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearSession">Xóa phiên &amp; Đăng xuất</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnLogoutMybk" hidden title="Đăng xuất phiên MyBK đang giữ trong RAM">Đăng xuất</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearSession" title="Xóa toàn bộ dữ liệu phiên hiện tại và đăng xuất">Xóa phiên</button>
               </div>
             </div>
           </div>
@@ -929,17 +929,17 @@
 
         <div class="scan-screen-actions" id="scanScreenActions">
           <div class="scan-screen-done-actions" id="scanScreenDoneActions" hidden>
-            <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanEnterNow">
-              Vào bảng xếp lịch ngay →
+            <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanEnterNow" title="Vào bảng xếp lịch ngay">
+              Xem lịch →
             </button>
             <span class="scan-screen-auto-note">Tự động mở sau giây lát...</span>
           </div>
           <div class="scan-screen-error-actions" id="scanScreenErrorActions" hidden>
-            <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanRetry">
-              Thử quét lại
+            <button type="button" class="btn btn-primary scan-screen-cta" id="btnScanRetry" title="Thử quét lại dữ liệu từ MyBK">
+              Quét lại
             </button>
-            <button type="button" class="btn btn-secondary btn-glass-accent is-accent scan-screen-cta" id="btnScanRetryEdge" hidden>
-              Đăng nhập bằng Edge
+            <button type="button" class="btn btn-secondary btn-glass-accent is-accent scan-screen-cta" id="btnScanRetryEdge" hidden title="Đăng nhập lại qua cửa sổ trình duyệt Edge">
+              Mở Edge
             </button>
             <button type="button" class="btn btn-secondary scan-screen-btn-back" id="btnScanBack">
               Quay lại
@@ -984,12 +984,12 @@
             Đồng bộ CTĐT, điểm tích lũy và sĩ số lớp trực tiếp từ MyBK — tối ưu phương án học ít trùng, dự phóng GPA và đẩy thẳng lên Google Calendar.
           </p>
           <div class="landing-actions">
-            <button type="button" class="btn btn-secondary landing-catalog-btn" id="btnOpenCatalogLanding">
+            <button type="button" class="btn btn-secondary landing-catalog-btn" id="btnOpenCatalogLanding" title="Trải nghiệm lịch mẫu 68 ngành thuộc 13 Khoa Bách Khoa">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
                 <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
               </svg>
-              <span>Thử 68 ngành Bách Khoa</span>
+              <span>Dùng thử</span>
             </button>
             <div class="landing-proof-pills" aria-label="Điểm nổi bật">
               <span class="landing-proof-pill">13 Khoa · 68 Ngành</span>
@@ -1120,11 +1120,11 @@
           </div>
 
           <div class="mode-switch" id="landingModeSwitch" role="tablist" aria-label="Phương thức quét MyBK">
-            <button type="button" class="mode-btn is-active" data-landing-mode="credentials" role="tab" aria-selected="true">
-              Nhập trực tiếp
+            <button type="button" class="mode-btn is-active" data-landing-mode="credentials" role="tab" aria-selected="true" title="Đăng nhập trực tiếp bằng tài khoản BKNetID và mật khẩu SSO">
+              Trực tiếp
             </button>
-            <button type="button" class="mode-btn" data-landing-mode="interactive" role="tab" aria-selected="false">
-              Mở cửa sổ Edge
+            <button type="button" class="mode-btn" data-landing-mode="interactive" role="tab" aria-selected="false" title="Mở cửa sổ trình duyệt Edge vào sso.hcmut.edu.vn (hỗ trợ 2FA)">
+              Mở Edge
             </button>
           </div>
 
@@ -1166,8 +1166,8 @@
             </div>
 
             <details class="landing-advanced" id="landingAdvancedDot">
-              <summary>
-                <span class="adv-summary-label">Tùy chọn quét nâng cao <span class="muted">(đợt ĐKMH, mã môn quét thêm)</span></span>
+              <summary title="Chọn đợt ĐKMH và mã môn quét thêm">
+                <span class="adv-summary-label" title="Chọn đợt ĐKMH và mã môn quét thêm">Nâng cao</span>
               </summary>
               <div class="field-group landing-dot-field">
                 <label for="inpLandingDotHint">Mã kỳ &amp; đợt ĐKMH</label>
@@ -1186,8 +1186,8 @@
 
             <div class="alert alert-danger" id="landingFormError" hidden role="alert"></div>
 
-            <button type="submit" class="btn btn-primary landing-submit-btn" id="btnLandingSubmit">
-              <span>Đăng nhập và quét MyBK</span>
+            <button type="submit" class="btn btn-primary landing-submit-btn" id="btnLandingSubmit" title="Đăng nhập MyBK SSO và quét dữ liệu học vụ chỉ đọc">
+              <span>Quét MyBK</span>
             </button>
           </form>
 
@@ -1208,11 +1208,11 @@
                 <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
                 <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
               </svg>
-              <span>Nhập mã lịch &amp; Tampermonkey</span>
+              <span>Mã lịch</span>
             </button>
             <div class="auth-card-foot-links">
-              <button type="button" class="text-btn link-wipe-through" id="btnLandingCache" hidden>Mở bản quét gần nhất</button>
-              <button type="button" class="text-btn link-wipe-through" id="btnLandingUploadJson">Nạp file workspace.json</button>
+              <button type="button" class="text-btn link-wipe-through" id="btnLandingCache" hidden title="Mở bản quét MyBK gần nhất">Bản cũ</button>
+              <button type="button" class="text-btn link-wipe-through" id="btnLandingUploadJson" title="Nạp file workspace.json cục bộ">Nhập JSON</button>
               <a class="text-btn link-wipe-through" href="/docs" target="_blank" rel="noopener noreferrer">Hướng dẫn</a>
               <a class="text-btn link-wipe-through" href="/docs#changelog" target="_blank" rel="noopener noreferrer">Cập nhật</a>
             </div>
@@ -1316,7 +1316,7 @@
                   <circle cx="12" cy="12" r="10"></circle>
                   <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line>
                 </svg>
-                <span>Môn bị loại &amp; trùng lịch</span>
+                <span>Môn bị loại</span>
               </span>
               <span class="rail-excl-right">
                 <span class="count-pill num" id="railExcludedCount">0</span>
@@ -1563,7 +1563,7 @@
                     <span class="esb-detail mono muted" id="editStabilityDetail" hidden></span>
                   </div>
                   <div class="esb-right">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnFreeReoptimize" title="Bỏ giữ lịch cũ và chạy tối ưu tự do toàn bộ phương án">Tối ưu lại tự do</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnFreeReoptimize" title="Bỏ giữ lịch cũ và chạy tối ưu tự do toàn bộ phương án">Tối ưu lại</button>
                   </div>
                 </div>
                 <div class="friend-match-bar" id="friendMatchBar" hidden aria-label="Chế độ ghép lịch bạn bè">
@@ -1626,19 +1626,19 @@
                   </div>
                   <div class="steps-topbar-right">
                     <button type="button" class="btn btn-primary btn-sm" id="btnLaunchMybkHighlight" disabled title="Mở MyBK ĐKMH kèm tự động tô sáng từng môn của phương án này">
-                      Mở MyBK &amp; Tự tô sáng ↗
+                      Mở MyBK ↗
                     </button>
-                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnOpenLocalCachedDkmh" hidden>
-                      Mở Edge + Tô sáng
+                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnOpenLocalCachedDkmh" hidden title="Mở cửa sổ Edge đã đăng nhập sẵn MyBK và tự động tô sáng (chỉ đọc 100%)">
+                      Mở Edge
                     </button>
-                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnQuickSeatCheck">
+                    <button type="button" class="btn btn-secondary btn-glass-accent is-accent btn-sm" id="btnQuickSeatCheck" title="Kiểm tra nhanh sĩ số lớp mở trực tiếp từ MyBK">
                       <span class="session-live-dot" id="quickSeatLiveDot" hidden aria-hidden="true"></span>
-                      <span id="quickSeatLabel">Kiểm tra sĩ số</span>
+                      <span id="quickSeatLabel">Sĩ số</span>
                     </button>
                     <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" id="btnOpenMybkDkmh" title="Mở trang ĐKMH MyBK thường">Trang ĐKMH ↗</a>
                     <div class="popover-anchor steps-more-anchor" id="stepsMoreAnchor">
                       <button type="button" class="btn btn-secondary btn-sm" id="btnStepsMoreMenu" aria-expanded="false" aria-haspopup="dialog" aria-controls="stepsMorePopover" title="Copy mã môn, xuất Excel/CSV hoặc đặt lại checklist">
-                        <span>Xuất / Copy</span>
+                        <span>Xuất</span>
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                       </button>
                       <div class="popover-card steps-more-popover" id="stepsMorePopover" hidden role="dialog" aria-label="Tiện ích sao chép và xuất danh sách ĐKMH">
@@ -1684,8 +1684,8 @@
                         </div>
                       </div>
                       <div class="tm-helper-controls">
-                        <a id="btnInstallTmExtension" class="btn btn-soft btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer">Cài Tampermonkey ↗</a>
-                        <a class="btn btn-secondary btn-xs tm-primary-install-btn" id="btnInstallTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài trợ lý 1 chạm</a>
+                        <a id="btnInstallTmExtension" class="btn btn-soft btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer" title="Cài tiện ích mở rộng Tampermonkey trên trình duyệt">Tampermonkey ↗</a>
+                        <a class="btn btn-secondary btn-xs tm-primary-install-btn" id="btnInstallTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" title="Cài script trợ lý tô sáng ĐKMH chỉ đọc vào Tampermonkey">Cài trợ lý</a>
                         <button type="button" class="icon-btn tm-settings-toggle" id="btnToggleTmSettings" aria-expanded="false" aria-controls="tmAdvancedActions" title="Cấu hình trợ lý, tải .user.js &amp; hướng dẫn">
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"></circle>
@@ -1696,15 +1696,15 @@
                     </div>
                     <div class="tm-helper-actions tm-advanced-drawer" id="tmAdvancedActions" hidden>
                       <a class="btn btn-secondary btn-xs" id="btnTmMoreUpdate" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" hidden>Cập nhật trợ lý</a>
-                      <button type="button" class="btn btn-secondary btn-xs" id="btnCopyTampermonkey" disabled>Copy cấu hình</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnCopyTampermonkey" disabled title="Sao chép JSON cấu hình tô sáng để dán vào trợ lý Tampermonkey">Copy cấu hình</button>
                       <a class="btn btn-secondary btn-xs" id="btnDownloadTampermonkey" href="/static/bkplan-dkmh-highlighter.user.js" download="bkplan-dkmh-highlighter.user.js">Tải .user.js</a>
                       <button type="button" class="btn btn-ghost btn-xs" id="btnToggleTmGuide" aria-expanded="false" aria-controls="tmHelperGuide">Hướng dẫn</button>
-                      <a class="btn btn-ghost btn-xs" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Tài liệu chi tiết ↗</a>
+                      <a class="btn btn-ghost btn-xs" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer" title="Mở tài liệu hướng dẫn chi tiết Trợ lý ĐKMH">Tài liệu ↗</a>
                     </div>
                     <div class="tm-helper-guide" id="tmHelperGuide" hidden>
                       <ul class="tm-helper-steps">
-                        <li>Cài tiện ích <strong>Tampermonkey</strong> (bật <strong>Allow User Scripts</strong> nếu Chrome/Edge hỏi), rồi bấm <strong>Cài trợ lý 1 chạm</strong>.</li>
-                        <li>Bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> — trợ lý tự mở đúng đợt, tìm từng môn và tô sáng đúng nhóm lớp theo thứ tự.</li>
+                        <li>Cài tiện ích <strong>Tampermonkey</strong> (bật <strong>Allow User Scripts</strong> nếu Chrome/Edge hỏi), rồi bấm <strong>Cài trợ lý</strong>.</li>
+                        <li>Bấm <strong>Mở MyBK ↗</strong> — trợ lý tự mở đúng đợt, tìm từng môn và tô sáng đúng nhóm lớp theo thứ tự.</li>
                         <li>Khóa <strong>chỉ đọc 100%</strong>: trợ lý dừng chờ bạn tự kiểm tra và bấm nút <strong>Chọn / Hủy</strong> trên MyBK.</li>
                       </ul>
                       <a class="inline-help-more" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Xem hướng dẫn chi tiết ↗</a>
@@ -1753,8 +1753,8 @@
             <section class="stage-view" id="viewExcluded" hidden>
               <div class="subview-topbar">
                 <div class="subview-topbar-left">
-                  <button type="button" class="btn btn-secondary btn-sm view-btn" id="btnBackFromExcluded" data-view="calendar">
-                    ← Quay lại Xếp lịch
+                  <button type="button" class="btn btn-secondary btn-sm view-btn" id="btnBackFromExcluded" data-view="calendar" title="Quay lại màn hình Xếp lịch">
+                    ← Xếp lịch
                   </button>
                   <div class="subview-title-group">
                     <h2>Tra cứu môn bị loại &amp; trùng lịch</h2>
@@ -1769,7 +1769,7 @@
                     <line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line>
                     <line x1="17" y1="16" x2="23" y2="16"></line>
                   </svg>
-                  <span>Chỉnh Bộ lọc</span>
+                  <span>Bộ lọc</span>
                 </button>
               </div>
               <div class="card-block conflicts-card" id="conflictsSection">
@@ -1826,7 +1826,7 @@
                 <div class="empty-state excluded-empty-state" id="excludedEmptyState" hidden>
                   <p class="excluded-empty-title" id="excludedEmptyTitle">Không có môn bị loại nào khớp bộ lọc.</p>
                   <p class="excluded-empty-sub" id="excludedEmptySub" hidden></p>
-                  <button type="button" class="btn btn-secondary btn-sm excluded-reset-btn" id="btnResetExcludedFilters">Xóa từ khóa / bộ lọc</button>
+                  <button type="button" class="btn btn-secondary btn-sm excluded-reset-btn" id="btnResetExcludedFilters" title="Xóa từ khóa tìm kiếm và đặt lại bộ lọc môn bị loại">Đặt lại</button>
                 </div>
               </div>
             </section>
@@ -1899,7 +1899,7 @@
                   <div class="alert alert-danger" id="gpaProgramPickerErr" hidden role="alert"></div>
                   <div class="gpa-program-picker-foot">
                     <button type="button" class="btn btn-primary btn-sm" id="btnGpaApplyProgram">Áp dụng CTĐT</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btnGpaResetProgram" hidden>Tự nhận diện lại</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnGpaResetProgram" hidden title="Khôi phục chế độ tự nhận diện ngành và khóa CTĐT từ dữ liệu MyBK">Tự nhận diện</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="btnGpaCancelProgram">Đóng</button>
                   </div>
                 </div>
@@ -2140,7 +2140,7 @@
                     <div class="cal-status-bar">
                       <span class="cal-status-text num" id="calCurrentTkbStatus">Chưa quét TKB</span>
                       <div class="cal-status-actions">
-                        <button type="button" class="btn btn-primary btn-xs" id="btnScanCurrentTkb">Quét TKB MyBK</button>
+                        <button type="button" class="btn btn-primary btn-xs" id="btnScanCurrentTkb" title="Quét nhanh thời khóa biểu hiện tại từ MyBK">Quét TKB</button>
                         <button type="button" class="text-btn bkal-paste-link" id="btnToggleCalPaste" aria-expanded="false">Dán tay</button>
                       </div>
                     </div>
@@ -2253,7 +2253,7 @@
                       <button type="button" class="seg-btn" data-bkal-view="list" role="tab" aria-selected="false">Danh sách</button>
                     </div>
                     <span class="cal-preview-summary num" id="calPreviewSummary"></span>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnBkalAddCustomBlock">+ Thêm khối riêng</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnBkalAddCustomBlock" title="Thêm khối hoạt động hoặc lịch riêng vào BKalendar">+ Thêm khối</button>
                   </div>
                   <div class="alert alert-danger" id="calPreviewError" hidden role="alert"></div>
                   <div class="bkal-week-grid-wrap" id="bkalWeekGridWrap">
@@ -2634,7 +2634,7 @@
         </form>
 
         <div class="drawer-foot">
-          <button type="button" class="btn btn-danger-ghost" id="btnResetFilters">Đặt lại mặc định</button>
+          <button type="button" class="btn btn-danger-ghost" id="btnResetFilters" title="Đặt lại tất cả bộ lọc về mặc định">Đặt lại</button>
           <button type="button" class="btn btn-primary drawer-done-btn" id="btnDoneSettings">Xem lịch</button>
         </div>
       </div>
@@ -2681,11 +2681,11 @@
         </div>
 
         <div class="mode-switch" role="tablist">
-          <button type="button" class="mode-btn is-active" data-mode="credentials" role="tab" aria-selected="true">
-            Nhập trực tiếp
+          <button type="button" class="mode-btn is-active" data-mode="credentials" role="tab" aria-selected="true" title="Đăng nhập trực tiếp bằng tài khoản BKNetID và mật khẩu SSO">
+            Trực tiếp
           </button>
-          <button type="button" class="mode-btn" data-mode="interactive" role="tab" aria-selected="false">
-            Mở cửa sổ Edge
+          <button type="button" class="mode-btn" data-mode="interactive" role="tab" aria-selected="false" title="Mở cửa sổ trình duyệt Edge vào sso.hcmut.edu.vn (hỗ trợ 2FA)">
+            Mở Edge
           </button>
         </div>
 
@@ -2698,8 +2698,8 @@
               <span>Bấm quét lại không cần nhập lại tài khoản.</span>
             </div>
             <div class="saved-session-actions">
-              <button type="button" class="btn btn-primary" id="btnRescanWithSession">Quét lại ngay (1 chạm)</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="btnSwitchAccount">Đổi tài khoản khác</button>
+              <button type="button" class="btn btn-primary" id="btnRescanWithSession" title="Quét lại ngay bằng phiên MyBK đang giữ trong RAM">Quét lại</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnSwitchAccount" title="Đăng nhập bằng tài khoản MyBK khác">Đổi tài khoản</button>
             </div>
           </div>
           <div id="credFields">
@@ -2758,13 +2758,13 @@
 
           <div class="modal-foot modal-foot-split">
             <div class="modal-alt-links">
-              <button type="button" class="text-btn" id="btnLoadCache" hidden>Nạp bản quét gần nhất</button>
-              <button type="button" class="text-btn" id="btnUploadJson">Nạp file JSON</button>
+              <button type="button" class="text-btn" id="btnLoadCache" hidden title="Nạp lại dữ liệu từ bản quét MyBK gần nhất">Bản cũ</button>
+              <button type="button" class="text-btn" id="btnUploadJson" title="Nạp file workspace.json cục bộ">Nhập JSON</button>
               <input type="file" id="inpJsonUpload" accept=".json,application/json" hidden>
             </div>
             <div class="modal-foot-btns">
               <button type="button" class="btn btn-ghost" id="btnCancelModal">Hủy</button>
-              <button type="submit" class="btn btn-primary" id="btnStartScan">Quét ngay</button>
+              <button type="submit" class="btn btn-primary" id="btnStartScan" title="Đăng nhập MyBK SSO và quét dữ liệu học vụ chỉ đọc">Quét MyBK</button>
             </div>
           </div>
         </form>
@@ -2779,8 +2779,8 @@
             <div class="catalog-title-row">
               <h2 id="catalogModalTitle">Chọn ngành &amp; khóa CTĐT Bách Khoa</h2>
               <span class="pill pill-blue num" id="catalogMetaBadge">13 Khoa · 68 ngành</span>
-              <button type="button" class="btn btn-secondary btn-xs catalog-sync-btn" id="btnCheckCatalogUpdates">
-                Kiểm tra CTĐT mới từ HCMUT
+              <button type="button" class="btn btn-secondary btn-xs catalog-sync-btn" id="btnCheckCatalogUpdates" title="Kiểm tra chương trình đào tạo mới từ cổng chính thức HCMUT">
+                Cập nhật CTĐT
               </button>
             </div>
           </div>
@@ -2844,7 +2844,7 @@
           <span class="muted catalog-selected-summary" id="catalogSelectedSummary">Chọn một ngành và khóa CTĐT</span>
           <div class="modal-foot-btns">
             <button type="button" class="btn btn-ghost" id="btnCancelCatalogModal">Hủy</button>
-            <button type="button" class="btn btn-primary" id="btnLoadProgramDemo" disabled>Tải lịch mẫu ngành này</button>
+            <button type="button" class="btn btn-primary" id="btnLoadProgramDemo" disabled title="Tải lịch mẫu theo ngành, khóa CTĐT và học kỳ đã chọn">Dùng thử</button>
           </div>
         </div>
       </div>
@@ -2914,7 +2914,7 @@
           <span class="muted tctd-foot-hint" id="tctdFootHint">Chọn tối đa 10 môn mỗi lượt</span>
           <div class="modal-foot-btns">
             <button type="button" class="btn btn-ghost" id="btnCancelTctdModal">Hủy</button>
-            <button type="button" class="btn btn-primary" id="btnTctdSubmit" disabled>Quét lớp mở &amp; thêm vào lịch</button>
+            <button type="button" class="btn btn-primary" id="btnTctdSubmit" disabled title="Quét lớp mở trên MyBK và thêm các môn đã chọn vào lịch">Quét thêm</button>
           </div>
         </div>
       </div>
@@ -3146,16 +3146,16 @@
         </div>
 
         <div class="cb-tabs share-tabs" role="tablist" aria-label="Chế độ chia sẻ lịch">
-          <button type="button" class="cb-tab is-active" id="shareTabBtnExport" data-share-tab="export" role="tab" aria-selected="true" aria-controls="shareTabExport">Tạo mã chia sẻ</button>
-          <button type="button" class="cb-tab" id="shareTabBtnImport" data-share-tab="import" role="tab" aria-selected="false" aria-controls="shareTabImport">Nhập mã bạn bè</button>
+          <button type="button" class="cb-tab is-active" id="shareTabBtnExport" data-share-tab="export" role="tab" aria-selected="true" aria-controls="shareTabExport" title="Tạo mã chia sẻ phương án lịch hiện tại">Tạo mã</button>
+          <button type="button" class="cb-tab" id="shareTabBtnImport" data-share-tab="import" role="tab" aria-selected="false" aria-controls="shareTabImport" title="Nhập mã chia sẻ hoặc link lịch của bạn bè">Nhập mã</button>
         </div>
 
         <div class="modal-body share-modal-body">
           <!-- Tab 1: Export Share Code -->
           <div id="shareTabExport" role="tabpanel" aria-labelledby="shareTabBtnExport">
             <div class="share-empty-box" id="shareExportEmpty" hidden>
-              <p>Chưa có phương án lịch để tạo mã. Bạn có thể quét MyBK trước hoặc chuyển sang tab <strong>Nhập mã bạn bè</strong> để xem lịch của bạn mình ngay.</p>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnShareGoImport">Chuyển sang Nhập mã bạn bè →</button>
+              <p>Chưa có phương án lịch để tạo mã. Bạn có thể quét MyBK trước hoặc chuyển sang tab <strong>Nhập mã</strong> để xem lịch của bạn mình ngay.</p>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnShareGoImport" title="Chuyển sang tab Nhập mã lịch bạn bè">Nhập mã →</button>
             </div>
 
             <div class="share-export-body" id="shareExportBody">
@@ -3186,8 +3186,8 @@
               </div>
 
               <div class="share-export-actions">
-                <button type="button" class="btn btn-primary btn-sm" id="btnCopyShareCode">Copy mã lịch</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btnCopyShareLink">Copy link chia sẻ</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnCopyShareCode" title="Sao chép mã lịch rút gọn">Copy mã</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnCopyShareLink" title="Sao chép đường dẫn chia sẻ lịch trực tiếp">Copy link</button>
               </div>
             </div>
           </div>
@@ -3204,7 +3204,7 @@
 
             <div class="alert alert-danger" id="shareDecodeError" hidden role="alert"></div>
             <div class="share-decode-recovery" id="shareDecodeRecovery" hidden>
-              <button type="button" class="btn btn-secondary btn-xs" id="btnClearCorruptShare">Xóa mã chia sẻ lỗi</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btnClearCorruptShare" title="Xóa mã chia sẻ bị lỗi khỏi khung nhập và địa chỉ trang">Xóa mã lỗi</button>
             </div>
 
             <div class="share-decoded-wrap" id="shareDecodedWrap" hidden>
@@ -3226,13 +3226,13 @@
                     <span class="share-tm-nologin-pill" id="shareTmNoLoginPill">Không cần đăng nhập</span>
                   </div>
                   <div class="share-tm-install-links" id="shareTmInstallLinks">
-                    <a id="btnShareInstallTmExt" class="btn btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer">Cài Tampermonkey ↗</a>
-                    <a id="btnShareInstallTmScript" class="btn btn-secondary btn-xs" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cài trợ lý 1 chạm</a>
+                    <a id="btnShareInstallTmExt" class="btn btn-xs tm-ext-install-btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener noreferrer" title="Cài tiện ích mở rộng Tampermonkey trên trình duyệt">Tampermonkey ↗</a>
+                    <a id="btnShareInstallTmScript" class="btn btn-secondary btn-xs" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer" title="Cài script trợ lý tô sáng ĐKMH chỉ đọc vào Tampermonkey">Cài trợ lý</a>
                   </div>
                 </div>
                 <div class="share-tm-actions">
-                  <button type="button" class="btn btn-primary btn-sm" id="btnShareLaunchMybkTm">Mở MyBK &amp; Tự tô sáng ↗</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btnShareCopyTmJson">Copy JSON cấu hình</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnShareLaunchMybkTm" title="Mở MyBK ĐKMH kèm tự động tô sáng các môn đã chọn (không cần đăng nhập)">Mở MyBK ↗</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnShareCopyTmJson" title="Sao chép JSON cấu hình để dán vào trợ lý Tampermonkey">Copy JSON</button>
                   <a class="btn btn-ghost btn-xs" id="btnShareDownloadTmScript" href="/static/bkplan-dkmh-highlighter.user.js" download="bkplan-dkmh-highlighter.user.js">Tải .user.js</a>
                   <a class="btn btn-ghost btn-xs" href="/docs#dkmh-steps" target="_blank" rel="noopener noreferrer">Hướng dẫn ↗</a>
                 </div>
@@ -3264,8 +3264,8 @@
               </label>
 
               <div class="share-import-actions" id="shareFriendMatchActions" hidden>
-                <button type="button" class="btn btn-primary btn-sm" id="btnApplyFriendMatch">⭐ Ghép gần giống nhất</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btnApplyFriendPin">📌 Ghim cứng môn hợp lệ</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnApplyFriendMatch" title="Tối ưu xếp lịch gần giống bạn bè nhất (ưu tiên chung nhóm lớp)">⭐ Ghép lịch</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnApplyFriendPin" title="Ghim cứng các môn hợp lệ không trùng giờ theo lịch bạn bè">📌 Ghim môn</button>
               </div>
             </div>
           </div>
@@ -3384,7 +3384,7 @@
 
         <div class="modal-foot modal-foot-split png-modal-foot">
           <button type="button" class="btn btn-secondary btn-sm" id="btnCopyTimetablePng">Copy ảnh</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btnDownloadTimetablePng">Tải ảnh PNG</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnDownloadTimetablePng" title="Tải ảnh thời khóa biểu PNG 2× về máy">Tải PNG</button>
         </div>
       </div>
     </div>
@@ -3457,8 +3457,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208i"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208i"></script>
+  <script src="/static/sfx.js?v=20261208j"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261208j"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

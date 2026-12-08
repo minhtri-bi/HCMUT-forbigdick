@@ -718,10 +718,12 @@ def test_merged_web_assets_cross_branch_contracts():
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
     assert isinstance(changelog, list) and len(changelog) >= 3
-    assert changelog[0]["updates_tm_script"] is True
+    assert changelog[0]["updates_tm_script"] is False
+    assert any(e.get("updates_tm_script") is True for e in changelog)
     semver_re = re.compile(r"\bv\d+\.\d+\.\d+\b", re.IGNORECASE)
     for entry in changelog:
         assert entry["id"] and entry["title"]
+        assert isinstance(entry.get("updates_tm_script"), bool)
         assert not semver_re.search(entry["title"]), f"Raw semver in title: {entry['title']!r}"
         for bullet in entry.get("bullets", []):
             assert not semver_re.search(bullet), f"Raw semver in bullet: {bullet!r}"
@@ -863,3 +865,90 @@ if (Math.abs(pf.gradAfterActiveMax - expectedMax) > 1e-6) throw new Error("faile
         check=False,
     )
     assert proc.returncode == 0, f"Node GPA invariant test failed: {proc.stderr}"
+
+
+def test_minimalist_ui_button_labels_and_tooltips_contract():
+    """Verify Landing & Workspace action buttons use crisp 1-2 word labels with intact tooltips."""
+    import html as html_lib
+    import re
+
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    expected_buttons: dict[str, str] = {
+        "btnOpenShareFromAuth": "Mã lịch",
+        "btnLandingSubmit": "Quét MyBK",
+        "btnLandingUploadJson": "Nhập JSON",
+        "btnOpenCatalogLanding": "Dùng thử",
+        "btnLandingCache": "Bản cũ",
+        "btnLaunchMybkHighlight": "Mở MyBK ↗",
+        "btnShareLaunchMybkTm": "Mở MyBK ↗",
+        "btnOpenLocalCachedDkmh": "Mở Edge",
+        "btnStepsMoreMenu": "Xuất",
+        "btnInstallTampermonkey": "Cài trợ lý",
+        "btnShareInstallTmScript": "Cài trợ lý",
+        "btnInstallTmExtension": "Tampermonkey ↗",
+        "btnShareInstallTmExt": "Tampermonkey ↗",
+        "btnShareCopyTmJson": "Copy JSON",
+        "shareTabBtnExport": "Tạo mã",
+        "shareTabBtnImport": "Nhập mã",
+        "btnShareGoImport": "Nhập mã →",
+        "btnCopyShareLink": "Copy link",
+        "btnApplyFriendMatch": "⭐ Ghép lịch",
+        "btnApplyFriendPin": "📌 Ghim môn",
+        "btnClearSession": "Xóa phiên",
+        "btnLogoutMybk": "Đăng xuất",
+        "btnOpenCatalogPop": "Đổi ngành",
+        "btnSaveMonitorWebhook": "Bật",
+        "btnTctdSubmit": "Quét thêm",
+        "btnCheckCatalogUpdates": "Cập nhật CTĐT",
+        "btnLoadProgramDemo": "Dùng thử",
+        "btnRescanWithSession": "Quét lại",
+        "btnSwitchAccount": "Đổi tài khoản",
+        "btnLoadCache": "Bản cũ",
+        "btnBackFromExcluded": "← Xếp lịch",
+        "btnResetExcludedFilters": "Đặt lại",
+        "btnQuickSeatCheck": "Sĩ số",
+        "btnFreeReoptimize": "Tối ưu lại",
+        "btnGpaResetProgram": "Tự nhận diện",
+    }
+
+    for elem_id, expected_label in expected_buttons.items():
+        m = re.search(
+            rf"<(?:button|a)\b([^>]*\bid=\"{re.escape(elem_id)}\"[^>]*)>([\s\S]*?)</(?:button|a)>",
+            index_html,
+        )
+        assert m is not None, f"Missing element #{elem_id}"
+        attrs, inner = m.group(1), m.group(2)
+        visible_text = html_lib.unescape(" ".join(re.sub(r"<[^>]+>", " ", inner).split()))
+        assert visible_text == expected_label, (
+            f"#{elem_id} label mismatch: got {visible_text!r}, expected {expected_label!r}"
+        )
+        title_m = re.search(r'title="([^"]+)"', attrs)
+        assert title_m is not None and len(title_m.group(1).strip()) >= 12, (
+            f"#{elem_id} missing descriptive title tooltip"
+        )
+
+    adv_m = re.search(
+        r'<details[^>]*id="landingAdvancedDot"[^>]*>[\s\S]*?<summary([^>]*)>([\s\S]*?)</summary>',
+        index_html,
+    )
+    assert adv_m is not None
+    assert "Nâng cao" == " ".join(re.sub(r"<[^>]+>", " ", adv_m.group(2)).split())
+    assert 'title="Chọn đợt ĐKMH và mã môn quét thêm"' in adv_m.group(1)
+
+    for stale_verbose in (
+        "Mở MyBK & Tự tô sáng",
+        "Bật & gửi thử",
+        "Quét lớp mở & thêm vào lịch",
+        "Kiểm tra CTĐT mới từ HCMUT",
+        "Tải lịch mẫu ngành này",
+        "Cài trợ lý 1 chạm",
+        "Cài Tampermonkey (",
+        "Kiểm tra nhanh sĩ số",
+        "Kiểm tra sĩ số (đăng nhập 1 lần)",
+    ):
+        assert stale_verbose not in app_js, (
+            f"Stale verbose runtime label in app.js: {stale_verbose}"
+        )

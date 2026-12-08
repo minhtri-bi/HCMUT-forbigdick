@@ -2830,7 +2830,7 @@
         relaxBtn.textContent = "Độ nặng mọi mức";
         relaxBtn.dataset.relax = "workload5";
       } else {
-        relaxBtn.textContent = "Đặt lại mặc định";
+        relaxBtn.textContent = "Đặt lại";
         relaxBtn.dataset.relax = "reset";
       }
     }
@@ -3479,6 +3479,33 @@
     syncAllSlidingIndicators();
   }
 
+  function syncAuthSubmitLabels() {
+    const demoMode = Boolean(state.publicDemo);
+    const cloudMode = Boolean(state.cloudMode) && !demoMode;
+    const allowInteractive = Boolean(state.allowInteractiveBrowser) && !demoMode && !cloudMode;
+
+    const landingBtn = $("btnLandingSubmit");
+    if (landingBtn) {
+      const isEdge = allowInteractive && state.landingLoginMode === "interactive";
+      const label = isEdge ? "Mở Edge" : "Quét MyBK";
+      const span = landingBtn.querySelector("span");
+      if (span) span.textContent = label;
+      else landingBtn.textContent = label;
+      landingBtn.title = isEdge
+        ? "Mở cửa sổ trình duyệt Edge đăng nhập MyBK SSO (hỗ trợ 2FA) và tự quét"
+        : "Đăng nhập MyBK SSO và quét dữ liệu học vụ chỉ đọc";
+    }
+
+    const modalBtn = $("btnStartScan");
+    if (modalBtn) {
+      const isEdge = allowInteractive && state.loginMode === "interactive";
+      modalBtn.textContent = isEdge ? "Mở Edge" : "Quét MyBK";
+      modalBtn.title = isEdge
+        ? "Mở cửa sổ trình duyệt Edge đăng nhập MyBK SSO (hỗ trợ 2FA) và tự quét"
+        : "Đăng nhập MyBK SSO và quét dữ liệu học vụ chỉ đọc";
+    }
+  }
+
   function applyDeploymentModeUi() {
     const demoMode = Boolean(state.publicDemo);
     const cloudMode = Boolean(state.cloudMode) && !demoMode;
@@ -3518,11 +3545,8 @@
       const isLiveSession = Boolean(state.hasMybkSession) && !demoMode;
       quickSeatBtn.classList.toggle("has-live-session", isLiveSession);
       if ($("quickSeatLiveDot")) $("quickSeatLiveDot").hidden = !isLiveSession;
-      const labelText = isLiveSession
-        ? "Kiểm tra nhanh sĩ số (~1s)"
-        : "Kiểm tra sĩ số (đăng nhập 1 lần)";
-      if ($("quickSeatLabel")) $("quickSeatLabel").textContent = labelText;
-      else quickSeatBtn.textContent = labelText;
+      if ($("quickSeatLabel")) $("quickSeatLabel").textContent = "Sĩ số";
+      else quickSeatBtn.textContent = "Sĩ số";
       quickSeatBtn.title = isLiveSession
         ? "Phiên MyBK đang hoạt động trong RAM — kiểm tra lại sĩ số ~1 giây không cần mở trình duyệt"
         : "Đang xem bản lưu cục bộ — đăng nhập MyBK 1 lần trong phiên mở app để kiểm tra sĩ số";
@@ -3602,6 +3626,7 @@
           ? "Phiên RAM cô lập · Tự xóa sau 30 phút không hoạt động."
           : "Chạy cục bộ 100% chỉ đọc trên máy bạn · Không lưu mật khẩu.";
     }
+    syncAuthSubmitLabels();
   }
 
   function updateFilterSummary() {
@@ -5289,7 +5314,7 @@
           <span class="pill ${pillCls}">${escapeHtml(statusBadge || dotName)}</span>
           <span>Đợt <strong>${escapeHtml(dotName)}</strong> — chưa có mốc ngày giờ từ MyBK.</span>
         </div>
-        <span class="reg-window-note">${escapeHtml(noteStr || "Bấm Kiểm tra nhanh sĩ số hoặc Quét MyBK để lấy ngày giờ mở đợt.")}</span>
+        <span class="reg-window-note">${escapeHtml(noteStr || "Bấm Sĩ số hoặc Quét MyBK để lấy ngày giờ mở đợt.")}</span>
       `;
     }
   }
@@ -5319,24 +5344,28 @@
     const s = String(ua || "");
     if (/Edg\//i.test(s)) {
       return {
-        label: "Cài Tampermonkey (Edge) ↗",
+        label: "Tampermonkey ↗",
+        title: "Cài tiện ích mở rộng Tampermonkey cho trình duyệt Edge",
         url: "https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd",
       };
     }
     if (/Firefox\//i.test(s)) {
       return {
-        label: "Cài Tampermonkey (Firefox) ↗",
+        label: "Tampermonkey ↗",
+        title: "Cài tiện ích mở rộng Tampermonkey cho trình duyệt Firefox",
         url: "https://addons.mozilla.org/firefox/addon/tampermonkey/",
       };
     }
     if (/Chrome\//i.test(s)) {
       return {
-        label: "Cài Tampermonkey (Chrome) ↗",
+        label: "Tampermonkey ↗",
+        title: "Cài tiện ích mở rộng Tampermonkey cho trình duyệt Chrome",
         url: "https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo",
       };
     }
     return {
-      label: "Cài Tampermonkey ↗",
+      label: "Tampermonkey ↗",
+      title: "Cài tiện ích mở rộng Tampermonkey trên trình duyệt",
       url: "https://www.tampermonkey.net/",
     };
   }
@@ -5379,6 +5408,7 @@
     if (extBtn) {
       extBtn.href = storeTarget.url;
       extBtn.textContent = storeTarget.label;
+      extBtn.title = storeTarget.title;
       extBtn.hidden = Boolean(installedVer);
     }
     applyBadgeState(badge);
@@ -5389,7 +5419,7 @@
     if (installBtn) {
       if (!installedVer) {
         installBtn.hidden = false;
-        installBtn.textContent = "Cài trợ lý 1 chạm";
+        installBtn.textContent = "Cài trợ lý";
       } else if (isBreaking) {
         installBtn.hidden = false;
         installBtn.textContent = "Cập nhật trợ lý";
@@ -5419,12 +5449,13 @@
     if (shareExtBtn) {
       shareExtBtn.href = storeTarget.url;
       shareExtBtn.textContent = storeTarget.label;
+      shareExtBtn.title = storeTarget.title;
       shareExtBtn.hidden = Boolean(installedVer);
     }
     if (shareScriptBtn) {
       if (!installedVer) {
         shareScriptBtn.hidden = false;
-        shareScriptBtn.textContent = "Cài trợ lý 1 chạm";
+        shareScriptBtn.textContent = "Cài trợ lý";
       } else if (isBreaking) {
         shareScriptBtn.hidden = false;
         shareScriptBtn.textContent = "Cập nhật trợ lý";
@@ -9900,12 +9931,12 @@
 
     if ($("btnScanEnterNow")) {
       $("btnScanEnterNow").textContent = meta.tkbOnly
-        ? "Mở BKalendar ngay →"
-        : "Vào bảng xếp lịch ngay →";
+        ? "Mở BKalendar →"
+        : "Xem lịch →";
     }
     if ($("btnScanRetry")) {
       const needsRelogin = isSessionExpired || !state.hasMybkSession || state.publicDemo;
-      $("btnScanRetry").textContent = needsRelogin ? "Đăng nhập lại MyBK" : "Thử quét lại";
+      $("btnScanRetry").textContent = needsRelogin ? "Đăng nhập lại" : "Quét lại";
     }
     if ($("btnScanRetryEdge")) {
       const canUseEdge = Boolean(state.allowInteractiveBrowser) && !state.publicDemo;
@@ -11521,7 +11552,7 @@
     state.catalogUpdatesError = null;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = "Đang kiểm tra hcmut.edu.vn...";
+      btn.textContent = "Đang kiểm tra...";
     }
     renderCatalogUpdatesPanel();
 
@@ -11534,7 +11565,7 @@
       state.catalogUpdatesChecking = false;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "Kiểm tra CTĐT mới từ HCMUT";
+        btn.textContent = "Cập nhật CTĐT";
       }
       renderCatalogUpdatesPanel();
     }
@@ -11691,7 +11722,7 @@
     if (errEl) errEl.hidden = true;
     if (loadBtn) {
       loadBtn.disabled = true;
-      loadBtn.textContent = "Đang tải lịch mẫu...";
+      loadBtn.textContent = "Đang tải...";
     }
 
     try {
@@ -11753,7 +11784,7 @@
       }
     } finally {
       if (loadBtn) {
-        loadBtn.textContent = "Tải lịch mẫu ngành này";
+        loadBtn.textContent = "Dùng thử";
         updateCatalogSelectionSummary();
       }
     }
@@ -11888,13 +11919,16 @@
     if (submitBtn) {
       submitBtn.disabled = blockedByPublicDemo || selCount === 0 || tm.submitting;
       if (blockedByPublicDemo) {
-        submitBtn.textContent = "Chỉ xem trong Demo công khai";
+        submitBtn.textContent = "Chỉ xem";
+        submitBtn.title = "Demo công khai chỉ đọc không quét lớp mở MyBK";
       } else if (tm.submitting) {
-        submitBtn.textContent = isDemo ? "Đang thêm môn mẫu..." : "Đang quét lớp mở MyBK...";
+        submitBtn.textContent = isDemo ? "Đang thêm..." : "Đang quét...";
+      } else if (isDemo) {
+        submitBtn.textContent = selCount > 0 ? `Thêm ${selCount} môn` : "Thêm thử";
+        submitBtn.title = "Thêm thử các môn mẫu đã chọn vào lịch";
       } else {
-        submitBtn.textContent = isDemo
-          ? "Thêm thử vào lịch (Demo)"
-          : "Quét lớp mở & thêm vào lịch";
+        submitBtn.textContent = selCount > 0 ? `Quét ${selCount} môn` : "Quét thêm";
+        submitBtn.title = "Quét lớp mở trên MyBK và thêm các môn đã chọn vào lịch";
       }
     }
     if (footHint) {
@@ -12466,6 +12500,7 @@
       });
       $("credFields").hidden = state.loginMode !== "credentials";
       $("interactiveNote").hidden = state.loginMode !== "interactive";
+      syncAuthSubmitLabels();
     });
   });
 
@@ -12479,6 +12514,7 @@
       });
       $("landingCredFields").hidden = state.landingLoginMode !== "credentials";
       $("landingInteractiveNote").hidden = state.landingLoginMode !== "interactive";
+      syncAuthSubmitLabels();
     });
   });
 
@@ -12526,7 +12562,15 @@
       }
       return;
     }
-    if (submitBtnEl) submitBtnEl.disabled = true;
+    let submitLabelTarget = null;
+    let submitOrigLabel = "";
+    if (submitBtnEl) {
+      submitBtnEl.disabled = true;
+      submitLabelTarget =
+        submitBtnEl.querySelector?.("#quickSeatLabel, span:not(.session-live-dot)") || submitBtnEl;
+      submitOrigLabel = submitLabelTarget.textContent || "";
+      submitLabelTarget.textContent = resolvedMode === "interactive" ? "Đang mở Edge..." : "Đang quét...";
+    }
     const useInlineBanner =
       normalizedOnlyCodes.length > 0 && !tkbOnly && Boolean(state.hasWorkspace && state.result);
     state.scanInlineMode = useInlineBanner;
@@ -12630,7 +12674,13 @@
         blocked_urls: [],
       });
     } finally {
-      if (submitBtnEl) submitBtnEl.disabled = false;
+      if (submitBtnEl) {
+        submitBtnEl.disabled = false;
+        if (submitLabelTarget && submitOrigLabel) {
+          submitLabelTarget.textContent = submitOrigLabel;
+        }
+        syncAuthSubmitLabels();
+      }
     }
   }
 
@@ -13979,7 +14029,7 @@
     showToast(
       installedVer
         ? `Đã đồng bộ ${payload.targets.length} môn sang trợ lý Tampermonkey & mở MyBK ĐKMH!`
-        : `Đã mở MyBK ĐKMH kèm cấu hình ${payload.targets.length} môn — cài trợ lý 1 chạm để tự tô sáng!`
+        : `Đã mở MyBK ĐKMH kèm cấu hình ${payload.targets.length} môn — bấm "Cài trợ lý" để tự tô sáng!`
     );
   });
 
@@ -14039,7 +14089,7 @@
   $("btnInstallTmExtension")?.addEventListener("click", () => {
     sfx()?.playPop("in");
     showToast(
-      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý 1 chạm' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
+      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
     );
   });
 
@@ -14524,7 +14574,7 @@
           : "Chưa quét TKB kỳ này";
     }
     if ($("btnScanCurrentTkb")) {
-      $("btnScanCurrentTkb").textContent = state.currentTkbCount > 0 ? "Quét lại" : "Quét TKB MyBK";
+      $("btnScanCurrentTkb").textContent = state.currentTkbCount > 0 ? "Quét lại" : "Quét TKB";
     }
 
     if ($("calPlanStatus")) {
@@ -14582,7 +14632,7 @@
     return `
       <div class="bkal-empty-scan">
         <p class="muted">Chưa có TKB hiện tại từ MyBK</p>
-        <button type="button" class="btn btn-primary btn-sm" id="btnScanCurrentTkbEmpty">Quét TKB MyBK ngay</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btnScanCurrentTkbEmpty" title="Quét nhanh thời khóa biểu hiện tại từ MyBK">Quét TKB</button>
         ${hasPlans ? `<button type="button" class="text-btn" data-bkal-switch-plan="1">Xem lịch Phương án →</button>` : ""}
       </div>`;
   }
@@ -17267,9 +17317,11 @@
     if (launchBtn) {
       launchBtn.disabled = selectedCount === 0;
       launchBtn.textContent =
+        selectedCount > 0 ? `Mở MyBK (${selectedCount} môn) ↗` : "Chọn ≥ 1 môn";
+      launchBtn.title =
         selectedCount > 0
-          ? `Mở MyBK & Tự tô sáng (${selectedCount} môn) ↗`
-          : "Chọn ít nhất 1 môn để tô sáng";
+          ? `Mở MyBK ĐKMH và tự động tô sáng ${selectedCount} môn đã chọn (không cần đăng nhập)`
+          : "Chọn ít nhất 1 môn để mở MyBK và tự tô sáng";
     }
     if (copyBtn) {
       copyBtn.disabled = selectedCount === 0;
@@ -17887,7 +17939,7 @@
     showToast(
       installedVer
         ? `Đã đẩy ${payload.targets.length} môn từ mã chia sẻ sang Tampermonkey & mở MyBK ĐKMH!`
-        : `Đã mở MyBK ĐKMH kèm cấu hình ${payload.targets.length} môn — bấm "Cài trợ lý 1 chạm" để tự tô sáng!`
+        : `Đã mở MyBK ĐKMH kèm cấu hình ${payload.targets.length} môn — bấm "Cài trợ lý" để tự tô sáng!`
     );
   });
 
@@ -17913,7 +17965,7 @@
   $("btnShareInstallTmExt")?.addEventListener("click", () => {
     sfx()?.playPop("in");
     showToast(
-      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý 1 chạm' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
+      "Sau khi cài Tampermonkey xong, quay lại đây bấm 'Cài trợ lý' (bật Allow User Scripts nếu Chrome/Edge yêu cầu)."
     );
   });
   $("btnShareInstallTmScript")?.addEventListener("click", handleInstallTmClick);
@@ -19782,7 +19834,7 @@
       btn.textContent = `Đợi ${remS}s`;
     } else {
       btn.disabled = false;
-      btn.textContent = "Kiểm tra ngay";
+      btn.textContent = "Kiểm tra";
     }
   }
 
@@ -20135,7 +20187,7 @@
     }
 
     monitorState.webhook.busy = true;
-    if (btnSave) btnSave.textContent = "Đang gửi thử...";
+    if (btnSave) btnSave.textContent = "Đang gửi...";
     renderMonitorWebhookUi({ preserveMessage: true });
     setMonitorWebhookFeedback("Đang lưu và gửi tin thử tới Discord...", "");
 
@@ -20169,7 +20221,7 @@
       setMonitorWebhookFeedback(msg, "err");
     } finally {
       monitorState.webhook.busy = false;
-      if (btnSave) btnSave.textContent = "Bật & gửi thử";
+      if (btnSave) btnSave.textContent = "Bật";
       renderMonitorWebhookUi({ preserveMessage: true });
     }
   }
