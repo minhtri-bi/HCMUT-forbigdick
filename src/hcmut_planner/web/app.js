@@ -1010,6 +1010,7 @@
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
     forceIncludeCodes: new Set(),
+    zeroCreditBuckets: new Set(),
     lockedGroups: {},
     blockedSections: [],
     anchorPlanCourses: [],
@@ -2650,7 +2651,16 @@
       (keepD1 ? 1 : maxD1 !== 2 ? 1 : 0) +
       (forbidSwitch ? 1 : minGap !== 2 ? 1 : 0) +
       (!excludeProjects ? 1 : 0);
-    const advCount = (!excludeFull ? 1 : 0) + (!assumePassed ? 1 : 0) + (!strictRules ? 1 : 0);
+    const zcMode = String(f.zero_credit_mode || "auto").trim().toLowerCase() || "auto";
+    const zcBuckets = Array.isArray(f.zero_credit_buckets)
+      ? f.zero_credit_buckets.filter((b) => String(b || "").trim())
+      : [];
+    const advCount =
+      (!excludeFull ? 1 : 0) +
+      (!assumePassed ? 1 : 0) +
+      (!strictRules ? 1 : 0) +
+      (zcMode !== "auto" ? 1 : 0) +
+      (zcBuckets.length > 0 ? 1 : 0);
     return { g1, g2, advCount, drawerCount: g1 + g2 + advCount };
   }
 
@@ -2669,9 +2679,22 @@
       });
     });
 
-    // 2. Conditional retake subpanel
+    // 2. Conditional retake subpanel & zero-credit bucket selector
     const tier2Val = $("selTier2Mode")?.value || DEFAULT_TIER2_MODE;
     syncRetakeSubRow();
+    const zcModeVal = ($("selZeroCreditMode")?.value || cur.zero_credit_mode || "auto")
+      .trim()
+      .toLowerCase();
+    const zcBucketsField = $("zeroCreditBucketsField");
+    if (zcBucketsField) {
+      zcBucketsField.hidden = zcModeVal === "pin_only" || zcModeVal === "exclude";
+    }
+    document.querySelectorAll("#zeroCreditBucketChips [data-zc-bucket]").forEach((btn) => {
+      const bid = String(btn.dataset.zcBucket || "").trim().toLowerCase();
+      const on = state.zeroCreditBuckets.has(bid);
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
 
     // 3. Nielsen Error Prevention on Stepper Rows
     const keepD1 = Boolean($("chkKeepD1")?.checked);
@@ -2785,6 +2808,7 @@
         state.pinnedCodes.size === 0 &&
         state.excludedCodes.size === 0 &&
         state.forceIncludeCodes.size === 0 &&
+        state.zeroCreditBuckets.size === 0 &&
         Object.keys(state.lockedGroups || {}).length === 0 &&
         state.friendMatchMode === "off" &&
         state.blockedSections.length === 0 &&
@@ -2921,6 +2945,17 @@
         flt.enforce_dhnb_japanese_groups
     );
 
+    const zcModeRaw = String(flt.zero_credit_mode || "auto").trim().toLowerCase();
+    const validZcModes = new Set(["auto", "include", "pin_only", "exclude"]);
+    if ($("selZeroCreditMode")) {
+      $("selZeroCreditMode").value = validZcModes.has(zcModeRaw) ? zcModeRaw : "auto";
+    }
+    state.zeroCreditBuckets = new Set(
+      (Array.isArray(flt.zero_credit_buckets) ? flt.zero_credit_buckets : [])
+        .map((b) => String(b || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+
     state.pinnedCodes = new Set(flt.pinned_codes || []);
     state.excludedCodes = new Set(flt.excluded_codes || []);
     state.forceIncludeCodes = new Set(
@@ -3040,6 +3075,8 @@
       exclude_unmet_kn_specialty: strictRules,
       exclude_political_skip: strictRules,
       enforce_dhnb_japanese_groups: strictRules,
+      zero_credit_mode: $("selZeroCreditMode")?.value || "auto",
+      zero_credit_buckets: Array.from(state.zeroCreditBuckets),
       forbid_same_day_switch: $("chkForbidSwitch").checked,
       pinned_codes: Array.from(state.pinnedCodes),
       excluded_codes: Array.from(state.excludedCodes),
@@ -4019,6 +4056,13 @@
       if (state.candidateRoleFilter === "tier1" && c.tier !== 1) continue;
       if (state.candidateRoleFilter === "elective" && (c.tier !== 2 || c.is_retake)) continue;
       if (state.candidateRoleFilter === "retake" && !c.is_retake) continue;
+      if (
+        state.candidateRoleFilter === "zero_credit" &&
+        Number(c.credits || 0) > 0 &&
+        !c.zero_credit_bucket
+      ) {
+        continue;
+      }
       if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) continue;
       const score = qRaw ? matchesCourseSearch(qRaw, c) : 1;
       if (score > 0) matchedCands.push({ item: c, score });
@@ -4089,6 +4133,10 @@
             : "";
         const unlocksMeta =
           !unlockBadgeHtml && unlocksList.length ? ` · Mở ${unlocksList.length} môn sau` : "";
+        const zcBadgeText = String(c.zero_credit_badge || "").trim();
+        const zcRowHtml = zcBadgeText
+          ? `<div class="pick-zc-row"><span class="pill ${c.zero_credit_mandatory ? "pill-blue" : "pill-neutral"} pick-zc-badge" title="${escapeHtml(`Học phần 0 TC · ${zcBadgeText}`)}">${escapeHtml(zcBadgeText)}</span></div>`
+          : "";
         return `
           <div class="pick-card ${isPinned ? "is-pinned" : ""}" title="${escapeHtml(`${c.catalog_full ? `[${c.catalog_full}] ` : ""}${c.reason}${factorsTip ? ` | Rubric: ${factorsTip}` : ""}${unlocksTip}${tctdTip}`)}">
             <div class="pick-top">
@@ -4098,6 +4146,7 @@
               </div>
               <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">${unlockBadgeHtml}${tierBadge}</div>
             </div>
+            ${zcRowHtml}
             ${outsideRowHtml}
             <div class="pick-actions">
               <button type="button" class="btn ${isPinned ? "btn-primary" : "btn-secondary"} btn-sm" data-toggle-pin="${escapeHtml(c.code)}">
@@ -4269,6 +4318,7 @@
       renderVariantControls(null, null);
       $("stageTcBadge").textContent = "0 TC";
       if ($("stageTuitionHint")) $("stageTuitionHint").hidden = true;
+      if ($("stageFloorHint")) $("stageFloorHint").hidden = true;
       if ($("scoreAnchor")) $("scoreAnchor").hidden = true;
       if ($("scorePopover")) $("scorePopover").hidden = true;
       $("btnPlanScore")?.setAttribute("aria-expanded", "false");
@@ -4324,6 +4374,15 @@
       if (overFlat) {
         tuitionHintEl.textContent = `>${flatLimit} TC: phụ trội học phí`;
         tuitionHintEl.title = `Phương án này có ${totalTc} TC, vượt mức học phí trọn gói ${flatLimit} TC/học kỳ (+${totalTc - flatLimit} TC phụ trội).`;
+      }
+    }
+    const floorWarn = String(plan.credit_floor_warning || "").trim();
+    const floorHintEl = $("stageFloorHint");
+    if (floorHintEl) {
+      floorHintEl.hidden = !floorWarn;
+      if (floorWarn) {
+        floorHintEl.textContent = "< 11 TC sàn";
+        floorHintEl.title = floorWarn;
       }
     }
     $("stageIdleChip").textContent = `Chờ ${plan.idle_periods} tiết${plan.campus_switches ? ` · Chuyển CS ${plan.campus_switches}` : ""}`;
@@ -4422,6 +4481,11 @@
         `<div class="alert alert-amber"><strong>Nhóm khóa đè giờ bận:</strong> ${escapeHtml(
           busyLockWarns.map((w) => w?.reason || `${w?.code || ""} (${w?.group || ""})`).join(" ; ")
         )}</div>`
+      );
+    }
+    if (floorWarn) {
+      alerts.push(
+        `<div class="alert alert-amber"><strong>Sàn 11 TC/HK:</strong> ${escapeHtml(floorWarn)}</div>`
       );
     }
     if (alerts.length) {
@@ -6636,8 +6700,58 @@
     return `${prefix}_${state.gpa.nextId}`;
   }
 
-  const GPA_NON_GPA_PREFIXES = ["PE", "MI", "SA", "SK", "ENG_"];
+  const GPA_NON_GPA_PREFIXES = ["PE", "MI", "SA", "SK", "ENG_", "JPN_", "FRA_", "CNTT", "MOS"];
   const GPA_NON_GPA_CATEGORIES = new Set(["pe", "defense", "grad_condition"]);
+  const GPA_CNTN_D3_RE = /^[A-Z]{2}\d{3}[A-Z]$/;
+  const GPA_NON_GPA_EXACT_CODES = new Set([
+    "LA0017",
+    "LA0019",
+    "SP1041",
+    "SP1043",
+    "SP1013",
+    "SP1015",
+    "SP1017",
+    "SP1019",
+    "SP1021",
+    "SP1023",
+    "SP1025",
+    "SP1027",
+    "SP1045",
+    "LA1045",
+    "LA1047",
+    "LA2017",
+    "LA2019",
+    "LA3025",
+    "LA3027",
+    "LA4007",
+    "LA4009",
+    "LA1049",
+    "LA1051",
+    "LA1053",
+    "LA1055",
+    "LA2021",
+    "LA2023",
+    "LA2025",
+    "LA2027",
+    "LA3029",
+    "LA3031",
+    "LA3033",
+    "LA3035",
+    "LA4011",
+    "LA4013",
+    "LA4015",
+    "LA4017",
+    "LA1021",
+    "LA1023",
+    "LA2005",
+    "LA2007",
+    "LA2009",
+    "LA3013",
+    "LA1025",
+    "LA2011",
+    "LA2013",
+    "LA3017",
+  ]);
 
   function isNonGpaCourseClient(course) {
     if (!course || typeof course !== "object") return true;
@@ -6649,7 +6763,14 @@
     const cat = String(course.category || course.canonical_category || "").toLowerCase();
     if (GPA_NON_GPA_CATEGORIES.has(cat)) return true;
     const code = String(course.code || "").trim().toUpperCase();
-    if (code && GPA_NON_GPA_PREFIXES.some((p) => code.startsWith(p))) return true;
+    if (
+      code &&
+      (GPA_NON_GPA_PREFIXES.some((p) => code.startsWith(p)) ||
+        GPA_CNTN_D3_RE.test(code) ||
+        GPA_NON_GPA_EXACT_CODES.has(code))
+    ) {
+      return true;
+    }
     return false;
   }
 
@@ -10561,6 +10682,8 @@
       exclude_unmet_kn_specialty: true,
       exclude_political_skip: true,
       enforce_dhnb_japanese_groups: true,
+      zero_credit_mode: "auto",
+      zero_credit_buckets: [],
       forbid_same_day_switch: false,
       pinned_codes: [],
       excluded_codes: [],
@@ -13275,6 +13398,23 @@
       } else {
         syncDrawerUi(readFilterFromControls());
       }
+      return;
+    }
+
+    const zcChip = e.target.closest("#zeroCreditBucketChips [data-zc-bucket]");
+    if (zcChip) {
+      const bid = String(zcChip.dataset.zcBucket || "").trim().toLowerCase();
+      if (!bid) return;
+      if (state.zeroCreditBuckets.has(bid)) {
+        state.zeroCreditBuckets.delete(bid);
+      } else {
+        state.zeroCreditBuckets.add(bid);
+      }
+      const flt = readFilterFromControls();
+      syncPresetChips(flt);
+      updateFilterSummary();
+      syncDrawerUi(flt);
+      scheduleAutoSolve(0);
       return;
     }
 
@@ -18736,12 +18876,236 @@
     return { count: 0, codes: [], depth: 0 };
   }
 
+  const MILESTONE_CHECKS_STORAGE_KEY = "bkplan_milestone_checks_v1";
+
+  function getMilestoneStorageScopeKey() {
+    const meta = state.workspaceMeta || {};
+    const prof = state.result?.requirements_audit?.profile || {};
+    const raw = [
+      state.isDemoWorkspace ? "demo" : "live",
+      String(meta.student_id || meta.program_id || meta.program_name || "default"),
+      String(prof.track || "CQ"),
+      String(prof.cohort_year || prof.cohort_band || "na"),
+    ].join("|");
+    return `ms_${hashShortHex(raw)}`;
+  }
+
+  function loadMilestoneSelfChecks() {
+    try {
+      const raw = localStorage.getItem(MILESTONE_CHECKS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return {};
+      const scoped = parsed[getMilestoneStorageScopeKey()];
+      return scoped && typeof scoped === "object" ? scoped : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveMilestoneSelfCheck(milestoneId, checked) {
+    const id = String(milestoneId || "").trim();
+    if (!id) return;
+    try {
+      const raw = localStorage.getItem(MILESTONE_CHECKS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const root = parsed && typeof parsed === "object" ? parsed : {};
+      const scopeKey = getMilestoneStorageScopeKey();
+      const scoped =
+        root[scopeKey] && typeof root[scopeKey] === "object" ? { ...root[scopeKey] } : {};
+      if (checked) {
+        scoped[id] = true;
+      } else {
+        delete scoped[id];
+      }
+      root[scopeKey] = scoped;
+      localStorage.setItem(MILESTONE_CHECKS_STORAGE_KEY, JSON.stringify(root));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }
+
+  function renderRoadmapRequirementsSection(audit) {
+    const cardEl = $("roadmapRequirementsCard");
+    const badgesEl = $("roadmapReqBadges");
+    const floorEl = $("roadmapFloorBanner");
+    const gridEl = $("roadmapZeroCreditGrid");
+    const msWrapEl = $("roadmapMilestonesWrap");
+    const msMetaEl = $("roadmapMilestoneMeta");
+    const msListEl = $("roadmapMilestonesList");
+    if (!cardEl || !gridEl || !msListEl) return;
+
+    if (!audit || typeof audit !== "object") {
+      cardEl.hidden = true;
+      return;
+    }
+    cardEl.hidden = false;
+
+    const prof = audit.profile || {};
+    const buckets = (Array.isArray(audit.buckets) ? audit.buckets : []).filter(
+      (b) => b && (b.applicable || Number(b.effective_done || 0) > 0)
+    );
+    const milestones = (Array.isArray(audit.milestones) ? audit.milestones : []).filter(
+      (m) => m && m.applicable !== false
+    );
+    const floor = audit.credit_floor || null;
+    const summary = audit.summary || {};
+
+    if (badgesEl) {
+      const trackShort = String(prof.track_short || prof.track || "CQ").trim();
+      const cohortLbl = prof.cohort_year
+        ? `K${String(prof.cohort_year).slice(-2)}`
+        : prof.cohort_band === "k25_plus"
+          ? "K25+"
+          : prof.cohort_band === "k24_or_earlier"
+            ? "K≤24"
+            : "";
+      const trackText = cohortLbl ? `${trackShort} · ${cohortLbl}` : trackShort;
+      const trackTip = String(prof.confidence_note || prof.track_label || trackText).trim();
+      const doneCnt = Number(summary.buckets_done ?? 0);
+      const totalCnt = Number(summary.buckets_total ?? buckets.length);
+      const pePref = String(prof.expected_pe_prefix || "L").trim();
+      const parts = [
+        `<span class="pill pill-blue" id="roadmapTrackBadge" title="${escapeHtml(trackTip)}">${escapeHtml(trackText)}</span>`,
+        `<span class="pill ${totalCnt > 0 && doneCnt >= totalCnt ? "pill-emerald" : "pill-neutral"}" title="Số nhóm môn 0 TC bắt buộc đã hoàn thành">${doneCnt}/${totalCnt} nhóm 0 TC</span>`,
+        `<span class="pill pill-neutral" title="Tiền tố nhóm lớp Thể chất chuẩn theo hệ">GDTC: ${escapeHtml(pePref)}*</span>`,
+      ];
+      badgesEl.innerHTML = parts.join("");
+    }
+
+    if (floorEl) {
+      const warn = floor?.below_floor ? String(floor.warning || "").trim() : "";
+      floorEl.hidden = !warn;
+      if (warn) {
+        floorEl.innerHTML = `<span class="pill pill-amber">Sàn 11 TC</span><span>${escapeHtml(warn)}</span>`;
+      } else {
+        floorEl.innerHTML = "";
+      }
+    }
+
+    if (!buckets.length) {
+      gridEl.innerHTML = `<div class="empty-state">Chưa phát hiện nhóm môn 0 TC áp dụng cho hồ sơ này.</div>`;
+    } else {
+      gridEl.innerHTML = buckets
+        .map((b) => {
+          const done = Number(b.done || 0);
+          const effDone = Number(b.effective_done || 0);
+          const pending = Math.max(0, effDone - done);
+          const quota = Number(b.quota || 0);
+          const status = String(b.status || "needed").toLowerCase();
+          const stMeta =
+            status === "satisfied"
+              ? { cls: "pill-emerald", txt: "Đủ" }
+              : status === "overdue"
+                ? { cls: "pill-amber", txt: "Trễ mốc" }
+                : status === "in_progress"
+                  ? { cls: "pill-blue", txt: "Đang học" }
+                  : status === "optional"
+                    ? { cls: "pill-neutral", txt: "Khi cần" }
+                    : { cls: "pill-amber", txt: "Còn thiếu" };
+          const progressStr =
+            quota > 0
+              ? `${done}${pending > 0 ? `+${pending}` : ""}/${quota}`
+              : `${effDone} môn`;
+          const denom = Math.max(1, quota || Math.max(1, effDone));
+          const earnedPct = Math.max(0, Math.min(100, (done / denom) * 100));
+          const pendPct = Math.max(0, Math.min(100 - earnedPct, (pending / denom) * 100));
+          const noteText = String(b.note || "").trim();
+          const tipCodes = [
+            ...(Array.isArray(b.verified_codes) ? b.verified_codes : []),
+            ...(Array.isArray(b.pending_codes) ? b.pending_codes : []),
+          ];
+          const cardTip = tipCodes.length
+            ? `${b.label} · Mã ghi nhận: ${tipCodes.join(", ")}`
+            : String(b.label || "");
+          return `
+            <article class="rm-zc-card is-${escapeHtml(status)}" title="${escapeHtml(cardTip)}">
+              <div class="rm-zc-head">
+                <span class="rm-zc-name">${escapeHtml(b.label || b.short_label || b.id)}</span>
+                <span class="pill ${stMeta.cls}">${stMeta.txt}</span>
+              </div>
+              <div class="rm-progress-track" aria-hidden="true">
+                <div class="rm-progress-earned" style="width:${earnedPct.toFixed(1)}%"></div>
+                <div class="rm-progress-active" style="width:${pendPct.toFixed(1)}%"></div>
+              </div>
+              <div class="rm-zc-foot num">
+                <strong>${escapeHtml(progressStr)}</strong>
+                ${noteText ? `<span class="rm-zc-note">${escapeHtml(noteText)}</span>` : ""}
+              </div>
+            </article>`;
+        })
+        .join("");
+    }
+
+    if (msWrapEl) {
+      msWrapEl.hidden = milestones.length === 0;
+    }
+    const selfChecks = loadMilestoneSelfChecks();
+    let mybkDoneCount = 0;
+    let selfCheckedCount = 0;
+    const msRows = milestones
+      .map((m) => {
+        const id = String(m.id || "").trim();
+        const isMybk = m.verification_source === "mybk";
+        const isMybkDone = isMybk && m.status === "verified_mybk";
+        const isSelfChecked = !isMybk && Boolean(selfChecks[id]);
+        if (isMybkDone) mybkDoneCount += 1;
+        if (isSelfChecked) selfCheckedCount += 1;
+
+        const sourceBadge = isMybkDone
+          ? `<span class="pill pill-emerald rm-ms-source-pill" title="Đã xác nhận trực tiếp từ dữ liệu bảng điểm / CTĐT MyBK">✓ MyBK</span>`
+          : isMybk
+            ? `<span class="pill pill-amber rm-ms-source-pill" title="Đối chiếu từ MyBK: chưa hoàn thành mốc này">MyBK · Thiếu</span>`
+            : isSelfChecked
+              ? `<span class="pill pill-blue rm-ms-source-pill" title="Bạn đã tự đánh dấu trên trình duyệt này (MyBK không cung cấp dữ liệu xác thực tự động)">Đã tự tick</span>`
+              : `<span class="pill pill-neutral rm-ms-source-pill" title="Tự kiểm tra trên BKeL / sổ tay (không phải xác nhận từ MyBK)">Tự tick</span>`;
+
+        const controlHtml = isMybk
+          ? `<span class="rm-ms-state-dot ${isMybkDone ? "is-done" : "is-warn"}" aria-hidden="true">${isMybkDone ? "✓" : "!"}</span>`
+          : `<input type="checkbox" class="rm-ms-check" data-milestone-check="${escapeHtml(id)}" ${isSelfChecked ? "checked" : ""} aria-label="Tự đánh dấu ${escapeHtml(m.label || id)}">`;
+
+        const subMeta = [m.target_stage, m.blocks, m.progress_label]
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+          .join(" · ");
+
+        const rowTag = isMybk ? "div" : "label";
+        const rowCls = [
+          "rm-ms-row",
+          isMybk ? "is-mybk" : "is-interactive",
+          isMybkDone ? "is-verified" : isSelfChecked ? "is-self-checked" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        return `
+          <${rowTag} class="${rowCls}" title="${escapeHtml(m.detail || m.label || "")}">
+            <span class="rm-ms-leading">${controlHtml}</span>
+            <span class="rm-ms-body">
+              <span class="rm-ms-top">
+                <strong class="rm-ms-label">${escapeHtml(m.label || id)}</strong>
+                ${m.code ? `<span class="mono rm-ms-code">${escapeHtml(m.code)}</span>` : ""}
+              </span>
+              ${subMeta ? `<span class="rm-ms-meta num">${escapeHtml(subMeta)}</span>` : ""}
+            </span>
+            <span class="rm-ms-trail">${sourceBadge}</span>
+          </${rowTag}>`;
+      })
+      .join("");
+    msListEl.innerHTML = msRows;
+
+    if (msMetaEl) {
+      msMetaEl.textContent = `MyBK: ${mybkDoneCount} · Tự tick: ${selfCheckedCount} / ${milestones.length} mốc`;
+    }
+  }
+
   function renderRoadmapView() {
     const totalsEl = $("roadmapTotalsBar");
     const gatesEl = $("roadmapTctlGates");
     const blocksEl = $("roadmapBlocksGrid");
     const bnEl = $("roadmapBottlenecksList");
     const bnCountEl = $("roadmapBottleneckCount");
+    renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
     if (!blocksEl || !bnEl) return;
 
     const ch = state.result?.curriculum_health;
@@ -19978,6 +20342,15 @@
     syncUrlHash();
   });
 
+  $("roadmapMilestonesList")?.addEventListener("change", (e) => {
+    const chk = e.target.closest("input[data-milestone-check]");
+    if (!chk) return;
+    const msId = String(chk.dataset.milestoneCheck || "").trim();
+    if (!msId) return;
+    saveMilestoneSelfCheck(msId, Boolean(chk.checked));
+    renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
+  });
+
   $("roadmapBottlenecksList")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-roadmap-pin]");
     if (!btn) return;
@@ -21032,6 +21405,23 @@
         title: "Môn tiên quyết trọng yếu",
         lines: [
           "Các học phần mở khóa nhiều môn kỳ sau nhất theo chuỗi tiên quyết (TQ/HT). Ưu tiên học sớm để tránh trễ tiến độ ra trường.",
+        ],
+        anchor: "rubric",
+      },
+      zero_credit_filter: {
+        title: "Chế độ xếp môn 0 TC bắt buộc",
+        lines: [
+          "Tự động: ưu tiên môn 0 TC bắt buộc chưa đủ định mức (GDTC, GDQP, CNTN D.3, Tiếng Nhật, KN bổ trợ K25+, KN OISP K≤24) với giới hạn an toàn từng nhóm và tự ẩn nhóm đã xong.",
+          "Ưu tiên gom: kéo thêm nhóm 0 TC chưa đủ vào lịch nếu còn khung giờ trống; Chỉ khi ghim / Ẩn 0 TC giúp giữ lịch gọn chỉ gồm môn tính TC.",
+          "Môn 0 TC và Anh văn cơ bản (LA0017/LA0019) không tính vào GPA và không tính vào sàn tối thiểu 11 TC/học kỳ chính.",
+        ],
+        anchor: "planner-modes",
+      },
+      roadmap_zero_credit: {
+        title: "Môn 0 TC & Chuẩn theo hệ đào tạo",
+        lines: [
+          "Theo dõi nhóm môn 0 TC theo đúng hệ (CQ/CNTN/CTTA/CTTT/ĐHNB/CTQT/PFIEV) và khóa (K≤24 vs K25+): GDTC (CC/L), GDQP, CNTN D.3, 34 mã Tiếng Nhật + SP1043, SK1001–SK4003 và SP1041 + 1/9 KNXH.",
+          "Nhãn '✓ MyBK' là trạng thái đọc trực tiếp từ bảng điểm/CTĐT; nhãn 'Tự tick' lưu cục bộ trên trình duyệt để bạn tự theo dõi mốc ngoài bảng điểm (CTXH, CNTTCB, MOS Excel, chuẩn ngoại ngữ, LMS An toàn PTN).",
         ],
         anchor: "rubric",
       },

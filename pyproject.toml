@@ -24,6 +24,7 @@ hcmut_planner = [
     "demo.json",
     "khmt_2024_enrichment.json",
     "tctd_curated.json",
+    "hcmut_requirements.json",
     "curricula/index.json",
     "curricula/courses.json.gz",
     "curricula/faculties/*.json.gz",

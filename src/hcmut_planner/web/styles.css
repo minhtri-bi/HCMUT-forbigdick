@@ -20791,6 +20791,304 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   }
 }
 
+/* Zero-Credit Mandatory Courses & Track Milestones UI */
+.zc-filter-box {
+  margin-top: 8px;
+}
+
+.zc-bucket-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zc-bucket-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+  background: var(--card-bg);
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.zc-bucket-chip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .zc-bucket-chip:hover {
+    background: var(--card-bg-hover);
+    color: var(--ink);
+  }
+
+  .zc-bucket-chip.is-active:hover {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+}
+
+.pick-zc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.pick-zc-badge {
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+
+.roadmap-req-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.roadmap-floor-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+.roadmap-zc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.rm-zc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+}
+
+.rm-zc-card.is-satisfied {
+  border-color: var(--emerald-border);
+}
+
+.rm-zc-card.is-overdue {
+  border-color: var(--amber-border);
+}
+
+.rm-zc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rm-zc-name {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.rm-zc-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--fs-xs);
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.rm-zc-foot strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.rm-zc-note {
+  color: var(--ink-secondary);
+}
+
+.roadmap-milestones-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.roadmap-ms-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.roadmap-ms-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.roadmap-ms-legend {
+  font-size: var(--fs-xs);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.roadmap-ms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rm-ms-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--subcard-bg);
+  border: 1px solid var(--hairline);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.rm-ms-row.is-interactive {
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rm-ms-row.is-interactive:hover {
+    background: var(--card-bg-hover);
+  }
+}
+
+.rm-ms-row.is-verified {
+  border-color: var(--emerald-border);
+}
+
+.rm-ms-row.is-self-checked {
+  border-color: var(--accent-border);
+}
+
+.rm-ms-leading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+}
+
+.rm-ms-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.rm-ms-state-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.rm-ms-state-dot.is-done {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.rm-ms-state-dot.is-warn {
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.rm-ms-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.rm-ms-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rm-ms-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.rm-ms-code {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+.rm-ms-meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.rm-ms-trail {
+  flex-shrink: 0;
+}
+
+.rm-ms-source-pill {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .roadmap-zc-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .rm-ms-row {
+    align-items: flex-start;
+  }
+}
+
 /* Forced Colors / High-Contrast Mode Accessibility */
 @media (forced-colors: active) {
   .connection-bar,

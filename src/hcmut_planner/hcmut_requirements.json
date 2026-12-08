@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "sources": [
+    "QĐ 3538/QĐ-ĐHBK (2025)",
+    "QĐ 4705/QĐ-ĐHBK (2025)",
+    "QĐ 1260/QĐ-ĐHBK (2026)",
+    "QĐ 1862/QĐ-ĐHBK (2026)",
+    "BKSI & HCMUT Student Handbook"
+  ],
+  "credit_floor": {
+    "min_semester_credits": 11,
+    "excludes_zero_credit": true,
+    "excluded_codes": ["LA0017", "LA0019"],
+    "audit_exception_note": "Môn 0 TC (GDTC, GDQP, SK, SP, Tiếng Nhật, CNTN D.3, SHCD, LA0017/LA0019) không tính vào sàn 11 TC/HK chính. Ngoại lệ: chương trình 1A–4A, học kỳ cuối hoặc có đơn xét duyệt của Khoa/PĐT."
+  },
+  "tracks": {
+    "CQ": {
+      "label": "Tiêu chuẩn / Đại trà (CQ)",
+      "short_label": "CQ",
+      "prefixes": ["L"],
+      "pe_prefix": "L",
+      "is_oisp": false,
+      "exit_lang_code": "ENG_GC_600",
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GC_600)",
+      "sk_k25_quota": 1,
+      "sk_k25_max_per_term": 1,
+      "sk_k25_yearly_milestones": {},
+      "mos_min_cohort": null
+    },
+    "CNTN": {
+      "label": "Kỹ sư Tài năng (CNTN)",
+      "short_label": "CNTN",
+      "prefixes": ["TN"],
+      "pe_prefix": "L",
+      "is_oisp": false,
+      "exit_lang_code": "ENG_GC_600",
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GC_600)",
+      "sk_k25_quota": 1,
+      "sk_k25_max_per_term": 1,
+      "sk_k25_yearly_milestones": {},
+      "mos_min_cohort": null
+    },
+    "CTTA": {
+      "label": "Giảng dạy bằng Tiếng Anh / CLC (CTTA)",
+      "short_label": "CTTA",
+      "prefixes": ["CC"],
+      "pe_prefix": "CC",
+      "is_oisp": true,
+      "exit_lang_code": "ENG_GT_700",
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GT_700)",
+      "sk_k25_quota": 4,
+      "sk_k25_max_per_term": 2,
+      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "mos_min_cohort": 2023
+    },
+    "CTTT": {
+      "label": "Chương trình Tiên tiến (CTTT)",
+      "short_label": "CTTT",
+      "prefixes": ["TT", "CC"],
+      "pe_prefix": "CC",
+      "is_oisp": true,
+      "exit_lang_code": "ENG_GT_700",
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GT_700)",
+      "sk_k25_quota": 4,
+      "sk_k25_max_per_term": 2,
+      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "mos_min_cohort": 2023
+    },
+    "DHNB": {
+      "label": "Định hướng Nhật Bản (ĐHNB)",
+      "short_label": "ĐHNB",
+      "prefixes": ["A"],
+      "pe_prefix": "CC",
+      "is_oisp": true,
+      "exit_lang_code": "JPN_GC",
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Nhật (JPN_GC)",
+      "sk_k25_quota": 4,
+      "sk_k25_max_per_term": 2,
+      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "mos_min_cohort": 2024
+    },
+    "CTQT": {
+      "label": "Chuyển tiếp Quốc tế (CTQT)",
+      "short_label": "CTQT",
+      "prefixes": ["CN", "DT", "CC"],
+      "pe_prefix": "CC",
+      "is_oisp": true,
+      "exit_lang_code": "ENG_GT_700",
+      "exit_lang_label": "Chuẩn đầu ra Ngoại ngữ QT (ENG_GT_700 / ENG_GE_2)",
+      "sk_k25_quota": 4,
+      "sk_k25_max_per_term": 2,
+      "sk_k25_yearly_milestones": {"1": 2, "2": 3, "3": 4},
+      "mos_min_cohort": null
+    },
+    "PFIEV": {
+      "label": "Việt - Pháp chất lượng cao (PFIEV)",
+      "short_label": "PFIEV",
+      "prefixes": ["VP"],
+      "pe_prefix": "CC",
+      "is_oisp": false,
+      "exit_lang_code": "FRA_GC",
+      "exit_lang_label": "Chuẩn đầu ra Pháp văn (FRA_GC)",
+      "sk_k25_quota": 1,
+      "sk_k25_max_per_term": 1,
+      "sk_k25_yearly_milestones": {},
+      "mos_min_cohort": null
+    },
+    "SN": {
+      "label": "Song ngành / Đặc thù (SN)",
+      "short_label": "SN",
+      "prefixes": ["L", "K"],
+      "pe_prefix": "L",
+      "is_oisp": false,
+      "exit_lang_code": "ENG_GC_600",
+      "exit_lang_label": "Chuẩn đầu ra Tiếng Anh (ENG_GC_600)",
+      "sk_k25_quota": 1,
+      "sk_k25_max_per_term": 1,
+      "sk_k25_yearly_milestones": {},
+      "mos_min_cohort": null
+    }
+  },
+  "cntn_d3": {
+    "pattern": "^[A-Z]{2}\\d{3}[A-Z]$",
+    "official_course_count": 127,
+    "faculties": ["CO", "EE", "ME", "CH", "CI", "AS", "EN"],
+    "examples": ["CO200B", "EE100E", "ME403A", "CH200D", "CI213B", "AS200B", "EN200B"],
+    "max_per_term": 3,
+    "rule_ref": "CTĐT Kỹ sư Tài năng · Khối D.3"
+  },
+  "japanese_language": {
+    "dhnb_k24_or_earlier": [
+      "LA1045",
+      "LA1047",
+      "LA2017",
+      "LA2019",
+      "LA3025",
+      "LA3027",
+      "LA4007",
+      "LA4009"
+    ],
+    "dhnb_k25_plus_pairs": [
+      ["LA1049", "LA1051"],
+      ["LA1053", "LA1055"],
+      ["LA2021", "LA2023"],
+      ["LA2025", "LA2027"],
+      ["LA3029", "LA3031"],
+      ["LA3033", "LA3035"],
+      ["LA4011", "LA4013"],
+      ["LA4015", "LA4017"]
+    ],
+    "ctqt_japan_nut_ee_general": [
+      "LA1021",
+      "LA1023",
+      "LA2005",
+      "LA2007",
+      "LA2009",
+      "LA3013"
+    ],
+    "ctqt_japan_nut_ee_specialized": [
+      "LA1025",
+      "LA2011",
+      "LA2013",
+      "LA3017"
+    ],
+    "culture_course": "SP1043",
+    "rule_ref": "CTĐT ĐHNB & CTQT Nhật Bản (NUT EE)"
+  },
+  "supplementary_skills_k25": {
+    "min_cohort": 2025,
+    "codes": [
+      "SK1001",
+      "SK1003",
+      "SK2001",
+      "SK2003",
+      "SK3001",
+      "SK3003",
+      "SK4001",
+      "SK4003"
+    ],
+    "rule_ref": "QĐ 4705/2025 · QĐ 1260 & 1862/2026"
+  },
+  "oisp_skills_k24": {
+    "max_cohort": 2024,
+    "soft_skill_code": "SP1041",
+    "soft_skill_note": "Bao gồm OISP Camp & Dự án cộng đồng",
+    "social_skill_codes": [
+      "SP1013",
+      "SP1015",
+      "SP1017",
+      "SP1019",
+      "SP1021",
+      "SP1023",
+      "SP1025",
+      "SP1027",
+      "SP1045"
+    ],
+    "social_skill_quota": 1,
+    "rule_ref": "QĐ 1260/2026 PL6"
+  },
+  "remedial_english": {
+    "codes": ["LA0017", "LA0019"],
+    "names": {
+      "LA0017": "Anh văn cơ bản 1 (CCAS_0)",
+      "LA0019": "Anh văn cơ bản 2 (CCAS_0)"
+    },
+    "rule_ref": "Đầu vào CCAS_0 · Ngoài CTĐT & sàn 11 TC"
+  },
+  "shcd": {
+    "schedulable_codes": [
+      "SA0001",
+      "SA0002",
+      "SA0003",
+      "SA0004",
+      "SA0005",
+      "SA0006",
+      "SA0007",
+      "SA0008",
+      "SA0009"
+    ],
+    "periodic_codes": ["SA0004"],
+    "final_year_codes": ["SA0005", "SA0007", "SA0009"],
+    "non_schedulable_ctxh_code": "SA4001",
+    "rule_ref": "SHCD định kỳ & cuối khóa (có lịch hội trường)"
+  },
+  "defense": {
+    "primary_code": "MI1003",
+    "prefix": "MI",
+    "quota": 1,
+    "rule_ref": "Bắt buộc GDQP · 0 TC"
+  },
+  "pe": {
+    "required_parts": [1, 2],
+    "optional_parts": [3],
+    "max_per_part": 1,
+    "rule_ref": "GDTC: 1 HP1 + 1 HP2 (0 TC)"
+  },
+  "exit_language_codes": {
+    "ENG_GC_600": ["ENG_GC_600", "ENG_GC_6", "ENG_GC", "ENG_B1", "ENG_B2"],
+    "ENG_GT_700": ["ENG_GT_700", "ENG_GT", "ENG_GC_700"],
+    "ENG_GE_2": ["ENG_GE_2", "ENG_GE"],
+    "JPN_GC": ["JPN_GC", "JPN_N3"],
+    "FRA_GC": ["FRA_GC", "FRA_B1"]
+  },
+  "milestones": {
+    "ctxh_sa4001": {
+      "code": "SA4001",
+      "label": "Công tác xã hội (CTXH)",
+      "total_days": 15,
+      "yearly_days": {"1": 4, "2": 8, "3": 12, "4": 15},
+      "effective_from": "HK1/2026–2027",
+      "blocks": "Xét tốt nghiệp (và mốc năm từ HK1/2026–2027)"
+    },
+    "cnttcb": {
+      "code": "CNTTCB",
+      "min_cohort": 2021,
+      "label": "Chứng chỉ Tin học cơ bản (CNTTCB)",
+      "blocks": "Chặn chuyển bậc SV_N2"
+    },
+    "mos_excel": {
+      "code": "MOS_EXCEL",
+      "label": "Chứng chỉ MOS Excel",
+      "blocks": "Chặn Đồ án tốt nghiệp / Capstone"
+    },
+    "k24_gened_gates": {
+      "min_cohort": 2024,
+      "year_2_category": "intro",
+      "year_2_label": "Hoàn thành Nhập môn ngành trước Năm 2",
+      "year_4_categories": ["math_science", "management"],
+      "year_4_label": "Hoàn thành Toán–KHTN & Quản lý trước Năm 4"
+    },
+    "pfiev": {
+      "stage_exam_term": 4,
+      "internships_required": 3,
+      "internship_labels": [
+        "Thực tập Công nhân",
+        "Thực tập Kỹ thuật",
+        "Thực tập Tốt nghiệp"
+      ]
+    },
+    "lab_safety_lms": {
+      "lab_faculties": ["ch", "ck", "ee", "ma", "mt", "ge", "xd", "gt", "as", "vp", "tt"],
+      "label": "An toàn phòng thí nghiệm (LMS)",
+      "blocks": "Bắt buộc trước khi vào Lab / Xưởng thực hành"
+    }
+  },
+  "bucket_catalog": [
+    {"id": "pe", "short": "GDTC", "label": "Giáo dục Thể chất (HP1 + HP2)"},
+    {"id": "defense", "short": "GDQP", "label": "Giáo dục Quốc phòng (MI1003)"},
+    {"id": "cntn_d3", "short": "CNTN D.3", "label": "Mở rộng Kỹ sư Tài năng (D.3)"},
+    {"id": "jp_lang", "short": "Tiếng Nhật", "label": "Tiếng Nhật ĐHNB / CTQT"},
+    {"id": "jp_culture", "short": "Văn hóa Nhật", "label": "Văn hóa Nhật (SP1043)"},
+    {"id": "sk_skills", "short": "KN bổ trợ", "label": "Kỹ năng bổ trợ K25+ (SK*)"},
+    {"id": "sp_oisp", "short": "KN OISP", "label": "Kỹ năng mềm & XH OISP K≤24 (SP*)"},
+    {"id": "shcd", "short": "SHCD", "label": "Sinh hoạt công dân (SA0001–SA0009)"},
+    {"id": "remedial_en", "short": "AV cơ bản", "label": "Anh văn cơ bản CCAS_0 (LA0017/19)"}
+  ]
+}

@@ -1186,6 +1186,21 @@
           <span class="callout-title">Rào chắn Quy chế QĐ 2928, HĐHV HK222 &amp; cập nhật HK251</span>
           Hệ thống cập nhật đầy đủ các ngoại lệ toàn trường (<code>IM1021</code> Khởi nghiệp trừ QLCN, <code>GE1013</code> Khoa học Trái đất từ HK251 trừ các khoa bắt buộc/trùng <code>CI1069</code>), tự động chặn môn không hợp lệ (Đại cương, Lý luận Chính trị, Ngoại ngữ nền, GDTC/GDQP, Nhập môn/Tốt nghiệp, <code>EN1003</code> từ HK223, <code>IM3051</code> từ HK251, môn quản lý <code>B.2.3</code> thứ hai) và cảnh báo cặp môn trùng (<code>GE1013 ↔ CI1069</code>, <code>IM1021 ↔ IM1031/CI3289</code>) cũng như cổng TCTL (<code>3xxx/4xxx</code>) hoặc cơ sở ngành của khoa khác ngoài QLCN. Các nhãn độ nhẹ/hình thức thi chỉ mang tính tham khảo cộng đồng — luôn kiểm tra danh sách loại trừ trên <strong>BKeL</strong> và xin xác nhận của <strong>CVHT / BCN Khoa</strong> trước khi ĐKMH.
         </div>
+
+        <h3>Chế độ xếp môn 0 TC bắt buộc &amp; Sàn 11 TC/học kỳ chính</h3>
+        <p>
+          Trong ngăn <strong>Lọc thêm → Quy chế &amp; Môn 0 TC</strong>, bạn có thể chọn cách bộ giải CP-SAT xử lý các học phần <code>0 TC</code> bắt buộc theo hệ và lọc theo 9 nhóm cụ thể (<em>GDTC</em>, <em>GDQP</em>, <em>CNTN D.3</em>, <em>Tiếng Nhật</em>, <em>Văn hóa Nhật</em>, <em>KN bổ trợ</em>, <em>KN OISP</em>, <em>SHCD</em>, <em>AV cơ bản</em>):
+        </p>
+        <ul>
+          <li><strong>Tự động (mặc định):</strong> Tự động ẩn các nhóm đã đủ định mức (từng Học phần <code>PE*</code>, <code>MI1003</code>, định mức <code>SK1001–SK4003</code>, hoặc <code>SP1041</code> / <code>1/9</code> Kỹ năng xã hội) để khỏi rác danh sách; chỉ đưa vào lịch các nhóm <code>0 TC</code> bắt buộc còn thiếu với <strong>giới hạn an toàn từng nhóm</strong> (không nhồi 2 môn cùng nhóm <code>PE</code>/<code>SK</code>/<code>SP</code> vượt định mức, luôn xếp dưới môn bắt buộc có tín chỉ khi trùng tiết).</li>
+          <li><strong>Ưu tiên gom:</strong> Khuyến khích bộ giải gom thêm các nhóm <code>0 TC</code> chưa đủ vào khung giờ còn trống (hoặc các nhóm bạn tick chọn cụ thể) vẫn tuân thủ trần từng nhóm.</li>
+          <li><strong>Chỉ khi ghim:</strong> Vẫn giữ môn <code>0 TC</code> trong cột <em>Chọn môn</em> (lọc nhanh bằng chip <strong>0 TC</strong>) để bạn chủ động bấm <strong>★ Ghim</strong>, không tự chèn vào phương án.</li>
+          <li><strong>Ẩn 0 TC:</strong> Ẩn toàn bộ môn <code>0 TC</code> chưa ghim để tập trung hoàn toàn vào tín chỉ chính khóa.</li>
+        </ul>
+        <div class="callout is-amber">
+          <span class="callout-title">Cảnh báo sàn tối thiểu 11 TC/học kỳ chính</span>
+          Theo quy chế đào tạo HCMUT, học kỳ chính yêu cầu đăng ký tối thiểu <strong>11 TC</strong> tính sàn (các môn <code>0 TC</code>, môn mở rộng CNTN <code>D.3</code> và Anh văn cơ bản <code>LA0017</code>/<code>LA0019</code> <strong>không tính</strong> vào sàn này). Khi phương án dưới 11 TC tính sàn, BK Plan hiển thị nhãn <code>&lt; 11 TC sàn</code> kèm lưu ý miễn trừ cho <strong>học kỳ cuối</strong> hoặc sinh viên theo diện <strong>chương trình 1A–4A</strong>.
+        </div>
       </section>
 
       <!-- 3. Rubric -->
@@ -1391,6 +1406,68 @@
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <h3>Môn 0 TC bắt buộc &amp; Chuẩn tốt nghiệp theo hệ đào tạo (QĐ 3538, QĐ 4705, QĐ 1260 &amp; QĐ 1862)</h3>
+        <p>
+          Tab <strong>Lộ trình</strong> tự nhận diện hệ đào tạo (<code>CQ</code>, <code>CNTN</code>, <code>CTTA</code>, <code>CTTT</code>, <code>ĐHNB</code>, <code>CTQT</code>, <code>PFIEV</code>, <code>SN</code>) cùng khóa học (<code>K≤24</code> vs <code>K25+</code>) để kiểm toán đầy đủ các nhóm học phần <code>0 TC</code> (không tính vào GPA và tổng tín chỉ) và tách bạch các mốc tốt nghiệp không xếp lịch:
+        </p>
+        <div class="table-scroll">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Nhóm 0 TC / Chuẩn</th>
+                <th>Phạm vi hệ &amp; khóa</th>
+                <th>Quy định &amp; Định mức</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>GDTC (<code>PE*</code>) &amp; GDQP (<code>MI1003</code>)</strong></td>
+                <td>Tất cả các hệ</td>
+                <td>Đủ <strong>1 HP1 + 1 HP2</strong> (hệ <code>CTTA/CTTT/ĐHNB/CTQT/PFIEV</code> ưu tiên nhóm <code>CC*</code>; hệ <code>CQ/CNTN/SN</code> ưu tiên nhóm <code>L*</code>) và <code>MI1003</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Môn mở rộng CNTN (<code>D.3</code>)</strong></td>
+                <td>Kỹ sư Tài năng (<code>CNTN</code>)</td>
+                <td>127 mã định dạng <code>[2 chữ cái][3 số][1 chữ cái]</code> (VD: <code>CO200B</code>, <code>EE100E</code>, <code>ME403A</code>, <code>CH200D</code>, <code>CI213B</code>, <code>AS200B</code>, <code>EN200B</code>) — bắt buộc theo ngành CNTN, không tính GPA/TC.</td>
+              </tr>
+              <tr>
+                <td><strong>Tiếng Nhật (34 mã <code>LA*</code>) &amp; Văn hóa Nhật (<code>SP1043</code>)</strong></td>
+                <td><code>ĐHNB</code> &amp; <code>CTQT</code> Nhật (NUT EE)</td>
+                <td><code>ĐHNB K≤24</code>: 8 mã (<code>LA1045..LA4009</code>) + <code>SP1043</code>; <code>ĐHNB K≥25</code>: 16 mã ghép cặp Kiến thức + Kỹ năng (<code>LA1049/1051..LA4015/4017</code>) + <code>SP1043</code>; <code>CTQT NUT EE</code>: 10 mã (6 cơ bản <code>LA1021..LA3013</code> + 4 chuyên ngành Điện <code>LA1025..LA3017</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>Kỹ năng bổ trợ K25+ (<code>SK1001–SK4003</code>)</strong></td>
+                <td>Khóa <code>K25+</code> (QĐ 4705 &amp; 1260/1862)</td>
+                <td><code>CQ/CNTN/PFIEV/SN</code>: đạt <strong>1/8 môn</strong>. <code>CTTA/CTTT/ĐHNB/CTQT</code>: đạt <strong>4/8 môn</strong> theo mốc năm <strong>Y1 ≥ 2 · Y2 ≥ 3 · Y3 ≥ 4</strong> (chặn Thực tập &amp; Tốt nghiệp; không bị chặn cổng TCTL <code>3xxx/4xxx</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>Kỹ năng OISP (<code>SP1041</code> &amp; 9 mã <code>SP*</code>)</strong></td>
+                <td><code>CTTA/CTTT/ĐHNB/CTQT</code> khóa <code>K≤24</code></td>
+                <td>Bắt buộc <code>SP1041</code> (Kỹ năng mềm, gồm OISP Camp &amp; Community Project) + chọn <strong>1/9</strong> Kỹ năng xã hội (<code>SP1013–SP1027</code>, <code>SP1045</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>Anh văn cơ bản (<code>LA0017</code>, <code>LA0019</code>)</strong></td>
+                <td>Diện đầu vào <code>CCAS_0</code></td>
+                <td>Ngoài CTĐT chuẩn, <code>0 TC</code>, không tính GPA và không tính vào sàn 11 TC/HK.</td>
+              </tr>
+              <tr>
+                <td><strong>SHCD có lịch (<code>SA0001–SA0009</code>) vs CTXH (<code>SA4001</code>)</strong></td>
+                <td>Tất cả các hệ</td>
+                <td><code>SA0001–SA0009</code> (đặc biệt <code>SA0004</code> định kỳ, <code>SA0005/07/09</code> năm cuối) có buổi hội trường nên xếp lịch được khi mở; <code>SA4001</code> là mốc CTXH tốt nghiệp không xếp lịch (mốc <strong>4 / 8 / 12 / 15 ngày</strong> từ HK1/2026–2027).</td>
+              </tr>
+              <tr>
+                <td><strong>Chuẩn tiến độ &amp; Tốt nghiệp không xếp lịch</strong></td>
+                <td>Theo từng hệ &amp; khóa</td>
+                <td><code>CNTTCB</code> (từ K21, chặn <code>SV_N2</code>), <strong>MOS Excel</strong> (<code>CTTA/CTTT</code> từ K23, <code>ĐHNB</code> từ K24, chặn ĐATN), chuẩn ngoại ngữ đầu ra (<code>ENG_GC_600</code>, <code>ENG_GT_700</code>, <code>ENG_GE_2</code>, <code>JPN_GC</code>, <code>FRA_GC</code>), cổng Đại cương K24+ (Nhập môn trước Y2; Toán–KHTN &amp; Quản lý trước Y4), thi chuyển giai đoạn HK4 &amp; 3 đợt thực tập <code>PFIEV</code>, và nhắc nhở LMS An toàn PTN cho các khoa có Lab/Xưởng.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout is-emerald">
+          <span class="callout-title">Phân biệt rõ trạng thái ✓ MyBK và Tự tick</span>
+          Trên thẻ <strong>Môn 0 TC &amp; Chuẩn theo hệ</strong> ở tab <em>Lộ trình</em>, những mốc có mã chứng chỉ/học phần trực tiếp trên bảng điểm MyBK hiển thị nhãn <code>✓ MyBK</code> (chỉ đọc). Các mốc quản lý ngoài bảng điểm (như ngày CTXH, MOS Excel, CNTTCB, thi HK4 PFIEV, LMS An toàn PTN) hiển thị ô <strong>Tự tick</strong> lưu cục bộ trong trình duyệt để bạn tự rà soát mà không bao giờ giả mạo xác nhận từ MyBK.
         </div>
       </section>
 

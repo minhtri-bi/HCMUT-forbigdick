@@ -111,7 +111,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261208m">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209a">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1298,6 +1298,7 @@
                 <button type="button" class="credit-chip" data-cand-role="tier1">Bắt buộc</button>
                 <button type="button" class="credit-chip" data-cand-role="elective">Tự chọn</button>
                 <button type="button" class="credit-chip" data-cand-role="retake">Cải thiện</button>
+                <button type="button" class="credit-chip" data-cand-role="zero_credit">0 TC</button>
                 <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
               </div>
               <button type="button" class="tctd-picker-trigger" id="btnOpenTctdPicker" title="Tìm và thêm môn Tự chọn tự do (TCTD) ngoài CTĐT từ danh mục chính thức HCMUT">
@@ -1367,6 +1368,7 @@
               </div>
               <span class="stage-tc-metric num" id="stageTcBadge">0 TC</span>
               <span class="pill pill-amber stage-tuition-hint num" id="stageTuitionHint" hidden title="Vượt khung học phí trọn gói (18 TC/học kỳ) — các tín chỉ vượt sẽ tính phụ trội học phí">&gt;18 TC: phụ trội học phí</span>
+              <span class="pill pill-amber stage-tuition-hint num" id="stageFloorHint" hidden title="Dưới sàn 11 TC/học kỳ chính (môn 0 TC &amp; LA0017/LA0019 không tính vào sàn; ngoại lệ kỳ cuối / 1A–4A)">&lt;11 TC: dưới sàn HK</span>
 
               <!-- Plan Ranking Rubric Score Pill + Breakdown Popover -->
               <div class="popover-anchor" id="scoreAnchor" hidden>
@@ -1849,6 +1851,27 @@
                 </div>
                 <div class="roadmap-gates" id="roadmapTctlGates"></div>
                 <div class="roadmap-blocks-grid" id="roadmapBlocksGrid"></div>
+              </div>
+
+              <div class="card-block roadmap-card" id="roadmapRequirementsCard">
+                <div class="roadmap-head">
+                  <div class="roadmap-title-row">
+                    <h2>Môn 0 TC &amp; Chuẩn theo hệ</h2>
+                    <button type="button" class="inline-help-btn" data-help-key="roadmap_zero_credit" aria-label="Giải thích môn 0 TC bắt buộc và chuẩn tốt nghiệp theo hệ" title="Giải thích môn 0 TC &amp; chuẩn theo hệ">?</button>
+                  </div>
+                  <div class="roadmap-req-badges num" id="roadmapReqBadges">
+                    <span class="pill pill-blue" id="roadmapTrackBadge">--</span>
+                  </div>
+                </div>
+                <div class="roadmap-floor-banner" id="roadmapFloorBanner" hidden></div>
+                <div class="roadmap-zc-grid" id="roadmapZeroCreditGrid"></div>
+                <div class="roadmap-milestones-wrap" id="roadmapMilestonesWrap">
+                  <div class="roadmap-ms-head">
+                    <span class="roadmap-ms-title">Chuẩn tiến độ &amp; Tốt nghiệp (0 TC · Không xếp lịch)</span>
+                    <span class="roadmap-ms-legend num" id="roadmapMilestoneMeta"></span>
+                  </div>
+                  <div class="roadmap-ms-list" id="roadmapMilestonesList"></div>
+                </div>
               </div>
 
               <div class="card-block roadmap-card">
@@ -2635,6 +2658,42 @@
                   <span class="ui-switch-track" aria-hidden="true"></span>
                 </label>
                 <button type="button" class="inline-help-btn ui-switch-help-btn" data-help-key="strict_rules" aria-label="Giải thích chuẩn quy chế Bách Khoa">?</button>
+              </div>
+
+              <div class="drawer-subpanel zc-filter-box" id="zeroCreditFilterBox">
+                <div class="drawer-sub-field">
+                  <div class="stepper-title-row">
+                    <span class="drawer-sub-label">Môn 0 TC bắt buộc</span>
+                    <button type="button" class="inline-help-btn" data-help-key="zero_credit_filter" aria-label="Giải thích chế độ xếp môn 0 TC bắt buộc" title="Giải thích chế độ môn 0 TC">?</button>
+                  </div>
+                  <select id="selZeroCreditMode" class="sr-only" tabindex="-1" aria-hidden="true" aria-label="Chế độ xử lý môn 0 TC">
+                    <option value="auto" selected>Tự động</option>
+                    <option value="include">Ưu tiên gom</option>
+                    <option value="pin_only">Chỉ khi ghim</option>
+                    <option value="exclude">Ẩn 0 TC</option>
+                  </select>
+                  <div class="seg-group is-wrap" data-sync-select="selZeroCreditMode" role="group" aria-label="Chế độ xử lý môn 0 TC">
+                    <button type="button" class="seg-btn is-active" data-val="auto" aria-pressed="true">Tự động</button>
+                    <button type="button" class="seg-btn" data-val="include" aria-pressed="false">Ưu tiên gom</button>
+                    <button type="button" class="seg-btn" data-val="pin_only" aria-pressed="false">Chỉ khi ghim</button>
+                    <button type="button" class="seg-btn" data-val="exclude" aria-pressed="false">Ẩn 0 TC</button>
+                  </div>
+                </div>
+
+                <div class="drawer-sub-field" id="zeroCreditBucketsField">
+                  <span class="drawer-sub-label">Chọn nhóm 0 TC ưu tiên (để trống = theo hệ)</span>
+                  <div class="zc-bucket-chips" id="zeroCreditBucketChips" role="group" aria-label="Chọn nhóm môn 0 TC ưu tiên xếp lịch">
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="pe" aria-pressed="false">GDTC</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="defense" aria-pressed="false">GDQP</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="cntn_d3" aria-pressed="false">CNTN D.3</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="jp_lang" aria-pressed="false">Tiếng Nhật</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="jp_culture" aria-pressed="false">Văn hóa Nhật</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="sk_skills" aria-pressed="false">KN bổ trợ</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="sp_oisp" aria-pressed="false">KN OISP</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="shcd" aria-pressed="false">SHCD</button>
+                    <button type="button" class="zc-bucket-chip" data-zc-bucket="remedial_en" aria-pressed="false">AV cơ bản</button>
+                  </div>
+                </div>
               </div>
             </div>
           </details>
@@ -3479,8 +3538,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261208m"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261208m"></script>
+  <script src="/static/sfx.js?v=20261209a"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209a"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {
