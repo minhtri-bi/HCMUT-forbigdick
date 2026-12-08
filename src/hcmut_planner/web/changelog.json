@@ -1,5 +1,58 @@
 [
   {
+    "id": "2026-12-08-free-elective-tctd-picker",
+    "deployed_at": "2026-12-08T10:56:00+07:00",
+    "title": "Bộ chọn môn Tự chọn tự do (TCTD) ngoài ngành & rào chắn QĐ 2928",
+    "bullets": [
+      "Chọn môn (+ Thêm TCTD ngoài ngành): tra cứu trực tiếp danh mục học phần chính thức toàn trường HCMUT theo mã/tên môn hoặc Khoa, chọn tối đa 10 môn mỗi lượt để quét lớp mở và đưa thẳng vào lịch.",
+      "Quy chế QĐ 2928: tự động cảnh báo điều kiện hợp lệ TCTD (loại trừ Đại cương, LLCT, Ngoại ngữ nền, GDTC-QP, QLCN/B.2.3 đã đủ) và nhắc kiểm tra danh sách loại trừ BKeL cùng duyệt CVHT/Khoa.",
+      "Xếp lịch (Học phí trọn gói): hiển thị nhãn >18 TC: phụ trội học phí ngay trên thanh phương án khi tổng tín chỉ vượt khung học phí trọn gói 18 TC/học kỳ."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-08-english-extra-scan-force-include",
+    "deployed_at": "2026-12-08T10:08:00+07:00",
+    "title": "Quét thêm môn Tiếng Anh/ngoài CTĐT & nút Đưa vào nghiệm từ Môn bị loại",
+    "bullets": [
+      "Quét MyBK: thêm ô Mã môn quét thêm (VD: LA1003, LA1005, LA2001) trong Tùy chọn quét nâng cao để quét môn Tiếng Anh đã đạt/miễn, môn cải thiện hoặc môn ngoài CTĐT.",
+      "Môn bị loại & Xếp lịch: thêm nút + Đưa vào nghiệm để bộ xếp lịch cân nhắc lại môn đã đạt/miễn hoặc bị ẩn mặc định mà không cần ghim cứng từng lớp.",
+      "Tính GPA & Tiến độ: nhận diện thêm các ký hiệu điểm miễn/đạt trên MyBK (MT, M, Miễn, DT, Đ, Đạt) để ghi nhận chính xác tín chỉ tích lũy và không làm lệch GPA."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-08-mybk-dkmh-500-resilience",
+    "deployed_at": "2026-12-08T09:47:00+07:00",
+    "title": "Chống lỗi HTTP 500 khi quét DKMH & giữ nguyên dữ liệu đã quét khi lỗi",
+    "bullets": [
+      "Quét MyBK (Bước 4 DKMH): tự làm mới phiên Struts2 và thử lại thông minh khi cổng DKMH trả lỗi HTTP 500, đồng thời tách bộ nhớ đệm theo từng đợt đăng ký để tránh trộn lịch.",
+      "Khôi phục khi quét lỗi: giữ nguyên bản quét CTĐT/TKB và phiên làm việc hiện tại nếu quét lại gặp sự cố, kèm thông báo tiếng Việt phân biệt rõ lỗi máy chủ MyBK 5xx."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-08-neutral-filter-defaults",
+    "deployed_at": "2026-12-08T09:15:00+07:00",
+    "title": "Bộ lọc mặc định trung tính cho 13 Khoa & mở độ nặng Mọi mức",
+    "bullets": [
+      "Bộ lọc xếp lịch: đưa mặc định về Định hướng Tất cả môn, Độ nặng Mọi mức (5/5) và Tầng 2 Ưu tiên mới để phù hợp toàn bộ 13 Khoa thay vì thiên về một chuyên ngành.",
+      "Kéo GPA tối đa: bảo đảm chế độ Kéo GPA tối đa phối hợp đúng với mặc định Ưu tiên mới mà không bỏ sót môn học cải thiện."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-08-custom-error-pages",
+    "deployed_at": "2026-12-08T02:39:00+07:00",
+    "title": "Trang lỗi HTTP tùy chỉnh & tự khôi phục khi mất kết nối",
+    "bullets": [
+      "Trang lỗi HTTP: bổ sung bộ trang lỗi riêng đồng bộ 6 giao diện và Tự phối màu cho các mã 400–504 kèm hướng dẫn xử lý bằng tiếng Việt và đồng hồ đếm ngược thử lại khi 429/503.",
+      "Phục hồi kết nối & phiên làm việc: thêm thanh trạng thái tự kiểm tra lại /health khi rớt mạng hoặc phiên CSRF hết hạn, cho phép tải lại an toàn mà vẫn giữ khối bận và tùy chọn cục bộ.",
+      "An toàn khởi động & dữ liệu trình duyệt: tự phát hiện lỗi tải tài nguyên, chế độ tắt JavaScript, mã chia sẻ lỗi hoặc dữ liệu lưu cục bộ hỏng và chỉ dọn đúng khóa hỏng khi bạn xác nhận."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-ui-readability-docs",
     "deployed_at": "2026-12-08T01:24:00+07:00",
     "title": "Nâng cỡ chữ chuẩn WCAG AA, gọn Trợ lý ĐKMH, thêm /docs & tự cập nhật",

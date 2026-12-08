@@ -50,7 +50,7 @@ Follow `DESIGN.md` strictly so future changes never re-introduce small-text clut
    - Keep only scannable numbers, concise operational tags, and load-bearing safety cues (registration countdowns, seat hotness, exact Đ1 transitions, clash warnings, active override strips, single trust strip at `#loginModal` and `#tmHelperBar`).
    - **Zero prose paragraphs** and **zero raw semver strings (`v1.x.y`)** in workspace UI chrome.
    - **Typography floor**:
-     - **Zero `.5px` subpixel font sizes** anywhere in `styles.css`, `docs.html`, or injected userscript CSS.
+     - **Zero `.5px` subpixel font sizes** anywhere in `styles.css`, `docs.html`, `error.html`, or injected userscript CSS.
      - **Zero font sizes `< 11px`** anywhere.
      - Enforce a **`>= 12px` minimum floor** (`--fs-xs: 12px`, `--fs-sm: 13px`, `--fs-base: 14px`, `--fs-md: 15px`, `--fs-lg: 16px`), with crisp integer **`11px` (`--fs-grid-tag`) strictly reserved** for dense fixed-height timetable / BKalendar grid micro-tags so 2-period blocks do not clip on `1366×768` screens.
    - **Contrast & Vietnamese leading**: Maintain **WCAG AA `>= 4.5:1`** text contrast across all **6 curated themes** (`pure-black` default, `graphite-amber`, `obsidian-pine`, `noir-burgundy`, `warm-paper`, `swiss-ash`) and **Custom Dark/Light** themes (no legacy ocean-blue tokens; switching back to a preset must clear 100% of custom inline CSS variables). Enforce **`line-height >= 1.4`** on multi-line Vietnamese prose, descriptions, cards, and table cells (`1.65` in `/docs`).

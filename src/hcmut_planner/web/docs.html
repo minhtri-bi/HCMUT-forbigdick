@@ -1160,11 +1160,21 @@
           Với các học phần Tiếng Nhật hệ Định hướng Nhật Bản (nhóm <code>A</code>): sinh viên <strong>KHMT ĐHNB</strong> chỉ được đăng ký nhóm <code>A01–A02</code>; sinh viên các ngành ĐHNB khác đăng ký nhóm <code>A03–A04</code>.
         </div>
 
-        <h3>2 công tắc quy chế học vụ trong Bộ lọc</h3>
+        <h3>2 công tắc quy chế học vụ &amp; mặc định Bộ lọc</h3>
         <ul>
+          <li><strong>Mặc định trung tính toàn trường:</strong> Bộ lọc khởi tạo ở <em>Định hướng: Tất cả môn</em>, <em>Độ nặng: Mọi mức (5/5)</em> và <em>Tầng 2: Ưu tiên mới</em> để phù hợp cả 13 Khoa/Chương trình; chế độ <em>Kéo GPA tối đa</em> vẫn tự phối hợp đúng môn cải thiện khi dùng mặc định này.</li>
           <li><strong>Tính đậu môn đang học kỳ này (<code>chkAssumePassed</code>):</strong> Mặc định <em>Bật</em>. Hệ thống tạm cộng số tín chỉ đang học (chưa có điểm) vào TCTL dự kiến và coi như đạt môn nền để bạn đăng ký được môn năm 3/4 và môn có tiên quyết cho kỳ sau. Hãy <em>Tắt</em> nếu bạn nghi ngờ có môn kỳ này chưa qua và muốn lọc an toàn hơn.</li>
           <li><strong>Áp dụng chuẩn quy chế Bách Khoa (<code>chkStrictRules</code>):</strong> Mặc định <em>Bật</em>. Tự động kiểm tra cổng TCTL, chuỗi thứ tự Lý luận Chính trị, điều kiện Học trước (<code>HT</code>) và quy tắc nhóm Tiếng Nhật ĐHNB (<code>A01–A02</code> vs <code>A03–A04</code>). Chỉ <em>Tắt</em> khi bạn đã có phê duyệt ngoại lệ riêng từ Khoa/Phòng Đào tạo.</li>
         </ul>
+
+        <h3>Thêm môn Tự chọn tự do (TCTD) ngoài ngành &amp; QĐ 2928</h3>
+        <p>
+          Trong cột <em>Chọn môn</em>, bấm <strong>+ Thêm TCTD ngoài ngành</strong> để tra cứu trực tiếp danh mục học phần chính thức toàn trường HCMUT theo mã/tên môn hoặc theo Khoa (tối đa 10 môn mỗi lượt), quét lớp đang mở và đưa thẳng vào lịch. Khi tổng tín chỉ phương án vượt <strong>18 TC/học kỳ</strong>, thanh phương án sẽ hiển thị nhãn <code>&gt;18 TC: phụ trội học phí</code> để bạn cân nhắc trước khi ĐKMH.
+        </p>
+        <div class="callout is-amber">
+          <span class="callout-title">Rào chắn Quy chế QĐ 2928 (Điều 2, Mục 6)</span>
+          Hệ thống tự cảnh báo các môn không hợp lệ làm TCTD (Đại cương, Lý luận Chính trị, Ngoại ngữ nền, GDTC/GDQP, Nhập môn/Tốt nghiệp, hoặc khối Quản lý <code>B.2.3</code> khi đã đủ định mức). Trước khi đăng ký chính thức, hãy kiểm tra nội dung trùng lặp (&lt;50%), danh sách loại trừ trên <strong>BKeL</strong> và xin xác nhận của <strong>CVHT / BCN Khoa</strong>.
+        </div>
       </section>
 
       <!-- 3. Rubric -->
@@ -1445,6 +1455,7 @@
           <li>Bấm vào nút <strong>?</strong> (hoặc đọc thẻ lý do ngắn) bên cạnh tên môn để biết vướng ở đâu (<em>Hết chỗ</em>, <em>Trùng lịch Đ1</em>, <em>Ngoài khoa / nhóm</em>, <em>Cần bậc SV_N3</em>...).</li>
           <li>Nếu bị trùng lịch với môn khác: mở <em>Chọn môn</em> để <strong>★ Ghim</strong> môn bạn muốn và <strong>✕ Bỏ</strong> môn ít ưu tiên hơn, hoặc tăng <em>Số lớp Đ1 được đổi tối đa</em>.</li>
           <li>Nếu do lọc nhóm/sĩ số: nới bộ lọc nhóm lớp sang <em>Tất cả</em> hoặc tắt tạm <em>Chỉ lấy lớp còn chỗ</em> để xem khung giờ dự phòng.</li>
+          <li>Nếu là môn Tiếng Anh đã đạt/miễn, môn cải thiện hoặc môn ngoài CTĐT: nhập mã môn vào ô <em>Mã môn quét thêm</em> (trong <em>Tùy chọn quét nâng cao</em> khi quét MyBK), rồi bấm <strong>+ Đưa vào nghiệm</strong> ngay trên thẻ môn ở tab <em>Môn bị loại</em> để bộ xếp lịch cân nhắc lại mà không cần ghim cứng từng lớp.</li>
         </ol>
       </section>
 
