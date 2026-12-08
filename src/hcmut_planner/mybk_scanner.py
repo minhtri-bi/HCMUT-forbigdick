@@ -876,14 +876,14 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
             code = ""
             if len(row) >= 3:
                 for idx, cell in enumerate(row[:4]):
-                    m = _COURSE_CODE_RE.fullmatch(cell.strip().upper())
+                    m = _CTDT_OR_GRADE_CODE_RE.fullmatch(cell.strip().upper())
                     if m:
                         code_idx = idx
                         code = m.group(1)
                         break
                 if code_idx < 0:
                     for idx, cell in enumerate(row[:4]):
-                        m = _COURSE_CODE_RE.search(cell.strip().upper())
+                        m = _CTDT_OR_GRADE_CODE_RE.search(cell.strip().upper())
                         if m:
                             code_idx = idx
                             code = m.group(1)

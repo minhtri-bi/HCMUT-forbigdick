@@ -4514,11 +4514,12 @@ def solve_interactive(
                 str(item.get("zero_credit_bucket") or "").strip()
             )
 
-        def _credit_course_sig(c: dict[str, Any]) -> frozenset[str]:
-            return frozenset(
-                str(item["code"]).upper()
+        def _credit_t1_count(c: dict[str, Any]) -> int:
+            return sum(
+                1
                 for item in c["added_courses"]
                 if not _is_zero_credit_item(item)
+                and (item.get("tier") == 1 or item.get("is_failed_retake"))
             )
 
         def _failed_zc_retake_count(c: dict[str, Any]) -> int:
@@ -4530,13 +4531,25 @@ def solve_interactive(
                 if item.get("is_failed_retake") and _is_zero_credit_item(item)
             )
 
-        max_failed_zc_by_credit_sig: dict[frozenset[str], int] = {}
+        cluster_dominating_failed_zc: dict[int, int] = {}
         if flt.zero_credit_mode in {"auto", "include"}:
-            for cl in clusters_out:
-                c_sig = _credit_course_sig(cl)
-                f_cnt = _failed_zc_retake_count(cl)
-                if f_cnt > max_failed_zc_by_credit_sig.get(c_sig, 0):
-                    max_failed_zc_by_credit_sig[c_sig] = f_cnt
+            cl_metrics = [
+                (
+                    id(cl),
+                    int(cl["total_credits"]),
+                    _credit_t1_count(cl),
+                    int(cl.get("overdue_taken_count", 0)),
+                    _failed_zc_retake_count(cl),
+                )
+                for cl in clusters_out
+            ]
+            if any(f_cnt > 0 for _, _, _, _, f_cnt in cl_metrics):
+                for cid, tc, ct1, ov, f_cnt in cl_metrics:
+                    dom_max = f_cnt
+                    for _, o_tc, o_ct1, o_ov, o_f in cl_metrics:
+                        if o_f > dom_max and o_tc >= tc and o_ct1 >= ct1 and o_ov >= ov:
+                            dom_max = o_f
+                    cluster_dominating_failed_zc[cid] = dom_max
 
         def _cluster_sort_key(c: dict[str, Any]) -> tuple[Any, ...]:
             t1_cnt = sum(
@@ -4546,13 +4559,9 @@ def solve_interactive(
             failed_zc_cnt = _failed_zc_retake_count(c)
             dropped_failed_zc = max(
                 0,
-                max_failed_zc_by_credit_sig.get(_credit_course_sig(c), 0) - failed_zc_cnt,
+                cluster_dominating_failed_zc.get(id(c), 0) - failed_zc_cnt,
             )
-            eff_score = (
-                float(c["rubric_score"])
-                + (4.0 * min(3, zc_cnt) if zc_boost_mode else 0.0)
-                - 12.0 * min(3, dropped_failed_zc)
-            )
+            eff_score = float(c["rubric_score"]) + (4.0 * min(3, zc_cnt) if zc_boost_mode else 0.0)
             base_tail = (
                 -failed_zc_cnt,
                 -zc_cnt,
@@ -4572,6 +4581,7 @@ def solve_interactive(
                     int(ad.get("section_diff_count", len(ad.get("swapped_groups", ())))),
                     -int(ad.get("kept_exact_groups", 0)),
                     *_friend_sort_prefix(c),
+                    dropped_failed_zc,
                     -eff_score,
                     *base_tail,
                 )
@@ -4583,12 +4593,13 @@ def solve_interactive(
                     -int(ad.get("kept_courses", 0)),
                     -int(ad.get("kept_exact_groups", 0)),
                     *_friend_sort_prefix(c),
+                    dropped_failed_zc,
                     -eff_score,
                     *base_tail,
                 )
             if friend_map:
-                return (*_friend_sort_prefix(c), -eff_score, *base_tail)
-            return (-eff_score, *base_tail)
+                return (*_friend_sort_prefix(c), dropped_failed_zc, -eff_score, *base_tail)
+            return (dropped_failed_zc, -eff_score, *base_tail)
 
         clusters_out.sort(key=_cluster_sort_key)
         d1_codes_list = [c for c in d1_map if c in courses_by_code]

@@ -617,7 +617,12 @@ def resolve_student_track_profile(
             jp_variant = "dhnb_k25"
         else:
             jp_variant = "dhnb_k24"
-    elif track == "CTQT" and (has_ctqt_nut_jp or "nhat" in folded_prog or "nut" in folded_prog):
+    elif track == "CTQT" and (
+        has_ctqt_nut_jp
+        or JP_CULTURE_CODE in upper_codes
+        or any(k in folded_prog for k in ("nhat ban", "tieng nhat", "nagaoka", "japan"))
+        or bool(re.search(r"\bnut\b", folded_prog))
+    ):
         requires_jp_lang = True
         jp_variant = "ctqt_nut_ee"
     else:
@@ -1641,36 +1646,45 @@ def audit_student_requirements(
 
     # M5: K25+ OISP SK Yearly Milestones (MyBK-verified! QĐ 1260 PL3.D: Y1=0 -> Y2=2 -> Y3=3 -> Y4=4)
     if profile.sk_yearly_milestones:
+        sk_total_target = max(sk_quota or 4, sk_upcoming_target, 4)
         if sk_required_now > 0 and sk_eff < sk_required_now:
             sk_ms_status = "action_needed"
             sk_ms_stage = (
                 f"Năm {profile.academic_year} (hết N{profile.academic_year - 1}): "
-                f"cần ≥ {sk_required_now}/4 môn"
+                f"cần ≥ {sk_required_now}/{sk_total_target} môn"
             )
-            sk_ms_prog = f"{sk_eff}/{sk_required_now} môn (tổng 4)"
+            sk_ms_prog = f"{sk_eff}/{sk_required_now} môn (tổng {sk_total_target})"
             sk_ms_detail = (
                 f"Hiện mới có {sk_eff}/{sk_required_now} môn SK cho Năm {profile.academic_year} "
                 "(mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
             )
+        elif sk_eff >= sk_total_target:
+            sk_ms_status = "verified_mybk"
+            sk_ms_stage = f"Hoàn tất đủ {sk_total_target}/{sk_total_target} môn SK"
+            sk_ms_prog = f"{sk_eff}/{sk_total_target} môn (đủ định mức)"
+            sk_ms_detail = (
+                f"Đã đạt/đang học đủ {sk_eff}/{sk_total_target} môn SK "
+                "(đáp ứng trọn bộ mốc Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
+            )
         elif sk_eff >= sk_upcoming_target:
             sk_ms_status = "verified_mybk"
             sk_ms_stage = (
-                f"Năm 4 (hết N3): ≥ {sk_required_now}/4 môn"
-                if profile.academic_year >= 4
-                else f"Mục tiêu hết N{profile.academic_year} (vào Năm {profile.academic_year + 1}): ≥ {sk_upcoming_target}/4 môn"
+                f"Đạt mục tiêu hết N{profile.academic_year} "
+                f"(vào Năm {profile.academic_year + 1}): ≥ {sk_upcoming_target}/{sk_total_target} môn"
             )
-            sk_ms_prog = f"{sk_eff}/{sk_upcoming_target} môn (tổng 4)"
+            sk_ms_prog = f"{sk_eff}/{sk_total_target} môn (đạt mốc ≥ {sk_upcoming_target})"
             sk_ms_detail = (
-                f"Đã đạt/đang học {sk_eff}/4 môn SK "
-                "(đáp ứng mốc Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
+                f"Đã đạt/đang học {sk_eff}/{sk_total_target} môn SK — đã đạt mục tiêu hết "
+                f"N{profile.academic_year} (≥ {sk_upcoming_target}). "
+                "Mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4."
             )
         else:
             sk_ms_status = "upcoming"
             sk_ms_stage = (
                 f"Mục tiêu hết N{profile.academic_year} (vào Năm {profile.academic_year + 1}): "
-                f"≥ {sk_upcoming_target}/4 môn"
+                f"≥ {sk_upcoming_target}/{sk_total_target} môn"
             )
-            sk_ms_prog = f"{sk_eff}/{sk_upcoming_target} môn (tổng 4)"
+            sk_ms_prog = f"{sk_eff}/{sk_upcoming_target} môn (tổng {sk_total_target})"
             if sk_required_now == 0:
                 sk_ms_detail = (
                     f"Năm 1 chưa bị chặn mốc SK ({sk_eff}/{sk_upcoming_target} môn hướng tới hết N1). "
@@ -1679,7 +1693,8 @@ def audit_student_requirements(
             else:
                 sk_ms_detail = (
                     f"Đúng tiến độ Năm {profile.academic_year} (đạt yêu cầu ≥ {sk_required_now}); "
-                    f"mục tiêu hết N{profile.academic_year} (Năm {profile.academic_year + 1}) đạt ≥ {sk_upcoming_target}/4 môn."
+                    f"mục tiêu hết N{profile.academic_year} (Năm {profile.academic_year + 1}) "
+                    f"đạt ≥ {sk_upcoming_target}/{sk_total_target} môn."
                 )
         milestones.append(
             {

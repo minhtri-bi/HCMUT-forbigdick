@@ -19003,7 +19003,7 @@
               : status === "overdue"
                 ? { cls: "pill-amber", txt: "Trễ mốc" }
                 : status === "in_progress"
-                  ? { cls: "pill-blue", txt: "Đang học" }
+                  ? { cls: "pill-blue", txt: effDone > 0 ? "Đang học" : "Theo lộ trình" }
                   : status === "optional"
                     ? { cls: "pill-neutral", txt: "Khi cần" }
                     : { cls: "pill-amber", txt: "Còn thiếu" };
