@@ -95,6 +95,8 @@
   let autoScrolledScreen2Keys = new Set();
   let autoScrolledGridKeys = new Set();
   let autoScrolledDropKeys = new Set();
+  let autoScrolledSwapKeys = new Set();
+  let autoScrolledSwapModalKeys = new Set();
   let autoScrolledSearchKeys = new Set();
   let lastScreen1NavClickAt = 0;
   let lastScreen2NavClickAt = 0;
@@ -109,6 +111,7 @@
     advanceTimer: null,
     waitingAdvanceFrom: "",
     pendingScrollToSearch: false,
+    lastStepUsedBottomPanel: false,
     expandFailedCode: "",
     searchFailedCode: "",
   };
@@ -228,6 +231,10 @@
     if (el.closest("#" + HUD_ID) || el.closest("#" + SEARCH_GUIDE_ID)) {
       return false;
     }
+    // Hard-reject any element inside open modals/dialogs (e.g. "Đổi nhóm lớp" swap modal)
+    if (el.closest(".modal") || el.closest('[role="dialog"]')) {
+      return false;
+    }
     // Hard-reject any element inside section tables (.gridTable) or action column (td:last-child)
     if (el.closest("table.gridTable") || el.closest(".gridTable")) {
       return false;
@@ -266,11 +273,11 @@
     ].join(" ");
     const metaBlob = [el.textContent || "", el.value || "", attrBlob].join(" ");
     const writeKeywordsRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
     const navMutationKeywordsRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
+      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
     const writeFnRe =
-      /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
+      /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|chuyenNhom|huyMon|xoaMon|doiNhom)/i;
     if (writeFnRe.test(metaBlob)) {
       return false;
     }
@@ -384,6 +391,8 @@
     autoScrolledScreen2Keys = new Set();
     autoScrolledGridKeys = new Set();
     autoScrolledDropKeys = new Set();
+    autoScrolledSwapKeys = new Set();
+    autoScrolledSwapModalKeys = new Set();
     autoScrolledSearchKeys = new Set();
     lastScreen1NavClickAt = 0;
     lastScreen2NavClickAt = 0;
@@ -441,6 +450,12 @@
   function isLeafCoursePanel(panel) {
     if (!panel || panel.nodeType !== 1) return false;
     if (hudEl && hudEl.contains(panel)) return false;
+    if (
+      typeof panel.closest === "function" &&
+      (panel.closest(".modal") || panel.closest('[role="dialog"]'))
+    ) {
+      return false;
+    }
     if (typeof panel.querySelector === "function" && panel.querySelector(".panel")) {
       return false;
     }
@@ -1209,6 +1224,7 @@
     stepMachine.statusTone = "info";
     stepMachine.waitingAdvanceFrom = "";
     stepMachine.pendingScrollToSearch = Boolean(opts && opts.scrollToSearch);
+    stepMachine.lastStepUsedBottomPanel = false;
     stepMachine.expandFailedCode = "";
     stepMachine.searchFailedCode = "";
   }
@@ -1556,6 +1572,199 @@
       }
     }
     return null;
+  }
+
+  const SWAP_ICON_CLASS_RE =
+    /\b(?:fa-exchange(?:-alt)?|fa-right-left|fa-arrows-h|fa-retweet|glyphicon-transfer|glyphicon-sort)\b/i;
+  const SWAP_META_RE = /chuyen|chuyển|doi\s*nhom|đổi\s*nhóm|doinhom|chuyennhom|swap/i;
+  const TRASH_ICON_CLASS_RE =
+    /\b(?:fa-trash(?:-[a-z0-9-]+)?|glyphicon-trash|btn-danger|text-danger)\b/i;
+  const TRASH_META_RE = /(?:huy|hủy|xoa|xóa|delete|remove|trash)/i;
+
+  function isTrashOrDropControl(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const cls = String(node.className || "");
+    if (TRASH_ICON_CLASS_RE.test(cls)) return true;
+    const blob = [
+      node.id || "",
+      node.getAttribute("name") || "",
+      node.getAttribute("onclick") || "",
+      node.getAttribute("title") || "",
+      node.getAttribute("aria-label") || "",
+      node.getAttribute("data-original-title") || "",
+      node.getAttribute("href") || "",
+      node.textContent || "",
+    ].join(" ");
+    if (TRASH_META_RE.test(blob)) return true;
+    if (typeof node.querySelectorAll === "function") {
+      const icons = node.querySelectorAll("i, span, svg");
+      for (let i = 0; i < icons.length; i++) {
+        if (TRASH_ICON_CLASS_RE.test(String(icons[i].className || ""))) return true;
+      }
+    }
+    return false;
+  }
+
+  function resolveHeadingActionWrapper(node, scope, forbiddenDescendant) {
+    if (!node || node.nodeType !== 1) return null;
+    let cur = node;
+    while (cur && cur.nodeType === 1 && cur !== scope) {
+      if (forbiddenDescendant && cur.contains(forbiddenDescendant)) break;
+      const tag = cur.tagName;
+      if (
+        (tag === "A" ||
+          tag === "BUTTON" ||
+          cur.getAttribute("onclick") !== null ||
+          cur.getAttribute("role") === "button") &&
+        !(cur.classList && cur.classList.contains("panel-title")) &&
+        !(cur.classList && cur.classList.contains("panel-heading"))
+      ) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return node;
+  }
+
+  function findSwapButtonInPanel(panel) {
+    if (!panel || !isLeafCoursePanel(panel)) return null;
+    let heading = panel.querySelector(".panel-heading");
+    if (heading && typeof heading.closest === "function" && heading.closest(".panel") !== panel) {
+      heading = null;
+    }
+
+    // Priority 1: explicit swap icon class or swap onclick/title/aria-label/text inside heading or panel (outside table)
+    const scopes = heading ? [heading, panel] : [panel];
+    for (let s = 0; s < scopes.length; s++) {
+      const scope = scopes[s];
+      const candidates = scope.querySelectorAll('a, button, [onclick], [role="button"], i, span');
+      for (let i = 0; i < candidates.length; i++) {
+        const cand = candidates[i];
+        if (!cand || cand.disabled || cand.getAttribute("aria-disabled") === "true") continue;
+        if (hudEl && hudEl.contains(cand)) continue;
+        if (cand.classList && cand.classList.contains("bkplan-tm-badge")) continue;
+        if (typeof cand.closest === "function") {
+          if (cand.closest(".bkplan-tm-badge") || cand.closest("table")) continue;
+          if (cand.closest(".panel") !== panel) continue;
+        }
+        if (!isElementVisible(cand)) continue;
+        if (isTrashOrDropControl(cand)) continue;
+
+        const cls = String(cand.className || "");
+        let hasSwapIcon = SWAP_ICON_CLASS_RE.test(cls);
+        if (!hasSwapIcon && typeof cand.querySelectorAll === "function") {
+          const subIcons = cand.querySelectorAll("i, span, svg");
+          for (let k = 0; k < subIcons.length; k++) {
+            if (SWAP_ICON_CLASS_RE.test(String(subIcons[k].className || ""))) {
+              hasSwapIcon = true;
+              break;
+            }
+          }
+        }
+        const metaBlob = [
+          cand.getAttribute("onclick") || "",
+          cand.getAttribute("title") || "",
+          cand.getAttribute("aria-label") || "",
+          cand.getAttribute("data-original-title") || "",
+          cand.textContent || "",
+        ].join(" ");
+        const hasSwapMeta = SWAP_META_RE.test(metaBlob);
+        if (!hasSwapIcon && !hasSwapMeta) continue;
+
+        if (
+          !hasSwapIcon &&
+          cand.tagName === "SPAN" &&
+          cand.getAttribute("onclick") === null &&
+          cand.getAttribute("role") !== "button" &&
+          COURSE_CODE_FIND_RE.test((cand.textContent || "").toUpperCase())
+        ) {
+          continue;
+        }
+
+        const resolved = resolveHeadingActionWrapper(cand, scope, null);
+        if (
+          resolved &&
+          isElementVisible(resolved) &&
+          !isTrashOrDropControl(resolved) &&
+          !(resolved.closest && resolved.closest("table"))
+        ) {
+          return resolved;
+        }
+      }
+    }
+
+    // Priority 2: Bootstrap 3 structural fallback inside .panel-heading (control immediately preceding trash icon)
+    if (heading) {
+      const headingEls = heading.querySelectorAll('a, button, [onclick], [role="button"], i, span');
+      let trashRoot = null;
+      for (let i = 0; i < headingEls.length; i++) {
+        const el = headingEls[i];
+        if (!el || !isElementVisible(el)) continue;
+        if (el.classList && el.classList.contains("bkplan-tm-badge")) continue;
+        if (
+          typeof el.closest === "function" &&
+          (el.closest(".bkplan-tm-badge") || el.closest(".panel-title"))
+        ) {
+          continue;
+        }
+        if (isTrashOrDropControl(el)) {
+          const root = resolveHeadingActionWrapper(el, heading, null);
+          if (root && !(typeof root.querySelectorAll === "function" && root.querySelectorAll("a, button").length > 1)) {
+            trashRoot = root;
+            break;
+          }
+        }
+      }
+      if (trashRoot) {
+        let bestPrev = null;
+        for (let i = 0; i < headingEls.length; i++) {
+          const el = headingEls[i];
+          if (el === trashRoot || trashRoot.contains(el)) break;
+          if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") continue;
+          if (el.contains(trashRoot)) continue;
+          if (!isElementVisible(el)) continue;
+          if (el.classList && el.classList.contains("bkplan-tm-badge")) continue;
+          if (
+            typeof el.closest === "function" &&
+            (el.closest(".bkplan-tm-badge") || el.closest(".panel-title") || el.closest("table"))
+          ) {
+            continue;
+          }
+          if (isTrashOrDropControl(el)) continue;
+          const resolved = resolveHeadingActionWrapper(el, heading, trashRoot);
+          if (
+            resolved &&
+            resolved !== trashRoot &&
+            !resolved.contains(trashRoot) &&
+            !isTrashOrDropControl(resolved) &&
+            !(resolved.closest && resolved.closest(".panel-title"))
+          ) {
+            bestPrev = resolved;
+          }
+        }
+        if (bestPrev) return bestPrev;
+      }
+    }
+
+    return null;
+  }
+
+  function hasPanelSwapButtonForTarget(target) {
+    if (!target || target.action !== "swap_d1") return false;
+    const panel = findRegisteredPanelByCode(target.code);
+    return Boolean(panel && findSwapButtonInPanel(panel));
+  }
+
+  function syncActiveSwapPanelClass(activePanel) {
+    const prev = document.querySelectorAll(".panel.bkplan-tm-d1-swap-active");
+    for (let i = 0; i < prev.length; i++) {
+      if (prev[i] !== activePanel) {
+        prev[i].classList.remove("bkplan-tm-d1-swap-active");
+      }
+    }
+    if (activePanel && isLeafCoursePanel(activePanel)) {
+      activePanel.classList.add("bkplan-tm-d1-swap-active");
+    }
   }
 
   function isTargetLiveCompleted(target, regMap) {
@@ -1947,6 +2156,7 @@
       if (!node || node.disabled) continue;
       if (hudEl && hudEl.contains(node)) continue;
       if (node.closest("#" + SEARCH_GUIDE_ID)) continue;
+      if (node.closest(".modal") || node.closest('[role="dialog"]')) continue;
       if (node.closest("table.gridTable") || node.closest(".gridTable")) continue;
       if (node.closest("td:last-child")) continue;
       if (!isElementVisible(node)) continue;
@@ -2279,6 +2489,286 @@
     return panel;
   }
 
+  function scrollToSwapPanel(target, forceScroll) {
+    if (!target) return null;
+    const panel = findRegisteredPanelByCode(target.code);
+    if (!panel) return null;
+    const swapBtn = findSwapButtonInPanel(panel);
+    const scrollEl = swapBtn || panel;
+    const swapScrollKey = getPlanSessionKey() + "|" + target.code;
+    if (forceScroll || (canAutoScrollNow() && !autoScrolledSwapKeys.has(swapScrollKey))) {
+      autoScrolledSwapKeys.add(swapScrollKey);
+      try {
+        scrollEl.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "center",
+        });
+      } catch {
+        // Ignore scroll errors on detached elements.
+      }
+    }
+    return { panel, swapBtn };
+  }
+
+  function findVisibleSwapGroupModals() {
+    const out = [];
+    const nodes = document.querySelectorAll('.modal, [role="dialog"]');
+    const accepted = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (!node || node.nodeType !== 1) continue;
+      if (hudEl && hudEl.contains(node)) continue;
+      if (!isElementVisible(node)) continue;
+      let insideAccepted = false;
+      for (let a = 0; a < accepted.length; a++) {
+        if (accepted[a].contains(node)) {
+          insideAccepted = true;
+          break;
+        }
+      }
+      if (insideAccepted) continue;
+
+      const headings = node.querySelectorAll(".modal-title, .panel-title, .panel-heading, h1, h2, h3, h4");
+      let headingBlob = "";
+      let courseCode = "";
+      for (let h = 0; h < headings.length; h++) {
+        const txt = String(headings[h].textContent || "").trim();
+        if (txt) {
+          headingBlob += " " + txt;
+          if (!courseCode) {
+            const cm = COURSE_CODE_FIND_RE.exec(txt.toUpperCase());
+            if (cm) courseCode = cm[1];
+          }
+        }
+      }
+
+      const fullText = String(node.textContent || "");
+      if (!courseCode) {
+        const cmAll = COURSE_CODE_FIND_RE.exec(fullText.toUpperCase());
+        if (cmAll) courseCode = cmAll[1];
+      }
+
+      const tables = node.querySelectorAll("table");
+      let targetTable = null;
+      let tableMatchesSwap = false;
+      for (let t = 0; t < tables.length; t++) {
+        const tbl = tables[t];
+        if (tbl.classList && tbl.classList.contains("gridTable")) continue;
+        if (typeof tbl.closest === "function" && tbl.closest("table.gridTable")) continue;
+        const tblText = String(tbl.textContent || "");
+        const hasNhomLopHeader = /nhóm\s*lớp/i.test(tblText);
+        const hasMaxCol = /số\s*sv\s*tối\s*đa/i.test(tblText);
+        const hasChuyenBtn = Boolean(
+          /chuyển\s*nhóm/i.test(tblText) ||
+            tbl.querySelector('[onclick*="chuyenNhom"], [onclick*="doiNhom"]')
+        );
+        if (hasNhomLopHeader && (hasMaxCol || hasChuyenBtn)) {
+          targetTable = tbl;
+          tableMatchesSwap = true;
+          break;
+        }
+        if (!targetTable && hasNhomLopHeader) {
+          targetTable = tbl;
+        }
+      }
+
+      const isSwapModal =
+        tableMatchesSwap ||
+        /đổi\s*nhóm|chuyển\s*nhóm/i.test(headingBlob) ||
+        (/đổi\s*nhóm|chuyển\s*nhóm/i.test(fullText) && Boolean(targetTable));
+      if (!isSwapModal || !targetTable) continue;
+
+      accepted.push(node);
+      out.push({ modal: node, table: targetTable, courseCode });
+    }
+    return out;
+  }
+
+  function rowHasCurrentGroupCheckmark(tr, tds) {
+    if (!tr) return false;
+    if (
+      typeof tr.querySelector === "function" &&
+      tr.querySelector(".fa-check, .fa-check-circle, .glyphicon-ok")
+    ) {
+      return true;
+    }
+    const lastTd = tds && tds.length > 0 ? tds[tds.length - 1] : null;
+    if (lastTd) {
+      const lastTxt = getCellOwnText(lastTd);
+      if (/[✓✔]/.test(lastTxt) || /đang\s*học|hiện\s*tại|đã\s*đăng\s*ký/i.test(lastTxt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findSwapCtaButtonInRow(tr) {
+    if (!tr || typeof tr.querySelectorAll !== "function") return null;
+    const btns = tr.querySelectorAll('button, a, input[type="button"], input[type="submit"]');
+    for (let i = 0; i < btns.length; i++) {
+      const btn = btns[i];
+      if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") continue;
+      if (!isElementVisible(btn)) continue;
+      const bTxt = String(btn.tagName === "INPUT" ? btn.value || "" : btn.textContent || "").trim();
+      const bOc = String(btn.getAttribute("onclick") || "");
+      if (/chuyển\s*nhóm|chuyen\s*nhom|chuyenNhom|đổi\s*nhóm|doiNhom|chọn/i.test(bTxt + " " + bOc)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function parseSwapModalGroups(table) {
+    const groups = [];
+    if (!table || typeof table.querySelectorAll !== "function") return groups;
+
+    let maxColIdx = 1;
+    let regColIdx = 2;
+    const allTrs = table.querySelectorAll("tr");
+    let currentGroup = null;
+
+    for (let r = 0; r < allTrs.length; r++) {
+      const tr = allTrs[r];
+      if (typeof tr.closest === "function" && tr.closest("table") !== table) continue;
+
+      const ths = [];
+      const kids = tr.children || [];
+      for (let k = 0; k < kids.length; k++) {
+        if (kids[k].tagName === "TH") ths.push(kids[k]);
+      }
+      if (ths.length > 0) {
+        for (let c = 0; c < ths.length; c++) {
+          const hTxt = String(ths[c].textContent || "").trim().toLowerCase();
+          if (/tối\s*đa|\bmax\b/.test(hTxt)) maxColIdx = c;
+          else if (/số\s*sv\s*đăng\s*ký|đã\s*đk|đã\s*đăng\s*ký/.test(hTxt)) regColIdx = c;
+        }
+        continue;
+      }
+
+      const tds = getDirectCells(tr);
+      if (tds.length === 0) continue;
+
+      const firstTxt = getCellOwnText(tds[0]);
+      const isDayContinuation = tds.length <= 4 && parseExplicitDayCell(firstTxt) > 0;
+      const isPrimaryRow = Boolean(firstTxt && GROUP_CODE_RE.test(firstTxt) && !isDayContinuation);
+
+      if (isPrimaryRow) {
+        let seatText = "";
+        let isFull = false;
+        const combinedSeat = tds.length > 1 ? SEATS_RE.exec(getCellOwnText(tds[1])) : null;
+        if (combinedSeat) {
+          const regN = Number(combinedSeat[1]);
+          const maxN = Number(combinedSeat[2]);
+          seatText = `${regN}/${maxN}`;
+          isFull = maxN === 0 || regN >= maxN;
+        } else if (tds.length > Math.max(maxColIdx, regColIdx)) {
+          const maxRaw = getCellOwnText(tds[maxColIdx]);
+          const regRaw = getCellOwnText(tds[regColIdx]);
+          if (/^\d+$/.test(maxRaw) && /^\d+$/.test(regRaw)) {
+            const maxN = Number(maxRaw);
+            const regN = Number(regRaw);
+            seatText = `${regN}/${maxN}`;
+            isFull = maxN === 0 || regN >= maxN;
+          }
+        }
+
+        const swapCtaBtn = findSwapCtaButtonInRow(tr);
+        const isCurrentGroup = rowHasCurrentGroupCheckmark(tr, tds);
+        currentGroup = {
+          rawGroup: firstTxt,
+          normGroup: normalizeGroup(firstTxt),
+          primaryRow: tr,
+          primaryTds: tds,
+          rows: [tr],
+          swapCtaBtn,
+          isCurrentGroup,
+          isFull,
+          seatText,
+        };
+        groups.push(currentGroup);
+      } else if (currentGroup) {
+        currentGroup.rows.push(tr);
+        if (!currentGroup.swapCtaBtn) {
+          currentGroup.swapCtaBtn = findSwapCtaButtonInRow(tr);
+        }
+        if (!currentGroup.isCurrentGroup && rowHasCurrentGroupCheckmark(tr, tds)) {
+          currentGroup.isCurrentGroup = true;
+        }
+      }
+    }
+
+    return groups;
+  }
+
+  function inspectSwapGroupModalForTarget(target) {
+    if (!target || !target.code) {
+      return { modalFound: false, groupFound: false, isFull: false, seatText: "", modal: null, group: null };
+    }
+    const modals = findVisibleSwapGroupModals();
+    const normTo = normalizeGroup(target.to_group);
+    for (let m = 0; m < modals.length; m++) {
+      const entry = modals[m];
+      if (entry.courseCode !== target.code) continue;
+      const groups = parseSwapModalGroups(entry.table);
+      let fallbackMatch = null;
+      for (let g = 0; g < groups.length; g++) {
+        const grp = groups[g];
+        if (!normTo) continue;
+        if (grp.normGroup === normTo) {
+          return {
+            modalFound: true,
+            groupFound: true,
+            isFull: grp.isFull,
+            seatText: grp.seatText,
+            modal: entry.modal,
+            group: grp,
+          };
+        }
+        if (!fallbackMatch && groupsMatch(target.to_group, grp.rawGroup)) {
+          fallbackMatch = grp;
+        }
+      }
+      if (fallbackMatch) {
+        return {
+          modalFound: true,
+          groupFound: true,
+          isFull: fallbackMatch.isFull,
+          seatText: fallbackMatch.seatText,
+          modal: entry.modal,
+          group: fallbackMatch,
+        };
+      }
+      return {
+        modalFound: true,
+        groupFound: false,
+        isFull: false,
+        seatText: "",
+        modal: entry.modal,
+        group: null,
+      };
+    }
+    return { modalFound: false, groupFound: false, isFull: false, seatText: "", modal: null, group: null };
+  }
+
+  function scrollToSwapModalTarget(target, forceScroll) {
+    const info = inspectSwapGroupModalForTarget(target);
+    if (!info.modalFound || !info.group || !info.group.primaryRow) return info;
+    const modalScrollKey =
+      getPlanSessionKey() + "|" + target.code + "|" + normalizeGroup(target.to_group);
+    if (forceScroll || (canAutoScrollNow() && !autoScrolledSwapModalKeys.has(modalScrollKey))) {
+      autoScrolledSwapModalKeys.add(modalScrollKey);
+      try {
+        info.group.primaryRow.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "center",
+        });
+      } catch {
+        // Ignore scroll errors on detached elements.
+      }
+    }
+    return info;
+  }
+
   function scrollToSearchArea(searchCtx, forceScroll, stepCode) {
     if (!searchCtx) return false;
     if (!forceScroll && !canAutoScrollNow()) return false;
@@ -2314,6 +2804,7 @@
     if (!searchCtx || !target) return false;
     if (target.action === "drop_d1") {
       resetStepMachine(target.code);
+      stepMachine.lastStepUsedBottomPanel = true;
       const panel = scrollToDropPanel(target, true);
       const grpPart = target.from_group ? ` (${target.from_group})` : "";
       stepMachine.phase = "awaiting_user";
@@ -2324,6 +2815,46 @@
       renderScreen3SearchGuide(searchCtx, liveRegisteredMap, liveEffectiveTargets, liveExtraConflicts);
       return true;
     }
+
+    const swapModalInfo = scrollToSwapModalTarget(target, true);
+    if (swapModalInfo.modalFound) {
+      resetStepMachine(target.code);
+      stepMachine.lastStepUsedBottomPanel = true;
+      if (swapModalInfo.groupFound && !swapModalInfo.isFull) {
+        stepMachine.phase = "awaiting_user";
+        stepMachine.statusText = `⏸ Đang mở bảng Đổi nhóm ${target.code} — bấm "Chuyển nhóm" dòng ${target.to_group}`;
+        stepMachine.statusTone = "ok";
+      } else if (swapModalInfo.groupFound && swapModalInfo.isFull) {
+        stepMachine.phase = "blocked_full_or_missing";
+        stepMachine.statusText = `⚠ Nhóm ${target.to_group} đã đầy (${swapModalInfo.seatText}) — chờ kiểm tra`;
+        stepMachine.statusTone = "warn";
+      } else {
+        stepMachine.phase = "blocked_full_or_missing";
+        stepMachine.statusText = `⚠ Không thấy nhóm ${target.to_group} (${target.code}) trong bảng Đổi nhóm — chờ kiểm tra`;
+        stepMachine.statusTone = "warn";
+      }
+      renderScreen3SearchGuide(searchCtx, liveRegisteredMap, liveEffectiveTargets, liveExtraConflicts);
+      return true;
+    }
+
+    if (
+      target.action === "swap_d1" &&
+      !inspectGridTableForTarget(target).tableFound &&
+      hasPanelSwapButtonForTarget(target)
+    ) {
+      resetStepMachine(target.code);
+      stepMachine.lastStepUsedBottomPanel = true;
+      const swapCtx = scrollToSwapPanel(target, true);
+      if (swapCtx && swapCtx.panel) {
+        syncActiveSwapPanelClass(swapCtx.panel);
+      }
+      stepMachine.phase = "awaiting_user";
+      stepMachine.statusText = `⏸ Cuộn tới ${target.code} — bấm nút ⇄ để đổi sang ${target.to_group || "nhóm mới"}`;
+      stepMachine.statusTone = "warn";
+      renderScreen3SearchGuide(searchCtx, liveRegisteredMap, liveEffectiveTargets, liveExtraConflicts);
+      return true;
+    }
+
     resetStepMachine(target.code);
     searchCtx.input.value = target.code;
     stepMachine.phase = "searched";
@@ -2365,16 +2896,21 @@
     }
     const curIdx = actionable.findIndex((t) => t.code === stepMachine.code);
     const prevTarget = curIdx >= 0 ? actionable[curIdx] : null;
+    const prevUsedBottomPanel = Boolean(
+      stepMachine.lastStepUsedBottomPanel ||
+        (prevTarget &&
+          (prevTarget.action === "drop_d1" ||
+            (prevTarget.action === "swap_d1" && hasPanelSwapButtonForTarget(prevTarget))))
+    );
     const startIdx = curIdx >= 0 ? curIdx + 1 : 0;
     for (let offset = 0; offset < actionable.length; offset++) {
       const cand = actionable[(startIdx + offset) % actionable.length];
       if (!isTargetDoneOrCompleted(cand, regMap)) {
-        const cameFromDrop = Boolean(
-          prevTarget &&
-            prevTarget.action === "drop_d1" &&
-            (cand.action === "new" || cand.action === "swap_d1")
+        const nextNeedsSearch = Boolean(
+          cand.action === "new" || (cand.action === "swap_d1" && !hasPanelSwapButtonForTarget(cand))
         );
-        resetStepMachine(cand.code, { scrollToSearch: cameFromDrop });
+        const cameFromBottomPanel = prevUsedBottomPanel && nextNeedsSearch;
+        resetStepMachine(cand.code, { scrollToSearch: cameFromBottomPanel });
         return;
       }
     }
@@ -2564,6 +3100,8 @@
       badgeEl.textContent = `Bước ${stepNo}/${total} · ${active.code} · ${actionLabel}`;
     }
 
+    const activeHasPanelSwap = hasPanelSwapButtonForTarget(active);
+
     if (statusLineEl) {
       const grpPart = active.from_group ? ` (${active.from_group})` : "";
       statusLineEl.className = "bkplan-tm-sg-status is-" + (stepMachine.statusTone || "info");
@@ -2571,12 +3109,18 @@
         stepMachine.statusText ||
         (active.action === "drop_d1"
           ? `⏸ Chờ bạn tự bấm "Hủy" ${active.code}${grpPart}`
-          : `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"})`);
+          : activeHasPanelSwap
+            ? `⏸ Cuộn tới ${active.code} — bấm nút ⇄ để đổi sang ${active.to_group || "nhóm mới"}`
+            : `Sẵn sàng tìm ${active.code} (${active.to_group || "nhóm BK Plan"})`);
     }
 
     if (btnSearchEl) {
       btnSearchEl.textContent =
-        active.action === "drop_d1" ? "↓ Cuộn tới môn cần hủy" : "🔍 Tìm bước này";
+        active.action === "drop_d1"
+          ? "↓ Cuộn tới môn cần hủy"
+          : activeHasPanelSwap
+            ? "↓ Cuộn tới nút ⇄ đổi nhóm"
+            : "🔍 Tìm bước này";
       btnSearchEl.disabled = false;
     }
     if (btnNextEl) btnNextEl.disabled = total <= 1;
@@ -2641,6 +3185,7 @@
 
     // Drop D1 step: never search in Chọn môn học đăng ký; scroll to Danh sách đã đăng ký panel & HARD-STOP
     if (activeStep.action === "drop_d1") {
+      stepMachine.lastStepUsedBottomPanel = true;
       scrollToDropPanel(activeStep, false);
       const grpPart = activeStep.from_group ? ` (${activeStep.from_group})` : "";
       stepMachine.phase = "awaiting_user";
@@ -2650,7 +3195,47 @@
       return;
     }
 
-    // Immediate jump back up to search bar / guide when transitioning from drop_d1 -> new/swap_d1
+    // Check if MyBK "Đổi nhóm lớp" modal is ALREADY open for activeStep -> hard-stop at manual "Chuyển nhóm"
+    const swapModalInfo = inspectSwapGroupModalForTarget(activeStep);
+    if (swapModalInfo.modalFound) {
+      stepMachine.lastStepUsedBottomPanel = true;
+      if (swapModalInfo.groupFound && !swapModalInfo.isFull) {
+        stepMachine.phase = "awaiting_user";
+        stepMachine.statusText = `⏸ Đang mở bảng Đổi nhóm ${activeStep.code} — bấm "Chuyển nhóm" dòng ${activeStep.to_group}`;
+        stepMachine.statusTone = "ok";
+      } else if (swapModalInfo.groupFound && swapModalInfo.isFull) {
+        stepMachine.phase = "blocked_full_or_missing";
+        stepMachine.statusText = `⚠ Nhóm ${activeStep.to_group} đã đầy (${swapModalInfo.seatText}) — chờ kiểm tra`;
+        stepMachine.statusTone = "warn";
+      } else {
+        stepMachine.phase = "blocked_full_or_missing";
+        stepMachine.statusText = `⚠ Không thấy nhóm ${activeStep.to_group} (${activeStep.code}) trong bảng Đổi nhóm — chờ kiểm tra`;
+        stepMachine.statusTone = "warn";
+      }
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
+      return;
+    }
+
+    // Panel-based Swap D1 step: if registered panel exposes a ⇄ swap button, jump straight to ⇄ & HARD-STOP
+    const gridInfoPre = inspectGridTableForTarget(activeStep);
+    if (
+      activeStep.action === "swap_d1" &&
+      !gridInfoPre.tableFound &&
+      hasPanelSwapButtonForTarget(activeStep)
+    ) {
+      stepMachine.lastStepUsedBottomPanel = true;
+      const swapCtx = scrollToSwapPanel(activeStep, false);
+      if (swapCtx && swapCtx.panel) {
+        syncActiveSwapPanelClass(swapCtx.panel);
+      }
+      stepMachine.phase = "awaiting_user";
+      stepMachine.statusText = `⏸ Cuộn tới ${activeStep.code} — bấm nút ⇄ để đổi sang ${activeStep.to_group || "nhóm mới"}`;
+      stepMachine.statusTone = "warn";
+      renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
+      return;
+    }
+
+    // Immediate jump back up to search bar / guide when transitioning from drop_d1 or panel swap_d1 -> search step
     let scrolledUpThisPass = false;
     if (stepMachine.pendingScrollToSearch) {
       stepMachine.pendingScrollToSearch = false;
@@ -2662,7 +3247,7 @@
     }
 
     // Check if expanded table.gridTable for activeStep is already visible
-    const gridInfo = inspectGridTableForTarget(activeStep);
+    const gridInfo = gridInfoPre;
     if (gridInfo.tableFound) {
       if (gridInfo.groupFound && !gridInfo.isFull) {
         stepMachine.phase = "awaiting_user";
@@ -3024,7 +3609,17 @@
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
       if (hudEl && hudEl.contains(panel)) continue;
-      panel.classList.remove("bkplan-tm-d1-drop");
+      if (
+        typeof panel.closest === "function" &&
+        (panel.closest(".modal") || panel.closest('[role="dialog"]'))
+      ) {
+        continue;
+      }
+      panel.classList.remove("bkplan-tm-d1-drop", "bkplan-tm-d1-swap-active");
+      const oldSwapBtns = panel.querySelectorAll(".bkplan-tm-swap-btn-target");
+      for (let s = 0; s < oldSwapBtns.length; s++) {
+        oldSwapBtns[s].classList.remove("bkplan-tm-swap-btn-target");
+      }
       if (!isLeafCoursePanel(panel)) continue;
 
       const titleEl = panel.querySelector(".panel-title");
@@ -3107,8 +3702,116 @@
         appendBadge(titleEl, keepLabel, "bkplan-tm-badge-emerald");
       } else if (matchedOldSwapGroup || target.action === "swap_d1") {
         appendBadge(titleEl, `⇄ Cần đổi → ${target.to_group || "?"}`, "bkplan-tm-badge-amber");
+        if (target.action === "swap_d1") {
+          const swapBtn = findSwapButtonInPanel(panel);
+          if (swapBtn) {
+            swapBtn.classList.add("bkplan-tm-swap-btn-target");
+          }
+          if (stepMachine.code === code) {
+            panel.classList.add("bkplan-tm-d1-swap-active");
+          }
+        }
       } else if (target.action === "keep_d1") {
         appendBadge(titleEl, keepLabel, "bkplan-tm-badge-emerald");
+      }
+    }
+  }
+
+  function highlightSwapGroupModals(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen) {
+    const modals = findVisibleSwapGroupModals();
+    for (let m = 0; m < modals.length; m++) {
+      const entry = modals[m];
+      const modal = entry.modal;
+      const table = entry.table;
+      const courseCode = entry.courseCode;
+
+      const allTrs = table.querySelectorAll("tr");
+      for (let r = 0; r < allTrs.length; r++) {
+        if (!allTrs[r].closest || allTrs[r].closest("table") === table) {
+          clearRowHighlight(allTrs[r]);
+        }
+      }
+      const prevCtas = modal.querySelectorAll(".bkplan-tm-swap-cta-target");
+      for (let c = 0; c < prevCtas.length; c++) {
+        prevCtas[c].classList.remove("bkplan-tm-swap-cta-target");
+      }
+
+      if (!hasTargets || !courseCode) continue;
+      const target = targetMap.get(courseCode);
+      if (!target) continue;
+
+      nextSeen.add(courseCode);
+      const groups = parseSwapModalGroups(table);
+      const normTo = normalizeGroup(target.to_group);
+      const normFrom = normalizeGroup(target.from_group);
+      let hasExactTo = false;
+      let hasExactFrom = false;
+      for (let i = 0; i < groups.length; i++) {
+        if (normTo && groups[i].normGroup === normTo) hasExactTo = true;
+        if (normFrom && groups[i].normGroup === normFrom) hasExactFrom = true;
+      }
+
+      let scrollTargetRow = null;
+      for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        const isToMatch = Boolean(
+          normTo && (hasExactTo ? g.normGroup === normTo : groupsMatch(target.to_group, g.rawGroup))
+        );
+        const isOldMatch = Boolean(
+          g.isCurrentGroup ||
+            (normFrom &&
+              (hasExactFrom ? g.normGroup === normFrom : groupsMatch(target.from_group, g.rawGroup)))
+        );
+
+        const rowCount = g.rows.length;
+        if (isToMatch) {
+          for (let r = 0; r < rowCount; r++) {
+            g.rows[r].classList.add("bkplan-tm-sec-target");
+            if (r === 0) g.rows[r].classList.add("bkplan-tm-sec-pair-top");
+            if (r === rowCount - 1) g.rows[r].classList.add("bkplan-tm-sec-pair-bot");
+          }
+          appendBadge(g.primaryTds[0], "★ ĐÚNG NHÓM BK PLAN", "bkplan-tm-badge-emerald-solid");
+          if (g.swapCtaBtn && !g.isFull) {
+            g.swapCtaBtn.classList.add("bkplan-tm-swap-cta-target");
+          } else if (g.isFull) {
+            const seatHost = g.primaryTds[2] || g.primaryTds[1] || g.primaryTds[0];
+            appendBadge(seatHost, "⚠ ĐÃ ĐẦY", "bkplan-tm-badge-rose");
+          }
+          if (!scrollTargetRow) scrollTargetRow = g.primaryRow;
+        } else if (isOldMatch) {
+          for (let r = 0; r < rowCount; r++) {
+            g.rows[r].classList.add("bkplan-tm-sec-swap-old");
+            if (r === 0) g.rows[r].classList.add("bkplan-tm-sec-pair-top");
+            if (r === rowCount - 1) g.rows[r].classList.add("bkplan-tm-sec-pair-bot");
+          }
+          appendBadge(
+            g.primaryTds[0],
+            `⇄ Nhóm hiện tại (đổi sang ${target.to_group || "?"})`,
+            "bkplan-tm-badge-amber"
+          );
+        } else if (dimOn) {
+          for (let r = 0; r < rowCount; r++) {
+            g.rows[r].classList.add("bkplan-tm-row-dim");
+          }
+        }
+      }
+
+      const modalScrollKey = getPlanSessionKey() + "|" + courseCode + "|" + normTo;
+      if (
+        scrollTargetRow &&
+        autoScrollOn &&
+        canAutoScrollNow() &&
+        !autoScrolledSwapModalKeys.has(modalScrollKey)
+      ) {
+        autoScrolledSwapModalKeys.add(modalScrollKey);
+        try {
+          scrollTargetRow.scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "center",
+          });
+        } catch {
+          // Ignore scroll errors on detached elements.
+        }
       }
     }
   }
@@ -3188,6 +3891,11 @@
         highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
       } catch {
         // Non-fatal Screen 3 registered panel error.
+      }
+      try {
+        highlightSwapGroupModals(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
+      } catch {
+        // Non-fatal swap group modal error.
       }
 
       seenCodes = nextSeen;
@@ -3348,7 +4056,27 @@
       });
       row.appendChild(codeBtn);
 
-      if (hasScreen3Search && (item.action === "new" || item.action === "swap_d1")) {
+      const itemHasPanelSwap = hasPanelSwapButtonForTarget(item);
+      if (itemHasPanelSwap) {
+        const swapScrollBtn = createNode("button", "bkplan-tm-find-btn bkplan-tm-swap-btn", "⇄");
+        swapScrollBtn.setAttribute("type", "button");
+        swapScrollBtn.setAttribute(
+          "title",
+          `Cuộn tới nút ⇄ đổi nhóm ${item.code} → ${item.to_group || "?"}`
+        );
+        swapScrollBtn.setAttribute("aria-label", `Cuộn tới nút đổi nhóm ${item.code}`);
+        swapScrollBtn.addEventListener("click", () => {
+          if (findScreen3SearchControls()) {
+            triggerSearchForTarget(item);
+          } else {
+            const swapCtx = scrollToSwapPanel(item, true);
+            if (!swapCtx) {
+              setStatus(`Không thấy khung môn ${item.code} trong Danh sách đã đăng ký.`, "info");
+            }
+          }
+        });
+        row.appendChild(swapScrollBtn);
+      } else if (hasScreen3Search && (item.action === "new" || item.action === "swap_d1")) {
         const findBtn = createNode("button", "bkplan-tm-find-btn", "🔍");
         findBtn.setAttribute("type", "button");
         findBtn.setAttribute("title", `Tìm nhanh ${item.code} trong khung tìm kiếm MyBK`);
@@ -3546,6 +4274,26 @@
       }
       .panel.bkplan-tm-d1-drop > .panel-heading {
         box-shadow: inset 4px 0 0 #fb7185 !important;
+      }
+      .panel.bkplan-tm-d1-swap-active {
+        border: 2px solid #d97706 !important;
+        box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22), 0 6px 18px -6px rgba(180, 83, 9, 0.32) !important;
+      }
+      .panel.bkplan-tm-d1-swap-active > .panel-heading {
+        box-shadow: inset 4px 0 0 #f59e0b !important;
+      }
+      .bkplan-tm-swap-btn-target {
+        outline: 3px solid #f59e0b !important;
+        outline-offset: 2px !important;
+        border-radius: 6px !important;
+        box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.3), 0 4px 12px rgba(217, 119, 6, 0.35) !important;
+        transition: box-shadow 160ms ease-out, outline-color 160ms ease-out;
+      }
+      .bkplan-tm-swap-cta-target {
+        outline: 3px solid #10b981 !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.3), 0 6px 16px rgba(5, 150, 105, 0.38) !important;
+        transition: box-shadow 160ms ease-out, outline-color 160ms ease-out;
       }
       tr.bkplan-tm-d1-drop > td {
         background-color: rgba(244, 63, 94, 0.14) !important;
@@ -3967,6 +4715,10 @@
         background: rgba(244, 63, 94, 0.28);
         border-color: rgba(251, 113, 133, 0.55);
       }
+      .bkplan-tm-swap-btn:hover {
+        background: rgba(245, 158, 11, 0.28);
+        border-color: rgba(251, 191, 36, 0.55);
+      }
       .bkplan-tm-item-info {
         min-width: 0;
         flex: 1 1 auto;
@@ -4053,6 +4805,8 @@
         tr.bkplan-tm-dot-target > td,
         tr.bkplan-tm-row-dim,
         .bkplan-tm-cta-target,
+        .bkplan-tm-swap-btn-target,
+        .bkplan-tm-swap-cta-target,
         .bkplan-tm-btn,
         .bkplan-tm-collapse-btn,
         .bkplan-tm-code-btn,

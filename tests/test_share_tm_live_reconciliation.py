@@ -757,9 +757,16 @@ def test_userscript_v125_static_security_and_readonly_invariants() -> None:
     assert fn_start < click_pos < fn_end
     safe_fn_body = body[fn_start : fn_end + 1]
     safe_fn_low = safe_fn_body.lower()
-    for guard_tok in (".gridTable", ".panel", "td:last-child", "getThongTinNhomLopMonHoc"):
+    for guard_tok in (
+        ".gridTable",
+        ".panel",
+        ".modal",
+        '[role="dialog"]',
+        "td:last-child",
+        "getThongTinNhomLopMonHoc",
+    ):
         assert guard_tok in safe_fn_body
-    for write_kw in ("dangky", "huy", "chon", "hieuchinh"):
+    for write_kw in ("dangky", "huy", "chon", "hieuchinh", "chuyennhom"):
         assert write_kw in safe_fn_low
 
     # 5. L-TM-1: No ASCII \b word boundaries around Vietnamese diacritic write keywords
@@ -770,6 +777,9 @@ def test_userscript_v125_static_security_and_readonly_invariants() -> None:
     assert m_style is not None
     css = m_style.group(1)
     assert ".bkplan-tm-dup-warn" in css
+    assert ".bkplan-tm-swap-btn-target" in css
+    assert ".bkplan-tm-d1-swap-active" in css
+    assert ".bkplan-tm-swap-cta-target" in css
     assert "font-style: italic" not in css
     assert "transition: all" not in css
     assert "http://" not in css and "https://" not in css
@@ -822,6 +832,7 @@ def test_userscript_v125_static_security_and_readonly_invariants() -> None:
     assert "Developer Mode" in dkmh_doc
     assert "@updateURL" in dkmh_doc and "@downloadURL" in dkmh_doc
     assert "Tampermonkey Dashboard" in dkmh_doc and "onrender.com" in dkmh_doc
+    assert "Đổi nhóm lớp" in dkmh_doc and "Chuyển nhóm" in dkmh_doc
     assert re.search(r"font-size\s*:\s*\d+\.5px", docs_html) is None
     assert re.search(r"font-size\s*:\s*(?:[0-9]|10)px", docs_html) is None
 
@@ -2320,3 +2331,370 @@ console.log("V125_DUPLICATE_TAKEOVER_OK");
 """
     )
     assert "V125_DUPLICATE_TAKEOVER_OK" in out
+
+
+def test_v125_swap_panel_jump_and_doi_nhom_lop_modal() -> None:
+    """Verify read-only swap_d1 jump-to-⇄, Đổi nhóm lớp modal highlight/scroll, no modal scraping, and modal click rejection."""
+    out = _run_node_test(
+        r"""
+// --- PART A: Registered panel WITH ⇄ button jumps straight to ⇄, highlights "Đổi nhóm lớp" modal, never clicks ⇄ or Chuyển nhóm ---
+{
+  const payload = {
+    app: "bk-plan-dkmh-highlighter",
+    version: 1,
+    source: "share",
+    dot_code: "HK262_D2",
+    updated_at: 1770000000000,
+    targets: [
+      { action: "new", code: "SP1033", name: "KTCT", to_group: "A01" },
+      { action: "new", code: "CO2017", name: "Hệ điều hành", to_group: "L04_L07" },
+    ],
+  };
+
+  const env = createDomEnv({ nowMs: 1770000000000, gmPayload: payload });
+  const { Element, doc, body, clicks, scrolls, advanceTimers, triggerMutation } = env;
+
+  // Screen 3 search bar (scrolled above viewport once down at registered panels)
+  const searchWrap = new Element("div", { id: "search-wrap" });
+  const ig = new Element("div", { class: "input-group", id: "search-ig" });
+  ig._rect = { top: -400, bottom: -360, left: 0, right: 300, width: 300, height: 40 };
+  const inp = new Element("input", { id: "msmh", name: "msmh" });
+  const searchBtn = new Element("button", { id: "btn-search-mybk", onclick: "searchMonHoc()" }, "Tìm");
+  ig.appendChild(inp);
+  ig.appendChild(searchBtn);
+  searchWrap.appendChild(ig);
+  body.appendChild(searchWrap);
+
+  // Registered panel for CO2017 WITH Bootstrap 3 .panel-heading blue ⇄ swap icon + red trash icon
+  const regPanel = new Element("div", { class: "panel panel-default", id: "reg-co2017" });
+  const regHead = new Element("div", { class: "panel-heading" });
+  regHead.appendChild(new Element("h4", { class: "panel-title" }, "CO2017 - Hệ điều hành"));
+  const actionsWrap = new Element("span", { class: "pull-right" });
+  const swapBtn = new Element("a", {
+    id: "btn-swap-co2017",
+    onclick: "openDoiNhom(2017)",
+    title: "Đổi nhóm lớp",
+  });
+  swapBtn.appendChild(new Element("i", { class: "fa fa-exchange" }));
+  const trashBtn = new Element("a", {
+    id: "btn-trash-co2017",
+    class: "btn-danger",
+    onclick: "huyMon(2017)",
+    title: "Hủy môn",
+  });
+  trashBtn.appendChild(new Element("i", { class: "fa fa-trash" }));
+  actionsWrap.appendChild(swapBtn);
+  actionsWrap.appendChild(trashBtn);
+  regHead.appendChild(actionsWrap);
+  regPanel.appendChild(regHead);
+
+  const regTbl = new Element("table");
+  const regTr = new Element("tr");
+  regTr.appendChild(new Element("td", {}, "A01_A02"));
+  regTr.appendChild(new Element("td", {}, "38/40"));
+  regTbl.appendChild(regTr);
+  regPanel.appendChild(regTbl);
+  body.appendChild(regPanel);
+
+  env.boot();
+  advanceTimers(300);
+
+  // 1. Share reconciled CO2017 (A01_A02 -> L04_L07) to swap_d1 and ordered it BEFORE SP1033 (new).
+  //    Because CO2017 panel has a ⇄ swap button:
+  //    - scrolls directly to swapBtn (NOT searching #msmh!)
+  //    - 0 clicks on searchBtn, swapBtn, trashBtn!
+  assert.strictEqual(inp.value, "", "Must NOT fill #msmh when registered panel exposes ⇄ swap button");
+  assert.strictEqual(clicks.length, 0, "Must fire 0 clicks on panel-based swap_d1 step");
+  assert.strictEqual(swapBtn._clickCount, 0, "Must NEVER auto-click ⇄ swap icon");
+  assert.strictEqual(trashBtn._clickCount, 0, "Must NEVER auto-click trash icon");
+  assert.ok(
+    scrolls.some((s) => s.el === swapBtn),
+    "Expected automatic scroll straight to ⇄ swap button"
+  );
+  assert.strictEqual(swapBtn.classList.contains("bkplan-tm-swap-btn-target"), true);
+  assert.strictEqual(trashBtn.classList.contains("bkplan-tm-swap-btn-target"), false);
+  assert.strictEqual(regPanel.classList.contains("bkplan-tm-d1-swap-active"), true);
+
+  // 2. Guide button & HUD checklist ⇄ quick-scroll button show swap copy & force-scroll cleanly
+  const sgBtnSearch = doc.querySelector('#bkplan-tm-search-guide [data-sg-role="btn-search"]');
+  const sgStatus = doc.querySelector('#bkplan-tm-search-guide [data-sg-role="status"]');
+  assert.ok(sgBtnSearch && sgBtnSearch.textContent.includes("Cuộn tới nút ⇄ đổi nhóm"), sgBtnSearch && sgBtnSearch.textContent);
+  assert.ok(sgStatus && sgStatus.textContent.includes("bấm nút ⇄"), sgStatus && sgStatus.textContent);
+
+  const hudSwapBtn = doc.querySelector("#bkplan-tm-hud .bkplan-tm-swap-btn");
+  assert.ok(hudSwapBtn, "Expected ⇄ quick-scroll button in HUD checklist");
+  assert.strictEqual(hudSwapBtn.textContent.trim(), "⇄");
+  assert.ok(
+    (hudSwapBtn.getAttribute("title") || "").includes("Cuộn tới nút ⇄ đổi nhóm CO2017 → L04_L07"),
+    hudSwapBtn.getAttribute("title")
+  );
+  const scrollsBeforeManual = scrolls.length;
+  hudSwapBtn.click();
+  assert.strictEqual(scrolls.length, scrollsBeforeManual + 1, "HUD ⇄ button must force-scroll");
+  assert.strictEqual(scrolls[scrolls.length - 1].el, swapBtn);
+
+  // 3. Simulate student manually clicking ⇄ -> opens MyBK "Đổi nhóm lớp" Bootstrap modal matching live screenshot!
+  const modal = new Element("div", { class: "modal fade in", role: "dialog", id: "swap-modal" });
+  const dialog = new Element("div", { class: "modal-dialog" });
+  const content = new Element("div", { class: "modal-content" });
+  const mHeader = new Element("div", { class: "modal-header" });
+  mHeader.appendChild(new Element("h4", { class: "modal-title" }, "Đổi nhóm lớp"));
+  content.appendChild(mHeader);
+
+  const mBody = new Element("div", { class: "modal-body" });
+  // Real MyBK modal wraps course table inside a blue .panel titled "CO2017 - Hệ điều hành"
+  const mPanel = new Element("div", { class: "panel panel-primary", id: "modal-inner-panel" });
+  const mPanelHead = new Element("div", { class: "panel-heading" });
+  mPanelHead.appendChild(new Element("h4", { class: "panel-title" }, "CO2017 - Hệ điều hành"));
+  mPanel.appendChild(mPanelHead);
+
+  const mTbl = new Element("table", { class: "table" });
+  const hdrTr = new Element("tr");
+  for (const h of ["Nhóm lớp", "Số SV tối đa", "Số SV đăng ký", "Ngày", "Tiết", "Phòng", "Đăng ký"]) {
+    hdrTr.appendChild(new Element("th", {}, h));
+  }
+  mTbl.appendChild(hdrTr);
+
+  // Group 1: A01_A01 (2 rows: primary + continuation)
+  const trA01 = new Element("tr", { id: "m-a01-1" });
+  for (const v of ["A01_A01", "40", "35", "Thứ 2", "2 3 4", "H6-201"]) {
+    trA01.appendChild(new Element("td", {}, v));
+  }
+  const tdA01Btn = new Element("td");
+  const btnA01 = new Element("button", { onclick: "chuyenNhom(2017, 101)" }, "Chuyển nhóm");
+  tdA01Btn.appendChild(btnA01);
+  trA01.appendChild(tdA01Btn);
+  const trA01Cont = new Element("tr", { id: "m-a01-2" });
+  for (const v of ["Thứ 5", "7 8", "H6-301"]) trA01Cont.appendChild(new Element("td", {}, v));
+  mTbl.appendChild(trA01);
+  mTbl.appendChild(trA01Cont);
+
+  // Group 2: A01_A02 (current registered group with ✓ checkmark)
+  const trA02 = new Element("tr", { id: "m-a02" });
+  for (const v of ["A01_A02", "40", "38", "Thứ 3", "2 3 4", "H6-202", "✓"]) {
+    trA02.appendChild(new Element("td", {}, v));
+  }
+  mTbl.appendChild(trA02);
+
+  // Group 3: CC01_CC01 (40/40 full, blank action cell)
+  const trCc01 = new Element("tr", { id: "m-cc01" });
+  for (const v of ["CC01_CC01", "40", "40", "Thứ 4", "2 3 4", "H6-203", ""]) {
+    trCc01.appendChild(new Element("td", {}, v));
+  }
+  mTbl.appendChild(trCc01);
+
+  // Group 4: L04_L07 (target! 22/40 with [Chuyển nhóm] + Thứ 6 continuation + Sunday CN continuation)
+  const trL04 = new Element("tr", { id: "m-l04-1" });
+  for (const v of ["L04_L07", "40", "22", "Thứ 2", "7 8 9", "H6-401"]) {
+    trL04.appendChild(new Element("td", {}, v));
+  }
+  const tdL04Btn = new Element("td");
+  const btnChuyenL04 = new Element(
+    "button",
+    { id: "btn-chuyen-l04", onclick: "chuyenNhom(2017, 407)" },
+    "Chuyển nhóm"
+  );
+  tdL04Btn.appendChild(btnChuyenL04);
+  trL04.appendChild(tdL04Btn);
+  const trL04Cont1 = new Element("tr", { id: "m-l04-2" });
+  for (const v of ["Thứ 6", "2 3", "H6-402"]) trL04Cont1.appendChild(new Element("td", {}, v));
+  const trL04Cont2 = new Element("tr", { id: "m-l04-3" });
+  for (const v of ["CN", "4 5", "H6-409"]) trL04Cont2.appendChild(new Element("td", {}, v));
+  mTbl.appendChild(trL04);
+  mTbl.appendChild(trL04Cont1);
+  mTbl.appendChild(trL04Cont2);
+
+  mPanel.appendChild(mTbl);
+  mBody.appendChild(mPanel);
+  content.appendChild(mBody);
+  dialog.appendChild(content);
+  modal.appendChild(dialog);
+  body.appendChild(modal);
+
+  scrolls.length = 0;
+  clicks.length = 0;
+  triggerMutation(body, [modal], []);
+  advanceTimers(300);
+
+  // 4. Open modal MUST NOT pollute liveRegisteredMap (CO2017 must STILL be 0/2 xong, NOT marked done by modal's L04_L07!)
+  const hudSub = doc.querySelector("#bkplan-tm-hud .bkplan-tm-sub");
+  assert.ok(
+    hudSub && hudSub.textContent.includes("0/2 xong"),
+    `Modal groups must NOT pollute liveRegisteredMap (got subtitle: ${hudSub && hudSub.textContent})`
+  );
+
+  // 5. Target L04_L07 (primary + Thứ 6 + Sunday CN continuations) highlighted emerald + [Chuyển nhóm] highlighted
+  assert.strictEqual(trL04.classList.contains("bkplan-tm-sec-target"), true);
+  assert.strictEqual(trL04.classList.contains("bkplan-tm-sec-pair-top"), true);
+  assert.strictEqual(trL04Cont1.classList.contains("bkplan-tm-sec-target"), true);
+  assert.strictEqual(trL04Cont2.classList.contains("bkplan-tm-sec-target"), true);
+  assert.strictEqual(trL04Cont2.classList.contains("bkplan-tm-sec-pair-bot"), true);
+  assert.ok(trL04.textContent.includes("★ ĐÚNG NHÓM BK PLAN"), trL04.textContent);
+  assert.strictEqual(btnChuyenL04.classList.contains("bkplan-tm-swap-cta-target"), true);
+  assert.strictEqual(btnA01.classList.contains("bkplan-tm-swap-cta-target"), false);
+
+  // 6. Current group A01_A02 highlighted amber; unrelated A01_A01 & CC01_CC01 dimmed
+  assert.strictEqual(trA02.classList.contains("bkplan-tm-sec-swap-old"), true);
+  assert.ok(trA02.textContent.includes("⇄ Nhóm hiện tại (đổi sang L04_L07)"), trA02.textContent);
+  assert.strictEqual(trA01.classList.contains("bkplan-tm-row-dim"), true);
+  assert.strictEqual(trA01Cont.classList.contains("bkplan-tm-row-dim"), true);
+  assert.strictEqual(trCc01.classList.contains("bkplan-tm-row-dim"), true);
+
+  // 7. Auto-scrolled inside modal ONCE to L04_L07, NEVER clicked [Chuyển nhóm] (0 clicks!), guide shows awaiting_user status
+  assert.strictEqual(scrolls.length, 1, "Modal should scroll once to target row L04_L07");
+  assert.strictEqual(scrolls[0].el, trL04);
+  assert.strictEqual(btnChuyenL04._clickCount, 0, "Must NEVER auto-click [Chuyển nhóm]!");
+  assert.strictEqual(clicks.length, 0, "Zero auto-clicks allowed inside swap modal!");
+  assert.ok(
+    sgStatus.textContent.includes("Đang mở bảng Đổi nhóm CO2017") &&
+      sgStatus.textContent.includes("Chuyển nhóm") &&
+      sgStatus.textContent.includes("L04_L07"),
+    `Unexpected modal status: ${sgStatus.textContent}`
+  );
+
+  // Subsequent external mutation does NOT re-scroll modal
+  const tick = new Element("div", {}, "tick");
+  body.appendChild(tick);
+  triggerMutation(body, [tick], []);
+  advanceTimers(300);
+  assert.strictEqual(scrolls.length, 1, "Modal target row must NOT re-scroll on subsequent mutations");
+
+  // 8. Simulate student manually clicking [Chuyển nhóm] -> modal closes, CO2017 panel updates to L04_L07 ->
+  //    auto-advances and scrolls smoothly BACK UP to top search bar for next `new` course SP1033!
+  scrolls.length = 0;
+  modal.remove();
+  regTr.children[0].textContent = "L04_L07";
+  triggerMutation(body, [], [modal]);
+  advanceTimers(700);
+
+  assert.strictEqual(inp.value, "SP1033", `Expected advance to new course SP1033, got ${inp.value}`);
+  assert.strictEqual(searchBtn._clickCount, 1, "Expected read-only search submit for SP1033");
+  const guideEl = doc.getElementById("bkplan-tm-search-guide");
+  assert.ok(
+    scrolls.some((s) => s.el === guideEl || s.el === ig),
+    "Expected automatic scroll back up to search bar after completing panel swap_d1"
+  );
+}
+
+// --- PART B: Structural Bootstrap 3 fallback (unlabeled button before trash) + Full modal target warning ---
+{
+  const env = createDomEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "swap_d1", code: "CO2017", from_group: "A01_A02", to_group: "CC01_CC01" }],
+    },
+  });
+  const { Element, doc, body, clicks, advanceTimers } = env;
+
+  const ig = new Element("div", { class: "input-group" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+
+  // Panel with UNLABELED action button immediately preceding trash icon in .panel-heading
+  const panel = new Element("div", { class: "panel panel-default" });
+  const head = new Element("div", { class: "panel-heading" });
+  head.appendChild(new Element("h4", { class: "panel-title" }, "CO2017 - Hệ điều hành"));
+  const unlabeledSwap = new Element("a", { id: "unlabeled-swap", onclick: "openModal(2017)" });
+  unlabeledSwap.appendChild(new Element("i", { class: "custom-icon-blue" }));
+  const trash = new Element("a", { id: "trash-2017", onclick: "huyMon(2017)" });
+  trash.appendChild(new Element("i", { class: "fa fa-trash" }));
+  head.appendChild(unlabeledSwap);
+  head.appendChild(trash);
+  panel.appendChild(head);
+  const tbl = new Element("table");
+  const tr = new Element("tr");
+  tr.appendChild(new Element("td", {}, "A01_A02"));
+  tbl.appendChild(tr);
+  panel.appendChild(tbl);
+  body.appendChild(panel);
+
+  // Also open a modal where target CC01_CC01 is 40/40 full with blank action cell
+  const modal = new Element("div", { class: "modal", role: "dialog" });
+  modal.appendChild(new Element("h4", { class: "modal-title" }, "Đổi nhóm lớp - CO2017"));
+  const mTbl = new Element("table");
+  const mHdr = new Element("tr");
+  for (const h of ["Nhóm lớp", "Số SV tối đa", "Số SV đăng ký", "Ngày", "Tiết", "Phòng", "Đăng ký"]) {
+    mHdr.appendChild(new Element("th", {}, h));
+  }
+  mTbl.appendChild(mHdr);
+  const trFull = new Element("tr", { id: "full-cc01" });
+  for (const v of ["CC01_CC01", "40", "40", "Thứ 4", "2 3 4", "H6-203", ""]) {
+    trFull.appendChild(new Element("td", {}, v));
+  }
+  mTbl.appendChild(trFull);
+  modal.appendChild(mTbl);
+  body.appendChild(modal);
+
+  env.boot();
+  advanceTimers(300);
+
+  assert.strictEqual(unlabeledSwap.classList.contains("bkplan-tm-swap-btn-target"), true, "Priority 2 structural fallback must highlight preceding button");
+  assert.strictEqual(trash.classList.contains("bkplan-tm-swap-btn-target"), false);
+  assert.ok(trFull.textContent.includes("⚠ ĐÃ ĐẦY"), `Full modal target must show ⚠ ĐÃ ĐẦY: ${trFull.textContent}`);
+  const sgStatus = doc.querySelector('#bkplan-tm-search-guide [data-sg-role="status"]');
+  assert.ok(sgStatus && sgStatus.textContent.includes("đã đầy (40/40)"), sgStatus && sgStatus.textContent);
+  assert.strictEqual(clicks.length, 0);
+}
+
+// --- PART C: safeReadOnlyInteract() hard-rejects elements inside .modal / [role="dialog"] and chuyenNhom ---
+for (const trapMode of ["modal", "dialog", "chuyenNhom"]) {
+  const env = createDomEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "new", code: "CO2017", to_group: "L04_L07" }],
+    },
+  });
+  const { Element, body, clicks, advanceTimers } = env;
+
+  const ig = new Element("div", { class: "input-group" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+
+  const tbl = new Element("table");
+  const trapRow = new Element("tr", {
+    id: "trap-" + trapMode,
+    onclick:
+      trapMode === "chuyenNhom"
+        ? "getThongTinNhomLopMonHoc(this, 998); chuyenNhom(1)"
+        : "getThongTinNhomLopMonHoc(this, 999)",
+  });
+  trapRow.appendChild(new Element("td", {}, "1"));
+  trapRow.appendChild(new Element("td", {}, "CO2017"));
+  trapRow.appendChild(new Element("td", {}, "Hệ điều hành"));
+  tbl.appendChild(trapRow);
+
+  if (trapMode === "modal") {
+    const modal = new Element("div", { class: "modal" });
+    modal.appendChild(tbl);
+    body.appendChild(modal);
+  } else if (trapMode === "dialog") {
+    const dlg = new Element("div", { role: "dialog" });
+    dlg.appendChild(tbl);
+    body.appendChild(dlg);
+  } else {
+    body.appendChild(tbl);
+  }
+
+  env.boot();
+  advanceTimers(300);
+
+  assert.strictEqual(
+    trapRow._clickCount,
+    0,
+    `safeReadOnlyInteract MUST reject ${trapMode} trap row`
+  );
+  assert.strictEqual(clicks.length, 0, `Zero clicks allowed for ${trapMode} trap`);
+}
+
+console.log("V125_SWAP_MODAL_OK");
+"""
+    )
+    assert "V125_SWAP_MODAL_OK" in out
