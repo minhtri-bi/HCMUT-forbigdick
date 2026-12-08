@@ -2814,10 +2814,28 @@
     }
 
     statusEl.classList.add("is-empty");
-    textEl.textContent = hasPinErr ? "Môn đang ghim không xếp được" : "Không tìm thấy lịch phù hợp";
+    const hasD1 = Array.isArray(state.result?.d1_courses) && state.result.d1_courses.length > 0;
+    const d1Credits = Number(state.result?.summary?.d1_credits || 0);
+    const curMaxTc = Number($("inpMaxTc")?.value ?? state.filter?.max_credits ?? 18);
+    const d1ExceedsMax =
+      !hasPinErr &&
+      hasD1 &&
+      Number.isFinite(d1Credits) &&
+      Number.isFinite(curMaxTc) &&
+      d1Credits > curMaxTc;
+    const curMinGap = Number($("inpMinGap")?.value ?? state.filter?.min_gap_periods ?? 2);
+    textEl.textContent = hasPinErr
+      ? "Môn đang ghim không xếp được"
+      : d1ExceedsMax
+        ? `Đã ĐK ${d1Credits} TC vượt trần ${curMaxTc} TC`
+        : "Không tìm thấy lịch phù hợp";
     if (relaxBtn) {
       relaxBtn.hidden = false;
-      if ($("chkKeepD1")?.checked) {
+      if (d1ExceedsMax && curMaxTc < 30) {
+        const targetMax = Math.min(30, d1Credits);
+        relaxBtn.textContent = `Nới trần ${targetMax} TC`;
+        relaxBtn.dataset.relax = "raise_max_credits";
+      } else if ($("chkKeepD1")?.checked) {
         relaxBtn.textContent = "Cho đổi lớp Đợt 1";
         relaxBtn.dataset.relax = "allow_d1";
       } else if ($("chkForbidSwitch")?.checked) {
@@ -2829,6 +2847,9 @@
       } else if (Number($("selMaxWorkload")?.value) === 4) {
         relaxBtn.textContent = "Độ nặng mọi mức";
         relaxBtn.dataset.relax = "workload5";
+      } else if (!$("chkForbidSwitch")?.checked && Number.isFinite(curMinGap) && curMinGap > 0) {
+        relaxBtn.textContent = "Giảm trống CS (0 tiết)";
+        relaxBtn.dataset.relax = "gap0";
       } else {
         relaxBtn.textContent = "Đặt lại";
         relaxBtn.dataset.relax = "reset";
@@ -3751,8 +3772,21 @@
       box.hidden = false;
       const curMaxW = Number($("selMaxWorkload")?.value || DEFAULT_MAX_WORKLOAD);
       const hasD1 = Array.isArray(res.d1_courses) && res.d1_courses.length > 0;
+      const fltState = typeof state !== "undefined" ? state.filter : null;
+      const d1Credits = Number(res.summary?.d1_credits || 0);
+      const curMaxTc = Number($("inpMaxTc")?.value ?? fltState?.max_credits ?? 18);
       const curD1Edits = Number($("inpMaxD1Edits")?.value ?? 0);
+      const rawMinGap = $("inpMinGap")?.value ?? fltState?.min_gap_periods;
+      const curMinGap = rawMinGap != null ? Number(rawMinGap) : 0;
+      const d1ExceedsMax =
+        hasD1 && Number.isFinite(d1Credits) && Number.isFinite(curMaxTc) && d1Credits > curMaxTc;
       const actions = [];
+      if (d1ExceedsMax && curMaxTc < 30) {
+        const targetMax = Math.min(30, d1Credits);
+        actions.push(
+          `<button type="button" class="btn btn-primary btn-sm" data-recover="raise_max_credits" data-target-max="${targetMax}">Nới trần ${targetMax} TC</button>`
+        );
+      }
       if (curMaxW < 4) {
         actions.push(
           `<button type="button" class="btn btn-secondary btn-sm" data-recover="workload4">Nới độ nặng ≤ 4</button>`
@@ -3766,6 +3800,10 @@
         actions.push(
           `<button type="button" class="btn btn-secondary btn-sm" data-recover="allow_switch">Bỏ cấm chuyển CS</button>`
         );
+      } else if (Number.isFinite(curMinGap) && curMinGap > 0) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="gap0">Giảm trống CS (0 tiết)</button>`
+        );
       }
       if (hasD1 && ($("chkKeepD1")?.checked || !Number.isFinite(curD1Edits) || curD1Edits < 3)) {
         actions.push(
@@ -3777,9 +3815,17 @@
           `<button type="button" class="btn btn-secondary btn-sm" data-recover="notctl">Tắt cổng TCTL</button>`
         );
       }
+      if ($("chkExcludeFull")?.checked && !d1ExceedsMax) {
+        actions.push(
+          `<button type="button" class="btn btn-secondary btn-sm" data-recover="include_full">Hiện cả lớp full</button>`
+        );
+      }
       actions.push(`<button type="button" class="btn btn-ghost btn-sm" data-recover="reset">Mặc định</button>`);
+      const headline = d1ExceedsMax
+        ? `<strong>Đã ĐK ${d1Credits} TC vượt trần bộ lọc (${curMaxTc} TC).</strong> Nới trần tín chỉ hoặc điều chỉnh môn Đ1:`
+        : `<strong>Chưa tìm được lịch phù hợp.</strong> Thử nới nhẹ một điều kiện:`;
       box.innerHTML = `
-        <div><strong>Chưa tìm được lịch phù hợp.</strong> Thử nới nhẹ một điều kiện:</div>
+        <div>${headline}</div>
         <div class="recovery-actions">${actions.join("")}</div>`;
       return;
     }
@@ -10411,11 +10457,13 @@
 
   function resetToDefaultFilter() {
     const pref = state.workspaceMeta?.detected_prefix || "A";
+    const d1Credits = Number(state.result?.summary?.d1_credits || 0);
+    const defaultMaxTc = Math.min(30, Math.max(18, Number.isFinite(d1Credits) ? d1Credits : 18));
     applyFilterToControls({
       focus_track: getDefaultFocusTrack(),
       rank_mode: "balanced",
       min_credits: 14,
-      max_credits: 18,
+      max_credits: defaultMaxTc,
       allowed_prefixes: [pref],
       max_workload: DEFAULT_MAX_WORKLOAD,
       max_d1_edits: 2,
@@ -12938,11 +12986,20 @@
     clearEditStabilityAnchor();
     cur.anchor_mode = state.anchorMode;
     cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
-    if (action === "allow_d1") {
+    if (action === "raise_max_credits") {
+      const d1Credits = Number(state.result?.summary?.d1_credits || 0);
+      cur.max_credits = Math.min(
+        30,
+        Math.max(Number(cur.max_credits) || 18, Number.isFinite(d1Credits) ? d1Credits : 18)
+      );
+    } else if (action === "allow_d1") {
       cur.allow_d1_edits = true;
       cur.max_d1_edits = 2;
     } else if (action === "allow_switch") {
       cur.forbid_same_day_switch = false;
+    } else if (action === "gap0") {
+      cur.forbid_same_day_switch = false;
+      cur.min_gap_periods = 0;
     } else if (action === "workload4") {
       cur.max_workload = Math.max(Number(cur.max_workload) || 0, 4);
     } else if (action === "workload5") {
@@ -14146,12 +14203,21 @@
     clearEditStabilityAnchor();
     cur.anchor_mode = state.anchorMode;
     cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
-    if (action === "workload4") {
+    if (action === "raise_max_credits") {
+      const targetMax = Number(recBtn.dataset.targetMax || state.result?.summary?.d1_credits || 18);
+      cur.max_credits = Math.min(
+        30,
+        Math.max(Number(cur.max_credits) || 18, Number.isFinite(targetMax) ? targetMax : 18)
+      );
+    } else if (action === "workload4") {
       cur.max_workload = Math.max(Number(cur.max_workload) || 0, 4);
     } else if (action === "workload5") {
       cur.max_workload = 5;
     } else if (action === "allow_switch") {
       cur.forbid_same_day_switch = false;
+    } else if (action === "gap0") {
+      cur.forbid_same_day_switch = false;
+      cur.min_gap_periods = 0;
     } else if (action === "d1edits3") {
       cur.allow_d1_edits = true;
       cur.max_d1_edits = Math.max(Number(cur.max_d1_edits) || 0, 3);
@@ -14160,6 +14226,8 @@
       cur.exclude_unmet_kn_specialty = false;
       cur.exclude_political_skip = false;
       cur.enforce_dhnb_japanese_groups = false;
+    } else if (action === "include_full") {
+      cur.exclude_full = false;
     } else if (action === "clearpins") {
       cur.pinned_codes = [];
       cur.locked_groups = {};

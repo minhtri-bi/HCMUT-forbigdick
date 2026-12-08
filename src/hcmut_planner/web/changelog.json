@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-08-chong-nghen-khi-quet-mybk-qu",
+    "deployed_at": "2026-12-08T21:25:52+07:00",
+    "title": "Chống nghẽn khi quét MyBK quá tải & tự nới trần tín chỉ Đ1",
+    "bullets": [
+      "Quét MyBK: tự chuyển sang chế độ tuần tự 1 luồng, nới thời gian chờ lên 22–25 giây khi MyBK chậm/quá tải, tự thử lại khi kết quả Đ1 trả rỗng hoặc tranh chấp phiên và giữ nguyên dữ liệu cũ nếu máy chủ trả về 0 nhóm lớp.",
+      "Xếp lịch & Bộ lọc: tự nâng trần tín chỉ tối đa theo tổng tín chỉ các môn đã đăng ký trên MyBK (khi vượt 18 TC) và bổ sung chẩn đoán kèm nút Nới trần TC, Giảm trống chuyển CS, Hiện cả lớp full ngay trên khung gợi ý khi chưa có phương án."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-08-toi-gian-nhan-nut-giao-dien",
     "deployed_at": "2026-12-08T20:42:24+07:00",
     "title": "Tối giản nhãn nút giao diện gọn 1–2 chữ trên toàn bộ ứng dụng",

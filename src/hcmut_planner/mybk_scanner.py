@@ -388,7 +388,10 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                             else (itds[4].strip() if len(itds) > 4 else "")
                         )
                         camp: Campus = detect_campus(cs_txt, room)
-                        wk_tuple = parse_week_mask(wk_raw) if wk_raw else ()
+                        try:
+                            wk_tuple = parse_week_mask(wk_raw) if wk_raw else ()
+                        except ValueError:
+                            wk_tuple = ()
                         slots.append(
                             WorkspaceSlot(
                                 day=day_num,
@@ -3312,6 +3315,7 @@ def _fetch_ctdt_and_tkb_via_http(
     password: str = "",
     initial_app_response: tuple[int, str, str] | None = None,
     prog: ScanProgress | None = None,
+    degraded: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Fetch MyBK CTĐT and TKB via pure HTTP (Layer A: JSON API; Layer B: HTML fallback)."""
     ctdt_data: dict[str, Any] = {
@@ -3491,50 +3495,66 @@ def _fetch_ctdt_and_tkb_via_http(
     grades_status = "skip"
     terms_status = "skip"
     if hid_token:
-        try:
-            raw_student_info = http.request_json(
-                "GET", URL_API_STUDENT_INFO, bearer_token=hid_token
-            )
-            if (
-                isinstance(raw_student_info, list)
-                and raw_student_info
-                and isinstance(raw_student_info[0], dict)
-            ):
-                student_info = raw_student_info[0]
-            else:
-                student_info = raw_student_info
-            if isinstance(student_info, dict):
-                info_status = "ok"
-                student_id, student_code, student_class, fallback_prog_name = (
-                    _extract_student_profile_from_info(student_info)
+        for _info_attempt in range(2):
+            try:
+                raw_student_info = http.request_json(
+                    "GET", URL_API_STUDENT_INFO, bearer_token=hid_token
                 )
-                student_name = _extract_student_name_from_info(student_info)
-                if student_name and prog is not None:
-                    prog.student_name = student_name
-                emit("profile", 30, "Đã nhận diện tài khoản MyBK — đang tải CTĐT & bảng điểm...")
-                if student_class:
-                    ctdt_data["student_class"] = student_class
-                    tkb_data["student_class"] = student_class
-                if fallback_prog_name:
-                    ctdt_data["program_name"] = fallback_prog_name
-            else:
-                info_status = f"code={http.last_api_code}" if http.last_api_code else "err"
-        except HTTPError as exc:
-            if "SESSION_EXPIRED" in str(exc):
-                raise
-            info_status = f"http={exc.code}"
-            logger.warning("MyBK student-info API HTTP %s; continuing isolated calls", exc.code)
-        except (
-            URLError,
-            TimeoutError,
-            OSError,
-            ValueError,
-            json.JSONDecodeError,
-        ) as exc:
-            if "SESSION_EXPIRED" in str(exc):
-                raise
-            info_status = "err"
-            logger.warning("MyBK student-info API read error; continuing isolated calls: %s", exc)
+                if (
+                    isinstance(raw_student_info, list)
+                    and raw_student_info
+                    and isinstance(raw_student_info[0], dict)
+                ):
+                    student_info = raw_student_info[0]
+                else:
+                    student_info = raw_student_info
+                if isinstance(student_info, dict):
+                    info_status = "ok"
+                    student_id, student_code, student_class, fallback_prog_name = (
+                        _extract_student_profile_from_info(student_info)
+                    )
+                    student_name = _extract_student_name_from_info(student_info)
+                    if student_name and prog is not None:
+                        prog.student_name = student_name
+                    emit(
+                        "profile", 30, "Đã nhận diện tài khoản MyBK — đang tải CTĐT & bảng điểm..."
+                    )
+                    if student_class:
+                        ctdt_data["student_class"] = student_class
+                        tkb_data["student_class"] = student_class
+                    if fallback_prog_name:
+                        ctdt_data["program_name"] = fallback_prog_name
+                else:
+                    info_status = f"code={http.last_api_code}" if http.last_api_code else "err"
+                break
+            except HTTPError as exc:
+                if "SESSION_EXPIRED" in str(exc):
+                    raise
+                if _info_attempt == 0 and exc.code in _TRANSIENT_HTTP_CODES:
+                    if not http.is_custom_opener:
+                        time.sleep(0.45)
+                    continue
+                info_status = f"http={exc.code}"
+                logger.warning("MyBK student-info API HTTP %s; continuing isolated calls", exc.code)
+                break
+            except (
+                URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as exc:
+                if "SESSION_EXPIRED" in str(exc):
+                    raise
+                if _info_attempt == 0 and isinstance(exc, (URLError, TimeoutError, OSError)):
+                    if not http.is_custom_opener:
+                        time.sleep(0.45)
+                    continue
+                info_status = "err"
+                logger.warning(
+                    "MyBK student-info API read error; continuing isolated calls: %s", exc
+                )
+                break
 
         if need_ctdt or need_tkb:
             if need_ctdt and need_tkb:
@@ -3545,29 +3565,40 @@ def _fetch_ctdt_and_tkb_via_http(
                 emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại (HTTP API)...")
 
             def _isolated_post(url: str, label: str) -> tuple[Any, str]:
-                try:
-                    data_val = _post_mybk_api_json(
-                        http,
-                        url,
-                        bearer_token=hid_token,
-                        student_code=student_code,
-                    )
-                except HTTPError as exc:
-                    if "SESSION_EXPIRED" in str(exc):
-                        raise
-                    logger.warning("MyBK %s API HTTP %s", label, exc.code)
-                    return None, f"http={exc.code}"
-                except (
-                    URLError,
-                    TimeoutError,
-                    OSError,
-                    ValueError,
-                    json.JSONDecodeError,
-                ) as exc:
-                    if "SESSION_EXPIRED" in str(exc):
-                        raise
-                    logger.warning("MyBK %s API read error: %s", label, exc)
-                    return None, "err"
+                data_val: Any = None
+                for _api_attempt in range(2):
+                    try:
+                        data_val = _post_mybk_api_json(
+                            http,
+                            url,
+                            bearer_token=hid_token,
+                            student_code=student_code,
+                        )
+                        break
+                    except HTTPError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        if _api_attempt == 0 and exc.code in _TRANSIENT_HTTP_CODES:
+                            if not http.is_custom_opener:
+                                time.sleep(0.45)
+                            continue
+                        logger.warning("MyBK %s API HTTP %s", label, exc.code)
+                        return None, f"http={exc.code}"
+                    except (
+                        URLError,
+                        TimeoutError,
+                        OSError,
+                        ValueError,
+                        json.JSONDecodeError,
+                    ) as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        if _api_attempt == 0 and isinstance(exc, (URLError, TimeoutError, OSError)):
+                            if not http.is_custom_opener:
+                                time.sleep(0.45)
+                            continue
+                        logger.warning("MyBK %s API read error: %s", label, exc)
+                        return None, "err"
                 if (
                     data_val is None
                     and http.last_api_code
@@ -3637,8 +3668,9 @@ def _fetch_ctdt_and_tkb_via_http(
                 dag_tasks["tkb"] = _fetch_tkb_api_chain
 
             dag_results: dict[str, Any] = {}
+            api_max_workers = min(2 if degraded else 5, len(dag_tasks))
             if len(dag_tasks) > 1 and not http.is_custom_opener:
-                with ThreadPoolExecutor(max_workers=min(5, len(dag_tasks))) as api_pool:
+                with ThreadPoolExecutor(max_workers=api_max_workers) as api_pool:
                     fut_by_name = {name: api_pool.submit(fn) for name, fn in dag_tasks.items()}
                     session_exc: ValueError | None = None
                     for name, fut in fut_by_name.items():
@@ -4395,7 +4427,63 @@ def _dkmh_http_worker_count(http: _ReadOnlyHttpClient) -> int:
 
 
 _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
-_DKMH_SECTION_TIMEOUT_SECONDS = 8.0
+_DKMH_SECTION_TIMEOUT_SECONDS = 12.0
+_DKMH_OVERLOAD_SECTION_TIMEOUT_SECONDS = 22.0
+_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS = 25.0
+_DEGRADED_MYBK_HEALTH_STATES = frozenset({"SLOW", "DOWN", "CHALLENGE", "DKMH_OK_SSO_DOWN"})
+
+
+@dataclass(frozen=True)
+class _DkmhScanProfile:
+    degraded: bool
+    workers: int
+    http_timeout: float
+    section_timeout: float
+    max_transient_retries: int
+    backoff_base: float
+    backoff_cap: float
+    reprime_wait_timeout: float
+
+
+def _is_degraded_mybk_health(mybk_health: str) -> bool:
+    """Return True when MyBK health status signals slowness, overload, or challenge backoff."""
+    return str(mybk_health or "").strip().upper() in _DEGRADED_MYBK_HEALTH_STATES
+
+
+def _resolve_dkmh_scan_profile(
+    http: _ReadOnlyHttpClient | None = None,
+    *,
+    mybk_health: str = "",
+) -> _DkmhScanProfile:
+    """Select DKMH concurrency, timeouts, and retry backoff tuned to current MyBK health."""
+    degraded = _is_degraded_mybk_health(mybk_health)
+    if degraded:
+        return _DkmhScanProfile(
+            degraded=True,
+            workers=1,
+            http_timeout=_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS,
+            section_timeout=_DKMH_OVERLOAD_SECTION_TIMEOUT_SECONDS,
+            max_transient_retries=3,
+            backoff_base=0.75,
+            backoff_cap=5.0,
+            reprime_wait_timeout=90.0,
+        )
+    base_workers = (
+        _dkmh_http_worker_count(http)
+        if http is not None
+        else (2 if os.environ.get("HCMUT_CLOUD_MODE") == "1" else 3)
+    )
+    return _DkmhScanProfile(
+        degraded=False,
+        workers=base_workers,
+        http_timeout=15.0,
+        section_timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+        max_transient_retries=2,
+        backoff_base=0.35,
+        backoff_cap=2.5,
+        reprime_wait_timeout=60.0,
+    )
+
 
 _DKMH_OVERLOAD_PHRASES: tuple[str, ...] = (
     "he thong dkmh dang qua tai",
@@ -4403,6 +4491,8 @@ _DKMH_OVERLOAD_PHRASES: tuple[str, ...] = (
     "he thong qua tai",
     "may chu dang qua tai",
     "server dang qua tai",
+    "he thong dang ban",
+    "may chu dang ban",
     "he thong dkmh dang dong",
     "dkmh dang dong",
     "he thong dang dong",
@@ -4411,13 +4501,19 @@ _DKMH_OVERLOAD_PHRASES: tuple[str, ...] = (
     "he thong tam dong",
     "tam ngung phuc vu",
     "qua nhieu nguoi truy cap",
+    "vui long thu lai sau",
+    "khong the ket noi den may chu",
     "system is overloaded",
     "temporarily unavailable",
     "service unavailable",
     "too many requests",
+    "bad gateway",
     "502 bad gateway",
     "503 service",
     "504 gateway",
+    "gateway timeout",
+    "gateway time-out",
+    "connection timed out",
     "http status 500",
     "internal server error",
     "struts problem report",
@@ -4458,6 +4554,9 @@ def _is_dkmh_transient_http200(action: str, body: str) -> bool:
             "searchMonHocDangKy.action",
             "getDanhSachDotDK.action",
             "dangKyMonHocForm.action",
+            "getKetQuaDangKy.action",
+            "ketQuaDangKyView.action",
+            "getDanhSachMonHocDangKy.action",
         }
     low_raw = stripped.lower()
     # Never misclassify responses carrying legitimate DKMH markup for that action.
@@ -4468,6 +4567,8 @@ def _is_dkmh_transient_http200(action: str, body: str) -> bool:
     if act_name == "getDanhSachDotDK.action" and "getlichdangkybydotdkid(" in low_raw:
         return False
     if act_name == "dangKyMonHocForm.action" and "getdanhsachdotdk(" in low_raw:
+        return False
+    if act_name == "getKetQuaDangKy.action" and "panel-title" in low_raw:
         return False
 
     folded = _fold_dkmh_html_ascii(stripped)
@@ -4500,6 +4601,9 @@ def _make_dkmh_http_caller(
     aimd: _AimdConcurrencyController | None = None,
     max_transient_retries: int = 2,
     backoff_base: float = 0.35,
+    backoff_cap: float = 2.5,
+    reprime_wait_timeout: float = 60.0,
+    overload_timeout: float = _DKMH_OVERLOAD_SECTION_TIMEOUT_SECONDS,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[Callable[[], str], Callable[..., str]]:
     """Create thread-safe ``(_ensure_dkmh_form, _post_with_retry)`` with CAS re-auth & AIMD retries."""
@@ -4507,12 +4611,20 @@ def _make_dkmh_http_caller(
     auth_gen = [0]
     reprime_ready = threading.Event()
     reprime_ready.set()
+    eff_backoff_cap = max(float(backoff_base), float(backoff_cap))
+    eff_reprime_wait = max(5.0, float(reprime_wait_timeout))
+    eff_overload_timeout = max(1.0, float(overload_timeout))
 
     def _ensure_dkmh_form() -> str:
         retries = max(0, int(max_transient_retries))
         for attempt in range(retries + 1):
+            form_timeout = (
+                max(http.timeout, _DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS)
+                if (aimd is not None and aimd.congestion_count >= 2)
+                else None
+            )
             try:
-                status, final_url, html = http.get(URL_DKMH)
+                status, final_url, html = http.get(URL_DKMH, timeout=form_timeout)
             except HTTPError as exc:
                 if exc.code in {401, 403}:
                     raise ValueError(_SESSION_EXPIRED_MSG) from exc
@@ -4520,7 +4632,7 @@ def _make_dkmh_http_caller(
                     if aimd is not None:
                         aimd.on_congestion()
                     if attempt < retries:
-                        cap = min(2.0, backoff_base * (2**attempt))
+                        cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                         sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                         continue
                 raise
@@ -4528,7 +4640,7 @@ def _make_dkmh_http_caller(
                 if aimd is not None:
                     aimd.on_congestion()
                 if attempt < retries:
-                    cap = min(2.0, backoff_base * (2**attempt))
+                    cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                     sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                     continue
                 raise
@@ -4536,7 +4648,7 @@ def _make_dkmh_http_caller(
                 if aimd is not None:
                     aimd.on_congestion()
                 if attempt < retries:
-                    cap = min(2.0, backoff_base * (2**attempt))
+                    cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                     sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                     continue
                 raise HTTPError(
@@ -4552,7 +4664,7 @@ def _make_dkmh_http_caller(
                 if aimd is not None:
                     aimd.on_congestion()
                 if attempt < retries:
-                    cap = min(2.0, backoff_base * (2**attempt))
+                    cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                     sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                     continue
                 raise HTTPError(
@@ -4632,12 +4744,20 @@ def _make_dkmh_http_caller(
         timeout: float | None = None,
     ) -> str:
         def _call_once() -> tuple[int, str, str]:
-            reprime_ready.wait(timeout=30.0)
+            reprime_ready.wait(timeout=eff_reprime_wait)
             slot_cm = aimd.slot() if aimd is not None else nullcontext()
             with slot_cm:
-                reprime_ready.wait(timeout=30.0)
+                reprime_ready.wait(timeout=eff_reprime_wait)
+                eff_timeout = timeout
+                if (
+                    eff_timeout is not None
+                    and aimd is not None
+                    and aimd.congestion_count >= 2
+                    and eff_timeout < eff_overload_timeout
+                ):
+                    eff_timeout = eff_overload_timeout
                 try:
-                    return http.post_dkmh(action, data, timeout=timeout)
+                    return http.post_dkmh(action, data, timeout=eff_timeout)
                 except HTTPError as exc:
                     if exc.code in {401, 403}:
                         return exc.code, str(exc.url or URL_DKMH), ""
@@ -4647,7 +4767,7 @@ def _make_dkmh_http_caller(
             retries = max(0, int(max_transient_retries))
             reprimed_500 = False
             for attempt in range(retries + 1):
-                reprime_ready.wait(timeout=30.0)
+                reprime_ready.wait(timeout=eff_reprime_wait)
                 attempt_gen = auth_gen[0]
                 try:
                     st, final_url, body = _call_once()
@@ -4656,7 +4776,7 @@ def _make_dkmh_http_caller(
                         if aimd is not None:
                             aimd.on_congestion()
                         if attempt < retries:
-                            cap = min(2.5, backoff_base * (2**attempt))
+                            cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                             sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                             if exc.code == 500 and not reprimed_500:
                                 reprimed_500 = True
@@ -4667,7 +4787,7 @@ def _make_dkmh_http_caller(
                     if aimd is not None:
                         aimd.on_congestion()
                     if attempt < retries:
-                        cap = min(2.5, backoff_base * (2**attempt))
+                        cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                         sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                         continue
                     raise
@@ -4675,7 +4795,7 @@ def _make_dkmh_http_caller(
                     if aimd is not None:
                         aimd.on_congestion()
                     if attempt < retries:
-                        cap = min(2.5, backoff_base * (2**attempt))
+                        cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                         sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                         if st == 500 and not reprimed_500:
                             reprimed_500 = True
@@ -4696,7 +4816,7 @@ def _make_dkmh_http_caller(
                     if aimd is not None:
                         aimd.on_congestion()
                     if attempt < retries:
-                        cap = min(2.5, backoff_base * (2**attempt))
+                        cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                         sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
                         continue
                     raise HTTPError(
@@ -4734,6 +4854,7 @@ def _quick_refresh_dkmh_via_http(
     client: _ReadOnlyHttpClient | None = None,
     audit_mode: str = "session",
     initial_form_html: str | None = None,
+    mybk_health: str = "",
 ) -> WorkspaceData:
     """Fast 0-Playwright read-only DKMH quick seat refresh using guarded stdlib HTTP + CAS TGC."""
     if client is None and not has_valid_mybk_cookies(storage_state):
@@ -4754,17 +4875,35 @@ def _quick_refresh_dkmh_via_http(
                 eff_prog.percent = pct
                 eff_prog.message = msg
 
+    init_degraded = _is_degraded_mybk_health(mybk_health)
     _emit_local(
         "dkmh",
         15,
-        f"Đang kiểm tra nhanh sĩ số {len(quick_codes)} môn qua HTTP chỉ đọc...",
+        (
+            f"MyBK đang chậm/quá tải — đang kiểm tra tuần tự sĩ số {len(quick_codes)} môn..."
+            if init_degraded
+            else f"Đang kiểm tra nhanh sĩ số {len(quick_codes)} môn qua HTTP chỉ đọc..."
+        ),
     )
     owns_client = client is None
-    http = client or _ReadOnlyHttpClient(storage_state, prog=eff_prog, timeout=15.0)
-    workers = _dkmh_http_worker_count(http)
+    http = client or _ReadOnlyHttpClient(
+        storage_state,
+        prog=eff_prog,
+        timeout=_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS if init_degraded else 15.0,
+    )
+    profile = _resolve_dkmh_scan_profile(http, mybk_health=mybk_health)
+    workers = profile.workers
     aimd = _AimdConcurrencyController(initial_limit=workers, min_limit=1, max_limit=workers)
     reauth_ctx: dict[str, str] = {"hk_id": "", "dot_id": ""}
-    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(http, reauth_ctx, aimd=aimd)
+    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(
+        http,
+        reauth_ctx,
+        aimd=aimd,
+        max_transient_retries=profile.max_transient_retries,
+        backoff_base=profile.backoff_base,
+        backoff_cap=profile.backoff_cap,
+        reprime_wait_timeout=profile.reprime_wait_timeout,
+    )
 
     try:
         form_page_html = initial_form_html if initial_form_html is not None else _ensure_dkmh_form()
@@ -4924,7 +5063,7 @@ def _quick_refresh_dkmh_via_http(
                 s_html = _post_with_retry(
                     "searchMonHocDangKy.action",
                     {"msmh": pref},
-                    timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                    timeout=profile.section_timeout,
                 )
                 parsed_all = _parse_dkmh_search_all_ids(s_html)
                 for q_code, q_mhid in _parse_dkmh_search_quick_ids(s_html, quick_codes).items():
@@ -4958,7 +5097,7 @@ def _quick_refresh_dkmh_via_http(
                         _post_with_retry(
                             "getThongTinNhomLopMonHoc.action",
                             {"monHocId": mh_id},
-                            timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                            timeout=profile.section_timeout,
                         ),
                     )
                 ),
@@ -4988,6 +5127,7 @@ def _quick_refresh_dkmh_via_http(
 
         if workers > 1 and (len(q_prefixes) + len(q_found)) > 1:
             q_prefix_hits_count = 0
+            q_prefix_failed_ops = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
                 for code, mh_id in sorted(q_found.items()):
@@ -5011,12 +5151,14 @@ def _quick_refresh_dkmh_via_http(
                                         rem_f.cancel()
                                     raise
                                 failed_ops += 1
+                                q_prefix_failed_ops += 1
                                 for exp_c in q_prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_q:
                                         failed_codes.add(exp_c)
                                 continue
                             except (HTTPError, URLError, TimeoutError, OSError):
                                 failed_ops += 1
+                                q_prefix_failed_ops += 1
                                 for exp_c in q_prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_q:
                                         failed_codes.add(exp_c)
@@ -5073,66 +5215,84 @@ def _quick_refresh_dkmh_via_http(
                                 f"Đang cập nhật sĩ số {key_str} ({completed_q}/{max(len(scheduled_q), 1)})...",
                             )
 
-            if q_prefixes and q_prefix_hits_count == 0 and failed_ops == 0:
+            if q_prefixes and q_prefix_hits_count == 0 and q_prefix_failed_ops < len(q_prefixes):
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
-                _ensure_dkmh_form()
-                _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
-                _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
-                q_retry_queue = list(q_prefixes)
-                q_retry_searched = set(q_prefixes)
-                while q_retry_queue:
-                    pref = q_retry_queue.pop(0)
-                    attempted_ops += 1
-                    try:
-                        parsed_map = _fetch_q_prefix(pref, bypass=True)
-                    except ValueError as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-                        failed_ops += 1
+                pass1_q_prefix_failed = q_prefix_failed_ops
+                reprime_ok = True
+                try:
+                    _ensure_dkmh_form()
+                    _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                    _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    reprime_ok = False
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    reprime_ok = False
+                if reprime_ok:
+                    q_retry_queue = list(q_prefixes)
+                    q_retry_searched = set(q_prefixes)
+                    q_retry_hits = 0
+                    while q_retry_queue:
+                        pref = q_retry_queue.pop(0)
+                        attempted_ops += 1
+                        try:
+                            parsed_map = _fetch_q_prefix(pref, bypass=True)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            failed_ops += 1
+                            for exp_c in q_prefix_expected.get(pref, ()):
+                                if exp_c not in scheduled_q:
+                                    failed_codes.add(exp_c)
+                            continue
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            failed_ops += 1
+                            for exp_c in q_prefix_expected.get(pref, ()):
+                                if exp_c not in scheduled_q:
+                                    failed_codes.add(exp_c)
+                            continue
+                        q_retry_hits += len(parsed_map)
                         for exp_c in q_prefix_expected.get(pref, ()):
-                            if exp_c not in scheduled_q:
-                                failed_codes.add(exp_c)
-                        continue
-                    except (HTTPError, URLError, TimeoutError, OSError):
-                        failed_ops += 1
-                        for exp_c in q_prefix_expected.get(pref, ()):
-                            if exp_c not in scheduled_q:
-                                failed_codes.add(exp_c)
-                        continue
-                    for c_code, triple in parsed_map.items():
-                        if c_code in quick_set:
-                            q_found[c_code] = triple[0]
-                            q_found_meta[c_code] = triple
-                    if len(pref) == 3 and len(parsed_map) >= 40:
-                        missed = [
-                            c
-                            for c in q_prefix_expected.get(pref, ())
-                            if c not in parsed_map and c not in q_found
-                        ]
-                        for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                            if p4 not in q_retry_searched:
-                                q_retry_searched.add(p4)
-                                q_prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
-                                q_retry_queue.append(p4)
-                retry_q_codes = sorted(c for c in q_found if c not in sections_by_code)
-                for idx_q, code in enumerate(retry_q_codes, 1):
-                    _emit_local(
-                        "dkmh_sections",
-                        65 + int(30 * idx_q / max(1, len(retry_q_codes))),
-                        f"Đang cập nhật sĩ số {code} ({idx_q}/{len(retry_q_codes)})...",
-                    )
-                    scheduled_q.add(code)
-                    attempted_ops += 1
-                    try:
-                        sections_by_code[code] = _fetch_q_sections(code, q_found[code])
-                    except ValueError as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-                        failed_ops += 1
-                        failed_codes.add(code)
-                    except (HTTPError, URLError, TimeoutError, OSError):
-                        failed_ops += 1
-                        failed_codes.add(code)
+                            failed_codes.discard(exp_c)
+                        for c_code, triple in parsed_map.items():
+                            if c_code in quick_set:
+                                q_found[c_code] = triple[0]
+                                q_found_meta[c_code] = triple
+                        if len(pref) == 3 and len(parsed_map) >= 40:
+                            missed = [
+                                c
+                                for c in q_prefix_expected.get(pref, ())
+                                if c not in parsed_map and c not in q_found
+                            ]
+                            for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                                if p4 not in q_retry_searched:
+                                    q_retry_searched.add(p4)
+                                    q_prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
+                                    q_retry_queue.append(p4)
+                    if q_retry_hits > 0 and pass1_q_prefix_failed > 0:
+                        failed_ops = max(0, failed_ops - pass1_q_prefix_failed)
+                        attempted_ops = max(1, attempted_ops - len(q_prefixes))
+                    retry_q_codes = sorted(c for c in q_found if c not in sections_by_code)
+                    for idx_q, code in enumerate(retry_q_codes, 1):
+                        _emit_local(
+                            "dkmh_sections",
+                            65 + int(30 * idx_q / max(1, len(retry_q_codes))),
+                            f"Đang cập nhật sĩ số {code} ({idx_q}/{len(retry_q_codes)})...",
+                        )
+                        scheduled_q.add(code)
+                        attempted_ops += 1
+                        try:
+                            sections_by_code[code] = _fetch_q_sections(code, q_found[code])
+                            failed_codes.discard(code)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            failed_ops += 1
+                            failed_codes.add(code)
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            failed_ops += 1
+                            failed_codes.add(code)
         else:
             q_queue = list(q_prefixes)
             while q_queue:
@@ -5234,6 +5394,10 @@ def _quick_refresh_dkmh_via_http(
                 f"({len(refreshed_sections)} nhóm lớp) trong {dot_dk_name}."
             ),
         ]
+        if profile.degraded:
+            q_notes_list.append(
+                f"Chế độ chống nghẽn MyBK: tự chuyển sang 1 luồng tuần tự (chờ tối đa {int(profile.section_timeout)}s/truy vấn)."
+            )
         if shared_cache_hits[0] > 0:
             q_notes_list.append(
                 f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits[0]} lượt đọc từ cache RAM (giảm tải MyBK)."
@@ -5723,6 +5887,7 @@ def _finalize_workspace_from_scan(
     audit_mode: str,
     app_diag_note: str = "",
     shared_cache_hits: int = 0,
+    lag_mode_note: str = "",
 ) -> WorkspaceData:
     """Assemble final ``WorkspaceData`` and ``ScanAudit`` from pure-HTTP scan results."""
     courses_map: dict[str, WorkspaceCourse] = enriched["courses_map"]
@@ -5742,6 +5907,8 @@ def _finalize_workspace_from_scan(
             f"ĐKMH {to_fetch_count} môn ({len(all_sections)} nhóm lớp)."
         ),
     ]
+    if lag_mode_note:
+        audit_notes.append(lag_mode_note)
     if shared_cache_hits > 0:
         audit_notes.append(
             f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits} lượt đọc từ cache RAM (giảm tải MyBK)."
@@ -5831,6 +5998,7 @@ def _scan_mybk_via_http(
     client: _ReadOnlyHttpClient | None = None,
     cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None,
     ctdt_tkb_out: dict[str, Any] | None = None,
+    mybk_health: str = "",
 ) -> WorkspaceData:
     """Full / TKB-only / quick-refresh MyBK scanner over pure stdlib HTTP (0 Playwright)."""
     emit_lock = threading.Lock()
@@ -5839,12 +6007,26 @@ def _scan_mybk_via_http(
         with emit_lock:
             emit(stage, pct, msg)
 
+    init_degraded = _is_degraded_mybk_health(mybk_health)
     owns_client = client is None
-    http = client or _ReadOnlyHttpClient(storage_state, prog=prog, timeout=15.0)
-    workers = _dkmh_http_worker_count(http)
+    http = client or _ReadOnlyHttpClient(
+        storage_state,
+        prog=prog,
+        timeout=_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS if init_degraded else 15.0,
+    )
+    profile = _resolve_dkmh_scan_profile(http, mybk_health=mybk_health)
+    workers = profile.workers
     aimd = _AimdConcurrencyController(initial_limit=workers, min_limit=1, max_limit=workers)
     reauth_ctx: dict[str, str] = {"hk_id": "", "dot_id": ""}
-    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(http, reauth_ctx, aimd=aimd)
+    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(
+        http,
+        reauth_ctx,
+        aimd=aimd,
+        max_transient_retries=profile.max_transient_retries,
+        backoff_base=profile.backoff_base,
+        backoff_cap=profile.backoff_cap,
+        reprime_wait_timeout=profile.reprime_wait_timeout,
+    )
 
     def _snapshot_cookies() -> None:
         if session_out is None:
@@ -5896,6 +6078,7 @@ def _scan_mybk_via_http(
                 client=http,
                 audit_mode=audit_mode,
                 initial_form_html=initial_form_html,
+                mybk_health=mybk_health,
             )
 
         # Stage 2 & 3: Reuse per-session RAM CTĐT and TKB caches independently on warm rescan
@@ -5932,6 +6115,7 @@ def _scan_mybk_via_http(
                 password=password,
                 initial_app_response=initial_app_response,
                 prog=prog,
+                degraded=profile.degraded,
             )
             if reuse_ctdt and isinstance(cached_ctdt_raw, dict):
                 ctdt_data = copy.deepcopy(cached_ctdt_raw)
@@ -6254,7 +6438,7 @@ def _scan_mybk_via_http(
                     _post_with_retry(
                         "searchMonHocDangKy.action",
                         {"msmh": pref},
-                        timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                        timeout=profile.section_timeout,
                     )
                 ),
                 ttl_seconds=dkmh_cache_ttl,
@@ -6282,7 +6466,7 @@ def _scan_mybk_via_http(
                         _post_with_retry(
                             "getThongTinNhomLopMonHoc.action",
                             {"monHocId": mh_id},
-                            timeout=_DKMH_SECTION_TIMEOUT_SECONDS,
+                            timeout=profile.section_timeout,
                         ),
                     )
                 ),
@@ -6299,7 +6483,11 @@ def _scan_mybk_via_http(
         _emit_safe(
             "dkmh_search",
             68,
-            f"Đang tìm danh sách môn mở lớp trong {dot_dk_name} ({len(search_prefixes)} nhóm mã)...",
+            (
+                f"MyBK đang chậm/quá tải — quét tuần tự {dot_dk_name} ({len(search_prefixes)} nhóm mã)..."
+                if profile.degraded
+                else f"Đang tìm danh sách môn mở lớp trong {dot_dk_name} ({len(search_prefixes)} nhóm mã)..."
+            ),
         )
 
         # Stage 5: Single persistent warm-TLS producer–consumer pipeline
@@ -6314,6 +6502,7 @@ def _scan_mybk_via_http(
 
         if workers > 1 and (len(search_prefixes) + len(pre_resolved_codes)) > 1:
             prefix_hits_count = 0
+            pass1_prefix_failed_ops = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
                 prefix_inflight = 0
@@ -6347,12 +6536,14 @@ def _scan_mybk_via_http(
                                         rem_f.cancel()
                                     raise
                                 failed_ops += 1
+                                pass1_prefix_failed_ops += 1
                                 for exp_c in prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_courses:
                                         failed_codes.add(exp_c)
                                 continue
                             except (HTTPError, URLError, TimeoutError, OSError):
                                 failed_ops += 1
+                                pass1_prefix_failed_ops += 1
                                 for exp_c in prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_courses:
                                         failed_codes.add(exp_c)
@@ -6436,77 +6627,99 @@ def _scan_mybk_via_http(
                                     pool.submit(_fetch_sections, c_extra, found_ids[c_extra][0])
                                 ] = ("course", c_extra)
 
-            if search_prefixes and prefix_hits_count == 0 and failed_ops == 0:
+            if (
+                search_prefixes
+                and prefix_hits_count == 0
+                and pass1_prefix_failed_ops < len(search_prefixes)
+            ):
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
-                _ensure_dkmh_form()
-                _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
-                _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
-                retry_p_queue = list(search_prefixes)
-                retry_searched = set(search_prefixes)
-                while retry_p_queue:
-                    pref = retry_p_queue.pop(0)
-                    attempted_ops += 1
-                    try:
-                        parsed_map = _fetch_prefix(pref, bypass=True)
-                    except ValueError as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-                        failed_ops += 1
+                pass1_prefix_failed = pass1_prefix_failed_ops
+                reprime_ok = True
+                try:
+                    _ensure_dkmh_form()
+                    _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                    _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    reprime_ok = False
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    reprime_ok = False
+                if reprime_ok:
+                    retry_p_queue = list(search_prefixes)
+                    retry_searched = set(search_prefixes)
+                    retry_hits_count = 0
+                    while retry_p_queue:
+                        pref = retry_p_queue.pop(0)
+                        attempted_ops += 1
+                        try:
+                            parsed_map = _fetch_prefix(pref, bypass=True)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            failed_ops += 1
+                            for exp_c in prefix_expected.get(pref, ()):
+                                if exp_c not in scheduled_courses:
+                                    failed_codes.add(exp_c)
+                            continue
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            failed_ops += 1
+                            for exp_c in prefix_expected.get(pref, ()):
+                                if exp_c not in scheduled_courses:
+                                    failed_codes.add(exp_c)
+                            continue
+                        retry_hits_count += len(parsed_map)
                         for exp_c in prefix_expected.get(pref, ()):
-                            if exp_c not in scheduled_courses:
-                                failed_codes.add(exp_c)
-                        continue
-                    except (HTTPError, URLError, TimeoutError, OSError):
-                        failed_ops += 1
-                        for exp_c in prefix_expected.get(pref, ()):
-                            if exp_c not in scheduled_courses:
-                                failed_codes.add(exp_c)
-                        continue
-                    found_ids.update(parsed_map)
-                    if len(pref) == 3 and len(parsed_map) >= 40:
-                        missed = [
+                            failed_codes.discard(exp_c)
+                        found_ids.update(parsed_map)
+                        if len(pref) == 3 and len(parsed_map) >= 40:
+                            missed = [
+                                c
+                                for c in prefix_expected.get(pref, ())
+                                if c not in parsed_map and c not in found_ids
+                            ]
+                            for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+                                if p4 not in retry_searched:
+                                    retry_searched.add(p4)
+                                    prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
+                                    retry_p_queue.append(p4)
+                    if retry_hits_count > 0 and pass1_prefix_failed > 0:
+                        failed_ops = max(0, failed_ops - pass1_prefix_failed)
+                        attempted_ops = max(1, attempted_ops - len(search_prefixes))
+                    retry_targets = {c for c in found_ids if c in target_codes}
+                    if is_sparse_ctdt:
+                        extra_open_retry = [
                             c
-                            for c in prefix_expected.get(pref, ())
-                            if c not in parsed_map and c not in found_ids
+                            for c in sorted(found_ids)
+                            if c not in wanted_codes
+                            and c not in registered_d1
+                            and c not in active_set
+                            and c not in grades_map
+                            and not (
+                                re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80
+                            )
                         ]
-                        for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                            if p4 not in retry_searched:
-                                retry_searched.add(p4)
-                                prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
-                                retry_p_queue.append(p4)
-                retry_targets = {c for c in found_ids if c in target_codes}
-                if is_sparse_ctdt:
-                    extra_open_retry = [
-                        c
-                        for c in sorted(found_ids)
-                        if c not in wanted_codes
-                        and c not in registered_d1
-                        and c not in active_set
-                        and c not in grades_map
-                        and not (
-                            re.fullmatch(r"[A-Z]{2}4\d{3}", c) and standing.projected_tctl < 80
+                        retry_targets.update(extra_open_retry[:45])
+                    retry_codes = sorted(c for c in retry_targets if c not in sections_by_code)
+                    for idx_r, code in enumerate(retry_codes, 1):
+                        _emit_safe(
+                            "dkmh_sections",
+                            74 + int(20 * idx_r / max(1, len(retry_codes))),
+                            f"Đang quét lịch lớp {code} ({idx_r}/{len(retry_codes)})...",
                         )
-                    ]
-                    retry_targets.update(extra_open_retry[:45])
-                retry_codes = sorted(c for c in retry_targets if c not in sections_by_code)
-                for idx_r, code in enumerate(retry_codes, 1):
-                    _emit_safe(
-                        "dkmh_sections",
-                        74 + int(20 * idx_r / max(1, len(retry_codes))),
-                        f"Đang quét lịch lớp {code} ({idx_r}/{len(retry_codes)})...",
-                    )
-                    scheduled_courses.add(code)
-                    attempted_ops += 1
-                    try:
-                        sections_by_code[code] = _fetch_sections(code, found_ids[code][0])
-                    except ValueError as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-                        failed_ops += 1
-                        failed_codes.add(code)
-                    except (HTTPError, URLError, TimeoutError, OSError):
-                        failed_ops += 1
-                        failed_codes.add(code)
+                        scheduled_courses.add(code)
+                        attempted_ops += 1
+                        try:
+                            sections_by_code[code] = _fetch_sections(code, found_ids[code][0])
+                            failed_codes.discard(code)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            failed_ops += 1
+                            failed_codes.add(code)
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            failed_ops += 1
+                            failed_codes.add(code)
         else:
             p_queue = list(search_prefixes)
             while p_queue:
@@ -6602,6 +6815,24 @@ def _scan_mybk_via_http(
         for code in sorted(sections_by_code):
             all_sections.extend(sections_by_code[code])
 
+        if (
+            dot_is_open
+            and not all_sections
+            and attempted_ops > 0
+            and (failed_ops > 0 or (len(target_codes) >= 3 and not found_ids))
+        ):
+            raise RuntimeError(
+                f"MyBK DKMH không trả về nhóm lớp nào trong đợt {dot_dk_name} "
+                "(máy chủ có thể đang quá tải hoặc phiên tạm nghẽn). "
+                "Dữ liệu cũ vẫn được giữ nguyên — hãy thử quét lại sau vài giây."
+            )
+
+        lag_mode_note = (
+            f"Chế độ chống nghẽn MyBK: tự chuyển sang 1 luồng tuần tự (chờ tối đa {int(profile.section_timeout)}s/truy vấn)."
+            if profile.degraded
+            else ""
+        )
+
         _snapshot_cookies()
         ws = _finalize_workspace_from_scan(
             ctdt_data=ctdt_data,
@@ -6621,6 +6852,7 @@ def _scan_mybk_via_http(
             audit_mode=audit_mode,
             app_diag_note=app_diag_note,
             shared_cache_hits=shared_cache_hits[0],
+            lag_mode_note=lag_mode_note,
         )
         _emit_safe("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
         return ws
@@ -6649,6 +6881,7 @@ def scan_mybk_readonly(
     tkb_only: bool = False,
     cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None,
     ctdt_tkb_out: dict[str, Any] | None = None,
+    mybk_health: str = "",
 ) -> WorkspaceData:
     """Log into MyBK (pure-HTTP RAM creds/session, or interactive Edge login + pure-HTTP scan)."""
     _ = headless  # Kept for backwards-compatible signature; credentials/session use 0 Chromium.
@@ -6696,6 +6929,7 @@ def scan_mybk_readonly(
                 session_out=session_out,
                 prog=prog,
                 emit=_emit,
+                mybk_health=mybk_health,
             )
 
         if mode == "interactive":
@@ -6723,6 +6957,7 @@ def scan_mybk_readonly(
                 tkb_only=tkb_only,
                 cached_ctdt_tkb=cached_ctdt_tkb,
                 ctdt_tkb_out=ctdt_tkb_out,
+                mybk_health=mybk_health,
             )
 
         return _scan_mybk_via_http(
@@ -6743,6 +6978,7 @@ def scan_mybk_readonly(
             tkb_only=tkb_only,
             cached_ctdt_tkb=cached_ctdt_tkb,
             ctdt_tkb_out=ctdt_tkb_out,
+            mybk_health=mybk_health,
         )
     except Exception:
         if progress_cb is not None:
@@ -6767,6 +7003,7 @@ def quick_fetch_extra_courses_via_http(
     session_out: dict[str, Any] | None = None,
     progress_cb: Callable[[ScanProgress], None] | None = None,
     client: _ReadOnlyHttpClient | None = None,
+    mybk_health: str = "",
 ) -> WorkspaceData:
     """Fetch 1-10 extra DKMH courses over pure-HTTP read-only endpoints without rescanning CTĐT/TKB/grades.
 
@@ -6807,6 +7044,7 @@ def quick_fetch_extra_courses_via_http(
                 emit=_emit,
                 client=client,
                 audit_mode="session",
+                mybk_health=mybk_health,
             )
         if username.strip() and password:
             return _scan_mybk_via_http(
@@ -6822,6 +7060,7 @@ def quick_fetch_extra_courses_via_http(
                 session_out=session_out,
                 prog=prog,
                 emit=_emit,
+                mybk_health=mybk_health,
             )
         raise ValueError(_SESSION_EXPIRED_MSG)
     except Exception:

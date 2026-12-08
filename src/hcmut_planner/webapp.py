@@ -1305,6 +1305,16 @@ def _update_filter_after_extra_courses(
     return cur_flt.model_copy(update=updates), unhidden_codes
 
 
+def _workspace_d1_credits(ws: WorkspaceData) -> int:
+    """Return total credits across already-registered D1/Đ2 courses present in ``ws``."""
+    courses_by_code = {c.code.strip().upper(): c for c in ws.courses if c.code.strip()}
+    return sum(
+        courses_by_code[code.strip().upper()].credits
+        for code in ws.registered_d1
+        if code.strip().upper() in courses_by_code
+    )
+
+
 @dataclass
 class AppState:
     root_dir: Path
@@ -1313,6 +1323,7 @@ class AppState:
     scan_semaphore: threading.Semaphore | None = None
     scan_queue: FifoScanQueue | None = None
     solve_gate: FifoSolveGate | None = None
+    health_monitor: MybkHealthMonitor | None = field(default=None, repr=False)
     csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_seen: float = field(default_factory=monotonic)
@@ -1362,6 +1373,16 @@ class AppState:
     def _notify_scan_event_locked(self) -> None:
         self.scan_event_seq += 1
         self.scan_event_cond.notify_all()
+
+    def _current_mybk_health_status(self) -> str:
+        mon = self.health_monitor
+        if mon is None:
+            return ""
+        try:
+            snap = mon.get_snapshot()
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            return ""
+        return str(snap.get("status") or "").strip().upper()
 
     def scan_status_payload_locked(self) -> dict[str, Any]:
         return {
@@ -1692,12 +1713,17 @@ class AppState:
             if queue is not None:
                 ticket = queue.acquire()
             try:
+                extra_kwargs: dict[str, Any] = {
+                    "storage_state": storage_snap,
+                    "target_dot_hint": ws.dot_dk_name or "",
+                    "session_out": fresh_session_box,
+                }
+                if _fn_accepts_kwarg(quick_fetch_extra_courses_via_http, "mybk_health"):
+                    extra_kwargs["mybk_health"] = self._current_mybk_health_status()
                 updated_ws = quick_fetch_extra_courses_via_http(
                     ws,
                     clean_codes,
-                    storage_state=storage_snap,
-                    target_dot_hint=ws.dot_dk_name or "",
-                    session_out=fresh_session_box,
+                    **extra_kwargs,
                 )
             except (ValueError, RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
                 if "SESSION_EXPIRED" in str(exc):
@@ -1984,7 +2010,9 @@ class AppState:
                     fallback_prefix=det_pref,
                 )
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
+            default_max_credits = min(30, max(18, _workspace_d1_credits(ws)))
             flt_snap = InteractiveFilter(
+                max_credits=default_max_credits,
                 allowed_prefixes=default_pref,
                 focus_track="all",
                 max_workload=5,
@@ -2528,6 +2556,8 @@ class AppState:
                     scan_kwargs["ctdt_tkb_out"] = ctdt_tkb_box
                 if _scan_fn_accepts_extra_codes(scan_mybk_readonly):
                     scan_kwargs["extra_codes"] = extra_codes_snap
+                if _fn_accepts_kwarg(scan_mybk_readonly, "mybk_health"):
+                    scan_kwargs["mybk_health"] = self._current_mybk_health_status()
 
                 try:
                     ws = scan_mybk_readonly(**scan_kwargs)
@@ -2574,10 +2604,14 @@ class AppState:
                     self._notify_scan_event_locked()
 
                 if existing_ws is not None and existing_flt is not None:
+                    flt_updates: dict[str, Any] = {}
+                    if busy_slots_snap:
+                        flt_updates["custom_busy_slots"] = busy_slots_snap
+                    refreshed_d1_credits = _workspace_d1_credits(ws)
+                    if refreshed_d1_credits > existing_flt.max_credits:
+                        flt_updates["max_credits"] = min(30, refreshed_d1_credits)
                     eff_flt = (
-                        existing_flt.model_copy(update={"custom_busy_slots": busy_slots_snap})
-                        if busy_slots_snap
-                        else existing_flt
+                        existing_flt.model_copy(update=flt_updates) if flt_updates else existing_flt
                     )
                     with self.lock:
                         if self._auth_generation != auth_gen:
@@ -2754,6 +2788,7 @@ class SessionManager:
         self._lock = threading.Lock()
         self.sessions: dict[str, AppState] = {}
         self._on_evict: Callable[[str], Any] | None = on_evict
+        self.health_monitor: MybkHealthMonitor | None = None
         self._demo_template: tuple[WorkspaceData, InteractiveFilter, dict[str, Any]] | None = None
         if self.public_demo:
             if demo_template is not None:
@@ -2803,6 +2838,7 @@ class SessionManager:
             cloud_mode=self.cloud_mode,
             scan_queue=self.scan_queue,
             solve_gate=self.solve_gate,
+            health_monitor=self.health_monitor,
         )
         if self.public_demo and self._demo_template is not None:
             tmpl_ws, tmpl_flt, tmpl_res = self._demo_template
@@ -2981,7 +3017,9 @@ def make_handler(
     monitor: MybkHealthMonitor | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
+    state.health_monitor = eff_monitor
     if sessions is not None:
+        sessions.health_monitor = eff_monitor
         sessions.set_evict_callback(eff_monitor.remove_user_webhook)
     sse_semaphore = threading.BoundedSemaphore(
         _env_int("HCMUT_MAX_CONCURRENT_SSE", MAX_CONCURRENT_SSE, min_value=1)
