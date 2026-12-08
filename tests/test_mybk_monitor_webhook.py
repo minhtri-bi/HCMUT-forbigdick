@@ -205,8 +205,8 @@ def test_user_webhook_green_only_transitions_and_env_isolation():
     assert "SecretTokenAlpha" not in json.dumps(snap0)
     assert "123456789012345678" not in json.dumps(snap0)
 
-    def _step(target_state: str) -> None:
-        fake_mono[0] += 15.0
+    def _step(target_state: str, dt: float = 15.0) -> None:
+        fake_mono[0] += dt
         probe_state[0] = target_state
         accepted, _, _ = mon.trigger_check_now()
         assert accepted is True
@@ -232,10 +232,10 @@ def test_user_webhook_green_only_transitions_and_env_isolation():
     _step("UP")
     assert len(sent) == 2
 
-    # UP -> CHALLENGE silent; CHALLENGE -> UP fires
+    # UP -> CHALLENGE silent; CHALLENGE backoff (30s+) honored; CHALLENGE -> UP fires after backoff
     _step("CHALLENGE")
     assert len(sent) == 2
-    _step("UP")
+    _step("UP", dt=40.0)
     assert len(sent) == 3
 
     # UP -> DKMH_OK_SSO_DOWN silent; DKMH_OK_SSO_DOWN -> UP fires
@@ -274,8 +274,8 @@ def test_user_webhook_usable_mode_transitions():
     )
     mon.set_user_webhook("sess-usable", VALID_HOOK_B, notify_on="usable")
 
-    def _step(target_state: str) -> None:
-        fake_mono[0] += 15.0
+    def _step(target_state: str, dt: float = 15.0) -> None:
+        fake_mono[0] += dt
         probe_state[0] = target_state
         accepted, _, _ = mon.trigger_check_now()
         assert accepted is True
@@ -304,10 +304,10 @@ def test_user_webhook_usable_mode_transitions():
     _step("SLOW")
     assert len(sent) == 2
 
-    # SLOW -> CHALLENGE: silent; CHALLENGE -> DKMH_OK_SSO_DOWN: fires
+    # SLOW -> CHALLENGE: silent; CHALLENGE -> DKMH_OK_SSO_DOWN after 30s+ backoff: fires
     _step("CHALLENGE")
     assert len(sent) == 2
-    _step("DKMH_OK_SSO_DOWN")
+    _step("DKMH_OK_SSO_DOWN", dt=40.0)
     assert len(sent) == 3
 
     assert mon.get_user_webhook("sess-usable")["send_count"] == 3
@@ -1067,3 +1067,321 @@ def test_discord_post_and_edit_url_builders_and_ssrf_safety():
     assert (
         mybk_monitor._build_discord_post_url("http://127.0.0.1/api/webhooks/1/a", wait=True) == ""
     )
+    # Arbitrary query params rejected on both POST and PATCH builders (H-SEC-5)
+    assert mybk_monitor._build_discord_post_url(f"{VALID_HOOK_A}?a=1", wait=False) == ""
+    assert mybk_monitor._build_discord_post_url(f"{VALID_HOOK_A}?a=1", wait=True) == ""
+    assert mybk_monitor._build_discord_edit_url(f"{VALID_HOOK_A}?a=1", "1234567890123456789") == ""
+
+
+def test_discord_webhook_canonicalization_dedup_cooldown_persistence_and_ip_rate_limit():
+    """Verify H-SEC-5: canonicalization, arbitrary query rejection, dedup, cooldown persistence, IP limit."""
+    # 1. Arbitrary query parameters rejected; host aliases + wait stripped to canonical discord.com
+    for bad_q in (
+        f"{VALID_HOOK_A}?a=1",
+        f"{VALID_HOOK_A}?foo=bar&thread_id=12345",
+        f"{VALID_HOOK_A}?thread_id=notdigits",
+        f"{VALID_HOOK_A}?thread_id=111&thread_id=222",
+        f"{VALID_HOOK_A}?wait=maybe",
+        f"{VALID_HOOK_A}?=1",
+    ):
+        assert validate_discord_webhook(bad_q) is False
+        assert mybk_monitor.canonicalize_discord_webhook(bad_q) == ""
+
+    ptb_variant = VALID_HOOK_A.replace("https://discord.com/", "https://ptb.discord.com/")
+    canary_variant = VALID_HOOK_A.replace("https://discord.com/", "https://canary.discordapp.com/")
+    assert mybk_monitor.canonicalize_discord_webhook(f"{ptb_variant}?wait=true") == VALID_HOOK_A
+    assert (
+        mybk_monitor.canonicalize_discord_webhook(f"{canary_variant}?wait=false&thread_id=555666")
+        == f"{VALID_HOOK_A}?thread_id=555666"
+    )
+
+    # 2. Deduplication by canonical (webhook_id, token) across subscribers + remove/set cooldown persistence
+    fake_mono = [1000.0]
+    probe_state = ["DOWN"]
+    posts: list[tuple[str, dict[str, Any]]] = []
+
+    mon = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_make_stateful_probe(probe_state),
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: fake_mono[0],
+        discord_sender=lambda url, payload: (
+            posts.append((url, payload)) or (True, 200, "1000000000000000009")
+        ),
+        user_webhook_ip_rate_limit=3,
+        user_webhook_ip_rate_window_seconds=60.0,
+    )
+
+    # Session 1 registers VALID_HOOK_A; Session 2 registers ptb alias of SAME (wid, token)
+    mon.set_user_webhook("sess-1", VALID_HOOK_A, client_ip="203.0.113.10")
+    mon.set_user_webhook("sess-2", ptb_variant, client_ip="203.0.113.11")
+    # Deduplicated: only 1 active subscriber owns (wid, token)
+    assert mon.get_user_webhook("sess-1")["configured"] is False
+    assert mon.get_user_webhook("sess-2")["configured"] is True
+
+    # Test ping cooldown cannot be bypassed by remove+set or host tweak or new session
+    ok_t1, retry_t1, _, _ = mon.send_user_webhook_test("sess-2", client_ip="203.0.113.11")
+    assert ok_t1 is True and retry_t1 == 0
+    assert len(posts) == 1
+    assert posts[0][0] == VALID_HOOK_A  # Canonicalized to discord.com
+
+    fake_mono[0] += 2.0
+    mon.remove_user_webhook("sess-2")
+    mon.set_user_webhook("sess-2", canary_variant, client_ip="203.0.113.11")
+    ok_t2, retry_t2, _, _ = mon.send_user_webhook_test("sess-2", client_ip="203.0.113.11")
+    assert ok_t2 is False and retry_t2 == 8
+    assert len(posts) == 1
+
+    # Alert cooldown (5 min) also survives remove+set + recovery fires only ONCE (no amplification)
+    posts.clear()
+    fake_mono[0] += 20.0
+    mon.trigger_check_now()  # INIT -> DOWN
+    fake_mono[0] += 20.0
+    probe_state[0] = "UP"
+    mon.trigger_check_now()  # DOWN -> UP -> 1 alert
+    assert len(posts) == 1
+
+    fake_mono[0] += 20.0
+    mon.remove_user_webhook("sess-2")
+    mon.set_user_webhook("sess-3", ptb_variant, client_ip="203.0.113.12")
+    probe_state[0] = "DOWN"
+    mon.trigger_check_now()
+    fake_mono[0] += 20.0
+    mon.trigger_check_now()
+    fake_mono[0] += 20.0
+    probe_state[0] = "UP"
+    mon.trigger_check_now()  # Still inside 300s alert cooldown -> 0 new POSTs!
+    assert len(posts) == 1
+
+    # 3. Per-IP sliding-window rate limit helper
+    assert mon.check_webhook_ip_rate_limit("198.51.100.7") == (True, 0)
+    assert mon.check_webhook_ip_rate_limit("198.51.100.7") == (True, 0)
+    assert mon.check_webhook_ip_rate_limit("198.51.100.7") == (True, 0)
+    allowed4, retry4 = mon.check_webhook_ip_rate_limit("198.51.100.7")
+    assert allowed4 is False and retry4 >= 1
+    fake_mono[0] += 61.0
+    assert mon.check_webhook_ip_rate_limit("198.51.100.7") == (True, 0)
+
+
+def test_monitor_challenge_overflow_slow_patch_backoff_async_order_and_overload_detection(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify M-MON-1, M-MON-2, M-MON-3, M-MON-4, and L-MON error sanitization."""
+    # 1. M-MON-1: challenge_streak=1025 does NOT raise OverflowError
+    p_start = mybk_monitor.parse_vn_datetime(
+        mybk_monitor.DEFAULT_PEAK_START, mybk_monitor.DEFAULT_PEAK_START
+    )
+    p_end = mybk_monitor.parse_vn_datetime(
+        mybk_monitor.DEFAULT_PEAK_END, mybk_monitor.DEFAULT_PEAK_END
+    )
+    delay, mode = mybk_monitor.compute_next_interval_seconds(
+        datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        "CHALLENGE",
+        1025,
+        peak_start=p_start,
+        peak_end=p_end,
+        rng=lambda lo, _hi: lo,
+    )
+    assert mode == "backoff" and delay == 240.0
+
+    # M-MON-1: _probe_in_flight always resets in finally even if _now_fn raises
+    boom_now = [False]
+
+    def _flaky_now() -> datetime:
+        if boom_now[0]:
+            boom_now[0] = False
+            raise RuntimeError("clock glitch")
+        return datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ)
+
+    mon_err = MybkHealthMonitor(
+        enabled=True,
+        probe_fn=lambda _u, _t: ProbeResult(True, 200, 120),
+        now_fn=_flaky_now,
+    )
+    boom_now[0] = True
+    with pytest.raises(RuntimeError, match="clock glitch"):
+        mon_err.trigger_check_now()
+    assert mon_err.get_snapshot()["probe_in_flight"] is False
+
+    # 2. M-MON-2: SLOW alert does NOT fire spurious immediate PATCH on consecutive SLOW;
+    #    down_streak_since_alert resets on every UP
+    fake_mono = [500.0]
+    probe_state = ["DOWN"]
+    posts: list[tuple[str, dict[str, Any]]] = []
+    edits: list[tuple[str, str, dict[str, Any]]] = []
+
+    mon_slow = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_make_stateful_probe(probe_state),
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: fake_mono[0],
+        discord_sender=lambda u, p: posts.append((u, p)) or (True, 200, "2000000000000000001"),
+        discord_editor=lambda u, m, p: edits.append((u, m, p)) or (True, 200),
+    )
+    mon_slow.set_user_webhook("sess-slow", VALID_HOOK_A, notify_on="usable")
+    fake_mono[0] += 15.0
+    mon_slow.trigger_check_now()  # DOWN
+    fake_mono[0] += 15.0
+    probe_state[0] = "SLOW"
+    mon_slow.trigger_check_now()  # DOWN -> SLOW (1 POST)
+    assert len(posts) == 1 and len(edits) == 0
+    fake_mono[0] += 15.0
+    mon_slow.trigger_check_now()  # SLOW -> SLOW (0 spurious PATCH!)
+    assert len(posts) == 1 and len(edits) == 0
+
+    # Verify down_streak_since_alert resets on EVERY UP even when armed=True
+    with mon_slow.lock:
+        sub_s = mon_slow._user_webhooks["sess-slow"]
+        sub_s.armed = True
+        sub_s.down_streak_since_alert = 3
+    fake_mono[0] += 15.0
+    probe_state[0] = "UP"
+    mon_slow.trigger_check_now()
+    with mon_slow.lock:
+        assert mon_slow._user_webhooks["sess-slow"].down_streak_since_alert == 0
+
+    # 3. M-MON-2: Serialized async delivery drops stale PATCHes & prevents double-POST
+    first_patch_started = threading.Event()
+    release_first_patch = threading.Event()
+    async_patches: list[str] = []
+
+    def _fake_async_post_ex(
+        _u: str, _p: dict[str, Any], *, wait: bool = False, timeout_sec: float = 8.0
+    ):
+        return True, 200, "3000000000000000001"
+
+    def _fake_async_patch(_u: str, _mid: str, payload: dict[str, Any], timeout_sec: float = 8.0):
+        title = payload["embeds"][0]["title"]
+        async_patches.append(title)
+        if len(async_patches) == 1:
+            first_patch_started.set()
+            release_first_patch.wait(timeout=3.0)
+        return True, 200
+
+    monkeypatch.setattr(mybk_monitor, "_post_discord_webhook_ex", _fake_async_post_ex)
+    monkeypatch.setattr(mybk_monitor, "_patch_discord_webhook_message", _fake_async_patch)
+    async_mono = [100.0]
+    async_state = ["DOWN"]
+    mon_async = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_make_stateful_probe(async_state),
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: async_mono[0],
+        discord_sender=None,
+        discord_editor=None,
+    )
+    mon_async.set_user_webhook("sub-async", VALID_HOOK_A, notify_on="green")
+    try:
+        async_mono[0] += 15.0
+        mon_async.trigger_check_now()  # DOWN
+        async_mono[0] += 15.0
+        async_state[0] = "UP"
+        mon_async.trigger_check_now()  # DOWN -> UP (async POST)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with mon_async.lock:
+                if mon_async._user_webhooks["sub-async"].last_message_id:
+                    break
+            time.sleep(0.01)
+        assert mon_async._user_webhooks["sub-async"].last_message_id == "3000000000000000001"
+
+        # Trigger PATCH #1 (UP:2) and block it, then queue PATCH #2 (DOWN) and PATCH #3 (SLOW)
+        async_mono[0] += 15.0
+        mon_async.trigger_check_now()  # UP:2 -> PATCH #1 starts and blocks
+        assert first_patch_started.wait(timeout=2.0)
+
+        async_mono[0] += 15.0
+        async_state[0] = "DOWN"
+        mon_async.trigger_check_now()  # Queues PATCH #2 (DOWN)
+        async_mono[0] += 15.0
+        async_state[0] = "SLOW"
+        mon_async.trigger_check_now()  # Queues PATCH #3 (SLOW), superseding PATCH #2!
+
+        release_first_patch.set()
+        deadline2 = time.monotonic() + 2.0
+        while time.monotonic() < deadline2:
+            with mon_async.lock:
+                if mon_async._user_webhooks["sub-async"].last_edited_state == "SLOW":
+                    break
+            time.sleep(0.01)
+        # PATCH #2 (DOWN) was dropped as stale; only PATCH #1 and PATCH #3 executed!
+        assert len(async_patches) == 2
+        assert "chậm" in async_patches[-1].lower()
+    finally:
+        release_first_patch.set()
+        mon_async.stop()
+
+    # 4. M-MON-3: trigger_check_now honors CHALLENGE backoff
+    ch_mono = [200.0]
+    ch_state = ["CHALLENGE"]
+    mon_ch = MybkHealthMonitor(
+        enabled=True,
+        cooldown_seconds=12.0,
+        probe_fn=_make_stateful_probe(ch_state),
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+        monotonic_fn=lambda: ch_mono[0],
+        rng_fn=lambda lo, _hi: lo,
+    )
+    ok_c1, _, snap_c1 = mon_ch.trigger_check_now()
+    assert ok_c1 is True and snap_c1["status"] == "CHALLENGE"
+    ch_mono[0] += 15.0  # > 12s normal cooldown, but < 30s CHALLENGE backoff!
+    ok_c2, retry_c2, _ = mon_ch.trigger_check_now()
+    assert ok_c2 is False and retry_c2 == 15
+    ch_mono[0] += 16.0  # Past 30s backoff
+    ch_state[0] = "UP"
+    ok_c3, _, snap_c3 = mon_ch.trigger_check_now()
+    assert ok_c3 is True and snap_c3["status"] == "UP"
+
+    # 5. M-MON-4: HTML entities + newline split -> OVERLOAD; bad 3xx redirect -> DOWN (no SSO probe)
+    assert (
+        mybk_monitor.classify_body("H&#7879; th&#7889;ng &#272;KMH &#273;ang &#273;&ocirc;ng")
+        == "OVERLOAD"
+    )
+    assert mybk_monitor.classify_body("Hệ thống ĐKMH\n   đang\tđông") == "OVERLOAD"
+
+    for bad_loc in (
+        "/dkmh/busy.jsp",
+        "/dkmh/closed.action",
+        "https://mybk.hcmut.edu.vn/dkmh/overload.html",
+        "https://mybk.hcmut.edu.vn/dkmh/quatai.jsp",
+        "https://mybk.hcmut.edu.vn/dkmh/wait.html",
+        "https://mybk.hcmut.edu.vn/dkmh/dong.html",
+        "https://mybk.hcmut.edu.vn/notice.html",
+        "https://evil.example/cas/login",
+        "",
+    ):
+        probed: list[str] = []
+
+        def _bad_redir_probe(
+            url: str, _t: float, loc: str = bad_loc, seen: list[str] = probed
+        ) -> ProbeResult:
+            seen.append(url)
+            return ProbeResult(True, 302, 110, location=loc)
+
+        ev = mybk_monitor.run_two_stage_probe(probe_fn=_bad_redir_probe)
+        assert ev.status == "DOWN", f"Location {bad_loc!r} must be DOWN"
+        assert probed == [DKMH_PROBE_URL], f"Should not probe SSO on bad redirect {bad_loc!r}"
+
+    # Healthy /dkmh/login.action redirect still probes SSO and reports UP
+    ev_ok = mybk_monitor.run_two_stage_probe(
+        probe_fn=lambda url, _t: (
+            ProbeResult(True, 302, 100, location="/dkmh/login.action")
+            if url == DKMH_PROBE_URL
+            else ProbeResult(True, 200, 120)
+        )
+    )
+    assert ev_ok.status == "UP"
+
+    # 6. L-MON: Sanitize raw str(exc) in public snapshots
+    secret_marker = "INTERNAL_PROXY_SECRET_10_0_0_99"
+    mon_exc = MybkHealthMonitor(
+        enabled=True,
+        probe_fn=lambda _u, _t: (_ for _ in ()).throw(RuntimeError(f"boom {secret_marker}")),
+        now_fn=lambda: datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
+    )
+    ok_e, _, snap_e = mon_exc.trigger_check_now()
+    assert ok_e is True and snap_e["status"] == "DOWN"
+    assert secret_marker not in json.dumps(snap_e)
