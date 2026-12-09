@@ -701,6 +701,7 @@
       };
       if ($("inpMonitorWebhookUrl")) $("inpMonitorWebhookUrl").value = "";
       renderMonitorWebhookUi();
+      if (typeof resetRadarClientState === "function") resetRadarClientState();
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
       renderScanScreen("hidden");

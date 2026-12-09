@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-09-nang-cap-rubric-4-tru-cot-12",
+    "deployed_at": "2026-12-09T17:07:15+07:00",
+    "title": "Nâng cấp Rubric 4 trụ cột · 12 tiêu chí (9 chế độ) & thêm Radar Slot chỉ đọc",
+    "bullets": [
+      "Xếp lịch (Rubric 4 trụ cột · 12 tiêu chí): bổ sung chế độ mới Dọn đường Đồ án (tự thích ứng hệ 4 năm và 5 năm PFIEV/Kiến trúc), nâng cấp Trống tuần tối đa tính theo ngày trống liền mạch, buổi sáng/chiều trống và ghép lớp lệch tuần, đồng bộ tối ưu CP-SAT.",
+      "Bảng điểm & giải thích Rubric: gom 12 tiêu chí (100đ) vào 4 trụ cột rõ ràng trong bảng điểm phương án, tự phân bổ lại trọng số khi không có lịch Đợt 1 hoặc đã xong 0 TC, và hiển thị gọn số ngày/buổi trống ngay thanh lịch.",
+      "Radar Slot (100% Chỉ đọc): thêm ngăn theo dõi suất trống theo môn/nhóm (khớp lịch tuần học, tùy chọn giữ ngày trống T2–T6) và chế độ Săn +Δ Rubric tự quét cơ hội nâng điểm từ lớp đang đầy, xem trước so sánh kèm bước thao tác ĐKMH thủ công và báo trực tiếp hoặc qua Discord Webhook cá nhân."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-xep-lich-nhan-biet-tuan-hoc",
     "deployed_at": "2026-12-09T14:06:36+07:00",
     "title": "Xếp lịch nhận biết tuần học (Lab cách tuần, môn nửa kỳ) & hiển thị dải tuần trên ô ghép",

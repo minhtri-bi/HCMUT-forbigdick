@@ -1257,7 +1257,8 @@
         <li><a class="toc-link" href="#excluded">5. Giải mã Môn bị loại &amp; Xung đột</a></li>
         <li><a class="toc-link" href="#gpa">6. Quy chế GPA &amp; Học cải thiện</a></li>
         <li><a class="toc-link" href="#bkalendar">7. BKalendar, Xuất lịch &amp; Ghép bạn bè</a></li>
-        <li><a class="toc-link" href="#changelog">8. Nhật ký cập nhật (Deploy Log)</a></li>
+        <li><a class="toc-link" href="#radar">8. Radar Slot &amp; Săn +Δ Rubric v2 (100% Chỉ đọc)</a></li>
+        <li><a class="toc-link" href="#changelog">9. Nhật ký cập nhật (Deploy Log)</a></li>
       </ul>
     </aside>
 
@@ -1272,7 +1273,7 @@
       </section>
 
       <details class="toc-mobile" id="mobileToc">
-        <summary>Mục lục nhanh (8 mục)</summary>
+        <summary>Mục lục nhanh (9 mục)</summary>
         <div class="toc-mobile-body">
           <ul class="toc-list">
             <li><a class="toc-link" href="#quickstart">1. Bắt đầu nhanh &amp; An toàn Chỉ đọc</a></li>
@@ -1282,7 +1283,8 @@
             <li><a class="toc-link" href="#excluded">5. Giải mã Môn bị loại &amp; Xung đột</a></li>
             <li><a class="toc-link" href="#gpa">6. Quy chế GPA &amp; Học cải thiện</a></li>
             <li><a class="toc-link" href="#bkalendar">7. BKalendar, Xuất lịch &amp; Ghép bạn bè</a></li>
-            <li><a class="toc-link" href="#changelog">8. Nhật ký cập nhật (Deploy Log)</a></li>
+            <li><a class="toc-link" href="#radar">8. Radar Slot &amp; Săn +Δ Rubric v2 (100% Chỉ đọc)</a></li>
+            <li><a class="toc-link" href="#changelog">9. Nhật ký cập nhật (Deploy Log)</a></li>
           </ul>
         </div>
       </details>
@@ -2011,11 +2013,50 @@
         </p>
       </section>
 
-      <!-- 8. Deploy Log -->
-      <section class="doc-section" id="changelog">
+      <!-- 8. Radar Slot & Smart Rubric-Upgrade Watcher -->
+      <section class="doc-section" id="radar">
         <span class="section-kicker">Mục 8</span>
+        <h2>8. Radar Slot &amp; Săn +Δ Rubric v2 (100% Chỉ đọc)</h2>
+        <p>
+          <strong>Radar Slot</strong> giúp sinh viên theo dõi suất trống của các nhóm lớp đang đầy trong đợt ĐKMH
+          và tự động phát hiện các cơ hội <strong>nâng điểm Rubric v2 (+Δ)</strong> ngay khi có nhóm mở lại suất —
+          hoàn toàn <strong>100% chỉ đọc</strong>, tuyệt đối không tự bấm đăng ký, đổi nhóm hay hủy môn trên MyBK.
+        </p>
+
+        <div class="card-grid">
+          <div class="mini-card">
+            <h4>Chế độ 1 — Săn +Δ Rubric tự động</h4>
+            <p>
+              Từ phương án bạn đang chọn, BK Plan chạy giả lập <strong>What-If</strong> trên các nhóm đang đầy theo 3 dạng:
+              <strong>Đổi nhóm</strong> (cùng môn, bớt giờ chờ/tăng ngày trống), <strong>Thêm môn</strong> (bổ sung môn đang mở suất khớp tuần học),
+              và <strong>Thay môn</strong> (thay môn tự chọn điểm thấp bằng môn ưu tiên hơn). Khi nhóm mục tiêu mở chỗ, Radar báo ngay mức tăng điểm
+              <code>+Δđ</code> kèm các bước thao tác thủ công an toàn.
+            </p>
+          </div>
+          <div class="mini-card">
+            <h4>Chế độ 2 — Theo dõi môn/nhóm cụ thể</h4>
+            <p>
+              Nhập mã môn 6 ký tự (và nhóm lớp nếu muốn, ví dụ <code>CO2039</code> · <code>A01_A02</code>), đặt ngưỡng số suất trống tối thiểu,
+              ưu tiên cơ sở (<code>CS1</code> / <code>CS2</code>), tùy chọn <strong>Khớp lịch hiện tại (nhận biết tuần học)</strong> và
+              <strong>Giữ nguyên ngày trống T2–T6</strong>. Các lớp lệch tuần (tuần chẵn/lẻ hoặc nửa kỳ tách biệt) được nhận diện chính xác để không báo nhầm trùng lịch.
+            </p>
+          </div>
+        </div>
+
+        <h3>Kiến trúc nguồn dữ liệu công khai &amp; Cam kết 0 PII</h3>
+        <ul>
+          <li><strong>Crowd Non-PII Cache (Thụ động):</strong> Khi sinh viên chủ động quét MyBK, chỉ thông tin sĩ số công khai của học phần (mã môn, nhóm lớp, sĩ số/sức chứa, lịch tuần — hoàn toàn không có MSSV, họ tên hay lịch cá nhân) được gộp vào bộ đệm RAM chung để mọi người dùng cùng theo dõi mà không tạo thêm tải lên MyBK.</li>
+          <li><strong>Observer tạm thời chỉ đọc (Tùy chọn):</strong> Khi bật ở máy chủ, Observer chỉ giữ cookie trong RAM có hạn ngắn (mặc định 2 giờ, tối đa 4 giờ), không lưu mật khẩu, khóa cứng danh sách trắng chỉ <strong>3 endpoint đọc sĩ số công khai</strong> (<code>getDanhSachDotDK.action</code>, <code>searchMonHocDangKy.action</code>, <code>getThongTinNhomLopMonHoc.action</code>), gộp chung nhiều người theo dõi cùng 1 môn thành 1 lượt kiểm tra, và tự xóa cookie lập tức khi gặp <code>401/403/429</code>, chuyển hướng SSO hoặc MyBK quá tải.</li>
+          <li><strong>Kiểm tra thủ công bằng phiên của bạn:</strong> Nút <em>Kiểm tra bằng phiên của tôi</em> chỉ chạy khi bạn chủ động bấm (giới hạn 1 lần / 30 giây, tối đa 5 môn/lượt) và không bao giờ chạy ngầm.</li>
+          <li><strong>Thông báo tức thì &amp; chống spam:</strong> Báo trực tiếp qua luồng SSE trên trình duyệt và tùy chọn <strong>Discord Webhook cá nhân</strong> (chỉ chấp nhận URL chính thức của Discord, kèm cơ chế chống nháy sĩ số <code>50→49→50→49</code> và giới hạn số tin mỗi giờ).</li>
+        </ul>
+      </section>
+
+      <!-- 9. Deploy Log -->
+      <section class="doc-section" id="changelog">
+        <span class="section-kicker">Mục 9</span>
         <div class="changelog-head-row">
-          <h2 style="margin: 0;">8. Nhật ký cập nhật (Deploy Log)</h2>
+          <h2 style="margin: 0;">9. Nhật ký cập nhật (Deploy Log)</h2>
           <span class="changelog-meta" id="changelogSummary">Đang tải danh sách cập nhật...</span>
         </div>
         <p>

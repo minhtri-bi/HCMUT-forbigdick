@@ -80,6 +80,14 @@ ALLOWED_DKMH_POST: frozenset[str] = frozenset(
         "/dkmh/getAAOUrl.action",
     }
 )
+# Dedicated 3-endpoint allowlist for the Ephemeral Observer (ZERO PII, ZERO mutations).
+OBSERVER_ALLOWED_DKMH_POST: frozenset[str] = frozenset(
+    {
+        "/dkmh/getDanhSachDotDK.action",
+        "/dkmh/searchMonHocDangKy.action",
+        "/dkmh/getThongTinNhomLopMonHoc.action",
+    }
+)
 ALLOWED_MYBK_APP_GET: frozenset[str] = frozenset(
     {
         "/app",
@@ -371,3 +379,35 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
             return clean_path in ALLOWED_MYBK_API_POST
         return False
     return False
+
+
+def is_allowed_observer_request(method: str, url: str) -> bool:
+    """Ultra-strict 3-action positive allowlist for the Ephemeral Seat Observer.
+
+    Permits ONLY HTTPS ``POST`` to the 3 non-PII public section lookup endpoints on
+    ``mybk.hcmut.edu.vn`` in ``OBSERVER_ALLOWED_DKMH_POST``. Hard-blocks ALL personal/PII
+    endpoints (``/api/*``, ``/app/*``, ``getKetQuaDangKy``, ``ketQuaDangKyView``,
+    ``getLichDangKy``, ``/cas/*``), ALL ``GET``/non-POST methods, and ALL write/mutation keywords.
+    """
+    if not isinstance(url, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme != "https":
+        return False
+    if parts.port not in (None, 443):
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    if (parts.hostname or "").lower() != MYBK_HOST:
+        return False
+    if method.upper() != "POST":
+        return False
+    clean_path = _normalize_and_validate_path(parts.path)
+    if clean_path is None:
+        return False
+    # Exact 3-action positive allowlist is strictly tighter than any blocklist and avoids
+    # false-blocking the official read-only lookup `/dkmh/searchMonHocDangKy.action`.
+    return clean_path in OBSERVER_ALLOWED_DKMH_POST

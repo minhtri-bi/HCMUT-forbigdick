@@ -305,6 +305,75 @@ class CatalogFetchRequest(_RequestDto):
         return self
 
 
+class RadarExplicitRuleAddRequest(_RequestDto):
+    course_code: str = Field(min_length=4, max_length=12)
+    target_group: str = Field(default="", max_length=32)
+    allowed_prefixes: list[str] = Field(default_factory=list, max_length=8)
+    min_seats: StrictInt = Field(default=1, ge=1, le=50)
+    fit_current_schedule: StrictBool = True
+    campus_pref: Literal["ANY", "CS1", "CS2"] = "ANY"
+    protect_free_weekdays: StrictBool = False
+
+    @model_validator(mode="after")
+    def _validate_course(self) -> Self:
+        code = self.course_code.strip().upper()
+        if not _COURSE_CODE_RE.fullmatch(code):
+            raise ValueError(
+                "Mã môn học phải gồm 6 ký tự chuẩn HCMUT (VD: CO2039, EE2001, PE1003)."
+            )
+        self.course_code = code
+        self.target_group = self.target_group.strip().upper()
+        cleaned_prefs: list[str] = []
+        for raw in self.allowed_prefixes:
+            p = str(raw).strip().upper()
+            if p and re.fullmatch(r"[A-Z]{1,4}", p) and p not in cleaned_prefs:
+                cleaned_prefs.append(p)
+        self.allowed_prefixes = cleaned_prefs
+        return self
+
+
+class RadarRuleRemoveRequest(_RequestDto):
+    rule_id: str = Field(min_length=1, max_length=40)
+
+
+class RadarSmartConfigRequest(_RequestDto):
+    enabled: StrictBool = False
+    min_score_gain: float = Field(default=2.0, ge=0.5, le=30.0)
+    focus_pillar: Literal["any", "progress", "capstone", "schedule"] = "any"
+    baseline_rank: StrictInt = Field(default=1, ge=1, le=500)
+    cooldown_seconds: StrictInt = Field(default=180, ge=30, le=3600)
+    max_alerts_per_hour: StrictInt = Field(default=12, ge=1, le=60)
+
+
+class RadarDiscoverRequest(_RequestDto):
+    baseline_rank: StrictInt = Field(default=1, ge=1, le=500)
+    min_score_gain: float = Field(default=1.0, ge=0.5, le=30.0)
+    focus_pillar: Literal["any", "progress", "capstone", "schedule"] = "any"
+    max_opportunities: StrictInt = Field(default=10, ge=1, le=20)
+
+
+class RadarWebhookSetRequest(_RequestDto):
+    webhook_url: str
+    send_test: StrictBool = False
+
+
+class RadarPersonalRefreshRequest(_RequestDto):
+    codes: list[str] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def _clean_codes(self) -> Self:
+        self.codes = _sanitize_extra_course_codes(self.codes, max_items=10)
+        return self
+
+
+class ObserverSessionInjectRequest(_RequestDto):
+    cookies: list[dict[str, Any]] | str
+    ttl_seconds: StrictInt = Field(default=7200, ge=60, le=14400)
+    dot_id: str = Field(default="", max_length=40)
+    hoc_ky_id: str = Field(default="", max_length=24)
+    term: str = Field(default="", max_length=24)
+
+
 def _format_validation_error(exc: ValidationError) -> str:
     errs = exc.errors()
     if not errs:

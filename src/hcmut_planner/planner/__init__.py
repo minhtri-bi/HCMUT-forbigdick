@@ -20,6 +20,7 @@ from .scoring import (
     score_plan_rubric,
 )
 from .solver import solve_interactive
+from .upgrade_radar import discover_rubric_upgrade_targets, evaluate_seat_event_for_session
 from .variants import enumerate_cluster_variants
 
 __all__ = [
@@ -32,7 +33,9 @@ __all__ = [
     "_prepare_solve_context",
     "_section_matches_friend_group",
     "build_workspace_from_d2_capture",
+    "discover_rubric_upgrade_targets",
     "enumerate_cluster_variants",
+    "evaluate_seat_event_for_session",
     "export_clusters_csv",
     "export_plan_detail_csv",
     "score_plan_rubric",

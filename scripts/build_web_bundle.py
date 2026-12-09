@@ -33,6 +33,7 @@ WEB_JS_MODULES: tuple[str, ...] = (
     "13_roadmap_and_diff.js",
     "14_wallpaper_exporter.js",
     "15_mybk_monitor.js",
+    "17_seat_radar.js",
     "16_help_updates_and_boot.js",
 )
 

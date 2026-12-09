@@ -1008,6 +1008,7 @@ def _quick_refresh_dkmh_via_http(
     audit_mode: str = "session",
     initial_form_html: str | None = None,
     mybk_health: str = "",
+    on_public_seats: Callable[[str, str, str, tuple[WorkspaceSection, ...]], None] | None = None,
 ) -> WorkspaceData:
     """Fast 0-Playwright read-only DKMH quick seat refresh using guarded stdlib HTTP + CAS TGC."""
     if client is None and not has_valid_mybk_cookies(storage_state):
@@ -1266,6 +1267,16 @@ def _quick_refresh_dkmh_via_http(
             if from_cache:
                 with cache_hits_lock:
                     shared_cache_hits[0] += 1
+            elif on_public_seats is not None and secs:
+                try:
+                    on_public_seats(
+                        str(selected_dot_id),
+                        existing_workspace.term,
+                        code.upper(),
+                        tuple(secs),
+                    )
+                except Exception:
+                    logger.debug("Passive on_public_seats hook failed for %s", code, exc_info=True)
             return secs
 
         _emit_local(
@@ -1735,6 +1746,7 @@ def _scan_mybk_via_http(
     cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None,
     ctdt_tkb_out: dict[str, Any] | None = None,
     mybk_health: str = "",
+    on_public_seats: Callable[[str, str, str, tuple[WorkspaceSection, ...]], None] | None = None,
 ) -> WorkspaceData:
     """Full / TKB-only / quick-refresh MyBK scanner over pure stdlib HTTP (0 Playwright)."""
     emit_lock = threading.Lock()
@@ -1819,6 +1831,7 @@ def _scan_mybk_via_http(
                 audit_mode=audit_mode,
                 initial_form_html=initial_form_html,
                 mybk_health=mybk_health,
+                on_public_seats=on_public_seats,
             )
 
         # Stage 2 & 3: Reuse per-session RAM CTĐT and TKB caches independently on warm rescan
@@ -2248,6 +2261,19 @@ def _scan_mybk_via_http(
             if from_cache:
                 with cache_hits_lock:
                     shared_cache_hits[0] += 1
+            elif on_public_seats is not None and secs:
+                pub_term = str(dot_dk_name or "").split("_", 1)[0] or (
+                    existing_workspace.term if existing_workspace is not None else ""
+                )
+                try:
+                    on_public_seats(
+                        str(selected_dot_id),
+                        pub_term,
+                        code.upper(),
+                        tuple(secs),
+                    )
+                except Exception:
+                    logger.debug("Passive on_public_seats hook failed for %s", code, exc_info=True)
             return secs
 
         _emit_safe(
@@ -2792,6 +2818,7 @@ def scan_mybk_readonly(
     cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None,
     ctdt_tkb_out: dict[str, Any] | None = None,
     mybk_health: str = "",
+    on_public_seats: Callable[[str, str, str, tuple[WorkspaceSection, ...]], None] | None = None,
 ) -> WorkspaceData:
     """Log into MyBK (pure-HTTP RAM creds/session, or interactive Edge login + pure-HTTP scan)."""
     _ = headless  # Kept for backwards-compatible signature; credentials/session use 0 Chromium.
@@ -2840,6 +2867,7 @@ def scan_mybk_readonly(
                 prog=prog,
                 emit=_emit,
                 mybk_health=mybk_health,
+                on_public_seats=on_public_seats,
             )
 
         if mode == "interactive":
@@ -2868,6 +2896,7 @@ def scan_mybk_readonly(
                 cached_ctdt_tkb=cached_ctdt_tkb,
                 ctdt_tkb_out=ctdt_tkb_out,
                 mybk_health=mybk_health,
+                on_public_seats=on_public_seats,
             )
 
         return _scan_mybk_via_http(
@@ -2889,6 +2918,7 @@ def scan_mybk_readonly(
             cached_ctdt_tkb=cached_ctdt_tkb,
             ctdt_tkb_out=ctdt_tkb_out,
             mybk_health=mybk_health,
+            on_public_seats=on_public_seats,
         )
     except Exception:
         if progress_cb is not None:
@@ -2914,6 +2944,7 @@ def quick_fetch_extra_courses_via_http(
     progress_cb: Callable[[ScanProgress], None] | None = None,
     client: _ReadOnlyHttpClient | None = None,
     mybk_health: str = "",
+    on_public_seats: Callable[[str, str, str, tuple[WorkspaceSection, ...]], None] | None = None,
 ) -> WorkspaceData:
     """Fetch 1-10 extra DKMH courses over pure-HTTP read-only endpoints without rescanning CTĐT/TKB/grades.
 
@@ -2955,6 +2986,7 @@ def quick_fetch_extra_courses_via_http(
                 client=client,
                 audit_mode="session",
                 mybk_health=mybk_health,
+                on_public_seats=on_public_seats,
             )
         if username.strip() and password:
             return _scan_mybk_via_http(
@@ -2971,6 +3003,7 @@ def quick_fetch_extra_courses_via_http(
                 prog=prog,
                 emit=_emit,
                 mybk_health=mybk_health,
+                on_public_seats=on_public_seats,
             )
         raise ValueError(_SESSION_EXPIRED_MSG)
     except Exception:

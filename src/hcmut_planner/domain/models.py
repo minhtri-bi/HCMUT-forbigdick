@@ -597,3 +597,140 @@ class InteractiveFilter(_Base):
         if self.min_credits > self.max_credits:
             raise ValueError("Số tín chỉ tối thiểu không được lớn hơn tối đa.")
         return self
+
+
+# ============================================================================
+# Seat Radar & Smart Rubric-Upgrade Watcher Domain Models (Layer 0, Zero PII)
+# ============================================================================
+
+SeatSource = Literal["crowd", "observer", "personal"]
+RadarCampusPref = Literal["ANY", "CS1", "CS2"]
+RadarFocusPillar = Literal["any", "progress", "capstone", "schedule"]
+UpgradeShape = Literal["add_course", "swap_course", "swap_section"]
+SeatAlertKind = Literal["explicit_watch", "rubric_upgrade"]
+
+
+class PublicSectionSeat(Model):
+    """Strictly public, zero-PII section seat record shared via Crowd/Observer Seat Bus."""
+
+    dot_id: str = ""
+    term: str = ""
+    course_code: Code
+    group: str = Field(min_length=1, max_length=32)
+    subgroup: str = Field(default="", max_length=32)
+    registered: int = Field(ge=0)
+    capacity: int = Field(ge=0)
+    restriction_note: str = Field(default="", max_length=240)
+    slots: tuple[WorkspaceSlot, ...] = ()
+    source: SeatSource = "crowd"
+    observed_at: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{self.group}/{self.subgroup}" if self.subgroup else self.group
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.capacity - self.registered)
+
+    @property
+    def is_full(self) -> bool:
+        return self.capacity <= 0 or self.registered >= self.capacity
+
+    def to_workspace_section(self) -> WorkspaceSection:
+        return WorkspaceSection(
+            code=self.course_code,
+            group=self.group,
+            subgroup=self.subgroup,
+            registered=self.registered,
+            capacity=self.capacity,
+            restriction_note=self.restriction_note,
+            slots=self.slots,
+        )
+
+
+class SeatSnapshotEvent(Model):
+    """Immutable public seat snapshot event for one course emitted on the SeatFeedHub."""
+
+    dot_id: str = ""
+    term: str = ""
+    course_code: Code
+    sections: tuple[PublicSectionSeat, ...] = ()
+    source: SeatSource = "crowd"
+    observed_at: str = ""
+
+
+class SeatWatchRule(Model):
+    """Per-session Mode A explicit watchlist rule (RAM-only, max 12 per session)."""
+
+    rule_id: str = Field(min_length=1, max_length=40)
+    course_code: Code
+    target_group: str = Field(default="", max_length=32)
+    allowed_prefixes: tuple[str, ...] = ()
+    min_seats: int = Field(default=1, ge=1, le=50)
+    fit_current_schedule: bool = True
+    campus_pref: RadarCampusPref = "ANY"
+    protect_free_weekdays: bool = False
+    created_at: str = ""
+
+
+class SmartRubricWatchConfig(Model):
+    """Per-session Mode B Smart Rubric-Upgrade Radar configuration."""
+
+    enabled: bool = False
+    min_score_gain: float = Field(default=2.0, ge=0.5, le=30.0)
+    focus_pillar: RadarFocusPillar = "any"
+    baseline_rank: int = Field(default=1, ge=1, le=500)
+    cooldown_seconds: int = Field(default=180, ge=30, le=3600)
+    max_alerts_per_hour: int = Field(default=12, ge=1, le=60)
+
+
+class RubricUpgradeOpportunity(Model):
+    """One transparent What-If Rubric v2 upgrade opportunity for a full or newly opened section."""
+
+    opportunity_id: str
+    shape: UpgradeShape
+    target_code: Code
+    target_name: str = ""
+    target_group: str
+    replaced_code: str = ""
+    replaced_group: str = ""
+    base_score: float
+    new_score: float
+    score_delta: float
+    top_pillar_id: str = ""
+    top_pillar_label: str = ""
+    top_pillar_delta: float = 0.0
+    registered: int = 0
+    capacity: int = 0
+    remaining: int = 0
+    is_currently_full: bool = True
+    week_packed_gain: int = 0
+    summary_vi: str = ""
+    safe_steps: tuple[dict[str, Any], ...] = ()
+    preview_cluster: dict[str, Any] = Field(default_factory=dict)
+
+
+class SeatAlertEvent(Model):
+    """Per-session in-app SSE & Discord alert triggered by a live seat opening."""
+
+    alert_id: str
+    kind: SeatAlertKind
+    course_code: Code
+    course_name: str = ""
+    group: str
+    registered: int = Field(ge=0)
+    capacity: int = Field(ge=0)
+    remaining: int = Field(ge=0)
+    source: SeatSource = "crowd"
+    triggered_at: str
+    title_vi: str
+    detail_vi: str
+    base_score: float | None = None
+    new_score: float | None = None
+    score_delta: float | None = None
+    top_pillar_label: str = ""
+    shape: str = ""
+    replaced_code: str = ""
+    safe_steps: tuple[dict[str, Any], ...] = ()
+    preview_cluster: dict[str, Any] = Field(default_factory=dict)

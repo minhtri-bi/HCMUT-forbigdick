@@ -616,3 +616,155 @@ def test_cp_sat_alignment_for_free_days_and_capstone_prep_and_variant_parity() -
     assert "EE2911" in top_codes
     assert top_cp["graduation_path_hits"] >= 1
     assert top_cp["max_chain_depth"] >= 2
+
+
+def test_weekly_rhythm_no_saturday_arbitrage_across_modes() -> None:
+    """Shifting a weekday class onto Saturday must NEVER beat keeping the same study_days on T2-T6."""
+    base = {
+        "total_credits": 15,
+        "added_courses": [
+            {"code": "EE2001", "credits": 3, "tier": 1, "workload": 2, "is_retake": False},
+        ],
+        "d1_edits_count": 0,
+        "idle_periods": 0,
+        "campus_switches": 0,
+        "early_late_count": 0,
+        "max_daily_periods": 6,
+    }
+    # 4 study days on T2-T5 (1 free weekday T6, 5 free half-days, NO Saturday)
+    weekday_only = {
+        **base,
+        "study_days": 4,
+        "free_weekdays": 1,
+        "consecutive_free_weekday_pairs": 0,
+        "free_half_days": 5,
+        "effective_avg_free_weekdays": 1.0,
+        "effective_avg_free_half_days": 5.0,
+        "has_saturday": False,
+    }
+    # Same 4 study days, but Friday shifted to Saturday (2 free weekdays T5+T6, 6 free half-days, HAS Saturday)
+    shifted_to_sat = {
+        **base,
+        "study_days": 4,
+        "free_weekdays": 2,
+        "consecutive_free_weekday_pairs": 1,
+        "free_half_days": 6,
+        "effective_avg_free_weekdays": 2.0,
+        "effective_avg_free_half_days": 6.0,
+        "has_saturday": True,
+    }
+    for mode in ("balanced", "free_days", "on_track", "capstone_prep", "light_load"):
+        flt = InteractiveFilter(rank_mode=mode, min_credits=12, max_credits=18)
+        s_wd, _, bd_wd, _ = score_plan_rubric(
+            weekday_only, flt, has_d1=False, max_possible_credits=15, has_zero_credit_pending=False
+        )
+        s_sat, _, bd_sat, _ = score_plan_rubric(
+            shifted_to_sat,
+            flt,
+            has_d1=False,
+            max_possible_credits=15,
+            has_zero_credit_pending=False,
+        )
+        wr_wd = next(b["score"] for b in bd_wd if b["key"] == "weekly_rhythm")
+        wr_sat = next(b["score"] for b in bd_sat if b["key"] == "weekly_rhythm")
+        assert wr_wd >= wr_sat, f"Saturday arbitrage detected in mode={mode}: {wr_sat} > {wr_wd}"
+        assert s_wd >= s_sat, f"Saturday total beat weekday-only in mode={mode}: {s_sat} > {s_wd}"
+
+
+def test_credit_tier1_mandatory_takes_precedence_over_clashing_zero_credit_multifaculty() -> None:
+    """Across faculties (ME/EE), direct slot clash between mandatory credit Tier-1 and pending 0-TC favors credit Tier-1."""
+    ws_me = WorkspaceData(
+        term="HK252",
+        program_name="Ky thuat Co khi (2025)",
+        student_class="CK25L01",
+        detected_prefix="L",
+        target_semester=4,
+        earned_credits=45,
+        courses=(
+            WorkspaceCourse(
+                code="ME2001",
+                name="Co ly thuyet",
+                credits=4,
+                mandatory_term=3,
+                canonical_category="major_foundation",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="ME2003",
+                name="Suc ben vat lieu",
+                credits=4,
+                mandatory_term=4,
+                canonical_category="major_foundation",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="ME2005",
+                name="Nhiet dong luc",
+                credits=3,
+                mandatory_term=4,
+                canonical_category="major_core",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="ME2007",
+                name="Chi tiet may",
+                credits=3,
+                mandatory_term=4,
+                canonical_category="major_core",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="PE1003",
+                name="Giao duc the chat 1",
+                credits=0,
+                canonical_category="pe",
+                is_mandatory=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="ME2001",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="B1-101", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="PE1003",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="SAN1", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="ME2003",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B1-102", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="ME2005",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="B1-103", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="ME2007",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="B1-104", campus="CS1"),),
+            ),
+        ),
+    )
+    res = solve_interactive(
+        ws_me,
+        InteractiveFilter(min_credits=10, max_credits=16, allowed_prefixes=("L",)),
+    )
+    assert res["clusters"]
+    top_codes = {c["code"] for c in res["clusters"][0]["added_courses"]}
+    assert "ME2001" in top_codes, (
+        f"Mandatory 4-TC ME2001 must beat clashing 0-TC PE1003; got {top_codes}"
+    )

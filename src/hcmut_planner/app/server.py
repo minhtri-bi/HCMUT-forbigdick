@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hmac
 import json
 import logging
 import math
@@ -11,6 +12,7 @@ import secrets
 import signal
 import threading
 import webbrowser
+from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from http import HTTPStatus
@@ -40,6 +42,7 @@ from ..domain.text import facade_override
 from ..mybk.http_client import get_shared_dkmh_cache_stats
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.scanner import open_dkmh_with_cached_session_browser
+from ..mybk.seat_radar import EphemeralObserverPoller, SeatFeedHub
 from ..planner.export import export_clusters_csv, export_plan_detail_csv
 from .errors import (
     _MIME,
@@ -75,7 +78,14 @@ from .schemas import (
     FetchExtraCoursesRequest,
     LocalOpenDkmhHighlighterRequest,
     MonitorWebhookSetRequest,
+    ObserverSessionInjectRequest,
     PlanVariantsRequest,
+    RadarDiscoverRequest,
+    RadarExplicitRuleAddRequest,
+    RadarPersonalRefreshRequest,
+    RadarRuleRemoveRequest,
+    RadarSmartConfigRequest,
+    RadarWebhookSetRequest,
     RoadmapCheckSatRequest,
     ScanStartRequest,
     SolveRequest,
@@ -98,15 +108,36 @@ def make_handler(
     state: AppState,
     sessions: SessionManager | None = None,
     monitor: MybkHealthMonitor | None = None,
+    seat_hub: SeatFeedHub | None = None,
+    seat_observer: EphemeralObserverPoller | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
+    eff_seat_hub = seat_hub if seat_hub is not None else (state.seat_feed_hub or SeatFeedHub())
+    eff_seat_observer = (
+        seat_observer
+        if seat_observer is not None
+        else (
+            state.seat_observer
+            or EphemeralObserverPoller(
+                eff_seat_hub,
+                health_monitor=eff_monitor,
+                operator_webhook_url=os.environ.get("BKPLAN_OBSERVER_WEBHOOK", ""),
+            )
+        )
+    )
     state.health_monitor = eff_monitor
+    state.seat_feed_hub = eff_seat_hub
+    state.seat_observer = eff_seat_observer
     if sessions is not None:
         sessions.health_monitor = eff_monitor
+        sessions.seat_feed_hub = eff_seat_hub
+        sessions.seat_observer = eff_seat_observer
         sessions.set_evict_callback(eff_monitor.remove_user_webhook)
     sse_semaphore = threading.BoundedSemaphore(
         _env_int("HCMUT_MAX_CONCURRENT_SSE", MAX_CONCURRENT_SSE, min_value=1)
     )
+    admin_rate_lock = threading.Lock()
+    admin_ip_hits: dict[str, deque[float]] = {}
     catalog_fetch_lock = threading.Lock()
     catalog_fetch_in_flight = [False]
     catalog_fetch_last_at = [0.0]
@@ -368,6 +399,66 @@ def make_handler(
             elif raw_len != 0:
                 self.close_connection = True
 
+        def _require_admin_observer_auth(self, *, is_post: bool = False) -> bool:
+            """Hardened admin gate for ``/api/admin/observer/*`` (404 when unconfigured, 5 req/min IP limit, HMAC compare)."""
+            configured = os.environ.get("BKPLAN_ADMIN_TOKEN", "").strip()
+            if len(configured) < 32:
+                if is_post:
+                    self._drain_small_body_or_close()
+                self._send_error(
+                    HTTPStatus.NOT_FOUND,
+                    "Endpoint không tồn tại.",
+                    error_code="NOT_FOUND",
+                )
+                return False
+
+            ip_key = self._client_ip() or "unknown"
+            now_m = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+            with admin_rate_lock:
+                if len(admin_ip_hits) > 256:
+                    stale_ips = [
+                        k for k, dq in admin_ip_hits.items() if not dq or (now_m - dq[-1]) >= 60.0
+                    ]
+                    for k in stale_ips:
+                        del admin_ip_hits[k]
+                hits = admin_ip_hits.setdefault(ip_key, deque())
+                while hits and (now_m - hits[0]) >= 60.0:
+                    hits.popleft()
+                if len(hits) >= 5:
+                    wait_s = max(1, math.ceil(60.0 - (now_m - hits[0])))
+                    if is_post:
+                        self._drain_small_body_or_close()
+                    self._send_error(
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                        "Quá giới hạn truy cập quản trị (tối đa 5 lượt/phút).",
+                        error_code="RATE_LIMITED",
+                        retry_after=wait_s,
+                    )
+                    return False
+                hits.append(now_m)
+
+            auth_hdr = self.headers.get("Authorization", "").strip()
+            if not auth_hdr.startswith("Bearer "):
+                if is_post:
+                    self._drain_small_body_or_close()
+                self._send_error(
+                    HTTPStatus.UNAUTHORIZED,
+                    "Thiếu xác thực Bearer token quản trị.",
+                    error_code="UNAUTHORIZED",
+                )
+                return False
+            presented = auth_hdr[7:].strip()
+            if not hmac.compare_digest(presented.encode("utf-8"), configured.encode("utf-8")):
+                if is_post:
+                    self._drain_small_body_or_close()
+                self._send_error(
+                    HTTPStatus.UNAUTHORIZED,
+                    "Token quản trị không hợp lệ.",
+                    error_code="UNAUTHORIZED",
+                )
+                return False
+            return True
+
         def _require_csrf(
             self, cur_state: AppState, extra_headers: dict[str, str] | None = None
         ) -> bool:
@@ -539,6 +630,16 @@ def make_handler(
                     HTTPStatus.OK,
                     payload,
                     {"Cache-Control": "no-cache"},
+                )
+                return
+
+            if path == "/api/admin/observer/status":
+                if not self._require_admin_observer_auth(is_post=False):
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "observer": eff_seat_observer.status_snapshot()},
+                    {"Cache-Control": "no-cache, no-store"},
                 )
                 return
 
@@ -754,6 +855,115 @@ def make_handler(
                 )
                 return
 
+            if path == "/api/radar/state":
+                _sid, cur_state, sess_headers = self._resolve_session()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "radar": cur_state.get_radar_snapshot()},
+                    sess_headers,
+                )
+                return
+
+            if path == "/api/radar/events":
+                _sid, cur_state_opt, sess_headers = self._peek_session()
+                if self.command == "HEAD":
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    for k, v in sess_headers.items():
+                        _validate_header_pair(k, v)
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.close_connection = True
+                    return
+                if not sse_semaphore.acquire(blocking=False):
+                    self._send_error(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        "Hệ thống đang có quá nhiều kết nối trực tiếp cùng lúc. Vui lòng thử lại sau vài giây.",
+                        error_code="SSE_LIMIT",
+                        extra_headers=sess_headers,
+                        retry_after=5,
+                    )
+                    return
+                try:
+                    if hasattr(self, "connection") and self.connection is not None:
+                        with suppress(OSError):
+                            self.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
+                    for k, v in sess_headers.items():
+                        _validate_header_pair(k, v)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    for k, v in sess_headers.items():
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.close_connection = True
+
+                    def _write_radar_sse(event_name: str, payload_obj: dict[str, Any]) -> None:
+                        ev_json = json.dumps(payload_obj, ensure_ascii=False)
+                        self.wfile.write(f"event: {event_name}\ndata: {ev_json}\n\n".encode())
+                        self.wfile.flush()
+
+                    try:
+                        if cur_state_opt is None:
+                            _write_radar_sse("snapshot", {"ok": True, "radar": None})
+                            return
+                        with cur_state_opt.lock:
+                            last_seq = cur_state_opt.radar_alert_seq
+                            seen_ids = {a.alert_id for a in cur_state_opt.radar_alerts}
+                        _write_radar_sse(
+                            "snapshot", {"ok": True, "radar": cur_state_opt.get_radar_snapshot()}
+                        )
+
+                        deadline = (
+                            facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+                            + 300.0
+                        )
+                        while (
+                            facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+                            < deadline
+                        ):
+                            new_alerts: list[dict[str, Any]] = []
+                            seq_changed = False
+                            with cur_state_opt.lock:
+                                if cur_state_opt.radar_alert_seq == last_seq:
+                                    cur_state_opt.radar_alert_cond.wait(timeout=15.0)
+                                if cur_state_opt.radar_alert_seq != last_seq:
+                                    last_seq = cur_state_opt.radar_alert_seq
+                                    seq_changed = True
+                                    for al in list(cur_state_opt.radar_alerts):
+                                        if al.alert_id not in seen_ids:
+                                            seen_ids.add(al.alert_id)
+                                            new_alerts.append(al.model_dump(mode="json"))
+                            if new_alerts:
+                                for al_dict in reversed(new_alerts):
+                                    _write_radar_sse("seat_alert", al_dict)
+                            elif seq_changed:
+                                _write_radar_sse(
+                                    "snapshot",
+                                    {"ok": True, "radar": cur_state_opt.get_radar_snapshot()},
+                                )
+                            else:
+                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.flush()
+                    except (
+                        BrokenPipeError,
+                        ConnectionResetError,
+                        ConnectionAbortedError,
+                        TimeoutError,
+                        OSError,
+                    ):
+                        return
+                finally:
+                    sse_semaphore.release()
+                return
+
             if path == "/api/scan/events":
                 _sid, cur_state_opt, sess_headers = self._peek_session()
                 if self.command == "HEAD":
@@ -905,6 +1115,57 @@ def make_handler(
                     retry_after=_maintenance_retry_after(),
                 )
                 return
+            if path in {"/api/admin/observer/session", "/api/admin/observer/stop"}:
+                if not self._require_admin_observer_auth(is_post=True):
+                    return
+                try:
+                    admin_body = self._read_json()
+                    if path == "/api/admin/observer/session":
+                        req_obs = ObserverSessionInjectRequest.model_validate(admin_body)
+                        snap = eff_seat_observer.inject_session(
+                            req_obs.cookies,
+                            ttl_seconds=req_obs.ttl_seconds,
+                            dot_id=req_obs.dot_id,
+                            hoc_ky_id=req_obs.hoc_ky_id,
+                            term=req_obs.term,
+                        )
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "observer": snap},
+                            {"Cache-Control": "no-cache, no-store"},
+                        )
+                        return
+                    EmptyRequest.model_validate(admin_body)
+                    eff_seat_observer.stop()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "observer": eff_seat_observer.status_snapshot()},
+                        {"Cache-Control": "no-cache, no-store"},
+                    )
+                    return
+                except PayloadTooLargeError as exc:
+                    self.close_connection = True
+                    self._send_error(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        str(exc),
+                        error_code="PAYLOAD_TOO_LARGE",
+                    )
+                    return
+                except ValidationError as exc:
+                    self._send_error(
+                        HTTPStatus.BAD_REQUEST,
+                        _format_validation_error(exc),
+                        error_code="BAD_REQUEST",
+                    )
+                    return
+                except (ValueError, TypeError) as exc:
+                    self._send_error(
+                        HTTPStatus.BAD_REQUEST,
+                        str(exc),
+                        error_code="BAD_REQUEST",
+                    )
+                    return
+
             sid, cur_state_opt, sess_headers = self._peek_session()
             if cur_state_opt is None:
                 self._drain_small_body_or_close()
@@ -1561,6 +1822,85 @@ def make_handler(
                     )
                     return
 
+                if path == "/api/radar/discover":
+                    req_disc = RadarDiscoverRequest.model_validate(body)
+                    disc_res = cur_state.discover_radar_opportunities(
+                        baseline_rank=req_disc.baseline_rank,
+                        min_score_gain=req_disc.min_score_gain,
+                        focus_pillar=req_disc.focus_pillar,
+                        max_opportunities=req_disc.max_opportunities,
+                    )
+                    self._send_json(HTTPStatus.OK, disc_res, sess_headers)
+                    return
+
+                if path == "/api/radar/watch/add":
+                    req_add = RadarExplicitRuleAddRequest.model_validate(body)
+                    add_res = cur_state.add_radar_rule(
+                        course_code=req_add.course_code,
+                        target_group=req_add.target_group,
+                        allowed_prefixes=req_add.allowed_prefixes,
+                        min_seats=req_add.min_seats,
+                        fit_current_schedule=req_add.fit_current_schedule,
+                        campus_pref=req_add.campus_pref,
+                        protect_free_weekdays=req_add.protect_free_weekdays,
+                    )
+                    self._send_json(HTTPStatus.OK, add_res, sess_headers)
+                    return
+
+                if path == "/api/radar/watch/remove":
+                    req_rem = RadarRuleRemoveRequest.model_validate(body)
+                    rem_res = cur_state.remove_radar_rule(req_rem.rule_id)
+                    self._send_json(HTTPStatus.OK, rem_res, sess_headers)
+                    return
+
+                if path == "/api/radar/smart":
+                    req_sm = RadarSmartConfigRequest.model_validate(body)
+                    sm_res = cur_state.update_radar_smart_config(
+                        enabled=req_sm.enabled,
+                        min_score_gain=req_sm.min_score_gain,
+                        focus_pillar=req_sm.focus_pillar,
+                        baseline_rank=req_sm.baseline_rank,
+                        cooldown_seconds=req_sm.cooldown_seconds,
+                        max_alerts_per_hour=req_sm.max_alerts_per_hour,
+                    )
+                    self._send_json(HTTPStatus.OK, sm_res, sess_headers)
+                    return
+
+                if path == "/api/radar/alerts/clear":
+                    EmptyRequest.model_validate(body)
+                    clr_res = cur_state.clear_radar_alerts()
+                    self._send_json(HTTPStatus.OK, clr_res, sess_headers)
+                    return
+
+                if path == "/api/radar/webhook":
+                    req_rwh = RadarWebhookSetRequest.model_validate(body)
+                    rwh_res = cur_state.set_radar_webhook(
+                        req_rwh.webhook_url,
+                        send_test=req_rwh.send_test,
+                    )
+                    self._send_json(HTTPStatus.OK, rwh_res, sess_headers)
+                    return
+
+                if path == "/api/radar/webhook/remove":
+                    EmptyRequest.model_validate(body)
+                    rm_rwh = cur_state.remove_radar_webhook()
+                    self._send_json(HTTPStatus.OK, rm_rwh, sess_headers)
+                    return
+
+                if path == "/api/radar/refresh":
+                    req_ref = RadarPersonalRefreshRequest.model_validate(body)
+                    ref_res = cur_state.trigger_personal_radar_refresh(req_ref.codes)
+                    if ref_res.get("rate_limited"):
+                        retry_s = int(ref_res.get("retry_after_s", 30))
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            ref_res,
+                            {**sess_headers, "Retry-After": str(retry_s)},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, ref_res, sess_headers)
+                    return
+
                 if path == "/api/local/open-dkmh-highlighter":
                     if cur_state.public_demo:
                         self._send_json(
@@ -1702,6 +2042,8 @@ def create_server(
     cloud_mode: bool = False,
     monitor: MybkHealthMonitor | None = None,
     start_monitor: bool = False,
+    seat_hub: SeatFeedHub | None = None,
+    seat_observer: EphemeralObserverPoller | None = None,
 ) -> tuple[ThreadingHTTPServer, AppState]:
     """Create HTTP server + state (127.0.0.1 locally; 0.0.0.0 + per-browser sessions on cloud)."""
     is_public_demo = public_demo or os.environ.get("HCMUT_PUBLIC_DEMO") == "1"
@@ -1756,7 +2098,23 @@ def create_server(
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
     if start_monitor and eff_monitor.enabled:
         eff_monitor.start()
-    handler = make_handler(state, sessions=sessions, monitor=eff_monitor)
+    eff_hub = seat_hub if seat_hub is not None else SeatFeedHub()
+    eff_observer = (
+        seat_observer
+        if seat_observer is not None
+        else EphemeralObserverPoller(
+            eff_hub,
+            health_monitor=eff_monitor,
+            operator_webhook_url=os.environ.get("BKPLAN_OBSERVER_WEBHOOK", ""),
+        )
+    )
+    handler = make_handler(
+        state,
+        sessions=sessions,
+        monitor=eff_monitor,
+        seat_hub=eff_hub,
+        seat_observer=eff_observer,
+    )
     if port == 0:
         server: ThreadingHTTPServer = _LocalHTTPServer((host, 0), handler)
     else:
@@ -1823,7 +2181,7 @@ def run_web_server(
         return
 
     monitor = MybkHealthMonitor()
-    server, _state = facade_override("hcmut_planner.webapp", "create_server", create_server)(
+    server, app_state = facade_override("hcmut_planner.webapp", "create_server", create_server)(
         host=host,
         port=port,
         root_dir=root_dir,
@@ -1846,6 +2204,8 @@ def run_web_server(
 
         def _handle_sigterm(_signum: int, _frame: Any) -> None:
             monitor.stop()
+            if app_state.seat_observer is not None:
+                app_state.seat_observer.stop()
             threading.Thread(target=server.shutdown, daemon=True).start()
 
         prev_sigterm = signal.getsignal(signal.SIGTERM)
@@ -1857,6 +2217,8 @@ def run_web_server(
         pass
     finally:
         monitor.stop()
+        if app_state.seat_observer is not None:
+            app_state.seat_observer.stop()
         if installed_sigterm:
             signal.signal(signal.SIGTERM, prev_sigterm)
         server.server_close()

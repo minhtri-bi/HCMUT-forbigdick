@@ -881,10 +881,19 @@ def score_plan_rubric(
         t1_ratio = 1.0
     elif eligible_credit_t1_count is not None:
         eligible_zero_t1_count = max(0, eligible_tier1_count - eligible_credit_t1_count)
-        if eligible_credit_t1_count > 0 and eligible_zero_t1_count > 0:
-            credit_part = min(1.0, credit_t1_hits / min(2, eligible_credit_t1_count))
-            zero_part = min(1.0, zero_t1_hits / min(2, eligible_zero_t1_count))
-            t1_ratio = 0.75 * credit_part + 0.25 * zero_part
+        if eligible_credit_t1_count > 0:
+            base_ct1 = min(1.0, credit_t1_hits / min(2, eligible_credit_t1_count))
+            if eligible_credit_t1_count > 2:
+                full_ct1 = min(1.0, credit_t1_hits / min(5, eligible_credit_t1_count))
+                credit_part = 0.50 * base_ct1 + 0.50 * full_ct1
+            else:
+                credit_part = base_ct1
+            if not eff_has_zc and eligible_zero_t1_count > 0:
+                zero_part = min(1.0, zero_t1_hits / min(2, eligible_zero_t1_count))
+                t1_ratio = 0.75 * credit_part + 0.25 * zero_part
+            else:
+                # Dedicated zero_credit_compliance owns 0-TC scoring; avoid double-counting here.
+                t1_ratio = credit_part
         else:
             t1_ratio = min(1.0, t1_hits / min(2, eligible_tier1_count))
     else:
@@ -908,11 +917,23 @@ def score_plan_rubric(
     overdue_taken = int(cluster.get("overdue_taken_count", 0))
     on_term_taken = int(cluster.get("on_term_taken_count", 0))
     future_elective_cnt = int(cluster.get("future_elective_count", 0))
+    tier2_elective_cnt = sum(
+        1
+        for c in added
+        if not c.get("is_retake") and int(c.get("credits", 0)) > 0 and int(c.get("tier", 1)) >= 2
+    )
     if eligible_overdue_count > 0:
-        overdue_ratio = min(1.0, overdue_taken / min(2, eligible_overdue_count))
+        if eligible_overdue_count > 2:
+            overdue_ratio = 0.55 * min(1.0, overdue_taken / 2) + 0.45 * min(
+                1.0, overdue_taken / eligible_overdue_count
+            )
+        else:
+            overdue_ratio = min(1.0, overdue_taken / min(2, eligible_overdue_count))
         on_term_bonus = 0.15 * min(1.0, on_term_taken / max(1, min(2, eligible_on_term_count)))
         skip_penalty = (
-            0.22 * min(2, future_elective_cnt) if overdue_taken < eligible_overdue_count else 0.0
+            min(0.44, 0.22 * min(2, future_elective_cnt) + 0.14 * min(2, tier2_elective_cnt))
+            if overdue_taken < eligible_overdue_count
+            else 0.0
         )
         khgd_ratio = max(0.0, min(1.0, 0.25 + 0.65 * overdue_ratio + on_term_bonus - skip_penalty))
         if overdue_taken > 0:
@@ -923,7 +944,12 @@ def score_plan_rubric(
         else:
             roadmap_detail = f"Bỏ sót {eligible_overdue_count} môn bắt buộc trễ KHGD đang mở lớp"
     elif eligible_on_term_count > 0:
-        on_term_ratio = min(1.0, on_term_taken / min(2, eligible_on_term_count))
+        if eligible_on_term_count > 2:
+            on_term_ratio = 0.55 * min(1.0, on_term_taken / 2) + 0.45 * min(
+                1.0, on_term_taken / eligible_on_term_count
+            )
+        else:
+            on_term_ratio = min(1.0, on_term_taken / min(2, eligible_on_term_count))
         khgd_ratio = max(
             0.0,
             min(1.0, 0.55 + 0.45 * on_term_ratio - 0.12 * min(2, future_elective_cnt)),
@@ -969,12 +995,14 @@ def score_plan_rubric(
     else:
         has_failed_zc = bool(rc.get("has_failed_zc_retake", False))
         is_senior_phase_zc = target_semester >= total_terms - 2
-        if has_failed_zc or flt.rank_mode == "capstone_prep" or is_senior_phase_zc:
+        if flt.rank_mode == "capstone_prep" or is_senior_phase_zc:
             zc_urgency = 1.0
-        elif target_semester >= max(4, total_terms - 4):
+        elif has_failed_zc:
             zc_urgency = 0.85
-        else:
+        elif target_semester >= max(4, total_terms - 4):
             zc_urgency = 0.70
+        else:
+            zc_urgency = 0.55
 
         if "zero_credit_pending_taken" in cluster:
             zc_taken_w = float(cluster.get("zero_credit_pending_taken", 0.0))
@@ -1005,7 +1033,11 @@ def score_plan_rubric(
                 "· tránh dồn nợ năm cuối"
             )
         else:
-            zc_ratio = max(0.20, 0.65 - 0.35 * zc_urgency)
+            if flt.rank_mode == "capstone_prep" or is_senior_phase_zc:
+                zc_ratio = max(0.25, 0.70 - 0.40 * zc_urgency)
+            else:
+                # Reward compatible 0-TC clearance cleanly while keeping credit-bearing Tier-1 dominant on direct slot clashes.
+                zc_ratio = max(0.35, 0.54 - 0.20 * zc_urgency)
             zc_detail = "Chưa chọn mốc 0 TC đang mở · nên rải sớm tránh kẹt điều kiện TN"
         zc_score = round(w_zc * zc_ratio, 1)
 
@@ -1047,10 +1079,11 @@ def score_plan_rubric(
                     1
                     for c in added
                     if not c.get("is_retake")
+                    and int(c.get("credits", 0)) > 0
+                    and not bool(c.get("zero_credit_bucket"))
                     and (
                         str(c.get("canonical_category") or "") in _FRONTLOAD_CLEAR_CATEGORIES
                         or bool(c.get("outside_ctdt"))
-                        or bool(c.get("zero_credit_bucket"))
                     )
                 ),
             )
@@ -1060,7 +1093,15 @@ def score_plan_rubric(
             int(
                 cluster.get(
                     "new_course_count",
-                    sum(1 for c in added if not c.get("is_retake")) or len(added) or 1,
+                    sum(
+                        1
+                        for c in added
+                        if not c.get("is_retake")
+                        and int(c.get("credits", 0)) > 0
+                        and not bool(c.get("zero_credit_bucket"))
+                    )
+                    or len(added)
+                    or 1,
                 )
             ),
         )
@@ -1278,17 +1319,17 @@ def score_plan_rubric(
     eff_half = 0.60 * free_half_days + 0.40 * eff_avg_free_hd
     wd_part = min(1.0, eff_wd / 2.0)
     half_part = min(1.0, eff_half / 6.0)
-    consec_bonus = 0.08 if consec_free_pairs >= 1 else 0.0
+    consec_bonus = 0.08 if (consec_free_pairs >= 1 and not has_saturday) else 0.0
 
     if flt.rank_mode == "free_days":
         rhythm_ratio = 0.12 + 0.48 * wd_part + 0.32 * half_part + consec_bonus
         if has_saturday:
-            rhythm_ratio -= 0.18
+            rhythm_ratio -= 0.32
         rhythm_ratio -= 0.06 * max(0, max_daily_periods - 10)
     else:
         rhythm_ratio = 0.34 + 0.32 * wd_part + 0.26 * half_part + consec_bonus
         if has_saturday:
-            rhythm_ratio -= 0.16
+            rhythm_ratio -= 0.25
         rhythm_ratio -= 0.12 * max(0, max_daily_periods - 7)
     rhythm_ratio -= min(0.24, 0.08 * early_late_count)
     rhythm_ratio = max(0.0, min(1.0, rhythm_ratio))
@@ -2035,14 +2076,16 @@ def _build_cluster_from_assignment(
         1
         for c, _ in all_chosen
         if not (c.code in assessments and assessments[c.code].is_retake)
-        and (
-            c.canonical_category in _FRONTLOAD_CLEAR_CATEGORIES
-            or bool(c.outside_ctdt)
-            or (zc_by_all[c.code].is_zero_credit and zc_by_all[c.code].bucket in pending_zc_buckets)
-        )
+        and c.credits > 0
+        and not zc_by_all[c.code].is_zero_credit
+        and (c.canonical_category in _FRONTLOAD_CLEAR_CATEGORIES or bool(c.outside_ctdt))
     )
     new_course_count = sum(
-        1 for c, _ in all_chosen if not (c.code in assessments and assessments[c.code].is_retake)
+        1
+        for c, _ in all_chosen
+        if not (c.code in assessments and assessments[c.code].is_retake)
+        and c.credits > 0
+        and not zc_by_all[c.code].is_zero_credit
     )
     graduation_block_taken_count = sum(
         1 for c, _ in all_chosen if c.canonical_category == "graduation"

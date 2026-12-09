@@ -9,9 +9,10 @@ import os
 import re
 import secrets
 import threading
-from collections import OrderedDict
-from collections.abc import Callable
+from collections import OrderedDict, deque
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from importlib.resources import files
 from pathlib import Path
 from time import monotonic
@@ -43,7 +44,14 @@ from ..domain.models import (
     _VALID_CLASS_PREFIXES,
     CustomBusySlot,
     InteractiveFilter,
+    RadarCampusPref,
+    RadarFocusPillar,
+    RubricUpgradeOpportunity,
     Rule,
+    SeatAlertEvent,
+    SeatSnapshotEvent,
+    SeatWatchRule,
+    SmartRubricWatchConfig,
     Snapshot,
     WorkspaceCourse,
     WorkspaceData,
@@ -51,16 +59,29 @@ from ..domain.models import (
 )
 from ..domain.text import facade_override
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
-from ..mybk.monitor import MybkHealthMonitor
+from ..mybk.monitor import (
+    MybkHealthMonitor,
+    mask_discord_webhook,
+    parse_discord_webhook,
+)
 from ..mybk.scanner import (
     _is_playwright_error,
     ping_mybk_session_readonly,
     quick_fetch_extra_courses_via_http,
     scan_mybk_readonly,
 )
+from ..mybk.seat_radar import (
+    EphemeralObserverPoller,
+    SeatFeedHub,
+    send_radar_discord_alert,
+)
 from ..mybk.security import has_valid_mybk_cookies
 from ..planner.eligibility import workspace_from_snapshot
 from ..planner.solver import solve_interactive
+from ..planner.upgrade_radar import (
+    discover_rubric_upgrade_targets,
+    evaluate_seat_event_for_session,
+)
 from ..planner.variants import enumerate_cluster_variants
 from ..rules.academic import is_non_gpa_category_or_code
 from ..rules.tctd import TctdStudentContext
@@ -83,6 +104,13 @@ from .schemas import CalendarExportRequest, _sanitize_extra_course_codes
 logger = logging.getLogger(__name__)
 
 _CTDT_TKB_SESSION_CACHE_TTL_SECONDS = 1800.0
+_MAX_RADAR_EXPLICIT_RULES = 12
+_RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS = 30.0
+_VN_TZ = timezone(timedelta(hours=7))
+
+
+def _now_vn_iso() -> str:
+    return datetime.now(_VN_TZ).isoformat(timespec="seconds")
 
 
 def _scan_fn_accepts_ctdt_cache(fn: Callable[..., Any]) -> bool:
@@ -198,6 +226,9 @@ class AppState:
     scan_queue: FifoScanQueue | None = None
     solve_gate: FifoSolveGate | None = None
     health_monitor: MybkHealthMonitor | None = field(default=None, repr=False)
+    seat_feed_hub: SeatFeedHub | None = field(default=None, repr=False)
+    seat_observer: EphemeralObserverPoller | None = field(default=None, repr=False)
+    radar_session_id: str = field(default_factory=lambda: f"rad_{secrets.token_hex(8)}", repr=False)
     csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_seen: float = field(default_factory=monotonic)
@@ -237,9 +268,23 @@ class AppState:
     _orig_courses: tuple[WorkspaceCourse, ...] | None = field(default=None, repr=False)
     _auth_generation: int = field(default=0, repr=False)
     _extra_fetch_in_flight: bool = field(default=False, repr=False)
+    # Per-session RAM-only Seat Radar state (auto-cleared with workspace/session eviction)
+    radar_explicit_rules: list[SeatWatchRule] = field(default_factory=list, repr=False)
+    radar_smart_config: SmartRubricWatchConfig = field(
+        default_factory=SmartRubricWatchConfig, repr=False
+    )
+    radar_opportunities: list[RubricUpgradeOpportunity] = field(default_factory=list, repr=False)
+    radar_alerts: deque[SeatAlertEvent] = field(
+        default_factory=lambda: deque(maxlen=50), repr=False
+    )
+    radar_alert_seq: int = field(default=0, repr=False)
+    radar_alert_cond: threading.Condition = field(init=False, repr=False)
+    radar_discord_webhook: str = field(default="", repr=False)
+    radar_last_personal_refresh_at: float = field(default=0.0, repr=False)
 
     def __post_init__(self) -> None:
         self.scan_event_cond = threading.Condition(self.lock)
+        self.radar_alert_cond = threading.Condition(self.lock)
 
     def _clear_memos_locked(self) -> None:
         self._solve_memo.clear()
@@ -708,6 +753,20 @@ class AppState:
                     "mybk_health",
                 ):
                     extra_kwargs["mybk_health"] = self._current_mybk_health_status()
+                if self.seat_feed_hub is not None and _fn_accepts_kwarg(
+                    facade_override(
+                        "hcmut_planner.webapp",
+                        "quick_fetch_extra_courses_via_http",
+                        quick_fetch_extra_courses_via_http,
+                    ),
+                    "on_public_seats",
+                ):
+                    hub_ref = self.seat_feed_hub
+                    extra_kwargs["on_public_seats"] = lambda dot_id, term_s, code_s, secs_t: (
+                        hub_ref.publish_public_sections(
+                            dot_id, term_s, code_s, secs_t, source="crowd"
+                        )
+                    )
                 updated_ws = facade_override(
                     "hcmut_planner.webapp",
                     "quick_fetch_extra_courses_via_http",
@@ -1039,6 +1098,7 @@ class AppState:
             )
             self.default_prefixes = tuple(flt_snap.allowed_prefixes)
             self.last_filter = flt_snap
+            self.radar_opportunities.clear()
             if save_cache and not self.is_ephemeral:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 self.cache_path.write_text(ws.model_dump_json(indent=2), encoding="utf-8")
@@ -1049,6 +1109,7 @@ class AppState:
                 expected_auth_gen is None or self._auth_generation == expected_auth_gen
             ):
                 self.last_result = res
+        self._sync_radar_subscription()
         return res
 
     def set_workspace_program(self, program_id: str) -> dict[str, Any]:
@@ -1311,6 +1372,444 @@ class AppState:
             self.last_ping_at = 0.0
             self._ctdt_tkb_cache = None
             self._last_username_norm = ""
+            self._clear_radar_locked()
+        if self.seat_feed_hub is not None:
+            self.seat_feed_hub.unregister_session(self.radar_session_id)
+
+    def _clear_radar_locked(self) -> None:
+        self.radar_explicit_rules.clear()
+        self.radar_smart_config = SmartRubricWatchConfig()
+        self.radar_opportunities.clear()
+        self.radar_alerts.clear()
+        self.radar_discord_webhook = ""
+        self.radar_last_personal_refresh_at = 0.0
+        self.radar_alert_seq += 1
+        self.radar_alert_cond.notify_all()
+
+    def _watched_codes_locked(self) -> set[str]:
+        codes: set[str] = {r.course_code.upper() for r in self.radar_explicit_rules}
+        if self.radar_smart_config.enabled:
+            for opp in self.radar_opportunities[:10]:
+                codes.add(opp.target_code.upper())
+        return codes
+
+    def _sync_radar_subscription(self) -> None:
+        hub = self.seat_feed_hub
+        if hub is None:
+            return
+        with self.lock:
+            codes = self._watched_codes_locked()
+            dot_id = self.workspace.dot_dk_name if self.workspace is not None else ""
+            sid = self.radar_session_id
+        if codes:
+            hub.register_session(
+                sid,
+                codes,
+                callback=self.on_seat_snapshot_event,
+                dot_id=dot_id,
+            )
+        else:
+            hub.unregister_session(sid)
+
+    def _resolve_baseline_cluster_locked(self, baseline_rank: int) -> dict[str, Any] | None:
+        if not isinstance(self.last_result, dict):
+            return None
+        clusters = self.last_result.get("clusters")
+        if not isinstance(clusters, list) or not clusters:
+            return None
+        for cl in clusters:
+            if isinstance(cl, dict) and int(cl.get("rank", 0)) == baseline_rank:
+                return copy.deepcopy(cl)
+        return copy.deepcopy(clusters[0]) if isinstance(clusters[0], dict) else None
+
+    def get_radar_snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            rules = [r.model_dump(mode="json") for r in self.radar_explicit_rules]
+            smart = self.radar_smart_config.model_dump(mode="json")
+            opps = [o.model_dump(mode="json") for o in self.radar_opportunities]
+            alerts = [a.model_dump(mode="json") for a in self.radar_alerts]
+            wh_masked = (
+                mask_discord_webhook(self.radar_discord_webhook)
+                if self.radar_discord_webhook
+                else ""
+            )
+            has_live_session = (not self.public_demo) and self.has_mybk_session()
+            watched_count = len(self._watched_codes_locked())
+        feed_status = (
+            self.seat_observer.public_status()
+            if self.seat_observer is not None
+            else {
+                "mode": "crowd_only",
+                "observer_active": False,
+                "dot_scope": "",
+                "cached_courses": (
+                    self.seat_feed_hub.cache.stats()["cached_courses"]
+                    if self.seat_feed_hub is not None
+                    else 0
+                ),
+            }
+        )
+        return {
+            "explicit_rules": rules,
+            "max_explicit_rules": _MAX_RADAR_EXPLICIT_RULES,
+            "smart_config": smart,
+            "opportunities": opps,
+            "alerts": alerts,
+            "watched_courses_count": watched_count,
+            "has_live_session": has_live_session,
+            "public_demo": self.public_demo,
+            "webhook": {
+                "configured": bool(wh_masked),
+                "masked": wh_masked,
+            },
+            "feed": feed_status,
+        }
+
+    def discover_radar_opportunities(
+        self,
+        *,
+        baseline_rank: int = 1,
+        min_score_gain: float = 1.0,
+        focus_pillar: RadarFocusPillar = "any",
+        max_opportunities: int = 10,
+    ) -> dict[str, Any]:
+        with self.lock:
+            ws = self.workspace
+            flt = self.last_filter
+            overlay = self.catalog_overlay
+            baseline = self._resolve_baseline_cluster_locked(baseline_rank)
+        if ws is None or baseline is None:
+            raise ValueError("Chưa có phương án xếp lịch hiện tại để quét cơ hội nâng điểm.")
+        opps = discover_rubric_upgrade_targets(
+            ws,
+            flt,
+            baseline,
+            min_score_gain=min_score_gain,
+            focus_pillar=focus_pillar,
+            max_opportunities=max_opportunities,
+            catalog_overlay=overlay,
+        )
+        with self.lock:
+            self.radar_opportunities = list(opps)
+        self._sync_radar_subscription()
+        return {
+            "ok": True,
+            "baseline_rank": int(baseline.get("rank", baseline_rank)),
+            "baseline_score": float(baseline.get("rubric_score", 0.0)),
+            "opportunities": [o.model_dump(mode="json") for o in opps],
+            "radar": self.get_radar_snapshot(),
+        }
+
+    def add_radar_rule(
+        self,
+        *,
+        course_code: str,
+        target_group: str = "",
+        allowed_prefixes: Sequence[str] = (),
+        min_seats: int = 1,
+        fit_current_schedule: bool = True,
+        campus_pref: RadarCampusPref = "ANY",
+        protect_free_weekdays: bool = False,
+    ) -> dict[str, Any]:
+        code_up = course_code.strip().upper()
+        grp_up = target_group.strip().upper()
+        prefs = tuple(p.strip().upper() for p in allowed_prefixes if str(p).strip())
+        with self.lock:
+            for existing in self.radar_explicit_rules:
+                if existing.course_code == code_up and existing.target_group == grp_up:
+                    raise ValueError(
+                        f"Môn {code_up}{f' ({grp_up})' if grp_up else ''} đã có trong danh sách theo dõi."
+                    )
+            if len(self.radar_explicit_rules) >= _MAX_RADAR_EXPLICIT_RULES:
+                raise ValueError(
+                    f"Chỉ theo dõi tối đa {_MAX_RADAR_EXPLICIT_RULES} quy tắc trong một phiên."
+                )
+            if not prefs and self.last_filter.allowed_prefixes:
+                prefs = tuple(self.last_filter.allowed_prefixes)
+            rule = SeatWatchRule(
+                rule_id=f"rw_{secrets.token_hex(5)}",
+                course_code=code_up,
+                target_group=grp_up,
+                allowed_prefixes=prefs,
+                min_seats=min_seats,
+                fit_current_schedule=fit_current_schedule,
+                campus_pref=campus_pref,
+                protect_free_weekdays=protect_free_weekdays,
+                created_at=_now_vn_iso(),
+            )
+            self.radar_explicit_rules.append(rule)
+        self._sync_radar_subscription()
+        return {
+            "ok": True,
+            "rule": rule.model_dump(mode="json"),
+            "radar": self.get_radar_snapshot(),
+        }
+
+    def remove_radar_rule(self, rule_id: str) -> dict[str, Any]:
+        with self.lock:
+            before = len(self.radar_explicit_rules)
+            self.radar_explicit_rules = [
+                r for r in self.radar_explicit_rules if r.rule_id != rule_id
+            ]
+            removed = len(self.radar_explicit_rules) < before
+        self._sync_radar_subscription()
+        return {"ok": True, "removed": removed, "radar": self.get_radar_snapshot()}
+
+    def update_radar_smart_config(
+        self,
+        *,
+        enabled: bool,
+        min_score_gain: float,
+        focus_pillar: RadarFocusPillar,
+        baseline_rank: int,
+        cooldown_seconds: int,
+        max_alerts_per_hour: int,
+    ) -> dict[str, Any]:
+        cfg = SmartRubricWatchConfig(
+            enabled=enabled,
+            min_score_gain=min_score_gain,
+            focus_pillar=focus_pillar,
+            baseline_rank=baseline_rank,
+            cooldown_seconds=cooldown_seconds,
+            max_alerts_per_hour=max_alerts_per_hour,
+        )
+        with self.lock:
+            self.radar_smart_config = cfg
+            ws = self.workspace
+            flt = self.last_filter
+            overlay = self.catalog_overlay
+            baseline = self._resolve_baseline_cluster_locked(baseline_rank)
+        if enabled and ws is not None and baseline is not None:
+            opps = discover_rubric_upgrade_targets(
+                ws,
+                flt,
+                baseline,
+                min_score_gain=min_score_gain,
+                focus_pillar=focus_pillar,
+                max_opportunities=10,
+                catalog_overlay=overlay,
+            )
+            with self.lock:
+                self.radar_opportunities = list(opps)
+        self._sync_radar_subscription()
+        return {"ok": True, "radar": self.get_radar_snapshot()}
+
+    def set_radar_webhook(self, webhook_url: str, *, send_test: bool = False) -> dict[str, Any]:
+        if self.public_demo:
+            raise PublicDemoForbiddenError(
+                "Chế độ Demo công khai chỉ đọc không hỗ trợ cấu hình Discord Webhook."
+            )
+        parsed = parse_discord_webhook(webhook_url)
+        if parsed is None:
+            raise ValueError(
+                "Chỉ hỗ trợ link Discord Webhook hợp lệ (https://discord.com/api/webhooks/...)."
+            )
+        canonical = parsed[0]
+        with self.lock:
+            self.radar_discord_webhook = canonical
+        test_sent = False
+        if send_test:
+            sample = SeatAlertEvent(
+                alert_id=f"test_{secrets.token_hex(4)}",
+                kind="explicit_watch",
+                course_code="CO2039",
+                course_name="Kết nối thử BK Seat Radar",
+                group="TEST01",
+                registered=49,
+                capacity=50,
+                remaining=1,
+                source="personal",
+                triggered_at=_now_vn_iso(),
+                title_vi="Đã kết nối BK Plan · Seat Radar!",
+                detail_vi="Bạn sẽ nhận báo ngay khi môn theo dõi hoặc cơ hội nâng điểm Rubric v2 mở suất trống (100% chỉ đọc).",
+            )
+            test_sent = send_radar_discord_alert(canonical, sample)
+        return {
+            "ok": True,
+            "test_sent": test_sent,
+            "radar": self.get_radar_snapshot(),
+        }
+
+    def remove_radar_webhook(self) -> dict[str, Any]:
+        with self.lock:
+            self.radar_discord_webhook = ""
+        return {"ok": True, "radar": self.get_radar_snapshot()}
+
+    def clear_radar_alerts(self) -> dict[str, Any]:
+        with self.lock:
+            self.radar_alerts.clear()
+            self.radar_alert_seq += 1
+            self.radar_alert_cond.notify_all()
+        return {"ok": True, "radar": self.get_radar_snapshot()}
+
+    def on_seat_snapshot_event(self, event: SeatSnapshotEvent) -> list[SeatAlertEvent]:
+        """In-RAM seat-event evaluator invoked by SeatFeedHub (zero MyBK I/O)."""
+        with self.lock:
+            ws = self.workspace
+            flt = self.last_filter
+            rules = tuple(self.radar_explicit_rules)
+            smart_cfg = self.radar_smart_config
+            overlay = self.catalog_overlay
+            baseline = self._resolve_baseline_cluster_locked(smart_cfg.baseline_rank)
+            wh_url = self.radar_discord_webhook
+            sid = self.radar_session_id
+        if ws is None or (not rules and not smart_cfg.enabled):
+            return []
+
+        hub = self.seat_feed_hub
+        if hub is not None:
+            for sec in event.sections:
+                if sec.remaining <= 0:
+                    hub.record_group_closed(sid, event.course_code, sec.label)
+
+        candidate_alerts = evaluate_seat_event_for_session(
+            event,
+            workspace=ws,
+            flt=flt,
+            baseline_cluster=baseline,
+            explicit_rules=rules,
+            smart_config=smart_cfg,
+            catalog_overlay=overlay,
+        )
+        if not candidate_alerts:
+            return []
+
+        # Prioritize richer rubric_upgrade alerts over plain explicit_watch for the same section
+        candidate_alerts.sort(
+            key=lambda al: (
+                0 if al.kind == "rubric_upgrade" else 1,
+                -(al.score_delta or 0.0),
+                al.course_code,
+                al.group,
+            )
+        )
+
+        accepted: list[SeatAlertEvent] = []
+        for al in candidate_alerts:
+            if hub is not None and not hub.should_emit_alert(
+                sid,
+                al.course_code,
+                al.group,
+                cooldown_seconds=float(smart_cfg.cooldown_seconds),
+                max_alerts_per_hour=smart_cfg.max_alerts_per_hour,
+            ):
+                continue
+            accepted.append(al)
+
+        if not accepted:
+            return []
+
+        with self.lock:
+            for al in accepted:
+                self.radar_alerts.appendleft(al)
+            self.radar_alert_seq += 1
+            self.radar_alert_cond.notify_all()
+
+        if wh_url:
+            for al in accepted:
+                threading.Thread(
+                    target=send_radar_discord_alert,
+                    args=(wh_url, al),
+                    daemon=True,
+                ).start()
+        return accepted
+
+    def trigger_personal_radar_refresh(self, codes: Sequence[str] = ()) -> dict[str, Any]:
+        """Tier 3 personal fallback: refresh watched codes on student's own MyBK session (1x/30s)."""
+        if self.public_demo:
+            raise PublicDemoForbiddenError(
+                "Chế độ Demo công khai chỉ đọc không hỗ trợ kiểm tra trực tiếp trên MyBK."
+            )
+        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        with self.lock:
+            ws = self.workspace
+            if ws is None:
+                raise ValueError("Chưa nạp dữ liệu lịch học.")
+            if (
+                self.radar_last_personal_refresh_at > 0.0
+                and (now - self.radar_last_personal_refresh_at)
+                < _RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS
+            ):
+                wait_s = max(
+                    1,
+                    int(
+                        _RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS
+                        - (now - self.radar_last_personal_refresh_at)
+                    ),
+                )
+                return {
+                    "ok": False,
+                    "rate_limited": True,
+                    "retry_after_s": wait_s,
+                    "error": f"Vui lòng chờ {wait_s} giây trước khi kiểm tra lại.",
+                }
+            target_codes = [c.strip().upper() for c in codes if str(c).strip()][:5]
+            if not target_codes:
+                target_codes = sorted(self._watched_codes_locked())[:5]
+            if not target_codes:
+                raise ValueError("Chưa có môn nào trong danh sách theo dõi hoặc cơ hội nâng điểm.")
+            if not self.has_mybk_session() or not self.mybk_storage_state:
+                return {
+                    "ok": False,
+                    "needs_login": True,
+                    "error": "Cần đăng nhập phiên MyBK đang hoạt động để tự kiểm tra sĩ số.",
+                }
+            storage_snap = copy.deepcopy(self.mybk_storage_state)
+            auth_gen = self._auth_generation
+            self.radar_last_personal_refresh_at = now
+
+        fresh_box: dict[str, Any] = {}
+        hub = self.seat_feed_hub
+        published_via_hook: set[str] = set()
+        extra_kw: dict[str, Any] = {
+            "storage_state": storage_snap,
+            "target_dot_hint": ws.dot_dk_name or "",
+            "session_out": fresh_box,
+        }
+        fetch_fn = facade_override(
+            "hcmut_planner.webapp",
+            "quick_fetch_extra_courses_via_http",
+            quick_fetch_extra_courses_via_http,
+        )
+        if _fn_accepts_kwarg(fetch_fn, "mybk_health"):
+            extra_kw["mybk_health"] = self._current_mybk_health_status()
+        if hub is not None and _fn_accepts_kwarg(fetch_fn, "on_public_seats"):
+
+            def _emit_personal(
+                dot_id: str, term_s: str, code_s: str, secs_t: tuple[WorkspaceSection, ...]
+            ) -> None:
+                published_via_hook.add(code_s.strip().upper())
+                hub.publish_public_sections(dot_id, term_s, code_s, secs_t, source="personal")
+
+            extra_kw["on_public_seats"] = _emit_personal
+        updated_ws = fetch_fn(ws, target_codes, **extra_kw)
+        if fresh_box.get("cookies"):
+            finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+            with self.lock:
+                if self._auth_generation == auth_gen:
+                    self.mybk_storage_state = fresh_box
+                    self.mybk_session_updated_at = finished_at
+        if hub is not None:
+            secs_by_c: dict[str, list[WorkspaceSection]] = {}
+            target_set = set(target_codes) - published_via_hook
+            if target_set:
+                for s in updated_ws.sections:
+                    cu = s.code.upper()
+                    if cu in target_set:
+                        secs_by_c.setdefault(cu, []).append(s)
+                for cu, s_list in secs_by_c.items():
+                    hub.publish_public_sections(
+                        updated_ws.dot_dk_name or "",
+                        updated_ws.term,
+                        cu,
+                        s_list,
+                        source="personal",
+                    )
+        return {
+            "ok": True,
+            "refreshed_codes": target_codes,
+            "radar": self.get_radar_snapshot(),
+        }
 
     def logout_mybk(self) -> None:
         with self.lock:
@@ -1750,6 +2249,18 @@ class AppState:
                     "mybk_health",
                 ):
                     scan_kwargs["mybk_health"] = self._current_mybk_health_status()
+                if self.seat_feed_hub is not None and _fn_accepts_kwarg(
+                    facade_override(
+                        "hcmut_planner.webapp", "scan_mybk_readonly", scan_mybk_readonly
+                    ),
+                    "on_public_seats",
+                ):
+                    hub_scan_ref = self.seat_feed_hub
+                    scan_kwargs["on_public_seats"] = lambda dot_id, term_s, code_s, secs_t: (
+                        hub_scan_ref.publish_public_sections(
+                            dot_id, term_s, code_s, secs_t, source="crowd"
+                        )
+                    )
 
                 try:
                     ws = facade_override(
@@ -1989,6 +2500,8 @@ class SessionManager:
         self.sessions: dict[str, AppState] = {}
         self._on_evict: Callable[[str], Any] | None = on_evict
         self.health_monitor: MybkHealthMonitor | None = None
+        self.seat_feed_hub: SeatFeedHub | None = None
+        self.seat_observer: EphemeralObserverPoller | None = None
         self._demo_template: tuple[WorkspaceData, InteractiveFilter, dict[str, Any]] | None = None
         if self.public_demo:
             if demo_template is not None:
@@ -2039,6 +2552,8 @@ class SessionManager:
             scan_queue=self.scan_queue,
             solve_gate=self.solve_gate,
             health_monitor=self.health_monitor,
+            seat_feed_hub=self.seat_feed_hub,
+            seat_observer=self.seat_observer,
         )
         if self.public_demo and self._demo_template is not None:
             tmpl_ws, tmpl_flt, tmpl_res = self._demo_template
@@ -2056,7 +2571,9 @@ class SessionManager:
             if (now - st.last_seen) > self.ttl_seconds and st.scan_status != "running"
         ]
         for sid in expired:
-            self.sessions.pop(sid, None)
+            popped = self.sessions.pop(sid, None)
+            if popped is not None and self.seat_feed_hub is not None:
+                self.seat_feed_hub.unregister_session(popped.radar_session_id)
         return expired
 
     def _evict_locked(self, now: float) -> list[str]:
@@ -2070,7 +2587,10 @@ class SessionManager:
             if not idle_candidates:
                 break
             _, oldest_sid = min(idle_candidates)
-            if self.sessions.pop(oldest_sid, None) is not None:
+            popped = self.sessions.pop(oldest_sid, None)
+            if popped is not None:
+                if self.seat_feed_hub is not None:
+                    self.seat_feed_hub.unregister_session(popped.radar_session_id)
                 evicted.append(oldest_sid)
         return evicted
 
@@ -2129,7 +2649,9 @@ class SessionManager:
         new_sid = secrets.token_urlsafe(24)
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
-            self.sessions.pop(old_sid, None)
+            old_popped = self.sessions.pop(old_sid, None)
+            if old_popped is not None and self.seat_feed_hub is not None:
+                self.seat_feed_hub.unregister_session(old_popped.radar_session_id)
             evicted = self._evict_locked(now)
             new_st.last_seen = now
             new_st.cookie_issued_at = now

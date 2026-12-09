@@ -506,6 +506,13 @@
     if (state.filter) applyFilterToControls(state.filter);
     if (applyHash) applyHashToState();
     renderApp();
+    if (state.hasWorkspace) {
+      if (typeof refreshRadarState === "function" && !radarState.data) {
+        refreshRadarState();
+      }
+    } else if (typeof resetRadarClientState === "function") {
+      resetRadarClientState();
+    }
     if (state.hasWorkspace && state.stageView === "bkalendar") {
       initBkalendarViewState();
     }
