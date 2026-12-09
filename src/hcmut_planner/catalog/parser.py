@@ -1,0 +1,2404 @@
+"""Dual-format HCMUT curriculum PDF parser & canonical block classifier (Layer 2)."""
+
+from __future__ import annotations
+
+import copy
+import io
+import json
+import os
+import re
+import tempfile
+import time
+import unicodedata
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import UTC, datetime
+from importlib.resources import files
+from pathlib import Path
+from typing import Any, Literal
+
+import pdfplumber
+
+from ..domain.text import fold_vi
+from ..domain.text import slugify as _domain_slugify
+from ..rules.config import (
+    ALL_JAPANESE_LANGUAGE_CODES,
+    NON_COURSE_CERT_PREFIXES,
+    OISP_ALL_ZERO_SP_CODES,
+    REMEDIAL_ENGLISH_CODES,
+    is_cntn_d3_code,
+)
+
+_SYNC_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+_ALLOWED_SYNC_HOSTS = frozenset(
+    {
+        "hcmut.edu.vn",
+        "www.hcmut.edu.vn",
+        "drive.google.com",
+        "drive.usercontent.google.com",
+    }
+)
+_DRIVE_ID_PATTERNS = (
+    re.compile(r"/file/d/([A-Za-z0-9_-]{10,})"),
+    re.compile(r"/d/([A-Za-z0-9_-]{10,})"),
+    re.compile(r"[?&]id=([A-Za-z0-9_-]{10,})"),
+)
+
+CANONICAL_CATEGORIES: tuple[str, ...] = (
+    "math_science",
+    "political_law",
+    "foreign_lang",
+    "management",
+    "soft_skills_env",
+    "intro",
+    "pe",
+    "defense",
+    "major_foundation",
+    "major_core",
+    "major_elective",
+    "free_elective",
+    "graduation",
+    "grad_condition",
+)
+
+RULE_TAG_TO_KIND: dict[
+    str, Literal["prerequisite", "prior", "corequisite", "recommended", "unresolved"]
+] = {
+    "TQ": "prerequisite",
+    "HT": "prior",
+    "SH": "corequisite",
+    "SHT": "corequisite",
+    "KN": "recommended",
+    "UN": "unresolved",
+}
+
+KIND_TO_RULE_TAG: dict[str, str] = {
+    "prerequisite": "TQ",
+    "prior": "HT",
+    "corequisite": "SH",
+    "recommended": "KN",
+    "unresolved": "UN",
+}
+
+FACULTY_SHORT_IDS: dict[str, str] = {
+    "khoa co khi": "ck",
+    "khoa ky thuat dia chat va dau khi": "ge",
+    "khoa dien - dien tu": "ee",
+    "khoa ky thuat giao thong": "gt",
+    "khoa ky thuat hoa hoc": "ch",
+    "khoa moi truong va tai nguyen": "mt",
+    "khoa khoa hoc va ky thuat may tinh": "cse",
+    "khoa quan ly cong nghiep": "im",
+    "khoa khoa hoc ung dung": "as",
+    "khoa cong nghe vat lieu": "ma",
+    "khoa ky thuat xay dung": "xd",
+    "viet phap": "vp",
+    "chuong trinh tien tien": "tt",
+}
+
+_KHMT_SPECIALTY_LABELS: dict[str, str] = {
+    "F.1": "Công nghệ Dữ liệu & Dữ liệu lớn",
+    "F.2": "Công nghệ Phần mềm",
+    "F.3": "Khoa học Máy tính tổng hợp",
+    "F.4": "An ninh hệ thống & mạng",
+    "F.5": "Trí tuệ nhân tạo",
+}
+
+_GEN_ED_PREFIXES = frozenset({"MT", "PH", "CH", "SP", "LA", "PE", "MI", "SA", "SK", "EN", "IM"})
+_ALWAYS_GEN_ED_PREFIXES = frozenset({"SP", "LA", "PE", "MI", "SA", "SK"})
+_SHARED_FACULTY_GEN_ED_PREFIXES = frozenset({"MT", "PH", "CH", "EN", "IM"})
+_B23_MGMT_CODES: frozenset[str] = frozenset(
+    {"IM1013", "IM1021", "IM1023", "IM1025", "IM1027", "IM1031", "IM3001", "ME1019"}
+)
+_MOET_CODE_RE = re.compile(r"(?<!\d)(7\d{6})(?!\d)")
+_MAX_SYNC_FETCH_BYTES = 25 * 1024 * 1024
+_COURSE_CODE_RE = re.compile(
+    r"^(?:[A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})$"
+)
+
+
+def _is_intrinsic_zero_credit_code(code_u: str) -> bool:
+    """Return True if an HCMUT course code is intrinsically 0-credit / non-GPA."""
+    if code_u.startswith(("PE", "MI", "SA", "SK", *NON_COURSE_CERT_PREFIXES)):
+        return True
+    return (
+        is_cntn_d3_code(code_u)
+        or code_u in ALL_JAPANESE_LANGUAGE_CODES
+        or code_u in OISP_ALL_ZERO_SP_CODES
+        or code_u in REMEDIAL_ENGLISH_CODES
+    )
+
+
+def _is_major_course_code(
+    code: str,
+    primary_prefixes: Iterable[str] = (),
+    *,
+    levels: str = "1234",
+) -> bool:
+    """Return True if ``code`` is a discriminating major course code.
+
+    Excludes pure general-education prefixes (SP/LA/PE/MI/SA/SK) at all levels. For shared
+    faculty prefixes (MT/PH/CH/EN/IM), keeps 2xxx-4xxx upper-level courses (and any prefix in
+    ``primary_prefixes``) so im, ch, mt, and as faculties match accurately.
+    """
+    if not re.fullmatch(rf"[A-Z]{{2}}[{levels}]\d{{3}}", code):
+        return False
+    pref = code[:2]
+    if pref in _ALWAYS_GEN_ED_PREFIXES:
+        return False
+    if pref in _SHARED_FACULTY_GEN_ED_PREFIXES:
+        if code[2] in "234":
+            return True
+        return pref in primary_prefixes
+    return True
+
+
+def _program_code_matches(upper_name: str, pcode: str) -> bool:
+    """Return True only on exact/authoritative program_code or 7-digit MOET code matches."""
+    if not upper_name or not pcode:
+        return False
+    if pcode == upper_name:
+        return True
+    if len(pcode) >= 7 and pcode in upper_name:
+        return True
+    if len(upper_name) >= 7 and "_" in upper_name and upper_name in pcode:
+        return True
+    name_moet = set(_MOET_CODE_RE.findall(upper_name))
+    if name_moet:
+        pcode_moet = set(_MOET_CODE_RE.findall(pcode))
+        if name_moet & pcode_moet:
+            return True
+    return False
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write ``data`` to ``path`` using a unique temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(data)
+            tf.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+_COURSE_CODE_INLINE_RE = re.compile(
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\b"
+)
+_PAREN_REL_RE = re.compile(
+    r"\b([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB)\s*\(\s*(TQ|HT|SHT|SH|KN)\s*\)"
+)
+_BRACKET_REL_RE = re.compile(
+    r"\b(TQ|HT|SHT|SH|KN)\s*\[\s*([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB)\s*\]"
+)
+
+_BLOCK_HEADING_RE = re.compile(
+    r"^([A-Z](?:\s*\.\s*\d+|\d+)*(?:\s*-\s*\d+(?:\.\d+)*)?)\s*\.\s*(.+)$"
+)
+_ROMAN_HEADING_RE = re.compile(r"^([IVX]+)\.\s+(.+)$")
+_NUM_HEADING_RE = re.compile(r"^(\d+(?:\.\d+)?)\.\s+([^\d].+)$")
+_SEMESTER_ARABIC_RE = re.compile(
+    r"(?:học\s*k[ỳì]|hoc\s*k[yi]|semester|(?<![a-z0-9])hk|_hk)\s*0*(\d{1,2})(?![0-9])",
+    re.IGNORECASE,
+)
+_SEMESTER_ROMAN_RE = re.compile(
+    r"(?:học\s*k[ỳì]|hoc\s*k[yi]|semester|(?<![a-z0-9])hk)\s+(XII|XI|IX|X|VIII|VII|VI|IV|V|III|II|I)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_ROMAN_TO_INT: dict[str, int] = {
+    "I": 1,
+    "II": 2,
+    "III": 3,
+    "IV": 4,
+    "V": 5,
+    "VI": 6,
+    "VII": 7,
+    "VIII": 8,
+    "IX": 9,
+    "X": 10,
+    "XI": 11,
+    "XII": 12,
+}
+
+
+def _extract_semester_number(text: str) -> int | None:
+    """Extract semester number (1..12) from Arabic or Roman semester banners."""
+    if not text:
+        return None
+    m = _SEMESTER_ARABIC_RE.search(text)
+    if m:
+        num = int(m.group(1))
+        if 1 <= num <= 12:
+            return num
+    rm = _SEMESTER_ROMAN_RE.search(text)
+    if rm:
+        return _ROMAN_TO_INT.get(rm.group(1).upper())
+    return None
+
+
+_TRAILING_BB_TC_RE = re.compile(r"\s*\[(BB|TC)\](?:\s*(\d+(?:\.\d+)?))?\s*$", re.IGNORECASE)
+_REQUIRE_CREDITS_RE = re.compile(
+    r"(?:yêu\s*cầu|tối\s*thiểu|chọn|require[ds]?)\s*(\d+(?:\.\d+)?)\s*(?:tín\s*chỉ|tc|credits?)",
+    re.IGNORECASE,
+)
+_TCTL_NUMBER_RE = re.compile(
+    r"(?:tctl|tích\s*lũy|tich\s*luy)[^0-9]{0,25}(?:>=|≥|tối\s*thiểu|toi\s*thieu|từ|tu)?\s*(\d{2,3})\s*(?:tín\s*chỉ|tc|credits?)?",
+    re.IGNORECASE,
+)
+
+
+def slugify(text: str) -> str:
+    """Convert Vietnamese text into a stable ASCII snake_case identifier."""
+    return _domain_slugify(text) or "unknown"
+
+
+def faculty_id_for(faculty_name: str) -> str:
+    folded = fold_vi(faculty_name)
+    return FACULTY_SHORT_IDS.get(folded, slugify(faculty_name))
+
+
+def _clean(text: str | None) -> str:
+    if not text:
+        return ""
+    return " ".join(unicodedata.normalize("NFC", text).replace("\xa0", " ").split()).strip()
+
+
+def _parse_int(text: str | None) -> int | None:
+    if not text:
+        return None
+    m = re.search(r"\b(\d+(?:\.\d+)?)\b", text)
+    if not m:
+        return None
+    try:
+        val = round(float(m.group(1)))
+    except ValueError:
+        return None
+    return val if 0 <= val <= 250 else None
+
+
+def _is_likely_english_line(line: str) -> bool:
+    """Heuristic to distinguish an English translation line from a Vietnamese course title."""
+    if not line:
+        return False
+    # Any Vietnamese diacritic immediately marks it as Vietnamese.
+    for ch in line:
+        if ord(ch) > 127:
+            return False
+    # Common Vietnamese ASCII-only words that can appear without accents are rare in titles,
+    # whereas English translation lines are purely ASCII.
+    return bool(re.findall(r"[A-Za-z]+", line))
+
+
+def _extract_vietnamese_name(raw_name: str) -> str:
+    """Extract clean Vietnamese course title from bilingual cell text."""
+    if not raw_name:
+        return ""
+    text = unicodedata.normalize("NFC", raw_name).replace("\xa0", " ").strip()
+    if not text:
+        return ""
+
+    # Format 2 bilingual separator: "Giải tích 1 / Calculus 1"
+    if " / " in text:
+        vi_part = text.split(" / ", 1)[0]
+        return _clean(vi_part)
+
+    lines = [_clean(ln) for ln in text.splitlines() if _clean(ln)]
+    if not lines:
+        return ""
+    if len(lines) == 1:
+        # Handle inline " / " without leading/trailing space if right side looks English
+        if "/" in lines[0]:
+            parts = lines[0].split("/")
+            if (
+                len(parts) == 2
+                and _is_likely_english_line(parts[1].strip())
+                and not _is_likely_english_line(parts[0].strip())
+            ):
+                return _clean(parts[0])
+        return lines[0]
+
+    # Multi-line cell: collect Vietnamese lines before the English translation begins.
+    vi_lines: list[str] = []
+    for idx, ln in enumerate(lines):
+        if (
+            idx > 0
+            and _is_likely_english_line(ln)
+            and any(not _is_likely_english_line(prev) for prev in vi_lines)
+        ):
+            # Stop once English translation lines start (after at least one Vietnamese line).
+            break
+        vi_lines.append(ln)
+    joined = _clean(" ".join(vi_lines))
+    if " / " in joined:
+        joined = _clean(joined.split(" / ", 1)[0])
+    return joined or lines[0]
+
+
+def _extract_relations(text: str, self_code: str = "") -> list[list[str]]:
+    """Extract compact [[req_code, tag], ...] covering TQ, HT, SH/SHT, KN in both formats."""
+    if not text:
+        return []
+    seen: set[tuple[str, str]] = set()
+    out: list[list[str]] = []
+    upper_self = self_code.upper()
+
+    for m in _BRACKET_REL_RE.finditer(text):
+        raw_tag, req_code = m.group(1).upper(), m.group(2).upper()
+        tag = "SH" if raw_tag == "SHT" else raw_tag
+        if req_code == upper_self:
+            continue
+        key = (req_code, tag)
+        if key not in seen:
+            seen.add(key)
+            out.append([req_code, tag])
+
+    for m in _PAREN_REL_RE.finditer(text):
+        req_code, raw_tag = m.group(1).upper(), m.group(2).upper()
+        tag = "SH" if raw_tag == "SHT" else raw_tag
+        if req_code == upper_self:
+            continue
+        key = (req_code, tag)
+        if key not in seen:
+            seen.add(key)
+            out.append([req_code, tag])
+
+    return out
+
+
+def _course_flags(name: str, credits: int, cat: str) -> dict[str, bool]:
+    """Compute boolean semantic flags (lab, proj, intern, cap) from Vietnamese title & category."""
+    f = fold_vi(name)
+    is_cap = bool(
+        any(
+            k in f
+            for k in (
+                "do an tot nghiep",
+                "luan van tot nghiep",
+                "khoa luan tot nghiep",
+                "capstone",
+                "tot nghiep (",
+            )
+        )
+        or (cat == "graduation" and credits >= 4 and ("do an" in f or "luan van" in f))
+    )
+    is_intern = any(k in f for k in ("thuc tap", "internship", "kien tap"))
+    is_proj = (not is_cap) and any(
+        k in f for k in ("do an", "project", "thiet ke mon hoc", "do an mon hoc")
+    )
+    is_lab = any(
+        k in f
+        for k in (
+            "thi nghiem",
+            "thuc hanh",
+            "lab",
+            "xuong",
+            "thuc tap co khi",
+            "thuc tap dien",
+        )
+    )
+    return {"lab": is_lab, "proj": is_proj, "intern": is_intern, "cap": is_cap}
+
+
+def classify_canonical_category(
+    code: str,
+    name: str,
+    block_title: str,
+    *,
+    parent_title: str = "",
+    credits: int = 3,
+    mandatory: bool = True,
+    faculty_id: str = "",
+) -> str:
+    """Classify a course into one of the 14 canonical semantic categories using text & code cues."""
+    upper = code.upper()
+    nf = fold_vi(name)
+    bf = fold_vi(block_title)
+    pf = fold_vi(parent_title)
+    heading = f"{bf} {pf}".strip()
+
+    # 1. Unmistakable universal HCMUT codes
+    if upper.startswith("PE"):
+        return "pe"
+    if upper.startswith("MI"):
+        return "defense"
+    if upper.startswith(("SA", *NON_COURSE_CERT_PREFIXES)):
+        return "grad_condition"
+    if upper.startswith("SK") or upper in OISP_ALL_ZERO_SP_CODES:
+        return "soft_skills_env"
+    if upper.startswith("LA"):
+        return "foreign_lang"
+    if is_cntn_d3_code(upper):
+        return "major_core" if upper[2:3] in {"3", "4"} else "major_foundation"
+
+    # 2. Course-name / block-title high-priority cues (free elective BEFORE 'chuan dau ra'!)
+    if any(
+        k in bf or k in nf
+        for k in (
+            "tu chon tu do",
+            "free elective",
+            "free optional",
+            "tu chon bo sung",
+            "tu chon (khac)",
+            "tu chon khac",
+            "other/free",
+        )
+    ):
+        return "free_elective"
+    if any(k in nf for k in ("dieu kien tieng anh", "hoat dong sinh vien", "chuan dau ra")):
+        return "grad_condition"
+    if any(
+        k in nf
+        for k in (
+            "do an tot nghiep",
+            "luan van tot nghiep",
+            "khoa luan tot nghiep",
+            "do an chuyen nganh",
+            "thuc tap ngoai truong",
+            "thuc tap tot nghiep",
+            "capstone",
+        )
+    ):
+        return "graduation"
+    if "giao duc the chat" in nf:
+        return "pe"
+    if "giao duc quoc phong" in nf:
+        return "defense"
+
+    # 3. Heading-driven semantic classification (primary signal, independent of block letter!)
+    if (
+        any(k in bf for k in ("dieu kien tot nghiep", "other graduation", "chung chi"))
+        and credits == 0
+    ):
+        return "grad_condition"
+    if any(k in bf for k in ("giao duc the chat", "the chat", "physical education")):
+        return "pe"
+    if any(k in bf for k in ("quoc phong", "military", "national defense")):
+        return "defense"
+    if any(k in bf for k in ("tot nghiep", "graduation", "capstone", "luan van")):
+        return "graduation"
+    if any(
+        k in bf
+        for k in (
+            "tu chon tu do",
+            "free elective",
+            "tu chon bo sung",
+            "tu chon (khac)",
+            "tu chon khac",
+            "other/free",
+        )
+    ):
+        return "free_elective"
+    if any(
+        k in bf
+        for k in (
+            "ngoai ngu",
+            "foreign language",
+            "tieng anh",
+            "tieng phap",
+            "tieng nhat",
+            "japanese",
+            "english",
+            "french",
+        )
+    ):
+        return "foreign_lang"
+    if any(
+        k in bf
+        for k in (
+            "chinh tri",
+            "phap luat",
+            "xa hoi",
+            "politics",
+            "law",
+            "socials",
+            "ly luan",
+        )
+    ):
+        return "political_law"
+    if any(
+        k in bf
+        for k in (
+            "con nguoi va moi truong",
+            "moi truong va con nguoi",
+            "ky nang",
+            "bo tro",
+            "professional",
+            "supplementary",
+            "van hoa nhat",
+        )
+    ):
+        return "soft_skills_env"
+    if any(k in bf for k in ("nhap mon", "introduction to", "orientation")):
+        return "intro"
+    if any(
+        k in bf for k in ("quan ly", "khoi nghiep", "management", "entrepreneurship")
+    ) and not any(
+        k in bf for k in ("co so nganh", "bat buoc nganh", "chuyen nganh", "tu chon nganh")
+    ):
+        # Avoid misclassifying IM faculty major blocks as general management.
+        return "management"
+    if any(
+        k in bf
+        for k in (
+            "toan",
+            "khoa hoc tu nhien",
+            "kh tu nhien",
+            "math",
+            "basic science",
+            "natural science",
+        )
+    ):
+        return "math_science"
+
+    # Major blocks
+    if any(
+        k in bf
+        for k in (
+            "tu chon nganh",
+            "tu chon chuyen nganh",
+            "tu chon co so nganh",
+            "tu chon dinh huong",
+            "tu chon nhom",
+            "elective major",
+            "elective foundation",
+            "elective special",
+            "specialized elective",
+        )
+    ):
+        return "major_elective"
+    if any(k in bf for k in ("co so nganh", "kien thuc co so", "foundation", "core course")):
+        return "major_foundation" if mandatory else "major_elective"
+    if any(k in bf for k in ("bat buoc nganh", "compulsory major", "compulsary major")):
+        return "major_core"
+    if any(
+        k in bf for k in ("chuyen nganh", "dinh huong", "specialit", "specialt", "nhom tu chon")
+    ):
+        return "major_elective" if not mandatory else "major_core"
+    if "nganh" in bf or "major" in bf:
+        return "major_core" if mandatory else "major_elective"
+
+    # 4. Parent heading fallback
+    if "tot nghiep" in pf or "graduation" in pf:
+        return "graduation"
+    if "toan" in pf or "khoa hoc tu nhien" in pf or "math" in pf:
+        return "math_science"
+    if "co so nganh" in pf or "foundation" in pf:
+        return "major_foundation" if mandatory else "major_elective"
+    if "chuyen nganh" in pf or "specialit" in pf:
+        return "major_elective" if not mandatory else "major_core"
+    if "nganh" in pf and not mandatory:
+        return "major_elective"
+
+    # 5. Course-code & name cues (crucial for 2019-2021 / KHGD-only PDFs)
+    if upper.startswith("LA") or any(
+        k in nf for k in ("anh van", "phap van", "tieng nhat", "tieng anh")
+    ):
+        return "foreign_lang"
+    if upper in {"SP1007", "SP1031", "SP1033", "SP1035", "SP1037", "SP1039", "SP1073"} or any(
+        k in nf
+        for k in (
+            "triet hoc mac",
+            "kinh te chinh tri",
+            "chu nghia xa hoi",
+            "tu tuong ho chi minh",
+            "lich su dang",
+            "phap luat",
+        )
+    ):
+        return "political_law"
+    if upper in {"EN1003", "ME2019", "ME1017", "CO2001", "SP1041", "SP1043"} or any(
+        k in nf
+        for k in (
+            "con nguoi va moi truong",
+            "moi truong va con nguoi",
+            "ky nang chuyen nghiep",
+            "ky nang mem",
+        )
+    ):
+        return "soft_skills_env"
+    if any(
+        k in nf
+        for k in (
+            "nhap mon ve ky thuat",
+            "nhap mon ky thuat",
+            "nhap mon dien toan",
+            "nhap mon nganh",
+        )
+    ):
+        return "intro"
+    if (
+        upper.startswith("MT")
+        or upper
+        in {
+            "PH1003",
+            "PH1005",
+            "PH1007",
+            "PH1009",
+            "PH1011",
+            "CH1003",
+            "CH1015",
+        }
+    ) and (
+        faculty_id not in ("as", "ch")
+        or upper.startswith("MT")
+        or upper in {"PH1003", "PH1007", "CH1003"}
+    ):
+        return "math_science"
+    if upper in _B23_MGMT_CODES and faculty_id != "im":
+        return "management"
+
+    # Generic major course level fallback
+    if "tu chon" in heading or not mandatory:
+        return "major_elective"
+    if re.fullmatch(r"[A-Z]{2}[12]\d{3}", upper):
+        return "major_foundation"
+    if re.fullmatch(r"[A-Z]{2}[34]\d{3}", upper):
+        return "major_core"
+    return "major_foundation"
+
+
+def _parse_block_heading(text: str) -> dict[str, Any] | None:
+    """Parse a curriculum block heading line/cell into structured metadata, or None."""
+    cleaned = _clean(text)
+    if not cleaned or len(cleaned) < 3:
+        return None
+    # Reject table column header lines or pure note lines
+    cf = fold_vi(cleaned)
+    if cf.startswith(("stt", "ma hoc phan", "ma mon hoc", "ghi chu", "x - cot loi")):
+        return None
+    if re.match(r"^\d+\s+[A-Z]{2}\d{3}[0-9A-Z]\b", cleaned):
+        return None
+
+    # Check [BB] / [TC] marker anywhere near the end
+    flag: str | None = None
+    quota: int | None = None
+    body = cleaned
+    bb_m = _TRAILING_BB_TC_RE.search(cleaned)
+    if bb_m:
+        flag = bb_m.group(1).upper()
+        if bb_m.group(2):
+            quota = round(float(bb_m.group(2)))
+        body = cleaned[: bb_m.start()].strip()
+    else:
+        # Format 2 style: "... (yêu cầu 30 tín chỉ) / ... (require 30 credits)"
+        req_m = _REQUIRE_CREDITS_RE.search(cleaned)
+        if req_m:
+            quota = round(float(req_m.group(1)))
+
+    # 1. Alphanumeric lettered block: "A.", "A.1.", "A1.", "B.2.3 .", "B4 - 4.1.", "D.1.1."
+    bm = _BLOCK_HEADING_RE.match(body)
+    if bm:
+        raw_id = re.sub(r"\s+", "", bm.group(1))
+        title = _extract_vietnamese_name(bm.group(2))
+        if not title:
+            title = _clean(bm.group(2))
+        # Normalize duplicate leading letter like "A. A. Toán..." -> "Toán..."
+        title = re.sub(r"^(?:[A-Z]\d*(?:\.\d+)*|\d+(?:\.\d+)?)\s*\.\s*", "", title).strip()
+        if flag is None:
+            tf = fold_vi(title)
+            if (
+                any(k in tf for k in ("tu chon", "elective", "chuyen nganh", "dinh huong"))
+                and "bat buoc" not in tf
+            ):
+                flag = "TC"
+            elif any(
+                k in tf
+                for k in (
+                    "bat buoc",
+                    "compuls",
+                    "toan",
+                    "co so nganh",
+                    "ngoai ngu",
+                    "chinh tri",
+                    "nhap mon",
+                    "quoc phong",
+                    "tot nghiep",
+                )
+            ):
+                flag = "BB"
+        return {
+            "id": raw_id,
+            "title": title,
+            "flag": flag,
+            "quota": quota,
+            "depth": raw_id.count(".") + 1,
+        }
+
+    # 2. Roman numeral heading (2019-2021 format): "I. Các môn bắt buộc ... 95"
+    rm = _ROMAN_HEADING_RE.match(body)
+    if rm:
+        roman = rm.group(1)
+        if roman in {"I", "II", "III", "IV", "V", "VI"}:
+            rest = rm.group(2)
+            # Reject "I. Cấu trúc CTĐT" / "II. Kế hoạch giảng dạy" section titles
+            rf = fold_vi(rest)
+            if any(k in rf for k in ("cau truc", "ke hoach giang day", "muc tieu")):
+                return None
+            tm = re.search(r"\s+(\d{1,3})\s*$", rest)
+            if tm and quota is None:
+                quota = int(tm.group(1))
+                rest = rest[: tm.start()].strip()
+            title = _extract_vietnamese_name(rest)
+            if flag is None:
+                flag = "TC" if ("tu chon" in rf and "bat buoc" not in rf) else "BB"
+            return {"id": roman, "title": title, "flag": flag, "quota": quota, "depth": 1}
+
+    # 3. Numbered heading (2022-2023 format): "1. Kiến thức giáo dục đại cương", "3. Tự chọn tự do: 9 tín chỉ"
+    nm = _NUM_HEADING_RE.match(body)
+    if nm:
+        nid = nm.group(1)
+        rest = nm.group(2)
+        rf = fold_vi(rest)
+        if any(
+            k in rf
+            for k in (
+                "kien thuc",
+                "tu chon",
+                "chung chi",
+                "co so nganh",
+                "chuyen nganh",
+                "tot nghiep",
+                "giao duc",
+                "dai cuong",
+                "nganh",
+            )
+        ):
+            if quota is None:
+                qm = re.search(r"(\d{1,3})\s*(?:tín\s*chỉ|tc|credits?)", rest, re.IGNORECASE)
+                if qm:
+                    quota = int(qm.group(1))
+            if flag is None:
+                flag = "TC" if "tu chon" in rf else "BB"
+            return {
+                "id": f"S{nid}",
+                "title": _extract_vietnamese_name(rest),
+                "flag": flag,
+                "quota": quota,
+                "depth": nid.count(".") + 1,
+            }
+
+    # 4. Plain unnumbered subheadings in 2022-2023 CTĐT (e.g. "Toán (Mathematics)", "Tốt nghiệp (Graduation)")
+    known_plain = (
+        "toan (",
+        "khoa hoc tu nhien",
+        "toan va kh tu nhien",
+        "kinh te- chinh tri",
+        "kinh te - chinh tri",
+        "giao duc chung khac",
+        "ngoai ngu",
+        "nhap mon",
+        "quan ly",
+        "co so nganh",
+        "bat buoc nganh",
+        "tu chon nganh",
+        "chuyen nganh",
+        "tot nghiep",
+        "tu chon tu do",
+        "dieu kien tot nghiep",
+        "chung chi",
+    )
+    if len(cleaned) <= 130 and any(cf.startswith(p) or f"({p}" in cf for p in known_plain):
+        if quota is None:
+            qm = re.search(r"(\d{1,3})\s*(?:tín\s*chỉ|tc|credits?)", cleaned, re.IGNORECASE)
+            if qm:
+                quota = int(qm.group(1))
+        if flag is None:
+            flag = (
+                "TC" if ("tu chon" in cf or "chuyen nganh" in cf) and "bat buoc" not in cf else "BB"
+            )
+        return {
+            "id": slugify(cleaned[:40]).upper()[:16],
+            "title": _extract_vietnamese_name(cleaned),
+            "flag": flag,
+            "quota": quota,
+            "depth": 2,
+        }
+
+    return None
+
+
+def _is_track_heading(block_id: str, title: str, mandatory: bool) -> bool:
+    """Return True if a block represents a specialty or major elective concentration track."""
+    tf = fold_vi(title)
+    if any(
+        k in tf
+        for k in (
+            "the chat",
+            "quoc phong",
+            "ngoai ngu",
+            "tieng anh",
+            "tieng phap",
+            "tieng nhat",
+            "quan ly",
+            "ky nang",
+            "tu chon tu do",
+            "bo tro",
+            "dieu kien tot nghiep",
+            "chinh tri",
+            "toan",
+            "khoa hoc tu nhien",
+            "nhap mon",
+        )
+    ):
+        return False
+    if re.fullmatch(r"F\.\d+", block_id):
+        return True
+    if any(
+        k in tf
+        for k in ("chuyen nganh", "dinh huong", "huong chuyen sau", "nhom tu chon", "chuyen sau")
+    ):
+        # Exclude generic top-level container titles like "Ngành/Chuyên ngành" or "Các môn chuyên ngành"
+        return tf not in {
+            "nganh/chuyen nganh",
+            "chuyen nganh",
+            "cac mon chuyen nganh",
+            "tu chon chuyen nganh",
+            "kien thuc chuyen nganh",
+        }
+    return bool(
+        not mandatory
+        and re.fullmatch(r"[DEFG]\.\d+(?:\.\d+)?", block_id)
+        and any(k in tf for k in ("tu chon nganh", "tu chon chuyen nganh", "nhom ", "huong "))
+    )
+
+
+def _detect_table_columns(row: list[str | None]) -> dict[str, int] | None:
+    """Detect column indices dynamically from a table header row."""
+    joined = [fold_vi(_clean(c)) for c in row]
+    if not any(
+        "ma hoc phan" in c or "ma mon" in c or "msmh" in c or "course id" in c for c in joined
+    ):
+        return None
+    cols: dict[str, int] = {}
+    for idx, cell in enumerate(joined):
+        if "stt" in cell or cell == "no.":
+            cols.setdefault("stt", idx)
+        elif "ma hoc phan" in cell or "ma mon" in cell or "msmh" in cell or "course id" in cell:
+            cols["code"] = idx
+        elif "ten hoc phan" in cell or "ten mon" in cell or "course title" in cell:
+            cols["name"] = idx
+        elif "tin chi" in cell or "credit" in cell:
+            cols["credits"] = idx
+        elif "khoi kien thuc" in cell or "subject group" in cell:
+            cols["block_col"] = idx
+        elif (
+            "tien quyet" in cell
+            or "song hanh" in cell
+            or "dieu kien" in cell
+            or "prerequis" in cell
+        ):
+            cols["reqs"] = idx
+        elif "ghi chu" in cell or "notes" in cell or "cot loi" in cell or "honors" in cell:
+            cols.setdefault("notes", idx)
+    return cols if "code" in cols else None
+
+
+def _extract_header_metadata(pages_text: list[str]) -> dict[str, Any]:
+    """Extract program_code, total_credits, declared specialties, and text-level TCTL gates."""
+    head_text = "\n".join(pages_text[:2])
+    full_text = "\n".join(pages_text)
+
+    program_code = ""
+    pm = re.search(
+        r"(?:Mã\s*chương\s*trình\s*đào\s*tạo|Program\s*curriculum\s*no\.?)\s*[:\-]?\s*([A-Z0-9_]{6,40})",
+        head_text,
+        re.IGNORECASE,
+    )
+    if pm:
+        cand = pm.group(1).strip()
+        if any(ch.isdigit() for ch in cand) and "_" in cand:
+            program_code = cand
+
+    total_credits: int | None = None
+    # Format 2: "Số tín chỉ yêu cầu 132"
+    cm = re.search(r"Số\s*tín\s*chỉ\s*yêu\s*cầu\s*[:\-]?\s*(\d{2,3})", head_text, re.IGNORECASE)
+    if cm:
+        total_credits = int(cm.group(1))
+    if total_credits is None:
+        # Format 1: "Ngành: ... - 132.0 Tín chỉ" or "Major: ... - 128.0 Credits"
+        cm2 = re.search(
+            r"(?:Ngành|Major)\s*:[^\n]{1,120}?-\s*(\d{2,3}(?:\.\d+)?)\s*(?:Tín\s*chỉ|Credits?)",
+            head_text,
+            re.IGNORECASE,
+        )
+        if cm2:
+            total_credits = round(float(cm2.group(1)))
+    if total_credits is None:
+        cm3 = re.search(r"(\d{3}(?:\.\d+)?)\s*(?:Tín\s*chỉ|Credits?)", head_text, re.IGNORECASE)
+        if cm3:
+            val = round(float(cm3.group(1)))
+            if 100 <= val <= 220:
+                total_credits = val
+
+    # Text-level TCTL gates (e.g. "TCTL >= 83", "tích lũy tối thiểu 105 tín chỉ")
+    text_tctl_gates: dict[str, int] = {}
+    for line in full_text.splitlines():
+        m_tctl = _TCTL_NUMBER_RE.search(line)
+        if not m_tctl:
+            continue
+        val = int(m_tctl.group(1))
+        if not (20 <= val <= 180):
+            continue
+        codes_in_line = _COURSE_CODE_INLINE_RE.findall(line)
+        for c in codes_in_line:
+            text_tctl_gates[c.upper()] = val
+        lf = fold_vi(line)
+        if not codes_in_line:
+            if "do an tot nghiep" in lf or "luan van tot nghiep" in lf:
+                text_tctl_gates.setdefault("_capstone", val)
+            elif "do an chuyen nganh" in lf:
+                text_tctl_gates.setdefault("_specialty_project", val)
+            elif "thuc tap ngoai truong" in lf or "thuc tap tot nghiep" in lf:
+                text_tctl_gates.setdefault("_internship", val)
+
+    return {
+        "program_code": program_code,
+        "total_credits": total_credits,
+        "text_tctl_gates": text_tctl_gates,
+    }
+
+
+def _detect_pdf_kind(pages_text: list[str], hint_kind: str) -> str:
+    """Detect whether PDF is combined_2026, khgd, or ctdt."""
+    head = "\n".join(pages_text[:3])
+    full_sample = "\n".join(pages_text[:10])
+    if (
+        "Mã chương trình đào tạo" in head
+        or "THÔNG TIN TỔNG QUÁT" in head.upper()
+        or "D.2. Kế hoạch giảng dạy" in "\n".join(pages_text)
+        or bool(_BRACKET_REL_RE.search(full_sample))
+    ):
+        return "combined_2026"
+    if hint_kind == "khgd" or "KẾ HOẠCH GIẢNG DẠY" in head.upper() or "Program Plan" in head:
+        return "khgd"
+    return "ctdt"
+
+
+def _parse_spanning_cell_lines(
+    cell_text: str,
+    *,
+    state: dict[str, Any],
+    on_heading: Any,
+    on_course: Any,
+) -> None:
+    """Handle merged/spanning cells that may contain headings AND swallowed course rows."""
+    lines = [_clean(ln) for ln in cell_text.splitlines() if _clean(ln)]
+    if not lines:
+        return
+
+    # Fast check: does this cell contain any course code at all?
+    has_code = any(_COURSE_CODE_INLINE_RE.search(ln) for ln in lines)
+    if not has_code:
+        # Join all lines in case of a multi-line wrapped heading
+        joined = _clean(" ".join(lines))
+        heading = _parse_block_heading(joined)
+        if heading:
+            on_heading(heading)
+            return
+        # Try line by line if multiple headings were merged into one cell
+        for ln in lines:
+            h = _parse_block_heading(ln)
+            if h:
+                on_heading(h)
+        return
+
+    # Mixed cell (e.g., 2023 CTĐT merging heading + first course row).
+    pending_heading_lines: list[str] = []
+    pending_title_lines: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        m_row = re.match(
+            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\s+(\d{1,2})\b(.*)$",
+            ln,
+        )
+        if m_row:
+            if pending_heading_lines:
+                h = _parse_block_heading(_clean(" ".join(pending_heading_lines)))
+                if h:
+                    on_heading(h)
+                pending_heading_lines.clear()
+            stt = m_row.group(1) or ""
+            code = m_row.group(2).upper()
+            credits = int(m_row.group(3))
+            tail = m_row.group(4).strip()
+            # Vietnamese title is typically the last non-heading line right before `1 MT1003 4`
+            vi_name = ""
+            if pending_title_lines:
+                vi_name = _extract_vietnamese_name("\n".join(pending_title_lines))
+                pending_title_lines.clear()
+            # Check if tail or next line has prerequisites
+            rel_text = tail
+            if i + 1 < len(lines) and (
+                _PAREN_REL_RE.search(lines[i + 1]) or _BRACKET_REL_RE.search(lines[i + 1])
+            ):
+                rel_text = f"{rel_text} {lines[i + 1]}"
+            on_course(
+                stt=stt,
+                code=code,
+                name=vi_name or code,
+                credits=credits,
+                reqs_text=rel_text,
+                notes_text="",
+                block_override="",
+            )
+            # Skip immediately following English-only translation line
+            if (
+                i + 1 < len(lines)
+                and _is_likely_english_line(lines[i + 1])
+                and not _COURSE_CODE_INLINE_RE.search(lines[i + 1])
+            ):
+                i += 1
+        else:
+            h = _parse_block_heading(ln)
+            if h:
+                if pending_heading_lines:
+                    h_prev = _parse_block_heading(_clean(" ".join(pending_heading_lines)))
+                    if h_prev:
+                        on_heading(h_prev)
+                    pending_heading_lines.clear()
+                on_heading(h)
+                pending_title_lines.clear()
+            else:
+                # Could be a heading fragment or the Vietnamese name above a course line
+                lookahead_has_code = (
+                    i + 1 < len(lines)
+                    and re.match(r"^(?:\d+(?:\.\d+)?\s+)?[A-Z]{2}\d{3}[0-9A-Z]\s+\d", lines[i + 1])
+                    is not None
+                )
+                if lookahead_has_code or pending_title_lines:
+                    pending_title_lines.append(ln)
+                else:
+                    pending_heading_lines.append(ln)
+        i += 1
+
+    if pending_heading_lines:
+        h = _parse_block_heading(_clean(" ".join(pending_heading_lines)))
+        if h:
+            on_heading(h)
+
+
+def parse_curriculum_pdf(
+    pdf_path: Path | bytes | io.BytesIO,
+    *,
+    hint_kind: str = "ctdt",
+    faculty_id: str = "",
+) -> dict[str, Any]:
+    """Parse a single HCMUT curriculum PDF from disk Path or in-memory bytes/BytesIO."""
+    open_target: Path | io.BytesIO
+    if isinstance(pdf_path, Path):
+        if not pdf_path.is_file():
+            return {"status": "missing", "error": "PDF file not found"}
+        open_target = pdf_path
+    elif isinstance(pdf_path, bytes):
+        if not pdf_path:
+            return {"status": "missing", "error": "Empty PDF bytes"}
+        open_target = io.BytesIO(pdf_path)
+    else:
+        pdf_path.seek(0)
+        open_target = pdf_path
+
+    try:
+        with pdfplumber.open(open_target) as pdf:
+            num_pages = len(pdf.pages)
+            if num_pages == 0:
+                return {"status": "no_text_layer", "pages": 0, "chars": 0, "error": "Empty PDF"}
+
+            # Fast pre-check on first, middle, and last pages to skip vector-outlined/scanned PDFs
+            # without iterating thousands of vector curves on every page.
+            sample_indices = sorted({0, num_pages // 2, num_pages - 1})
+            sample_chars = sum(len(pdf.pages[i].chars) for i in sample_indices)
+            if sample_chars < 40:
+                return {
+                    "status": "no_text_layer",
+                    "pages": num_pages,
+                    "chars": sample_chars,
+                    "error": "PDF has no extractable text layer (vector-outlined or scanned)",
+                }
+
+            pages_text: list[str] = []
+            total_chars = 0
+            for page in pdf.pages:
+                total_chars += len(page.chars)
+                pages_text.append(page.extract_text() or "")
+
+            if total_chars < 80:
+                return {
+                    "status": "no_text_layer",
+                    "pages": num_pages,
+                    "chars": total_chars,
+                    "error": "PDF has no extractable text layer (vector-outlined or scanned)",
+                }
+
+            detected_kind = _detect_pdf_kind(pages_text, hint_kind)
+            header_meta = _extract_header_metadata(pages_text)
+
+            courses: dict[str, dict[str, Any]] = {}
+            mandatory_terms: dict[str, int] = {}
+            block_quotas: dict[str, dict[str, Any]] = {}
+            tracks: dict[str, dict[str, Any]] = {}
+            tctl_gates: dict[str, int] = dict(header_meta["text_tctl_gates"])
+
+            state: dict[str, Any] = {
+                "mode": "teaching_plan" if detected_kind == "khgd" else "structure",
+                "started_structure": detected_kind != "combined_2026",
+                "block_id": "",
+                "block_title": "",
+                "parent_title": "",
+                "mandatory": True,
+                "semester": None,
+                "in_elective_sem": False,
+                "cols": {"stt": 0, "code": 1, "name": 2, "credits": 3, "reqs": 4, "notes": 5},
+                "pending_heading": "",
+            }
+
+            def on_heading(h: dict[str, Any]) -> None:
+                bid = h["id"]
+                title = h["title"]
+                depth = h["depth"]
+                flag = h["flag"]
+                quota = h["quota"]
+
+                if depth <= 1:
+                    state["parent_title"] = title
+                    state["mandatory"] = flag != "TC"
+                else:
+                    if flag == "TC":
+                        state["mandatory"] = False
+                    elif flag == "BB":
+                        state["mandatory"] = True
+
+                state["block_id"] = bid
+                state["block_title"] = title
+                state["started_structure"] = True
+
+                cat = classify_canonical_category(
+                    "XX0000",
+                    title,
+                    title,
+                    parent_title=state["parent_title"],
+                    mandatory=state["mandatory"],
+                    faculty_id=faculty_id,
+                )
+                if quota is not None:
+                    block_quotas[bid] = {
+                        "title": title,
+                        "mandatory": bool(state["mandatory"]),
+                        "credits": quota,
+                        "cat": cat,
+                    }
+                if _is_track_heading(bid, title, bool(state["mandatory"])):
+                    tracks.setdefault(
+                        bid,
+                        {
+                            "id": bid,
+                            "label": title,
+                            "credits": quota,
+                            "codes": [],
+                        },
+                    )
+
+            def on_course(
+                *,
+                stt: str,
+                code: str,
+                name: str,
+                credits: int,
+                reqs_text: str,
+                notes_text: str,
+                block_override: str,
+            ) -> None:
+                code_u = code.strip().upper()
+                if not _COURSE_CODE_RE.fullmatch(code_u):
+                    return
+
+                rels = _extract_relations(f"{reqs_text} {notes_text}", self_code=code_u)
+                # Check row-level TCTL gates in notes/reqs
+                m_tctl = _TCTL_NUMBER_RE.search(f"{reqs_text} {notes_text}")
+                if m_tctl:
+                    val = int(m_tctl.group(1))
+                    if 20 <= val <= 180:
+                        tctl_gates[code_u] = val
+
+                if state["mode"] == "teaching_plan":
+                    sem = state["semester"]
+                    stt_clean = stt.strip()
+                    is_dotted = "." in stt_clean
+                    is_mandatory_slot = (
+                        sem is not None
+                        and not state["in_elective_sem"]
+                        and not is_dotted
+                        and bool(stt_clean)
+                        and stt_clean.isdigit()
+                    )
+                    if is_mandatory_slot and sem is not None:
+                        prev_sem = mandatory_terms.get(code_u)
+                        if prev_sem is None or sem < prev_sem:
+                            mandatory_terms[code_u] = sem
+
+                    # Also record/supplement course info in case it's KHGD-only or missing metadata
+                    existing = courses.get(code_u)
+                    if existing is None:
+                        cat = classify_canonical_category(
+                            code_u,
+                            name,
+                            block_override or ("Bắt buộc" if is_mandatory_slot else "Tự chọn"),
+                            credits=credits,
+                            mandatory=is_mandatory_slot,
+                            faculty_id=faculty_id,
+                        )
+                        courses[code_u] = {
+                            "name": name or code_u,
+                            "credits": credits,
+                            "groups": [],
+                            "cat": cat,
+                            "mandatory": is_mandatory_slot,
+                            "rules": rels,
+                        }
+                    else:
+                        if (not existing["name"] or existing["name"] == code_u) and name:
+                            existing["name"] = name
+                        if existing["credits"] == 0 and credits > 0:
+                            existing["credits"] = credits
+                        # Merge any supplemental prerequisites from teaching plan
+                        if rels:
+                            seen_r = {(r[0], r[1]) for r in existing["rules"]}
+                            for r in rels:
+                                if (r[0], r[1]) not in seen_r:
+                                    seen_r.add((r[0], r[1]))
+                                    existing["rules"].append(r)
+                    return
+
+                # Structure mode
+                b_title = block_override or state["block_title"]
+                b_id = state["block_id"]
+                if block_override:
+                    b_id = slugify(block_override).upper()[:16]
+                mandatory = bool(state["mandatory"])
+                cat = classify_canonical_category(
+                    code_u,
+                    name,
+                    b_title,
+                    parent_title=state["parent_title"],
+                    credits=credits,
+                    mandatory=mandatory,
+                    faculty_id=faculty_id,
+                )
+                if cat in {"free_elective", "pe"}:
+                    mandatory = False
+
+                existing = courses.get(code_u)
+                if existing is None:
+                    courses[code_u] = {
+                        "name": name or code_u,
+                        "credits": credits,
+                        "groups": [b_id] if b_id else [],
+                        "cat": cat,
+                        "mandatory": mandatory,
+                        "rules": rels,
+                    }
+                else:
+                    if b_id and b_id not in existing["groups"]:
+                        existing["groups"].append(b_id)
+                    if (not existing["name"] or existing["name"] == code_u) and name:
+                        existing["name"] = name
+                    if existing["credits"] == 0 and credits > 0:
+                        existing["credits"] = credits
+                    if mandatory:
+                        existing["mandatory"] = True
+                    if rels:
+                        seen_r = {(r[0], r[1]) for r in existing["rules"]}
+                        for r in rels:
+                            if (r[0], r[1]) not in seen_r:
+                                seen_r.add((r[0], r[1]))
+                                existing["rules"].append(r)
+
+                if b_id in tracks and code_u not in tracks[b_id]["codes"]:
+                    tracks[b_id]["codes"].append(code_u)
+
+            # Iterate every page using dynamic extract_tables() + text cues
+            for page_idx, page in enumerate(pdf.pages):
+                page_txt = pages_text[page_idx]
+                # Detect Format 2 transition to D.2. Teaching plan from page text as well
+                if detected_kind == "combined_2026" and not state["started_structure"]:
+                    if (
+                        "Mã học phần" in page_txt
+                        or "Course ID" in page_txt
+                        or "Cấu trúc chương trình" in page_txt
+                    ):
+                        state["started_structure"] = True
+                    else:
+                        # Still grab program_code / total_credits from Page 1 table if missed
+                        if page_idx == 0:
+                            for tbl in page.extract_tables() or []:
+                                for r in tbl:
+                                    cells = [_clean(c) for c in r]
+                                    for ci, val in enumerate(cells):
+                                        if "Mã chương trình đào tạo" in val and ci + 1 < len(cells):
+                                            cand = cells[ci + 1]
+                                            if cand and "_" in cand:
+                                                header_meta["program_code"] = cand
+                                        if "Số tín chỉ yêu cầu" in val and ci + 1 < len(cells):
+                                            parsed_c = _parse_int(cells[ci + 1])
+                                            if parsed_c and parsed_c >= 90:
+                                                header_meta["total_credits"] = parsed_c
+                        continue
+
+                table_objs = page.find_tables() or []
+                tables = [t.extract() for t in table_objs]
+                courses_before_page = len(courses) + len(mandatory_terms)
+
+                # For combined_2026, a single page can contain BOTH the end of D.1 and the start of D.2!
+                # Check if "D.2. Kế hoạch giảng dạy" appears between two tables on this page.
+                d2_marker_y: float | None = None
+                if (
+                    detected_kind == "combined_2026"
+                    and state["mode"] == "structure"
+                    and (
+                        "kế hoạch giảng dạy" in page_txt.lower()
+                        or "teaching plan" in page_txt.lower()
+                    )
+                ):
+                    for w in page.extract_words() or []:
+                        if w.get("text", "").upper() == "D.2.":
+                            d2_marker_y = float(w["top"])
+                            break
+
+                for t_idx, tbl in enumerate(tables):
+                    if (
+                        d2_marker_y is not None
+                        and t_idx < len(table_objs)
+                        and table_objs[t_idx].bbox[1] >= d2_marker_y - 5
+                    ):
+                        state["mode"] = "teaching_plan"
+                        state["semester"] = None
+                        state["in_elective_sem"] = False
+
+                    for row in tbl:
+                        if not row:
+                            continue
+                        non_empty = [c for c in row if _clean(c)]
+                        if not non_empty:
+                            continue
+
+                        # 1. Detect table header row dynamically
+                        detected_cols = _detect_table_columns(row)
+                        if detected_cols is not None:
+                            state["cols"] = detected_cols
+                            continue
+
+                        # 2. Check for Semester banners FIRST (since some banners say
+                        # "Kế hoạch giảng dạy (Học kỳ 1 - 2024)" or "Kế hoạch giảng dạy học kì I"),
+                        # then generic Teaching Plan / Mandatory-Elective transitions.
+                        first_cell = _clean(row[0])
+                        row_joined = _clean(" ".join(_clean(c) for c in row if c))
+                        row_f = fold_vi(row_joined)
+                        code_preview = (
+                            _clean(row[state["cols"].get("code", 1)])
+                            if state["cols"].get("code", 1) < len(row)
+                            else ""
+                        )
+                        has_course_code_in_row = bool(
+                            _COURSE_CODE_RE.fullmatch(code_preview.upper())
+                            or _COURSE_CODE_INLINE_RE.search(row_joined)
+                        )
+
+                        sem_num = None
+                        if not has_course_code_in_row:
+                            sem_num = _extract_semester_number(first_cell)
+                            if sem_num is None and (
+                                state["mode"] == "teaching_plan"
+                                or "ke hoach giang day" in row_f
+                                or "hoc ky" in row_f
+                                or "hoc ki" in row_f
+                            ):
+                                sem_num = _extract_semester_number(row_joined)
+                        if sem_num is not None:
+                            state["mode"] = "teaching_plan"
+                            state["semester"] = sem_num
+                            state["in_elective_sem"] = False
+                            continue
+
+                        if not has_course_code_in_row and (
+                            "ke hoach giang day" in row_f
+                            or "teaching plan" in row_f
+                            or "program plan" in row_f
+                        ):
+                            state["mode"] = "teaching_plan"
+                            state["semester"] = None
+                            state["in_elective_sem"] = False
+                            continue
+
+                        if state["mode"] == "teaching_plan":
+                            if (
+                                "cac hoc phan bat buoc" in row_f
+                                or "compulsory" in row_f
+                                or "compulsary" in row_f
+                            ):
+                                state["in_elective_sem"] = False
+                                continue
+                            if "cac hoc phan tu chon" in row_f or "elective course" in row_f:
+                                state["in_elective_sem"] = True
+                                continue
+
+                        # 3. Extract cell values using detected column map
+                        cols = state["cols"]
+                        code_idx = cols.get("code", 1)
+                        stt_idx = cols.get("stt", 0)
+                        name_idx = cols.get("name", 2)
+                        cred_idx = cols.get("credits", 3)
+                        reqs_idx = cols.get("reqs", 4)
+                        notes_idx = cols.get("notes", 5)
+                        block_col_idx = cols.get("block_col")
+
+                        code_val = _clean(row[code_idx]) if code_idx < len(row) else ""
+                        # Sometimes course code has trailing whitespace or stray newline
+                        code_match = _COURSE_CODE_RE.fullmatch(code_val.upper())
+
+                        if code_match:
+                            stt_val = _clean(row[stt_idx]) if stt_idx < len(row) else ""
+                            raw_name = row[name_idx] if name_idx < len(row) else ""
+                            vi_name = _extract_vietnamese_name(raw_name or "")
+                            cred_val = (
+                                _parse_int(_clean(row[cred_idx])) if cred_idx < len(row) else None
+                            )
+                            reqs_val = _clean(row[reqs_idx]) if reqs_idx < len(row) else ""
+                            notes_val = _clean(row[notes_idx]) if notes_idx < len(row) else ""
+                            block_ov = (
+                                _extract_vietnamese_name(row[block_col_idx] or "")
+                                if block_col_idx is not None and block_col_idx < len(row)
+                                else ""
+                            )
+
+                            # Format 2 teaching plan: elective slot header followed by empty-STT rows
+                            if (
+                                state["mode"] == "teaching_plan"
+                                and detected_kind == "combined_2026"
+                            ):
+                                if stt_val == "":
+                                    # Empty STT under an elective slot in Format 2 Teaching Plan
+                                    pass
+                                else:
+                                    state["in_elective_sem"] = False
+
+                            on_course(
+                                stt=stt_val,
+                                code=code_val.upper(),
+                                name=vi_name or code_val.upper(),
+                                credits=cred_val if cred_val is not None else 0,
+                                reqs_text=reqs_val,
+                                notes_text=notes_val,
+                                block_override=block_ov,
+                            )
+                            continue
+
+                        # 4. Non-course row: check for spanning cell, block heading, or elective slot banner
+                        if state["mode"] == "teaching_plan":
+                            # In Format 2 Teaching Plan, a row with STT and NO course code (e.g. "7 | Giáo dục thể chất...")
+                            # introduces an elective slot whose following empty-STT rows are options.
+                            if (
+                                detected_kind == "combined_2026"
+                                and first_cell.isdigit()
+                                and not code_val
+                            ):
+                                state["in_elective_sem"] = True
+                            continue
+
+                        # Structure mode: check if this row is a block heading or merged heading+course cell
+                        # Combine non-empty cells except trailing pure-credit column
+                        raw_primary = row[0] or ""
+                        if not _clean(raw_primary) and len(non_empty) == 1:
+                            # Continuation English-only row like [None, None, 'Calculus 1', None, None, None]
+                            continue
+
+                        # If credits column has a number on a heading row, attach it for _parse_block_heading
+                        cred_tail = _clean(row[cred_idx]) if cred_idx < len(row) else ""
+                        if (
+                            raw_primary
+                            and "\n" in raw_primary
+                            and _COURSE_CODE_INLINE_RE.search(raw_primary)
+                        ):
+                            _parse_spanning_cell_lines(
+                                raw_primary,
+                                state=state,
+                                on_heading=on_heading,
+                                on_course=on_course,
+                            )
+                            continue
+
+                        # Assemble full heading text from non-None cells (excluding English-only continuation)
+                        candidate_parts = [_clean(c) for c in row if _clean(c)]
+                        candidate_text = _clean(" ".join(candidate_parts))
+                        if cred_tail.isdigit() and not candidate_text.endswith(cred_tail):
+                            candidate_text = f"{candidate_text} {cred_tail}"
+
+                        heading = _parse_block_heading(candidate_text)
+                        if heading:
+                            on_heading(heading)
+                            continue
+
+                        # Fallback: check if any cell in row has a course code embedded
+                        if _COURSE_CODE_INLINE_RE.search(candidate_text):
+                            _parse_spanning_cell_lines(
+                                "\n".join(c for c in row if c),
+                                state=state,
+                                on_heading=on_heading,
+                                on_course=on_course,
+                            )
+
+                # Page-level text fallback: if tables missed courses present in page text
+                page_codes = {m.upper() for m in _COURSE_CODE_INLINE_RE.findall(page_txt)}
+                missing_on_page = [
+                    c for c in page_codes if c not in courses and c not in mandatory_terms
+                ]
+                if len(courses) + len(mandatory_terms) == courses_before_page and missing_on_page:
+                    _fallback_parse_page_text(
+                        page_txt,
+                        state=state,
+                        on_heading=on_heading,
+                        on_course=on_course,
+                    )
+
+            # Finalize tracks: drop empty tracks
+            clean_tracks = [t for t in tracks.values() if t["codes"]]
+
+            return {
+                "status": "ok",
+                "detected_kind": detected_kind,
+                "pages": num_pages,
+                "chars": total_chars,
+                "program_code": header_meta["program_code"],
+                "total_credits": header_meta["total_credits"],
+                "courses": courses,
+                "mandatory_terms": mandatory_terms,
+                "block_quotas": block_quotas,
+                "tracks": clean_tracks,
+                "tctl_gates": tctl_gates,
+            }
+    except Exception as exc:  # noqa: BLE001 - pdfminer raises varied errors on malformed PDFs
+        # Fallback to pypdf layout text extraction if pdfplumber/pdfminer hits malformed PDF objects
+        pypdf_res = _parse_pdf_with_pypdf_fallback(
+            pdf_path, hint_kind=hint_kind, faculty_id=faculty_id
+        )
+        if pypdf_res is not None:
+            return pypdf_res
+        return {"status": "parse_error", "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _parse_pdf_with_pypdf_fallback(
+    pdf_path: Path | bytes | io.BytesIO,
+    *,
+    hint_kind: str,
+    faculty_id: str,
+) -> dict[str, Any] | None:
+    """Resilient fallback using pypdf layout text extraction when pdfminer fails on a PDF."""
+    try:
+        import pypdf
+    except ImportError:
+        return None
+    try:
+        if isinstance(pdf_path, Path):
+            reader = pypdf.PdfReader(str(pdf_path))
+        elif isinstance(pdf_path, bytes):
+            reader = pypdf.PdfReader(io.BytesIO(pdf_path))
+        else:
+            pdf_path.seek(0)
+            reader = pypdf.PdfReader(pdf_path)
+        pages_text = [
+            (pg.extract_text(extraction_mode="layout") or pg.extract_text() or "")
+            for pg in reader.pages
+        ]
+    except Exception:  # noqa: BLE001 - external PDF fallback guard
+        return None
+    total_chars = sum(len(t.strip()) for t in pages_text)
+    if total_chars < 80:
+        return None
+
+    detected_kind = _detect_pdf_kind(pages_text, hint_kind)
+    header_meta = _extract_header_metadata(pages_text)
+    courses: dict[str, dict[str, Any]] = {}
+    mandatory_terms: dict[str, int] = {}
+    block_quotas: dict[str, dict[str, Any]] = {}
+    tracks: dict[str, dict[str, Any]] = {}
+    tctl_gates: dict[str, int] = dict(header_meta["text_tctl_gates"])
+
+    state: dict[str, Any] = {
+        "mode": "teaching_plan" if detected_kind == "khgd" else "structure",
+        "block_id": "",
+        "block_title": "",
+        "parent_title": "",
+        "mandatory": True,
+        "semester": None,
+        "in_elective_sem": False,
+    }
+
+    def on_heading(h: dict[str, Any]) -> None:
+        state["block_id"] = h["id"]
+        state["block_title"] = h["title"]
+        if h["depth"] <= 1:
+            state["parent_title"] = h["title"]
+            state["mandatory"] = h["flag"] != "TC"
+        elif h["flag"] == "TC":
+            state["mandatory"] = False
+        elif h["flag"] == "BB":
+            state["mandatory"] = True
+
+    def on_course(
+        *,
+        stt: str,
+        code: str,
+        name: str,
+        credits: int,
+        reqs_text: str,
+        notes_text: str,
+        block_override: str,
+    ) -> None:
+        code_u = code.strip().upper()
+        if not _COURSE_CODE_RE.fullmatch(code_u):
+            return
+        rels = _extract_relations(f"{reqs_text} {notes_text}", self_code=code_u)
+        sem = state["semester"]
+        stt_clean = stt.strip()
+        is_mandatory_slot = (
+            sem is not None
+            and not state["in_elective_sem"]
+            and "." not in stt_clean
+            and stt_clean.isdigit()
+        )
+        if state["mode"] == "teaching_plan" and is_mandatory_slot and sem is not None:
+            prev = mandatory_terms.get(code_u)
+            if prev is None or sem < prev:
+                mandatory_terms[code_u] = sem
+        cat = classify_canonical_category(
+            code_u,
+            name,
+            block_override or state["block_title"],
+            parent_title=state["parent_title"],
+            credits=credits,
+            mandatory=is_mandatory_slot
+            if state["mode"] == "teaching_plan"
+            else bool(state["mandatory"]),
+            faculty_id=faculty_id,
+        )
+        existing = courses.get(code_u)
+        if existing is None:
+            courses[code_u] = {
+                "name": name or code_u,
+                "credits": credits,
+                "groups": [state["block_id"]] if state["block_id"] else [],
+                "cat": cat,
+                "mandatory": is_mandatory_slot
+                if state["mode"] == "teaching_plan"
+                else bool(state["mandatory"]),
+                "rules": rels,
+            }
+        else:
+            if existing["credits"] == 0 and credits > 0:
+                existing["credits"] = credits
+            if rels:
+                seen_r = {(r[0], r[1]) for r in existing["rules"]}
+                for r in rels:
+                    if (r[0], r[1]) not in seen_r:
+                        seen_r.add((r[0], r[1]))
+                        existing["rules"].append(r)
+
+    for page_txt in pages_text:
+        _fallback_parse_page_text(
+            page_txt,
+            state=state,
+            on_heading=on_heading,
+            on_course=on_course,
+        )
+
+    if not courses and not mandatory_terms:
+        return None
+    return {
+        "status": "ok",
+        "detected_kind": detected_kind,
+        "pages": len(pages_text),
+        "chars": total_chars,
+        "program_code": header_meta["program_code"],
+        "total_credits": header_meta["total_credits"],
+        "courses": courses,
+        "mandatory_terms": mandatory_terms,
+        "block_quotas": block_quotas,
+        "tracks": list(tracks.values()),
+        "tctl_gates": tctl_gates,
+    }
+
+
+def _fallback_parse_page_text(
+    page_txt: str,
+    *,
+    state: dict[str, Any],
+    on_heading: Any,
+    on_course: Any,
+) -> None:
+    """Line-based text fallback for borderless PDFs where extract_tables misses rows."""
+    lines = [_clean(ln) for ln in page_txt.splitlines() if _clean(ln)]
+    prev_vi = ""
+    for ln in lines:
+        if state["mode"] == "teaching_plan":
+            if not _COURSE_CODE_INLINE_RE.search(ln):
+                sem_num = _extract_semester_number(ln)
+                if sem_num is not None:
+                    state["semester"] = sem_num
+                    state["in_elective_sem"] = False
+                    continue
+            lf = fold_vi(ln)
+            if "cac hoc phan bat buoc" in lf or "compuls" in lf:
+                state["in_elective_sem"] = False
+                continue
+            if "cac hoc phan tu chon" in lf or "elective course" in lf:
+                state["in_elective_sem"] = True
+                continue
+        else:
+            h = _parse_block_heading(ln)
+            if h:
+                on_heading(h)
+                prev_vi = ""
+                continue
+
+        # Match: "1 MT1003 Giải tích 1 4 ..." or "1 MT1003 4 ..."
+        m = re.match(
+            r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\s+(.*)$",
+            ln,
+        )
+        if m:
+            stt = m.group(1) or ""
+            code = m.group(2).upper()
+            rest = m.group(3)
+            # Extract trailing credit digit (avoid matching "(Học phần 1)" / "Giải tích 1" inside title)
+            all_nums = list(re.finditer(r"(?<!\()\b(\d{1,2})\b(?!\))", rest))
+            cm = None
+            for cand_m in reversed(all_nums):
+                val_c = int(cand_m.group(1))
+                if 0 <= val_c <= 15:
+                    cm = cand_m
+                    break
+            credits = int(cm.group(1)) if cm else 0
+            if _is_intrinsic_zero_credit_code(code):
+                credits = 0
+            # Extract name before credit digit if present, else use prev_vi
+            name_part = rest[: cm.start()].strip() if cm else ""
+            vi_name = _extract_vietnamese_name(name_part) if name_part else prev_vi
+            on_course(
+                stt=stt,
+                code=code,
+                name=vi_name or code,
+                credits=credits,
+                reqs_text=rest,
+                notes_text="",
+                block_override="",
+            )
+            prev_vi = ""
+        elif not _is_likely_english_line(ln):
+            prev_vi = ln
+
+
+def _load_verified_khmt_2024() -> dict[str, dict[str, Any]]:
+    """Load packaged verified `khmt_2024_enrichment.json` for zero-loss KHMT 2024 fidelity."""
+    try:
+        raw = (
+            files("hcmut_planner").joinpath("khmt_2024_enrichment.json").read_text(encoding="utf-8")
+        )
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, FileNotFoundError):
+        local = Path(__file__).resolve().parent / "khmt_2024_enrichment.json"
+        if local.is_file():
+            return json.loads(local.read_text(encoding="utf-8"))
+        return {}
+
+
+def _infer_primary_prefixes(courses: dict[str, Any], faculty_id: str) -> list[str]:
+    """Identify the 1-3 dominant major-specific 2-letter course prefixes for a program."""
+    counts: Counter[str] = Counter()
+    for code in courses:
+        m = re.match(r"^([A-Z]{2})\d{4}$", code)
+        if not m:
+            continue
+        pref = m.group(1)
+        if pref in _GEN_ED_PREFIXES and not (
+            (pref == "IM" and faculty_id == "im")
+            or (pref == "CH" and faculty_id == "ch")
+            or (pref == "EN" and faculty_id == "mt")
+            or (pref in {"PH", "MT"} and faculty_id == "as")
+        ):
+            # Keep IM for Industrial Management, CH for Chemical, EN for Environment, AS/PH/MT for Applied Sci
+            continue
+        counts[pref] += 1
+    if not counts:
+        # Fallback to any 2-letter prefix
+        for code in courses:
+            m = re.match(r"^([A-Z]{2})\d{4}$", code)
+            if m:
+                counts[m.group(1)] += 1
+    return [p for p, _ in counts.most_common(3)]
+
+
+def _merge_khmt_2024_verified(
+    prog_courses: dict[str, dict[str, Any]],
+    mandatory_terms: dict[str, int],
+    tracks: list[dict[str, Any]],
+    tctl_gates: dict[str, int],
+) -> tuple[dict[str, dict[str, Any]], dict[str, int], list[dict[str, Any]], dict[str, int]]:
+    """Overlay verified `khmt_2024_enrichment.json` onto KHMT 2024 with zero precision loss."""
+    verified = _load_verified_khmt_2024()
+    if not verified:
+        return prog_courses, mandatory_terms, tracks, tctl_gates
+
+    merged_courses = copy.deepcopy(prog_courses)
+    merged_terms = dict(mandatory_terms)
+    f_track_codes: dict[str, list[str]] = defaultdict(list)
+
+    for code, item in verified.items():
+        code_u = code.upper()
+        groups = [str(g) for g in item.get("groups", [])]
+        rules_compact: list[list[str]] = []
+        for r in item.get("rules", []):
+            rc = str(r.get("code", "")).upper()
+            rk = str(r.get("kind", ""))
+            tag = KIND_TO_RULE_TAG.get(rk, "UN")
+            if rc:
+                rules_compact.append([rc, tag])
+        m_term = item.get("mandatory_term")
+        if m_term is not None:
+            merged_terms[code_u] = int(m_term)
+
+        # Determine canonical category from verified KHMT 2024 group codes
+        cat = _khmt_group_to_cat(code_u, groups)
+        is_mandatory = m_term is not None or any(
+            g in {"A", "B.1", "B.2.1", "B.2.2", "B.3", "C", "D", "H", "I"} for g in groups
+        )
+        merged_courses[code_u] = {
+            "name": str(item.get("name") or code_u),
+            "credits": int(item.get("credits", 0)),
+            "groups": groups,
+            "cat": cat,
+            "mandatory": is_mandatory,
+            "rules": rules_compact,
+        }
+        for g in groups:
+            if g in _KHMT_SPECIALTY_LABELS and code_u not in f_track_codes[g]:
+                f_track_codes[g].append(code_u)
+
+    verified_tracks = [
+        {
+            "id": gid,
+            "label": _KHMT_SPECIALTY_LABELS[gid],
+            "credits": 15,
+            "codes": sorted(f_track_codes.get(gid, [])),
+        }
+        for gid in ("F.1", "F.2", "F.3", "F.4", "F.5")
+        if f_track_codes.get(gid)
+    ]
+    merged_gates = dict(tctl_gates)
+    merged_gates.setdefault("CO3335", 83)
+    merged_gates.setdefault("CO4029", 89)
+    merged_gates.setdefault("CO4337", 105)
+    return merged_courses, merged_terms, verified_tracks, merged_gates
+
+
+def _khmt_group_to_cat(code: str, groups: list[str]) -> str:
+    if "A" in groups:
+        return "math_science"
+    if "B.1" in groups:
+        return "political_law"
+    if "B.2.1" in groups:
+        return "intro"
+    if "B.2.2" in groups:
+        return "soft_skills_env"
+    if "B.2.3" in groups:
+        return "management"
+    if "B.3" in groups:
+        return "foreign_lang"
+    if "C" in groups:
+        return "major_foundation"
+    if "D" in groups:
+        return "major_core"
+    if any(g.startswith(("E.", "F.")) for g in groups):
+        return "major_elective"
+    if "G" in groups:
+        return "free_elective"
+    if "H" in groups:
+        return "graduation"
+    if "I" in groups:
+        return "defense"
+    if any(g.startswith("J") for g in groups):
+        return "pe"
+    if "K" in groups:
+        return "grad_condition"
+    return classify_canonical_category(code, "", "", faculty_id="cse")
+
+
+def _parse_pdf_worker(args: tuple[str, str, str, str]) -> tuple[tuple[str, str], dict[str, Any]]:
+    """Top-level multiprocessing worker for parallel PDF parsing."""
+    file_id, hint_kind, faculty_id, pdf_path_str = args
+    res = parse_curriculum_pdf(
+        Path(pdf_path_str),
+        hint_kind=hint_kind,
+        faculty_id=faculty_id,
+    )
+    return (file_id, hint_kind), res
+
+
+def build_catalog_bundle(
+    *,
+    spa_index: dict[str, Any],
+    pdf_dir: Path,
+    download_results: dict[str, dict[str, Any]],
+    parse_workers: int | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Parse all cached PDFs from `spa_index` into the compact bundle + full audit report."""
+    # Pre-collect all unique (file_id, hint_kind) parse jobs and run them in parallel across CPU cores
+    pdf_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    parse_stats: Counter[str] = Counter()
+    failed_pdfs: list[dict[str, Any]] = []
+
+    jobs: dict[tuple[str, str], tuple[str, str, str, str]] = {}
+    for row in spa_index.get("rows", []):
+        fac_id = faculty_id_for(str(row["faculty"]).strip())
+        for kind in ("combined", "ctdt", "khgd"):
+            for item in row.get(kind, []):
+                fid = str(item.get("file_id") or "")
+                if not fid:
+                    continue
+                key = (fid, kind)
+                if key in jobs or key in pdf_cache:
+                    continue
+                dl_info = download_results.get(fid, {})
+                if dl_info.get("status") not in ("downloaded", "cached"):
+                    res = {
+                        "status": "download_failed",
+                        "error": dl_info.get("error", "not downloaded"),
+                    }
+                    pdf_cache[key] = res
+                    parse_stats["download_failed"] += 1
+                    failed_pdfs.append({"file_id": fid, "hint_kind": kind, **res})
+                else:
+                    jobs[key] = (fid, kind, fac_id, str(pdf_dir / f"{fid}.pdf"))
+
+    workers = parse_workers if parse_workers is not None else min(8, max(2, os.cpu_count() or 4))
+    t_parse = time.monotonic()
+    total_jobs = len(jobs)
+    done_jobs = 0
+    if total_jobs > 0:
+        if workers <= 1 or total_jobs <= 4:
+            for job_args in jobs.values():
+                key, res = _parse_pdf_worker(job_args)
+                pdf_cache[key] = res
+                parse_stats[res["status"]] += 1
+                if res["status"] != "ok":
+                    failed_pdfs.append({"file_id": key[0], "hint_kind": key[1], **res})
+                done_jobs += 1
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(_parse_pdf_worker, job_args) for job_args in jobs.values()]
+                for fut in as_completed(futs):
+                    key, res = fut.result()
+                    pdf_cache[key] = res
+                    parse_stats[res["status"]] += 1
+                    if res["status"] != "ok":
+                        failed_pdfs.append({"file_id": key[0], "hint_kind": key[1], **res})
+                    done_jobs += 1
+                    if done_jobs % 50 == 0 or done_jobs == total_jobs:
+                        print(
+                            f"[parse] {done_jobs}/{total_jobs} "
+                            f"(ok={parse_stats['ok']}, no_text={parse_stats['no_text_layer']}, "
+                            f"err={parse_stats['parse_error']}) in {time.monotonic() - t_parse:.1f}s",
+                            flush=True,
+                        )
+
+    def get_parsed(file_id: str, hint_kind: str, faculty_id: str) -> dict[str, Any]:
+        key = (file_id, hint_kind)
+        if key in pdf_cache:
+            return pdf_cache[key]
+        res = parse_curriculum_pdf(
+            pdf_dir / f"{file_id}.pdf",
+            hint_kind=hint_kind,
+            faculty_id=faculty_id,
+        )
+        pdf_cache[key] = res
+        parse_stats[res["status"]] += 1
+        if res["status"] != "ok":
+            failed_pdfs.append({"file_id": file_id, "hint_kind": hint_kind, **res})
+        return res
+
+    # Deduplicated global course registry: {code: {name, credits, cat, lab, proj, intern, cap}}
+    global_courses: dict[str, dict[str, Any]] = {}
+    global_course_name_votes: dict[str, Counter[str]] = defaultdict(Counter)
+    global_course_cat_votes: dict[str, Counter[str]] = defaultdict(Counter)
+    global_course_credit_votes: dict[str, Counter[int]] = defaultdict(Counter)
+
+    programs_out: dict[str, dict[str, Any]] = {}
+    faculties_order: list[str] = []
+    faculties_map: dict[str, dict[str, Any]] = {}
+    audit_programs: list[dict[str, Any]] = []
+
+    for row in spa_index.get("rows", []):
+        faculty_name = str(row["faculty"]).strip()
+        major_name = str(row["major"]).strip()
+        fac_id = faculty_id_for(faculty_name)
+        maj_slug = slugify(major_name)
+        major_id = f"{fac_id}__{maj_slug}"
+
+        if fac_id not in faculties_map:
+            faculties_order.append(fac_id)
+            faculties_map[fac_id] = {
+                "id": fac_id,
+                "name": faculty_name,
+                "majors": [],
+            }
+
+        # Group links by cohort_year (keeping combined separate if same year, though 2026 is unique)
+        cohorts_by_key: dict[tuple[int, str], dict[str, Any]] = {}
+        for item in row.get("combined", []):
+            key = (int(item["cohort_year"]), str(item["cohort"]))
+            cohorts_by_key.setdefault(
+                key, {"cohort": item["cohort"], "cohort_year": int(item["cohort_year"])}
+            )["combined"] = item
+        for item in row.get("ctdt", []):
+            key = (int(item["cohort_year"]), str(item["cohort"]))
+            cohorts_by_key.setdefault(
+                key, {"cohort": item["cohort"], "cohort_year": int(item["cohort_year"])}
+            )["ctdt"] = item
+        for item in row.get("khgd", []):
+            key = (int(item["cohort_year"]), str(item["cohort"]))
+            cohorts_by_key.setdefault(
+                key, {"cohort": item["cohort"], "cohort_year": int(item["cohort_year"])}
+            )["khgd"] = item
+
+        major_program_ids: list[str] = []
+        # Sort cohorts newest-first for clean UX
+        for (cohort_year, cohort_label), bundle in sorted(
+            cohorts_by_key.items(), key=lambda kv: (-kv[0][0], kv[0][1])
+        ):
+            prog_id = f"{major_id}__{cohort_year}"
+            if prog_id in programs_out:
+                prog_id = f"{major_id}__{slugify(cohort_label)}"
+
+            comb_item = bundle.get("combined")
+            ctdt_item = bundle.get("ctdt")
+            khgd_item = bundle.get("khgd")
+
+            prog_courses: dict[str, dict[str, Any]] = {}
+            mandatory_terms: dict[str, int] = {}
+            block_quotas: dict[str, dict[str, Any]] = {}
+            tracks: list[dict[str, Any]] = []
+            tctl_gates: dict[str, int] = {}
+            program_code = ""
+            total_credits: int | None = None
+            source_format = ""
+            file_ids_used: dict[str, str] = {}
+            parse_statuses: dict[str, str] = {}
+
+            if comb_item:
+                fid = comb_item["file_id"]
+                file_ids_used["combined"] = fid
+                parsed = get_parsed(fid, "combined", fac_id)
+                parse_statuses["combined"] = parsed["status"]
+                source_format = "combined_2026"
+                if parsed["status"] == "ok":
+                    prog_courses = copy.deepcopy(parsed["courses"])
+                    mandatory_terms = dict(parsed["mandatory_terms"])
+                    block_quotas = dict(parsed["block_quotas"])
+                    tracks = list(parsed["tracks"])
+                    tctl_gates = dict(parsed["tctl_gates"])
+                    program_code = parsed.get("program_code", "")
+                    total_credits = parsed.get("total_credits")
+            else:
+                source_format = "ctdt_khgd"
+                if ctdt_item:
+                    fid = ctdt_item["file_id"]
+                    file_ids_used["ctdt"] = fid
+                    parsed_c = get_parsed(fid, "ctdt", fac_id)
+                    parse_statuses["ctdt"] = parsed_c["status"]
+                    if parsed_c["status"] == "ok":
+                        prog_courses = copy.deepcopy(parsed_c["courses"])
+                        mandatory_terms = dict(parsed_c["mandatory_terms"])
+                        block_quotas = dict(parsed_c["block_quotas"])
+                        tracks = list(parsed_c["tracks"])
+                        tctl_gates = dict(parsed_c["tctl_gates"])
+                        program_code = parsed_c.get("program_code", "")
+                        total_credits = parsed_c.get("total_credits")
+
+                if khgd_item:
+                    fid = khgd_item["file_id"]
+                    file_ids_used["khgd"] = fid
+                    parsed_k = get_parsed(fid, "khgd", fac_id)
+                    parse_statuses["khgd"] = parsed_k["status"]
+                    if parsed_k["status"] == "ok":
+                        if total_credits is None:
+                            total_credits = parsed_k.get("total_credits")
+                        for c, term in parsed_k["mandatory_terms"].items():
+                            prev = mandatory_terms.get(c)
+                            if prev is None or term < prev:
+                                mandatory_terms[c] = term
+                        for c, gate in parsed_k["tctl_gates"].items():
+                            tctl_gates.setdefault(c, gate)
+                        # Supplement missing courses / prereqs / credits from KHGD
+                        for c, kinfo in parsed_k["courses"].items():
+                            if c not in prog_courses:
+                                prog_courses[c] = copy.deepcopy(kinfo)
+                            else:
+                                cur = prog_courses[c]
+                                if (not cur["name"] or cur["name"] == c) and kinfo["name"]:
+                                    cur["name"] = kinfo["name"]
+                                if cur["credits"] == 0 and kinfo["credits"] > 0:
+                                    cur["credits"] = kinfo["credits"]
+                                if kinfo["rules"]:
+                                    seen_r = {(r[0], r[1]) for r in cur["rules"]}
+                                    for r in kinfo["rules"]:
+                                        if (r[0], r[1]) not in seen_r:
+                                            seen_r.add((r[0], r[1]))
+                                            cur["rules"].append(r)
+
+            # Preserve verified KHMT 2024 fidelity (F.1..F.5, rules, mandatory terms)
+            is_khmt_2024 = (
+                fac_id == "cse" and maj_slug == "khoa_hoc_may_tinh" and cohort_year == 2024
+            )
+            if is_khmt_2024:
+                prog_courses, mandatory_terms, tracks, tctl_gates = _merge_khmt_2024_verified(
+                    prog_courses, mandatory_terms, tracks, tctl_gates
+                )
+                program_code = program_code or "2024_MT_KHMT"
+                total_credits = total_credits or 128
+
+            # Resolve generic placeholder TCTL gates onto actual capstone/internship courses
+            if tctl_gates:
+                resolved_gates: dict[str, int] = {}
+                for gk, gv in tctl_gates.items():
+                    if not gk.startswith("_"):
+                        resolved_gates[gk] = gv
+                    else:
+                        for c, info in prog_courses.items():
+                            fl = _course_flags(info["name"], info["credits"], info["cat"])
+                            if (
+                                (gk == "_capstone" and fl["cap"])
+                                or (
+                                    gk == "_internship"
+                                    and fl["intern"]
+                                    and info["cat"] == "graduation"
+                                )
+                                or (
+                                    gk == "_specialty_project"
+                                    and "do an chuyen nganh" in fold_vi(info["name"])
+                                )
+                            ):
+                                resolved_gates.setdefault(c, gv)
+                tctl_gates = resolved_gates
+
+            # Update global deduplicated course registry
+            compact_prog_courses: dict[str, dict[str, Any]] = {}
+            prereq_count = 0
+            khgd_mapped_count = 0
+            for code_u, info in sorted(prog_courses.items()):
+                name_v = _clean(info["name"]) or code_u
+                cred_v = int(info["credits"])
+                cat_v = info["cat"]
+                if name_v != code_u:
+                    global_course_name_votes[code_u][name_v] += 1
+                global_course_cat_votes[code_u][cat_v] += 1
+                global_course_credit_votes[code_u][cred_v] += 1
+
+                m_term = mandatory_terms.get(code_u)
+                if m_term is not None:
+                    khgd_mapped_count += 1
+                rules_list = info.get("rules", [])
+                prereq_count += len(rules_list)
+
+                entry: dict[str, Any] = {
+                    "g": info.get("groups", []),
+                    "cat": cat_v,
+                    "m": bool(info.get("mandatory", m_term is not None)),
+                    "t": m_term,
+                    "r": rules_list,
+                }
+                compact_prog_courses[code_u] = entry
+
+            audit_programs.append(
+                {
+                    "program_id": prog_id,
+                    "faculty": faculty_name,
+                    "faculty_id": fac_id,
+                    "major": major_name,
+                    "cohort": cohort_label,
+                    "cohort_year": cohort_year,
+                    "format": source_format,
+                    "program_code": program_code,
+                    "total_credits": total_credits,
+                    "file_ids": file_ids_used,
+                    "parse_statuses": parse_statuses,
+                    "courses_count": len(compact_prog_courses),
+                    "prereq_edges": prereq_count,
+                    "khgd_terms_mapped": khgd_mapped_count,
+                    "tracks_count": len(tracks),
+                }
+            )
+
+            if not compact_prog_courses:
+                # Record empty/unparseable programs in audit report, skip adding empty shells to runtime bundle
+                continue
+
+            primary_prefixes = _infer_primary_prefixes(compact_prog_courses, fac_id)
+            programs_out[prog_id] = {
+                "id": prog_id,
+                "faculty_id": fac_id,
+                "faculty": faculty_name,
+                "major": major_name,
+                "cohort": cohort_label,
+                "cohort_year": cohort_year,
+                "program_code": program_code,
+                "total_credits": total_credits or 132,
+                "primary_prefixes": primary_prefixes,
+                "block_quotas": block_quotas,
+                "tracks": tracks,
+                "tctl_gates": tctl_gates,
+                "courses": compact_prog_courses,
+            }
+            major_program_ids.append(prog_id)
+
+        if major_program_ids:
+            faculties_map[fac_id]["majors"].append(
+                {
+                    "id": major_id,
+                    "name": major_name,
+                    "program_ids": major_program_ids,
+                }
+            )
+
+    # Finalize deduplicated top-level `courses` map
+    for code_u in sorted(
+        set(global_course_cat_votes)
+        | set(global_course_credit_votes)
+        | set(global_course_name_votes)
+    ):
+        name_best = (
+            global_course_name_votes[code_u].most_common(1)[0][0]
+            if global_course_name_votes[code_u]
+            else code_u
+        )
+        # Non-credit universal HCMUT blocks (PE, Defense, Student Activities, Skills, CNTN D.3, 0-TC JP/SP, Grad conditions)
+        if _is_intrinsic_zero_credit_code(code_u):
+            cred_best = 0
+        else:
+            cred_votes = global_course_credit_votes[code_u]
+            nonzero_votes = {k: v for k, v in cred_votes.items() if k > 0}
+            zero_votes = cred_votes.get(0, 0)
+            if nonzero_votes and sum(nonzero_votes.values()) >= zero_votes:
+                cred_best = max(nonzero_votes.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            else:
+                cred_best = cred_votes.most_common(1)[0][0] if cred_votes else 0
+        cat_best = (
+            global_course_cat_votes[code_u].most_common(1)[0][0]
+            if global_course_cat_votes[code_u]
+            else "major_foundation"
+        )
+        flags = _course_flags(name_best, cred_best, cat_best)
+        global_courses[code_u] = {
+            "name": name_best,
+            "credits": cred_best,
+            "cat": cat_best,
+            "lab": flags["lab"],
+            "proj": flags["proj"],
+            "intern": flags["intern"],
+            "cap": flags["cap"],
+        }
+
+    faculties_list = [faculties_map[fid] for fid in faculties_order if faculties_map[fid]["majors"]]
+    all_cohorts = sorted({p["cohort_year"] for p in programs_out.values()}, reverse=True)
+    fac_cnt = len(faculties_list)
+    maj_cnt = sum(len(f["majors"]) for f in faculties_list)
+    prog_cnt = len(programs_out)
+    course_cnt = len(global_courses)
+
+    catalog_data: dict[str, Any] = {
+        "meta": {
+            "schema_version": 1,
+            "generated_at": datetime.now(UTC).isoformat(),
+            "source_url": spa_index.get("index_url", ""),
+            "chunk_url": spa_index.get("chunk_url", ""),
+            "faculties_count": fac_cnt,
+            "majors_count": maj_cnt,
+            "programs_count": prog_cnt,
+            "unique_courses_count": course_cnt,
+            "total_faculties": fac_cnt,
+            "total_majors": maj_cnt,
+            "total_program_versions": prog_cnt,
+            "total_unique_courses": course_cnt,
+            "cohorts": all_cohorts,
+        },
+        "courses": global_courses,
+        "faculties": faculties_list,
+        "programs": programs_out,
+    }
+
+    dl_counts = Counter(r.get("status", "unknown") for r in download_results.values())
+    empty_programs = [p for p in audit_programs if p["courses_count"] == 0]
+    audit_report: dict[str, Any] = {
+        "generated_at": catalog_data["meta"]["generated_at"],
+        "source_index": {
+            "index_url": spa_index.get("index_url", ""),
+            "chunk_url": spa_index.get("chunk_url", ""),
+            "faculties_count": spa_index.get("faculties_count", 0),
+            "majors_count": spa_index.get("majors_count", 0),
+            "total_links": spa_index.get("total_links", 0),
+            "unique_file_ids_count": spa_index.get("unique_file_ids_count", 0),
+        },
+        "downloads": {
+            "total_unique": len(download_results),
+            "downloaded": dl_counts.get("downloaded", 0),
+            "cached": dl_counts.get("cached", 0),
+            "failed": dl_counts.get("failed", 0),
+            "failed_items": [
+                r
+                for r in download_results.values()
+                if r.get("status") not in ("downloaded", "cached")
+            ],
+        },
+        "parsing": {
+            "unique_pdf_parses": sum(parse_stats.values()),
+            "by_status": dict(parse_stats),
+            "failed_or_empty_pdfs": failed_pdfs,
+        },
+        "catalog_summary": {
+            "faculties_count": catalog_data["meta"]["faculties_count"],
+            "majors_count": catalog_data["meta"]["majors_count"],
+            "programs_count": catalog_data["meta"]["programs_count"],
+            "empty_programs_count": len(empty_programs),
+            "unique_courses_count": catalog_data["meta"]["unique_courses_count"],
+            "total_prereq_edges": sum(p["prereq_edges"] for p in audit_programs),
+            "programs_with_khgd_terms": sum(
+                1 for p in audit_programs if p["khgd_terms_mapped"] > 0
+            ),
+            "programs_with_tracks": sum(1 for p in audit_programs if p["tracks_count"] > 0),
+            "cohorts": all_cohorts,
+        },
+        "empty_programs": empty_programs,
+        "programs": audit_programs,
+    }
+    return catalog_data, audit_report
+
+
+# ---------------------------------------------------------------------------
+# Runtime APIs
+# ---------------------------------------------------------------------------

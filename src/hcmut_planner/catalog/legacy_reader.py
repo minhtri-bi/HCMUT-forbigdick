@@ -16,7 +16,7 @@ from pdfplumber.page import Page
 from pdfplumber.table import Table
 from pydantic import TypeAdapter
 
-from .models import Code, Course, Rule
+from ..domain.models import Code, Course, Rule
 
 _CODE = TypeAdapter(Code)
 _DECIMAL = re.compile(r"[0-9]+")
