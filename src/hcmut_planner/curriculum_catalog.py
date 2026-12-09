@@ -37,25 +37,36 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import pdfplumber
 
-from .requirements_engine import (
+from .domain.models import (
+    Grade,
+    Rule,
+    ScanAudit,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+from .domain.text import (
+    fold_vi,
+    infer_intake_year,
+)
+from .domain.text import slugify as _domain_slugify
+from .rules.config import (
     ALL_JAPANESE_LANGUAGE_CODES,
     NON_COURSE_CERT_PREFIXES,
     OISP_ALL_ZERO_SP_CODES,
     REMEDIAL_ENGLISH_CODES,
     is_cntn_d3_code,
 )
-from .tctd_engine import (
+from .rules.tctd import (
     TctdStudentContext,
     is_qlcn_program,
     recommend_tctd_courses,
 )
-
-if TYPE_CHECKING:
-    from .planner_advanced import WorkspaceData
 
 HCMUT_INDEX_URL = "https://hcmut.edu.vn/bai-viet/chuong-trinh-dao-tao-tu-khoa-2019"
 HCMUT_ROUTE_PATH = "/bai-viet/chuong-trinh-dao-tao-tu-khoa-2019"
@@ -294,17 +305,9 @@ _TCTL_NUMBER_RE = re.compile(
 )
 
 
-def fold_vi(text: str) -> str:
-    """Accent-insensitive lowercase folding for Vietnamese text."""
-    decomposed = unicodedata.normalize("NFKD", text.casefold()).replace("đ", "d")
-    return " ".join("".join(ch for ch in decomposed if not unicodedata.combining(ch)).split())
-
-
 def slugify(text: str) -> str:
     """Convert Vietnamese text into a stable ASCII snake_case identifier."""
-    folded = fold_vi(text)
-    slug = re.sub(r"[^a-z0-9]+", "_", folded).strip("_")
-    return slug or "unknown"
+    return _domain_slugify(text) or "unknown"
 
 
 def faculty_id_for(faculty_name: str) -> str:
@@ -2499,59 +2502,6 @@ def describe_cohort_applicability(
     }
 
 
-def infer_student_intake_year(student_class: str = "", program_name: str = "") -> int | None:
-    """Infer a student's verified intake year ONLY from explicit student-cohort markers.
-
-    Parses ``K19..K29`` in ``student_class`` or ``program_name``, or HCMUT class codes
-    such as ``MT25KH01`` / ``CK24CD02`` in ``student_class``. Never treats a bare 4-digit
-    CTĐT edition year (e.g. ``_2024``, ``(Từ 2024)``) as the student's intake year.
-    """
-    sclass = (student_class or "").strip()
-    if sclass:
-        km = re.search(r"\bK(19|2[0-9])\b", sclass, re.IGNORECASE)
-        if km:
-            return 2000 + int(km.group(1))
-        cm = re.search(r"(?:^|[\s_-])[A-Z]{2,4}(2[0-9])(?:[A-Z0-9]|$)", sclass.upper())
-        if cm:
-            return 2000 + int(cm.group(1))
-    pname = (program_name or "").strip()
-    if pname:
-        km2 = re.search(r"\bK(19|2[0-9])\b", pname, re.IGNORECASE)
-        if km2:
-            return 2000 + int(km2.group(1))
-    return None
-
-
-def infer_intake_year(program_name: str = "", student_class: str = "") -> int | None:
-    """Infer a cohort/CTĐT year, preferring verified student intake markers over CTĐT edition."""
-    verified = infer_student_intake_year(student_class=student_class, program_name=program_name)
-    if verified is not None:
-        return verified
-    pname = (program_name or "").strip()
-    if pname:
-        ym = re.search(r"(201\d|202\d)", pname)
-        if ym:
-            return int(ym.group(1))
-    return None
-
-
-def infer_target_semester_for_intake(term: str, intake_year: int) -> int:
-    """Compute suggested curriculum semester (1..8) for an offering term (e.g. HK262/20261) & intake year."""
-    compact = re.sub(r"[\s_-]+", "", (term or "").strip().upper())
-    m4 = re.search(r"(?:HK)?(20\d{2})([123])", compact)
-    if m4:
-        year = int(m4.group(1))
-        sem = int(m4.group(2))
-    else:
-        m2 = re.search(r"(?:HK)?(\d{2})([123])", compact)
-        if not m2:
-            return 4
-        year = 2000 + int(m2.group(1))
-        sem = int(m2.group(2))
-    raw_sem = (year - int(intake_year)) * 2 + min(2, sem)
-    return max(1, min(8, raw_sem))
-
-
 # ---------------------------------------------------------------------------
 # 4-Tier Hierarchical Storage + Tier 3 Overlay + Lazy Runtime APIs
 # ---------------------------------------------------------------------------
@@ -3688,16 +3638,6 @@ def build_demo_workspace_for_program(
     overlay: dict[str, Any] | None = None,
 ) -> WorkspaceData:
     """Build a realistic interactive `WorkspaceData` demo for ANY of the 68 majors x any cohort."""
-    # Lazy imports to avoid circular imports with planner_advanced
-    from .models import Grade, Rule
-    from .planner_advanced import (
-        ScanAudit,
-        WorkspaceCourse,
-        WorkspaceData,
-        WorkspaceSection,
-        WorkspaceSlot,
-    )
-
     if catalog is not None:
         prog = catalog.get("programs", {}).get(program_id)
     else:

@@ -10,13 +10,11 @@ from collections import defaultdict
 from collections.abc import Sequence
 from itertools import combinations
 from time import monotonic
-from typing import Any, Literal, Self
+from typing import Any
 from unicodedata import normalize
 
 from ortools.sat.python import cp_model
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .calendar_export import TkbCalendarRow
 from .curriculum_catalog import (
     build_program_enrichment,
     get_program_by_id,
@@ -24,20 +22,45 @@ from .curriculum_catalog import (
     load_shared_courses,
     match_program_for_workspace,
 )
-from .gpa_engine import build_gpa_workspace_summary
-from .hcmut_rules import (
+from .domain.models import (
+    AnchorMode,
+    BlockedSection,
+    CustomBusySlot,
+    EffectiveAnchorMode,
+    FriendTargetCourse,
+    Grade,
+    InteractiveFilter,
+    RetakeThreshold,
+    Rule,
+    ScanAudit,
+    Snapshot,
+    Tier2Mode,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+from .domain.schedule import (
+    PERIOD_TIMES,
+)
+from .domain.schedule import (
+    PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES,
+)
+from .domain.schedule import (
+    campus as detect_campus,
+)
+from .domain.schedule import (
+    safe_parse_week_mask as _safe_parse_week_mask,
+)
+from .domain.text import norm_group_key as _norm_group_key
+from .rules.academic import (
     CANONICAL_CATEGORY_LABELS,
-    HCMUT_CLASS_PREFIXES,
     PLAN_RANKING_LABELS,
     POLITICAL_CHAIN,
     WORKLOAD_RUBRIC,
     WORKLOAD_SCALE,
     AcademicStanding,
     CourseAssessment,
-    FocusTrack,
-    RankMode,
-    RetakeThreshold,
-    Tier2Mode,
     assess_course,
     assess_tctd_warning,
     build_plan_ranking_rubric,
@@ -51,33 +74,14 @@ from .hcmut_rules import (
     evaluate_standing,
     focus_relevance,
     infer_student_registration_profile,
-    is_japanese_language_course,
     is_management_b23,
     is_non_gpa_course,
     is_retake_eligible_course,
-    pe_part,
     reconcile_earned_credits,
-    resolve_dhnb_japanese_groups,
-    section_matches_dhnb_japanese_rule,
-    validate_focus_track,
 )
-from .models import Campus, Grade, Rule, Snapshot
-from .requirements_engine import (
-    ZERO_CREDIT_BUCKET_IDS,
-    StudentTrackProfile,
-    ZeroCreditBucket,
-    ZeroCreditClassification,
-    ZeroCreditMode,
-    ZeroCreditSolverPolicy,
-    audit_student_requirements,
-    classify_zero_credit_course,
-    evaluate_credit_floor_warning,
-    resolve_student_track_profile,
-    solver_policy_for_course,
-)
-from .tables import campus as detect_campus
-from .tables import parse_week_mask
-from .tctd_engine import (
+from .rules.config import is_japanese_language_course, pe_part
+from .rules.gpa import build_gpa_workspace_summary
+from .rules.tctd import (
     TctdStudentContext,
     audit_tctd_progress,
     evaluate_tctd_eligibility,
@@ -85,27 +89,22 @@ from .tctd_engine import (
     get_tctd_conflict_pairs,
     load_tctd_curated,
 )
+from .rules.tracks import (
+    StudentTrackProfile,
+    group_matches_prefixes,
+    resolve_dhnb_japanese_groups,
+    resolve_student_track_profile,
+    section_matches_dhnb_japanese_rule,
+)
+from .rules.zero_credit import (
+    ZeroCreditClassification,
+    ZeroCreditSolverPolicy,
+    audit_student_requirements,
+    classify_zero_credit_course,
+    evaluate_credit_floor_warning,
+    solver_policy_for_course,
+)
 
-PERIOD_TIMES: dict[int, str] = {
-    1: "06:00 - 06:50",
-    2: "07:00 - 07:50",
-    3: "08:00 - 08:50",
-    4: "09:00 - 09:50",
-    5: "10:00 - 10:50",
-    6: "11:00 - 11:50",
-    7: "12:00 - 12:50",
-    8: "13:00 - 13:50",
-    9: "14:00 - 14:50",
-    10: "15:00 - 15:50",
-    11: "16:00 - 16:50",
-    12: "17:00 - 17:50",
-    13: "18:00 - 18:50",
-    14: "19:00 - 19:50",
-    15: "20:00 - 20:50",
-    16: "21:00 - 21:50",
-}
-
-_PHYSICAL_CAMPUSES = {"CS1", "CS2"}
 _PASS_LETTERS = {"A+", "A"}
 _EXEMPT_LETTERS = {"MT", "DT", "M", "MIỄN", "MIEN", "Đ", "ĐẠT", "DAT"}
 _IMPROVABLE_LETTERS = {"B+", "B", "C+", "C", "D+", "D"}
@@ -153,121 +152,6 @@ def _grade_to_gpa4(grade: Grade | None) -> float:
     return 0.0
 
 
-class _Base(BaseModel):
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
-
-
-class WorkspaceSlot(_Base):
-    day: int = Field(ge=2, le=8)
-    start: int = Field(ge=1, le=16)
-    end: int = Field(ge=1, le=16)
-    room: str = ""
-    campus: Campus = "UNKNOWN"
-    weeks: tuple[int, ...] = ()
-    weeks_raw: str = ""
-
-    @model_validator(mode="after")
-    def _validate_period_order(self) -> Self:
-        if self.start > self.end:
-            raise ValueError("start period exceeds end period")
-        return self
-
-
-def _safe_parse_week_mask(raw: str) -> tuple[int, ...]:
-    """Parse a week mask/range safely, returning () on unrecognized free-text."""
-    if not raw:
-        return ()
-    try:
-        return parse_week_mask(raw)
-    except ValueError:
-        return ()
-
-
-class WorkspaceSection(_Base):
-    code: str
-    group: str
-    subgroup: str = ""
-    registered: int | None = None
-    capacity: int | None = None
-    action: str = ""
-    slots: tuple[WorkspaceSlot, ...] = ()
-
-    @property
-    def label(self) -> str:
-        return f"{self.group}/{self.subgroup}" if self.subgroup else self.group
-
-    @property
-    def is_full(self) -> bool:
-        if self.capacity == 0:
-            return True
-        if self.capacity is not None and self.registered is not None:
-            return self.registered >= self.capacity
-        return False
-
-    @property
-    def is_tight(self) -> bool:
-        if self.capacity is None or self.registered is None or self.is_full:
-            return False
-        return (self.capacity - self.registered) <= 10
-
-
-class WorkspaceCourse(_Base):
-    code: str
-    name: str
-    credits: int = Field(ge=0, le=30)
-    mandatory_term: int | None = None
-    groups: tuple[str, ...] = ()
-    rules: tuple[Rule, ...] = ()
-    catalog: str = ""
-    canonical_category: str = ""
-    is_mandatory: bool | None = None
-    outside_ctdt: bool = False
-
-
-class ScanAudit(_Base):
-    source_mode: str = "offline"
-    read_only_verified: bool = True
-    allowed_requests: int = 0
-    blocked_requests: int = 0
-    scanned_at: str = ""
-    notes: tuple[str, ...] = ()
-
-
-class WorkspaceData(_Base):
-    term: str = "HK262"
-    dot_dk_name: str = ""
-    available_dots: tuple[str, ...] = ()
-    dot_start: str = ""
-    dot_end: str = ""
-    dot_is_open: bool | None = None
-    dot_status_note: str = ""
-    active_term: str = ""
-    program_name: str = ""
-    program_id: str = ""
-    program_code: str = ""
-    faculty_name: str = ""
-    cohort_year: int | None = None
-    total_credits_required: int = Field(default=0, ge=0, le=300)
-    manual_program_override: bool = False
-    student_class: str = ""
-    detected_prefix: str = "A"
-    target_semester: int = 4
-    earned_credits: int | None = None
-    gpa_4: float | None = None
-    gpa_10: float | None = None
-    courses: tuple[WorkspaceCourse, ...] = ()
-    grades: tuple[Grade, ...] = ()
-    active: tuple[str, ...] = ()
-    registered_d1: dict[str, str] = Field(default_factory=dict)
-    sections: tuple[WorkspaceSection, ...] = ()
-    current_tkb_rows: tuple[TkbCalendarRow, ...] = ()
-    scan_audit: ScanAudit = Field(default_factory=ScanAudit)
-
-
-FriendMatchMode = Literal["off", "important_first", "balanced", "max_match"]
-AnchorMode = Literal["auto", "none", "edit", "backup"]
-EffectiveAnchorMode = Literal["none", "edit", "backup"]
-
 _FRIEND_MATCH_WEIGHTS: dict[str, tuple[int, int]] = {
     "important_first": (60, 140),
     "balanced": (240, 280),
@@ -292,161 +176,6 @@ _ANCHOR_BACKUP_KEEP_SECTION_BONUS = 10_000
 # Objective preference for user force-included courses (e.g. already-passed/exempt English
 # explicitly brought into candidate/solution generation without hard-pinning every cluster).
 _FORCE_INCLUDE_BONUS = 650
-
-
-def _norm_group_key(group: str) -> str:
-    """Normalize group/subgroup tokens so A01_A01, A01-A01, A01/A01 match cleanly."""
-    cleaned = re.sub(r"[\s/_-]+", "_", str(group or "").strip().upper())
-    return cleaned.strip("_")
-
-
-class FriendTargetCourse(_Base):
-    code: str = Field(..., min_length=2, max_length=24)
-    group: str = Field(default="", max_length=32)
-
-    @field_validator("code", "group", mode="after")
-    @classmethod
-    def _upper_clean(cls, value: str) -> str:
-        return value.strip().upper()
-
-
-class BlockedSection(_Base):
-    code: str = Field(..., min_length=2, max_length=24)
-    group: str = Field(..., min_length=1, max_length=32)
-
-    @field_validator("code", "group", mode="after")
-    @classmethod
-    def _upper_clean(cls, value: str) -> str:
-        return value.strip().upper()
-
-
-class CustomBusySlot(_Base):
-    day: int = Field(ge=2, le=8)
-    start_period: int = Field(ge=1, le=16)
-    end_period: int = Field(ge=1, le=16)
-
-    @model_validator(mode="after")
-    def _validate_period_order(self) -> Self:
-        if self.end_period < self.start_period:
-            raise ValueError("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.")
-        return self
-
-
-class InteractiveFilter(_Base):
-    min_credits: int = Field(default=14, ge=0, le=30)
-    max_credits: int = Field(default=18, ge=1, le=30)
-    allowed_prefixes: tuple[str, ...] = ("A",)
-    allow_d1_edits: bool = True
-    max_d1_edits: int = Field(default=2, ge=0, le=10)
-    assume_current_term_passed: bool = True
-    enforce_tctl_gate: bool = True
-    exclude_projects: bool = True
-    exclude_full: bool = True
-    tier2_mode: Tier2Mode = "prefer_new"
-    retake_min_grade: RetakeThreshold = "C+"
-    max_retakes: int | None = Field(default=None, ge=0, le=6)
-    allow_retake: bool = True
-    prefer_retake_over_hard_specialty: bool = False
-    exclude_unmet_kn_specialty: bool = True
-    exclude_political_skip: bool = True
-    enforce_dhnb_japanese_groups: bool = True
-    zero_credit_mode: ZeroCreditMode = "auto"
-    zero_credit_buckets: tuple[ZeroCreditBucket, ...] = ()
-    focus_track: FocusTrack = "all"
-    max_workload: int = Field(default=5, ge=1, le=5)
-    min_gap_periods: int = Field(default=2, ge=0, le=12)
-    forbid_same_day_switch: bool = False
-    pinned_codes: tuple[str, ...] = ()
-    excluded_codes: tuple[str, ...] = ()
-    force_include_codes: tuple[str, ...] = ()
-    locked_groups: dict[str, str] = Field(default_factory=dict)
-    custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=60)
-    friend_targets: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
-    friend_match_mode: FriendMatchMode = "off"
-    blocked_sections: tuple[BlockedSection, ...] = Field(default=(), max_length=60)
-    anchor_plan_courses: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
-    anchor_mode: AnchorMode = "auto"
-    rank_mode: RankMode = "balanced"
-    max_clusters: int = Field(default=80, ge=5, le=200)
-    time_limit_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
-
-    @field_validator("force_include_codes", mode="after")
-    @classmethod
-    def _validate_force_include_codes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        cleaned: list[str] = []
-        for raw in value:
-            code = str(raw).strip().upper()
-            if code and code not in cleaned:
-                cleaned.append(code)
-        return tuple(cleaned)
-
-    @field_validator("locked_groups", mode="after")
-    @classmethod
-    def _validate_locked_groups(cls, value: dict[str, str]) -> dict[str, str]:
-        cleaned: dict[str, str] = {}
-        for raw_code, raw_grp in value.items():
-            code = str(raw_code).strip().upper()
-            grp = str(raw_grp).strip().upper()
-            if not code or not grp:
-                continue
-            cleaned[code] = grp
-            if len(cleaned) >= 30:
-                break
-        return cleaned
-
-    @field_validator("focus_track", mode="after")
-    @classmethod
-    def _validate_focus_track(cls, value: str) -> str:
-        return validate_focus_track(value)
-
-    @field_validator("zero_credit_buckets", mode="before")
-    @classmethod
-    def _validate_zero_credit_buckets(cls, value: Any) -> tuple[str, ...]:
-        if value is None:
-            return ()
-        if isinstance(value, str):
-            raw_items: list[Any] = [value]
-        elif isinstance(value, (list, tuple, set)):
-            raw_items = list(value)
-        else:
-            raise TypeError("Danh sách nhóm môn 0 TC không hợp lệ.")
-        valid_set = set(ZERO_CREDIT_BUCKET_IDS)
-        cleaned: list[str] = []
-        for raw in raw_items:
-            if not isinstance(raw, str):
-                raise TypeError("Mã nhóm môn 0 TC phải là chuỗi ký tự.")
-            token = raw.strip().lower()
-            if not token:
-                continue
-            if token not in valid_set:
-                valid_str = ", ".join(ZERO_CREDIT_BUCKET_IDS)
-                raise ValueError(f"Nhóm môn 0 TC '{token}' không hợp lệ (chỉ nhận: {valid_str}).")
-            if token not in cleaned:
-                cleaned.append(token)
-        return tuple(cleaned)
-
-    @field_validator("allowed_prefixes", mode="after")
-    @classmethod
-    def _validate_hcmut_prefixes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        cleaned: list[str] = []
-        for raw in value:
-            code = raw.strip().upper()
-            if not code:
-                continue
-            if code not in HCMUT_CLASS_PREFIXES:
-                valid = ", ".join(HCMUT_CLASS_PREFIXES)
-                raise ValueError(
-                    f"Mã nhóm lớp '{code}' không thuộc hệ thống HCMUT (chỉ nhận: {valid})."
-                )
-            if code not in cleaned:
-                cleaned.append(code)
-        return tuple(cleaned)
-
-    @model_validator(mode="after")
-    def _validate_credit_bounds(self) -> Self:
-        if self.min_credits > self.max_credits:
-            raise ValueError("Số tín chỉ tối thiểu không được lớn hơn tối đa.")
-        return self
 
 
 def workspace_from_snapshot(snapshot: Snapshot, label: str = "demo") -> WorkspaceData:
@@ -2766,18 +2495,7 @@ def _prepare_solve_context(
     prefixes_cf = tuple(p.strip().casefold() for p in flt.allowed_prefixes if p.strip())
 
     def _group_matches_prefixes(group: str, allowed_cf: tuple[str, ...]) -> bool:
-        if not allowed_cf:
-            return True
-        g_cf = group.strip().casefold()
-        m_lead = re.match(r"^([a-z]+)", g_cf)
-        lead = m_lead.group(1) if m_lead else ""
-        for pref in allowed_cf:
-            if pref.isalpha():
-                if lead == pref:
-                    return True
-            elif g_cf.startswith(pref):
-                return True
-        return False
+        return group_matches_prefixes(group, allowed_cf)
 
     dhnb_jp_rule = (
         resolve_dhnb_japanese_groups(

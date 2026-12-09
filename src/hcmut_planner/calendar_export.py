@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 from urllib.parse import urlencode
 
-from pydantic import BaseModel, ConfigDict, Field
+from .domain.models import TkbCalendarRow
 
 ASIA_HO_CHI_MINH = "Asia/Ho_Chi_Minh"
 _HCM_TZ = timezone(timedelta(hours=7))
@@ -61,25 +61,6 @@ _VN_DT_RE = re.compile(
     r"|(?P<h2>\d{1,2}):(?P<min2>\d{2})(?::\d{2})?\s+(?P<d2>\d{1,2})/(?P<m2>\d{1,2})/(?P<y2>\d{4})"
     r"|(?P<y3>\d{4})-(?P<m3>\d{2})-(?P<d3>\d{2})(?:[ T](?P<h3>\d{1,2}):(?P<min3>\d{2})(?::\d{2})?)?"
 )
-
-
-class TkbCalendarRow(BaseModel):
-    """Normalized timetable session row for BKalendar ISO-week resolution and calendar export."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
-
-    semester: str = ""
-    code: str
-    name: str
-    credits: int = Field(default=0, ge=0, le=30)
-    group: str = ""
-    weekday: int = Field(ge=2, le=8)
-    start_hm: tuple[int, int]
-    end_hm: tuple[int, int]
-    periods: str = ""
-    room: str = ""
-    campus: str = ""
-    weeks: tuple[int | None, ...] = ()
 
 
 def period_to_hm(start_period: int, end_period: int) -> tuple[tuple[int, int], tuple[int, int]]:
