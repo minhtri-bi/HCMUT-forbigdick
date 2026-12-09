@@ -15129,15 +15129,17 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
             "tuition_flat_limit": 18,
         }
         assert fe_nf["status"] == "satisfied"
-        zz_cand = next(c for c in res_no_force["candidates"] if c["code"] == "ZZ3099")
-        assert zz_cand["tctd_warning"] is not None
-        assert zz_cand["tctd_warning"]["severity"] == "info"
-        assert "Đã đủ định mức TCTD" in zz_cand["tctd_warning"]["message"]
+        zz_excl = next(e for e in res_no_force["excluded"] if e["code"] == "ZZ3099")
+        assert zz_excl["category"] == "completed"
+        assert "9/9" in zz_excl["reason"]
+        assert zz_excl["tctd_warning"] is not None
+        assert zz_excl["tctd_warning"]["severity"] == "info"
+        assert "Đã đủ định mức TCTD" in zz_excl["tctd_warning"]["message"]
         no_force_picks = {cl["added_courses"][0]["code"] for cl in res_no_force["clusters"]}
-        # Without force_include, -55 / -110 overfill penalty loses to all 5 tight (-28) major electives
+        # Without force_include, satisfied 9/9 TCTD quota excludes ZZ3099 cleanly
         assert "ZZ3099" not in no_force_picks
 
-        # Force all 6 equally so _FORCE_INCLUDE_BONUS cancels; waiving -55/-110 makes ZZ3099 beat -28
+        # Force all 6 equally so _FORCE_INCLUDE_BONUS cancels; force_include overrides exclusion and ZZ3099 enters clusters
         res_all_forced = solve_interactive(
             ws_overfill,
             InteractiveFilter(
@@ -15149,6 +15151,9 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
                 force_include_codes=("ZZ3099", *me_codes),
             ),
         )
+        zz_forced_cand = next(c for c in res_all_forced["candidates"] if c["code"] == "ZZ3099")
+        assert zz_forced_cand["tctd_warning"] is not None
+        assert "Đã đủ định mức TCTD" in zz_forced_cand["tctd_warning"]["message"]
         forced_picks = {cl["added_courses"][0]["code"] for cl in res_all_forced["clusters"]}
         assert "ZZ3099" in forced_picks
 

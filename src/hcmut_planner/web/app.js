@@ -4030,11 +4030,16 @@
   }
 
   function renderCreditChips() {
+    const clusters = state.result?.clusters || [];
     const counts = state.result?.summary?.credit_counts || {};
     const ordered = Object.entries(counts).sort((a, b) => Number(b[0]) - Number(a[0]));
+    const tctdCount = clusters.filter((cl) => Number(cl.tctd_count || 0) > 0).length;
+    if (state.creditFilter === "TCTD" && tctdCount === 0) {
+      state.creditFilter = "ALL";
+    }
     const container = $("creditFilterChips");
     if (!container) return;
-    if (ordered.length <= 1 && state.creditFilter === "ALL") {
+    if (ordered.length <= 1 && tctdCount === 0 && state.creditFilter === "ALL") {
       container.hidden = true;
       container.innerHTML = "";
       return;
@@ -4043,6 +4048,11 @@
     const chips = [
       `<button type="button" class="credit-chip ${state.creditFilter === "ALL" ? "is-active" : ""}" data-tc="ALL">Tất cả</button>`,
     ];
+    if (tctdCount > 0) {
+      chips.push(
+        `<button type="button" class="credit-chip ${state.creditFilter === "TCTD" ? "is-active" : ""}" data-tc="TCTD" title="Lọc các phương án có môn Tự chọn tự do (TCTD)">Có TCTD (${tctdCount})</button>`
+      );
+    }
     for (const [tc, cnt] of ordered) {
       chips.push(
         `<button type="button" class="credit-chip ${state.creditFilter === tc ? "is-active" : ""}" data-tc="${tc}">${tc} TC</button>`
@@ -4055,10 +4065,17 @@
     const clusters = state.result?.clusters || [];
     const q = foldVi(state.clusterQuery);
     return clusters.filter((cl) => {
-      if (state.creditFilter !== "ALL" && String(cl.total_credits) !== state.creditFilter) return false;
+      if (state.creditFilter === "TCTD") {
+        if (Number(cl.tctd_count || 0) <= 0) return false;
+      } else if (state.creditFilter !== "ALL" && String(cl.total_credits) !== state.creditFilter) {
+        return false;
+      }
       if (!q) return true;
       return foldVi(
-        cl.added_courses.map((c) => `${c.code} ${c.name} ${c.group}`).join(" ") + " " + cl.specialty
+        cl.added_courses.map((c) => `${c.code} ${c.name} ${c.group}`).join(" ") +
+          " " +
+          cl.specialty +
+          (Number(cl.tctd_count || 0) > 0 ? " tctd tu chon tu do" : "")
       ).includes(q);
     });
   }
@@ -4101,6 +4118,11 @@
 
         const termLoad = cl.term_avg_workload ?? cl.avg_workload;
         const footParts = [];
+        if (Number(cl.tctd_count || 0) > 0) {
+          footParts.push(
+            `<span class="pill pill-blue plan-tctd-pill num" title="Phương án gồm ${Number(cl.tctd_count)} môn Tự chọn tự do (${Number(cl.tctd_credits || 0)} TC)">TCTD · ${Number(cl.tctd_count)} môn</span>`
+          );
+        }
         if (termLoad != null) {
           footParts.push(
             `<span class="plan-load-chip num" title="Độ nặng trung bình toàn học kỳ">Tải ${escapeHtml(termLoad)}/5</span>`
@@ -13076,7 +13098,13 @@
           .map((c) => String(c.code || "").toUpperCase())
       );
       const recAdded = added.filter((code) => recSet.has(String(code || "").toUpperCase()));
-      const recSuffix = recAdded.length ? ` · đã ưu tiên xếp ${recAdded.join(", ")}` : "";
+      const tctdPlanCount = (state.result?.clusters || []).filter(
+        (cl) => Number(cl.tctd_count || 0) > 0
+      ).length;
+      const planSuffix = tctdPlanCount > 0 ? ` · đã xếp vào ${tctdPlanCount} phương án` : "";
+      const recSuffix = recAdded.length
+        ? ` · đã ưu tiên xếp ${recAdded.join(", ")}${planSuffix}`
+        : planSuffix;
       if (added.length && missing.length) {
         showToast(`Đã thêm ${added.join(", ")}${recSuffix} (${missing.join(", ")} chưa có lớp mở).`);
       } else if (added.length) {

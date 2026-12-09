@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-09-tu-dong-quet-xep-nghiem-tctd",
+    "deployed_at": "2026-12-09T09:07:00+07:00",
+    "title": "Tự động quét & xếp nghiệm TCTD (1–2 môn), chống quét thiếu MyBK và sửa miễn trừ IM1021",
+    "bullets": [
+      "Quét MyBK (TCTD): tự động quét thêm tối đa 8 môn Tự chọn tự do (TCTD) tiêu biểu phù hợp khoa và TCTL của bạn khi khối TCTD còn thiếu tín chỉ, bao gồm cả 40 chương trình chuẩn chưa ghi định mức TCTD tường minh (như KHMT, KTMT, Cơ khí, Xây dựng K26) và CTĐT đầy đủ chưa khớp tên ngành.",
+      "Quét MyBK (chống quét thiếu): bổ sung tách mã 5–6 ký tự khi tìm kiếm nhóm mã 4 ký tự bị cắt trang, tự động tra cứu trực tiếp mã môn Đợt 1 hoặc môn thêm thủ công bị sót, thử lại tuần tự các nhóm mã hoặc môn lỗi cục bộ khi quét song song, và tự giữ lại các môn TCTD đã thêm thủ công khi quét lại toàn bộ.",
+      "Quét MyBK (CTĐT & điểm): tự đọc fallback HTML khi API bảng điểm lỗi tạm thời (không lưu cache thiếu điểm và không cắt nhầm môn tiên quyết/năm 3), giữ lại môn chưa chốt điểm (CH), môn mã 3xxx học sớm theo CTĐT (HK1–HK4) và các môn cùng học kỳ đang hiệu chỉnh.",
+      "Xếp lịch & Bộ lọc: luôn sinh cả phương án gồm 1 môn lẫn 2 môn TCTD khớp giờ kèm nhãn TCTD · N môn và chip lọc nhanh Có TCTD; chỉ tự động loại môn TCTD mới khi đã đủ toàn bộ định mức TCTD (vẫn cho phép bấm Ép vào nghiệm hoặc Ghim).",
+      "Quy chế TCTD & Đổi Đ1: sửa lỗi loại nhầm môn đặc cách IM1021 khi đã hoàn thành khối quản lý B.2.3, hỗ trợ fallback sang nhóm lớp khác khi nhóm cùng prefix bị đầy hoặc trùng giờ bận, và kiểm tra khớp giờ TCTD có xét đổi nhóm Đợt 1."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-tinh-chinh-chuyen-dong-muot",
     "deployed_at": "2026-12-09T01:53:46+07:00",
     "title": "Tinh chỉnh chuyển động mượt, mốc TCTL trên thanh tiến độ, tooltip tức thì & gọn thẻ GPA",

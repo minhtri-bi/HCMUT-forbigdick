@@ -88,9 +88,11 @@ from .curriculum_catalog import (
     match_program_for_workspace,
 )
 from .hcmut_rules import (
+    compute_canonical_block_quotas,
     detect_class_prefix_from_progress,
     evaluate_standing,
     infer_student_semesters,
+    is_management_b23,
     is_non_gpa_category_or_code,
     is_non_gpa_course,
     load_local_khmt_enrichment,
@@ -111,6 +113,11 @@ from .requirements_engine import (
 )
 from .tables import campus as detect_campus
 from .tables import canonicalize_mybk_grade_letter, normalize_mybk_grade, parse_week_mask
+from .tctd_engine import (
+    TctdStudentContext,
+    audit_tctd_progress,
+    select_auto_scan_tctd_codes,
+)
 
 SSO_HOST = "sso.hcmut.edu.vn"
 MYBK_HOST = "mybk.hcmut.edu.vn"
@@ -359,7 +366,7 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
             dk_raw = tds[1].get_text(" ", strip=True)
             reg: int | None = None
             cap: int | None = None
-            m_cap = re.match(r"^(\d+)\s*/\s*(\d+)$", dk_raw)
+            m_cap = re.search(r"(\d+)\s*/\s*(\d+)", dk_raw)
             if m_cap:
                 reg, cap = int(m_cap.group(1)), int(m_cap.group(2))
             action_txt = tds[-1].get_text(" ", strip=True)
@@ -447,6 +454,13 @@ def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
             tds = [td.get_text(" ", strip=True) for td in tr.find_all("td", recursive=False)]
             if len(tds) >= 2 and re.match(r"^[A-Za-z][A-Za-z0-9_/-]{1,15}$", tds[0]):
                 registered[code] = tds[0]
+                break
+            if (
+                len(tds) >= 3
+                and tds[0].isdigit()
+                and re.match(r"^[A-Za-z][A-Za-z0-9_/-]{1,15}$", tds[1])
+            ):
+                registered[code] = tds[1]
                 break
     return registered
 
@@ -3622,7 +3636,7 @@ def _fetch_ctdt_and_tkb_via_http(
                     semesters_raw = http.request_json(
                         "GET", URL_API_SEMESTERS, bearer_token=hid_token
                     )
-                    cand_sems = _ranked_semesters_from_api(semesters_raw)[:2] or [""]
+                    cand_sems = _ranked_semesters_from_api(semesters_raw)[:3] or [""]
                     latest_parsed: dict[str, Any] | None = None
                     for cand_sem in cand_sems:
                         query_parts: list[str] = []
@@ -3729,8 +3743,14 @@ def _fetch_ctdt_and_tkb_via_http(
                 if student_class and not tkb_data["student_class"]:
                     tkb_data["student_class"] = student_class
 
+    grades_api_failed = bool(
+        need_ctdt
+        and hid_token
+        and grades_status not in {"ok", "skip", "empty"}
+        and not ctdt_data["grades"]
+    )
     # Layer B: Server-rendered HTML fallback (merges WITHOUT wiping Layer A data!)
-    if need_ctdt and (not ctdt_data["courses"] or not ctdt_rows_ready):
+    if need_ctdt and (not ctdt_data["courses"] or not ctdt_rows_ready or grades_api_failed):
         emit("ctdt", 40, "Đang đọc Chương trình đào tạo từ HTML MyBK...")
         try:
             html_c: str | None = cached_ctdt_html
@@ -3818,6 +3838,10 @@ def _fetch_ctdt_and_tkb_via_http(
             if "SESSION_EXPIRED" in str(exc):
                 raise
             logger.warning("Skipping CTĐT HTML fallback after HTTP read error: %s", exc)
+    if need_ctdt and (
+        grades_api_failed and not ctdt_data["grades"] and ctdt_data["earned_credits"] is None
+    ):
+        ctdt_data["grades_unavailable"] = True
 
     if need_tkb and not tkb_data["tkb_rows"] and not tkb_data["active"]:
         emit("tkb", 52, "Đang đọc Thời khóa biểu từ HTML MyBK...")
@@ -3894,20 +3918,40 @@ def _extract_hocky_ids(form_page_html: str) -> list[str]:
     return _extract_real_hocky_ids(form_page_html) or ["710"]
 
 
+_DKMH_MHID_ONCLICK_RE = re.compile(
+    r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*['\"]?(\d+)['\"]?\s*(?:,|\))"
+)
+
+
+def _extract_dkmh_row_mhid(tr: Any) -> str:
+    """Extract numeric monHocId from a search row's onclick or any clickable descendant."""
+    onclick = str(tr.get("onclick") or "")
+    m = _DKMH_MHID_ONCLICK_RE.search(onclick)
+    if m:
+        return m.group(1)
+    for child in tr.find_all(onclick=True):
+        m_ch = _DKMH_MHID_ONCLICK_RE.search(str(child.get("onclick") or ""))
+        if m_ch:
+            return m_ch.group(1)
+    return ""
+
+
 def _parse_dkmh_search_quick_ids(search_html: str, quick_codes: tuple[str, ...]) -> dict[str, str]:
     """Extract {course_code: monHocId} for requested quick_codes from searchMonHocDangKy HTML."""
     found: dict[str, str] = {}
     soup = BeautifulSoup(search_html, "html.parser")
     for tr in soup.find_all("tr"):
-        onclick = str(tr.get("onclick") or "")
-        m = re.search(r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*(\d+)\s*\)", onclick)
-        if not m:
+        mh_id = _extract_dkmh_row_mhid(tr)
+        if not mh_id:
             continue
-        mh_id = m.group(1)
         for td in tr.find_all("td"):
             cell = td.get_text(" ", strip=True).upper()
             if cell in quick_codes:
                 found[cell] = mh_id
+                break
+            m_c = _COURSE_CODE_RE.search(cell)
+            if m_c and m_c.group(1) in quick_codes:
+                found[m_c.group(1)] = mh_id
                 break
     return found
 
@@ -3917,27 +3961,32 @@ def _parse_dkmh_search_all_ids(search_html: str) -> dict[str, tuple[str, str, in
     found: dict[str, tuple[str, str, int]] = {}
     soup = BeautifulSoup(search_html, "html.parser")
     for tr in soup.find_all("tr"):
-        onclick = str(tr.get("onclick") or "")
-        m = re.search(r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*(\d+)\s*\)", onclick)
-        if not m:
+        mh_id = _extract_dkmh_row_mhid(tr)
+        if not mh_id:
             continue
-        mh_id = m.group(1)
         cells = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+        code_idx = -1
         code = ""
-        name_c = ""
-        tc_c = 3
         for idx_c, cell in enumerate(cells):
             if re.fullmatch(r"[A-Z]{2}\d{3}[0-9A-Z]", cell.strip().upper()):
+                code_idx = idx_c
                 code = cell.strip().upper()
-                if idx_c + 1 < len(cells):
-                    name_c = cells[idx_c + 1]
-                if idx_c + 2 < len(cells):
-                    try:
-                        tc_c = int(float(cells[idx_c + 2]))
-                    except ValueError:
-                        tc_c = 3
                 break
-        if code:
+        if code_idx < 0:
+            for idx_c, cell in enumerate(cells):
+                m_c = _COURSE_CODE_RE.search(cell.strip().upper())
+                if m_c:
+                    code_idx = idx_c
+                    code = m_c.group(1)
+                    break
+        if code_idx >= 0 and code:
+            name_c = cells[code_idx + 1] if code_idx + 1 < len(cells) else ""
+            tc_c = 3
+            if code_idx + 2 < len(cells):
+                try:
+                    tc_c = int(float(cells[code_idx + 2]))
+                except ValueError:
+                    tc_c = 3
             found[code] = (mh_id, name_c, tc_c)
     return found
 
@@ -5096,7 +5145,9 @@ def _quick_refresh_dkmh_via_http(
                 )
             return parsed_map
 
-        def _fetch_q_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
+        def _fetch_q_sections(
+            code: str, mh_id: str, *, bypass: bool = False
+        ) -> list[WorkspaceSection]:
             secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
                 ("course", str(selected_dot_id), code.upper()),
                 lambda: _scrub_sections_for_shared_cache(
@@ -5111,6 +5162,7 @@ def _quick_refresh_dkmh_via_http(
                 ),
                 ttl_seconds=q_cache_ttl,
                 negative_ttl_seconds=0.0,
+                bypass_cache=bypass,
                 sync_revalidate=True,
             )
             if from_cache:
@@ -5136,6 +5188,8 @@ def _quick_refresh_dkmh_via_http(
         if workers > 1 and (len(q_prefixes) + len(q_found)) > 1:
             q_prefix_hits_count = 0
             q_prefix_failed_ops = 0
+            pass1_q_failed_prefixes: list[str] = []
+            pass1_q_failed_courses: list[str] = []
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
                 for code, mh_id in sorted(q_found.items()):
@@ -5160,6 +5214,7 @@ def _quick_refresh_dkmh_via_http(
                                     raise
                                 failed_ops += 1
                                 q_prefix_failed_ops += 1
+                                pass1_q_failed_prefixes.append(key_str)
                                 for exp_c in q_prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_q:
                                         failed_codes.add(exp_c)
@@ -5167,6 +5222,7 @@ def _quick_refresh_dkmh_via_http(
                             except (HTTPError, URLError, TimeoutError, OSError):
                                 failed_ops += 1
                                 q_prefix_failed_ops += 1
+                                pass1_q_failed_prefixes.append(key_str)
                                 for exp_c in q_prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_q:
                                         failed_codes.add(exp_c)
@@ -5184,23 +5240,20 @@ def _quick_refresh_dkmh_via_http(
                                             pool.submit(_fetch_q_sections, c_code, triple[0])
                                         ] = ("course", c_code)
 
-                            if kind == "prefix" and len(key_str) == 3 and len(parsed_map) >= 40:
-                                missed = [
-                                    c
-                                    for c in q_prefix_expected.get(key_str, ())
-                                    if c not in parsed_map and c not in q_found
-                                ]
-                                for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                                    if p4 not in searched_q_prefixes:
-                                        searched_q_prefixes.add(p4)
-                                        q_prefix_expected[p4] = [
-                                            c for c in missed if c.startswith(p4)
-                                        ]
-                                        attempted_ops += 1
-                                        pending[pool.submit(_fetch_q_prefix, p4)] = (
-                                            "fallback_prefix",
-                                            p4,
-                                        )
+                            for sub_p, sub_expected in _compute_truncation_subprefixes(
+                                key_str,
+                                parsed_map,
+                                q_prefix_expected.get(key_str, ()),
+                                q_found,
+                                searched_q_prefixes,
+                            ):
+                                searched_q_prefixes.add(sub_p)
+                                q_prefix_expected[sub_p] = sub_expected
+                                attempted_ops += 1
+                                pending[pool.submit(_fetch_q_prefix, sub_p)] = (
+                                    "fallback_prefix",
+                                    sub_p,
+                                )
                         else:
                             try:
                                 sections_by_code[key_str] = fut.result()
@@ -5211,10 +5264,12 @@ def _quick_refresh_dkmh_via_http(
                                     raise
                                 failed_ops += 1
                                 failed_codes.add(key_str)
+                                pass1_q_failed_courses.append(key_str)
                                 continue
                             except (HTTPError, URLError, TimeoutError, OSError):
                                 failed_ops += 1
                                 failed_codes.add(key_str)
+                                pass1_q_failed_courses.append(key_str)
                                 continue
                             completed_q += 1
                             _emit_local(
@@ -5267,17 +5322,17 @@ def _quick_refresh_dkmh_via_http(
                             if c_code in quick_set:
                                 q_found[c_code] = triple[0]
                                 q_found_meta[c_code] = triple
-                        if len(pref) == 3 and len(parsed_map) >= 40:
-                            missed = [
-                                c
-                                for c in q_prefix_expected.get(pref, ())
-                                if c not in parsed_map and c not in q_found
-                            ]
-                            for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                                if p4 not in q_retry_searched:
-                                    q_retry_searched.add(p4)
-                                    q_prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
-                                    q_retry_queue.append(p4)
+                        for sub_p, sub_expected in _compute_truncation_subprefixes(
+                            pref,
+                            parsed_map,
+                            q_prefix_expected.get(pref, ()),
+                            q_found,
+                            q_retry_searched,
+                        ):
+                            q_retry_searched.add(sub_p)
+                            searched_q_prefixes.add(sub_p)
+                            q_prefix_expected[sub_p] = sub_expected
+                            q_retry_queue.append(sub_p)
                     if q_retry_hits > 0 and pass1_q_prefix_failed > 0:
                         failed_ops = max(0, failed_ops - pass1_q_prefix_failed)
                         attempted_ops = max(1, attempted_ops - len(q_prefixes))
@@ -5301,6 +5356,80 @@ def _quick_refresh_dkmh_via_http(
                         except (HTTPError, URLError, TimeoutError, OSError):
                             failed_ops += 1
                             failed_codes.add(code)
+            elif (
+                (pass1_q_failed_prefixes or pass1_q_failed_courses)
+                and attempted_ops > 0
+                and (failed_ops / attempted_ops) < 0.5
+            ):
+                reprime_ok = True
+                try:
+                    _ensure_dkmh_form()
+                    _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                    _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    reprime_ok = False
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    reprime_ok = False
+                if reprime_ok:
+                    recovered_q_courses: list[str] = []
+                    partial_q_queue = list(dict.fromkeys(pass1_q_failed_prefixes))[:6]
+                    while partial_q_queue:
+                        pref = partial_q_queue.pop(0)
+                        try:
+                            parsed_map = _fetch_q_prefix(pref, bypass=True)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            continue
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            continue
+                        failed_ops = max(0, failed_ops - 1)
+                        is_trunc_q = len(parsed_map) >= 35
+                        for exp_c in q_prefix_expected.get(pref, ()):
+                            if (not is_trunc_q) or (exp_c in parsed_map):
+                                failed_codes.discard(exp_c)
+                        for c_code, triple in parsed_map.items():
+                            if c_code in quick_set:
+                                q_found[c_code] = triple[0]
+                                q_found_meta[c_code] = triple
+                                if c_code not in sections_by_code:
+                                    recovered_q_courses.append(c_code)
+                        for sub_p, sub_expected in _compute_truncation_subprefixes(
+                            pref,
+                            parsed_map,
+                            q_prefix_expected.get(pref, ()),
+                            q_found,
+                            searched_q_prefixes,
+                        ):
+                            searched_q_prefixes.add(sub_p)
+                            q_prefix_expected[sub_p] = sub_expected
+                            if len(partial_q_queue) < 6:
+                                partial_q_queue.append(sub_p)
+                    partial_qc_queue = list(
+                        dict.fromkeys([*pass1_q_failed_courses, *recovered_q_courses])
+                    )[:10]
+                    for code in partial_qc_queue:
+                        if code in sections_by_code or code not in q_found:
+                            continue
+                        was_failed_before = code in failed_codes
+                        scheduled_q.add(code)
+                        try:
+                            sections_by_code[code] = _fetch_q_sections(
+                                code, q_found[code], bypass=True
+                            )
+                            failed_codes.discard(code)
+                            if was_failed_before:
+                                failed_ops = max(0, failed_ops - 1)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            if not was_failed_before:
+                                failed_codes.add(code)
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            if not was_failed_before:
+                                failed_codes.add(code)
         else:
             q_queue = list(q_prefixes)
             while q_queue:
@@ -5322,17 +5451,16 @@ def _quick_refresh_dkmh_via_http(
                     if c_code in quick_set:
                         q_found[c_code] = triple[0]
                         q_found_meta[c_code] = triple
-                if len(pref) == 3 and len(parsed_map) >= 40:
-                    missed = [
-                        c
-                        for c in q_prefix_expected.get(pref, ())
-                        if c not in parsed_map and c not in q_found
-                    ]
-                    for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                        if p4 not in searched_q_prefixes:
-                            searched_q_prefixes.add(p4)
-                            q_prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
-                            q_queue.append(p4)
+                for sub_p, sub_expected in _compute_truncation_subprefixes(
+                    pref,
+                    parsed_map,
+                    q_prefix_expected.get(pref, ()),
+                    q_found,
+                    searched_q_prefixes,
+                ):
+                    searched_q_prefixes.add(sub_p)
+                    q_prefix_expected[sub_p] = sub_expected
+                    q_queue.append(sub_p)
 
             q_to_fetch = sorted(q_found)
             total_q = max(1, len(q_to_fetch))
@@ -5353,6 +5481,41 @@ def _quick_refresh_dkmh_via_http(
                 except (HTTPError, URLError, TimeoutError, OSError):
                     failed_ops += 1
                     failed_codes.add(code)
+
+        # Guarded exact-code rescue (only when prior hits exist and small batch <=15 preserves prefix cap)
+        if (
+            q_found
+            and len(quick_set) <= 15
+            and (attempted_ops <= 0 or (failed_ops / attempted_ops) < 0.5)
+        ):
+            missing_q_rescue = [
+                c for c in sorted(quick_set) if c not in q_found and c not in searched_q_prefixes
+            ][:10]
+            for code in missing_q_rescue:
+                searched_q_prefixes.add(code)
+                try:
+                    parsed_map = _fetch_q_prefix(code, bypass=True)
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    continue
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    continue
+                for c_code, triple in parsed_map.items():
+                    if c_code in quick_set:
+                        q_found[c_code] = triple[0]
+                        q_found_meta[c_code] = triple
+                if code in q_found and code not in sections_by_code:
+                    failed_codes.discard(code)
+                    scheduled_q.add(code)
+                    try:
+                        sections_by_code[code] = _fetch_q_sections(code, q_found[code], bypass=True)
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        failed_codes.add(code)
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        failed_codes.add(code)
 
         if attempted_ops > 0 and (failed_ops / attempted_ops) >= 0.5:
             raise RuntimeError(
@@ -5515,6 +5678,39 @@ def _build_adaptive_search_prefixes(
     return prefixes, prefix_expected
 
 
+def _compute_truncation_subprefixes(
+    pref: str,
+    parsed_map: dict[str, tuple[str, str, int]],
+    expected_codes: Iterable[str],
+    already_found: dict[str, Any],
+    already_searched: set[str],
+    *,
+    truncation_threshold: int = 35,
+) -> list[tuple[str, list[str]]]:
+    """Return finer sub-prefixes (3->4 or 4->5/exact-6) when MyBK search truncates high row counts."""
+    if len(parsed_map) < truncation_threshold:
+        return []
+    missed = [c for c in expected_codes if c not in parsed_map and c not in already_found]
+    if not missed:
+        return []
+    out: list[tuple[str, list[str]]] = []
+    if len(pref) == 3:
+        for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
+            if p4 not in already_searched:
+                out.append((p4, [c for c in missed if c.startswith(p4)]))
+    elif len(pref) == 4:
+        by_p5: dict[str, list[str]] = {}
+        for c in missed:
+            if len(c) >= 5:
+                by_p5.setdefault(c[:5], []).append(c)
+        for p5 in sorted(by_p5):
+            grp = by_p5[p5]
+            sub_p = grp[0] if len(grp) == 1 else p5
+            if sub_p not in already_searched:
+                out.append((sub_p, grp))
+    return out
+
+
 def _build_dkmh_workspace_course(
     code: str,
     name_c: str,
@@ -5577,6 +5773,7 @@ def _prepare_course_enrichment(
     registered_d1: dict[str, str],
     enrichment: dict[str, dict[str, Any]],
     protected_codes: Iterable[str] = (),
+    target_term: str = "",
 ) -> dict[str, Any]:
     """Merge CTĐT + TKB + universal 13-faculty catalog enrichment and compute search prefixes."""
     courses_map: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
@@ -5614,9 +5811,11 @@ def _prepare_course_enrichment(
     matched_cohort_year: int | None = preferred_cohort
     matched_primary_prefixes: list[str] = []
     matched_prog_note = ""
+    matched_prog_enr: dict[str, Any] | None = None
 
     if matched_prog is not None:
         prog_enr = build_program_enrichment(matched_prog)
+        matched_prog_enr = prog_enr
         matched_program_id = str(prog_enr.get("program_id") or "")
         matched_program_code = prog_raw_code or str(prog_enr.get("program_code") or "")
         matched_faculty_name = str(prog_enr.get("faculty") or "") or matched_faculty_name
@@ -5755,6 +5954,22 @@ def _prepare_course_enrichment(
 
     grades_map: dict[str, Grade] = ctdt_data["grades"]
     active_set = set(tkb_data["active"])
+    active_term_canon = _normalize_optional_term(tkb_data.get("active_term"))
+    target_term_canon = _normalize_optional_term(target_term)
+    same_term_as_active = bool(
+        target_term_canon and active_term_canon and target_term_canon == active_term_canon
+    )
+    prior_active_set = set() if same_term_as_active else active_set
+    grades_unavailable = bool(ctdt_data.get("grades_unavailable"))
+    prog_tctl_gates: dict[str, int] = (
+        {
+            str(k).strip().upper(): int(v)
+            for k, v in (matched_prog_enr.get("tctl_gates") or {}).items()
+            if str(k).strip() and v is not None
+        }
+        if matched_prog_enr is not None
+        else {}
+    )
 
     def _is_grad_cond(c_obj: WorkspaceCourse) -> bool:
         zc = classify_zero_credit_course(
@@ -5796,11 +6011,11 @@ def _prepare_course_enrichment(
     earned_est = reconciled_earned if reconciled_earned is not None else computed_ctdt_earned
     active_est = sum(
         courses_map[c].credits
-        for c in (active_set - earned_codes)
+        for c in (prior_active_set - earned_codes)
         if c in courses_map and not _is_non_tctl(courses_map[c])
     )
     standing = evaluate_standing(earned_est, active_est, True)
-    effective_passed = earned_codes | active_set
+    effective_passed = earned_codes | prior_active_set
     protected_set = set(registered_d1) | {
         c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
     }
@@ -5811,41 +6026,48 @@ def _prepare_course_enrichment(
         if code in protected_set:
             wanted_codes.add(code)
             continue
-        if code in active_set or _is_grad_cond(c_obj):
+        if code in prior_active_set or _is_grad_cond(c_obj):
             continue
         if code.strip().upper() in _CTDT_ENGLISH_CODES:
             wanted_codes.add(code)
             continue
         g = grades_map.get(code)
-        if g is not None:
+        if g is not None and _is_grade_passed(g):
             lt = canonicalize_mybk_grade_letter(g.letter) or ""
             is_imp = lt in {"B+", "B", "C+", "C", "D+", "D"} or (
                 not lt and g.score is not None and 4.0 <= g.score < 8.5
             )
-            is_fail = lt in {"F", "KD", "KĐ", "RT", "CT", "V", "VT"} or (
-                not lt and g.score is not None and g.score < 4.0
-            )
-            if not (is_imp or is_fail):
+            if not is_imp:
                 continue
-        if code not in grades_map:
+        if code not in grades_map and not grades_unavailable:
             if _has_unsatisfied_strict_prereq(c_obj, effective_passed):
                 pruned_count += 1
                 continue
-            exempt_tctl_zero = (
-                code.startswith("SK")
-                or code in ALL_JAPANESE_LANGUAGE_CODES
-                or is_shcd_schedulable_code(code)
-            )
-            if not exempt_tctl_zero:
-                if re.fullmatch(r"[A-Z]{2}3\d{3}", code) and not standing.unlocks_3xxx:
+            code_u = code.strip().upper()
+            if code_u in prog_tctl_gates:
+                if standing.projected_tctl < prog_tctl_gates[code_u]:
                     pruned_count += 1
                     continue
-                if re.fullmatch(r"[A-Z]{2}4\d{3}", code) and standing.projected_tctl < 80:
+            else:
+                exempt_tctl_zero = (
+                    code.startswith("SK")
+                    or code in ALL_JAPANESE_LANGUAGE_CODES
+                    or is_shcd_schedulable_code(code)
+                )
+                if not exempt_tctl_zero:
+                    if (
+                        re.fullmatch(r"[A-Z]{2}3\d{3}", code)
+                        and not standing.unlocks_3xxx
+                        and not (c_obj.mandatory_term is not None and c_obj.mandatory_term <= 4)
+                    ):
+                        pruned_count += 1
+                        continue
+                    if re.fullmatch(r"[A-Z]{2}4\d{3}", code) and standing.projected_tctl < 80:
+                        pruned_count += 1
+                        continue
+                if _is_capstone_or_thesis_course(c_obj) and standing.projected_tctl < 90:
                     pruned_count += 1
                     continue
-            if _is_capstone_or_thesis_course(c_obj) and standing.projected_tctl < 90:
-                pruned_count += 1
-                continue
         wanted_codes.add(code)
 
     is_sparse_ctdt = len(wanted_codes) <= len(registered_d1) + 5
@@ -5867,6 +6089,98 @@ def _prepare_course_enrichment(
         else:
             search_prefixes = ["CO20", "CO30", "CO31", "SP10", "IM10", "MT10", "LA10", "LA20"]
 
+    auto_tctd_codes: tuple[str, ...] = ()
+    is_dual_degree_prog = (
+        matched_prog_enr is not None and "song_nganh" in matched_program_id.lower()
+    )
+    if not is_dual_degree_prog and (matched_prog_enr is not None or len(courses_map) >= 15):
+        if matched_prog_enr is not None:
+            eff_tctd_primaries = matched_primary_prefixes
+            block_quotas_tctd = compute_canonical_block_quotas(
+                matched_prog_enr, courses_map, primary_prefixes=eff_tctd_primaries
+            )
+            eff_prog_ctdt_codes = {
+                str(c).strip().upper()
+                for c in (matched_prog_enr.get("courses") or {})
+                if str(c).strip()
+            }
+        else:
+            pfx_counts = Counter(
+                c[:2].upper()
+                for c in courses_map
+                if len(c) >= 4
+                and c[:2].isalpha()
+                and c[:2].upper() not in {"MT", "PH", "SP", "LA", "PE", "MI", "SA", "SK"}
+            )
+            eff_tctd_primaries = [pfx for pfx, cnt in pfx_counts.most_common(2) if cnt >= 3]
+            block_quotas_tctd = {}
+            eff_prog_ctdt_codes = set()
+
+        fe_quota_tctd = int(block_quotas_tctd.get("free_elective", 0) or 0)
+        b23_done_tctd = any(
+            is_management_b23(
+                c,
+                courses_map[c].groups if c in courses_map else (),
+                canonical_category=(courses_map[c].canonical_category if c in courses_map else ""),
+                primary_prefixes=eff_tctd_primaries,
+            )
+            for c in (effective_passed | set(registered_d1))
+        )
+        shared_for_tctd = load_shared_courses()
+        tctd_audit = audit_tctd_progress(
+            block_quotas=block_quotas_tctd,
+            courses_by_code=courses_map,
+            grades=grades_map.values(),
+            active_codes=prior_active_set,
+            d1_codes=set(registered_d1),
+            shared_courses=shared_for_tctd,
+            program_enrichment=matched_prog_enr,
+            program_id=matched_program_id,
+            faculty_name=matched_faculty_name,
+            primary_prefixes=eff_tctd_primaries,
+            b23_done=b23_done_tctd,
+            projected_tctl=standing.projected_tctl,
+            assume_current_term_passed=True,
+        )
+        needs_auto_tctd = (
+            (tctd_audit["status"] != "satisfied" and int(tctd_audit["remaining"]) > 0)
+            if fe_quota_tctd > 0
+            else (int(tctd_audit["done"]) < 9)
+        )
+        if needs_auto_tctd:
+            ctdt_codes_for_auto = eff_prog_ctdt_codes | {
+                c_code.strip().upper()
+                for c_code, c_item in courses_map.items()
+                if not c_item.outside_ctdt and c_item.canonical_category != "free_elective"
+            }
+            tctd_ctx = TctdStudentContext(
+                program_id=matched_program_id,
+                faculty_name=matched_faculty_name,
+                primary_prefixes=frozenset(p.strip().upper() for p in eff_tctd_primaries if p),
+                ctdt_codes=frozenset(ctdt_codes_for_auto),
+                taken_codes=frozenset(effective_passed | set(registered_d1)),
+                effective_passed_codes=frozenset(effective_passed),
+                b23_done=b23_done_tctd,
+                projected_tctl=standing.projected_tctl,
+                free_elective_quota=fe_quota_tctd,
+                free_elective_remaining=(
+                    int(tctd_audit["remaining"]) if fe_quota_tctd > 0 else None
+                ),
+                free_elective_satisfied=False,
+            )
+            auto_tctd_codes = select_auto_scan_tctd_codes(
+                shared_for_tctd,
+                ctx=tctd_ctx,
+                exclude_codes=(
+                    set(courses_map)
+                    | set(grades_map)
+                    | active_set
+                    | set(registered_d1)
+                    | protected_set
+                ),
+                max_codes=8,
+            )
+
     return {
         "courses_map": courses_map,
         "grades_map": grades_map,
@@ -5882,6 +6196,7 @@ def _prepare_course_enrichment(
         "tctl_fix_note": tctl_fix_note,
         "standing": standing,
         "wanted_codes": wanted_codes,
+        "auto_tctd_codes": auto_tctd_codes,
         "pruned_count": pruned_count,
         "is_sparse_ctdt": is_sparse_ctdt,
         "search_prefixes": search_prefixes,
@@ -6145,7 +6460,9 @@ def _scan_mybk_via_http(
                 app_diag_note = f"{app_diag_note} [tkb=ram_cache]".strip()
             if ctdt_tkb_out is not None and not tkb_only:
                 ctdt_tkb_out.clear()
-                has_ctdt = bool(ctdt_data.get("courses"))
+                has_ctdt = bool(ctdt_data.get("courses")) and not bool(
+                    ctdt_data.get("grades_unavailable")
+                )
                 has_tkb = bool(tkb_data.get("tkb_rows") or tkb_data.get("active"))
                 if has_ctdt:
                     ctdt_tkb_out["ctdt_data"] = copy.deepcopy(ctdt_data)
@@ -6410,6 +6727,7 @@ def _scan_mybk_via_http(
             registered_d1=registered_d1,
             enrichment=enrichment,
             protected_codes=merged_protected_codes,
+            target_term=term_code,
         )
         courses_map: dict[str, WorkspaceCourse] = enriched["courses_map"]
         grades_map: dict[str, Grade] = enriched["grades_map"]
@@ -6417,7 +6735,15 @@ def _scan_mybk_via_http(
         standing = enriched["standing"]
         wanted_codes: set[str] = enriched["wanted_codes"]
         is_sparse_ctdt = bool(enriched["is_sparse_ctdt"])
-        target_codes = wanted_codes | set(registered_d1) | set(merged_protected_codes)
+        raw_auto_tctd = tuple(enriched.get("auto_tctd_codes") or ())
+        active_auto_tctd: tuple[str, ...] = (
+            (raw_auto_tctd[:3] if profile.degraded else raw_auto_tctd[:8])
+            if (not is_quick_refresh and not quick_codes)
+            else ()
+        )
+        target_codes = (
+            wanted_codes | set(registered_d1) | set(merged_protected_codes) | set(active_auto_tctd)
+        )
 
         # Resolve any wanted courses already indexed in shared public monHocId cache (0 prefix POST!)
         found_ids: dict[str, tuple[str, str, int]] = {}
@@ -6440,13 +6766,23 @@ def _scan_mybk_via_http(
         protected_prefixes = [
             p for p in adaptive_prefixes if any(c.startswith(p) for c in protected_unknown)
         ]
+        wanted_unknown = sorted(
+            (wanted_codes - set(registered_d1) - set(merged_protected_codes)) - pre_resolved_codes
+        )
+        wanted_prefixes = [
+            p for p in adaptive_prefixes if any(c.startswith(p) for c in wanted_unknown)
+        ]
         if is_sparse_ctdt:
             raw_prefixes = list(enriched["search_prefixes"])
             search_prefixes: list[str] = list(
-                dict.fromkeys([*protected_prefixes, *adaptive_prefixes, *raw_prefixes])
+                dict.fromkeys(
+                    [*protected_prefixes, *wanted_prefixes, *adaptive_prefixes, *raw_prefixes]
+                )
             )[:60]
         else:
-            search_prefixes = list(dict.fromkeys([*protected_prefixes, *adaptive_prefixes]))[:60]
+            search_prefixes = list(
+                dict.fromkeys([*protected_prefixes, *wanted_prefixes, *adaptive_prefixes])
+            )[:60]
 
         dkmh_cache_ttl = _dkmh_cache_ttl_seconds(quick=False)
         swr_stale_ttl = 300.0 if dkmh_cache_ttl > 0.0 else 0.0
@@ -6477,7 +6813,9 @@ def _scan_mybk_via_http(
                 )
             return parsed_map
 
-        def _fetch_sections(code: str, mh_id: str) -> list[WorkspaceSection]:
+        def _fetch_sections(
+            code: str, mh_id: str, *, bypass: bool = False
+        ) -> list[WorkspaceSection]:
             secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
                 ("course", str(selected_dot_id), code.upper()),
                 lambda: _scrub_sections_for_shared_cache(
@@ -6493,6 +6831,7 @@ def _scan_mybk_via_http(
                 ttl_seconds=dkmh_cache_ttl,
                 stale_ttl_seconds=swr_stale_ttl,
                 negative_ttl_seconds=0.0,
+                bypass_cache=bypass,
                 sync_revalidate=True,
             )
             if from_cache:
@@ -6523,6 +6862,8 @@ def _scan_mybk_via_http(
         if workers > 1 and (len(search_prefixes) + len(pre_resolved_codes)) > 1:
             prefix_hits_count = 0
             pass1_prefix_failed_ops = 0
+            pass1_failed_prefixes: list[str] = []
+            pass1_failed_courses: list[str] = []
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
                 prefix_inflight = 0
@@ -6557,6 +6898,7 @@ def _scan_mybk_via_http(
                                     raise
                                 failed_ops += 1
                                 pass1_prefix_failed_ops += 1
+                                pass1_failed_prefixes.append(key_str)
                                 for exp_c in prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_courses:
                                         failed_codes.add(exp_c)
@@ -6564,6 +6906,7 @@ def _scan_mybk_via_http(
                             except (HTTPError, URLError, TimeoutError, OSError):
                                 failed_ops += 1
                                 pass1_prefix_failed_ops += 1
+                                pass1_failed_prefixes.append(key_str)
                                 for exp_c in prefix_expected.get(key_str, ()):
                                     if exp_c not in scheduled_courses:
                                         failed_codes.add(exp_c)
@@ -6582,25 +6925,22 @@ def _scan_mybk_via_http(
                                         c_code,
                                     )
 
-                            # Adaptive 3-char fallback when high row count (>=40) misses expected codes
-                            if kind == "prefix" and len(key_str) == 3 and len(parsed_map) >= 40:
-                                missed = [
-                                    c
-                                    for c in prefix_expected.get(key_str, ())
-                                    if c not in parsed_map and c not in found_ids
-                                ]
-                                for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                                    if p4 not in searched_prefixes:
-                                        searched_prefixes.add(p4)
-                                        prefix_expected[p4] = [
-                                            c for c in missed if c.startswith(p4)
-                                        ]
-                                        attempted_ops += 1
-                                        prefix_inflight += 1
-                                        pending[pool.submit(_fetch_prefix, p4)] = (
-                                            "fallback_prefix",
-                                            p4,
-                                        )
+                            # Adaptive 3->4 and 4->5/exact-6 fallback when MyBK search truncates rows
+                            for sub_p, sub_expected in _compute_truncation_subprefixes(
+                                key_str,
+                                parsed_map,
+                                prefix_expected.get(key_str, ()),
+                                found_ids,
+                                searched_prefixes,
+                            ):
+                                searched_prefixes.add(sub_p)
+                                prefix_expected[sub_p] = sub_expected
+                                attempted_ops += 1
+                                prefix_inflight += 1
+                                pending[pool.submit(_fetch_prefix, sub_p)] = (
+                                    "fallback_prefix",
+                                    sub_p,
+                                )
                         else:
                             try:
                                 sections_by_code[key_str] = fut.result()
@@ -6611,10 +6951,12 @@ def _scan_mybk_via_http(
                                     raise
                                 failed_ops += 1
                                 failed_codes.add(key_str)
+                                pass1_failed_courses.append(key_str)
                                 continue
                             except (HTTPError, URLError, TimeoutError, OSError):
                                 failed_ops += 1
                                 failed_codes.add(key_str)
+                                pass1_failed_courses.append(key_str)
                                 continue
                             completed_courses += 1
                             denom = max(est_total_courses, len(scheduled_courses))
@@ -6692,17 +7034,17 @@ def _scan_mybk_via_http(
                         for exp_c in prefix_expected.get(pref, ()):
                             failed_codes.discard(exp_c)
                         found_ids.update(parsed_map)
-                        if len(pref) == 3 and len(parsed_map) >= 40:
-                            missed = [
-                                c
-                                for c in prefix_expected.get(pref, ())
-                                if c not in parsed_map and c not in found_ids
-                            ]
-                            for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                                if p4 not in retry_searched:
-                                    retry_searched.add(p4)
-                                    prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
-                                    retry_p_queue.append(p4)
+                        for sub_p, sub_expected in _compute_truncation_subprefixes(
+                            pref,
+                            parsed_map,
+                            prefix_expected.get(pref, ()),
+                            found_ids,
+                            retry_searched,
+                        ):
+                            retry_searched.add(sub_p)
+                            searched_prefixes.add(sub_p)
+                            prefix_expected[sub_p] = sub_expected
+                            retry_p_queue.append(sub_p)
                     if retry_hits_count > 0 and pass1_prefix_failed > 0:
                         failed_ops = max(0, failed_ops - pass1_prefix_failed)
                         attempted_ops = max(1, attempted_ops - len(search_prefixes))
@@ -6740,6 +7082,79 @@ def _scan_mybk_via_http(
                         except (HTTPError, URLError, TimeoutError, OSError):
                             failed_ops += 1
                             failed_codes.add(code)
+            elif (
+                (pass1_failed_prefixes or pass1_failed_courses)
+                and attempted_ops > 0
+                and (failed_ops / attempted_ops) < 0.5
+            ):
+                # Bounded sequential recovery pass for partial Pass-1 prefix/section failures
+                reprime_ok = True
+                try:
+                    _ensure_dkmh_form()
+                    _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                    _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
+                except ValueError as exc:
+                    if "SESSION_EXPIRED" in str(exc):
+                        raise
+                    reprime_ok = False
+                except (HTTPError, URLError, TimeoutError, OSError):
+                    reprime_ok = False
+                if reprime_ok:
+                    recovered_courses: list[str] = []
+                    partial_p_queue = list(dict.fromkeys(pass1_failed_prefixes))[:6]
+                    while partial_p_queue:
+                        pref = partial_p_queue.pop(0)
+                        try:
+                            parsed_map = _fetch_prefix(pref, bypass=True)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            continue
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            continue
+                        failed_ops = max(0, failed_ops - 1)
+                        is_trunc_p = len(parsed_map) >= 35
+                        for exp_c in prefix_expected.get(pref, ()):
+                            if (not is_trunc_p) or (exp_c in parsed_map):
+                                failed_codes.discard(exp_c)
+                        found_ids.update(parsed_map)
+                        for c_code in parsed_map:
+                            if c_code in target_codes and c_code not in sections_by_code:
+                                recovered_courses.append(c_code)
+                        for sub_p, sub_expected in _compute_truncation_subprefixes(
+                            pref,
+                            parsed_map,
+                            prefix_expected.get(pref, ()),
+                            found_ids,
+                            searched_prefixes,
+                        ):
+                            searched_prefixes.add(sub_p)
+                            prefix_expected[sub_p] = sub_expected
+                            if len(partial_p_queue) < 6:
+                                partial_p_queue.append(sub_p)
+                    partial_c_queue = list(
+                        dict.fromkeys([*pass1_failed_courses, *recovered_courses])
+                    )[:10]
+                    for code in partial_c_queue:
+                        if code in sections_by_code or code not in found_ids:
+                            continue
+                        was_failed_before = code in failed_codes
+                        scheduled_courses.add(code)
+                        try:
+                            sections_by_code[code] = _fetch_sections(
+                                code, found_ids[code][0], bypass=True
+                            )
+                            failed_codes.discard(code)
+                            if was_failed_before:
+                                failed_ops = max(0, failed_ops - 1)
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            if not was_failed_before:
+                                failed_codes.add(code)
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            if not was_failed_before:
+                                failed_codes.add(code)
         else:
             p_queue = list(search_prefixes)
             while p_queue:
@@ -6758,17 +7173,16 @@ def _scan_mybk_via_http(
                     failed_codes.update(prefix_expected.get(pref, ()))
                     continue
                 found_ids.update(parsed_map)
-                if len(pref) == 3 and len(parsed_map) >= 40:
-                    missed = [
-                        c
-                        for c in prefix_expected.get(pref, ())
-                        if c not in parsed_map and c not in found_ids
-                    ]
-                    for p4 in sorted({c[:4] for c in missed if len(c) >= 4}):
-                        if p4 not in searched_prefixes:
-                            searched_prefixes.add(p4)
-                            prefix_expected[p4] = [c for c in missed if c.startswith(p4)]
-                            p_queue.append(p4)
+                for sub_p, sub_expected in _compute_truncation_subprefixes(
+                    pref,
+                    parsed_map,
+                    prefix_expected.get(pref, ()),
+                    found_ids,
+                    searched_prefixes,
+                ):
+                    searched_prefixes.add(sub_p)
+                    prefix_expected[sub_p] = sub_expected
+                    p_queue.append(sub_p)
 
             if is_sparse_ctdt:
                 extra_open = [
@@ -6811,6 +7225,61 @@ def _scan_mybk_via_http(
                     failed_ops += 1
                     failed_codes.add(code)
 
+        # Exact-code rescue for critical D1 or manually added extra courses missed by prefix search
+        if attempted_ops <= 0 or (failed_ops / attempted_ops) < 0.5:
+            critical_d1_missing = sorted(
+                c for c in registered_d1 if c not in found_ids and c not in searched_prefixes
+            )
+            critical_extra_missing = (
+                sorted(
+                    c
+                    for c in merged_protected_codes
+                    if c not in found_ids
+                    and c not in searched_prefixes
+                    and c not in critical_d1_missing
+                )
+                if found_ids
+                else []
+            )
+            rescue_codes = [*critical_d1_missing, *critical_extra_missing][:12]
+            if rescue_codes:
+                if critical_d1_missing:
+                    try:
+                        _ensure_dkmh_form()
+                        _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
+                        _post_with_retry(
+                            "getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id}
+                        )
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        pass
+                for code in rescue_codes:
+                    searched_prefixes.add(code)
+                    try:
+                        parsed_map = _fetch_prefix(code, bypass=True)
+                    except ValueError as exc:
+                        if "SESSION_EXPIRED" in str(exc):
+                            raise
+                        continue
+                    except (HTTPError, URLError, TimeoutError, OSError):
+                        continue
+                    found_ids.update(parsed_map)
+                    if code in found_ids and code not in sections_by_code:
+                        failed_codes.discard(code)
+                        scheduled_courses.add(code)
+                        try:
+                            sections_by_code[code] = _fetch_sections(
+                                code, found_ids[code][0], bypass=True
+                            )
+                        except ValueError as exc:
+                            if "SESSION_EXPIRED" in str(exc):
+                                raise
+                            failed_codes.add(code)
+                        except (HTTPError, URLError, TimeoutError, OSError):
+                            failed_codes.add(code)
+
         if attempted_ops > 0 and (failed_ops / attempted_ops) >= 0.5:
             raise RuntimeError(
                 f"MyBK DKMH phản hồi lỗi quá nhiều ({failed_ops}/{attempted_ops} truy vấn thất bại). Vui lòng thử lại."
@@ -6820,8 +7289,15 @@ def _scan_mybk_via_http(
             prog.partial_failed_codes = sorted(failed_codes)
 
         to_fetch = sorted(scheduled_courses)
+        active_auto_tctd_only = (
+            set(active_auto_tctd) - set(registered_d1) - set(merged_protected_codes)
+        )
         missing_fetched_codes = [
-            code for code in to_fetch if code in found_ids and code not in courses_map
+            code
+            for code in to_fetch
+            if code in found_ids
+            and code not in courses_map
+            and (code not in active_auto_tctd_only or bool(sections_by_code.get(code)))
         ]
         if missing_fetched_codes:
             shared_courses = load_shared_courses()

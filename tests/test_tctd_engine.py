@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from hcmut_planner import mybk_scanner
 from hcmut_planner.curriculum_catalog import load_shared_courses, search_tctd_catalog_courses
 from hcmut_planner.models import Grade
 from hcmut_planner.planner_advanced import (
@@ -425,3 +428,558 @@ def test_tctd_schedule_fit_auto_recommend_and_quick_picks() -> None:
     assert tier2_codes.index("IM1021") < tier2_codes.index("CO3999")
     top_added = {c["code"] for c in res["clusters"][0]["added_courses"]}
     assert "IM1021" in top_added
+
+
+def test_im1021_not_excluded_when_b23_done_and_no_conflict() -> None:
+    """IM1021 (exempt whole-school) stays eligible & schedulable even when B.2.3 is already done."""
+    base_courses = (
+        WorkspaceCourse(
+            code="IM1013",
+            name="Kinh tế học đại cương",
+            credits=3,
+            groups=("B.2.3",),
+            canonical_category="management",
+        ),
+        WorkspaceCourse(
+            code="IM1021",
+            name="Khởi nghiệp",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="IM1025",
+            name="Quản lý dự án cho kỹ sư",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+    )
+    secs = (
+        WorkspaceSection(
+            code="IM1021",
+            group="L01",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=5, start=2, end=4, room="B4-201", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="IM1025",
+            group="L01",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=6, start=2, end=4, room="B4-202", campus="CS1"),),
+        ),
+    )
+    ws_ok = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        program_name="Khoa học Máy tính",
+        faculty_name="Khoa Khoa học và Kỹ thuật Máy tính",
+        earned_credits=60,
+        grades=(Grade(code="IM1013", letter="A", score=9.0),),
+        courses=base_courses,
+        sections=secs,
+    )
+    res_ok = solve_interactive(ws_ok, InteractiveFilter(min_credits=0, max_credits=18))
+    cand_codes = {c["code"] for c in res_ok["candidates"]}
+    excl_codes = {e["code"] for e in res_ok["excluded"]}
+    assert "IM1021" in cand_codes
+    assert "IM1025" in excl_codes
+    assert any(
+        any(ac["code"] == "IM1021" for ac in cl["added_courses"]) for cl in res_ok["clusters"]
+    )
+
+    # Conflict check: if IM1031 was also passed, IM1021 surfaces warning and is not auto-picked
+    ws_conf = ws_ok.model_copy(
+        update={
+            "grades": (
+                Grade(code="IM1013", letter="A", score=9.0),
+                Grade(code="IM1031", letter="B+", score=8.0),
+            ),
+            "courses": (
+                *base_courses,
+                WorkspaceCourse(
+                    code="IM1031",
+                    name="Quản trị khởi nghiệp",
+                    credits=3,
+                    groups=("B.2.3",),
+                    canonical_category="management",
+                ),
+            ),
+        }
+    )
+    res_conf = solve_interactive(ws_conf, InteractiveFilter(min_credits=0, max_credits=18))
+    im21_cand = next(c for c in res_conf["candidates"] if c["code"] == "IM1021")
+    assert im21_cand["tctd_warning"] is not None
+    assert im21_cand["tctd_warning"]["severity"] == "warning"
+    assert "IM1031" in im21_cand["tctd_warning"]["message"]
+    assert im21_cand["tctd_recommended"] is False
+
+
+def test_tctd_excluded_only_when_full_quota_satisfied_and_overridable() -> None:
+    """TCTD remains eligible at 6/9 TC, is excluded cleanly at 9/9 TC, and honors pin/force overrides."""
+    tctd_courses = (
+        WorkspaceCourse(
+            code="IM1003",
+            name="Kinh tế học vi mô",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="IM1007",
+            name="Quản trị đại cương",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="IM1009",
+            name="Kinh tế học vĩ mô",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="IM1015",
+            name="Kế toán tài chính",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+    )
+    sec_im1015 = WorkspaceSection(
+        code="IM1015",
+        group="L01",
+        registered=15,
+        capacity=60,
+        slots=(WorkspaceSlot(day=4, start=2, end=4, room="B4-205", campus="CS1"),),
+    )
+    ws_6_of_9 = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        earned_credits=60,
+        grades=(
+            Grade(code="IM1003", letter="A", score=9.0),
+            Grade(code="IM1007", letter="B+", score=8.0),
+        ),
+        courses=tctd_courses,
+        sections=(sec_im1015,),
+    )
+    res_6 = solve_interactive(ws_6_of_9, InteractiveFilter(min_credits=0, max_credits=18))
+    assert any(c["code"] == "IM1015" for c in res_6["candidates"])
+    assert any(
+        any(ac["code"] == "IM1015" for ac in cl["added_courses"]) for cl in res_6["clusters"]
+    )
+
+    ws_9_of_9 = ws_6_of_9.model_copy(
+        update={
+            "grades": (
+                Grade(code="IM1003", letter="A", score=9.0),
+                Grade(code="IM1007", letter="B+", score=8.0),
+                Grade(code="IM1009", letter="A", score=9.0),
+            )
+        }
+    )
+    res_9 = solve_interactive(ws_9_of_9, InteractiveFilter(min_credits=0, max_credits=18))
+    excl_15 = next(e for e in res_9["excluded"] if e["code"] == "IM1015")
+    assert excl_15["category"] == "completed"
+    assert "9/9" in excl_15["reason"]
+
+    res_pinned = solve_interactive(
+        ws_9_of_9,
+        InteractiveFilter(min_credits=3, max_credits=18, pinned_codes=("IM1015",)),
+    )
+    assert any(c["code"] == "IM1015" for c in res_pinned["candidates"])
+    assert any(ac["code"] == "IM1015" for ac in res_pinned["clusters"][0]["added_courses"])
+
+    res_forced = solve_interactive(
+        ws_9_of_9,
+        InteractiveFilter(min_credits=3, max_credits=18, force_include_codes=("IM1015",)),
+    )
+    assert any(c["code"] == "IM1015" for c in res_forced["candidates"])
+    assert any(ac["code"] == "IM1015" for ac in res_forced["clusters"][0]["added_courses"])
+
+
+def test_solver_guarantees_1_and_2_tctd_clusters_even_with_plenty_tier1() -> None:
+    """Solver seeds both 1-TCTD & 2-TCTD clusters despite Tier-1 saturation and enforces caps/conflicts."""
+    # 6 mandatory Tier-1 courses (18 TC total -> saturate 18 TC on their own!)
+    t1_courses = tuple(
+        WorkspaceCourse(
+            code=f"CO20{10 + i}",
+            name=f"Môn bắt buộc {i}",
+            credits=3,
+            canonical_category="major_foundation",
+            is_mandatory=True,
+            mandatory_term=4,
+        )
+        for i in range(6)
+    )
+    t1_sections = tuple(
+        WorkspaceSection(
+            code=f"CO20{10 + i}",
+            group="A01",
+            registered=20,
+            capacity=60,
+            slots=(
+                WorkspaceSlot(
+                    day=2 + (i % 5),
+                    start=2 + 3 * (i // 5),
+                    end=4 + 3 * (i // 5),
+                    room=f"H6-10{i}",
+                    campus="CS2",
+                ),
+            ),
+        )
+        for i in range(6)
+    )
+    tctd_courses = (
+        WorkspaceCourse(
+            code="IM1003",
+            name="Kinh tế học vi mô",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="IM1021",
+            name="Khởi nghiệp",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="CI3289",
+            name="Lãnh đạo và khởi nghiệp",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+        WorkspaceCourse(
+            code="IM1007",
+            name="Quản trị đại cương",
+            credits=3,
+            canonical_category="free_elective",
+            is_mandatory=False,
+            outside_ctdt=True,
+        ),
+    )
+    # Schedule TCTD courses in afternoon/late non-overlapping slots so they don't clash with Tier-1
+    tctd_sections = (
+        WorkspaceSection(
+            code="IM1003",
+            group="L01",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=2, start=10, end=12, room="B4-101", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="IM1021",
+            group="L01",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=3, start=10, end=12, room="B4-102", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="CI3289",
+            group="L01",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=4, start=10, end=12, room="B4-103", campus="CS1"),),
+        ),
+        WorkspaceSection(
+            code="IM1007",
+            group="L01",
+            registered=10,
+            capacity=60,
+            slots=(WorkspaceSlot(day=5, start=10, end=12, room="B4-104", campus="CS1"),),
+        ),
+    )
+    ws = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        program_name="Khoa học Máy tính",
+        faculty_name="Khoa Khoa học và Kỹ thuật Máy tính",
+        target_semester=4,
+        earned_credits=60,
+        courses=(*t1_courses, *tctd_courses),
+        sections=(*t1_sections, *tctd_sections),
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(min_credits=12, max_credits=18, max_clusters=40),
+    )
+    clusters = res["clusters"]
+    assert any(cl["tctd_count"] == 1 for cl in clusters)
+    assert any(cl["tctd_count"] >= 2 for cl in clusters)
+    # Conflict guard: IM1021 & CI3289 must NEVER appear together in any cluster
+    for cl in clusters:
+        codes = {ac["code"] for ac in cl["added_courses"]}
+        assert not ({"IM1021", "CI3289"} <= codes)
+
+    # Cap check: when student already passed 3/9 TCTD (remaining=6), max 2 TCTD (6 TC) per cluster
+    ws_6rem = ws.model_copy(
+        update={
+            "courses": (
+                *t1_courses,
+                *tctd_courses,
+                WorkspaceCourse(
+                    code="IM1015",
+                    name="Kế toán tài chính",
+                    credits=3,
+                    canonical_category="free_elective",
+                    is_mandatory=False,
+                    outside_ctdt=True,
+                ),
+            ),
+            "grades": (Grade(code="IM1015", letter="A", score=9.0),),
+        }
+    )
+    res_6rem = solve_interactive(
+        ws_6rem,
+        InteractiveFilter(min_credits=12, max_credits=18, max_clusters=30),
+    )
+    assert all(cl["tctd_credits"] <= 7 for cl in res_6rem["clusters"])
+
+
+def test_tctd_prefix_fallback_rescues_full_matching_prefix() -> None:
+    """When matching prefix A01 is full, outside_ctdt TCTD course rescues open L01 section."""
+    ws = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        detected_prefix="A",
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(
+                code="IM1003",
+                name="Kinh tế học vi mô",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="IM1003",
+                group="A01",
+                registered=40,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H1-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="IM1003",
+                group="L01",
+                registered=15,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="B4-201", campus="CS1"),),
+            ),
+        ),
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3, max_credits=18, allowed_prefixes=("A",), exclude_full=True
+        ),
+    )
+    cand = next((c for c in res["candidates"] if c["code"] == "IM1003"), None)
+    assert cand is not None
+    assert [s["group"] for s in cand["open_sections"]] == ["L01"]
+    assert any(
+        any(ac["code"] == "IM1003" and ac["group"] == "L01" for ac in cl["added_courses"])
+        for cl in res["clusters"]
+    )
+
+
+def test_auto_scan_tctd_codes_in_prepare_course_enrichment() -> None:
+    """_prepare_course_enrichment computes auto_tctd_codes when needed without polluting wanted_codes."""
+    # 1. KHMT 2024 with 0/9 TCTD -> gets IM* featured auto_tctd_codes, NOT in wanted_codes
+    ctdt_khmt = {
+        "program_name": "Khoa học Máy tính - DH_MT_7480101_2024",
+        "student_class": "MT24KH01",
+        "earned_credits": 55,
+        "gpa_4": 3.4,
+        "gpa_10": 8.2,
+        "courses": {
+            "CO1005": WorkspaceCourse(code="CO1005", name="Nhập môn điện toán", credits=3),
+            "CO2013": WorkspaceCourse(code="CO2013", name="Hệ cơ sở dữ liệu", credits=4),
+            "CO2017": WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),
+        },
+        "grades": {
+            "CO1005": Grade(code="CO1005", letter="A", score=9.0),
+        },
+    }
+    tkb_empty = {
+        "active_term": "20261",
+        "student_class": "MT24KH01",
+        "active": [],
+        "active_courses": {},
+        "detected_prefix": "L",
+        "tkb_rows": [],
+    }
+    enr_need = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_khmt,
+        tkb_data=tkb_empty,
+        registered_d1={},
+        enrichment={},
+    )
+    auto_need = enr_need["auto_tctd_codes"]
+    assert auto_need
+    assert len(auto_need) <= 8
+    assert any(c.startswith("IM") for c in auto_need)
+    assert not (set(auto_need) & enr_need["wanted_codes"])
+
+    # 2. KHMT 2024 with 9/9 TCTD already passed -> auto_tctd_codes == ()
+    ctdt_done = {
+        **ctdt_khmt,
+        "grades": {
+            **ctdt_khmt["grades"],
+            "IM1003": Grade(code="IM1003", letter="A", score=9.0),
+            "IM1007": Grade(code="IM1007", letter="A", score=9.0),
+            "IM1009": Grade(code="IM1009", letter="A", score=9.0),
+        },
+    }
+    enr_done = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_done,
+        tkb_data=tkb_empty,
+        registered_d1={},
+        enrichment={},
+    )
+    assert enr_done["auto_tctd_codes"] == ()
+
+    # 3. QLCN student with 0 TCTD -> never gets IM* codes in auto_tctd_codes
+    ctdt_qlcn = {
+        "program_name": "Quản lý Công nghiệp - DH_CQ_IM_7510601_2024",
+        "student_class": "QL2401",
+        "earned_credits": 65,
+        "gpa_4": 3.3,
+        "gpa_10": 8.0,
+        "courses": {
+            "IM2001": WorkspaceCourse(code="IM2001", name="Quản trị sản xuất", credits=3),
+            "IM2003": WorkspaceCourse(code="IM2003", name="Nghiên cứu tác nghiệp", credits=3),
+            "IM2039": WorkspaceCourse(code="IM2039", name="Thương mại điện tử", credits=3),
+        },
+        "grades": {
+            "IM2001": Grade(code="IM2001", letter="A", score=9.0),
+        },
+    }
+    enr_qlcn = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_qlcn,
+        tkb_data={**tkb_empty, "student_class": "QL2401"},
+        registered_d1={},
+        enrichment={},
+    )
+    auto_qlcn = enr_qlcn["auto_tctd_codes"]
+    assert auto_qlcn
+    assert all(not c.startswith("IM") for c in auto_qlcn)
+
+
+def test_auto_scan_tctd_covers_zero_quota_normal_programs_skips_song_nganh(
+    monkeypatch: Any,
+) -> None:
+    """Zero-fe normal curricula (e.g. KHMT K26) and unmatched >=15-course CTĐT still auto-scan TCTD; song_nganh skips."""
+    tkb_empty = {
+        "active_term": "20261",
+        "student_class": "MT26KH01",
+        "active": [],
+        "active_courses": {},
+        "detected_prefix": "L",
+        "tkb_rows": [],
+    }
+    ctdt_k26 = {
+        "program_name": "Khoa học Máy tính",
+        "cohort_year": 2026,
+        "student_class": "MT26KH01",
+        "earned_credits": 40,
+        "gpa_4": 3.4,
+        "gpa_10": 8.2,
+        "courses": {
+            "CO1005": WorkspaceCourse(code="CO1005", name="Nhập môn điện toán", credits=3),
+            "CO2003": WorkspaceCourse(code="CO2003", name="CTDL & GT", credits=4),
+            "CO2013": WorkspaceCourse(code="CO2013", name="Hệ cơ sở dữ liệu", credits=4),
+        },
+        "grades": {
+            "CO1005": Grade(code="CO1005", letter="A", score=9.0),
+        },
+    }
+    enr_k26_need = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_k26,
+        tkb_data=tkb_empty,
+        registered_d1={},
+        enrichment={},
+    )
+    assert enr_k26_need["matched_program_id"] == "cse__khoa_hoc_may_tinh__2026"
+    assert enr_k26_need["auto_tctd_codes"]
+    assert len(enr_k26_need["auto_tctd_codes"]) <= 8
+
+    ctdt_k26_done = {
+        **ctdt_k26,
+        "grades": {
+            **ctdt_k26["grades"],
+            "IM1003": Grade(code="IM1003", letter="A", score=9.0),
+            "IM1007": Grade(code="IM1007", letter="A", score=9.0),
+            "IM1009": Grade(code="IM1009", letter="A", score=9.0),
+        },
+    }
+    enr_k26_done = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_k26_done,
+        tkb_data=tkb_empty,
+        registered_d1={},
+        enrichment={},
+    )
+    assert enr_k26_done["auto_tctd_codes"] == ()
+
+    ctdt_song_nganh = {
+        "program_name": "Song ngành: Kỹ thuật Điện - Kỹ thuật Điện tử - Viễn thông",
+        "cohort_year": 2024,
+        "student_class": "DD2401",
+        "earned_credits": 50,
+        "gpa_4": 3.2,
+        "gpa_10": 7.8,
+        "courses": {
+            "EE1001": WorkspaceCourse(code="EE1001", name="Nhập môn Điện", credits=3),
+            "EE2001": WorkspaceCourse(code="EE2001", name="Mạch điện", credits=4),
+        },
+        "grades": {},
+    }
+    enr_sn = mybk_scanner._prepare_course_enrichment(
+        ctdt_data=ctdt_song_nganh,
+        tkb_data={**tkb_empty, "student_class": "DD2401"},
+        registered_d1={},
+        enrichment={},
+    )
+    assert "song_nganh" in enr_sn["matched_program_id"]
+    assert enr_sn["auto_tctd_codes"] == ()
+
+    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    unmatched_full_courses = {
+        f"ZZ{1000 + i}": WorkspaceCourse(code=f"ZZ{1000 + i}", name=f"Môn {i}", credits=3)
+        for i in range(16)
+    }
+    enr_unmatched = mybk_scanner._prepare_course_enrichment(
+        ctdt_data={
+            "program_name": "Chưa nhận diện tên CTĐT",
+            "student_class": "",
+            "earned_credits": 45,
+            "gpa_4": 3.2,
+            "gpa_10": 8.0,
+            "courses": unmatched_full_courses,
+            "grades": {},
+        },
+        tkb_data={**tkb_empty, "student_class": ""},
+        registered_d1={},
+        enrichment={},
+    )
+    assert enr_unmatched["matched_program_id"] == ""
+    assert enr_unmatched["auto_tctd_codes"]
+    assert not (set(enr_unmatched["auto_tctd_codes"]) & enr_unmatched["wanted_codes"])

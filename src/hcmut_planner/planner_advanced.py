@@ -80,7 +80,10 @@ from .tables import parse_week_mask
 from .tctd_engine import (
     TctdStudentContext,
     audit_tctd_progress,
+    evaluate_tctd_eligibility,
     evaluate_tctd_solver_recommendation,
+    get_tctd_conflict_pairs,
+    load_tctd_curated,
 )
 
 PERIOD_TIMES: dict[int, str] = {
@@ -1372,6 +1375,15 @@ def score_plan_rubric(
         d1_score = round(w_d1 * d1_ratio, 1)
 
     # 6. workload_balance (W6) — whole-term survivability (D1 + added) + exam_safe anti-stacking
+    tctd_needed_hits = (
+        sum(
+            1
+            for c in added
+            if c.get("outside_ctdt") and not c.get("is_retake") and int(c.get("credits", 0)) > 0
+        )
+        if block_overfill_cnt == 0
+        else 0
+    )
     w_work = weights["workload_balance"]
     if flt.rank_mode == "exam_safe":
         avg_part = 1.0 if avg_w <= 2.0 else max(0.10, 1.0 - 0.30 * (avg_w - 2.0))
@@ -1393,7 +1405,13 @@ def score_plan_rubric(
             work_ratio -= 0.24 * (term_avg_w - 2.8)
         if avg_w > 2.6:
             work_ratio -= 0.18 * (avg_w - 2.6)
-        elif avg_w < 1.35 and focus_hits == 0 and t1_hits == 0 and not has_retake:
+        elif (
+            avg_w < 1.35
+            and focus_hits == 0
+            and t1_hits == 0
+            and not has_retake
+            and tctd_needed_hits == 0
+        ):
             work_ratio -= 0.12
         if max_w > min(3, flt.max_workload):
             work_ratio -= 0.08
@@ -1481,7 +1499,11 @@ def score_plan_rubric(
             fit_ratio = 0.18 + (0.08 if t1_hits > 0 else 0.0)
             fit_detail = "Thiên môn nền / đại cương (chưa có môn đúng hướng)"
     else:
-        fit_ratio = 0.70 + 0.15 * min(1, t1_hits) + 0.15 * min(1, int(has_retake) + focus_hits)
+        fit_ratio = (
+            0.70
+            + 0.15 * min(1, t1_hits)
+            + 0.15 * min(1, int(has_retake) + focus_hits + tctd_needed_hits)
+        )
         fit_detail = "Cân bằng giữa môn mới, môn nền và cải thiện"
     fit_ratio = max(0.0, min(1.0, fit_ratio))
     fit_score = round(w_fit * fit_ratio, 1)
@@ -2198,6 +2220,22 @@ def _build_cluster_from_assignment(
         "future_elective_count": future_elective_count,
         "block_needed_hits": block_needed_hits,
         "block_overfill_count": block_overfill_count,
+        "tctd_count": sum(
+            1
+            for c, _s, a in sorted_add
+            if c.outside_ctdt
+            and c.canonical_category == "free_elective"
+            and not a.is_retake
+            and c.credits > 0
+        ),
+        "tctd_credits": sum(
+            c.credits
+            for c, _s, a in sorted_add
+            if c.outside_ctdt
+            and c.canonical_category == "free_elective"
+            and not a.is_retake
+            and c.credits > 0
+        ),
         "section_seats": section_seats,
         "gpa_leverage_points": gpa_leverage_points,
         "specialty": spec_str,
@@ -2213,6 +2251,7 @@ def _build_cluster_from_assignment(
                 "code": c.code,
                 "name": c.name,
                 "credits": c.credits,
+                "outside_ctdt": bool(c.outside_ctdt),
                 "catalog": course_catalog_label(
                     c.code,
                     c.name,
@@ -2574,6 +2613,56 @@ def _prepare_solve_context(
     }
     if b23_done:
         satisfied_elective_blocks.add("management")
+
+    tctd_satisfied_early = bool(
+        tctd_audit_early["status"] == "satisfied" or "free_elective" in satisfied_elective_blocks
+    )
+    enr_map_early = program_enrichment.get("courses") if program_enrichment else None
+    ctdt_codes_early = (
+        {str(k).strip().upper() for k in enr_map_early if str(k).strip()}
+        if isinstance(enr_map_early, dict)
+        else set()
+    ) | {
+        code_k
+        for code_k, c_item in courses_by_code.items()
+        if not c_item.outside_ctdt and c_item.canonical_category != "free_elective"
+    }
+    fe_quota_early = int(tctd_audit_early["quota"])
+    fe_rem_early: int | None = int(tctd_audit_early["remaining"]) if fe_quota_early > 0 else None
+    exempt_whole_school_keys = {
+        str(k).strip().upper() for k in (load_tctd_curated().get("exempt_whole_school") or {})
+    }
+    exempt_outside_tctd_codes: set[str] = set()
+    for ex_code in exempt_whole_school_keys:
+        ex_obj = courses_by_code.get(ex_code)
+        if ex_obj is None or not (
+            ex_obj.outside_ctdt and ex_obj.canonical_category == "free_elective"
+        ):
+            continue
+        ex_ctx = TctdStudentContext(
+            program_id=effective_program_id_early,
+            faculty_name=workspace.faculty_name,
+            primary_prefixes=frozenset(p.strip().upper() for p in primary_prefixes if p),
+            ctdt_codes=frozenset(ctdt_codes_early),
+            taken_codes=frozenset((effective_passed | set(d1_map)) - {ex_code}),
+            effective_passed_codes=frozenset(effective_passed),
+            b23_done=b23_done,
+            projected_tctl=standing.projected_tctl,
+            free_elective_quota=fe_quota_early,
+            free_elective_remaining=fe_rem_early,
+            free_elective_satisfied=tctd_satisfied_early,
+            rank_mode=flt.rank_mode,
+        )
+        ex_verdict = evaluate_tctd_eligibility(
+            ex_code,
+            ex_obj.name,
+            ex_obj.credits,
+            str((shared_courses_catalog.get(ex_code) or {}).get("cat") or ""),
+            ctx=ex_ctx,
+            strict_b23_block=True,
+        )
+        if ex_verdict.eligibility_kind in {"exempt", "conflict"}:
+            exempt_outside_tctd_codes.add(ex_code)
 
     eff_cohort_year = workspace.cohort_year or (
         int(program_enrichment["cohort_year"])
@@ -2992,6 +3081,7 @@ def _prepare_solve_context(
             not is_retake
             and b23_done
             and code not in force_include_set
+            and code not in exempt_outside_tctd_codes
             and is_management_b23(
                 code,
                 course.groups,
@@ -3004,6 +3094,24 @@ def _prepare_solve_context(
                 "completed",
                 "Đã đủ 3 TC khối Tự chọn Quản lý (B.2.3)",
                 "Đã đủ khối B.2.3",
+            )
+            continue
+
+        if (
+            course.outside_ctdt
+            and course.canonical_category == "free_elective"
+            and not is_retake
+            and not is_failed
+            and code not in override_set
+            and tctd_satisfied_early
+        ):
+            fe_done_lbl = int(tctd_audit_early["done"])
+            fe_quota_lbl = int(tctd_audit_early["quota"])
+            _exclude(
+                code,
+                "completed",
+                f"Đã đủ {fe_done_lbl}/{fe_quota_lbl} TC khối Tự chọn tự do (TCTD) — bấm Ép vào nghiệm nếu vẫn muốn học thay thế",
+                f"Đã đủ {fe_done_lbl}/{fe_quota_lbl} TC TCTD",
             )
             continue
 
@@ -3309,6 +3417,17 @@ def _prepare_solve_context(
         open_secs = [
             s for s in open_secs_unblocked if not _section_is_blocked(code, s, blocked_keys)
         ]
+        if (
+            not open_secs
+            and course.outside_ctdt
+            and len(pref_secs) < len(raw_secs)
+            and not is_japanese_language_course(course.code, course.name, course.catalog)
+        ):
+            fb_unblocked = [s for s in raw_secs if not flt.exclude_full or not s.is_full]
+            fb_open = [s for s in fb_unblocked if not _section_is_blocked(code, s, blocked_keys)]
+            if fb_open:
+                open_secs_unblocked = fb_unblocked
+                open_secs = fb_open
         if not open_secs:
             if open_secs_unblocked:
                 _exclude(
@@ -3339,6 +3458,33 @@ def _prepare_solve_context(
             if flt.custom_busy_slots
             else open_secs
         )
+        if (
+            not avail_secs
+            and flt.custom_busy_slots
+            and course.outside_ctdt
+            and len(pref_secs) < len(raw_secs)
+            and not is_japanese_language_course(course.code, course.name, course.catalog)
+        ):
+            fb_open_all = [
+                s
+                for s in raw_secs
+                if (not flt.exclude_full or not s.is_full)
+                and not _section_is_blocked(code, s, blocked_keys)
+            ]
+            fb_avail = [
+                s for s in fb_open_all if not _section_hits_busy_slots(s, flt.custom_busy_slots)
+            ]
+            if fb_avail:
+                open_secs = fb_open_all
+                avail_secs = fb_avail
+                course_sections_out[code] = [
+                    _serialize_course_section(
+                        s,
+                        is_d1_original=False,
+                        hits_busy=_section_hits_busy_slots(s, flt.custom_busy_slots),
+                    )
+                    for s in _sort_open_sections_for_ui(code, open_secs)
+                ]
         if not avail_secs:
             _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu", "Trùng giờ bận")
             continue
@@ -3396,6 +3542,9 @@ def _prepare_solve_context(
         "block_done_credits": block_done_credits,
         "elective_block_cats": elective_block_cats,
         "satisfied_elective_blocks": satisfied_elective_blocks,
+        "tctd_audit_early": tctd_audit_early,
+        "tctd_satisfied_early": tctd_satisfied_early,
+        "exempt_outside_tctd_codes": exempt_outside_tctd_codes,
         "dhnb_jp_rule": dhnb_jp_rule,
         "excluded_reasons": excluded_reasons,
         "excluded_tags": excluded_tags,
@@ -3879,21 +4028,38 @@ def solve_interactive(
     track_profile: StudentTrackProfile = ctx["track_profile"]
     zero_credit_classes: dict[str, ZeroCreditClassification] = ctx["zero_credit_classes"]
     zero_credit_policies: dict[str, ZeroCreditSolverPolicy] = ctx["zero_credit_policies"]
+    tctd_satisfied_early: bool = ctx["tctd_satisfied_early"]
+    exempt_outside_tctd_codes: set[str] = ctx["exempt_outside_tctd_codes"]
 
     # Schedule-aware auto-recommendation for eligible outside-CTĐT (TCTD) courses
-    fixed_d1_sections: tuple[WorkspaceSection, ...] = tuple(
-        d1_sec for d1_sec in d1_original_sec.values() if d1_sec is not None
-    )
-
     def _section_fits_fixed_schedule(sec: WorkspaceSection) -> bool:
-        if sec.is_full or not sec.slots:
+        if (flt.exclude_full and sec.is_full) or not sec.slots:
             return False
         if _section_hits_busy_slots(sec, flt.custom_busy_slots):
             return False
-        return not any(
-            _sections_conflict(sec, d1_sec, flt.min_gap_periods, flt.forbid_same_day_switch)
-            for d1_sec in fixed_d1_sections
-        )
+        needed_swaps = 0
+        for d_code, d1_sec in d1_original_sec.items():
+            if d1_sec is None:
+                continue
+            if _sections_conflict(sec, d1_sec, flt.min_gap_periods, flt.forbid_same_day_switch):
+                if not flt.allow_d1_edits or flt.max_d1_edits <= 0 or d_code in locked_map:
+                    return False
+                alt_secs = usable_sections.get(d_code, ())
+                has_compatible_alt = any(
+                    alt is not d1_sec
+                    and not (flt.exclude_full and alt.is_full)
+                    and not _section_hits_busy_slots(alt, flt.custom_busy_slots)
+                    and not _sections_conflict(
+                        sec, alt, flt.min_gap_periods, flt.forbid_same_day_switch
+                    )
+                    for alt in alt_secs
+                )
+                if not has_compatible_alt:
+                    return False
+                needed_swaps += 1
+                if needed_swaps > flt.max_d1_edits:
+                    return False
+        return True
 
     tctd_recs_by_code: dict[str, dict[str, Any]] = {}
     has_any_outside_cand = any(
@@ -3914,8 +4080,8 @@ def solve_interactive(
         taken_rec = eff_passed_rec | set(d1_map)
         fe_quota_rec = int(block_quotas.get("free_elective", 0))
         fe_done_rec = int(block_done_credits.get("free_elective", 0))
-        fe_rem_rec = max(0, fe_quota_rec - fe_done_rec) if fe_quota_rec > 0 else 0
-        fe_sat_rec = "free_elective" in satisfied_elective_blocks
+        fe_rem_rec: int | None = max(0, fe_quota_rec - fe_done_rec) if fe_quota_rec > 0 else None
+        fe_sat_rec = tctd_satisfied_early
 
         for code in eligible_new_codes:
             c_obj = courses_by_code.get(code)
@@ -4036,11 +4202,12 @@ def solve_interactive(
             if code in pinned_set:
                 model.add(t == 1)
 
-        # Max 1 B.2.3 general management course (protects QLCN IM2xxx-4xxx major courses!)
+        # Max 1 B.2.3 general management course (protects QLCN IM2xxx-4xxx major courses and exempt TCTD like IM1021!)
         b23_vars = [
             take_var[c]
             for c in extra_codes
-            if is_management_b23(
+            if c not in exempt_outside_tctd_codes
+            and is_management_b23(
                 c,
                 courses_by_code[c].groups,
                 canonical_category=courses_by_code[c].canonical_category,
@@ -4049,6 +4216,41 @@ def solve_interactive(
         ]
         if len(b23_vars) > 1:
             model.add(sum(b23_vars) <= 1)
+
+        # TCTD remaining-credit cap (+1 TC tolerance for 4-TC GE1013; protects pinned/forced courses)
+        fe_quota_cp = int(block_quotas.get("free_elective", 0))
+        fe_done_cp = int(block_done_credits.get("free_elective", 0))
+        fe_rem_cp = max(0, fe_quota_cp - fe_done_cp) if fe_quota_cp > 0 else 0
+        tctd_cp_codes = [
+            c
+            for c in extra_codes
+            if courses_by_code[c].outside_ctdt
+            and courses_by_code[c].canonical_category == "free_elective"
+            and not assessments[c].is_retake
+            and courses_by_code[c].credits > 0
+        ]
+        if fe_quota_cp > 0 and fe_rem_cp > 0 and tctd_cp_codes:
+            pinned_tctd_cr = sum(
+                courses_by_code[c].credits
+                for c in tctd_cp_codes
+                if c in pinned_set or c in force_include_set
+            )
+            eff_tctd_cap = max(fe_rem_cp + 1, pinned_tctd_cr)
+            if sum(courses_by_code[c].credits for c in tctd_cp_codes) > eff_tctd_cap:
+                model.add(
+                    sum(courses_by_code[c].credits * take_var[c] for c in tctd_cp_codes)
+                    <= eff_tctd_cap
+                )
+
+        # Pairwise TCTD content-conflict guard (e.g. IM1021 <-> CI3289, GE1013 <-> CI1069)
+        tctd_override_set = pinned_set | force_include_set
+        for ca, cb in get_tctd_conflict_pairs():
+            if (
+                ca in take_var
+                and cb in take_var
+                and not (ca in tctd_override_set and cb in tctd_override_set)
+            ):
+                model.add_at_most_one(take_var[ca], take_var[cb])
 
         # Per-group zero-credit cap constraints: <= min(remaining_quota, max_per_term)
         # (protects pinned courses in the same group from spurious INFEASIBLE)
@@ -4156,37 +4358,6 @@ def solve_interactive(
     if not pin_errors and (
         eligible_new_codes or (flt.min_credits <= d1_credits <= flt.max_credits)
     ):
-        (
-            model,
-            take_var,
-            sec_vars,
-            d1_edit_flags,
-            switch_flags,
-            idle_vars,
-            day_used_vars,
-        ) = _build_cp_model(eligible_new_codes, track_days=(flt.rank_mode == "free_days"))
-        total_tc_expr = d1_credits + sum(
-            (
-                0
-                if (c in zero_credit_policies or courses_by_code[c].credits <= 0)
-                else courses_by_code[c].credits
-            )
-            * take_var[c]
-            for c in eligible_new_codes
-        )
-        model.add(total_tc_expr >= flt.min_credits)
-        model.add(total_tc_expr <= flt.max_credits)
-
-        # Optional cap on maximum retake courses in one term
-        if flt.max_retakes is not None:
-            retake_vars = [
-                take_var[c]
-                for c in eligible_new_codes
-                if assessments[c].is_retake and c not in force_include_set
-            ]
-            if retake_vars:
-                model.add(sum(retake_vars) <= flt.max_retakes)
-
         # Unified 2-Tier Objective aligned with 8 RankModes & 10-Criterion Rubric
         credit_weight = (
             110
@@ -4215,149 +4386,191 @@ def solve_interactive(
         )
         unlock_kn_w = max(8, round(unlock_tq_w * 0.45))
 
-        course_scores: list[cp_model.LinearExprT] = []
-        for code in eligible_new_codes:
-            c_obj = courses_by_code[code]
-            a = assessments[code]
-            pol = zero_credit_policies.get(code)
-            if c_obj.credits == 0 or pol is not None:
-                if code in force_include_set:
-                    course_scores.append(500 * take_var[code])
-                elif pol is not None:
-                    if pol.allow_in_cp_sat:
-                        course_scores.append(pol.cp_sat_bonus * take_var[code])
+        def _build_scored_model() -> tuple[
+            cp_model.CpModel,
+            dict[str, cp_model.IntVar],
+            dict[tuple[str, int], tuple[cp_model.IntVar, WorkspaceSection]],
+        ]:
+            (
+                m_out,
+                t_out,
+                s_out,
+                m_d1_flags,
+                m_sw_flags,
+                m_idle_vars,
+                m_day_vars,
+            ) = _build_cp_model(eligible_new_codes, track_days=(flt.rank_mode == "free_days"))
+            total_tc_expr = d1_credits + sum(
+                (
+                    0
+                    if (c in zero_credit_policies or courses_by_code[c].credits <= 0)
+                    else courses_by_code[c].credits
+                )
+                * t_out[c]
+                for c in eligible_new_codes
+            )
+            m_out.add(total_tc_expr >= flt.min_credits)
+            m_out.add(total_tc_expr <= flt.max_credits)
+
+            # Optional cap on maximum retake courses in one term
+            if flt.max_retakes is not None:
+                retake_vars = [
+                    t_out[c]
+                    for c in eligible_new_codes
+                    if assessments[c].is_retake and c not in force_include_set
+                ]
+                if retake_vars:
+                    m_out.add(sum(retake_vars) <= flt.max_retakes)
+
+            course_scores: list[cp_model.LinearExprT] = []
+            for code in eligible_new_codes:
+                c_obj = courses_by_code[code]
+                a = assessments[code]
+                pol = zero_credit_policies.get(code)
+                if c_obj.credits == 0 or pol is not None:
+                    if code in force_include_set:
+                        course_scores.append(500 * t_out[code])
+                    elif pol is not None:
+                        if pol.allow_in_cp_sat:
+                            course_scores.append(pol.cp_sat_bonus * t_out[code])
+                        else:
+                            m_out.add(t_out[code] == 0)
+                    elif code in failed_codes or a.tier == 1:
+                        course_scores.append(380 * t_out[code])
+                    elif code not in pinned_set and code not in anchor_map:
+                        m_out.add(t_out[code] == 0)
                     else:
-                        model.add(take_var[code] == 0)
-                elif code in failed_codes or a.tier == 1:
-                    course_scores.append(380 * take_var[code])
-                elif code not in pinned_set and code not in anchor_map:
-                    model.add(take_var[code] == 0)
+                        course_scores.append(90 * t_out[code])
+                    continue
+
+                rel = focus_relevance(a, flt.focus_track)
+                score = c_obj.credits * credit_weight
+                score += rel * 75
+                if not a.is_retake:
+                    tq_u = len(a.unlocks_tq_codes)
+                    kn_u = max(0, len(a.unlocks_codes) - tq_u)
+                    score += unlock_tq_w * min(3, tq_u) + unlock_kn_w * min(3, kn_u)
+
+                if a.tier == 1:
+                    score += 480
+                    if _is_overdue_mandatory(code):
+                        score += 220 if flt.rank_mode == "on_track" else 110
+                    elif _is_on_term_mandatory(code):
+                        score += 110 if flt.rank_mode == "on_track" else 45
                 else:
-                    course_scores.append(90 * take_var[code])
-                continue
+                    score += 90
+                    if a.is_retake:
+                        _, grade_bonus = improvable[code]
+                        if flt.rank_mode == "gpa_boost":
+                            score += 160 + int(c_obj.credits * grade_bonus * 0.65)
+                        elif eff_tier2_mode == "prefer_retake":
+                            score += 120 + grade_bonus
+                        elif eff_tier2_mode == "prefer_new":
+                            score += 0
+                        elif eff_tier2_mode == "balanced":
+                            score += grade_bonus + (
+                                25 if flt.prefer_retake_over_hard_specialty else 0
+                            )
+                        else:
+                            score += grade_bonus
+                    elif eff_tier2_mode == "prefer_new" and flt.rank_mode != "gpa_boost":
+                        score += 120
+                    if (
+                        not a.is_retake
+                        and a.canonical_category in satisfied_elective_blocks
+                        and code not in force_include_set
+                    ):
+                        score -= 110 if flt.rank_mode == "on_track" else 55
+                    elif (
+                        not a.is_retake
+                        and code in tctd_recs_by_code
+                        and code not in force_include_set
+                    ):
+                        score += int(tctd_recs_by_code[code].get("solver_bonus", 0))
+                    if _is_far_future(code):
+                        score -= 60 if flt.rank_mode == "on_track" else 20
 
-            rel = focus_relevance(a, flt.focus_track)
-            score = c_obj.credits * credit_weight
-            score += rel * 75
-            if not a.is_retake:
-                tq_u = len(a.unlocks_tq_codes)
-                kn_u = max(0, len(a.unlocks_codes) - tq_u)
-                score += unlock_tq_w * min(3, tq_u) + unlock_kn_w * min(3, kn_u)
+                # Workload preference (rubric level 1..5) + anti-stacking in exam_safe
+                score -= (a.workload - 1) * workload_penalty
+                if flt.rank_mode == "exam_safe" and a.workload >= 4:
+                    score -= 140
+                # Soft KN penalty
+                if a.is_unmet_kn_specialty:
+                    score -= 180
+                elif a.is_political_skip:
+                    score -= 70
+                elif not a.is_retake and any(
+                    r.kind == "recommended" and r.code.upper() not in earned_codes
+                    for r in c_obj.rules
+                ):
+                    score -= 20
+                if code in force_include_set:
+                    score += _FORCE_INCLUDE_BONUS
+                course_scores.append(score * t_out[code])
 
-            if a.tier == 1:
-                score += 480
-                if _is_overdue_mandatory(code):
-                    score += 220 if flt.rank_mode == "on_track" else 110
-                elif _is_on_term_mandatory(code):
-                    score += 110 if flt.rank_mode == "on_track" else 45
-            else:
-                score += 90
-                if a.is_retake:
-                    _, grade_bonus = improvable[code]
-                    if flt.rank_mode == "gpa_boost":
-                        score += 160 + int(c_obj.credits * grade_bonus * 0.65)
-                    elif eff_tier2_mode == "prefer_retake":
-                        score += 120 + grade_bonus
-                    elif eff_tier2_mode == "prefer_new":
-                        score += 0
-                    elif eff_tier2_mode == "balanced":
-                        score += grade_bonus + (25 if flt.prefer_retake_over_hard_specialty else 0)
-                    else:
-                        score += grade_bonus
-                elif eff_tier2_mode == "prefer_new" and flt.rank_mode != "gpa_boost":
-                    score += 120
+            # Section-level tie-breakers (avoid tight seats / full seats) + soft friend/anchor bonuses
+            terms: list[cp_model.LinearExprT] = list(course_scores)
+            if friend_map:
+                course_bonus, exact_group_bonus = _FRIEND_MATCH_WEIGHTS[flt.friend_match_mode]
+                for code in eligible_new_codes:
+                    if code in friend_map:
+                        terms.append(course_bonus * t_out[code])
+                for (code, _idx), (v, s) in s_out.items():
+                    target_grp = friend_map.get(code, "")
+                    if target_grp and _section_matches_friend_group(s, target_grp):
+                        terms.append(exact_group_bonus * v)
+            if anchor_map and effective_anchor_mode != "none":
+                if effective_anchor_mode == "edit":
+                    keep_course_bonus = _ANCHOR_EDIT_KEEP_COURSE_BONUS
+                    extra_course_penalty = _ANCHOR_EDIT_EXTRA_COURSE_PENALTY
+                    keep_section_bonus = _ANCHOR_EDIT_KEEP_SECTION_BONUS
+                else:
+                    keep_course_bonus = _ANCHOR_BACKUP_KEEP_COURSE_BONUS
+                    extra_course_penalty = _ANCHOR_BACKUP_EXTRA_COURSE_PENALTY
+                    keep_section_bonus = _ANCHOR_BACKUP_KEEP_SECTION_BONUS
+                for code in eligible_new_codes:
+                    if code in anchor_map:
+                        terms.append(keep_course_bonus * t_out[code])
+                    elif code not in pinned_set and code not in force_include_set:
+                        terms.append(extra_course_penalty * t_out[code])
+                for (code, _idx), (v, s) in s_out.items():
+                    anchor_grp = anchor_map.get(code, "")
+                    if anchor_grp and _section_matches_friend_group(s, anchor_grp):
+                        terms.append(keep_section_bonus * v)
+            for (code, _idx), (v, s) in s_out.items():
                 if (
-                    not a.is_retake
-                    and a.canonical_category in satisfied_elective_blocks
-                    and code not in force_include_set
+                    flt.custom_busy_slots
+                    and code in d1_map
+                    and code not in locked_map
+                    and _section_hits_busy_slots(s, flt.custom_busy_slots)
                 ):
-                    score -= 110 if flt.rank_mode == "on_track" else 55
-                elif (
-                    not a.is_retake and code in tctd_recs_by_code and code not in force_include_set
-                ):
-                    score += int(tctd_recs_by_code[code].get("solver_bonus", 0))
-                if _is_far_future(code):
-                    score -= 60 if flt.rank_mode == "on_track" else 20
+                    terms.append(-50_000 * v)
+                if s.is_full:
+                    terms.append(-200 * v)
+                elif s.is_tight:
+                    terms.append(tight_penalty * v)
+            for v in m_d1_flags:
+                terms.append(d1_edit_penalty * v)
+            for v in m_sw_flags:
+                terms.append(switch_penalty * v)
+            for gv in m_idle_vars:
+                terms.append(idle_penalty * gv)
+            if flt.rank_mode == "free_days":
+                for day, used_d in m_day_vars.items():
+                    terms.append((-460 if day == 7 else -380) * used_d)
 
-            # Workload preference (rubric level 1..5) + anti-stacking in exam_safe
-            score -= (a.workload - 1) * workload_penalty
-            if flt.rank_mode == "exam_safe" and a.workload >= 4:
-                score -= 140
-            # Soft KN penalty
-            if a.is_unmet_kn_specialty:
-                score -= 180
-            elif a.is_political_skip:
-                score -= 70
-            elif not a.is_retake and any(
-                r.kind == "recommended" and r.code.upper() not in earned_codes for r in c_obj.rules
-            ):
-                score -= 20
-            if code in force_include_set:
-                score += _FORCE_INCLUDE_BONUS
-            course_scores.append(score * take_var[code])
+            m_out.maximize(cp_model.LinearExpr.sum(terms))
+            return m_out, t_out, s_out
 
-        # Section-level tie-breakers (avoid tight seats / full seats) + soft friend/anchor bonuses
-        terms: list[cp_model.LinearExprT] = list(course_scores)
-        if friend_map:
-            course_bonus, exact_group_bonus = _FRIEND_MATCH_WEIGHTS[flt.friend_match_mode]
-            for code in eligible_new_codes:
-                if code in friend_map:
-                    terms.append(course_bonus * take_var[code])
-            for (code, _idx), (v, s) in sec_vars.items():
-                target_grp = friend_map.get(code, "")
-                if target_grp and _section_matches_friend_group(s, target_grp):
-                    terms.append(exact_group_bonus * v)
-        if anchor_map and effective_anchor_mode != "none":
-            if effective_anchor_mode == "edit":
-                keep_course_bonus = _ANCHOR_EDIT_KEEP_COURSE_BONUS
-                extra_course_penalty = _ANCHOR_EDIT_EXTRA_COURSE_PENALTY
-                keep_section_bonus = _ANCHOR_EDIT_KEEP_SECTION_BONUS
-            else:
-                keep_course_bonus = _ANCHOR_BACKUP_KEEP_COURSE_BONUS
-                extra_course_penalty = _ANCHOR_BACKUP_EXTRA_COURSE_PENALTY
-                keep_section_bonus = _ANCHOR_BACKUP_KEEP_SECTION_BONUS
-            for code in eligible_new_codes:
-                if code in anchor_map:
-                    terms.append(keep_course_bonus * take_var[code])
-                elif code not in pinned_set and code not in force_include_set:
-                    terms.append(extra_course_penalty * take_var[code])
-            for (code, _idx), (v, s) in sec_vars.items():
-                anchor_grp = anchor_map.get(code, "")
-                if anchor_grp and _section_matches_friend_group(s, anchor_grp):
-                    terms.append(keep_section_bonus * v)
-        for (code, _idx), (v, s) in sec_vars.items():
-            if (
-                flt.custom_busy_slots
-                and code in d1_map
-                and code not in locked_map
-                and _section_hits_busy_slots(s, flt.custom_busy_slots)
-            ):
-                terms.append(-50_000 * v)
-            if s.is_full:
-                terms.append(-200 * v)
-            elif s.is_tight:
-                terms.append(tight_penalty * v)
-        for v in d1_edit_flags:
-            terms.append(d1_edit_penalty * v)
-        for v in switch_flags:
-            terms.append(switch_penalty * v)
-        for gv in idle_vars:
-            terms.append(idle_penalty * gv)
-        if flt.rank_mode == "free_days":
-            for day, used_d in day_used_vars.items():
-                terms.append((-460 if day == 7 else -380) * used_d)
-
-        model.maximize(cp_model.LinearExpr.sum(terms))
-
-        solver = cp_model.CpSolver()
-        solver.parameters.num_search_workers = 1
-        deadline = monotonic() + flt.time_limit_seconds
-
-        def _extract_solution(rank_idx: int) -> dict[str, Any]:
+        def _extract_solution(
+            rank_idx: int,
+            solver_obj: cp_model.CpSolver,
+            sec_vars_map: dict[tuple[str, int], tuple[cp_model.IntVar, WorkspaceSection]],
+        ) -> dict[str, Any]:
             chosen_d1: dict[str, WorkspaceSection] = {}
             chosen_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
-            for (code, _idx), (v, s) in sec_vars.items():
-                if solver.boolean_value(v):
+            for (code, _idx), (v, s) in sec_vars_map.items():
+                if solver_obj.boolean_value(v):
                     if code in d1_map:
                         chosen_d1[code] = s
                     else:
@@ -4388,31 +4601,178 @@ def solve_interactive(
                 transitive_unlocks=transitive_unlocks,
             )
 
+        eligible_safe_tctd = [
+            c
+            for c in eligible_new_codes
+            if c in tctd_recs_by_code and tctd_recs_by_code[c].get("eligible_for_auto")
+        ]
+        want_tctd_seed = bool(
+            eligible_safe_tctd
+            and not tctd_satisfied_early
+            and effective_anchor_mode == "none"
+            and eff_tier2_mode != "retake_only"
+            and flt.max_clusters >= 8
+        )
+        fe_quota_seed = int(block_quotas.get("free_elective", 0))
+        fe_rem_seed = (
+            max(0, fe_quota_seed - int(block_done_credits.get("free_elective", 0)))
+            if fe_quota_seed > 0
+            else 9
+        )
+        tctd_reserve = min(14, max(6, flt.max_clusters // 4)) if want_tctd_seed else 0
+        primary_limit = flt.max_clusters - tctd_reserve
+
+        model, take_var, sec_vars = _build_scored_model()
+        solver = cp_model.CpSolver()
+        solver.parameters.num_search_workers = 1
+        deadline = monotonic() + flt.time_limit_seconds
+
         # Guaranteed diverse top clusters across target credit levels + global ranked top
-        for _ in range(flt.max_clusters):
+        primary_exhausted = False
+        for _ in range(primary_limit):
             rem = deadline - monotonic()
             if rem <= 0.05:
                 status_label = "TIME_LIMIT"
+                primary_exhausted = True
                 break
             solver.parameters.max_time_in_seconds = rem
             st = solver.solve(model)
             if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 if not clusters_out:
                     status_label = "INFEASIBLE"
+                primary_exhausted = True
                 break
             chosen_codes = tuple(
                 sorted(c for c in eligible_new_codes if solver.boolean_value(take_var[c]))
             )
             if chosen_codes not in seen_clusters:
                 seen_clusters.add(chosen_codes)
-                clusters_out.append(_extract_solution(len(clusters_out) + 1))
+                clusters_out.append(_extract_solution(len(clusters_out) + 1, solver, sec_vars))
             # Exact course-set no-good cut: force a distinct course cluster next iteration!
             if eligible_new_codes:
                 model.add_bool_or(
                     [~take_var[c] if c in chosen_codes else take_var[c] for c in eligible_new_codes]
                 )
             else:
+                primary_exhausted = True
                 break
+
+        if want_tctd_seed and clusters_out and (deadline - monotonic()) > 0.15:
+            safe_tctd_set = set(eligible_safe_tctd)
+            have_1 = sum(
+                1
+                for cl_codes in seen_clusters
+                if sum(1 for c in cl_codes if c in safe_tctd_set) == 1
+            )
+            have_2 = sum(
+                1
+                for cl_codes in seen_clusters
+                if sum(1 for c in cl_codes if c in safe_tctd_set) >= 2
+            )
+            need_1 = max(0, 6 - have_1)
+            need_2 = (
+                max(0, 6 - have_2) if (len(eligible_safe_tctd) >= 2 and fe_rem_seed >= 6) else 0
+            )
+            cap_1 = (
+                min(need_1, max(1, tctd_reserve - min(need_2, tctd_reserve // 2)))
+                if need_2 > 0
+                else need_1
+            )
+            seed_end = min(deadline - 0.1, monotonic() + 1.5)
+            seeded_codes_new: list[tuple[str, ...]] = []
+
+            def _seed_tctd_tier(
+                target_cnt: int,
+                *,
+                exact: bool,
+                target_new: int,
+                tier_deadline: float,
+            ) -> None:
+                if target_new <= 0 or (tier_deadline - monotonic()) <= 0.05:
+                    return
+                t_model, t_take, t_secs = _build_scored_model()
+                tctd_sum = cp_model.LinearExpr.sum([t_take[c] for c in eligible_safe_tctd])
+                if exact:
+                    t_model.add(tctd_sum == target_cnt)
+                else:
+                    t_model.add(tctd_sum >= target_cnt)
+                for prev_codes in seen_clusters:
+                    t_model.add_bool_or(
+                        [~t_take[c] if c in prev_codes else t_take[c] for c in eligible_new_codes]
+                    )
+                t_solver = cp_model.CpSolver()
+                t_solver.parameters.num_search_workers = 1
+                added_here = 0
+                while added_here < target_new and len(clusters_out) < flt.max_clusters:
+                    t_rem = tier_deadline - monotonic()
+                    if t_rem <= 0.04:
+                        break
+                    t_solver.parameters.max_time_in_seconds = t_rem
+                    t_st = t_solver.solve(t_model)
+                    if t_st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                        break
+                    chosen_c = tuple(
+                        sorted(c for c in eligible_new_codes if t_solver.boolean_value(t_take[c]))
+                    )
+                    if chosen_c not in seen_clusters:
+                        seen_clusters.add(chosen_c)
+                        seeded_codes_new.append(chosen_c)
+                        clusters_out.append(
+                            _extract_solution(len(clusters_out) + 1, t_solver, t_secs)
+                        )
+                        added_here += 1
+                    t_model.add_bool_or(
+                        [~t_take[c] if c in chosen_c else t_take[c] for c in eligible_new_codes]
+                    )
+
+            if cap_1 > 0:
+                _seed_tctd_tier(
+                    1,
+                    exact=True,
+                    target_new=cap_1,
+                    tier_deadline=min(seed_end, monotonic() + 0.75),
+                )
+            if need_2 > 0 and (seed_end - monotonic()) > 0.08:
+                _seed_tctd_tier(
+                    2,
+                    exact=False,
+                    target_new=need_2,
+                    tier_deadline=seed_end,
+                )
+
+            if (
+                not primary_exhausted
+                and len(clusters_out) < flt.max_clusters
+                and eligible_new_codes
+                and (deadline - monotonic()) > 0.1
+            ):
+                for s_codes in seeded_codes_new:
+                    model.add_bool_or(
+                        [~take_var[c] if c in s_codes else take_var[c] for c in eligible_new_codes]
+                    )
+                while len(clusters_out) < flt.max_clusters:
+                    rem = deadline - monotonic()
+                    if rem <= 0.05:
+                        status_label = "TIME_LIMIT"
+                        break
+                    solver.parameters.max_time_in_seconds = rem
+                    st = solver.solve(model)
+                    if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                        break
+                    chosen_codes = tuple(
+                        sorted(c for c in eligible_new_codes if solver.boolean_value(take_var[c]))
+                    )
+                    if chosen_codes not in seen_clusters:
+                        seen_clusters.add(chosen_codes)
+                        clusters_out.append(
+                            _extract_solution(len(clusters_out) + 1, solver, sec_vars)
+                        )
+                    model.add_bool_or(
+                        [
+                            ~take_var[c] if c in chosen_codes else take_var[c]
+                            for c in eligible_new_codes
+                        ]
+                    )
     else:
         status_label = "INFEASIBLE"
 

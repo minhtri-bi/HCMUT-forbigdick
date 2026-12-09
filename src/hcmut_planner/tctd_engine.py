@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
+from itertools import combinations
 from typing import Any
 from unicodedata import combining, normalize
 
@@ -149,6 +150,29 @@ def _conflict_map(curated: Mapping[str, Any]) -> dict[str, list[tuple[str, str]]
             for other in others:
                 bucket.append((other, reason))
     return out
+
+
+def get_tctd_conflict_pairs() -> tuple[tuple[str, str], ...]:
+    """Return canonical uppercase 2-tuples of mutually conflicting TCTD course codes."""
+    curated = load_tctd_curated()
+    seen: set[tuple[str, str]] = set()
+    pairs: list[tuple[str, str]] = []
+    for entry in curated.get("conflict_pairs") or ():
+        if not isinstance(entry, Mapping):
+            continue
+        raw_codes = sorted(
+            {
+                str(c).strip().upper()
+                for c in (entry.get("codes") or ())
+                if isinstance(c, str) and c.strip()
+            }
+        )
+        for a, b in combinations(raw_codes, 2):
+            pair = (a, b)
+            if pair not in seen:
+                seen.add(pair)
+                pairs.append(pair)
+    return tuple(pairs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1006,20 +1030,21 @@ def evaluate_tctd_solver_recommendation(
         schedule_fits=schedule_fits,
     )
     tier = str((curated_meta or {}).get("tier") or "")
-    needs_credits = ctx.free_elective_remaining is not None and ctx.free_elective_remaining > 0
+    needs_credits = not ctx.free_elective_satisfied and (
+        ctx.free_elective_remaining is None or ctx.free_elective_remaining > 0
+    )
     safe_kind = verdict.eligibility_kind in {"exempt", "qlcn", "major_elective"}
-    is_recommended = bool(
+    eligible_for_auto = bool(
         needs_credits
         and verdict.eligible
         and safe_kind
         and not verdict.gate_warning
         and tier != "caution"
-        and schedule_fits
-        and fit_score >= 68
     )
+    is_recommended = bool(eligible_for_auto and schedule_fits and fit_score >= 68)
     solver_bonus = 0
     if is_recommended:
-        solver_bonus = 95 if (tier == "featured" or fit_score >= 82) else 60
+        solver_bonus = 145 if (tier == "featured" or fit_score >= 82) else 95
     elif (
         needs_credits
         and verdict.eligible
@@ -1027,10 +1052,14 @@ def evaluate_tctd_solver_recommendation(
         and not verdict.gate_warning
         and schedule_fits
     ):
-        solver_bonus = 35
+        solver_bonus = 50
+    elif not verdict.eligible:
+        solver_bonus = -350
 
     return {
         "recommended": is_recommended,
+        "eligible_for_auto": eligible_for_auto,
+        "eligible": verdict.eligible,
         "fit_score": fit_score,
         "fit_tags": fit_tags,
         "credit_delta_note": credit_delta,
@@ -1317,3 +1346,47 @@ def recommend_tctd_courses(
         "quick_picks": quick_picks,
         "custom_code_candidate": custom_code_candidate,
     }
+
+
+def select_auto_scan_tctd_codes(
+    shared_courses: Mapping[str, Mapping[str, Any]],
+    *,
+    ctx: TctdStudentContext,
+    exclude_codes: Iterable[str] = (),
+    max_codes: int = 8,
+) -> tuple[str, ...]:
+    """Select curated featured TCTD course codes to auto-scan when TCTD credits remain."""
+    if ctx.free_elective_satisfied or (
+        ctx.free_elective_quota > 0 and (ctx.free_elective_remaining or 0) <= 0
+    ):
+        return ()
+    eff_max = max(0, int(max_codes))
+    if eff_max <= 0:
+        return ()
+
+    curated = load_tctd_curated()
+    curated_courses: Mapping[str, Any] = curated.get("courses") or {}
+    rec = recommend_tctd_courses(
+        shared_courses,
+        ctx=ctx,
+        exclude_codes=exclude_codes,
+        mode="recommended",
+        include_ineligible=False,
+        limit=40,
+    )
+    selected: list[str] = []
+    for item in rec.get("items") or ():
+        code = str(item.get("code") or "").strip().upper()
+        if not code:
+            continue
+        meta = curated_courses.get(code)
+        if not isinstance(meta, Mapping) or meta.get("tier") != "featured":
+            continue
+        if item.get("eligible") is not True or item.get("gate_warning"):
+            continue
+        if item.get("eligibility_kind") not in {"exempt", "qlcn", "major_elective"}:
+            continue
+        selected.append(code)
+        if len(selected) >= eff_max:
+            break
+    return tuple(selected)

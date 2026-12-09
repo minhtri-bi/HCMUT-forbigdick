@@ -106,6 +106,7 @@ from .planner_advanced import (
     solve_interactive,
     workspace_from_snapshot,
 )
+from .tables import canonicalize_mybk_grade_letter
 from .tctd_engine import TctdStudentContext
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -2610,6 +2611,44 @@ class AppState:
                 self._ctdt_tkb_cache = None
             elif mode == "session":
                 eff_user_norm = self._last_username_norm
+
+            same_live_user = (
+                not tkb_only
+                and not only_codes
+                and self.workspace is not None
+                and self.workspace.scan_audit is not None
+                and str(self.workspace.scan_audit.source_mode or "").startswith("mybk_")
+                and (
+                    mode == "session"
+                    or (
+                        mode == "credentials"
+                        and bool(eff_user_norm)
+                        and eff_user_norm == self._last_username_norm
+                    )
+                )
+            )
+            if same_live_user and self.workspace is not None:
+                ws_sec_codes = {s.code.strip().upper() for s in self.workspace.sections}
+                ws_passed_codes: set[str] = set()
+                for g_item in self.workspace.grades:
+                    canon_lt = canonicalize_mybk_grade_letter(g_item.letter) or ""
+                    if canon_lt in {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"} or (
+                        not canon_lt and g_item.score is not None and g_item.score >= 4.0
+                    ):
+                        ws_passed_codes.add(g_item.code.strip().upper())
+                carried_outside = [
+                    c.code.strip().upper()
+                    for c in self.workspace.courses
+                    if c.outside_ctdt
+                    and c.code.strip().upper() in ws_sec_codes
+                    and c.code.strip().upper() not in ws_passed_codes
+                ]
+                if carried_outside:
+                    extra_codes_snap = tuple(
+                        _sanitize_extra_course_codes(
+                            (*extra_codes_snap, *carried_outside), max_items=20
+                        )
+                    )
 
             cached_ctdt_tkb: tuple[dict[str, Any], dict[str, Any], str] | None = None
             if (

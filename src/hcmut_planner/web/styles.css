@@ -16658,6 +16658,11 @@ html[data-theme="swiss-ash"] .export-menu-icon.is-violet {
   color: var(--amber-ink);
 }
 
+.plan-tctd-pill {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
 .slot-friend-badge {
   display: inline-flex;
   align-items: center;
