@@ -614,6 +614,8 @@ def test_p1_quotas_k2027_cttt2024_and_coarse_containers_no_double_counting():
     _p_vp1, _qe_vp1, qw_vp1 = _ws_quotas("vp__vat_lieu_va_nang_luong__2024")
     assert sum(qw_vp1.values()) == 163
     assert qw_vp1.get("foreign_lang") == 20
+    assert qw_vp1.get("major_core") == 12
+    assert qw_vp1.get("major_foundation") == 51
 
     _p_vp2, _qe_vp2, qw_vp2 = _ws_quotas("vp__vat_lieu_polymer_va_composite__2024")
     assert sum(qw_vp2.values()) <= 163
@@ -672,3 +674,184 @@ def test_p1_quotas_k2027_cttt2024_and_coarse_containers_no_double_counting():
                     assert sum(qw.values()) <= tc + 8, (
                         f"{pid} over-counted: sum={sum(qw.values())} > tc+8 ({tc + 8}), q={qw}"
                     )
+
+
+def test_p1_quotas_enrichment_schema_partial_ws_qlcn_2020_and_or_branch_edge_cases():
+    from hcmut_planner.catalog.demo import build_demo_workspace_for_program
+    from hcmut_planner.catalog.matcher import build_program_enrichment
+
+    # 1. Production build_program_enrichment() schema ("groups" instead of "g") must agree with
+    #    raw catalog dict even when workspace courses have empty groups, non-PDF MyBK groups,
+    #    or is_mandatory=None, AND when K2027 workspaces are partial or empty.
+    for pid, expected_total in (
+        ("gt__ky_thuat_giao_thong_thong_minh__2027", 131),
+        ("as__ky_thuat_luong_tu__2027", 132),
+        ("ma__ky_thuat_che_bien_khoang_san__2027", 133),
+        ("ge__ky_thuat_dia_chat__2024", 125),
+        ("gt__ky_thuat_o_to__2024", 132),
+    ):
+        prog = get_program_by_id(pid)
+        assert prog is not None
+        enr = build_program_enrichment(prog)
+        ws = build_demo_workspace_for_program(pid)
+        cmap = {c.code: c for c in ws.courses}
+        prefs = prog.get("primary_prefixes", ())
+
+        q_raw = compute_canonical_block_quotas(prog, cmap, primary_prefixes=prefs)
+        q_enr = compute_canonical_block_quotas(enr, cmap, primary_prefixes=prefs)
+        q_nogrp = compute_canonical_block_quotas(
+            enr,
+            {k: v.model_copy(update={"groups": ()}) for k, v in cmap.items()},
+            primary_prefixes=prefs,
+        )
+        q_nonpdf = compute_canonical_block_quotas(
+            enr,
+            {k: v.model_copy(update={"groups": ("Khối kiến thức MyBK",)}) for k, v in cmap.items()},
+            primary_prefixes=prefs,
+        )
+        q_nonemand = compute_canonical_block_quotas(
+            enr,
+            {k: v.model_copy(update={"is_mandatory": None}) for k, v in cmap.items()},
+            primary_prefixes=prefs,
+        )
+        assert q_enr == q_raw
+        assert sum(q_enr.values()) == expected_total
+        assert q_nogrp == q_enr
+        assert q_nonpdf == q_enr
+        assert q_nonemand == q_enr
+
+        if pid.endswith("__2027"):
+            partial = {k: v for k, v in cmap.items() if v.mandatory_term in (1, 2)}
+            assert compute_canonical_block_quotas(enr, partial, primary_prefixes=prefs) == q_enr
+            assert compute_canonical_block_quotas(enr, {}, primary_prefixes=prefs) == q_enr
+
+    # 2. QLCN (im) majors must NOT have their management/major credits capped at 3 TC.
+    for pid, exp_mgmt, exp_total in (
+        ("im__ky_thuat_he_thong_cong_nghiep__2023", 21, 132),
+        ("im__logistics_va_quan_ly_chuoi_cung_ung__2023", 37, 114),
+    ):
+        prog = get_program_by_id(pid)
+        assert prog is not None
+        enr = build_program_enrichment(prog)
+        ws = build_demo_workspace_for_program(pid)
+        cmap = {c.code: c for c in ws.courses}
+        q = compute_canonical_block_quotas(
+            enr, cmap, primary_prefixes=prog.get("primary_prefixes", ())
+        )
+        assert q.get("management") == exp_mgmt, f"{pid}: {q}"
+        assert sum(q.values()) == exp_total, f"{pid}: {q}"
+
+    # 3. 2020 shards where block II (free_elective=9) caught IM* management or major_core courses
+    #    must not swallow those courses into free_elective coverage.
+    p_vlkt = get_program_by_id("as__vat_ly_ky_thuat__2020")
+    assert p_vlkt is not None
+    ws_vlkt = build_demo_workspace_for_program("as__vat_ly_ky_thuat__2020")
+    q_vlkt = compute_canonical_block_quotas(
+        build_program_enrichment(p_vlkt),
+        {c.code: c for c in ws_vlkt.courses},
+        primary_prefixes=p_vlkt.get("primary_prefixes", ()),
+    )
+    assert q_vlkt.get("major_core") == 36
+    assert q_vlkt.get("management") == 3
+
+    for pid_20 in ("ck__cong_nghe_det_may__2020", "ee__ky_thuat_dien__2020"):
+        p20 = get_program_by_id(pid_20)
+        assert p20 is not None
+        ws20 = build_demo_workspace_for_program(pid_20)
+        q20 = compute_canonical_block_quotas(
+            build_program_enrichment(p20),
+            {c.code: c for c in ws20.courses},
+            primary_prefixes=p20.get("primary_prefixes", ()),
+        )
+        assert q20.get("management") == 3, f"{pid_20}: {q20}"
+
+    # 4. Thermal Engineering 2024 Design Project "Orientation" must be major_core, not intro.
+    assert (
+        classify_canonical_category(
+            "",
+            "",
+            "Đồ án thiết kế dành cho SV chuyên ngành Kỹ thuật Nhiệt - Đồ án thiết kế hướng TB trao đổi nhiệt (Design Project in Heat Exchanger Orientation)",
+            mandatory=True,
+        )
+        == "major_core"
+    )
+    p_nh = get_program_by_id("ck__ky_thuat_nhiet__2024")
+    assert p_nh is not None
+    assert p_nh["block_quotas"]["A.1"]["cat"] == "major_core"
+    assert p_nh["block_quotas"]["B.1"]["cat"] == "major_core"
+    assert p_nh["courses"]["ME3151"]["cat"] == "major_core"
+    assert p_nh["courses"]["ME3199"]["cat"] == "major_core"
+    ws_nh = build_demo_workspace_for_program("ck__ky_thuat_nhiet__2024")
+    q_nh = compute_canonical_block_quotas(
+        build_program_enrichment(p_nh),
+        {c.code: c for c in ws_nh.courses},
+        primary_prefixes=p_nh.get("primary_prefixes", ()),
+    )
+    assert q_nh.get("intro") == 3
+    assert q_nh.get("major_core") == 14
+
+    # 5. OR-branch pruning preserves non-heavy additive sibling alongside 2 heavy OR-tracks.
+    synth_additive_or = {
+        "total_credits": 20,
+        "block_quotas": {
+            "C": {"title": "Chuyên ngành", "credits": 20, "cat": "major_core"},
+            "C.1": {"title": "Bắt buộc chung", "credits": 5, "cat": "major_core"},
+            "C.2": {"title": "Định hướng 1", "credits": 15, "cat": "major_elective"},
+            "C.3": {"title": "Định hướng 2", "credits": 15, "cat": "major_elective"},
+        },
+        "tracks": [],
+        "courses": {},
+    }
+    assert compute_canonical_block_quotas(synth_additive_or, {}) == {
+        "major_core": 5,
+        "major_elective": 15,
+    }
+
+    # 6. Courses belonging exclusively to pruned OR-branches must NOT leak into Step 5 fallback.
+    synth_excluded_leak = {
+        "total_credits": 20,
+        "block_quotas": {
+            "F": {"title": "Chuyên ngành", "credits": 20, "cat": "major_elective"},
+            "F.1": {"title": "Định hướng A", "credits": 20, "cat": "major_elective"},
+            "F.2": {"title": "Định hướng B", "credits": 20, "cat": "major_core"},
+        },
+        "tracks": [{"id": "F.1", "credits": 20}, {"id": "F.2", "credits": 20}],
+        "courses": {
+            "CO3001": {"g": ["F.1"], "cat": "major_elective", "m": False},
+            "CO3002": {"g": ["F.2"], "cat": "major_core", "m": True},
+        },
+    }
+    cmap_leak = {
+        "CO3001": WorkspaceCourse(
+            code="CO3001",
+            name="Elec A",
+            credits=20,
+            groups=("F.1",),
+            canonical_category="major_elective",
+            is_mandatory=False,
+        ),
+        "CO3002": WorkspaceCourse(
+            code="CO3002",
+            name="Core B",
+            credits=20,
+            groups=("F.2",),
+            canonical_category="major_core",
+            is_mandatory=True,
+        ),
+    }
+    assert compute_canonical_block_quotas(synth_excluded_leak, cmap_leak) == {"major_elective": 20}
+
+    # 7. outside_ctdt=True course with is_mandatory=None never inflates CTĐT category quotas.
+    ext_lang = WorkspaceCourse(
+        code="LA2011",
+        name="Tiếng Nhật tăng cường",
+        credits=4,
+        canonical_category="foreign_lang",
+        is_mandatory=None,
+        outside_ctdt=True,
+    )
+    q_ext_lang = compute_canonical_block_quotas(
+        {"block_quotas": {"G": {"title": "Tự chọn tự do", "credits": 9, "cat": "free_elective"}}},
+        {"LA2011": ext_lang},
+    )
+    assert q_ext_lang == {"free_elective": 9}

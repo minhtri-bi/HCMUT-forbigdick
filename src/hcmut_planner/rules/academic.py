@@ -1628,15 +1628,53 @@ def compute_canonical_block_quotas(
         if isinstance(program, dict) and isinstance(program.get("courses"), dict)
         else {}
     )
+    is_qlcn = any(str(p).strip().upper() == "IM" for p in primary_prefixes) or (
+        isinstance(program, dict)
+        and any(
+            is_qlcn_program(str(program.get(k) or ""))
+            for k in ("id", "program_id", "faculty_id", "faculty")
+        )
+    )
+
+    def _prog_course_groups(pc: Any) -> tuple[str, ...]:
+        if not isinstance(pc, dict):
+            return ()
+        raw_gs = pc.get("g") or pc.get("groups") or ()
+        return tuple(str(g).strip() for g in raw_gs if str(g).strip())
+
+    def _lookup_prog_course(code: str) -> dict[str, Any] | None:
+        pc = prog_courses.get(code) or prog_courses.get(str(code).upper())
+        return pc if isinstance(pc, dict) else None
+
+    def _resolve_is_mandatory(code: str, raw_mand: bool | None, cat: str) -> bool:
+        if raw_mand is None:
+            pc = _lookup_prog_course(code)
+            if pc is not None:
+                if "mandatory" in pc:
+                    raw_mand = bool(pc["mandatory"])
+                elif "m" in pc:
+                    raw_mand = bool(pc["m"])
+        if raw_mand is not None:
+            return raw_mand is True
+        return cat not in {"major_elective", "free_elective", "management"}
 
     def _course_groups(code: str, c: Any) -> tuple[str, ...]:
-        gs = tuple(str(g).strip() for g in (getattr(c, "groups", ()) or ()) if str(g).strip())
-        if gs:
-            return gs
-        pc = prog_courses.get(code) or prog_courses.get(str(code).upper())
-        if isinstance(pc, dict):
-            return tuple(str(g).strip() for g in (pc.get("g") or ()) if str(g).strip())
-        return ()
+        c_gs = tuple(str(g).strip() for g in (getattr(c, "groups", ()) or ()) if str(g).strip())
+        if getattr(c, "outside_ctdt", False):
+            return c_gs
+        p_gs = _prog_course_groups(_lookup_prog_course(code))
+        if not c_gs:
+            return p_gs
+        if not p_gs:
+            return c_gs
+        merged: list[str] = list(c_gs)
+        seen_g = {g.upper() for g in c_gs}
+        for g in p_gs:
+            gu = g.upper()
+            if gu not in seen_g:
+                merged.append(g)
+                seen_g.add(gu)
+        return tuple(merged)
 
     if program and isinstance(program.get("block_quotas"), dict):
         quotas: dict[str, dict[str, Any]] = program["block_quotas"]
@@ -1649,22 +1687,30 @@ def compute_canonical_block_quotas(
             if isinstance(t, dict) and t.get("id")
         }
 
-        # 1. Deduplicate dot/dotless twin keys (e.g. A.1 and A1 both in quotas)
+        # 1. Deduplicate dot/dotless twin keys (e.g. A.1 and A1 with identical credits),
+        #    without discarding distinct misnumbered blocks that happen to normalize identically
+        #    (e.g. A1=15 Math vs A.1=2 Design Project).
         dedup_ids: list[str] = []
         seen_norm: dict[str, str] = {}
+        twin_aliases: dict[str, str] = {}
         for bid, q_info in quotas.items():
             nb = _norm_block_id_key(bid)
             if nb in seen_norm:
                 prev = seen_norm[nb]
-                if (
-                    "." in bid
-                    and "." not in prev
-                    and q_info.get("credits") == quotas[prev].get("credits")
-                ):
-                    dedup_ids[dedup_ids.index(prev)] = bid
-                    seen_norm[nb] = bid
-                continue
-            seen_norm[nb] = bid
+                prev_cr = int(quotas[prev].get("credits") or 0)
+                cur_cr = int(q_info.get("credits") or 0)
+                if cur_cr == prev_cr or cur_cr == 0 or prev_cr == 0:
+                    if (prev_cr == 0 and cur_cr > 0) or (
+                        "." in bid and "." not in prev and cur_cr == prev_cr
+                    ):
+                        dedup_ids[dedup_ids.index(prev)] = bid
+                        seen_norm[nb] = bid
+                        twin_aliases[prev.strip().upper()] = bid
+                    else:
+                        twin_aliases[bid.strip().upper()] = prev
+                    continue
+            else:
+                seen_norm[nb] = bid
             dedup_ids.append(bid)
 
         # Detect bilingual PDFs where block IDs double their numeric suffix (e.g. A1.1, B2.2, C1.2.1.2).
@@ -1708,10 +1754,7 @@ def compute_canonical_block_quotas(
         # (e.g. I.2.4=14 followed by A.3.4.1=8, A.3.4.2=3, A.3.4.3=3 where A.3.4 is absent).
         dedup_tok_set = {_block_id_tokens(b, collapse_doubled=collapse_doubled) for b in dedup_ids}
         direct_prog_groups = {
-            _norm_block_id_key(str(g))
-            for pc in prog_courses.values()
-            if isinstance(pc, dict)
-            for g in (pc.get("g") or ())
+            _norm_block_id_key(g) for pc in prog_courses.values() for g in _prog_course_groups(pc)
         }
         cross_root_containers: set[str] = set()
         for idx_b, bid in enumerate(dedup_ids):
@@ -1782,9 +1825,10 @@ def compute_canonical_block_quotas(
                     if c_br >= max(3, int(p_cr * 0.75))
                 ]
                 if len(heavy_branches) >= 2 and sum(branch_crs) > p_cr * 1.4:
-                    keep_idx = 0
+                    keep_idx = heavy_branches[0]
                     if track_ids:
-                        for idx_br, (_, mems) in enumerate(branch_items):
+                        for idx_br in heavy_branches:
+                            _, mems = branch_items[idx_br]
                             if any(
                                 m in track_ids
                                 or _norm_block_id_key(m) in track_ids_norm
@@ -1795,8 +1839,17 @@ def compute_canonical_block_quotas(
                             ):
                                 keep_idx = idx_br
                                 break
+                    heavy_set = set(heavy_branches)
+                    non_heavy_sum = sum(
+                        branch_crs[idx_br]
+                        for idx_br in range(len(branch_items))
+                        if idx_br not in heavy_set
+                    )
+                    keep_non_heavy = branch_crs[keep_idx] + non_heavy_sum <= p_cr * 1.15
                     for idx_br, (_, mems) in enumerate(branch_items):
-                        if idx_br != keep_idx:
+                        if idx_br == keep_idx:
+                            continue
+                        if idx_br in heavy_set or not keep_non_heavy:
                             excluded_branches.update(mems)
 
         def _branch_credit(b_id: str) -> int:
@@ -1886,7 +1939,7 @@ def compute_canonical_block_quotas(
         # 3. Collect active leaf blocks (skipping containers with active child blocks),
         #    and deduplicate exact identical (title, credits, cat) leaves under different roots
         #    (e.g. A.3.4.2 and B.1.2 both repeating "Tự chọn tự do 9 TC").
-        leaf_entries: list[tuple[str, int, str]] = []
+        leaf_entries: list[tuple[str, int, str, str]] = []
         dedup_leaf_aliases: dict[str, str] = {}
         seen_cross_root_leaves: dict[tuple[str, int, str], tuple[str, str]] = {}
         for bid in active_ids:
@@ -1900,9 +1953,15 @@ def compute_canonical_block_quotas(
             title_f = fold_vi(str(info.get("title") or ""))
             if any(k in title_f for k in ("tu chon tu do", "free elective", "free optional")):
                 cat = "free_elective"
-            elif (cat == "intro" and any(k in title_f for k in ("tu chon", "elective"))) or (
-                bid in multi_track_parents and cat == "major_core"
-            ):
+            elif cat == "intro" and not any(k in title_f for k in ("nhap mon", "introduction to")):
+                if any(k in title_f for k in ("tu chon", "elective")):
+                    cat = "major_elective"
+                elif any(
+                    k in title_f
+                    for k in ("do an", "design project", "chuyen nganh", "specialit", "specialt")
+                ):
+                    cat = "major_core"
+            elif bid in multi_track_parents and cat == "major_core":
                 cat = "major_elective"
             if cat in {"pe", "defense", "grad_condition"}:
                 continue
@@ -1911,73 +1970,162 @@ def compute_canonical_block_quotas(
                 dedup_sig = (title_f, cr, cat)
                 prev_info = seen_cross_root_leaves.get(dedup_sig)
                 if prev_info is not None and prev_info[0] != root_tok:
+                    dedup_leaf_aliases[bid.strip().upper()] = prev_info[1]
                     dedup_leaf_aliases[_norm_block_id_key(bid)] = prev_info[1]
                     continue
                 seen_cross_root_leaves[dedup_sig] = (root_tok, bid)
-            leaf_entries.append((bid, cr, cat))
+            leaf_entries.append((bid, cr, cat, title_f))
             has_positive_parsed_quotas = True
 
-        # 4. Map courses to the active leaf blocks that budget them, then allocate each leaf's
-        #    exact budget `cr` (conserving sum == cr) across sub-categories for coarse containers
-        #    (e.g. K2027 B="Giáo dục chung" 31 TC, D="Ngành/Chuyên ngành", PFIEV II/S2).
-        leaf_members: dict[str, list[tuple[str, Any, bool]]] = defaultdict(list)
-        leaf_norm_map: dict[str, str] = {_norm_block_id_key(bid): bid for bid, _, _ in leaf_entries}
-        leaf_norm_map.update(dedup_leaf_aliases)
-        leaf_bids = [bid for bid, _, _ in leaf_entries]
+        # 4. Map courses (workspace + enriched program catalog entries for partial/empty workspaces)
+        #    to the active leaf blocks that budget them, then allocate each leaf's exact budget `cr`
+        #    (conserving sum == cr) across sub-categories for coarse containers.
+        #    Each member tuple: (code, credits, cat, is_mandatory, is_b23, from_workspace, via_subgroup)
+        leaf_members: dict[str, list[tuple[str, int, str, bool, bool, bool, bool]]] = defaultdict(
+            list
+        )
+        leaf_exact_map: dict[str, str] = {bid.strip().upper(): bid for bid, _, _, _ in leaf_entries}
+        leaf_bid_set = set(leaf_exact_map.values())
+        leaf_alias_map: dict[str, str] = {
+            k: target_bid
+            for k, target_bid in (*twin_aliases.items(), *dedup_leaf_aliases.items())
+            if target_bid in leaf_bid_set
+        }
+        leaf_bids = [bid for bid, _, _, _ in leaf_entries]
+        excluded_exact = {ex.strip().upper() for ex in excluded_branches}
+        excluded_norm = {_norm_block_id_key(ex) for ex in excluded_branches}
 
+        def _match_course_leaf(c_gs: tuple[str, ...]) -> tuple[str | None, bool, bool]:
+            for g in c_gs:
+                gu = g.strip().upper()
+                if gu in leaf_exact_map:
+                    return leaf_exact_map[gu], False, False
+                if gu in leaf_alias_map:
+                    return leaf_alias_map[gu], False, False
+                ng = _norm_block_id_key(g)
+                if ng in leaf_alias_map:
+                    return leaf_alias_map[ng], False, False
+            for g in c_gs:
+                for lbid in leaf_bids:
+                    if _is_parent(lbid, g):
+                        return lbid, True, False
+            if excluded_branches and c_gs:
+                all_excluded = all(
+                    g.strip().upper() in excluded_exact
+                    or _norm_block_id_key(g) in excluded_norm
+                    or any(_is_parent(ex, g) for ex in excluded_branches)
+                    for g in c_gs
+                )
+                if all_excluded:
+                    return None, False, True
+            return None, False, False
+
+        ws_codes_upper: set[str] = set()
         for code, c in courses_by_code.items():
+            code_u = str(code).strip().upper()
+            ws_codes_upper.add(code_u)
+            if getattr(c, "outside_ctdt", False):
+                continue
             c_gs = _course_groups(code, c)
             if not c_gs:
                 continue
-            matched_leaf: str | None = None
-            via_subgroup = False
-            for g in c_gs:
-                ng = _norm_block_id_key(g)
-                if ng in leaf_norm_map:
-                    matched_leaf = leaf_norm_map[ng]
-                    break
+            matched_leaf, via_subgroup, in_excluded = _match_course_leaf(c_gs)
+            if in_excluded:
+                covered_course_codes.add(code)
+                continue
             if matched_leaf is None:
-                for g in c_gs:
-                    for lbid in leaf_bids:
-                        if _is_parent(lbid, g):
-                            matched_leaf = lbid
-                            via_subgroup = True
-                            break
-                    if matched_leaf is not None:
-                        break
-            if matched_leaf is not None:
-                leaf_members[matched_leaf].append((code, c, via_subgroup))
+                continue
+            c_cr = int(getattr(c, "credits", 0) or 0)
+            c_cat = getattr(c, "canonical_category", "") or _infer_fallback_category(
+                getattr(c, "code", ""),
+                getattr(c, "name", ""),
+                c_gs,
+                primary_prefixes,
+            )
+            eff_mand = _resolve_is_mandatory(code, getattr(c, "is_mandatory", None), c_cat)
+            c_is_b23 = not is_qlcn and is_management_b23(
+                getattr(c, "code", ""),
+                c_gs,
+                primary_prefixes=primary_prefixes,
+            )
+            leaf_members[matched_leaf].append(
+                (code, c_cr, c_cat, eff_mand, c_is_b23, True, via_subgroup)
+            )
 
-        for bid, cr, cat in leaf_entries:
+        # Supplement Step 4 coarse-container members with enriched program catalog courses absent
+        # from partial/empty workspaces so coarse blocks (e.g. K2027 B/D) decompose consistently.
+        for p_code, pc in prog_courses.items():
+            if not isinstance(pc, dict):
+                continue
+            p_code_u = str(p_code).strip().upper()
+            if p_code_u in ws_codes_upper:
+                continue
+            p_cr = int(pc.get("credits") or 0)
+            if p_cr <= 0:
+                continue
+            p_gs = _prog_course_groups(pc)
+            if not p_gs:
+                continue
+            matched_leaf, via_subgroup, _ = _match_course_leaf(p_gs)
+            if matched_leaf is None:
+                continue
+            p_cat = str(pc.get("category") or pc.get("cat") or "") or _infer_fallback_category(
+                p_code_u,
+                str(pc.get("name") or ""),
+                p_gs,
+                primary_prefixes,
+            )
+            raw_pmand = pc.get("mandatory") if "mandatory" in pc else pc.get("m")
+            eff_pmand = (
+                bool(raw_pmand)
+                if raw_pmand is not None
+                else p_cat not in {"major_elective", "free_elective", "management"}
+            )
+            p_is_b23 = not is_qlcn and is_management_b23(
+                p_code_u,
+                p_gs,
+                primary_prefixes=primary_prefixes,
+            )
+            leaf_members[matched_leaf].append(
+                (p_code, p_cr, p_cat, eff_pmand, p_is_b23, False, via_subgroup)
+            )
+
+        has_major_core_leaf = any(lcat == "major_core" for _, _, lcat, _ in leaf_entries)
+
+        for bid, cr, cat, leaf_title_f in leaf_entries:
             members = leaf_members.get(bid) or []
             if not members:
                 required[cat] += cr
                 continue
 
-            has_subgroups = any(via_sub for _, _, via_sub in members)
+            has_subgroups = any(via_sub for _, _, _, _, _, _, via_sub in members)
             is_coarse_container = (
                 has_subgroups or cat == "major_foundation" or (cat == "political_law" and cr >= 20)
             )
             if not is_coarse_container:
                 required[cat] += cr
-                for code, _, _ in members:
-                    covered_course_codes.add(code)
+                for m_code, _, m_cat, m_mand, m_b23, from_ws, _ in members:
+                    if not from_ws:
+                        continue
+                    if cat == "free_elective" and (
+                        m_b23
+                        or m_cat == "management"
+                        or (
+                            m_mand
+                            and m_cat not in {"free_elective", "pe", "defense", "grad_condition"}
+                        )
+                    ):
+                        continue
+                    covered_course_codes.add(m_code)
                 continue
 
             mand_by_cat: dict[str, int] = defaultdict(int)
             elec_by_cat: dict[str, int] = defaultdict(int)
             member_cats: dict[str, str] = {}
             all_cats: set[str] = set()
-            for code, c, _ in members:
-                c_cr = int(getattr(c, "credits", 0) or 0)
+            for m_code, c_cr, c_cat, m_mand, _, _, _ in members:
                 if c_cr <= 0:
                     continue
-                c_cat = getattr(c, "canonical_category", "") or _infer_fallback_category(
-                    getattr(c, "code", ""),
-                    getattr(c, "name", ""),
-                    getattr(c, "groups", ()),
-                    primary_prefixes,
-                )
                 if c_cat in {"pe", "defense", "grad_condition"}:
                     continue
                 if c_cat == "intro" and cat == "major_elective":
@@ -1985,20 +2133,21 @@ def compute_canonical_block_quotas(
                 if c_cat == "free_elective" and cat != "free_elective":
                     # Never let workspace free_elective overrides inflate a non-TCTD block's FE quota.
                     continue
-                member_cats[code] = c_cat
+                member_cats[m_code] = c_cat
                 all_cats.add(c_cat)
-                if getattr(c, "is_mandatory", None) is True:
+                if m_mand:
                     mand_by_cat[c_cat] += c_cr
                 else:
                     elec_by_cat[c_cat] += c_cr
 
             if not all_cats or all_cats == {cat}:
                 required[cat] += cr
-                for code, _, _ in members:
-                    covered_course_codes.add(code)
+                for m_code, _, _, _, _, from_ws, _ in members:
+                    if from_ws:
+                        covered_course_codes.add(m_code)
                 continue
 
-            if mand_by_cat.get("management", 0) > 3:
+            if not is_qlcn and mand_by_cat.get("management", 0) > 3:
                 mand_by_cat["management"] = 3
 
             mand_total = sum(mand_by_cat.values())
@@ -2008,12 +2157,16 @@ def compute_canonical_block_quotas(
                     required[c_cat] += m_cr
                     rem -= m_cr
                 if rem > 0 and elec_by_cat:
-                    if "management" in elec_by_cat and mand_by_cat.get("management", 0) == 0:
+                    if (
+                        not is_qlcn
+                        and "management" in elec_by_cat
+                        and mand_by_cat.get("management", 0) == 0
+                    ):
                         alloc = min(3, rem)
                         required["management"] += alloc
                         rem -= alloc
                     if rem > 0:
-                        other_elec = [k for k in elec_by_cat if k != "management"]
+                        other_elec = [k for k in elec_by_cat if k != "management" or is_qlcn]
                         if len(other_elec) == 1:
                             required[other_elec[0]] += rem
                             rem = 0
@@ -2022,8 +2175,9 @@ def compute_canonical_block_quotas(
                             rem = 0
                 if rem > 0:
                     required[cat] += rem
-                for code, _, _ in members:
-                    covered_course_codes.add(code)
+                for m_code, _, _, _, _, from_ws, _ in members:
+                    if from_ws:
+                        covered_course_codes.add(m_code)
             else:
                 # Overflowing coarse container (choice pool or spilled sibling courses):
                 # allocate fitting well-known gen-ed sub-categories within caps, put remainder in `cat`.
@@ -2037,13 +2191,28 @@ def compute_canonical_block_quotas(
                         required[gcat] += g_val
                         allocated_cats.add(gcat)
                         rem -= g_val
+                if (
+                    cat == "major_foundation"
+                    and not has_major_core_leaf
+                    and not any(
+                        k in leaf_title_f
+                        for k in ("giao duc chung", "general", "dai cuong", "other knowledge")
+                    )
+                ):
+                    mc_val = mand_by_cat.get("major_core", 0)
+                    if 0 < mc_val <= rem:
+                        required["major_core"] += mc_val
+                        allocated_cats.add("major_core")
+                        rem -= mc_val
                 if rem > 0:
                     required[cat] += rem
                     allocated_cats.add(cat)
                 has_underparsed_anc = any(_is_parent(p_id, bid) for p_id in underparsed_parents)
-                for code, _, _ in members:
-                    if not has_underparsed_anc or member_cats.get(code) in allocated_cats:
-                        covered_course_codes.add(code)
+                for m_code, _, _, _, _, from_ws, _ in members:
+                    if from_ws and (
+                        not has_underparsed_anc or member_cats.get(m_code) in allocated_cats
+                    ):
+                        covered_course_codes.add(m_code)
 
         # If tracks exist without any quota entry in block_quotas, count max track requirement once.
         unparented_tracks = [
@@ -2065,32 +2234,30 @@ def compute_canonical_block_quotas(
     term_scheduled_sums: dict[str, int] = defaultdict(int)
     uncovered_has_management = False
     for code, c in courses_by_code.items():
-        if code in covered_course_codes:
+        if code in covered_course_codes or getattr(c, "outside_ctdt", False):
             continue
         cr = int(getattr(c, "credits", 0) or 0)
         if cr <= 0:
             continue
+        c_gs = _course_groups(code, c)
         cat = getattr(c, "canonical_category", "") or _infer_fallback_category(
             getattr(c, "code", ""),
             getattr(c, "name", ""),
-            getattr(c, "groups", ()),
+            c_gs,
             primary_prefixes,
         )
         if cat in {"pe", "defense", "grad_condition"}:
             continue
-        if not getattr(c, "outside_ctdt", False) and (
-            cat == "management"
-            or is_management_b23(
+        if cat == "management" or (
+            not is_qlcn
+            and is_management_b23(
                 getattr(c, "code", ""),
-                getattr(c, "groups", ()),
+                c_gs,
                 primary_prefixes=primary_prefixes,
             )
         ):
             uncovered_has_management = True
-        is_mand = getattr(c, "is_mandatory", None)
-        if is_mand is True or (
-            is_mand is None and cat not in {"major_elective", "free_elective", "management"}
-        ):
+        if _resolve_is_mandatory(code, getattr(c, "is_mandatory", None), cat):
             mandatory_sums[cat] += cr
         if getattr(c, "mandatory_term", None) is not None and cat not in {
             "major_elective",
@@ -2099,8 +2266,9 @@ def compute_canonical_block_quotas(
         }:
             term_scheduled_sums[cat] += cr
 
-    # Management B.2.3 is a 3-TC elective choice block; cap unparsed mandatory-flagged pools at 3 TC.
-    if mandatory_sums.get("management", 0) > 3:
+    # Management B.2.3 is a 3-TC elective choice block for non-QLCN engineering programs;
+    # cap unparsed mandatory-flagged pools at 3 TC (preserve QLCN/IM faculty major credits).
+    if not is_qlcn and mandatory_sums.get("management", 0) > 3:
         mandatory_sums["management"] = 3
 
     for cat, msum in mandatory_sums.items():
