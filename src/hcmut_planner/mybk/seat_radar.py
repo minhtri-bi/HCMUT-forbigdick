@@ -18,7 +18,9 @@ Security & Account Protection Controls (Non-Negotiable):
 
 from __future__ import annotations
 
+import http.client
 import logging
+import queue
 import ssl
 import threading
 import time
@@ -87,6 +89,48 @@ class ObserverSessionRevokedError(RuntimeError):
 
 class ObserverTransientError(RuntimeError):
     """Raised on transient 5xx/timeout/network failure triggering exponential backoff."""
+
+
+class _ObserverAbortedError(RuntimeError):
+    """Internal signal when an in-flight poll is superseded by stop/pause/re-injection."""
+
+
+_WEBHOOK_QUEUE_MAXSIZE = 64
+_webhook_queue: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(
+    maxsize=_WEBHOOK_QUEUE_MAXSIZE
+)
+_webhook_worker_lock = threading.Lock()
+_webhook_worker_started = False
+
+
+def _webhook_worker_loop() -> None:
+    while True:
+        url, payload = _webhook_queue.get()
+        try:
+            _post_discord_webhook_status(url, payload)
+        except Exception:
+            logger.debug("Bounded radar webhook worker error", exc_info=True)
+        finally:
+            _webhook_queue.task_done()
+
+
+def _enqueue_discord_webhook(url: str, payload: dict[str, Any]) -> bool:
+    """Enqueue a validated Discord webhook POST onto a single bounded daemon worker."""
+    global _webhook_worker_started
+    with _webhook_worker_lock:
+        if not _webhook_worker_started:
+            threading.Thread(
+                target=_webhook_worker_loop,
+                name="bkplan-radar-webhook",
+                daemon=True,
+            ).start()
+            _webhook_worker_started = True
+    try:
+        _webhook_queue.put_nowait((url, payload))
+        return True
+    except queue.Full:
+        logger.debug("Radar webhook queue full; dropping oldest overflow alert")
+        return False
 
 
 def _now_vn_iso() -> str:
@@ -437,19 +481,38 @@ class _ObserverNoRedirectHandler(HTTPRedirectHandler):
         return None
 
 
+def _is_safe_header_token(text: str, *, forbid_semicolon: bool = True) -> bool:
+    """Reject ASCII control characters (incl. CR/LF) and optional semicolons for HTTP Cookie safety."""
+    if not text:
+        return False
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            return False
+        if forbid_semicolon and ch == ";":
+            return False
+    return True
+
+
 def _build_cookie_header(cookies: Sequence[dict[str, Any]]) -> str:
     pairs: list[str] = []
     for c in cookies:
         name = str(c.get("name") or "").strip()
-        val = str(c.get("value") or "")
-        if name and val:
+        val = str(c.get("value") or "").strip()
+        if (
+            _is_safe_header_token(name, forbid_semicolon=True)
+            and "=" not in name
+            and _is_safe_header_token(val, forbid_semicolon=True)
+        ):
             pairs.append(f"{name}={val}")
     return "; ".join(pairs)
 
 
 def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
-    """Normalize either a list of cookie dicts or a raw HTTP Cookie header string."""
+    """Normalize either a list of cookie dicts or a raw HTTP Cookie header string (rejecting CR/LF)."""
     if isinstance(raw_cookies, str):
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_cookies):
+            return []
         out: list[dict[str, Any]] = []
         for part in raw_cookies.split(";"):
             if "=" not in part:
@@ -457,7 +520,11 @@ def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
             name, val = part.split("=", 1)
             name = name.strip()
             val = val.strip()
-            if name and val:
+            if (
+                _is_safe_header_token(name, forbid_semicolon=True)
+                and "=" not in name
+                and _is_safe_header_token(val, forbid_semicolon=True)
+            ):
                 out.append({"name": name, "value": val, "domain": MYBK_HOST, "path": "/"})
         return out
     if isinstance(raw_cookies, dict) and isinstance(raw_cookies.get("cookies"), list):
@@ -465,7 +532,13 @@ def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_cookies, list):
         return []
     sanitized = sanitize_playwright_storage_state({"cookies": raw_cookies, "origins": []})
-    return list(sanitized.get("cookies") or [])
+    return [
+        c
+        for c in (sanitized.get("cookies") or [])
+        if _is_safe_header_token(str(c.get("name") or "").strip(), forbid_semicolon=True)
+        and "=" not in str(c.get("name") or "")
+        and _is_safe_header_token(str(c.get("value") or "").strip(), forbid_semicolon=True)
+    ]
 
 
 class _ObserverHttpClient:
@@ -491,6 +564,8 @@ class _ObserverHttpClient:
                 f"Observer blocked non-allowlisted request: POST {safe_p} "
                 "(only 3 non-PII public DKMH actions allowed)"
             )
+        if not _is_safe_header_token(cookie_header, forbid_semicolon=False):
+            raise ValueError("Invalid observer Cookie header.")
         encoded = urlencode(form_data).encode("utf-8")
         req = Request(
             url,
@@ -520,13 +595,13 @@ class _ObserverHttpClient:
             status = int(exc.code)
             location = str(exc.headers.get("Location", "") or "") if exc.headers else ""
             body = ""
-            with suppress(OSError):
+            with suppress(OSError, http.client.HTTPException):
                 body = exc.read(65_536).decode("utf-8", errors="replace")
             with suppress(OSError):
                 exc.close()
             elapsed = max(0.001, time.perf_counter() - started)
             return status, location, body, elapsed
-        except (URLError, TimeoutError, OSError) as exc:
+        except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             raise ObserverTransientError(f"Observer network error ({type(exc).__name__})") from exc
 
 
@@ -584,8 +659,10 @@ class EphemeralObserverPoller:
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._thread_stop = threading.Event()
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._session_gen: int = 0
 
         self._state: ObserverState = "OFF"
         self._cookies: list[dict[str, Any]] = []
@@ -598,7 +675,7 @@ class EphemeralObserverPoller:
         self._hoc_ky_id: str = ""
         self._monhoc_ids: dict[str, str] = {}
         self._pause_reason: str = ""
-        self._last_request_mono: float = 0.0
+        self._last_request_mono: float = -1e9
         self._backoff_step: int = 0
         self._backoff_until_mono: float = 0.0
         self._requests_sent: int = 0
@@ -616,7 +693,12 @@ class EphemeralObserverPoller:
                 "(only 3 non-PII public DKMH actions allowed)"
             )
         if self._custom_fetch is not None:
-            return self._custom_fetch(url, form_data, cookie_header)
+            try:
+                return self._custom_fetch(url, form_data, cookie_header)
+            except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+                raise ObserverTransientError(
+                    f"Observer network error ({type(exc).__name__})"
+                ) from exc
         return self._http.post_dkmh(url, form_data, cookie_header)
 
     def _wipe_cookies_locked(self) -> None:
@@ -640,11 +722,7 @@ class EphemeralObserverPoller:
                 }
             ],
         }
-        threading.Thread(
-            target=_post_discord_webhook_status,
-            args=(self._operator_webhook, payload),
-            daemon=True,
-        ).start()
+        _enqueue_discord_webhook(self._operator_webhook, payload)
 
     def inject_session(
         self,
@@ -658,14 +736,16 @@ class EphemeralObserverPoller:
     ) -> dict[str, Any]:
         """Inject RAM-only observer cookies with bounded TTL (60s..4h). Never touches disk."""
         clean_cookies = _parse_raw_cookie_input(raw_cookies)
-        if not has_valid_mybk_cookies({"cookies": clean_cookies}):
+        cookie_header = _build_cookie_header(clean_cookies)
+        if not cookie_header or not has_valid_mybk_cookies({"cookies": clean_cookies}):
             raise ValueError("Cookie phiên MyBK không hợp lệ hoặc đã hết hạn.")
         clamped_ttl = max(OBSERVER_MIN_TTL_SECONDS, min(OBSERVER_MAX_TTL_SECONDS, int(ttl_seconds)))
         now = self._clock()
         exp_dt = datetime.now(VN_TZ) + timedelta(seconds=clamped_ttl)
         with self._lock:
+            self._session_gen += 1
             self._cookies = clean_cookies
-            self._cookie_header = _build_cookie_header(clean_cookies)
+            self._cookie_header = cookie_header
             self._expires_mono = now + clamped_ttl
             self._expires_at_iso = exp_dt.isoformat(timespec="seconds")
             self._dot_id = str(dot_id or "").strip()
@@ -679,15 +759,29 @@ class EphemeralObserverPoller:
             self._stop_event.clear()
             self._wake_event.set()
             if start_thread and (self._thread is None or not self._thread.is_alive()):
+                thread_stop = threading.Event()
+                self._thread_stop = thread_stop
                 self._thread = threading.Thread(
-                    target=self._run_loop, name="bkplan-seat-observer", daemon=True
+                    target=self._run_loop,
+                    args=(thread_stop,),
+                    name="bkplan-seat-observer",
+                    daemon=True,
                 )
                 self._thread.start()
         return self.status_snapshot()
 
-    def pause_and_wipe(self, reason: str, *, notify_operator: bool = True) -> None:
+    def pause_and_wipe(
+        self,
+        reason: str,
+        *,
+        notify_operator: bool = True,
+        expected_gen: int | None = None,
+    ) -> None:
         """Circuit breaker: immediately wipe RAM cookies and pause observer."""
         with self._lock:
+            if expected_gen is not None and self._session_gen != expected_gen:
+                return
+            self._session_gen += 1
             had_cookies = bool(self._cookies or self._cookie_header)
             self._wipe_cookies_locked()
             self._state = "PAUSED"
@@ -699,9 +793,11 @@ class EphemeralObserverPoller:
 
     def stop(self) -> None:
         """Stop background thread and wipe RAM cookies immediately."""
-        self._stop_event.set()
-        self._wake_event.set()
         with self._lock:
+            self._session_gen += 1
+            self._stop_event.set()
+            self._thread_stop.set()
+            self._wake_event.set()
             self._wipe_cookies_locked()
             self._state = "OFF"
             self._pause_reason = "Stopped by operator"
@@ -724,27 +820,50 @@ class EphemeralObserverPoller:
         except (RuntimeError, ValueError, TypeError, AttributeError, KeyError):
             return False
 
-    def _enforce_spacing(self) -> None:
+    def _is_gen_active_locked(self, expected_gen: int, thread_stop: threading.Event | None) -> bool:
+        if self._session_gen != expected_gen:
+            return False
+        if self._stop_event.is_set() or (thread_stop is not None and thread_stop.is_set()):
+            return False
+        return self._state in {"ACTIVE", "BACKOFF"} and bool(self._cookie_header)
+
+    def _enforce_spacing(
+        self, expected_gen: int, thread_stop: threading.Event | None = None
+    ) -> bool:
         now = self._clock()
         with self._lock:
+            if not self._is_gen_active_locked(expected_gen, thread_stop):
+                return False
             wait = self._min_spacing - (now - self._last_request_mono)
         if wait > 0:
             if self._sleep_fn is not None:
                 self._sleep_fn(wait)
             else:
-                self._stop_event.wait(wait)
-
-    def _ensure_dot_id(self, cookie_header: str) -> tuple[str, str]:
+                (thread_stop or self._stop_event).wait(wait)
         with self._lock:
+            return self._is_gen_active_locked(expected_gen, thread_stop)
+
+    def _ensure_dot_id(
+        self,
+        cookie_header: str,
+        expected_gen: int,
+        thread_stop: threading.Event | None = None,
+    ) -> tuple[str, str]:
+        with self._lock:
+            if not self._is_gen_active_locked(expected_gen, thread_stop):
+                raise _ObserverAbortedError
             if self._dot_id:
                 return self._dot_id, self._term
             hk_id = self._hoc_ky_id or "710"
-        self._enforce_spacing()
+        if not self._enforce_spacing(expected_gen, thread_stop):
+            raise _ObserverAbortedError
         url = f"https://{MYBK_HOST}/dkmh/getDanhSachDotDK.action"
         status, loc, body, elapsed = self._do_post(url, {"hocKyId": hk_id}, cookie_header)
         with self._lock:
             self._last_request_mono = self._clock()
             self._requests_sent += 1
+            if not self._is_gen_active_locked(expected_gen, thread_stop):
+                raise _ObserverAbortedError
         kick = _response_indicates_session_kick(status, loc, body)
         if kick is not None:
             raise ObserverSessionRevokedError(kick)
@@ -757,18 +876,23 @@ class EphemeralObserverPoller:
         dot_id = str(chosen.get("dot_id") or "")
         dot_code = str(chosen.get("dot_code") or "")
         with self._lock:
+            if not self._is_gen_active_locked(expected_gen, thread_stop):
+                raise _ObserverAbortedError
             self._dot_id = dot_id
             self._dot_code = dot_code
             if not self._term and dot_code:
                 self._term = dot_code.split("_", 1)[0]
             return self._dot_id, self._term
 
-    def _poll_one_course(self, course_code: str) -> bool:
+    def _poll_one_course(
+        self, course_code: str, thread_stop: threading.Event | None = None
+    ) -> bool:
         """Poll one course from the Hot Pool. Returns True if published, False if skipped/paused."""
         now = self._clock()
         with self._lock:
             if self._state not in {"ACTIVE", "BACKOFF"} or not self._cookie_header:
                 return False
+            expected_gen = self._session_gen
             if now >= self._expires_mono:
                 expired = True
             else:
@@ -777,7 +901,9 @@ class EphemeralObserverPoller:
                 dot_id = self._dot_id
                 monhoc_id = self._monhoc_ids.get(course_code, "")
         if expired:
-            self.pause_and_wipe("Session cookie TTL expired", notify_operator=True)
+            self.pause_and_wipe(
+                "Session cookie TTL expired", notify_operator=True, expected_gen=expected_gen
+            )
             return False
 
         if self._is_health_monitor_blocking():
@@ -792,9 +918,10 @@ class EphemeralObserverPoller:
             return False
 
         try:
-            dot_id, term = self._ensure_dot_id(cookie_header)
+            dot_id, term = self._ensure_dot_id(cookie_header, expected_gen, thread_stop)
             if not monhoc_id:
-                self._enforce_spacing()
+                if not self._enforce_spacing(expected_gen, thread_stop):
+                    return False
                 search_url = f"https://{MYBK_HOST}/dkmh/searchMonHocDangKy.action"
                 st_s, loc_s, body_s, el_s = self._do_post(
                     search_url,
@@ -804,6 +931,8 @@ class EphemeralObserverPoller:
                 with self._lock:
                     self._last_request_mono = self._clock()
                     self._requests_sent += 1
+                    if not self._is_gen_active_locked(expected_gen, thread_stop):
+                        return False
                 kick_s = _response_indicates_session_kick(st_s, loc_s, body_s)
                 if kick_s is not None:
                     raise ObserverSessionRevokedError(kick_s)
@@ -815,9 +944,12 @@ class EphemeralObserverPoller:
                     return False
                 monhoc_id = str(triple[0])
                 with self._lock:
+                    if not self._is_gen_active_locked(expected_gen, thread_stop):
+                        return False
                     self._monhoc_ids[course_code] = monhoc_id
 
-            self._enforce_spacing()
+            if not self._enforce_spacing(expected_gen, thread_stop):
+                return False
             sec_url = f"https://{MYBK_HOST}/dkmh/getThongTinNhomLopMonHoc.action"
             st_g, loc_g, body_g, el_g = self._do_post(
                 sec_url,
@@ -827,6 +959,8 @@ class EphemeralObserverPoller:
             with self._lock:
                 self._last_request_mono = self._clock()
                 self._requests_sent += 1
+                if not self._is_gen_active_locked(expected_gen, thread_stop):
+                    return False
             kick_g = _response_indicates_session_kick(st_g, loc_g, body_g)
             if kick_g is not None:
                 raise ObserverSessionRevokedError(kick_g)
@@ -835,6 +969,8 @@ class EphemeralObserverPoller:
 
             parsed_secs = parse_dkmh_sections_html(course_code, body_g)
             with self._lock:
+                if not self._is_gen_active_locked(expected_gen, thread_stop):
+                    return False
                 self._backoff_step = 0
                 self._backoff_until_mono = 0.0
                 if self._state == "BACKOFF":
@@ -851,11 +987,15 @@ class EphemeralObserverPoller:
                 )
                 return True
             return False
+        except _ObserverAbortedError:
+            return False
         except ObserverSessionRevokedError as exc:
-            self.pause_and_wipe(str(exc), notify_operator=True)
+            self.pause_and_wipe(str(exc), notify_operator=True, expected_gen=expected_gen)
             return False
         except ObserverTransientError as exc:
             with self._lock:
+                if self._session_gen != expected_gen or self._state not in {"ACTIVE", "BACKOFF"}:
+                    return False
                 idx = min(self._backoff_step, len(OBSERVER_BACKOFF_SCHEDULE) - 1)
                 wait_s = OBSERVER_BACKOFF_SCHEDULE[idx]
                 self._backoff_step = min(self._backoff_step + 1, len(OBSERVER_BACKOFF_SCHEDULE) - 1)
@@ -864,12 +1004,13 @@ class EphemeralObserverPoller:
                 self._pause_reason = str(exc)
             return False
 
-    def poll_once(self) -> int:
+    def poll_once(self, *, thread_stop: threading.Event | None = None) -> int:
         """Run one bounded poll cycle over stale Hot Pool courses. Returns published count."""
         now = self._clock()
         with self._lock:
             if self._state == "OFF" or self._state == "PAUSED" or not self._cookie_header:
                 return 0
+            expected_gen = self._session_gen
             if now >= self._expires_mono:
                 expired = True
             else:
@@ -877,7 +1018,9 @@ class EphemeralObserverPoller:
                 in_backoff = now < self._backoff_until_mono
                 dot_id = self._dot_id
         if expired:
-            self.pause_and_wipe("Session cookie TTL expired", notify_operator=True)
+            self.pause_and_wipe(
+                "Session cookie TTL expired", notify_operator=True, expected_gen=expected_gen
+            )
             return 0
         if in_backoff or self._is_health_monitor_blocking():
             return 0
@@ -892,19 +1035,41 @@ class EphemeralObserverPoller:
 
         published = 0
         for code, _subs, _stale in hot_pool:
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or (thread_stop is not None and thread_stop.is_set()):
                 break
-            if self._poll_one_course(code):
+            if self._poll_one_course(code, thread_stop=thread_stop):
                 published += 1
             with self._lock:
-                if self._state in {"OFF", "PAUSED", "BACKOFF"}:
+                if self._session_gen != expected_gen or self._state in {"OFF", "PAUSED", "BACKOFF"}:
                     break
         return published
 
-    def _run_loop(self) -> None:
-        while not self._stop_event.is_set():
-            self.poll_once()
+    def _run_loop(self, thread_stop: threading.Event) -> None:
+        while not thread_stop.is_set() and not self._stop_event.is_set():
             self._wake_event.clear()
+            try:
+                self.poll_once(thread_stop=thread_stop)
+            except (
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+                OSError,
+                http.client.HTTPException,
+            ) as exc:
+                logger.warning("Observer loop caught unexpected error (%s)", type(exc).__name__)
+                with self._lock:
+                    if self._state in {"ACTIVE", "BACKOFF"}:
+                        idx = min(self._backoff_step, len(OBSERVER_BACKOFF_SCHEDULE) - 1)
+                        wait_s = OBSERVER_BACKOFF_SCHEDULE[idx]
+                        self._backoff_step = min(
+                            self._backoff_step + 1, len(OBSERVER_BACKOFF_SCHEDULE) - 1
+                        )
+                        self._backoff_until_mono = self._clock() + wait_s
+                        self._state = "BACKOFF"
+                        self._pause_reason = f"Observer unexpected error ({type(exc).__name__})"
+            if thread_stop.is_set() or self._stop_event.is_set():
+                break
             self._wake_event.wait(timeout=max(1.0, self._min_spacing))
 
     def status_snapshot(self) -> dict[str, Any]:
@@ -1044,3 +1209,12 @@ def send_radar_discord_alert(webhook_url: str, alert: SeatAlertEvent) -> bool:
     payload = build_radar_discord_embed(alert)
     ok, _status = _post_discord_webhook_status(parsed[0], payload)
     return ok
+
+
+def dispatch_radar_discord_alert(webhook_url: str, alert: SeatAlertEvent) -> bool:
+    """Enqueue a Seat Radar Discord alert onto the bounded background webhook worker."""
+    parsed = parse_discord_webhook(webhook_url)
+    if parsed is None:
+        return False
+    payload = build_radar_discord_embed(alert)
+    return _enqueue_discord_webhook(parsed[0], payload)

@@ -92,6 +92,8 @@ def _find_matching_section(
     code: str,
     target_group: str,
     sections_by_code: dict[str, list[WorkspaceSection]],
+    *,
+    allow_fallback: bool = True,
 ) -> WorkspaceSection | None:
     secs = sections_by_code.get(code, ())
     if not secs:
@@ -105,6 +107,8 @@ def _find_matching_section(
         for s in secs:
             if norm_group_key(s.label) == t_key or norm_group_key(s.group) == t_key:
                 return s
+        if not allow_fallback:
+            return None
     return secs[0]
 
 
@@ -212,7 +216,14 @@ def _reconstruct_baseline_assignment(
     for code, orig_grp in d1_map.items():
         if code not in courses_by_code:
             continue
-        sec = _find_matching_section(code, base_groups.get(code, orig_grp), sections_by_code)
+        pref_grp = base_groups.get(code, orig_grp)
+        sec = _find_matching_section(
+            code, pref_grp, sections_by_code, allow_fallback=not bool(pref_grp)
+        )
+        if sec is None and pref_grp != orig_grp:
+            sec = _find_matching_section(
+                code, orig_grp, sections_by_code, allow_fallback=not bool(orig_grp)
+            )
         if sec is not None:
             chosen_d1[code] = sec
 
@@ -224,8 +235,9 @@ def _reconstruct_baseline_assignment(
         code = str(item["code"]).strip().upper()
         if code in d1_map or code in seen_add or code not in courses_by_code:
             continue
+        grp_str = str(item.get("group") or base_groups.get(code, "")).strip()
         sec = _find_matching_section(
-            code, str(item.get("group") or base_groups.get(code, "")), sections_by_code
+            code, grp_str, sections_by_code, allow_fallback=not bool(grp_str)
         )
         assess = _ensure_assessment(code, ctx, workspace)
         if sec is not None and assess is not None:
@@ -370,10 +382,10 @@ def _check_course_set_constraints(
     d1_codes: set[str],
     ctx: dict[str, Any],
 ) -> bool:
-    """Validate SH corequisites, B.2.3 cap, and TCTD pairwise content-conflict rules."""
+    """Validate SH corequisites, B.2.3 cap, and TCTD pairwise content-conflict rules (incl. D1)."""
     all_taken = added_codes_after | d1_codes
     coreq_pairs: dict[str, tuple[str, ...]] = ctx["corequisite_pairs"]
-    for c in added_codes_after:
+    for c in all_taken:
         for req in coreq_pairs.get(c, ()):
             if req not in all_taken:
                 return False
@@ -383,7 +395,7 @@ def _check_course_set_constraints(
     primary_prefixes: tuple[str, ...] = ctx["primary_prefixes"]
     b23_cnt = sum(
         1
-        for c in added_codes_after
+        for c in all_taken
         if c not in exempt_tctd
         and c in courses_by_code
         and is_management_b23(
@@ -397,7 +409,7 @@ def _check_course_set_constraints(
         return False
 
     for ca, cb in _conflict_pairs():
-        if ca in added_codes_after and cb in added_codes_after:
+        if ca in all_taken and cb in all_taken:
             return False
     return True
 
@@ -820,10 +832,28 @@ def _baseline_day_slots(
 def _patch_workspace_with_live_event(
     workspace: WorkspaceData,
     event: SeatSnapshotEvent,
+    *,
+    preserve_groups: Iterable[str] = (),
 ) -> WorkspaceData:
     code_up = event.course_code.upper()
     kept_sections = [s for s in workspace.sections if s.code.upper() != code_up]
     live_sections = [s.to_workspace_section() for s in event.sections]
+    live_keys = {norm_group_key(s.label) for s in live_sections} | {
+        norm_group_key(s.group) for s in live_sections
+    }
+    wanted_preserve = {norm_group_key(g) for g in preserve_groups if str(g).strip()}
+    if wanted_preserve:
+        for old_sec in workspace.sections:
+            if old_sec.code.upper() != code_up:
+                continue
+            ok_lbl = norm_group_key(old_sec.label)
+            ok_grp = norm_group_key(old_sec.group)
+            if (ok_lbl in wanted_preserve or ok_grp in wanted_preserve) and (
+                ok_lbl not in live_keys and ok_grp not in live_keys
+            ):
+                live_sections.append(old_sec)
+                live_keys.add(ok_lbl)
+                live_keys.add(ok_grp)
     merged_sections = tuple(kept_sections + live_sections)
     has_course = any(c.code.upper() == code_up for c in workspace.courses)
     if has_course:
@@ -858,16 +888,27 @@ def evaluate_seat_event_for_session(
     ts = event.observed_at or _now_vn_iso()
     alerts: list[SeatAlertEvent] = []
 
-    # Reconstruct baseline sections once if available
+    # Reconstruct baseline sections once (falling back to registered D1 before first Solve)
     base_sections_by_code: dict[str, WorkspaceSection] = {}
+    all_ws_secs: dict[str, list[WorkspaceSection]] = defaultdict(list)
+    for s in workspace.sections:
+        all_ws_secs[s.code.upper()].append(s)
     if baseline_cluster is not None:
-        all_ws_secs: dict[str, list[WorkspaceSection]] = defaultdict(list)
-        for s in workspace.sections:
-            all_ws_secs[s.code.upper()].append(s)
-        for c_k, grp in _extract_baseline_groups(baseline_cluster).items():
-            matched = _find_matching_section(c_k, grp, all_ws_secs)
+        base_group_map = _extract_baseline_groups(baseline_cluster)
+        for c_k, grp in base_group_map.items():
+            matched = _find_matching_section(c_k, grp, all_ws_secs, allow_fallback=False)
             if matched is not None:
                 base_sections_by_code[c_k] = matched
+    else:
+        base_group_map = {}
+        dropped_d1 = {c.strip().upper() for c in flt.excluded_codes}
+        for c_k, grp in workspace.registered_d1.items():
+            ck_up = c_k.strip().upper()
+            if ck_up in dropped_d1:
+                continue
+            matched = _find_matching_section(ck_up, grp, all_ws_secs, allow_fallback=False)
+            if matched is not None:
+                base_sections_by_code[ck_up] = matched
     base_metrics = (
         compute_weekday_free_metrics(_baseline_day_slots(base_sections_by_code.values()))
         if base_sections_by_code
@@ -919,6 +960,7 @@ def evaluate_seat_event_for_session(
                 if rule.fit_current_schedule
                 else "Đúng điều kiện theo dõi"
             )
+            is_d1_swap = code_up in workspace.registered_d1
             alerts.append(
                 SeatAlertEvent(
                     alert_id=f"exp_{secrets.token_hex(6)}",
@@ -939,10 +981,10 @@ def evaluate_seat_event_for_session(
                     safe_steps=(
                         {
                             "step": "Bước 1",
-                            "action": "swap_d1" if code_up in workspace.registered_d1 else "new",
+                            "action": "ĐỔI NHÓM Đ1" if is_d1_swap else "ĐĂNG KÝ MỚI Đ2",
                             "code": code_up,
                             "name": course_name,
-                            "from_group": workspace.registered_d1.get(code_up, ""),
+                            "from_group": workspace.registered_d1.get(code_up, "(Chưa ĐK)"),
                             "to_group": psec.label,
                             "note": f"Mở {psec.remaining} suất ({psec.registered}/{psec.capacity})",
                         },
@@ -954,7 +996,14 @@ def evaluate_seat_event_for_session(
     # Mode B: Smart Rubric-Upgrade Radar
     # -------------------------------------------------------------------------
     if smart_config.enabled and baseline_cluster is not None:
-        patched_ws = _patch_workspace_with_live_event(workspace, event)
+        preserve_for_code: list[str] = []
+        if code_up in base_group_map:
+            preserve_for_code.append(base_group_map[code_up])
+        if code_up in workspace.registered_d1:
+            preserve_for_code.append(workspace.registered_d1[code_up])
+        patched_ws = _patch_workspace_with_live_event(
+            workspace, event, preserve_groups=preserve_for_code
+        )
         opps = discover_rubric_upgrade_targets(
             patched_ws,
             flt,

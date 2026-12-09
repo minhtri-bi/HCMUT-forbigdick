@@ -856,10 +856,32 @@ def make_handler(
                 return
 
             if path == "/api/radar/state":
-                _sid, cur_state, sess_headers = self._resolve_session()
+                _sid, cur_state_opt, sess_headers = self._peek_session()
+                if cur_state_opt is not None:
+                    radar_payload = cur_state_opt.get_radar_snapshot()
+                else:
+                    radar_payload = {
+                        "explicit_rules": [],
+                        "max_explicit_rules": 12,
+                        "smart_config": {
+                            "enabled": False,
+                            "min_score_gain": 2.0,
+                            "focus_pillar": "any",
+                            "baseline_rank": 1,
+                            "cooldown_seconds": 180,
+                            "max_alerts_per_hour": 12,
+                        },
+                        "opportunities": [],
+                        "alerts": [],
+                        "watched_courses_count": 0,
+                        "has_live_session": False,
+                        "public_demo": state.public_demo,
+                        "webhook": {"configured": False, "masked": ""},
+                        "feed": eff_seat_observer.public_status(),
+                    }
                 self._send_json(
                     HTTPStatus.OK,
-                    {"ok": True, "radar": cur_state.get_radar_snapshot()},
+                    {"ok": True, "radar": radar_payload},
                     sess_headers,
                 )
                 return
@@ -914,12 +936,10 @@ def make_handler(
                         if cur_state_opt is None:
                             _write_radar_sse("snapshot", {"ok": True, "radar": None})
                             return
-                        with cur_state_opt.lock:
-                            last_seq = cur_state_opt.radar_alert_seq
-                            seen_ids = {a.alert_id for a in cur_state_opt.radar_alerts}
-                        _write_radar_sse(
-                            "snapshot", {"ok": True, "radar": cur_state_opt.get_radar_snapshot()}
-                        )
+                        init_snap, last_seq, seen_ids = cur_state_opt.get_radar_snapshot_with_seq()
+                        _write_radar_sse("snapshot", {"ok": True, "radar": init_snap})
+                        if cur_state_opt.is_radar_closed():
+                            return
 
                         deadline = (
                             facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
@@ -928,12 +948,18 @@ def make_handler(
                         while (
                             facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
                             < deadline
+                            and not cur_state_opt.is_radar_closed()
                         ):
                             new_alerts: list[dict[str, Any]] = []
                             seq_changed = False
                             with cur_state_opt.lock:
-                                if cur_state_opt.radar_alert_seq == last_seq:
+                                if (
+                                    cur_state_opt.radar_alert_seq == last_seq
+                                    and not cur_state_opt._radar_closed
+                                ):
                                     cur_state_opt.radar_alert_cond.wait(timeout=15.0)
+                                if cur_state_opt._radar_closed:
+                                    return
                                 if cur_state_opt.radar_alert_seq != last_seq:
                                     last_seq = cur_state_opt.radar_alert_seq
                                     seq_changed = True
@@ -1872,16 +1898,36 @@ def make_handler(
                     self._send_json(HTTPStatus.OK, clr_res, sess_headers)
                     return
 
-                if path == "/api/radar/webhook":
-                    req_rwh = RadarWebhookSetRequest.model_validate(body)
-                    rwh_res = cur_state.set_radar_webhook(
-                        req_rwh.webhook_url,
-                        send_test=req_rwh.send_test,
-                    )
-                    self._send_json(HTTPStatus.OK, rwh_res, sess_headers)
-                    return
-
-                if path == "/api/radar/webhook/remove":
+                if path in {"/api/radar/webhook", "/api/radar/webhook/remove"}:
+                    if cur_state.public_demo:
+                        raise PublicDemoForbiddenError(
+                            "Chế độ Demo công khai chỉ đọc không hỗ trợ cấu hình Discord Webhook."
+                        )
+                    client_ip = self._client_ip()
+                    ip_ok, ip_retry_s = eff_monitor.check_webhook_ip_rate_limit(client_ip)
+                    if not ip_ok:
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            {
+                                "ok": False,
+                                "error": (
+                                    f"Bạn thao tác quá nhanh. Vui lòng chờ {ip_retry_s} giây "
+                                    "rồi thử lại."
+                                ),
+                                "code": "RATE_LIMITED",
+                                "retry_after_s": ip_retry_s,
+                            },
+                            {**sess_headers, "Retry-After": str(ip_retry_s)},
+                        )
+                        return
+                    if path == "/api/radar/webhook":
+                        req_rwh = RadarWebhookSetRequest.model_validate(body)
+                        rwh_res = cur_state.set_radar_webhook(
+                            req_rwh.webhook_url,
+                            send_test=req_rwh.send_test,
+                        )
+                        self._send_json(HTTPStatus.OK, rwh_res, sess_headers)
+                        return
                     EmptyRequest.model_validate(body)
                     rm_rwh = cur_state.remove_radar_webhook()
                     self._send_json(HTTPStatus.OK, rm_rwh, sess_headers)

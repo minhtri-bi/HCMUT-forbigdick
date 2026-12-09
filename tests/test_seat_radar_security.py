@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
@@ -12,9 +13,11 @@ from typing import Any
 import pytest
 
 from hcmut_planner.app.server import create_server
+from hcmut_planner.app.state import AppState, SessionManager
 from hcmut_planner.domain.models import (
     PublicSectionSeat,
     SeatAlertEvent,
+    SeatSnapshotEvent,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
@@ -22,8 +25,11 @@ from hcmut_planner.domain.models import (
 )
 from hcmut_planner.mybk.seat_radar import (
     EphemeralObserverPoller,
+    ObserverTransientError,
     SeatFeedHub,
+    _build_cookie_header,
     _ObserverHttpClient,
+    _parse_raw_cookie_input,
     build_radar_discord_embed,
 )
 from hcmut_planner.mybk.security import (
@@ -802,3 +808,381 @@ def test_end_to_end_radar_http_api_and_live_sse_delivery(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_cloud_radar_state_peek_does_not_allocate_session_or_cookie(tmp_path: Path):
+    """Cloud DoS defense: GET /api/radar/state must peek only (0 Set-Cookie, 0 cloud sessions)."""
+    server, _state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=True)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/radar/state")
+        resp = conn.getresponse()
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        body = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+        assert resp.status == 200
+        assert "set-cookie" not in hdrs
+        assert body["ok"] is True
+        assert body["radar"]["explicit_rules"] == []
+        assert body["radar"]["has_live_session"] is False
+
+        conn2 = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn2.request("GET", "/health")
+        h_resp = conn2.getresponse()
+        h_body = json.loads(h_resp.read().decode("utf-8"))
+        conn2.close()
+        assert h_resp.status == 200
+        assert h_body["active_sessions"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_observer_cookie_crlf_rejected_and_http_exception_survives_background_thread():
+    """Header-injection cookies are rejected; RemoteDisconnected triggers BACKOFF without killing thread."""
+    assert _parse_raw_cookie_input("JSESSIONID=abc\r\nX-Injected: evil") == []
+    assert (
+        _build_cookie_header(
+            [{"name": "JSESSIONID", "value": "abc\r\nX-Evil: 1", "domain": "mybk.hcmut.edu.vn"}]
+        )
+        == ""
+    )
+
+    hub = SeatFeedHub()
+    hub.register_session("s1", ["CO2039"])
+
+    called = threading.Event()
+
+    def _drop_conn(_url: str, _form: dict[str, str], _cookie: str):
+        called.set()
+        raise http.client.RemoteDisconnected("peer reset")
+
+    obs = EphemeralObserverPoller(hub, min_spacing_seconds=0.05, fetch_fn=_drop_conn)
+    with pytest.raises(ValueError):
+        obs.inject_session("JSESSIONID=abc\r\nX-Injected: evil", start_thread=False)
+
+    obs.inject_session(
+        [{"name": "JSESSIONID", "value": "VALID_VAL", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="DOT1",
+        start_thread=True,
+    )
+    try:
+        assert called.wait(timeout=2.0)
+        time.sleep(0.15)
+        snap = obs.status_snapshot()
+        assert snap["state"] == "BACKOFF"
+        assert obs._thread is not None and obs._thread.is_alive()
+    finally:
+        obs.stop()
+    assert obs.status_snapshot()["state"] == "OFF"
+
+
+def test_observer_concurrent_stop_and_reinject_generation_guards():
+    """In-flight errors from superseded sessions cannot overwrite OFF or wipe newly injected cookies."""
+    hub = SeatFeedHub()
+    hub.register_session("s1", ["CO2039"])
+
+    # Case 1: Transient error returning after stop() must NOT overwrite OFF with BACKOFF
+    entered1 = threading.Event()
+    release1 = threading.Event()
+
+    def _slow_transient(_url: str, _form: dict[str, str], _cookie: str):
+        entered1.set()
+        release1.wait(2.0)
+        raise ObserverTransientError("late timeout after stop")
+
+    obs1 = EphemeralObserverPoller(hub, min_spacing_seconds=0.05, fetch_fn=_slow_transient)
+    obs1.inject_session(
+        [{"name": "JSESSIONID", "value": "G1", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="DOT1",
+        start_thread=False,
+    )
+    t1 = threading.Thread(target=obs1.poll_once, daemon=True)
+    t1.start()
+    assert entered1.wait(2.0)
+    obs1.stop()
+    assert obs1.status_snapshot()["state"] == "OFF"
+    release1.set()
+    t1.join(2.0)
+    assert obs1.status_snapshot()["state"] == "OFF"
+
+    # Case 2: Stale 401 from gen #1 returning after inject_session(gen #2) must NOT wipe gen #2
+    entered2 = threading.Event()
+    release2 = threading.Event()
+
+    def _stale_401(_url: str, _form: dict[str, str], cookie: str):
+        if "GEN1" in cookie:
+            entered2.set()
+            release2.wait(2.0)
+            return 401, "", "Unauthorized", 0.05
+        return 200, "", "", 0.05
+
+    obs2 = EphemeralObserverPoller(hub, min_spacing_seconds=0.05, fetch_fn=_stale_401)
+    obs2.inject_session(
+        [{"name": "JSESSIONID", "value": "GEN1", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="DOT1",
+        start_thread=False,
+    )
+    t2 = threading.Thread(target=obs2.poll_once, daemon=True)
+    t2.start()
+    assert entered2.wait(2.0)
+    obs2.inject_session(
+        [{"name": "JSESSIONID", "value": "GEN2_FRESH", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="DOT1",
+        start_thread=False,
+    )
+    release2.set()
+    t2.join(2.0)
+    snap2 = obs2.status_snapshot()
+    assert snap2["state"] == "ACTIVE"
+    assert snap2["has_session"] is True
+    assert obs2.has_active_cookies() is True
+
+    # Case 3: Real background thread hitting 401 wipes cookies and transitions to PAUSED
+    revoked_seen = threading.Event()
+
+    def _live_401(_url: str, _form: dict[str, str], _cookie: str):
+        revoked_seen.set()
+        return 401, "", "Unauthorized", 0.02
+
+    obs3 = EphemeralObserverPoller(hub, min_spacing_seconds=0.05, fetch_fn=_live_401)
+    obs3.inject_session(
+        [{"name": "JSESSIONID", "value": "LIVE_401", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="DOT1",
+        start_thread=True,
+    )
+    try:
+        assert revoked_seen.wait(2.0)
+        time.sleep(0.15)
+        snap3 = obs3.status_snapshot()
+        assert snap3["state"] == "PAUSED"
+        assert snap3["has_session"] is False
+        assert obs3.has_active_cookies() is False
+    finally:
+        obs3.stop()
+
+
+def test_personal_radar_refresh_http_cooldown_single_publish_and_webhook_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """HTTP Proof: POST /api/radar/refresh 1x/30s 429, zero double-publish, cookie refresh & webhook rate/cooldown."""
+    import hcmut_planner.app.state as app_state_mod
+    import hcmut_planner.webapp as webapp_mod
+
+    fake_now = [2000.0]
+    monkeypatch.setattr(webapp_mod, "monotonic", lambda: fake_now[0], raising=False)
+
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="262_D1",
+        earned_credits=60,
+        gpa_4=3.0,
+        gpa_10=7.5,
+        target_semester=4,
+        courses=(WorkspaceCourse(code="CO2039", name="AP", credits=3),),
+        sections=(
+            WorkspaceSection(
+                code="CO2039",
+                group="L01",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+            ),
+        ),
+    )
+
+    open_sec = WorkspaceSection(
+        code="CO2039",
+        group="L01",
+        registered=49,
+        capacity=50,
+        slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+    )
+
+    def _fake_fetch(
+        cur_ws: WorkspaceData,
+        codes: list[str],
+        *,
+        storage_state: Any = None,
+        target_dot_hint: str = "",
+        session_out: dict[str, Any] | None = None,
+        mybk_health: str = "",
+        on_public_seats: Any = None,
+    ) -> WorkspaceData:
+        _ = (storage_state, target_dot_hint, mybk_health)
+        if session_out is not None:
+            session_out["cookies"] = [
+                {"name": "JSESSIONID", "value": "REFRESHED_COOKIE", "domain": "mybk.hcmut.edu.vn"}
+            ]
+        if on_public_seats is not None:
+            on_public_seats("DOT99", cur_ws.term, "CO2039", (open_sec,))
+        return cur_ws.model_copy(update={"sections": (open_sec,)})
+
+    monkeypatch.setattr(
+        webapp_mod, "quick_fetch_extra_courses_via_http", _fake_fetch, raising=False
+    )
+    monkeypatch.setattr(app_state_mod, "send_radar_discord_alert", lambda _u, _a: True)
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.load_workspace(ws, save_cache=False)
+    state.mybk_storage_state = {
+        "cookies": [{"name": "JSESSIONID", "value": "OLD_COOKIE", "domain": "mybk.hcmut.edu.vn"}]
+    }
+    state.add_radar_rule(course_code="CO2039", target_group="L01", fit_current_schedule=False)
+
+    port = server.server_address[1]
+    csrf = state.csrf_token
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _post(path: str, body: dict[str, Any]):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            )
+            resp = conn.getresponse()
+            return (
+                resp.status,
+                {k.lower(): v for k, v in resp.getheaders()},
+                json.loads(resp.read()),
+            )
+        finally:
+            conn.close()
+
+    try:
+        # 1. First personal refresh succeeds, refreshes cookie, publishes EXACTLY ONCE to SeatFeedHub
+        st1, _, data1 = _post("/api/radar/refresh", {"codes": ["CO2039"]})
+        assert st1 == 200
+        assert data1["ok"] is True
+        assert data1["refreshed_codes"] == ["CO2039"]
+        assert state.mybk_storage_state is not None
+        assert state.mybk_storage_state["cookies"][0]["value"] == "REFRESHED_COOKIE"
+        assert state.seat_feed_hub is not None
+        assert state.seat_feed_hub.cache.stats()["total_ingests"] == 1
+        assert len(data1["radar"]["alerts"]) == 1
+
+        # 2. Immediate second refresh -> 429 RATE_LIMITED with Retry-After!
+        st2, hdrs2, data2 = _post("/api/radar/refresh", {"codes": ["CO2039"]})
+        assert st2 == 429
+        assert data2["rate_limited"] is True
+        assert int(hdrs2.get("retry-after", "0")) >= 1
+
+        # 3. Webhook send_test cooldown: 1st succeeds, immediate 2nd throttles test_sent=False
+        wh_url = (
+            "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456"
+        )
+        stw1, _, dw1 = _post("/api/radar/webhook", {"webhook_url": wh_url, "send_test": True})
+        assert stw1 == 200 and dw1["test_sent"] is True and dw1["retry_after_s"] == 0
+
+        stw2, _, dw2 = _post("/api/radar/webhook", {"webhook_url": wh_url, "send_test": True})
+        assert stw2 == 200 and dw2["test_sent"] is False and dw2["retry_after_s"] >= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_session_manager_reset_hysteresis_min_seats_and_solve_sync(tmp_path: Path):
+    """Session reset cleans up SeatFeedHub & closes SSE; min_seats>1 hysteresis & run_solve sync work."""
+    now_t = [100.0]
+    hub = SeatFeedHub(clock=lambda: now_t[0])
+    sm = SessionManager(root_dir=tmp_path, public_demo=False, cloud_mode=True)
+    sm.seat_feed_hub = hub
+    sid, st1, _ = sm.get_or_create(None)
+    st1.add_radar_rule(course_code="CO2039")
+    assert hub.subscriber_stats()["active_sessions"] == 1
+    sm.reset_session(sid)
+    assert hub.subscriber_stats()["active_sessions"] == 0
+    assert st1.is_radar_closed() is True
+
+    # Hysteresis with min_seats=2: 2 (alerts) -> 1 (drops below threshold) -> +250s -> 2 (re-alerts!)
+    st2 = AppState(root_dir=tmp_path, seat_feed_hub=hub)
+    ws = WorkspaceData(
+        term="HK262",
+        earned_credits=60,
+        gpa_4=3.0,
+        gpa_10=7.5,
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="CO2039", name="AP", credits=3),
+            WorkspaceCourse(code="CO2003", name="DSA", credits=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2003",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2039",
+                group="L01",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-102", campus="CS2"),),
+            ),
+        ),
+    )
+    st2.load_workspace(ws, save_cache=False)
+    st2.add_radar_rule(
+        course_code="CO2039", target_group="L01", min_seats=2, fit_current_schedule=False
+    )
+
+    def _pub(rem: int):
+        return st2.on_seat_snapshot_event(
+            SeatSnapshotEvent(
+                dot_id="D1",
+                term="HK262",
+                course_code="CO2039",
+                source="crowd",
+                sections=(
+                    PublicSectionSeat(
+                        course_code="CO2039",
+                        group="L01",
+                        registered=50 - rem,
+                        capacity=50,
+                        slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-102", campus="CS2"),),
+                    ),
+                ),
+            )
+        )
+
+    assert len(_pub(2)) == 1
+    now_t[0] += 10.0
+    assert len(_pub(1)) == 0
+    now_t[0] += 20.0  # Still inside 180s cooldown
+    assert len(_pub(2)) == 0
+    now_t[0] += 200.0  # Past 180s cooldown after dipping below min_seats
+    assert len(_pub(2)) == 1
+
+    # run_solve() changing rank_mode clears stale opportunities when smart radar is disabled
+    st2.run_solve(
+        st2.last_filter.model_copy(
+            update={"min_credits": 4, "max_credits": 12, "allowed_prefixes": ("L",)}
+        )
+    )
+    disc = st2.discover_radar_opportunities(min_score_gain=0.5)
+    assert len(disc["opportunities"]) >= 1
+    st2.run_solve(st2.last_filter.model_copy(update={"rank_mode": "free_days"}))
+    assert st2.radar_opportunities == []
+
+    # When smart radar is enabled, run_solve() automatically refreshes opportunities & SeatFeedHub
+    st2.update_radar_smart_config(
+        enabled=True,
+        min_score_gain=0.5,
+        focus_pillar="any",
+        baseline_rank=1,
+        cooldown_seconds=180,
+        max_alerts_per_hour=12,
+    )
+    assert len(st2.radar_opportunities) >= 1
+    st2.run_solve(st2.last_filter.model_copy(update={"rank_mode": "balanced"}))
+    assert len(st2.radar_opportunities) >= 1
+    assert hub.subscriber_stats()["unique_watched_courses"] >= 1

@@ -507,7 +507,7 @@
     if (applyHash) applyHashToState();
     renderApp();
     if (state.hasWorkspace) {
-      if (typeof refreshRadarState === "function" && !radarState.data) {
+      if (typeof refreshRadarState === "function") {
         refreshRadarState();
       }
     } else if (typeof resetRadarClientState === "function") {
@@ -558,6 +558,14 @@
         applyFilterToControls(data.filter);
         renderApp();
         syncSelectedPlanReminders({ refreshPreview: true });
+        if (
+          typeof refreshRadarState === "function" &&
+          (radarState.data?.smart_config?.enabled ||
+            (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
+            ($("radarDrawer") && !$("radarDrawer").hidden))
+        ) {
+          refreshRadarState();
+        }
         pulsePlanRank();
       }
     } catch (err) {

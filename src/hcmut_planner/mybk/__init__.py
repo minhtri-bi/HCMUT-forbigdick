@@ -58,6 +58,7 @@ from .seat_radar import (
     PublicSeatCache,
     SeatFeedHub,
     build_radar_discord_embed,
+    dispatch_radar_discord_alert,
     send_radar_discord_alert,
 )
 from .security import (
@@ -105,6 +106,7 @@ __all__ = [
     "classify_body",
     "clear_shared_dkmh_cache",
     "compute_next_interval_seconds",
+    "dispatch_radar_discord_alert",
     "evaluate_health",
     "extract_active_from_tkb_json",
     "extract_dot_dk_code",

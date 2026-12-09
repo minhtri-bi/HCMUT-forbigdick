@@ -11251,7 +11251,7 @@
     if (applyHash) applyHashToState();
     renderApp();
     if (state.hasWorkspace) {
-      if (typeof refreshRadarState === "function" && !radarState.data) {
+      if (typeof refreshRadarState === "function") {
         refreshRadarState();
       }
     } else if (typeof resetRadarClientState === "function") {
@@ -11302,6 +11302,14 @@
         applyFilterToControls(data.filter);
         renderApp();
         syncSelectedPlanReminders({ refreshPreview: true });
+        if (
+          typeof refreshRadarState === "function" &&
+          (radarState.data?.smart_config?.enabled ||
+            (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
+            ($("radarDrawer") && !$("radarDrawer").hidden))
+        ) {
+          refreshRadarState();
+        }
         pulsePlanRank();
       }
     } catch (err) {
@@ -23974,9 +23982,12 @@
     const smart = data.smart_config || {};
     if ($("chkRadarSmartEnabled")) $("chkRadarSmartEnabled").checked = Boolean(smart.enabled);
     if ($("selRadarMinGain") && smart.min_score_gain != null) {
-      const valStr = String(Math.round(Number(smart.min_score_gain)));
-      if (Array.from($("selRadarMinGain").options).some((o) => o.value === valStr)) {
-        $("selRadarMinGain").value = valStr;
+      const targetVal = Number(smart.min_score_gain);
+      const matchedOpt = Array.from($("selRadarMinGain").options).find(
+        (o) => Number(o.value) === targetVal
+      );
+      if (matchedOpt) {
+        $("selRadarMinGain").value = matchedOpt.value;
       }
     }
     if ($("selRadarFocusPillar") && smart.focus_pillar) {
@@ -24091,9 +24102,14 @@
               isUpgrade && al.score_delta != null
                 ? `<span class="pill pill-emerald num">+${Number(al.score_delta).toFixed(1)}đ</span>`
                 : `<span class="pill pill-blue num">Còn ${Number(al.remaining || 0)}</span>`;
-            const previewBtn =
+            const hasClusterPreview = Boolean(
               al.preview_cluster && Object.keys(al.preview_cluster).length
-                ? `<button type="button" class="btn btn-secondary btn-xs" data-radar-preview="${escapeHtml(pid)}">Xem so sánh &amp; bước ĐKMH</button>`
+            );
+            const hasStepsPreview = Array.isArray(al.safe_steps) && al.safe_steps.length > 0;
+            const previewBtn = hasClusterPreview
+              ? `<button type="button" class="btn btn-secondary btn-xs" data-radar-preview="${escapeHtml(pid)}">Xem so sánh &amp; bước ĐKMH</button>`
+              : hasStepsPreview
+                ? `<button type="button" class="btn btn-secondary btn-xs" data-radar-preview="${escapeHtml(pid)}">Xem bước ĐKMH</button>`
                 : "";
             return `
               <div class="radar-item">
@@ -24202,12 +24218,12 @@
         }
         if (radarState.es === es) radarState.es = null;
         if (
-          !document.hidden &&
           state.hasWorkspace &&
           (Number(radarState.data?.watched_courses_count || 0) > 0 ||
             Boolean(radarState.data?.smart_config?.enabled))
         ) {
-          const delayMs = Math.min(30000, 2000 * 2 ** Math.min(4, radarState.reconnectAttempts));
+          const baseDelay = document.hidden ? 10000 : 2000;
+          const delayMs = Math.min(30000, baseDelay * 2 ** Math.min(4, radarState.reconnectAttempts));
           radarState.reconnectAttempts += 1;
           clearRadarReconnectTimer();
           radarState.reconnectTimer = setTimeout(() => {
@@ -24324,14 +24340,15 @@
           </div>`
         : "";
 
-    const metricsHtml = cand.total_credits
-      ? `<div class="radar-preview-metrics num">
+    const metricsHtml =
+      cand.total_credits != null
+        ? `<div class="radar-preview-metrics num">
           <span class="pill pill-neutral">${cand.total_credits} TC</span>
           <span class="pill pill-neutral">Trống ${cand.free_weekdays ?? 0} ngày · ${cand.free_half_days ?? 0} buổi</span>
           <span class="pill pill-neutral">Chuyển CS: ${cand.campus_switches ?? 0}</span>
           ${cand.week_packed_pairs ? `<span class="pill pill-emerald">Ghép lệch tuần ${cand.week_packed_pairs} cặp</span>` : ""}
         </div>`
-      : "";
+        : "";
 
     body.innerHTML = `${scoreHtml}${metricsHtml}${stepsHtml}`;
     modal.hidden = false;
@@ -24569,7 +24586,17 @@
     } catch (err) {
       showToast(err.message || "Không thể kiểm tra sĩ số lúc này.", "error");
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = Boolean(radarState.data?.public_demo) || !Boolean(radarState.data?.has_live_session);
+      }
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.hasWorkspace) {
+      radarState.reconnectAttempts = 0;
+      clearRadarReconnectTimer();
+      syncRadarEventStream();
     }
   });
 

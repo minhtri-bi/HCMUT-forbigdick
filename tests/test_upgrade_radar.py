@@ -13,6 +13,7 @@ from hcmut_planner.domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
+from hcmut_planner.mybk.seat_radar import build_radar_discord_embed
 from hcmut_planner.planner.solver import solve_interactive
 from hcmut_planner.planner.upgrade_radar import (
     discover_rubric_upgrade_targets,
@@ -725,3 +726,429 @@ def test_evaluate_seat_event_mode_b_live_rubric_upgrade_fires_with_delta():
     assert al.score_delta is not None and al.score_delta >= 1.0
     assert al.preview_cluster.get("free_weekdays", 0) > base_plan["free_weekdays"]
     assert any(st["code"] == "CO2932" and st["to_group"] == "L02" for st in al.safe_steps)
+
+
+def test_partial_seat_snapshot_preserves_baseline_and_fires_swap_section():
+    """Partial SeatSnapshotEvent containing ONLY the opened FULL section must not corrupt baseline L01."""
+    ws = WorkspaceData(
+        term="HK262",
+        earned_credits=60,
+        gpa_4=3.1,
+        gpa_10=7.8,
+        target_semester=5,
+        courses=(
+            WorkspaceCourse(
+                code="CO2931",
+                name="Môn A",
+                credits=3,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO2932",
+                name="Môn B",
+                credits=3,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO2933",
+                name="Môn C",
+                credits=3,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO2934",
+                name="Môn D",
+                credits=3,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO2935",
+                name="Môn E",
+                credits=3,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2931",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-101", campus="CS2", weeks=(1, 3, 5)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="CO2932",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=6, start=7, end=9, room="B4-201", campus="CS1", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="CO2932",
+                group="L02",
+                registered=50,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-102", campus="CS2", weeks=(2, 4, 6)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="CO2933",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=2, end=4, room="H6-103", campus="CS2", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="CO2934",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=4, start=2, end=4, room="H6-104", campus="CS2", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="CO2935",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=5, start=2, end=4, room="H6-105", campus="CS2", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+        ),
+    )
+    flt = InteractiveFilter(
+        min_credits=15,
+        max_credits=18,
+        rank_mode="free_days",
+        exclude_full=True,
+        allowed_prefixes=("L",),
+    )
+    base_plan = _make_base_plan(ws, flt)
+    # Partial event omitting L01 and only carrying newly-opened L02
+    partial_event = SeatSnapshotEvent(
+        dot_id="DOT1",
+        term="HK262",
+        course_code="CO2932",
+        source="observer",
+        observed_at="2026-12-09T10:16:00+07:00",
+        sections=(
+            PublicSectionSeat(
+                course_code="CO2932",
+                group="L02",
+                registered=49,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-102", campus="CS2", weeks=(2, 4, 6)
+                    ),
+                ),
+            ),
+        ),
+    )
+    alerts = evaluate_seat_event_for_session(
+        partial_event,
+        workspace=ws,
+        flt=flt,
+        baseline_cluster=base_plan,
+        explicit_rules=(),
+        smart_config=SmartRubricWatchConfig(
+            enabled=True, min_score_gain=1.0, focus_pillar="schedule"
+        ),
+    )
+    assert len(alerts) == 1
+    assert alerts[0].kind == "rubric_upgrade"
+    assert alerts[0].group == "L02"
+    assert alerts[0].score_delta is not None and alerts[0].score_delta >= 1.0
+
+
+def test_mode_a_without_baseline_respects_d1_clashes_and_vietnamese_steps():
+    """Even before first Solve (baseline_cluster=None), Mode A enforces D1 conflicts & emits Vietnamese steps."""
+    ws = WorkspaceData(
+        term="HK262",
+        earned_credits=60,
+        gpa_4=3.1,
+        gpa_10=7.8,
+        target_semester=5,
+        registered_d1={"CO2003": "L01"},
+        courses=(
+            WorkspaceCourse(code="CO2003", name="Cấu trúc dữ liệu", credits=4, groups=("C",)),
+            WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3, groups=("C",)),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2003",
+                group="L01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-101", campus="CS2", weeks=(1, 3, 5)
+                    ),
+                ),
+            ),
+        ),
+    )
+    ev = SeatSnapshotEvent(
+        dot_id="DOT1",
+        term="HK262",
+        course_code="CO2039",
+        source="crowd",
+        observed_at="2026-12-09T10:20:00+07:00",
+        sections=(
+            # Clashes with D1 CO2003 on ODD weeks -> must be skipped!
+            PublicSectionSeat(
+                course_code="CO2039",
+                group="L01",
+                registered=49,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-102", campus="CS2", weeks=(1, 3, 5)
+                    ),
+                ),
+            ),
+            # Disjoint EVEN weeks -> MUST trigger!
+            PublicSectionSeat(
+                course_code="CO2039",
+                group="L02",
+                registered=48,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-103", campus="CS2", weeks=(2, 4, 6)
+                    ),
+                ),
+            ),
+        ),
+    )
+    rule = SeatWatchRule(rule_id="rw_d1", course_code="CO2039", fit_current_schedule=True)
+    alerts = evaluate_seat_event_for_session(
+        ev,
+        workspace=ws,
+        flt=InteractiveFilter(allowed_prefixes=("L",)),
+        baseline_cluster=None,
+        explicit_rules=(rule,),
+        smart_config=SmartRubricWatchConfig(enabled=False),
+    )
+    assert len(alerts) == 1
+    assert alerts[0].group == "L02"
+    assert alerts[0].safe_steps[0]["action"] == "ĐĂNG KÝ MỚI Đ2"
+    embed = build_radar_discord_embed(alerts[0])
+    step_field = embed["embeds"][0]["fields"][-1]["value"]
+    assert "ĐĂNG KÝ MỚI Đ2" in step_field
+    assert "new:" not in step_field
+
+
+def test_discover_d1_swap_section_and_pfiev_hk9_capstone_prep_upgrade():
+    """School-wide: D1 swap_section under allow_d1_edits=True AND 5-year PFIEV HK9 capstone_prep graduation swap."""
+    # 1. D1 swap_section: D1 course on Saturday moves to free weekday when FULL alt section opens
+    ws_d1 = WorkspaceData(
+        term="HK262",
+        earned_credits=60,
+        gpa_4=3.1,
+        gpa_10=7.8,
+        target_semester=5,
+        registered_d1={"EE2901": "CC01"},
+        courses=(
+            WorkspaceCourse(
+                code="EE2901",
+                name="Mạch điện",
+                credits=4,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="EE2902",
+                name="Tín hiệu",
+                credits=4,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="EE2903",
+                name="Điện tử",
+                credits=4,
+                groups=("C",),
+                mandatory_term=5,
+                is_mandatory=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="EE2901",
+                group="CC01",
+                registered=30,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(day=7, start=2, end=4, room="B1-101", campus="CS1"),
+                ),  # Saturday!
+            ),
+            WorkspaceSection(
+                code="EE2901",
+                group="CC02",
+                registered=50,
+                capacity=50,  # FULL weekday morning section -> removes Saturday!
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="B1-102", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2902",
+                group="CC01",
+                registered=30,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B1-103", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2903",
+                group="CC01",
+                registered=30,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="B1-104", campus="CS1"),),
+            ),
+        ),
+    )
+    flt_d1 = InteractiveFilter(
+        min_credits=12,
+        max_credits=16,
+        rank_mode="free_days",
+        allow_d1_edits=True,
+        max_d1_edits=1,
+        exclude_full=True,
+        allowed_prefixes=("CC",),
+    )
+    base_d1 = _make_base_plan(ws_d1, flt_d1)
+    opps_d1 = discover_rubric_upgrade_targets(ws_d1, flt_d1, base_d1, min_score_gain=0.5)
+    assert any(
+        o.shape == "swap_section" and o.target_code == "EE2901" and o.target_group == "CC02"
+        for o in opps_d1
+    )
+
+    # 2. PFIEV 5-year HK9 senior capstone_prep: FULL graduation capstone replaces elective via swap_course
+    ws_pfiev = WorkspaceData(
+        term="HK262",
+        program_id="vp__pfiev_k2022",
+        program_name="Chương trình Kỹ sư chất lượng cao Việt-Pháp (PFIEV)",
+        total_credits_required=160,
+        earned_credits=132,
+        gpa_4=3.3,
+        gpa_10=8.2,
+        target_semester=9,
+        courses=(
+            WorkspaceCourse(
+                code="VP4901",
+                name="Đồ án chuyên ngành PFIEV",
+                credits=4,
+                groups=("G",),
+                mandatory_term=9,
+                canonical_category="graduation",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="VP4902",
+                name="Chuyên đề nâng cao A",
+                credits=3,
+                groups=("E",),
+                mandatory_term=9,
+                canonical_category="major_core",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="VP4903",
+                name="Chuyên đề nâng cao B",
+                credits=3,
+                groups=("E",),
+                mandatory_term=9,
+                canonical_category="major_core",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="VP4904",
+                name="Môn tự chọn phụ",
+                credits=4,
+                groups=("TCTD",),
+                canonical_category="free_elective",
+                outside_ctdt=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="VP4901",
+                group="VP01",
+                registered=30,
+                capacity=30,  # FULL Graduation course!
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="B4-101", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="VP4902",
+                group="VP01",
+                registered=15,
+                capacity=30,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-102", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="VP4903",
+                group="VP01",
+                registered=15,
+                capacity=30,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, room="B4-103", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="VP4904",
+                group="VP01",
+                registered=15,
+                capacity=30,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="B4-104", campus="CS1"),),
+            ),
+        ),
+    )
+    flt_pfiev = InteractiveFilter(
+        min_credits=10,
+        max_credits=12,
+        rank_mode="capstone_prep",
+        exclude_full=True,
+        exclude_projects=False,
+        allowed_prefixes=("VP",),
+    )
+    base_pfiev = _make_base_plan(ws_pfiev, flt_pfiev)
+    opps_pfiev = discover_rubric_upgrade_targets(
+        ws_pfiev, flt_pfiev, base_pfiev, min_score_gain=1.0, focus_pillar="capstone"
+    )
+    assert any(
+        o.shape == "swap_course"
+        and o.target_code == "VP4901"
+        and o.replaced_code == "VP4904"
+        and o.score_delta >= 1.0
+        for o in opps_pfiev
+    )

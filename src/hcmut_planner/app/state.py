@@ -73,6 +73,7 @@ from ..mybk.scanner import (
 from ..mybk.seat_radar import (
     EphemeralObserverPoller,
     SeatFeedHub,
+    dispatch_radar_discord_alert,
     send_radar_discord_alert,
 )
 from ..mybk.security import has_valid_mybk_cookies
@@ -106,6 +107,7 @@ logger = logging.getLogger(__name__)
 _CTDT_TKB_SESSION_CACHE_TTL_SECONDS = 1800.0
 _MAX_RADAR_EXPLICIT_RULES = 12
 _RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS = 30.0
+_RADAR_WEBHOOK_TEST_COOLDOWN_SECONDS = 60.0
 _VN_TZ = timezone(timedelta(hours=7))
 
 
@@ -281,6 +283,8 @@ class AppState:
     radar_alert_cond: threading.Condition = field(init=False, repr=False)
     radar_discord_webhook: str = field(default="", repr=False)
     radar_last_personal_refresh_at: float = field(default=0.0, repr=False)
+    radar_last_webhook_test_at: float = field(default=0.0, repr=False)
+    _radar_closed: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         self.scan_event_cond = threading.Condition(self.lock)
@@ -1328,6 +1332,7 @@ class AppState:
             self.workspace_version += 1
             ws_ver = self.workspace_version
             self._clear_memos_locked()
+            self.radar_opportunities.clear()
             if not self.is_ephemeral and not is_demo:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 self.cache_path.write_text(updated_ws.model_dump_json(indent=2), encoding="utf-8")
@@ -1337,6 +1342,7 @@ class AppState:
             if self.workspace_version == ws_ver:
                 self.last_result = res
             state_payload = self.get_state_payload_locked()
+        self._sync_radar_subscription()
 
         return {
             "ok": True,
@@ -1383,8 +1389,20 @@ class AppState:
         self.radar_alerts.clear()
         self.radar_discord_webhook = ""
         self.radar_last_personal_refresh_at = 0.0
+        self.radar_last_webhook_test_at = 0.0
         self.radar_alert_seq += 1
         self.radar_alert_cond.notify_all()
+
+    def close_radar(self) -> None:
+        """Mark session radar stream closed and wake any waiting SSE clients."""
+        with self.lock:
+            self._radar_closed = True
+            self.radar_alert_seq += 1
+            self.radar_alert_cond.notify_all()
+
+    def is_radar_closed(self) -> bool:
+        with self.lock:
+            return self._radar_closed
 
     def _watched_codes_locked(self) -> set[str]:
         codes: set[str] = {r.course_code.upper() for r in self.radar_explicit_rules}
@@ -1422,12 +1440,15 @@ class AppState:
                 return copy.deepcopy(cl)
         return copy.deepcopy(clusters[0]) if isinstance(clusters[0], dict) else None
 
-    def get_radar_snapshot(self) -> dict[str, Any]:
+    def get_radar_snapshot_with_seq(self) -> tuple[dict[str, Any], int, set[str]]:
+        """Atomically capture radar snapshot, alert sequence, and alert IDs for SSE sync."""
         with self.lock:
+            seq = self.radar_alert_seq
             rules = [r.model_dump(mode="json") for r in self.radar_explicit_rules]
             smart = self.radar_smart_config.model_dump(mode="json")
             opps = [o.model_dump(mode="json") for o in self.radar_opportunities]
             alerts = [a.model_dump(mode="json") for a in self.radar_alerts]
+            seen_ids = {a.alert_id for a in self.radar_alerts}
             wh_masked = (
                 mask_discord_webhook(self.radar_discord_webhook)
                 if self.radar_discord_webhook
@@ -1449,7 +1470,7 @@ class AppState:
                 ),
             }
         )
-        return {
+        snap = {
             "explicit_rules": rules,
             "max_explicit_rules": _MAX_RADAR_EXPLICIT_RULES,
             "smart_config": smart,
@@ -1464,6 +1485,11 @@ class AppState:
             },
             "feed": feed_status,
         }
+        return snap, seq, seen_ids
+
+    def get_radar_snapshot(self) -> dict[str, Any]:
+        snap, _seq, _seen = self.get_radar_snapshot_with_seq()
+        return snap
 
     def discover_radar_opportunities(
         self,
@@ -1605,10 +1631,23 @@ class AppState:
                 "Chỉ hỗ trợ link Discord Webhook hợp lệ (https://discord.com/api/webhooks/...)."
             )
         canonical = parsed[0]
+        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        can_send_test = False
+        retry_after_s = 0
         with self.lock:
             self.radar_discord_webhook = canonical
+            if send_test:
+                elapsed = now - self.radar_last_webhook_test_at
+                if (
+                    self.radar_last_webhook_test_at > 0.0
+                    and elapsed < _RADAR_WEBHOOK_TEST_COOLDOWN_SECONDS
+                ):
+                    retry_after_s = max(1, int(_RADAR_WEBHOOK_TEST_COOLDOWN_SECONDS - elapsed))
+                else:
+                    self.radar_last_webhook_test_at = now
+                    can_send_test = True
         test_sent = False
-        if send_test:
+        if can_send_test:
             sample = SeatAlertEvent(
                 alert_id=f"test_{secrets.token_hex(4)}",
                 kind="explicit_watch",
@@ -1627,6 +1666,7 @@ class AppState:
         return {
             "ok": True,
             "test_sent": test_sent,
+            "retry_after_s": retry_after_s,
             "radar": self.get_radar_snapshot(),
         }
 
@@ -1657,11 +1697,6 @@ class AppState:
             return []
 
         hub = self.seat_feed_hub
-        if hub is not None:
-            for sec in event.sections:
-                if sec.remaining <= 0:
-                    hub.record_group_closed(sid, event.course_code, sec.label)
-
         candidate_alerts = evaluate_seat_event_for_session(
             event,
             workspace=ws,
@@ -1671,6 +1706,11 @@ class AppState:
             smart_config=smart_cfg,
             catalog_overlay=overlay,
         )
+        if hub is not None:
+            matched_groups = {al.group for al in candidate_alerts}
+            for sec in event.sections:
+                if sec.remaining <= 0 or sec.label not in matched_groups:
+                    hub.record_group_closed(sid, event.course_code, sec.label)
         if not candidate_alerts:
             return []
 
@@ -1707,11 +1747,7 @@ class AppState:
 
         if wh_url:
             for al in accepted:
-                threading.Thread(
-                    target=send_radar_discord_alert,
-                    args=(wh_url, al),
-                    daemon=True,
-                ).start()
+                dispatch_radar_discord_alert(wh_url, al)
         return accepted
 
     def trigger_personal_radar_refresh(self, codes: Sequence[str] = ()) -> dict[str, Any]:
@@ -1885,11 +1921,41 @@ class AppState:
             ws = self.workspace
             overlay = self.catalog_overlay
             ws_ver = self.workspace_version
+            filter_changed = eff_flt != self.last_filter
             self.last_filter = eff_flt
         res = self._solve_with_gate_and_memo(ws, eff_flt, overlay, ws_ver)
+        smart_to_refresh: tuple[SmartRubricWatchConfig, dict[str, Any]] | None = None
+        should_sync_sub = False
         with self.lock:
             if self.workspace_version == ws_ver:
                 self.last_result = res
+                if filter_changed:
+                    if self.radar_opportunities:
+                        self.radar_opportunities.clear()
+                        should_sync_sub = True
+                    if self.radar_smart_config.enabled:
+                        base_cl = self._resolve_baseline_cluster_locked(
+                            self.radar_smart_config.baseline_rank
+                        )
+                        if base_cl is not None:
+                            smart_to_refresh = (self.radar_smart_config, base_cl)
+                        should_sync_sub = True
+        if smart_to_refresh is not None:
+            scfg, base_cl = smart_to_refresh
+            refreshed_opps = discover_rubric_upgrade_targets(
+                ws,
+                eff_flt,
+                base_cl,
+                min_score_gain=scfg.min_score_gain,
+                focus_pillar=scfg.focus_pillar,
+                max_opportunities=10,
+                catalog_overlay=overlay,
+            )
+            with self.lock:
+                if self.workspace_version == ws_ver and self.last_filter == eff_flt:
+                    self.radar_opportunities = list(refreshed_opps)
+        if should_sync_sub:
+            self._sync_radar_subscription()
         return res
 
     def check_roadmap_sat_candidates(
@@ -2564,20 +2630,34 @@ class SessionManager:
             st.last_result = copy.deepcopy(tmpl_res)
         return st
 
-    def _evict_expired_locked(self, now: float) -> list[str]:
+    def _cleanup_evicted_states(self, evicted_states: Sequence[AppState]) -> None:
+        """Unregister radar subscriptions and wake SSE streams outside SessionManager._lock."""
+        for st in evicted_states:
+            if self.seat_feed_hub is not None:
+                try:
+                    self.seat_feed_hub.unregister_session(st.radar_session_id)
+                except Exception:
+                    logger.debug("SeatFeedHub unregister failed on session cleanup", exc_info=True)
+            try:
+                st.close_radar()
+            except Exception:
+                logger.debug("Radar close failed on session cleanup", exc_info=True)
+
+    def _evict_expired_locked(self, now: float) -> tuple[list[str], list[AppState]]:
         expired = [
             sid
             for sid, st in self.sessions.items()
             if (now - st.last_seen) > self.ttl_seconds and st.scan_status != "running"
         ]
+        evicted_states: list[AppState] = []
         for sid in expired:
             popped = self.sessions.pop(sid, None)
-            if popped is not None and self.seat_feed_hub is not None:
-                self.seat_feed_hub.unregister_session(popped.radar_session_id)
-        return expired
+            if popped is not None:
+                evicted_states.append(popped)
+        return expired, evicted_states
 
-    def _evict_locked(self, now: float) -> list[str]:
-        evicted = self._evict_expired_locked(now)
+    def _evict_locked(self, now: float) -> tuple[list[str], list[AppState]]:
+        evicted, evicted_states = self._evict_expired_locked(now)
         while len(self.sessions) >= self.max_sessions:
             idle_candidates = [
                 (st.last_seen, sid)
@@ -2589,35 +2669,36 @@ class SessionManager:
             _, oldest_sid = min(idle_candidates)
             popped = self.sessions.pop(oldest_sid, None)
             if popped is not None:
-                if self.seat_feed_hub is not None:
-                    self.seat_feed_hub.unregister_session(popped.radar_session_id)
+                evicted_states.append(popped)
                 evicted.append(oldest_sid)
-        return evicted
+        return evicted, evicted_states
 
     def get_existing(self, sid: str | None) -> tuple[str, AppState] | None:
         """Read-only lookup for an existing session; never allocates or capacity-evicts."""
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
-            expired = self._evict_expired_locked(now)
+            expired, evicted_states = self._evict_expired_locked(now)
             st = self.sessions.get(sid) if sid else None
             if st is not None and sid:
                 st.last_seen = now
                 found: tuple[str, AppState] | None = (sid, st)
             else:
                 found = None
+        self._cleanup_evicted_states(evicted_states)
         self._notify_evicted(expired)
         return found
 
     def get_or_create(self, sid: str | None) -> tuple[str, AppState, bool]:
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
-            expired = self._evict_expired_locked(now)
+            expired, evicted_states = self._evict_expired_locked(now)
             if sid and sid in self.sessions:
                 st = self.sessions[sid]
                 st.last_seen = now
                 existing_found: tuple[str, AppState, bool] | None = (sid, st, False)
             else:
                 existing_found = None
+        self._cleanup_evicted_states(evicted_states)
         self._notify_evicted(expired)
         if existing_found is not None:
             return existing_found
@@ -2627,10 +2708,11 @@ class SessionManager:
         new_sid = secrets.token_urlsafe(24)
         now_insert = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
-            evicted = self._evict_locked(now_insert)
+            evicted, cap_evicted_states = self._evict_locked(now_insert)
             new_st.last_seen = now_insert
             new_st.cookie_issued_at = now_insert
             self.sessions[new_sid] = new_st
+        self._cleanup_evicted_states(cap_evicted_states)
         self._notify_evicted(evicted)
         return new_sid, new_st, True
 
@@ -2638,10 +2720,13 @@ class SessionManager:
         new_st = self._new_state()
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
+            old_popped = self.sessions.get(sid)
             new_st.last_seen = now
             new_st.cookie_issued_at = now
             self.sessions[sid] = new_st
-            return new_st
+        if old_popped is not None:
+            self._cleanup_evicted_states([old_popped])
+        return new_st
 
     def rotate_session(self, old_sid: str) -> tuple[str, AppState]:
         """Destroy ``old_sid`` and issue a fresh session ID + state outside the global lock."""
@@ -2650,21 +2735,23 @@ class SessionManager:
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
             old_popped = self.sessions.pop(old_sid, None)
-            if old_popped is not None and self.seat_feed_hub is not None:
-                self.seat_feed_hub.unregister_session(old_popped.radar_session_id)
-            evicted = self._evict_locked(now)
+            evicted, evicted_states = self._evict_locked(now)
+            if old_popped is not None:
+                evicted_states.append(old_popped)
             new_st.last_seen = now
             new_st.cookie_issued_at = now
             self.sessions[new_sid] = new_st
+        self._cleanup_evicted_states(evicted_states)
         self._notify_evicted(evicted)
         return new_sid, new_st
 
     def active_count(self) -> int:
         with self._lock:
-            expired = self._evict_expired_locked(
+            expired, evicted_states = self._evict_expired_locked(
                 facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
             )
             count = len(self.sessions)
+        self._cleanup_evicted_states(evicted_states)
         self._notify_evicted(expired)
         return count
 
