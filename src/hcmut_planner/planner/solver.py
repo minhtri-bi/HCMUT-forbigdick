@@ -30,6 +30,7 @@ from ..domain.schedule import (
 )
 from ..rules.academic import (
     PLAN_RANKING_LABELS,
+    PLAN_RANKING_PILLARS,
     WORKLOAD_RUBRIC,
     WORKLOAD_SCALE,
     AcademicStanding,
@@ -68,6 +69,7 @@ from .scoring import (
     _ANCHOR_EDIT_KEEP_SECTION_BONUS,
     _FORCE_INCLUDE_BONUS,
     _FRIEND_MATCH_WEIGHTS,
+    _FRONTLOAD_CLEAR_CATEGORIES,
     _build_cluster_from_assignment,
     _compute_anchor_diff,
     _compute_friend_match_stats,
@@ -142,6 +144,14 @@ def solve_interactive(
     zero_credit_policies: dict[str, ZeroCreditSolverPolicy] = ctx["zero_credit_policies"]
     tctd_satisfied_early: bool = ctx["tctd_satisfied_early"]
     exempt_outside_tctd_codes: set[str] = ctx["exempt_outside_tctd_codes"]
+    rubric_context: dict[str, Any] = ctx["rubric_context"]
+    has_zc_pending: bool = bool(rubric_context.get("has_zero_credit_pending", False))
+    grad_path_codes: frozenset[str] = frozenset(rubric_context.get("graduation_path_codes", ()))
+    pending_zc_buckets: frozenset[str] = frozenset(
+        rubric_context.get("pending_zero_credit_buckets", ())
+    )
+    total_terms_horizon: int = max(8, int(rubric_context.get("total_terms", 8) or 8))
+    is_senior_phase: bool = workspace.target_semester >= total_terms_horizon - 2
 
     # Schedule-aware auto-recommendation for eligible outside-CTĐT (TCTD) courses
     def _section_fits_fixed_schedule(sec: WorkspaceSection) -> bool:
@@ -270,6 +280,8 @@ def solve_interactive(
         list[cp_model.IntVar],
         list[cp_model.IntVar],
         dict[int, cp_model.IntVar],
+        dict[tuple[int, str], cp_model.IntVar],
+        list[cp_model.IntVar],
     ]:
         model = cp_model.CpModel()
         take_var: dict[str, cp_model.IntVar] = {}
@@ -617,15 +629,58 @@ def solve_interactive(
                 idle_vars.append(day_gap_var)
 
         day_used_vars: dict[int, cp_model.IntVar] = {}
+        half_day_used_vars: dict[tuple[int, str], cp_model.IntVar] = {}
+        consec_free_vars: list[cp_model.IntVar] = []
         if track_days:
             for day in range(2, 8):
-                day_sec_vs = list({id(v): v for _, v, _, _ in day_entries.get(day, ())}.values())
+                entries_d = day_entries.get(day, ())
+                day_sec_vs = list({id(v): v for _, v, _, _ in entries_d}.values())
                 if day_sec_vs:
                     used_d = model.new_bool_var(f"used_d{day}")
                     model.add_max_equality(used_d, day_sec_vs)
                     day_used_vars[day] = used_d
+                if 2 <= day <= 6 and entries_d:
+                    am_vs = list(
+                        {
+                            id(v): v for _, v, sl, _ in entries_d if sl.start <= 6 and sl.end >= 1
+                        }.values()
+                    )
+                    if am_vs:
+                        used_am = model.new_bool_var(f"used_am_d{day}")
+                        model.add_max_equality(used_am, am_vs)
+                        half_day_used_vars[(day, "am")] = used_am
+                    pm_vs = list(
+                        {
+                            id(v): v for _, v, sl, _ in entries_d if sl.start <= 12 and sl.end >= 7
+                        }.values()
+                    )
+                    if pm_vs:
+                        used_pm = model.new_bool_var(f"used_pm_d{day}")
+                        model.add_max_equality(used_pm, pm_vs)
+                        half_day_used_vars[(day, "pm")] = used_pm
+            for day in range(2, 6):
+                u_cur = day_used_vars.get(day)
+                u_nxt = day_used_vars.get(day + 1)
+                if u_cur is None and u_nxt is None:
+                    continue
+                cf = model.new_bool_var(f"consec_free_{day}_{day + 1}")
+                if u_cur is not None:
+                    model.add(cf <= 1 - u_cur)
+                if u_nxt is not None:
+                    model.add(cf <= 1 - u_nxt)
+                consec_free_vars.append(cf)
 
-        return model, take_var, sec_vars, d1_edit_flags, switch_flags, idle_vars, day_used_vars
+        return (
+            model,
+            take_var,
+            sec_vars,
+            d1_edit_flags,
+            switch_flags,
+            idle_vars,
+            day_used_vars,
+            half_day_used_vars,
+            consec_free_vars,
+        )
 
     # Solve ranked unique clusters using per-cluster optimal cuts (fast & never redundant!)
     clusters_out: list[dict[str, Any]] = []
@@ -635,12 +690,18 @@ def solve_interactive(
     if not pin_errors and (
         eligible_new_codes or (flt.min_credits <= d1_credits <= flt.max_credits)
     ):
-        # Unified 2-Tier Objective aligned with 8 RankModes & 10-Criterion Rubric
+        # Unified 2-Tier Objective aligned with 9 RankModes & 4-Pillar 12-Criterion Rubric v2
         credit_weight = (
             110
             if flt.rank_mode == "max_credits"
             else (
-                90 if flt.rank_mode == "on_track" else (55 if flt.rank_mode == "free_days" else 75)
+                90
+                if flt.rank_mode == "on_track"
+                else (
+                    (65 if is_senior_phase else 85)
+                    if flt.rank_mode == "capstone_prep"
+                    else (55 if flt.rank_mode == "free_days" else 75)
+                )
             )
         )
         workload_penalty = (
@@ -659,9 +720,18 @@ def solve_interactive(
         switch_penalty = -95 if flt.rank_mode in {"light_load", "free_days", "exam_safe"} else -65
         idle_penalty = -9 if flt.rank_mode in {"light_load", "free_days", "exam_safe"} else -5
         unlock_tq_w = (
-            58 if flt.rank_mode == "on_track" else (48 if flt.rank_mode == "max_credits" else 30)
+            62
+            if flt.rank_mode == "capstone_prep"
+            else (
+                58
+                if flt.rank_mode == "on_track"
+                else (48 if flt.rank_mode == "max_credits" else 30)
+            )
         )
         unlock_kn_w = max(8, round(unlock_tq_w * 0.45))
+        use_day_tracking = flt.rank_mode in {"free_days", "light_load"} or (
+            flt.rank_mode == "capstone_prep" and is_senior_phase
+        )
 
         def _build_scored_model() -> tuple[
             cp_model.CpModel,
@@ -676,7 +746,9 @@ def solve_interactive(
                 m_sw_flags,
                 m_idle_vars,
                 m_day_vars,
-            ) = _build_cp_model(eligible_new_codes, track_days=(flt.rank_mode == "free_days"))
+                m_half_day_vars,
+                m_consec_free_vars,
+            ) = _build_cp_model(eligible_new_codes, track_days=use_day_tracking)
             total_tc_expr = d1_credits + sum(
                 (
                     0
@@ -705,11 +777,23 @@ def solve_interactive(
                 a = assessments[code]
                 pol = zero_credit_policies.get(code)
                 if c_obj.credits == 0 or pol is not None:
+                    zc_cls = zero_credit_classes.get(code)
+                    is_pending_zc = bool(
+                        zc_cls is not None
+                        and zc_cls.schedulable
+                        and (code in failed_codes or zc_cls.bucket in pending_zc_buckets)
+                    )
                     if code in force_include_set:
                         course_scores.append(500 * t_out[code])
                     elif pol is not None:
                         if pol.allow_in_cp_sat:
-                            course_scores.append(pol.cp_sat_bonus * t_out[code])
+                            zc_bonus = pol.cp_sat_bonus
+                            if is_pending_zc:
+                                if flt.rank_mode == "capstone_prep":
+                                    zc_bonus += 140
+                                elif flt.rank_mode == "on_track":
+                                    zc_bonus += 60
+                            course_scores.append(zc_bonus * t_out[code])
                         else:
                             m_out.add(t_out[code] == 0)
                     elif code in failed_codes or a.tier == 1:
@@ -727,13 +811,32 @@ def solve_interactive(
                     tq_u = len(a.unlocks_tq_codes)
                     kn_u = max(0, len(a.unlocks_codes) - tq_u)
                     score += unlock_tq_w * min(3, tq_u) + unlock_kn_w * min(3, kn_u)
+                    chain_d = int(transitive_unlocks.get(code.upper(), ((), 0))[1])
+                    if flt.rank_mode == "capstone_prep":
+                        if code.upper() in grad_path_codes:
+                            score += 180
+                        if chain_d >= 2:
+                            score += 55 * min(3, chain_d - 1)
+                        if not is_senior_phase:
+                            if (
+                                c_obj.canonical_category in _FRONTLOAD_CLEAR_CATEGORIES
+                                or c_obj.outside_ctdt
+                            ):
+                                score += 95
+                        elif c_obj.canonical_category == "graduation":
+                            score += 260
+                    elif flt.rank_mode == "on_track":
+                        if code.upper() in grad_path_codes:
+                            score += 90
+                        if chain_d >= 2:
+                            score += 25 * min(3, chain_d - 1)
 
                 if a.tier == 1:
                     score += 480
                     if _is_overdue_mandatory(code):
-                        score += 220 if flt.rank_mode == "on_track" else 110
+                        score += 220 if flt.rank_mode in {"on_track", "capstone_prep"} else 110
                     elif _is_on_term_mandatory(code):
-                        score += 110 if flt.rank_mode == "on_track" else 45
+                        score += 110 if flt.rank_mode in {"on_track", "capstone_prep"} else 45
                 else:
                     score += 90
                     if a.is_retake:
@@ -757,7 +860,7 @@ def solve_interactive(
                         and a.canonical_category in satisfied_elective_blocks
                         and code not in force_include_set
                     ):
-                        score -= 110 if flt.rank_mode == "on_track" else 55
+                        score -= 110 if flt.rank_mode in {"on_track", "capstone_prep"} else 55
                     elif (
                         not a.is_retake
                         and code in tctd_recs_by_code
@@ -834,7 +937,18 @@ def solve_interactive(
                 terms.append(idle_penalty * gv)
             if flt.rank_mode == "free_days":
                 for day, used_d in m_day_vars.items():
-                    terms.append((-460 if day == 7 else -380) * used_d)
+                    terms.append((-460 if day == 7 else -360) * used_d)
+                for hd_v in m_half_day_vars.values():
+                    terms.append(-120 * hd_v)
+                for cf_v in m_consec_free_vars:
+                    terms.append(110 * cf_v)
+            elif use_day_tracking:
+                for day, used_d in m_day_vars.items():
+                    terms.append((-160 if day == 7 else -70) * used_d)
+                for hd_v in m_half_day_vars.values():
+                    terms.append(-35 * hd_v)
+                for cf_v in m_consec_free_vars:
+                    terms.append(35 * cf_v)
 
             m_out.maximize(cp_model.LinearExpr.sum(terms))
             return m_out, t_out, s_out
@@ -876,6 +990,7 @@ def solve_interactive(
                 elective_block_cats=elective_block_cats,
                 satisfied_elective_blocks=satisfied_elective_blocks,
                 transitive_unlocks=transitive_unlocks,
+                rubric_context=rubric_context,
             )
 
         eligible_safe_tctd = [
@@ -1092,6 +1207,8 @@ def solve_interactive(
                 has_tracks=has_tracks,
                 eligible_overdue_count=eligible_overdue_count,
                 eligible_on_term_count=eligible_on_term_count,
+                has_zero_credit_pending=has_zc_pending,
+                rubric_context=rubric_context,
             )
             cl["rubric_score"] = r_score
             cl["rubric_grade"] = r_grade
@@ -1346,7 +1463,7 @@ def solve_interactive(
     pairwise_conflicts: list[dict[str, Any]] = []
     if len(diag_pool) >= 2:
         for c1, c2 in combinations(diag_pool, 2):
-            m_pair, tv_pair, _, _, _, _, _ = _build_cp_model([c1, c2])
+            m_pair, tv_pair, _, _, _, _, _, _, _ = _build_cp_model([c1, c2])
             m_pair.add(tv_pair[c1] == 1)
             m_pair.add(tv_pair[c2] == 1)
             p_solver = cp_model.CpSolver()
@@ -1497,6 +1614,7 @@ def solve_interactive(
                     transitive_unlocks.get(code.upper(), ((), 0))[0][:12]
                 ),
                 "chain_depth": int(transitive_unlocks.get(code.upper(), ((), 0))[1]),
+                "on_graduation_path": code.upper() in grad_path_codes,
                 "pinned": code in pinned_set,
                 "force_included": code in force_include_set,
                 "outside_ctdt": bool(c_obj.outside_ctdt),
@@ -1674,8 +1792,12 @@ def solve_interactive(
         "anchor_mode": effective_anchor_mode,
         "focus_tracks": focus_tracks,
         "plan_ranking_rubric": build_plan_ranking_rubric(
-            flt.rank_mode, has_d1=has_d1, has_tracks=has_tracks
+            flt.rank_mode,
+            has_d1=has_d1,
+            has_tracks=has_tracks,
+            has_zero_credit_pending=has_zc_pending,
         ),
+        "plan_ranking_pillars": list(PLAN_RANKING_PILLARS),
         "plan_ranking_modes": [{"id": k, "label": v} for k, v in PLAN_RANKING_LABELS.items()],
         "workload_rubric": list(WORKLOAD_RUBRIC),
         "workload_scale": list(WORKLOAD_SCALE),

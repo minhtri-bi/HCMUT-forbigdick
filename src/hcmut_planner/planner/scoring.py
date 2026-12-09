@@ -25,9 +25,8 @@ from ..domain.models import (
     WorkspaceSlot,
 )
 from ..domain.schedule import (
-    day_has_campus_switch,
+    compute_weekday_free_metrics,
     day_has_lunch_clash,
-    day_week_period_patterns,
     section_schedule_signature,
     sections_conflict,
     slot_week_set,
@@ -736,6 +735,31 @@ def _seat_pair_safety(registered: int, capacity: int) -> float:
     return 0.72 * abs_part + 0.28 * pct_part
 
 
+_FRONTLOAD_CLEAR_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "math_science",
+        "political_law",
+        "foreign_lang",
+        "management",
+        "soft_skills_env",
+        "free_elective",
+        "major_foundation",
+    }
+)
+
+_ZC_BUCKET_SHORT_NAMES: dict[str, str] = {
+    "pe": "GDTC",
+    "defense": "GDQP",
+    "cntn_d3": "CNTN D.3",
+    "jp_lang": "Tiếng Nhật",
+    "jp_culture": "VH Nhật",
+    "sk_skills": "KN bổ trợ",
+    "sp_oisp": "KN OISP",
+    "shcd": "SHCD",
+    "remedial_en": "AV cơ bản",
+}
+
+
 def score_plan_rubric(
     cluster: dict[str, Any],
     flt: InteractiveFilter,
@@ -748,12 +772,29 @@ def score_plan_rubric(
     has_tracks: bool = True,
     eligible_overdue_count: int = 0,
     eligible_on_term_count: int = 0,
+    has_zero_credit_pending: bool | None = None,
+    rubric_context: dict[str, Any] | None = None,
 ) -> tuple[float, str, list[dict[str, Any]], str]:
-    """Score one cluster on the transparent 10-criterion 100-point Plan Ranking Rubric."""
-    weights = effective_plan_ranking_weights(flt.rank_mode, has_d1=has_d1)
+    """Score one cluster on the transparent 4-pillar 12-criterion 100-point Plan Ranking Rubric."""
+    rc = rubric_context or {}
+    eff_has_zc = (
+        bool(has_zero_credit_pending)
+        if has_zero_credit_pending is not None
+        else bool(rc.get("has_zero_credit_pending", True))
+    )
+    weights = effective_plan_ranking_weights(
+        flt.rank_mode,
+        has_d1=has_d1,
+        has_zero_credit_pending=eff_has_zc,
+    )
     rubric_defs = {
         item["key"]: item
-        for item in build_plan_ranking_rubric(flt.rank_mode, has_d1=has_d1, has_tracks=has_tracks)
+        for item in build_plan_ranking_rubric(
+            flt.rank_mode,
+            has_d1=has_d1,
+            has_tracks=has_tracks,
+            has_zero_credit_pending=eff_has_zc,
+        )
     }
 
     added: list[dict[str, Any]] = list(cluster.get("added_courses", ()))
@@ -792,7 +833,35 @@ def score_plan_rubric(
         cluster.get("unlocks_kn_total", max(0, unlocks_total - unlocks_tq_total))
     )
 
-    # 1. credits_progress (W1)
+    total_terms = max(8, int(rc.get("total_terms", cluster.get("total_terms", 8)) or 8))
+    target_semester = max(1, int(rc.get("target_semester", cluster.get("target_semester", 4)) or 4))
+    total_credits_required = max(
+        60,
+        int(rc.get("total_credits_required", cluster.get("total_credits_required", 128)) or 128),
+    )
+    has_tctl_ctx = (
+        "projected_tctl" in rc or "projected_tctl" in cluster or "projected_late_load" in cluster
+    )
+    projected_tctl = int(rc.get("projected_tctl", cluster.get("projected_tctl", 0)) or 0)
+    term_new_credits = int(
+        cluster.get(
+            "term_new_credits",
+            sum(
+                int(c.get("credits", 0))
+                for c in added
+                if not c.get("is_retake") and int(c.get("credits", 0)) > 0
+            )
+            + int(cluster.get("d1_credits", 0)),
+        )
+    )
+    if term_new_credits == 0 and total_credits > 0 and not has_retake and not added:
+        term_new_credits = total_credits
+
+    # =========================================================================
+    # PILLAR 1: Tiến độ & Điều kiện TN (progress)
+    # =========================================================================
+
+    # 1. credits_progress
     w_credits = weights["credits_progress"]
     eff_max_tc = (
         max_possible_credits if max_possible_credits >= flt.min_credits else flt.max_credits
@@ -820,15 +889,21 @@ def score_plan_rubric(
             t1_ratio = min(1.0, t1_hits / min(2, eligible_tier1_count))
     else:
         t1_ratio = min(1.0, t1_hits / min(2, eligible_tier1_count))
-    credits_score = round(w_credits * (0.70 * credit_ratio + 0.30 * t1_ratio), 1)
+    credits_base_ratio = 0.70 * credit_ratio + 0.30 * t1_ratio
+    below_floor_guard = total_credits < 11 and max_possible_credits >= 11 and flt.min_credits >= 11
+    if below_floor_guard:
+        credits_base_ratio = max(0.0, credits_base_ratio - 0.15)
+    credits_score = round(w_credits * credits_base_ratio, 1)
     if t1_hits > 0:
         credits_detail = f"Đạt {total_credits}/{target_tc} TC mục tiêu · gồm {t1_hits} môn Tầng 1"
     elif eligible_tier1_count > 0:
         credits_detail = f"Đạt {total_credits}/{target_tc} TC mục tiêu · chưa gồm môn Tầng 1"
     else:
         credits_detail = f"Đạt {total_credits}/{target_tc} TC mục tiêu"
+    if below_floor_guard:
+        credits_detail += " · dưới sàn 11 TC/kỳ chính"
 
-    # 2. roadmap_timing (W2) — overdue & on-term KHGD prioritization
+    # 2. roadmap_timing — overdue/on-term KHGD (85%) + TCTL cumulative pace (15%)
     w_roadmap = weights["roadmap_timing"]
     overdue_taken = int(cluster.get("overdue_taken_count", 0))
     on_term_taken = int(cluster.get("on_term_taken_count", 0))
@@ -839,9 +914,7 @@ def score_plan_rubric(
         skip_penalty = (
             0.22 * min(2, future_elective_cnt) if overdue_taken < eligible_overdue_count else 0.0
         )
-        roadmap_ratio = max(
-            0.0, min(1.0, 0.25 + 0.65 * overdue_ratio + on_term_bonus - skip_penalty)
-        )
+        khgd_ratio = max(0.0, min(1.0, 0.25 + 0.65 * overdue_ratio + on_term_bonus - skip_penalty))
         if overdue_taken > 0:
             roadmap_detail = (
                 f"Ưu tiên dứt điểm {overdue_taken}/{eligible_overdue_count} môn trễ KHGD"
@@ -851,7 +924,7 @@ def score_plan_rubric(
             roadmap_detail = f"Bỏ sót {eligible_overdue_count} môn bắt buộc trễ KHGD đang mở lớp"
     elif eligible_on_term_count > 0:
         on_term_ratio = min(1.0, on_term_taken / min(2, eligible_on_term_count))
-        roadmap_ratio = max(
+        khgd_ratio = max(
             0.0,
             min(1.0, 0.55 + 0.45 * on_term_ratio - 0.12 * min(2, future_elective_cnt)),
         )
@@ -861,17 +934,217 @@ def score_plan_rubric(
             else "Chưa gồm môn đúng kỳ KHGD (thiên tự chọn / cải thiện)"
         )
     else:
-        roadmap_ratio = max(0.30, 0.90 - 0.10 * min(3, future_elective_cnt))
+        khgd_ratio = max(0.30, 0.90 - 0.10 * min(3, future_elective_cnt))
         roadmap_detail = (
             "Đúng tiến độ KHGD (không có môn bắt buộc trễ kỳ)"
             if future_elective_cnt == 0
             else f"Không có môn trễ KHGD · {future_elective_cnt} môn học vượt kỳ"
         )
+
+    post_tctl = projected_tctl + term_new_credits
+    if has_tctl_ctx:
+        expected_tctl = total_credits_required * min(1.0, target_semester / max(1, total_terms))
+        tctl_deficit = expected_tctl - post_tctl
+        if tctl_deficit <= 0:
+            pace_ratio = 1.0
+        elif tctl_deficit < 10.0:
+            pace_ratio = max(0.55, 1.0 - 0.045 * tctl_deficit)
+        else:
+            pace_ratio = max(0.15, 0.55 - 0.03 * (tctl_deficit - 10.0))
+            if term_new_credits < 12:
+                pace_ratio = max(0.10, pace_ratio - 0.10)
+        roadmap_ratio = max(0.0, min(1.0, 0.85 * khgd_ratio + 0.15 * pace_ratio))
+        if tctl_deficit >= 10.0:
+            roadmap_detail += f" · TCTL sau kỳ {post_tctl}/{round(expected_tctl)} TC"
+    else:
+        roadmap_ratio = khgd_ratio
     roadmap_score = round(w_roadmap * roadmap_ratio, 1)
 
-    # 3. curriculum_unlock (W3) — TQ/HT (1.0) vs KN (0.45) + track cohesion (only if has_tracks)
+    # 3. zero_credit_compliance (NEW)
+    w_zc = weights["zero_credit_compliance"]
+    if not eff_has_zc:
+        zc_ratio = 0.0
+        zc_score = 0.0
+        zc_detail = "Không còn mốc 0 TC cần xếp kỳ này — trọng số tự phân bổ"
+    else:
+        has_failed_zc = bool(rc.get("has_failed_zc_retake", False))
+        is_senior_phase_zc = target_semester >= total_terms - 2
+        if has_failed_zc or flt.rank_mode == "capstone_prep" or is_senior_phase_zc:
+            zc_urgency = 1.0
+        elif target_semester >= max(4, total_terms - 4):
+            zc_urgency = 0.85
+        else:
+            zc_urgency = 0.70
+
+        if "zero_credit_pending_taken" in cluster:
+            zc_taken_w = float(cluster.get("zero_credit_pending_taken", 0.0))
+            zc_taken_cnt = int(cluster.get("zero_credit_pending_count", 0))
+            zc_buckets_hit = list(cluster.get("zero_credit_pending_buckets_hit", ()))
+        else:
+            zc_taken_w = sum(
+                1.5 if c.get("is_failed_retake") else 1.0
+                for c in added
+                if int(c.get("credits", 0)) == 0 or bool(c.get("zero_credit_bucket"))
+            )
+            zc_taken_cnt = sum(
+                1
+                for c in added
+                if int(c.get("credits", 0)) == 0 or bool(c.get("zero_credit_bucket"))
+            )
+            zc_buckets_hit = [
+                _ZC_BUCKET_SHORT_NAMES.get(str(c.get("zero_credit_bucket") or ""), "0 TC")
+                for c in added
+                if int(c.get("credits", 0)) == 0 or bool(c.get("zero_credit_bucket"))
+            ]
+        zc_target = max(1, min(2, int(rc.get("eligible_pending_zc_count", 1) or 1)))
+        if zc_taken_w > 0.0:
+            zc_ratio = min(1.0, 0.85 + 0.15 * min(1.0, zc_taken_w / zc_target))
+            b_lbl = "/".join(dict.fromkeys(zc_buckets_hit)) if zc_buckets_hit else "0 TC"
+            zc_detail = (
+                f"Xử lý {max(1, zc_taken_cnt)}/{zc_target} mốc 0 TC còn thiếu ({b_lbl}) "
+                "· tránh dồn nợ năm cuối"
+            )
+        else:
+            zc_ratio = max(0.20, 0.65 - 0.35 * zc_urgency)
+            zc_detail = "Chưa chọn mốc 0 TC đang mở · nên rải sớm tránh kẹt điều kiện TN"
+        zc_score = round(w_zc * zc_ratio, 1)
+
+    # =========================================================================
+    # PILLAR 2: Đường băng Đồ án & CTĐT (capstone)
+    # =========================================================================
+
+    # 4. capstone_runway (NEW — phase-adaptive for 4-year & 5-year curricula)
+    w_capstone = weights["capstone_runway"]
+    remaining_terms_after = max(1, total_terms - target_semester)
+    remaining_credits_after = max(0, total_credits_required - post_tctl)
+    projected_late_load = float(
+        cluster.get(
+            "projected_late_load",
+            round(remaining_credits_after / remaining_terms_after, 1)
+            if has_tctl_ctx
+            else round(
+                max(0, total_credits_required - total_credits * target_semester)
+                / remaining_terms_after,
+                1,
+            ),
+        )
+    )
+    is_senior_phase = target_semester >= total_terms - 2
+    block_overfill_cnt = int(cluster.get("block_overfill_count", 0))
+
+    if not is_senior_phase:
+        if projected_late_load <= 13.0:
+            load_relief = 1.0
+        elif projected_late_load >= 19.0:
+            load_relief = 0.20
+        else:
+            load_relief = 1.0 - 0.80 * ((projected_late_load - 13.0) / 6.0)
+
+        frontload_cnt = int(
+            cluster.get(
+                "frontload_clear_count",
+                sum(
+                    1
+                    for c in added
+                    if not c.get("is_retake")
+                    and (
+                        str(c.get("canonical_category") or "") in _FRONTLOAD_CLEAR_CATEGORIES
+                        or bool(c.get("outside_ctdt"))
+                        or bool(c.get("zero_credit_bucket"))
+                    )
+                ),
+            )
+        )
+        new_course_denom = max(
+            1,
+            int(
+                cluster.get(
+                    "new_course_count",
+                    sum(1 for c in added if not c.get("is_retake")) or len(added) or 1,
+                )
+            ),
+        )
+        front_ratio = min(1.0, 0.35 + 0.65 * min(1.0, frontload_cnt / new_course_denom))
+
+        grad_gate = round(0.72 * total_credits_required)
+        if target_semester <= 4:
+            target_gate = 60
+            gate_lbl = "cổng 3xxx (60 TC)"
+        elif target_semester <= total_terms - 3:
+            target_gate = 90 if total_terms <= 8 else max(90, round(0.62 * total_credits_required))
+            gate_lbl = f"cổng 4xxx ({target_gate} TC)"
+        else:
+            target_gate = grad_gate
+            gate_lbl = f"cổng Đồ án ({grad_gate} TC)"
+
+        if has_tctl_ctx:
+            if post_tctl >= target_gate:
+                gate_ratio = 1.0
+                gate_txt = f"vượt {gate_lbl}"
+            else:
+                gate_ratio = max(0.50, min(0.95, 0.50 + 0.45 * (post_tctl / max(1, target_gate))))
+                gate_txt = f"tiến tới {gate_lbl}"
+        else:
+            gate_ratio = 0.78
+            gate_txt = f"mục tiêu {gate_lbl}"
+
+        capstone_ratio = max(
+            0.0, min(1.0, 0.45 * load_relief + 0.35 * front_ratio + 0.20 * gate_ratio)
+        )
+        capstone_detail = (
+            f"Dự kiến giai đoạn Đồ án ~{projected_late_load:.1f} TC/kỳ · "
+            f"dọn {frontload_cnt} môn nền/tự chọn · {gate_txt}"
+        )
+    else:
+        elig_grad_cnt = int(rc.get("eligible_graduation_course_count", 0))
+        grad_taken = int(cluster.get("graduation_block_taken_count", 0))
+        grad_comp = 1.0 if (grad_taken > 0 or elig_grad_cnt == 0) else 0.25
+
+        ideal_cap = 10 if target_semester >= total_terms else 14
+        tc_light = (
+            1.0
+            if total_credits <= ideal_cap
+            else max(0.25, 1.0 - 0.12 * (total_credits - ideal_cap))
+        )
+        course_cnt = int(cluster.get("total_courses_count", len(added) + (1 if has_d1 else 0)))
+        cnt_light = 1.0 if course_cnt <= 5 else max(0.40, 1.0 - 0.15 * (course_cnt - 5))
+        lightness = 0.65 * tc_light + 0.35 * cnt_light
+
+        support_ratio = (
+            1.0 if block_overfill_cnt == 0 else max(0.20, 1.0 - 0.40 * block_overfill_cnt)
+        )
+        capstone_ratio = max(
+            0.0, min(1.0, 0.45 * grad_comp + 0.35 * lightness + 0.20 * support_ratio)
+        )
+        grad_note = (
+            " · ưu tiên hoàn tất khối Tốt nghiệp"
+            if grad_taken > 0
+            else (" · bỏ sót môn Tốt nghiệp đang mở" if elig_grad_cnt > 0 else "")
+        )
+        capstone_detail = (
+            f"Giai đoạn Đồ án/Thực tập (HK {target_semester}/{total_terms}): "
+            f"gọn {total_credits} TC ({course_cnt} môn){grad_note}"
+        )
+    capstone_score = round(w_capstone * capstone_ratio, 1)
+
+    # 5. curriculum_unlock — direct + transitive depth + graduation critical path + track cohesion
     w_unlock = weights["curriculum_unlock"]
-    weighted_unlocks = unlocks_tq_total * 1.0 + unlocks_kn_total * 0.45
+    transitive_extra_tq = int(cluster.get("transitive_extra_tq", 0))
+    max_chain_depth = int(
+        cluster.get(
+            "max_chain_depth",
+            max((int(c.get("chain_depth", 0)) for c in added if not c.get("is_retake")), default=0),
+        )
+    )
+    grad_path_hits = int(cluster.get("graduation_path_hits", 0))
+    elig_grad_path = int(rc.get("eligible_graduation_path_count", 0))
+
+    weighted_unlocks = (
+        unlocks_tq_total * 1.0
+        + unlocks_kn_total * 0.45
+        + 0.30 * min(6, transitive_extra_tq)
+        + 0.35 * max(0, max_chain_depth - 1)
+    )
     is_cross_spec = has_tracks and specialty == "Liên chuyên ngành"
     has_cohesive_spec = (
         has_tracks
@@ -892,6 +1165,11 @@ def score_plan_rubric(
     else:
         unlock_ratio = 0.45
 
+    if grad_path_hits > 0:
+        unlock_ratio += 0.20
+    elif elig_grad_path > 0 and flt.rank_mode in {"capstone_prep", "on_track"}:
+        unlock_ratio -= 0.12
+
     if has_tracks:
         if is_cross_spec:
             unlock_ratio -= 0.35
@@ -900,15 +1178,25 @@ def score_plan_rubric(
     unlock_ratio = max(0.0, min(1.0, unlock_ratio))
     unlock_score = round(w_unlock * unlock_ratio, 1)
 
+    extra_unlock_notes: list[str] = []
+    if max_chain_depth >= 2:
+        extra_unlock_notes.append(f"chuỗi sâu {max_chain_depth}")
+    if grad_path_hits > 0:
+        extra_unlock_notes.append("chạm đường găng ĐATN")
+    extra_unlock_suffix = f" ({' · '.join(extra_unlock_notes)})" if extra_unlock_notes else ""
+
     if unlocks_total > 0:
         if unlocks_tq_total > 0 and unlocks_kn_total > 0:
             unlock_part = (
                 f"Mở khóa {unlocks_total} môn ({unlocks_tq_total} TQ/HT · {unlocks_kn_total} KN)"
+                f"{extra_unlock_suffix}"
             )
         elif unlocks_tq_total > 0:
-            unlock_part = f"Mở khóa {unlocks_tq_total} môn TQ/HT"
+            unlock_part = f"Mở khóa {unlocks_tq_total} môn TQ/HT{extra_unlock_suffix}"
         else:
-            unlock_part = f"Mở khóa {unlocks_kn_total} môn KN"
+            unlock_part = f"Mở khóa {unlocks_kn_total} môn KN{extra_unlock_suffix}"
+    elif grad_path_hits > 0:
+        unlock_part = "Chạm đường găng Đồ án / Thực tập"
     elif eligible_unlock_count == 0:
         unlock_part = "Kỳ này không có môn mở khóa thêm"
     else:
@@ -925,19 +1213,28 @@ def score_plan_rubric(
     else:
         unlock_detail = unlock_part
 
-    # 4. block_quota_fit (W4) — fill incomplete canonical blocks, avoid over-filling satisfied electives
+    # 6. block_quota_fit — canonical block fill + overfill guard + TCTD QĐ 2928 warning check
     w_block = weights["block_quota_fit"]
     credit_new_cnt = sum(
         1 for c in added if not c.get("is_retake") and int(c.get("credits", 0)) > 0
     )
     block_needed_hits = int(cluster.get("block_needed_hits", credit_new_cnt))
-    block_overfill_cnt = int(cluster.get("block_overfill_count", 0))
+    tctd_warning_cnt = int(cluster.get("tctd_warning_count", 0))
     if credit_new_cnt == 0:
         block_ratio = 0.85
         block_detail = "Chủ yếu giữ Đ1 / cải thiện GPA (không phát sinh dư khối)"
     else:
         fill_frac = min(1.0, block_needed_hits / credit_new_cnt)
-        block_ratio = max(0.0, min(1.0, 0.65 + 0.35 * fill_frac - 0.35 * block_overfill_cnt))
+        block_ratio = max(
+            0.0,
+            min(
+                1.0,
+                0.65
+                + 0.35 * fill_frac
+                - 0.35 * block_overfill_cnt
+                - 0.15 * min(2, tctd_warning_cnt),
+            ),
+        )
         if block_overfill_cnt > 0:
             block_detail = (
                 f"Cảnh báo dư định mức {block_overfill_cnt} môn thuộc khối tự chọn đã đủ TC"
@@ -947,54 +1244,94 @@ def score_plan_rubric(
                 f"Bổ sung đúng {min(block_needed_hits, credit_new_cnt)}/{credit_new_cnt} "
                 "môn vào khối CTĐT còn thiếu"
             )
+        if tctd_warning_cnt > 0:
+            block_detail += f" · {tctd_warning_cnt} cảnh báo TCTD (QĐ 2928)"
     block_score = round(w_block * block_ratio, 1)
 
-    # 5. d1_stability (W5) — auto-redistributed to 0 when has_d1=False; gentle safe swap vs tight swap
-    w_d1 = weights["d1_stability"]
-    strict_d1 = flt.rank_mode == "keep_d1"
-    if not has_d1:
-        d1_ratio = 0.0
-        d1_score = 0.0
-        d1_detail = "Chưa có lớp Đợt 1 — trọng số đã tự phân bổ sang 9 tiêu chí còn lại"
-    else:
-        if edits == 0:
-            d1_ratio = 1.0
-            d1_detail = "Giữ nguyên toàn bộ lớp Đợt 1"
-        elif edits == 1:
-            # Check if the swapped D1 section itself has tight seats
-            swap_tight = any(
-                bool(e.get("tight"))
-                or (
-                    isinstance(e.get("seats"), str)
-                    and "/" in e["seats"]
-                    and _seat_pair_safety(
-                        *[int(x) for x in e["seats"].split("/", 1) if x.strip().isdigit()][:2]
-                    )
-                    < 0.65
-                    if len([x for x in str(e.get("seats", "")).split("/") if x.strip().isdigit()])
-                    == 2
-                    else False
-                )
-                for e in d1_edits_list
-            )
-            if strict_d1:
-                d1_ratio = 0.35 if swap_tight else 0.48
-            else:
-                d1_ratio = 0.55 if swap_tight else 0.78
-            d1_detail = (
-                "Đổi 1 nhóm Đợt 1 (lớp đích sát chỗ)"
-                if swap_tight
-                else "Cần đổi 1 nhóm Đợt 1 (lớp đích thoáng chỗ)"
-            )
-        elif edits == 2:
-            d1_ratio = 0.15 if strict_d1 else 0.35
-            d1_detail = "Cần đổi 2 nhóm Đợt 1"
-        else:
-            d1_ratio = 0.0
-            d1_detail = f"Đổi quá nhiều lớp Đợt 1 ({edits} nhóm)"
-        d1_score = round(w_d1 * d1_ratio, 1)
+    # =========================================================================
+    # PILLAR 3: Quỹ trống tuần & Nhịp học (schedule)
+    # =========================================================================
 
-    # 6. workload_balance (W6) — whole-term survivability (D1 + added) + exam_safe anti-stacking
+    # 7. weekly_rhythm — 3-Layer Weekday Free-Time + Consecutive Bonus + Ergonomic Guards
+    w_rhythm = weights["weekly_rhythm"]
+    study_days = int(cluster.get("study_days", 4))
+    free_weekdays = int(cluster.get("free_weekdays", max(0, 5 - study_days)))
+    consec_free_pairs = int(
+        cluster.get(
+            "consecutive_free_weekday_pairs",
+            max(0, free_weekdays - 1) if free_weekdays >= 2 else 0,
+        )
+    )
+    free_half_days = int(
+        cluster.get(
+            "free_half_days",
+            min(10, free_weekdays * 2 + max(0, 5 - free_weekdays)),
+        )
+    )
+    eff_avg_free_wd = float(cluster.get("effective_avg_free_weekdays", float(free_weekdays)))
+    eff_avg_free_hd = float(cluster.get("effective_avg_free_half_days", float(free_half_days)))
+    max_daily_periods = int(cluster.get("max_daily_periods", 6))
+    has_saturday = bool(cluster.get("has_saturday", False))
+    early_late_count = int(cluster.get("early_late_count", 0))
+
+    eff_wd = 0.65 * free_weekdays + 0.35 * eff_avg_free_wd
+    eff_half = 0.60 * free_half_days + 0.40 * eff_avg_free_hd
+    wd_part = min(1.0, eff_wd / 2.0)
+    half_part = min(1.0, eff_half / 6.0)
+    consec_bonus = 0.08 if consec_free_pairs >= 1 else 0.0
+
+    if flt.rank_mode == "free_days":
+        rhythm_ratio = 0.12 + 0.48 * wd_part + 0.32 * half_part + consec_bonus
+        if has_saturday:
+            rhythm_ratio -= 0.18
+        rhythm_ratio -= 0.06 * max(0, max_daily_periods - 10)
+    else:
+        rhythm_ratio = 0.34 + 0.32 * wd_part + 0.26 * half_part + consec_bonus
+        if has_saturday:
+            rhythm_ratio -= 0.16
+        rhythm_ratio -= 0.12 * max(0, max_daily_periods - 7)
+    rhythm_ratio -= min(0.24, 0.08 * early_late_count)
+    rhythm_ratio = max(0.0, min(1.0, rhythm_ratio))
+    rhythm_score = round(w_rhythm * rhythm_ratio, 1)
+
+    sat_txt = "có học T7" if has_saturday else "không học T7"
+    eff_wd_str = (
+        str(round(eff_avg_free_wd))
+        if abs(eff_avg_free_wd - round(eff_avg_free_wd)) < 0.05
+        else f"{eff_avg_free_wd:.1f}"
+    )
+    consec_txt = ", liền ngày" if consec_free_pairs >= 1 else ""
+    rhythm_parts = [
+        f"Trống {eff_wd_str} ngày T2–T6 ({free_weekdays} trọn, {free_half_days} buổi liền mạch{consec_txt})",
+        f"max {max_daily_periods} tiết/ngày",
+        sat_txt,
+    ]
+    if early_late_count > 0:
+        rhythm_parts.append(f"{early_late_count} ca sớm/tối")
+    rhythm_detail = " · ".join(rhythm_parts)
+
+    # 8. schedule_quality — switches, lunch breaks, idle periods + disjoint week-packing bonus
+    w_sched = weights["schedule_quality"]
+    week_packed_pairs = int(cluster.get("week_packed_pairs", 0))
+    sched_ratio = (
+        1.0
+        - 0.35 * switches
+        - 0.18 * lunch_cnt
+        - 0.025 * max(0, idle - 4)
+        + min(0.15, 0.08 * week_packed_pairs)
+    )
+    sched_ratio = max(0.0, min(1.0, sched_ratio))
+    sched_score = round(w_sched * sched_ratio, 1)
+    sched_parts = [
+        f"{switches} ngày chuyển CS" if switches else "0 chuyển CS",
+        f"{lunch_cnt} buổi liền trưa" if lunch_cnt else "nghỉ trưa thoáng",
+        f"{idle} tiết chờ",
+    ]
+    if week_packed_pairs > 0:
+        sched_parts.append(f"ghép lệch tuần {week_packed_pairs} cặp")
+    sched_detail = " · ".join(sched_parts)
+
+    # 9. workload_balance — whole-term survivability + peak-vs-avg crunch check + staggered Lab relief
     tctd_needed_hits = (
         sum(
             1
@@ -1037,12 +1374,27 @@ def score_plan_rubric(
             work_ratio -= 0.08
         work_ratio -= 0.12 * kn_cnt
         work_ratio -= 0.22 * max(0, heavy_btl_count - 2)
+
+    peak_weekly_periods = int(cluster.get("peak_weekly_periods", 0))
+    avg_weekly_periods = float(cluster.get("avg_weekly_periods", 0.0))
+    peak_spike = peak_weekly_periods - avg_weekly_periods
+    has_peak_crunch = peak_weekly_periods >= 26 and peak_spike >= 6.0
+    if has_peak_crunch:
+        work_ratio -= min(0.14, 0.08 + 0.01 * (peak_spike - 6.0))
+    if week_packed_pairs >= 1 and heavy_btl_count >= 2:
+        work_ratio += 0.05
     work_ratio = max(0.0, min(1.0, work_ratio))
     work_score = round(w_work * work_ratio, 1)
     kn_txt = f"{kn_cnt} cảnh báo KN" if kn_cnt else "0 hổng KN"
     work_detail = f"Cả kỳ TB {term_avg_w:.1f}/5 · {heavy_btl_count} môn nặng BTL (Đ1+Đ2) · {kn_txt}"
+    if has_peak_crunch:
+        work_detail += f" · đỉnh {peak_weekly_periods} tiết/tuần"
 
-    # 7. academic_fit (W7) — focus track (legacy or dynamic track:<id>), Tier-2 & GPA leverage
+    # =========================================================================
+    # PILLAR 4: Học thuật & An toàn ĐKMH (safety)
+    # =========================================================================
+
+    # 10. academic_fit — focus track, Tier-2 & GPA leverage
     w_fit = weights["academic_fit"]
     eff_tier2_mode: Tier2Mode = (
         "new_only"
@@ -1128,7 +1480,51 @@ def score_plan_rubric(
     fit_ratio = max(0.0, min(1.0, fit_ratio))
     fit_score = round(w_fit * fit_ratio, 1)
 
-    # 8. seat_safety (W8) — combines remaining ratio (cap-reg)/cap AND absolute remaining seats
+    # 11. d1_stability — auto-redistributed to 0 when has_d1=False
+    w_d1 = weights["d1_stability"]
+    strict_d1 = flt.rank_mode == "keep_d1"
+    if not has_d1:
+        d1_ratio = 0.0
+        d1_score = 0.0
+        d1_detail = "Chưa có lớp Đợt 1 — trọng số đã tự phân bổ sang các tiêu chí hoạt động"
+    else:
+        if edits == 0:
+            d1_ratio = 1.0
+            d1_detail = "Giữ nguyên toàn bộ lớp Đợt 1"
+        elif edits == 1:
+            swap_tight = any(
+                bool(e.get("tight"))
+                or (
+                    isinstance(e.get("seats"), str)
+                    and "/" in e["seats"]
+                    and _seat_pair_safety(
+                        *[int(x) for x in e["seats"].split("/", 1) if x.strip().isdigit()][:2]
+                    )
+                    < 0.65
+                    if len([x for x in str(e.get("seats", "")).split("/") if x.strip().isdigit()])
+                    == 2
+                    else False
+                )
+                for e in d1_edits_list
+            )
+            if strict_d1:
+                d1_ratio = 0.35 if swap_tight else 0.48
+            else:
+                d1_ratio = 0.55 if swap_tight else 0.78
+            d1_detail = (
+                "Đổi 1 nhóm Đợt 1 (lớp đích sát chỗ)"
+                if swap_tight
+                else "Cần đổi 1 nhóm Đợt 1 (lớp đích thoáng chỗ)"
+            )
+        elif edits == 2:
+            d1_ratio = 0.15 if strict_d1 else 0.35
+            d1_detail = "Cần đổi 2 nhóm Đợt 1"
+        else:
+            d1_ratio = 0.0
+            d1_detail = f"Đổi quá nhiều lớp Đợt 1 ({edits} nhóm)"
+        d1_score = round(w_d1 * d1_ratio, 1)
+
+    # 12. seat_safety — remaining ratio + absolute remaining seats
     w_seat = weights["seat_safety"]
     seat_tight_warnings = [w for w in tight_warnings if "lệch quy tắc Tiếng Nhật" not in str(w)]
     full_cnt = sum(1 for w in seat_tight_warnings if "ĐÃ ĐẦY" in w)
@@ -1183,140 +1579,34 @@ def score_plan_rubric(
         seat_detail = f"Có {tight_cnt} lớp sát chỗ — rủi ro cạnh tranh cao"
     seat_score = round(w_seat * seat_ratio, 1)
 
-    # 9. schedule_quality (W9)
-    w_sched = weights["schedule_quality"]
-    sched_ratio = max(0.0, 1.0 - 0.35 * switches - 0.18 * lunch_cnt - 0.025 * max(0, idle - 4))
-    sched_score = round(w_sched * sched_ratio, 1)
-    sched_parts = [
-        f"{switches} ngày chuyển CS" if switches else "0 chuyển CS",
-        f"{lunch_cnt} buổi liền trưa" if lunch_cnt else "nghỉ trưa thoáng",
-        f"{idle} tiết chờ",
-    ]
-    sched_detail = " · ".join(sched_parts)
-
-    # 10. weekly_rhythm (W10)
-    w_rhythm = weights["weekly_rhythm"]
-    study_days = int(cluster.get("study_days", 4))
-    free_weekdays = int(cluster.get("free_weekdays", max(0, 5 - study_days)))
-    max_daily_periods = int(cluster.get("max_daily_periods", 6))
-    has_saturday = bool(cluster.get("has_saturday", False))
-    early_late_count = int(cluster.get("early_late_count", 0))
-
-    if flt.rank_mode == "free_days":
-        if free_weekdays >= 2:
-            rhythm_ratio = 1.0
-        elif free_weekdays == 1:
-            rhythm_ratio = 0.92
-        else:
-            rhythm_ratio = 0.35
-        if has_saturday:
-            rhythm_ratio -= 0.18
-        rhythm_ratio -= 0.06 * max(0, max_daily_periods - 10)
-    else:
-        if free_weekdays >= 2:
-            rhythm_ratio = 1.0
-        elif free_weekdays == 1:
-            rhythm_ratio = 0.86
-        else:
-            rhythm_ratio = 0.58
-        if has_saturday:
-            rhythm_ratio -= 0.16
-        rhythm_ratio -= 0.12 * max(0, max_daily_periods - 7)
-    rhythm_ratio -= 0.10 * early_late_count
-    rhythm_ratio = max(0.0, min(1.0, rhythm_ratio))
-    rhythm_score = round(w_rhythm * rhythm_ratio, 1)
-
-    sat_txt = "có học T7" if has_saturday else "không học T7"
-    rhythm_parts = [
-        f"Học {study_days} ngày (trống {free_weekdays} ngày T2–T6)",
-        f"max {max_daily_periods} tiết/ngày",
-        sat_txt,
-    ]
-    if early_late_count > 0:
-        rhythm_parts.append(f"{early_late_count} ca sớm/tối")
-    rhythm_detail = " · ".join(rhythm_parts)
+    def _bd_item(
+        key: str, score_val: float, max_val: int, active_flag: bool, detail_txt: str
+    ) -> dict[str, Any]:
+        meta = rubric_defs[key]
+        return {
+            "key": key,
+            "pillar": meta["pillar"],
+            "pillar_label": meta["pillar_label"],
+            "label": meta["label"],
+            "score": score_val,
+            "max_score": max_val,
+            "active": active_flag,
+            "detail": detail_txt,
+        }
 
     breakdown: list[dict[str, Any]] = [
-        {
-            "key": "credits_progress",
-            "label": rubric_defs["credits_progress"]["label"],
-            "score": credits_score,
-            "max_score": w_credits,
-            "active": True,
-            "detail": credits_detail,
-        },
-        {
-            "key": "roadmap_timing",
-            "label": rubric_defs["roadmap_timing"]["label"],
-            "score": roadmap_score,
-            "max_score": w_roadmap,
-            "active": True,
-            "detail": roadmap_detail,
-        },
-        {
-            "key": "curriculum_unlock",
-            "label": rubric_defs["curriculum_unlock"]["label"],
-            "score": unlock_score,
-            "max_score": w_unlock,
-            "active": True,
-            "detail": unlock_detail,
-        },
-        {
-            "key": "block_quota_fit",
-            "label": rubric_defs["block_quota_fit"]["label"],
-            "score": block_score,
-            "max_score": w_block,
-            "active": True,
-            "detail": block_detail,
-        },
-        {
-            "key": "d1_stability",
-            "label": rubric_defs["d1_stability"]["label"],
-            "score": d1_score,
-            "max_score": w_d1,
-            "active": has_d1,
-            "detail": d1_detail,
-        },
-        {
-            "key": "workload_balance",
-            "label": rubric_defs["workload_balance"]["label"],
-            "score": work_score,
-            "max_score": w_work,
-            "active": True,
-            "detail": work_detail,
-        },
-        {
-            "key": "academic_fit",
-            "label": rubric_defs["academic_fit"]["label"],
-            "score": fit_score,
-            "max_score": w_fit,
-            "active": True,
-            "detail": fit_detail,
-        },
-        {
-            "key": "seat_safety",
-            "label": rubric_defs["seat_safety"]["label"],
-            "score": seat_score,
-            "max_score": w_seat,
-            "active": True,
-            "detail": seat_detail,
-        },
-        {
-            "key": "schedule_quality",
-            "label": rubric_defs["schedule_quality"]["label"],
-            "score": sched_score,
-            "max_score": w_sched,
-            "active": True,
-            "detail": sched_detail,
-        },
-        {
-            "key": "weekly_rhythm",
-            "label": rubric_defs["weekly_rhythm"]["label"],
-            "score": rhythm_score,
-            "max_score": w_rhythm,
-            "active": True,
-            "detail": rhythm_detail,
-        },
+        _bd_item("credits_progress", credits_score, w_credits, True, credits_detail),
+        _bd_item("roadmap_timing", roadmap_score, w_roadmap, True, roadmap_detail),
+        _bd_item("zero_credit_compliance", zc_score, w_zc, eff_has_zc, zc_detail),
+        _bd_item("capstone_runway", capstone_score, w_capstone, True, capstone_detail),
+        _bd_item("curriculum_unlock", unlock_score, w_unlock, True, unlock_detail),
+        _bd_item("block_quota_fit", block_score, w_block, True, block_detail),
+        _bd_item("weekly_rhythm", rhythm_score, w_rhythm, True, rhythm_detail),
+        _bd_item("schedule_quality", sched_score, w_sched, True, sched_detail),
+        _bd_item("workload_balance", work_score, w_work, True, work_detail),
+        _bd_item("academic_fit", fit_score, w_fit, True, fit_detail),
+        _bd_item("d1_stability", d1_score, w_d1, has_d1, d1_detail),
+        _bd_item("seat_safety", seat_score, w_seat, True, seat_detail),
     ]
 
     rubric_score = round(min(100.0, sum(float(b["score"]) for b in breakdown)), 1)
@@ -1324,7 +1614,11 @@ def score_plan_rubric(
 
     summary_parts = [f"{total_credits} TC"]
     if flt.rank_mode == "free_days":
-        summary_parts.append(f"Học {study_days} ngày (trống {free_weekdays})")
+        summary_parts.append(f"Trống {eff_wd_str} ngày · {free_half_days} buổi")
+    elif flt.rank_mode == "capstone_prep":
+        summary_parts.append(
+            "Gọn kỳ Đồ án" if is_senior_phase else f"Kỳ cuối ~{projected_late_load:.1f} TC/kỳ"
+        )
     elif flt.rank_mode == "on_track" and overdue_taken > 0:
         summary_parts.append(f"Gỡ {overdue_taken} môn trễ KHGD")
     elif flt.rank_mode == "exam_safe":
@@ -1343,7 +1637,7 @@ def score_plan_rubric(
         summary_parts.append(f"{tight_cnt} lớp sát chỗ")
     elif switches > 0:
         summary_parts.append(f"Chuyển CS {switches} ngày")
-    elif unlocks_total > 0 and flt.rank_mode in {"max_credits", "on_track"}:
+    elif unlocks_total > 0 and flt.rank_mode in {"max_credits", "on_track", "capstone_prep"}:
         summary_parts.append(f"Mở khóa {unlocks_total} môn")
     elif flt.rank_mode in {"light_load", "exam_safe"} or term_avg_w <= 2.2:
         summary_parts.append("Nhẹ tải")
@@ -1442,8 +1736,10 @@ def _build_cluster_from_assignment(
     elective_block_cats: set[str],
     satisfied_elective_blocks: set[str],
     transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] | None = None,
+    rubric_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a full cluster/variant dict from chosen D1 + added sections."""
+    rc = rubric_context or {}
     sorted_add = sorted(
         chosen_add,
         key=lambda x: (
@@ -1459,6 +1755,7 @@ def _build_cluster_from_assignment(
 
     day_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
     day_slots_by_day: dict[int, list[WorkspaceSlot]] = defaultdict(list)
+    day_slot_codes_by_day: dict[int, list[str]] = defaultdict(list)
     for course, sec in all_chosen:
         a = assessments[course.code]
         cat_short, cat_full = course_catalog_label(
@@ -1510,20 +1807,18 @@ def _build_cluster_from_assignment(
             }
             day_items[sl.day].append(item)
             day_slots_by_day[sl.day].append(sl)
+            day_slot_codes_by_day[sl.day].append(course.code.upper())
 
-    idle_total = 0
-    max_daily_periods = 0
-    for slots_d in day_slots_by_day.values():
-        patterns = day_week_period_patterns(slots_d)
-        if patterns:
-            idle_total += max((max(ps) - min(ps) + 1) - len(ps) for ps in patterns)
-            max_daily_periods = max(max_daily_periods, max(len(ps) for ps in patterns))
-    switches_total = sum(
-        1 for slots_d in day_slots_by_day.values() if day_has_campus_switch(slots_d)
+    wf_metrics = compute_weekday_free_metrics(
+        day_slots_by_day,
+        course_codes_by_day=day_slot_codes_by_day,
     )
-    study_days = sum(1 for slots_d in day_slots_by_day.values() if slots_d)
-    free_weekdays = sum(1 for d in range(2, 7) if not day_slots_by_day.get(d))
-    has_saturday = bool(day_slots_by_day.get(7))
+    idle_total = wf_metrics.idle_periods
+    max_daily_periods = wf_metrics.max_daily_periods
+    switches_total = wf_metrics.campus_switches
+    study_days = wf_metrics.study_days
+    free_weekdays = wf_metrics.free_weekdays
+    has_saturday = wf_metrics.has_saturday
     early_late_count = sum(
         1
         for items in day_items.values()
@@ -1700,12 +1995,106 @@ def _build_cluster_from_assignment(
 
     floor_info = evaluate_credit_floor_warning(plan_courses=[c for c, _ in all_chosen])
 
+    # Rubric v2 telemetry: Capstone runway, transitive unlock depth, graduation path, 0-TC, TCTD warnings
+    zc_by_all: dict[str, ZeroCreditClassification] = dict(zc_by_add)
+    for c, _ in all_chosen:
+        if c.code not in zc_by_all:
+            zc_by_all[c.code] = classify_zero_credit_course(
+                c.code,
+                c.name,
+                credits=c.credits,
+                groups=c.groups,
+                canonical_category=c.canonical_category,
+                raw_catalog=c.catalog,
+            )
+
+    pending_zc_buckets: frozenset[str] = frozenset(rc.get("pending_zero_credit_buckets", ()))
+    grad_path_codes: frozenset[str] = frozenset(rc.get("graduation_path_codes", ()))
+    tctd_warn_codes: frozenset[str] = frozenset(rc.get("tctd_warning_codes", ()))
+    total_terms = max(8, int(rc.get("total_terms", 8) or 8))
+    target_sem = max(1, int(rc.get("target_semester", workspace.target_semester) or 4))
+    total_credits_req = max(60, int(rc.get("total_credits_required", 128) or 128))
+    projected_tctl = int(rc.get("projected_tctl", 0) or 0)
+
+    d1_new_credits = sum(
+        0 if zc_by_all[c.code].is_zero_credit else c.credits
+        for c, _ in ((courses_by_code[dc], chosen_d1[dc]) for dc in d1_map if dc in chosen_d1)
+        if c.code not in earned_codes
+    )
+    add_new_credits = sum(
+        0 if zc_by_add[c.code].is_zero_credit else c.credits
+        for c, _, a in sorted_add
+        if not a.is_retake
+    )
+    term_new_credits = d1_new_credits + add_new_credits
+    rem_terms_after = max(1, total_terms - target_sem)
+    rem_credits_after = max(0, total_credits_req - (projected_tctl + term_new_credits))
+    projected_late_load = round(rem_credits_after / rem_terms_after, 1)
+
+    frontload_clear_count = sum(
+        1
+        for c, _ in all_chosen
+        if not (c.code in assessments and assessments[c.code].is_retake)
+        and (
+            c.canonical_category in _FRONTLOAD_CLEAR_CATEGORIES
+            or bool(c.outside_ctdt)
+            or (zc_by_all[c.code].is_zero_credit and zc_by_all[c.code].bucket in pending_zc_buckets)
+        )
+    )
+    new_course_count = sum(
+        1 for c, _ in all_chosen if not (c.code in assessments and assessments[c.code].is_retake)
+    )
+    graduation_block_taken_count = sum(
+        1 for c, _ in all_chosen if c.canonical_category == "graduation"
+    )
+    graduation_path_hits = sum(
+        1 for c, _, a in sorted_add if not a.is_retake and c.code.upper() in grad_path_codes
+    )
+    transitive_all_tq = {
+        u
+        for c, _, a in sorted_add
+        if not a.is_retake
+        for u in (transitive_unlocks or {}).get(c.code.upper(), ((), 0))[0]
+    }
+    transitive_extra_tq = len(transitive_all_tq - unlocks_tq_set)
+    max_chain_depth = max(
+        (
+            int((transitive_unlocks or {}).get(c.code.upper(), ((), 0))[1])
+            for c, _, a in sorted_add
+            if not a.is_retake
+        ),
+        default=0,
+    )
+
+    zero_credit_pending_taken = 0.0
+    zero_credit_pending_count = 0
+    zero_credit_pending_buckets_hit: list[str] = []
+    for c, _ in all_chosen:
+        zc_c = zc_by_all[c.code]
+        a_c = assessments.get(c.code)
+        is_fail_retake_c = bool(a_c and a_c.is_failed_retake)
+        if (
+            zc_c.is_zero_credit
+            and zc_c.schedulable
+            and (is_fail_retake_c or zc_c.bucket in pending_zc_buckets)
+        ):
+            zero_credit_pending_taken += 1.5 if is_fail_retake_c else 1.0
+            zero_credit_pending_count += 1
+            zero_credit_pending_buckets_hit.append(
+                _ZC_BUCKET_SHORT_NAMES.get(zc_c.bucket, zc_c.bucket_label or "0 TC")
+            )
+
+    tctd_warning_count = sum(1 for c, _, _ in sorted_add if c.code in tctd_warn_codes)
+
     return {
         "rank": rank_idx,
         "cluster_id": "+".join(sorted(c.code for c, _, _ in sorted_add)) or "D1_ONLY",
         "total_credits": tc_total,
         "d1_credits": d1_credits,
         "added_credits": tc_total - d1_credits,
+        "term_new_credits": term_new_credits,
+        "total_courses_count": len(all_chosen),
+        "new_course_count": new_course_count,
         "credit_floor_warning": floor_info["warning"],
         "focus_hits": focus_hits,
         "has_retake": bool(retake_hits),
@@ -1716,12 +2105,33 @@ def _build_cluster_from_assignment(
         "heavy_btl_count": heavy_btl_count,
         "study_days": study_days,
         "free_weekdays": free_weekdays,
+        "consecutive_free_weekday_pairs": wf_metrics.consecutive_free_weekday_pairs,
+        "free_half_days": wf_metrics.free_half_days,
+        "effective_avg_free_weekdays": wf_metrics.effective_avg_free_weekdays,
+        "effective_avg_free_half_days": wf_metrics.effective_avg_free_half_days,
+        "avg_weekly_periods": wf_metrics.avg_weekly_periods,
+        "peak_weekly_periods": wf_metrics.peak_weekly_periods,
+        "week_packed_pairs": wf_metrics.week_packed_pairs,
         "max_daily_periods": max_daily_periods,
         "has_saturday": has_saturday,
         "early_late_count": early_late_count,
         "unlocks_total": unlocks_total,
         "unlocks_tq_total": unlocks_tq_total,
         "unlocks_kn_total": unlocks_kn_total,
+        "transitive_extra_tq": transitive_extra_tq,
+        "max_chain_depth": max_chain_depth,
+        "graduation_path_hits": graduation_path_hits,
+        "graduation_block_taken_count": graduation_block_taken_count,
+        "frontload_clear_count": frontload_clear_count,
+        "projected_late_load": projected_late_load,
+        "total_terms": total_terms,
+        "target_semester": target_sem,
+        "total_credits_required": total_credits_req,
+        "projected_tctl": projected_tctl,
+        "zero_credit_pending_taken": zero_credit_pending_taken,
+        "zero_credit_pending_count": zero_credit_pending_count,
+        "zero_credit_pending_buckets_hit": zero_credit_pending_buckets_hit,
+        "tctd_warning_count": tctd_warning_count,
         "overdue_taken_count": overdue_taken_count,
         "on_term_taken_count": on_term_taken_count,
         "future_elective_count": future_elective_count,
@@ -1758,6 +2168,8 @@ def _build_cluster_from_assignment(
                 "code": c.code,
                 "name": c.name,
                 "credits": c.credits,
+                "canonical_category": c.canonical_category,
+                "on_graduation_path": c.code.upper() in grad_path_codes,
                 "outside_ctdt": bool(c.outside_ctdt),
                 "catalog": course_catalog_label(
                     c.code,

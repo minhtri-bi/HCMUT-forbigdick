@@ -1251,7 +1251,7 @@
       <p class="toc-heading">Mục lục</p>
       <ul class="toc-list">
         <li><a class="toc-link" href="#quickstart">1. Bắt đầu nhanh &amp; An toàn Chỉ đọc</a></li>
-        <li><a class="toc-link" href="#planner-modes">2. Xếp lịch 2 tầng, 8 chế độ &amp; Bộ lọc</a></li>
+        <li><a class="toc-link" href="#planner-modes">2. Xếp lịch 2 tầng, 9 chế độ &amp; Bộ lọc</a></li>
         <li><a class="toc-link" href="#rubric">3. Hệ thống Rubric 3 lớp &amp; Cổng TCTL</a></li>
         <li><a class="toc-link" href="#dkmh-steps">4. ĐKMH Đợt 2 &amp; Trợ lý Tampermonkey</a></li>
         <li><a class="toc-link" href="#excluded">5. Giải mã Môn bị loại &amp; Xung đột</a></li>
@@ -1276,7 +1276,7 @@
         <div class="toc-mobile-body">
           <ul class="toc-list">
             <li><a class="toc-link" href="#quickstart">1. Bắt đầu nhanh &amp; An toàn Chỉ đọc</a></li>
-            <li><a class="toc-link" href="#planner-modes">2. Xếp lịch 2 tầng, 8 chế độ &amp; Bộ lọc</a></li>
+            <li><a class="toc-link" href="#planner-modes">2. Xếp lịch 2 tầng, 9 chế độ &amp; Bộ lọc</a></li>
             <li><a class="toc-link" href="#rubric">3. Hệ thống Rubric 3 lớp &amp; Cổng TCTL</a></li>
             <li><a class="toc-link" href="#dkmh-steps">4. ĐKMH Đợt 2 &amp; Trợ lý Tampermonkey</a></li>
             <li><a class="toc-link" href="#excluded">5. Giải mã Môn bị loại &amp; Xung đột</a></li>
@@ -1369,7 +1369,7 @@
       <!-- 2. Planner Modes -->
       <section class="doc-section" id="planner-modes">
         <span class="section-kicker">Mục 2</span>
-        <h2>2. Mô hình Xếp lịch 2 tầng, 8 chế độ &amp; Bộ lọc nhóm</h2>
+        <h2>2. Mô hình Xếp lịch 2 tầng, 9 chế độ &amp; Bộ lọc nhóm</h2>
         <p>
           Bộ giải tối ưu hóa CP-SAT tách các học phần thành 2 tầng ưu tiên rõ ràng để vừa bám sát tiến độ ra trường vừa linh hoạt theo mục tiêu từng học kỳ.
         </p>
@@ -1389,7 +1389,7 @@
           </div>
         </div>
 
-        <h3>8 chế độ xếp hạng phương án</h3>
+        <h3>9 chế độ xếp hạng phương án</h3>
         <div class="table-scroll">
           <table class="doc-table">
             <thead>
@@ -1402,42 +1402,47 @@
             <tbody>
               <tr>
                 <td><strong>Hợp lý nhất</strong></td>
-                <td>Cân bằng cả 10 tiêu chí (100đ)</td>
+                <td>Cân bằng cả 4 trụ cột · 12 tiêu chí (100đ)</td>
                 <td>Dùng mặc định cho hầu hết học kỳ</td>
               </tr>
               <tr>
                 <td><strong>Đúng tiến độ ra trường</strong></td>
-                <td>Môn trễ/đến hạn KHGD (18đ), mở khóa tiên quyết (16đ), định mức khối (10đ)</td>
-                <td>Đang trễ KHGD hoặc sợ kẹt chuỗi tiên quyết</td>
+                <td>Đúng tiến độ KHGD &amp; TCTL (16đ), Tín chỉ &amp; Tầng 1 (15đ), Mở khóa chuỗi sâu (14đ), Đường băng Đồ án (12đ)</td>
+                <td>Đang trễ KHGD hoặc cần giữ mạch tiên quyết không kẹt kỳ</td>
+              </tr>
+              <tr>
+                <td><strong>Dọn đường Đồ án</strong></td>
+                <td>Đường băng Đồ án &amp; Thực tập (20đ), Mở khóa chuỗi sâu &amp; đường găng ĐATN (15đ), Hoàn tất 0 TC (10đ)</td>
+                <td>Năm 2–3 muốn dọn gọn môn nền/0 TC để kỳ Đồ án rảnh tay, hoặc năm cuối cần lịch gọn ưu tiên khối Tốt nghiệp (tự nhận hệ 4 năm vs 5 năm PFIEV/Kiến trúc)</td>
+              </tr>
+              <tr>
+                <td><strong>Trống tuần tối đa</strong></td>
+                <td>Quỹ trống tuần T2–T6 — ngày trống trọn, cặp ngày trống liền, buổi sáng/chiều liền mạch &amp; ngày trống hiệu dụng theo tuần (30đ), Chất lượng lịch &amp; ghép lệch tuần (13đ)</td>
+                <td>Cần trọn ngày hoặc nửa ngày liền mạch đi thực tập, nghiên cứu, làm BTL/Đồ án</td>
               </tr>
               <tr>
                 <td><strong>Đua tiến độ</strong></td>
-                <td>Đạt sát trần tín chỉ (24đ) &amp; mở khóa môn sau (14đ)</td>
-                <td>Muốn gom nhanh tín chỉ để đạt mốc năm 3/năm 4</td>
+                <td>Đạt sát trần tín chỉ (22đ), Đường băng Đồ án (12đ) &amp; Mở khóa môn sau (12đ)</td>
+                <td>Muốn gom nhanh tín chỉ để vượt cổng 3xxx/4xxx</td>
               </tr>
               <tr>
                 <td><strong>An toàn ĐKMH</strong></td>
-                <td>Giữ tối đa nhóm Đợt 1 (28đ) &amp; chọn lớp thoáng chỗ (17đ)</td>
+                <td>Giữ tối đa nhóm Đợt 1 (27đ) &amp; chọn lớp thoáng chỗ (16đ)</td>
                 <td>Đợt 2 ít biến động, ưu tiên không mất chỗ Đ1</td>
               </tr>
               <tr>
                 <td><strong>Nhẹ nhàng &amp; Lịch gọn</strong></td>
-                <td>Giảm độ nặng cả kỳ (24đ), nhịp tuần thoáng (16đ), ít di chuyển (14đ)</td>
+                <td>Sức chịu tải cả kỳ &amp; đỉnh tuần (21đ), Quỹ trống tuần (18đ), Di chuyển &amp; ghép lệch tuần (13đ)</td>
                 <td>Kỳ có nhiều việc ngoài hoặc cần giảm áp lực</td>
               </tr>
               <tr>
                 <td><strong>Kéo GPA tối đa</strong></td>
-                <td>Đòn bẩy cải thiện GPA (28đ) &amp; sức chịu tải (18đ)</td>
+                <td>Đòn bẩy cải thiện GPA (28đ) &amp; Sức chịu tải (16đ)</td>
                 <td>Đang cần cải thiện điểm để lên bậc Khá/Giỏi</td>
               </tr>
               <tr>
-                <td><strong>Gom ngày học</strong></td>
-                <td>Tạo nhiều ngày trống T2–T6 &amp; tránh Thứ 7 (28đ)</td>
-                <td>Cần trọn ngày trống đi thực tập hoặc làm BTL/Đồ án</td>
-              </tr>
-              <tr>
                 <td><strong>Chống ngợp Đồ án / Lab</strong></td>
-                <td>Hạn chế chồng ≥ 3 môn nặng Lab/Xưởng/BTL cùng kỳ (28đ)</td>
+                <td>Hạn chế chồng ≥ 3 môn nặng Lab/Xưởng/BTL &amp; đỉnh tiết tuần cao điểm (25đ), Quỹ trống tuần (13đ)</td>
                 <td>Kỳ chuyên ngành nhiều thí nghiệm, xưởng, đồ án</td>
               </tr>
             </tbody>
@@ -1612,11 +1617,12 @@
           </table>
         </div>
 
-        <h3>Lớp 2: Rubric Xếp hạng Phương án (10 tiêu chí · 100 điểm)</h3>
+        <h3>Lớp 2: Rubric v2 Xếp hạng Phương án (4 trụ cột · 12 tiêu chí · 100 điểm)</h3>
         <div class="table-scroll">
           <table class="doc-table">
             <thead>
               <tr>
+                <th>Trụ cột</th>
                 <th>Tiêu chí</th>
                 <th>Mặc định (Hợp lý nhất)</th>
                 <th>Ý nghĩa</th>
@@ -1624,61 +1630,75 @@
             </thead>
             <tbody>
               <tr>
+                <td rowspan="3"><strong>1. Tiến độ &amp; Điều kiện TN</strong> (25đ)</td>
                 <td><strong>Tiến độ tín chỉ &amp; môn bắt buộc</strong></td>
-                <td class="num">15đ</td>
-                <td>Sát trần tín chỉ mục tiêu và đủ môn Tầng 1 bắt buộc / học lại chưa qua.</td>
+                <td class="num">13đ</td>
+                <td>Đạt sát trần tín chỉ mục tiêu, giữ sàn ≥ 11 TC/kỳ chính và bao gồm các môn Tầng 1 bắt buộc / học lại chưa qua.</td>
               </tr>
               <tr>
-                <td><strong>Đúng tiến độ KHGD</strong></td>
-                <td class="num">8đ</td>
-                <td>Ưu tiên dứt điểm môn trễ hoặc đúng kỳ theo KHGD.</td>
+                <td><strong>Đúng tiến độ KHGD &amp; nhịp TCTL</strong></td>
+                <td class="num">7đ</td>
+                <td>Ưu tiên dứt điểm môn trễ hoặc đúng kỳ theo KHGD (85%) kết hợp nhịp tích lũy TCTL so với chuẩn toàn khóa (15%).</td>
               </tr>
               <tr>
-                <td><strong>Mở khóa tiên quyết &amp; gắn kết CN</strong></td>
+                <td><strong>Hoàn tất mốc 0 TC</strong></td>
+                <td class="num">5đ</td>
+                <td>Xử lý dần các mốc 0 TC còn thiếu (GDTC, GDQP, SK*, SP OISP, Tiếng Nhật, SHCD, CNTN D.3) để tránh kẹt năm cuối.</td>
+              </tr>
+              <tr>
+                <td rowspan="3"><strong>2. Đường băng Đồ án &amp; CTĐT</strong> (23đ)</td>
+                <td><strong>Đường băng Đồ án &amp; Thực tập (4–5 năm)</strong></td>
+                <td class="num">9đ</td>
+                <td>Tự nhận chương trình 4 năm (8 HK) vs 5 năm PFIEV/Kiến trúc (10 HK): giai đoạn sớm/giữa dọn môn nền/tự chọn để hạ tải kỳ cuối ≤ 13 TC/kỳ &amp; đẩy qua cổng TCTL; giai đoạn cuối ưu tiên hoàn tất khối Tốt nghiệp với lịch gọn.</td>
+              </tr>
+              <tr>
+                <td><strong>Mở khóa chuỗi sâu &amp; Đường găng ĐATN</strong></td>
+                <td class="num">9đ</td>
+                <td>Ưu tiên môn mở khóa chuỗi TQ/HT sâu nhiều tầng, chạm đường găng dẫn tới Đồ án / Thực tập tốt nghiệp và gắn kết chuyên ngành.</td>
+              </tr>
+              <tr>
+                <td><strong>Định mức khối CTĐT &amp; chuẩn TCTD</strong></td>
+                <td class="num">5đ</td>
+                <td>Lấp đúng các khối CTĐT còn thiếu, tránh học dư ở khối tự chọn đã đủ định mức và né cảnh báo TCTD trùng nội dung (QĐ 2928).</td>
+              </tr>
+              <tr>
+                <td rowspan="3"><strong>3. Quỹ trống tuần &amp; Nhịp học</strong> (27đ)</td>
+                <td><strong>Quỹ trống tuần T2–T6 (ngày &amp; buổi liền mạch)</strong></td>
                 <td class="num">10đ</td>
-                <td>Ưu tiên môn mở khóa chuỗi TQ/HT/KN cho các kỳ sau và đồng nhất chuyên ngành.</td>
+                <td>Đánh giá 3 lớp: ngày trống trọn T2–T6 (+thưởng cặp ngày trống liền nhau), buổi sáng/chiều trống liền mạch, và ngày trống hiệu dụng theo tuần thực tế (Lab cách tuần), né Thứ 7 và quá tải tiết/ngày.</td>
               </tr>
               <tr>
-                <td><strong>Định mức khối kiến thức CTĐT</strong></td>
+                <td><strong>Di chuyển, nghỉ trưa &amp; ghép lệch tuần</strong></td>
                 <td class="num">6đ</td>
-                <td>Lấp các khối CTĐT còn thiếu, tránh học dư ở khối tự chọn đã đủ định mức.</td>
+                <td>Hạn chế chuyển CS1 ↔ CS2 trong ngày, tránh học liền tiết 6 → 7, giảm tiết chờ và thưởng ghép thông minh các môn lệch tuần cùng khung giờ.</td>
+              </tr>
+              <tr>
+                <td><strong>Sức chịu tải cả kỳ &amp; đỉnh tuần (Đ1 + Đ2)</strong></td>
+                <td class="num">11đ</td>
+                <td>Cân đối độ nặng trung bình toàn kỳ, tránh chồng ≥ 3 môn nặng BTL/Lab, kiểm soát tuần cao điểm (≥ 26 tiết) và giảm nhẹ phạt khi Lab bố trí lệch tuần.</td>
+              </tr>
+              <tr>
+                <td rowspan="3"><strong>4. Học thuật &amp; An toàn ĐKMH</strong> (25đ)</td>
+                <td><strong>Độ khớp mục tiêu &amp; đòn bẩy GPA</strong></td>
+                <td class="num">8đ</td>
+                <td>Khớp định hướng chuyên ngành, chế độ Tầng 2 và ưu tiên môn cải thiện có đòn bẩy kéo GPA cao.</td>
               </tr>
               <tr>
                 <td><strong>Độ ổn định Đợt 1</strong></td>
-                <td class="num">14đ</td>
+                <td class="num">10đ</td>
                 <td>Giữ nguyên tối đa nhóm lớp đã có ở Đợt 1 để giảm rủi ro đổi nhóm mất chỗ.</td>
               </tr>
               <tr>
-                <td><strong>Sức chịu tải cả kỳ (Đ1 + Đ2)</strong></td>
-                <td class="num">14đ</td>
-                <td>Cân đối độ nặng trung bình toàn kỳ, tránh chồng ≥ 3 môn nặng Lab/Đồ án.</td>
-              </tr>
-              <tr>
-                <td><strong>Độ khớp mục tiêu &amp; đòn bẩy GPA</strong></td>
-                <td class="num">11đ</td>
-                <td>Khớp định hướng chuyên ngành, chế độ Tầng 2 và đòn bẩy kéo GPA.</td>
-              </tr>
-              <tr>
                 <td><strong>An toàn sĩ số lớp</strong></td>
-                <td class="num">8đ</td>
-                <td>Ưu tiên lớp còn nhiều suất trống, né lớp sát chỗ cạnh tranh cao.</td>
-              </tr>
-              <tr>
-                <td><strong>Chất lượng di chuyển &amp; nghỉ trưa</strong></td>
                 <td class="num">7đ</td>
-                <td>Hạn chế chuyển CS1 ↔ CS2 trong ngày, tránh học liền tiết 6 → 7 và giảm tiết chờ.</td>
-              </tr>
-              <tr>
-                <td><strong>Nhịp tuần &amp; ngày trống BTL</strong></td>
-                <td class="num">7đ</td>
-                <td>Dư ngày trống T2–T6, hạn chế Thứ 7, tránh ngày &gt; 7 tiết và né ca Tiết 1/tối muộn.</td>
+                <td>Ưu tiên lớp còn nhiều suất trống (tỷ lệ + số suất thực), né lớp sát chỗ cạnh tranh cao.</td>
               </tr>
             </tbody>
           </table>
         </div>
         <div class="callout">
-          <span class="callout-title">Phân bổ điểm khi chưa có môn Đợt 1</span>
-          Nếu bạn xếp lịch từ đầu (chưa có môn Đợt 1), tiêu chí <em>Độ ổn định Đợt 1</em> được đặt về <code>0đ</code> và toàn bộ trọng số của nó sẽ tự động chia đều theo tỷ lệ sang 9 tiêu chí còn lại để tổng điểm tối đa vẫn luôn là <strong>100 điểm</strong>.
+          <span class="callout-title">Tự động phân bổ trọng số khi tiêu chí chưa áp dụng</span>
+          Nếu bạn xếp lịch từ đầu (chưa có môn Đợt 1) hoặc không còn mốc <code>0 TC</code> cần xếp kỳ này, các tiêu chí tương ứng (<em>Độ ổn định Đợt 1</em> / <em>Hoàn tất mốc 0 TC</em>) được đặt về <code>0đ</code> và toàn bộ trọng số sẽ tự động chia tỷ lệ (làm tròn largest-remainder) sang các tiêu chí hoạt động còn lại để tổng điểm tối đa vẫn luôn là <strong>100 điểm</strong>.
         </div>
 
         <h3>Lớp 3: Tiến độ CTĐT &amp; Các cổng TCTL chuẩn HCMUT</h3>

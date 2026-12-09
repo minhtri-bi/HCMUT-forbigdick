@@ -353,6 +353,8 @@ def enumerate_cluster_variants(
         tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
     ] = []
     transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = ctx["transitive_unlocks"]
+    rubric_context: dict[str, Any] = ctx["rubric_context"]
+    has_zc_pending = bool(rubric_context.get("has_zero_credit_pending", False))
     for sig, assign in dedup_assigns.items():
         chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
         chosen_add = [
@@ -382,6 +384,7 @@ def enumerate_cluster_variants(
             elective_block_cats=ctx["elective_block_cats"],
             satisfied_elective_blocks=ctx["satisfied_elective_blocks"],
             transitive_unlocks=transitive_unlocks,
+            rubric_context=rubric_context,
         )
         r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
             cl_item,
@@ -394,6 +397,8 @@ def enumerate_cluster_variants(
             has_tracks=ctx["has_tracks"],
             eligible_overdue_count=eligible_overdue_count,
             eligible_on_term_count=eligible_on_term_count,
+            has_zero_credit_pending=has_zc_pending,
+            rubric_context=rubric_context,
         )
         cl_item["rubric_score"] = r_score
         cl_item["rubric_grade"] = r_grade

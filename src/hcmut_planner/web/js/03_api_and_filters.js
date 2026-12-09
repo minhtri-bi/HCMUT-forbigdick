@@ -286,11 +286,12 @@
   const COMPACT_RANK_MODE_LABELS = {
     balanced: "Hợp lý nhất",
     on_track: "Đúng tiến độ",
+    capstone_prep: "Dọn đường Đồ án",
+    free_days: "Trống tuần tối đa",
     max_credits: "Ưu tiên đủ TC",
     keep_d1: "Giữ Đợt 1",
     light_load: "Nhẹ & gọn lịch",
     gpa_boost: "Tối ưu kéo GPA",
-    free_days: "Gom ngày trống",
     exam_safe: "An toàn thi cử",
   };
 

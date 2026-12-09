@@ -61,168 +61,246 @@ _BLOCK_DISPLAY_ORDER: tuple[str, ...] = (
     "graduation",
 )
 
-# Rubric 2: 10-Criterion 100-Point Plan Ranking Rubric across 8 student goals.
+# Rubric 2 (v2): 4-Pillar · 12-Criterion · 100-Point Plan Ranking Rubric across 9 student goals.
 # Every mode's weights sum to EXACTLY 100.
+PLAN_RANKING_PILLARS: tuple[dict[str, str], ...] = (
+    {
+        "id": "progress",
+        "label": "1. Tiến độ & Điều kiện TN",
+        "short_label": "Tiến độ & ĐK TN",
+    },
+    {
+        "id": "capstone",
+        "label": "2. Đường băng Đồ án & CTĐT",
+        "short_label": "Đường băng Đồ án & CTĐT",
+    },
+    {
+        "id": "schedule",
+        "label": "3. Quỹ trống tuần & Nhịp học",
+        "short_label": "Quỹ trống tuần & Nhịp học",
+    },
+    {
+        "id": "safety",
+        "label": "4. Học thuật & An toàn ĐKMH",
+        "short_label": "Học thuật & An toàn ĐKMH",
+    },
+)
+
+_PILLAR_LABEL_MAP: dict[str, str] = {p["id"]: p["label"] for p in PLAN_RANKING_PILLARS}
+
 PLAN_RANKING_WEIGHTS: dict[RankMode, dict[str, int]] = {
     "balanced": {
-        "credits_progress": 15,
-        "roadmap_timing": 8,
-        "curriculum_unlock": 10,
-        "block_quota_fit": 6,
-        "d1_stability": 14,
-        "workload_balance": 14,
-        "academic_fit": 11,
-        "seat_safety": 8,
-        "schedule_quality": 7,
-        "weekly_rhythm": 7,
+        "credits_progress": 13,
+        "roadmap_timing": 7,
+        "zero_credit_compliance": 5,
+        "capstone_runway": 9,
+        "curriculum_unlock": 9,
+        "block_quota_fit": 5,
+        "weekly_rhythm": 10,
+        "schedule_quality": 6,
+        "workload_balance": 11,
+        "academic_fit": 8,
+        "d1_stability": 10,
+        "seat_safety": 7,
     },
     "on_track": {
-        "credits_progress": 16,
-        "roadmap_timing": 18,
-        "curriculum_unlock": 16,
-        "block_quota_fit": 10,
-        "d1_stability": 10,
-        "workload_balance": 10,
-        "academic_fit": 6,
-        "seat_safety": 5,
-        "schedule_quality": 5,
-        "weekly_rhythm": 4,
-    },
-    "max_credits": {
-        "credits_progress": 24,
-        "roadmap_timing": 10,
+        "credits_progress": 15,
+        "roadmap_timing": 16,
+        "zero_credit_compliance": 8,
+        "capstone_runway": 12,
         "curriculum_unlock": 14,
         "block_quota_fit": 8,
-        "d1_stability": 12,
-        "workload_balance": 10,
-        "academic_fit": 8,
-        "seat_safety": 6,
-        "schedule_quality": 4,
         "weekly_rhythm": 4,
+        "schedule_quality": 4,
+        "workload_balance": 6,
+        "academic_fit": 4,
+        "d1_stability": 5,
+        "seat_safety": 4,
     },
-    "keep_d1": {
-        "credits_progress": 12,
-        "roadmap_timing": 5,
-        "curriculum_unlock": 6,
-        "block_quota_fit": 4,
-        "d1_stability": 28,
-        "workload_balance": 10,
-        "academic_fit": 6,
-        "seat_safety": 17,
-        "schedule_quality": 6,
-        "weekly_rhythm": 6,
-    },
-    "light_load": {
-        "credits_progress": 8,
-        "roadmap_timing": 4,
-        "curriculum_unlock": 4,
-        "block_quota_fit": 4,
-        "d1_stability": 12,
-        "workload_balance": 24,
-        "academic_fit": 6,
-        "seat_safety": 8,
-        "schedule_quality": 14,
-        "weekly_rhythm": 16,
-    },
-    "gpa_boost": {
+    "capstone_prep": {
         "credits_progress": 10,
-        "roadmap_timing": 4,
-        "curriculum_unlock": 4,
-        "block_quota_fit": 4,
-        "d1_stability": 12,
-        "workload_balance": 18,
-        "academic_fit": 28,
-        "seat_safety": 8,
-        "schedule_quality": 6,
-        "weekly_rhythm": 6,
+        "roadmap_timing": 10,
+        "zero_credit_compliance": 10,
+        "capstone_runway": 20,
+        "curriculum_unlock": 15,
+        "block_quota_fit": 7,
+        "weekly_rhythm": 7,
+        "schedule_quality": 4,
+        "workload_balance": 6,
+        "academic_fit": 4,
+        "d1_stability": 4,
+        "seat_safety": 3,
     },
     "free_days": {
-        "credits_progress": 8,
+        "credits_progress": 7,
         "roadmap_timing": 4,
+        "zero_credit_compliance": 3,
+        "capstone_runway": 6,
+        "curriculum_unlock": 4,
+        "block_quota_fit": 3,
+        "weekly_rhythm": 30,
+        "schedule_quality": 13,
+        "workload_balance": 10,
+        "academic_fit": 4,
+        "d1_stability": 9,
+        "seat_safety": 7,
+    },
+    "max_credits": {
+        "credits_progress": 22,
+        "roadmap_timing": 9,
+        "zero_credit_compliance": 5,
+        "capstone_runway": 12,
+        "curriculum_unlock": 12,
+        "block_quota_fit": 7,
+        "weekly_rhythm": 4,
+        "schedule_quality": 4,
+        "workload_balance": 7,
+        "academic_fit": 5,
+        "d1_stability": 8,
+        "seat_safety": 5,
+    },
+    "keep_d1": {
+        "credits_progress": 10,
+        "roadmap_timing": 5,
+        "zero_credit_compliance": 3,
+        "capstone_runway": 5,
+        "curriculum_unlock": 5,
+        "block_quota_fit": 4,
+        "weekly_rhythm": 6,
+        "schedule_quality": 6,
+        "workload_balance": 8,
+        "academic_fit": 5,
+        "d1_stability": 27,
+        "seat_safety": 16,
+    },
+    "light_load": {
+        "credits_progress": 7,
+        "roadmap_timing": 4,
+        "zero_credit_compliance": 3,
+        "capstone_runway": 5,
+        "curriculum_unlock": 4,
+        "block_quota_fit": 3,
+        "weekly_rhythm": 18,
+        "schedule_quality": 13,
+        "workload_balance": 21,
+        "academic_fit": 5,
+        "d1_stability": 10,
+        "seat_safety": 7,
+    },
+    "gpa_boost": {
+        "credits_progress": 9,
+        "roadmap_timing": 4,
+        "zero_credit_compliance": 2,
+        "capstone_runway": 5,
         "curriculum_unlock": 4,
         "block_quota_fit": 4,
-        "d1_stability": 12,
-        "workload_balance": 12,
-        "academic_fit": 6,
-        "seat_safety": 8,
-        "schedule_quality": 14,
-        "weekly_rhythm": 28,
+        "weekly_rhythm": 6,
+        "schedule_quality": 5,
+        "workload_balance": 16,
+        "academic_fit": 28,
+        "d1_stability": 10,
+        "seat_safety": 7,
     },
     "exam_safe": {
-        "credits_progress": 10,
-        "roadmap_timing": 6,
-        "curriculum_unlock": 6,
+        "credits_progress": 9,
+        "roadmap_timing": 5,
+        "zero_credit_compliance": 4,
+        "capstone_runway": 8,
+        "curriculum_unlock": 5,
         "block_quota_fit": 4,
-        "d1_stability": 10,
-        "workload_balance": 28,
-        "academic_fit": 6,
-        "seat_safety": 6,
-        "schedule_quality": 10,
-        "weekly_rhythm": 14,
+        "weekly_rhythm": 13,
+        "schedule_quality": 9,
+        "workload_balance": 25,
+        "academic_fit": 5,
+        "d1_stability": 8,
+        "seat_safety": 5,
     },
 }
 
 PLAN_RANKING_LABELS: dict[RankMode, str] = {
-    "balanced": "Hợp lý nhất (10 tiêu chí · 100đ)",
+    "balanced": "Hợp lý nhất (4 trụ cột · 12 tiêu chí · 100đ)",
     "on_track": "Đúng tiến độ ra trường (KHGD & Tiên quyết)",
+    "capstone_prep": "Dọn đường Đồ án (Giảm tải năm cuối & Mở khóa)",
+    "free_days": "Trống tuần tối đa (Ngày & buổi trống T2–T6)",
     "max_credits": "Đua tiến độ (Đủ TC & Mở khóa)",
     "keep_d1": "An toàn ĐKMH (Giữ Đ1 & Thoáng chỗ)",
     "light_load": "Nhẹ nhàng & Lịch gọn",
     "gpa_boost": "Kéo GPA tối đa (Cải thiện hiệu quả)",
-    "free_days": "Gom ngày học (Dư ngày trống BTL)",
     "exam_safe": "Chống ngợp Đồ án / Lab (Tránh chồng môn nặng)",
 }
 
-_PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str], ...] = (
+_PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str, str], ...] = (
     (
         "credits_progress",
+        "progress",
         "Tiến độ tín chỉ & môn bắt buộc",
-        "Đạt sát trần tín chỉ mục tiêu và ưu tiên bao gồm các môn Tầng 1 bắt buộc / học lại chưa qua.",
+        "Đạt sát trần tín chỉ mục tiêu, giữ sàn ≥ 11 TC/kỳ chính và ưu tiên bao gồm các môn Tầng 1 bắt buộc / học lại chưa qua.",
     ),
     (
         "roadmap_timing",
-        "Đúng tiến độ KHGD (môn trễ / đúng kỳ)",
-        "Ưu tiên dứt điểm các học phần bắt buộc bị trễ hoặc đến hạn trong Kế hoạch giảng dạy (KHGD), tránh bỏ sót môn nền để học tự chọn kỳ quá xa.",
+        "progress",
+        "Đúng tiến độ KHGD & nhịp TCTL",
+        "Ưu tiên dứt điểm học phần bắt buộc bị trễ hoặc đến hạn trong KHGD và giữ tốc độ tích lũy TCTL bắt kịp chuẩn tốt nghiệp.",
+    ),
+    (
+        "zero_credit_compliance",
+        "progress",
+        "Hoàn tất mốc 0 TC (GDTC / GDQP / SK / TN)",
+        "Xử lý dần các học phần 0 TC bắt buộc còn thiếu (GDTC, GDQP, Kỹ năng bổ trợ, Tiếng Nhật, SHCD) để không bị kẹt điều kiện tốt nghiệp ở năm cuối.",
+    ),
+    (
+        "capstone_runway",
+        "capstone",
+        "Đường băng Đồ án & Thực tập (4–5 năm)",
+        "Giai đoạn sớm/giữa: dọn môn nền/đại cương/tự chọn để giảm tải dự kiến giai đoạn Đồ án (≤ 13 TC/kỳ) và đẩy qua cổng TCTL. Giai đoạn cuối: ưu tiên hoàn tất khối Tốt nghiệp với lịch gọn.",
     ),
     (
         "curriculum_unlock",
-        "Mở khóa tiên quyết (TQ/HT/KN) & gắn kết CN",
-        "Ưu tiên học phần mở khóa chuỗi Tiên quyết (TQ) / Học trước (HT) / Khuyến nghị (KN) cho các kỳ sau và giữ các môn định hướng chuyên ngành đồng nhất.",
+        "capstone",
+        "Mở khóa chuỗi sâu (TQ/HT/KN) & Đường găng ĐATN",
+        "Ưu tiên học phần mở khóa chuỗi Tiên quyết sâu nhiều tầng, chạm đường găng tới Đồ án / Thực tập tốt nghiệp và giữ định hướng chuyên ngành đồng nhất.",
     ),
     (
         "block_quota_fit",
-        "Định mức khối kiến thức CTĐT",
-        "Ưu tiên lấp đủ các khối kiến thức CTĐT còn thiếu tín chỉ và hạn chế đăng ký dư tín chỉ ở các khối tự chọn đã hoàn thành định mức.",
+        "capstone",
+        "Định mức khối CTĐT & chuẩn TCTD",
+        "Lấp đủ các khối kiến thức CTĐT còn thiếu tín chỉ, tránh dư định mức tự chọn và hạn chế học phần TCTD trùng nội dung (QĐ 2928).",
     ),
     (
-        "d1_stability",
-        "Độ ổn định Đợt 1",
-        "Giữ nguyên tối đa các nhóm lớp đã đăng ký ở Đợt 1, giảm rủi ro phải bấm đổi nhóm mất chỗ.",
+        "weekly_rhythm",
+        "schedule",
+        "Quỹ trống tuần T2–T6 (ngày & buổi liền mạch)",
+        "Tối ưu ngày trống trọn T2–T6, ưu tiên ngày trống liền nhau, buổi sáng/chiều trống liền mạch, ngày trống hiệu dụng theo tuần thực tế (Lab lệch tuần), né Thứ 7 và quá tải tiết/ngày.",
+    ),
+    (
+        "schedule_quality",
+        "schedule",
+        "Chất lượng di chuyển, nghỉ trưa & ghép lệch tuần",
+        "Hạn chế chuyển CS1 ↔ CS2 trong ngày, tránh học liền P6–P7, giảm tiết chờ vô ích và cộng điểm cho lịch ghép thông minh các môn lệch tuần cùng khung giờ.",
     ),
     (
         "workload_balance",
-        "Sức chịu tải cả kỳ (Đ1 + Đ2)",
-        "Cân đối độ nặng trung bình toàn học kỳ (tính cả Đợt 1 + Đợt 2), tránh chồng ≥ 3 môn nặng Lab/Xưởng/Đồ án/BTL cùng kỳ và tránh hổng nền TQ/HT/KN.",
+        "schedule",
+        "Sức chịu tải cả kỳ & đỉnh tuần (Đ1 + Đ2)",
+        "Cân đối độ nặng toàn học kỳ, tránh chồng ≥ 3 môn nặng BTL/Lab cùng kỳ, kiểm soát đỉnh số tiết trong tuần cao điểm và giảm tải khi các Lab bố trí lệch tuần.",
     ),
     (
         "academic_fit",
+        "safety",
         "Độ khớp mục tiêu & đòn bẩy GPA",
         "Khớp định hướng chuyên ngành của CTĐT, chế độ Tầng 2 (môn mới / cải thiện) và ưu tiên môn cải thiện có đòn bẩy kéo GPA cao.",
     ),
     (
+        "d1_stability",
+        "safety",
+        "Độ ổn định Đợt 1",
+        "Giữ nguyên tối đa các nhóm lớp đã đăng ký ở Đợt 1, giảm rủi ro phải bấm đổi nhóm mất chỗ.",
+    ),
+    (
         "seat_safety",
+        "safety",
         "An toàn sĩ số lớp",
         "Ưu tiên nhóm lớp còn nhiều suất trống (kết hợp tỷ lệ trống và số suất thực còn lại), tránh lớp đầy hoặc còn ít suất cạnh tranh cao.",
-    ),
-    (
-        "schedule_quality",
-        "Chất lượng di chuyển & nghỉ trưa",
-        "Hạn chế chuyển cơ sở (CS1 ↔ CS2) trong ngày, tránh học liền qua trưa (Tiết 6 → 7) và giảm tiết chờ trống vô ích.",
-    ),
-    (
-        "weekly_rhythm",
-        "Nhịp tuần & ngày trống làm BTL / Đồ án",
-        "Gom lịch gọn để dư ngày trống T2–T6 làm Đồ án/BTL/tự học, hạn chế học Thứ 7, tránh ngày quá tải (> 7 tiết/ngày) và né ca Tiết 1 / tối muộn.",
     ),
 )
 
@@ -231,26 +309,34 @@ def effective_plan_ranking_weights(
     rank_mode: RankMode = "balanced",
     *,
     has_d1: bool = True,
+    has_zero_credit_pending: bool = True,
 ) -> dict[str, int]:
-    """Return active 10-criterion weights summing to EXACTLY 100.
+    """Return active 12-criterion weights summing to EXACTLY 100.
 
-    When `has_d1=False`, `d1_stability` becomes 0 and its weight is proportionally
-    redistributed across the remaining 9 criteria using largest-remainder rounding.
+    Any inactive criterion (`d1_stability` when `has_d1=False`; `zero_credit_compliance` when
+    `has_zero_credit_pending=False`) is set to 0 and its weight pool is redistributed
+    proportionally across all remaining active criteria using deterministic largest-remainder
+    integer rounding.
     """
     base = PLAN_RANKING_WEIGHTS.get(rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
-    if has_d1:
+    inactive: set[str] = set()
+    if not has_d1:
+        inactive.add("d1_stability")
+    if not has_zero_credit_pending:
+        inactive.add("zero_credit_compliance")
+    if not inactive:
         return dict(base)
 
-    d1_w = base["d1_stability"]
-    others = [k for k in base if k != "d1_stability"]
-    other_sum = sum(base[k] for k in others)
-    if other_sum <= 0:
+    inactive_pool = sum(base[k] for k in inactive if k in base)
+    active_keys = [k for k in base if k not in inactive]
+    active_sum = sum(base[k] for k in active_keys)
+    if active_sum <= 0:
         return dict(base)
 
     floors: dict[str, int] = {}
     remainders: list[tuple[float, int, int, str]] = []
-    for idx, key in enumerate(others):
-        exact = base[key] + d1_w * (base[key] / other_sum)
+    for idx, key in enumerate(active_keys):
+        exact = base[key] + inactive_pool * (base[key] / active_sum)
         fl = int(exact)
         floors[key] = fl
         remainders.append((exact - fl, base[key], -idx, key))
@@ -262,7 +348,7 @@ def effective_plan_ranking_weights(
 
     out: dict[str, int] = {}
     for key in base:
-        out[key] = 0 if key == "d1_stability" else floors[key]
+        out[key] = 0 if key in inactive else floors[key]
     return out
 
 
@@ -271,29 +357,42 @@ def build_plan_ranking_rubric(
     *,
     has_d1: bool = True,
     has_tracks: bool = True,
+    has_zero_credit_pending: bool = True,
 ) -> list[dict[str, Any]]:
-    """Return the 10-criterion 100-point plan ranking rubric with active weights & context notes."""
-    weights = effective_plan_ranking_weights(rank_mode, has_d1=has_d1)
+    """Return the 4-pillar 12-criterion 100-point plan ranking rubric with active weights."""
+    weights = effective_plan_ranking_weights(
+        rank_mode,
+        has_d1=has_d1,
+        has_zero_credit_pending=has_zero_credit_pending,
+    )
     items: list[dict[str, Any]] = []
-    for key, label, detail in _PLAN_RANKING_CRITERIA:
+    for key, pillar, label, detail in _PLAN_RANKING_CRITERIA:
         active = True
         eff_label = label
         eff_detail = detail
         if key == "d1_stability" and not has_d1:
             active = False
             eff_detail = (
-                "Chưa có môn đăng ký Đợt 1 — trọng số Đ1 được tự phân bổ đều theo tỷ lệ "
-                "sang 9 tiêu chí còn lại để tổng thang điểm vẫn đúng 100đ."
+                "Chưa có môn đăng ký Đợt 1 — trọng số Đ1 được tự phân bổ theo tỷ lệ "
+                "sang các tiêu chí hoạt động để tổng thang điểm vẫn đúng 100đ."
+            )
+        elif key == "zero_credit_compliance" and not has_zero_credit_pending:
+            active = False
+            eff_detail = (
+                "Không còn mốc 0 TC cần xếp kỳ này — trọng số được tự phân bổ theo tỷ lệ "
+                "sang các tiêu chí hoạt động để tổng thang điểm vẫn đúng 100đ."
             )
         elif key == "curriculum_unlock" and not has_tracks:
-            eff_label = "Mở khóa tiên quyết (TQ / HT / KN)"
+            eff_label = "Mở khóa chuỗi sâu (TQ/HT/KN) & Đường găng ĐATN"
             eff_detail = (
-                "Ưu tiên học phần mở khóa chuỗi Tiên quyết (TQ), Học trước (HT) và "
-                "Khuyến nghị (KN) cho các học kỳ tiếp theo."
+                "Ưu tiên học phần mở khóa chuỗi Tiên quyết sâu nhiều tầng và chạm "
+                "đường găng dẫn tới Đồ án / Thực tập tốt nghiệp."
             )
         items.append(
             {
                 "key": key,
+                "pillar": pillar,
+                "pillar_label": _PILLAR_LABEL_MAP[pillar],
                 "label": eff_label,
                 "max_score": weights[key],
                 "active": active,
@@ -2353,6 +2452,118 @@ def compute_transitive_unlocks(
         _dfs(start, 0, {start})
         out[start] = (tuple(sorted(reachable)), max_depth)
     return out
+
+
+_FIVE_YEAR_PROGRAM_MARKERS: tuple[str, ...] = (
+    "pfiev",
+    "viet phap",
+    "vp__",
+    "kien truc",
+    "ky su 5 nam",
+    "5 nam",
+)
+
+_GRADUATION_NAME_MARKERS: tuple[str, ...] = (
+    "do an tot nghiep",
+    "luan van tot nghiep",
+    "khoa luan tot nghiep",
+    "thuc tap ngoai truong",
+    "thuc tap tot nghiep",
+    "do an chuyen nganh",
+    "capstone",
+    "thesis",
+)
+
+
+def infer_program_total_terms(
+    program: Mapping[str, Any] | None,
+    courses_by_code: Mapping[str, Any],
+    total_credits_required: int = 0,
+    *,
+    program_name: str = "",
+    program_id: str = "",
+) -> int:
+    """Infer curriculum horizon (8..12 terms) across all 13 HCMUT faculties (4-year vs 5-year)."""
+    if isinstance(program, Mapping):
+        raw_sem = program.get("total_semesters")
+        if raw_sem is not None:
+            try:
+                sem_val = int(raw_sem)
+                if sem_val > 0:
+                    return max(8, min(12, sem_val))
+            except (TypeError, ValueError):
+                pass
+        raw_yrs = program.get("duration_years")
+        if raw_yrs is not None:
+            try:
+                yr_val = float(raw_yrs)
+                if yr_val > 0:
+                    return max(8, min(12, round(yr_val * 2)))
+            except (TypeError, ValueError):
+                pass
+
+    max_mandatory_term = 0
+    for c_obj in courses_by_code.values():
+        mt = getattr(c_obj, "mandatory_term", None)
+        if mt is None and isinstance(c_obj, Mapping):
+            mt = c_obj.get("mandatory_term")
+        if isinstance(mt, int) and mt > max_mandatory_term:
+            max_mandatory_term = mt
+    if max_mandatory_term >= 9:
+        return max(8, min(10, max_mandatory_term))
+
+    marker_parts = [program_name, program_id]
+    prog_credits = int(total_credits_required or 0)
+    if isinstance(program, Mapping):
+        for k in ("id", "program_id", "faculty_id", "faculty", "major", "name"):
+            val = program.get(k)
+            if val:
+                marker_parts.append(str(val))
+        prog_credits = max(prog_credits, int(program.get("total_credits") or 0))
+    folded_meta = fold_vi(" ".join(marker_parts))
+    if prog_credits >= 150 or any(m in folded_meta for m in _FIVE_YEAR_PROGRAM_MARKERS):
+        return 10
+
+    if max_mandatory_term >= 8:
+        return max(8, min(10, max_mandatory_term))
+    return 8
+
+
+def compute_graduation_critical_path(
+    courses_by_code: Mapping[str, Any],
+    transitive_unlocks: Mapping[str, tuple[tuple[str, ...], int]],
+    *,
+    earned_codes: Iterable[str] = (),
+) -> set[str]:
+    """Identify courses that are Graduation targets or transitively unlock any Graduation target."""
+    earned = {str(c).strip().upper() for c in earned_codes if str(c).strip()}
+    graduation_targets: set[str] = set()
+    for raw_code, c_obj in courses_by_code.items():
+        code = str(raw_code).strip().upper()
+        if not code or code in earned:
+            continue
+        cat = (
+            str(
+                getattr(c_obj, "canonical_category", "")
+                if not isinstance(c_obj, Mapping)
+                else c_obj.get("canonical_category", "")
+            )
+            .strip()
+            .lower()
+        )
+        name = str(
+            getattr(c_obj, "name", "") if not isinstance(c_obj, Mapping) else c_obj.get("name", "")
+        )
+        if cat == "graduation" or any(m in fold_vi(name) for m in _GRADUATION_NAME_MARKERS):
+            graduation_targets.add(code)
+
+    critical: set[str] = set(graduation_targets)
+    if graduation_targets:
+        for raw_code, (reachable, _depth) in transitive_unlocks.items():
+            code = str(raw_code).strip().upper()
+            if code and code not in earned and not graduation_targets.isdisjoint(reachable):
+                critical.add(code)
+    return critical
 
 
 def evaluate_curriculum_health(

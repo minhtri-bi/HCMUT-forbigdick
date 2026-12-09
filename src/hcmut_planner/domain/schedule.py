@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from .text import norm_alnum
@@ -251,6 +252,158 @@ def day_week_period_patterns(slots: Sequence[ScheduleSlotLike]) -> tuple[frozens
             seen.add(periods)
             patterns.append(periods)
     return tuple(patterns)
+
+
+@dataclass(frozen=True, slots=True)
+class WeekdayFreeMetrics:
+    """Week-aware weekday free-time, half-day, peak-load, and week-packing geometry (Layer 0)."""
+
+    study_days: int
+    free_weekdays: int
+    consecutive_free_weekday_pairs: int
+    free_half_days: int
+    effective_avg_free_weekdays: float
+    effective_avg_free_half_days: float
+    avg_weekly_periods: float
+    peak_weekly_periods: int
+    week_packed_pairs: int
+    max_daily_periods: int
+    idle_periods: int
+    campus_switches: int
+    has_saturday: bool
+
+
+def compute_weekday_free_metrics(
+    day_slots_by_day: Mapping[int, Sequence[ScheduleSlotLike]],
+    *,
+    course_codes_by_day: Mapping[int, Sequence[str]] | None = None,
+) -> WeekdayFreeMetrics:
+    """Compute canonical week-aware weekday free-time, peak load, and disjoint-week packing metrics.
+
+    Conservative fallback: any slot with an empty week set ``frozenset()`` is treated as active
+    in EVERY week of ``term_weeks`` so missing/unparsed week data never inflates free-time scores.
+    """
+    normalized_by_day: dict[int, list[tuple[ScheduleSlotLike, frozenset[int], str]]] = {}
+    all_known_weeks: set[int] = set()
+    for day, slots in day_slots_by_day.items():
+        if not slots:
+            continue
+        raw_codes = course_codes_by_day.get(day) if course_codes_by_day is not None else None
+        entries: list[tuple[ScheduleSlotLike, frozenset[int], str]] = []
+        for idx, sl in enumerate(slots):
+            w_set = slot_week_set(sl)
+            all_known_weeks.update(w_set)
+            c_code = (
+                str(raw_codes[idx]).strip().upper()
+                if raw_codes is not None and idx < len(raw_codes)
+                else ""
+            )
+            entries.append((sl, w_set, c_code))
+        if entries:
+            normalized_by_day[int(day)] = entries
+
+    term_weeks: tuple[int, ...] = tuple(sorted(all_known_weeks)) if all_known_weeks else (1,)
+    num_weeks = len(term_weeks)
+
+    study_days = sum(1 for entries in normalized_by_day.values() if entries)
+    free_weekday_flags = {d: (d not in normalized_by_day) for d in range(2, 7)}
+    free_weekdays = sum(1 for is_free in free_weekday_flags.values() if is_free)
+    consecutive_free_weekday_pairs = sum(
+        1 for d in range(2, 6) if free_weekday_flags[d] and free_weekday_flags[d + 1]
+    )
+
+    free_half_days = 0
+    for d in range(2, 7):
+        entries_d = normalized_by_day.get(d, ())
+        has_am = any(sl.start <= 6 and sl.end >= 1 for sl, _, _ in entries_d)
+        has_pm = any(sl.start <= 12 and sl.end >= 7 for sl, _, _ in entries_d)
+        if not has_am:
+            free_half_days += 1
+        if not has_pm:
+            free_half_days += 1
+
+    eff_free_weekdays_sum = 0
+    eff_free_half_days_sum = 0
+    weekly_period_totals: list[int] = []
+    for w in term_weeks:
+        free_wd_w = 0
+        free_hd_w = 0
+        periods_w = 0
+        for d in range(2, 7):
+            active_d = [sl for sl, ws, _ in normalized_by_day.get(d, ()) if not ws or w in ws]
+            if not active_d:
+                free_wd_w += 1
+                free_hd_w += 2
+            else:
+                if not any(sl.start <= 6 and sl.end >= 1 for sl in active_d):
+                    free_hd_w += 1
+                if not any(sl.start <= 12 and sl.end >= 7 for sl in active_d):
+                    free_hd_w += 1
+                periods_w += len({p for sl in active_d for p in range(sl.start, sl.end + 1)})
+        for d in (7, 8):
+            active_d = [sl for sl, ws, _ in normalized_by_day.get(d, ()) if not ws or w in ws]
+            if active_d:
+                periods_w += len({p for sl in active_d for p in range(sl.start, sl.end + 1)})
+        eff_free_weekdays_sum += free_wd_w
+        eff_free_half_days_sum += free_hd_w
+        weekly_period_totals.append(periods_w)
+
+    effective_avg_free_weekdays = round(eff_free_weekdays_sum / num_weeks, 2)
+    effective_avg_free_half_days = round(eff_free_half_days_sum / num_weeks, 2)
+    avg_weekly_periods = round(sum(weekly_period_totals) / num_weeks, 1)
+    peak_weekly_periods = max(weekly_period_totals, default=0)
+
+    week_packed_keys: set[tuple[int, str, str]] = set()
+    week_packed_anonymous = 0
+    for d, entries_d in normalized_by_day.items():
+        n_ent = len(entries_d)
+        for i in range(n_ent):
+            sl_i, _ws_i, code_i = entries_d[i]
+            for j in range(i + 1, n_ent):
+                sl_j, _ws_j, code_j = entries_d[j]
+                if code_i and code_j and code_i == code_j:
+                    continue
+                if (
+                    sl_i.start <= sl_j.end
+                    and sl_j.start <= sl_i.end
+                    and not slots_share_week(sl_i, sl_j)
+                ):
+                    if code_i and code_j:
+                        a_c, b_c = (code_i, code_j) if code_i < code_j else (code_j, code_i)
+                        week_packed_keys.add((d, a_c, b_c))
+                    else:
+                        week_packed_anonymous += 1
+    week_packed_pairs = len(week_packed_keys) + week_packed_anonymous
+
+    idle_total = 0
+    max_daily_periods = 0
+    switches_total = 0
+    for slots in day_slots_by_day.values():
+        if not slots:
+            continue
+        patterns = day_week_period_patterns(slots)
+        if patterns:
+            idle_total += max((max(ps) - min(ps) + 1) - len(ps) for ps in patterns)
+            max_daily_periods = max(max_daily_periods, max(len(ps) for ps in patterns))
+        if day_has_campus_switch(slots):
+            switches_total += 1
+    has_saturday = bool(normalized_by_day.get(7))
+
+    return WeekdayFreeMetrics(
+        study_days=study_days,
+        free_weekdays=free_weekdays,
+        consecutive_free_weekday_pairs=consecutive_free_weekday_pairs,
+        free_half_days=free_half_days,
+        effective_avg_free_weekdays=effective_avg_free_weekdays,
+        effective_avg_free_half_days=effective_avg_free_half_days,
+        avg_weekly_periods=avg_weekly_periods,
+        peak_weekly_periods=peak_weekly_periods,
+        week_packed_pairs=week_packed_pairs,
+        max_daily_periods=max_daily_periods,
+        idle_periods=idle_total,
+        campus_switches=switches_total,
+        has_saturday=has_saturday,
+    )
 
 
 def campus(label: str, room: str) -> Campus:

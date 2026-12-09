@@ -69,11 +69,12 @@ RetakeThreshold = Literal["B+", "B", "C+", "C", "D+", "D"]
 RankMode = Literal[
     "balanced",
     "on_track",
+    "capstone_prep",
+    "free_days",
     "max_credits",
     "keep_d1",
     "light_load",
     "gpa_boost",
-    "free_days",
     "exam_safe",
 ]
 FriendMatchMode = Literal["off", "important_first", "balanced", "max_match"]

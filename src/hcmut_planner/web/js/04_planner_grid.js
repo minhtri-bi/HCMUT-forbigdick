@@ -474,6 +474,49 @@
     applyDeploymentModeUi();
   }
 
+  const RUBRIC_PILLAR_META = [
+    { id: "progress", shortLabel: "1. Tiến độ & ĐK TN" },
+    { id: "capstone", shortLabel: "2. Đường băng Đồ án & CTĐT" },
+    { id: "schedule", shortLabel: "3. Quỹ trống tuần & Nhịp học" },
+    { id: "safety", shortLabel: "4. Học thuật & An toàn ĐKMH" },
+  ];
+
+  const RUBRIC_KEY_TO_PILLAR = {
+    credits_progress: "progress",
+    roadmap_timing: "progress",
+    zero_credit_compliance: "progress",
+    capstone_runway: "capstone",
+    curriculum_unlock: "capstone",
+    block_quota_fit: "capstone",
+    weekly_rhythm: "schedule",
+    schedule_quality: "schedule",
+    workload_balance: "schedule",
+    academic_fit: "safety",
+    d1_stability: "safety",
+    seat_safety: "safety",
+  };
+
+  function formatRubricPoints(val) {
+    const num = Number(val ?? 0);
+    if (!Number.isFinite(num)) return "0";
+    return Number.isInteger(num) ? String(num) : num.toFixed(1).replace(/\.0$/, "");
+  }
+
+  function groupRubricItemsByPillar(items) {
+    const byId = new Map();
+    for (const p of RUBRIC_PILLAR_META) {
+      byId.set(p.id, { id: p.id, label: p.shortLabel, items: [] });
+    }
+    for (const item of items || []) {
+      const pid = String(item?.pillar || RUBRIC_KEY_TO_PILLAR[item?.key] || "progress");
+      if (!byId.has(pid)) {
+        byId.set(pid, { id: pid, label: String(item?.pillar_label || pid), items: [] });
+      }
+      byId.get(pid).items.push(item);
+    }
+    return Array.from(byId.values()).filter((g) => g.items.length > 0);
+  }
+
   function renderRubricPopover(res) {
     const criteria = res.workload_rubric || [];
     const scale = res.workload_scale || [];
@@ -504,23 +547,37 @@
         .join("");
     }
     if ($("rubricRankingList")) {
-      $("rubricRankingList").innerHTML = ranking.length
-        ? ranking
-            .map((item) => {
-              const maxVal = Number(item.max_score ?? 0);
-              const isInactive = item.active === false;
-              const maxStr = Number.isInteger(maxVal)
-                ? String(maxVal)
-                : maxVal.toFixed(1).replace(/\.0$/, "");
-              const badgeHtml = isInactive
-                ? `<span class="pill pill-neutral" title="Chưa áp dụng — trọng số tự phân bổ vào các tiêu chí hoạt động">Tự phân bổ</span>`
-                : `<span class="pill pill-blue num">${escapeHtml(maxStr)}đ</span>`;
+      const groups = groupRubricItemsByPillar(ranking);
+      $("rubricRankingList").innerHTML = groups.length
+        ? groups
+            .map((grp) => {
+              const pillarMax = grp.items.reduce(
+                (acc, it) => acc + (it.active === false ? 0 : Number(it.max_score ?? 0)),
+                0
+              );
+              const rowsHtml = grp.items
+                .map((item) => {
+                  const maxVal = Number(item.max_score ?? 0);
+                  const isInactive = item.active === false;
+                  const badgeHtml = isInactive
+                    ? `<span class="pill pill-neutral" title="Chưa áp dụng — trọng số tự phân bổ vào các tiêu chí hoạt động">Tự phân bổ</span>`
+                    : `<span class="pill pill-blue num">${escapeHtml(formatRubricPoints(maxVal))}đ</span>`;
+                  return `
+                    <div class="rubric-item${isInactive ? " is-inactive" : ""}" title="${escapeHtml(item.detail || "")}">
+                      <div class="rubric-item-head">
+                        <span>${escapeHtml(item.label || item.key || "")}</span>
+                        ${badgeHtml}
+                      </div>
+                    </div>`;
+                })
+                .join("");
               return `
-                <div class="rubric-item${isInactive ? " is-inactive" : ""}" title="${escapeHtml(item.detail || "")}">
-                  <div class="rubric-item-head">
-                    <span>${escapeHtml(item.label || item.key || "")}</span>
-                    ${badgeHtml}
+                <div class="rubric-pillar-group" data-pillar="${escapeHtml(grp.id)}">
+                  <div class="rubric-pillar-head">
+                    <span>${escapeHtml(grp.label)}</span>
+                    <span class="rubric-pillar-sub num">${escapeHtml(formatRubricPoints(pillarMax))}đ</span>
                   </div>
+                  ${rowsHtml}
                 </div>`;
             })
             .join("")
@@ -1138,9 +1195,48 @@
         floorHintEl.title = floorWarn;
       }
     }
-    $("stageIdleChip").textContent = `Chờ ${plan.idle_periods} tiết${plan.campus_switches ? ` · Chuyển CS ${plan.campus_switches}` : ""}`;
+    const idleChipEl = $("stageIdleChip");
+    if (idleChipEl) {
+      const chipParts = [];
+      const effFreeWd = Number(plan.effective_avg_free_weekdays ?? plan.free_weekdays ?? 0);
+      const freeHd = Number(plan.free_half_days ?? 0);
+      if (Number.isFinite(effFreeWd) && (effFreeWd > 0 || freeHd > 0)) {
+        const wdLabel =
+          Math.abs(effFreeWd - Math.round(effFreeWd)) < 0.05
+            ? String(Math.round(effFreeWd))
+            : effFreeWd.toFixed(1);
+        chipParts.push(`Trống ${wdLabel} ngày · ${freeHd} buổi`);
+      }
+      chipParts.push(`Chờ ${plan.idle_periods} tiết`);
+      if (plan.campus_switches) chipParts.push(`Chuyển CS ${plan.campus_switches}`);
+      const lateLoad = Number(plan.projected_late_load);
+      const totalTerms = Number(plan.total_terms || 8);
+      const targetSem = Number(plan.target_semester || 4);
+      if (
+        Number.isFinite(lateLoad) &&
+        lateLoad > 0 &&
+        targetSem <= totalTerms - 3 &&
+        (state.result?.rank_mode === "capstone_prep" || state.result?.rank_mode === "on_track")
+      ) {
+        chipParts.push(`Kỳ cuối ~${lateLoad.toFixed(1)} TC/kỳ`);
+      }
+      idleChipEl.textContent = chipParts.join(" · ");
+      const tipParts = [`Chờ ${plan.idle_periods} tiết`];
+      if (Number.isFinite(effFreeWd)) {
+        tipParts.push(
+          `Trống ${effFreeWd.toFixed(1)} ngày T2–T6 (${plan.free_weekdays ?? 0} trọn, ${freeHd} buổi sáng/chiều liền mạch)`
+        );
+      }
+      if (Number(plan.week_packed_pairs || 0) > 0) {
+        tipParts.push(`Ghép lệch tuần ${plan.week_packed_pairs} cặp`);
+      }
+      if (Number.isFinite(lateLoad) && lateLoad > 0 && targetSem <= totalTerms - 3) {
+        tipParts.push(`Dự kiến tải giai đoạn Đồ án ~${lateLoad.toFixed(1)} TC/kỳ`);
+      }
+      idleChipEl.title = tipParts.join(" · ");
+    }
 
-    // Plan Ranking Rubric Score Pill + 8-Criteria Breakdown Popover
+    // Plan Ranking Rubric v2 Score Pill + 4-Pillar 12-Criterion Breakdown Popover
     const scoreAnchor = $("scoreAnchor");
     const btnPlanScore = $("btnPlanScore");
     if (scoreAnchor && btnPlanScore) {
@@ -1162,49 +1258,68 @@
           const inactiveItems = breakdown.filter(
             (it) => it.active === false && Number(it.max_score ?? 0) === 0
           );
+          const totalCrit = breakdown.length || 12;
           if (inactiveItems.length > 0 && activeItems.length > 0) {
-            const noD1 = inactiveItems.some((it) => it.key === "d1_stability");
-            const suffix = noD1
-              ? "chưa có Đ1"
-              : `${inactiveItems.length} tiêu chí tự phân bổ`;
-            $("scorePopSub").textContent = `Phương án #${plan.rank} · ${activeItems.length} tiêu chí hoạt động · 100đ (${suffix})`;
+            const notes = [];
+            if (inactiveItems.some((it) => it.key === "d1_stability")) notes.push("chưa có Đ1");
+            if (inactiveItems.some((it) => it.key === "zero_credit_compliance")) notes.push("đủ 0 TC");
+            const suffix = notes.length ? notes.join(", ") : `${inactiveItems.length} tự phân bổ`;
+            $("scorePopSub").textContent = `Phương án #${plan.rank} · ${activeItems.length}/${totalCrit} tiêu chí hoạt động · 100đ (${suffix})`;
           } else {
-            const totalCrit = breakdown.length || 10;
-            $("scorePopSub").textContent = `Phương án #${plan.rank} · Thang 100 điểm · ${totalCrit} tiêu chí thực tế`;
+            $("scorePopSub").textContent = `Phương án #${plan.rank} · 4 trụ cột · ${totalCrit} tiêu chí · 100đ`;
           }
         }
         if ($("scoreBreakdownList")) {
-          $("scoreBreakdownList").innerHTML = breakdown
-            .map((item) => {
-              const rawMax = Number(item.max_score ?? 0);
-              const isInactive = item.active === false && rawMax === 0;
-              if (isInactive) {
-                return `
-                  <div class="score-bar-item is-inactive">
-                    <div class="score-bar-head">
-                      <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
-                      <span class="pill pill-neutral">Tự phân bổ</span>
-                    </div>
-                    <div class="score-bar-track" aria-hidden="true"></div>
-                    ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
-                  </div>`;
-              }
-              const val = Number(item.score ?? 0);
-              const maxVal = Math.max(0.1, rawMax || 1);
-              const pct = Math.max(0, Math.min(100, (val / maxVal) * 100));
-              const fillCls = pct >= 85 ? "is-great" : pct >= 65 ? "is-good" : "is-fair";
-              const valStr = Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, "");
-              const maxStr = Number.isInteger(maxVal) ? String(maxVal) : maxVal.toFixed(1).replace(/\.0$/, "");
+          const groups = groupRubricItemsByPillar(breakdown);
+          $("scoreBreakdownList").innerHTML = groups
+            .map((grp) => {
+              const pillarScore = grp.items.reduce(
+                (acc, it) => acc + (it.active === false ? 0 : Number(it.score ?? 0)),
+                0
+              );
+              const pillarMax = grp.items.reduce(
+                (acc, it) => acc + (it.active === false ? 0 : Number(it.max_score ?? 0)),
+                0
+              );
+              const rowsHtml = grp.items
+                .map((item) => {
+                  const rawMax = Number(item.max_score ?? 0);
+                  const isInactive = item.active === false && rawMax === 0;
+                  if (isInactive) {
+                    return `
+                      <div class="score-bar-item is-inactive">
+                        <div class="score-bar-head">
+                          <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
+                          <span class="pill pill-neutral">Tự phân bổ</span>
+                        </div>
+                        <div class="score-bar-track" aria-hidden="true"></div>
+                        ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                      </div>`;
+                  }
+                  const val = Number(item.score ?? 0);
+                  const maxVal = Math.max(0.1, rawMax || 1);
+                  const pct = Math.max(0, Math.min(100, (val / maxVal) * 100));
+                  const fillCls = pct >= 85 ? "is-great" : pct >= 65 ? "is-good" : "is-fair";
+                  return `
+                    <div class="score-bar-item">
+                      <div class="score-bar-head">
+                        <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
+                        <span class="score-bar-val num">${formatRubricPoints(val)}/${formatRubricPoints(maxVal)}đ</span>
+                      </div>
+                      <div class="score-bar-track" aria-hidden="true">
+                        <div class="score-bar-fill ${fillCls}" style="width: ${pct.toFixed(1)}%"></div>
+                      </div>
+                      ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                    </div>`;
+                })
+                .join("");
               return `
-                <div class="score-bar-item">
-                  <div class="score-bar-head">
-                    <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
-                    <span class="score-bar-val num">${valStr}/${maxStr}đ</span>
+                <div class="rubric-pillar-group" data-pillar="${escapeHtml(grp.id)}">
+                  <div class="rubric-pillar-head">
+                    <span>${escapeHtml(grp.label)}</span>
+                    <span class="rubric-pillar-sub num">${formatRubricPoints(pillarScore)}/${formatRubricPoints(pillarMax)}đ</span>
                   </div>
-                  <div class="score-bar-track" aria-hidden="true">
-                    <div class="score-bar-fill ${fillCls}" style="width: ${pct.toFixed(1)}%"></div>
-                  </div>
-                  ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                  ${rowsHtml}
                 </div>`;
             })
             .join("");

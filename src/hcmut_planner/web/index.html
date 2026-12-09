@@ -141,7 +141,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209g">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209h">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1498,7 +1498,7 @@
                   <div class="pop-head">
                     <div>
                       <h3 id="scorePopTitle">Rubric xếp hạng phương án</h3>
-                      <span class="muted" id="scorePopSub">Thang 100 điểm · 10 tiêu chí</span>
+                      <span class="muted" id="scorePopSub">4 trụ cột · 12 tiêu chí · 100đ</span>
                     </div>
                     <button type="button" class="icon-btn" id="btnCloseScore" aria-label="Đóng bảng điểm rubric">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2553,11 +2553,12 @@
               <select id="selRankMode" aria-label="Ưu tiên xếp hạng phương án">
                 <option value="balanced">Hợp lý nhất</option>
                 <option value="on_track">Đúng tiến độ</option>
+                <option value="capstone_prep">Dọn đường Đồ án</option>
+                <option value="free_days">Trống tuần tối đa</option>
                 <option value="max_credits">Ưu tiên đủ TC</option>
                 <option value="keep_d1">Giữ Đợt 1</option>
                 <option value="light_load">Nhẹ &amp; gọn lịch</option>
                 <option value="gpa_boost">Tối ưu kéo GPA</option>
-                <option value="free_days">Gom ngày trống</option>
                 <option value="exam_safe">An toàn thi cử</option>
               </select>
             </div>
@@ -2852,7 +2853,7 @@
       <div class="pop-head">
         <div>
           <h3 id="rubricPopTitle">Hệ thống Rubric</h3>
-          <span class="muted">6 tiêu chí độ nặng · 10 tiêu chí xếp lịch (100đ)</span>
+          <span class="muted">6 tiêu chí độ nặng · 4 trụ cột / 12 tiêu chí xếp lịch (100đ)</span>
         </div>
         <button type="button" class="icon-btn" id="btnCloseRubric" aria-label="Đóng rubric">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2860,7 +2861,7 @@
       </div>
       <div class="rubric-tabs" role="tablist" aria-label="Chọn bảng rubric">
         <button type="button" class="rubric-tab is-active" data-rubric-tab="workload" role="tab" aria-selected="true" aria-controls="rubricWorkloadPane">Độ nặng (6 tiêu chí)</button>
-        <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false" aria-controls="rubricRankingPane">Xếp lịch (10 tiêu chí)</button>
+        <button type="button" class="rubric-tab" data-rubric-tab="ranking" role="tab" aria-selected="false" aria-controls="rubricRankingPane">Xếp lịch (12 tiêu chí)</button>
       </div>
       <div id="rubricWorkloadPane" role="tabpanel">
         <div class="rubric-list" id="rubricCriteriaList"></div>
@@ -3777,8 +3778,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261209g"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261209g"></script>
+  <script src="/static/sfx.js?v=20261209h"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209h"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

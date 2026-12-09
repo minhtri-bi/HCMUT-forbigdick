@@ -1941,24 +1941,27 @@ def test_plan_ranking_rubric_modes_and_meaningful_ordering():
     valid_modes = (
         "balanced",
         "on_track",
+        "capstone_prep",
+        "free_days",
         "max_credits",
         "keep_d1",
         "light_load",
         "gpa_boost",
-        "free_days",
         "exam_safe",
     )
     expected_keys = [
         "credits_progress",
         "roadmap_timing",
+        "zero_credit_compliance",
+        "capstone_runway",
         "curriculum_unlock",
         "block_quota_fit",
-        "d1_stability",
+        "weekly_rhythm",
+        "schedule_quality",
         "workload_balance",
         "academic_fit",
+        "d1_stability",
         "seat_safety",
-        "schedule_quality",
-        "weekly_rhythm",
     ]
     valid_grades = {"Rất đẹp", "Tốt", "Khá", "Cân nhắc"}
 
@@ -3921,11 +3924,12 @@ def test_dynamic_d1_redistribution_roadmap_tq_priority_seat_safety_and_curriculu
     all_modes = (
         "balanced",
         "on_track",
+        "capstone_prep",
+        "free_days",
         "max_credits",
         "keep_d1",
         "light_load",
         "gpa_boost",
-        "free_days",
         "exam_safe",
     )
     for mode in all_modes:
@@ -4153,8 +4157,9 @@ def test_webapp_catalog_programs_and_program_demo_load_endpoints(tmp_path: Path)
             assert loaded["filter"]["allowed_prefixes"] == ["L"]
             res = loaded["result"]
             assert len(res["workload_rubric"]) == 6
-            assert len(res["plan_ranking_rubric"]) == 10
-            assert len(res["plan_ranking_modes"]) == 8
+            assert len(res["plan_ranking_rubric"]) == 12
+            assert len(res["plan_ranking_modes"]) == 9
+            assert len(res["plan_ranking_pillars"]) == 4
             assert "curriculum_health" in res
             assert "focus_tracks" in res
             assert len(res["clusters"]) >= 1

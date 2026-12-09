@@ -29,11 +29,14 @@ from ..rules.academic import (
     AcademicStanding,
     CourseAssessment,
     assess_course,
+    assess_tctd_warning,
     check_tctl_gate_with_tag,
     compute_canonical_block_quotas,
+    compute_graduation_critical_path,
     compute_transitive_unlocks,
     evaluate_standing,
     grade_counts_as_attempted,
+    infer_program_total_terms,
     is_management_b23,
     is_non_gpa_course,
     is_retake_eligible_course,
@@ -1421,6 +1424,127 @@ def _prepare_solve_context(
         ),
     ]
 
+    catalog_total_req = (
+        int(program_enrichment.get("total_credits") or 0) if program_enrichment else 0
+    )
+    total_credits_required = (
+        catalog_total_req
+        if catalog_total_req > 0
+        else (
+            int(workspace.total_credits_required)
+            if int(workspace.total_credits_required or 0) > 0
+            else (sum(block_quotas.values()) or 128)
+        )
+    )
+    total_terms = infer_program_total_terms(
+        program_enrichment,
+        courses_by_code,
+        total_credits_required,
+        program_name=workspace.program_name,
+        program_id=effective_program_id_early,
+    )
+    graduation_path_codes = frozenset(
+        compute_graduation_critical_path(
+            courses_by_code,
+            transitive_unlocks,
+            earned_codes=earned_codes,
+        )
+    )
+    pending_zero_credit_buckets: frozenset[str] = frozenset(
+        str(b["id"])
+        for b in requirements_audit_early.get("buckets", ())
+        if isinstance(b, dict)
+        and b.get("applicable")
+        and int(b.get("remaining", 0)) > 0
+        and b.get("status") != "satisfied"
+    )
+    eligible_pending_zc_codes: list[str] = []
+    for c in eligible_new_codes:
+        zc_item = zero_credit_classes.get(c)
+        if zc_item is None or not zc_item.is_zero_credit or not zc_item.schedulable:
+            continue
+        if c not in failed_codes and zc_item.bucket not in pending_zero_credit_buckets:
+            continue
+        pol_item = zero_credit_policies.get(c)
+        if (
+            pol_item is None
+            or pol_item.allow_in_cp_sat
+            or c in pinned_set
+            or c in force_include_set
+        ):
+            eligible_pending_zc_codes.append(c)
+
+    d1_pending_zc_codes: list[str] = []
+    for c in d1_map:
+        c_obj = courses_by_code.get(c)
+        if c_obj is None:
+            continue
+        zc_d1_item = classify_zero_credit_course(
+            c_obj.code,
+            c_obj.name,
+            credits=c_obj.credits,
+            groups=c_obj.groups,
+            canonical_category=c_obj.canonical_category,
+            raw_catalog=c_obj.catalog,
+            profile=track_profile,
+        )
+        if (
+            zc_d1_item.is_zero_credit
+            and zc_d1_item.schedulable
+            and (c in failed_codes or zc_d1_item.bucket in pending_zero_credit_buckets)
+        ):
+            d1_pending_zc_codes.append(c)
+
+    has_zero_credit_pending = bool(
+        flt.zero_credit_mode != "exclude" and (eligible_pending_zc_codes or d1_pending_zc_codes)
+    )
+    eligible_graduation_path_count = sum(
+        1 for c in eligible_new_codes if not assessments[c].is_retake and c in graduation_path_codes
+    )
+    eligible_graduation_course_count = sum(
+        1
+        for c in eligible_new_codes
+        if not assessments[c].is_retake and courses_by_code[c].canonical_category == "graduation"
+    )
+
+    tctd_warning_codes_set: set[str] = set()
+    taken_for_tctd_warn = effective_passed | set(d1_map)
+    for c in eligible_new_codes:
+        c_obj = courses_by_code.get(c)
+        if c_obj is None or not c_obj.outside_ctdt:
+            continue
+        warn_obj = assess_tctd_warning(
+            c,
+            c_obj.name,
+            outside_ctdt=True,
+            canonical_category=c_obj.canonical_category,
+            program_id=effective_program_id_early,
+            b23_done=b23_done,
+            free_elective_satisfied=tctd_satisfied_early,
+            home_category=str((shared_courses_catalog.get(c) or {}).get("cat") or ""),
+            credits=c_obj.credits,
+            taken_codes=taken_for_tctd_warn,
+            ctdt_codes=ctdt_codes_early,
+            faculty_name=workspace.faculty_name,
+        )
+        if warn_obj is not None:
+            tctd_warning_codes_set.add(c)
+
+    rubric_context: dict[str, Any] = {
+        "has_zero_credit_pending": has_zero_credit_pending,
+        "pending_zero_credit_buckets": pending_zero_credit_buckets,
+        "eligible_pending_zc_count": len(eligible_pending_zc_codes),
+        "has_failed_zc_retake": any(c in failed_codes for c in eligible_pending_zc_codes),
+        "total_terms": total_terms,
+        "target_semester": workspace.target_semester,
+        "total_credits_required": total_credits_required,
+        "projected_tctl": standing.projected_tctl,
+        "graduation_path_codes": graduation_path_codes,
+        "eligible_graduation_path_count": eligible_graduation_path_count,
+        "eligible_graduation_course_count": eligible_graduation_course_count,
+        "tctd_warning_codes": frozenset(tctd_warning_codes_set),
+    }
+
     return {
         "courses_by_code": courses_by_code,
         "program_enrichment": program_enrichment,
@@ -1476,6 +1600,7 @@ def _prepare_solve_context(
         "requirements_audit_early": requirements_audit_early,
         "zero_credit_classes": zero_credit_classes,
         "zero_credit_policies": zero_credit_policies,
+        "rubric_context": rubric_context,
     }
 
 
