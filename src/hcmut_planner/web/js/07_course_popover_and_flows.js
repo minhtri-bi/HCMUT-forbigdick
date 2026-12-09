@@ -77,6 +77,11 @@
         const unlockBtnHtml = lockedGrp
           ? `<button type="button" class="text-btn cp-unlock-group-btn" id="cpBtnUnlockGroup">Mở khóa (${escapeHtml(lockedGrp)})</button>`
           : "";
+        const schedKeyCounts = new Map();
+        for (const sec of availSections) {
+          const sk = `${String(sec.day_labels || "")}|${String(sec.periods_label || "")}`;
+          schedKeyCounts.set(sk, (schedKeyCounts.get(sk) || 0) + 1);
+        }
         const rowsHtml = availSections
           .map((sec) => {
             const grpStr = String(sec.group || "").trim();
@@ -91,7 +96,12 @@
                   : Array.isArray(sec.days) && sec.days.length
                     ? sec.days.map((d) => (Number(d) === 8 ? "CN" : `T${d}`)).join(", ")
                     : "";
-            const schedLabel = [daysText, sec.periods_label].filter(Boolean).join(" · ");
+            const sk = `${String(sec.day_labels || "")}|${String(sec.periods_label || "")}`;
+            const weekSummary =
+              (schedKeyCounts.get(sk) || 0) > 1 && typeof formatSectionCompactWeeks === "function"
+                ? formatSectionCompactWeeks(sec)
+                : "";
+            const schedLabel = [daysText, sec.periods_label, weekSummary].filter(Boolean).join(" · ");
             const locLabel = [sec.room, sec.campus].filter(Boolean).join(" · ");
             const seatHtml = renderSectionSeatTag(sec);
             const d1Badge = sec.is_d1_original

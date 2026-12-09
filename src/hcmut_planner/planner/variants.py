@@ -12,6 +12,7 @@ from ..domain.models import (
     WorkspaceData,
     WorkspaceSection,
 )
+from ..domain.schedule import section_has_campus_switch
 from ..rules.academic import CourseAssessment, assess_course
 from .eligibility import _prepare_solve_context
 from .scoring import (
@@ -76,6 +77,8 @@ def _enumerate_section_assignments(
         is_locked = c in locked_map
         is_uncounted = c in uncounted_d1_codes
         for sec in candidate_sections[c]:
+            if forbid_same_day_switch and section_has_campus_switch(sec):
+                continue
             # User-explicit locked D1 swaps and blocked-orig D1 backups are exempt from max_d1_edits
             is_counted_d1_edit = (
                 cur_d1 is not None

@@ -1283,17 +1283,73 @@
         parts.push(`<div class="spg-cell-bg" style="grid-column:${idx + 2};grid-row:${r}"></div>`);
       });
     }
-    for (const ent of entries) {
-      const col = days.indexOf(ent.day) + 2;
-      if (col < 2) continue;
-      const rStart = ent.start - minP + 2;
-      const rSpan = Math.max(1, ent.end - ent.start + 1);
-      parts.push(
-        `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(ent.tip)}">
-          <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
-          <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
-        </div>`
-      );
+    const clusterCompareDay = (dayEntries) => {
+      if (typeof buildDayOverlapClusters === "function") {
+        return buildDayOverlapClusters(dayEntries, (x) => x.start, (x) => x.end);
+      }
+      const sorted = [...dayEntries].sort((a, b) => a.start - b.start || b.end - a.end);
+      const clusters = [];
+      for (const item of sorted) {
+        const cur = clusters[clusters.length - 1];
+        if (!cur || item.start > cur.end) {
+          clusters.push({ start: item.start, end: item.end, items: [item] });
+        } else {
+          cur.items.push(item);
+          if (item.end > cur.end) cur.end = item.end;
+        }
+      }
+      return clusters.map((cl) => {
+        const laneEnds = [];
+        const placed = cl.items.map((item) => {
+          let lane = laneEnds.findIndex((endP) => endP < item.start);
+          if (lane < 0) {
+            lane = laneEnds.length;
+            laneEnds.push(item.end);
+          } else {
+            laneEnds[lane] = item.end;
+          }
+          return {
+            item,
+            lane,
+            rowStart: item.start - cl.start + 1,
+            rowSpan: Math.max(1, item.end - item.start + 1),
+          };
+        });
+        return { ...cl, laneCount: Math.max(1, laneEnds.length), placed };
+      });
+    };
+
+    for (const d of days) {
+      const col = days.indexOf(d) + 2;
+      const dayEntries = entries.filter((ent) => ent.day === d);
+      for (const cl of clusterCompareDay(dayEntries)) {
+        if (cl.items.length === 1) {
+          const ent = cl.items[0];
+          const rStart = ent.start - minP + 2;
+          const rSpan = Math.max(1, ent.end - ent.start + 1);
+          parts.push(
+            `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(ent.tip)}">
+              <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
+              <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
+            </div>`
+          );
+        } else {
+          const cStart = cl.start - minP + 2;
+          const cSpan = Math.max(1, cl.end - cl.start + 1);
+          const inner = cl.placed
+            .map(
+              ({ item: ent, lane, rowStart, rowSpan }) =>
+                `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${lane + 1};grid-row:${rowStart} / span ${rowSpan}" title="${escapeHtml(ent.tip)}">
+                  <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
+                  <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
+                </div>`
+            )
+            .join("");
+          parts.push(
+            `<div class="spg-overlap-cell" style="grid-column:${col};grid-row:${cStart} / span ${cSpan};grid-template-columns:repeat(${cl.laneCount}, minmax(0, 1fr));grid-template-rows:repeat(${cSpan}, minmax(0, 1fr))">${inner}</div>`
+          );
+        }
+      }
     }
     gridEl.innerHTML = parts.join("");
   }

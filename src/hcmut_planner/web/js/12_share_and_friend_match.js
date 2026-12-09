@@ -185,10 +185,22 @@
         }
         const room = String(it.room || "").trim().slice(0, 48);
         const campus = String(it.campus || "").trim().slice(0, 16);
-        const sk = `${day}:${start}:${end}:${room}`;
+        const rawWeeks = Array.isArray(it.week_list)
+          ? it.week_list
+          : Array.isArray(it.weeks)
+            ? it.weeks
+            : [];
+        const weekList = Array.from(
+          new Set(
+            rawWeeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+          )
+        ).sort((a, b) => a - b);
+        const sk = `${day}:${start}:${end}:${room}:${weekList.join(",")}`;
         if (!rec.slotKeys.has(sk) && rec.slots.length < 16) {
           rec.slotKeys.add(sk);
-          rec.slots.push([day, start, end, room, campus]);
+          rec.slots.push(
+            weekList.length ? [day, start, end, room, campus, weekList] : [day, start, end, room, campus]
+          );
         }
       }
     }
@@ -372,12 +384,19 @@
         ) {
           throw new Error(`Thứ hoặc tiết học ngoài phạm vi hợp lệ ở môn ${code}.`);
         }
+        const rawWeeks = Array.isArray(s[5]) ? s[5] : [];
+        const weekList = Array.from(
+          new Set(
+            rawWeeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+          )
+        ).sort((a, b) => a - b);
         slots.push({
           day,
           start,
           end,
           room: String(s[3] ?? "").trim().slice(0, 48),
           campus: String(s[4] ?? "").trim().slice(0, 16),
+          week_list: weekList,
         });
       }
       courses.push({ code, group, credits, name, slots });
@@ -656,16 +675,27 @@
         const periodTag = s.start === s.end ? `T${s.start}` : `T${s.start}–${s.end}`;
         const metaLine = [s.room, periodTag].filter(Boolean).join(" · ");
         const dayLbl = s.day === 8 ? "CN" : `T${s.day}`;
+        const weekList = Array.isArray(s.week_list)
+          ? s.week_list
+          : Array.isArray(s.weeks)
+            ? s.weeks
+            : [];
+        const weekCompact =
+          weekList.length && typeof formatCompactWeekRange === "function"
+            ? formatCompactWeekRange(weekList, weekList[0])
+            : "";
         cards.push({
           day: s.day,
           start: s.start,
           end: s.end,
+          week_list: weekList,
+          weekCompact,
           code: c.code,
           courseCode: c.code,
           group: c.group || "",
           name: c.name || "",
           meta: metaLine,
-          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · ${dayLbl} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
+          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · ${dayLbl} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}${weekList.length ? ` · Tuần ${weekList.join(", ")}` : ""}`,
           cls: [
             toneCls,
             !isSelected ? "is-excluded" : "",
@@ -751,16 +781,54 @@
       });
     }
 
-    for (const card of cards) {
-      const col = days.indexOf(card.day) + 2;
-      if (col < 2) continue;
-      const rStart = card.start - minP + 2;
+    const clusterDayCards = (dayCards) => {
+      if (typeof buildDayOverlapClusters === "function") {
+        return buildDayOverlapClusters(dayCards, (x) => x.start, (x) => x.end);
+      }
+      const sorted = [...dayCards].sort((a, b) => a.start - b.start || b.end - a.end);
+      const clusters = [];
+      for (const item of sorted) {
+        const cur = clusters[clusters.length - 1];
+        if (!cur || item.start > cur.end) {
+          clusters.push({ start: item.start, end: item.end, items: [item] });
+        } else {
+          cur.items.push(item);
+          if (item.end > cur.end) cur.end = item.end;
+        }
+      }
+      return clusters.map((cl) => {
+        const laneEnds = [];
+        const placed = cl.items.map((item) => {
+          let lane = laneEnds.findIndex((endP) => endP < item.start);
+          if (lane < 0) {
+            lane = laneEnds.length;
+            laneEnds.push(item.end);
+          } else {
+            laneEnds[lane] = item.end;
+          }
+          return {
+            item,
+            lane,
+            rowStart: item.start - cl.start + 1,
+            rowSpan: Math.max(1, item.end - item.start + 1),
+          };
+        });
+        return { ...cl, laneCount: Math.max(1, laneEnds.length), placed };
+      });
+    };
+
+    const renderSpgCardHtml = (card, styleStr, isDisjointOverlap = false) => {
       const rSpan = Math.max(1, card.end - card.start + 1);
       const spanCls = rSpan >= 3 ? " is-tall" : "";
+      const sharedCls = isDisjointOverlap ? " is-week-shared" : "";
       const tag = card.courseCode ? "button" : "div";
       const attrs = card.courseCode
         ? `type="button" data-share-card-code="${escapeHtml(card.courseCode)}"`
         : "";
+      const weekBadgeHtml =
+        isDisjointOverlap && card.weekCompact
+          ? `<span class="spg-card-week num">${escapeHtml(card.weekCompact)}</span>`
+          : "";
       const nameHtml =
         rSpan >= 2 && card.name
           ? `<span class="spg-card-name">${escapeHtml(card.name)}</span>`
@@ -769,16 +837,53 @@
         rSpan >= 3 && card.meta
           ? `<span class="spg-card-meta num">${escapeHtml(card.meta)}</span>`
           : "";
-      parts.push(
-        `<${tag} ${attrs} class="spg-card ${card.cls}${spanCls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(card.tip)}">
+      const tipStr = isDisjointOverlap ? `${card.tip} · Khác tuần — không trùng lịch` : card.tip;
+      return `<${tag} ${attrs} class="spg-card ${card.cls}${spanCls}${sharedCls}" style="${styleStr}" title="${escapeHtml(tipStr)}">
           <span class="spg-card-top">
             <span class="spg-card-code mono">${escapeHtml(card.code)}</span>
-            ${card.group ? `<span class="spg-card-group mono">${escapeHtml(card.group)}</span>` : ""}
+            ${weekBadgeHtml || (card.group ? `<span class="spg-card-group mono">${escapeHtml(card.group)}</span>` : "")}
           </span>
           ${nameHtml}
           ${metaHtml}
-        </${tag}>`
-      );
+        </${tag}>`;
+    };
+
+    for (const d of days) {
+      const col = days.indexOf(d) + 2;
+      const dayCards = cards.filter((c) => c.day === d);
+      for (const cl of clusterDayCards(dayCards)) {
+        if (cl.items.length === 1) {
+          const card = cl.items[0];
+          const rStart = card.start - minP + 2;
+          const rSpan = Math.max(1, card.end - card.start + 1);
+          parts.push(renderSpgCardHtml(card, `grid-column:${col};grid-row:${rStart} / span ${rSpan}`, false));
+        } else {
+          const cStart = cl.start - minP + 2;
+          const cSpan = Math.max(1, cl.end - cl.start + 1);
+          const inner = cl.placed
+            .map(({ item, lane, rowStart, rowSpan }) => {
+              const isDisjoint =
+                typeof slotsAreDisjointWeeks === "function"
+                  ? cl.items.some(
+                      (other) =>
+                        other !== item &&
+                        item.start <= other.end &&
+                        other.start <= item.end &&
+                        slotsAreDisjointWeeks(item, other)
+                    )
+                  : false;
+              return renderSpgCardHtml(
+                item,
+                `grid-column:${lane + 1};grid-row:${rowStart} / span ${rowSpan}`,
+                isDisjoint
+              );
+            })
+            .join("");
+          parts.push(
+            `<div class="spg-overlap-cell" style="grid-column:${col};grid-row:${cStart} / span ${cSpan};grid-template-columns:repeat(${cl.laneCount}, minmax(0, 1fr));grid-template-rows:repeat(${cSpan}, minmax(0, 1fr))">${inner}</div>`
+          );
+        }
+      }
     }
 
     grid.innerHTML = parts.join("");
@@ -1164,12 +1269,29 @@
   }
 
   function slotsOverlapRanges(slotsA, slotsB) {
+    const shareWeek = (a, b) => {
+      if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
+      const extract = (obj) => {
+        const raw = Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+        return raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53);
+      };
+      const wa = extract(a);
+      const wb = extract(b);
+      if (!wa.length || !wb.length) return true;
+      const setB = new Set(wb);
+      return wa.some((w) => setB.has(w));
+    };
     for (const a of slotsA || []) {
       for (const b of slotsB || []) {
         if (
           Number(a.day) === Number(b.day) &&
           Number(a.start) <= Number(b.end) &&
-          Number(a.end) >= Number(b.start)
+          Number(a.end) >= Number(b.start) &&
+          shareWeek(a, b)
         ) {
           return true;
         }

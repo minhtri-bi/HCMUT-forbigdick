@@ -5432,7 +5432,13 @@
   }
 
   function normalizeSlotWeekList(it) {
-    const raw = Array.isArray(it?.week_list) ? it.week_list : [];
+    const raw = Array.isArray(it)
+      ? it
+      : Array.isArray(it?.week_list)
+        ? it.week_list
+        : Array.isArray(it?.weeks)
+          ? it.weeks
+          : [];
     const uniq = new Set();
     for (const v of raw) {
       const n = Number(v);
@@ -5449,31 +5455,38 @@
     return Number.isFinite(as) && Number.isFinite(ae) && Number.isFinite(bs) && Number.isFinite(be) && as <= be && bs <= ae;
   }
 
+  function slotsShareWeekJs(a, b) {
+    const wa = normalizeSlotWeekList(a);
+    const wb = normalizeSlotWeekList(b);
+    if (!wa.length || !wb.length) return true;
+    const setB = new Set(wb);
+    return wa.some((w) => setB.has(w));
+  }
+
   function slotsAreDisjointWeeks(a, b) {
     if (!a || !b || a.isCustomBlock || b.isCustomBlock) return false;
     const wa = normalizeSlotWeekList(a);
     const wb = normalizeSlotWeekList(b);
     if (!wa.length || !wb.length) return false;
-    const setB = new Set(wb);
-    return wa.every((w) => !setB.has(w));
+    return !slotsShareWeekJs(wa, wb);
   }
 
   function formatCompactWeekRange(weekList, startWeek) {
-    const ws = normalizeSlotWeekList({ week_list: weekList });
+    const ws = normalizeSlotWeekList(weekList);
     if (!ws.length) {
       const sw = Number(startWeek);
       return Number.isInteger(sw) && sw > 0 ? `T${sw}` : "";
     }
     if (ws.length === 1) return `T${ws[0]}`;
     let contiguous = true;
-    let stepTwo = true;
+    let sameParityGapped = true;
     for (let i = 1; i < ws.length; i += 1) {
       const diff = ws[i] - ws[i - 1];
       if (diff !== 1) contiguous = false;
-      if (diff !== 2) stepTwo = false;
+      if (diff < 2 || diff % 2 !== 0) sameParityGapped = false;
     }
     if (contiguous) return `T${ws[0]}–${ws[ws.length - 1]}`;
-    if (stepTwo) {
+    if (sameParityGapped) {
       return ws.length <= 3
         ? `T${ws.join(",")}`
         : `T${ws[0]},${ws[1]}…${ws[ws.length - 1]}`;
@@ -5492,7 +5505,23 @@
     }
     runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
     const joined = `T${runs.join(",")}`;
-    return joined.length <= 9 ? joined : `T${ws[0]}–${ws[ws.length - 1]}`;
+    return joined.length <= 10 ? joined : `T${runs[0]}…${ws[ws.length - 1]}`;
+  }
+
+  function formatSectionCompactWeeks(sec) {
+    const slots = Array.isArray(sec?.slots) ? sec.slots : [];
+    const labels = [];
+    const seen = new Set();
+    for (const sl of slots) {
+      const ws = normalizeSlotWeekList(sl);
+      if (!ws.length) continue;
+      const lbl = formatCompactWeekRange(ws, ws[0]);
+      if (lbl && !seen.has(lbl)) {
+        seen.add(lbl);
+        labels.push(lbl);
+      }
+    }
+    return labels.join(" / ");
   }
 
   function renderMobileAgenda(plan) {
@@ -5619,6 +5648,28 @@
       });
     }
     return { laneCount: Math.max(1, laneEnds.length), placed };
+  }
+
+  function buildDayOverlapClusters(items, getStart, getEnd) {
+    const sorted = [...(items || [])].sort(
+      (a, b) => Number(getStart(a)) - Number(getStart(b)) || Number(getEnd(b)) - Number(getEnd(a))
+    );
+    const clusters = [];
+    for (const item of sorted) {
+      const s = Number(getStart(item));
+      const e = Math.max(s, Number(getEnd(item)));
+      const cur = clusters[clusters.length - 1];
+      if (!cur || s > cur.end) {
+        clusters.push({ start: s, end: e, items: [item] });
+      } else {
+        cur.items.push(item);
+        if (e > cur.end) cur.end = e;
+      }
+    }
+    return clusters.map((cl) => ({
+      ...cl,
+      ...assignOverlapLanes(cl.items, cl.start, cl.end, getStart, getEnd),
+    }));
   }
 
   function renderMergedTimetable(plan) {
@@ -10472,6 +10523,23 @@
       return (a === "CS1" && b === "CS2") || (a === "CS2" && b === "CS1");
     };
 
+    const shareWeek = (a, b) => {
+      if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
+      const extract = (obj) => {
+        const raw = Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+        return raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53);
+      };
+      const wa = extract(a);
+      const wb = extract(b);
+      if (!wa.length || !wb.length) return true;
+      const setB = new Set(wb);
+      return wa.some((w) => setB.has(w));
+    };
+
     const courseClashKind = new Map();
     if (secSlots.length && curPlan?.day_schedule) {
       for (const dayArr of Object.values(curPlan.day_schedule)) {
@@ -10485,6 +10553,7 @@
           const oEnd = Number(other.end);
           for (const s of secSlots) {
             if (Number(s.day) !== oDay) continue;
+            if (!shareWeek(s, other)) continue;
             const sStart = Number(s.start);
             const sEnd = Number(s.end);
             const gap = Math.max(sStart, oStart) - Math.min(sEnd, oEnd) - 1;
@@ -10636,6 +10705,11 @@
         const unlockBtnHtml = lockedGrp
           ? `<button type="button" class="text-btn cp-unlock-group-btn" id="cpBtnUnlockGroup">Mở khóa (${escapeHtml(lockedGrp)})</button>`
           : "";
+        const schedKeyCounts = new Map();
+        for (const sec of availSections) {
+          const sk = `${String(sec.day_labels || "")}|${String(sec.periods_label || "")}`;
+          schedKeyCounts.set(sk, (schedKeyCounts.get(sk) || 0) + 1);
+        }
         const rowsHtml = availSections
           .map((sec) => {
             const grpStr = String(sec.group || "").trim();
@@ -10650,7 +10724,12 @@
                   : Array.isArray(sec.days) && sec.days.length
                     ? sec.days.map((d) => (Number(d) === 8 ? "CN" : `T${d}`)).join(", ")
                     : "";
-            const schedLabel = [daysText, sec.periods_label].filter(Boolean).join(" · ");
+            const sk = `${String(sec.day_labels || "")}|${String(sec.periods_label || "")}`;
+            const weekSummary =
+              (schedKeyCounts.get(sk) || 0) > 1 && typeof formatSectionCompactWeeks === "function"
+                ? formatSectionCompactWeeks(sec)
+                : "";
+            const schedLabel = [daysText, sec.periods_label, weekSummary].filter(Boolean).join(" · ");
             const locLabel = [sec.room, sec.campus].filter(Boolean).join(" · ");
             const seatHtml = renderSectionSeatTag(sec);
             const d1Badge = sec.is_d1_original
@@ -18946,10 +19025,22 @@
         }
         const room = String(it.room || "").trim().slice(0, 48);
         const campus = String(it.campus || "").trim().slice(0, 16);
-        const sk = `${day}:${start}:${end}:${room}`;
+        const rawWeeks = Array.isArray(it.week_list)
+          ? it.week_list
+          : Array.isArray(it.weeks)
+            ? it.weeks
+            : [];
+        const weekList = Array.from(
+          new Set(
+            rawWeeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+          )
+        ).sort((a, b) => a - b);
+        const sk = `${day}:${start}:${end}:${room}:${weekList.join(",")}`;
         if (!rec.slotKeys.has(sk) && rec.slots.length < 16) {
           rec.slotKeys.add(sk);
-          rec.slots.push([day, start, end, room, campus]);
+          rec.slots.push(
+            weekList.length ? [day, start, end, room, campus, weekList] : [day, start, end, room, campus]
+          );
         }
       }
     }
@@ -19133,12 +19224,19 @@
         ) {
           throw new Error(`Thứ hoặc tiết học ngoài phạm vi hợp lệ ở môn ${code}.`);
         }
+        const rawWeeks = Array.isArray(s[5]) ? s[5] : [];
+        const weekList = Array.from(
+          new Set(
+            rawWeeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+          )
+        ).sort((a, b) => a - b);
         slots.push({
           day,
           start,
           end,
           room: String(s[3] ?? "").trim().slice(0, 48),
           campus: String(s[4] ?? "").trim().slice(0, 16),
+          week_list: weekList,
         });
       }
       courses.push({ code, group, credits, name, slots });
@@ -19417,16 +19515,27 @@
         const periodTag = s.start === s.end ? `T${s.start}` : `T${s.start}–${s.end}`;
         const metaLine = [s.room, periodTag].filter(Boolean).join(" · ");
         const dayLbl = s.day === 8 ? "CN" : `T${s.day}`;
+        const weekList = Array.isArray(s.week_list)
+          ? s.week_list
+          : Array.isArray(s.weeks)
+            ? s.weeks
+            : [];
+        const weekCompact =
+          weekList.length && typeof formatCompactWeekRange === "function"
+            ? formatCompactWeekRange(weekList, weekList[0])
+            : "";
         cards.push({
           day: s.day,
           start: s.start,
           end: s.end,
+          week_list: weekList,
+          weekCompact,
           code: c.code,
           courseCode: c.code,
           group: c.group || "",
           name: c.name || "",
           meta: metaLine,
-          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · ${dayLbl} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}`,
+          tip: `${c.name} (${c.code}${c.group ? ` · Nhóm ${c.group}` : ""}) · ${dayLbl} Tiết ${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""}${weekList.length ? ` · Tuần ${weekList.join(", ")}` : ""}`,
           cls: [
             toneCls,
             !isSelected ? "is-excluded" : "",
@@ -19512,16 +19621,54 @@
       });
     }
 
-    for (const card of cards) {
-      const col = days.indexOf(card.day) + 2;
-      if (col < 2) continue;
-      const rStart = card.start - minP + 2;
+    const clusterDayCards = (dayCards) => {
+      if (typeof buildDayOverlapClusters === "function") {
+        return buildDayOverlapClusters(dayCards, (x) => x.start, (x) => x.end);
+      }
+      const sorted = [...dayCards].sort((a, b) => a.start - b.start || b.end - a.end);
+      const clusters = [];
+      for (const item of sorted) {
+        const cur = clusters[clusters.length - 1];
+        if (!cur || item.start > cur.end) {
+          clusters.push({ start: item.start, end: item.end, items: [item] });
+        } else {
+          cur.items.push(item);
+          if (item.end > cur.end) cur.end = item.end;
+        }
+      }
+      return clusters.map((cl) => {
+        const laneEnds = [];
+        const placed = cl.items.map((item) => {
+          let lane = laneEnds.findIndex((endP) => endP < item.start);
+          if (lane < 0) {
+            lane = laneEnds.length;
+            laneEnds.push(item.end);
+          } else {
+            laneEnds[lane] = item.end;
+          }
+          return {
+            item,
+            lane,
+            rowStart: item.start - cl.start + 1,
+            rowSpan: Math.max(1, item.end - item.start + 1),
+          };
+        });
+        return { ...cl, laneCount: Math.max(1, laneEnds.length), placed };
+      });
+    };
+
+    const renderSpgCardHtml = (card, styleStr, isDisjointOverlap = false) => {
       const rSpan = Math.max(1, card.end - card.start + 1);
       const spanCls = rSpan >= 3 ? " is-tall" : "";
+      const sharedCls = isDisjointOverlap ? " is-week-shared" : "";
       const tag = card.courseCode ? "button" : "div";
       const attrs = card.courseCode
         ? `type="button" data-share-card-code="${escapeHtml(card.courseCode)}"`
         : "";
+      const weekBadgeHtml =
+        isDisjointOverlap && card.weekCompact
+          ? `<span class="spg-card-week num">${escapeHtml(card.weekCompact)}</span>`
+          : "";
       const nameHtml =
         rSpan >= 2 && card.name
           ? `<span class="spg-card-name">${escapeHtml(card.name)}</span>`
@@ -19530,16 +19677,53 @@
         rSpan >= 3 && card.meta
           ? `<span class="spg-card-meta num">${escapeHtml(card.meta)}</span>`
           : "";
-      parts.push(
-        `<${tag} ${attrs} class="spg-card ${card.cls}${spanCls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(card.tip)}">
+      const tipStr = isDisjointOverlap ? `${card.tip} · Khác tuần — không trùng lịch` : card.tip;
+      return `<${tag} ${attrs} class="spg-card ${card.cls}${spanCls}${sharedCls}" style="${styleStr}" title="${escapeHtml(tipStr)}">
           <span class="spg-card-top">
             <span class="spg-card-code mono">${escapeHtml(card.code)}</span>
-            ${card.group ? `<span class="spg-card-group mono">${escapeHtml(card.group)}</span>` : ""}
+            ${weekBadgeHtml || (card.group ? `<span class="spg-card-group mono">${escapeHtml(card.group)}</span>` : "")}
           </span>
           ${nameHtml}
           ${metaHtml}
-        </${tag}>`
-      );
+        </${tag}>`;
+    };
+
+    for (const d of days) {
+      const col = days.indexOf(d) + 2;
+      const dayCards = cards.filter((c) => c.day === d);
+      for (const cl of clusterDayCards(dayCards)) {
+        if (cl.items.length === 1) {
+          const card = cl.items[0];
+          const rStart = card.start - minP + 2;
+          const rSpan = Math.max(1, card.end - card.start + 1);
+          parts.push(renderSpgCardHtml(card, `grid-column:${col};grid-row:${rStart} / span ${rSpan}`, false));
+        } else {
+          const cStart = cl.start - minP + 2;
+          const cSpan = Math.max(1, cl.end - cl.start + 1);
+          const inner = cl.placed
+            .map(({ item, lane, rowStart, rowSpan }) => {
+              const isDisjoint =
+                typeof slotsAreDisjointWeeks === "function"
+                  ? cl.items.some(
+                      (other) =>
+                        other !== item &&
+                        item.start <= other.end &&
+                        other.start <= item.end &&
+                        slotsAreDisjointWeeks(item, other)
+                    )
+                  : false;
+              return renderSpgCardHtml(
+                item,
+                `grid-column:${lane + 1};grid-row:${rowStart} / span ${rowSpan}`,
+                isDisjoint
+              );
+            })
+            .join("");
+          parts.push(
+            `<div class="spg-overlap-cell" style="grid-column:${col};grid-row:${cStart} / span ${cSpan};grid-template-columns:repeat(${cl.laneCount}, minmax(0, 1fr));grid-template-rows:repeat(${cSpan}, minmax(0, 1fr))">${inner}</div>`
+          );
+        }
+      }
     }
 
     grid.innerHTML = parts.join("");
@@ -19925,12 +20109,29 @@
   }
 
   function slotsOverlapRanges(slotsA, slotsB) {
+    const shareWeek = (a, b) => {
+      if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
+      const extract = (obj) => {
+        const raw = Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+        return raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53);
+      };
+      const wa = extract(a);
+      const wb = extract(b);
+      if (!wa.length || !wb.length) return true;
+      const setB = new Set(wb);
+      return wa.some((w) => setB.has(w));
+    };
     for (const a of slotsA || []) {
       for (const b of slotsB || []) {
         if (
           Number(a.day) === Number(b.day) &&
           Number(a.start) <= Number(b.end) &&
-          Number(a.end) >= Number(b.start)
+          Number(a.end) >= Number(b.start) &&
+          shareWeek(a, b)
         ) {
           return true;
         }
@@ -21556,17 +21757,73 @@
         parts.push(`<div class="spg-cell-bg" style="grid-column:${idx + 2};grid-row:${r}"></div>`);
       });
     }
-    for (const ent of entries) {
-      const col = days.indexOf(ent.day) + 2;
-      if (col < 2) continue;
-      const rStart = ent.start - minP + 2;
-      const rSpan = Math.max(1, ent.end - ent.start + 1);
-      parts.push(
-        `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(ent.tip)}">
-          <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
-          <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
-        </div>`
-      );
+    const clusterCompareDay = (dayEntries) => {
+      if (typeof buildDayOverlapClusters === "function") {
+        return buildDayOverlapClusters(dayEntries, (x) => x.start, (x) => x.end);
+      }
+      const sorted = [...dayEntries].sort((a, b) => a.start - b.start || b.end - a.end);
+      const clusters = [];
+      for (const item of sorted) {
+        const cur = clusters[clusters.length - 1];
+        if (!cur || item.start > cur.end) {
+          clusters.push({ start: item.start, end: item.end, items: [item] });
+        } else {
+          cur.items.push(item);
+          if (item.end > cur.end) cur.end = item.end;
+        }
+      }
+      return clusters.map((cl) => {
+        const laneEnds = [];
+        const placed = cl.items.map((item) => {
+          let lane = laneEnds.findIndex((endP) => endP < item.start);
+          if (lane < 0) {
+            lane = laneEnds.length;
+            laneEnds.push(item.end);
+          } else {
+            laneEnds[lane] = item.end;
+          }
+          return {
+            item,
+            lane,
+            rowStart: item.start - cl.start + 1,
+            rowSpan: Math.max(1, item.end - item.start + 1),
+          };
+        });
+        return { ...cl, laneCount: Math.max(1, laneEnds.length), placed };
+      });
+    };
+
+    for (const d of days) {
+      const col = days.indexOf(d) + 2;
+      const dayEntries = entries.filter((ent) => ent.day === d);
+      for (const cl of clusterCompareDay(dayEntries)) {
+        if (cl.items.length === 1) {
+          const ent = cl.items[0];
+          const rStart = ent.start - minP + 2;
+          const rSpan = Math.max(1, ent.end - ent.start + 1);
+          parts.push(
+            `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${col};grid-row:${rStart} / span ${rSpan}" title="${escapeHtml(ent.tip)}">
+              <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
+              <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
+            </div>`
+          );
+        } else {
+          const cStart = cl.start - minP + 2;
+          const cSpan = Math.max(1, cl.end - cl.start + 1);
+          const inner = cl.placed
+            .map(
+              ({ item: ent, lane, rowStart, rowSpan }) =>
+                `<div class="cmp-slot-card ${ent.cls}" style="grid-column:${lane + 1};grid-row:${rowStart} / span ${rowSpan}" title="${escapeHtml(ent.tip)}">
+                  <span class="spg-card-code mono">${escapeHtml(ent.code)}</span>
+                  <span class="spg-card-sub">${escapeHtml(ent.sub)}</span>
+                </div>`
+            )
+            .join("");
+          parts.push(
+            `<div class="spg-overlap-cell" style="grid-column:${col};grid-row:${cStart} / span ${cSpan};grid-template-columns:repeat(${cl.laneCount}, minmax(0, 1fr));grid-template-rows:repeat(${cSpan}, minmax(0, 1fr))">${inner}</div>`
+          );
+        }
+      }
     }
     gridEl.innerHTML = parts.join("");
   }
@@ -21956,6 +22213,9 @@
           name: String(it.name || it.code || ""),
           room: String(it.room || it.campus || ""),
           role: String(it.role || "focus"),
+          week_list: Array.isArray(it.week_list) ? it.week_list : [],
+          start_week: it.start_week ?? null,
+          isCustomBlock: false,
         });
       }
     }
@@ -21983,6 +22243,9 @@
           name: String(b.title || "Khối riêng"),
           room: String(b.room || ""),
           role: isBusy ? "busy" : "custom",
+          week_list: [],
+          start_week: null,
+          isCustomBlock: true,
         });
       }
     }
@@ -22146,54 +22409,101 @@
       ctx.stroke();
     }
 
-    // Render course cards
-    for (const sl of slots) {
+    // Render course cards (assign horizontal sub-lanes when disjoint-week or custom slots overlap)
+    const placedCanvasSlots = [];
+    for (const d of days) {
+      const daySlots = slots.filter((sl) => sl.day === d);
+      const clusters =
+        typeof buildDayOverlapClusters === "function"
+          ? buildDayOverlapClusters(daySlots, (x) => x.start, (x) => x.end)
+          : daySlots.map((sl) => ({
+              items: [sl],
+              laneCount: 1,
+              placed: [{ item: sl, lane: 0 }],
+            }));
+      for (const cl of clusters) {
+        for (const { item: sl, lane } of cl.placed) {
+          const isDisjoint =
+            cl.items.length > 1 &&
+            !sl.isCustomBlock &&
+            typeof slotsAreDisjointWeeks === "function" &&
+            cl.items.some(
+              (other) =>
+                other !== sl &&
+                sl.start <= other.end &&
+                other.start <= sl.end &&
+                slotsAreDisjointWeeks(sl, other)
+            );
+          placedCanvasSlots.push({ sl, lane, laneCount: cl.laneCount, isDisjoint });
+        }
+      }
+    }
+
+    for (const { sl, lane, laneCount, isDisjoint } of placedCanvasSlots) {
       const dIdx = days.indexOf(sl.day);
       if (dIdx < 0) continue;
-      const x = gridX + pColW + dIdx * colW + 5;
+      const gapX = laneCount > 1 ? 4 : 0;
+      const availW = colW - 10;
+      const w = (availW - gapX * (laneCount - 1)) / laneCount;
+      const x = gridX + pColW + dIdx * colW + 5 + lane * (w + gapX);
       const y = gridY + dayHeadH + (sl.start - minP) * rowH + 4;
-      const w = colW - 10;
       const h = (sl.end - sl.start + 1) * rowH - 8;
       if (h < 18 || w < 24) continue;
 
       const bg = pal.roleBg[sl.role] || pal.roleBg.focus;
       const stroke = pal.roleStroke[sl.role] || pal.roleStroke.focus;
 
-      canvasRoundRect(ctx, x, y, w, h, 11);
+      canvasRoundRect(ctx, x, y, w, h, laneCount > 1 ? 8 : 11);
       ctx.fillStyle = bg;
       ctx.fill();
       ctx.strokeStyle = stroke;
       ctx.lineWidth = 1.6;
+      if (isDisjoint) ctx.setLineDash([5, 4]);
       ctx.stroke();
+      if (isDisjoint) ctx.setLineDash([]);
 
       // Left accent pill bar inside card
-      canvasRoundRect(ctx, x + 5, y + 7, 4, Math.max(10, h - 14), 2);
+      const barPad = laneCount > 1 ? 3 : 5;
+      const barW = laneCount > 1 ? 3 : 4;
+      canvasRoundRect(ctx, x + barPad, y + 7, barW, Math.max(10, h - 14), 2);
       ctx.fillStyle = stroke;
       ctx.fill();
 
-      const tx = x + 15;
-      const maxTW = Math.max(20, w - 22);
+      const tx = x + (laneCount > 1 ? 10 : 15);
+      const maxTW = Math.max(16, w - (laneCount > 1 ? 14 : 22));
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
 
-      // Code + Group
-      const codeStr = sl.group ? `${sl.code} · ${sl.group}` : sl.code;
+      const weekTag =
+        isDisjoint && typeof formatCompactWeekRange === "function"
+          ? formatCompactWeekRange(sl.week_list, sl.start_week)
+          : "";
+
+      // Code + Group (or Code + compact weeks on narrow disjoint lanes)
+      const codeStr =
+        laneCount > 1 && weekTag
+          ? `${sl.code} · ${weekTag}`
+          : sl.group
+            ? `${sl.code} · ${sl.group}`
+            : sl.code;
       ctx.fillStyle = stroke;
-      ctx.font = `700 ${isPhone ? 15 : 14}px ${MONO}`;
+      ctx.font = `700 ${laneCount > 1 ? (isPhone ? 12 : 12) : isPhone ? 15 : 14}px ${MONO}`;
       ctx.fillText(canvasTruncateText(ctx, codeStr, maxTW), tx, y + 8);
 
       // Course name
       if (h >= 54) {
         ctx.fillStyle = pal.ink;
-        ctx.font = `700 ${isPhone ? 17 : 16}px ${FONT}`;
+        ctx.font = `700 ${laneCount > 1 ? (isPhone ? 13 : 13) : isPhone ? 17 : 16}px ${FONT}`;
         ctx.fillText(canvasTruncateText(ctx, sl.name, maxTW), tx, y + (isPhone ? 29 : 27));
       }
 
       // Room & period meta at bottom
       if (h >= 82) {
-        const metaStr = [sl.room, `T${sl.start}–${sl.end}`].filter(Boolean).join(" · ");
+        const metaStr = [sl.room, weekTag && laneCount === 1 ? weekTag : `T${sl.start}–${sl.end}`]
+          .filter(Boolean)
+          .join(" · ");
         ctx.fillStyle = pal.inkSub;
-        ctx.font = `600 ${isPhone ? 14 : 13}px ${MONO}`;
+        ctx.font = `600 ${laneCount > 1 ? 12 : isPhone ? 14 : 13}px ${MONO}`;
         ctx.fillText(canvasTruncateText(ctx, metaStr, maxTW), tx, y + h - (isPhone ? 24 : 22));
       }
     }

@@ -1307,7 +1307,13 @@
   }
 
   function normalizeSlotWeekList(it) {
-    const raw = Array.isArray(it?.week_list) ? it.week_list : [];
+    const raw = Array.isArray(it)
+      ? it
+      : Array.isArray(it?.week_list)
+        ? it.week_list
+        : Array.isArray(it?.weeks)
+          ? it.weeks
+          : [];
     const uniq = new Set();
     for (const v of raw) {
       const n = Number(v);
@@ -1324,31 +1330,38 @@
     return Number.isFinite(as) && Number.isFinite(ae) && Number.isFinite(bs) && Number.isFinite(be) && as <= be && bs <= ae;
   }
 
+  function slotsShareWeekJs(a, b) {
+    const wa = normalizeSlotWeekList(a);
+    const wb = normalizeSlotWeekList(b);
+    if (!wa.length || !wb.length) return true;
+    const setB = new Set(wb);
+    return wa.some((w) => setB.has(w));
+  }
+
   function slotsAreDisjointWeeks(a, b) {
     if (!a || !b || a.isCustomBlock || b.isCustomBlock) return false;
     const wa = normalizeSlotWeekList(a);
     const wb = normalizeSlotWeekList(b);
     if (!wa.length || !wb.length) return false;
-    const setB = new Set(wb);
-    return wa.every((w) => !setB.has(w));
+    return !slotsShareWeekJs(wa, wb);
   }
 
   function formatCompactWeekRange(weekList, startWeek) {
-    const ws = normalizeSlotWeekList({ week_list: weekList });
+    const ws = normalizeSlotWeekList(weekList);
     if (!ws.length) {
       const sw = Number(startWeek);
       return Number.isInteger(sw) && sw > 0 ? `T${sw}` : "";
     }
     if (ws.length === 1) return `T${ws[0]}`;
     let contiguous = true;
-    let stepTwo = true;
+    let sameParityGapped = true;
     for (let i = 1; i < ws.length; i += 1) {
       const diff = ws[i] - ws[i - 1];
       if (diff !== 1) contiguous = false;
-      if (diff !== 2) stepTwo = false;
+      if (diff < 2 || diff % 2 !== 0) sameParityGapped = false;
     }
     if (contiguous) return `T${ws[0]}–${ws[ws.length - 1]}`;
-    if (stepTwo) {
+    if (sameParityGapped) {
       return ws.length <= 3
         ? `T${ws.join(",")}`
         : `T${ws[0]},${ws[1]}…${ws[ws.length - 1]}`;
@@ -1367,7 +1380,23 @@
     }
     runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
     const joined = `T${runs.join(",")}`;
-    return joined.length <= 9 ? joined : `T${ws[0]}–${ws[ws.length - 1]}`;
+    return joined.length <= 10 ? joined : `T${runs[0]}…${ws[ws.length - 1]}`;
+  }
+
+  function formatSectionCompactWeeks(sec) {
+    const slots = Array.isArray(sec?.slots) ? sec.slots : [];
+    const labels = [];
+    const seen = new Set();
+    for (const sl of slots) {
+      const ws = normalizeSlotWeekList(sl);
+      if (!ws.length) continue;
+      const lbl = formatCompactWeekRange(ws, ws[0]);
+      if (lbl && !seen.has(lbl)) {
+        seen.add(lbl);
+        labels.push(lbl);
+      }
+    }
+    return labels.join(" / ");
   }
 
   function renderMobileAgenda(plan) {
@@ -1494,6 +1523,28 @@
       });
     }
     return { laneCount: Math.max(1, laneEnds.length), placed };
+  }
+
+  function buildDayOverlapClusters(items, getStart, getEnd) {
+    const sorted = [...(items || [])].sort(
+      (a, b) => Number(getStart(a)) - Number(getStart(b)) || Number(getEnd(b)) - Number(getEnd(a))
+    );
+    const clusters = [];
+    for (const item of sorted) {
+      const s = Number(getStart(item));
+      const e = Math.max(s, Number(getEnd(item)));
+      const cur = clusters[clusters.length - 1];
+      if (!cur || s > cur.end) {
+        clusters.push({ start: s, end: e, items: [item] });
+      } else {
+        cur.items.push(item);
+        if (e > cur.end) cur.end = e;
+      }
+    }
+    return clusters.map((cl) => ({
+      ...cl,
+      ...assignOverlapLanes(cl.items, cl.start, cl.end, getStart, getEnd),
+    }));
   }
 
   function renderMergedTimetable(plan) {

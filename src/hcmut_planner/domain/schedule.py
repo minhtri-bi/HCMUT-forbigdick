@@ -69,16 +69,43 @@ _EXEMPT_PASS_LETTER_ALIASES: dict[str, str] = {
 }
 
 
+def _matches_positional_mask_digits(cleaned: str) -> bool:
+    """Return True iff every non-dash character in ``cleaned`` matches MyBK's 1-based ``idx % 10``."""
+    return 3 <= len(cleaned) <= 53 and all(
+        ch == "-" or ch == str(idx % 10) for idx, ch in enumerate(cleaned, 1)
+    )
+
+
 def parse_week_mask(mask: str) -> tuple[int, ...]:
-    """Decode compact MyBK DKMH week mask like '123--6789-12345678------------'."""
+    """Decode MyBK DKMH positional masks, pipe-separated TKB masks, and explicit week ranges."""
     cleaned = mask.strip()
     if not cleaned:
         return ()
+    if "|" in cleaned:
+        pipe_weeks: set[int] = set()
+        for raw_tok in cleaned.split("|"):
+            tok = raw_tok.strip()
+            if not tok or tok in {"-", "--", "0", "00"}:
+                continue
+            if not tok.isdigit():
+                raise ValueError("unrecognized week notation; review week numbers")
+            num = int(tok)
+            if not 1 <= num <= 53:
+                raise ValueError("invalid week interval")
+            pipe_weeks.add(num)
+        return tuple(sorted(pipe_weeks))
+    if cleaned.isdigit() and _matches_positional_mask_digits(cleaned):
+        return tuple(range(1, len(cleaned) + 1))
     if (
         not re.fullmatch(r"[0-9-]+", cleaned)
         or "-" not in cleaned
         or re.fullmatch(r"\d{1,2}-\d{1,2}", cleaned)
-        or (len(cleaned) < 8 and "--" not in cleaned and cleaned.count("-") < 2)
+        or (
+            len(cleaned) < 8
+            and "--" not in cleaned
+            and cleaned.count("-") < 2
+            and not _matches_positional_mask_digits(cleaned)
+        )
     ):
         return _weeks(cleaned)
     weeks = tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
@@ -188,6 +215,14 @@ def day_has_campus_switch(slots: Sequence[ScheduleSlotLike]) -> bool:
     cs1 = [sl for sl in slots if sl.campus == "CS1"]
     cs2 = [sl for sl in slots if sl.campus == "CS2"]
     return any(slots_share_week(a, b) for a in cs1 for b in cs2)
+
+
+def section_has_campus_switch(sec: ScheduleSectionLike) -> bool:
+    """Return True iff ``sec`` visits both CS1 and CS2 on the same weekday in a shared week."""
+    by_day: dict[int, list[ScheduleSlotLike]] = {}
+    for sl in sec.slots:
+        by_day.setdefault(sl.day, []).append(sl)
+    return any(day_has_campus_switch(day_slots) for day_slots in by_day.values())
 
 
 def day_has_lunch_clash(slots: Sequence[ScheduleSlotLike]) -> bool:

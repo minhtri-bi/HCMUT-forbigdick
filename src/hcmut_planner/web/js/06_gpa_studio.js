@@ -2933,6 +2933,23 @@
       return (a === "CS1" && b === "CS2") || (a === "CS2" && b === "CS1");
     };
 
+    const shareWeek = (a, b) => {
+      if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
+      const extract = (obj) => {
+        const raw = Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+        return raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53);
+      };
+      const wa = extract(a);
+      const wb = extract(b);
+      if (!wa.length || !wb.length) return true;
+      const setB = new Set(wb);
+      return wa.some((w) => setB.has(w));
+    };
+
     const courseClashKind = new Map();
     if (secSlots.length && curPlan?.day_schedule) {
       for (const dayArr of Object.values(curPlan.day_schedule)) {
@@ -2946,6 +2963,7 @@
           const oEnd = Number(other.end);
           for (const s of secSlots) {
             if (Number(s.day) !== oDay) continue;
+            if (!shareWeek(s, other)) continue;
             const sStart = Number(s.start);
             const sEnd = Number(s.end);
             const gap = Math.max(sStart, oStart) - Math.min(sEnd, oEnd) - 1;

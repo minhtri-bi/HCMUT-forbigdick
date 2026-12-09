@@ -349,6 +349,9 @@
           name: String(it.name || it.code || ""),
           room: String(it.room || it.campus || ""),
           role: String(it.role || "focus"),
+          week_list: Array.isArray(it.week_list) ? it.week_list : [],
+          start_week: it.start_week ?? null,
+          isCustomBlock: false,
         });
       }
     }
@@ -376,6 +379,9 @@
           name: String(b.title || "Khối riêng"),
           room: String(b.room || ""),
           role: isBusy ? "busy" : "custom",
+          week_list: [],
+          start_week: null,
+          isCustomBlock: true,
         });
       }
     }
@@ -539,54 +545,101 @@
       ctx.stroke();
     }
 
-    // Render course cards
-    for (const sl of slots) {
+    // Render course cards (assign horizontal sub-lanes when disjoint-week or custom slots overlap)
+    const placedCanvasSlots = [];
+    for (const d of days) {
+      const daySlots = slots.filter((sl) => sl.day === d);
+      const clusters =
+        typeof buildDayOverlapClusters === "function"
+          ? buildDayOverlapClusters(daySlots, (x) => x.start, (x) => x.end)
+          : daySlots.map((sl) => ({
+              items: [sl],
+              laneCount: 1,
+              placed: [{ item: sl, lane: 0 }],
+            }));
+      for (const cl of clusters) {
+        for (const { item: sl, lane } of cl.placed) {
+          const isDisjoint =
+            cl.items.length > 1 &&
+            !sl.isCustomBlock &&
+            typeof slotsAreDisjointWeeks === "function" &&
+            cl.items.some(
+              (other) =>
+                other !== sl &&
+                sl.start <= other.end &&
+                other.start <= sl.end &&
+                slotsAreDisjointWeeks(sl, other)
+            );
+          placedCanvasSlots.push({ sl, lane, laneCount: cl.laneCount, isDisjoint });
+        }
+      }
+    }
+
+    for (const { sl, lane, laneCount, isDisjoint } of placedCanvasSlots) {
       const dIdx = days.indexOf(sl.day);
       if (dIdx < 0) continue;
-      const x = gridX + pColW + dIdx * colW + 5;
+      const gapX = laneCount > 1 ? 4 : 0;
+      const availW = colW - 10;
+      const w = (availW - gapX * (laneCount - 1)) / laneCount;
+      const x = gridX + pColW + dIdx * colW + 5 + lane * (w + gapX);
       const y = gridY + dayHeadH + (sl.start - minP) * rowH + 4;
-      const w = colW - 10;
       const h = (sl.end - sl.start + 1) * rowH - 8;
       if (h < 18 || w < 24) continue;
 
       const bg = pal.roleBg[sl.role] || pal.roleBg.focus;
       const stroke = pal.roleStroke[sl.role] || pal.roleStroke.focus;
 
-      canvasRoundRect(ctx, x, y, w, h, 11);
+      canvasRoundRect(ctx, x, y, w, h, laneCount > 1 ? 8 : 11);
       ctx.fillStyle = bg;
       ctx.fill();
       ctx.strokeStyle = stroke;
       ctx.lineWidth = 1.6;
+      if (isDisjoint) ctx.setLineDash([5, 4]);
       ctx.stroke();
+      if (isDisjoint) ctx.setLineDash([]);
 
       // Left accent pill bar inside card
-      canvasRoundRect(ctx, x + 5, y + 7, 4, Math.max(10, h - 14), 2);
+      const barPad = laneCount > 1 ? 3 : 5;
+      const barW = laneCount > 1 ? 3 : 4;
+      canvasRoundRect(ctx, x + barPad, y + 7, barW, Math.max(10, h - 14), 2);
       ctx.fillStyle = stroke;
       ctx.fill();
 
-      const tx = x + 15;
-      const maxTW = Math.max(20, w - 22);
+      const tx = x + (laneCount > 1 ? 10 : 15);
+      const maxTW = Math.max(16, w - (laneCount > 1 ? 14 : 22));
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
 
-      // Code + Group
-      const codeStr = sl.group ? `${sl.code} · ${sl.group}` : sl.code;
+      const weekTag =
+        isDisjoint && typeof formatCompactWeekRange === "function"
+          ? formatCompactWeekRange(sl.week_list, sl.start_week)
+          : "";
+
+      // Code + Group (or Code + compact weeks on narrow disjoint lanes)
+      const codeStr =
+        laneCount > 1 && weekTag
+          ? `${sl.code} · ${weekTag}`
+          : sl.group
+            ? `${sl.code} · ${sl.group}`
+            : sl.code;
       ctx.fillStyle = stroke;
-      ctx.font = `700 ${isPhone ? 15 : 14}px ${MONO}`;
+      ctx.font = `700 ${laneCount > 1 ? (isPhone ? 12 : 12) : isPhone ? 15 : 14}px ${MONO}`;
       ctx.fillText(canvasTruncateText(ctx, codeStr, maxTW), tx, y + 8);
 
       // Course name
       if (h >= 54) {
         ctx.fillStyle = pal.ink;
-        ctx.font = `700 ${isPhone ? 17 : 16}px ${FONT}`;
+        ctx.font = `700 ${laneCount > 1 ? (isPhone ? 13 : 13) : isPhone ? 17 : 16}px ${FONT}`;
         ctx.fillText(canvasTruncateText(ctx, sl.name, maxTW), tx, y + (isPhone ? 29 : 27));
       }
 
       // Room & period meta at bottom
       if (h >= 82) {
-        const metaStr = [sl.room, `T${sl.start}–${sl.end}`].filter(Boolean).join(" · ");
+        const metaStr = [sl.room, weekTag && laneCount === 1 ? weekTag : `T${sl.start}–${sl.end}`]
+          .filter(Boolean)
+          .join(" · ");
         ctx.fillStyle = pal.inkSub;
-        ctx.font = `600 ${isPhone ? 14 : 13}px ${MONO}`;
+        ctx.font = `600 ${laneCount > 1 ? 12 : isPhone ? 14 : 13}px ${MONO}`;
         ctx.fillText(canvasTruncateText(ctx, metaStr, maxTW), tx, y + h - (isPhone ? 24 : 22));
       }
     }

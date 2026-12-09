@@ -24,6 +24,7 @@ from ..domain.schedule import (
     PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES,
 )
 from ..domain.schedule import (
+    section_has_campus_switch,
     slot_week_set,
     slots_share_week,
 )
@@ -145,6 +146,8 @@ def solve_interactive(
     # Schedule-aware auto-recommendation for eligible outside-CTĐT (TCTD) courses
     def _section_fits_fixed_schedule(sec: WorkspaceSection) -> bool:
         if (flt.exclude_full and sec.is_full) or not sec.slots:
+            return False
+        if flt.forbid_same_day_switch and section_has_campus_switch(sec):
             return False
         if _section_hits_busy_slots(sec, flt.custom_busy_slots):
             return False
