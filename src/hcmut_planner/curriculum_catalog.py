@@ -45,6 +45,7 @@ from .catalog.store import (
 from .catalog.sync import (
     HCMUT_INDEX_URL,
     HCMUT_ROUTE_PATH,
+    _download_drive_pdf_bytes_safe,
     _safe_https_fetch,
     _validate_sync_url,
     check_hcmut_page_updates,
@@ -66,6 +67,7 @@ __all__ = [
     "KIND_TO_RULE_TAG",
     "RULE_TAG_TO_KIND",
     "_COURSE_CODE_RE",
+    "_download_drive_pdf_bytes_safe",
     "_safe_https_fetch",
     "_validate_sync_url",
     "build_catalog_bundle",

@@ -107,7 +107,33 @@ EXTENDED_CLASS_PREFIX_LABELS: dict[str, str] = {
     "D": "Hệ D",
 }
 
-_VALID_CLASS_PREFIX_RE = re.compile(r"^[A-Z]{1,4}$")
+_VALID_CLASS_PREFIXES: frozenset[str] = (
+    frozenset(HCMUT_CLASS_PREFIXES)
+    | frozenset(EXTENDED_CLASS_PREFIX_LABELS)
+    | frozenset(
+        {
+            "Q",
+            "V",
+            "G",
+            "N",
+            "S",
+            "CT",
+            "DL",
+            "LK",
+            "BT",
+            "VN",
+            "VNQ",
+            "PF",
+            "OISP",
+            "TNQ",
+            "TTQ",
+            "CNQ",
+            "CLC",
+            "CQ",
+            "NB",
+        }
+    )
+)
 
 
 def validate_focus_track(value: str) -> str:
@@ -544,9 +570,10 @@ class InteractiveFilter(_Base):
             code = raw.strip().upper()
             if not code:
                 continue
-            if not _VALID_CLASS_PREFIX_RE.fullmatch(code):
+            if code not in _VALID_CLASS_PREFIXES:
+                valid = ", ".join(HCMUT_CLASS_PREFIXES)
                 raise ValueError(
-                    f"Mã nhóm lớp '{code}' không hợp lệ (chỉ nhận 1–4 chữ cái in hoa như L, CC, A, TN, DTQ...)."
+                    f"Mã nhóm lớp '{code}' không thuộc hệ thống HCMUT (chỉ nhận các mã chuẩn: {valid} và mã mở rộng MyBK)."
                 )
             if code not in cleaned:
                 cleaned.append(code)

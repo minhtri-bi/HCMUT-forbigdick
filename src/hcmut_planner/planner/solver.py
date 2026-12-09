@@ -780,6 +780,9 @@ def solve_interactive(
         model, take_var, sec_vars = _build_scored_model()
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = 1
+        if len(model.proto.variables) <= 250:
+            solver.parameters.linearization_level = 0
+            solver.parameters.cp_model_probing_level = 0
         deadline = monotonic() + flt.time_limit_seconds
 
         # Guaranteed diverse top clusters across target credit levels + global ranked top

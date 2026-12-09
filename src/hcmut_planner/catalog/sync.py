@@ -451,7 +451,12 @@ def check_hcmut_page_updates(
     remote_index: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare live `hcmut.edu.vn` curriculum index against Tier 0 + Tier 3 `source_file_ids`."""
-    remote = remote_index if remote_index is not None else fetch_remote_hcmut_index()
+    _fetch_idx = facade_override(
+        "hcmut_planner.curriculum_catalog",
+        "fetch_remote_hcmut_index",
+        fetch_remote_hcmut_index,
+    )
+    remote = remote_index if remote_index is not None else _fetch_idx()
     local_idx = load_catalog_index(overlay=overlay)
 
     known_majors: set[tuple[str, str]] = set()
@@ -634,7 +639,12 @@ def fetch_and_ingest_hcmut_updates(
     Never accepts arbitrary user URLs: `target_keys` are matched strictly against the live
     `hcmut.edu.vn` curriculum index and capped at `max_items`.
     """
-    remote = remote_index if remote_index is not None else fetch_remote_hcmut_index()
+    _fetch_idx = facade_override(
+        "hcmut_planner.curriculum_catalog",
+        "fetch_remote_hcmut_index",
+        fetch_remote_hcmut_index,
+    )
+    remote = remote_index if remote_index is not None else _fetch_idx()
     remote_by_key = {
         entry["key"]: entry for entry in _normalize_remote_rows(remote, min_cohort=min_cohort)
     }
@@ -662,16 +672,23 @@ def fetch_and_ingest_hcmut_updates(
         program_code = ""
         total_credits: int | None = None
 
+        _dl_pdf = facade_override(
+            "hcmut_planner.curriculum_catalog",
+            "_download_drive_pdf_bytes_safe",
+            _download_drive_pdf_bytes_safe,
+        )
+        _parse_pdf = facade_override(
+            "hcmut_planner.curriculum_catalog",
+            "parse_curriculum_pdf",
+            parse_curriculum_pdf,
+        )
+
         if "combined" in fids:
-            pdf_bytes = _download_drive_pdf_bytes_safe(
-                fids["combined"], raw_pdf_cache_dir=raw_pdf_cache_dir
-            )
+            pdf_bytes = _dl_pdf(fids["combined"], raw_pdf_cache_dir=raw_pdf_cache_dir)
             if pdf_bytes is None:
                 skipped.append({"key": key, "reason": "download_failed"})
                 continue
-            parsed = parse_curriculum_pdf(
-                io.BytesIO(pdf_bytes), hint_kind="combined", faculty_id=fac_id
-            )
+            parsed = _parse_pdf(io.BytesIO(pdf_bytes), hint_kind="combined", faculty_id=fac_id)
             if parsed.get("status") != "ok":
                 skipped.append({"key": key, "reason": parsed.get("status", "parse_failed")})
                 continue
@@ -684,11 +701,9 @@ def fetch_and_ingest_hcmut_updates(
             total_credits = parsed.get("total_credits")
         else:
             if "ctdt" in fids:
-                pdf_bytes = _download_drive_pdf_bytes_safe(
-                    fids["ctdt"], raw_pdf_cache_dir=raw_pdf_cache_dir
-                )
+                pdf_bytes = _dl_pdf(fids["ctdt"], raw_pdf_cache_dir=raw_pdf_cache_dir)
                 if pdf_bytes is not None:
-                    parsed_c = parse_curriculum_pdf(
+                    parsed_c = _parse_pdf(
                         io.BytesIO(pdf_bytes), hint_kind="ctdt", faculty_id=fac_id
                     )
                     if parsed_c.get("status") == "ok":
@@ -700,11 +715,9 @@ def fetch_and_ingest_hcmut_updates(
                         program_code = str(parsed_c.get("program_code") or "")
                         total_credits = parsed_c.get("total_credits")
             if "khgd" in fids:
-                pdf_bytes = _download_drive_pdf_bytes_safe(
-                    fids["khgd"], raw_pdf_cache_dir=raw_pdf_cache_dir
-                )
+                pdf_bytes = _dl_pdf(fids["khgd"], raw_pdf_cache_dir=raw_pdf_cache_dir)
                 if pdf_bytes is not None:
-                    parsed_k = parse_curriculum_pdf(
+                    parsed_k = _parse_pdf(
                         io.BytesIO(pdf_bytes), hint_kind="khgd", faculty_id=fac_id
                     )
                     if parsed_k.get("status") == "ok":
