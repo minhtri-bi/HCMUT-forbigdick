@@ -372,6 +372,18 @@ class RadarSessionWatchRequest(_RequestDto):
     interval_seconds: StrictInt = Field(default=35, ge=30, le=180)
 
 
+class RadarCourseGroupsRequest(_RequestDto):
+    course_code: str = Field(min_length=4, max_length=10)
+
+    @model_validator(mode="after")
+    def _clean_code(self) -> Self:
+        code = self.course_code.strip().upper()
+        if not _COURSE_CODE_RE.fullmatch(code):
+            raise ValueError("Mã môn không hợp lệ (VD: CO2039, EE2003, MT1003).")
+        self.course_code = code
+        return self
+
+
 class ObserverSessionInjectRequest(_RequestDto):
     cookies: list[dict[str, Any]] | str
     ttl_seconds: StrictInt = Field(default=7200, ge=60, le=14400)

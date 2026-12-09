@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-09-radar-slot-goi-y-tim-kiem-mo",
+    "deployed_at": "2026-12-09T19:19:26+07:00",
+    "title": "Radar Slot: gợi ý tìm kiếm môn theo tên/mã, trải nhóm lớp & báo lỗi môn không tồn tại",
+    "bullets": [
+      "Radar Slot (Tìm kiếm & Gợi ý toàn trường): gõ mã môn hoặc tên môn tiếng Việt (có/không dấu) trong ô tìm kiếm để hiện danh sách gợi ý phủ toàn bộ 13 khoa và môn phụ 0 TC kèm số nhóm đang mở/đầy, hỗ trợ điều hướng bàn phím.",
+      "Radar Slot (Trải danh sách nhóm lớp theo đúng môn): ngay khi chọn hoặc nhập mã môn, toàn bộ mã lớp thực tế của đúng môn đó được trải ra dưới dạng chip bấm nhanh (kèm sĩ số hiện tại, lịch học và tự tải lớp mở từ phiên MyBK nếu môn chưa có trong lịch quét).",
+      "Radar Slot (Báo lỗi ngay khi môn/nhóm không tồn tại): từ chối và hiển thị thông báo lỗi trực tiếp khi nhập mã môn không có trong đợt ĐKMH hoặc danh mục HCMUT, môn không mở lớp trong kỳ trên MyBK, hoặc mã nhóm lớp không thuộc môn đó (kèm danh sách nhóm hiện có)."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-toi-gian-radar-slot-thanh-1",
     "deployed_at": "2026-12-09T18:47:06+07:00",
     "title": "Tối giản Radar Slot thành 1 popup duy nhất & tự quét sĩ số bằng phiên MyBK",

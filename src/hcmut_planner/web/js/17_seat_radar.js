@@ -16,6 +16,13 @@
     lastDiscoverSig: "",
     expandedKeys: new Set(),
     prevRenderedRem: new Map(),
+    searchTimer: null,
+    searchSeq: 0,
+    searchItems: [],
+    searchActiveIdx: -1,
+    suggestOpen: false,
+    selectedCourse: null,
+    groupsLoading: false,
   };
 
   function loadRadarPrefs() {
@@ -235,6 +242,9 @@
       : allSecs.slice(0, 4);
     const rowsToShow = filtered.length ? filtered : allSecs.slice(0, 3);
     if (!rowsToShow.length) {
+      if (liveInfo?.not_open_in_term) {
+        return `<div class="radar-gs-note is-err">Môn này hiện không có lớp mở trong đợt ĐKMH này trên MyBK.</div>`;
+      }
       return `<div class="radar-item-desc">Chưa có dữ liệu sĩ số — bấm <strong>Làm mới</strong> hoặc <strong>Bắt đầu tự quét</strong> để lấy trực tiếp từ MyBK.</div>`;
     }
     return `<div class="radar-sec-rows">
@@ -583,9 +593,17 @@
       } else if (res?.session_expired || res?.needs_login) {
         showToast(res.error || "Phiên MyBK đã hết hạn — tự động dừng quét.", "error");
       } else if (res?.ok && !silent) {
+        const notOpen = Array.isArray(res.not_open_codes) ? res.not_open_codes : [];
         const cnt = (res.refreshed_codes || []).length + (res.crowd_reused_codes || []).length;
-        sfx()?.playSuccess();
-        showToast(`Đã cập nhật sĩ số thực tế cho ${cnt} môn.`);
+        if (notOpen.length) {
+          showToast(
+            `Môn ${notOpen.join(", ")} không có lớp mở trong đợt ĐKMH hiện tại trên MyBK.`,
+            "error"
+          );
+        } else {
+          sfx()?.playSuccess();
+          showToast(`Đã cập nhật sĩ số thực tế cho ${cnt} môn.`);
+        }
       } else if (res?.error && !silent) {
         showToast(res.error, "error");
       }
@@ -784,6 +802,7 @@
     const modal = $("radarModal");
     if (!modal || modal.hidden) return;
     modal.hidden = true;
+    closeRadarSuggest();
     sfx()?.playPop("out");
     syncRadarTimersAndSse();
   }
@@ -792,6 +811,10 @@
     if (radarState.esReconnectTimer) {
       clearTimeout(radarState.esReconnectTimer);
       radarState.esReconnectTimer = null;
+    }
+    if (radarState.searchTimer) {
+      clearTimeout(radarState.searchTimer);
+      radarState.searchTimer = null;
     }
     if (radarState.tickerTimer) {
       clearInterval(radarState.tickerTimer);
@@ -812,6 +835,16 @@
     radarState.lastDiscoverSig = "";
     radarState.expandedKeys.clear();
     radarState.prevRenderedRem.clear();
+    radarState.searchItems = [];
+    radarState.searchActiveIdx = -1;
+    radarState.selectedCourse = null;
+    radarState.groupsLoading = false;
+    closeRadarSuggest();
+    clearRadarAddError();
+    if ($("radarGroupSpread")) {
+      $("radarGroupSpread").hidden = true;
+      $("radarGroupSpread").innerHTML = "";
+    }
     renderRadarTopBadge();
     if ($("radarModal")) $("radarModal").hidden = true;
   }
@@ -961,27 +994,391 @@
   $("selRadarMinGain")?.addEventListener("change", saveSmartRadarConfig);
   $("selRadarFocusPillar")?.addEventListener("change", saveSmartRadarConfig);
 
-  async function handleQuickAddSubmit() {
-    const code = String($("inpRadarCode")?.value || "").trim().toUpperCase();
-    const group = String($("inpRadarGroup")?.value || "").trim().toUpperCase();
-    if (!code) {
-      showToast("Nhập mã môn 6 ký tự (VD: CO2039).", "error");
+  function setRadarAddError(message, invalidField = "") {
+    const errEl = $("radarAddError");
+    const codeInp = $("inpRadarCode");
+    const grpInp = $("inpRadarGroup");
+    if (codeInp) codeInp.classList.toggle("is-invalid", invalidField === "code" || invalidField === "both");
+    if (grpInp) grpInp.classList.toggle("is-invalid", invalidField === "group" || invalidField === "both");
+    if (errEl) {
+      const clean = String(message || "").trim();
+      errEl.hidden = !clean;
+      errEl.textContent = clean;
+    }
+  }
+
+  function clearRadarAddError() {
+    setRadarAddError("", "");
+  }
+
+  function closeRadarSuggest() {
+    radarState.suggestOpen = false;
+    radarState.searchActiveIdx = -1;
+    const menu = $("radarCourseSuggest");
+    const inp = $("inpRadarCode");
+    if (menu) menu.hidden = true;
+    if (inp) inp.setAttribute("aria-expanded", "false");
+  }
+
+  function renderRadarSuggest(query, items) {
+    const menu = $("radarCourseSuggest");
+    const inp = $("inpRadarCode");
+    if (!menu) return;
+    radarState.searchItems = Array.isArray(items) ? items : [];
+    const qClean = String(query || "").trim();
+    if (!radarState.searchItems.length) {
+      if (qClean.length >= 2) {
+        radarState.suggestOpen = true;
+        radarState.searchActiveIdx = -1;
+        menu.hidden = false;
+        if (inp) inp.setAttribute("aria-expanded", "true");
+        menu.innerHTML = `<div class="radar-suggest-empty">Không tìm thấy môn học phù hợp với «${escapeHtml(qClean)}» trong đợt ĐKMH hiện tại hoặc danh mục HCMUT.</div>`;
+      } else {
+        closeRadarSuggest();
+      }
       return;
     }
+
+    if (radarState.searchActiveIdx >= radarState.searchItems.length) {
+      radarState.searchActiveIdx = 0;
+    }
+    radarState.suggestOpen = true;
+    menu.hidden = false;
+    if (inp) inp.setAttribute("aria-expanded", "true");
+    menu.innerHTML = radarState.searchItems
+      .map((it, idx) => {
+        const isAct = idx === radarState.searchActiveIdx;
+        let badgeHtml = `<span class="pill pill-neutral">Danh mục</span>`;
+        if (it.not_open_in_term) {
+          badgeHtml = `<span class="pill pill-rose">Không mở</span>`;
+        } else if (it.has_live_groups) {
+          if (Number(it.open_groups_count || 0) > 0) {
+            badgeHtml = `<span class="pill pill-emerald num">${it.groups_count} nhóm · ${it.open_groups_count} mở</span>`;
+          } else {
+            badgeHtml = `<span class="pill pill-rose num">${it.groups_count} nhóm · Đầy</span>`;
+          }
+        }
+        const credTxt = Number(it.credits || 0) > 0 ? `<span class="muted num">${it.credits} TC</span>` : "";
+        return `
+          <button
+            type="button"
+            class="radar-suggest-item${isAct ? " is-active" : ""}"
+            role="option"
+            aria-selected="${isAct ? "true" : "false"}"
+            data-radar-suggest-idx="${idx}"
+          >
+            <span class="radar-suggest-main">
+              <span class="radar-suggest-code mono">${escapeHtml(it.code)}</span>
+              <span class="radar-suggest-name" title="${escapeHtml(it.name || it.code)}">${escapeHtml(it.name || it.code)}</span>
+            </span>
+            <span class="radar-suggest-meta">
+              ${credTxt}
+              ${badgeHtml}
+            </span>
+          </button>`;
+      })
+      .join("");
+  }
+
+  function renderRadarGroupSpread() {
+    const box = $("radarGroupSpread");
+    if (!box) return;
+    const course = radarState.selectedCourse;
+    if (!course || !course.code) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    if (!course.exists) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+
+    const allGroups = Array.isArray(course.groups) ? course.groups : [];
+    const curGrpInput = String($("inpRadarGroup")?.value || "").trim().toUpperCase();
+    const filteredGroups = curGrpInput
+      ? allGroups.filter((g) => String(g.group || "").toUpperCase().includes(curGrpInput))
+      : allGroups;
+
+    let bodyHtml = "";
+    if (radarState.groupsLoading) {
+      bodyHtml = `<div class="radar-gs-note">Đang tải danh sách nhóm lớp mở thực tế từ MyBK cho <strong class="mono">${escapeHtml(course.code)}</strong>…</div>`;
+    } else if (course.not_open_in_term) {
+      bodyHtml = `<div class="radar-gs-note is-err">Môn <strong class="mono">${escapeHtml(course.code)}</strong> hiện không có lớp mở trong đợt ĐKMH này trên MyBK.</div>`;
+    } else if (allGroups.length > 0) {
+      const chips = [
+        `<button type="button" class="radar-grp-chip${curGrpInput === "" ? " is-selected" : ""}" data-radar-pick-group="" title="Theo dõi tất cả nhóm lớp đúng hệ của môn ${escapeHtml(course.code)}">Tất cả nhóm <span class="radar-grp-chip-sub num">(${allGroups.length})</span></button>`,
+      ];
+      const listToRender = filteredGroups.length ? filteredGroups : allGroups;
+      for (const g of listToRender) {
+        const gLbl = String(g.group || "").toUpperCase();
+        const isSel = curGrpInput !== "" && curGrpInput === gLbl;
+        const reg = Number(g.registered || 0);
+        const cap = Number(g.capacity || 0);
+        const rem = Number(g.remaining || 0);
+        const dotCls = g.is_full ? "is-full" : rem > 0 ? "is-open" : "";
+        const seatTxt = cap > 0 ? `${reg}/${cap}` : "";
+        const tipParts = [
+          `${course.code} ${g.group}`,
+          cap > 0 ? (rem > 0 ? `${reg}/${cap} (còn ${rem} suất)` : `${reg}/${cap} (Đầy)`) : "",
+          g.slots_label || "",
+          g.campus || "",
+          g.fits_schedule ? "Khớp lịch tuần" : "Trùng lịch hiện tại",
+          g.restriction_note ? `Lưu ý: ${g.restriction_note}` : "",
+        ].filter(Boolean);
+        chips.push(
+          `<button type="button" class="radar-grp-chip${isSel ? " is-selected" : ""}${g.matches_prefix === false ? " is-other-prefix" : ""}" data-radar-pick-group="${escapeHtml(g.group)}" title="${escapeHtml(tipParts.join(" · "))}">` +
+            `<span class="radar-grp-dot ${dotCls}" aria-hidden="true"></span>` +
+            `<span class="mono">${escapeHtml(g.group)}</span>` +
+            (seatTxt ? `<span class="radar-grp-chip-sub num">${escapeHtml(seatTxt)}</span>` : "") +
+            (g.slots_label ? `<span class="radar-grp-chip-sub num">${escapeHtml(g.slots_label)}</span>` : "") +
+            `</button>`
+        );
+      }
+      if (curGrpInput && !filteredGroups.length) {
+        bodyHtml =
+          `<div class="radar-gs-note is-err">Không tìm thấy nhóm «${escapeHtml(curGrpInput)}» ở môn ${escapeHtml(course.code)}. Chọn 1 trong các nhóm hiện có bên dưới:</div>` +
+          `<div class="radar-gs-chips">${chips.join("")}</div>`;
+      } else {
+        bodyHtml = `<div class="radar-gs-chips">${chips.join("")}</div>`;
+      }
+    } else if (course.can_fetch_live) {
+      bodyHtml = `<div class="radar-gs-note">Chưa có danh sách nhóm lớp trong đợt quét gần nhất. <button type="button" class="btn btn-secondary btn-xs" id="btnRadarFetchGroups">Tải lớp từ MyBK</button></div>`;
+    } else {
+      bodyHtml = `<div class="radar-gs-note">Môn thuộc danh mục HCMUT — đăng nhập MyBK để trải danh sách nhóm lớp mở thực tế hoặc bấm <strong>+ Theo dõi</strong> để nhận qua Crowd Cache.</div>`;
+    }
+
+    const countSummary =
+      allGroups.length > 0
+        ? `<span class="muted num">${allGroups.length} nhóm · ${Number(course.open_groups_count || 0)} mở</span>`
+        : Number(course.credits || 0) > 0
+          ? `<span class="muted num">${course.credits} TC</span>`
+          : "";
+
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="radar-gs-head">
+        <div class="radar-gs-title">
+          <strong class="mono">${escapeHtml(course.code)}</strong>
+          <span class="radar-gs-name" title="${escapeHtml(course.name || course.code)}">${escapeHtml(course.name || course.code)}</span>
+        </div>
+        ${countSummary}
+      </div>
+      ${bodyHtml}`;
+  }
+
+  async function loadLiveGroupsForSelectedCourse(courseCode) {
+    const codeUp = String(courseCode || "").trim().toUpperCase();
+    if (!codeUp || radarState.groupsLoading) return;
+    radarState.groupsLoading = true;
+    renderRadarGroupSpread();
     try {
-      await addWatchRuleAndLiveCheck(code, group);
+      const res = await apiPost("/api/radar/course-groups", { course_code: codeUp });
+      if (radarState.selectedCourse && radarState.selectedCourse.code === codeUp) {
+        if (res?.course) {
+          radarState.selectedCourse = res.course;
+        }
+        if (res?.not_open_in_term || res?.not_found) {
+          setRadarAddError(res.error || `Môn ${codeUp} không có lớp mở trong đợt ĐKMH hiện tại.`, "code");
+        } else if (res?.error && !res?.ok) {
+          setRadarAddError(res.error, "code");
+        } else {
+          clearRadarAddError();
+        }
+      }
+    } catch (err) {
+      if (radarState.selectedCourse && radarState.selectedCourse.code === codeUp) {
+        setRadarAddError(err.message || `Không tải được danh sách nhóm lớp của ${codeUp}.`, "code");
+      }
+    } finally {
+      radarState.groupsLoading = false;
+      renderRadarGroupSpread();
+    }
+  }
+
+  function selectRadarCourseItem(item, { focusGroup = false } = {}) {
+    if (!item || !item.code) return;
+    if ($("inpRadarCode")) $("inpRadarCode").value = item.code;
+    if ($("inpRadarGroup")) $("inpRadarGroup").value = "";
+    clearRadarAddError();
+    closeRadarSuggest();
+    radarState.selectedCourse = item;
+    renderRadarGroupSpread();
+    if (item.not_open_in_term) {
+      setRadarAddError(
+        `Môn ${item.code} (${item.name || item.code}) hiện không có lớp mở trong đợt ĐKMH này trên MyBK.`,
+        "code"
+      );
+    } else if (!item.has_live_groups && item.can_fetch_live) {
+      loadLiveGroupsForSelectedCourse(item.code);
+    }
+    if (focusGroup && $("inpRadarGroup")) {
+      $("inpRadarGroup").focus();
+    }
+  }
+
+  async function queryRadarCatalog(rawQuery, { openMenu = true } = {}) {
+    const q = String(rawQuery || "").trim();
+    const mySeq = ++radarState.searchSeq;
+    try {
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      params.set("limit", "14");
+      const res = await apiGet(`/api/radar/catalog-search?${params.toString()}`);
+      if (mySeq !== radarState.searchSeq) return null;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      const exact = res?.exact_course || null;
+
+      if (exact && exact.exists) {
+        const prevCode = radarState.selectedCourse?.code || "";
+        radarState.selectedCourse = exact;
+        if (prevCode && prevCode !== exact.code && $("inpRadarGroup")) {
+          $("inpRadarGroup").value = "";
+        }
+        renderRadarGroupSpread();
+        if (exact.not_open_in_term) {
+          setRadarAddError(
+            `Môn ${exact.code} (${exact.name || exact.code}) hiện không có lớp mở trong đợt ĐKMH này trên MyBK.`,
+            "code"
+          );
+        }
+      } else if (radarState.selectedCourse && q.toUpperCase() !== radarState.selectedCourse.code) {
+        radarState.selectedCourse = null;
+        renderRadarGroupSpread();
+      }
+
+      if (openMenu) {
+        renderRadarSuggest(q, items);
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  function scheduleRadarSearch(rawQuery, { immediate = false } = {}) {
+    if (radarState.searchTimer) {
+      clearTimeout(radarState.searchTimer);
+      radarState.searchTimer = null;
+    }
+    if (immediate) {
+      queryRadarCatalog(rawQuery, { openMenu: true });
+      return;
+    }
+    radarState.searchTimer = setTimeout(() => {
+      radarState.searchTimer = null;
+      queryRadarCatalog(rawQuery, { openMenu: true });
+    }, 130);
+  }
+
+  async function handleQuickAddSubmit() {
+    clearRadarAddError();
+    const rawCode = String($("inpRadarCode")?.value || "").trim();
+    const group = String($("inpRadarGroup")?.value || "").trim().toUpperCase();
+    if (!rawCode) {
+      setRadarAddError("Nhập mã môn hoặc tìm tên môn trước khi bấm Theo dõi.", "code");
+      return;
+    }
+
+    let resolvedCode = rawCode.toUpperCase();
+    // If user typed a Vietnamese course name or partial query instead of a valid course code, resolve cleanly.
+    if (!/^[A-Z0-9]{4,10}$/.test(resolvedCode)) {
+      const searchRes = await queryRadarCatalog(rawCode, { openMenu: true });
+      const items = Array.isArray(searchRes?.items) ? searchRes.items : [];
+      if (!items.length) {
+        const msg = `Không tìm thấy môn học «${rawCode}» trong đợt ĐKMH hiện tại hoặc danh mục HCMUT.`;
+        setRadarAddError(msg, "code");
+        showToast(msg, "error");
+        return;
+      }
+      if (items.length === 1) {
+        selectRadarCourseItem(items[0], { focusGroup: false });
+        resolvedCode = items[0].code;
+      } else {
+        setRadarAddError(
+          `Tìm thấy ${items.length} môn phù hợp với «${rawCode}» — hãy chọn đúng môn trong danh sách gợi ý.`,
+          "code"
+        );
+        return;
+      }
+    }
+
+    try {
+      await addWatchRuleAndLiveCheck(resolvedCode, group);
       if ($("inpRadarCode")) $("inpRadarCode").value = "";
       if ($("inpRadarGroup")) $("inpRadarGroup").value = "";
+      radarState.selectedCourse = null;
+      closeRadarSuggest();
+      clearRadarAddError();
+      renderRadarGroupSpread();
     } catch (err) {
-      showToast(err.message || "Không thể thêm quy tắc theo dõi.", "error");
+      const msg = err.message || "Không thể thêm quy tắc theo dõi.";
+      const isGrpErr = /nhóm lớp|nhóm hiện có/i.test(msg);
+      setRadarAddError(msg, isGrpErr ? "group" : "code");
+      showToast(msg, "error");
     }
   }
 
   $("btnRadarAddRule")?.addEventListener("click", handleQuickAddSubmit);
+  $("inpRadarCode")?.addEventListener("focus", () => {
+    const val = String($("inpRadarCode")?.value || "").trim();
+    scheduleRadarSearch(val, { immediate: true });
+  });
+  $("inpRadarCode")?.addEventListener("input", () => {
+    clearRadarAddError();
+    radarState.searchActiveIdx = -1;
+    const val = String($("inpRadarCode")?.value || "").trim();
+    if (!val) {
+      radarState.selectedCourse = null;
+      if ($("inpRadarGroup")) $("inpRadarGroup").value = "";
+      renderRadarGroupSpread();
+    }
+    scheduleRadarSearch(val, { immediate: false });
+  });
   $("inpRadarCode")?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && radarState.suggestOpen && radarState.searchItems.length) {
+      e.preventDefault();
+      radarState.searchActiveIdx = (radarState.searchActiveIdx + 1) % radarState.searchItems.length;
+      renderRadarSuggest($("inpRadarCode")?.value || "", radarState.searchItems);
+      return;
+    }
+    if (e.key === "ArrowUp" && radarState.suggestOpen && radarState.searchItems.length) {
+      e.preventDefault();
+      radarState.searchActiveIdx =
+        (radarState.searchActiveIdx - 1 + radarState.searchItems.length) % radarState.searchItems.length;
+      renderRadarSuggest($("inpRadarCode")?.value || "", radarState.searchItems);
+      return;
+    }
+    if (e.key === "Escape" && radarState.suggestOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeRadarSuggest();
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (
+        radarState.suggestOpen &&
+        radarState.searchActiveIdx >= 0 &&
+        radarState.searchItems[radarState.searchActiveIdx]
+      ) {
+        selectRadarCourseItem(radarState.searchItems[radarState.searchActiveIdx], { focusGroup: true });
+        sfx()?.playTap();
+        return;
+      }
       handleQuickAddSubmit();
+    }
+  });
+  $("inpRadarGroup")?.addEventListener("input", () => {
+    clearRadarAddError();
+    if (radarState.selectedCourse) renderRadarGroupSpread();
+  });
+  $("inpRadarGroup")?.addEventListener("focus", () => {
+    closeRadarSuggest();
+    const codeVal = String($("inpRadarCode")?.value || "").trim().toUpperCase();
+    if (codeVal && /^[A-Z0-9]{4,10}$/.test(codeVal) && radarState.selectedCourse?.code !== codeVal) {
+      queryRadarCatalog(codeVal, { openMenu: false });
     }
   });
   $("inpRadarGroup")?.addEventListener("keydown", (e) => {
@@ -992,6 +1389,34 @@
   });
 
   $("radarModal")?.addEventListener("click", async (e) => {
+    const sugBtn = e.target.closest("[data-radar-suggest-idx]");
+    if (sugBtn) {
+      const idx = Number(sugBtn.dataset.radarSuggestIdx);
+      const item = radarState.searchItems[idx];
+      if (item) {
+        selectRadarCourseItem(item, { focusGroup: false });
+        sfx()?.playTap();
+      }
+      return;
+    }
+    if (radarState.suggestOpen && !e.target.closest("#radarQuickBar")) {
+      closeRadarSuggest();
+    }
+    const pickGrpBtn = e.target.closest("[data-radar-pick-group]");
+    if (pickGrpBtn) {
+      const grp = String(pickGrpBtn.dataset.radarPickGroup || "").trim();
+      if ($("inpRadarGroup")) $("inpRadarGroup").value = grp;
+      clearRadarAddError();
+      renderRadarGroupSpread();
+      sfx()?.playTap();
+      return;
+    }
+    if (e.target.closest("#btnRadarFetchGroups")) {
+      if (radarState.selectedCourse?.code) {
+        loadLiveGroupsForSelectedCourse(radarState.selectedCourse.code);
+      }
+      return;
+    }
     const expBtn = e.target.closest("[data-radar-expand]");
     if (expBtn) {
       const key = expBtn.dataset.radarExpand;
@@ -1005,6 +1430,7 @@
     if (qwBtn) {
       const code = qwBtn.dataset.radarQuickWatch || "";
       const grp = qwBtn.dataset.radarQuickGroup || "";
+      clearRadarAddError();
       try {
         await addWatchRuleAndLiveCheck(code, grp, {
           min_seats: 1,
@@ -1013,7 +1439,9 @@
           protect_free_weekdays: false,
         });
       } catch (err) {
-        showToast(err.message || "Không thể thêm theo dõi.", "error");
+        const msg = err.message || "Không thể thêm theo dõi.";
+        setRadarAddError(msg, "code");
+        showToast(msg, "error");
       }
       return;
     }

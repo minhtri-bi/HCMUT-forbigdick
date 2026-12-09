@@ -8,7 +8,9 @@ from .legacy_reader import read_catalog, read_roadmap
 from .matcher import (
     build_program_enrichment,
     is_qlcn_program_id,
+    lookup_catalog_course,
     match_program_for_workspace,
+    search_all_catalog_courses,
     search_aux_catalog_courses,
     search_tctd_catalog_courses,
 )
@@ -76,6 +78,7 @@ __all__ = [
     "load_hcmut_catalog",
     "load_local_overlay",
     "load_shared_courses",
+    "lookup_catalog_course",
     "match_program_for_workspace",
     "merge_program_into_overlay",
     "parse_curriculum_pdf",
@@ -83,6 +86,7 @@ __all__ = [
     "read_catalog",
     "read_roadmap",
     "save_local_overlay",
+    "search_all_catalog_courses",
     "search_aux_catalog_courses",
     "search_tctd_catalog_courses",
     "slugify",

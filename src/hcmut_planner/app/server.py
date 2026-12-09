@@ -29,6 +29,7 @@ from pydantic import ValidationError
 
 from ..calendar_export import format_ical_calendar, safe_ics_filename
 from ..catalog.demo import build_demo_workspace_for_program
+from ..catalog.matcher import lookup_catalog_course, search_all_catalog_courses
 from ..catalog.store import (
     empty_overlay,
     get_program_by_id,
@@ -80,6 +81,7 @@ from .schemas import (
     MonitorWebhookSetRequest,
     ObserverSessionInjectRequest,
     PlanVariantsRequest,
+    RadarCourseGroupsRequest,
     RadarDiscoverRequest,
     RadarExplicitRuleAddRequest,
     RadarPersonalRefreshRequest,
@@ -910,6 +912,75 @@ def make_handler(
                     {"ok": True, "radar": radar_payload},
                     sess_headers,
                 )
+                return
+
+            if path == "/api/radar/catalog-search":
+                _sid, cur_state_opt, sess_headers = self._peek_session()
+                qs = parse_qs(parsed_url.query)
+                q_str = (qs.get("q", [""])[0] or "").strip()[:80]
+                code_str = (qs.get("code", [""])[0] or "").strip().upper()[:16]
+                try:
+                    lim = max(1, min(30, int(qs.get("limit", ["16"])[0])))
+                except (TypeError, ValueError):
+                    lim = 16
+                if cur_state_opt is not None:
+                    res_payload = cur_state_opt.search_radar_catalog(
+                        query=q_str, code=code_str, limit=lim
+                    )
+                else:
+                    cat_items = [
+                        {
+                            "exists": True,
+                            "code": cm["code"],
+                            "name": cm["name"],
+                            "credits": cm["credits"],
+                            "in_workspace": False,
+                            "in_catalog": True,
+                            "has_live_groups": False,
+                            "not_open_in_term": False,
+                            "can_fetch_live": False,
+                            "source": "catalog",
+                            "age_seconds": None,
+                            "groups_count": 0,
+                            "open_groups_count": 0,
+                            "full_groups_count": 0,
+                            "total_seats_left": 0,
+                            "groups": [],
+                        }
+                        for cm in search_all_catalog_courses(query=q_str, limit=lim)
+                    ]
+                    exact_hit = lookup_catalog_course(code_str) if code_str else None
+                    exact_payload = (
+                        {
+                            "exists": exact_hit is not None,
+                            "code": code_str,
+                            "name": exact_hit["name"] if exact_hit else code_str,
+                            "credits": exact_hit["credits"] if exact_hit else 0,
+                            "in_workspace": False,
+                            "in_catalog": exact_hit is not None,
+                            "has_live_groups": False,
+                            "not_open_in_term": False,
+                            "can_fetch_live": False,
+                            "source": "catalog" if exact_hit else "",
+                            "age_seconds": None,
+                            "groups_count": 0,
+                            "open_groups_count": 0,
+                            "full_groups_count": 0,
+                            "total_seats_left": 0,
+                            "groups": [],
+                        }
+                        if code_str
+                        else None
+                    )
+                    res_payload = {
+                        "ok": True,
+                        "query": q_str,
+                        "items": cat_items,
+                        "total": len(cat_items),
+                        "exact_course": exact_payload,
+                        "has_live_session": False,
+                    }
+                self._send_json(HTTPStatus.OK, res_payload, sess_headers)
                 return
 
             if path == "/api/radar/events":
@@ -1985,6 +2056,20 @@ def make_handler(
                         interval_seconds=req_sw.interval_seconds,
                     )
                     self._send_json(HTTPStatus.OK, sw_res, sess_headers)
+                    return
+
+                if path == "/api/radar/course-groups":
+                    req_cg = RadarCourseGroupsRequest.model_validate(body)
+                    cg_res = cur_state.fetch_radar_course_groups(req_cg.course_code)
+                    if cg_res.get("rate_limited"):
+                        retry_s = int(cg_res.get("retry_after_s", 5))
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            cg_res,
+                            {**sess_headers, "Retry-After": str(retry_s)},
+                        )
+                        return
+                    self._send_json(HTTPStatus.OK, cg_res, sess_headers)
                     return
 
                 if path == "/api/local/open-dkmh-highlighter":

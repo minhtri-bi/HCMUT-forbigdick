@@ -1880,3 +1880,443 @@ def test_playwright_radar_single_popup_live_ticker_and_mobile_qa(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_radar_strict_course_group_validation_schoolwide_search_and_course_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Strict validation rejects non-existent courses/groups; catalog-search spans all 13 faculties & spreads exact groups with 0 cloud sessions."""
+    import hcmut_planner.webapp as webapp_mod
+
+    fake_now = [8000.0]
+    monkeypatch.setattr(webapp_mod, "monotonic", lambda: fake_now[0], raising=False)
+
+    # Multi-faculty workspace: CSE (CO2039), EEE (EE2003), Math (MT1003)
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="262_D1",
+        earned_credits=60,
+        gpa_4=3.2,
+        gpa_10=8.0,
+        target_semester=4,
+        detected_prefix="A",
+        courses=(
+            WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3),
+            WorkspaceCourse(code="EE2003", name="Trường điện từ", credits=3),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2039",
+                group="A04",
+                subgroup="A04",
+                registered=50,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=9, end=12, room="A4-504", campus="CS1", weeks=(2, 4, 6)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="CO2039",
+                group="A04",
+                subgroup="A05",
+                registered=48,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=9, end=12, room="A4-504", campus="CS1", weeks=(1, 3, 5)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=35,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="B1-202", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L02",
+                registered=60,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="H6-201", campus="CS2"),),
+            ),
+        ),
+    )
+
+    mybk_lookup_calls: list[list[str]] = []
+
+    def _fake_fetch_groups(
+        cur_ws: WorkspaceData,
+        codes: list[str],
+        *,
+        storage_state: Any = None,
+        target_dot_hint: str = "",
+        session_out: dict[str, Any] | None = None,
+        mybk_health: str = "",
+        on_public_seats: Any = None,
+    ) -> WorkspaceData:
+        _ = (storage_state, target_dot_hint, session_out, mybk_health)
+        mybk_lookup_calls.append(list(codes))
+        added_courses = list(cur_ws.courses)
+        added_secs = list(cur_ws.sections)
+        for c in codes:
+            if c == "MT1003":
+                sec_mt = WorkspaceSection(
+                    code="MT1003",
+                    group="L01",
+                    registered=45,
+                    capacity=50,
+                    slots=(WorkspaceSlot(day=2, start=2, end=4, room="H1-101", campus="CS2"),),
+                )
+                added_courses.append(WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4))
+                added_secs.append(sec_mt)
+                if on_public_seats is not None:
+                    on_public_seats("DOT262", cur_ws.term, "MT1003", (sec_mt,))
+            # LA1003 intentionally returns 0 sections -> simulates course NOT open in current DKMH term!
+        return cur_ws.model_copy(
+            update={"courses": tuple(added_courses), "sections": tuple(added_secs)}
+        )
+
+    monkeypatch.setattr(
+        webapp_mod, "quick_fetch_extra_courses_via_http", _fake_fetch_groups, raising=False
+    )
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.load_workspace(ws, save_cache=False)
+    state.mybk_storage_state = {
+        "cookies": [{"name": "JSESSIONID", "value": "USER_COOKIE", "domain": "mybk.hcmut.edu.vn"}]
+    }
+    port = server.server_address[1]
+    csrf = state.csrf_token
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _req(method: str, path: str, body: dict[str, Any] | None = None):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            hdrs = {"X-CSRF-Token": csrf} if method == "POST" else {}
+            raw = None
+            if body is not None:
+                hdrs["Content-Type"] = "application/json"
+                raw = json.dumps(body).encode("utf-8")
+            conn.request(method, path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # 1. Non-existent course rejected immediately with HTTP 400 & Vietnamese message
+        st_bad, d_bad = _req("POST", "/api/radar/watch/add", {"course_code": "ZZ9999"})
+        assert st_bad == 400
+        assert "ZZ9999" in d_bad["error"]
+        assert state.get_radar_snapshot()["explicit_rules"] == []
+
+        # 2. Invalid group on real course rejected with HTTP 400 listing real groups
+        st_bad_grp, d_bad_grp = _req(
+            "POST",
+            "/api/radar/watch/add",
+            {"course_code": "EE2003", "target_group": "Z99"},
+        )
+        assert st_bad_grp == 400
+        assert "Z99" in d_bad_grp["error"]
+        assert "L01" in d_bad_grp["error"] and "L02" in d_bad_grp["error"]
+
+        # 3. Valid subgroup (A04_A04) AND valid LT parent group (A04) both accepted
+        st_ok_sub, _ = _req(
+            "POST",
+            "/api/radar/watch/add",
+            {"course_code": "CO2039", "target_group": "A04_A04"},
+        )
+        assert st_ok_sub == 200
+        st_ok_lt, _ = _req(
+            "POST",
+            "/api/radar/watch/add",
+            {"course_code": "CO2039", "target_group": "A04"},
+        )
+        assert st_ok_lt == 200
+
+        # 4. School-wide accent-insensitive Vietnamese name & code search across faculties
+        from urllib.parse import quote
+
+        st_s1, d_s1 = _req("GET", f"/api/radar/catalog-search?q={quote('giai tich')}")
+        assert st_s1 == 200 and any(it["code"] == "MT1003" for it in d_s1["items"])
+
+        st_s2, d_s2 = _req("GET", f"/api/radar/catalog-search?q={quote('truong dien')}")
+        assert st_s2 == 200 and d_s2["items"][0]["code"] == "EE2003"
+        assert d_s2["items"][0]["groups_count"] == 2
+        assert {g["group"] for g in d_s2["items"][0]["groups"]} == {"L01", "L02"}
+
+        st_s3, d_s3 = _req("GET", f"/api/radar/catalog-search?q={quote('ky nang giao tiep')}")
+        assert st_s3 == 200 and any(it["code"] == "SK1001" for it in d_s3["items"])
+
+        st_s4, d_s4 = _req("GET", "/api/radar/catalog-search?code=ZZ9999")
+        assert st_s4 == 200 and d_s4["exact_course"]["exists"] is False
+
+        # 5. POST /api/radar/course-groups: cached course uses 0 MyBK calls
+        st_cg_cached, d_cg_cached = _req(
+            "POST", "/api/radar/course-groups", {"course_code": "EE2003"}
+        )
+        assert st_cg_cached == 200 and d_cg_cached["cached"] is True
+        assert len(mybk_lookup_calls) == 0
+        assert {g["group"] for g in d_cg_cached["course"]["groups"]} == {"L01", "L02"}
+
+        # 6. POST /api/radar/course-groups: catalog course not yet in ws fetches live MyBK groups
+        st_cg_live, d_cg_live = _req("POST", "/api/radar/course-groups", {"course_code": "MT1003"})
+        assert st_cg_live == 200 and d_cg_live["ok"] is True and d_cg_live["fetched"] is True
+        assert d_cg_live["course"]["groups"][0]["group"] == "L01"
+        assert len(mybk_lookup_calls) == 1
+
+        # 7. POST /api/radar/course-groups: catalog course with 0 open sections on MyBK -> not_open_in_term & blocks watch/add!
+        fake_now[0] += 10.0
+        st_cg_closed, d_cg_closed = _req(
+            "POST", "/api/radar/course-groups", {"course_code": "LA1003"}
+        )
+        assert st_cg_closed == 200
+        assert d_cg_closed["ok"] is False and d_cg_closed["not_open_in_term"] is True
+        st_add_unavail, d_add_unavail = _req(
+            "POST", "/api/radar/watch/add", {"course_code": "LA1003"}
+        )
+        assert st_add_unavail == 400
+        assert "không có lớp mở" in d_add_unavail["error"].lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # 8. Cloud mode unauthenticated GET /api/radar/catalog-search creates 0 sessions & 0 Set-Cookie
+    c_srv, _c_state = create_server(
+        host="127.0.0.1", port=0, root_dir=tmp_path / "cloud_search", cloud_mode=True
+    )
+    c_port = c_srv.server_address[1]
+    c_th = threading.Thread(target=c_srv.serve_forever, daemon=True)
+    c_th.start()
+    try:
+        conn = HTTPConnection("127.0.0.1", c_port, timeout=5)
+        conn.request("GET", "/api/radar/catalog-search?q=CO20")
+        resp = conn.getresponse()
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        data = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+        assert resp.status == 200
+        assert "set-cookie" not in hdrs
+        assert any(it["code"] == "CO2039" for it in data["items"])
+
+        conn2 = HTTPConnection("127.0.0.1", c_port, timeout=5)
+        conn2.request("GET", "/health")
+        h_data = json.loads(conn2.getresponse().read().decode("utf-8"))
+        conn2.close()
+        assert h_data["active_sessions"] == 0
+    finally:
+        c_srv.shutdown()
+        c_srv.server_close()
+
+
+def test_playwright_radar_search_autocomplete_group_spread_and_error_ui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Live Playwright Edge E2E: search by Vietnamese name/code, spread exact course groups, reject non-existent course/group with visible inline error."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    import hcmut_planner.webapp as webapp_mod
+
+    def _offline_fetch(
+        cur_ws: WorkspaceData,
+        codes: list[str],
+        *,
+        storage_state: Any = None,
+        target_dot_hint: str = "",
+        session_out: dict[str, Any] | None = None,
+        mybk_health: str = "",
+        on_public_seats: Any = None,
+    ) -> WorkspaceData:
+        _ = (storage_state, target_dot_hint, session_out, mybk_health)
+        if on_public_seats is not None:
+            for c in codes:
+                secs = tuple(s for s in cur_ws.sections if s.code == c)
+                if secs:
+                    on_public_seats("DOT1", cur_ws.term, c, secs)
+        return cur_ws
+
+    monkeypatch.setattr(
+        webapp_mod, "quick_fetch_extra_courses_via_http", _offline_fetch, raising=False
+    )
+
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="262_D1",
+        program_name="Kỹ thuật Điện — Điện tử",
+        detected_prefix="L",
+        earned_credits=60,
+        gpa_4=3.1,
+        gpa_10=7.8,
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="EE2003", name="Trường điện từ", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=25,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="B1-101", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L02",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=4, start=7, end=9, room="H6-202", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="A02_A02",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=3, start=9, end=12, room="A4-504", campus="CS1"),),
+            ),
+        ),
+    )
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.load_workspace(ws, save_cache=False)
+    state.mybk_storage_state = {
+        "cookies": [
+            {"name": "JSESSIONID", "value": "PW_SEARCH_COOKIE", "domain": "mybk.hcmut.edu.vn"}
+        ]
+    }
+    state.run_solve(
+        state.last_filter.model_copy(
+            update={"min_credits": 3, "max_credits": 9, "allowed_prefixes": ("L", "A")}
+        )
+    )
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = None
+            launch_errors: list[str] = []
+            for launch_kwargs in (
+                {"channel": "msedge", "headless": True},
+                {"channel": "chrome", "headless": True},
+                {"headless": True},
+            ):
+                try:
+                    browser = p.chromium.launch(**launch_kwargs)
+                    break
+                except (playwright_sync.Error, OSError) as exc:
+                    launch_errors.append(str(exc))
+            if browser is None:
+                pytest.skip(f"No Chromium/Edge executable available: {launch_errors[:1]}")
+
+            page = browser.new_page(viewport={"width": 1366, "height": 768})
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            page.goto(base, wait_until="networkidle")
+            page.click("#btnOpenRadar")
+            page.wait_for_selector("#radarModal:not([hidden])", timeout=5000)
+
+            # 1. Non-existent course ZZ9999 -> autocomplete shows empty notice + submit shows inline red error!
+            page.fill("#inpRadarCode", "ZZ9999")
+            page.wait_for_selector(
+                "#radarCourseSuggest:not([hidden]) .radar-suggest-empty", timeout=5000
+            )
+            page.click("#btnRadarAddRule")
+            page.wait_for_selector("#radarAddError:not([hidden])", timeout=5000)
+            assert "ZZ9999" in page.locator("#radarAddError").inner_text()
+            assert "is-invalid" in (page.locator("#inpRadarCode").get_attribute("class") or "")
+
+            # 2. Search by Vietnamese course name ("Trường điện") -> suggests EE2003, click spreads exact groups L01 & L02!
+            page.fill("#inpRadarCode", "Trường điện")
+            page.wait_for_selector(
+                "#radarCourseSuggest:not([hidden]) [data-radar-suggest-idx]", timeout=5000
+            )
+            suggest_txt = page.locator("#radarCourseSuggest").inner_text()
+            assert "EE2003" in suggest_txt and "Trường điện từ" in suggest_txt
+            page.locator("#radarCourseSuggest [data-radar-suggest-idx]").first.click()
+
+            page.wait_for_selector(
+                "#radarGroupSpread:not([hidden]) [data-radar-pick-group='L02']", timeout=5000
+            )
+            spread_txt = page.locator("#radarGroupSpread").inner_text()
+            assert "L01" in spread_txt and "L02" in spread_txt and "A02_A02" not in spread_txt
+
+            # 3. Invalid group Z99 -> spread warns + submit rejects with inline error listing L01, L02
+            page.fill("#inpRadarGroup", "Z99")
+            page.click("#btnRadarAddRule")
+            page.wait_for_selector("#radarAddError:not([hidden])", timeout=5000)
+            err_grp = page.locator("#radarAddError").inner_text()
+            assert "Z99" in err_grp and "L01" in err_grp and "L02" in err_grp
+
+            # 4. Click valid group chip L02 -> fills #inpRadarGroup and adds EE2003 (Nhóm L02) cleanly!
+            page.locator("#radarGroupSpread [data-radar-pick-group='L02']").click()
+            assert page.locator("#inpRadarGroup").input_value() == "L02"
+            page.click("#btnRadarAddRule")
+            page.wait_for_function(
+                "() => document.querySelector('#radarWatchList')?.textContent?.includes('EE2003') && document.querySelector('#radarWatchList')?.textContent?.includes('Nhóm L02')",
+                timeout=5000,
+            )
+            assert page.locator("#radarAddError").is_hidden()
+
+            # 5. Verify desktop & mobile 390x844 layout with open autocomplete + group spread: 0 overflow, >= 12px text
+            page.fill("#inpRadarCode", "CO2017")
+            page.wait_for_selector(
+                "#radarGroupSpread:not([hidden]) [data-radar-pick-group='A02_A02']", timeout=5000
+            )
+            for theme_id, vp in (
+                ("pure-black", {"width": 1366, "height": 768}),
+                ("warm-paper", {"width": 1366, "height": 768}),
+                ("pure-black", {"width": 390, "height": 844}),
+            ):
+                page.set_viewport_size(vp)
+                page.evaluate(
+                    "(t) => { document.documentElement.dataset.theme = t; document.documentElement.dataset.scheme = t === 'warm-paper' ? 'light' : 'dark'; }",
+                    theme_id,
+                )
+                qa = page.evaluate(
+                    """() => {
+                      const docOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+                      const card = document.querySelector('#radarModal .radar-modal-card');
+                      const cardOverflow = card ? (card.scrollWidth > card.clientWidth + 1) : true;
+                      const smallFonts = [];
+                      if (card) {
+                        for (const el of card.querySelectorAll('*')) {
+                          const cs = getComputedStyle(el);
+                          if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                          const rect = el.getBoundingClientRect();
+                          if (rect.width === 0 || rect.height === 0) continue;
+                          const hasText = Array.from(el.childNodes).some(
+                            (n) => n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0
+                          );
+                          if (!hasText) continue;
+                          const fs = parseFloat(cs.fontSize || '14');
+                          if (fs < 11.9) smallFonts.push({ tag: el.tagName, cls: el.className, fs });
+                        }
+                      }
+                      return { docOverflow, cardOverflow, smallFonts };
+                    }"""
+                )
+                assert qa["docOverflow"] is False, f"Doc overflow on {theme_id} {vp}"
+                assert qa["cardOverflow"] is False, f"Card overflow on {theme_id} {vp}"
+                assert qa["smallFonts"] == [], (
+                    f"Sub-12px fonts ({theme_id} {vp}): {qa['smallFonts']}"
+                )
+
+            browser.close()
+            unexpected_console = [m for m in console_errors if "400 (Bad Request)" not in m]
+            assert unexpected_console == [], f"Unexpected console errors: {unexpected_console}"
+            assert page_errors == [], f"Uncaught page errors: {page_errors}"
+    finally:
+        server.shutdown()
+        server.server_close()

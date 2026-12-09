@@ -32,7 +32,9 @@ from ..catalog.demo import (
 )
 from ..catalog.matcher import (
     build_program_enrichment,
+    lookup_catalog_course,
     match_program_for_workspace,
+    search_all_catalog_courses,
     search_aux_catalog_courses,
     search_tctd_catalog_courses,
 )
@@ -58,7 +60,7 @@ from ..domain.models import (
     WorkspaceSection,
 )
 from ..domain.schedule import section_has_campus_switch, sections_conflict
-from ..domain.text import facade_override, norm_group_key
+from ..domain.text import facade_override, fold_vi, norm_group_key
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
 from ..mybk.monitor import (
     MybkHealthMonitor,
@@ -118,6 +120,8 @@ _RADAR_WATCH_MIN_INTERVAL_SECONDS = 30
 _RADAR_WATCH_MAX_INTERVAL_SECONDS = 180
 _RADAR_WATCH_DEFAULT_INTERVAL_SECONDS = 35
 _RADAR_CROWD_FRESH_SKIP_SECONDS = 20.0
+_RADAR_GROUP_LOOKUP_COOLDOWN_SECONDS = 5.0
+_RADAR_COURSE_CODE_RE = re.compile(r"^[A-Z0-9]{4,10}$")
 _VN_TZ = timezone(timedelta(hours=7))
 
 
@@ -318,6 +322,8 @@ class AppState:
     radar_watch_last_poll_at: str = field(default="", repr=False)
     radar_watch_paused_reason: str = field(default="", repr=False)
     radar_refresh_cursor: int = field(default=0, repr=False)
+    radar_unavailable_courses: set[str] = field(default_factory=set, repr=False)
+    radar_last_group_lookup_at: float = field(default=0.0, repr=False)
     _radar_closed: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -1432,6 +1438,8 @@ class AppState:
         self.radar_watch_last_poll_at = ""
         self.radar_watch_paused_reason = ""
         self.radar_refresh_cursor = 0
+        self.radar_unavailable_courses.clear()
+        self.radar_last_group_lookup_at = 0.0
         self.radar_alert_seq += 1
         self.radar_alert_cond.notify_all()
 
@@ -1482,28 +1490,13 @@ class AppState:
                 return copy.deepcopy(cl)
         return copy.deepcopy(clusters[0]) if isinstance(clusters[0], dict) else None
 
-    def _build_radar_live_view(
-        self,
-        *,
+    @staticmethod
+    def _build_baseline_sections_map(
         ws: WorkspaceData | None,
-        flt: InteractiveFilter,
         baseline: dict[str, Any] | None,
-        rules: Sequence[SeatWatchRule],
-        opps: Sequence[RubricUpgradeOpportunity],
-    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
-        """Compute live per-course seat telemetry, summary counters, and 1-click quick-pick courses."""
-        dot_id = (ws.dot_dk_name or "") if ws is not None else ""
-        courses_by_code: dict[str, WorkspaceCourse] = (
-            {c.code.strip().upper(): c for c in ws.courses if c.code.strip()} if ws else {}
-        )
-        ws_secs_by_code: dict[str, list[WorkspaceSection]] = {}
-        if ws is not None:
-            for s in ws.sections:
-                cu = s.code.strip().upper()
-                if cu:
-                    ws_secs_by_code.setdefault(cu, []).append(s)
-
-        # Build baseline occupied sections (selected plan or D1) for week-aware fit checks
+        ws_secs_by_code: dict[str, list[WorkspaceSection]],
+    ) -> dict[str, WorkspaceSection]:
+        """Build occupied baseline sections map (selected plan or D1) for week-aware fit checks."""
         base_sections_by_code: dict[str, WorkspaceSection] = {}
         if baseline is not None:
             base_groups: dict[str, str] = {}
@@ -1550,8 +1543,25 @@ class AppState:
                 )
                 if match_sec is not None:
                     base_sections_by_code[cu] = match_sec
+        return base_sections_by_code
 
-        def _fits_current_schedule(code_u: str, sec_obj: WorkspaceSection) -> bool:
+    def _build_course_live_entry(
+        self,
+        code_u: str,
+        *,
+        flt: InteractiveFilter,
+        base_sections_by_code: dict[str, WorkspaceSection],
+        ws_secs_by_code: dict[str, list[WorkspaceSection]],
+        courses_by_code: dict[str, WorkspaceCourse],
+        active_prefixes: tuple[str, ...],
+        dot_id: str,
+        unavailable_codes: set[str],
+        overlay: dict[str, Any] | None,
+        max_sections: int | None = 12,
+    ) -> tuple[dict[str, Any], float | None]:
+        """Single source of truth for per-course live seat rows, deltas & week-aware fit."""
+
+        def _fits_current_schedule(sec_obj: WorkspaceSection) -> bool:
             if not sec_obj.slots:
                 return True
             if flt.forbid_same_day_switch and section_has_campus_switch(sec_obj):
@@ -1570,7 +1580,157 @@ class AppState:
                     return False
             return True
 
+        hub = self.seat_feed_hub
+        meta = hub.cache.get_with_meta(code_u, dot_id=dot_id) if hub is not None else None
+        cat_hit = lookup_catalog_course(code_u, overlay=overlay)
+        c_obj = courses_by_code.get(code_u)
+        c_name = (
+            c_obj.name
+            if c_obj is not None and c_obj.name
+            else (str(cat_hit["name"]) if cat_hit is not None else code_u)
+        )
+        c_credits = (
+            int(c_obj.credits)
+            if c_obj is not None
+            else (int(cat_hit["credits"]) if cat_hit is not None else 0)
+        )
+        rows: list[dict[str, Any]] = []
+        src_label = "workspace"
+        obs_at = ""
+        age_f: float | None = None
+        age_s: int | None = None
+
+        if meta is not None:
+            ev, age_f, prev_rem_map = meta
+            src_label = ev.source
+            obs_at = ev.observed_at
+            age_s = round(age_f)
+            for sec in ev.sections:
+                ws_sec = WorkspaceSection(
+                    code=code_u,
+                    group=sec.group,
+                    subgroup=sec.subgroup,
+                    registered=sec.registered,
+                    capacity=sec.capacity,
+                    restriction_note=sec.restriction_note,
+                    slots=sec.slots,
+                )
+                rem = sec.remaining
+                prev_r = prev_rem_map.get(sec.label)
+                delta = (rem - prev_r) if prev_r is not None else 0
+                m_pref = (
+                    group_matches_prefixes(sec.group, active_prefixes) if active_prefixes else True
+                )
+                fits = _fits_current_schedule(ws_sec)
+                camp = sec.slots[0].campus if sec.slots else ""
+                rows.append(
+                    {
+                        "group": sec.label,
+                        "registered": sec.registered,
+                        "capacity": sec.capacity,
+                        "remaining": rem,
+                        "prev_remaining": prev_r,
+                        "delta": delta,
+                        "is_full": sec.capacity > 0 and rem <= 0,
+                        "is_tight": 0 < rem <= 5,
+                        "campus": camp,
+                        "slots_label": _format_live_slots_label(sec.slots),
+                        "matches_prefix": m_pref,
+                        "fits_schedule": fits,
+                        "restriction_note": sec.restriction_note,
+                    }
+                )
+        else:
+            for ws_sec in ws_secs_by_code.get(code_u, ()):
+                reg = int(ws_sec.registered or 0)
+                cap = int(ws_sec.capacity or 0)
+                rem = max(0, cap - reg) if cap > 0 else 0
+                m_pref = (
+                    group_matches_prefixes(ws_sec.group, active_prefixes)
+                    if active_prefixes
+                    else True
+                )
+                fits = _fits_current_schedule(ws_sec)
+                camp = ws_sec.slots[0].campus if ws_sec.slots else ""
+                rows.append(
+                    {
+                        "group": ws_sec.label,
+                        "registered": reg,
+                        "capacity": cap,
+                        "remaining": rem,
+                        "prev_remaining": None,
+                        "delta": 0,
+                        "is_full": cap > 0 and rem <= 0,
+                        "is_tight": 0 < rem <= 5,
+                        "campus": camp,
+                        "slots_label": _format_live_slots_label(ws_sec.slots),
+                        "matches_prefix": m_pref,
+                        "fits_schedule": fits,
+                        "restriction_note": ws_sec.restriction_note,
+                    }
+                )
+
+        rows.sort(
+            key=lambda r: (
+                0 if r["matches_prefix"] else 1,
+                0 if r["remaining"] > 0 else 1,
+                0 if r["fits_schedule"] else 1,
+                -int(r["remaining"]),
+                str(r["group"]),
+            )
+        )
+        relevant = [r for r in rows if r["matches_prefix"]] or rows
+        open_cnt = sum(1 for r in relevant if r["remaining"] > 0)
+        full_cnt = sum(1 for r in relevant if r["is_full"])
+        seats_sum = sum(int(r["remaining"]) for r in relevant if r["remaining"] > 0)
+        best_open = next(
+            (r["group"] for r in relevant if r["remaining"] > 0 and r["fits_schedule"]),
+            next((r["group"] for r in relevant if r["remaining"] > 0), ""),
+        )
+        entry = {
+            "course_code": code_u,
+            "course_name": c_name,
+            "credits": c_credits,
+            "source": src_label,
+            "observed_at": obs_at,
+            "age_seconds": age_s,
+            "open_count": open_cnt,
+            "full_count": full_cnt,
+            "groups_count": len(rows),
+            "total_seats_left": seats_sum,
+            "best_open_group": best_open,
+            "not_open_in_term": (code_u in unavailable_codes and len(rows) == 0),
+            "sections": rows if max_sections is None else rows[:max_sections],
+        }
+        return entry, age_f
+
+    def _build_radar_live_view(
+        self,
+        *,
+        ws: WorkspaceData | None,
+        flt: InteractiveFilter,
+        baseline: dict[str, Any] | None,
+        rules: Sequence[SeatWatchRule],
+        opps: Sequence[RubricUpgradeOpportunity],
+        unavailable_codes: set[str] | None = None,
+        overlay: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+        """Compute live per-course seat telemetry, summary counters, and 1-click quick-pick courses."""
+        dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        courses_by_code: dict[str, WorkspaceCourse] = (
+            {c.code.strip().upper(): c for c in ws.courses if c.code.strip()} if ws else {}
+        )
+        ws_secs_by_code: dict[str, list[WorkspaceSection]] = {}
+        if ws is not None:
+            for s in ws.sections:
+                cu = s.code.strip().upper()
+                if cu:
+                    ws_secs_by_code.setdefault(cu, []).append(s)
+
+        base_sections_by_code = self._build_baseline_sections_map(ws, baseline, ws_secs_by_code)
         active_prefixes = tuple(p.strip().upper() for p in flt.allowed_prefixes if str(p).strip())
+        unavail = unavailable_codes if unavailable_codes is not None else set()
+
         watched_order: list[str] = []
         seen_watch: set[str] = set()
         for r in rules:
@@ -1584,7 +1744,6 @@ class AppState:
                 seen_watch.add(cu)
                 watched_order.append(cu)
 
-        hub = self.seat_feed_hub
         live_seats: dict[str, dict[str, Any]] = {}
         total_open_secs = 0
         total_full_secs = 0
@@ -1593,118 +1752,25 @@ class AppState:
         freshest_at = ""
 
         for code_u in watched_order:
-            meta = hub.cache.get_with_meta(code_u, dot_id=dot_id) if hub is not None else None
-            c_name = courses_by_code[code_u].name if code_u in courses_by_code else code_u
-            rows: list[dict[str, Any]] = []
-            src_label = "workspace"
-            obs_at = ""
-            age_s: int | None = None
-
-            if meta is not None:
-                ev, age_f, prev_rem_map = meta
-                src_label = ev.source
-                obs_at = ev.observed_at
-                age_s = round(age_f)
-                if freshest_age is None or age_f < freshest_age:
-                    freshest_age = age_f
-                    freshest_at = obs_at
-                for sec in ev.sections:
-                    ws_sec = WorkspaceSection(
-                        code=code_u,
-                        group=sec.group,
-                        subgroup=sec.subgroup,
-                        registered=sec.registered,
-                        capacity=sec.capacity,
-                        restriction_note=sec.restriction_note,
-                        slots=sec.slots,
-                    )
-                    rem = sec.remaining
-                    prev_r = prev_rem_map.get(sec.label)
-                    delta = (rem - prev_r) if prev_r is not None else 0
-                    m_pref = (
-                        group_matches_prefixes(sec.group, active_prefixes)
-                        if active_prefixes
-                        else True
-                    )
-                    fits = _fits_current_schedule(code_u, ws_sec)
-                    camp = sec.slots[0].campus if sec.slots else ""
-                    rows.append(
-                        {
-                            "group": sec.label,
-                            "registered": sec.registered,
-                            "capacity": sec.capacity,
-                            "remaining": rem,
-                            "prev_remaining": prev_r,
-                            "delta": delta,
-                            "is_full": sec.capacity > 0 and rem <= 0,
-                            "is_tight": 0 < rem <= 5,
-                            "campus": camp,
-                            "slots_label": _format_live_slots_label(sec.slots),
-                            "matches_prefix": m_pref,
-                            "fits_schedule": fits,
-                        }
-                    )
-            else:
-                for ws_sec in ws_secs_by_code.get(code_u, ()):
-                    reg = int(ws_sec.registered or 0)
-                    cap = int(ws_sec.capacity or 0)
-                    rem = max(0, cap - reg) if cap > 0 else 0
-                    m_pref = (
-                        group_matches_prefixes(ws_sec.group, active_prefixes)
-                        if active_prefixes
-                        else True
-                    )
-                    fits = _fits_current_schedule(code_u, ws_sec)
-                    camp = ws_sec.slots[0].campus if ws_sec.slots else ""
-                    rows.append(
-                        {
-                            "group": ws_sec.label,
-                            "registered": reg,
-                            "capacity": cap,
-                            "remaining": rem,
-                            "prev_remaining": None,
-                            "delta": 0,
-                            "is_full": cap > 0 and rem <= 0,
-                            "is_tight": 0 < rem <= 5,
-                            "campus": camp,
-                            "slots_label": _format_live_slots_label(ws_sec.slots),
-                            "matches_prefix": m_pref,
-                            "fits_schedule": fits,
-                        }
-                    )
-
-            rows.sort(
-                key=lambda r: (
-                    0 if r["matches_prefix"] else 1,
-                    0 if r["remaining"] > 0 else 1,
-                    0 if r["fits_schedule"] else 1,
-                    -int(r["remaining"]),
-                    str(r["group"]),
-                )
+            entry, age_f = self._build_course_live_entry(
+                code_u,
+                flt=flt,
+                base_sections_by_code=base_sections_by_code,
+                ws_secs_by_code=ws_secs_by_code,
+                courses_by_code=courses_by_code,
+                active_prefixes=active_prefixes,
+                dot_id=dot_id,
+                unavailable_codes=unavail,
+                overlay=overlay,
+                max_sections=12,
             )
-            relevant = [r for r in rows if r["matches_prefix"]] or rows
-            open_cnt = sum(1 for r in relevant if r["remaining"] > 0)
-            full_cnt = sum(1 for r in relevant if r["is_full"])
-            seats_sum = sum(int(r["remaining"]) for r in relevant if r["remaining"] > 0)
-            best_open = next(
-                (r["group"] for r in relevant if r["remaining"] > 0 and r["fits_schedule"]),
-                next((r["group"] for r in relevant if r["remaining"] > 0), ""),
-            )
-            total_open_secs += open_cnt
-            total_full_secs += full_cnt
-            total_seats_left += seats_sum
-            live_seats[code_u] = {
-                "course_code": code_u,
-                "course_name": c_name,
-                "source": src_label,
-                "observed_at": obs_at,
-                "age_seconds": age_s,
-                "open_count": open_cnt,
-                "full_count": full_cnt,
-                "total_seats_left": seats_sum,
-                "best_open_group": best_open,
-                "sections": rows[:10],
-            }
+            if age_f is not None and (freshest_age is None or age_f < freshest_age):
+                freshest_age = age_f
+                freshest_at = str(entry["observed_at"] or "")
+            total_open_secs += int(entry["open_count"])
+            total_full_secs += int(entry["full_count"])
+            total_seats_left += int(entry["total_seats_left"])
+            live_seats[code_u] = entry
 
         # 1-click quick-pick courses from workspace (tight/full first, all 13 faculties)
         explicit_set = {r.course_code.strip().upper() for r in rules}
@@ -1789,6 +1855,8 @@ class AppState:
             watched_count = len(self._watched_codes_locked())
             ws = self.workspace
             flt = self.last_filter
+            overlay = self.catalog_overlay
+            unavailable_snap = set(self.radar_unavailable_courses)
             baseline = self._resolve_baseline_cluster_locked(self.radar_smart_config.baseline_rank)
             rem_watch_s = (
                 max(0, int(self.radar_watch_expires_mono - now))
@@ -1828,6 +1896,8 @@ class AppState:
             baseline=baseline,
             rules=rules_obj,
             opps=opps_obj,
+            unavailable_codes=unavailable_snap,
+            overlay=overlay,
         )
         feed_status = (
             self.seat_observer.public_status()
@@ -1973,7 +2043,53 @@ class AppState:
     ) -> dict[str, Any]:
         code_up = course_code.strip().upper()
         grp_up = target_group.strip().upper()
+        if not code_up or not _RADAR_COURSE_CODE_RE.fullmatch(code_up):
+            raise ValueError("Mã môn không hợp lệ (VD: CO2039, EE2003, MT1003).")
         prefs = tuple(p.strip().upper() for p in allowed_prefixes if str(p).strip())
+        with self.lock:
+            ws = self.workspace
+            overlay = self.catalog_overlay
+            unavailable_snap = set(self.radar_unavailable_courses)
+        dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        hub = self.seat_feed_hub
+        hub_ev = hub.cache.get(code_up, dot_id=dot_id) if hub is not None else None
+        ws_courses_hit = (
+            any(c.code.strip().upper() == code_up for c in ws.courses) if ws is not None else False
+        )
+        ws_secs = (
+            [s for s in ws.sections if s.code.strip().upper() == code_up] if ws is not None else []
+        )
+        cat_hit = lookup_catalog_course(code_up, overlay=overlay)
+
+        if code_up in unavailable_snap and hub_ev is None and not ws_secs:
+            cname = str(cat_hit["name"]) if cat_hit is not None else code_up
+            raise ValueError(
+                f"Môn {code_up} ({cname}) hiện không có lớp mở trong đợt ĐKMH này trên MyBK."
+            )
+        if not ws_courses_hit and not ws_secs and hub_ev is None and cat_hit is None:
+            raise ValueError(
+                f"Không tìm thấy mã môn {code_up} trong đợt ĐKMH hiện tại hoặc danh mục học phần HCMUT. "
+                "Vui lòng tìm theo tên/mã môn và chọn từ danh sách gợi ý."
+            )
+
+        known_sections: Sequence[Any] = hub_ev.sections if hub_ev is not None else ws_secs
+        if grp_up and known_sections:
+            grp_norm = norm_group_key(grp_up)
+            matched_grp = any(
+                s.label.upper() == grp_up
+                or s.group.upper() == grp_up
+                or norm_group_key(s.label) == grp_norm
+                or norm_group_key(s.group) == grp_norm
+                for s in known_sections
+            )
+            if not matched_grp:
+                all_labels = sorted({str(s.label) for s in known_sections if str(s.label).strip()})
+                preview = ", ".join(all_labels[:8])
+                extra_txt = f" (+{len(all_labels) - 8} nhóm)" if len(all_labels) > 8 else ""
+                raise ValueError(
+                    f"Môn {code_up} không có nhóm lớp {grp_up}. Nhóm hiện có: {preview}{extra_txt}."
+                )
+
         with self.lock:
             for existing in self.radar_explicit_rules:
                 if existing.course_code == code_up and existing.target_group == grp_up:
@@ -1998,12 +2114,326 @@ class AppState:
                 created_at=_now_vn_iso(),
             )
             self.radar_explicit_rules.append(rule)
+            self.radar_alert_seq += 1
+            self.radar_alert_cond.notify_all()
         self._sync_radar_subscription()
         return {
             "ok": True,
             "rule": rule.model_dump(mode="json"),
             "radar": self.get_radar_snapshot(),
         }
+
+    def search_radar_catalog(
+        self,
+        *,
+        query: str = "",
+        code: str = "",
+        limit: int = 16,
+    ) -> dict[str, Any]:
+        """Autocomplete courses by code or Vietnamese name & spread out live groups for a course."""
+        raw_q = str(query or "").strip()
+        q_up = raw_q.upper()
+        q_fold = fold_vi(raw_q)
+        q_tokens = [tok for tok in re.findall(r"[a-z0-9]+", q_fold) if tok]
+        exact_code_req = str(code or "").strip().upper()
+        eff_limit = max(1, min(30, int(limit)))
+
+        with self.lock:
+            ws = self.workspace
+            flt = self.last_filter
+            overlay = self.catalog_overlay
+            unavailable_snap = set(self.radar_unavailable_courses)
+            baseline = self._resolve_baseline_cluster_locked(self.radar_smart_config.baseline_rank)
+            has_live_session = (not self.public_demo) and self.has_mybk_session()
+
+        dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        courses_by_code: dict[str, WorkspaceCourse] = (
+            {c.code.strip().upper(): c for c in ws.courses if c.code.strip()} if ws else {}
+        )
+        ws_secs_by_code: dict[str, list[WorkspaceSection]] = {}
+        if ws is not None:
+            for s in ws.sections:
+                cu = s.code.strip().upper()
+                if cu:
+                    ws_secs_by_code.setdefault(cu, []).append(s)
+
+        base_sections_by_code = self._build_baseline_sections_map(ws, baseline, ws_secs_by_code)
+        active_prefixes = tuple(p.strip().upper() for p in flt.allowed_prefixes if str(p).strip())
+        hub = self.seat_feed_hub
+
+        def _course_detail_payload(cu: str) -> dict[str, Any]:
+            entry, _age = self._build_course_live_entry(
+                cu,
+                flt=flt,
+                base_sections_by_code=base_sections_by_code,
+                ws_secs_by_code=ws_secs_by_code,
+                courses_by_code=courses_by_code,
+                active_prefixes=active_prefixes,
+                dot_id=dot_id,
+                unavailable_codes=unavailable_snap,
+                overlay=overlay,
+                max_sections=None,
+            )
+            cat_hit = lookup_catalog_course(cu, overlay=overlay)
+            in_ws = cu in courses_by_code or cu in ws_secs_by_code
+            has_live_groups = len(entry["sections"]) > 0
+            exists = in_ws or has_live_groups or (cat_hit is not None)
+            return {
+                "exists": exists,
+                "code": cu,
+                "name": entry["course_name"],
+                "credits": entry["credits"],
+                "in_workspace": in_ws,
+                "in_catalog": cat_hit is not None,
+                "has_live_groups": has_live_groups,
+                "not_open_in_term": bool(entry["not_open_in_term"]),
+                "can_fetch_live": bool(has_live_session and ws is not None and not has_live_groups),
+                "source": entry["source"] if has_live_groups else ("catalog" if cat_hit else ""),
+                "age_seconds": entry["age_seconds"],
+                "groups_count": entry["groups_count"],
+                "open_groups_count": entry["open_count"],
+                "full_groups_count": entry["full_count"],
+                "total_seats_left": entry["total_seats_left"],
+                "groups": entry["sections"],
+            }
+
+        ws_all_codes = sorted(set(courses_by_code.keys()) | set(ws_secs_by_code.keys()))
+        ranked_ws: list[tuple[tuple[int, int, int, str], dict[str, Any]]] = []
+        for cu in ws_all_codes:
+            c_obj = courses_by_code.get(cu)
+            cat_hit = lookup_catalog_course(cu, overlay=overlay)
+            c_name = (
+                c_obj.name
+                if c_obj is not None and c_obj.name
+                else (str(cat_hit["name"]) if cat_hit is not None else cu)
+            )
+            name_fold = fold_vi(c_name)
+            code_low = cu.lower()
+            if not q_fold:
+                match_rank = 2
+            elif cu == q_up:
+                match_rank = 0
+            elif q_up and cu.startswith(q_up):
+                match_rank = 1
+            elif name_fold.startswith(q_fold):
+                match_rank = 2
+            elif q_tokens and all((tok in code_low or tok in name_fold) for tok in q_tokens):
+                match_rank = 3
+            elif (q_up and q_up in cu) or q_fold in name_fold:
+                match_rank = 4
+            else:
+                continue
+
+            detail = _course_detail_payload(cu)
+            in_plan = cu in base_sections_by_code
+            full_priority = 0 if detail["full_groups_count"] > 0 else (1 if in_plan else 2)
+            ranked_ws.append(
+                (
+                    (
+                        match_rank,
+                        full_priority if not q_fold else 0,
+                        0 if detail["has_live_groups"] else 1,
+                        cu,
+                    ),
+                    detail,
+                )
+            )
+        ranked_ws.sort(key=lambda pair: pair[0])
+        items: list[dict[str, Any]] = [item for _, item in ranked_ws[:eff_limit]]
+        seen_codes = {it["code"] for it in items}
+
+        # Supplement with school-wide HCMUT catalog across all 13 faculties + aux buckets
+        if len(items) < eff_limit and (q_fold or not ws_all_codes):
+            cat_matches = search_all_catalog_courses(
+                query=raw_q,
+                exclude_codes=seen_codes,
+                limit=eff_limit - len(items),
+                overlay=overlay,
+            )
+            for cm in cat_matches:
+                cu = cm["code"]
+                has_hub = hub is not None and hub.cache.get(cu, dot_id=dot_id) is not None
+                if has_hub:
+                    items.append(_course_detail_payload(cu))
+                else:
+                    items.append(
+                        {
+                            "exists": True,
+                            "code": cu,
+                            "name": cm["name"],
+                            "credits": cm["credits"],
+                            "in_workspace": False,
+                            "in_catalog": True,
+                            "has_live_groups": False,
+                            "not_open_in_term": cu in unavailable_snap,
+                            "can_fetch_live": bool(has_live_session and ws is not None),
+                            "source": "catalog",
+                            "age_seconds": None,
+                            "groups_count": 0,
+                            "open_groups_count": 0,
+                            "full_groups_count": 0,
+                            "total_seats_left": 0,
+                            "groups": [],
+                        }
+                    )
+                seen_codes.add(cu)
+
+        exact_target = exact_code_req or (q_up if _RADAR_COURSE_CODE_RE.fullmatch(q_up) else "")
+        exact_course = _course_detail_payload(exact_target) if exact_target else None
+        return {
+            "ok": True,
+            "query": raw_q,
+            "items": items[:eff_limit],
+            "total": len(items),
+            "exact_course": exact_course,
+            "has_live_session": has_live_session,
+        }
+
+    def fetch_radar_course_groups(self, course_code: str) -> dict[str, Any]:
+        """Return live spread-out groups for a course (fetching read-only via user MyBK session if absent)."""
+        code_up = str(course_code or "").strip().upper()
+        if not code_up or not _RADAR_COURSE_CODE_RE.fullmatch(code_up):
+            raise ValueError("Mã môn không hợp lệ (VD: CO2039, EE2003, MT1003).")
+
+        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        with self.lock:
+            ws = self.workspace
+            overlay = self.catalog_overlay
+            has_live = (not self.public_demo) and self.has_mybk_session()
+            storage_snap = copy.deepcopy(self.mybk_storage_state) if has_live else None
+            auth_gen = self._auth_generation
+            last_lookup = self.radar_last_group_lookup_at
+
+        dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        hub = self.seat_feed_hub
+        hub_ev = hub.cache.get(code_up, dot_id=dot_id) if hub is not None else None
+        ws_secs = (
+            [s for s in ws.sections if s.code.strip().upper() == code_up] if ws is not None else []
+        )
+        cat_hit = lookup_catalog_course(code_up, overlay=overlay)
+
+        # Fast path: already loaded in SeatFeedHub or workspace -> 0 MyBK requests!
+        if hub_ev is not None or ws_secs:
+            res = self.search_radar_catalog(code=code_up, limit=1)
+            return {"ok": True, "cached": True, "course": res["exact_course"]}
+
+        if not has_live or ws is None or not storage_snap:
+            if cat_hit is None:
+                return {
+                    "ok": False,
+                    "not_found": True,
+                    "error": (
+                        f"Không tìm thấy mã môn {code_up} trong đợt ĐKMH hiện tại "
+                        "hoặc danh mục học phần HCMUT."
+                    ),
+                }
+            res = self.search_radar_catalog(code=code_up, limit=1)
+            return {
+                "ok": True,
+                "cached": False,
+                "needs_login": True,
+                "course": res["exact_course"],
+            }
+
+        if last_lookup > 0.0 and (now - last_lookup) < _RADAR_GROUP_LOOKUP_COOLDOWN_SECONDS:
+            wait_s = max(1, int(_RADAR_GROUP_LOOKUP_COOLDOWN_SECONDS - (now - last_lookup)))
+            return {
+                "ok": False,
+                "rate_limited": True,
+                "retry_after_s": wait_s,
+                "error": f"Vui lòng chờ {wait_s} giây trước khi tra cứu nhóm lớp môn khác trên MyBK.",
+            }
+
+        with self.lock:
+            self.radar_last_group_lookup_at = now
+
+        fresh_box: dict[str, Any] = {}
+        published_via_hook: set[str] = set()
+        extra_kw: dict[str, Any] = {
+            "storage_state": storage_snap,
+            "target_dot_hint": dot_id,
+            "session_out": fresh_box,
+        }
+        fetch_fn = facade_override(
+            "hcmut_planner.webapp",
+            "quick_fetch_extra_courses_via_http",
+            quick_fetch_extra_courses_via_http,
+        )
+        if _fn_accepts_kwarg(fetch_fn, "mybk_health"):
+            extra_kw["mybk_health"] = self._current_mybk_health_status()
+        if hub is not None and _fn_accepts_kwarg(fetch_fn, "on_public_seats"):
+
+            def _emit_lookup(
+                d_id: str, term_s: str, c_s: str, secs_t: tuple[WorkspaceSection, ...]
+            ) -> None:
+                published_via_hook.add(c_s.strip().upper())
+                hub.publish_public_sections(d_id, term_s, c_s, secs_t, source="personal")
+
+            extra_kw["on_public_seats"] = _emit_lookup
+
+        try:
+            updated_ws = fetch_fn(ws, [code_up], **extra_kw)
+        except (HTTPError, URLError, TimeoutError, RuntimeError, OSError) as exc:
+            return {
+                "ok": False,
+                "error": _format_scan_worker_error(exc),
+            }
+
+        finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        found_secs = [s for s in updated_ws.sections if s.code.strip().upper() == code_up]
+        with self.lock:
+            if self._auth_generation == auth_gen:
+                if fresh_box.get("cookies"):
+                    self.mybk_storage_state = fresh_box
+                    self.mybk_session_updated_at = finished_at
+                if found_secs:
+                    self.radar_unavailable_courses.discard(code_up)
+                    if self.workspace is not None:
+                        cur_ws = self.workspace
+                        kept_secs = [
+                            s for s in cur_ws.sections if s.code.strip().upper() != code_up
+                        ]
+                        cur_codes = {c.code.strip().upper() for c in cur_ws.courses}
+                        extra_courses = [
+                            c
+                            for c in updated_ws.courses
+                            if c.code.strip().upper() == code_up
+                            and c.code.strip().upper() not in cur_codes
+                        ]
+                        self.workspace = cur_ws.model_copy(
+                            update={
+                                "courses": (*cur_ws.courses, *extra_courses),
+                                "sections": (*kept_secs, *found_secs),
+                            }
+                        )
+                else:
+                    self.radar_unavailable_courses.add(code_up)
+
+        if hub is not None and found_secs and code_up not in published_via_hook:
+            hub.publish_public_sections(
+                updated_ws.dot_dk_name or "",
+                updated_ws.term,
+                code_up,
+                found_secs,
+                source="personal",
+            )
+
+        detail_res = self.search_radar_catalog(code=code_up, limit=1)
+        course_detail = detail_res["exact_course"]
+        if not found_secs:
+            cname = str(cat_hit["name"]) if cat_hit is not None else code_up
+            err_msg = (
+                f"Môn {code_up} ({cname}) hiện không có lớp mở trong đợt ĐKMH này trên MyBK."
+                if cat_hit is not None
+                else f"Không tìm thấy mã môn {code_up} trên hệ thống ĐKMH MyBK."
+            )
+            return {
+                "ok": False,
+                "not_open_in_term": True,
+                "error": err_msg,
+                "course": course_detail,
+            }
+        return {"ok": True, "fetched": True, "course": course_detail}
 
     def remove_radar_rule(self, rule_id: str) -> dict[str, Any]:
         with self.lock:
@@ -2368,11 +2798,26 @@ class AppState:
 
         finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         fetched_set = set(codes_to_fetch)
+        found_codes_in_fetch = {
+            s.code.strip().upper()
+            for s in updated_ws.sections
+            if s.code.strip().upper() in fetched_set
+        }
+        not_open_codes = [
+            cu
+            for cu in codes_to_fetch
+            if cu not in found_codes_in_fetch
+            and (hub is None or hub.cache.get(cu, dot_id=dot_hint) is None)
+        ]
         with self.lock:
             if self._auth_generation == auth_gen:
                 if fresh_box.get("cookies"):
                     self.mybk_storage_state = fresh_box
                     self.mybk_session_updated_at = finished_at
+                for cu_ok in found_codes_in_fetch:
+                    self.radar_unavailable_courses.discard(cu_ok)
+                for cu_missing in not_open_codes:
+                    self.radar_unavailable_courses.add(cu_missing)
                 # Keep RAM workspace section seat counts synchronized with live MyBK results.
                 if self.workspace is not None:
                     cur_ws = self.workspace
@@ -2421,6 +2866,7 @@ class AppState:
             "ok": True,
             "refreshed_codes": codes_to_fetch,
             "crowd_reused_codes": skipped_crowd,
+            "not_open_codes": not_open_codes,
             "radar": self.get_radar_snapshot(),
         }
 

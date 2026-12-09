@@ -621,3 +621,91 @@ def search_aux_catalog_courses(
         ],
         "custom_code_candidate": custom_cand,
     }
+
+
+def _merged_official_courses(overlay: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """Return merged dict of all official HCMUT courses (Tier-1 shared catalog + aux seed)."""
+    from ..rules.config import load_aux_courses_seed
+
+    merged = dict(load_shared_courses(overlay=overlay))
+    for code_s, entry_s in load_aux_courses_seed().items():
+        merged.setdefault(str(code_s).strip().upper(), entry_s)
+    return merged
+
+
+def lookup_catalog_course(
+    course_code: str,
+    *,
+    overlay: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Look up a single HCMUT course code across all 13 faculties and 9 aux/0-TC buckets."""
+    code_up = str(course_code or "").strip().upper()
+    if not code_up:
+        return None
+    meta = _merged_official_courses(overlay=overlay).get(code_up)
+    if not isinstance(meta, dict):
+        return None
+    name = str(meta.get("name") or code_up).strip() or code_up
+    return {
+        "code": code_up,
+        "name": name,
+        "credits": int(meta.get("credits") or 0),
+        "cat": str(meta.get("cat") or "").strip(),
+        "faculty_prefix": code_up[:2],
+    }
+
+
+def search_all_catalog_courses(
+    *,
+    query: str = "",
+    exclude_codes: Iterable[str] = frozenset(),
+    limit: int = 20,
+    overlay: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Search all official HCMUT courses (13 faculties + aux) by code or Vietnamese name."""
+    raw_q = str(query or "").strip()
+    q_up = raw_q.upper()
+    q_fold = fold_vi(raw_q)
+    q_tokens = [tok for tok in re.findall(r"[a-z0-9]+", q_fold) if tok]
+    excluded = {str(c).strip().upper() for c in exclude_codes if str(c).strip()}
+    eff_limit = max(1, min(60, int(limit)))
+
+    merged = _merged_official_courses(overlay=overlay)
+    ranked: list[tuple[tuple[int, int, str], dict[str, Any]]] = []
+    for code_raw, meta in merged.items():
+        if not isinstance(meta, dict):
+            continue
+        code_up = str(code_raw).strip().upper()
+        if not code_up or code_up in excluded:
+            continue
+        name = str(meta.get("name") or code_up).strip() or code_up
+        name_fold = fold_vi(name)
+        code_low = code_up.lower()
+        if not q_fold:
+            rank = 3
+        elif code_up == q_up:
+            rank = 0
+        elif q_up and code_up.startswith(q_up):
+            rank = 1
+        elif name_fold.startswith(q_fold):
+            rank = 2
+        elif q_tokens and all((tok in code_low or tok in name_fold) for tok in q_tokens):
+            rank = 3
+        elif (q_up and q_up in code_up) or q_fold in name_fold:
+            rank = 4
+        else:
+            continue
+        ranked.append(
+            (
+                (rank, len(code_up), code_up),
+                {
+                    "code": code_up,
+                    "name": name,
+                    "credits": int(meta.get("credits") or 0),
+                    "cat": str(meta.get("cat") or "").strip(),
+                    "faculty_prefix": code_up[:2],
+                },
+            )
+        )
+    ranked.sort(key=lambda pair: pair[0])
+    return [item for _, item in ranked[:eff_limit]]
