@@ -692,9 +692,10 @@ def make_handler(
                 _sid, cur_state_opt, sess_headers = self._peek_session()
                 qs = parse_qs(parsed_url.query)
                 q_str = (qs.get("q") or [""])[0].strip()
-                fac_str = (qs.get("faculty") or [""])[0].strip().upper()
                 raw_mode = (qs.get("mode") or ["all"])[0].strip().lower()
-                mode_val = "recommended" if raw_mode == "recommended" else "all"
+                mode_val = raw_mode if raw_mode in {"recommended", "aux"} else "all"
+                raw_fac = (qs.get("bucket") or qs.get("faculty") or [""])[0].strip()
+                fac_str = raw_fac.lower() if mode_val == "aux" else raw_fac.upper()
                 raw_inc = (qs.get("include_ineligible") or [""])[0].strip().lower()
                 include_ineligible = raw_inc in {"1", "true", "yes", "on"}
                 raw_limit = (qs.get("limit") or [""])[0].strip()

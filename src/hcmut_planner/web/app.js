@@ -3172,25 +3172,111 @@
     return clean;
   }
 
+  function parsePrefixListValue(rawVal) {
+    const arr = Array.isArray(rawVal)
+      ? rawVal
+      : String(rawVal || "")
+          .split(/[,+\s]+/)
+          .filter(Boolean);
+    const out = [];
+    for (const item of arr) {
+      const code = String(item || "").trim().toUpperCase();
+      if (code && !out.includes(code)) out.push(code);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
+  function formatPrefixListValue(prefixes) {
+    return parsePrefixListValue(prefixes).join(",");
+  }
+
+  function renderPrefixMultiChips(selectedList) {
+    const wrap = $("prefixMultiChips");
+    if (!wrap) return;
+    const avail = state.workspaceMeta?.available_prefixes || [];
+    const selectedSet = new Set(parsePrefixListValue(selectedList));
+    const chipCodes = [];
+    const seen = new Set();
+    for (const item of avail) {
+      const code = String(item?.code || "").trim().toUpperCase();
+      if (code && !seen.has(code)) {
+        seen.add(code);
+        chipCodes.push({ code, count: Number(item?.count || 0), label: abbreviatePrefixLabel(item?.label) || code });
+      }
+    }
+    for (const code of selectedSet) {
+      if (!seen.has(code)) {
+        seen.add(code);
+        chipCodes.push({ code, count: 0, label: code });
+      }
+    }
+    if (chipCodes.length < 2) {
+      wrap.hidden = true;
+      wrap.innerHTML = "";
+      return;
+    }
+    wrap.hidden = false;
+    wrap.innerHTML = chipCodes
+      .slice(0, 12)
+      .map((it) => {
+        const active = selectedSet.has(it.code);
+        return `<button type="button" class="prefix-chip ${active ? "is-active" : ""}" data-prefix-toggle="${escapeHtml(it.code)}" aria-pressed="${active}" title="Bật/tắt nhóm lớp ${escapeHtml(it.code)} (${escapeHtml(it.label)})">${escapeHtml(it.code)}${it.count > 0 ? `<span class="num">·${it.count}</span>` : ""}</button>`;
+      })
+      .join("");
+  }
+
   function renderPrefixOptions(selectedPrefix) {
     const sel = $("selPrefix");
     if (!sel) return;
+    const selectedList = parsePrefixListValue(selectedPrefix);
+    const selectedVal = formatPrefixListValue(selectedList);
     const avail = state.workspaceMeta?.available_prefixes || [];
+    const availCodes = new Set(
+      avail.map((item) => String(item?.code || "").trim().toUpperCase()).filter(Boolean)
+    );
     const seen = new Set();
     const opts = [];
     for (const item of avail) {
-      seen.add(item.code);
-      const shortLabel = abbreviatePrefixLabel(item.label) || item.code;
+      const code = String(item?.code || "").trim().toUpperCase();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      const shortLabel = abbreviatePrefixLabel(item.label) || code;
       opts.push(
-        `<option value="${escapeHtml(item.code)}">Lớp ${escapeHtml(item.code)} · ${escapeHtml(shortLabel)} (${item.count})</option>`
+        `<option value="${escapeHtml(code)}">Lớp ${escapeHtml(code)} · ${escapeHtml(shortLabel)} (${item.count})</option>`
       );
     }
-    if (selectedPrefix && !seen.has(selectedPrefix)) {
-      opts.unshift(`<option value="${escapeHtml(selectedPrefix)}">Lớp ${escapeHtml(selectedPrefix)}</option>`);
+
+    const presets = Array.isArray(state.workspaceMeta?.track_prefix_presets)
+      ? state.workspaceMeta.track_prefix_presets
+      : [];
+    const presetOpts = [];
+    for (const pr of presets) {
+      const pList = parsePrefixListValue(pr?.prefixes || []);
+      if (pList.length < 2) continue;
+      const pVal = formatPrefixListValue(pList);
+      if (seen.has(pVal)) continue;
+      const hasAnyAvail = !availCodes.size || pList.some((c) => availCodes.has(c));
+      if (!hasAnyAvail && pVal !== selectedVal) continue;
+      seen.add(pVal);
+      const pLabel = String(pr?.label || `${pr?.track || ""} (${pList.join(" + ")})`).trim();
+      presetOpts.push(`<option value="${escapeHtml(pVal)}">${escapeHtml(pLabel)}</option>`);
+    }
+    if (presetOpts.length) {
+      opts.push(`<optgroup label="Tổ hợp liên hệ (đa nhóm)">${presetOpts.join("")}</optgroup>`);
+    }
+
+    if (selectedVal && !seen.has(selectedVal)) {
+      const customLabel =
+        selectedList.length > 1
+          ? `Nhóm ${selectedList.join(" + ")}`
+          : `Lớp ${selectedList[0]}`;
+      opts.unshift(`<option value="${escapeHtml(selectedVal)}">${escapeHtml(customLabel)}</option>`);
     }
     opts.push(`<option value="">Tất cả nhóm lớp</option>`);
     sel.innerHTML = opts.join("");
-    sel.value = selectedPrefix ?? "";
+    sel.value = selectedVal;
+    renderPrefixMultiChips(selectedList);
   }
 
   function getDefaultFocusTrack() {
@@ -3554,8 +3640,8 @@
 
     const resetBtn = $("btnResetFilters");
     if (resetBtn) {
-      const defaultPref = String(state.workspaceMeta?.detected_prefix || "A").toUpperCase();
-      const curPref = ($("selPrefix")?.value || "").trim().toUpperCase();
+      const defaultPref = String(state.workspaceMeta?.detected_prefix || "L").toUpperCase();
+      const curPref = formatPrefixListValue($("selPrefix")?.value);
       const defaultFocus = getDefaultFocusTrack();
       const isCoreDefault =
         ($("selFocus")?.value || defaultFocus) === defaultFocus &&
@@ -3681,11 +3767,8 @@
         $("selRankMode").value = flt.rank_mode || "balanced";
       }
     }
-    const chosenPref =
-      Array.isArray(flt.allowed_prefixes) && flt.allowed_prefixes.length
-        ? flt.allowed_prefixes[0]
-        : "";
-    renderPrefixOptions(chosenPref);
+    const chosenPrefs = parsePrefixListValue(flt.allowed_prefixes);
+    renderPrefixOptions(chosenPrefs);
     $("inpMaxD1Edits").value = flt.max_d1_edits ?? 2;
     $("inpMinGap").value = flt.min_gap_periods ?? 2;
 
@@ -3794,7 +3877,7 @@
   }
 
   function readFilterFromControls() {
-    const prefVal = ($("selPrefix")?.value || "").trim().toUpperCase();
+    const prefList = parsePrefixListValue($("selPrefix")?.value);
     const keepD1 = $("chkKeepD1").checked;
     const tier2Mode = $("selTier2Mode")?.value || DEFAULT_TIER2_MODE;
     const retakeMinGrade = $("selRetakeMinGrade")?.value || "C+";
@@ -3822,7 +3905,7 @@
       rank_mode: $("selRankMode")?.value || "balanced",
       min_credits: Math.min(safeMin, safeMax),
       max_credits: Math.max(1, safeMax, safeMin),
-      allowed_prefixes: prefVal ? [prefVal] : [],
+      allowed_prefixes: prefList,
       max_workload: Number($("selMaxWorkload").value) || DEFAULT_MAX_WORKLOAD,
       allow_d1_edits: !keepD1,
       max_d1_edits: keepD1 ? 0 : safeEdits,
@@ -4484,8 +4567,8 @@
     const maxW = Number($("selMaxWorkload")?.value || String(DEFAULT_MAX_WORKLOAD));
     const wLabel = maxW >= 5 ? "Mọi mức" : `≤ ${maxW}`;
     const wFull = $("selMaxWorkload")?.selectedOptions[0]?.textContent?.trim() || wLabel;
-    const prefVal = ($("selPrefix")?.value || "").trim();
-    const prefLabel = prefVal ? `Lớp ${prefVal}` : "Mọi lớp";
+    const prefList = parsePrefixListValue($("selPrefix")?.value);
+    const prefLabel = prefList.length ? `Lớp ${prefList.join("+")}` : "Mọi lớp";
     const prefFull = $("selPrefix")?.selectedOptions[0]?.textContent?.trim() || prefLabel;
 
     if (summaryEl) {
@@ -10477,6 +10560,10 @@
               : hasClash
                 ? `<span class="cp-sec-badge is-clash">Trùng ${escapeHtml(clashes.slice(0, 2).join(", "))}</span>`
                 : `<span class="cp-sec-badge is-fit">Khớp lịch</span>`;
+            const restrNote = String(sec.restriction_note || "").trim();
+            const restrHtml = restrNote
+              ? `<div class="cp-sec-restriction" title="${escapeHtml(restrNote)}">⚠ ${escapeHtml(restrNote)}</div>`
+              : "";
             return `
               <button type="button" class="cp-sec-row ${isCurrent ? "is-current" : ""} ${hasClash ? "is-clash" : ""}" data-lock-group="${escapeHtml(grpStr)}" ${isCurrent ? "disabled" : ""}>
                 <div class="cp-sec-top">
@@ -10490,6 +10577,7 @@
                   <span class="mono">${escapeHtml(locLabel || "—")}</span>
                   ${seatHtml}
                 </div>
+                ${restrHtml}
               </button>`;
           })
           .join("");
@@ -11712,7 +11800,7 @@
   }
 
   function resetToDefaultFilter() {
-    const pref = state.workspaceMeta?.detected_prefix || "A";
+    const pref = state.workspaceMeta?.detected_prefix || "L";
     const d1Credits = Number(state.result?.summary?.d1_credits || 0);
     const defaultMaxTc = Math.min(30, Math.max(18, Number.isFinite(d1Credits) ? d1Credits : 18));
     applyFilterToControls({
@@ -13306,10 +13394,31 @@
 
   function renderTctdAuditAndCombos() {
     const tm = state.tctdModal;
+    const isAuxMode = tm.mode === "aux";
     const fe = tm.audit || state.result?.free_elective_summary || null;
     const quotaBadge = $("tctdQuotaBadge");
     const stripEl = $("tctdAuditStrip");
     const comboEl = $("tctdComboBar");
+    const ineligWrap = $("chkTctdIncludeIneligible")?.closest(".tctd-ineligible-toggle");
+    if (ineligWrap) ineligWrap.hidden = isAuxMode;
+
+    if (isAuxMode) {
+      if (quotaBadge) {
+        quotaBadge.hidden = false;
+        quotaBadge.textContent = "Môn phụ / 0 TC";
+        quotaBadge.classList.remove("pill-amber", "pill-emerald");
+      }
+      if (stripEl) {
+        stripEl.hidden = true;
+        stripEl.innerHTML = "";
+      }
+      if (comboEl) {
+        comboEl.hidden = true;
+        comboEl.innerHTML = "";
+      }
+      if ($("btnTctdQuickPick")) $("btnTctdQuickPick").hidden = true;
+      return;
+    }
 
     const quota = Number(fe?.quota || 0);
     const done = Number(fe?.done || 0);
@@ -13424,6 +13533,7 @@
 
   function renderTctdModeTabs() {
     const tm = state.tctdModal;
+    const isAux = tm.mode === "aux";
     document.querySelectorAll("#tctdModeTabs [data-tctd-mode]").forEach((btn) => {
       const on = btn.dataset.tctdMode === tm.mode;
       btn.classList.toggle("is-active", on);
@@ -13431,19 +13541,29 @@
     });
     const facWrap = $("tctdFacultyChips");
     if (facWrap) {
-      facWrap.hidden = tm.mode === "recommended" && !tm.faculty;
+      facWrap.hidden = !isAux && tm.mode === "recommended" && !tm.faculty;
+    }
+    const searchInp = $("inpTctdSearch");
+    if (searchInp) {
+      searchInp.placeholder = isAux
+        ? "Tìm SK1001, SA0004, LA0017, PE1003, Tiếng Nhật hoặc nhập mã..."
+        : "Tìm mã hoặc tên môn (IM1021, GE1013, ME4625...)";
     }
   }
 
   function renderTctdFacultyChips() {
     const container = $("tctdFacultyChips");
     if (!container) return;
-    const active = String(state.tctdModal.faculty || "").toUpperCase();
+    const isAux = state.tctdModal.mode === "aux";
+    const active = isAux
+      ? String(state.tctdModal.faculty || "").toLowerCase()
+      : String(state.tctdModal.faculty || "").toUpperCase();
     const facs = Array.isArray(state.tctdModal.faculties) ? state.tctdModal.faculties : [];
     const allChip = `<button type="button" class="credit-chip tctd-fac-chip ${active === "" ? "is-active" : ""}" data-tctd-faculty="" role="tab" aria-selected="${active === ""}">Tất cả</button>`;
     const facChips = facs
       .map((f) => {
-        const code = String(f.code || f.prefix || "").trim().toUpperCase();
+        const rawCode = String(f.code || f.id || f.prefix || "").trim();
+        const code = isAux ? rawCode.toLowerCase() : rawCode.toUpperCase();
         if (!code) return "";
         const label = String(f.label || f.name || `${code}*`).trim();
         const cnt = Number(f.count ?? 0);
@@ -13547,7 +13667,11 @@
     }
 
     if (!items.length && !customCand) {
-      listEl.innerHTML = `<div class="empty-state">Không có môn khớp. Thử tab “Tất cả theo Khoa” hoặc bật “Môn không hợp lệ”.</div>`;
+      const emptyMsg =
+        tm.mode === "aux"
+          ? "Không có môn phụ/0 TC khớp. Nhập trực tiếp mã 6 ký tự (VD: SK1001, SA0004, LA2015) để quét trên MyBK."
+          : "Không có môn khớp. Thử tab “Tất cả theo Khoa” hoặc bật “Môn không hợp lệ”.";
+      listEl.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
       return;
     }
 
@@ -13558,17 +13682,21 @@
       const credits = Number(it.credits ?? 0);
       const status = String(it.tctd_status || "needs_approval");
       const kind = String(it.eligibility_kind || "");
-      const isWarn = status === "warning" || kind === "conflict" || kind === "blocked";
-      const isCautionFound = kind === "caution_foundation";
+      const isAuxItem = kind === "aux_zero_credit" || kind === "aux_custom" || tm.mode === "aux";
+      const isWarn = !isAuxItem && (status === "warning" || kind === "conflict" || kind === "blocked");
+      const isCautionFound = !isAuxItem && kind === "caution_foundation";
       const gateWarn = String(it.gate_warning || "").trim();
       const conflictWith = String(it.conflict_with || "").trim();
-      const note = String(it.tctd_note || "").trim();
+      const note = String(it.tctd_note || it.note || "").trim();
       const fitTags = Array.isArray(it.fit_tags) ? it.fit_tags : [];
       const isSel = tm.selected.has(code);
 
       let badgeHtml = `<span class="pill pill-neutral tctd-status-badge">Ngoài CTĐT</span>`;
       if (isCustom) {
         badgeHtml = `<span class="pill pill-blue tctd-status-badge">Quét MyBK</span>`;
+      } else if (isAuxItem) {
+        const auxLbl = String(it.bucket_label || it.eligibility_tag || "Môn phụ").trim();
+        badgeHtml = `<span class="pill pill-blue tctd-status-badge">${escapeHtml(auxLbl)}</span>`;
       } else if (kind === "conflict") {
         badgeHtml = `<span class="pill pill-amber tctd-status-badge">⚠ Trùng ${escapeHtml(conflictWith || "CTĐT")}</span>`;
       } else if (isWarn) {
@@ -13615,8 +13743,16 @@
           ? `Đã đạt giới hạn ${TCTD_MAX_SELECT} môn mỗi lượt`
           : "";
       const creditText =
-        credits > 0 ? `<span class="tctd-item-credits num">${credits} TC</span>` : "";
-      const showInlineNote = Boolean(note && (isWarn || isCautionFound || isCustom));
+        credits > 0
+          ? `<span class="tctd-item-credits num">${credits} TC</span>`
+          : isAuxItem
+            ? `<span class="tctd-item-credits num">0 TC</span>`
+            : "";
+      const inWsTag =
+        isAuxItem && it.in_workspace
+          ? `<span class="tctd-fit-tag is-good">Đã có trong CTĐT</span>`
+          : "";
+      const showInlineNote = Boolean(note && (isWarn || isCautionFound || isCustom || isAuxItem));
 
       return `
           <div class="tctd-item ${isSel ? "is-selected" : ""} ${isWarn || isCautionFound ? "is-warning" : ""} ${isCustom ? "is-custom" : ""}" title="${escapeHtml(note || name)}">
@@ -13625,6 +13761,7 @@
                 <span class="tctd-item-code mono">${escapeHtml(code)}</span>
                 ${creditText}
                 ${badgeHtml}
+                ${inWsTag}
                 ${gateBadgeHtml}
                 ${inlineTagsHtml}
               </div>
@@ -13656,17 +13793,24 @@
     renderTctdResultsList();
 
     const params = new URLSearchParams();
-    params.set("mode", tm.mode || "recommended");
+    const effMode = tm.mode || "recommended";
+    params.set("mode", effMode);
     if (tm.query) params.set("q", tm.query);
-    if (tm.faculty) params.set("faculty", tm.faculty);
+    if (tm.faculty) {
+      params.set(effMode === "aux" ? "bucket" : "faculty", tm.faculty);
+    }
     params.set("include_ineligible", tm.includeIneligible ? "1" : "0");
-    params.set("limit", "40");
+    params.set("limit", effMode === "aux" ? "60" : "40");
 
     try {
       const data = await apiGet(`/api/catalog/tctd-search?${params.toString()}`);
       if (mySeq !== tm.reqSeq) return;
       tm.items = Array.isArray(data?.items) ? data.items : [];
-      tm.faculties = Array.isArray(data?.faculties) ? data.faculties : [];
+      tm.faculties = Array.isArray(data?.faculties)
+        ? data.faculties
+        : Array.isArray(data?.buckets)
+          ? data.buckets
+          : [];
       tm.audit = data?.audit && typeof data.audit === "object" ? data.audit : state.result?.free_elective_summary || null;
       if (Array.isArray(data?.quick_picks) && !tm.query && !tm.faculty) {
         tm.quickPicks = data.quick_picks;
@@ -13675,7 +13819,7 @@
         data?.custom_code_candidate && typeof data.custom_code_candidate === "object"
           ? data.custom_code_candidate
           : null;
-      tm.totalMatched = Number(data?.total_matched ?? tm.items.length);
+      tm.totalMatched = Number(data?.total_matched ?? data?.total_matches ?? tm.items.length);
       tm.isQlcnStudent = Boolean(data?.is_qlcn_student);
       tm.programKnown = Boolean(data?.program_known);
       tm.isDemo = Boolean(data?.is_demo);
@@ -13917,12 +14061,12 @@
   $("tctdModeTabs")?.addEventListener("click", (e) => {
     const tab = e.target.closest("[data-tctd-mode]");
     if (!tab) return;
-    const nextMode = tab.dataset.tctdMode === "all" ? "all" : "recommended";
+    const rawMode = String(tab.dataset.tctdMode || "recommended");
+    const nextMode = rawMode === "all" || rawMode === "aux" ? rawMode : "recommended";
     if (state.tctdModal.mode === nextMode) return;
     state.tctdModal.mode = nextMode;
-    if (nextMode === "recommended") {
-      state.tctdModal.faculty = "";
-    }
+    state.tctdModal.faculty = "";
+    renderTctdAuditAndCombos();
     renderTctdModeTabs();
     fetchTctdCatalogSearch();
   });
@@ -13970,10 +14114,13 @@
   $("tctdFacultyChips")?.addEventListener("click", (e) => {
     const chip = e.target.closest("[data-tctd-faculty]");
     if (!chip) return;
-    const nextFac = String(chip.dataset.tctdFaculty || "").toUpperCase();
-    if (state.tctdModal.faculty === nextFac && state.tctdModal.mode === "all") return;
+    const isAux = state.tctdModal.mode === "aux";
+    const nextFac = isAux
+      ? String(chip.dataset.tctdFaculty || "").toLowerCase()
+      : String(chip.dataset.tctdFaculty || "").toUpperCase();
+    if (state.tctdModal.faculty === nextFac && (isAux || state.tctdModal.mode === "all")) return;
     state.tctdModal.faculty = nextFac;
-    state.tctdModal.mode = "all";
+    if (!isAux) state.tctdModal.mode = "all";
     renderTctdFacultyChips();
     fetchTctdCatalogSearch();
   });
@@ -14586,6 +14733,7 @@
     scheduleAutoSolve(0);
   });
   $("selPrefix").addEventListener("change", () => {
+    renderPrefixMultiChips(parsePrefixListValue($("selPrefix")?.value));
     updateFilterSummary();
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(0);
@@ -14614,6 +14762,23 @@
       } else {
         syncDrawerUi(readFilterFromControls());
       }
+      return;
+    }
+
+    const prefChip = e.target.closest("#prefixMultiChips [data-prefix-toggle]");
+    if (prefChip) {
+      const code = String(prefChip.dataset.prefixToggle || "").trim().toUpperCase();
+      if (!code) return;
+      const curList = parsePrefixListValue($("selPrefix")?.value);
+      const nextList = curList.includes(code)
+        ? curList.filter((c) => c !== code)
+        : [...curList, code].slice(0, 8);
+      renderPrefixOptions(nextList);
+      const flt = readFilterFromControls();
+      syncPresetChips(flt);
+      updateFilterSummary();
+      syncDrawerUi(flt);
+      scheduleAutoSolve(0);
       return;
     }
 

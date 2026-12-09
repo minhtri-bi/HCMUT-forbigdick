@@ -14,6 +14,7 @@ from ..domain.text import (
 )
 from ..rules.tctd import TctdStudentContext, is_qlcn_program, recommend_tctd_courses
 from .parser import (
+    _COURSE_CODE_RE,
     RULE_TAG_TO_KIND,
     _is_major_course_code,
     _program_code_matches,
@@ -569,13 +570,39 @@ def search_aux_catalog_courses(
     )
     total_matches = len(items)
     eff_limit = max(1, min(120, int(limit)))
+    buckets_list = [
+        {"id": b, "label": _AUX_BUCKET_LABELS[b], "count": bucket_counts.get(b, 0)}
+        for b in _AUX_BUCKET_ORDER
+        if bucket_counts.get(b, 0) > 0
+    ]
+    custom_cand: dict[str, Any] | None = None
+    if (
+        q_up
+        and _COURSE_CODE_RE.fullmatch(q_up)
+        and not any(it["code"] == q_up for it in items)
+        and q_up not in excluded
+    ):
+        zc_custom = classify_zero_credit_course(q_up, q_up, credits=0, canonical_category="")
+        custom_cand = {
+            "code": q_up,
+            "name": f"Mã môn tùy chọn ({q_up})",
+            "credits": 0,
+            "bucket": zc_custom.bucket,
+            "bucket_label": zc_custom.bucket_label or "Mã tùy chọn",
+            "eligibility_kind": "aux_custom",
+            "eligibility_tag": zc_custom.bucket_label or "Quét MyBK",
+            "tctd_status": "custom",
+            "tctd_note": "Mã chưa có trong danh mục cục bộ — sẽ quét lớp mở trực tiếp từ MyBK.",
+            "note": "Mã chưa có trong danh mục cục bộ — sẽ quét lớp mở trực tiếp từ MyBK.",
+        }
     return {
         "mode": "aux",
         "items": items[:eff_limit],
         "total_matches": total_matches,
-        "buckets": [
-            {"id": b, "label": _AUX_BUCKET_LABELS[b], "count": bucket_counts.get(b, 0)}
-            for b in _AUX_BUCKET_ORDER
-            if bucket_counts.get(b, 0) > 0
+        "total_matched": total_matches,
+        "buckets": buckets_list,
+        "faculties": [
+            {"code": b["id"], "label": b["label"], "count": b["count"]} for b in buckets_list
         ],
+        "custom_code_candidate": custom_cand,
     }

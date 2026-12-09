@@ -141,7 +141,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209e">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209f">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1421,7 +1421,7 @@
                 <button type="button" class="credit-chip" data-cand-role="pinned">Đang ghim</button>
               </div>
               <button type="button" class="tctd-picker-trigger" id="btnOpenTctdPicker" title="Tìm và thêm môn Tự chọn tự do (TCTD) ngoài CTĐT từ danh mục chính thức HCMUT">
-                <span class="tctd-trigger-label">+ Thêm TCTD ngoài ngành</span>
+                <span class="tctd-trigger-label">+ Thêm TCTD / Môn phụ</span>
                 <span class="tctd-trigger-pill num" id="tctdRemainingPill" hidden></span>
               </button>
             </div>
@@ -2610,8 +2610,9 @@
             <div class="filter-field">
               <label class="filter-label" for="selPrefix">Hệ lớp</label>
               <select id="selPrefix" aria-label="Hệ / Nhóm lớp HCMUT">
-                <option value="A">Lớp A · ĐHNB</option>
+                <option value="L">Lớp L · Đại trà</option>
               </select>
+              <div class="prefix-multi-chips" id="prefixMultiChips" role="group" aria-label="Kết hợp nhiều nhóm lớp" hidden></div>
             </div>
           </section>
 
@@ -3079,9 +3080,10 @@
 
           <div class="tctd-controls">
             <div class="tctd-mode-row">
-              <div class="tctd-mode-tabs" id="tctdModeTabs" role="tablist" aria-label="Chế độ xem môn TCTD">
+              <div class="tctd-mode-tabs" id="tctdModeTabs" role="tablist" aria-label="Chế độ xem môn TCTD và môn phụ">
                 <button type="button" class="tctd-mode-tab is-active" role="tab" aria-selected="true" data-tctd-mode="recommended">Gợi ý cho bạn</button>
                 <button type="button" class="tctd-mode-tab" role="tab" aria-selected="false" data-tctd-mode="all">Tất cả theo Khoa</button>
+                <button type="button" class="tctd-mode-tab" role="tab" aria-selected="false" data-tctd-mode="aux">Môn phụ / 0 TC</button>
               </div>
               <button type="button" class="tctd-quick-btn" id="btnTctdQuickPick" hidden title="Tự động chọn các môn TCTD ưu tiên cao, quét lớp mở và đẩy môn khớp giờ lên xếp lịch"></button>
               <label class="ui-switch-inline tctd-ineligible-toggle" title="Hiện thêm các môn không hợp lệ TCTD theo QĐ 2928">
@@ -3775,8 +3777,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261209e"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261209e"></script>
+  <script src="/static/sfx.js?v=20261209f"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209f"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {
