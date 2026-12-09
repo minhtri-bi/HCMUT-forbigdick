@@ -15279,6 +15279,27 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
   line-height: 1.2;
 }
 
+.tt-cell-overlap-grid .slot-room {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot-block.is-week-shared {
+  border-style: dashed;
+}
+
+.week-tag.is-disjoint-week {
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-well);
+  font-size: var(--fs-grid-tag);
+  font-weight: 700;
+  opacity: 1;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 /* Defense-in-depth: never let stacked cards inside a plain td overflow row boundaries */
 .timetable-grid td:has(> .slot-block + .slot-block) > .slot-block,
 .bkal-week-grid td:has(> .bkal-grid-card + .bkal-grid-card) > .bkal-grid-card {

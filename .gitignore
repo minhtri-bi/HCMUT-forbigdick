@@ -8,6 +8,8 @@ __pycache__/
 build/
 dist/
 .omp/
+/.graphify/
+/graphify-out/
 /data/
 outputs/
 config/user_profile.yaml

@@ -82,8 +82,9 @@ Follow `DESIGN.md` strictly so future changes never re-introduce small-text clut
 Run all checks cleanly and leave zero untracked temp artifacts (e.g., `.pytest_tmp`):
 
 ```bash
-uv run ruff format --check src tests scripts/add_changelog.py
-uv run ruff check src tests scripts/add_changelog.py
+uv run python scripts/build_web_bundle.py --check
+uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
+uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
 uv run ty check src
 node --check src/hcmut_planner/web/app.js
 node --check src/hcmut_planner/web/sfx.js
@@ -93,3 +94,36 @@ uv run pytest -q
 
 > **Localhost proxy note (Windows / PowerShell)**: Clear proxy env vars before running server-bound `pytest` suites if a system proxy is set:
 > `$env:HTTP_PROXY=''; $env:HTTPS_PROXY=''; $env:ALL_PROXY=''; $env:NO_PROXY='127.0.0.1,localhost'; uv run pytest -q`
+
+---
+
+## 4. 6-Layer Strict DAG & Maintainable Design Contract
+
+- **Strict Acyclic Backend DAG (`src/hcmut_planner/`)**:
+  `domain (L0) → rules (L1) → catalog (L2) → planner (L3) → mybk (L4) → app (L5)` (enforced by `tests/test_web_bundle_sync.py::test_backend_six_layer_acyclic_dag`). Circular imports and upward layer dependencies are forbidden.
+- **Modular Frontend Bundle (`src/hcmut_planner/web/js/*.js` → `web/app.js`)**:
+  Always edit the 16 cohesive modules under `src/hcmut_planner/web/js/` and rebuild `src/hcmut_planner/web/app.js` deterministically with `uv run python scripts/build_web_bundle.py` (never edit `app.js` by hand).
+- **Single Source of Truth (No Band-Aid Patches)**:
+  Place every invariant or math primitive in its single owning seam (e.g., week-aware slot math in `domain/schedule.py`, academic/track rules in `rules/`), never duplicate rules across layers, and never hardcode example course codes (e.g., `if code == "CO2039"`) to make a single test or user screenshot pass. Load `.agents/skills/bkplan-engineering-harness/SKILL.md` for full architectural checklists.
+
+---
+
+## 5. HCMUT School-Wide Generalization Rule (13 Faculties · 68 Majors · 8 Tracks)
+
+Whenever a user reports a bug or requests a rule using one concrete example, **automatically generalize and verify the solution across all of HCMUT** (consult `.agents/skills/bkplan-engineering-harness/references/hcmut_generalization_matrix.md`):
+- **All 13 Faculties / 68 Majors / 318 Programs (`K2020–K2027`)**: Never assume CSE/KHMT or 4-year `K2024` defaults.
+- **All 8 Tracks & Class-Prefix Families**: `CQ (L)`, `CTTA (CC)`, `DHNB (A)`, `CNTN (TN+L)`, `CTTT (TT+CC)`, `CTQT (CN+DT+CC)`, `PFIEV (VP)`, `SN (L+K)` plus dynamic MyBK prefixes (`DTQ`, `CCQ`, `VL`, `TX`, ...) with exact prefix-boundary matching.
+- **All Course Types & Constraints**: Mandatory blocks, TCCN/specialty tracks, TCTD (QĐ 2928 + HĐHV), all 9 zero-credit buckets (`PE`, `MI`, `SK`, `SP OISP`, `JP`, `SP1043`, `CNTN D.3`, `SHCD`, `LA0017/19`), all 4 rule kinds (`TQ`, `HT`, `SH`, `KN`), TCTL gates, and the **week dimension (`weeks` / `weeks_raw`)** for alternating-week Labs, half-term courses, and cross-campus travel.
+- **Multi-Faculty Regression Coverage**: New tests MUST cover multiple representative faculties, tracks, and boundary/missing-data cases — not just the user's cited example.
+
+---
+
+## 6. `.graphify/` Offline Code Graph Discipline
+
+- Before modifying shared core functions with cross-file callers (e.g., `slots_conflict`, `compute_canonical_block_quotas`, `detect_class_prefix_from_progress`), query the offline AST graph (0 LLM tokens) and confirm every hit in source:
+  ```bash
+  uv run python scripts/refresh_graphify.py extract
+  uv run python scripts/refresh_graphify.py affected <symbol> --depth 2
+  uv run python scripts/refresh_graphify.py check-fresh
+  ```
+- Keep `.graphify/` and `graphify-out/` strictly outside Git (enforced in `.gitignore`). Never run `graphify install`, upload code graphs, or invoke LLM backends.

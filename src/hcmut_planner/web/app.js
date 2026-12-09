@@ -5431,6 +5431,70 @@
     return `<span class="seat-tag seat-lvl-${st.lvl} num" title="${escapeHtml(seatTitle)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(label)}</span>`;
   }
 
+  function normalizeSlotWeekList(it) {
+    const raw = Array.isArray(it?.week_list) ? it.week_list : [];
+    const uniq = new Set();
+    for (const v of raw) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
+    }
+    return Array.from(uniq).sort((a, b) => a - b);
+  }
+
+  function slotsOverlapPeriods(a, b) {
+    const as = Number(a?.start);
+    const ae = Number(a?.end);
+    const bs = Number(b?.start);
+    const be = Number(b?.end);
+    return Number.isFinite(as) && Number.isFinite(ae) && Number.isFinite(bs) && Number.isFinite(be) && as <= be && bs <= ae;
+  }
+
+  function slotsAreDisjointWeeks(a, b) {
+    if (!a || !b || a.isCustomBlock || b.isCustomBlock) return false;
+    const wa = normalizeSlotWeekList(a);
+    const wb = normalizeSlotWeekList(b);
+    if (!wa.length || !wb.length) return false;
+    const setB = new Set(wb);
+    return wa.every((w) => !setB.has(w));
+  }
+
+  function formatCompactWeekRange(weekList, startWeek) {
+    const ws = normalizeSlotWeekList({ week_list: weekList });
+    if (!ws.length) {
+      const sw = Number(startWeek);
+      return Number.isInteger(sw) && sw > 0 ? `T${sw}` : "";
+    }
+    if (ws.length === 1) return `T${ws[0]}`;
+    let contiguous = true;
+    let stepTwo = true;
+    for (let i = 1; i < ws.length; i += 1) {
+      const diff = ws[i] - ws[i - 1];
+      if (diff !== 1) contiguous = false;
+      if (diff !== 2) stepTwo = false;
+    }
+    if (contiguous) return `T${ws[0]}–${ws[ws.length - 1]}`;
+    if (stepTwo) {
+      return ws.length <= 3
+        ? `T${ws.join(",")}`
+        : `T${ws[0]},${ws[1]}…${ws[ws.length - 1]}`;
+    }
+    const runs = [];
+    let runStart = ws[0];
+    let runEnd = ws[0];
+    for (let i = 1; i < ws.length; i += 1) {
+      if (ws[i] === runEnd + 1) {
+        runEnd = ws[i];
+      } else {
+        runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+        runStart = ws[i];
+        runEnd = ws[i];
+      }
+    }
+    runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+    const joined = `T${runs.join(",")}`;
+    return joined.length <= 9 ? joined : `T${ws[0]}–${ws[ws.length - 1]}`;
+  }
+
   function renderMobileAgenda(plan) {
     const tabsEl = $("mobileDayTabs");
     const listEl = $("mobileAgendaList");
@@ -5481,8 +5545,14 @@
             const t2 = PERIOD_TIMES[it.end]?.[1] || "";
             const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
             const startWeek = Number(it.start_week);
-            const weekBadge =
-              Number.isInteger(startWeek) && startWeek > 0
+            const normWeeks = normalizeSlotWeekList(it);
+            const isDisjointMob = items.some(
+              (other) => other !== it && slotsOverlapPeriods(it, other) && slotsAreDisjointWeeks(it, other)
+            );
+            const compactWeeks = formatCompactWeekRange(normWeeks, startWeek);
+            const weekBadge = isDisjointMob && compactWeeks
+              ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`Tuần ${normWeeks.join(", ")} · Khác tuần — không trùng lịch`)}">${escapeHtml(compactWeeks)}</span>`
+              : Number.isInteger(startWeek) && startWeek > 0
                 ? `<span class="week-tag${startWeek > 1 ? " is-late" : ""}">Tuần ${startWeek}</span>`
                 : "";
             const seatBadge = renderSlotSeatBadge(it);
@@ -5603,12 +5673,12 @@
 
     const friendMatchLookup = buildFriendMatchSlotLookup(plan);
 
-    const renderSlotFooter = (it) => {
+    const renderSlotFooter = (it, { hideWeekBadge = false } = {}) => {
       const seatBadge = renderSlotSeatBadge(it);
       const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
       const startWeek = Number(it.start_week);
       let weekBadge = "";
-      if (Number.isInteger(startWeek) && startWeek > 0) {
+      if (!hideWeekBadge && Number.isInteger(startWeek) && startWeek > 0) {
         const weekList = Array.isArray(it.week_list) && it.week_list.length ? ` (${it.week_list.join(", ")})` : "";
         const weekTitle = `Bắt đầu học từ Tuần ${startWeek}${weekList}`;
         weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">T${startWeek}</span>`;
@@ -5635,13 +5705,17 @@
       return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${friendBadge}${seatBadge}${cs2Badge}${weekBadge}</span></div>`;
     };
 
-    const formatSlotTip = (it, catFull, pLabel, clockStr) => {
+    const formatSlotTip = (it, catFull, pLabel, clockStr, isDisjointOverlap = false) => {
       const st = getSlotSeatStats(it);
       const seatSuffix = st && st.hasCapReg ? ` · Còn ${st.left}/${st.cap} chỗ` : "";
-      return `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})${seatSuffix}`;
+      const normWeeks = normalizeSlotWeekList(it);
+      const disjointSuffix = isDisjointOverlap
+        ? `${normWeeks.length ? ` · Tuần ${normWeeks.join(", ")}` : ""} · Khác tuần — không trùng lịch`
+        : "";
+      return `${it.name} · ${catFull} (${pLabel}${clockStr ? `, ${clockStr}` : ""})${seatSuffix}${disjointSuffix}`;
     };
 
-    const renderItemButton = (it, gridStyle = "") => {
+    const renderItemButton = (it, gridStyle = "", opts = null) => {
       const styleAttr = gridStyle ? ` style="${gridStyle}"` : "";
       if (it.isCustomBlock && it.customBlock) {
         const b = it.customBlock;
@@ -5710,14 +5784,23 @@
       const catFull = it.catalog_full || it.catalog || pLabel;
       const payloadAttr = escapeHtml(JSON.stringify(it));
       const clockStr = formatClock(Number(it.start), Number(it.end));
-      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr);
+      const isDisjointOverlap = Boolean(opts?.isDisjointOverlap);
+      const normWeeks = isDisjointOverlap ? normalizeSlotWeekList(it) : [];
+      const compactWeeks = isDisjointOverlap ? formatCompactWeekRange(normWeeks, it.start_week) : "";
+      const topWeekHtml = isDisjointOverlap && compactWeeks
+        ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`${normWeeks.length ? `Tuần ${normWeeks.join(", ")} · ` : ""}Khác tuần — không trùng lịch`)}">${escapeHtml(compactWeeks)}</span>`
+        : "";
+      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr, isDisjointOverlap);
+      const sharedCls = isDisjointOverlap ? " is-week-shared" : "";
+      const disjointAttr = isDisjointOverlap ? ` data-week-disjoint="1"` : "";
       return `
-        <button type="button" class="slot-block slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${styleAttr} title="${escapeHtml(tipStr)}">
+        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
           <div class="slot-top">
             <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
+            ${topWeekHtml}
           </div>
           <div class="slot-title">${escapeHtml(it.name)}</div>
-          ${renderSlotFooter(it)}
+          ${renderSlotFooter(it, { hideWeekBadge: Boolean(topWeekHtml) })}
         </button>`;
     };
 
@@ -5789,12 +5872,21 @@
             );
             const gridStyle = `--cluster-span: ${clusterSpan}; grid-template-columns: repeat(${laneCount}, minmax(0, 1fr)); grid-template-rows: repeat(${clusterSpan}, minmax(0, 1fr));`;
             const inner = placed
-              .map(({ item, lane, rowStart, rowSpan }) =>
-                renderItemButton(
+              .map(({ item, lane, rowStart, rowSpan }) => {
+                const isDisjointOverlap =
+                  !item.isCustomBlock &&
+                  uniqueItems.some(
+                    (other) =>
+                      other !== item &&
+                      slotsOverlapPeriods(item, other) &&
+                      slotsAreDisjointWeeks(item, other)
+                  );
+                return renderItemButton(
                   item,
-                  `grid-column: ${lane + 1}; grid-row: ${rowStart} / span ${rowSpan};`
-                )
-              )
+                  `grid-column: ${lane + 1}; grid-row: ${rowStart} / span ${rowSpan};`,
+                  { isDisjointOverlap }
+                );
+              })
               .join("");
             cellHtml = `<div class="tt-cell-overlap-grid" style="${gridStyle}">${inner}</div>`;
           } else {

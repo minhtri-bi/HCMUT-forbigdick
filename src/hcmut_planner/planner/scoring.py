@@ -25,10 +25,14 @@ from ..domain.models import (
     WorkspaceSlot,
 )
 from ..domain.schedule import (
-    PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES,
-)
-from ..domain.schedule import (
-    safe_parse_week_mask as _safe_parse_week_mask,
+    day_has_campus_switch,
+    day_has_lunch_clash,
+    day_week_period_patterns,
+    section_schedule_signature,
+    sections_conflict,
+    slot_week_set,
+    slots_conflict,
+    slots_share_week,
 )
 from ..domain.text import norm_group_key as _norm_group_key
 from ..rules.academic import (
@@ -150,22 +154,13 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
 def _slot_conflicts(
     left: WorkspaceSlot, right: WorkspaceSlot, min_gap: int, forbid_switch: bool
 ) -> bool:
-    if left.day != right.day:
-        return False
-    gap = max(left.start, right.start) - min(left.end, right.end) - 1
-    if gap < 0:
-        return True
-    return {left.campus, right.campus} == _PHYSICAL_CAMPUSES and (forbid_switch or gap < min_gap)
+    return slots_conflict(left, right, min_gap, forbid_switch)
 
 
 def _sections_conflict(
     a: WorkspaceSection, b: WorkspaceSection, min_gap: int, forbid_switch: bool
 ) -> bool:
-    for sl_a in a.slots:
-        for sl_b in b.slots:
-            if _slot_conflicts(sl_a, sl_b, min_gap, forbid_switch):
-                return True
-    return False
+    return sections_conflict(a, b, min_gap, forbid_switch)
 
 
 def _section_hits_busy_slots(sec: WorkspaceSection, busy_slots: Sequence[CustomBusySlot]) -> bool:
@@ -387,11 +382,12 @@ def _dedup_identical_sections(
     preferred_group_norm: str = "",
     anchor_group_norm: str = "",
 ) -> list[WorkspaceSection]:
-    """Collapse exact time-duplicate sections, keeping current D1, friend match, and anchor match."""
-    by_sig: dict[tuple[tuple[int, int, int, str], ...], list[WorkspaceSection]] = defaultdict(list)
+    """Collapse exact week-and-time duplicate sections, keeping D1, friend, and anchor matches."""
+    by_sig: dict[tuple[tuple[int, int, int, str, tuple[int, ...]], ...], list[WorkspaceSection]] = (
+        defaultdict(list)
+    )
     for s in secs:
-        sig = tuple(sorted((sl.day, sl.start, sl.end, sl.campus) for sl in s.slots))
-        by_sig[sig].append(s)
+        by_sig[section_schedule_signature(s)].append(s)
     kept: list[WorkspaceSection] = []
     for group_secs in by_sig.values():
         chosen_special: list[WorkspaceSection] = []
@@ -661,52 +657,59 @@ def _lunch_break_check(
     min_gap: int,
     forbid_switch: bool,
 ) -> list[str]:
-    """Flag days with continuous P5-6 + P7-8 (no lunch break) and suggest free alternates."""
-    by_day: dict[int, set[int]] = defaultdict(set)
+    """Flag days with continuous P6+P7 in at least one shared week and suggest free alternates."""
+    day_slots: dict[int, list[WorkspaceSlot]] = defaultdict(list)
     courses_on_day: dict[int, list[tuple[WorkspaceCourse, WorkspaceSection]]] = defaultdict(list)
     for course, sec in all_chosen:
         days_hit: set[int] = set()
         for sl in sec.slots:
-            for p in range(sl.start, sl.end + 1):
-                by_day[sl.day].add(p)
+            day_slots[sl.day].append(sl)
             days_hit.add(sl.day)
         for d in days_hit:
             courses_on_day[d].append((course, sec))
 
     tips: list[str] = []
-    for d in sorted(by_day):
-        ps = by_day[d]
-        if 6 in ps and 7 in ps:
-            # Check if swapping any course on this day to another section frees P6 or P7.
-            alt_tip = ""
-            for course, sec in courses_on_day[d]:
-                if not any(
-                    sl.day == d and (sl.start <= 6 <= sl.end or sl.start <= 7 <= sl.end)
-                    for sl in sec.slots
-                ):
+    for d in sorted(day_slots):
+        slots_d = day_slots[d]
+        if not day_has_lunch_clash(slots_d):
+            continue
+        p6_slots = [sl for sl in slots_d if sl.start <= 6 <= sl.end]
+        p7_slots = [sl for sl in slots_d if sl.start <= 7 <= sl.end]
+        alt_tip = ""
+        for course, sec in courses_on_day[d]:
+            sec_d_slots = [sl for sl in sec.slots if sl.day == d]
+            touches_clash = any(
+                (sl.start <= 6 <= sl.end and any(slots_share_week(sl, p7) for p7 in p7_slots))
+                or (sl.start <= 7 <= sl.end and any(slots_share_week(sl, p6) for p6 in p6_slots))
+                for sl in sec_d_slots
+            )
+            if not touches_clash:
+                continue
+            others = [s for c2, s in all_chosen if c2.code != course.code]
+            for cand_sec in usable_by_code.get(course.code, ()):
+                if cand_sec.label == sec.label:
                     continue
-                others = [s for c2, s in all_chosen if c2.code != course.code]
-                for cand_sec in usable_by_code.get(course.code, ()):
-                    if cand_sec.label == sec.label:
-                        continue
-                    # Must not occupy both 6 and 7 on day d and must not clash other courses.
-                    cand_on_d = any(
-                        sl.day == d and (sl.start <= 6 <= sl.end or sl.start <= 7 <= sl.end)
-                        for sl in cand_sec.slots
+                if any(_sections_conflict(cand_sec, o, min_gap, forbid_switch) for o in others):
+                    continue
+                new_day_slots = [sl for o in (*others, cand_sec) for sl in o.slots if sl.day == d]
+                if day_has_lunch_clash(new_day_slots):
+                    continue
+                creates_new_clash = any(
+                    not day_has_lunch_clash(day_slots.get(d2, ()))
+                    and day_has_lunch_clash(
+                        [sl for o in (*others, cand_sec) for sl in o.slots if sl.day == d2]
                     )
-                    if cand_on_d:
-                        continue
-                    if not any(
-                        _sections_conflict(cand_sec, o, min_gap, forbid_switch) for o in others
-                    ):
-                        alt_slots = ", ".join(
-                            f"T{sl.day} P{sl.start}-{sl.end}" for sl in cand_sec.slots
-                        )
-                        alt_tip = f" · gợi ý đổi {course.code} → {cand_sec.label} ({alt_slots})"
-                        break
-                if alt_tip:
-                    break
-            tips.append(f"Thứ {d} liền P6–P7 (không nghỉ trưa){alt_tip}")
+                    for d2 in {sl.day for sl in cand_sec.slots}
+                    if d2 != d
+                )
+                if creates_new_clash:
+                    continue
+                alt_slots = ", ".join(f"T{sl.day} P{sl.start}-{sl.end}" for sl in cand_sec.slots)
+                alt_tip = f" · gợi ý đổi {course.code} → {cand_sec.label} ({alt_slots})"
+                break
+            if alt_tip:
+                break
+        tips.append(f"Thứ {d} liền P6–P7 (không nghỉ trưa){alt_tip}")
     return tips
 
 
@@ -1407,7 +1410,7 @@ def _serialize_course_section(
                 "end": sl.end,
                 "room": sl.room,
                 "campus": sl.campus,
-                "weeks": list(sl.weeks or _safe_parse_week_mask(sl.weeks_raw)),
+                "weeks": sorted(slot_week_set(sl)),
             }
             for sl in sec.slots
         ],
@@ -1455,7 +1458,7 @@ def _build_cluster_from_assignment(
     ]
 
     day_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    day_periods: dict[int, set[int]] = defaultdict(set)
+    day_slots_by_day: dict[int, list[WorkspaceSlot]] = defaultdict(list)
     for course, sec in all_chosen:
         a = assessments[course.code]
         cat_short, cat_full = course_catalog_label(
@@ -1478,8 +1481,8 @@ def _build_cluster_from_assignment(
         else:
             role = "light"
         for sl in sec.slots:
-            parsed_weeks = sl.weeks or _safe_parse_week_mask(sl.weeks_raw)
-            start_week = min(parsed_weeks) if parsed_weeks else None
+            parsed_weeks = tuple(sorted(slot_week_set(sl)))
+            start_week = parsed_weeks[0] if parsed_weeks else None
             item = {
                 "code": course.code,
                 "name": course.name,
@@ -1506,20 +1509,21 @@ def _build_cluster_from_assignment(
                 ),
             }
             day_items[sl.day].append(item)
-            for p in range(sl.start, sl.end + 1):
-                day_periods[sl.day].add(p)
+            day_slots_by_day[sl.day].append(sl)
 
     idle_total = 0
-    for ps in day_periods.values():
-        if ps:
-            idle_total += (max(ps) - min(ps) + 1) - len(ps)
+    max_daily_periods = 0
+    for slots_d in day_slots_by_day.values():
+        patterns = day_week_period_patterns(slots_d)
+        if patterns:
+            idle_total += max((max(ps) - min(ps) + 1) - len(ps) for ps in patterns)
+            max_daily_periods = max(max_daily_periods, max(len(ps) for ps in patterns))
     switches_total = sum(
-        1 for d in day_items if {"CS1", "CS2"} <= {x["campus"] for x in day_items[d]}
+        1 for slots_d in day_slots_by_day.values() if day_has_campus_switch(slots_d)
     )
-    study_days = sum(1 for ps in day_periods.values() if ps)
-    free_weekdays = sum(1 for d in range(2, 7) if not day_periods.get(d))
-    max_daily_periods = max((len(ps) for ps in day_periods.values()), default=0)
-    has_saturday = bool(day_periods.get(7))
+    study_days = sum(1 for slots_d in day_slots_by_day.values() if slots_d)
+    free_weekdays = sum(1 for d in range(2, 7) if not day_slots_by_day.get(d))
+    has_saturday = bool(day_slots_by_day.get(7))
     early_late_count = sum(
         1
         for items in day_items.values()

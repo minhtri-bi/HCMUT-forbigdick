@@ -4,11 +4,39 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Literal
+from collections.abc import Sequence
+from typing import Literal, Protocol
 
 from .text import norm_alnum
 
 Campus = Literal["CS1", "CS2", "ONLINE", "UNKNOWN"]
+
+
+class ScheduleSlotLike(Protocol):
+    """Minimal structural protocol shared by Layer 0 ``Slot`` and ``WorkspaceSlot``."""
+
+    @property
+    def day(self) -> int: ...
+
+    @property
+    def start(self) -> int: ...
+
+    @property
+    def end(self) -> int: ...
+
+    @property
+    def campus(self) -> str: ...
+
+    @property
+    def weeks(self) -> Sequence[int]: ...
+
+
+class ScheduleSectionLike(Protocol):
+    """Minimal structural protocol shared by Layer 0 ``Section`` and ``WorkspaceSection``."""
+
+    @property
+    def slots(self) -> Sequence[ScheduleSlotLike]: ...
+
 
 PERIOD_TIMES: dict[int, str] = {
     1: "06:00 - 06:50",
@@ -50,7 +78,7 @@ def parse_week_mask(mask: str) -> tuple[int, ...]:
         not re.fullmatch(r"[0-9-]+", cleaned)
         or "-" not in cleaned
         or re.fullmatch(r"\d{1,2}-\d{1,2}", cleaned)
-        or (len(cleaned) < 8 and "--" not in cleaned)
+        or (len(cleaned) < 8 and "--" not in cleaned and cleaned.count("-") < 2)
     ):
         return _weeks(cleaned)
     weeks = tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
@@ -83,6 +111,111 @@ def safe_parse_week_mask(raw: str) -> tuple[int, ...]:
         return parse_week_mask(raw)
     except ValueError:
         return ()
+
+
+def slot_week_set(slot: ScheduleSlotLike) -> frozenset[int]:
+    """Return canonical active week numbers (1..53) for a slot, or empty when unknown."""
+    if slot.weeks:
+        return frozenset(int(w) for w in slot.weeks if 1 <= int(w) <= 53)
+    raw = str(getattr(slot, "weeks_raw", "") or "")
+    if not raw:
+        return frozenset()
+    return frozenset(safe_parse_week_mask(raw))
+
+
+def slots_share_week(left: ScheduleSlotLike, right: ScheduleSlotLike) -> bool:
+    """Return True iff two slots overlap in at least one week.
+
+    Conservative fallback: if either slot has no parsed week numbers (empty),
+    treat it as spanning every week so missing data never produces an illegal clash.
+    """
+    w_left = slot_week_set(left)
+    w_right = slot_week_set(right)
+    if not w_left or not w_right:
+        return True
+    return not w_left.isdisjoint(w_right)
+
+
+def slots_conflict(
+    left: ScheduleSlotLike,
+    right: ScheduleSlotLike,
+    min_gap: int,
+    forbid_switch: bool,
+) -> bool:
+    """Return True iff two slots conflict on period overlap or CS1<->CS2 travel in a shared week."""
+    if left.day != right.day:
+        return False
+    if not slots_share_week(left, right):
+        return False
+    gap = max(left.start, right.start) - min(left.end, right.end) - 1
+    if gap < 0:
+        return True
+    return {left.campus, right.campus} == PHYSICAL_CAMPUSES and (forbid_switch or gap < min_gap)
+
+
+def sections_conflict(
+    left: ScheduleSectionLike,
+    right: ScheduleSectionLike,
+    min_gap: int,
+    forbid_switch: bool,
+) -> bool:
+    """Return True iff any slot pair across two sections conflicts in a shared week."""
+    for sl_a in left.slots:
+        for sl_b in right.slots:
+            if slots_conflict(sl_a, sl_b, min_gap, forbid_switch):
+                return True
+    return False
+
+
+def section_schedule_signature(
+    sec: ScheduleSectionLike,
+) -> tuple[tuple[int, int, int, str, tuple[int, ...]], ...]:
+    """Canonical week-aware schedule signature for section deduplication.
+
+    Preserves sections with identical day/period/campus but distinct week sets
+    (e.g., alternating even/odd Lab subgroups ``A01_A01`` vs ``A01_A02``).
+    """
+    return tuple(
+        sorted(
+            (sl.day, sl.start, sl.end, sl.campus, tuple(sorted(slot_week_set(sl))))
+            for sl in sec.slots
+        )
+    )
+
+
+def day_has_campus_switch(slots: Sequence[ScheduleSlotLike]) -> bool:
+    """Return True iff slots on a single weekday include CS1 and CS2 in at least one shared week."""
+    cs1 = [sl for sl in slots if sl.campus == "CS1"]
+    cs2 = [sl for sl in slots if sl.campus == "CS2"]
+    return any(slots_share_week(a, b) for a in cs1 for b in cs2)
+
+
+def day_has_lunch_clash(slots: Sequence[ScheduleSlotLike]) -> bool:
+    """Return True iff slots on a single weekday occupy P6 and P7 in at least one shared week."""
+    p6 = [sl for sl in slots if sl.start <= 6 <= sl.end]
+    p7 = [sl for sl in slots if sl.start <= 7 <= sl.end]
+    return any(slots_share_week(a, b) for a in p6 for b in p7)
+
+
+def day_week_period_patterns(slots: Sequence[ScheduleSlotLike]) -> tuple[frozenset[int], ...]:
+    """Return deduplicated per-week occupied period sets for a single weekday's slots."""
+    if not slots:
+        return ()
+    entries = [(sl, slot_week_set(sl)) for sl in slots]
+    known_weeks = sorted({w for _, ws in entries for w in ws})
+    if not known_weeks:
+        periods = frozenset(p for sl, _ in entries for p in range(sl.start, sl.end + 1))
+        return (periods,) if periods else ()
+    seen: set[frozenset[int]] = set()
+    patterns: list[frozenset[int]] = []
+    for w in known_weeks:
+        periods = frozenset(
+            p for sl, ws in entries if (not ws or w in ws) for p in range(sl.start, sl.end + 1)
+        )
+        if periods and periods not in seen:
+            seen.add(periods)
+            patterns.append(periods)
+    return tuple(patterns)
 
 
 def campus(label: str, room: str) -> Campus:

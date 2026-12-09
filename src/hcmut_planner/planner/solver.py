@@ -20,7 +20,13 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from ..domain.schedule import PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES
+from ..domain.schedule import (
+    PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES,
+)
+from ..domain.schedule import (
+    slot_week_set,
+    slots_share_week,
+)
 from ..rules.academic import (
     PLAN_RANKING_LABELS,
     WORKLOAD_RUBRIC,
@@ -447,79 +453,170 @@ def solve_interactive(
                     ):
                         model.add(take_var[kt_code] == take_var[kn_code])
 
-        # Pairwise time & campus-travel conflicts
-        cell_map: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)
-        day_entries: dict[int, list[tuple[str, cp_model.IntVar, WorkspaceSlot]]] = defaultdict(list)
+        # Pairwise week-aware time & campus-travel conflicts
+        cell_known: dict[tuple[int, int], dict[int, dict[int, cp_model.IntVar]]] = defaultdict(
+            lambda: defaultdict(dict)
+        )
+        cell_wild: dict[tuple[int, int], dict[int, cp_model.IntVar]] = defaultdict(dict)
+        day_entries: dict[int, list[tuple[str, cp_model.IntVar, WorkspaceSlot, frozenset[int]]]] = (
+            defaultdict(list)
+        )
         for code, _idx, v, s in all_sec_entries:
-            seen_cells: set[tuple[int, int]] = set()
+            vid = id(v)
             for sl in s.slots:
+                w_set = slot_week_set(sl)
                 for p in range(sl.start, sl.end + 1):
                     cell = (sl.day, p)
-                    if cell not in seen_cells:
-                        seen_cells.add(cell)
-                        cell_map[cell].append(v)
-                day_entries[sl.day].append((code, v, sl))
+                    if w_set:
+                        by_wk = cell_known[cell]
+                        for w in w_set:
+                            by_wk[w][vid] = v
+                    else:
+                        cell_wild[cell][vid] = v
+                day_entries[sl.day].append((code, v, sl, w_set))
 
-        for vs in cell_map.values():
-            if len(vs) > 1:
-                model.add_at_most_one(vs)
+        emitted_cell_cliques: set[frozenset[int]] = set()
+        for cell in set(cell_known) | set(cell_wild):
+            wild_map = cell_wild.get(cell, {})
+            by_wk = cell_known.get(cell)
+            if not by_wk:
+                if len(wild_map) > 1:
+                    ckey = frozenset(wild_map)
+                    if ckey not in emitted_cell_cliques:
+                        emitted_cell_cliques.add(ckey)
+                        model.add_at_most_one(wild_map.values())
+                continue
+            for wk_map in by_wk.values():
+                if wild_map:
+                    merged_ids = frozenset(wk_map) | frozenset(wild_map)
+                    if len(merged_ids) > 1 and merged_ids not in emitted_cell_cliques:
+                        emitted_cell_cliques.add(merged_ids)
+                        merged_vars = {**wild_map, **wk_map}
+                        model.add_at_most_one(merged_vars.values())
+                elif len(wk_map) > 1:
+                    ckey = frozenset(wk_map)
+                    if ckey not in emitted_cell_cliques:
+                        emitted_cell_cliques.add(ckey)
+                        model.add_at_most_one(wk_map.values())
 
-        # Campus travel gap + same-day switch flags + idle period estimation
+        # Week-aware campus travel gap + same-day switch flags + per-week worst idle estimation
         switch_flags: list[cp_model.IntVar] = []
         idle_vars: list[cp_model.IntVar] = []
         for day, entries in day_entries.items():
-            # Pairwise travel gap conflict
-            for (c1, v1, sl1), (c2, v2, sl2) in combinations(entries, 2):
+            # Pairwise travel gap conflict (only when slots share at least one week)
+            travel_seen: set[tuple[int, int]] = set()
+            for (c1, v1, sl1, w1), (c2, v2, sl2, w2) in combinations(entries, 2):
                 if c1 == c2:
+                    continue
+                if w1 and w2 and w1.isdisjoint(w2):
                     continue
                 if {sl1.campus, sl2.campus} == _PHYSICAL_CAMPUSES:
                     gap = max(sl1.start, sl2.start) - min(sl1.end, sl2.end) - 1
                     if gap >= 0 and (flt.forbid_same_day_switch or gap < flt.min_gap_periods):
-                        model.add_at_most_one(v1, v2)
+                        pair_key = (min(id(v1), id(v2)), max(id(v1), id(v2)))
+                        if pair_key not in travel_seen:
+                            travel_seen.add(pair_key)
+                            model.add_at_most_one(v1, v2)
 
-            cs1_vs = [v for _, v, sl in entries if sl.campus == "CS1"]
-            cs2_vs = [v for _, v, sl in entries if sl.campus == "CS2"]
-            if cs1_vs and cs2_vs:
-                at1 = model.new_bool_var(f"cs1_d{day}")
-                at2 = model.new_bool_var(f"cs2_d{day}")
-                model.add_max_equality(at1, cs1_vs)
-                model.add_max_equality(at2, cs2_vs)
+            known_day_weeks = sorted({w for _, _, _, ws in entries for w in ws})
+            week_keys = known_day_weeks if known_day_weeks else [0]
+
+            # Group CS1/CS2 co-occurrence and idle occupancy by active week patterns
+            campus_patterns: dict[
+                tuple[tuple[int, ...], tuple[int, ...]],
+                tuple[list[cp_model.IntVar], list[cp_model.IntVar]],
+            ] = {}
+            idle_patterns: dict[
+                tuple[tuple[int, tuple[int, ...]], ...],
+                list[tuple[int, list[cp_model.IntVar]]],
+            ] = {}
+
+            for wk in week_keys:
+                cs1_map: dict[int, cp_model.IntVar] = {}
+                cs2_map: dict[int, cp_model.IntVar] = {}
+                p_map: dict[int, dict[int, cp_model.IntVar]] = defaultdict(dict)
+                for _, v, sl, ws in entries:
+                    if wk != 0 and ws and wk not in ws:
+                        continue
+                    vid = id(v)
+                    if sl.campus == "CS1":
+                        cs1_map[vid] = v
+                    elif sl.campus == "CS2":
+                        cs2_map[vid] = v
+                    for p in range(sl.start, sl.end + 1):
+                        p_map[p][vid] = v
+                if cs1_map and cs2_map:
+                    cp_key = (tuple(sorted(cs1_map)), tuple(sorted(cs2_map)))
+                    if cp_key not in campus_patterns:
+                        campus_patterns[cp_key] = (
+                            [cs1_map[k] for k in cp_key[0]],
+                            [cs2_map[k] for k in cp_key[1]],
+                        )
+                if len(p_map) >= 2:
+                    occ_key = tuple((p, tuple(sorted(p_map[p]))) for p in sorted(p_map))
+                    if occ_key not in idle_patterns:
+                        idle_patterns[occ_key] = [
+                            (p, [p_map[p][k] for k in vids]) for p, vids in occ_key
+                        ]
+
+            day_sw_vars: list[cp_model.IntVar] = []
+            for p_idx, (cs1_vs, cs2_vs) in enumerate(campus_patterns.values()):
+                if len(cs1_vs) == 1:
+                    at1 = cs1_vs[0]
+                else:
+                    at1 = model.new_bool_var(f"cs1_d{day}_{p_idx}")
+                    model.add_max_equality(at1, cs1_vs)
+                if len(cs2_vs) == 1:
+                    at2 = cs2_vs[0]
+                else:
+                    at2 = model.new_bool_var(f"cs2_d{day}_{p_idx}")
+                    model.add_max_equality(at2, cs2_vs)
                 if flt.forbid_same_day_switch:
                     model.add(at1 + at2 <= 1)
                 else:
-                    sw = model.new_bool_var(f"sw_d{day}")
-                    model.add_min_equality(sw, [at1, at2])
-                    switch_flags.append(sw)
+                    sw_p = model.new_bool_var(f"sw_d{day}_{p_idx}")
+                    model.add_min_equality(sw_p, [at1, at2])
+                    day_sw_vars.append(sw_p)
+            if len(day_sw_vars) == 1:
+                switch_flags.append(day_sw_vars[0])
+            elif day_sw_vars:
+                sw_day = model.new_bool_var(f"sw_d{day}")
+                model.add_max_equality(sw_day, day_sw_vars)
+                switch_flags.append(sw_day)
 
-            # Idle periods on this day
-            p_map: dict[int, list[cp_model.IntVar]] = defaultdict(list)
-            for _, v, sl in entries:
-                for p in range(sl.start, sl.end + 1):
-                    p_map[p].append(v)
-            if len(p_map) >= 2:
-                occ = []
-                for p in sorted(p_map):
-                    vs = list({id(x): x for x in p_map[p]}.values())
+            # Worst single-week idle periods on this weekday
+            day_gap_var: cp_model.IntVar | None = None
+            occ_bool_cache: dict[tuple[int, ...], cp_model.IntVar] = {}
+            for ip_idx, occ_spec in enumerate(idle_patterns.values()):
+                mn_p, mx_p = occ_spec[0][0], occ_spec[-1][0]
+                if mx_p - mn_p < 2:
+                    continue
+                occ: list[tuple[int, cp_model.IntVar]] = []
+                for p, vs in occ_spec:
                     if len(vs) == 1:
                         occ.append((p, vs[0]))
                     else:
-                        b = model.new_bool_var(f"occ_d{day}_p{p}")
-                        model.add_max_equality(b, vs)
+                        vkey = tuple(id(x) for x in vs)
+                        b = occ_bool_cache.get(vkey)
+                        if b is None:
+                            b = model.new_bool_var(f"occ_d{day}_p{p}_{ip_idx}")
+                            model.add_max_equality(b, vs)
+                            occ_bool_cache[vkey] = b
                         occ.append((p, b))
-                mn_p, mx_p = occ[0][0], occ[-1][0]
-                if mx_p - mn_p >= 2:
-                    st_v = model.new_int_var(mn_p, 16, f"st_d{day}")
-                    en_v = model.new_int_var(0, mx_p, f"en_d{day}")
-                    model.add_min_equality(st_v, [p + (16 - p) * (1 - b) for p, b in occ])
-                    model.add_max_equality(en_v, [p * b for p, b in occ])
-                    gap_v = model.new_int_var(0, 14, f"idle_d{day}")
-                    model.add(gap_v >= en_v - st_v + 1 - sum(b for _, b in occ))
-                    idle_vars.append(gap_v)
+                st_v = model.new_int_var(mn_p, 16, f"st_d{day}_{ip_idx}")
+                en_v = model.new_int_var(0, mx_p, f"en_d{day}_{ip_idx}")
+                model.add_min_equality(st_v, [p + (16 - p) * (1 - b) for p, b in occ])
+                model.add_max_equality(en_v, [p * b for p, b in occ])
+                if day_gap_var is None:
+                    day_gap_var = model.new_int_var(0, 14, f"idle_d{day}")
+                model.add(day_gap_var >= en_v - st_v + 1 - sum(b for _, b in occ))
+            if day_gap_var is not None:
+                idle_vars.append(day_gap_var)
 
         day_used_vars: dict[int, cp_model.IntVar] = {}
         if track_days:
             for day in range(2, 8):
-                day_sec_vs = list({id(v): v for _, v, _ in day_entries.get(day, ())}.values())
+                day_sec_vs = list({id(v): v for _, v, _, _ in day_entries.get(day, ())}.values())
                 if day_sec_vs:
                     used_d = model.new_bool_var(f"used_d{day}")
                     model.add_max_equality(used_d, day_sec_vs)
@@ -1203,7 +1300,7 @@ def solve_interactive(
                 pair_campus = False
                 for sl1 in s1.slots:
                     for sl2 in s2.slots:
-                        if sl1.day != sl2.day:
+                        if sl1.day != sl2.day or not slots_share_week(sl1, sl2):
                             continue
                         ov_s = max(sl1.start, sl2.start)
                         ov_e = min(sl1.end, sl2.end)

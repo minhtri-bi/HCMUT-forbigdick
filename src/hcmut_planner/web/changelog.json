@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-09-xep-lich-nhan-biet-tuan-hoc",
+    "deployed_at": "2026-12-09T14:06:36+07:00",
+    "title": "Xếp lịch nhận biết tuần học (Lab cách tuần, môn nửa kỳ) & hiển thị dải tuần trên ô ghép",
+    "bullets": [
+      "Xếp lịch: cho phép xếp chung khung Thứ + Tiết với các môn không trùng tuần học trên toàn trường (như Lab tuần chẵn/lẻ, GDQP, Lý luận chính trị, Thực tập xưởng, SHCD/SK*) và giữ nguyên các phân nhóm Lab chẵn/lẻ thay vì gộp trùng.",
+      "Xếp lịch & Trợ lý ĐKMH: chỉ tính xung đột chuyển cơ sở CS1↔CS2, giờ nghỉ trưa P6–P7, chẩn đoán cặp môn trùng và thứ tự bước Đ2 khi hai buổi có chung ít nhất một tuần thực học (vẫn chặn an toàn nếu thiếu dữ liệu tuần).",
+      "Lưới TKB & /docs: hiển thị thẻ chia đôi rõ dải tuần gọn (VD: T8,10…14 vs T7,9…13, T1–7 vs T8–15) kèm chú thích Khác tuần — không trùng lịch trên cả máy tính và di động, đồng thời cập nhật hướng dẫn tại /docs#planner-modes."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-chuan-hoa-loc-da-he-lop-tien",
     "deployed_at": "2026-12-09T12:06:01+07:00",
     "title": "Chuẩn hóa lọc đa hệ lớp, Tiếng Nhật K25+/NUT, môn phụ SK*/0 TC & định mức tín chỉ",
