@@ -546,7 +546,9 @@ def classify_canonical_category(
         )
     ):
         return "soft_skills_env"
-    if any(k in bf for k in ("nhap mon", "introduction to", "orientation")):
+    if any(k in bf for k in ("nhap mon", "introduction to")) or (
+        "orientation" in bf and not any(k in bf for k in ("tu chon", "elective"))
+    ):
         return "intro"
     if any(
         k in bf for k in ("quan ly", "khoi nghiep", "management", "entrepreneurship")

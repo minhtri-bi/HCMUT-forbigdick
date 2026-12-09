@@ -540,3 +540,135 @@ def test_p1_review_regressions_quotas_zero_rem_caps_and_aux_custom():
     assert search_aux_catalog_courses(query="ENG_GC_600")["custom_code_candidate"] is None
     la_cand = search_aux_catalog_courses(query="LA1003")["custom_code_candidate"]
     assert la_cand is not None and la_cand["credits"] == 2 and "Anh văn" in la_cand["name"]
+
+
+def test_p1_quotas_k2027_cttt2024_and_coarse_containers_no_double_counting():
+    from hcmut_planner.catalog.demo import build_demo_workspace_for_program
+    from hcmut_planner.catalog.store import load_catalog_index
+
+    def _ws_quotas(pid: str) -> tuple[dict, dict[str, int], dict[str, int]]:
+        prog = get_program_by_id(pid)
+        assert prog is not None, f"Missing program {pid}"
+        ws = build_demo_workspace_for_program(pid)
+        assert ws is not None, f"Missing demo workspace for {pid}"
+        cmap = {c.code: c for c in ws.courses}
+        prefs = prog.get("primary_prefixes", ())
+        return (
+            prog,
+            compute_canonical_block_quotas(prog, {}, primary_prefixes=prefs),
+            compute_canonical_block_quotas(prog, cmap, primary_prefixes=prefs),
+        )
+
+    # 1. All 4 K2027 programs: coarse B ("Giáo dục chung"=31) & D ("Ngành/Chuyên ngành")
+    #    must decompose cleanly without double-counting GenEd or major_core/major_elective.
+    for pid, expected_total, expected_core, expected_me in (
+        ("gt__ky_thuat_giao_thong_thong_minh__2027", 131, 22, 9),
+        ("as__ky_thuat_luong_tu__2027", 132, 17, 6),
+        ("ma__ky_thuat_che_bien_khoang_san__2027", 133, 17, 9),
+        ("gt__ky_thuat_phuong_tien_khong_nguoi_lai__2027", 132, 20, 9),
+    ):
+        _prog, _qe, qw = _ws_quotas(pid)
+        assert sum(qw.values()) == expected_total, f"{pid}: {sum(qw.values())} != {expected_total}"
+        assert qw.get("political_law") == 14, f"{pid}: {qw}"
+        assert qw.get("foreign_lang") == 8, f"{pid}: {qw}"
+        assert qw.get("intro") == 3, f"{pid}: {qw}"
+        assert qw.get("soft_skills_env") == 3, f"{pid}: {qw}"
+        assert qw.get("management") == 3, f"{pid}: {qw}"
+        assert qw.get("major_core") == expected_core, f"{pid}: {qw}"
+        assert qw.get("major_elective") == expected_me, f"{pid}: {qw}"
+
+    # 2. All 4 CTTT 2024 programs: multi-level OR-branch pruning on A.5 / B.2 + B.1 orientation -> major_elective
+    for pid in (
+        "tt__vi_mach_he_thong_phan_cung__2024",
+        "tt__ky_thuat_dieu_khien_va_tu_dong_hoa__2024",
+        "tt__he_thong_nang_luong__2024",
+        "tt__he_thong_vien_thong__2024",
+    ):
+        _prog, qe, qw = _ws_quotas(pid)
+        for label, q in (("empty", qe), ("ws", qw)):
+            assert sum(q.values()) == 124, f"{pid} ({label}): {sum(q.values())} != 124 ({q})"
+            assert q.get("intro") == 3, f"{pid} ({label}): intro={q.get('intro')}"
+            assert q.get("major_core") == 9, f"{pid} ({label}): major_core={q.get('major_core')}"
+            assert q.get("major_elective") == 12, f"{pid} ({label}): me={q.get('major_elective')}"
+            assert q.get("free_elective") == 9, f"{pid} ({label}): fe={q.get('free_elective')}"
+
+    # Classifier regression: elective "(Orientation)" is major_elective; standalone Orientation stays intro
+    assert (
+        classify_canonical_category(
+            "",
+            "",
+            "Các môn tự chọn cơ sở ngành (định hướng) - Nhóm A (Elective Core Courses (Orientation) - Group A)",
+            mandatory=False,
+        )
+        == "major_elective"
+    )
+    assert classify_canonical_category("", "", "Engineering Orientation", mandatory=True) == "intro"
+
+    # 3. Coarse GenEd containers, management B.2.3 cap, overflowing pools & under-parsed spillover
+    _p_ge, _qe_ge, qw_ge = _ws_quotas("ge__ky_thuat_dia_chat__2024")
+    assert sum(qw_ge.values()) <= 132
+    assert qw_ge.get("political_law") == 13
+    assert qw_ge.get("foreign_lang") == 8
+    assert qw_ge.get("math_science") == 23
+
+    _p_vp1, _qe_vp1, qw_vp1 = _ws_quotas("vp__vat_lieu_va_nang_luong__2024")
+    assert sum(qw_vp1.values()) == 163
+    assert qw_vp1.get("foreign_lang") == 20
+
+    _p_vp2, _qe_vp2, qw_vp2 = _ws_quotas("vp__vat_lieu_polymer_va_composite__2024")
+    assert sum(qw_vp2.values()) <= 163
+    assert qw_vp2.get("foreign_lang") == 20
+    assert qw_vp2.get("math_science") == 28
+
+    _p_vp3, _qe_vp3, qw_vp3 = _ws_quotas("vp__xay_dung_dan_dung_cong_nghiep_va_hieu_qua__2024")
+    assert sum(qw_vp3.values()) <= 163
+    assert qw_vp3.get("foreign_lang") == 20  # spilled sibling under under-parsed S1 must be kept
+
+    _p_ck, _qe_ck, qw_ck = _ws_quotas("ck__cong_nghe_det_may__2024")
+    assert sum(qw_ck.values()) == 131
+    assert qw_ck.get("management") == 3  # 5 mandatory-flagged B2.3 management courses capped at 3
+    assert qw_ck.get("soft_skills_env") == 3
+
+    _p_ma, _qe_ma, qw_ma = _ws_quotas("ma__ky_thuat_vat_lieu__2024")
+    assert sum(qw_ma.values()) == 132
+    assert qw_ma.get("foreign_lang") == 8
+
+    _p_gt, _qe_gt, qw_gt = _ws_quotas("gt__ky_thuat_o_to__2024")
+    assert sum(qw_gt.values()) == 132
+
+    _p_xd, qe_xd, qw_xd = _ws_quotas("xd__kien_truc__2024")
+    assert (
+        sum(qe_xd.values()) == sum(qw_xd.values()) <= 140
+    )  # I.2.4=14 no longer doubled with A.3.4.*
+
+    # 4. Boundary & edge cases: None/empty program, outside_ctdt management course does not pollute quota
+    assert compute_canonical_block_quotas(None, {}) == {}
+    assert compute_canonical_block_quotas({"block_quotas": None, "courses": None}, {}) == {}
+    ext_mgmt = WorkspaceCourse(
+        code="IM1021",
+        name="Khởi nghiệp",
+        credits=3,
+        canonical_category="free_elective",
+        is_mandatory=False,
+        outside_ctdt=True,
+    )
+    q_ext = compute_canonical_block_quotas(
+        {"block_quotas": {"G": {"title": "Tự chọn tự do", "credits": 9, "cat": "free_elective"}}},
+        {"IM1021": ext_mgmt},
+    )
+    assert q_ext == {"free_elective": 9}
+
+    # 5. Catalog-wide K24+ sanity invariant: zero programs over-counted by > 8 TC
+    idx = load_catalog_index()
+    for fac in idx.get("faculties", []):
+        for maj in fac.get("majors", []):
+            for cohort in maj.get("cohorts", []):
+                if (cohort.get("cohort_year") or 0) < 2024:
+                    continue
+                pid = cohort["program_id"]
+                prog, _qe, qw = _ws_quotas(pid)
+                tc = int(prog.get("total_credits") or 0)
+                if tc > 0:
+                    assert sum(qw.values()) <= tc + 8, (
+                        f"{pid} over-counted: sum={sum(qw.values())} > tc+8 ({tc + 8}), q={qw}"
+                    )
