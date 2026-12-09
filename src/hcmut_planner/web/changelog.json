@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-09-loc-chat-ma-he-lop-a-l-cc-vp",
+    "deployed_at": "2026-12-09T09:40:08+07:00",
+    "title": "Lọc chặt mã hệ lớp (A/L/CC/VP/TT/TN...) cho môn TCTD và khớp chính xác ranh giới nhóm lớp",
+    "bullets": [
+      "Xếp lịch & TCTD: môn Tự chọn tự do (TCTD) ngoài CTĐT nay lọc chặt theo đúng mã hệ lớp đang chọn (ví dụ lớp A chỉ xếp nhóm A*, lớp L chỉ xếp nhóm L*, lớp CC chỉ xếp nhóm CC*...) — bỏ cơ chế tự nhảy sang nhóm hệ khác khi hết chỗ, trùng giờ bận hoặc không mở lớp cùng hệ.",
+      "Môn bị loại & + Thêm TCTD ngoài ngành: hiển thị rõ danh sách hệ lớp thực tế đang mở (VD: Không có lớp thuộc nhóm A (hiện mở: L, CC)) và thông báo cụ thể ngay sau khi thêm môn TCTD nếu môn đó không mở nhóm thuộc hệ lớp của bạn.",
+      "Bộ lọc hệ lớp & Dữ liệu mẫu (Demo): khớp chính xác ranh giới tiền tố hệ lớp (tránh nhầm nhóm giữa DT và DTQ hoặc giữa các mã 1–2 ký tự) và tự sinh nhóm lớp mẫu đúng theo hệ lớp đang chọn khi thử thêm môn TCTD ở chế độ Demo."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-tu-dong-quet-xep-nghiem-tctd",
     "deployed_at": "2026-12-09T09:07:00+07:00",
     "title": "Tự động quét & xếp nghiệm TCTD (1–2 môn), chống quét thiếu MyBK và sửa miễn trừ IM1021",

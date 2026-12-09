@@ -1738,6 +1738,12 @@ class AppState:
                 build_accepts_overlay = _fn_accepts_kwarg(
                     build_demo_extra_course_and_sections, "overlay"
                 )
+                build_accepts_prefix = _fn_accepts_kwarg(
+                    build_demo_extra_course_and_sections, "class_prefix"
+                )
+                demo_pref = (
+                    cur_flt.allowed_prefixes[0] if cur_flt.allowed_prefixes else ws.detected_prefix
+                ) or "L"
 
                 for code in clean_codes:
                     if code in existing_course_codes and code in existing_sec_codes:
@@ -1748,6 +1754,8 @@ class AppState:
                     }
                     if build_accepts_overlay:
                         build_kwargs["overlay"] = overlay_snap
+                    if build_accepts_prefix:
+                        build_kwargs["class_prefix"] = demo_pref
                     built = build_demo_extra_course_and_sections(code, **build_kwargs)
                     if built is None:
                         not_found_codes.append(code)

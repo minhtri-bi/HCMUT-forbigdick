@@ -2764,6 +2764,21 @@ def _prepare_solve_context(
         return sum(1 for r in c_obj.rules if r.kind in {"prerequisite", "prior"})
 
     prefixes_cf = tuple(p.strip().casefold() for p in flt.allowed_prefixes if p.strip())
+
+    def _group_matches_prefixes(group: str, allowed_cf: tuple[str, ...]) -> bool:
+        if not allowed_cf:
+            return True
+        g_cf = group.strip().casefold()
+        m_lead = re.match(r"^([a-z]+)", g_cf)
+        lead = m_lead.group(1) if m_lead else ""
+        for pref in allowed_cf:
+            if pref.isalpha():
+                if lead == pref:
+                    return True
+            elif g_cf.startswith(pref):
+                return True
+        return False
+
     dhnb_jp_rule = (
         resolve_dhnb_japanese_groups(
             allowed_prefixes=flt.allowed_prefixes,
@@ -2804,10 +2819,10 @@ def _prepare_solve_context(
             return True
         if zc.bucket == "cntn_d3" and track_profile.requires_cntn_d3:
             return True
-        return bool(c_obj.outside_ctdt) or _is_english_or_non_jp_foreign_lang(c_obj, eff_cat)
+        return _is_english_or_non_jp_foreign_lang(c_obj, eff_cat)
 
     def _section_allowed_for_course(c_obj: WorkspaceCourse, sec: WorkspaceSection) -> bool:
-        if prefixes_cf and not sec.group.casefold().startswith(prefixes_cf):
+        if not _group_matches_prefixes(sec.group, prefixes_cf):
             return False
         if dhnb_jp_rule is not None and is_japanese_language_course(
             c_obj.code, c_obj.name, c_obj.catalog
@@ -3295,9 +3310,7 @@ def _prepare_solve_context(
             _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này", "Không mở lớp")
             continue
 
-        prefix_secs = [
-            s for s in raw_secs if not prefixes_cf or s.group.casefold().startswith(prefixes_cf)
-        ]
+        prefix_secs = [s for s in raw_secs if _group_matches_prefixes(s.group, prefixes_cf)]
         if not prefix_secs and _allows_prefix_fallback(course, assessment.canonical_category):
             if zc.bucket == "pe":
                 pe_pref_cf = track_profile.expected_pe_prefix.casefold()
@@ -3387,10 +3400,18 @@ def _prepare_solve_context(
             continue
 
         if not prefix_secs:
+            opened_prefs = sorted(
+                {
+                    m_p.group(1).upper()
+                    for s in raw_secs
+                    if (m_p := re.match(r"^([A-Za-z]+)", s.group.strip()))
+                }
+            )
+            opened_note = f" (hiện mở: {', '.join(opened_prefs[:4])})" if opened_prefs else ""
             _exclude(
                 code,
                 "no_section",
-                f"Không có lớp thuộc nhóm {', '.join(flt.allowed_prefixes)}",
+                f"Không có lớp thuộc nhóm {', '.join(flt.allowed_prefixes)}{opened_note}",
                 "Ngoài khoa / nhóm",
             )
             continue
@@ -3417,17 +3438,6 @@ def _prepare_solve_context(
         open_secs = [
             s for s in open_secs_unblocked if not _section_is_blocked(code, s, blocked_keys)
         ]
-        if (
-            not open_secs
-            and course.outside_ctdt
-            and len(pref_secs) < len(raw_secs)
-            and not is_japanese_language_course(course.code, course.name, course.catalog)
-        ):
-            fb_unblocked = [s for s in raw_secs if not flt.exclude_full or not s.is_full]
-            fb_open = [s for s in fb_unblocked if not _section_is_blocked(code, s, blocked_keys)]
-            if fb_open:
-                open_secs_unblocked = fb_unblocked
-                open_secs = fb_open
         if not open_secs:
             if open_secs_unblocked:
                 _exclude(
@@ -3458,33 +3468,6 @@ def _prepare_solve_context(
             if flt.custom_busy_slots
             else open_secs
         )
-        if (
-            not avail_secs
-            and flt.custom_busy_slots
-            and course.outside_ctdt
-            and len(pref_secs) < len(raw_secs)
-            and not is_japanese_language_course(course.code, course.name, course.catalog)
-        ):
-            fb_open_all = [
-                s
-                for s in raw_secs
-                if (not flt.exclude_full or not s.is_full)
-                and not _section_is_blocked(code, s, blocked_keys)
-            ]
-            fb_avail = [
-                s for s in fb_open_all if not _section_hits_busy_slots(s, flt.custom_busy_slots)
-            ]
-            if fb_avail:
-                open_secs = fb_open_all
-                avail_secs = fb_avail
-                course_sections_out[code] = [
-                    _serialize_course_section(
-                        s,
-                        is_d1_original=False,
-                        hits_busy=_section_hits_busy_slots(s, flt.custom_busy_slots),
-                    )
-                    for s in _sort_open_sections_for_ui(code, open_secs)
-                ]
         if not avail_secs:
             _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu", "Trùng giờ bận")
             continue

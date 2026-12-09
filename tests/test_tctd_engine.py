@@ -302,7 +302,9 @@ def test_solve_interactive_populates_rich_free_elective_audit_and_conflict_warni
         ),
     )
 
-    res = solve_interactive(ws, InteractiveFilter(min_credits=3, max_credits=15))
+    res = solve_interactive(
+        ws, InteractiveFilter(min_credits=3, max_credits=15, allowed_prefixes=("L",))
+    )
     fe = res["free_elective_summary"]
     assert fe["quota"] == 9
     assert fe["done"] >= 3  # IM1021 passed outside CTĐT counted!
@@ -390,14 +392,14 @@ def test_tctd_schedule_fit_auto_recommend_and_quick_picks() -> None:
             ),
             WorkspaceSection(
                 code="IM1021",
-                group="L01",
+                group="A01",
                 registered=15,
                 capacity=60,
                 slots=(WorkspaceSlot(day=5, start=2, end=4, room="B4-201", campus="CS1"),),
             ),
             WorkspaceSection(
                 code="IM1019",
-                group="L01",
+                group="A01",
                 registered=15,
                 capacity=60,
                 slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-202", campus="CS1"),),
@@ -460,14 +462,14 @@ def test_im1021_not_excluded_when_b23_done_and_no_conflict() -> None:
     secs = (
         WorkspaceSection(
             code="IM1021",
-            group="L01",
+            group="A01",
             registered=10,
             capacity=60,
             slots=(WorkspaceSlot(day=5, start=2, end=4, room="B4-201", campus="CS1"),),
         ),
         WorkspaceSection(
             code="IM1025",
-            group="L01",
+            group="A01",
             registered=10,
             capacity=60,
             slots=(WorkspaceSlot(day=6, start=2, end=4, room="B4-202", campus="CS1"),),
@@ -557,7 +559,7 @@ def test_tctd_excluded_only_when_full_quota_satisfied_and_overridable() -> None:
     )
     sec_im1015 = WorkspaceSection(
         code="IM1015",
-        group="L01",
+        group="A01",
         registered=15,
         capacity=60,
         slots=(WorkspaceSlot(day=4, start=2, end=4, room="B4-205", campus="CS1"),),
@@ -678,28 +680,28 @@ def test_solver_guarantees_1_and_2_tctd_clusters_even_with_plenty_tier1() -> Non
     tctd_sections = (
         WorkspaceSection(
             code="IM1003",
-            group="L01",
+            group="A01",
             registered=10,
             capacity=60,
             slots=(WorkspaceSlot(day=2, start=10, end=12, room="B4-101", campus="CS1"),),
         ),
         WorkspaceSection(
             code="IM1021",
-            group="L01",
+            group="A01",
             registered=10,
             capacity=60,
             slots=(WorkspaceSlot(day=3, start=10, end=12, room="B4-102", campus="CS1"),),
         ),
         WorkspaceSection(
             code="CI3289",
-            group="L01",
+            group="A01",
             registered=10,
             capacity=60,
             slots=(WorkspaceSlot(day=4, start=10, end=12, room="B4-103", campus="CS1"),),
         ),
         WorkspaceSection(
             code="IM1007",
-            group="L01",
+            group="A01",
             registered=10,
             capacity=60,
             slots=(WorkspaceSlot(day=5, start=10, end=12, room="B4-104", campus="CS1"),),
@@ -752,8 +754,10 @@ def test_solver_guarantees_1_and_2_tctd_clusters_even_with_plenty_tier1() -> Non
     assert all(cl["tctd_credits"] <= 7 for cl in res_6rem["clusters"])
 
 
-def test_tctd_prefix_fallback_rescues_full_matching_prefix() -> None:
-    """When matching prefix A01 is full, outside_ctdt TCTD course rescues open L01 section."""
+def test_tctd_strict_class_prefix_blocks_cross_prefix_for_all_classes() -> None:
+    """Strict class prefix filtering: outside_ctdt TCTD NEVER falls back across prefixes or partial tokens."""
+    from hcmut_planner.planner_advanced import CustomBusySlot
+
     ws = WorkspaceData(
         term="HK262",
         program_id="cse__khoa_hoc_may_tinh__2024",
@@ -768,8 +772,41 @@ def test_tctd_prefix_fallback_rescues_full_matching_prefix() -> None:
                 is_mandatory=False,
                 outside_ctdt=True,
             ),
+            WorkspaceCourse(
+                code="IM1007",
+                name="Quản trị đại cương",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="IM1009",
+                name="Kinh tế học vĩ mô",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="IM1021",
+                name="Khởi nghiệp",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
+            WorkspaceCourse(
+                code="IM1023",
+                name="Quản lý sản xuất cho kỹ sư",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
         ),
         sections=(
+            # IM1003: A01 full, L01 open -> must exclude as Hết chỗ under A, never rescue L01
             WorkspaceSection(
                 code="IM1003",
                 group="A01",
@@ -784,21 +821,152 @@ def test_tctd_prefix_fallback_rescues_full_matching_prefix() -> None:
                 capacity=60,
                 slots=(WorkspaceSlot(day=4, start=2, end=4, room="B4-201", campus="CS1"),),
             ),
+            # IM1007: L01 and CC01 only -> Ngoài khoa / nhóm under A
+            WorkspaceSection(
+                code="IM1007",
+                group="L01",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B4-202", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="IM1007",
+                group="CC01",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=7, end=9, room="C4-101", campus="CS1"),),
+            ),
+            # IM1009: A02 hits busy slot Day 5 p2-4; L02 free -> must exclude as Trùng giờ bận
+            WorkspaceSection(
+                code="IM1009",
+                group="A02",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="H1-102", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="IM1009",
+                group="L02",
+                registered=10,
+                capacity=60,
+                slots=(WorkspaceSlot(day=5, start=7, end=9, room="B4-203", campus="CS1"),),
+            ),
+            # IM1021: A03 open and L03 open -> A03 only under A, L03 only under L
+            WorkspaceSection(
+                code="IM1021",
+                group="A03",
+                registered=12,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="IM1021",
+                group="L03",
+                registered=12,
+                capacity=60,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="B1-301", campus="CS1"),),
+            ),
+            # IM1023: AP01 and DTQ01 -> must NOT match allowed_prefixes=("A",) or ("DT",)
+            WorkspaceSection(
+                code="IM1023",
+                group="AP01",
+                registered=12,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=7, end=9, room="B1-302", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="IM1023",
+                group="DTQ01",
+                registered=12,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=10, end=12, room="B1-303", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="IM1023",
+                group="DT01",
+                registered=12,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=7, end=9, room="B1-304", campus="CS1"),),
+            ),
         ),
     )
-    res = solve_interactive(
+
+    # 1. Class A: only A* allowed, zero fallback to L*/CC*/AP*
+    res_a = solve_interactive(
         ws,
         InteractiveFilter(
-            min_credits=3, max_credits=18, allowed_prefixes=("A",), exclude_full=True
+            min_credits=3,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            exclude_full=True,
+            custom_busy_slots=(CustomBusySlot(day=5, start_period=2, end_period=4),),
         ),
     )
-    cand = next((c for c in res["candidates"] if c["code"] == "IM1003"), None)
-    assert cand is not None
-    assert [s["group"] for s in cand["open_sections"]] == ["L01"]
+    cand_a = {c["code"]: c for c in res_a["candidates"]}
+    excl_a = {e["code"]: e for e in res_a["excluded"]}
+    assert excl_a["IM1003"]["reason_tag"] == "Hết chỗ"
+    assert excl_a["IM1007"]["reason_tag"] == "Ngoài khoa / nhóm"
+    assert "Không có lớp thuộc nhóm A" in excl_a["IM1007"]["reason"]
+    assert "CC, L" in excl_a["IM1007"]["reason"]
+    assert excl_a["IM1009"]["reason_tag"] == "Trùng giờ bận"
+    assert excl_a["IM1023"]["reason_tag"] == "Ngoài khoa / nhóm"
+    assert [s["group"] for s in cand_a["IM1021"]["open_sections"]] == ["A03"]
     assert any(
-        any(ac["code"] == "IM1003" and ac["group"] == "L01" for ac in cl["added_courses"])
-        for cl in res["clusters"]
+        any(ac["code"] == "IM1021" and ac["group"] == "A03" for ac in cl["added_courses"])
+        for cl in res_a["clusters"]
     )
+    assert all(
+        not any(ac["group"].startswith(("L", "CC", "AP", "DT")) for ac in cl["added_courses"])
+        for cl in res_a["clusters"]
+    )
+
+    # 2. Class L: only L* allowed, blocks A*-only/CC*-only/DT*-only
+    res_l = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3, max_credits=18, allowed_prefixes=("L",), exclude_full=True
+        ),
+    )
+    cand_l = {c["code"]: c for c in res_l["candidates"]}
+    excl_l = {e["code"]: e for e in res_l["excluded"]}
+    assert [s["group"] for s in cand_l["IM1003"]["open_sections"]] == ["L01"]
+    assert [s["group"] for s in cand_l["IM1021"]["open_sections"]] == ["L03"]
+    assert excl_l["IM1023"]["reason_tag"] == "Ngoài khoa / nhóm"
+
+    # 3. Exact alpha boundary: DT matches DT01 only, never DTQ01
+    res_dt = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3, max_credits=18, allowed_prefixes=("DT",), exclude_full=True
+        ),
+    )
+    cand_dt = {c["code"]: c for c in res_dt["candidates"]}
+    excl_dt = {e["code"]: e for e in res_dt["excluded"]}
+    assert [s["group"] for s in cand_dt["IM1023"]["open_sections"]] == ["DT01"]
+    assert excl_dt["IM1003"]["reason_tag"] == "Ngoài khoa / nhóm"
+
+    # 4. Open prefix filter () allows any section
+    res_all = solve_interactive(
+        ws,
+        InteractiveFilter(min_credits=3, max_credits=18, allowed_prefixes=(), exclude_full=True),
+    )
+    cand_all = {c["code"]: c for c in res_all["candidates"]}
+    assert {s["group"] for s in cand_all["IM1023"]["open_sections"]} == {"AP01", "DT01", "DTQ01"}
+
+
+def test_demo_extra_course_sections_match_active_class_prefix() -> None:
+    """build_demo_extra_course_and_sections generates sections matching the active class_prefix."""
+    from hcmut_planner.curriculum_catalog import build_demo_extra_course_and_sections
+
+    built_a = build_demo_extra_course_and_sections("IM1003", class_prefix="A")
+    assert built_a is not None
+    _course_a, secs_a = built_a
+    assert [s["group"] for s in secs_a] == ["A01", "A02"]
+
+    built_cc = build_demo_extra_course_and_sections("IM1003", class_prefix="CC")
+    assert built_cc is not None
+    _course_cc, secs_cc = built_cc
+    assert [s["group"] for s in secs_cc] == ["CC01", "CC02"]
 
 
 def test_auto_scan_tctd_codes_in_prepare_course_enrichment() -> None:

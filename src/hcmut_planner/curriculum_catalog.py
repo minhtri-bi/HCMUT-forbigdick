@@ -4019,6 +4019,7 @@ def build_demo_extra_course_and_sections(
     existing_sections: Iterable[Any] = (),
     outside_ctdt: bool = True,
     overlay: dict[str, Any] | None = None,
+    class_prefix: str = "L",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
     """Build an official-catalog course payload and 2 deterministic non-overlapping demo sections."""
     upper = (code or "").strip().upper()
@@ -4084,9 +4085,12 @@ def build_demo_extra_course_and_sections(
                 chosen.append((day, start, end, room))
                 break
 
+    pref_tok = re.sub(r"[^A-Z]", "", (class_prefix or "L").strip().upper()) or "L"
     weeks_full = tuple(range(1, 16))
     sections_payload: list[dict[str, Any]] = []
-    for grp, (day, start, end, room) in zip(("L01", "L02"), chosen, strict=True):
+    for grp, (day, start, end, room) in zip(
+        (f"{pref_tok}01", f"{pref_tok}02"), chosen, strict=True
+    ):
         sections_payload.append(
             {
                 "code": upper,

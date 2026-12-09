@@ -13092,12 +13092,28 @@
       const added = Array.isArray(data.added_codes) ? data.added_codes : [];
       const unhidden = Array.isArray(data.unhidden_codes) ? data.unhidden_codes : [];
       const missing = Array.isArray(data.not_found_codes) ? data.not_found_codes : [];
+      const excludedByCode = new Map(
+        (state.result?.excluded || []).map((ex) => [String(ex?.code || "").toUpperCase(), ex])
+      );
+      const prefixBlockedCodes = [];
+      const prefixBlockedReasons = [];
+      const usableAdded = [];
+      for (const code of added) {
+        const cu = String(code || "").toUpperCase();
+        const exItem = excludedByCode.get(cu);
+        if (exItem && exItem.reason_tag === "Ngoài khoa / nhóm") {
+          prefixBlockedCodes.push(cu);
+          if (exItem.reason) prefixBlockedReasons.push(String(exItem.reason));
+        } else {
+          usableAdded.push(cu);
+        }
+      }
       const recSet = new Set(
         (state.result?.candidates || [])
           .filter((c) => c && c.tctd_recommended)
           .map((c) => String(c.code || "").toUpperCase())
       );
-      const recAdded = added.filter((code) => recSet.has(String(code || "").toUpperCase()));
+      const recAdded = usableAdded.filter((code) => recSet.has(code));
       const tctdPlanCount = (state.result?.clusters || []).filter(
         (cl) => Number(cl.tctd_count || 0) > 0
       ).length;
@@ -13105,13 +13121,26 @@
       const recSuffix = recAdded.length
         ? ` · đã ưu tiên xếp ${recAdded.join(", ")}${planSuffix}`
         : planSuffix;
-      if (added.length && missing.length) {
-        showToast(`Đã thêm ${added.join(", ")}${recSuffix} (${missing.join(", ")} chưa có lớp mở).`);
-      } else if (added.length) {
+      const prefixSuffix = prefixBlockedCodes.length
+        ? ` · ${prefixBlockedCodes.join(", ")} không mở đúng hệ lớp`
+        : "";
+      if (usableAdded.length && missing.length) {
+        showToast(
+          `Đã thêm ${usableAdded.join(", ")}${recSuffix}${prefixSuffix} (${missing.join(", ")} chưa có lớp mở).`
+        );
+      } else if (usableAdded.length) {
         showToast(
           data.mode === "demo"
-            ? `Đã thêm ${added.join(", ")} (Demo)${recSuffix}`
-            : `Đã quét & thêm ${added.join(", ")}${recSuffix}`
+            ? `Đã thêm ${usableAdded.join(", ")} (Demo)${recSuffix}${prefixSuffix}`
+            : `Đã quét & thêm ${usableAdded.join(", ")}${recSuffix}${prefixSuffix}`
+        );
+      } else if (prefixBlockedCodes.length) {
+        const detail = prefixBlockedReasons[0] || "Ngoài khoa / nhóm";
+        showToast(
+          `${prefixBlockedCodes.join(", ")}: ${detail} — xem chi tiết ở mục Môn bị loại.${
+            missing.length ? ` (${missing.join(", ")} chưa mở lớp)` : ""
+          }`,
+          "warn"
         );
       } else if (unhidden.length && !missing.length) {
         showToast(`Đã bỏ ẩn và khôi phục ${unhidden.join(", ")} vào danh sách môn.`);

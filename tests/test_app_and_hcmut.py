@@ -14935,6 +14935,15 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
                 is_mandatory=False,
                 outside_ctdt=True,
             ),
+            # L01-only TCTD course must stay excluded as Ngoài khoa / nhóm under allowed_prefixes=("A",)
+            WorkspaceCourse(
+                code="IM1015",
+                name="Quản trị nhân sự",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=True,
+            ),
             # ĐHNB Japanese with only disallowed L01/A03 must stay strictly excluded
             WorkspaceCourse(
                 code="LA2025",
@@ -14960,10 +14969,19 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
                 code="IM1009", group="L02", registered=15, capacity=60, slots=(_sl(3, 7, 9),)
             ),
             WorkspaceSection(
-                code="IM1003", group="L01", registered=18, capacity=60, slots=(_sl(4, 2, 4),)
+                code="IM1009", group="A02", registered=15, capacity=60, slots=(_sl(3, 10, 12),)
             ),
             WorkspaceSection(
-                code="IM1025", group="L01", registered=18, capacity=60, slots=(_sl(5, 2, 4),)
+                code="IM1003", group="A01", registered=18, capacity=60, slots=(_sl(4, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="IM1003", group="L01", registered=18, capacity=60, slots=(_sl(4, 7, 9),)
+            ),
+            WorkspaceSection(
+                code="IM1025", group="A02", registered=18, capacity=60, slots=(_sl(5, 2, 4),)
+            ),
+            WorkspaceSection(
+                code="IM1015", group="L01", registered=18, capacity=60, slots=(_sl(5, 7, 9),)
             ),
             WorkspaceSection(
                 code="LA2025", group="L01", registered=10, capacity=35, slots=(_sl(6, 2, 4),)
@@ -15002,13 +15020,17 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
     cand_map = {c["code"]: c for c in res["candidates"]}
     excl_map = {e["code"]: e for e in res["excluded"]}
 
-    # IM1003 stays Tier 2 free_elective, falls back to L01, and carries outside_ctdt + info warning
+    # IM1003 stays Tier 2 free_elective, filters strictly to A01 (no L01), and carries outside_ctdt + info warning
     assert "IM1003" in cand_map
     assert cand_map["IM1003"]["tier"] == 2
     assert cand_map["IM1003"]["outside_ctdt"] is True
     assert cand_map["IM1003"]["tctd_warning"] is not None
     assert cand_map["IM1003"]["tctd_warning"]["severity"] == "info"
-    assert [s["group"] for s in cand_map["IM1003"]["open_sections"]] == ["L01"]
+    assert [s["group"] for s in cand_map["IM1003"]["open_sections"]] == ["A01"]
+
+    # L01-only TCTD IM1015 is strictly excluded under allowed_prefixes=("A",)
+    assert "IM1015" not in cand_map
+    assert excl_map["IM1015"]["reason_tag"] == "Ngoài khoa / nhóm"
 
     # CO2017 is in-CTĐT -> outside_ctdt=False, tctd_warning=None
     assert cand_map["CO2017"]["outside_ctdt"] is False
@@ -15021,17 +15043,17 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
     assert im1025_entry["tctd_warning"] is not None
     assert im1025_entry["tctd_warning"]["severity"] == "warning"
 
-    # D1 IM1009 keeps L01 orig and L02 open alternative under allowed_prefixes=("A",)
+    # D1 IM1009 keeps L01 orig and A02 open alternative (never cross-prefix L02) under allowed_prefixes=("A",)
     d1_im1009 = next(d for d in res["d1_courses"] if d["code"] == "IM1009")
     assert d1_im1009["group"] == "L01"
-    assert d1_im1009["alternatives"] >= 1
+    assert d1_im1009["alternatives"] == 1
     top_plan = res["clusters"][0]
     im1009_step = next(st for st in top_plan["steps"] if st["code"] == "IM1009")
     assert im1009_step["action"] == "GIỮ NGUYÊN Đ1"
     assert im1009_step["to_group"] == "L01"
-    assert any(c["code"] == "IM1003" and c["group"] == "L01" for c in top_plan["added_courses"])
+    assert any(c["code"] == "IM1003" and c["group"] == "A01" for c in top_plan["added_courses"])
 
-    # ĐHNB Japanese LA2025 stays strictly disallowed despite outside_ctdt prefix fallback
+    # ĐHNB Japanese LA2025 stays strictly disallowed despite outside_ctdt rules
     assert "LA2025" not in cand_map
     assert "LA2025" in excl_map
 
@@ -15095,7 +15117,7 @@ def test_solver_and_rules_tctd_guardrails_prefix_fallback_and_force_include():
         sections=(
             # Non-tight (0 tight penalty) vs 5 tight (-28 tight penalty) on identical time slot
             WorkspaceSection(
-                code="ZZ3099", group="L01", registered=10, capacity=60, slots=(_sl(2, 2, 4),)
+                code="ZZ3099", group="A01", registered=10, capacity=60, slots=(_sl(2, 2, 4),)
             ),
             *(
                 WorkspaceSection(
@@ -15370,7 +15392,7 @@ def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
                         *existing_workspace.sections,
                         WorkspaceSection(
                             code="IM1003",
-                            group="L01",
+                            group="A01",
                             registered=22,
                             capacity=60,
                             slots=(
@@ -16237,7 +16259,7 @@ def test_audit_m6_fetch_extra_courses_unhides_excluded_and_public_demo_guard(
                         *existing_workspace.sections,
                         WorkspaceSection(
                             code="IM1003",
-                            group="L01",
+                            group="A01",
                             registered=10,
                             capacity=60,
                             slots=(
