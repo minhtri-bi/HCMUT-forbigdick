@@ -1,0 +1,1168 @@
+  /* ---- BKalendar Timetable & Google Calendar Export Modal ---- */
+  function getEffectiveGcalClientId() {
+    return String(state.googleClientId || "").trim();
+  }
+
+  function setCalGapiStatus(message, tone = "info", techDetail = "") {
+    const el = $("calGapiStatus");
+    if (!el) return;
+    if (!message) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "cal-gapi-status";
+      return;
+    }
+    el.hidden = false;
+    el.className =
+      tone === "done"
+        ? "cal-gapi-status is-done"
+        : tone === "error"
+          ? "cal-gapi-status is-error"
+          : "cal-gapi-status";
+    if (techDetail) {
+      el.innerHTML = `<div>${escapeHtml(message)}</div><details class="bkal-err-details"><summary>Chi tiết kỹ thuật</summary><div class="mono">${escapeHtml(techDetail)}</div></details>`;
+    } else {
+      el.textContent = message;
+    }
+  }
+
+  function buildCalendarExportPayload(overrides = {}) {
+    const uiSource = overrides.source ?? state.calExport.source;
+    const rawPaste = String($("inpCalPaste")?.value || "");
+    const effectiveSource =
+      uiSource === "paste"
+        ? "paste"
+        : uiSource === "current_tkb" && state.calExport.pasteExpanded && rawPaste.trim()
+          ? "paste"
+          : uiSource;
+    const reminderVal = Number(overrides.reminder_minutes ?? $("selCalReminder")?.value ?? 15);
+    const safeReminder = Number.isFinite(reminderVal)
+      ? Math.max(0, Math.min(1440, Math.round(reminderVal)))
+      : 15;
+    const rankVal = Number(overrides.rank ?? state.selectedRank ?? 1);
+    const safeRank = Number.isFinite(rankVal) ? Math.max(1, Math.min(200, Math.round(rankVal))) : 1;
+    const varVal = Number(overrides.variant_index ?? getSelectedVariantIndex(safeRank));
+    const safeVariantIndex = Number.isFinite(varVal)
+      ? Math.max(1, Math.min(30, Math.round(varVal)))
+      : 1;
+
+    return {
+      source: effectiveSource,
+      plan_scope: overrides.plan_scope || state.calExport.planScope || "current_week",
+      rank: safeRank,
+      variant_index: safeVariantIndex,
+      raw_paste: effectiveSource === "paste" ? rawPaste.slice(0, 120000) : "",
+      semester: String(overrides.semester ?? $("inpCalSemester")?.value ?? "").trim().slice(0, 32),
+      include_dkmh_window:
+        overrides.include_dkmh_window !== undefined
+          ? Boolean(overrides.include_dkmh_window)
+          : effectiveSource === "dkmh_window"
+            ? true
+            : Boolean($("chkCalIncludeDkmh")?.checked),
+      reminder_minutes: safeReminder,
+      color_mode: state.calExport.colorMode === "mono" ? "mono" : "rainbow",
+      calendar_name: String(overrides.calendar_name ?? $("inpCalName")?.value ?? "").trim().slice(0, 120),
+      custom_dkmh_start: String(overrides.custom_dkmh_start ?? $("inpDkmhStart")?.value ?? "").trim().slice(0, 40),
+      custom_dkmh_end: String(overrides.custom_dkmh_end ?? $("inpDkmhEnd")?.value ?? "").trim().slice(0, 40),
+      custom_blocks: getCustomCalendarBlocksPayload(),
+    };
+  }
+
+  function computeCalPayloadKey(overrides = {}) {
+    const payload = buildCalendarExportPayload(overrides);
+    const clusters = state.result?.clusters || [];
+    const selectedPlan = getSelectedPlan();
+    const activeForRank = state.activeVariantByRank?.[payload.rank] || null;
+    const plan =
+      selectedPlan &&
+      Number(selectedPlan.rank) === payload.rank &&
+      Number(selectedPlan.variant_index || 1) === payload.variant_index
+        ? selectedPlan
+        : activeForRank && Number(activeForRank.variant_index || 1) === payload.variant_index
+          ? activeForRank
+          : clusters.find((c) => c.rank === payload.rank) || selectedPlan;
+    const stepsSig = (plan?.steps || [])
+      .map((s) => `${s.code || ""}:${s.group || s.to_group || ""}:${s.action_label || s.action || ""}`)
+      .join("|");
+    return JSON.stringify({
+      payload,
+      planRank: plan?.rank ?? null,
+      planVariant: Number(plan?.variant_index || payload.variant_index || 1),
+      planCredits: plan?.total_credits ?? null,
+      stepsSig,
+    });
+  }
+
+  function syncSelectedPlanReminders({ refreshPreview = true } = {}) {
+    state.calExport.preview = null;
+    state.calExport.previewKey = "";
+
+    const meta = state.workspaceMeta;
+    const plan = getSelectedPlan();
+
+    const quickGcal = $("btnDkmhGcalQuick");
+    if (quickGcal && meta && (meta.dot_start || "").trim()) {
+      quickGcal.href = buildDkmhGcalUrlForPlan(meta, plan);
+    }
+
+    if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+      syncExportMenuPopover();
+    } else if ($("btnQuickExportDkmhGcal") && meta && (meta.dot_start || "").trim()) {
+      $("btnQuickExportDkmhGcal").href = buildDkmhGcalUrlForPlan(meta, plan);
+    }
+
+    if (state.calExport.source === "plan") {
+      applyBkalAutoDefaults(false);
+    }
+    syncCalendarModalUi();
+
+    if (
+      refreshPreview &&
+      state.stageView === "bkalendar" &&
+      (state.calExport.source === "plan" ||
+        state.calExport.source === "dkmh_window" ||
+        Boolean($("chkCalIncludeDkmh")?.checked))
+    ) {
+      scheduleCalendarPreview(80);
+    }
+  }
+
+  function formatCalEventTimeRange(startIso, endIso) {
+    if (!startIso) return "";
+    const s = new Date(startIso);
+    const e = endIso ? new Date(endIso) : null;
+    if (Number.isNaN(s.getTime())) return String(startIso);
+    const dayNames = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+    const pad = (n) => String(n).padStart(2, "0");
+    // Render in GMT+7 (Vietnam / HCMUT) regardless of host timezone
+    const sVn = new Date(s.getTime() + 7 * 3600 * 1000);
+    const dayLbl = dayNames[sVn.getUTCDay()] || "";
+    const dateStr = `${pad(sVn.getUTCDate())}/${pad(sVn.getUTCMonth() + 1)}/${sVn.getUTCFullYear()}`;
+    const t1 = `${pad(sVn.getUTCHours())}:${pad(sVn.getUTCMinutes())}`;
+    if (e && !Number.isNaN(e.getTime())) {
+      const eVn = new Date(e.getTime() + 7 * 3600 * 1000);
+      const t2 = `${pad(eVn.getUTCHours())}:${pad(eVn.getUTCMinutes())}`;
+      return `${dayLbl} · ${t1}–${t2} (${dateStr})`;
+    }
+    return `${dayLbl} · ${t1} (${dateStr})`;
+  }
+
+  function formatTermShort(raw) {
+    const clean = String(raw || "").trim().toUpperCase();
+    if (!clean) return "";
+    if (/^HK\d{3}$/.test(clean)) return clean;
+    const m4 = /^20(\d{2})([123])$/.exec(clean);
+    if (m4) return `HK${m4[1]}${m4[2]}`;
+    const m3 = /^(\d{2})([123])$/.exec(clean);
+    if (m3) return `HK${m3[1]}${m3[2]}`;
+    return clean;
+  }
+
+  function applyBkalAutoDefaults(force = false) {
+    if (force) {
+      state.calExport.userEditedName = false;
+      state.calExport.userEditedSemester = false;
+      state.calExport.userEditedDkmhStart = false;
+      state.calExport.userEditedDkmhEnd = false;
+    }
+    const src = state.calExport.source;
+    const meta = state.workspaceMeta;
+    const plan = getSelectedPlan();
+
+    let defaultName = "TKB Bách Khoa";
+    let defaultSem = state.activeTerm || meta?.term || "";
+    if (src === "current_tkb") {
+      const termShort = formatTermShort(state.activeTerm || meta?.term);
+      defaultName = termShort ? `TKB Bách Khoa ${termShort}` : "TKB Bách Khoa";
+      defaultSem = state.activeTerm || meta?.term || "";
+    } else if (src === "plan") {
+      const termShort = formatTermShort(meta?.term);
+      const varIdx = Number(plan?.variant_index || 1);
+      const varPart = varIdx > 1 ? ` (Cách ${varIdx})` : "";
+      defaultName = `TKB Phương án #${plan?.rank || 1}${varPart}${termShort ? ` · ${termShort}` : ""}`;
+      defaultSem = meta?.term || "";
+    } else if (src === "dkmh_window") {
+      const dotName = (meta?.dot_dk_name || meta?.term || "").trim();
+      defaultName = dotName ? `Mở ĐKMH ${dotName}` : "Mở ĐKMH";
+      defaultSem = meta?.term || "";
+    }
+
+    if ($("inpCalName") && (force || !state.calExport.userEditedName)) {
+      $("inpCalName").value = defaultName;
+    }
+    if ($("inpCalSemester") && (force || !state.calExport.userEditedSemester)) {
+      $("inpCalSemester").value = defaultSem;
+    }
+    if ($("inpDkmhStart") && (force || !state.calExport.userEditedDkmhStart)) {
+      $("inpDkmhStart").value = (meta?.dot_start || "").trim();
+    }
+    if ($("inpDkmhEnd") && (force || !state.calExport.userEditedDkmhEnd)) {
+      $("inpDkmhEnd").value = (meta?.dot_end || "").trim();
+    }
+  }
+
+  async function triggerCurrentTkbScan(triggerBtn = null) {
+    if (state.publicDemo) {
+      showToast("Bản demo công khai chỉ hỗ trợ dán tay hoặc xem Phương án.");
+      state.calExport.pasteExpanded = true;
+      syncCalendarModalUi();
+      $("inpCalPaste")?.focus();
+      return;
+    }
+    if (state.hasMybkSession && !state.publicDemo) {
+      await submitMybkScan({
+        mode: "session",
+        username: "",
+        password: "",
+        headless: true,
+        targetDotHint: state.workspaceMeta?.dot_dk_name || "",
+        onlyCodes: [],
+        tkbOnly: true,
+        submitBtnEl: triggerBtn,
+        closeLoginModal: false,
+      });
+      return;
+    }
+    state.tkbOnlyScan = true;
+    state.quickRefreshCodes = [];
+    const bannerEl = $("quickRefreshBanner");
+    if (bannerEl) {
+      bannerEl.hidden = false;
+      bannerEl.textContent = "Chỉ quét TKB kỳ này cho BKalendar.";
+    }
+    if ($("loginFormError")) $("loginFormError").hidden = true;
+    applyDeploymentModeUi();
+    openModal(
+      $("loginModal"),
+      triggerBtn || $("btnScanCurrentTkb"),
+      state.loginMode === "credentials" ? $("inpMybkUser") : $("btnCloseModal")
+    );
+  }
+
+  function syncCalendarModalUi() {
+    const src = state.calExport.source;
+    const plan = getSelectedPlan();
+
+    document.querySelectorAll("#calSourceTabs [data-cal-source]").forEach((btn) => {
+      const on = btn.dataset.calSource === src;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    const planVarIdx = Number(plan?.variant_index || 1);
+    const planVarTag = planVarIdx > 1 ? ` · C${planVarIdx}` : "";
+    if ($("tabCalPlan")) {
+      $("tabCalPlan").textContent = plan ? `Phương án #${plan.rank}${planVarTag}` : "Phương án";
+    }
+
+    if ($("calPaneCurrentTkb")) $("calPaneCurrentTkb").hidden = src !== "current_tkb";
+    if ($("calPanePlan")) $("calPanePlan").hidden = src !== "plan";
+    if ($("calPaneDkmh")) $("calPaneDkmh").hidden = src !== "dkmh_window";
+    if ($("bkalTimetableControls")) $("bkalTimetableControls").hidden = src === "dkmh_window";
+    if ($("calPlanScopeWrap")) $("calPlanScopeWrap").hidden = src !== "plan";
+    document.querySelectorAll("#calPlanScopeSwitch [data-cal-scope]").forEach((btn) => {
+      const on = btn.dataset.calScope === (state.calExport.planScope || "current_week");
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+    if ($("calIncludeDkmhWrap")) $("calIncludeDkmhWrap").hidden = src === "dkmh_window";
+
+    const showPaste = Boolean(state.calExport.pasteExpanded);
+    if ($("calPasteWrap")) $("calPasteWrap").hidden = !showPaste;
+    if ($("btnToggleCalPaste")) {
+      $("btnToggleCalPaste").setAttribute("aria-expanded", String(showPaste));
+      $("btnToggleCalPaste").textContent = showPaste ? "Ẩn dán tay" : "Dán tay";
+    }
+
+    if ($("calCurrentTkbStatus")) {
+      const termShort = formatTermShort(state.activeTerm || state.workspaceMeta?.term);
+      $("calCurrentTkbStatus").textContent =
+        state.currentTkbCount > 0
+          ? `${termShort || "MyBK"} · ${state.currentTkbCount} buổi`
+          : "Chưa quét TKB kỳ này";
+    }
+    if ($("btnScanCurrentTkb")) {
+      $("btnScanCurrentTkb").textContent = state.currentTkbCount > 0 ? "Quét lại" : "Quét TKB";
+    }
+
+    if ($("calPlanStatus")) {
+      if (plan) {
+        const courseCount = Array.isArray(plan.steps) ? plan.steps.length : 0;
+        $("calPlanStatus").textContent = `${plan.total_credits} TC · ${courseCount} môn`;
+      } else {
+        $("calPlanStatus").textContent = "Chưa có phương án";
+      }
+    }
+
+    const meta = state.workspaceMeta;
+    const dotName = meta?.dot_dk_name || meta?.term || "ĐKMH";
+    if ($("calDkmhTitle")) $("calDkmhTitle").textContent = dotName;
+    if ($("calDkmhPlanBadge")) {
+      $("calDkmhPlanBadge").textContent = plan
+        ? `Kèm PA #${plan.rank}${planVarTag} (${plan.total_credits} TC · ${plan.steps?.length || 0} môn)`
+        : "Chỉ nhắc giờ mở";
+    }
+
+    const curKey = computeCalPayloadKey();
+    const freshPreviewDkmhUrl =
+      state.calExport.previewKey === curKey
+        ? state.calExport.preview?.dkmh_reminder?.google_url
+        : "";
+    const gcalHref =
+      freshPreviewDkmhUrl ||
+      buildDkmhGcalUrlForPlan(meta, plan, $("inpDkmhStart")?.value || "", $("inpDkmhEnd")?.value || "");
+    if ($("btnCalDkmhGcal")) {
+      $("btnCalDkmhGcal").href = gcalHref;
+    }
+
+    document.querySelectorAll("#calColorModeSwitch [data-cal-color]").forEach((btn) => {
+      const on = btn.dataset.calColor === state.calExport.colorMode;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    const isDkmh = src === "dkmh_window";
+    if ($("bkalPreviewViewSwitch")) {
+      $("bkalPreviewViewSwitch").hidden = isDkmh;
+      document.querySelectorAll("#bkalPreviewViewSwitch [data-bkal-view]").forEach((btn) => {
+        const on = btn.dataset.bkalView === state.calExport.previewView;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-selected", String(on));
+      });
+    }
+    const showGrid = !isDkmh && state.calExport.previewView === "grid";
+    if ($("bkalWeekGridWrap")) $("bkalWeekGridWrap").hidden = !showGrid;
+    if ($("calPreviewList")) $("calPreviewList").hidden = showGrid;
+  }
+
+  function buildBkalEmptyScanHtml() {
+    const hasPlans = Boolean(state.result?.clusters?.length);
+    return `
+      <div class="bkal-empty-scan">
+        <p class="muted">Chưa có TKB hiện tại từ MyBK</p>
+        <button type="button" class="btn btn-primary btn-sm" id="btnScanCurrentTkbEmpty" title="Quét nhanh thời khóa biểu hiện tại từ MyBK">Quét TKB</button>
+        ${hasPlans ? `<button type="button" class="text-btn" data-bkal-switch-plan="1">Xem lịch Phương án →</button>` : ""}
+      </div>`;
+  }
+
+  function renderBkalWeekGrid(preview) {
+    const wrap = $("bkalWeekGridWrap");
+    if (!wrap) return;
+
+    if (!preview && state.calExport.source === "current_tkb" && state.currentTkbCount <= 0) {
+      wrap.innerHTML = buildBkalEmptyScanHtml();
+      return;
+    }
+    if (!preview) {
+      wrap.innerHTML = `<div class="empty-state">Chưa có dữ liệu xem trước.</div>`;
+      return;
+    }
+
+    const courseEvents = (Array.isArray(preview.events) ? preview.events : []).filter(
+      (ev) =>
+        !ev.is_dkmh_reminder &&
+        Number(ev.weekday) >= 2 &&
+        Number(ev.weekday) <= 8 &&
+        Number(ev.start_period) >= 1 &&
+        Number(ev.end_period) >= 1
+    );
+    if (!courseEvents.length) {
+      wrap.innerHTML = `<div class="empty-state">Chưa có buổi học nào để hiển thị trên lưới tuần.</div>`;
+      return;
+    }
+
+    const days = [2, 3, 4, 5, 6];
+    if (courseEvents.some((ev) => Number(ev.weekday) === 7)) days.push(7);
+    if (courseEvents.some((ev) => Number(ev.weekday) === 8)) days.push(8);
+
+    let minStart = 16;
+    let maxEnd = 1;
+    const byDayStart = new Map();
+    const byDayPeriod = new Map();
+    for (const ev of courseEvents) {
+      const d = Number(ev.weekday);
+      const s = Math.max(1, Math.min(16, Number(ev.start_period)));
+      const e = Math.max(s, Math.min(16, Number(ev.end_period)));
+      if (s < minStart) minStart = s;
+      if (e > maxEnd) maxEnd = e;
+      const sKey = `${d}_${s}`;
+      if (!byDayStart.has(sKey)) byDayStart.set(sKey, []);
+      byDayStart.get(sKey).push(ev);
+      for (let p = s; p <= e; p++) {
+        const pKey = `${d}_${p}`;
+        if (!byDayPeriod.has(pKey)) byDayPeriod.set(pKey, []);
+        byDayPeriod.get(pKey).push(ev);
+      }
+    }
+
+    const startP = Math.max(1, Math.min(2, minStart));
+    const endP = Math.min(16, Math.max(12, maxEnd));
+    const covered = new Set();
+
+    const renderGridCard = (ev, gridStyle = "") => {
+      const styleAttr = gridStyle ? ` style="${gridStyle}"` : "";
+      const colorNum = Math.max(1, Math.min(11, Number(ev.colorId) || 9));
+      const titleText = ev.name || ev.summary || ev.code || "Môn học";
+      const codeGroup = [ev.code, ev.group].filter(Boolean).join(" · ");
+      const roomLoc = ev.room || ev.campus || ev.location || "";
+      const pLabel =
+        Number(ev.start_period) === Number(ev.end_period)
+          ? `Tiết ${ev.start_period}`
+          : `Tiết ${ev.start_period}–${ev.end_period}`;
+      const timeTip = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
+      const weeksTip = ev.weeks_count ? `${ev.weeks_count} tuần` : "";
+      if (ev.is_custom_block) {
+        const customId = String(ev.custom_block_id || "");
+        const kindTag = ev.custom_kind === "busy" ? "Bận" : "Tự tạo";
+        const tip = [
+          `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
+          `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
+          timeTip,
+          "Nhấn để sửa hoặc xóa khối tự tạo",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return `
+          <button type="button" class="bkal-grid-card is-gcal-${colorNum} is-custom-block" data-custom-block-id="${escapeHtml(customId)}"${styleAttr} title="${escapeHtml(tip)}">
+            <span class="bkal-grid-head">
+              <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
+              <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
+            </span>
+            <span class="bkal-grid-meta">${escapeHtml(kindTag)}${roomLoc ? ` · ${escapeHtml(roomLoc)}` : ""}</span>
+          </button>`;
+      }
+      const tip = [
+        `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
+        `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
+        timeTip,
+        weeksTip,
+        "Nhấn để mở trên Google Calendar",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return `
+        <a class="bkal-grid-card is-gcal-${colorNum}" href="${escapeHtml(ev.google_url || "#")}" target="_blank" rel="noopener noreferrer" data-day="${Number(ev.weekday)}" data-start-period="${Number(ev.start_period)}" data-end-period="${Number(ev.end_period)}"${styleAttr} title="${escapeHtml(tip)}">
+          <span class="bkal-grid-head">
+            <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
+            <span class="bkal-grid-name">${escapeHtml(titleText)}</span>
+          </span>
+          ${codeGroup ? `<span class="bkal-grid-meta mono">${escapeHtml(codeGroup)}</span>` : ""}
+          ${roomLoc ? `<span class="bkal-grid-meta">${escapeHtml(roomLoc)}</span>` : ""}
+        </a>`;
+    };
+
+    const headerCells = days.map((d) => `<th>${d === 8 ? "CN" : `Thứ ${d}`}</th>`).join("");
+    let rowsHtml = `<thead><tr><th class="col-period">Tiết</th>${headerCells}</tr></thead><tbody>`;
+    for (let p = startP; p <= endP; p++) {
+      rowsHtml += `<tr class="${p === 6 ? "is-lunch-after" : ""}"><td class="col-period mono">T${p}</td>`;
+      for (const d of days) {
+        if (covered.has(`${d}_${p}`)) continue;
+        const starters = byDayStart.get(`${d}_${p}`) || [];
+        const allAtP = byDayPeriod.get(`${d}_${p}`) || [];
+        if (starters.length === 1 && allAtP.length === 1) {
+          const ev = starters[0];
+          const s = Math.max(startP, Number(ev.start_period));
+          const e = Math.min(endP, Number(ev.end_period));
+          const span = Math.max(1, e - s + 1);
+          let cleanSpan = true;
+          for (let q = p + 1; q <= e; q++) {
+            const atQ = byDayPeriod.get(`${d}_${q}`) || [];
+            if (atQ.length > 1 || (byDayStart.get(`${d}_${q}`) || []).length > 0) {
+              cleanSpan = false;
+              break;
+            }
+          }
+          if (cleanSpan) {
+            for (let q = p; q <= e; q++) covered.add(`${d}_${q}`);
+            rowsHtml += `<td rowspan="${span}" data-day="${d}" data-period="${p}" class="${span > 1 ? "bkal-cell-merged" : ""}">${renderGridCard(ev)}</td>`;
+            continue;
+          }
+        }
+        if (allAtP.length === 0) {
+          rowsHtml += `<td class="bkal-cell-empty" data-day="${d}" data-period="${p}" title="Kéo / chuột phải để thêm khối"></td>`;
+        } else {
+          let clusterEnd = p;
+          const uniqueEvents = [];
+          const seenEvents = new Set();
+          for (let q = p; q <= clusterEnd; q++) {
+            for (const ev of byDayPeriod.get(`${d}_${q}`) || []) {
+              if (!seenEvents.has(ev)) {
+                seenEvents.add(ev);
+                uniqueEvents.push(ev);
+                const iEnd = Math.min(endP, Math.max(q, Number(ev.end_period) || q));
+                if (iEnd > clusterEnd) clusterEnd = iEnd;
+              }
+            }
+          }
+          for (let q = p; q <= clusterEnd; q++) covered.add(`${d}_${q}`);
+          const clusterSpan = Math.max(1, clusterEnd - p + 1);
+          const tdCls = [clusterSpan > 1 ? "bkal-cell-merged" : "", uniqueEvents.length > 1 ? "is-overlap-cell" : ""]
+            .filter(Boolean)
+            .join(" ");
+          let cellHtml;
+          if (uniqueEvents.length > 1) {
+            const { laneCount, placed } = assignOverlapLanes(
+              uniqueEvents,
+              p,
+              clusterEnd,
+              (ev) => ev.start_period,
+              (ev) => ev.end_period
+            );
+            const gridStyle = `--cluster-span: ${clusterSpan}; grid-template-columns: repeat(${laneCount}, minmax(0, 1fr)); grid-template-rows: repeat(${clusterSpan}, minmax(0, 1fr));`;
+            const inner = placed
+              .map(({ item, lane, rowStart, rowSpan }) =>
+                renderGridCard(
+                  item,
+                  `grid-column: ${lane + 1}; grid-row: ${rowStart} / span ${rowSpan};`
+                )
+              )
+              .join("");
+            cellHtml = `<div class="bkal-cell-overlap-grid" style="${gridStyle}">${inner}</div>`;
+          } else {
+            cellHtml = uniqueEvents.map((ev) => renderGridCard(ev)).join("");
+          }
+          rowsHtml += `<td rowspan="${clusterSpan}" data-day="${d}" data-period="${p}"${tdCls ? ` class="${tdCls}"` : ""}>${cellHtml}</td>`;
+        }
+      }
+      rowsHtml += `</tr>`;
+    }
+    rowsHtml += `</tbody>`;
+    wrap.innerHTML = `<table class="bkal-week-grid" id="bkalWeekGrid">${rowsHtml}</table>`;
+  }
+
+  function renderCalendarPreview(preview) {
+    const sumEl = $("calPreviewSummary");
+    const listEl = $("calPreviewList");
+    if (!sumEl || !listEl) return;
+
+    const src = state.calExport.source;
+    const isDkmh = src === "dkmh_window";
+    const showGrid = !isDkmh && state.calExport.previewView === "grid";
+    if ($("bkalWeekGridWrap")) $("bkalWeekGridWrap").hidden = !showGrid;
+    listEl.hidden = showGrid;
+
+    renderBkalWeekGrid(preview);
+
+    if (!preview) {
+      sumEl.textContent = "";
+      if (src === "current_tkb" && state.currentTkbCount <= 0) {
+        listEl.innerHTML = buildBkalEmptyScanHtml();
+      } else {
+        listEl.innerHTML = `<div class="empty-state">Chưa có dữ liệu xem trước.</div>`;
+      }
+      return;
+    }
+
+    const events = Array.isArray(preview.events) ? preview.events : [];
+    const courseEvents = events.filter((ev) => !ev.is_dkmh_reminder);
+    const courseCount = courseEvents.length || Number(preview.event_count ?? events.length);
+    const holidays = Number(preview.excluded_holiday_weeks || 0);
+    const parts = [];
+    if (isDkmh) {
+      parts.push(`${events.length} nhắc nhở`);
+    } else if (preview.single_week_current) {
+      const rangeLbl = preview.week_range_label || preview.start_monday || "";
+      parts.push(`${courseCount} buổi`);
+      parts.push(rangeLbl ? `Tuần này (${rangeLbl})` : "Tuần này");
+    } else {
+      parts.push(`${courseCount} buổi`);
+      if (holidays > 0) parts.push(`Lọc ${holidays} tuần nghỉ`);
+    }
+    sumEl.textContent = parts.join(" · ");
+
+    if ($("btnCalDkmhGcal") && preview.dkmh_reminder?.google_url) {
+      $("btnCalDkmhGcal").href = preview.dkmh_reminder.google_url;
+    }
+
+    if (!events.length) {
+      listEl.innerHTML = `<div class="empty-state">Chưa tìm thấy sự kiện nào.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = events
+      .map((ev) => {
+        const colorNum = Math.max(1, Math.min(11, Number(ev.colorId) || 9));
+        const isDkmhEv = Boolean(ev.is_dkmh_reminder);
+        const recArr = Array.isArray(ev.recurrence) ? ev.recurrence : [];
+        const exdateCount = recArr
+          .filter((r) => String(r).toUpperCase().startsWith("EXDATE"))
+          .reduce((acc, line) => {
+            const raw = String(line);
+            const colonIdx = raw.indexOf(":");
+            const datesPart = colonIdx >= 0 ? raw.slice(colonIdx + 1) : "";
+            const dates = datesPart
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+            return acc + (dates.length || 1);
+          }, 0);
+        const badges = [];
+        if (isDkmhEv) {
+          badges.push(`<span class="cal-ev-badge is-dkmh">Nhắc ĐKMH</span>`);
+        } else if (exdateCount > 0) {
+          badges.push(`<span class="cal-ev-badge is-holiday">Trừ ${exdateCount} tuần nghỉ</span>`);
+        }
+        const timeStr = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
+        const locStr = ev.location ? ` · ${ev.location}` : "";
+        const ggBtn = ev.google_url
+          ? `<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="${escapeHtml(ev.google_url)}" target="_blank" rel="noopener noreferrer" title="Thêm nhanh sự kiện này vào Google Calendar">GG ↗</a>`
+          : "";
+        return `
+          <div class="cal-ev-row${isDkmhEv ? " is-dkmh" : ""}">
+            <div class="cal-ev-main">
+              <span class="cal-color-dot is-gcal-${colorNum}" aria-hidden="true"></span>
+              <div class="cal-ev-copy">
+                <div class="cal-ev-title-line">
+                  <span class="cal-ev-summary">${escapeHtml(ev.summary || "Sự kiện")}</span>
+                  ${badges.join("")}
+                </div>
+                <div class="cal-ev-meta num">${escapeHtml(`${timeStr}${locStr}`)}</div>
+              </div>
+            </div>
+            ${ggBtn}
+          </div>`;
+      })
+      .join("");
+  }
+
+  async function refreshCalendarPreview(sourceOverride = null) {
+    const errEl = $("calPreviewError");
+    const sumEl = $("calPreviewSummary");
+    if (errEl) errEl.hidden = true;
+    const overrides = sourceOverride ? { source: sourceOverride } : {};
+    const payload = buildCalendarExportPayload(overrides);
+    const reqKey = computeCalPayloadKey(overrides);
+    if (
+      (payload.source === "current_tkb" && state.currentTkbCount <= 0) ||
+      (payload.source === "paste" && !payload.raw_paste.trim())
+    ) {
+      state.calExport.preview = null;
+      state.calExport.previewKey = "";
+      renderCalendarPreview(null);
+      return null;
+    }
+    if (sumEl) sumEl.textContent = "Đang phân tích lịch...";
+    state.calExport.loading = true;
+    try {
+      const data = await apiPost("/api/calendar/preview", payload);
+      if (computeCalPayloadKey(overrides) !== reqKey) {
+        return null;
+      }
+      state.calExport.preview = data;
+      state.calExport.previewKey = reqKey;
+      renderCalendarPreview(data);
+      syncCalendarModalUi();
+      return data;
+    } catch (err) {
+      state.calExport.preview = null;
+      state.calExport.previewKey = "";
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = err.message || "Không thể tạo xem trước lịch.";
+      }
+      if (sumEl) sumEl.textContent = "";
+      if ($("bkalWeekGridWrap")) {
+        $("bkalWeekGridWrap").innerHTML = "";
+      }
+      if ($("calPreviewList")) {
+        $("calPreviewList").innerHTML = "";
+      }
+      return null;
+    } finally {
+      state.calExport.loading = false;
+    }
+  }
+
+  function scheduleCalendarPreview(delayMs = 240) {
+    if (state.calExport.previewTimer) clearTimeout(state.calExport.previewTimer);
+    state.calExport.previewTimer = setTimeout(() => {
+      state.calExport.previewTimer = null;
+      refreshCalendarPreview();
+    }, delayMs);
+  }
+
+  async function downloadCalendarIcs(overrides = {}, triggerBtn = null) {
+    const payload = buildCalendarExportPayload(overrides);
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const { blob, disposition } = await apiPost("/api/export/calendar.ics", payload);
+      downloadCsvBlob(blob, "BKPlan_TKB.ics", disposition);
+    } catch (err) {
+      showToast(`Không thể xuất file .ics: ${err.message}`, "error");
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  function loadGoogleGsiScript() {
+    if (window.google?.accounts?.oauth2?.initTokenClient) {
+      return Promise.resolve();
+    }
+    if (state.calExport.gsiLoadPromise) {
+      return state.calExport.gsiLoadPromise;
+    }
+    state.calExport.gsiLoadPromise = new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${GCAL_GSI_SCRIPT_URL}"]`);
+      if (existing) {
+        existing.addEventListener("load", () => resolve(), { once: true });
+        existing.addEventListener("error", () => reject(new Error("Không thể tải Google Identity Services.")), {
+          once: true,
+        });
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = GCAL_GSI_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      script.onload = () => {
+        if (window.google?.accounts?.oauth2?.initTokenClient) resolve();
+        else reject(new Error("Google Identity Services chưa sẵn sàng."));
+      };
+      script.onerror = () => {
+        state.calExport.gsiLoadPromise = null;
+        reject(new Error("Không thể tải thư viện Google OAuth (kiểm tra kết nối mạng)."));
+      };
+      document.head.appendChild(script);
+    });
+    return state.calExport.gsiLoadPromise;
+  }
+
+  async function fetchGcalWithRetry(url, init) {
+    const res = await fetch(url, init);
+    if (res.status === 429 || res.status === 503) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return fetch(url, init);
+    }
+    return res;
+  }
+
+  async function pushToGoogleCalendarApi() {
+    if (state.calExport.pushing) return;
+    const clientId = getEffectiveGcalClientId();
+    if (!clientId) {
+      setCalGapiStatus(
+        "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.",
+        "info"
+      );
+      return;
+    }
+
+    const pushBtn = $("btnPushGcalApi");
+    state.calExport.pushing = true;
+    if (pushBtn) pushBtn.disabled = true;
+    try {
+      const wantKey = computeCalPayloadKey();
+      let preview = state.calExport.preview;
+      if (
+        !preview ||
+        state.calExport.previewKey !== wantKey ||
+        !Array.isArray(preview.events) ||
+        !preview.events.length
+      ) {
+        preview = await refreshCalendarPreview();
+      }
+      const events = Array.isArray(preview?.events) ? preview.events : [];
+      if (!events.length) {
+        setCalGapiStatus("Chưa có sự kiện nào để đẩy lên Google Calendar.", "error");
+        return;
+      }
+
+      setCalGapiStatus("Đang tải Google OAuth...", "info");
+      await loadGoogleGsiScript();
+
+      setCalGapiStatus("Đang yêu cầu quyền ghi Google Calendar...", "info");
+      const accessToken = await new Promise((resolve, reject) => {
+        const tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: "https://www.googleapis.com/auth/calendar",
+          callback: (resp) => {
+            if (resp && resp.access_token) resolve(resp.access_token);
+            else {
+              reject(
+                new Error(
+                  resp?.error_description || resp?.error || "Không nhận được token từ Google Calendar."
+                )
+              );
+            }
+          },
+          error_callback: (err) => {
+            reject(new Error(err?.message || "Cửa sổ đăng nhập Google bị đóng hoặc bị trình duyệt chặn."));
+          },
+        });
+        tokenClient.requestAccessToken({ prompt: "select_account" });
+      });
+
+      const isSingleDkmhReminder = events.length === 1 && Boolean(events[0]?.is_dkmh_reminder);
+      const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
+      let targetCalendarId = "primary";
+
+      if (!isSingleDkmhReminder) {
+        setCalGapiStatus(`Đang tạo lịch "${calSummary}" trên Google Calendar...`, "info");
+        const createRes = await fetchGcalWithRetry("https://www.googleapis.com/calendar/v3/calendars", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            summary: calSummary,
+            timeZone: "Asia/Ho_Chi_Minh",
+          }),
+        });
+        const calData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !calData.id) {
+          throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+        }
+        targetCalendarId = calData.id;
+      }
+
+      let inserted = 0;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        setCalGapiStatus(
+          isSingleDkmhReminder
+            ? `Đang thêm lời nhắc mở ĐKMH vào lịch chính (Primary)...`
+            : `Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`,
+          "info"
+        );
+        const evBody = ev.gapi_event || {
+          summary: ev.summary,
+          location: ev.location || "",
+          description: ev.description || "",
+          start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
+          end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
+        };
+        const insRes = await fetchGcalWithRetry(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(evBody),
+          }
+        );
+        if (!insRes.ok) {
+          const insErr = await insRes.json().catch(() => ({}));
+          throw new Error(
+            insErr?.error?.message || `Lỗi thêm sự kiện #${i + 1} (HTTP ${insRes.status})`
+          );
+        }
+        inserted += 1;
+        if (events.length > 3 && i + 1 < events.length) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+      }
+
+      const doneMsg = isSingleDkmhReminder
+        ? "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
+        : `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
+      sfx()?.playSuccess();
+      setCalGapiStatus(doneMsg, "done");
+      showToast(doneMsg);
+    } catch (err) {
+      const msg = err?.message || "Không thể đẩy lên Google Calendar.";
+      setCalGapiStatus(
+        "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.",
+        "error",
+        msg
+      );
+    } finally {
+      state.calExport.pushing = false;
+      if (pushBtn) pushBtn.disabled = false;
+    }
+  }
+
+  function initBkalendarViewState(preferredSource = null) {
+    const hasPlans = Boolean(state.result?.clusters?.length);
+    const defaultSrc =
+      preferredSource ||
+      (state.currentTkbCount > 0 ? "current_tkb" : hasPlans ? "plan" : "current_tkb");
+    state.calExport.source = defaultSrc;
+    state.calExport.pasteExpanded = false;
+    applyBkalAutoDefaults(false);
+    if ($("calPreviewError")) $("calPreviewError").hidden = true;
+    setCalGapiStatus("");
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  }
+
+  function openBkalendarView(preferredSource = null) {
+    state.stageView = "bkalendar";
+    state.mobileTab = "bkalendar";
+    syncUrlHash();
+    renderApp();
+    initBkalendarViewState(preferredSource);
+    const stageScroll = $("stageScroll");
+    if (stageScroll) {
+      stageScroll.scrollTop = 0;
+    }
+  }
+
+  function closeExportMenuPopover() {
+    if ($("exportMenuPopover")) $("exportMenuPopover").hidden = true;
+    $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+  }
+
+  function syncExportMenuPopover() {
+    const plan = getSelectedPlan();
+    const planLabelEl = $("exportMenuPlanLabel");
+    if (planLabelEl) {
+      const varIdx = Number(plan?.variant_index || 1);
+      const varTotal = Math.max(1, Number(plan?.variant_total || plan?.variant_count || 1));
+      const varPart = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+      planLabelEl.textContent = plan
+        ? `Phương án #${plan.rank}${varPart} · ${plan.total_credits} TC`
+        : "Phương án đang chọn";
+    }
+    const dkmhLink = $("btnQuickExportDkmhGcal");
+    if (dkmhLink) {
+      const dotStart = (state.workspaceMeta?.dot_start || "").trim();
+      if (dotStart) {
+        dkmhLink.hidden = false;
+        dkmhLink.href = buildDkmhGcalUrlForPlan(state.workspaceMeta, plan);
+        if ($("exportMenuDkmhSub")) {
+          $("exportMenuDkmhSub").textContent = dotStart;
+        }
+      } else {
+        dkmhLink.hidden = true;
+      }
+    }
+  }
+
+  $("btnExportMenu")?.addEventListener("click", () => {
+    const pop = $("exportMenuPopover");
+    if (!pop) return;
+    const open = pop.hidden;
+    if (open) {
+      closeThemePopover(false);
+      if ($("scorePopover") && !$("scorePopover").hidden) {
+        $("scorePopover").hidden = true;
+        $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("alertsPopover") && !$("alertsPopover").hidden) {
+        $("alertsPopover").hidden = true;
+        $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("profilePopover") && !$("profilePopover").hidden) {
+        $("profilePopover").hidden = true;
+        $("btnProfile")?.setAttribute("aria-expanded", "false");
+      }
+      if ($("rubricPopover") && !$("rubricPopover").hidden) {
+        closeRubricPopover();
+      }
+      if ($("coursePopover") && !$("coursePopover").hidden) {
+        closeCoursePopover();
+      }
+      closeVariantPopover();
+      syncExportMenuPopover();
+    }
+    pop.hidden = !open;
+    $("btnExportMenu").setAttribute("aria-expanded", String(open));
+  });
+
+  $("btnQuickExportIcs")?.addEventListener("click", () => {
+    closeExportMenuPopover();
+    const hasPlan = Boolean(state.result?.clusters?.length);
+    if (!hasPlan) {
+      showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
+      return;
+    }
+    downloadCalendarIcs({ source: "plan" }, $("btnExportMenu"));
+  });
+
+  $("btnQuickExportGcal")?.addEventListener("click", async () => {
+    closeExportMenuPopover();
+    const hasPlan = Boolean(state.result?.clusters?.length);
+    if (!hasPlan) {
+      showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
+      return;
+    }
+    const clientId = getEffectiveGcalClientId();
+    if (clientId) {
+      state.calExport.source = "plan";
+      state.calExport.pasteExpanded = false;
+      showToast("Đang kết nối Google Calendar...");
+      const preview = await refreshCalendarPreview("plan");
+      if (preview && Array.isArray(preview.events) && preview.events.length) {
+        await pushToGoogleCalendarApi();
+      }
+      return;
+    }
+    openBkalendarView("plan");
+    $("btnImportGcalLink")?.focus();
+  });
+
+  $("btnOpenCalendarModal")?.addEventListener("click", () => {
+    closeExportMenuPopover();
+    openBkalendarView();
+  });
+
+  $("regWindowBanner")?.addEventListener("click", (e) => {
+    const icsBtn = e.target.closest("#btnDkmhIcsQuick");
+    if (!icsBtn) return;
+    downloadCalendarIcs(
+      { source: "dkmh_window", include_dkmh_window: true, rank: state.selectedRank },
+      icsBtn
+    );
+  });
+
+  $("calSourceTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-source]");
+    if (!btn) return;
+    const nextSrc = btn.dataset.calSource;
+    if (!nextSrc || state.calExport.source === nextSrc) return;
+    state.calExport.source = nextSrc;
+    applyBkalAutoDefaults(false);
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  });
+
+  $("btnScanCurrentTkb")?.addEventListener("click", (e) => {
+    triggerCurrentTkbScan(e.currentTarget);
+  });
+
+  function handleBkalEmptyPreviewAction(e) {
+    if (Date.now() - (state.slotCtxOpenedAt || 0) <= 280) {
+      e.preventDefault();
+      return;
+    }
+    const customBtn = e.target.closest("[data-custom-block-id]");
+    if (customBtn && customBtn.dataset.customBlockId) {
+      closeSlotContextMenu();
+      openCustomBlockModal({
+        tab: "custom",
+        editId: customBtn.dataset.customBlockId,
+        sourceGrid: "bkalendar",
+        triggerEl: customBtn,
+      });
+      return;
+    }
+    const scanBtn = e.target.closest("#btnScanCurrentTkbEmpty");
+    if (scanBtn) {
+      triggerCurrentTkbScan(scanBtn);
+      return;
+    }
+    const switchPlanBtn = e.target.closest("[data-bkal-switch-plan]");
+    if (switchPlanBtn) {
+      state.calExport.source = "plan";
+      applyBkalAutoDefaults(false);
+      syncCalendarModalUi();
+      refreshCalendarPreview();
+    }
+  }
+  $("bkalWeekGridWrap")?.addEventListener("click", handleBkalEmptyPreviewAction);
+  $("calPreviewList")?.addEventListener("click", handleBkalEmptyPreviewAction);
+
+  $("bkalPreviewViewSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-bkal-view]");
+    if (!btn) return;
+    const nextView = btn.dataset.bkalView === "list" ? "list" : "grid";
+    if (state.calExport.previewView === nextView) return;
+    state.calExport.previewView = nextView;
+    syncCalendarModalUi();
+    renderCalendarPreview(state.calExport.preview);
+  });
+
+  $("btnToggleCalPaste")?.addEventListener("click", () => {
+    state.calExport.pasteExpanded = !state.calExport.pasteExpanded;
+    syncCalendarModalUi();
+    if (state.calExport.pasteExpanded) $("inpCalPaste")?.focus();
+  });
+
+  $("btnParseCalPaste")?.addEventListener("click", () => {
+    const raw = String($("inpCalPaste")?.value || "").trim();
+    if (!raw) {
+      if ($("calPreviewError")) {
+        $("calPreviewError").hidden = false;
+        $("calPreviewError").textContent = "Hãy dán bảng Thời khóa biểu từ MyBK (Ctrl+A → Ctrl+V) vào ô trên trước.";
+      }
+      $("inpCalPaste")?.focus();
+      return;
+    }
+    state.calExport.pasteExpanded = true;
+    refreshCalendarPreview("paste");
+  });
+
+  $("btnClearCalPaste")?.addEventListener("click", () => {
+    if ($("inpCalPaste")) $("inpCalPaste").value = "";
+    refreshCalendarPreview();
+  });
+
+  $("btnCalDkmhIcs")?.addEventListener("click", (e) => {
+    downloadCalendarIcs({ source: "dkmh_window", include_dkmh_window: true }, e.currentTarget);
+  });
+
+  $("inpCalName")?.addEventListener("input", (e) => {
+    state.calExport.userEditedName = Boolean(e.target.value.trim());
+    scheduleCalendarPreview(260);
+  });
+  $("inpCalSemester")?.addEventListener("input", (e) => {
+    state.calExport.userEditedSemester = Boolean(e.target.value.trim());
+    scheduleCalendarPreview(260);
+  });
+  $("inpDkmhStart")?.addEventListener("input", (e) => {
+    state.calExport.userEditedDkmhStart = Boolean(e.target.value.trim());
+    state.calExport.previewKey = "";
+    syncCalendarModalUi();
+    scheduleCalendarPreview(300);
+  });
+  $("inpDkmhEnd")?.addEventListener("input", (e) => {
+    state.calExport.userEditedDkmhEnd = Boolean(e.target.value.trim());
+    state.calExport.previewKey = "";
+    syncCalendarModalUi();
+    scheduleCalendarPreview(300);
+  });
+  $("selCalReminder")?.addEventListener("change", () => refreshCalendarPreview());
+  $("chkCalIncludeDkmh")?.addEventListener("change", () => refreshCalendarPreview());
+
+  $("calPlanScopeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-scope]");
+    if (!btn) return;
+    const nextScope = btn.dataset.calScope === "full_semester" ? "full_semester" : "current_week";
+    if (state.calExport.planScope === nextScope) return;
+    state.calExport.planScope = nextScope;
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  });
+
+  $("calColorModeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-color]");
+    if (!btn) return;
+    const nextMode = btn.dataset.calColor === "mono" ? "mono" : "rainbow";
+    if (state.calExport.colorMode === nextMode) return;
+    state.calExport.colorMode = nextMode;
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  });
+
+  $("btnDownloadCalIcs")?.addEventListener("click", (e) => {
+    downloadCalendarIcs({}, e.currentTarget);
+  });
+
+  $("btnPushGcalApi")?.addEventListener("click", () => {
+    pushToGoogleCalendarApi();
+  });
+
+  // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
+  state.sessionKeepAliveTimer = setInterval(() => {
+    pingMybkSessionIfActive(false);
+  }, SESSION_KEEPALIVE_MS);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
+        scheduleScanFallbackPoll(state.scanRunToken, 0);
+      }
+      if (monitorState.pollTimer && !monitorState.pollInFlight && !monitorState.eventSource) {
+        scheduleMonitorFallbackPoll(0);
+      }
+      pingMybkSessionIfActive(false);
+    }
+  });
+
+  window.addEventListener("beforeunload", () => {
+    stopScanProgressStream();
+    stopMybkMonitorStream();
+  });
+

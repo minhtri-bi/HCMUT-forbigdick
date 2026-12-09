@@ -1,5 +1,29 @@
 [
   {
+    "id": "2026-12-09-xep-lich-nhan-biet-tuan-hoc",
+    "deployed_at": "2026-12-09T14:06:36+07:00",
+    "title": "Xếp lịch nhận biết tuần học (Lab cách tuần, môn nửa kỳ) & hiển thị dải tuần trên ô ghép",
+    "bullets": [
+      "Xếp lịch: cho phép xếp chung khung Thứ + Tiết với các môn không trùng tuần học trên toàn trường (như Lab tuần chẵn/lẻ, GDQP, Lý luận chính trị, Thực tập xưởng, SHCD/SK*) và giữ nguyên các phân nhóm Lab chẵn/lẻ thay vì gộp trùng.",
+      "Xếp lịch & Trợ lý ĐKMH: chỉ tính xung đột chuyển cơ sở CS1↔CS2, giờ nghỉ trưa P6–P7, chẩn đoán cặp môn trùng và thứ tự bước Đ2 khi hai buổi có chung ít nhất một tuần thực học (vẫn chặn an toàn nếu thiếu dữ liệu tuần).",
+      "Lưới TKB, Đổi nhóm, Chia sẻ, So sánh & Xuất ảnh PNG: hiển thị thẻ chia đôi cạnh nhau rõ dải tuần gọn (VD: T8,10…14 vs T7,9…13, kể cả khi nhảy tuần nghỉ Tết), kiểm tra trùng nhóm/ghim lịch bạn bè theo đúng tuần thực học và cập nhật hướng dẫn tại /docs#planner-modes."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-09-chuan-hoa-loc-da-he-lop-tien",
+    "deployed_at": "2026-12-09T12:06:01+07:00",
+    "title": "Chuẩn hóa lọc đa hệ lớp, Tiếng Nhật K25+/NUT, môn phụ SK*/0 TC & định mức tín chỉ",
+    "bullets": [
+      "Bộ lọc Hệ lớp: hỗ trợ tổ hợp đa nhóm lớp cho CNTN (TN+L), CTTT (TT+CC), CTQT (CN+DT+CC), Song ngành (L+K), chip bật/tắt nhiều nhóm và nhóm mở rộng MyBK (DTQ, CCQ, VL, TX); đổi mặc định an toàn sang lớp L.",
+      "Hộp thoại Thêm TCTD / Môn phụ: bổ sung tab Môn phụ / 0 TC để tra cứu & quét trực tiếp SK1001–SK4003 (tự quét với K25+), SHCD SA000x, AV cơ bản LA0017/19, Tiếng Nhật, GDTC/GDQP, KN OISP và CNTN D.3 mà không bị gắn nhầm thành TCTD.",
+      "Xếp lịch & Quy chế: tách chuẩn điều kiện Học trước (HT — điểm F vẫn đạt HT) với Tiên quyết (TQ), ràng buộc cứng môn Song hành (SH), sửa mã GDTC PE1003/1005/1007 và miễn cổng TCTL sớm cho môn 3xxx/4xxx theo đúng học kỳ CTĐT & hệ 5 năm.",
+      "Tiếng Nhật ĐHNB & CTQT NUT: bổ sung đủ 26 mã Tiếng Nhật mới (LA1021–LA3017 CTQT NUT và LA1049–LA4017 ĐHNB K25+), ghép cặp Kiến thức + Kỹ năng K25+ trong CP-SAT, mở mức tối đa 2 môn/kỳ cho CTQT NUT Điện–Điện tử và giữ riêng nhóm A01–A02 với A03–A04.",
+      "Lộ trình, Định mức & Đổi nhóm lớp: sửa lỗi cộng trùng tín chỉ nhánh chuyên ngành trên CTĐT K24+, giới hạn CP-SAT không xếp thừa TCTD/TCCN vượt định mức, bảo vệ CTĐT gốc của hệ CTQT/CTTA/ĐHNB/CNTN khi quét MyBK và hiển thị ghi chú hạn chế đối tượng lớp ngay trên popover đổi nhóm."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-nang-cap-6-bo-giao-dien-phan",
     "deployed_at": "2026-12-09T10:32:56+07:00",
     "title": "Nâng cấp 6 bộ giao diện phân tầng 5 mức, Custom Theme Studio chống trùng màu & đồng bộ /docs",

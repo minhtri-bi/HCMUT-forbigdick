@@ -1461,11 +1461,15 @@
           <span class="chip">TT · Tiên tiến</span>
           <span class="chip">P · Tăng cường / Dự bị</span>
           <span class="chip">K · Khối đặc thù</span>
+          <span class="chip">DTQ / CCQ / VL / TX · Nhóm mở rộng MyBK</span>
         </div>
+        <p>
+          Các chương trình liên hệ có thể chọn sẵn <strong>tổ hợp đa nhóm lớp</strong> ngay trong bộ lọc <em>Hệ lớp</em> hoặc bấm bật/tắt nhiều chip nhóm cùng lúc: <code>CNTN (TN + L)</code>, <code>CTTT (TT + CC)</code>, <code>CTQT (CN + DT + CC)</code> và <code>Song ngành (L + K)</code>. Khi đổi nhóm lớp trên popover học phần, nếu DKMH có cột <em>Ghi chú / Đối tượng</em> hạn chế khoa/ngành, hệ thống hiển thị trực tiếp thẻ cảnh báo màu hổ phách ngay trên từng dòng nhóm lớp.
+        </p>
 
         <div class="callout is-amber">
-          <span class="callout-title">Quy tắc nhóm Tiếng Nhật hệ ĐHNB</span>
-          Với các học phần Tiếng Nhật hệ Định hướng Nhật Bản (nhóm <code>A</code>): sinh viên <strong>KHMT ĐHNB</strong> chỉ được đăng ký nhóm <code>A01–A02</code>; sinh viên các ngành ĐHNB khác đăng ký nhóm <code>A03–A04</code>.
+          <span class="callout-title">Quy tắc Tiếng Nhật hệ ĐHNB (K24 &amp; K25+) và CTQT NUT</span>
+          Với các học phần Tiếng Nhật hệ Định hướng Nhật Bản (nhóm <code>A</code>): sinh viên <strong>KHMT ĐHNB</strong> dùng nhóm <code>A01–A02</code>; các ngành ĐHNB khác dùng nhóm <code>A03–A04</code> (tự nhận thêm nhóm mở rộng <code>A05+</code> nếu học kỳ mở thêm, không bao giờ lẫn chéo <code>A01–A02</code> ↔ <code>A03–A04</code>). Từ <strong>K25+ ĐHNB</strong>, cặp học phần Kiến thức + Kỹ năng cùng bậc (<code>LA1049–LA4017</code>) được ghép cặp đồng thời trong CP-SAT; sinh viên <strong>CTQT NUT Điện–Điện tử</strong> (<code>LA1021–LA3017</code>) được xếp tối đa 2 môn Tiếng Nhật/kỳ và không bị nhận nhầm sang hệ ĐHNB.
         </div>
 
         <h3>2 công tắc quy chế học vụ &amp; mặc định Bộ lọc</h3>
@@ -1484,9 +1488,9 @@
           Hệ thống cập nhật đầy đủ các ngoại lệ toàn trường (<code>IM1021</code> Khởi nghiệp trừ QLCN — vẫn xếp được TCTD ngay cả khi đã hoàn thành khối <code>B.2.3</code>, <code>GE1013</code> Khoa học Trái đất từ HK251 trừ các khoa bắt buộc/trùng <code>CI1069</code>), tự động chặn môn không hợp lệ (Đại cương, Lý luận Chính trị, Ngoại ngữ nền, GDTC/GDQP, Nhập môn/Tốt nghiệp, <code>EN1003</code> từ HK223, <code>IM3051</code> từ HK251, môn quản lý <code>B.2.3</code> thứ hai) và cảnh báo cặp môn trùng (<code>GE1013 ↔ CI1069</code>, <code>IM1021 ↔ IM1031/CI3289</code>) cũng như cổng TCTL (<code>3xxx/4xxx</code>) hoặc cơ sở ngành của khoa khác ngoài QLCN. Các nhãn độ nhẹ/hình thức thi chỉ mang tính tham khảo cộng đồng — luôn kiểm tra danh sách loại trừ trên <strong>BKeL</strong> và xin xác nhận của <strong>CVHT / BCN Khoa</strong> trước khi ĐKMH.
         </div>
 
-        <h3>Chế độ xếp môn 0 TC bắt buộc &amp; Sàn 11 TC/học kỳ chính</h3>
+        <h3>Chế độ xếp môn 0 TC bắt buộc, tab Môn phụ / 0 TC &amp; Sàn 11 TC/học kỳ chính</h3>
         <p>
-          Trong ngăn <strong>Lọc thêm → Quy chế &amp; Môn 0 TC</strong>, bạn có thể chọn cách bộ giải CP-SAT xử lý các học phần <code>0 TC</code> bắt buộc theo hệ và lọc theo 9 nhóm cụ thể (<em>GDTC</em>, <em>GDQP</em>, <em>CNTN D.3</em>, <em>Tiếng Nhật</em>, <em>Văn hóa Nhật</em>, <em>KN bổ trợ</em>, <em>KN OISP</em>, <em>SHCD</em>, <em>AV cơ bản</em>):
+          Khi quét MyBK với CTĐT từ <strong>K25+</strong>, hệ thống tự động quét thêm nhóm kỹ năng <code>SK1001–SK4003</code>. Bạn cũng có thể bấm <strong>+ Thêm TCTD / Môn phụ</strong> và chuyển sang tab <strong>Môn phụ / 0 TC</strong> để tìm nhanh theo nhóm (<em>Kỹ năng SK*</em>, <em>SHCD SA000x</em>, <em>AV cơ bản LA0017/19</em>, <em>Tiếng Nhật</em>, <em>GDTC PE1003/1005/1007</em>, <em>GDQP</em>, <em>KN OISP</em>, <em>CNTN D.3</em>) hoặc nhập mã 6 ký tự mới để quét trực tiếp lớp mở MyBK mà không bị gán nhầm thành TCTD. Trong ngăn <strong>Lọc thêm → Quy chế &amp; Môn 0 TC</strong>, bạn có thể chọn cách bộ giải CP-SAT xử lý các học phần <code>0 TC</code> bắt buộc theo hệ và lọc theo 9 nhóm cụ thể:
         </p>
         <ul>
           <li><strong>Tự động (mặc định):</strong> Tự động ẩn các nhóm đã đủ định mức (từng Học phần <code>PE*</code>, <code>MI1003</code>, định mức <code>SK1001–SK4003</code>, hoặc <code>SP1041</code> / <code>1/9</code> Kỹ năng xã hội) để khỏi rác danh sách; chỉ đưa vào lịch các nhóm <code>0 TC</code> bắt buộc còn thiếu với <strong>giới hạn an toàn từng nhóm</strong> (không nhồi 2 môn cùng nhóm <code>PE</code>/<code>SK</code>/<code>SP</code> vượt định mức, luôn xếp dưới môn bắt buộc có tín chỉ khi trùng tiết).</li>
@@ -1498,6 +1502,16 @@
           <span class="callout-title">Cảnh báo sàn tối thiểu 11 TC/học kỳ chính</span>
           Theo quy chế đào tạo HCMUT, học kỳ chính yêu cầu đăng ký tối thiểu <strong>11 TC</strong> tính sàn (các môn <code>0 TC</code>, môn mở rộng CNTN <code>D.3</code> và Anh văn cơ bản <code>LA0017</code>/<code>LA0019</code> <strong>không tính</strong> vào sàn này). Khi phương án dưới 11 TC tính sàn, BK Plan hiển thị nhãn <code>&lt; 11 TC sàn</code> kèm lưu ý miễn trừ cho <strong>học kỳ cuối</strong> hoặc sinh viên theo diện <strong>lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ</strong>.
         </div>
+
+        <h3>Xếp lịch nhận biết tuần học (lịch Lab cách tuần &amp; môn nửa học kỳ)</h3>
+        <p>
+          Theo đúng quy tắc MyBK ĐKMH toàn trường, hai học phần có thể xếp chung một khung <strong>Thứ + Tiết</strong> nếu <strong>không có bất kỳ tuần học nào giao nhau</strong> — phổ biến ở các buổi Thí nghiệm / Lab cách tuần (tuần chẵn vs tuần lẻ trên CSE, Điện–Điện tử, Cơ khí, Hóa học, Xây dựng, Vật liệu, Địa chất, Môi trường, PFIEV, Tiên tiến) hoặc các học phần nửa đầu vs nửa cuối học kỳ (GDQP <code>MI1003</code>, Lý luận chính trị, Thực tập xưởng, Chuyên đề, SHCD <code>SA000x</code>, Kỹ năng <code>SK*</code>/<code>SP*</code>).
+        </p>
+        <ul>
+          <li><strong>Giữ nguyên biến thể Lab chẵn/lẻ:</strong> Bộ giải phân biệt đầy đủ các phân nhóm khác tuần học (VD: <code>A01_A01</code> tuần chẵn vs <code>A01_A02</code> tuần lẻ) thay vì gộp trùng mất phương án.</li>
+          <li><strong>Chuyển cơ sở &amp; nghỉ trưa đúng tuần thực học:</strong> Hai buổi CS1 ↔ CS2 hoặc hai tiết liền trưa <code>P6–P7</code> chỉ tính xung đột / phạt chuyển cơ sở khi xảy ra trong <em>cùng ít nhất một tuần</em>.</li>
+          <li><strong>Hiển thị rõ trên lưới TKB &amp; bảo vệ an toàn khi thiếu tuần:</strong> Khi hai môn khác tuần dùng chung một ô giờ, lưới TKB chia đôi thẻ đặt cạnh nhau kèm nhãn dải tuần gọn (VD: <code>T8,10…14</code> vs <code>T7,9…13</code>, hoặc <code>T1–7</code> vs <code>T8–15</code>) và chú thích <em>Khác tuần — không trùng lịch</em>. Nếu ít nhất một buổi thiếu dữ liệu tuần, hệ thống mặc định <strong>chặn an toàn</strong> để tránh trùng giờ ngoài ý muốn.</li>
+        </ul>
       </section>
 
       <!-- 3. Rubric -->
@@ -1835,17 +1849,18 @@
 
         <h3>Phân biệt 4 loại điều kiện học phần</h3>
         <ul>
-          <li><strong>Tiên quyết (<code>TQ</code>):</strong> Bắt buộc đã học và <strong>đạt</strong> môn trước đó.</li>
-          <li><strong>Học trước (<code>HT</code>):</strong> Bắt buộc đã từng học môn trước (có điểm, hoặc đang học kỳ này nếu bật <em>Tính đậu kỳ này</em>).</li>
-          <li><strong>Song hành (<code>SH</code>):</strong> Phải đăng ký học cùng kỳ hoặc đã học trước đó.</li>
+          <li><strong>Tiên quyết (<code>TQ</code>):</strong> Bắt buộc đã học và <strong>đạt</strong> môn trước đó (điểm <code>F</code> không thỏa mãn <code>TQ</code>).</li>
+          <li><strong>Học trước (<code>HT</code>):</strong> Bắt buộc đã từng học môn trước (kể cả đã từng rớt <code>F</code>, hoặc đang học kỳ này nếu bật <em>Tính đậu kỳ này</em>).</li>
+          <li><strong>Song hành (<code>SH</code>):</strong> Phải đăng ký học cùng kỳ (bộ giải CP-SAT ràng buộc cứng <code>A ≤ B</code> khi môn song hành <code>B</code> chưa đạt) hoặc đã học trước đó.</li>
           <li><strong>Khuyến nghị (<code>KN</code>):</strong> Không chặn đăng ký, nhưng học khi chưa có nền tảng sẽ bị cộng điểm độ nặng trong Rubric để cảnh báo.</li>
         </ul>
 
         <h3>Các quy tắc lọc đặc thù hay gặp ở HCMUT</h3>
         <ul>
+          <li><strong>Cổng TCTL linh hoạt theo ngành &amp; CTĐT 5 năm:</strong> Các học phần mã <code>3xxx</code> bố trí sẵn từ HK4 trở xuống và <code>4xxx</code> từ HK6 trở xuống trong CTĐT được miễn cổng TCTL sớm; với chương trình 5 năm (<code>≥ 150 TC</code> như Kiến trúc, PFIEV, Song ngành), ngưỡng TCTL năm 3/4/5 tự co giãn theo tỉ lệ tổng tín chỉ tốt nghiệp.</li>
           <li><strong>Chống nhảy cóc Lý luận Chính trị:</strong> Chuỗi thứ tự chuẩn là <code>SP1031</code> (Triết học) → <code>SP1033</code> (KTCT) → <code>SP1035</code> (CNXHKH) → <code>SP1039</code> (Lịch sử Đảng) → <code>SP1037</code> (Tư tưởng HCM).</li>
           <li><strong>Khối Quản lý đại cương (<code>B.2.3</code>):</strong> Chỉ cần hoàn thành 1 môn (3 TC) như <code>IM1013</code>, <code>IM1023</code>, <code>IM1025</code>, <code>IM1031</code>. Khi đã đủ, các môn còn lại cùng khối được lọc bớt để tránh học thừa (sinh viên Khoa QLCN vẫn giữ đầy đủ môn chuyên ngành <code>IM2xxx–IM4xxx</code>).</li>
-          <li><strong>Giáo dục Thể chất (<code>J.1 / J.2</code>):</strong> Mỗi phần chỉ chọn tối đa 1 môn thể thao; hệ thống không ghép 2 môn cùng thuộc <code>J.1</code> hoặc cùng thuộc <code>J.2</code> trong cùng học kỳ.</li>
+          <li><strong>Giáo dục Thể chất (<code>PE1003</code> HP1 · <code>PE1005</code> HP2 · <code>PE1007</code> HP3):</strong> Mỗi học phần chỉ chọn tối đa 1 môn thể thao; hệ thống nhận đúng <code>PE1003/1005/1007</code> và cả tên song ngữ <em>Physical Education 1/2/3</em>.</li>
           <li><strong>Đồ án 1 TC (<code>E.1 / E.2</code>):</strong> Mặc định ẩn bằng công tắc <em>Ẩn các môn Đồ án</em> để ưu tiên lịch đại trà; tắt công tắc hoặc Ghim trực tiếp nếu bạn dự định làm Đồ án kỳ này.</li>
         </ul>
 
