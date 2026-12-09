@@ -562,7 +562,7 @@
           typeof refreshRadarState === "function" &&
           (radarState.data?.smart_config?.enabled ||
             (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
-            ($("radarDrawer") && !$("radarDrawer").hidden))
+            ($("radarModal") && !$("radarModal").hidden))
         ) {
           refreshRadarState();
         }

@@ -1186,3 +1186,697 @@ def test_session_manager_reset_hysteresis_min_seats_and_solve_sync(tmp_path: Pat
     st2.run_solve(st2.last_filter.model_copy(update={"rank_mode": "balanced"}))
     assert len(st2.radar_opportunities) >= 1
     assert hub.subscriber_stats()["unique_watched_courses"] >= 1
+
+
+def test_radar_session_watch_lifecycle_bounds_expiry_crowd_skip_and_auth_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """User-configurable logged-in MyBK session watcher: bounds, Crowd-fresh skip, workspace sync, expiry & 401/429 pause."""
+    from urllib.error import HTTPError
+
+    import hcmut_planner.webapp as webapp_mod
+
+    fake_now = [5000.0]
+    monkeypatch.setattr(webapp_mod, "monotonic", lambda: fake_now[0], raising=False)
+
+    # Multi-faculty workspace: CSE (CO2039), EEE (EE2003), Mechanical (ME2001)
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="262_D1",
+        earned_credits=60,
+        gpa_4=3.1,
+        gpa_10=7.8,
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3),
+            WorkspaceCourse(code="EE2003", name="Mạch điện tử", credits=3),
+            WorkspaceCourse(code="ME2001", name="Cơ học kỹ thuật", credits=3),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2039",
+                group="L01",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=40,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="B1-202", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="ME2001",
+                group="L01",
+                registered=45,
+                capacity=45,
+                slots=(WorkspaceSlot(day=4, start=7, end=9, room="C4-101", campus="CS1"),),
+            ),
+        ),
+    )
+
+    fetch_calls: list[list[str]] = []
+    fetch_mode = ["ok"]
+
+    def _fake_fetch(
+        cur_ws: WorkspaceData,
+        codes: list[str],
+        *,
+        storage_state: Any = None,
+        target_dot_hint: str = "",
+        session_out: dict[str, Any] | None = None,
+        mybk_health: str = "",
+        on_public_seats: Any = None,
+    ) -> WorkspaceData:
+        _ = (storage_state, target_dot_hint, mybk_health)
+        fetch_calls.append(list(codes))
+        if fetch_mode[0] == "401":
+            raise HTTPError(
+                "https://mybk.hcmut.edu.vn/dkmh/searchMonHocDangKy.action",
+                401,
+                "Unauthorized",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=None,
+            )
+        if fetch_mode[0] == "429":
+            raise HTTPError(
+                "https://mybk.hcmut.edu.vn/dkmh/searchMonHocDangKy.action",
+                429,
+                "Too Many Requests",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=None,
+            )
+        if session_out is not None:
+            session_out["cookies"] = [
+                {"name": "JSESSIONID", "value": "LIVE_USER_SESSION", "domain": "mybk.hcmut.edu.vn"}
+            ]
+        new_secs = []
+        for s in cur_ws.sections:
+            if s.code in codes:
+                updated = s.model_copy(update={"registered": max(0, (s.capacity or 50) - 2)})
+                new_secs.append(updated)
+                if on_public_seats is not None:
+                    on_public_seats("DOT262", cur_ws.term, s.code, (updated,))
+            else:
+                new_secs.append(s)
+        return cur_ws.model_copy(update={"sections": tuple(new_secs)})
+
+    monkeypatch.setattr(
+        webapp_mod, "quick_fetch_extra_courses_via_http", _fake_fetch, raising=False
+    )
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.seat_feed_hub = SeatFeedHub(clock=lambda: fake_now[0])
+    state.load_workspace(ws, save_cache=False)
+    state.add_radar_rule(course_code="CO2039", fit_current_schedule=False)
+    state.add_radar_rule(course_code="EE2003", fit_current_schedule=False)
+    state.add_radar_rule(course_code="ME2001", fit_current_schedule=False)
+
+    port = server.server_address[1]
+    csrf = state.csrf_token
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _post(path: str, body: dict[str, Any]):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+            )
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # 1. Without logged-in MyBK session -> needs_login=True
+        st_no_login, d_no_login = _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 30, "interval_seconds": 35},
+        )
+        assert st_no_login == 200
+        assert d_no_login["ok"] is False and d_no_login["needs_login"] is True
+        assert d_no_login["radar"]["session_watch"]["active"] is False
+
+        # 2. Out-of-range duration/interval rejected by Pydantic schema (400)
+        st_bad_dur, _ = _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 999, "interval_seconds": 35},
+        )
+        assert st_bad_dur == 400
+        st_bad_int, _ = _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 30, "interval_seconds": 10},
+        )
+        assert st_bad_int == 400
+
+        # 3. Log in user session & enable 15-minute auto-watch (30s interval)
+        state.mybk_storage_state = {
+            "cookies": [
+                {"name": "JSESSIONID", "value": "USER_COOKIE_V1", "domain": "mybk.hcmut.edu.vn"}
+            ]
+        }
+        st_on, d_on = _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 15, "interval_seconds": 30},
+        )
+        assert st_on == 200 and d_on["ok"] is True
+        sw = d_on["radar"]["session_watch"]
+        assert sw["active"] is True
+        assert sw["max_duration_minutes"] == 15
+        assert sw["interval_seconds"] == 30
+        assert 890 <= sw["remaining_seconds"] <= 900
+        assert sw["expires_at"] is not None
+
+        # 4. Crowd-fresh <= 20s skip on automatic tick (codes=[]): CO2039 fresh, EE2003/ME2001 stale
+        state.seat_feed_hub.publish_public_sections(
+            dot_id="DOT262",
+            term="HK262",
+            course_code="CO2039",
+            sections=(
+                PublicSectionSeat(
+                    course_code="CO2039",
+                    group="L01",
+                    registered=49,
+                    capacity=50,
+                    slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-101", campus="CS2"),),
+                ),
+            ),
+            source="crowd",
+        )
+        fake_now[0] += 5.0
+        st_auto, d_auto = _post("/api/radar/refresh", {"codes": []})
+        assert st_auto == 200 and d_auto["ok"] is True
+        assert d_auto["crowd_reused_codes"] == ["CO2039"]
+        assert set(d_auto["refreshed_codes"]) == {"EE2003", "ME2001"}
+        assert len(fetch_calls) == 1 and "CO2039" not in fetch_calls[0]
+        # Workspace sections synchronized in RAM with live MyBK counts!
+        assert state.workspace is not None
+        ws_by_code = {s.code: s for s in state.workspace.sections}
+        assert ws_by_code["EE2003"].registered == 38
+        assert ws_by_code["ME2001"].registered == 43
+        assert d_auto["radar"]["session_watch"]["polls_completed"] == 1
+
+        # 5. If ALL watched courses are Crowd-fresh <= 20s -> 0 upstream MyBK requests!
+        fake_now[0] += 35.0
+        for code in ("CO2039", "EE2003", "ME2001"):
+            state.seat_feed_hub.publish_public_sections(
+                dot_id="DOT262",
+                term="HK262",
+                course_code=code,
+                sections=(
+                    PublicSectionSeat(course_code=code, group="L01", registered=39, capacity=40),
+                ),
+                source="crowd",
+            )
+        st_skip_all, d_skip_all = _post("/api/radar/refresh", {"codes": []})
+        assert st_skip_all == 200 and d_skip_all["ok"] is True
+        assert d_skip_all["refreshed_codes"] == []
+        assert set(d_skip_all["crowd_reused_codes"]) == {"CO2039", "EE2003", "ME2001"}
+        assert len(fetch_calls) == 1  # Still only 1 upstream call!
+
+        # 6. Upstream 401 auto-pauses session_watch safely with paused_reason
+        fake_now[0] += 35.0
+        fetch_mode[0] = "401"
+        st_401, d_401 = _post("/api/radar/refresh", {"codes": ["CO2039"]})
+        assert st_401 == 200 and d_401["ok"] is False and d_401["session_expired"] is True
+        assert d_401["radar"]["session_watch"]["active"] is False
+        assert d_401["radar"]["session_watch"]["paused_reason"] != ""
+
+        # 7. Re-enable and test 429 auto-pause
+        _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 15, "interval_seconds": 30},
+        )
+        fake_now[0] += 35.0
+        fetch_mode[0] = "429"
+        st_429, d_429 = _post("/api/radar/refresh", {"codes": ["CO2039"]})
+        assert st_429 == 429 and d_429["rate_limited"] is True
+        assert d_429["radar"]["session_watch"]["active"] is False
+
+        # 8. Re-enable for 5 min, advance past 5 min -> auto-expires (expired=True) with 0 MyBK calls
+        _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 5, "interval_seconds": 30},
+        )
+        calls_before_exp = len(fetch_calls)
+        fake_now[0] += 310.0
+        st_exp, d_exp = _post("/api/radar/refresh", {"codes": []})
+        assert st_exp == 200 and d_exp["ok"] is False and d_exp["expired"] is True
+        assert d_exp["radar"]["session_watch"]["active"] is False
+        assert "hết thời gian" in d_exp["radar"]["session_watch"]["paused_reason"].lower()
+        assert len(fetch_calls) == calls_before_exp
+
+        # 9. Re-enable then logout_mybk() -> immediately stops session_watch
+        _post(
+            "/api/radar/session-watch",
+            {"active": True, "max_duration_minutes": 30, "interval_seconds": 35},
+        )
+        assert state.get_radar_snapshot()["session_watch"]["active"] is True
+        state.logout_mybk()
+        snap_after_logout = state.get_radar_snapshot()
+        assert snap_after_logout["session_watch"]["active"] is False
+        assert snap_after_logout["has_live_session"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # 10. Public Demo strictly forbids /api/radar/session-watch (403)
+    demo_srv, demo_state = create_server(
+        host="127.0.0.1", port=0, root_dir=tmp_path / "demo", public_demo=True
+    )
+    demo_th = threading.Thread(target=demo_srv.serve_forever, daemon=True)
+    demo_th.start()
+    try:
+        conn = HTTPConnection("127.0.0.1", demo_srv.server_address[1], timeout=5)
+        conn.request(
+            "POST",
+            "/api/radar/session-watch",
+            body=json.dumps(
+                {"active": True, "max_duration_minutes": 30, "interval_seconds": 35}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": demo_state.csrf_token},
+        )
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        assert resp.status == 403
+    finally:
+        demo_srv.shutdown()
+        demo_srv.server_close()
+
+
+def test_radar_live_seats_delta_week_aware_fit_quick_picks_and_non_alert_sse(tmp_path: Path):
+    """Live ticker payload computes real-time deltas, week-aware fits_schedule, quick-picks, and streams non-alert SSE snapshots."""
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="262_D1",
+        earned_credits=60,
+        gpa_4=3.2,
+        gpa_10=8.0,
+        target_semester=4,
+        detected_prefix="A",
+        courses=(
+            WorkspaceCourse(code="CO2039", name="Lập trình nâng cao", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="EE2003", name="Mạch điện tử", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="ME2001", name="Cơ học kỹ thuật", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="CH1003", name="Hóa đại cương", credits=3, mandatory_term=4),
+        ),
+        registered_d1={"CO2039": "A01"},
+        sections=(
+            WorkspaceSection(
+                code="CO2039",
+                group="A01",
+                registered=30,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=2, end=4, room="A4-101", campus="CS1", weeks=(2, 4, 6, 8)
+                    ),
+                ),
+            ),
+            # Disjoint odd weeks on same day/period -> week-aware fits_schedule MUST be True!
+            WorkspaceSection(
+                code="EE2003",
+                group="A01",
+                registered=49,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=2, end=4, room="B1-202", campus="CS1", weeks=(1, 3, 5, 7)
+                    ),
+                ),
+            ),
+            # Overlapping even week on same day/period -> fits_schedule MUST be False!
+            WorkspaceSection(
+                code="EE2003",
+                group="A02",
+                registered=48,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=2, end=4, room="B1-203", campus="CS1", weeks=(2, 4, 6, 8)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="ME2001",
+                group="A01",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="C4-102", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="CH1003",
+                group="A01",
+                registered=48,
+                capacity=50,
+                slots=(WorkspaceSlot(day=6, start=7, end=9, room="B2-101", campus="CS1"),),
+            ),
+        ),
+    )
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.load_workspace(ws, save_cache=False)
+    state.run_solve(
+        state.last_filter.model_copy(
+            update={"min_credits": 3, "max_credits": 6, "allowed_prefixes": ("A",)}
+        )
+    )
+    # Watch EE2003 (week-aware check) and ME2001 (min_seats=5 so 45->47 change is a non-alert update!)
+    state.add_radar_rule(course_code="EE2003", fit_current_schedule=True)
+    state.add_radar_rule(course_code="ME2001", min_seats=5, fit_current_schedule=False)
+
+    snap0 = state.get_radar_snapshot()
+    assert "EE2003" in snap0["live_seats"]
+    ee_secs = {s["group"]: s for s in snap0["live_seats"]["EE2003"]["sections"]}
+    assert ee_secs["A01"]["fits_schedule"] is True
+    assert ee_secs["A02"]["fits_schedule"] is False
+    assert snap0["live_summary"]["watched_courses"] == 2
+    assert snap0["live_summary"]["full_sections_count"] >= 1
+    qp_codes = {q["code"] for q in snap0["quick_pick_courses"]}
+    assert "CH1003" in qp_codes  # Tight unwatched course offered as 1-click quick pick
+
+    # Seed ME2001 at 45/50 (rem=5) then open SSE and update to 47/50 (rem=3 < min_seats=5 => 0 alerts)
+    assert state.seat_feed_hub is not None
+    state.seat_feed_hub.publish_public_sections(
+        dot_id="DOT1",
+        term="HK262",
+        course_code="ME2001",
+        sections=(
+            PublicSectionSeat(
+                course_code="ME2001",
+                group="A01",
+                registered=45,
+                capacity=50,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, room="C4-102", campus="CS1"),),
+            ),
+        ),
+        source="crowd",
+    )
+
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        sse_conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        sse_conn.request("GET", "/api/radar/events")
+        sse_resp = sse_conn.getresponse()
+        assert sse_resp.status == 200
+
+        def _read_sse_event() -> tuple[str, dict[str, Any]]:
+            ev_name = ""
+            data_payload: dict[str, Any] = {}
+            while True:
+                line = sse_resp.fp.readline().decode("utf-8")
+                if not line or line == "\n":
+                    if ev_name:
+                        return ev_name, data_payload
+                    continue
+                if line.startswith("event: "):
+                    ev_name = line[7:].strip()
+                elif line.startswith("data: "):
+                    data_payload = json.loads(line[6:])
+
+        ev0, payload0 = _read_sse_event()
+        assert ev0 == "snapshot"
+        assert payload0["radar"]["live_seats"]["ME2001"]["sections"][0]["registered"] == 45
+
+        # Publish non-alert seat change 45/50 -> 47/50 (rem drops 5 -> 3, delta = -2)
+        state.seat_feed_hub.publish_public_sections(
+            dot_id="DOT1",
+            term="HK262",
+            course_code="ME2001",
+            sections=(
+                PublicSectionSeat(
+                    course_code="ME2001",
+                    group="A01",
+                    registered=47,
+                    capacity=50,
+                    slots=(WorkspaceSlot(day=5, start=2, end=4, room="C4-102", campus="CS1"),),
+                ),
+            ),
+            source="crowd",
+        )
+        ev1, payload1 = _read_sse_event()
+        sse_conn.close()
+        assert ev1 == "snapshot"
+        me_sec = payload1["radar"]["live_seats"]["ME2001"]["sections"][0]
+        assert me_sec["registered"] == 47
+        assert me_sec["remaining"] == 3
+        assert me_sec["prev_remaining"] == 5
+        assert me_sec["delta"] == -2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_playwright_radar_single_popup_live_ticker_and_mobile_qa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Live Playwright Edge E2E: single #radarModal popup, continuous ticker, session watch, live SSE update, inline steps, dark/light & mobile 390x844."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    import hcmut_planner.webapp as webapp_mod
+
+    def _offline_fetch(
+        cur_ws: WorkspaceData,
+        codes: list[str],
+        *,
+        storage_state: Any = None,
+        target_dot_hint: str = "",
+        session_out: dict[str, Any] | None = None,
+        mybk_health: str = "",
+        on_public_seats: Any = None,
+    ) -> WorkspaceData:
+        _ = (storage_state, target_dot_hint, session_out, mybk_health)
+        if on_public_seats is not None:
+            for c in codes:
+                secs = tuple(s for s in cur_ws.sections if s.code == c)
+                if secs:
+                    on_public_seats("DOT1", cur_ws.term, c, secs)
+        return cur_ws
+
+    monkeypatch.setattr(
+        webapp_mod, "quick_fetch_extra_courses_via_http", _offline_fetch, raising=False
+    )
+
+    ws = WorkspaceData(
+        term="HK262",
+        dot_dk_name="262_D1",
+        program_name="Kỹ thuật Điện — Điện tử",
+        detected_prefix="L",
+        earned_credits=60,
+        gpa_4=3.1,
+        gpa_10=7.8,
+        target_semester=4,
+        courses=(
+            WorkspaceCourse(code="EE2003", name="Mạch điện tử", credits=3, mandatory_term=4),
+            WorkspaceCourse(code="ME2001", name="Cơ học kỹ thuật", credits=3, mandatory_term=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=25,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(
+                        day=6, start=7, end=9, room="B4-201", campus="CS1", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L02",
+                registered=50,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=2, start=2, end=4, room="H6-102", campus="CS2", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+            WorkspaceSection(
+                code="ME2001",
+                group="L01",
+                registered=50,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(
+                        day=3, start=2, end=4, room="C4-101", campus="CS1", weeks=(1, 2, 3, 4)
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.load_workspace(ws, save_cache=False)
+    state.mybk_storage_state = {
+        "cookies": [
+            {"name": "JSESSIONID", "value": "PW_TEST_COOKIE", "domain": "mybk.hcmut.edu.vn"}
+        ]
+    }
+    state.run_solve(
+        state.last_filter.model_copy(
+            update={"min_credits": 3, "max_credits": 9, "allowed_prefixes": ("L",)}
+        )
+    )
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = None
+            launch_errors: list[str] = []
+            for launch_kwargs in (
+                {"channel": "msedge", "headless": True},
+                {"channel": "chrome", "headless": True},
+                {"headless": True},
+            ):
+                try:
+                    browser = p.chromium.launch(**launch_kwargs)
+                    break
+                except (playwright_sync.Error, OSError) as exc:
+                    launch_errors.append(str(exc))
+            if browser is None:
+                pytest.skip(f"No Chromium/Edge executable available: {launch_errors[:1]}")
+
+            page = browser.new_page(viewport={"width": 1366, "height": 768})
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            page.goto(base, wait_until="networkidle")
+            page.wait_for_selector("#btnOpenRadar", timeout=10000)
+
+            # 1. Strictly ONE minimalist popup (#radarModal); old drawer + 2nd modal are gone!
+            assert page.locator("#radarDrawer").count() == 0
+            assert page.locator("#radarPreviewModal").count() == 0
+            assert page.locator("#radarModal").count() == 1
+
+            # 2. Open popup & verify live ticker controls + quick-pick chips + auto-discovered opportunities
+            page.click("#btnOpenRadar")
+            page.wait_for_selector("#radarModal:not([hidden])", timeout=5000)
+            assert page.locator("#radarLiveBar").is_visible()
+            assert page.locator("#selRadarMaxDuration").is_visible()
+            assert page.locator("#selRadarInterval").is_visible()
+            assert page.locator("#btnRadarToggleWatch").is_visible()
+
+            # Change max duration to 60m and start session watch
+            page.select_option("#selRadarMaxDuration", "60")
+            page.select_option("#selRadarInterval", "30")
+            page.click("#btnRadarToggleWatch")
+            page.wait_for_function(
+                "() => document.querySelector('#btnRadarToggleWatch')?.textContent?.includes('Dừng')",
+                timeout=5000,
+            )
+
+            # 3. Add ME2001 via input (quick-add) -> live card shows 50/50
+            page.fill("#inpRadarCode", "ME2001")
+            page.click("#btnRadarAddRule")
+            page.wait_for_function(
+                "() => document.querySelector('#radarWatchList')?.textContent?.includes('ME2001')",
+                timeout=5000,
+            )
+            assert "50/50" in page.locator("#radarWatchList").inner_text()
+
+            # 4. Stream a live seat opening (50/50 -> 49/50) over SSE -> popup updates in real time!
+            assert state.seat_feed_hub is not None
+            state.seat_feed_hub.publish_public_sections(
+                dot_id="DOT1",
+                term="HK262",
+                course_code="ME2001",
+                sections=(
+                    PublicSectionSeat(
+                        course_code="ME2001",
+                        group="L01",
+                        registered=49,
+                        capacity=50,
+                        slots=(
+                            WorkspaceSlot(
+                                day=3,
+                                start=2,
+                                end=4,
+                                room="C4-101",
+                                campus="CS1",
+                                weeks=(1, 2, 3, 4),
+                            ),
+                        ),
+                    ),
+                ),
+                source="crowd",
+            )
+            page.wait_for_function(
+                "() => document.querySelector('#radarWatchList')?.textContent?.includes('49/50')",
+                timeout=5000,
+            )
+
+            # 5. Inline expandable Bước ĐKMH inside opportunity card (zero 2nd modal)
+            page.wait_for_selector("#radarOpportunityList [data-radar-expand]", timeout=5000)
+            page.locator("#radarOpportunityList [data-radar-expand]").first.click()
+            page.wait_for_selector("#radarOpportunityList .radar-inline-detail", timeout=5000)
+            assert page.locator("#radarPreviewModal").count() == 0
+
+            # 6. Check typography floor (>= 12px) and zero horizontal overflow on Dark + Light + Mobile
+            for theme_id, vp in (
+                ("pure-black", {"width": 1366, "height": 768}),
+                ("warm-paper", {"width": 1366, "height": 768}),
+                ("pure-black", {"width": 390, "height": 844}),
+            ):
+                page.set_viewport_size(vp)
+                page.evaluate(
+                    "(t) => { document.documentElement.dataset.theme = t; document.documentElement.dataset.scheme = t === 'warm-paper' ? 'light' : 'dark'; }",
+                    theme_id,
+                )
+                qa = page.evaluate(
+                    """() => {
+                      const docOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+                      const card = document.querySelector('#radarModal .radar-modal-card');
+                      const cardOverflow = card ? (card.scrollWidth > card.clientWidth + 1) : true;
+                      const smallFonts = [];
+                      if (card) {
+                        for (const el of card.querySelectorAll('*')) {
+                          const cs = getComputedStyle(el);
+                          if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                          const rect = el.getBoundingClientRect();
+                          if (rect.width === 0 || rect.height === 0) continue;
+                          const hasText = Array.from(el.childNodes).some(
+                            (n) => n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0
+                          );
+                          if (!hasText) continue;
+                          const fs = parseFloat(cs.fontSize || '14');
+                          if (fs < 11.9) smallFonts.push({ tag: el.tagName, cls: el.className, fs });
+                        }
+                      }
+                      return { docOverflow, cardOverflow, smallFonts };
+                    }"""
+                )
+                assert qa["docOverflow"] is False, f"Doc overflow on {theme_id} {vp}"
+                assert qa["cardOverflow"] is False, f"Modal card overflow on {theme_id} {vp}"
+                assert qa["smallFonts"] == [], (
+                    f"Sub-12px fonts in #radarModal ({theme_id} {vp}): {qa['smallFonts']}"
+                )
+
+            # Stop session watch cleanly before closing
+            page.click("#btnRadarToggleWatch")
+            page.wait_for_function(
+                "() => document.querySelector('#btnRadarToggleWatch')?.textContent?.includes('Bắt đầu')",
+                timeout=5000,
+            )
+            browser.close()
+            assert console_errors == [], f"Console errors: {console_errors}"
+            assert page_errors == [], f"Uncaught page errors: {page_errors}"
+    finally:
+        server.shutdown()
+        server.server_close()

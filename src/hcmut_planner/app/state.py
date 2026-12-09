@@ -57,7 +57,8 @@ from ..domain.models import (
     WorkspaceData,
     WorkspaceSection,
 )
-from ..domain.text import facade_override
+from ..domain.schedule import section_has_campus_switch, sections_conflict
+from ..domain.text import facade_override, norm_group_key
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
 from ..mybk.monitor import (
     MybkHealthMonitor,
@@ -78,6 +79,7 @@ from ..mybk.seat_radar import (
 )
 from ..mybk.security import has_valid_mybk_cookies
 from ..planner.eligibility import workspace_from_snapshot
+from ..planner.scoring import _section_hits_busy_slots
 from ..planner.solver import solve_interactive
 from ..planner.upgrade_radar import (
     discover_rubric_upgrade_targets,
@@ -89,6 +91,7 @@ from ..rules.tctd import TctdStudentContext
 from ..rules.tracks import (
     detect_class_prefix_from_progress,
     get_track_prefix_presets,
+    group_matches_prefixes,
     summarize_workspace_prefixes,
 )
 from ..tables import canonicalize_mybk_grade_letter
@@ -108,11 +111,32 @@ _CTDT_TKB_SESSION_CACHE_TTL_SECONDS = 1800.0
 _MAX_RADAR_EXPLICIT_RULES = 12
 _RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS = 30.0
 _RADAR_WEBHOOK_TEST_COOLDOWN_SECONDS = 60.0
+_RADAR_WATCH_MIN_MINUTES = 5
+_RADAR_WATCH_MAX_MINUTES = 240
+_RADAR_WATCH_DEFAULT_MINUTES = 30
+_RADAR_WATCH_MIN_INTERVAL_SECONDS = 30
+_RADAR_WATCH_MAX_INTERVAL_SECONDS = 180
+_RADAR_WATCH_DEFAULT_INTERVAL_SECONDS = 35
+_RADAR_CROWD_FRESH_SKIP_SECONDS = 20.0
 _VN_TZ = timezone(timedelta(hours=7))
 
 
 def _now_vn_iso() -> str:
     return datetime.now(_VN_TZ).isoformat(timespec="seconds")
+
+
+def _format_live_slots_label(slots: Sequence[Any]) -> str:
+    parts: list[str] = []
+    for sl in slots[:2]:
+        day = int(getattr(sl, "day", 0) or 0)
+        st = int(getattr(sl, "start", 0) or 0)
+        en = int(getattr(sl, "end", 0) or 0)
+        if day <= 0 or st <= 0:
+            continue
+        d_lbl = "CN" if day == 8 else f"T{day}"
+        p_lbl = f"P{st}" if en <= st else f"P{st}–{en}"
+        parts.append(f"{d_lbl} {p_lbl}")
+    return " · ".join(parts)
 
 
 def _scan_fn_accepts_ctdt_cache(fn: Callable[..., Any]) -> bool:
@@ -284,6 +308,16 @@ class AppState:
     radar_discord_webhook: str = field(default="", repr=False)
     radar_last_personal_refresh_at: float = field(default=0.0, repr=False)
     radar_last_webhook_test_at: float = field(default=0.0, repr=False)
+    radar_watch_active: bool = field(default=False, repr=False)
+    radar_watch_max_minutes: int = field(default=_RADAR_WATCH_DEFAULT_MINUTES, repr=False)
+    radar_watch_interval_s: int = field(default=_RADAR_WATCH_DEFAULT_INTERVAL_SECONDS, repr=False)
+    radar_watch_started_at: str = field(default="", repr=False)
+    radar_watch_expires_at: str = field(default="", repr=False)
+    radar_watch_expires_mono: float = field(default=0.0, repr=False)
+    radar_watch_polls: int = field(default=0, repr=False)
+    radar_watch_last_poll_at: str = field(default="", repr=False)
+    radar_watch_paused_reason: str = field(default="", repr=False)
+    radar_refresh_cursor: int = field(default=0, repr=False)
     _radar_closed: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -1390,6 +1424,14 @@ class AppState:
         self.radar_discord_webhook = ""
         self.radar_last_personal_refresh_at = 0.0
         self.radar_last_webhook_test_at = 0.0
+        self.radar_watch_active = False
+        self.radar_watch_started_at = ""
+        self.radar_watch_expires_at = ""
+        self.radar_watch_expires_mono = 0.0
+        self.radar_watch_polls = 0
+        self.radar_watch_last_poll_at = ""
+        self.radar_watch_paused_reason = ""
+        self.radar_refresh_cursor = 0
         self.radar_alert_seq += 1
         self.radar_alert_cond.notify_all()
 
@@ -1440,13 +1482,302 @@ class AppState:
                 return copy.deepcopy(cl)
         return copy.deepcopy(clusters[0]) if isinstance(clusters[0], dict) else None
 
+    def _build_radar_live_view(
+        self,
+        *,
+        ws: WorkspaceData | None,
+        flt: InteractiveFilter,
+        baseline: dict[str, Any] | None,
+        rules: Sequence[SeatWatchRule],
+        opps: Sequence[RubricUpgradeOpportunity],
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+        """Compute live per-course seat telemetry, summary counters, and 1-click quick-pick courses."""
+        dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        courses_by_code: dict[str, WorkspaceCourse] = (
+            {c.code.strip().upper(): c for c in ws.courses if c.code.strip()} if ws else {}
+        )
+        ws_secs_by_code: dict[str, list[WorkspaceSection]] = {}
+        if ws is not None:
+            for s in ws.sections:
+                cu = s.code.strip().upper()
+                if cu:
+                    ws_secs_by_code.setdefault(cu, []).append(s)
+
+        # Build baseline occupied sections (selected plan or D1) for week-aware fit checks
+        base_sections_by_code: dict[str, WorkspaceSection] = {}
+        if baseline is not None:
+            base_groups: dict[str, str] = {}
+            for st in baseline.get("steps", ()):
+                if isinstance(st, dict) and st.get("code") and st.get("to_group"):
+                    base_groups[str(st["code"]).strip().upper()] = str(st["to_group"]).strip()
+            for item in baseline.get("added_courses", ()):
+                if isinstance(item, dict) and item.get("code") and item.get("group"):
+                    base_groups.setdefault(
+                        str(item["code"]).strip().upper(), str(item["group"]).strip()
+                    )
+            for day_slots in (baseline.get("day_schedule") or {}).values():
+                if not isinstance(day_slots, list):
+                    continue
+                for sl in day_slots:
+                    if isinstance(sl, dict) and sl.get("code") and sl.get("group"):
+                        base_groups.setdefault(
+                            str(sl["code"]).strip().upper(), str(sl["group"]).strip()
+                        )
+            for code_k, grp_v in base_groups.items():
+                secs_k = ws_secs_by_code.get(code_k, ())
+                g_up = grp_v.upper()
+                g_norm = norm_group_key(grp_v)
+                match_sec = next(
+                    (
+                        s
+                        for s in secs_k
+                        if s.label.upper() == g_up
+                        or s.group.upper() == g_up
+                        or norm_group_key(s.label) == g_norm
+                    ),
+                    None,
+                )
+                if match_sec is not None:
+                    base_sections_by_code[code_k] = match_sec
+        elif ws is not None:
+            for d1_code, d1_grp in ws.registered_d1.items():
+                cu = d1_code.strip().upper()
+                g_up = str(d1_grp).strip().upper()
+                secs_k = ws_secs_by_code.get(cu, ())
+                match_sec = next(
+                    (s for s in secs_k if s.label.upper() == g_up or s.group.upper() == g_up),
+                    None,
+                )
+                if match_sec is not None:
+                    base_sections_by_code[cu] = match_sec
+
+        def _fits_current_schedule(code_u: str, sec_obj: WorkspaceSection) -> bool:
+            if not sec_obj.slots:
+                return True
+            if flt.forbid_same_day_switch and section_has_campus_switch(sec_obj):
+                return False
+            if _section_hits_busy_slots(sec_obj, flt.custom_busy_slots):
+                return False
+            for other_code, other_sec in base_sections_by_code.items():
+                if other_code == code_u:
+                    continue
+                if sections_conflict(
+                    sec_obj,
+                    other_sec,
+                    flt.min_gap_periods,
+                    flt.forbid_same_day_switch,
+                ):
+                    return False
+            return True
+
+        active_prefixes = tuple(p.strip().upper() for p in flt.allowed_prefixes if str(p).strip())
+        watched_order: list[str] = []
+        seen_watch: set[str] = set()
+        for r in rules:
+            cu = r.course_code.strip().upper()
+            if cu and cu not in seen_watch:
+                seen_watch.add(cu)
+                watched_order.append(cu)
+        for opp in opps[:10]:
+            cu = opp.target_code.strip().upper()
+            if cu and cu not in seen_watch:
+                seen_watch.add(cu)
+                watched_order.append(cu)
+
+        hub = self.seat_feed_hub
+        live_seats: dict[str, dict[str, Any]] = {}
+        total_open_secs = 0
+        total_full_secs = 0
+        total_seats_left = 0
+        freshest_age: float | None = None
+        freshest_at = ""
+
+        for code_u in watched_order:
+            meta = hub.cache.get_with_meta(code_u, dot_id=dot_id) if hub is not None else None
+            c_name = courses_by_code[code_u].name if code_u in courses_by_code else code_u
+            rows: list[dict[str, Any]] = []
+            src_label = "workspace"
+            obs_at = ""
+            age_s: int | None = None
+
+            if meta is not None:
+                ev, age_f, prev_rem_map = meta
+                src_label = ev.source
+                obs_at = ev.observed_at
+                age_s = round(age_f)
+                if freshest_age is None or age_f < freshest_age:
+                    freshest_age = age_f
+                    freshest_at = obs_at
+                for sec in ev.sections:
+                    ws_sec = WorkspaceSection(
+                        code=code_u,
+                        group=sec.group,
+                        subgroup=sec.subgroup,
+                        registered=sec.registered,
+                        capacity=sec.capacity,
+                        restriction_note=sec.restriction_note,
+                        slots=sec.slots,
+                    )
+                    rem = sec.remaining
+                    prev_r = prev_rem_map.get(sec.label)
+                    delta = (rem - prev_r) if prev_r is not None else 0
+                    m_pref = (
+                        group_matches_prefixes(sec.group, active_prefixes)
+                        if active_prefixes
+                        else True
+                    )
+                    fits = _fits_current_schedule(code_u, ws_sec)
+                    camp = sec.slots[0].campus if sec.slots else ""
+                    rows.append(
+                        {
+                            "group": sec.label,
+                            "registered": sec.registered,
+                            "capacity": sec.capacity,
+                            "remaining": rem,
+                            "prev_remaining": prev_r,
+                            "delta": delta,
+                            "is_full": sec.capacity > 0 and rem <= 0,
+                            "is_tight": 0 < rem <= 5,
+                            "campus": camp,
+                            "slots_label": _format_live_slots_label(sec.slots),
+                            "matches_prefix": m_pref,
+                            "fits_schedule": fits,
+                        }
+                    )
+            else:
+                for ws_sec in ws_secs_by_code.get(code_u, ()):
+                    reg = int(ws_sec.registered or 0)
+                    cap = int(ws_sec.capacity or 0)
+                    rem = max(0, cap - reg) if cap > 0 else 0
+                    m_pref = (
+                        group_matches_prefixes(ws_sec.group, active_prefixes)
+                        if active_prefixes
+                        else True
+                    )
+                    fits = _fits_current_schedule(code_u, ws_sec)
+                    camp = ws_sec.slots[0].campus if ws_sec.slots else ""
+                    rows.append(
+                        {
+                            "group": ws_sec.label,
+                            "registered": reg,
+                            "capacity": cap,
+                            "remaining": rem,
+                            "prev_remaining": None,
+                            "delta": 0,
+                            "is_full": cap > 0 and rem <= 0,
+                            "is_tight": 0 < rem <= 5,
+                            "campus": camp,
+                            "slots_label": _format_live_slots_label(ws_sec.slots),
+                            "matches_prefix": m_pref,
+                            "fits_schedule": fits,
+                        }
+                    )
+
+            rows.sort(
+                key=lambda r: (
+                    0 if r["matches_prefix"] else 1,
+                    0 if r["remaining"] > 0 else 1,
+                    0 if r["fits_schedule"] else 1,
+                    -int(r["remaining"]),
+                    str(r["group"]),
+                )
+            )
+            relevant = [r for r in rows if r["matches_prefix"]] or rows
+            open_cnt = sum(1 for r in relevant if r["remaining"] > 0)
+            full_cnt = sum(1 for r in relevant if r["is_full"])
+            seats_sum = sum(int(r["remaining"]) for r in relevant if r["remaining"] > 0)
+            best_open = next(
+                (r["group"] for r in relevant if r["remaining"] > 0 and r["fits_schedule"]),
+                next((r["group"] for r in relevant if r["remaining"] > 0), ""),
+            )
+            total_open_secs += open_cnt
+            total_full_secs += full_cnt
+            total_seats_left += seats_sum
+            live_seats[code_u] = {
+                "course_code": code_u,
+                "course_name": c_name,
+                "source": src_label,
+                "observed_at": obs_at,
+                "age_seconds": age_s,
+                "open_count": open_cnt,
+                "full_count": full_cnt,
+                "total_seats_left": seats_sum,
+                "best_open_group": best_open,
+                "sections": rows[:10],
+            }
+
+        # 1-click quick-pick courses from workspace (tight/full first, all 13 faculties)
+        explicit_set = {r.course_code.strip().upper() for r in rules}
+        qp_candidates: list[tuple[tuple[int, int, int, str], dict[str, Any]]] = []
+        for cu, secs_list in ws_secs_by_code.items():
+            if cu in explicit_set or not secs_list:
+                continue
+            rel_secs = [
+                s
+                for s in secs_list
+                if not active_prefixes or group_matches_prefixes(s.group, active_prefixes)
+            ] or secs_list
+            full_c = sum(1 for s in rel_secs if s.capacity and (s.registered or 0) >= s.capacity)
+            tight_c = sum(
+                1 for s in rel_secs if s.capacity and 0 < (s.capacity - (s.registered or 0)) <= 5
+            )
+            open_c = sum(1 for s in rel_secs if s.capacity and (s.registered or 0) < s.capacity)
+            c_obj = courses_by_code.get(cu)
+            in_plan = cu in base_sections_by_code
+            qp_candidates.append(
+                (
+                    (
+                        0 if full_c > 0 else (1 if tight_c > 0 else 2),
+                        0 if in_plan else 1,
+                        -full_c,
+                        cu,
+                    ),
+                    {
+                        "code": cu,
+                        "name": c_obj.name if c_obj else cu,
+                        "full_count": full_c,
+                        "open_count": open_c,
+                    },
+                )
+            )
+        qp_candidates.sort(key=lambda pair: pair[0])
+        quick_picks = [item for _, item in qp_candidates[:6]]
+
+        live_summary = {
+            "watched_courses": len(watched_order),
+            "open_sections_count": total_open_secs,
+            "full_sections_count": total_full_secs,
+            "total_seats_left": total_seats_left,
+            "last_updated_at": freshest_at,
+            "last_age_seconds": round(freshest_age) if freshest_age is not None else None,
+        }
+        return live_seats, live_summary, quick_picks
+
     def get_radar_snapshot_with_seq(self) -> tuple[dict[str, Any], int, set[str]]:
         """Atomically capture radar snapshot, alert sequence, and alert IDs for SSE sync."""
+        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self.lock:
+            if (
+                self.radar_watch_active
+                and self.radar_watch_expires_mono > 0.0
+                and now >= self.radar_watch_expires_mono
+            ):
+                self.radar_watch_active = False
+                self.radar_watch_expires_mono = 0.0
+                self.radar_watch_expires_at = ""
+                self.radar_watch_paused_reason = "Đã hết thời gian theo dõi tối đa bạn đặt."
+            if self.radar_watch_active and not self.has_mybk_session():
+                self.radar_watch_active = False
+                self.radar_watch_expires_mono = 0.0
+                self.radar_watch_expires_at = ""
+                self.radar_watch_paused_reason = "Phiên MyBK không còn hiệu lực."
+
             seq = self.radar_alert_seq
-            rules = [r.model_dump(mode="json") for r in self.radar_explicit_rules]
+            rules_obj = tuple(self.radar_explicit_rules)
+            opps_obj = tuple(self.radar_opportunities)
+            rules = [r.model_dump(mode="json") for r in rules_obj]
             smart = self.radar_smart_config.model_dump(mode="json")
-            opps = [o.model_dump(mode="json") for o in self.radar_opportunities]
+            opps = [o.model_dump(mode="json") for o in opps_obj]
             alerts = [a.model_dump(mode="json") for a in self.radar_alerts]
             seen_ids = {a.alert_id for a in self.radar_alerts}
             wh_masked = (
@@ -1456,6 +1787,48 @@ class AppState:
             )
             has_live_session = (not self.public_demo) and self.has_mybk_session()
             watched_count = len(self._watched_codes_locked())
+            ws = self.workspace
+            flt = self.last_filter
+            baseline = self._resolve_baseline_cluster_locked(self.radar_smart_config.baseline_rank)
+            rem_watch_s = (
+                max(0, int(self.radar_watch_expires_mono - now))
+                if (self.radar_watch_active and self.radar_watch_expires_mono > 0.0)
+                else 0
+            )
+            cooldown_rem_s = (
+                max(
+                    0,
+                    int(
+                        _RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS
+                        - (now - self.radar_last_personal_refresh_at)
+                    ),
+                )
+                if self.radar_last_personal_refresh_at > 0.0
+                else 0
+            )
+            session_watch = {
+                "active": bool(self.radar_watch_active and has_live_session and rem_watch_s > 0),
+                "max_duration_minutes": self.radar_watch_max_minutes,
+                "interval_seconds": self.radar_watch_interval_s,
+                "remaining_seconds": rem_watch_s,
+                "started_at": self.radar_watch_started_at or None,
+                "expires_at": self.radar_watch_expires_at or None,
+                "polls_completed": self.radar_watch_polls,
+                "last_poll_at": self.radar_watch_last_poll_at or None,
+                "paused_reason": self.radar_watch_paused_reason,
+                "cooldown_remaining_s": cooldown_rem_s,
+                "min_duration_minutes": _RADAR_WATCH_MIN_MINUTES,
+                "max_duration_limit_minutes": _RADAR_WATCH_MAX_MINUTES,
+                "min_interval_seconds": _RADAR_WATCH_MIN_INTERVAL_SECONDS,
+            }
+
+        live_seats, live_summary, quick_picks = self._build_radar_live_view(
+            ws=ws,
+            flt=flt,
+            baseline=baseline,
+            rules=rules_obj,
+            opps=opps_obj,
+        )
         feed_status = (
             self.seat_observer.public_status()
             if self.seat_observer is not None
@@ -1484,8 +1857,69 @@ class AppState:
                 "masked": wh_masked,
             },
             "feed": feed_status,
+            "live_seats": live_seats,
+            "live_summary": live_summary,
+            "quick_pick_courses": quick_picks,
+            "session_watch": session_watch,
         }
         return snap, seq, seen_ids
+
+    def set_radar_session_watch(
+        self,
+        *,
+        active: bool,
+        max_duration_minutes: int = _RADAR_WATCH_DEFAULT_MINUTES,
+        interval_seconds: int = _RADAR_WATCH_DEFAULT_INTERVAL_SECONDS,
+    ) -> dict[str, Any]:
+        """Start/stop continuous live seat polling using the logged-in user's own MyBK session."""
+        if self.public_demo:
+            raise PublicDemoForbiddenError(
+                "Chế độ Demo công khai chỉ đọc không hỗ trợ tự quét bằng tài khoản MyBK."
+            )
+        clamped_min = max(
+            _RADAR_WATCH_MIN_MINUTES, min(_RADAR_WATCH_MAX_MINUTES, int(max_duration_minutes))
+        )
+        clamped_int = max(
+            _RADAR_WATCH_MIN_INTERVAL_SECONDS,
+            min(_RADAR_WATCH_MAX_INTERVAL_SECONDS, int(interval_seconds)),
+        )
+        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        if not active:
+            with self.lock:
+                self.radar_watch_active = False
+                self.radar_watch_max_minutes = clamped_min
+                self.radar_watch_interval_s = clamped_int
+                self.radar_watch_expires_mono = 0.0
+                self.radar_watch_expires_at = ""
+                self.radar_watch_paused_reason = ""
+                self.radar_alert_seq += 1
+                self.radar_alert_cond.notify_all()
+            return {"ok": True, "radar": self.get_radar_snapshot()}
+
+        needs_login = False
+        with self.lock:
+            if not self.has_mybk_session() or not self.mybk_storage_state:
+                needs_login = True
+            else:
+                now_dt = datetime.now(_VN_TZ)
+                exp_dt = now_dt + timedelta(minutes=clamped_min)
+                self.radar_watch_active = True
+                self.radar_watch_max_minutes = clamped_min
+                self.radar_watch_interval_s = clamped_int
+                self.radar_watch_started_at = now_dt.isoformat(timespec="seconds")
+                self.radar_watch_expires_at = exp_dt.isoformat(timespec="seconds")
+                self.radar_watch_expires_mono = now + clamped_min * 60.0
+                self.radar_watch_paused_reason = ""
+                self.radar_alert_seq += 1
+                self.radar_alert_cond.notify_all()
+        if needs_login:
+            return {
+                "ok": False,
+                "needs_login": True,
+                "error": "Cần đăng nhập tài khoản MyBK trước khi bật tự quét liên tục.",
+                "radar": self.get_radar_snapshot(),
+            }
+        return {"ok": True, "radar": self.get_radar_snapshot()}
 
     def get_radar_snapshot(self) -> dict[str, Any]:
         snap, _seq, _seen = self.get_radar_snapshot_with_seq()
@@ -1711,57 +2145,67 @@ class AppState:
             for sec in event.sections:
                 if sec.remaining <= 0 or sec.label not in matched_groups:
                     hub.record_group_closed(sid, event.course_code, sec.label)
-        if not candidate_alerts:
-            return []
-
-        # Prioritize richer rubric_upgrade alerts over plain explicit_watch for the same section
-        candidate_alerts.sort(
-            key=lambda al: (
-                0 if al.kind == "rubric_upgrade" else 1,
-                -(al.score_delta or 0.0),
-                al.course_code,
-                al.group,
-            )
-        )
 
         accepted: list[SeatAlertEvent] = []
-        for al in candidate_alerts:
-            if hub is not None and not hub.should_emit_alert(
-                sid,
-                al.course_code,
-                al.group,
-                cooldown_seconds=float(smart_cfg.cooldown_seconds),
-                max_alerts_per_hour=smart_cfg.max_alerts_per_hour,
-            ):
-                continue
-            accepted.append(al)
+        if candidate_alerts:
+            # Prioritize richer rubric_upgrade alerts over plain explicit_watch for the same section
+            candidate_alerts.sort(
+                key=lambda al: (
+                    0 if al.kind == "rubric_upgrade" else 1,
+                    -(al.score_delta or 0.0),
+                    al.course_code,
+                    al.group,
+                )
+            )
+            for al in candidate_alerts:
+                if hub is not None and not hub.should_emit_alert(
+                    sid,
+                    al.course_code,
+                    al.group,
+                    cooldown_seconds=float(smart_cfg.cooldown_seconds),
+                    max_alerts_per_hour=smart_cfg.max_alerts_per_hour,
+                ):
+                    continue
+                accepted.append(al)
 
-        if not accepted:
-            return []
-
+        # Always notify waiting SSE clients so the live seat ticker reflects every real-time count change.
         with self.lock:
             for al in accepted:
                 self.radar_alerts.appendleft(al)
             self.radar_alert_seq += 1
             self.radar_alert_cond.notify_all()
 
-        if wh_url:
+        if wh_url and accepted:
             for al in accepted:
                 dispatch_radar_discord_alert(wh_url, al)
         return accepted
 
     def trigger_personal_radar_refresh(self, codes: Sequence[str] = ()) -> dict[str, Any]:
-        """Tier 3 personal fallback: refresh watched codes on student's own MyBK session (1x/30s)."""
+        """Tier 3 personal watcher: refresh watched codes on student's own MyBK session (1x/30s)."""
         if self.public_demo:
             raise PublicDemoForbiddenError(
                 "Chế độ Demo công khai chỉ đọc không hỗ trợ kiểm tra trực tiếp trên MyBK."
             )
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        explicit_request = bool([c for c in codes if str(c).strip()])
+        expired_msg = ""
         with self.lock:
             ws = self.workspace
             if ws is None:
                 raise ValueError("Chưa nạp dữ liệu lịch học.")
             if (
+                self.radar_watch_active
+                and self.radar_watch_expires_mono > 0.0
+                and now >= self.radar_watch_expires_mono
+            ):
+                self.radar_watch_active = False
+                self.radar_watch_expires_mono = 0.0
+                self.radar_watch_expires_at = ""
+                self.radar_watch_paused_reason = "Đã hết thời gian theo dõi tối đa bạn đặt."
+                self.radar_alert_seq += 1
+                self.radar_alert_cond.notify_all()
+                expired_msg = self.radar_watch_paused_reason
+            elif (
                 self.radar_last_personal_refresh_at > 0.0
                 and (now - self.radar_last_personal_refresh_at)
                 < _RADAR_PERSONAL_REFRESH_COOLDOWN_SECONDS
@@ -1779,27 +2223,80 @@ class AppState:
                     "retry_after_s": wait_s,
                     "error": f"Vui lòng chờ {wait_s} giây trước khi kiểm tra lại.",
                 }
-            target_codes = [c.strip().upper() for c in codes if str(c).strip()][:5]
-            if not target_codes:
-                target_codes = sorted(self._watched_codes_locked())[:5]
-            if not target_codes:
-                raise ValueError("Chưa có môn nào trong danh sách theo dõi hoặc cơ hội nâng điểm.")
-            if not self.has_mybk_session() or not self.mybk_storage_state:
-                return {
-                    "ok": False,
-                    "needs_login": True,
-                    "error": "Cần đăng nhập phiên MyBK đang hoạt động để tự kiểm tra sĩ số.",
-                }
-            storage_snap = copy.deepcopy(self.mybk_storage_state)
-            auth_gen = self._auth_generation
+            if not expired_msg:
+                if explicit_request:
+                    target_codes = [c.strip().upper() for c in codes if str(c).strip()][:6]
+                else:
+                    all_watched = sorted(self._watched_codes_locked())
+                    if len(all_watched) <= 6:
+                        target_codes = all_watched
+                    else:
+                        start = self.radar_refresh_cursor % len(all_watched)
+                        target_codes = [
+                            all_watched[(start + i) % len(all_watched)] for i in range(6)
+                        ]
+                        self.radar_refresh_cursor = (start + 6) % len(all_watched)
+                if not target_codes:
+                    raise ValueError(
+                        "Chưa có môn nào trong danh sách theo dõi hoặc cơ hội nâng điểm."
+                    )
+                if not self.has_mybk_session() or not self.mybk_storage_state:
+                    self.radar_watch_active = False
+                    self.radar_watch_expires_mono = 0.0
+                    self.radar_watch_expires_at = ""
+                    self.radar_watch_paused_reason = "Phiên MyBK chưa đăng nhập hoặc đã hết hạn."
+                    return {
+                        "ok": False,
+                        "needs_login": True,
+                        "error": "Cần đăng nhập phiên MyBK đang hoạt động để tự kiểm tra sĩ số.",
+                    }
+                storage_snap = copy.deepcopy(self.mybk_storage_state)
+                auth_gen = self._auth_generation
+                dot_hint = ws.dot_dk_name or ""
+
+        if expired_msg:
+            return {
+                "ok": False,
+                "expired": True,
+                "error": expired_msg,
+                "radar": self.get_radar_snapshot(),
+            }
+
+        hub = self.seat_feed_hub
+        # On automatic ticks, skip MyBK call for courses already refreshed via Crowd/Observer <= 20s ago.
+        codes_to_fetch = list(target_codes)
+        skipped_crowd: list[str] = []
+        if not explicit_request and hub is not None:
+            stale_codes: list[str] = []
+            for cu in target_codes:
+                if hub.cache.is_fresh(
+                    cu, dot_id=dot_hint, max_age_seconds=_RADAR_CROWD_FRESH_SKIP_SECONDS
+                ):
+                    skipped_crowd.append(cu)
+                else:
+                    stale_codes.append(cu)
+            codes_to_fetch = stale_codes
+
+        with self.lock:
             self.radar_last_personal_refresh_at = now
+            if not codes_to_fetch:
+                self.radar_watch_polls += 1
+                self.radar_watch_last_poll_at = _now_vn_iso()
+                self.radar_alert_seq += 1
+                self.radar_alert_cond.notify_all()
+        if not codes_to_fetch:
+            return {
+                "ok": True,
+                "refreshed_codes": [],
+                "crowd_reused_codes": skipped_crowd,
+                "radar": self.get_radar_snapshot(),
+            }
 
         fresh_box: dict[str, Any] = {}
-        hub = self.seat_feed_hub
         published_via_hook: set[str] = set()
         extra_kw: dict[str, Any] = {
             "storage_state": storage_snap,
-            "target_dot_hint": ws.dot_dk_name or "",
+            "target_dot_hint": dot_hint,
             "session_out": fresh_box,
         }
         fetch_fn = facade_override(
@@ -1818,16 +2315,95 @@ class AppState:
                 hub.publish_public_sections(dot_id, term_s, code_s, secs_t, source="personal")
 
             extra_kw["on_public_seats"] = _emit_personal
-        updated_ws = fetch_fn(ws, target_codes, **extra_kw)
-        if fresh_box.get("cookies"):
-            finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
-            with self.lock:
-                if self._auth_generation == auth_gen:
+
+        try:
+            updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
+        except HTTPError as exc:
+            http_code = int(getattr(exc, "code", 0) or 0)
+            msg = _format_scan_worker_error(exc)
+            is_auth_err = http_code in {401, 403}
+            is_rate_err = http_code == 429
+            if is_auth_err or is_rate_err:
+                with self.lock:
+                    self.radar_watch_active = False
+                    self.radar_watch_expires_mono = 0.0
+                    self.radar_watch_expires_at = ""
+                    self.radar_watch_paused_reason = msg
+                    self.radar_alert_seq += 1
+                    self.radar_alert_cond.notify_all()
+            return {
+                "ok": False,
+                "session_expired": is_auth_err,
+                "rate_limited": is_rate_err,
+                "retry_after_s": 60 if is_rate_err else 0,
+                "error": msg,
+                "radar": self.get_radar_snapshot(),
+            }
+        except (URLError, TimeoutError, RuntimeError, OSError) as exc:
+            msg = _format_scan_worker_error(exc)
+            low_msg = msg.lower()
+            is_auth_err = any(
+                tok in low_msg
+                for tok in ("hết hạn", "đăng nhập lại", "session", "sso", "401", "403")
+            )
+            is_rate_err = any(
+                tok in low_msg for tok in ("429", "quá tải", "challenge", "rate limit", "tạm đóng")
+            )
+            if is_auth_err or is_rate_err:
+                with self.lock:
+                    self.radar_watch_active = False
+                    self.radar_watch_expires_mono = 0.0
+                    self.radar_watch_expires_at = ""
+                    self.radar_watch_paused_reason = msg
+                    self.radar_alert_seq += 1
+                    self.radar_alert_cond.notify_all()
+            return {
+                "ok": False,
+                "session_expired": is_auth_err,
+                "rate_limited": is_rate_err,
+                "retry_after_s": 60 if is_rate_err else 0,
+                "error": msg,
+                "radar": self.get_radar_snapshot(),
+            }
+
+        finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        fetched_set = set(codes_to_fetch)
+        with self.lock:
+            if self._auth_generation == auth_gen:
+                if fresh_box.get("cookies"):
                     self.mybk_storage_state = fresh_box
                     self.mybk_session_updated_at = finished_at
+                # Keep RAM workspace section seat counts synchronized with live MyBK results.
+                if self.workspace is not None:
+                    cur_ws = self.workspace
+                    new_secs_for_fetched = [
+                        s for s in updated_ws.sections if s.code.strip().upper() in fetched_set
+                    ]
+                    if new_secs_for_fetched:
+                        kept_secs = [
+                            s for s in cur_ws.sections if s.code.strip().upper() not in fetched_set
+                        ]
+                        cur_course_codes = {c.code.strip().upper() for c in cur_ws.courses}
+                        extra_courses = [
+                            c
+                            for c in updated_ws.courses
+                            if c.code.strip().upper() in fetched_set
+                            and c.code.strip().upper() not in cur_course_codes
+                        ]
+                        self.workspace = cur_ws.model_copy(
+                            update={
+                                "courses": (*cur_ws.courses, *extra_courses),
+                                "sections": (*kept_secs, *new_secs_for_fetched),
+                            }
+                        )
+            self.radar_watch_polls += 1
+            self.radar_watch_last_poll_at = _now_vn_iso()
+            self.radar_alert_seq += 1
+            self.radar_alert_cond.notify_all()
+
         if hub is not None:
             secs_by_c: dict[str, list[WorkspaceSection]] = {}
-            target_set = set(target_codes) - published_via_hook
+            target_set = fetched_set - published_via_hook
             if target_set:
                 for s in updated_ws.sections:
                     cu = s.code.upper()
@@ -1843,7 +2419,8 @@ class AppState:
                     )
         return {
             "ok": True,
-            "refreshed_codes": target_codes,
+            "refreshed_codes": codes_to_fetch,
+            "crowd_reused_codes": skipped_crowd,
             "radar": self.get_radar_snapshot(),
         }
 
@@ -1857,6 +2434,12 @@ class AppState:
             self.last_ping_at = 0.0
             self._ctdt_tkb_cache = None
             self._last_username_norm = ""
+            self.radar_watch_active = False
+            self.radar_watch_expires_mono = 0.0
+            self.radar_watch_expires_at = ""
+            self.radar_watch_paused_reason = ""
+            self.radar_alert_seq += 1
+            self.radar_alert_cond.notify_all()
 
     def ping_mybk_session(self, *, min_interval_seconds: float = 60.0) -> dict[str, Any]:
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()

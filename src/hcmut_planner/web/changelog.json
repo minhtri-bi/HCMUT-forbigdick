@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-09-toi-gian-radar-slot-thanh-1",
+    "deployed_at": "2026-12-09T18:47:06+07:00",
+    "title": "Tối giản Radar Slot thành 1 popup duy nhất & tự quét sĩ số bằng phiên MyBK",
+    "bullets": [
+      "Radar Slot: gộp toàn bộ 3 tab và cửa sổ xem trước cũ thành 1 popup tối giản duy nhất, bổ sung thanh báo sĩ số thực tế chạy liên tục (số lớp mở/đầy, thời gian vừa cập nhật từng giây, thanh đếm ngược lượt quét) và mở rộng trực tiếp các bước ĐKMH ngay trong thẻ.",
+      "Radar Slot (Tự quét bằng phiên đăng nhập): cho phép dùng ngay tài khoản MyBK đang đăng nhập để tự kiểm tra sĩ số thực tế theo chu kỳ 30s–60s với thời gian tối đa tự đặt (15 phút – 4 giờ), tự bỏ qua khi Crowd Cache còn mới, tạm dừng khi ẩn tab và tự tắt an toàn khi hết giờ, đăng xuất hoặc gặp 401/403/429.",
+      "Radar Slot (Hiển thị trực tiếp): hiển thị ngay thanh sĩ số thực tế, biến động suất (+Δ), trạng thái Khớp lịch nhận biết tuần học và dải chọn nhanh môn từ lịch hiện tại của sinh viên, đồng bộ tức thì qua luồng SSE ngay cả khi chỉ thay đổi sĩ số thường."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-nang-cap-rubric-4-tru-cot-12",
     "deployed_at": "2026-12-09T17:07:15+07:00",
     "title": "Nâng cấp Rubric 4 trụ cột · 12 tiêu chí (9 chế độ) & thêm Radar Slot chỉ đọc",

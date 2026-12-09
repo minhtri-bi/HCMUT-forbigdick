@@ -1,25 +1,104 @@
   /* ========================================================================
-     17. BK Seat Radar & Smart Rubric-Upgrade Watcher (100% Read-Only)
+     17. BK Seat Radar — Minimalist Single Popup & Continuous Live Ticker
      ======================================================================== */
+  const RADAR_PREFS_KEY = "bkplan_radar_prefs_v1";
+
   const radarState = {
-    tab: "smart",
     data: null,
+    syncedAtMs: 0,
     unreadAlerts: 0,
     es: null,
-    reconnectTimer: null,
-    reconnectAttempts: 0,
+    esReconnectTimer: null,
+    tickerTimer: null,
+    nextPollAtMs: 0,
+    pollInFlight: false,
     discoverLoading: false,
-    previewMap: new Map(),
+    lastDiscoverSig: "",
+    expandedKeys: new Set(),
+    prevRenderedRem: new Map(),
   };
 
-  function renderRadarBadge() {
+  function loadRadarPrefs() {
+    try {
+      const raw = localStorage.getItem(RADAR_PREFS_KEY);
+      if (!raw) return { maxDuration: 30, interval: 35 };
+      const p = JSON.parse(raw);
+      return {
+        maxDuration: [15, 30, 60, 120, 240].includes(Number(p.maxDuration)) ? Number(p.maxDuration) : 30,
+        interval: [30, 35, 45, 60].includes(Number(p.interval)) ? Number(p.interval) : 35,
+      };
+    } catch {
+      return { maxDuration: 30, interval: 35 };
+    }
+  }
+
+  function saveRadarPrefs(maxDuration, interval) {
+    try {
+      localStorage.setItem(
+        RADAR_PREFS_KEY,
+        JSON.stringify({ maxDuration: Number(maxDuration), interval: Number(interval) })
+      );
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }
+
+  function formatDurationCompact(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const remS = s % 60;
+    if (m < 60) return remS > 0 ? `${m}p ${remS}s` : `${m}p`;
+    const h = Math.floor(m / 60);
+    const remM = m % 60;
+    return remM > 0 ? `${h}g ${remM}p` : `${h}g`;
+  }
+
+  function formatSourceLabel(src) {
+    if (src === "personal") return "Phiên của bạn";
+    if (src === "observer") return "Quan sát viên";
+    if (src === "crowd") return "Crowd";
+    return "Lần quét gần nhất";
+  }
+
+  function getLiveRemainingWatchSec() {
+    const sw = radarState.data?.session_watch;
+    if (!sw || !sw.active) return 0;
+    const baseRem = Number(sw.remaining_seconds || 0);
+    const elapsed = radarState.syncedAtMs ? (Date.now() - radarState.syncedAtMs) / 1000 : 0;
+    return Math.max(0, Math.round(baseRem - elapsed));
+  }
+
+  function getLiveLastAgeSec() {
+    const sum = radarState.data?.live_summary;
+    if (!sum || sum.last_age_seconds == null) return null;
+    const elapsed = radarState.syncedAtMs ? (Date.now() - radarState.syncedAtMs) / 1000 : 0;
+    return Math.max(0, Math.round(Number(sum.last_age_seconds) + elapsed));
+  }
+
+  function renderRadarTopBadge() {
     const badge = $("radarUnreadBadge");
-    if (!badge) return;
+    const dot = $("radarBtnDot");
+    const mobileBtn = $("btnOpenRadarMobile");
+    const sw = radarState.data?.session_watch || {};
+    const sum = radarState.data?.live_summary || {};
+    const isWatching = Boolean(sw.active) && getLiveRemainingWatchSec() > 0;
+    const openCnt = Number(sum.open_sections_count || 0);
     const watched = Number(radarState.data?.watched_courses_count || 0);
     const unread = radarState.unreadAlerts;
+
+    if (dot) dot.hidden = !isWatching;
+    if (mobileBtn) {
+      mobileBtn.textContent = isWatching ? `● Radar (${openCnt})` : "Radar Slot";
+    }
+    if (!badge) return;
     if (unread > 0) {
       badge.hidden = false;
       badge.textContent = String(unread);
+      badge.classList.add("is-alert");
+    } else if (isWatching && openCnt > 0) {
+      badge.hidden = false;
+      badge.textContent = `${openCnt} mở`;
       badge.classList.add("is-alert");
     } else if (watched > 0) {
       badge.hidden = false;
@@ -32,71 +111,393 @@
     }
   }
 
+  function updateRadarLiveTicker() {
+    const data = radarState.data;
+    if (!data) return;
+
+    const sw = data.session_watch || {};
+    const sum = data.live_summary || {};
+    const hasLive = Boolean(data.has_live_session);
+    const isDemo = Boolean(data.public_demo);
+    const remWatchSec = getLiveRemainingWatchSec();
+    const isWatching = Boolean(sw.active) && hasLive && remWatchSec > 0;
+    const intervalSec = Math.max(30, Number(sw.interval_seconds || 35));
+    const lastAge = getLiveLastAgeSec();
+    const watchedCnt = Number(sum.watched_courses || data.watched_courses_count || 0);
+
+    const dot = $("radarLiveDot");
+    const textEl = $("radarLiveText");
+    const fillEl = $("radarLiveFill");
+    const toggleBtn = $("btnRadarToggleWatch");
+    const refreshBtn = $("btnRadarRefreshPersonal");
+
+    if (dot) {
+      dot.classList.toggle("is-live", isWatching || data.feed?.mode === "hybrid_active");
+      dot.classList.toggle("is-warn", !isWatching && Boolean(sw.paused_reason));
+    }
+
+    if (radarState.pollInFlight) {
+      if (textEl) textEl.textContent = "Đang kiểm tra sĩ số trực tiếp từ MyBK…";
+      if (fillEl) {
+        fillEl.className = "radar-live-fill is-loading";
+        fillEl.style.width = "100%";
+      }
+    } else if (isWatching) {
+      const nextIn = Math.max(0, Math.ceil((radarState.nextPollAtMs - Date.now()) / 1000));
+      const agePart = lastAge != null ? `Cập nhật ${formatDurationCompact(lastAge)} trước` : "Đang chờ đợt quét đầu";
+      const nextPart = watchedCnt > 0 ? `làm mới sau ${nextIn}s` : "thêm môn để quét";
+      if (textEl) {
+        textEl.textContent = `${agePart} · ${nextPart} · còn ${formatDurationCompact(remWatchSec)}`;
+      }
+      if (fillEl) {
+        const pct =
+          watchedCnt > 0
+            ? Math.max(4, Math.min(100, ((intervalSec - nextIn) / intervalSec) * 100))
+            : 100;
+        fillEl.className = "radar-live-fill is-active";
+        fillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+    } else if (lastAge != null) {
+      if (textEl) {
+        textEl.textContent = `Cập nhật ${formatDurationCompact(lastAge)} trước · ${watchedCnt} môn đang theo dõi`;
+      }
+      if (fillEl) {
+        fillEl.className = "radar-live-fill";
+        fillEl.style.width = "100%";
+      }
+    } else {
+      if (textEl) {
+        textEl.textContent = hasLive
+          ? "Sẵn sàng quét trực tiếp bằng tài khoản MyBK của bạn"
+          : "Chế độ chỉ đọc — hiển thị sĩ số công khai & lần quét gần nhất";
+      }
+      if (fillEl) {
+        fillEl.className = "radar-live-fill";
+        fillEl.style.width = "0%";
+      }
+    }
+
+    if (toggleBtn) {
+      toggleBtn.disabled = isDemo || !hasLive;
+      if (isWatching) {
+        toggleBtn.textContent = `Dừng (${formatDurationCompact(remWatchSec)})`;
+        toggleBtn.className = "btn btn-secondary btn-xs is-watching";
+      } else {
+        toggleBtn.textContent = "Bắt đầu tự quét";
+        toggleBtn.className = "btn btn-primary btn-xs";
+      }
+    }
+
+    if (refreshBtn) {
+      refreshBtn.disabled = radarState.pollInFlight || isDemo || !hasLive || watchedCnt === 0;
+    }
+
+    renderRadarTopBadge();
+  }
+
+  function renderInlineStepsHtml(item) {
+    const steps = Array.isArray(item.safe_steps) ? item.safe_steps : [];
+    const cand = item.preview_cluster || {};
+    const metricsHtml =
+      cand.total_credits != null
+        ? `<div class="radar-inline-metrics num">
+            <span class="pill pill-neutral">${Number(cand.total_credits)} TC</span>
+            <span class="pill pill-neutral">Trống ${Number(cand.free_weekdays ?? 0)} ngày · ${Number(cand.free_half_days ?? 0)} buổi</span>
+            <span class="pill pill-neutral">Chuyển CS: ${Number(cand.campus_switches ?? 0)}</span>
+            ${cand.week_packed_pairs ? `<span class="pill pill-emerald">Ghép lệch tuần ${Number(cand.week_packed_pairs)}</span>` : ""}
+          </div>`
+        : "";
+    const stepsHtml = steps.length
+      ? `<ol class="radar-steps-ol">
+          ${steps
+            .map(
+              (st) =>
+                `<li><strong class="mono">${escapeHtml(st.step || "Thao tác")}</strong>: <span class="mono">${escapeHtml(st.code || "")} → ${escapeHtml(st.to_group || "")}</span>${st.note ? ` · ${escapeHtml(st.note)}` : ""}</li>`
+            )
+            .join("")}
+        </ol>`
+      : `<div class="muted">Mở MyBK ĐKMH để tự thao tác đăng ký nhóm lớp này.</div>`;
+    return `
+      <div class="radar-inline-detail">
+        ${metricsHtml}
+        ${stepsHtml}
+        <div>
+          <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="inline-help-more">Mở MyBK ĐKMH để đăng ký thủ công ↗</a>
+        </div>
+      </div>`;
+  }
+
+  function renderLiveSectionRows(courseCode, liveInfo, targetGroup) {
+    const allSecs = Array.isArray(liveInfo?.sections) ? liveInfo.sections : [];
+    const tgUp = String(targetGroup || "").trim().toUpperCase();
+    const filtered = tgUp
+      ? allSecs.filter((s) => String(s.group || "").toUpperCase() === tgUp)
+      : allSecs.slice(0, 4);
+    const rowsToShow = filtered.length ? filtered : allSecs.slice(0, 3);
+    if (!rowsToShow.length) {
+      return `<div class="radar-item-desc">Chưa có dữ liệu sĩ số — bấm <strong>Làm mới</strong> hoặc <strong>Bắt đầu tự quét</strong> để lấy trực tiếp từ MyBK.</div>`;
+    }
+    return `<div class="radar-sec-rows">
+      ${rowsToShow
+        .map((s) => {
+          const reg = Number(s.registered || 0);
+          const cap = Number(s.capacity || 0);
+          const rem = Number(s.remaining || 0);
+          const delta = Number(s.delta || 0);
+          const key = `${courseCode}|${s.group}`;
+          const prevRender = radarState.prevRenderedRem.get(key);
+          const flashed = prevRender != null && rem > prevRender;
+          radarState.prevRenderedRem.set(key, rem);
+
+          const pct = cap > 0 ? Math.max(0, Math.min(100, (reg / cap) * 100)) : 0;
+          const barCls = s.is_full ? "is-full" : s.is_tight ? "is-tight" : "";
+          const badgeHtml = s.is_full
+            ? `<span class="pill pill-rose num">Đầy</span>`
+            : s.is_tight
+              ? `<span class="pill pill-amber num">Còn ${rem}</span>`
+              : `<span class="pill pill-emerald num">Còn ${rem}</span>`;
+          const deltaHtml =
+            delta > 0
+              ? `<span class="pill pill-emerald num">+${delta}</span>`
+              : delta < 0
+                ? `<span class="pill pill-neutral num">${delta}</span>`
+                : "";
+          const fitTag = s.fits_schedule
+            ? `<span class="pill pill-neutral">Khớp lịch</span>`
+            : `<span class="pill pill-amber">Trùng lịch</span>`;
+          const slotTxt = [s.slots_label, s.campus].filter(Boolean).join(" · ");
+          return `
+            <div class="radar-sec-row${rem > 0 ? " is-open" : ""}${flashed ? " is-seat-flash" : ""}">
+              <div class="radar-sec-info">
+                <span class="radar-sec-grp mono">${escapeHtml(s.group)}</span>
+                ${slotTxt ? `<span class="radar-sec-slot num">${escapeHtml(slotTxt)}</span>` : ""}
+                ${fitTag}
+              </div>
+              <div class="radar-seat-meter">
+                <div class="radar-seat-frac num">${reg}/${cap || "?"}</div>
+                <div class="radar-seat-bar" aria-hidden="true">
+                  <div class="radar-seat-bar-fill ${barCls}" style="width: ${pct.toFixed(0)}%"></div>
+                </div>
+              </div>
+              <div class="radar-sec-status">
+                ${deltaHtml}
+                ${badgeHtml}
+              </div>
+            </div>`;
+        })
+        .join("")}
+    </div>`;
+  }
+
   function renderRadarUi() {
     const data = radarState.data;
     if (!data) return;
 
+    const sw = data.session_watch || {};
+    const sum = data.live_summary || {};
+    const hasLive = Boolean(data.has_live_session);
+    const isDemo = Boolean(data.public_demo);
+    const isWatching = Boolean(sw.active) && hasLive && getLiveRemainingWatchSec() > 0;
+
+    // Feed badge
     const feedBadge = $("radarFeedBadge");
     if (feedBadge) {
-      const mode = String(data.feed?.mode || "crowd_only");
       feedBadge.classList.remove("pill-emerald", "pill-amber", "pill-neutral");
-      if (mode === "hybrid_active") {
+      if (isWatching) {
+        feedBadge.textContent = "Phiên của bạn · Live";
+        feedBadge.classList.add("pill-emerald");
+      } else if (data.feed?.mode === "hybrid_active") {
         feedBadge.textContent = "Hybrid Live";
         feedBadge.classList.add("pill-emerald");
-      } else if (mode === "observer_paused") {
-        feedBadge.textContent = "Crowd · Tạm dừng Obs";
-        feedBadge.classList.add("pill-amber");
+      } else if (hasLive) {
+        feedBadge.textContent = "Phiên MyBK";
+        feedBadge.classList.add("pill-neutral");
       } else {
-        feedBadge.textContent = "Crowd Non-PII";
+        feedBadge.textContent = "Crowd";
         feedBadge.classList.add("pill-neutral");
       }
     }
 
+    // Live summary counters
+    const countersEl = $("radarLiveCounters");
+    if (countersEl) {
+      const openC = Number(sum.open_sections_count || 0);
+      const fullC = Number(sum.full_sections_count || 0);
+      const seatsLeft = Number(sum.total_seats_left || 0);
+      countersEl.innerHTML =
+        openC > 0 || fullC > 0
+          ? `<span class="pill ${openC > 0 ? "pill-emerald" : "pill-neutral"}">${openC} mở (${seatsLeft} suất)</span><span class="pill pill-neutral">${fullC} đầy</span>`
+          : `<span class="pill pill-neutral">0 môn</span>`;
+    }
+
+    // Session watch controls vs login prompt
+    if ($("radarSessionControls")) $("radarSessionControls").hidden = !hasLive || isDemo;
+    if ($("radarLoginPrompt")) $("radarLoginPrompt").hidden = hasLive || isDemo;
+    const pausedEl = $("radarPausedNote");
+    if (pausedEl) {
+      const reason = String(sw.paused_reason || "").trim();
+      pausedEl.hidden = !reason || isWatching;
+      if (reason) pausedEl.textContent = reason;
+    }
+
+    // Sync duration & interval dropdowns with saved prefs / server state
+    const prefs = loadRadarPrefs();
+    const durSel = $("selRadarMaxDuration");
+    const intSel = $("selRadarInterval");
+    const effDur = sw.active ? Number(sw.max_duration_minutes || prefs.maxDuration) : prefs.maxDuration;
+    const effInt = sw.active ? Number(sw.interval_seconds || prefs.interval) : prefs.interval;
+    if (durSel && Array.from(durSel.options).some((o) => Number(o.value) === effDur)) {
+      durSel.value = String(effDur);
+    }
+    if (intSel && Array.from(intSel.options).some((o) => Number(o.value) === effInt)) {
+      intSel.value = String(effInt);
+    }
+
+    // Quick-pick chips from student's own workspace
+    const qpEl = $("radarQuickPicks");
+    const qps = Array.isArray(data.quick_pick_courses) ? data.quick_pick_courses : [];
+    if (qpEl) {
+      if (!qps.length) {
+        qpEl.hidden = true;
+        qpEl.innerHTML = "";
+      } else {
+        qpEl.hidden = false;
+        qpEl.innerHTML =
+          `<span class="radar-qp-label">Chọn nhanh:</span>` +
+          qps
+            .map((q) => {
+              const badge =
+                q.full_count > 0
+                  ? `${q.full_count} đầy`
+                  : `${q.open_count} mở`;
+              return `<button type="button" class="radar-qp-chip${q.full_count > 0 ? " is-full" : ""}" data-radar-quick-watch="${escapeHtml(q.code)}" data-radar-quick-group="" title="${escapeHtml(q.name || q.code)}">+ <span class="mono">${escapeHtml(q.code)}</span> <span class="muted num">${escapeHtml(badge)}</span></button>`;
+            })
+            .join("");
+      }
+    }
+
+    // Alerts inline strip
+    const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+    if ($("radarAlertStrip")) $("radarAlertStrip").hidden = alerts.length === 0;
+    if ($("radarAlertCount")) $("radarAlertCount").textContent = String(alerts.length);
+    const alertList = $("radarAlertList");
+    if (alertList && alerts.length) {
+      alertList.innerHTML = alerts
+        .slice(0, 6)
+        .map((al) => {
+          const expKey = `al_${al.alert_id}`;
+          const isOpen = radarState.expandedKeys.has(expKey);
+          const isUpgrade = al.kind === "rubric_upgrade";
+          const pillHtml =
+            isUpgrade && al.score_delta != null
+              ? `<span class="pill pill-emerald num">+${Number(al.score_delta).toFixed(1)}đ</span>`
+              : `<span class="pill pill-emerald num">Còn ${Number(al.remaining || 0)}</span>`;
+          return `
+            <div class="radar-item is-alert-item">
+              <div class="radar-item-head">
+                <div class="radar-item-title">
+                  <strong>${escapeHtml(al.title_vi || `${al.course_code} ${al.group}`)}</strong>
+                </div>
+                ${pillHtml}
+              </div>
+              <div class="radar-item-desc">${escapeHtml(al.detail_vi || "")}</div>
+              <div class="radar-item-actions">
+                <button type="button" class="btn btn-secondary btn-xs" data-radar-expand="${escapeHtml(expKey)}">${isOpen ? "Ẩn bước ▴" : "Xem bước ĐKMH ▾"}</button>
+                <span class="muted num">${escapeHtml(String(al.triggered_at || "").slice(11, 19))}</span>
+              </div>
+              ${isOpen ? renderInlineStepsHtml(al) : ""}
+            </div>`;
+        })
+        .join("");
+    }
+
+    // Live Watched Courses List
+    const rules = Array.isArray(data.explicit_rules) ? data.explicit_rules : [];
+    const maxRules = Number(data.max_explicit_rules || 12);
+    const liveMap = data.live_seats && typeof data.live_seats === "object" ? data.live_seats : {};
+    if ($("radarWatchQuota")) $("radarWatchQuota").textContent = `${rules.length} / ${maxRules}`;
+    const watchList = $("radarWatchList");
+    if (watchList) {
+      if (!rules.length) {
+        watchList.innerHTML = `<div class="empty-state">Nhập mã môn hoặc chọn nhanh bên trên để theo dõi sĩ số thực tế từng nhóm lớp.</div>`;
+      } else {
+        watchList.innerHTML = rules
+          .map((r) => {
+            const liveInfo = liveMap[String(r.course_code || "").toUpperCase()] || null;
+            const grpTag = r.target_group ? `Nhóm ${r.target_group}` : "Mọi nhóm đúng hệ";
+            const srcMeta = liveInfo
+              ? [
+                  formatSourceLabel(liveInfo.source),
+                  liveInfo.age_seconds != null ? `${formatDurationCompact(liveInfo.age_seconds)} trước` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : "";
+            const ruleFlags = [
+              `≥ ${r.min_seats} suất`,
+              r.campus_pref && r.campus_pref !== "ANY" ? r.campus_pref : "",
+              r.fit_current_schedule ? "Khớp tuần" : "",
+              r.protect_free_weekdays ? "Giữ ngày trống" : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return `
+              <div class="radar-item">
+                <div class="radar-item-head">
+                  <div class="radar-item-title">
+                    <strong class="mono">${escapeHtml(r.course_code)}</strong>
+                    ${liveInfo?.course_name && liveInfo.course_name !== r.course_code ? `<span class="radar-course-sub" title="${escapeHtml(liveInfo.course_name)}">${escapeHtml(liveInfo.course_name)}</span>` : ""}
+                    <span class="pill pill-blue">${escapeHtml(grpTag)}</span>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-xs" data-radar-remove-rule="${escapeHtml(r.rule_id)}">Xóa</button>
+                </div>
+                <div class="radar-item-meta num">
+                  <span>${escapeHtml(ruleFlags)}</span>
+                  ${srcMeta ? `<span>${escapeHtml(srcMeta)}</span>` : ""}
+                </div>
+                ${renderLiveSectionRows(r.course_code, liveInfo, r.target_group)}
+              </div>`;
+          })
+          .join("");
+      }
+    }
+
+    // Smart +Δ Rubric Section
     const smart = data.smart_config || {};
     if ($("chkRadarSmartEnabled")) $("chkRadarSmartEnabled").checked = Boolean(smart.enabled);
     if ($("selRadarMinGain") && smart.min_score_gain != null) {
       const targetVal = Number(smart.min_score_gain);
-      const matchedOpt = Array.from($("selRadarMinGain").options).find(
-        (o) => Number(o.value) === targetVal
-      );
-      if (matchedOpt) {
-        $("selRadarMinGain").value = matchedOpt.value;
-      }
+      const opts = Array.from($("selRadarMinGain").options);
+      const match =
+        opts.find((o) => Math.abs(Number(o.value) - targetVal) < 0.01) ||
+        opts.find((o) => Number(o.value) === Math.round(targetVal));
+      if (match) $("selRadarMinGain").value = match.value;
     }
     if ($("selRadarFocusPillar") && smart.focus_pillar) {
       $("selRadarFocusPillar").value = String(smart.focus_pillar);
     }
 
-    const rules = Array.isArray(data.explicit_rules) ? data.explicit_rules : [];
-    const maxRules = Number(data.max_explicit_rules || 12);
     const opps = Array.isArray(data.opportunities) ? data.opportunities : [];
-    const alerts = Array.isArray(data.alerts) ? data.alerts : [];
-
-    if ($("radarWatchCount")) $("radarWatchCount").textContent = String(rules.length);
-    if ($("radarWatchQuota")) $("radarWatchQuota").textContent = `${rules.length} / ${maxRules} quy tắc`;
-    if ($("radarAlertCount")) $("radarAlertCount").textContent = String(alerts.length);
-    if ($("radarDiscoverMeta")) {
-      $("radarDiscoverMeta").textContent = opps.length
-        ? `${opps.length} cơ hội nâng điểm`
-        : "Chưa thấy cơ hội từ lớp đầy";
-    }
-
-    radarState.previewMap.clear();
-
-    // Render Opportunities
     const oppList = $("radarOpportunityList");
     if (oppList) {
       if (!opps.length) {
-        oppList.innerHTML = `<div class="empty-state">Bấm <strong>Quét cơ hội từ lớp đầy</strong> để xem các nhóm đang đầy có thể nâng điểm Rubric v2.</div>`;
+        oppList.innerHTML = `<div class="empty-state">${radarState.discoverLoading ? "Đang quét cơ hội nâng điểm từ các lớp đang đầy…" : "Hiện chưa có lớp đầy nào giúp tăng điểm Rubric vượt ngưỡng đang chọn."}</div>`;
       } else {
         oppList.innerHTML = opps
           .map((opp, idx) => {
-            const pid = `opp_${idx}`;
-            radarState.previewMap.set(pid, opp);
-            const deltaStr = `+${Number(opp.score_delta || 0).toFixed(1)}đ`;
-            const seatStr = opp.is_currently_full
-              ? `${opp.registered}/${opp.capacity} · Đang đầy`
-              : `${opp.registered}/${opp.capacity} · Còn ${opp.remaining}`;
+            const expKey = `opp_${opp.target_code}_${opp.target_group}_${idx}`;
+            const isOpen = radarState.expandedKeys.has(expKey);
+            const liveCourse = liveMap[String(opp.target_code || "").toUpperCase()];
+            const liveSec = (liveCourse?.sections || []).find(
+              (s) => String(s.group || "").toUpperCase() === String(opp.target_group || "").toUpperCase()
+            );
+            const reg = liveSec ? liveSec.registered : opp.registered;
+            const cap = liveSec ? liveSec.capacity : opp.capacity;
+            const rem = liveSec ? liveSec.remaining : opp.remaining;
+            const seatBadge =
+              rem > 0
+                ? `<span class="pill pill-emerald num">${reg}/${cap} · Còn ${rem}!</span>`
+                : `<span class="pill pill-rose num">${reg}/${cap} · Đầy</span>`;
             const shapeLbl =
               opp.shape === "swap_section"
                 ? "Đổi nhóm"
@@ -109,92 +510,19 @@
                   <div class="radar-item-title">
                     <strong class="mono">${escapeHtml(opp.target_code)} ${escapeHtml(opp.target_group)}</strong>
                     <span class="pill pill-neutral">${escapeHtml(shapeLbl)}</span>
+                    ${seatBadge}
                   </div>
-                  <span class="pill pill-emerald num">${escapeHtml(deltaStr)}</span>
+                  <span class="pill pill-emerald num">+${Number(opp.score_delta || 0).toFixed(1)}đ</span>
                 </div>
                 <div class="radar-item-meta num">
                   <span>${Number(opp.base_score || 0).toFixed(1)}đ → <strong>${Number(opp.new_score || 0).toFixed(1)}đ</strong></span>
-                  <span>${escapeHtml(seatStr)}</span>
+                  <span>${escapeHtml(opp.summary_vi || opp.target_name || "")}</span>
                 </div>
-                <div class="radar-item-desc">${escapeHtml(opp.summary_vi || opp.target_name || "")}</div>
                 <div class="radar-item-actions">
-                  <button type="button" class="btn btn-secondary btn-xs" data-radar-preview="${escapeHtml(pid)}">Xem so sánh &amp; bước ĐKMH</button>
-                  <button type="button" class="btn btn-ghost btn-xs" data-radar-quick-watch="${escapeHtml(opp.target_code)}" data-radar-quick-group="${escapeHtml(opp.target_group)}">+ Theo dõi nhóm này</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-radar-expand="${escapeHtml(expKey)}">${isOpen ? "Ẩn bước ▴" : "Bước ĐKMH ▾"}</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-radar-quick-watch="${escapeHtml(opp.target_code)}" data-radar-quick-group="${escapeHtml(opp.target_group)}">+ Theo dõi</button>
                 </div>
-              </div>`;
-          })
-          .join("");
-      }
-    }
-
-    // Render Explicit Watchlist
-    const watchList = $("radarWatchList");
-    if (watchList) {
-      if (!rules.length) {
-        watchList.innerHTML = `<div class="empty-state">Chưa có môn nào trong danh sách theo dõi.</div>`;
-      } else {
-        watchList.innerHTML = rules
-          .map((r) => {
-            const grpTag = r.target_group ? `Nhóm ${r.target_group}` : "Mọi nhóm đúng hệ";
-            const flags = [
-              `≥ ${r.min_seats} suất`,
-              r.campus_pref && r.campus_pref !== "ANY" ? r.campus_pref : "",
-              r.fit_current_schedule ? "Khớp lịch tuần" : "",
-              r.protect_free_weekdays ? "Giữ ngày trống" : "",
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            return `
-              <div class="radar-item">
-                <div class="radar-item-head">
-                  <div class="radar-item-title">
-                    <strong class="mono">${escapeHtml(r.course_code)}</strong>
-                    <span class="pill pill-blue">${escapeHtml(grpTag)}</span>
-                  </div>
-                  <button type="button" class="btn btn-ghost btn-xs" data-radar-remove-rule="${escapeHtml(r.rule_id)}">Xóa</button>
-                </div>
-                <div class="radar-item-meta num">${escapeHtml(flags)}</div>
-              </div>`;
-          })
-          .join("");
-      }
-    }
-
-    // Render Alerts
-    const alertList = $("radarAlertList");
-    if (alertList) {
-      if (!alerts.length) {
-        alertList.innerHTML = `<div class="empty-state">Chưa có cảnh báo mở chỗ nào trong phiên này.</div>`;
-      } else {
-        alertList.innerHTML = alerts
-          .map((al, idx) => {
-            const pid = `al_${idx}`;
-            radarState.previewMap.set(pid, al);
-            const isUpgrade = al.kind === "rubric_upgrade";
-            const pillHtml =
-              isUpgrade && al.score_delta != null
-                ? `<span class="pill pill-emerald num">+${Number(al.score_delta).toFixed(1)}đ</span>`
-                : `<span class="pill pill-blue num">Còn ${Number(al.remaining || 0)}</span>`;
-            const hasClusterPreview = Boolean(
-              al.preview_cluster && Object.keys(al.preview_cluster).length
-            );
-            const hasStepsPreview = Array.isArray(al.safe_steps) && al.safe_steps.length > 0;
-            const previewBtn = hasClusterPreview
-              ? `<button type="button" class="btn btn-secondary btn-xs" data-radar-preview="${escapeHtml(pid)}">Xem so sánh &amp; bước ĐKMH</button>`
-              : hasStepsPreview
-                ? `<button type="button" class="btn btn-secondary btn-xs" data-radar-preview="${escapeHtml(pid)}">Xem bước ĐKMH</button>`
-                : "";
-            return `
-              <div class="radar-item">
-                <div class="radar-item-head">
-                  <strong>${escapeHtml(al.title_vi || `${al.course_code} ${al.group}`)}</strong>
-                  ${pillHtml}
-                </div>
-                <div class="radar-item-desc">${escapeHtml(al.detail_vi || "")}</div>
-                <div class="radar-item-actions">
-                  ${previewBtn}
-                  <span class="muted num">${escapeHtml(String(al.triggered_at || "").slice(11, 19))}</span>
-                </div>
+                ${isOpen ? renderInlineStepsHtml(opp) : ""}
               </div>`;
           })
           .join("");
@@ -203,40 +531,141 @@
 
     // Discord Webhook state
     const wh = data.webhook || {};
-    const isDemo = Boolean(data.public_demo);
     if ($("radarWebhookBadge")) {
       $("radarWebhookBadge").textContent = wh.configured ? "Đang bật" : "Tắt";
       $("radarWebhookBadge").className = wh.configured ? "pill pill-emerald" : "pill pill-neutral";
     }
+    if ($("btnRadarToggleDiscord")) $("btnRadarToggleDiscord").hidden = isDemo;
     if ($("radarWebhookForm")) $("radarWebhookForm").hidden = Boolean(wh.configured) || isDemo;
     if ($("radarWebhookActive")) $("radarWebhookActive").hidden = !wh.configured;
     if ($("radarWebhookMasked") && wh.masked) $("radarWebhookMasked").textContent = wh.masked;
-    if ($("btnRadarRefreshPersonal")) {
-      $("btnRadarRefreshPersonal").disabled = isDemo || !data.has_live_session;
-    }
 
-    renderRadarBadge();
-    syncRadarEventStream();
+    updateRadarLiveTicker();
+    syncRadarTimersAndSse();
   }
 
-  function clearRadarReconnectTimer() {
-    if (radarState.reconnectTimer) {
-      clearTimeout(radarState.reconnectTimer);
-      radarState.reconnectTimer = null;
+  function applyRadarPayload(radarObj) {
+    if (!radarObj) return;
+    radarState.data = radarObj;
+    radarState.syncedAtMs = Date.now();
+    const sw = radarObj.session_watch || {};
+    const intervalMs = Math.max(30, Number(sw.interval_seconds || 35)) * 1000;
+    if (sw.active) {
+      const cdMs = Number(sw.cooldown_remaining_s || 0) * 1000;
+      if (radarState.nextPollAtMs <= Date.now()) {
+        radarState.nextPollAtMs = Date.now() + Math.max(cdMs, intervalMs);
+      }
+    } else {
+      radarState.nextPollAtMs = 0;
+    }
+    renderRadarUi();
+  }
+
+  async function runPersonalRadarPoll(explicitCodes = [], { silent = false } = {}) {
+    if (radarState.pollInFlight) return;
+    const data = radarState.data;
+    if (!data || data.public_demo || !data.has_live_session) return;
+    const watchedCnt = Number(data.watched_courses_count || 0);
+    if (!explicitCodes.length && watchedCnt === 0) return;
+
+    radarState.pollInFlight = true;
+    updateRadarLiveTicker();
+    try {
+      const res = await apiPost("/api/radar/refresh", { codes: explicitCodes });
+      if (res?.radar) {
+        const sw = res.radar.session_watch || {};
+        const intervalMs = Math.max(30, Number(sw.interval_seconds || 35)) * 1000;
+        radarState.nextPollAtMs = sw.active ? Date.now() + intervalMs : 0;
+        applyRadarPayload(res.radar);
+      }
+      if (res?.expired) {
+        if (!silent) showToast(res.error || "Đã hết thời gian theo dõi tối đa.", "info");
+      } else if (res?.session_expired || res?.needs_login) {
+        showToast(res.error || "Phiên MyBK đã hết hạn — tự động dừng quét.", "error");
+      } else if (res?.ok && !silent) {
+        const cnt = (res.refreshed_codes || []).length + (res.crowd_reused_codes || []).length;
+        sfx()?.playSuccess();
+        showToast(`Đã cập nhật sĩ số thực tế cho ${cnt} môn.`);
+      } else if (res?.error && !silent) {
+        showToast(res.error, "error");
+      }
+    } catch (err) {
+      if (!silent) showToast(err.message || "Không thể kiểm tra sĩ số lúc này.", "error");
+      const sw = radarState.data?.session_watch || {};
+      const intervalMs = Math.max(30, Number(sw.interval_seconds || 35)) * 1000;
+      if (sw.active) radarState.nextPollAtMs = Date.now() + intervalMs;
+    } finally {
+      radarState.pollInFlight = false;
+      updateRadarLiveTicker();
     }
   }
 
-  function syncRadarEventStream() {
+  function ensureRadarTicker() {
+    const sw = radarState.data?.session_watch || {};
+    const modalOpen = Boolean($("radarModal") && !$("radarModal").hidden);
+    const needTicker = modalOpen || (Boolean(sw.active) && getLiveRemainingWatchSec() > 0);
+    if (!needTicker) {
+      if (radarState.tickerTimer) {
+        clearInterval(radarState.tickerTimer);
+        radarState.tickerTimer = null;
+      }
+      return;
+    }
+    if (radarState.tickerTimer) return;
+    radarState.tickerTimer = setInterval(() => {
+      if (!radarState.data) return;
+      const curSw = radarState.data.session_watch || {};
+      const remSec = getLiveRemainingWatchSec();
+      const watching = Boolean(curSw.active) && Boolean(radarState.data.has_live_session);
+
+      if (watching && remSec <= 0) {
+        // Max duration reached -> finalize cleanly on server
+        apiPost("/api/radar/session-watch", {
+          active: false,
+          max_duration_minutes: Number(curSw.max_duration_minutes || 30),
+          interval_seconds: Number(curSw.interval_seconds || 35),
+        })
+          .then((res) => {
+            if (res?.radar) applyRadarPayload(res.radar);
+            showToast("Đã hết thời gian theo dõi tối đa — tự động dừng quét.");
+          })
+          .catch(() => {
+            updateRadarLiveTicker();
+          });
+        return;
+      }
+
+      if (
+        watching &&
+        !document.hidden &&
+        !radarState.pollInFlight &&
+        Number(radarState.data.watched_courses_count || 0) > 0 &&
+        radarState.nextPollAtMs > 0 &&
+        Date.now() >= radarState.nextPollAtMs
+      ) {
+        runPersonalRadarPoll([], { silent: true });
+      }
+      updateRadarLiveTicker();
+    }, 1000);
+  }
+
+  function syncRadarTimersAndSse() {
+    ensureRadarTicker();
+    const modalOpen = Boolean($("radarModal") && !$("radarModal").hidden);
     const needStream =
       Boolean(state.hasWorkspace) &&
-      Boolean(
-        radarState.data &&
-          (Number(radarState.data.watched_courses_count || 0) > 0 ||
-            Boolean(radarState.data.smart_config?.enabled))
-      );
+      (modalOpen ||
+        Boolean(
+          radarState.data &&
+            (Number(radarState.data.watched_courses_count || 0) > 0 ||
+              Boolean(radarState.data.smart_config?.enabled) ||
+              Boolean(radarState.data.session_watch?.active))
+        ));
     if (!needStream) {
-      clearRadarReconnectTimer();
-      radarState.reconnectAttempts = 0;
+      if (radarState.esReconnectTimer) {
+        clearTimeout(radarState.esReconnectTimer);
+        radarState.esReconnectTimer = null;
+      }
       if (radarState.es) {
         try {
           radarState.es.close();
@@ -248,23 +677,17 @@
       return;
     }
     if (radarState.es || typeof EventSource === "undefined") return;
-    clearRadarReconnectTimer();
     try {
       const es = new EventSource("/api/radar/events");
       es.addEventListener("snapshot", (ev) => {
-        radarState.reconnectAttempts = 0;
         try {
           const msg = JSON.parse(ev.data || "{}");
-          if (msg.radar) {
-            radarState.data = msg.radar;
-            renderRadarUi();
-          }
+          if (msg.radar) applyRadarPayload(msg.radar);
         } catch {
           // Ignore malformed SSE payload.
         }
       });
       es.addEventListener("seat_alert", (ev) => {
-        radarState.reconnectAttempts = 0;
         try {
           const alertObj = JSON.parse(ev.data || "{}");
           if (!alertObj.alert_id) return;
@@ -274,8 +697,8 @@
               radarState.data.alerts = [alertObj, ...cur].slice(0, 50);
             }
           }
-          const drawerOpen = $("radarDrawer") && !$("radarDrawer").hidden;
-          if (!drawerOpen) radarState.unreadAlerts += 1;
+          const isOpen = $("radarModal") && !$("radarModal").hidden;
+          if (!isOpen) radarState.unreadAlerts += 1;
           renderRadarUi();
           sfx()?.playSuccess();
           showToast(alertObj.title_vi || `Mở chỗ: ${alertObj.course_code} ${alertObj.group}`);
@@ -290,151 +713,90 @@
           // Ignore close errors.
         }
         if (radarState.es === es) radarState.es = null;
-        if (
-          state.hasWorkspace &&
-          (Number(radarState.data?.watched_courses_count || 0) > 0 ||
-            Boolean(radarState.data?.smart_config?.enabled))
-        ) {
-          const baseDelay = document.hidden ? 10000 : 2000;
-          const delayMs = Math.min(30000, baseDelay * 2 ** Math.min(4, radarState.reconnectAttempts));
-          radarState.reconnectAttempts += 1;
-          clearRadarReconnectTimer();
-          radarState.reconnectTimer = setTimeout(() => {
-            radarState.reconnectTimer = null;
-            syncRadarEventStream();
-          }, delayMs);
+        if (!radarState.esReconnectTimer && !document.hidden) {
+          radarState.esReconnectTimer = setTimeout(() => {
+            radarState.esReconnectTimer = null;
+            if (!document.hidden && state.hasWorkspace) {
+              refreshRadarState();
+            }
+          }, 4000);
         }
       };
       radarState.es = es;
     } catch {
-      // Fail-silent if EventSource is unavailable.
+      // Fail-silent if EventSource unavailable.
     }
   }
 
   async function refreshRadarState() {
     try {
       const res = await apiGet("/api/radar/state");
-      if (res && res.radar) {
-        radarState.data = res.radar;
-        renderRadarUi();
-      }
+      if (res && res.radar) applyRadarPayload(res.radar);
     } catch {
       // Non-blocking.
     }
   }
 
-  function setRadarTab(tabId) {
-    radarState.tab = tabId;
-    document.querySelectorAll(".radar-tab").forEach((btn) => {
-      const active = btn.dataset.radarTab === tabId;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-selected", String(active));
-    });
-    if ($("radarPaneSmart")) $("radarPaneSmart").hidden = tabId !== "smart";
-    if ($("radarPaneWatch")) $("radarPaneWatch").hidden = tabId !== "watch";
-    if ($("radarPaneAlerts")) $("radarPaneAlerts").hidden = tabId !== "alerts";
-  }
-
-  function openRadarDrawer() {
-    const drawer = $("radarDrawer");
-    if (!drawer) return;
-    drawer.hidden = false;
-    radarState.unreadAlerts = 0;
-    renderRadarBadge();
-    refreshRadarState();
-    sfx()?.playPop("in");
-  }
-
-  function closeRadarDrawer() {
-    const drawer = $("radarDrawer");
-    if (!drawer || drawer.hidden) return;
-    drawer.hidden = true;
-    sfx()?.playPop("out");
-  }
-
-  function openRadarPreviewModal(item) {
-    const modal = $("radarPreviewModal");
-    const body = $("radarPreviewBody");
-    if (!modal || !body || !item) return;
-
-    const basePlan = getSelectedPlan();
-    const cand = item.preview_cluster || {};
-    const baseScore = item.base_score ?? basePlan?.rubric_score;
-    const newScore = item.new_score ?? cand.rubric_score;
-    const delta =
-      item.score_delta ??
-      (baseScore != null && newScore != null ? Number(newScore) - Number(baseScore) : null);
-
-    if ($("radarPreviewTitle")) {
-      $("radarPreviewTitle").textContent = `${item.target_code || item.course_code || ""} ${item.target_group || item.group || ""}`;
+  async function runRadarDiscover({ silent = false } = {}) {
+    if (radarState.discoverLoading || !state.hasWorkspace) return;
+    radarState.discoverLoading = true;
+    const btn = $("btnRadarDiscover");
+    if (btn) btn.disabled = true;
+    renderRadarUi();
+    try {
+      const res = await apiPost("/api/radar/discover", {
+        baseline_rank: Number(state.selectedRank || 1),
+        min_score_gain: Number($("selRadarMinGain")?.value || 2),
+        focus_pillar: String($("selRadarFocusPillar")?.value || "any"),
+        max_opportunities: 10,
+      });
+      if (res?.radar) applyRadarPayload(res.radar);
+      if (!silent) sfx()?.playSuccess();
+    } catch (err) {
+      if (!silent) showToast(err.message || "Không thể quét cơ hội nâng điểm.", "error");
+    } finally {
+      radarState.discoverLoading = false;
+      if (btn) btn.disabled = false;
+      renderRadarUi();
     }
-    if ($("radarPreviewSub")) {
-      $("radarPreviewSub").textContent = item.summary_vi || item.detail_vi || "Xem trước nâng cấp Rubric v2";
-    }
+  }
 
-    const rawSteps = Array.isArray(item.safe_steps) ? item.safe_steps : [];
-    const actionableSteps = rawSteps.filter((st) => String(st.action || "") !== "GIỮ NGUYÊN Đ1");
-    const steps = actionableSteps.length ? actionableSteps : rawSteps;
-    const stepsHtml = steps.length
-      ? `<div class="radar-preview-steps">
-          <h4>Các bước thao tác thủ công trên MyBK ĐKMH</h4>
-          <ol class="radar-steps-ol">
-            ${steps
-              .map((st) => {
-                const actBadge = st.action
-                  ? `<span class="pill pill-neutral">${escapeHtml(st.action)}</span> `
-                  : "";
-                const targetTxt = st.to_group
-                  ? ` → <span class="mono">${escapeHtml(st.to_group)}</span>`
-                  : st.from_group
-                    ? ` (<span class="mono">${escapeHtml(st.from_group)}</span>)`
-                    : "";
-                const noteTxt = st.note ? ` · <span class="muted">${escapeHtml(st.note)}</span>` : "";
-                return `<li>${actBadge}<strong class="mono">${escapeHtml(st.code || "")}</strong>${targetTxt}${noteTxt}</li>`;
-              })
-              .join("")}
-          </ol>
-        </div>`
-      : "";
-
-    const scoreHtml =
-      baseScore != null && newScore != null
-        ? `<div class="radar-preview-scores num">
-            <div class="radar-score-box">
-              <span class="muted">Hiện tại</span>
-              <strong>${Number(baseScore).toFixed(1)}đ</strong>
-            </div>
-            <div class="radar-score-arrow" aria-hidden="true">→</div>
-            <div class="radar-score-box is-new">
-              <span class="muted">Sau nâng cấp</span>
-              <strong>${Number(newScore).toFixed(1)}đ</strong>
-              ${delta != null ? `<span class="pill pill-emerald">+${Number(delta).toFixed(1)}đ</span>` : ""}
-            </div>
-          </div>`
-        : "";
-
-    const metricsHtml =
-      cand.total_credits != null
-        ? `<div class="radar-preview-metrics num">
-          <span class="pill pill-neutral">${cand.total_credits} TC</span>
-          <span class="pill pill-neutral">Trống ${cand.free_weekdays ?? 0} ngày · ${cand.free_half_days ?? 0} buổi</span>
-          <span class="pill pill-neutral">Chuyển CS: ${cand.campus_switches ?? 0}</span>
-          ${cand.week_packed_pairs ? `<span class="pill pill-emerald">Ghép lệch tuần ${cand.week_packed_pairs} cặp</span>` : ""}
-        </div>`
-        : "";
-
-    body.innerHTML = `${scoreHtml}${metricsHtml}${stepsHtml}`;
+  async function openRadarModal() {
+    const modal = $("radarModal");
+    if (!modal) return;
     modal.hidden = false;
+    radarState.unreadAlerts = 0;
+    renderRadarTopBadge();
     sfx()?.playPop("in");
+    await refreshRadarState();
+    const discoverSig = `${state.selectedRank || 1}|${state.result?.clusters?.[0]?.rubric_score ?? ""}`;
+    if (
+      state.hasWorkspace &&
+      state.result?.clusters?.length &&
+      radarState.lastDiscoverSig !== discoverSig
+    ) {
+      radarState.lastDiscoverSig = discoverSig;
+      runRadarDiscover({ silent: true });
+    }
   }
 
-  function closeRadarPreviewModal() {
-    if ($("radarPreviewModal")) $("radarPreviewModal").hidden = true;
+  function closeRadarModal() {
+    const modal = $("radarModal");
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    sfx()?.playPop("out");
+    syncRadarTimersAndSse();
   }
 
   function resetRadarClientState() {
-    clearRadarReconnectTimer();
-    radarState.reconnectAttempts = 0;
+    if (radarState.esReconnectTimer) {
+      clearTimeout(radarState.esReconnectTimer);
+      radarState.esReconnectTimer = null;
+    }
+    if (radarState.tickerTimer) {
+      clearInterval(radarState.tickerTimer);
+      radarState.tickerTimer = null;
+    }
     if (radarState.es) {
       try {
         radarState.es.close();
@@ -444,56 +806,139 @@
       radarState.es = null;
     }
     radarState.data = null;
+    radarState.syncedAtMs = 0;
+    radarState.nextPollAtMs = 0;
     radarState.unreadAlerts = 0;
-    radarState.previewMap.clear();
-    renderRadarBadge();
-    if ($("radarDrawer")) $("radarDrawer").hidden = true;
-    if ($("radarPreviewModal")) $("radarPreviewModal").hidden = true;
+    radarState.lastDiscoverSig = "";
+    radarState.expandedKeys.clear();
+    radarState.prevRenderedRem.clear();
+    renderRadarTopBadge();
+    if ($("radarModal")) $("radarModal").hidden = true;
   }
 
-  $("btnOpenRadar")?.addEventListener("click", openRadarDrawer);
-  $("btnOpenRadarMobile")?.addEventListener("click", openRadarDrawer);
-  $("btnCloseRadar")?.addEventListener("click", closeRadarDrawer);
-  $("radarDrawer")?.addEventListener("click", (e) => {
-    if (e.target === $("radarDrawer")) closeRadarDrawer();
-  });
-  $("btnCloseRadarPreview")?.addEventListener("click", closeRadarPreviewModal);
-  $("btnDoneRadarPreview")?.addEventListener("click", closeRadarPreviewModal);
-  $("radarPreviewModal")?.addEventListener("click", (e) => {
-    if (e.target === $("radarPreviewModal")) closeRadarPreviewModal();
-  });
-
-  document.querySelectorAll(".radar-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      setRadarTab(btn.dataset.radarTab || "smart");
-      sfx()?.playTap();
-    });
-  });
-
-  $("btnRadarDiscover")?.addEventListener("click", async () => {
-    if (radarState.discoverLoading) return;
-    radarState.discoverLoading = true;
-    const btn = $("btnRadarDiscover");
-    if (btn) btn.disabled = true;
+  async function toggleSessionWatch(nextActive) {
+    const maxDur = Number($("selRadarMaxDuration")?.value || 30);
+    const intervalSec = Number($("selRadarInterval")?.value || 35);
+    saveRadarPrefs(maxDur, intervalSec);
     try {
-      const res = await apiPost("/api/radar/discover", {
-        baseline_rank: Number(state.selectedRank || 1),
-        min_score_gain: Number($("selRadarMinGain")?.value || 2),
-        focus_pillar: String($("selRadarFocusPillar")?.value || "any"),
-        max_opportunities: 10,
+      const res = await apiPost("/api/radar/session-watch", {
+        active: Boolean(nextActive),
+        max_duration_minutes: maxDur,
+        interval_seconds: intervalSec,
       });
       if (res?.radar) {
-        radarState.data = res.radar;
-        renderRadarUi();
+        if (nextActive && res.ok) {
+          const cd = Number(res.radar.session_watch?.cooldown_remaining_s || 0);
+          radarState.nextPollAtMs = Date.now() + Math.max(cd, intervalSec) * 1000;
+        } else {
+          radarState.nextPollAtMs = 0;
+        }
+        applyRadarPayload(res.radar);
       }
-      sfx()?.playSuccess();
+      if (res?.needs_login) {
+        showToast(res.error || "Cần đăng nhập MyBK trước.", "error");
+        return;
+      }
+      if (nextActive && res?.ok) {
+        sfx()?.playToggle(true);
+        showToast(`Đã bật tự quét bằng phiên MyBK (tối đa ${formatDurationCompact(maxDur * 60)}).`);
+        // Trigger immediate live check if watched courses exist and cooldown is ready
+        if (
+          Number(res.radar?.watched_courses_count || 0) > 0 &&
+          Number(res.radar?.session_watch?.cooldown_remaining_s || 0) === 0
+        ) {
+          runPersonalRadarPoll([], { silent: true });
+        }
+      } else if (!nextActive) {
+        sfx()?.playToggle(false);
+        showToast("Đã dừng tự quét sĩ số.");
+      }
     } catch (err) {
-      showToast(err.message || "Không thể quét cơ hội nâng điểm.", "error");
-    } finally {
-      radarState.discoverLoading = false;
-      if (btn) btn.disabled = false;
+      showToast(err.message || "Không thể thay đổi chế độ tự quét.", "error");
+    }
+  }
+
+  async function addWatchRuleAndLiveCheck(code, group, opts = {}) {
+    const res = await apiPost("/api/radar/watch/add", {
+      course_code: code,
+      target_group: group,
+      min_seats: Number(opts.min_seats ?? $("selRadarMinSeats")?.value ?? 1),
+      campus_pref: String(opts.campus_pref ?? $("selRadarCampus")?.value ?? "ANY"),
+      fit_current_schedule: Boolean(opts.fit_current_schedule ?? $("chkRadarFitSchedule")?.checked ?? true),
+      protect_free_weekdays: Boolean(opts.protect_free_weekdays ?? $("chkRadarProtectFree")?.checked ?? false),
+    });
+    if (res?.radar) {
+      applyRadarPayload(res.radar);
+      sfx()?.playSuccess();
+      showToast(`Đã theo dõi ${code}${group ? ` (${group})` : ""}.`);
+      // If user has an active MyBK session and cooldown is clear, fetch live seats right away!
+      if (
+        res.radar.has_live_session &&
+        !res.radar.public_demo &&
+        Number(res.radar.session_watch?.cooldown_remaining_s || 0) === 0
+      ) {
+        runPersonalRadarPoll([code], { silent: true });
+      }
+    }
+  }
+
+  $("btnOpenRadar")?.addEventListener("click", openRadarModal);
+  $("btnOpenRadarMobile")?.addEventListener("click", openRadarModal);
+  $("btnCloseRadar")?.addEventListener("click", closeRadarModal);
+  $("radarModal")?.addEventListener("click", (e) => {
+    if (e.target === $("radarModal")) closeRadarModal();
+  });
+
+  $("btnRadarToggleWatch")?.addEventListener("click", () => {
+    const active = Boolean(radarState.data?.session_watch?.active) && getLiveRemainingWatchSec() > 0;
+    toggleSessionWatch(!active);
+  });
+
+  $("selRadarMaxDuration")?.addEventListener("change", () => {
+    const dur = Number($("selRadarMaxDuration")?.value || 30);
+    const intervalSec = Number($("selRadarInterval")?.value || 35);
+    saveRadarPrefs(dur, intervalSec);
+    if (radarState.data?.session_watch?.active) {
+      toggleSessionWatch(true);
     }
   });
+
+  $("selRadarInterval")?.addEventListener("change", () => {
+    const dur = Number($("selRadarMaxDuration")?.value || 30);
+    const intervalSec = Number($("selRadarInterval")?.value || 35);
+    saveRadarPrefs(dur, intervalSec);
+    if (radarState.data?.session_watch?.active) {
+      toggleSessionWatch(true);
+    }
+  });
+
+  $("btnRadarOpenLogin")?.addEventListener("click", () => {
+    closeRadarModal();
+    if (typeof openModal === "function" && $("loginModal")) {
+      openModal($("loginModal"));
+    } else if ($("btnChangeAccount")) {
+      $("btnChangeAccount").click();
+    }
+  });
+
+  $("btnRadarToggleOpts")?.addEventListener("click", () => {
+    const box = $("radarFilterOptions");
+    const btn = $("btnRadarToggleOpts");
+    if (!box || !btn) return;
+    box.hidden = !box.hidden;
+    btn.classList.toggle("is-active", !box.hidden);
+    btn.setAttribute("aria-expanded", String(!box.hidden));
+  });
+
+  $("btnRadarToggleDiscord")?.addEventListener("click", () => {
+    const panel = $("radarDiscordPanel");
+    const btn = $("btnRadarToggleDiscord");
+    if (!panel || !btn) return;
+    panel.hidden = !panel.hidden;
+    btn.setAttribute("aria-expanded", String(!panel.hidden));
+  });
+
+  $("btnRadarDiscover")?.addEventListener("click", () => runRadarDiscover({ silent: false }));
 
   async function saveSmartRadarConfig() {
     try {
@@ -505,10 +950,7 @@
         cooldown_seconds: 180,
         max_alerts_per_hour: 12,
       });
-      if (res?.radar) {
-        radarState.data = res.radar;
-        renderRadarUi();
-      }
+      if (res?.radar) applyRadarPayload(res.radar);
       sfx()?.playToggle(Boolean($("chkRadarSmartEnabled")?.checked));
     } catch (err) {
       showToast(err.message || "Không thể cập nhật cấu hình Radar.", "error");
@@ -519,7 +961,7 @@
   $("selRadarMinGain")?.addEventListener("change", saveSmartRadarConfig);
   $("selRadarFocusPillar")?.addEventListener("change", saveSmartRadarConfig);
 
-  $("btnRadarAddRule")?.addEventListener("click", async () => {
+  async function handleQuickAddSubmit() {
     const code = String($("inpRadarCode")?.value || "").trim().toUpperCase();
     const group = String($("inpRadarGroup")?.value || "").trim().toUpperCase();
     if (!code) {
@@ -527,32 +969,36 @@
       return;
     }
     try {
-      const res = await apiPost("/api/radar/watch/add", {
-        course_code: code,
-        target_group: group,
-        min_seats: Number($("selRadarMinSeats")?.value || 1),
-        campus_pref: String($("selRadarCampus")?.value || "ANY"),
-        fit_current_schedule: Boolean($("chkRadarFitSchedule")?.checked),
-        protect_free_weekdays: Boolean($("chkRadarProtectFree")?.checked),
-      });
-      if (res?.radar) {
-        radarState.data = res.radar;
-        if ($("inpRadarCode")) $("inpRadarCode").value = "";
-        if ($("inpRadarGroup")) $("inpRadarGroup").value = "";
-        renderRadarUi();
-        sfx()?.playSuccess();
-        showToast(`Đã theo dõi ${code}${group ? ` (${group})` : ""}.`);
-      }
+      await addWatchRuleAndLiveCheck(code, group);
+      if ($("inpRadarCode")) $("inpRadarCode").value = "";
+      if ($("inpRadarGroup")) $("inpRadarGroup").value = "";
     } catch (err) {
       showToast(err.message || "Không thể thêm quy tắc theo dõi.", "error");
     }
+  }
+
+  $("btnRadarAddRule")?.addEventListener("click", handleQuickAddSubmit);
+  $("inpRadarCode")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleQuickAddSubmit();
+    }
+  });
+  $("inpRadarGroup")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleQuickAddSubmit();
+    }
   });
 
-  $("radarDrawer")?.addEventListener("click", async (e) => {
-    const prevBtn = e.target.closest("[data-radar-preview]");
-    if (prevBtn) {
-      const item = radarState.previewMap.get(prevBtn.dataset.radarPreview);
-      if (item) openRadarPreviewModal(item);
+  $("radarModal")?.addEventListener("click", async (e) => {
+    const expBtn = e.target.closest("[data-radar-expand]");
+    if (expBtn) {
+      const key = expBtn.dataset.radarExpand;
+      if (radarState.expandedKeys.has(key)) radarState.expandedKeys.delete(key);
+      else radarState.expandedKeys.add(key);
+      renderRadarUi();
+      sfx()?.playTap();
       return;
     }
     const qwBtn = e.target.closest("[data-radar-quick-watch]");
@@ -560,20 +1006,12 @@
       const code = qwBtn.dataset.radarQuickWatch || "";
       const grp = qwBtn.dataset.radarQuickGroup || "";
       try {
-        const res = await apiPost("/api/radar/watch/add", {
-          course_code: code,
-          target_group: grp,
+        await addWatchRuleAndLiveCheck(code, grp, {
           min_seats: 1,
           campus_pref: "ANY",
           fit_current_schedule: true,
           protect_free_weekdays: false,
         });
-        if (res?.radar) {
-          radarState.data = res.radar;
-          renderRadarUi();
-          sfx()?.playSuccess();
-          showToast(`Đã theo dõi ${code} ${grp}.`);
-        }
       } catch (err) {
         showToast(err.message || "Không thể thêm theo dõi.", "error");
       }
@@ -586,8 +1024,7 @@
           rule_id: remBtn.dataset.radarRemoveRule,
         });
         if (res?.radar) {
-          radarState.data = res.radar;
-          renderRadarUi();
+          applyRadarPayload(res.radar);
           sfx()?.playTap();
         }
       } catch (err) {
@@ -605,9 +1042,8 @@
     try {
       const res = await apiPost("/api/radar/webhook", { webhook_url: url, send_test: true });
       if (res?.radar) {
-        radarState.data = res.radar;
+        applyRadarPayload(res.radar);
         if ($("inpRadarWebhookUrl")) $("inpRadarWebhookUrl").value = "";
-        renderRadarUi();
         sfx()?.playSuccess();
         showToast(res.test_sent ? "Đã bật & gửi tin thử tới Discord!" : "Đã lưu Discord Webhook.");
       }
@@ -620,8 +1056,7 @@
     try {
       const res = await apiPost("/api/radar/webhook/remove", {});
       if (res?.radar) {
-        radarState.data = res.radar;
-        renderRadarUi();
+        applyRadarPayload(res.radar);
         sfx()?.playTap();
         showToast("Đã tắt Discord Webhook cho Radar Slot.");
       }
@@ -634,8 +1069,7 @@
     try {
       const res = await apiPost("/api/radar/alerts/clear", {});
       if (res?.radar) {
-        radarState.data = res.radar;
-        renderRadarUi();
+        applyRadarPayload(res.radar);
         sfx()?.playTap();
       }
     } catch (err) {
@@ -643,48 +1077,29 @@
     }
   });
 
-  $("btnRadarRefreshPersonal")?.addEventListener("click", async () => {
-    const btn = $("btnRadarRefreshPersonal");
-    if (btn) btn.disabled = true;
-    try {
-      const res = await apiPost("/api/radar/refresh", {});
-      if (res?.radar) {
-        radarState.data = res.radar;
-        renderRadarUi();
-        sfx()?.playSuccess();
-        showToast(`Đã kiểm tra ${(res.refreshed_codes || []).length} môn trên phiên MyBK của bạn.`);
-      } else if (res?.error) {
-        showToast(res.error, "error");
-      }
-    } catch (err) {
-      showToast(err.message || "Không thể kiểm tra sĩ số lúc này.", "error");
-    } finally {
-      if (btn) {
-        btn.disabled = Boolean(radarState.data?.public_demo) || !Boolean(radarState.data?.has_live_session);
-      }
+  $("btnRadarRefreshPersonal")?.addEventListener("click", () =>
+    runPersonalRadarPoll([], { silent: false })
+  );
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("radarModal") && !$("radarModal").hidden) {
+      closeRadarModal();
     }
   });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.hasWorkspace) {
-      radarState.reconnectAttempts = 0;
-      clearRadarReconnectTimer();
-      syncRadarEventStream();
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if ($("radarPreviewModal") && !$("radarPreviewModal").hidden) {
-        closeRadarPreviewModal();
-      } else if ($("radarDrawer") && !$("radarDrawer").hidden) {
-        closeRadarDrawer();
+      if (radarState.esReconnectTimer) {
+        clearTimeout(radarState.esReconnectTimer);
+        radarState.esReconnectTimer = null;
       }
+      refreshRadarState();
     }
   });
 
   window.addEventListener("beforeunload", () => {
-    clearRadarReconnectTimer();
+    if (radarState.esReconnectTimer) clearTimeout(radarState.esReconnectTimer);
+    if (radarState.tickerTimer) clearInterval(radarState.tickerTimer);
     if (radarState.es) {
       try {
         radarState.es.close();

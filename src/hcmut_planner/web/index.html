@@ -141,7 +141,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209h">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209i">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1553,7 +1553,8 @@
                 </svg>
                 <span>So sánh</span>
               </button>
-              <button type="button" class="btn btn-secondary btn-sm stage-radar-btn" id="btnOpenRadar" aria-haspopup="dialog" aria-controls="radarDrawer" title="Radar Slot: theo dõi suất trống &amp; săn cơ hội nâng điểm Rubric v2 (100% chỉ đọc)">
+              <button type="button" class="btn btn-secondary btn-sm stage-radar-btn" id="btnOpenRadar" aria-haspopup="dialog" aria-controls="radarModal" title="Radar Slot: theo dõi sĩ số thực tế &amp; săn cơ hội nâng điểm Rubric v2 (100% chỉ đọc)">
+                <span class="radar-btn-dot" id="radarBtnDot" hidden aria-hidden="true"></span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="9"></circle>
                   <circle cx="12" cy="12" r="4"></circle>
@@ -2885,174 +2886,193 @@
       </div>
     </div>
 
-    <!-- BK Seat Radar & Smart Rubric-Upgrade Watcher Slide-Over Drawer -->
-    <div class="drawer-backdrop radar-drawer-backdrop" id="radarDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="radarDrawerTitle">
-      <div class="drawer-panel radar-drawer-panel">
-        <div class="drawer-head">
+    <!-- BK Seat Radar — Minimalist Single Popup with Continuous Live Seat Ticker -->
+    <div class="modal-backdrop radar-modal-backdrop" id="radarModal" hidden role="dialog" aria-modal="true" aria-labelledby="radarModalTitle">
+      <div class="modal-card radar-modal-card">
+        <div class="modal-head radar-modal-head">
           <div class="radar-head-title-wrap">
-            <h2 id="radarDrawerTitle">Radar Slot</h2>
-            <span class="pill pill-neutral num" id="radarFeedBadge" title="Chế độ nguồn dữ liệu sĩ số công khai (0 PII)">Crowd</span>
+            <h2 id="radarModalTitle">Radar Slot</h2>
+            <span class="pill pill-neutral num" id="radarFeedBadge" title="Nguồn dữ liệu sĩ số đang hoạt động (100% chỉ đọc)">Crowd</span>
           </div>
           <button type="button" class="icon-btn" id="btnCloseRadar" aria-label="Đóng Radar Slot">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
 
-        <div class="radar-tabs" role="tablist" aria-label="Chế độ Radar Slot">
-          <button type="button" class="radar-tab is-active" data-radar-tab="smart" role="tab" aria-selected="true" aria-controls="radarPaneSmart">Săn +Δ Rubric</button>
-          <button type="button" class="radar-tab" data-radar-tab="watch" role="tab" aria-selected="false" aria-controls="radarPaneWatch">Theo dõi môn <span class="num" id="radarWatchCount">0</span></button>
-          <button type="button" class="radar-tab" data-radar-tab="alerts" role="tab" aria-selected="false" aria-controls="radarPaneAlerts">Thông báo <span class="num" id="radarAlertCount">0</span></button>
+        <!-- Continuous Live Seat Status & Personal Session Watcher Bar -->
+        <div class="radar-live-bar" id="radarLiveBar">
+          <div class="radar-live-top">
+            <div class="radar-live-status">
+              <span class="radar-live-dot" id="radarLiveDot" aria-hidden="true"></span>
+              <span class="radar-live-text num" id="radarLiveText">Sẵn sàng theo dõi sĩ số thực tế</span>
+            </div>
+            <div class="radar-live-right">
+              <div class="radar-live-counters num" id="radarLiveCounters"></div>
+              <button type="button" class="btn btn-secondary btn-xs" id="btnRadarRefreshPersonal" title="Kiểm tra ngay sĩ số thực tế bằng tài khoản MyBK đang đăng nhập (1 lần / 30s)">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+                <span>Làm mới</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="radar-live-track" aria-hidden="true">
+            <div class="radar-live-fill" id="radarLiveFill"></div>
+          </div>
+
+          <div class="radar-session-controls" id="radarSessionControls">
+            <button type="button" class="btn btn-primary btn-xs" id="btnRadarToggleWatch">Bắt đầu tự quét</button>
+            <label class="radar-inline-select">
+              <span class="muted">Tối đa</span>
+              <select id="selRadarMaxDuration" aria-label="Thời gian tự quét tối đa">
+                <option value="15">15 phút</option>
+                <option value="30" selected>30 phút</option>
+                <option value="60">1 giờ</option>
+                <option value="120">2 giờ</option>
+                <option value="240">4 giờ</option>
+              </select>
+            </label>
+            <label class="radar-inline-select">
+              <span class="muted">Chu kỳ</span>
+              <select id="selRadarInterval" aria-label="Chu kỳ làm mới sĩ số">
+                <option value="30">30s</option>
+                <option value="35" selected>35s</option>
+                <option value="45">45s</option>
+                <option value="60">60s</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="radar-login-prompt" id="radarLoginPrompt" hidden>
+            <span class="muted">Đăng nhập tài khoản MyBK để dùng chính phiên của bạn quét sĩ số liên tục.</span>
+            <button type="button" class="btn btn-primary btn-xs" id="btnRadarOpenLogin">Đăng nhập MyBK</button>
+          </div>
+
+          <div class="radar-paused-note" id="radarPausedNote" hidden></div>
         </div>
 
-        <div class="drawer-body radar-drawer-body">
-          <!-- Tab 1: Smart Rubric-Upgrade Radar -->
-          <section class="radar-pane" id="radarPaneSmart" role="tabpanel">
-            <div class="radar-card">
-              <label class="ui-switch-inline toggle-item">
-                <input type="checkbox" class="ui-switch-input" id="chkRadarSmartEnabled">
-                <span class="ui-switch-track" aria-hidden="true"></span>
-                <span class="ui-switch-label">Bật săn slot tự động nâng điểm Rubric v2</span>
+        <!-- 1-Line Quick Watch Bar + Collapsible Filter Strip -->
+        <div class="radar-quick-wrap">
+          <div class="radar-quick-bar">
+            <input type="text" id="inpRadarCode" class="mono" placeholder="Mã môn (VD: CO2039)" maxlength="10" autocomplete="off" aria-label="Mã môn cần theo dõi">
+            <input type="text" id="inpRadarGroup" class="mono" placeholder="Nhóm (tùy chọn)" maxlength="24" autocomplete="off" aria-label="Nhóm lớp tùy chọn">
+            <button type="button" class="btn btn-primary btn-sm" id="btnRadarAddRule">+ Theo dõi</button>
+            <button type="button" class="icon-btn radar-filter-btn" id="btnRadarToggleOpts" aria-expanded="false" aria-controls="radarFilterOptions" title="Tùy chọn lọc (số suất, cơ sở, khớp lịch tuần)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+            </button>
+          </div>
+
+          <div class="radar-filter-opts" id="radarFilterOptions" hidden>
+            <div class="radar-grid-2">
+              <label class="radar-inline-select">
+                <span class="muted">Báo từ</span>
+                <select id="selRadarMinSeats" aria-label="Số suất trống tối thiểu">
+                  <option value="1" selected>≥ 1 suất</option>
+                  <option value="2">≥ 2 suất</option>
+                  <option value="3">≥ 3 suất</option>
+                  <option value="5">≥ 5 suất</option>
+                </select>
               </label>
-
-              <div class="radar-grid-2">
-                <div class="filter-field">
-                  <label class="filter-label" for="selRadarMinGain">Mức tăng tối thiểu</label>
-                  <select id="selRadarMinGain">
-                    <option value="1">+1.0đ trở lên</option>
-                    <option value="2" selected>+2.0đ trở lên</option>
-                    <option value="3">+3.0đ trở lên</option>
-                    <option value="5">+5.0đ trở lên</option>
-                  </select>
-                </div>
-                <div class="filter-field">
-                  <label class="filter-label" for="selRadarFocusPillar">Trụ cột ưu tiên</label>
-                  <select id="selRadarFocusPillar">
-                    <option value="any" selected>Bất kỳ trụ cột nào</option>
-                    <option value="progress">Tiến độ &amp; 0 TC</option>
-                    <option value="capstone">Đường băng Đồ án</option>
-                    <option value="schedule">Quỹ trống T2–T6</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="radar-action-row">
-                <button type="button" class="btn btn-primary btn-sm" id="btnRadarDiscover">Quét cơ hội từ lớp đầy</button>
-                <span class="muted num" id="radarDiscoverMeta">Chưa quét</span>
-              </div>
+              <label class="radar-inline-select">
+                <span class="muted">Cơ sở</span>
+                <select id="selRadarCampus" aria-label="Cơ sở ưu tiên">
+                  <option value="ANY" selected>CS1 / CS2</option>
+                  <option value="CS1">Chỉ CS1</option>
+                  <option value="CS2">Chỉ CS2</option>
+                </select>
+              </label>
             </div>
-
-            <div class="radar-list" id="radarOpportunityList">
-              <div class="empty-state">Bấm <strong>Quét cơ hội từ lớp đầy</strong> để xem các môn/nhóm đang full có thể nâng điểm phương án hiện tại.</div>
-            </div>
-          </section>
-
-          <!-- Tab 2: Explicit Watchlist -->
-          <section class="radar-pane" id="radarPaneWatch" role="tabpanel" hidden>
-            <div class="radar-card">
-              <div class="radar-grid-2">
-                <div class="filter-field">
-                  <label class="filter-label" for="inpRadarCode">Mã môn (6 ký tự)</label>
-                  <input type="text" id="inpRadarCode" class="mono" placeholder="VD: CO2039" maxlength="10" autocomplete="off">
-                </div>
-                <div class="filter-field">
-                  <label class="filter-label" for="inpRadarGroup">Nhóm lớp (tùy chọn)</label>
-                  <input type="text" id="inpRadarGroup" class="mono" placeholder="VD: A01_A02" maxlength="24" autocomplete="off">
-                </div>
-              </div>
-
-              <div class="radar-grid-2">
-                <div class="filter-field">
-                  <label class="filter-label" for="selRadarMinSeats">Báo khi trống từ</label>
-                  <select id="selRadarMinSeats">
-                    <option value="1" selected>≥ 1 suất</option>
-                    <option value="2">≥ 2 suất</option>
-                    <option value="3">≥ 3 suất</option>
-                    <option value="5">≥ 5 suất</option>
-                  </select>
-                </div>
-                <div class="filter-field">
-                  <label class="filter-label" for="selRadarCampus">Cơ sở ưu tiên</label>
-                  <select id="selRadarCampus">
-                    <option value="ANY" selected>Bất kỳ (CS1 / CS2)</option>
-                    <option value="CS1">Chỉ CS1 (Lý Thường Kiệt)</option>
-                    <option value="CS2">Chỉ CS2 (Dĩ An)</option>
-                  </select>
-                </div>
-              </div>
-
+            <div class="radar-opts-checks">
               <label class="ui-switch-inline toggle-item">
                 <input type="checkbox" class="ui-switch-input" id="chkRadarFitSchedule" checked>
                 <span class="ui-switch-track" aria-hidden="true"></span>
-                <span class="ui-switch-label">Chỉ báo khi khớp lịch hiện tại (nhận biết tuần học)</span>
+                <span class="ui-switch-label">Chỉ báo khi khớp lịch tuần</span>
               </label>
-
               <label class="ui-switch-inline toggle-item">
                 <input type="checkbox" class="ui-switch-input" id="chkRadarProtectFree">
                 <span class="ui-switch-track" aria-hidden="true"></span>
-                <span class="ui-switch-label">Giữ nguyên các ngày trống T2–T6 hiện tại</span>
+                <span class="ui-switch-label">Giữ ngày trống T2–T6</span>
               </label>
-
-              <div class="radar-action-row">
-                <button type="button" class="btn btn-primary btn-sm" id="btnRadarAddRule">+ Thêm theo dõi</button>
-                <span class="muted num" id="radarWatchQuota">0 / 12 quy tắc</span>
-              </div>
             </div>
-
-            <div class="radar-list" id="radarWatchList">
-              <div class="empty-state">Chưa theo dõi môn/nhóm nào.</div>
-            </div>
-          </section>
-
-          <!-- Tab 3: Alert History & Discord / Personal Refresh -->
-          <section class="radar-pane" id="radarPaneAlerts" role="tabpanel" hidden>
-            <div class="radar-card">
-              <div class="radar-card-head">
-                <strong>Báo Discord cá nhân</strong>
-                <span class="pill pill-neutral" id="radarWebhookBadge">Tắt</span>
-              </div>
-              <div class="radar-wh-form" id="radarWebhookForm">
-                <input type="url" id="inpRadarWebhookUrl" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false" maxlength="300" aria-label="Link Discord Webhook cho Radar Slot">
-                <button type="button" class="btn btn-primary btn-sm" id="btnSaveRadarWebhook">Bật</button>
-              </div>
-              <div class="radar-wh-active" id="radarWebhookActive" hidden>
-                <span class="mono" id="radarWebhookMasked">discord/...</span>
-                <button type="button" class="btn btn-ghost btn-sm" id="btnRemoveRadarWebhook">Tắt</button>
-              </div>
-              <div class="radar-action-row">
-                <button type="button" class="btn btn-secondary btn-sm" id="btnRadarRefreshPersonal" title="Dùng phiên MyBK cá nhân trong RAM kiểm tra lại sĩ số các môn đang theo dõi (1 lần / 30 giây)">Kiểm tra bằng phiên của tôi</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="btnRadarClearAlerts">Xóa lịch sử</button>
-              </div>
-            </div>
-
-            <div class="radar-list" id="radarAlertList">
-              <div class="empty-state">Chưa có cảnh báo mở chỗ nào trong phiên này.</div>
-            </div>
-          </section>
-        </div>
-
-        <div class="drawer-foot radar-drawer-foot">
-          <span class="muted">Chỉ đọc 100% · Không tự bấm ĐKMH</span>
-          <a class="inline-help-more" href="/docs#radar" target="_blank" rel="noopener noreferrer">Hướng dẫn ↗</a>
-        </div>
-      </div>
-    </div>
-
-    <!-- 1-Click What-If Upgrade Diff & Safe Steps Preview Modal -->
-    <div class="modal-backdrop" id="radarPreviewModal" hidden role="dialog" aria-modal="true" aria-labelledby="radarPreviewTitle">
-      <div class="modal-card radar-preview-card">
-        <div class="modal-head">
-          <div>
-            <h2 id="radarPreviewTitle">So sánh nâng cấp Rubric v2</h2>
-            <p class="muted" id="radarPreviewSub">Xem trước điểm &amp; các bước thao tác thủ công an toàn</p>
           </div>
-          <button type="button" class="icon-btn" id="btnCloseRadarPreview" aria-label="Đóng xem trước">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-          </button>
+
+          <div class="radar-quick-picks" id="radarQuickPicks" hidden></div>
         </div>
-        <div class="radar-preview-body" id="radarPreviewBody"></div>
-        <div class="modal-foot">
-          <a href="https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Mở MyBK ĐKMH ↗</a>
-          <button type="button" class="btn btn-secondary btn-sm" id="btnDoneRadarPreview">Đóng</button>
+
+        <!-- Unified Scrollable Body: Alerts + Live Watched Seats + Inline Smart +Δ Rubric -->
+        <div class="radar-modal-body">
+          <section class="radar-section" id="radarAlertStrip" hidden>
+            <div class="radar-sec-head">
+              <div class="radar-sec-title">
+                <strong>Vừa mở chỗ</strong>
+                <span class="pill pill-emerald num" id="radarAlertCount">0</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnRadarClearAlerts">Xóa</button>
+            </div>
+            <div class="radar-list" id="radarAlertList"></div>
+          </section>
+
+          <section class="radar-section">
+            <div class="radar-sec-head">
+              <div class="radar-sec-title">
+                <strong>Sĩ số thực tế đang theo dõi</strong>
+                <span class="muted num" id="radarWatchQuota">0 / 12</span>
+              </div>
+            </div>
+            <div class="radar-list" id="radarWatchList">
+              <div class="empty-state">Nhập mã môn hoặc chọn nhanh bên trên để xem sĩ số thực tế từng nhóm lớp.</div>
+            </div>
+          </section>
+
+          <section class="radar-section radar-smart-section">
+            <div class="radar-smart-head">
+              <label class="ui-switch-inline toggle-item">
+                <input type="checkbox" class="ui-switch-input" id="chkRadarSmartEnabled">
+                <span class="ui-switch-track" aria-hidden="true"></span>
+                <span class="ui-switch-label"><strong>Săn +Δ Rubric</strong></span>
+              </label>
+              <div class="radar-smart-tools">
+                <select id="selRadarMinGain" aria-label="Mức tăng điểm Rubric tối thiểu">
+                  <option value="1">+1đ</option>
+                  <option value="2" selected>+2đ</option>
+                  <option value="3">+3đ</option>
+                  <option value="5">+5đ</option>
+                </select>
+                <select id="selRadarFocusPillar" aria-label="Trụ cột ưu tiên">
+                  <option value="any" selected>Mọi trụ cột</option>
+                  <option value="progress">Tiến độ &amp; 0 TC</option>
+                  <option value="capstone">Đường băng Đồ án</option>
+                  <option value="schedule">Quỹ trống T2–T6</option>
+                </select>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnRadarDiscover">Quét lại</button>
+              </div>
+            </div>
+            <div class="radar-list" id="radarOpportunityList">
+              <div class="empty-state">Chưa có cơ hội nâng điểm từ lớp đang đầy trong phương án hiện tại.</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Inline Collapsible Discord Webhook Panel -->
+        <div class="radar-discord-panel" id="radarDiscordPanel" hidden>
+          <div class="radar-wh-form" id="radarWebhookForm">
+            <input type="url" id="inpRadarWebhookUrl" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false" maxlength="300" aria-label="Link Discord Webhook cho Radar Slot">
+            <button type="button" class="btn btn-primary btn-xs" id="btnSaveRadarWebhook">Bật</button>
+          </div>
+          <div class="radar-wh-active" id="radarWebhookActive" hidden>
+            <span class="mono" id="radarWebhookMasked">discord/...</span>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnRemoveRadarWebhook">Tắt</button>
+          </div>
+        </div>
+
+        <div class="modal-foot radar-modal-foot">
+          <button type="button" class="btn btn-ghost btn-xs radar-discord-toggle" id="btnRadarToggleDiscord" aria-expanded="false" aria-controls="radarDiscordPanel">
+            <span>Discord</span>
+            <span class="pill pill-neutral" id="radarWebhookBadge">Tắt</span>
+          </button>
+          <div class="radar-foot-right">
+            <span class="muted">Chỉ đọc 100%</span>
+            <a class="inline-help-more" href="/docs#radar" target="_blank" rel="noopener noreferrer">Hướng dẫn ↗</a>
+          </div>
         </div>
       </div>
     </div>
@@ -3960,8 +3980,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261209h"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261209h"></script>
+  <script src="/static/sfx.js?v=20261209i"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209i"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

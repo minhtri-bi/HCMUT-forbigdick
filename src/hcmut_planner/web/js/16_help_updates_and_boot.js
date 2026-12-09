@@ -1194,21 +1194,6 @@
       });
     }
 
-    // 1b. Seat Radar Slide-Over Drawer (horizontal swipe-right on mobile/touch)
-    const radarBackdrop = $("radarDrawer");
-    const radarPanel = radarBackdrop?.querySelector(".drawer-panel");
-    if (radarBackdrop && radarPanel) {
-      attachSwipeToDismiss(radarPanel, {
-        axis: "x",
-        backdropEl: radarBackdrop,
-        isEnabled: (e) => !radarBackdrop.hidden && isTouchOrMobile(e),
-        getScrollEl: () => radarPanel.querySelector(".drawer-body"),
-        dismissThreshold: 110,
-        velocityThreshold: 0.11,
-        onDismiss: () => closeRadarDrawer(),
-      });
-    }
-
     // 2. Course Detail Popover (mobile bottom sheet swipe-down)
     const coursePop = $("coursePopover");
     if (coursePop) {
@@ -1269,10 +1254,13 @@
         axis: "y",
         backdropEl: backdrop,
         isEnabled: () => isMobileViewport() && !backdrop.hidden,
-        getScrollEl: () => card,
+        getScrollEl: () => card.querySelector(".radar-modal-body") || card,
         dismissThreshold: 96,
         velocityThreshold: 0.11,
-        onDismiss: () => closeModal(backdrop, false),
+        onDismiss: () =>
+          backdrop.id === "radarModal" && typeof closeRadarModal === "function"
+            ? closeRadarModal()
+            : closeModal(backdrop, false),
       });
     });
   }

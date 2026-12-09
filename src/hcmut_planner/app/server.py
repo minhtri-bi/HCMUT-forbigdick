@@ -84,6 +84,7 @@ from .schemas import (
     RadarExplicitRuleAddRequest,
     RadarPersonalRefreshRequest,
     RadarRuleRemoveRequest,
+    RadarSessionWatchRequest,
     RadarSmartConfigRequest,
     RadarWebhookSetRequest,
     RoadmapCheckSatRequest,
@@ -878,6 +879,31 @@ def make_handler(
                         "public_demo": state.public_demo,
                         "webhook": {"configured": False, "masked": ""},
                         "feed": eff_seat_observer.public_status(),
+                        "live_seats": {},
+                        "live_summary": {
+                            "watched_courses": 0,
+                            "open_sections_count": 0,
+                            "full_sections_count": 0,
+                            "total_seats_left": 0,
+                            "last_updated_at": "",
+                            "last_age_seconds": None,
+                        },
+                        "quick_pick_courses": [],
+                        "session_watch": {
+                            "active": False,
+                            "max_duration_minutes": 30,
+                            "interval_seconds": 35,
+                            "remaining_seconds": 0,
+                            "started_at": None,
+                            "expires_at": None,
+                            "polls_completed": 0,
+                            "last_poll_at": None,
+                            "paused_reason": "",
+                            "cooldown_remaining_s": 0,
+                            "min_duration_minutes": 5,
+                            "max_duration_limit_minutes": 240,
+                            "min_interval_seconds": 30,
+                        },
                     }
                 self._send_json(
                     HTTPStatus.OK,
@@ -970,6 +996,10 @@ def make_handler(
                             if new_alerts:
                                 for al_dict in reversed(new_alerts):
                                     _write_radar_sse("seat_alert", al_dict)
+                                _write_radar_sse(
+                                    "snapshot",
+                                    {"ok": True, "radar": cur_state_opt.get_radar_snapshot()},
+                                )
                             elif seq_changed:
                                 _write_radar_sse(
                                     "snapshot",
@@ -1945,6 +1975,16 @@ def make_handler(
                         )
                         return
                     self._send_json(HTTPStatus.OK, ref_res, sess_headers)
+                    return
+
+                if path == "/api/radar/session-watch":
+                    req_sw = RadarSessionWatchRequest.model_validate(body)
+                    sw_res = cur_state.set_radar_session_watch(
+                        active=req_sw.active,
+                        max_duration_minutes=req_sw.max_duration_minutes,
+                        interval_seconds=req_sw.interval_seconds,
+                    )
+                    self._send_json(HTTPStatus.OK, sw_res, sess_headers)
                     return
 
                 if path == "/api/local/open-dkmh-highlighter":

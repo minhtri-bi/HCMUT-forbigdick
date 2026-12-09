@@ -2018,37 +2018,37 @@
         <span class="section-kicker">Mục 8</span>
         <h2>8. Radar Slot &amp; Săn +Δ Rubric v2 (100% Chỉ đọc)</h2>
         <p>
-          <strong>Radar Slot</strong> giúp sinh viên theo dõi suất trống của các nhóm lớp đang đầy trong đợt ĐKMH
-          và tự động phát hiện các cơ hội <strong>nâng điểm Rubric v2 (+Δ)</strong> ngay khi có nhóm mở lại suất —
-          hoàn toàn <strong>100% chỉ đọc</strong>, tuyệt đối không tự bấm đăng ký, đổi nhóm hay hủy môn trên MyBK.
+          <strong>Radar Slot</strong> được thiết kế gọn trong <strong>1 popup tối giản duy nhất</strong> với
+          <strong>thanh báo sĩ số thực tế chạy liên tục</strong> (hiển thị ngay số lớp đang mở/đầy, thời gian vừa cập nhật từng giây và đếm ngược lượt kiểm tra kế tiếp).
+          Công cụ giúp bạn theo dõi suất trống của các nhóm lớp đang đầy và tự động phát hiện cơ hội
+          <strong>nâng điểm Rubric v2 (+Δ)</strong> — hoàn toàn <strong>100% chỉ đọc</strong>, tuyệt đối không tự bấm đăng ký, đổi nhóm hay hủy môn trên MyBK.
         </p>
 
         <div class="card-grid">
           <div class="mini-card">
-            <h4>Chế độ 1 — Săn +Δ Rubric tự động</h4>
+            <h4>Theo dõi sĩ số thực tế theo môn/nhóm</h4>
             <p>
-              Từ phương án bạn đang chọn, BK Plan chạy giả lập <strong>What-If</strong> trên các nhóm đang đầy theo 3 dạng:
-              <strong>Đổi nhóm</strong> (cùng môn, bớt giờ chờ/tăng ngày trống), <strong>Thêm môn</strong> (bổ sung môn đang mở suất khớp tuần học),
-              và <strong>Thay môn</strong> (thay môn tự chọn điểm thấp bằng môn ưu tiên hơn). Khi nhóm mục tiêu mở chỗ, Radar báo ngay mức tăng điểm
-              <code>+Δđ</code> kèm các bước thao tác thủ công an toàn.
+              Bấm nhanh các môn có sẵn từ thời khóa biểu của bạn hoặc nhập mã môn 6 ký tự (và nhóm lớp tùy chọn, ví dụ <code>CO2039</code> · <code>A01_A02</code>).
+              Mỗi môn hiển thị trực tiếp thanh sĩ số thực tế (<code>49/50</code>, chênh lệch suất <code>+1</code>), trạng thái <strong>Khớp lịch</strong> / <strong>Trùng lịch</strong>
+              có nhận biết tuần học (lớp tuần chẵn/lẻ hoặc nửa kỳ tách biệt không bị báo nhầm trùng lịch), và bộ lọc cơ sở / ngày trống T2–T6.
             </p>
           </div>
           <div class="mini-card">
-            <h4>Chế độ 2 — Theo dõi môn/nhóm cụ thể</h4>
+            <h4>Săn +Δ Rubric tự động ngay trong popup</h4>
             <p>
-              Nhập mã môn 6 ký tự (và nhóm lớp nếu muốn, ví dụ <code>CO2039</code> · <code>A01_A02</code>), đặt ngưỡng số suất trống tối thiểu,
-              ưu tiên cơ sở (<code>CS1</code> / <code>CS2</code>), tùy chọn <strong>Khớp lịch hiện tại (nhận biết tuần học)</strong> và
-              <strong>Giữ nguyên ngày trống T2–T6</strong>. Các lớp lệch tuần (tuần chẵn/lẻ hoặc nửa kỳ tách biệt) được nhận diện chính xác để không báo nhầm trùng lịch.
+              Từ phương án bạn đang chọn, BK Plan chạy giả lập <strong>What-If</strong> trên các nhóm đang đầy theo 3 dạng:
+              <strong>Đổi nhóm</strong> (cùng môn, bớt giờ chờ/tăng ngày trống), <strong>Thêm môn</strong> (bổ sung môn mở suất khớp tuần học),
+              và <strong>Thay môn</strong> (thay môn tự chọn điểm thấp bằng môn ưu tiên hơn). Bấm <strong>Bước ĐKMH ▾</strong> để mở rộng trực tiếp các bước thao tác thủ công an toàn mà không cần mở thêm hộp thoại phụ.
             </p>
           </div>
         </div>
 
-        <h3>Kiến trúc nguồn dữ liệu công khai &amp; Cam kết 0 PII</h3>
+        <h3>Tự quét bằng phiên MyBK đang đăng nhập &amp; Cam kết 0 PII</h3>
         <ul>
-          <li><strong>Crowd Non-PII Cache (Thụ động):</strong> Khi sinh viên chủ động quét MyBK, chỉ thông tin sĩ số công khai của học phần (mã môn, nhóm lớp, sĩ số/sức chứa, lịch tuần — hoàn toàn không có MSSV, họ tên hay lịch cá nhân) được gộp vào bộ đệm RAM chung để mọi người dùng cùng theo dõi mà không tạo thêm tải lên MyBK.</li>
+          <li><strong>Tự quét bằng tài khoản đang đăng nhập (tự đặt thời gian tối đa):</strong> Khi đã đăng nhập MyBK, bạn có thể bấm <strong>Bắt đầu tự quét</strong> để dùng chính phiên đang có trong RAM (không cần nhập lại mật khẩu) kiểm tra sĩ số thực tế theo chu kỳ <code>30s–60s</code> với thời gian tối đa bạn tự chọn (<code>15 phút</code>, <code>30 phút</code>, <code>1 giờ</code>, <code>2 giờ</code> hoặc <code>4 giờ</code>). Cơ chế tự động bỏ qua lượt gửi lên MyBK khi Crowd Cache còn mới (<code>≤ 20 giây</code>), tạm dừng khi ẩn tab trình duyệt, và tự tắt hoàn toàn khi hết giờ, đăng xuất hoặc khi MyBK trả <code>401/403/429</code>/quá tải.</li>
+          <li><strong>Crowd Non-PII Cache (Thụ động):</strong> Khi sinh viên quét MyBK hoặc làm mới Radar, chỉ thông tin sĩ số công khai của học phần (mã môn, nhóm lớp, sĩ số/sức chứa, lịch tuần — hoàn toàn không có MSSV, họ tên hay lịch cá nhân) được gộp vào bộ đệm RAM chung để mọi người dùng cùng theo dõi mà không tạo thêm tải lên MyBK.</li>
           <li><strong>Observer tạm thời chỉ đọc (Tùy chọn):</strong> Khi bật ở máy chủ, Observer chỉ giữ cookie trong RAM có hạn ngắn (mặc định 2 giờ, tối đa 4 giờ), không lưu mật khẩu, khóa cứng danh sách trắng chỉ <strong>3 endpoint đọc sĩ số công khai</strong> (<code>getDanhSachDotDK.action</code>, <code>searchMonHocDangKy.action</code>, <code>getThongTinNhomLopMonHoc.action</code>), gộp chung nhiều người theo dõi cùng 1 môn thành 1 lượt kiểm tra, và tự xóa cookie lập tức khi gặp <code>401/403/429</code>, chuyển hướng SSO hoặc MyBK quá tải.</li>
-          <li><strong>Kiểm tra thủ công bằng phiên của bạn:</strong> Nút <em>Kiểm tra bằng phiên của tôi</em> chỉ chạy khi bạn chủ động bấm (giới hạn 1 lần / 30 giây, tối đa 5 môn/lượt) và không bao giờ chạy ngầm.</li>
-          <li><strong>Thông báo tức thì &amp; chống spam:</strong> Báo trực tiếp qua luồng SSE trên trình duyệt và tùy chọn <strong>Discord Webhook cá nhân</strong> (chỉ chấp nhận URL chính thức của Discord, kèm cơ chế chống nháy sĩ số <code>50→49→50→49</code> và giới hạn số tin mỗi giờ).</li>
+          <li><strong>Thông báo tức thì &amp; chống spam:</strong> Cập nhật sĩ số và cảnh báo trực tiếp qua luồng SSE trên trình duyệt kèm tùy chọn <strong>Discord Webhook cá nhân</strong> ẩn gọn ở chân popup (chỉ chấp nhận URL chính thức của Discord, kèm cơ chế chống nháy sĩ số <code>50→49→50→49</code> và giới hạn số tin mỗi giờ).</li>
         </ul>
       </section>
 

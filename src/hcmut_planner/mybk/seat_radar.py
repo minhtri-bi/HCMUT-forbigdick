@@ -188,6 +188,7 @@ class _CacheEntry:
     event: SeatSnapshotEvent
     stored_mono: float
     remaining_by_group: dict[str, int]
+    prev_remaining_by_group: dict[str, int] = field(default_factory=dict)
 
 
 class PublicSeatCache:
@@ -228,6 +229,7 @@ class PublicSeatCache:
                 event=event,
                 stored_mono=now,
                 remaining_by_group=new_rem_map,
+                prev_remaining_by_group=dict(prev_rem_map),
             )
             self._entries[key] = entry
             self._latest_by_course[code] = entry
@@ -263,6 +265,26 @@ class PublicSeatCache:
             if entry is None:
                 entry = self._latest_by_course.get(code)
             return entry.event if entry is not None else None
+
+    def get_with_meta(
+        self, course_code: str, *, dot_id: str = ""
+    ) -> tuple[SeatSnapshotEvent, float, dict[str, int]] | None:
+        """Atomically return ``(event, age_seconds, prev_remaining_by_group)`` for live UI display."""
+        now = self._clock()
+        code = course_code.strip().upper()
+        dot_key = str(dot_id or "").strip()
+        with self._lock:
+            self._prune_expired_locked(now)
+            entry = self._entries.get((dot_key, code)) if dot_key else None
+            if entry is None:
+                entry = self._latest_by_course.get(code)
+            if entry is None:
+                return None
+            return (
+                entry.event,
+                max(0.0, now - entry.stored_mono),
+                dict(entry.prev_remaining_by_group),
+            )
 
     def age_seconds(self, course_code: str, *, dot_id: str = "") -> float | None:
         now = self._clock()

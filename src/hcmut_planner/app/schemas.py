@@ -366,6 +366,12 @@ class RadarPersonalRefreshRequest(_RequestDto):
         return self
 
 
+class RadarSessionWatchRequest(_RequestDto):
+    active: StrictBool
+    max_duration_minutes: StrictInt = Field(default=30, ge=5, le=240)
+    interval_seconds: StrictInt = Field(default=35, ge=30, le=180)
+
+
 class ObserverSessionInjectRequest(_RequestDto):
     cookies: list[dict[str, Any]] | str
     ttl_seconds: StrictInt = Field(default=7200, ge=60, le=14400)
