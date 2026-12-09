@@ -19,6 +19,7 @@ _NON_CNTN_D3_PREFIXES = frozenset({"PE", "MI", "SA", "SK", "SP", "LA"})
 _PE_PART1_CODES: frozenset[str] = frozenset(
     {
         "PE1001",
+        "PE1003",
         "PE1009",
         "PE1011",
         "PE1013",
@@ -37,6 +38,7 @@ _PE_PART1_CODES: frozenset[str] = frozenset(
 _PE_PART2_CODES: frozenset[str] = frozenset(
     {
         "PE1002",
+        "PE1005",
         "PE1033",
         "PE1035",
         "PE1037",
@@ -52,7 +54,22 @@ _PE_PART2_CODES: frozenset[str] = frozenset(
         "PE1063",
     }
 )
-_PE_PART3_CODES: frozenset[str] = frozenset({"PE1003"})
+_PE_PART3_CODES: frozenset[str] = frozenset({"PE1007"})
+
+
+@lru_cache(maxsize=1)
+def load_aux_courses_seed() -> dict[str, dict[str, Any]]:
+    """Load packaged seed metadata for supplementary 0-TC, Japanese K25+/NUT, SHCD & OISP courses."""
+    try:
+        raw = (
+            files("hcmut_planner")
+            .joinpath("rules/data/aux_courses_seed.json")
+            .read_text(encoding="utf-8")
+        )
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, FileNotFoundError):
+        return {}
 
 
 @lru_cache(maxsize=1)
@@ -225,7 +242,10 @@ def pe_part(code: str, name: str = "", groups: tuple[str, ...] = ()) -> int | No
         return 2
     if "J.3" in groups:
         return 3
-    m = re.search(r"(?:hoc\s+phan|hp|phan)\s*([123])\b", fold_vi(name))
+    m = re.search(
+        r"(?:hoc\s+phan|hp|phan|physical\s+education|giao\s+duc\s+the\s+chat)\s*([123])\b",
+        fold_vi(name),
+    )
     if m:
         return int(m.group(1))
     if upper in _PE_PART1_CODES:
@@ -240,10 +260,16 @@ def pe_part(code: str, name: str = "", groups: tuple[str, ...] = ()) -> int | No
 def is_japanese_language_course(code: str, name: str = "", raw_catalog: str = "") -> bool:
     """Return True iff the course is a Japanese language course (never SP1043 Văn hóa Nhật)."""
     code_u = (code or "").strip().upper()
+    if code_u == JP_CULTURE_CODE:
+        return False
     if code_u in JAPANESE_LANGUAGE_CODES:
         return True
     if code_u and re.fullmatch(r"JP\d+[A-Z0-9]*", code_u):
         return True
-    if "tieng nhat" in fold_vi(name or ""):
+    nf = fold_vi(name or "")
+    rf = fold_vi(raw_catalog or "")
+    if "van hoa nhat" in nf or "japanese culture" in nf:
+        return False
+    if "tieng nhat" in nf or "tieng nhat" in rf:
         return True
-    return "tieng nhat" in fold_vi(raw_catalog or "")
+    return bool(re.search(r"\bjapanese\b", nf) or re.search(r"\bjapanese\b", rf))

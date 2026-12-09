@@ -8,7 +8,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..domain.models import HCMUT_CLASS_PREFIXES, CohortBand, TrackId
+from ..domain.models import (
+    EXTENDED_CLASS_PREFIX_LABELS,
+    HCMUT_CLASS_PREFIXES,
+    CohortBand,
+    TrackId,
+)
 from ..domain.text import fold_vi, infer_student_intake_year
 from .config import (
     _CFG,
@@ -23,6 +28,18 @@ from .config import (
     SK_SUPPLEMENTARY_CODES,
     is_cntn_d3_code,
 )
+
+# Canonical multi-prefix presets per HCMUT program track (major + gen-ed/TCTD class groups).
+TRACK_PREFIX_PRESETS: dict[TrackId, tuple[str, ...]] = {
+    "CQ": ("L",),
+    "CNTN": ("TN", "L"),
+    "CTTA": ("CC",),
+    "CTTT": ("TT", "CC"),
+    "DHNB": ("A",),
+    "CTQT": ("CN", "DT", "CC"),
+    "PFIEV": ("VP",),
+    "SN": ("L", "K"),
+}
 
 _PRIMARY_PREFIX_TO_FACULTY: dict[str, str] = {
     "CO": "cse",
@@ -39,7 +56,68 @@ _PRIMARY_PREFIX_TO_FACULTY: dict[str, str] = {
 }
 
 _FRENCH_LANG_CODES = frozenset({"LA1011", "LA1013", "LA1015", "LA1017", "LA3021", "LA3023"})
+_DHNB_JP_DETECT_CODES = JP_DHNB_K24_CODES | JP_DHNB_K25_CODES | frozenset({JP_CULTURE_CODE})
 _JP_DETECT_CODES = ALL_JAPANESE_LANGUAGE_CODES | frozenset({JP_CULTURE_CODE})
+
+_CLASS_CODE_LEAD_TRACK_RE = re.compile(r"(?:^|[\s_-])(VP|TN|DT|CN|TT|CC|NB)\d")
+_CLASS_CODE_TAIL_TRACK_RE = re.compile(
+    r"(?:^|[\s_-])[A-Z]{2,4}\d{2}[A-Z]{0,3}(VP|TN|DT|CN|TT|CC|NB)(?:\d+[A-Z]?$|$)"
+)
+_CLASS_TOKEN_TO_TRACK: dict[str, TrackId] = {
+    "VP": "PFIEV",
+    "TN": "CNTN",
+    "DT": "CTQT",
+    "CN": "CTQT",
+    "TT": "CTTT",
+    "CC": "CTTA",
+    "NB": "DHNB",
+}
+
+
+def class_prefix_label(prefix: str) -> str:
+    """Return human Vietnamese label for any official or MyBK dynamic class-group prefix."""
+    pref = (prefix or "").strip().upper()
+    if pref in HCMUT_CLASS_PREFIXES:
+        return HCMUT_CLASS_PREFIXES[pref]
+    if pref in EXTENDED_CLASS_PREFIX_LABELS:
+        return EXTENDED_CLASS_PREFIX_LABELS[pref]
+    return f"Nhóm {pref}" if pref else "Tất cả nhóm lớp"
+
+
+def get_track_prefix_presets() -> list[dict[str, Any]]:
+    """Return UI-ready track multi-prefix presets across all 8 HCMUT tracks."""
+    tracks_cfg: Mapping[str, Any] = _CFG.get("tracks") or {}
+    out: list[dict[str, Any]] = []
+    for tid, prefs in TRACK_PREFIX_PRESETS.items():
+        t_cfg = tracks_cfg.get(tid) or {}
+        short = str(t_cfg.get("short_label") or tid)
+        label = str(t_cfg.get("label") or tid)
+        out.append(
+            {
+                "track": tid,
+                "short": short,
+                "label": label,
+                "prefixes": list(prefs),
+                "display": f"{short}: {'+'.join(prefs)}",
+            }
+        )
+    return out
+
+
+def match_student_class_track(student_class: str) -> TrackId | None:
+    """Detect HCMUT program track from a student class code (supports MT24KHTN, CC24KHM1, etc.)."""
+    cls_u = (student_class or "").strip().upper()
+    if not cls_u:
+        return None
+    m_tail = _CLASS_CODE_TAIL_TRACK_RE.search(cls_u)
+    if m_tail:
+        return _CLASS_TOKEN_TO_TRACK.get(m_tail.group(1))
+    m_lead = _CLASS_CODE_LEAD_TRACK_RE.search(cls_u)
+    if m_lead:
+        return _CLASS_TOKEN_TO_TRACK.get(m_lead.group(1))
+    if re.search(r"NB\d*[A-Z]?$", cls_u):
+        return "DHNB"
+    return None
 
 
 def group_matches_prefixes(group: str, allowed_prefixes: Iterable[str]) -> bool:
@@ -64,17 +142,21 @@ def _infer_verified_intake_year(student_class: str = "", program_name: str = "")
 
 
 def summarize_workspace_prefixes(section_groups: Iterable[str]) -> list[dict[str, Any]]:
-    """Count official HCMUT class prefixes present in the workspace's open sections."""
+    """Count all real HCMUT class-group prefixes present in the workspace's open sections."""
     counts: Counter[str] = Counter()
     for grp in section_groups:
-        m = re.match(r"^([A-Za-z]+)", grp.strip())
+        m = re.match(r"^([A-Za-z]{1,4})(?:\d|$|[_/\s-])", str(grp).strip())
         if not m:
             continue
         pref = m.group(1).upper()
-        if pref in HCMUT_CLASS_PREFIXES:
-            counts[pref] += 1
+        counts[pref] += 1
     return [
-        {"code": code, "label": HCMUT_CLASS_PREFIXES[code], "count": cnt}
+        {
+            "code": code,
+            "label": class_prefix_label(code),
+            "official": code in HCMUT_CLASS_PREFIXES,
+            "count": cnt,
+        }
         for code, cnt in counts.most_common()
     ]
 
@@ -200,26 +282,23 @@ def detect_class_prefix_from_progress(
     section_groups: Iterable[str] = (),
     fallback_prefix: str = "",
 ) -> dict[str, Any]:
-    """Multi-signal HCMUT class-type & prefix detection (A/L/CC/VP/TT/TN/CN/DT).
+    """Unified multi-signal HCMUT track & class-prefix detection (supports multi-prefix tracks).
 
-    Never blindly defaults to 'A'; works cleanly even with zero D1 registrations by
-    inspecting course history (Japanese/French/etc.), program qualifiers, and open sections.
+    Never blindly defaults to 'A'; separates CTQT NUT Japanese (`LA1021..LA3017`) from ĐHNB (`A`),
+    matches full class codes like `MT24KHTN`/`CC24KHM1`, avoids misclassifying 'Cử nhân' as `CN`,
+    and recommends track-aligned multi-prefix sets when present in open sections.
     """
     open_counts: Counter[str] = Counter()
     for grp in section_groups:
-        m = re.match(r"^([A-Za-z]+)", str(grp).strip())
+        m = re.match(r"^([A-Za-z]{1,4})(?:\d|$|[_/\s-])", str(grp).strip())
         if m:
-            pref = m.group(1).upper()
-            if pref in HCMUT_CLASS_PREFIXES:
-                open_counts[pref] += 1
+            open_counts[m.group(1).upper()] += 1
 
     d1_counts: Counter[str] = Counter()
     for grp in (registered_d1 or {}).values():
-        m = re.match(r"^([A-Za-z]+)", str(grp).strip())
+        m = re.match(r"^([A-Za-z]{1,4})(?:\d|$|[_/\s-])", str(grp).strip())
         if m:
-            pref = m.group(1).upper()
-            if pref in HCMUT_CLASS_PREFIXES:
-                d1_counts[pref] += 1
+            d1_counts[m.group(1).upper()] += 1
 
     folded_prog = fold_vi(program_name or "")
     upper_cls = (student_class or "").strip().upper()
@@ -228,6 +307,17 @@ def detect_class_prefix_from_progress(
     fac_low = (faculty_id or "").strip().lower()
     fb_pref = (fallback_prefix or "").strip().upper()
 
+    cls_track = match_student_class_track(upper_cls)
+    has_cntn_d3 = any(is_cntn_d3_code(c) for c in upper_codes)
+    has_ctqt_nut_jp = bool(upper_codes & JP_CTQT_NUT_ALL_CODES)
+    has_dhnb_jp = bool(upper_codes & _DHNB_JP_DETECT_CODES)
+    has_jp_title = (
+        "tieng nhat" in folded_names
+        or "van hoa nhat" in folded_names
+        or bool(re.search(r"\bjapanese\b", folded_names))
+    )
+
+    track: TrackId = "CQ"
     prefix = "L"
     confidence = 78
     reason = "Chương trình tiêu chuẩn / Đại trà HCMUT → nhóm lớp L"
@@ -240,64 +330,115 @@ def detect_class_prefix_from_progress(
         reason = (
             f"Phát hiện trực tiếp từ {top_cnt}/{total_d1} môn đã đăng ký Đợt 1 (nhóm {top_d1}*)"
         )
-    elif (
-        bool(upper_codes & _JP_DETECT_CODES)
-        or "tieng nhat" in folded_names
-        or "van hoa nhat" in folded_names
-        or any(k in folded_prog for k in ("dhnb", "dinh huong nhat", "nhat ban"))
-        or bool(re.search(r"NB\d*$", upper_cls))
-    ):
-        prefix = "A"
-        confidence = 94
-        reason = "Phát hiện học phần Tiếng Nhật / Văn hóa Nhật hoặc hệ ĐHNB → nhóm lớp A"
+        if top_d1 == "VP":
+            track = "PFIEV"
+        elif top_d1 == "TN":
+            track = "CNTN"
+        elif top_d1 in {"CN", "DT", "DTQ"}:
+            track = "CTQT"
+        elif top_d1 == "A":
+            track = "DHNB"
+        elif top_d1 == "TT":
+            track = "CTTT"
+        elif top_d1 in {"CC", "CCQ"}:
+            track = "CTTA"
+        elif top_d1 == "K":
+            track = "SN"
+        else:
+            track = cls_track or "CQ"
     elif (
         fac_low == "vp"
+        or cls_track == "PFIEV"
         or any(k in folded_prog for k in ("viet phap", "pfiev", "_vp_"))
-        or bool(re.search(r"(?:^|[\s_-])VP\d", upper_cls))
         or "phap van" in folded_names
         or "tieng phap" in folded_names
     ):
+        track = "PFIEV"
         prefix = "VP"
         confidence = 94
         reason = "Chương trình Kỹ sư chất lượng cao Việt - Pháp (PFIEV) → nhóm lớp VP"
     elif (
-        fac_low == "tt"
-        or any(k in folded_prog for k in ("tien tien", "cttt", "_tt_"))
-        or bool(re.search(r"(?:^|[\s_-])TT\d", upper_cls))
+        has_cntn_d3
+        or cls_track == "CNTN"
+        or any(k in folded_prog for k in ("tai nang", "kstn", "cntn", "_tn_"))
     ):
+        track = "CNTN"
+        prefix = "TN"
+        confidence = 92
+        reason = "Chương trình Kỹ sư Tài năng (CNTN / KSTN) → nhóm lớp TN + L"
+    elif (
+        has_ctqt_nut_jp
+        or cls_track == "CTQT"
+        or any(
+            k in folded_prog
+            for k in ("chuyen tiep quoc te", "ctqt", "dao tao quoc te", "nagaoka", "_dt_", "_cn_")
+        )
+    ):
+        track = "CTQT"
+        if "_cn_" in folded_prog or (upper_cls and re.search(r"CN\d", upper_cls)):
+            prefix = "CN"
+        else:
+            prefix = "DT"
+        confidence = 90
+        reason = "Chương trình Chuyển tiếp / Đào tạo Quốc tế (CTQT) → nhóm lớp CN + DT + CC"
+    elif (
+        cls_track == "DHNB"
+        or has_dhnb_jp
+        or has_jp_title
+        or any(k in folded_prog for k in ("dhnb", "dinh huong nhat", "nhat ban"))
+    ):
+        track = "DHNB"
+        prefix = "A"
+        confidence = 94
+        reason = "Phát hiện học phần Tiếng Nhật / Văn hóa Nhật hoặc hệ ĐHNB → nhóm lớp A"
+    elif (
+        fac_low == "tt"
+        or cls_track == "CTTT"
+        or any(k in folded_prog for k in ("tien tien", "cttt", "_tt_"))
+    ):
+        track = "CTTT"
         prefix = "TT"
         confidence = 92
-        reason = "Chương trình Tiên tiến (CTTT) → nhóm lớp TT"
-    elif any(
+        reason = "Chương trình Tiên tiến (CTTT) → nhóm lớp TT + CC"
+    elif cls_track == "CTTA" or any(
         k in folded_prog
-        for k in ("chat luong cao", "clc", "oisp", "giang day bang tieng anh", "_cc_", "dh_cc")
-    ) or bool(re.search(r"(?:^|[\s_-])CC\d", upper_cls)):
+        for k in (
+            "chat luong cao",
+            "clc",
+            "oisp",
+            "giang day bang tieng anh",
+            "ctta",
+            "_cc_",
+            "dh_cc",
+        )
+    ):
+        track = "CTTA"
         prefix = "CC"
         confidence = 90
         reason = "Chương trình Giảng dạy bằng Tiếng Anh / CLC (OISP) → nhóm lớp CC"
-    elif any(k in folded_prog for k in ("tai nang", "kstn", "_tn_")) or bool(
-        re.search(r"(?:^|[\s_-])TN\d", upper_cls)
-    ):
-        prefix = "TN"
-        confidence = 90
-        reason = "Chương trình Kỹ sư Tài năng (KSTN) → nhóm lớp TN"
-    elif any(k in folded_prog for k in ("dao tao quoc te", "_dt_")):
-        prefix = "DT"
-        confidence = 86
-        reason = "Chương trình Đào tạo Quốc tế → nhóm lớp DT"
-    elif any(k in folded_prog for k in ("quoc te", "cu nhan", "_cn_")):
-        prefix = "CN"
-        confidence = 84
-        reason = "Chương trình Cử nhân / Quốc tế → nhóm lớp CN"
-    elif fb_pref in HCMUT_CLASS_PREFIXES:
+    elif any(k in folded_prog for k in ("song nganh", "_sn_")):
+        track = "SN"
+        prefix = "L"
+        confidence = 88
+        reason = "Chương trình Song ngành (SN) → nhóm lớp L + K"
+    elif fb_pref and re.fullmatch(r"[A-Z]{1,4}", fb_pref):
         prefix = fb_pref
         confidence = 82
         reason = f"Nhận diện từ nhóm lớp Thời khóa biểu hiện hành ({fb_pref}*)"
 
+    track_preset = list(TRACK_PREFIX_PRESETS.get(track, (prefix,)))
+    if prefix not in track_preset:
+        track_preset.insert(0, prefix)
+
     if open_counts:
         available = open_counts.get(prefix, 0) > 0
+        # For multi-prefix tracks (CNTN: TN+L, CTTT: TT+CC, CTQT: CN+DT+CC, SN: L+K),
+        # keep every preset prefix that actually has open sections in this workspace.
+        open_preset = [p for p in track_preset if open_counts.get(p, 0) > 0]
         if available:
-            recommended_prefixes = [prefix]
+            recommended_prefixes = open_preset or [prefix]
+        elif open_preset:
+            recommended_prefixes = open_preset
         else:
             top_open, top_open_cnt = open_counts.most_common(1)[0]
             total_open = sum(open_counts.values())
@@ -311,7 +452,9 @@ def detect_class_prefix_from_progress(
 
     return {
         "prefix": prefix,
-        "label": HCMUT_CLASS_PREFIXES.get(prefix, prefix),
+        "track": track,
+        "track_prefixes": track_preset,
+        "label": class_prefix_label(prefix),
         "confidence_pct": confidence,
         "reason": reason,
         "available_in_sections": available,
@@ -484,26 +627,7 @@ def resolve_student_track_profile(
         k in folded_names for k in ("phap van", "tieng phap")
     )
 
-    def _match_class_track(cls_u: str) -> TrackId | None:
-        if not cls_u:
-            return None
-        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})VP\d", cls_u):
-            return "PFIEV"
-        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})TN\d", cls_u):
-            return "CNTN"
-        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})(?:DT|CN)\d", cls_u):
-            return "CTQT"
-        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})NB(?:\d|$)", cls_u) or re.search(
-            r"NB\d+[A-Z]?$", cls_u
-        ):
-            return "DHNB"
-        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})TT\d", cls_u):
-            return "CTTT"
-        if re.search(r"(?:^|[\s_-]|[A-Z]{2,3}\d{2})CC\d", cls_u):
-            return "CTTA"
-        return None
-
-    cls_track = _match_class_track(upper_cls)
+    cls_track = match_student_class_track(upper_cls)
     explicit_cq_d1 = "L" in d1_prefixes and not (d1_prefixes - {"L"})
 
     # 1. Track resolution (enrolled identity signals first; transient allowed_prefixes filter only as fallback)
@@ -598,15 +722,21 @@ def resolve_student_track_profile(
         elif "TN" in allow_u:
             track = "CNTN"
             reason = "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
-        elif {"CN", "DT"} & allow_u:
+        elif {"CN", "DT", "DTQ"} & allow_u:
             track = "CTQT"
             reason = "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
+        elif "A" in allow_u:
+            track = "DHNB"
+            reason = "Nhận diện hệ Định hướng Nhật Bản (ĐHNB / nhóm A)"
         elif "TT" in allow_u:
             track = "CTTT"
             reason = "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
-        elif allow_u == {"CC"}:
+        elif allow_u <= {"CC", "CCQ"}:
             track = "CTTA"
             reason = "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
+        elif "K" in allow_u:
+            track = "SN"
+            reason = "Nhận diện hệ Song ngành / Đặc thù (SN)"
         else:
             track = "CQ"
             reason = "Hệ Tiêu chuẩn / Đại trà (CQ / L)"

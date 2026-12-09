@@ -76,8 +76,8 @@ from .curriculum_catalog import (
     search_tctd_catalog_courses,
 )
 from .hcmut_rules import (
-    HCMUT_CLASS_PREFIXES,
     detect_class_prefix_from_progress,
+    get_track_prefix_presets,
     is_non_gpa_category_or_code,
     summarize_workspace_prefixes,
 )
@@ -1536,6 +1536,7 @@ class AppState:
                     "available_prefixes": summarize_workspace_prefixes(
                         s.group for s in ws.sections
                     ),
+                    "track_prefix_presets": get_track_prefix_presets(),
                     "sections_count": len(ws.sections),
                     "courses_count": len(ws.courses),
                     "scan_audit": ws.scan_audit.model_dump(),
@@ -2106,21 +2107,29 @@ class AppState:
             avail_prefixes = {
                 p["code"] for p in summarize_workspace_prefixes(s.group for s in ws.sections)
             }
-            if det_pref in HCMUT_CLASS_PREFIXES and (
-                not avail_prefixes or det_pref in avail_prefixes
+            inferred_cls = detect_class_prefix_from_progress(
+                registered_d1=ws.registered_d1,
+                course_codes=[c.code for c in ws.courses] + list(ws.registered_d1),
+                course_names=[c.name for c in ws.courses],
+                program_name=ws.program_name,
+                student_class=ws.student_class,
+                faculty_id=matched_fac_id,
+                section_groups=[s.group for s in ws.sections],
+                fallback_prefix=det_pref,
+            )
+            if (
+                det_pref
+                and re.fullmatch(r"[A-Z]{1,4}", det_pref)
+                and (not avail_prefixes or det_pref in avail_prefixes)
             ):
-                default_pref: tuple[str, ...] = (det_pref,)
+                # Honor multi-prefix presets for CNTN (TN+L), CTTT (TT+CC), CTQT (CN+DT+CC), SN (L+K)
+                # when those companion prefixes are actually open in the workspace.
+                rec_prefs = list(inferred_cls.get("recommended_prefixes") or ())
+                if len(rec_prefs) > 1 and det_pref in rec_prefs:
+                    default_pref: tuple[str, ...] = tuple(rec_prefs)
+                else:
+                    default_pref = (det_pref,)
             else:
-                inferred_cls = detect_class_prefix_from_progress(
-                    registered_d1=ws.registered_d1,
-                    course_codes=[c.code for c in ws.courses] + list(ws.registered_d1),
-                    course_names=[c.name for c in ws.courses],
-                    program_name=ws.program_name,
-                    student_class=ws.student_class,
-                    faculty_id=matched_fac_id,
-                    section_groups=[s.group for s in ws.sections],
-                    fallback_prefix=det_pref,
-                )
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
             default_max_credits = min(30, max(18, _workspace_d1_credits(ws)))
             flt_snap = InteractiveFilter(

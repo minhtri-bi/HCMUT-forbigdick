@@ -1,6 +1,7 @@
 """Compatibility facade re-exporting HCMUT academic & track rules from ``hcmut_planner.rules``."""
 
 from .domain.models import (
+    EXTENDED_CLASS_PREFIX_LABELS,
     HCMUT_CLASS_PREFIXES,
     LEGACY_FOCUS_TRACKS,
     FocusTrack,
@@ -64,9 +65,12 @@ from .rules.config import (
     pe_part,
 )
 from .rules.tracks import (
+    class_prefix_label,
     detect_class_prefix_from_progress,
+    get_track_prefix_presets,
     group_matches_prefixes,
     is_khmt_major,
+    match_student_class_track,
     normalize_section_base_group,
     resolve_dhnb_japanese_groups,
     section_matches_dhnb_japanese_rule,
@@ -78,6 +82,7 @@ __all__ = [
     "B23_MANAGEMENT_CODES",
     "CANONICAL_CATEGORY_LABELS",
     "COURSE_TCTL_GATES",
+    "EXTENDED_CLASS_PREFIX_LABELS",
     "HCMUT_CLASS_PREFIXES",
     "JAPANESE_LANGUAGE_CODES",
     "JP_CULTURE_CODE",
@@ -109,6 +114,7 @@ __all__ = [
     "build_program_focus_tracks",
     "check_tctl_gate",
     "check_tctl_gate_with_tag",
+    "class_prefix_label",
     "compute_canonical_block_quotas",
     "compute_transitive_unlocks",
     "course_catalog_label",
@@ -118,6 +124,7 @@ __all__ = [
     "evaluate_standing",
     "focus_relevance",
     "fold_vi",
+    "get_track_prefix_presets",
     "group_matches_prefixes",
     "infer_student_registration_profile",
     "infer_student_semesters",
@@ -131,6 +138,7 @@ __all__ = [
     "is_retake_eligible_course",
     "is_shcd_schedulable_code",
     "load_local_khmt_enrichment",
+    "match_student_class_track",
     "normalize_section_base_group",
     "pe_part",
     "reconcile_earned_credits",

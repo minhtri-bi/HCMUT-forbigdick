@@ -21,6 +21,7 @@ from .config import (
     REMEDIAL_ENGLISH_CODES,
     SK_SUPPLEMENTARY_CODES,
     is_cntn_d3_code,
+    is_japanese_language_course,
     is_shcd_schedulable_code,
     pe_part,
 )
@@ -648,7 +649,7 @@ def check_tctl_gate_with_tag(
 
     if (
         upper.startswith("SK")
-        or upper in ALL_JAPANESE_LANGUAGE_CODES
+        or is_japanese_language_course(upper, name)
         or is_shcd_schedulable_code(upper)
     ):
         return None
@@ -746,7 +747,7 @@ def is_non_gpa_category_or_code(
         return True
     if (
         is_cntn_d3_code(upper)
-        or upper in ALL_JAPANESE_LANGUAGE_CODES
+        or is_japanese_language_course(upper, name)
         or upper in OISP_ALL_ZERO_SP_CODES
         or upper in REMEDIAL_ENGLISH_CODES
     ):

@@ -79,7 +79,7 @@ from .rules.academic import (
     is_retake_eligible_course,
     reconcile_earned_credits,
 )
-from .rules.config import is_japanese_language_course, pe_part
+from .rules.config import JP_DHNB_K25_PAIRS, is_japanese_language_course, pe_part
 from .rules.gpa import build_gpa_workspace_summary
 from .rules.tctd import (
     TctdStudentContext,
@@ -92,6 +92,7 @@ from .rules.tctd import (
 from .rules.tracks import (
     StudentTrackProfile,
     group_matches_prefixes,
+    normalize_section_base_group,
     resolve_dhnb_japanese_groups,
     resolve_student_track_profile,
     section_matches_dhnb_japanese_rule,
@@ -2564,6 +2565,16 @@ def _prepare_solve_context(
     usable_sections: dict[str, list[WorkspaceSection]] = {}
     course_sections_out: dict[str, list[dict[str, Any]]] = {}
     eligible_new_codes: list[str] = []
+    pending_coreqs: dict[str, tuple[str, ...]] = {}
+    attempted_codes: set[str] = (
+        {
+            c
+            for c, g in grades_by_code.items()
+            if g.attempted or g.score is not None or bool(g.letter and g.letter.strip())
+        }
+        | effective_passed
+        | active_set
+    )
     friend_map = (
         _build_friend_target_map(flt.friend_targets)
         if flt.friend_match_mode != "off" and flt.friend_targets
@@ -2895,22 +2906,46 @@ def _prepare_solve_context(
 
         tq_blockers: list[str] = []
         tq_codes: list[str] = []
+        ht_codes: list[str] = []
+        sh_needed: list[str] = []
         unmet_kn: list[str] = []
         for rule in course.rules:
             target = rule.code.upper()
-            if rule.kind in {"prerequisite", "prior"} and target not in effective_passed:
+            if not target or target == code:
+                continue
+            if rule.kind == "prerequisite" and target not in effective_passed:
                 tq_blockers.append(f"Thiếu tiên quyết (TQ) {target}")
                 tq_codes.append(target)
+            elif rule.kind == "prior" and target not in attempted_codes:
+                tq_blockers.append(f"Thiếu học trước (HT) {target}")
+                ht_codes.append(target)
+            elif (
+                rule.kind == "corequisite"
+                and target not in effective_passed
+                and target not in d1_map
+            ):
+                if target not in sh_needed:
+                    sh_needed.append(target)
             elif rule.kind == "recommended" and target not in earned_codes:
                 unmet_kn.append(target)
         if tq_blockers and not is_prior_attempted and code not in override_set:
-            tq_tag = (
-                f"Thiếu TQ: {tq_codes[0]}"
-                if len(tq_codes) == 1
-                else f"Thiếu TQ: {tq_codes[0]} +{len(tq_codes) - 1}"
-            )
+            if tq_codes:
+                all_missing = [*tq_codes, *ht_codes]
+                tq_tag = (
+                    f"Thiếu TQ: {tq_codes[0]}"
+                    if len(all_missing) == 1
+                    else f"Thiếu TQ: {tq_codes[0]} +{len(all_missing) - 1}"
+                )
+            else:
+                tq_tag = (
+                    f"Thiếu HT: {ht_codes[0]}"
+                    if len(ht_codes) == 1
+                    else f"Thiếu HT: {ht_codes[0]} +{len(ht_codes) - 1}"
+                )
             _exclude(code, "prereq_gate", "; ".join(tq_blockers), tq_tag)
             continue
+        if sh_needed and not is_prior_attempted and code not in override_set:
+            pending_coreqs[code] = tuple(sh_needed)
 
         raw_secs_for_course = sections_by_code.get(code, [])
         pref_secs_for_course = [
@@ -3031,11 +3066,18 @@ def _prepare_solve_context(
         prefix_secs = [s for s in raw_secs if _group_matches_prefixes(s.group, prefixes_cf)]
         if not prefix_secs and _allows_prefix_fallback(course, assessment.canonical_category):
             if zc.bucket == "pe":
-                pe_pref_cf = track_profile.expected_pe_prefix.casefold()
-                pe_preferred = [s for s in raw_secs if s.group.casefold().startswith(pe_pref_cf)]
+                pe_preferred = [
+                    s
+                    for s in raw_secs
+                    if group_matches_prefixes(s.group, (track_profile.expected_pe_prefix,))
+                ]
                 prefix_secs = pe_preferred or list(raw_secs)
             else:
-                prefix_secs = list(raw_secs)
+                boundary_pref = "CC" if track_profile.is_oisp else "L"
+                boundary_secs = [
+                    s for s in raw_secs if group_matches_prefixes(s.group, (boundary_pref,))
+                ]
+                prefix_secs = boundary_secs or list(raw_secs)
 
         if code in locked_map:
             want_grp = locked_map[code]
@@ -3142,6 +3184,15 @@ def _prepare_solve_context(
                 if section_matches_dhnb_japanese_rule(s.group, dhnb_jp_rule["allowed_groups"])
             ]
             if not pref_secs:
+                # Allow overflow A05+ sections when standard A01-A04 cohorts have none;
+                # NEVER cross KHMT (A01-A02) <-> non-KHMT (A03-A04).
+                pref_secs = [
+                    s
+                    for s in prefix_secs
+                    if (m_ov := re.fullmatch(r"A(\d+)", normalize_section_base_group(s.group)))
+                    and int(m_ov.group(1)) >= 5
+                ]
+            if not pref_secs:
                 _exclude(
                     code,
                     "no_section",
@@ -3211,6 +3262,43 @@ def _prepare_solve_context(
             )
         eligible_new_codes.append(code)
 
+    # Fixed-point corequisite (SH) pruning: if required coreq B is not passed/D1 and cannot
+    # be scheduled in the same term, prune A cleanly (unless A is pinned/forced).
+    eligible_set = set(eligible_new_codes)
+    while pending_coreqs:
+        pruned_any = False
+        for c_code in list(eligible_new_codes):
+            reqs = pending_coreqs.get(c_code)
+            if not reqs or c_code in override_set:
+                continue
+            missing_sh = [req for req in reqs if req not in eligible_set]
+            if missing_sh:
+                eligible_new_codes.remove(c_code)
+                eligible_set.discard(c_code)
+                usable_sections.pop(c_code, None)
+                course_sections_out.pop(c_code, None)
+                zero_credit_policies.pop(c_code, None)
+                sh_tag = (
+                    f"Thiếu SH: {missing_sh[0]}"
+                    if len(missing_sh) == 1
+                    else f"Thiếu SH: {missing_sh[0]} +{len(missing_sh) - 1}"
+                )
+                _exclude(
+                    c_code,
+                    "prereq_gate",
+                    f"Thiếu song hành (SH) {', '.join(missing_sh)} (chưa đạt và không thể đăng ký cùng HK)",
+                    sh_tag,
+                )
+                pruned_any = True
+        if not pruned_any:
+            break
+
+    corequisite_pairs: dict[str, tuple[str, ...]] = {
+        c_code: tuple(req for req in reqs if req in eligible_set)
+        for c_code, reqs in pending_coreqs.items()
+        if c_code in eligible_set and any(req in eligible_set for req in reqs)
+    }
+
     pin_errors = [
         *lock_errors,
         *(
@@ -3255,6 +3343,7 @@ def _prepare_solve_context(
         "usable_sections": usable_sections,
         "course_sections": course_sections_out,
         "eligible_new_codes": eligible_new_codes,
+        "corequisite_pairs": corequisite_pairs,
         "d1_original_sec": d1_original_sec,
         "d1_dropped_map": d1_dropped_map,
         "d1_dropped_original_sec": d1_dropped_original_sec,
@@ -3710,6 +3799,7 @@ def solve_interactive(
     usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
     course_sections_out: dict[str, list[dict[str, Any]]] = ctx["course_sections"]
     eligible_new_codes: list[str] = ctx["eligible_new_codes"]
+    corequisite_pairs: dict[str, tuple[str, ...]] = ctx["corequisite_pairs"]
     d1_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_original_sec"]
     d1_dropped_map: dict[str, str] = ctx["d1_dropped_map"]
     d1_dropped_original_sec: dict[str, WorkspaceSection | None] = ctx["d1_dropped_original_sec"]
@@ -3970,6 +4060,23 @@ def solve_interactive(
             eff_lim = max(zc_cap_limits.get(grp_key, 1), pinned_in_grp)
             if len(grp_codes) > eff_lim:
                 model.add(sum(take_var[c] for c in grp_codes) <= eff_lim)
+
+        # Corequisite (SH) hard coupling: taking A requires taking every unmet corequisite B together
+        for c_code, reqs in corequisite_pairs.items():
+            if c_code not in take_var:
+                continue
+            for req in reqs:
+                if req in take_var:
+                    model.add(take_var[c_code] <= take_var[req])
+
+        # ĐHNB K25+ Japanese KT + KN pairing: take same-level KT & KN together when both available
+        if track_profile.jp_curriculum_variant == "dhnb_k25":
+            for kt_code, kn_code in JP_DHNB_K25_PAIRS:
+                if kt_code in take_var and kn_code in take_var:
+                    kt_ov = kt_code in pinned_set or kt_code in force_include_set
+                    kn_ov = kn_code in pinned_set or kn_code in force_include_set
+                    if not (kt_ov ^ kn_ov):
+                        model.add(take_var[kt_code] == take_var[kn_code])
 
         # Pairwise time & campus-travel conflicts
         cell_map: dict[tuple[int, int], list[cp_model.IntVar]] = defaultdict(list)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -20,7 +19,6 @@ from .config import (
     _REM_CFG,
     _SHCD_CFG,
     _SK_CFG,
-    ALL_JAPANESE_LANGUAGE_CODES,
     CREDIT_FLOOR_EXCEPTION_NOTE,
     CREDIT_FLOOR_EXCLUDED_CODES,
     CREDIT_FLOOR_MIN_CREDITS,
@@ -38,6 +36,7 @@ from .config import (
     SHCD_FINAL_YEAR_CODES,
     SK_SUPPLEMENTARY_CODES,
     is_cntn_d3_code,
+    is_japanese_language_course,
     is_non_schedulable_grad_condition_code,
     is_shcd_schedulable_code,
     pe_part,
@@ -90,7 +89,6 @@ def classify_zero_credit_course(
     """Classify any HCMUT course into its canonical zero-credit bucket and schedulability role."""
     upper = (code or "").strip().upper()
     nf = fold_vi(name)
-    rf = fold_vi(raw_catalog)
     cat = (canonical_category or "").strip().lower()
 
     # 1. Non-schedulable graduation conditions (SA4001, ENG_*, JPN_GC, FRA_GC, CNTTCB, MOS*)
@@ -231,13 +229,8 @@ def classify_zero_credit_course(
             rule_ref="ĐHNB & CTQT Nhật (NUT EE) · Văn hóa Nhật",
         )
 
-    # 9. Japanese Language (all 34 official LA* codes + JP* / title cue)
-    if (
-        upper in ALL_JAPANESE_LANGUAGE_CODES
-        or bool(upper and re.fullmatch(r"JP\d+[A-Z0-9]*", upper))
-        or "tieng nhat" in nf
-        or "tieng nhat" in rf
-    ):
+    # 9. Japanese Language (all 34 official LA* codes + JP* / Vietnamese & English title cue)
+    if is_japanese_language_course(upper, name, raw_catalog):
         if upper in JP_DHNB_K25_KT_CODES:
             sub = "jp_k25_kt"
         elif upper in JP_DHNB_K25_KN_CODES:
@@ -1383,7 +1376,11 @@ def solver_policy_for_course(
     elif bucket == "jp_lang":
         jp_b = bucket_map.get("jp_lang") or {}
         jp_d1 = int(jp_b.get("d1") or 0)
-        jp_max = 2 if (profile.jp_curriculum_variant == "dhnb_k25" or is_failed_retake) else 1
+        jp_max = (
+            2
+            if (profile.jp_curriculum_variant in {"dhnb_k25", "ctqt_nut_ee"} or is_failed_retake)
+            else 1
+        )
         cap_key = "jp_lang"
         cap_limit = max(1, jp_max - jp_d1) if is_failed_retake else max(0, jp_max - jp_d1)
     elif bucket == "cntn_d3":

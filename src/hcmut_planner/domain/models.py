@@ -93,6 +93,22 @@ HCMUT_CLASS_PREFIXES: dict[str, str] = {
     "K": "Khối đặc thù",
 }
 
+# Extended real MyBK class-group prefixes encountered across faculties/tracks.
+EXTENDED_CLASS_PREFIX_LABELS: dict[str, str] = {
+    "DTQ": "Đào tạo quốc tế (DTQ)",
+    "CCQ": "Tiếng Anh / Quốc tế (CCQ)",
+    "VL": "Vừa làm vừa học",
+    "TX": "Từ xa",
+    "TC": "Tăng cường",
+    "QT": "Quốc tế",
+    "AP": "Chương trình AP",
+    "B": "Hệ B",
+    "C": "Hệ C",
+    "D": "Hệ D",
+}
+
+_VALID_CLASS_PREFIX_RE = re.compile(r"^[A-Z]{1,4}$")
+
 
 def validate_focus_track(value: str) -> str:
     """Validate legacy KHMT focus tracks or dynamic `track:<block_id>` identifiers."""
@@ -528,13 +544,14 @@ class InteractiveFilter(_Base):
             code = raw.strip().upper()
             if not code:
                 continue
-            if code not in HCMUT_CLASS_PREFIXES:
-                valid = ", ".join(HCMUT_CLASS_PREFIXES)
+            if not _VALID_CLASS_PREFIX_RE.fullmatch(code):
                 raise ValueError(
-                    f"Mã nhóm lớp '{code}' không thuộc hệ thống HCMUT (chỉ nhận: {valid})."
+                    f"Mã nhóm lớp '{code}' không hợp lệ (chỉ nhận 1–4 chữ cái in hoa như L, CC, A, TN, DTQ...)."
                 )
             if code not in cleaned:
                 cleaned.append(code)
+            if len(cleaned) >= 8:
+                break
         return tuple(cleaned)
 
     @model_validator(mode="after")

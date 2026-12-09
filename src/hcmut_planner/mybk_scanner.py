@@ -92,6 +92,7 @@ from .hcmut_rules import (
     detect_class_prefix_from_progress,
     evaluate_standing,
     infer_student_semesters,
+    is_japanese_language_course,
     is_management_b23,
     is_non_gpa_category_or_code,
     is_non_gpa_course,
@@ -107,9 +108,9 @@ from .planner_advanced import (
     WorkspaceSlot,
 )
 from .requirements_engine import (
-    ALL_JAPANESE_LANGUAGE_CODES,
     classify_zero_credit_course,
     is_shcd_schedulable_code,
+    resolve_student_track_profile,
 )
 from .tables import campus as detect_campus
 from .tables import canonicalize_mybk_grade_letter, normalize_mybk_grade, parse_week_mask
@@ -5626,11 +5627,15 @@ _CAPSTONE_THESIS_RE = re.compile(
 def _has_unsatisfied_strict_prereq(
     c_obj: WorkspaceCourse,
     effective_passed: set[str],
+    attempted_codes: set[str] | None = None,
 ) -> bool:
-    """Return True iff ``c_obj`` has a strict TQ/HT (prerequisite/prior) rule not in ``effective_passed``.
+    """Return True iff ``c_obj`` has an unmet TQ (prerequisite) or unattempted HT (prior).
 
+    - ``prerequisite`` (TQ): target must be in ``effective_passed``.
+    - ``prior`` (HT): target must be in ``attempted_codes`` (any recorded attempt including F, or active).
     NEVER prunes on ``corequisite``, ``recommended``, or ``unresolved`` rules.
     """
+    studied = effective_passed if attempted_codes is None else attempted_codes
     own_code = c_obj.code.strip().upper()
     for rule in c_obj.rules:
         if rule.kind not in {"prerequisite", "prior"}:
@@ -5638,7 +5643,9 @@ def _has_unsatisfied_strict_prereq(
         req_code = rule.code.strip().upper()
         if not req_code or req_code == own_code:
             continue
-        if req_code not in effective_passed:
+        if rule.kind == "prerequisite" and req_code not in effective_passed:
+            return True
+        if rule.kind == "prior" and req_code not in studied:
             return True
     return False
 
@@ -5826,6 +5833,26 @@ def _prepare_course_enrichment(
             f"Khớp CTĐT chính thức: {prog_enr['major']} "
             f"({prog_enr['cohort']} · {prog_enr['faculty']})."
         )
+        # Protect real MyBK CTĐT for non-CQ tracks (CTQT 2+2, CTTA, ĐHNB, CNTN):
+        # enrich metadata on MyBK courses while keeping MyBK's is_mandatory flag and
+        # never injecting extra CQ-only courses absent from the student's actual MyBK CTĐT.
+        early_track = resolve_student_track_profile(
+            program_name=prog_raw_name,
+            program_id=matched_program_id,
+            program_code=prog_raw_code,
+            faculty_id=str(matched_prog.get("faculty_id") or ""),
+            faculty_name=matched_faculty_name,
+            student_class=detected_student_class,
+            detected_prefix=str(tkb_data.get("detected_prefix") or ""),
+            cohort_year=matched_cohort_year,
+            course_codes=all_seen_codes,
+            course_names=[c.name for c in courses_map.values()],
+            registered_d1=registered_d1,
+            primary_prefixes=matched_primary_prefixes,
+        )
+        protect_non_cq_ctdt = (
+            early_track.track in {"CTQT", "CTTA", "DHNB", "CNTN"} and len(ctdt_data["courses"]) >= 5
+        )
         for code, meta in prog_enr["courses"].items():
             code_u = code.strip().upper()
             valid_rules = tuple(
@@ -5842,11 +5869,12 @@ def _prepare_course_enrichment(
             )
             if code in courses_map:
                 old = courses_map[code]
-                eff_mand = (
-                    (bool(old.is_mandatory) or meta_mand)
-                    if code_u in _CTDT_ENGLISH_CODES
-                    else meta_mand
-                )
+                if protect_non_cq_ctdt and old.is_mandatory is not None:
+                    eff_mand: bool | None = old.is_mandatory
+                elif code_u in _CTDT_ENGLISH_CODES:
+                    eff_mand = bool(old.is_mandatory) or meta_mand
+                else:
+                    eff_mand = meta_mand
                 eff_credits = (
                     0
                     if force_zero_non_gpa
@@ -5864,7 +5892,7 @@ def _prepare_course_enrichment(
                     is_mandatory=eff_mand,
                     outside_ctdt=False,
                 )
-            else:
+            elif not protect_non_cq_ctdt:
                 courses_map[code] = WorkspaceCourse(
                     code=code,
                     name=str(meta["name"]),
@@ -6016,6 +6044,15 @@ def _prepare_course_enrichment(
     )
     standing = evaluate_standing(earned_est, active_est, True)
     effective_passed = earned_codes | prior_active_set
+    attempted_codes: set[str] = (
+        {
+            c
+            for c, g in grades_map.items()
+            if g.attempted or g.score is not None or bool(g.letter and g.letter.strip())
+        }
+        | effective_passed
+        | active_set
+    )
     protected_set = set(registered_d1) | {
         c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
     }
@@ -6040,7 +6077,7 @@ def _prepare_course_enrichment(
             if not is_imp:
                 continue
         if code not in grades_map and not grades_unavailable:
-            if _has_unsatisfied_strict_prereq(c_obj, effective_passed):
+            if _has_unsatisfied_strict_prereq(c_obj, effective_passed, attempted_codes):
                 pruned_count += 1
                 continue
             code_u = code.strip().upper()
@@ -6051,7 +6088,7 @@ def _prepare_course_enrichment(
             else:
                 exempt_tctl_zero = (
                     code.startswith("SK")
-                    or code in ALL_JAPANESE_LANGUAGE_CODES
+                    or is_japanese_language_course(code, c_obj.name)
                     or is_shcd_schedulable_code(code)
                 )
                 if not exempt_tctl_zero:
@@ -6549,7 +6586,7 @@ def _scan_mybk_via_http(
                 active_term=eff_term,
                 program_name=tkb_prog_name,
                 student_class=tkb_student_class,
-                detected_prefix=str(tkb_data.get("detected_prefix") or "A"),
+                detected_prefix=str(tkb_data.get("detected_prefix") or "L"),
                 courses=tuple(tkb_courses_map.values()),
                 active=tuple(tkb_data["active"]),
                 current_tkb_rows=tkb_rows_out,
