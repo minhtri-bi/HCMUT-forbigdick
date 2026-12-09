@@ -3,14 +3,31 @@
 (() => {
   const THEME_STORAGE_KEY = "bkplan_theme";
   const CUSTOM_THEME_STORAGE_KEY = "bkplan_custom_theme_v1";
+  const CUSTOM_PRESETS_STORAGE_KEY = "bkplan_custom_presets_v1";
+  const CUSTOM_CODE_PREFIX = "BKTHEME1:";
+  const MAX_SAVED_CUSTOM_PRESETS = 6;
   const DEFAULT_THEME_ID = "pure-black";
   const CUSTOM_THEME_ID = "custom";
   const HEX6_RE = /^#[0-9a-f]{6}$/i;
+  const VALID_SURFACE_STYLES = new Set(["layered", "glass", "solid", "contrast"]);
+  const VALID_RADIUS_PRESETS = new Set(["sharp", "balanced", "soft"]);
+  const VALID_SLOT_PALETTES = new Set(["balanced", "vivid", "minimal"]);
+  const VALID_ATMOSPHERES = new Set(["clean", "subtle", "ambient"]);
+  const RADIUS_SCALES = {
+    sharp: { control: "6px", sm: "6px", md: "9px", lg: "12px", xl: "14px", x2: "16px" },
+    balanced: { control: "10px", sm: "10px", md: "14px", lg: "18px", xl: "20px", x2: "22px" },
+    soft: { control: "13px", sm: "13px", md: "18px", lg: "22px", xl: "24px", x2: "28px" },
+  };
   const DEFAULT_CUSTOM_THEME = Object.freeze({
     canvas: "#000000",
-    surface: "#121214",
+    surface: "#18181f",
     autoSurface: true,
     accent: "#f4f4f5",
+    surfaceStyle: "layered",
+    radiusPreset: "balanced",
+    slotPalette: "balanced",
+    atmosphere: "subtle",
+    autoGuard: true,
   });
   const CUSTOM_CSS_VARS = [
     "--canvas", "--bg-mesh",
@@ -21,51 +38,68 @@
     "--brand-bg", "--brand-fg", "--brand-border", "--brand-arrow",
     "--title-accent-ink", "--beam-1", "--beam-2", "--beam-3",
     "--glass-recessed", "--glass-pane", "--glass-card", "--glass-elevated",
-    "--glass-hover", "--surface-calm", "--surface-float", "--surface-disabled",
+    "--glass-well", "--glass-hover", "--surface-calm", "--surface-float", "--surface-disabled",
+    "--blur-recessed", "--blur-pane", "--blur-card", "--blur-elevated",
+    "--glass-border", "--glass-border-strong", "--border-float",
+    "--hairline", "--hairline-strong", "--specular-rim", "--specular-rim-soft",
     "--control-bg", "--control-bg-hover", "--card-bg", "--card-bg-hover",
     "--subcard-bg", "--table-bg", "--table-head-bg", "--seg-active-bg",
-    "--select-option-bg", "--toast-bg", "--switch-thumb-checked", "--gpa-dot-ring",
+    "--btn-sec-bg", "--btn-sec-hover", "--bar-tint", "--well-hover",
+    "--select-option-bg", "--toast-bg", "--switch-track", "--switch-track-border",
+    "--switch-thumb-checked", "--seat-tag-bg", "--gpa-dot-ring",
+    "--scrollbar-thumb", "--scrollbar-thumb-hover",
+    "--shadow-sm", "--shadow-md", "--shadow-lg", "--shadow-float",
+    "--control-radius", "--radius-sm", "--radius-md", "--radius-lg", "--radius-xl", "--radius-2xl",
+    "--emerald", "--emerald-live", "--on-emerald", "--emerald-soft", "--emerald-border", "--emerald-ink",
+    "--amber", "--amber-soft", "--amber-border", "--amber-ink",
+    "--rose", "--on-rose", "--rose-soft", "--rose-border", "--rose-ink",
+    "--teal", "--teal-soft", "--teal-border", "--teal-ink",
+    "--slot-d1-dot", "--slot-d1-bg", "--slot-d1-border", "--slot-d1-ink",
+    "--slot-swap-bg", "--slot-swap-border",
+    "--slot-focus-bg", "--slot-focus-border",
+    "--slot-retake-bg", "--slot-retake-border",
+    "--slot-light-bg", "--slot-light-border",
   ];
   const THEMES = [
     {
       id: "pure-black",
       label: "Đen thuần",
-      desc: "OLED đen sâu, tương phản sắc nét",
+      desc: "OLED đen sâu, phân tầng sắc nét",
       scheme: "dark",
       themeColor: "#000000",
-      swatches: ["#000000", "#161618", "#F4F4F5"],
+      swatches: ["#000000", "#18181F", "#F4F4F5"],
     },
     {
       id: "graphite-amber",
       label: "Than chì Hổ phách",
-      desc: "Nền than ấm, nhấn vàng hổ phách",
+      desc: "Nền than ấm, nhấn vàng sâm-panh",
       scheme: "dark",
       themeColor: "#121110",
-      swatches: ["#121110", "#211E1B", "#E5A53A"],
+      swatches: ["#121110", "#292521", "#F0B84C"],
     },
     {
       id: "obsidian-pine",
       label: "Rừng đêm",
-      desc: "Đen rêu sâu lắng, ngọc lục bảo dịu",
+      desc: "Đen rêu sâu lắng, nhấn ngọc lam băng",
       scheme: "dark",
       themeColor: "#070d0a",
-      swatches: ["#070D0A", "#13201A", "#3ECF8E"],
+      swatches: ["#070D0A", "#182B23", "#38D9C4"],
     },
     {
       id: "noir-burgundy",
       label: "Đỏ vang trầm",
-      desc: "Đen espresso, điểm nhấn đỏ rượu vang",
+      desc: "Đen espresso, điểm nhấn hồng lan",
       scheme: "dark",
       themeColor: "#0f090b",
-      swatches: ["#0F090B", "#211519", "#E56B7F"],
+      swatches: ["#0F090B", "#2C1B23", "#E27EC0"],
     },
     {
       id: "warm-paper",
       label: "Giấy ấm",
-      desc: "Sáng màu giấy ngà, êm mắt cả ngày",
+      desc: "Giấy ngà biên tập, êm mắt cả ngày",
       scheme: "light",
       themeColor: "#f4f1e8",
-      swatches: ["#F4F1E8", "#FCFBF7", "#8B4A1E"],
+      swatches: ["#F4F1E8", "#FFFEFA", "#703517"],
     },
     {
       id: "swiss-ash",
@@ -80,9 +114,10 @@
 
   const RGB_WHITE = { r: 255, g: 255, b: 255 };
   const RGB_NEAR_BLACK = { r: 9, g: 9, b: 11 };
-  const RGB_DARK_TINT = { r: 10, g: 10, b: 12 };
-  const RGB_LIGHT_SUB = { r: 18, g: 18, b: 22 };
-  const RGB_EMERALD = { r: 62, g: 207, b: 142 };
+  const RGB_DARK_TINT = { r: 16, g: 16, b: 22 };
+  const RGB_LIGHT_RECESS = { r: 232, g: 235, b: 240 };
+  const RGB_LIGHT_PANE = { r: 245, g: 246, b: 249 };
+  const RGB_EMERALD = { r: 52, g: 211, b: 153 };
 
   function sanitizeHexStrict(val) {
     if (typeof val !== "string") return null;
@@ -120,7 +155,57 @@
   }
 
   function rgbaStr(rgb, alpha) {
-    return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+    const a = Math.round(Math.max(0, Math.min(1, alpha)) * 1000) / 1000;
+    return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${a})`;
+  }
+
+  function rgbDist(a, b) {
+    return Math.sqrt((a.r - b.r) ** 2 + (a.g - b.g) ** 2 + (a.b - b.b) ** 2);
+  }
+
+  function rgbToHsl(rgb) {
+    const r = rgb.r / 255;
+    const g = rgb.g / 255;
+    const b = rgb.b / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    if (max === min) return { h: 0, s: 0, l };
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h = 0;
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return { h: (h * 60 + 360) % 360, s, l };
+  }
+
+  function hslToRgb(h, s, l) {
+    const hh = ((h % 360) + 360) % 360;
+    const ss = Math.max(0, Math.min(1, s));
+    const ll = Math.max(0, Math.min(1, l));
+    const c = (1 - Math.abs(2 * ll - 1)) * ss;
+    const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+    const m = ll - c / 2;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (hh < 60) { r = c; g = x; }
+    else if (hh < 120) { r = x; g = c; }
+    else if (hh < 180) { g = c; b = x; }
+    else if (hh < 240) { g = x; b = c; }
+    else if (hh < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    return {
+      r: Math.round((r + m) * 255),
+      g: Math.round((g + m) * 255),
+      b: Math.round((b + m) * 255),
+    };
+  }
+
+  function circularHueDist(a, b) {
+    const diff = Math.abs(((a - b + 540) % 360) - 180);
+    return diff;
   }
 
   function relativeLuminance(rgb) {
@@ -137,21 +222,28 @@
     return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
   }
 
-  function deriveAutoSurface(canvasHex, scheme) {
+  function deriveAutoSurface(canvasHex, scheme, surfaceStyle = "layered") {
     const cRgb = hexToRgb(canvasHex);
     if (scheme === "dark") {
-      return canvasHex === "#000000" ? "#121214" : rgbToHex(mixRgb(cRgb, RGB_WHITE, 0.075));
+      if (canvasHex === "#000000") {
+        return surfaceStyle === "contrast" ? "#1d1d26" : "#18181f";
+      }
+      const boost = surfaceStyle === "contrast" ? 0.145 : surfaceStyle === "solid" ? 0.125 : 0.115;
+      return rgbToHex(mixRgb(cRgb, RGB_WHITE, boost));
     }
     const cLum = relativeLuminance(cRgb);
-    if (cLum > 0.95) {
-      return rgbToHex(mixRgb(cRgb, RGB_LIGHT_SUB, 0.035));
+    if (cLum > 0.94) {
+      return "#ffffff";
     }
-    return rgbToHex(mixRgb(cRgb, RGB_WHITE, 0.72));
+    return rgbToHex(mixRgb(cRgb, RGB_WHITE, surfaceStyle === "contrast" ? 0.88 : 0.80));
   }
 
   function pickOnAccent(accentRgb) {
     const cDark = contrastRatio(accentRgb, RGB_NEAR_BLACK);
     const cLight = contrastRatio(accentRgb, RGB_WHITE);
+    if (cLight >= 4.5 && cLight >= cDark * 0.85) {
+      return "#ffffff";
+    }
     if (cDark >= cLight) {
       return cDark >= 4.5 ? "#09090b" : "#000000";
     }
@@ -163,11 +255,160 @@
     const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
     if (minC(accentRgb) >= 4.5) return rgbToHex(accentRgb);
     let best = accentRgb;
-    for (let step = 1; step <= 10; step += 1) {
-      best = mixRgb(accentRgb, inkRef, step / 10);
+    for (let step = 1; step <= 12; step += 1) {
+      best = mixRgb(accentRgb, inkRef, step / 12);
       if (minC(best) >= 4.5) break;
     }
     return rgbToHex(best);
+  }
+
+  function guardAccentVisibility(accentRgb, canvasRgb, surfaceRgb, isDark) {
+    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
+    if (minC(accentRgb) >= 2.8) return { rgb: accentRgb, adjusted: false };
+    const target = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141418");
+    const minTarget = isDark ? 4.5 : 4.8;
+    const hsl = rgbToHsl(accentRgb);
+    if (hsl.s >= 0.18) {
+      let best = accentRgb;
+      for (let step = 1; step <= 14; step += 1) {
+        const nextL = isDark
+          ? Math.min(0.86, hsl.l + (0.86 - hsl.l) * (step / 14))
+          : Math.max(0.20, hsl.l - (hsl.l - 0.20) * (step / 14));
+        best = hslToRgb(hsl.h, Math.min(0.85, Math.max(0.35, hsl.s)), nextL);
+        if (minC(best) >= minTarget) return { rgb: best, adjusted: true };
+      }
+    }
+    let bestMix = accentRgb;
+    for (let step = 1; step <= 14; step += 1) {
+      bestMix = mixRgb(accentRgb, target, step / 14);
+      if (minC(bestMix) >= minTarget) break;
+    }
+    return { rgb: bestMix, adjusted: true };
+  }
+
+  function ensureReadableInk(baseRgb, canvasRgb, surfaceRgb, isDark, minRatio) {
+    const target = isDark ? RGB_WHITE : RGB_NEAR_BLACK;
+    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
+    if (minC(baseRgb) >= minRatio) return rgbToHex(baseRgb);
+    let best = baseRgb;
+    for (let step = 1; step <= 12; step += 1) {
+      best = mixRgb(baseRgb, target, step / 12);
+      if (minC(best) >= minRatio) break;
+    }
+    return rgbToHex(best);
+  }
+
+  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard) {
+    const accHsl = rgbToHsl(accentRgb);
+    const hasAccentChroma = accHsl.s >= 0.18;
+    const baseRoles = isDark
+      ? {
+          emerald: { h: 155, s: 0.68, l: 0.54 },
+          amber: { h: 36, s: 0.85, l: 0.58 },
+          rose: { h: 350, s: 0.82, l: 0.66 },
+          teal: { h: 262, s: 0.62, l: 0.74 },
+        }
+      : {
+          emerald: { h: 158, s: 0.76, l: 0.28 },
+          amber: { h: 34, s: 0.94, l: 0.36 },
+          rose: { h: 346, s: 0.72, l: 0.44 },
+          teal: { h: 248, s: 0.42, l: 0.44 },
+        };
+
+    const shiftIfClashing = (spec, fallbackShift) => {
+      if (!autoGuard || !hasAccentChroma) return { h: spec.h, shifted: false };
+      if (circularHueDist(accHsl.h, spec.h) >= 24) return { h: spec.h, shifted: false };
+      const candPlus = (spec.h + fallbackShift + 360) % 360;
+      const candMinus = (spec.h - fallbackShift + 360) % 360;
+      const chosen = circularHueDist(accHsl.h, candPlus) >= circularHueDist(accHsl.h, candMinus)
+        ? candPlus
+        : candMinus;
+      return { h: chosen, shifted: true };
+    };
+
+    const shifts = {
+      emerald: shiftIfClashing(baseRoles.emerald, 28),
+      amber: shiftIfClashing(baseRoles.amber, 22),
+      rose: shiftIfClashing(baseRoles.rose, 24),
+      teal: shiftIfClashing(baseRoles.teal, 30),
+    };
+    const anySlotShifted = Object.values(shifts).some((item) => item.shifted);
+
+    const buildRole = (key, spec) => {
+      const rgb = hslToRgb(shifts[key].h, spec.s, spec.l);
+      const inkBase = hslToRgb(shifts[key].h, Math.min(0.88, spec.s + 0.06), isDark ? 0.78 : 0.24);
+      const inkHex = ensureReadableInk(inkBase, canvasRgb, surfaceRgb, isDark, 4.5);
+      return { rgb, hex: rgbToHex(rgb), on: pickOnAccent(rgb), ink: inkHex };
+    };
+
+    const em = buildRole("emerald", baseRoles.emerald);
+    const am = buildRole("amber", baseRoles.amber);
+    const ro = buildRole("rose", baseRoles.rose);
+    const te = buildRole("teal", baseRoles.teal);
+
+    const slotAlpha = slotPalette === "vivid"
+      ? (isDark ? 0.21 : 0.16)
+      : slotPalette === "minimal"
+        ? (isDark ? 0.08 : 0.055)
+        : (isDark ? 0.14 : 0.10);
+    const slotBorderAlpha = slotPalette === "vivid"
+      ? (isDark ? 0.48 : 0.40)
+      : slotPalette === "minimal"
+        ? (isDark ? 0.22 : 0.18)
+        : (isDark ? 0.34 : 0.27);
+    const d1Base = isDark ? mixRgb(RGB_WHITE, canvasRgb, 0.10) : mixRgb(RGB_NEAR_BLACK, canvasRgb, 0.08);
+    const d1Ink = ensureReadableInk(isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416"), canvasRgb, surfaceRgb, isDark, 7.0);
+
+    return {
+      shifted: anySlotShifted,
+      tokens: {
+        "--emerald": em.hex,
+        "--emerald-live": em.hex,
+        "--on-emerald": em.on,
+        "--emerald-soft": rgbaStr(em.rgb, isDark ? 0.14 : 0.10),
+        "--emerald-border": rgbaStr(em.rgb, isDark ? 0.34 : 0.28),
+        "--emerald-ink": em.ink,
+        "--amber": am.hex,
+        "--amber-soft": rgbaStr(am.rgb, isDark ? 0.15 : 0.11),
+        "--amber-border": rgbaStr(am.rgb, isDark ? 0.35 : 0.28),
+        "--amber-ink": am.ink,
+        "--rose": ro.hex,
+        "--on-rose": ro.on,
+        "--rose-soft": rgbaStr(ro.rgb, isDark ? 0.15 : 0.10),
+        "--rose-border": rgbaStr(ro.rgb, isDark ? 0.36 : 0.28),
+        "--rose-ink": ro.ink,
+        "--teal": te.hex,
+        "--teal-soft": rgbaStr(te.rgb, isDark ? 0.14 : 0.10),
+        "--teal-border": rgbaStr(te.rgb, isDark ? 0.32 : 0.26),
+        "--teal-ink": te.ink,
+        "--slot-d1-dot": rgbToHex(d1Base),
+        "--slot-d1-bg": rgbaStr(d1Base, slotPalette === "vivid" ? (isDark ? 0.15 : 0.11) : slotPalette === "minimal" ? (isDark ? 0.065 : 0.045) : (isDark ? 0.105 : 0.075)),
+        "--slot-d1-border": rgbaStr(d1Base, slotPalette === "vivid" ? 0.36 : slotPalette === "minimal" ? 0.18 : 0.26),
+        "--slot-d1-ink": d1Ink,
+        "--slot-swap-bg": rgbaStr(am.rgb, slotAlpha),
+        "--slot-swap-border": rgbaStr(am.rgb, slotBorderAlpha),
+        "--slot-focus-bg": rgbaStr(em.rgb, slotAlpha),
+        "--slot-focus-border": rgbaStr(em.rgb, slotBorderAlpha),
+        "--slot-retake-bg": rgbaStr(ro.rgb, slotAlpha),
+        "--slot-retake-border": rgbaStr(ro.rgb, slotBorderAlpha),
+        "--slot-light-bg": rgbaStr(te.rgb, slotAlpha),
+        "--slot-light-border": rgbaStr(te.rgb, slotBorderAlpha),
+      },
+      roleStroke: {
+        d1_keep: rgbToHex(d1Base),
+        d1_swap: am.hex,
+        retake: ro.hex,
+        focus: em.hex,
+        light: te.hex,
+      },
+      roleBg: {
+        d1_keep: rgbaStr(d1Base, isDark ? 0.12 : 0.08),
+        d1_swap: rgbaStr(am.rgb, isDark ? 0.18 : 0.12),
+        retake: rgbaStr(ro.rgb, isDark ? 0.18 : 0.11),
+        focus: rgbaStr(em.rgb, isDark ? 0.17 : 0.11),
+        light: rgbaStr(te.rgb, isDark ? 0.16 : 0.10),
+      },
+    };
   }
 
   function sanitizeCustomConfig(raw, fallback = DEFAULT_CUSTOM_THEME) {
@@ -175,10 +416,37 @@
     const canvas = sanitizeHexStrict(obj.canvas) || fallback.canvas;
     const accent = sanitizeHexStrict(obj.accent) || fallback.accent;
     const scheme = relativeLuminance(hexToRgb(canvas)) >= 0.20 ? "light" : "dark";
+    const surfaceStyle = VALID_SURFACE_STYLES.has(obj.surfaceStyle)
+      ? obj.surfaceStyle
+      : fallback.surfaceStyle || "layered";
+    const radiusPreset = VALID_RADIUS_PRESETS.has(obj.radiusPreset)
+      ? obj.radiusPreset
+      : fallback.radiusPreset || "balanced";
+    const slotPalette = VALID_SLOT_PALETTES.has(obj.slotPalette)
+      ? obj.slotPalette
+      : fallback.slotPalette || "balanced";
+    const atmosphere = VALID_ATMOSPHERES.has(obj.atmosphere)
+      ? obj.atmosphere
+      : fallback.atmosphere || "subtle";
+    const autoGuard = typeof obj.autoGuard === "boolean"
+      ? obj.autoGuard
+      : fallback.autoGuard !== false;
     const autoSurface = typeof obj.autoSurface === "boolean" ? obj.autoSurface : fallback.autoSurface;
     const manualSurface = sanitizeHexStrict(obj.surface);
-    const surface = autoSurface || !manualSurface ? deriveAutoSurface(canvas, scheme) : manualSurface;
-    return { canvas, surface, autoSurface, accent };
+    const surface = autoSurface || !manualSurface
+      ? deriveAutoSurface(canvas, scheme, surfaceStyle)
+      : manualSurface;
+    return {
+      canvas,
+      surface,
+      autoSurface,
+      accent,
+      surfaceStyle,
+      radiusPreset,
+      slotPalette,
+      atmosphere,
+      autoGuard,
+    };
   }
 
   function parseStoredCustomThemeStrict() {
@@ -190,11 +458,7 @@
       const canvas = sanitizeHexStrict(parsed.canvas);
       const accent = sanitizeHexStrict(parsed.accent);
       if (!canvas || !accent) return null;
-      const scheme = relativeLuminance(hexToRgb(canvas)) >= 0.20 ? "light" : "dark";
-      const autoSurface = parsed.autoSurface !== false;
-      const manualSurface = sanitizeHexStrict(parsed.surface);
-      const surface = autoSurface || !manualSurface ? deriveAutoSurface(canvas, scheme) : manualSurface;
-      return { canvas, surface, autoSurface, accent };
+      return sanitizeCustomConfig(parsed, DEFAULT_CUSTOM_THEME);
     } catch {
       return null;
     }
@@ -212,6 +476,99 @@
     }
   }
 
+  function encodeCustomThemeCode(cfg = customThemeConfig) {
+    const clean = sanitizeCustomConfig(cfg);
+    return (
+      `${CUSTOM_CODE_PREFIX}${clean.canvas.slice(1)}-${clean.surface.slice(1)}-${clean.autoSurface ? 1 : 0}` +
+      `-${clean.accent.slice(1)}-${clean.surfaceStyle}-${clean.radiusPreset}-${clean.slotPalette}-${clean.atmosphere}-${clean.autoGuard ? 1 : 0}`
+    );
+  }
+
+  function decodeCustomThemeCode(rawCode) {
+    if (typeof rawCode !== "string") return null;
+    const trimmed = rawCode.trim();
+    if (!trimmed.startsWith(CUSTOM_CODE_PREFIX)) return null;
+    const parts = trimmed.slice(CUSTOM_CODE_PREFIX.length).split("-");
+    if (parts.length !== 9) return null;
+    const [cvHex, sfHex, autoS, acHex, style, radius, slots, atmos, guard] = parts;
+    const canvas = sanitizeHexStrict(`#${cvHex}`);
+    const surface = sanitizeHexStrict(`#${sfHex}`);
+    const accent = sanitizeHexStrict(`#${acHex}`);
+    if (!canvas || !surface || !accent) return null;
+    if (!VALID_SURFACE_STYLES.has(style) || !VALID_RADIUS_PRESETS.has(radius)) return null;
+    if (!VALID_SLOT_PALETTES.has(slots) || !VALID_ATMOSPHERES.has(atmos)) return null;
+    if ((autoS !== "0" && autoS !== "1") || (guard !== "0" && guard !== "1")) return null;
+    return sanitizeCustomConfig({
+      canvas,
+      surface,
+      autoSurface: autoS === "1",
+      accent,
+      surfaceStyle: style,
+      radiusPreset: radius,
+      slotPalette: slots,
+      atmosphere: atmos,
+      autoGuard: guard === "1",
+    });
+  }
+
+  function loadSavedCustomPresets() {
+    try {
+      const raw = localStorage.getItem(CUSTOM_PRESETS_STORAGE_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return [];
+      const out = [];
+      for (let i = 0; i < arr.length && out.length < MAX_SAVED_CUSTOM_PRESETS; i += 1) {
+        const item = arr[i];
+        if (!item || typeof item !== "object") continue;
+        const canvas = sanitizeHexStrict(item.canvas);
+        const accent = sanitizeHexStrict(item.accent);
+        if (!canvas || !accent) continue;
+        const cfg = sanitizeCustomConfig(item);
+        const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 36) : encodeCustomThemeCode(cfg);
+        const name = typeof item.name === "string" && item.name.trim()
+          ? item.name.trim().slice(0, 24)
+          : `${cfg.canvas.toUpperCase().slice(1, 4)}·${cfg.accent.toUpperCase().slice(1, 4)}`;
+        out.push({ id, name, ...cfg });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  function persistSavedCustomPresets(list) {
+    try {
+      localStorage.setItem(CUSTOM_PRESETS_STORAGE_KEY, JSON.stringify(list.slice(0, MAX_SAVED_CUSTOM_PRESETS)));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function saveCurrentCustomPreset(customName = "") {
+    const cfg = sanitizeCustomConfig(customThemeConfig);
+    const code = encodeCustomThemeCode(cfg);
+    const existing = loadSavedCustomPresets().filter((item) => encodeCustomThemeCode(item) !== code);
+    const idxNum = existing.length + 1;
+    const cleanName = typeof customName === "string" && customName.trim()
+      ? customName.trim().slice(0, 24)
+      : `Bộ ${idxNum}`;
+    const next = [{ id: `cp_${Date.now().toString(36)}`, name: cleanName, ...cfg }, ...existing].slice(
+      0,
+      MAX_SAVED_CUSTOM_PRESETS
+    );
+    persistSavedCustomPresets(next);
+    syncCustomStudioUi();
+    return next;
+  }
+
+  function deleteSavedCustomPreset(presetId) {
+    const next = loadSavedCustomPresets().filter((item) => item.id !== presetId);
+    persistSavedCustomPresets(next);
+    syncCustomStudioUi();
+    return next;
+  }
+
   function prefersReducedTransparency() {
     return Boolean(window.matchMedia?.("(prefers-reduced-transparency: reduce)")?.matches);
   }
@@ -219,61 +576,144 @@
   function deriveCustomTheme(rawConfig, reduceAlpha = prefersReducedTransparency()) {
     const cfg = sanitizeCustomConfig(rawConfig);
     const cRgb = hexToRgb(cfg.canvas);
-    const sRgb = hexToRgb(cfg.surface);
-    const aRgb = hexToRgb(cfg.accent);
+    let sRgb = hexToRgb(cfg.surface);
+    const rawARgb = hexToRgb(cfg.accent);
     const cLum = relativeLuminance(cRgb);
-    const aLum = relativeLuminance(aRgb);
     const isDark = cLum < 0.20;
     const scheme = isDark ? "dark" : "light";
+    const style = cfg.surfaceStyle;
+    const guardsApplied = [];
 
-    const ink = isDark
-      ? cLum > 0.08 ? "#ffffff" : "#f5f5f7"
-      : cLum < 0.45 ? "#09090b" : "#141416";
-    const inkSecondary = isDark
-      ? cLum > 0.05 ? "#d4d4dc" : "#b8b8c0"
-      : cLum < 0.55 ? "#2e2e34" : "#4b4b52";
-    const inkMuted = isDark
-      ? cLum > 0.05 ? "#b4b4be" : "#8e8e96"
-      : cLum < 0.55 ? "#42424a" : "#61616a";
+    // Anti-Clash Guard 1: Keep manual surface polarity & layer separation sane when autoGuard is enabled
+    let effectiveSurface = cfg.surface;
+    if (cfg.autoGuard && !cfg.autoSurface) {
+      const sLum = relativeLuminance(sRgb);
+      const sIsDark = sLum < 0.20;
+      if (sIsDark !== isDark) {
+        effectiveSurface = deriveAutoSurface(cfg.canvas, scheme, style);
+        sRgb = hexToRgb(effectiveSurface);
+        guardsApplied.push("surface");
+      } else if (!(scheme === "light" && cLum > 0.94) && rgbDist(cRgb, sRgb) < 14) {
+        effectiveSurface = deriveAutoSurface(cfg.canvas, scheme, style);
+        sRgb = hexToRgb(effectiveSurface);
+        guardsApplied.push("layers");
+      }
+    }
 
-    const onAccent = pickOnAccent(aRgb);
-    const accentInk = deriveAccessibleAccentInk(aRgb, cRgb, sRgb, scheme);
+    // Anti-Clash Guard 2: Keep accent visibly separated from BOTH canvas and card surface
+    let effARgb = rawARgb;
+    if (cfg.autoGuard) {
+      const guarded = guardAccentVisibility(rawARgb, cRgb, sRgb, isDark);
+      effARgb = guarded.rgb;
+      if (guarded.adjusted) guardsApplied.push("accent");
+    }
+    const effectiveAccent = rgbToHex(effARgb);
+    const aLum = relativeLuminance(effARgb);
+
+    // Guarantee ink hierarchy against BOTH canvas & effective surface (honest WCAG AA/AAA)
+    const minInkTarget = style === "contrast" ? 8.5 : 7.0;
+    const minSecTarget = style === "contrast" ? 6.0 : 5.0;
+    const minMutedTarget = style === "contrast" ? 5.2 : 4.5;
+    const inkBase = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
+    const inkSecBase = isDark ? mixRgb(hexToRgb("#c6c6d0"), cRgb, 0.08) : mixRgb(hexToRgb("#46464e"), cRgb, 0.06);
+    const inkMutBase = isDark ? mixRgb(hexToRgb("#9898a6"), cRgb, 0.08) : mixRgb(hexToRgb("#5d5d67"), cRgb, 0.06);
+    const ink = ensureReadableInk(inkBase, cRgb, sRgb, isDark, minInkTarget);
+    const inkSecondary = ensureReadableInk(inkSecBase, cRgb, sRgb, isDark, minSecTarget);
+    const inkMuted = ensureReadableInk(inkMutBase, cRgb, sRgb, isDark, minMutedTarget);
+
+    const onAccent = pickOnAccent(effARgb);
+    const accentInk = deriveAccessibleAccentInk(effARgb, cRgb, sRgb, scheme);
     const accentHover = isDark
-      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(aRgb, RGB_WHITE, 0.14))
-      : aLum < 0.04 ? rgbToHex(mixRgb(aRgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(aRgb, RGB_NEAR_BLACK, 0.14));
+      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.14))
+      : aLum < 0.04 ? rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(effARgb, RGB_NEAR_BLACK, 0.14));
 
-    const bgMesh = cfg.canvas === "#000000"
+    const bgMesh = cfg.atmosphere === "clean" || (cfg.canvas === "#000000" && cfg.atmosphere !== "ambient")
       ? "none"
       : isDark
-        ? `radial-gradient(ellipse 62% 52% at 14% 10%, ${rgbaStr(aRgb, 0.09)}, transparent 62%), radial-gradient(ellipse 54% 48% at 86% 88%, ${rgbaStr(sRgb, 0.18)}, transparent 60%)`
-        : `radial-gradient(ellipse 64% 56% at 12% 10%, ${rgbaStr(aRgb, 0.07)}, transparent 62%), radial-gradient(ellipse 58% 52% at 88% 88%, ${rgbaStr(sRgb, 0.20)}, transparent 60%)`;
+        ? `radial-gradient(ellipse 58% 48% at 14% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.13 : 0.065)}, transparent 62%), radial-gradient(ellipse 52% 46% at 86% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.24 : 0.14)}, transparent 60%)`
+        : `radial-gradient(ellipse 60% 52% at 12% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.11 : 0.055)}, transparent 62%), radial-gradient(ellipse 56% 48% at 88% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.22 : 0.14)}, transparent 60%)`;
 
-    const recessedRgb = mixRgb(cRgb, sRgb, isDark ? 0.45 : 0.35);
-    const paneRgb = mixRgb(cRgb, sRgb, 0.65);
+    // True 5-Tier Monotonic Surface Ladder (never inverted, handles pure-white canvas gracefully!)
+    const isPureWhiteLight = !isDark && cLum > 0.94;
+    const contrastBoost = style === "contrast" ? 1.3 : 1.0;
+    const recessedRgb = isDark
+      ? mixRgb(cRgb, sRgb, 0.34)
+      : isPureWhiteLight
+        ? RGB_LIGHT_RECESS
+        : mixRgb(cRgb, RGB_DARK_TINT, 0.065 * contrastBoost);
+    const paneRgb = isDark
+      ? mixRgb(cRgb, sRgb, 0.64)
+      : isPureWhiteLight
+        ? RGB_LIGHT_PANE
+        : mixRgb(cRgb, sRgb, 0.56);
     const cardRgb = sRgb;
-    const elevatedRgb = mixRgb(sRgb, RGB_WHITE, isDark ? 0.055 : 0.55);
-    const hoverRgb = mixRgb(sRgb, RGB_WHITE, isDark ? 0.08 : 0.65);
-    const calmRgb = mixRgb(cRgb, sRgb, isDark ? 0.72 : 0.75);
-    const floatRgb = mixRgb(sRgb, RGB_WHITE, isDark ? 0.03 : 0.50);
-    const disabledRgb = isDark ? paneRgb : sRgb;
+    const elevatedRgb = isDark
+      ? mixRgb(sRgb, RGB_WHITE, 0.065 * contrastBoost)
+      : mixRgb(sRgb, RGB_WHITE, 0.85);
+    const hoverRgb = isDark
+      ? mixRgb(sRgb, RGB_WHITE, 0.095 * contrastBoost)
+      : RGB_WHITE;
+    const calmRgb = isDark ? paneRgb : mixRgb(cRgb, sRgb, 0.62);
+    const floatRgb = isDark ? elevatedRgb : RGB_WHITE;
+    const segActiveRgb = isDark ? mixRgb(sRgb, RGB_WHITE, 0.14 * contrastBoost) : RGB_WHITE;
+    const disabledRgb = isDark ? paneRgb : mixRgb(recessedRgb, cRgb, 0.35);
 
-    const aRec = reduceAlpha ? 1 : isDark ? 0.90 : 0.82;
-    const aPane = reduceAlpha ? 1 : isDark ? 0.92 : 0.88;
-    const aCard = reduceAlpha ? 1 : isDark ? 0.95 : 0.94;
-    const aElev = reduceAlpha ? 1 : 0.98;
-    const aHover = reduceAlpha ? 1 : isDark ? 0.95 : 0.98;
-    const aCalm = reduceAlpha ? 1 : 0.94;
-    const aFloat = reduceAlpha ? 1 : isDark ? 0.97 : 0.98;
-    const aDis = reduceAlpha ? 1 : isDark ? 0.54 : 0.62;
+    const solidMode = reduceAlpha || style === "solid";
+    const isGlass = !solidMode && style === "glass";
+    const aRec = solidMode ? 1 : isGlass ? (isDark ? 0.78 : 0.74) : (isDark ? 0.92 : 0.90);
+    const aPane = solidMode ? 1 : isGlass ? (isDark ? 0.80 : 0.78) : (isDark ? 0.93 : 0.92);
+    const aCard = solidMode ? 1 : isGlass ? (isDark ? 0.86 : 0.86) : (isDark ? 0.95 : 0.96);
+    const aElev = solidMode ? 1 : isGlass ? 0.94 : 0.98;
+    const aHover = solidMode ? 1 : isGlass ? 0.92 : 0.98;
+    const aCalm = solidMode ? 1 : isGlass ? 0.84 : 0.94;
+    const aFloat = solidMode ? 1 : isGlass ? 0.95 : 0.99;
+    const aDis = solidMode ? 1 : isDark ? 0.56 : 0.68;
 
-    const brandBg = isDark ? rgbToHex(mixRgb(sRgb, aRgb, 0.14)) : cfg.accent;
+    const blurRec = solidMode ? "none" : isGlass ? "blur(18px) saturate(140%)" : "blur(12px) saturate(115%)";
+    const blurPane = solidMode ? "none" : isGlass ? "blur(26px) saturate(150%)" : "blur(18px) saturate(120%)";
+    const blurCard = solidMode ? "none" : isGlass ? "blur(24px) saturate(145%)" : "blur(18px) saturate(120%)";
+    const blurElev = solidMode ? "none" : isGlass ? "blur(30px) saturate(155%)" : "blur(22px) saturate(125%)";
+
+    // Harmonized tinted borders & multi-layer elevation shadows
+    const borderTint = isDark
+      ? mixRgb(RGB_WHITE, sRgb, 0.14)
+      : mixRgb(RGB_DARK_TINT, cRgb, 0.12);
+    const borderScale = style === "contrast" ? 1.55 : style === "glass" ? 1.25 : 1.0;
+    const bAlpha = (base) => Math.min(0.45, base * borderScale);
+    const shadowRgb = isDark ? { r: 0, g: 0, b: 0 } : mixRgb(RGB_DARK_TINT, cRgb, 0.18);
+
+    const shadowSm = isDark
+      ? `inset 0 1px 0 ${rgbaStr(borderTint, bAlpha(0.09))}, 0 2px 10px ${rgbaStr(shadowRgb, 0.52)}`
+      : `0 0 0 1px ${rgbaStr(borderTint, bAlpha(0.06))}, 0 1px 2px ${rgbaStr(shadowRgb, 0.07)}, 0 4px 12px -4px ${rgbaStr(shadowRgb, 0.09)}`;
+    const shadowMd = isDark
+      ? `inset 0 1px 0 ${rgbaStr(borderTint, bAlpha(0.11))}, 0 12px 30px ${rgbaStr(shadowRgb, 0.64)}`
+      : `0 0 0 1px ${rgbaStr(borderTint, bAlpha(0.06))}, 0 2px 8px ${rgbaStr(shadowRgb, 0.07)}, 0 14px 28px -10px ${rgbaStr(shadowRgb, 0.12)}`;
+    const shadowLg = isDark
+      ? `inset 0 1px 0 ${rgbaStr(borderTint, bAlpha(0.12))}, 0 22px 48px ${rgbaStr(shadowRgb, 0.76)}`
+      : `0 0 0 1px ${rgbaStr(borderTint, bAlpha(0.07))}, 0 6px 16px ${rgbaStr(shadowRgb, 0.09)}, 0 24px 46px -14px ${rgbaStr(shadowRgb, 0.17)}`;
+    const shadowFloat = isDark
+      ? `inset 0 1px 0 ${rgbaStr(borderTint, bAlpha(0.14))}, 0 24px 56px -8px ${rgbaStr(shadowRgb, 0.86)}, 0 0 0 1px ${rgbaStr(borderTint, bAlpha(0.11))}`
+      : `0 0 0 1px ${rgbaStr(borderTint, bAlpha(0.09))}, 0 18px 44px -10px ${rgbaStr(shadowRgb, 0.20)}, 0 4px 12px ${rgbaStr(shadowRgb, 0.09)}`;
+
+    const brandBg = isDark ? rgbToHex(mixRgb(sRgb, effARgb, 0.15)) : effectiveAccent;
     const brandBgRgb = hexToRgb(brandBg);
     const brandFg = isDark ? ink : onAccent;
     const brandArrow = isDark
       ? aLum > 0.78
-        ? "#3ecf8e"
-        : contrastRatio(aRgb, brandBgRgb) >= 3.0 ? cfg.accent : accentInk
-      : contrastRatio(RGB_EMERALD, brandBgRgb) >= 3.0 ? "#3ecf8e" : onAccent;
+        ? "#34d399"
+        : contrastRatio(effARgb, brandBgRgb) >= 3.0 ? effectiveAccent : accentInk
+      : contrastRatio(RGB_EMERALD, brandBgRgb) >= 3.0 ? "#34d399" : onAccent;
+
+    const rad = RADIUS_SCALES[cfg.radiusPreset] || RADIUS_SCALES.balanced;
+    const semantic = deriveHarmonicSemanticTokens(
+      effARgb,
+      cRgb,
+      sRgb,
+      isDark,
+      cfg.slotPalette,
+      cfg.autoGuard
+    );
+    if (semantic.shifted) guardsApplied.push("slots");
 
     const tokens = {
       "--canvas": cfg.canvas,
@@ -281,51 +721,93 @@
       "--ink": ink,
       "--ink-secondary": inkSecondary,
       "--ink-muted": inkMuted,
-      "--accent": cfg.accent,
+      "--accent": effectiveAccent,
       "--accent-hover": accentHover,
       "--on-accent": onAccent,
-      "--accent-soft": rgbaStr(aRgb, isDark ? 0.14 : 0.11),
-      "--accent-border": rgbaStr(aRgb, isDark ? 0.34 : 0.30),
-      "--accent-ring": rgbaStr(aRgb, isDark ? 0.36 : 0.28),
+      "--accent-soft": rgbaStr(effARgb, isDark ? 0.15 : 0.11),
+      "--accent-border": rgbaStr(effARgb, isDark ? 0.38 : 0.32),
+      "--accent-ring": rgbaStr(effARgb, isDark ? 0.40 : 0.30),
       "--accent-ink": accentInk,
-      "--accent-glow": rgbaStr(aRgb, isDark ? 0.14 : 0.12),
-      "--accent-shadow": isDark && aLum > 0.70 ? "rgba(0, 0, 0, 0.55)" : rgbaStr(aRgb, isDark ? 0.24 : 0.22),
+      "--accent-glow": rgbaStr(effARgb, isDark ? 0.14 : 0.11),
+      "--accent-shadow": isDark && aLum > 0.70 ? "rgba(0, 0, 0, 0.58)" : rgbaStr(effARgb, isDark ? 0.24 : 0.24),
       "--brand-bg": brandBg,
       "--brand-fg": brandFg,
-      "--brand-border": rgbaStr(aRgb, isDark ? 0.30 : 0.32),
+      "--brand-border": rgbaStr(effARgb, isDark ? 0.34 : 0.34),
       "--brand-arrow": brandArrow,
       "--title-accent-ink": accentInk,
-      "--beam-1": rgbaStr(aRgb, isDark ? 0.52 : 0.48),
-      "--beam-2": rgbaStr(hexToRgb(accentInk), isDark ? 0.22 : 0.20),
-      "--beam-3": rgbaStr(aRgb, isDark ? 0.34 : 0.30),
+      "--beam-1": rgbaStr(effARgb, isDark ? 0.54 : 0.48),
+      "--beam-2": rgbaStr(hexToRgb(accentInk), isDark ? 0.23 : 0.20),
+      "--beam-3": rgbaStr(effARgb, isDark ? 0.35 : 0.30),
       "--glass-recessed": rgbaStr(recessedRgb, aRec),
       "--glass-pane": rgbaStr(paneRgb, aPane),
       "--glass-card": rgbaStr(cardRgb, aCard),
       "--glass-elevated": rgbaStr(elevatedRgb, aElev),
+      "--glass-well": rgbaStr(borderTint, isDark ? 0.065 : 0.06),
       "--glass-hover": rgbaStr(hoverRgb, aHover),
       "--surface-calm": rgbaStr(calmRgb, aCalm),
       "--surface-float": rgbaStr(floatRgb, aFloat),
       "--surface-disabled": rgbaStr(disabledRgb, aDis),
-      "--control-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.85)) : rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.45)),
-      "--control-bg-hover": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.06)) : "#ffffff",
-      "--card-bg": cfg.surface,
+      "--blur-recessed": blurRec,
+      "--blur-pane": blurPane,
+      "--blur-card": blurCard,
+      "--blur-elevated": blurElev,
+      "--glass-border": rgbaStr(borderTint, bAlpha(isDark ? 0.11 : 0.11)),
+      "--glass-border-strong": rgbaStr(borderTint, bAlpha(isDark ? 0.19 : 0.18)),
+      "--border-float": rgbaStr(borderTint, bAlpha(isDark ? 0.21 : 0.17)),
+      "--hairline": rgbaStr(borderTint, bAlpha(isDark ? 0.09 : 0.09)),
+      "--hairline-strong": rgbaStr(borderTint, bAlpha(isDark ? 0.17 : 0.16)),
+      "--specular-rim": isDark ? rgbaStr(borderTint, bAlpha(0.15)) : "rgba(255, 255, 255, 0.95)",
+      "--specular-rim-soft": isDark ? rgbaStr(borderTint, bAlpha(0.08)) : "rgba(255, 255, 255, 0.78)",
+      "--control-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.84)) : rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.55)),
+      "--control-bg-hover": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.08)) : "#ffffff",
+      "--card-bg": effectiveSurface,
       "--card-bg-hover": rgbToHex(hoverRgb),
-      "--subcard-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.55)) : rgbToHex(mixRgb(cRgb, RGB_DARK_TINT, 0.03)),
-      "--table-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.40)) : rgbToHex(mixRgb(cRgb, sRgb, 0.60)),
-      "--table-head-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.88)) : rgbToHex(mixRgb(cRgb, RGB_DARK_TINT, 0.045)),
-      "--seg-active-bg": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.11)) : "#ffffff",
-      "--select-option-bg": cfg.surface,
-      "--toast-bg": isDark ? rgbToHex(mixRgb(sRgb, RGB_WHITE, 0.06)) : "#18181b",
+      "--subcard-bg": rgbToHex(recessedRgb),
+      "--table-bg": isDark ? rgbToHex(mixRgb(cRgb, recessedRgb, 0.85)) : rgbToHex(paneRgb),
+      "--table-head-bg": isDark ? rgbToHex(mixRgb(cRgb, sRgb, 0.78)) : rgbToHex(mixRgb(recessedRgb, cRgb, 0.25)),
+      "--seg-active-bg": rgbToHex(segActiveRgb),
+      "--btn-sec-bg": isDark ? rgbaStr(borderTint, 0.08) : rgbToHex(paneRgb),
+      "--btn-sec-hover": isDark ? rgbaStr(borderTint, 0.14) : "#ffffff",
+      "--bar-tint": rgbaStr(borderTint, 0.03),
+      "--well-hover": isDark ? rgbaStr(borderTint, 0.10) : "rgba(255, 255, 255, 0.82)",
+      "--select-option-bg": effectiveSurface,
+      "--toast-bg": isDark ? rgbToHex(elevatedRgb) : "#18181b",
+      "--switch-track": rgbaStr(borderTint, isDark ? 0.17 : 0.19),
+      "--switch-track-border": rgbaStr(borderTint, isDark ? 0.22 : 0.17),
       "--switch-thumb-checked": onAccent,
+      "--seat-tag-bg": isDark ? rgbaStr(recessedRgb, 0.86) : rgbaStr(RGB_WHITE, 0.94),
       "--gpa-dot-ring": rgbToHex(paneRgb),
+      "--scrollbar-thumb": rgbaStr(borderTint, isDark ? 0.21 : 0.22),
+      "--scrollbar-thumb-hover": rgbaStr(borderTint, isDark ? 0.35 : 0.36),
+      "--shadow-sm": shadowSm,
+      "--shadow-md": shadowMd,
+      "--shadow-lg": shadowLg,
+      "--shadow-float": shadowFloat,
+      "--control-radius": rad.control,
+      "--radius-sm": rad.sm,
+      "--radius-md": rad.md,
+      "--radius-lg": rad.lg,
+      "--radius-xl": rad.xl,
+      "--radius-2xl": rad.x2,
+      ...semantic.tokens,
     };
+
+    const inkRgb = hexToRgb(ink);
+    const contrastInk = Math.min(contrastRatio(inkRgb, cRgb), contrastRatio(inkRgb, sRgb));
+    const contrastAccent = contrastRatio(effARgb, hexToRgb(onAccent));
+    const contrastSeparation = Math.min(contrastRatio(effARgb, cRgb), contrastRatio(effARgb, sRgb));
 
     return {
       config: cfg,
       scheme,
+      effectiveSurface,
+      effectiveAccent,
+      guardsApplied,
+      semantic,
       tokens,
-      contrastInk: contrastRatio(hexToRgb(ink), cRgb),
-      contrastAccent: contrastRatio(aRgb, hexToRgb(onAccent)),
+      contrastInk,
+      contrastAccent,
+      contrastSeparation,
     };
   }
 
@@ -382,13 +864,72 @@
     return { text: "Thấp", cls: "is-low" };
   }
 
+  function formatSeparationGrade(ratio, guardsApplied) {
+    if (ratio >= 3.4) {
+      return guardsApplied.length > 0 ? { text: "Đã cân", cls: "is-aa" } : { text: "Rõ", cls: "is-aaa" };
+    }
+    if (ratio >= 2.4) return { text: "Vừa", cls: "is-warn" };
+    return { text: "Trùng", cls: "is-low" };
+  }
+
+  function renderSavedCustomPresetsList(currentCode) {
+    const listEl = document.getElementById("customSavedList");
+    if (!listEl || typeof document.createElement !== "function") return;
+    const saved = loadSavedCustomPresets();
+    listEl.textContent = "";
+    if (!saved.length) {
+      const empty = document.createElement("span");
+      empty.className = "custom-saved-empty";
+      empty.textContent = "Chưa có bộ lưu riêng.";
+      listEl.appendChild(empty);
+      return;
+    }
+    for (let i = 0; i < saved.length; i += 1) {
+      const item = saved[i];
+      const itemCode = encodeCustomThemeCode(item);
+      const chip = document.createElement("div");
+      chip.className = `custom-saved-chip${itemCode === currentCode ? " is-current" : ""}`;
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "custom-saved-apply";
+      applyBtn.dataset.savedCustomApply = item.id;
+      applyBtn.title = `Áp dụng ${item.name} (${item.canvas.toUpperCase()} · ${item.accent.toUpperCase()})`;
+
+      const sw = document.createElement("span");
+      sw.className = "custom-saved-swatches";
+      sw.setAttribute("aria-hidden", "true");
+      [item.canvas, item.surface, item.accent].forEach((hex) => {
+        const dot = document.createElement("i");
+        dot.style.background = hex;
+        sw.appendChild(dot);
+      });
+      const lbl = document.createElement("span");
+      lbl.textContent = item.name;
+      applyBtn.appendChild(sw);
+      applyBtn.appendChild(lbl);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "custom-saved-del";
+      delBtn.dataset.savedCustomDelete = item.id;
+      delBtn.setAttribute("aria-label", `Xóa bộ ${item.name}`);
+      delBtn.title = `Xóa bộ ${item.name}`;
+      delBtn.textContent = "×";
+
+      chip.appendChild(applyBtn);
+      chip.appendChild(delBtn);
+      listEl.appendChild(chip);
+    }
+  }
+
   function syncCustomStudioUi() {
     const derived = deriveCustomTheme(customThemeConfig);
     const cfg = derived.config;
     const isCustomActive = getActiveThemeId() === CUSTOM_THEME_ID;
 
     const tabDot = document.getElementById("themeCustomTabDot");
-    if (tabDot) tabDot.style.background = cfg.accent;
+    if (tabDot) tabDot.style.background = derived.effectiveAccent;
 
     const statusBar = document.getElementById("customStudioStatus");
     if (statusBar) statusBar.classList.toggle("is-live", isCustomActive);
@@ -421,6 +962,36 @@
     const surfaceControls = document.getElementById("customSurfaceControls");
     if (surfaceControls) surfaceControls.classList.toggle("is-auto", Boolean(cfg.autoSurface));
 
+    const guardSwitch = document.getElementById("customAutoGuard");
+    if (guardSwitch) guardSwitch.checked = Boolean(cfg.autoGuard);
+    const guardBadge = document.getElementById("customGuardBadge");
+    if (guardBadge) {
+      if (!cfg.autoGuard) {
+        const hasRisk = derived.contrastSeparation < 2.8 || derived.contrastInk < 4.5;
+        guardBadge.textContent = hasRisk ? "Có nguy cơ trùng" : "Đang tắt";
+        guardBadge.className = `custom-guard-badge${hasRisk ? " is-warn" : ""}`;
+      } else if (derived.guardsApplied.length > 0) {
+        guardBadge.textContent = "Đã tự tách trùng";
+        guardBadge.className = "custom-guard-badge is-fixed";
+      } else {
+        guardBadge.textContent = "Ổn định";
+        guardBadge.className = "custom-guard-badge is-safe";
+      }
+    }
+
+    const syncGroup = (selector, attrName, activeVal) => {
+      document.querySelectorAll(selector).forEach((btn) => {
+        const match = (btn.dataset[attrName] || "") === activeVal;
+        btn.classList.toggle("is-selected", match);
+        btn.setAttribute("aria-pressed", String(match));
+      });
+    };
+
+    syncGroup("#customSurfaceStyleGroup [data-custom-surface-style]", "customSurfaceStyle", cfg.surfaceStyle);
+    syncGroup("#customRadiusGroup [data-custom-radius]", "customRadius", cfg.radiusPreset);
+    syncGroup("#customSlotPaletteGroup [data-custom-slot-palette]", "customSlotPalette", cfg.slotPalette);
+    syncGroup("#customAtmosphereGroup [data-custom-atmosphere]", "customAtmosphere", cfg.atmosphere);
+
     document.querySelectorAll("#customBasePresets [data-custom-base]").forEach((chip) => {
       const match = (chip.dataset.customBase || "").toLowerCase() === cfg.canvas;
       chip.classList.toggle("is-selected", match);
@@ -452,8 +1023,17 @@
     }
     const sampleEl = document.getElementById("customAccentBtnSample");
     if (sampleEl) {
-      sampleEl.style.background = cfg.accent;
+      sampleEl.style.background = derived.effectiveAccent;
       sampleEl.style.color = derived.tokens["--on-accent"];
+    }
+
+    const sepGrade = formatSeparationGrade(derived.contrastSeparation, derived.guardsApplied);
+    const sepValEl = document.getElementById("customContrastSepVal");
+    if (sepValEl) sepValEl.textContent = `${derived.contrastSeparation.toFixed(1)}:1`;
+    const sepGradeEl = document.getElementById("customContrastSepGrade");
+    if (sepGradeEl) {
+      sepGradeEl.textContent = sepGrade.text;
+      sepGradeEl.className = `custom-contrast-grade ${sepGrade.cls}`;
     }
 
     const seedBtn = document.getElementById("btnCustomSeedFromPreset");
@@ -462,6 +1042,8 @@
       seedBtn.textContent = `Lấy từ ${seedMeta.label}`;
       seedBtn.title = `Khởi tạo màu từ bộ ${seedMeta.label}`;
     }
+
+    renderSavedCustomPresetsList(encodeCustomThemeCode(cfg));
   }
 
   function setThemePopoverTab(tab, focusTab = false) {
@@ -542,7 +1124,7 @@
       }
       if (toggleBtn) {
         toggleBtn.classList.add("is-custom");
-        toggleBtn.title = `Giao diện: Tự phối màu (${derived.config.canvas.toUpperCase()} · ${derived.config.accent.toUpperCase()})`;
+        toggleBtn.title = `Giao diện: Tự phối màu (${derived.config.canvas.toUpperCase()} · ${derived.effectiveAccent.toUpperCase()})`;
         toggleBtn.setAttribute("aria-label", "Chọn giao diện màu — hiện tại: Tự phối màu");
       }
       if (triggerLabel) {
@@ -552,7 +1134,7 @@
         const dotCanvas = triggerSwatches.querySelector(".theme-dot-canvas");
         const dotAccent = triggerSwatches.querySelector(".theme-dot-accent");
         if (dotCanvas) dotCanvas.style.background = derived.config.canvas;
-        if (dotAccent) dotAccent.style.background = derived.config.accent;
+        if (dotAccent) dotAccent.style.background = derived.effectiveAccent;
       }
 
       document.querySelectorAll("#themeRadioGroup [data-theme-choice]").forEach((opt) => {
@@ -580,6 +1162,8 @@
             scheme: derived.scheme,
             themeColor: derived.config.canvas,
             custom: { ...derived.config },
+            effectiveAccent: derived.effectiveAccent,
+            guardsApplied: derived.guardsApplied.slice(),
           },
         })
       );
@@ -661,6 +1245,21 @@
         }
       }
     }
+    if (VALID_SURFACE_STYLES.has(patch.surfaceStyle)) {
+      next.surfaceStyle = patch.surfaceStyle;
+    }
+    if (VALID_RADIUS_PRESETS.has(patch.radiusPreset)) {
+      next.radiusPreset = patch.radiusPreset;
+    }
+    if (VALID_SLOT_PALETTES.has(patch.slotPalette)) {
+      next.slotPalette = patch.slotPalette;
+    }
+    if (VALID_ATMOSPHERES.has(patch.atmosphere)) {
+      next.atmosphere = patch.atmosphere;
+    }
+    if (typeof patch.autoGuard === "boolean") {
+      next.autoGuard = patch.autoGuard;
+    }
     customThemeConfig = sanitizeCustomConfig(next, customThemeConfig);
     applyTheme(CUSTOM_THEME_ID, persist);
     return { ...customThemeConfig };
@@ -681,6 +1280,11 @@
         canvas: preset.swatches[0].toLowerCase(),
         autoSurface: true,
         accent: preset.swatches[2].toLowerCase(),
+        surfaceStyle: "layered",
+        radiusPreset: "balanced",
+        slotPalette: "balanced",
+        atmosphere: pid === "pure-black" || pid === "swiss-ash" ? "clean" : "subtle",
+        autoGuard: true,
       },
       persist
     );
@@ -700,7 +1304,7 @@
           desc: "Tự phối màu cá nhân hóa",
           scheme: derived.scheme,
           themeColor: derived.config.canvas,
-          swatches: [derived.config.canvas, derived.config.surface, derived.config.accent],
+          swatches: [derived.config.canvas, derived.effectiveSurface, derived.effectiveAccent],
         };
       }
       const m = THEME_MAP[norm];
@@ -711,6 +1315,12 @@
     resetCustom: (persist = true) => resetCustomTheme(persist),
     seedCustomFrom: (presetId = lastPresetThemeId, persist = true) =>
       seedCustomFromPreset(presetId, persist),
+    deriveCustom: (cfg = customThemeConfig) => deriveCustomTheme(cfg),
+    listSavedCustom: () => loadSavedCustomPresets(),
+    saveCustomPreset: (name = "") => saveCurrentCustomPreset(name),
+    deleteCustomPreset: (id) => deleteSavedCustomPreset(id),
+    encodeCustomCode: (cfg = customThemeConfig) => encodeCustomThemeCode(cfg),
+    decodeCustomCode: (code) => decodeCustomThemeCode(code),
     customVarNames: () => CUSTOM_CSS_VARS.slice(),
   };
 
@@ -11712,6 +12322,117 @@
     sfx()?.playTap();
   });
 
+  $("customSurfaceStyleGroup")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-custom-surface-style]");
+    if (!btn) return;
+    setCustomTheme({ surfaceStyle: btn.dataset.customSurfaceStyle }, true);
+    sfx()?.playTap();
+  });
+
+  $("customRadiusGroup")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-custom-radius]");
+    if (!btn) return;
+    setCustomTheme({ radiusPreset: btn.dataset.customRadius }, true);
+    sfx()?.playTap();
+  });
+
+  $("customSlotPaletteGroup")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-custom-slot-palette]");
+    if (!btn) return;
+    setCustomTheme({ slotPalette: btn.dataset.customSlotPalette }, true);
+    sfx()?.playTap();
+  });
+
+  $("customAtmosphereGroup")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-custom-atmosphere]");
+    if (!btn) return;
+    setCustomTheme({ atmosphere: btn.dataset.customAtmosphere }, true);
+    sfx()?.playTap();
+  });
+
+  $("customAutoGuard")?.addEventListener("change", (e) => {
+    setCustomTheme({ autoGuard: Boolean(e.target.checked) }, true);
+  });
+
+  $("btnCustomSavePreset")?.addEventListener("click", () => {
+    saveCurrentCustomPreset();
+    showToast("Đã lưu bộ phối màu vào máy");
+    sfx()?.playTap();
+  });
+
+  $("customSavedList")?.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-saved-custom-delete]");
+    if (del) {
+      e.stopPropagation();
+      deleteSavedCustomPreset(del.dataset.savedCustomDelete);
+      sfx()?.playTap();
+      return;
+    }
+    const apply = e.target.closest("[data-saved-custom-apply]");
+    if (!apply) return;
+    const found = loadSavedCustomPresets().find((item) => item.id === apply.dataset.savedCustomApply);
+    if (!found) return;
+    setCustomTheme(found, true);
+    sfx()?.playTap();
+  });
+
+  $("btnCustomCopyCode")?.addEventListener("click", async () => {
+    const code = encodeCustomThemeCode(customThemeConfig);
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast("Đã sao chép mã giao diện");
+    } catch {
+      const inp = $("inpCustomThemeCode");
+      const row = $("customImportRow");
+      if (row && inp) {
+        row.hidden = false;
+        inp.value = code;
+        inp.focus();
+        inp.select();
+      }
+      showToast("Đã hiện mã giao diện để sao chép");
+    }
+    sfx()?.playTap();
+  });
+
+  $("btnCustomPasteCode")?.addEventListener("click", () => {
+    const row = $("customImportRow");
+    const inp = $("inpCustomThemeCode");
+    if (!row || !inp) return;
+    row.hidden = !row.hidden;
+    if (!row.hidden) {
+      inp.classList.remove("is-invalid");
+      inp.value = "";
+      inp.focus();
+    }
+    sfx()?.playTap();
+  });
+
+  function applyCustomImportCodeFromInput() {
+    const inp = $("inpCustomThemeCode");
+    const row = $("customImportRow");
+    if (!inp) return;
+    const decoded = decodeCustomThemeCode(inp.value);
+    if (!decoded) {
+      inp.classList.add("is-invalid");
+      showToast("Mã giao diện không hợp lệ (cần bắt đầu bằng BKTHEME1:)", "error");
+      return;
+    }
+    inp.classList.remove("is-invalid");
+    setCustomTheme(decoded, true);
+    if (row) row.hidden = true;
+    showToast("Đã áp dụng mã giao diện");
+    sfx()?.playTap();
+  }
+
+  $("btnCustomImportApply")?.addEventListener("click", applyCustomImportCodeFromInput);
+  $("inpCustomThemeCode")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyCustomImportCodeFromInput();
+    }
+  });
+
   $("btnCustomSeedFromPreset")?.addEventListener("click", () => {
     seedCustomFromPreset(lastPresetThemeId, true);
     sfx()?.playTap();
@@ -20650,200 +21371,200 @@
   const CANVAS_THEME_PALETTES = {
     "pure-black": {
       bgTop: "#000000",
-      bgBot: "#09090b",
+      bgBot: "#0a0a0d",
       glow: "rgba(255, 255, 255, 0.05)",
-      panel: "rgba(18, 18, 20, 0.96)",
-      panelBorder: "rgba(255, 255, 255, 0.14)",
-      gridLine: "rgba(255, 255, 255, 0.08)",
-      headBg: "rgba(24, 24, 27, 0.96)",
+      panel: "rgba(24, 24, 31, 0.96)",
+      panelBorder: "rgba(255, 255, 255, 0.16)",
+      gridLine: "rgba(255, 255, 255, 0.085)",
+      headBg: "rgba(20, 20, 26, 0.96)",
       ink: "#f5f5f7",
-      inkSub: "#9f9fa8",
+      inkSub: "#a4a4b2",
       accent: "#f4f4f5",
-      logoBg: "#18181b",
+      logoBg: "#18181f",
       logoFg: "#f5f5f7",
-      logoArrow: "#3ecf8e",
+      logoArrow: "#34d399",
       roleBg: {
         d1_keep: "rgba(244, 244, 245, 0.12)",
-        d1_swap: "rgba(229, 164, 70, 0.18)",
-        retake: "rgba(236, 107, 126, 0.18)",
-        focus: "rgba(62, 207, 142, 0.17)",
-        light: "rgba(179, 147, 206, 0.16)",
+        d1_swap: "rgba(240, 168, 58, 0.18)",
+        retake: "rgba(240, 104, 125, 0.18)",
+        focus: "rgba(52, 211, 153, 0.17)",
+        light: "rgba(180, 151, 232, 0.16)",
         custom: "rgba(167, 139, 250, 0.20)",
         busy: "rgba(148, 148, 158, 0.18)",
       },
       roleStroke: {
         d1_keep: "#e4e4e7",
-        d1_swap: "#e5a446",
-        retake: "#ec6b7e",
-        focus: "#3ecf8e",
-        light: "#b393ce",
+        d1_swap: "#f0a83a",
+        retake: "#f0687d",
+        focus: "#34d399",
+        light: "#b497e8",
         custom: "#a78bfa",
-        busy: "#9f9fa8",
+        busy: "#a4a4b2",
       },
     },
     "graphite-amber": {
       bgTop: "#121110",
       bgBot: "#1b1815",
-      glow: "rgba(229, 165, 58, 0.10)",
-      panel: "rgba(33, 30, 27, 0.94)",
-      panelBorder: "rgba(245, 235, 218, 0.16)",
-      gridLine: "rgba(245, 235, 218, 0.08)",
-      headBg: "rgba(40, 36, 32, 0.92)",
-      ink: "#f5f1ea",
-      inkSub: "#b2aa9e",
-      accent: "#e5a53a",
-      logoBg: "#221e1a",
-      logoFg: "#f5f1ea",
-      logoArrow: "#e5a53a",
+      glow: "rgba(240, 184, 76, 0.09)",
+      panel: "rgba(41, 37, 33, 0.95)",
+      panelBorder: "rgba(248, 236, 218, 0.18)",
+      gridLine: "rgba(248, 236, 218, 0.09)",
+      headBg: "rgba(34, 31, 28, 0.94)",
+      ink: "#f6f2eb",
+      inkSub: "#b8b0a4",
+      accent: "#f0b84c",
+      logoBg: "#292521",
+      logoFg: "#f6f2eb",
+      logoArrow: "#f0b84c",
       roleBg: {
-        d1_keep: "rgba(240, 232, 220, 0.12)",
-        d1_swap: "rgba(229, 154, 56, 0.18)",
-        retake: "rgba(230, 108, 117, 0.18)",
-        focus: "rgba(70, 199, 140, 0.17)",
-        light: "rgba(176, 146, 204, 0.16)",
+        d1_keep: "rgba(244, 234, 220, 0.12)",
+        d1_swap: "rgba(239, 120, 40, 0.19)",
+        retake: "rgba(240, 99, 120, 0.18)",
+        focus: "rgba(52, 211, 153, 0.17)",
+        light: "rgba(169, 148, 232, 0.16)",
         custom: "rgba(167, 139, 250, 0.20)",
         busy: "rgba(160, 152, 140, 0.18)",
       },
       roleStroke: {
-        d1_keep: "#e8dfd1",
-        d1_swap: "#e59a38",
-        retake: "#e66c75",
-        focus: "#46c78c",
-        light: "#b092cc",
+        d1_keep: "#ebe2d4",
+        d1_swap: "#ef7828",
+        retake: "#f06378",
+        focus: "#34d399",
+        light: "#a994e8",
         custom: "#a78bfa",
-        busy: "#b2aa9e",
+        busy: "#b8b0a4",
       },
     },
     "obsidian-pine": {
       bgTop: "#070d0a",
       bgBot: "#0f1a14",
-      glow: "rgba(62, 207, 142, 0.10)",
-      panel: "rgba(19, 32, 26, 0.94)",
-      panelBorder: "rgba(215, 242, 226, 0.16)",
-      gridLine: "rgba(215, 242, 226, 0.08)",
-      headBg: "rgba(24, 40, 32, 0.92)",
-      ink: "#edf5f0",
-      inkSub: "#9eb4a7",
-      accent: "#3ecf8e",
-      logoBg: "#112219",
-      logoFg: "#edf5f0",
-      logoArrow: "#3ecf8e",
+      glow: "rgba(56, 217, 196, 0.09)",
+      panel: "rgba(24, 43, 35, 0.95)",
+      panelBorder: "rgba(215, 245, 230, 0.18)",
+      gridLine: "rgba(215, 245, 230, 0.09)",
+      headBg: "rgba(20, 35, 28, 0.94)",
+      ink: "#edf6f1",
+      inkSub: "#a4bcaf",
+      accent: "#38d9c4",
+      logoBg: "#152720",
+      logoFg: "#edf6f1",
+      logoArrow: "#38d9c4",
       roleBg: {
-        d1_keep: "rgba(222, 238, 229, 0.12)",
-        d1_swap: "rgba(227, 166, 70, 0.18)",
-        retake: "rgba(235, 110, 130, 0.18)",
-        focus: "rgba(62, 207, 142, 0.17)",
-        light: "rgba(176, 146, 204, 0.16)",
+        d1_keep: "rgba(224, 242, 232, 0.12)",
+        d1_swap: "rgba(235, 176, 68, 0.18)",
+        retake: "rgba(240, 107, 130, 0.18)",
+        focus: "rgba(74, 222, 128, 0.17)",
+        light: "rgba(178, 150, 230, 0.16)",
         custom: "rgba(167, 139, 250, 0.20)",
         busy: "rgba(146, 166, 155, 0.18)",
       },
       roleStroke: {
-        d1_keep: "#dce8e1",
-        d1_swap: "#e3a646",
-        retake: "#eb6e82",
-        focus: "#3ecf8e",
-        light: "#b092cc",
+        d1_keep: "#dceae2",
+        d1_swap: "#ebb044",
+        retake: "#f06b82",
+        focus: "#4ade80",
+        light: "#b296e6",
         custom: "#a78bfa",
-        busy: "#9eb4a7",
+        busy: "#a4bcaf",
       },
     },
     "noir-burgundy": {
       bgTop: "#0f090b",
       bgBot: "#1a1014",
-      glow: "rgba(229, 107, 127, 0.10)",
-      panel: "rgba(33, 21, 25, 0.94)",
-      panelBorder: "rgba(247, 224, 230, 0.16)",
-      gridLine: "rgba(247, 224, 230, 0.08)",
-      headBg: "rgba(42, 26, 31, 0.92)",
-      ink: "#f7eef0",
-      inkSub: "#baa4ab",
-      accent: "#e56b7f",
-      logoBg: "#231318",
-      logoFg: "#f7eef0",
-      logoArrow: "#e56b7f",
+      glow: "rgba(226, 126, 192, 0.09)",
+      panel: "rgba(44, 27, 35, 0.95)",
+      panelBorder: "rgba(248, 224, 234, 0.18)",
+      gridLine: "rgba(248, 224, 234, 0.09)",
+      headBg: "rgba(36, 22, 28, 0.94)",
+      ink: "#f8eef1",
+      inkSub: "#c1aab2",
+      accent: "#e27ec0",
+      logoBg: "#2a1822",
+      logoFg: "#f8eef1",
+      logoArrow: "#e27ec0",
       roleBg: {
-        d1_keep: "rgba(244, 228, 232, 0.12)",
-        d1_swap: "rgba(230, 165, 75, 0.18)",
-        retake: "rgba(235, 101, 120, 0.19)",
-        focus: "rgba(70, 200, 142, 0.17)",
-        light: "rgba(180, 148, 210, 0.16)",
+        d1_keep: "rgba(245, 230, 236, 0.12)",
+        d1_swap: "rgba(235, 169, 70, 0.18)",
+        retake: "rgba(242, 78, 99, 0.19)",
+        focus: "rgba(60, 210, 150, 0.17)",
+        light: "rgba(145, 168, 245, 0.16)",
         custom: "rgba(167, 139, 250, 0.20)",
         busy: "rgba(172, 150, 158, 0.18)",
       },
       roleStroke: {
-        d1_keep: "#efe3e6",
-        d1_swap: "#e6a54b",
-        retake: "#eb6578",
-        focus: "#46c88e",
-        light: "#b494d2",
+        d1_keep: "#f0e4e8",
+        d1_swap: "#eba946",
+        retake: "#f24e63",
+        focus: "#3cd296",
+        light: "#91a8f5",
         custom: "#a78bfa",
-        busy: "#baa4ab",
+        busy: "#c1aab2",
       },
     },
     "warm-paper": {
       bgTop: "#f4f1e8",
-      bgBot: "#fbf9f3",
-      glow: "rgba(139, 74, 30, 0.07)",
-      panel: "rgba(252, 251, 247, 0.96)",
-      panelBorder: "rgba(30, 28, 25, 0.12)",
-      gridLine: "rgba(30, 28, 25, 0.08)",
-      headBg: "rgba(241, 236, 224, 0.96)",
-      ink: "#1e1c19",
-      inkSub: "#5d574e",
-      accent: "#8b4a1e",
-      logoBg: "#8b4a1e",
+      bgBot: "#f9f6ef",
+      glow: "rgba(112, 53, 23, 0.06)",
+      panel: "rgba(255, 254, 250, 0.98)",
+      panelBorder: "rgba(46, 38, 28, 0.14)",
+      gridLine: "rgba(46, 38, 28, 0.09)",
+      headBg: "rgba(235, 229, 216, 0.96)",
+      ink: "#1e1b18",
+      inkSub: "#574f45",
+      accent: "#703517",
+      logoBg: "#703517",
       logoFg: "#ffffff",
       logoArrow: "#f6d08a",
       roleBg: {
-        d1_keep: "rgba(30, 28, 25, 0.08)",
-        d1_swap: "rgba(168, 90, 11, 0.12)",
-        retake: "rgba(180, 40, 69, 0.11)",
-        focus: "rgba(21, 115, 80, 0.11)",
-        light: "rgba(106, 76, 134, 0.10)",
+        d1_keep: "rgba(46, 38, 28, 0.08)",
+        d1_swap: "rgba(189, 112, 4, 0.12)",
+        retake: "rgba(199, 34, 77, 0.11)",
+        focus: "rgba(18, 117, 82, 0.11)",
+        light: "rgba(78, 92, 150, 0.11)",
         custom: "rgba(124, 58, 237, 0.12)",
         busy: "rgba(100, 94, 86, 0.13)",
       },
       roleStroke: {
-        d1_keep: "#2c2824",
-        d1_swap: "#a85a0b",
-        retake: "#b42845",
-        focus: "#157350",
-        light: "#6a4c86",
+        d1_keep: "#2c2620",
+        d1_swap: "#bd7004",
+        retake: "#c7224d",
+        focus: "#127552",
+        light: "#4e5c96",
         custom: "#7c3aed",
         busy: "#6c665c",
       },
     },
     "swiss-ash": {
       bgTop: "#f3f3f4",
-      bgBot: "#fafafa",
+      bgBot: "#f9fafb",
       glow: "rgba(20, 20, 22, 0.04)",
       panel: "#ffffff",
-      panelBorder: "rgba(20, 20, 22, 0.12)",
-      gridLine: "rgba(20, 20, 22, 0.07)",
-      headBg: "#f4f4f6",
+      panelBorder: "rgba(20, 20, 26, 0.14)",
+      gridLine: "rgba(20, 20, 26, 0.085)",
+      headBg: "#e9eaee",
       ink: "#141416",
-      inkSub: "#56565f",
+      inkSub: "#52525c",
       accent: "#141416",
       logoBg: "#141416",
       logoFg: "#ffffff",
-      logoArrow: "#3ecf8e",
+      logoArrow: "#34d399",
       roleBg: {
-        d1_keep: "rgba(20, 20, 22, 0.08)",
-        d1_swap: "rgba(166, 88, 8, 0.11)",
-        retake: "rgba(184, 37, 66, 0.10)",
-        focus: "rgba(15, 115, 80, 0.10)",
-        light: "rgba(104, 72, 136, 0.10)",
+        d1_keep: "rgba(20, 20, 26, 0.08)",
+        d1_swap: "rgba(176, 91, 6, 0.11)",
+        retake: "rgba(190, 34, 68, 0.105)",
+        focus: "rgba(15, 117, 81, 0.105)",
+        light: "rgba(89, 74, 153, 0.105)",
         custom: "rgba(124, 58, 237, 0.11)",
         busy: "rgba(96, 96, 106, 0.12)",
       },
       roleStroke: {
         d1_keep: "#141416",
-        d1_swap: "#a65808",
-        retake: "#b82542",
-        focus: "#0f7350",
-        light: "#684888",
+        d1_swap: "#b05b06",
+        retake: "#be2244",
+        focus: "#0f7551",
+        light: "#594a99",
         custom: "#7c3aed",
-        busy: "#61616a",
+        busy: "#5b5b65",
       },
     },
   };
@@ -20853,29 +21574,28 @@
     const cfg = derived.config;
     const isDark = derived.scheme === "dark";
     const cRgb = hexToRgb(cfg.canvas);
-    const sRgb = hexToRgb(cfg.surface);
-    const aRgb = hexToRgb(cfg.accent);
+    const sRgb = hexToRgb(derived.effectiveSurface);
+    const aRgb = hexToRgb(derived.effectiveAccent);
     const basePal = CANVAS_THEME_PALETTES[isDark ? "pure-black" : "swiss-ash"];
     const bgBot = isDark
       ? rgbToHex(mixRgb(cRgb, sRgb, 0.55))
       : rgbToHex(mixRgb(cRgb, RGB_WHITE, 0.45));
-    const headRgb = isDark ? mixRgb(sRgb, RGB_WHITE, 0.05) : mixRgb(cRgb, RGB_DARK_TINT, 0.04);
     return {
       bgTop: cfg.canvas,
       bgBot,
-      glow: rgbaStr(aRgb, isDark ? 0.10 : 0.07),
-      panel: rgbaStr(sRgb, 0.96),
-      panelBorder: isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(20, 20, 22, 0.12)",
-      gridLine: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(20, 20, 22, 0.075)",
-      headBg: rgbaStr(headRgb, 0.95),
+      glow: rgbaStr(aRgb, isDark ? 0.10 : 0.065),
+      panel: derived.tokens["--glass-card"],
+      panelBorder: derived.tokens["--glass-border-strong"],
+      gridLine: derived.tokens["--hairline"],
+      headBg: derived.tokens["--table-head-bg"],
       ink: derived.tokens["--ink"],
       inkSub: derived.tokens["--ink-secondary"],
-      accent: cfg.accent,
+      accent: derived.effectiveAccent,
       logoBg: derived.tokens["--brand-bg"],
       logoFg: derived.tokens["--brand-fg"],
       logoArrow: derived.tokens["--brand-arrow"],
-      roleBg: { ...basePal.roleBg },
-      roleStroke: { ...basePal.roleStroke },
+      roleBg: { ...basePal.roleBg, ...derived.semantic.roleBg },
+      roleStroke: { ...basePal.roleStroke, ...derived.semantic.roleStroke },
     };
   }
 

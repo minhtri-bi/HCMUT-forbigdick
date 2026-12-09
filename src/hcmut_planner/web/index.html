@@ -41,6 +41,29 @@
       function rgba(c, a) {
         return "rgba(" + c[0] + ", " + c[1] + ", " + c[2] + ", " + a + ")";
       }
+      function autoSurfHex(cv, isLight, style) {
+        var cRgb = rgb(cv);
+        var cLum = lum(cRgb);
+        if (!isLight) {
+          if (cv === "#000000") return style === "contrast" ? "#1d1d26" : "#18181f";
+          var boost = style === "contrast" ? 0.145 : style === "solid" ? 0.125 : 0.115;
+          return toHex(mix(cRgb, [255, 255, 255], boost));
+        }
+        if (cLum > 0.94) return "#ffffff";
+        return toHex(mix(cRgb, [255, 255, 255], style === "contrast" ? 0.88 : 0.80));
+      }
+      function guardAccent(aRgb, cRgb, sRgb, isLight) {
+        var minCr = function (col) { var l = lum(col); return Math.min(cr(l, lum(cRgb)), cr(l, lum(sRgb))); };
+        if (minCr(aRgb) >= 2.8) return aRgb;
+        var target = isLight ? [20, 20, 24] : [245, 245, 247];
+        var minTgt = isLight ? 4.8 : 4.5;
+        var best = aRgb;
+        for (var i = 1; i <= 14; i += 1) {
+          best = mix(aRgb, target, i / 14);
+          if (minCr(best) >= minTgt) break;
+        }
+        return best;
+      }
       var raw = "";
       try { raw = localStorage.getItem("bkplan_theme") || ""; } catch (e) {}
       if (raw === "dark") raw = "pure-black";
@@ -53,37 +76,44 @@
         var cv = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? hexOk(cfg.canvas) : null;
         var ac = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? hexOk(cfg.accent) : null;
         if (cv && ac) {
+          var style = cfg.surfaceStyle === "glass" || cfg.surfaceStyle === "solid" || cfg.surfaceStyle === "contrast" ? cfg.surfaceStyle : "layered";
+          var atmos = cfg.atmosphere === "clean" || cfg.atmosphere === "ambient" ? cfg.atmosphere : "subtle";
+          var autoGuard = cfg.autoGuard !== false;
           var cRgb = rgb(cv);
-          var aRgb = rgb(ac);
           var cLum = lum(cRgb);
-          var aLum = lum(aRgb);
           var isLight = cLum >= 0.20;
           var scheme = isLight ? "light" : "dark";
           var autoSurf = cfg.autoSurface !== false;
           var sf = !autoSurf ? hexOk(cfg.surface) : null;
-          if (!sf) {
-            if (!isLight) {
-              sf = cv === "#000000" ? "#121214" : toHex(mix(cRgb, [255, 255, 255], 0.075));
-            } else {
-              sf = cLum > 0.95 ? toHex(mix(cRgb, [18, 18, 22], 0.035)) : toHex(mix(cRgb, [255, 255, 255], 0.72));
+          if (!sf) sf = autoSurfHex(cv, isLight, style);
+          var sRgb = rgb(sf);
+          if (autoGuard && !autoSurf) {
+            var sLight = lum(sRgb) >= 0.20;
+            if (sLight !== isLight) {
+              sf = autoSurfHex(cv, isLight, style);
+              sRgb = rgb(sf);
             }
           }
-          var sRgb = rgb(sf);
+          var aRgb = rgb(ac);
+          var effARgb = autoGuard ? guardAccent(aRgb, cRgb, sRgb, isLight) : aRgb;
+          var effAc = toHex(effARgb);
+          var aLum = lum(effARgb);
           var cDark = cr(aLum, lum([9, 9, 11]));
           var cLight = cr(aLum, 1);
-          var onAcc = cDark >= cLight ? (cDark >= 4.5 ? "#09090b" : "#000000") : (cLight >= 4.5 ? "#ffffff" : "#000000");
-          var ink = isLight ? (cLum < 0.45 ? "#09090b" : "#141416") : (cLum > 0.08 ? "#ffffff" : "#f5f5f7");
-          var ink2 = isLight ? (cLum < 0.55 ? "#2e2e34" : "#4b4b52") : (cLum > 0.05 ? "#d4d4dc" : "#b8b8c0");
-          var inkM = isLight ? (cLum < 0.55 ? "#42424a" : "#61616a") : (cLum > 0.05 ? "#b4b4be" : "#8e8e96");
-          var mesh = cv === "#000000"
+          var onAcc = cLight >= 4.5 && cLight >= cDark * 0.85 ? "#ffffff" : (cDark >= cLight ? (cDark >= 4.5 ? "#09090b" : "#000000") : (cLight >= 4.5 ? "#ffffff" : "#000000"));
+          var worstLum = isLight ? Math.min(cLum, lum(sRgb)) : Math.max(cLum, lum(sRgb));
+          var ink = isLight ? (worstLum < 0.45 ? "#09090b" : "#141416") : (worstLum > 0.08 ? "#ffffff" : "#f5f5f7");
+          var ink2 = isLight ? (worstLum < 0.55 ? "#2e2e34" : "#46464e") : (worstLum > 0.05 ? "#d4d4de" : "#c2c2cc");
+          var inkM = isLight ? (worstLum < 0.55 ? "#42424a" : "#5b5b65") : (worstLum > 0.05 ? "#b4b4c0" : "#92929e");
+          var mesh = atmos === "clean" || (cv === "#000000" && atmos !== "ambient")
             ? "none"
             : isLight
-              ? "radial-gradient(ellipse 64% 56% at 12% 10%, " + rgba(aRgb, 0.07) + ", transparent 62%), radial-gradient(ellipse 58% 52% at 88% 88%, " + rgba(sRgb, 0.20) + ", transparent 60%)"
-              : "radial-gradient(ellipse 62% 52% at 14% 10%, " + rgba(aRgb, 0.09) + ", transparent 62%), radial-gradient(ellipse 54% 48% at 86% 88%, " + rgba(sRgb, 0.18) + ", transparent 60%)";
-          var reduceAlpha = false;
-          try { reduceAlpha = !!(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches); } catch (e) {}
-          var paneRgb = mix(cRgb, sRgb, 0.65);
-          var fltRgb = mix(sRgb, [255, 255, 255], isLight ? 0.50 : 0.03);
+              ? "radial-gradient(ellipse 60% 52% at 12% 10%, " + rgba(effARgb, atmos === "ambient" ? 0.11 : 0.055) + ", transparent 62%), radial-gradient(ellipse 56% 48% at 88% 88%, " + rgba(sRgb, atmos === "ambient" ? 0.22 : 0.14) + ", transparent 60%)"
+              : "radial-gradient(ellipse 58% 48% at 14% 10%, " + rgba(effARgb, atmos === "ambient" ? 0.13 : 0.07) + ", transparent 62%), radial-gradient(ellipse 52% 46% at 86% 88%, " + rgba(sRgb, atmos === "ambient" ? 0.24 : 0.15) + ", transparent 60%)";
+          var reduceAlpha = style === "solid";
+          try { if (!reduceAlpha && typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches) reduceAlpha = true; } catch (e) {}
+          var paneRgb = isLight ? (cLum > 0.94 ? [245, 246, 249] : mix(cRgb, sRgb, 0.55)) : mix(cRgb, sRgb, 0.58);
+          var fltRgb = isLight ? [255, 255, 255] : mix(sRgb, [255, 255, 255], style === "contrast" ? 0.09 : 0.065);
           var setP = el.style && el.style.setProperty ? el.style.setProperty.bind(el.style) : function (k, v) { el.style[k] = v; };
           el.dataset.theme = "custom";
           el.dataset.scheme = scheme;
@@ -94,12 +124,12 @@
           setP("--ink", ink);
           setP("--ink-secondary", ink2);
           setP("--ink-muted", inkM);
-          setP("--accent", ac);
+          setP("--accent", effAc);
           setP("--on-accent", onAcc);
           setP("--card-bg", sf);
-          setP("--glass-pane", rgba(paneRgb, reduceAlpha ? 1 : (isLight ? 0.88 : 0.92)));
-          setP("--glass-card", rgba(sRgb, reduceAlpha ? 1 : (isLight ? 0.94 : 0.95)));
-          setP("--surface-float", rgba(fltRgb, reduceAlpha ? 1 : (isLight ? 0.98 : 0.97)));
+          setP("--glass-pane", rgba(paneRgb, reduceAlpha ? 1 : (style === "glass" ? (isLight ? 0.80 : 0.82) : (isLight ? 0.92 : 0.93))));
+          setP("--glass-card", rgba(sRgb, reduceAlpha ? 1 : (style === "glass" ? (isLight ? 0.86 : 0.88) : (isLight ? 0.96 : 0.95))));
+          setP("--surface-float", rgba(fltRgb, reduceAlpha ? 1 : 0.98));
           return;
         }
       }
@@ -111,7 +141,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209d">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261209e">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -481,8 +511,8 @@
 
             <div class="theme-tab-panel" id="themePresetsPanel" role="tabpanel" aria-labelledby="tabThemePresets">
               <div class="theme-radio-group settings-theme-grid" id="themeRadioGroup" role="radiogroup" aria-label="Chọn tông màu giao diện">
-                <button type="button" class="theme-option is-active" role="radio" aria-checked="true" tabindex="0" data-theme-choice="pure-black" title="OLED đen sâu, tương phản sắc nét">
-                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#000000;--sw-surface:#161618;--sw-accent:#F4F4F5;">
+                <button type="button" class="theme-option is-active" role="radio" aria-checked="true" tabindex="0" data-theme-choice="pure-black" title="OLED đen sâu, phân tầng sắc nét">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#000000;--sw-surface:#18181F;--sw-accent:#F4F4F5;">
                     <span class="theme-swatch-bar"></span>
                     <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
                   </span>
@@ -493,8 +523,8 @@
                   <svg class="theme-option-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </button>
 
-                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="graphite-amber" title="Nền than ấm, nhấn vàng hổ phách">
-                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#121110;--sw-surface:#211E1B;--sw-accent:#E5A53A;">
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="graphite-amber" title="Nền than ấm, nhấn vàng sâm-panh tách biệt cảnh báo cam">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#121110;--sw-surface:#292521;--sw-accent:#F0B84C;">
                     <span class="theme-swatch-bar"></span>
                     <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
                   </span>
@@ -505,20 +535,20 @@
                   <svg class="theme-option-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </button>
 
-                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="obsidian-pine" title="Đen rêu sâu lắng, ngọc lục bảo dịu">
-                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#070D0A;--sw-surface:#13201A;--sw-accent:#3ECF8E;">
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="obsidian-pine" title="Đen rêu sâu lắng, nhấn ngọc lam băng tách biệt trạng thái xanh">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#070D0A;--sw-surface:#182B23;--sw-accent:#38D9C4;">
                     <span class="theme-swatch-bar"></span>
                     <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
                   </span>
                   <span class="theme-option-copy">
                     <span class="theme-option-name">Rừng đêm</span>
-                    <span class="theme-option-desc">Lục bảo</span>
+                    <span class="theme-option-desc">Ngọc lam</span>
                   </span>
                   <svg class="theme-option-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </button>
 
-                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="noir-burgundy" title="Đen espresso, điểm nhấn đỏ rượu vang">
-                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#0F090B;--sw-surface:#211519;--sw-accent:#E56B7F;">
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="noir-burgundy" title="Đen espresso trầm, nhấn hồng lan tách biệt cảnh báo đỏ">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#0F090B;--sw-surface:#2C1B23;--sw-accent:#E27EC0;">
                     <span class="theme-swatch-bar"></span>
                     <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
                   </span>
@@ -529,8 +559,8 @@
                   <svg class="theme-option-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </button>
 
-                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="warm-paper" title="Sáng màu giấy ngà, êm mắt cả ngày">
-                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F4F1E8;--sw-surface:#FCFBF7;--sw-accent:#8B4A1E;">
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="warm-paper" title="Giấy ngà biên tập, hộc cát ấm và nhấn nâu rang sắc nét">
+                  <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F4F1E8;--sw-surface:#FFFEFA;--sw-accent:#703517;">
                     <span class="theme-swatch-bar"></span>
                     <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
                   </span>
@@ -541,7 +571,7 @@
                   <svg class="theme-option-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </button>
 
-                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="swiss-ash" title="Xám bạc Thụy Sĩ, rõ nét như ấn phẩm">
+                <button type="button" class="theme-option" role="radio" aria-checked="false" tabindex="-1" data-theme-choice="swiss-ash" title="Xám bạc Thụy Sĩ, hộc xám đá nổi bật thẻ trắng sắc nét">
                   <span class="theme-swatch-card" aria-hidden="true" style="--sw-canvas:#F3F3F4;--sw-surface:#FFFFFF;--sw-accent:#141416;">
                     <span class="theme-swatch-bar"></span>
                     <span class="theme-swatch-dots"><i></i><i></i><i></i></span>
@@ -610,7 +640,7 @@
                 <div class="custom-color-row">
                   <div class="custom-color-label-group">
                     <label class="custom-color-label" for="customSurfaceHex">Bề mặt</label>
-                    <label class="ui-switch-inline custom-auto-toggle" title="Tự động tính màu thẻ theo màu nền">
+                    <label class="ui-switch-inline custom-auto-toggle" title="Tự động tính 5 tầng độ sâu theo màu nền">
                       <input type="checkbox" class="ui-switch-input" id="customAutoSurface" checked>
                       <span class="ui-switch-track" aria-hidden="true"></span>
                       <span class="ui-switch-label">Tự động</span>
@@ -618,14 +648,14 @@
                   </div>
                   <div class="custom-color-controls is-auto" id="customSurfaceControls">
                     <label class="custom-swatch-well" title="Mở bảng chọn màu bề mặt">
-                      <input type="color" class="custom-color-native" id="customSurfacePicker" value="#121214" aria-label="Chọn màu bề mặt">
-                      <span class="custom-swatch-preview" id="customSurfacePreview" style="background:#121214"></span>
+                      <input type="color" class="custom-color-native" id="customSurfacePicker" value="#18181f" aria-label="Chọn màu bề mặt">
+                      <span class="custom-swatch-preview" id="customSurfacePreview" style="background:#18181f"></span>
                     </label>
                     <input
                       type="text"
                       class="custom-hex-input mono"
                       id="customSurfaceHex"
-                      value="#121214"
+                      value="#18181F"
                       maxlength="7"
                       spellcheck="false"
                       autocomplete="off"
@@ -659,38 +689,112 @@
                 </div>
                 <div class="custom-accent-dots" id="customAccentDots" role="group" aria-label="Màu nhấn gợi ý">
                   <button type="button" class="custom-accent-dot" data-custom-accent="#f4f4f5" style="--dot-color:#F4F4F5" title="Titanium (#F4F4F5)" aria-label="Màu nhấn Titanium (#F4F4F5)"></button>
-                  <button type="button" class="custom-accent-dot" data-custom-accent="#e5a53a" style="--dot-color:#E5A53A" title="Hổ phách (#E5A53A)" aria-label="Màu nhấn Hổ phách (#E5A53A)"></button>
-                  <button type="button" class="custom-accent-dot" data-custom-accent="#3ecf8e" style="--dot-color:#3ECF8E" title="Lục bảo (#3ECF8E)" aria-label="Màu nhấn Lục bảo (#3ECF8E)"></button>
-                  <button type="button" class="custom-accent-dot" data-custom-accent="#e56b7f" style="--dot-color:#E56B7F" title="Đỏ rượu (#E56B7F)" aria-label="Màu nhấn Đỏ rượu (#E56B7F)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#f0b84c" style="--dot-color:#F0B84C" title="Vàng sâm-panh (#F0B84C)" aria-label="Màu nhấn Vàng sâm-panh (#F0B84C)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#38d9c4" style="--dot-color:#38D9C4" title="Ngọc lam (#38D9C4)" aria-label="Màu nhấn Ngọc lam (#38D9C4)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#e27ec0" style="--dot-color:#E27EC0" title="Hồng lan (#E27EC0)" aria-label="Màu nhấn Hồng lan (#E27EC0)"></button>
                   <button type="button" class="custom-accent-dot" data-custom-accent="#a78bfa" style="--dot-color:#A78BFA" title="Tím lavender (#A78BFA)" aria-label="Màu nhấn Tím lavender (#A78BFA)"></button>
                   <button type="button" class="custom-accent-dot" data-custom-accent="#fb923c" style="--dot-color:#FB923C" title="San hô (#FB923C)" aria-label="Màu nhấn San hô (#FB923C)"></button>
-                  <button type="button" class="custom-accent-dot" data-custom-accent="#2dd4bf" style="--dot-color:#2DD4BF" title="Ngọc lam (#2DD4BF)" aria-label="Màu nhấn Ngọc lam (#2DD4BF)"></button>
-                  <button type="button" class="custom-accent-dot" data-custom-accent="#3b82f6" style="--dot-color:#3B82F6" title="Xanh dương (#3B82F6)" aria-label="Màu nhấn Xanh dương (#3B82F6)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#34d399" style="--dot-color:#34D399" title="Ngọc lục bảo (#34D399)" aria-label="Màu nhấn Ngọc lục bảo (#34D399)"></button>
+                  <button type="button" class="custom-accent-dot" data-custom-accent="#60a5fa" style="--dot-color:#60A5FA" title="Xanh thiên thanh (#60A5FA)" aria-label="Màu nhấn Xanh thiên thanh (#60A5FA)"></button>
+                </div>
+              </div>
+
+              <div class="custom-craft-section" id="customCraftControls">
+                <div class="custom-axis-row">
+                  <span class="custom-axis-label">Chất liệu</span>
+                  <div class="custom-seg-group" id="customSurfaceStyleGroup" role="group" aria-label="Phong cách bề mặt">
+                    <button type="button" class="custom-seg-btn is-selected" data-custom-surface-style="layered" aria-pressed="true" title="Phân tầng 5 mức chuẩn độ sâu">Tầng</button>
+                    <button type="button" class="custom-seg-btn" data-custom-surface-style="glass" aria-pressed="false" title="Kính mờ trong nhẹ với viền sáng">Kính</button>
+                    <button type="button" class="custom-seg-btn" data-custom-surface-style="solid" aria-pressed="false" title="Khối đặc không mờ, đọc cực nét">Phẳng</button>
+                    <button type="button" class="custom-seg-btn" data-custom-surface-style="contrast" aria-pressed="false" title="Tăng tách lớp và viền tương phản cao">Đậm</button>
+                  </div>
+                </div>
+                <div class="custom-axis-row">
+                  <span class="custom-axis-label">Bo góc</span>
+                  <div class="custom-seg-group" id="customRadiusGroup" role="group" aria-label="Độ bo góc giao diện">
+                    <button type="button" class="custom-seg-btn" data-custom-radius="sharp" aria-pressed="false">Gọn</button>
+                    <button type="button" class="custom-seg-btn is-selected" data-custom-radius="balanced" aria-pressed="true">Vừa</button>
+                    <button type="button" class="custom-seg-btn" data-custom-radius="soft" aria-pressed="false">Mềm</button>
+                  </div>
+                </div>
+                <div class="custom-axis-row">
+                  <span class="custom-axis-label">Ô lịch</span>
+                  <div class="custom-seg-group" id="customSlotPaletteGroup" role="group" aria-label="Phong cách màu ô thời khóa biểu">
+                    <button type="button" class="custom-seg-btn is-selected" data-custom-slot-palette="balanced" aria-pressed="true">Hài hòa</button>
+                    <button type="button" class="custom-seg-btn" data-custom-slot-palette="vivid" aria-pressed="false">Rõ nét</button>
+                    <button type="button" class="custom-seg-btn" data-custom-slot-palette="minimal" aria-pressed="false">Tối giản</button>
+                  </div>
+                </div>
+                <div class="custom-axis-row">
+                  <span class="custom-axis-label">Ánh nền</span>
+                  <div class="custom-seg-group" id="customAtmosphereGroup" role="group" aria-label="Độ sâu ánh nền">
+                    <button type="button" class="custom-seg-btn" data-custom-atmosphere="clean" aria-pressed="false">Phẳng</button>
+                    <button type="button" class="custom-seg-btn is-selected" data-custom-atmosphere="subtle" aria-pressed="true">Nhẹ</button>
+                    <button type="button" class="custom-seg-btn" data-custom-atmosphere="ambient" aria-pressed="false">Sâu</button>
+                  </div>
+                </div>
+                <div class="custom-guard-row">
+                  <label class="ui-switch-inline custom-auto-toggle" title="Tự tách màu nhấn, chữ và các ô trạng thái khi có nguy cơ trùng màu nền">
+                    <input type="checkbox" class="ui-switch-input" id="customAutoGuard" checked>
+                    <span class="ui-switch-track" aria-hidden="true"></span>
+                    <span class="ui-switch-label">Chống trùng màu</span>
+                  </label>
+                  <span class="custom-guard-badge is-safe" id="customGuardBadge">Ổn định</span>
                 </div>
               </div>
 
               <div class="custom-contrast-bar" id="customContrastBar" aria-live="polite">
                 <div class="custom-contrast-item" id="customContrastInk">
-                  <span class="custom-contrast-label">Chữ / Nền</span>
+                  <span class="custom-contrast-label">Chữ / Thẻ</span>
                   <span class="custom-contrast-readout">
-                    <strong class="custom-contrast-val num mono" id="customContrastInkVal">19.3:1</strong>
+                    <strong class="custom-contrast-val num mono" id="customContrastInkVal">17.8:1</strong>
                     <span class="custom-contrast-grade is-aaa" id="customContrastInkGrade">AAA</span>
                   </span>
                 </div>
                 <div class="custom-contrast-item" id="customContrastAccent">
                   <span class="custom-contrast-label">
                     <span class="custom-accent-sample" id="customAccentBtnSample" aria-hidden="true">Aa</span>
-                    <span>Nhấn / Nút</span>
+                    <span>Nút</span>
                   </span>
                   <span class="custom-contrast-readout">
-                    <strong class="custom-contrast-val num mono" id="customContrastAccentVal">17.9:1</strong>
+                    <strong class="custom-contrast-val num mono" id="customContrastAccentVal">18.1:1</strong>
                     <span class="custom-contrast-grade is-aaa" id="customContrastAccentGrade">AAA</span>
+                  </span>
+                </div>
+                <div class="custom-contrast-item" id="customContrastSep">
+                  <span class="custom-contrast-label">Tách lớp</span>
+                  <span class="custom-contrast-readout">
+                    <strong class="custom-contrast-val num mono" id="customContrastSepVal">16.1:1</strong>
+                    <span class="custom-contrast-grade is-aaa" id="customContrastSepGrade">Rõ</span>
                   </span>
                 </div>
               </div>
 
+              <div class="custom-saved-section" id="customSavedSection">
+                <div class="custom-saved-head">
+                  <span class="custom-axis-label">Bộ đã lưu</span>
+                  <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomSavePreset" title="Lưu bộ phối màu hiện tại (tối đa 6 bộ)">+ Lưu</button>
+                </div>
+                <div class="custom-saved-list" id="customSavedList" aria-label="Danh sách bộ phối màu đã lưu"></div>
+              </div>
+
+              <div class="custom-import-row" id="customImportRow" hidden>
+                <input
+                  type="text"
+                  class="custom-code-input mono"
+                  id="inpCustomThemeCode"
+                  placeholder="Dán mã BKTHEME1:..."
+                  spellcheck="false"
+                  autocomplete="off"
+                  aria-label="Mã chia sẻ giao diện"
+                >
+                <button type="button" class="custom-apply-btn" id="btnCustomImportApply">Áp dụng</button>
+              </div>
+
               <div class="custom-studio-actions">
                 <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomSeedFromPreset" title="Khởi tạo màu từ bộ giao diện đang chọn">Lấy từ Đen thuần</button>
+                <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomCopyCode" title="Sao chép mã chia sẻ phối màu hiện tại">Chép mã</button>
+                <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomPasteCode" title="Mở ô dán mã phối màu từ bạn bè">Dán mã</button>
                 <button type="button" class="btn btn-secondary btn-xs custom-action-btn" id="btnCustomReset" title="Đặt lại phối màu mặc định">Đặt lại</button>
               </div>
             </div>
@@ -3671,8 +3775,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261209d"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261209d"></script>
+  <script src="/static/sfx.js?v=20261209e"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261209e"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {
