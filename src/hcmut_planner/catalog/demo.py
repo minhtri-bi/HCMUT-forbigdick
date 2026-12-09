@@ -388,12 +388,14 @@ def build_demo_extra_course_and_sections(
         canonical_cat = home_cat
 
     eff_outside_ctdt = (
-        False if (is_aux_non_tctd and not upper.startswith("LA100")) else bool(outside_ctdt)
+        bool(outside_ctdt)
+        if (upper.startswith("LA") and zc.bucket not in {"remedial_en", "jp_lang"})
+        else (False if is_aux_non_tctd else bool(outside_ctdt))
     )
     course_payload: dict[str, Any] = {
         "code": upper,
         "name": name,
-        "credits": credits,
+        "credits": 0 if zc.is_zero_credit else credits,
         "mandatory_term": None,
         "groups": (),
         "rules": (),

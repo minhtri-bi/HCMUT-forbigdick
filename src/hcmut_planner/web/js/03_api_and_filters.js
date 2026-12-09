@@ -140,6 +140,13 @@
     return parsePrefixListValue(prefixes).join(",");
   }
 
+  function getDefaultPrefixes() {
+    const metaDefaults = parsePrefixListValue(state.workspaceMeta?.default_prefixes);
+    if (metaDefaults.length) return metaDefaults;
+    const fallback = String(state.workspaceMeta?.detected_prefix || "L").trim().toUpperCase();
+    return fallback ? [fallback] : ["L"];
+  }
+
   function renderPrefixMultiChips(selectedList) {
     const wrap = $("prefixMultiChips");
     if (!wrap) return;
@@ -589,7 +596,7 @@
 
     const resetBtn = $("btnResetFilters");
     if (resetBtn) {
-      const defaultPref = String(state.workspaceMeta?.detected_prefix || "L").toUpperCase();
+      const defaultPref = formatPrefixListValue(getDefaultPrefixes());
       const curPref = formatPrefixListValue($("selPrefix")?.value);
       const defaultFocus = getDefaultFocusTrack();
       const isCoreDefault =

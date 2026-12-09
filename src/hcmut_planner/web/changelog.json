@@ -7,7 +7,7 @@
       "Bộ lọc Hệ lớp: hỗ trợ tổ hợp đa nhóm lớp cho CNTN (TN+L), CTTT (TT+CC), CTQT (CN+DT+CC), Song ngành (L+K), chip bật/tắt nhiều nhóm và nhóm mở rộng MyBK (DTQ, CCQ, VL, TX); đổi mặc định an toàn sang lớp L.",
       "Hộp thoại Thêm TCTD / Môn phụ: bổ sung tab Môn phụ / 0 TC để tra cứu & quét trực tiếp SK1001–SK4003 (tự quét với K25+), SHCD SA000x, AV cơ bản LA0017/19, Tiếng Nhật, GDTC/GDQP, KN OISP và CNTN D.3 mà không bị gắn nhầm thành TCTD.",
       "Xếp lịch & Quy chế: tách chuẩn điều kiện Học trước (HT — điểm F vẫn đạt HT) với Tiên quyết (TQ), ràng buộc cứng môn Song hành (SH), sửa mã GDTC PE1003/1005/1007 và miễn cổng TCTL sớm cho môn 3xxx/4xxx theo đúng học kỳ CTĐT & hệ 5 năm.",
-      "Tiếng Nhật ĐHNB & CTQT NUT: bổ sung đủ 26 mã Tiếng Nhật mới (LA1021–LA1029, LA2011–LA2021), ghép cặp Kiến thức + Kỹ năng K25+ trong CP-SAT, mở mức tối đa 2 môn/kỳ cho CTQT NUT Điện–Điện tử và giữ riêng nhóm A01–A02 với A03–A04.",
+      "Tiếng Nhật ĐHNB & CTQT NUT: bổ sung đủ 26 mã Tiếng Nhật mới (LA1021–LA3017 CTQT NUT và LA1049–LA4017 ĐHNB K25+), ghép cặp Kiến thức + Kỹ năng K25+ trong CP-SAT, mở mức tối đa 2 môn/kỳ cho CTQT NUT Điện–Điện tử và giữ riêng nhóm A01–A02 với A03–A04.",
       "Lộ trình, Định mức & Đổi nhóm lớp: sửa lỗi cộng trùng tín chỉ nhánh chuyên ngành trên CTĐT K24+, giới hạn CP-SAT không xếp thừa TCTD/TCCN vượt định mức, bảo vệ CTĐT gốc của hệ CTQT/CTTA/ĐHNB/CNTN khi quét MyBK và hiển thị ghi chú hạn chế đối tượng lớp ngay trên popover đổi nhóm."
     ],
     "updates_tm_script": false

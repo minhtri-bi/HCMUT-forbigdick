@@ -582,19 +582,34 @@ def search_aux_catalog_courses(
         and not any(it["code"] == q_up for it in items)
         and q_up not in excluded
     ):
-        zc_custom = classify_zero_credit_course(q_up, q_up, credits=0, canonical_category="")
-        custom_cand = {
-            "code": q_up,
-            "name": f"Mã môn tùy chọn ({q_up})",
-            "credits": 0,
-            "bucket": zc_custom.bucket,
-            "bucket_label": zc_custom.bucket_label or "Mã tùy chọn",
-            "eligibility_kind": "aux_custom",
-            "eligibility_tag": zc_custom.bucket_label or "Quét MyBK",
-            "tctd_status": "custom",
-            "tctd_note": "Mã chưa có trong danh mục cục bộ — sẽ quét lớp mở trực tiếp từ MyBK.",
-            "note": "Mã chưa có trong danh mục cục bộ — sẽ quét lớp mở trực tiếp từ MyBK.",
-        }
+        shared_hit = shared.get(q_up)
+        cand_name = (
+            str(shared_hit.get("name") or "").strip() if isinstance(shared_hit, dict) else ""
+        )
+        cand_credits = int(shared_hit.get("credits") or 0) if isinstance(shared_hit, dict) else 0
+        cand_cat = str(shared_hit.get("cat") or "").strip() if isinstance(shared_hit, dict) else ""
+        zc_custom = classify_zero_credit_course(
+            q_up, cand_name or q_up, credits=cand_credits, canonical_category=cand_cat
+        )
+        if zc_custom.schedulable:
+            in_local = isinstance(shared_hit, dict)
+            note_txt = (
+                "Có trong danh mục cục bộ — sẽ quét lớp mở trực tiếp từ MyBK."
+                if in_local
+                else "Mã chưa có trong danh mục cục bộ — sẽ quét lớp mở trực tiếp từ MyBK."
+            )
+            custom_cand = {
+                "code": q_up,
+                "name": cand_name or f"Mã môn tùy chọn ({q_up})",
+                "credits": 0 if zc_custom.is_zero_credit else cand_credits,
+                "bucket": zc_custom.bucket,
+                "bucket_label": zc_custom.bucket_label or "Mã tùy chọn",
+                "eligibility_kind": "aux_custom",
+                "eligibility_tag": zc_custom.bucket_label or "Quét MyBK",
+                "tctd_status": "custom",
+                "tctd_note": note_txt,
+                "note": note_txt,
+            }
     return {
         "mode": "aux",
         "items": items[:eff_limit],

@@ -33,6 +33,7 @@ from ..rules.academic import (
     compute_canonical_block_quotas,
     compute_transitive_unlocks,
     evaluate_standing,
+    grade_counts_as_attempted,
     is_management_b23,
     is_non_gpa_course,
     is_retake_eligible_course,
@@ -656,11 +657,7 @@ def _prepare_solve_context(
     eligible_new_codes: list[str] = []
     pending_coreqs: dict[str, tuple[str, ...]] = {}
     attempted_codes: set[str] = (
-        {
-            c
-            for c, g in grades_by_code.items()
-            if g.attempted or g.score is not None or bool(g.letter and g.letter.strip())
-        }
+        {c for c, g in grades_by_code.items() if grade_counts_as_attempted(g)}
         | effective_passed
         | active_set
     )
@@ -721,6 +718,29 @@ def _prepare_solve_context(
             )
         ) and not orig_blocked
         has_prefix_match = any(_section_allowed_for_course(c_obj, s) for s in all_secs)
+        d1_fallback_secs: set[int] = set()
+        if allow_fallback and not has_prefix_match:
+            zc_d1 = classify_zero_credit_course(
+                c_obj.code,
+                c_obj.name,
+                credits=c_obj.credits,
+                groups=c_obj.groups,
+                canonical_category=c_obj.canonical_category,
+                raw_catalog=c_obj.catalog,
+                profile=track_profile,
+            )
+            if zc_d1.bucket == "pe":
+                pref_list = [
+                    s
+                    for s in all_secs
+                    if group_matches_prefixes(s.group, (track_profile.expected_pe_prefix,))
+                ]
+            else:
+                boundary_pref = "CC" if track_profile.is_oisp else "L"
+                pref_list = [
+                    s for s in all_secs if group_matches_prefixes(s.group, (boundary_pref,))
+                ]
+            d1_fallback_secs = {id(s) for s in (pref_list or all_secs)}
         all_open_d1 = [
             s
             for s in all_secs
@@ -728,10 +748,7 @@ def _prepare_solve_context(
             and (
                 (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
                 or (
-                    (
-                        _section_allowed_for_course(c_obj, s)
-                        or (allow_fallback and not has_prefix_match)
-                    )
+                    (_section_allowed_for_course(c_obj, s) or id(s) in d1_fallback_secs)
                     and (not flt.exclude_full or not s.is_full)
                 )
             )

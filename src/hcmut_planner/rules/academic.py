@@ -1545,21 +1545,59 @@ def course_catalog_label(
 # ---------------------------------------------------------------------------
 
 
+_NON_ATTEMPTED_GRADE_LETTERS: frozenset[str] = frozenset({"RT", "CH", "W", "WITHDRAWN"})
+
+
+def grade_counts_as_attempted(grade: Any) -> bool:
+    """Return True iff a Grade record counts as having attempted/studied the course for HT (prior).
+
+    Withdrawn (``RT``) and not-yet-taken/pending (``CH``) records NEVER satisfy HT,
+    whereas failed attempts (``F``, ``KD``, numeric ``0.0..3.9``) and passed grades DO.
+    """
+    raw_lt = str(getattr(grade, "letter", None) or "").strip().upper()
+    norm_lt = fold_vi(raw_lt).upper().replace(" ", "")
+    if norm_lt in _NON_ATTEMPTED_GRADE_LETTERS:
+        return False
+    score = getattr(grade, "score", None)
+    if score is not None:
+        try:
+            sc_f = float(score)
+        except (TypeError, ValueError):
+            sc_f = -1.0
+        # MyBK numeric sentinel 17.0 represents RT (withdrawn)
+        if abs(sc_f - 17.0) < 1e-6:
+            return False
+        if sc_f >= 0.0:
+            return True
+    if raw_lt:
+        return True
+    return bool(getattr(grade, "attempted", False))
+
+
 def _norm_block_id_key(bid: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", bid.strip().upper())
 
 
-def _is_child_block_id(parent: str, other: str) -> bool:
+def _block_id_tokens(bid: str, *, collapse_doubled: bool = False) -> tuple[str, ...]:
+    """Split a block ID into hierarchical alpha/numeric tokens (e.g. ``A1`` -> ``('A', '1')``)."""
+    toks = tuple(re.findall(r"[A-Z]+|\d+", bid.strip().upper()))
+    if collapse_doubled and len(toks) >= 3 and toks[0].isalpha() and (len(toks) - 1) % 2 == 0:
+        nums = toks[1:]
+        half = len(nums) // 2
+        if nums[:half] == nums[half:]:
+            return (toks[0], *nums[:half])
+    return toks
+
+
+def _is_child_block_id(parent: str, other: str, *, collapse_doubled: bool = False) -> bool:
     """Return True if block ``other`` is a child of ``parent`` (dotted, dashed, or dotless)."""
     p = parent.strip().upper()
     o = other.strip().upper()
     if not p or not o or p == o:
         return False
-    p_dot = p.replace("-", ".")
-    o_dot = o.replace("-", ".")
-    if o_dot.startswith(f"{p_dot}."):
-        return True
-    if len(p) == 1 and p.isalpha() and o.startswith(p) and len(o) >= 2 and o[1].isdigit():
+    p_toks = _block_id_tokens(p, collapse_doubled=collapse_doubled)
+    o_toks = _block_id_tokens(o, collapse_doubled=collapse_doubled)
+    if p_toks and len(o_toks) > len(p_toks) and o_toks[: len(p_toks)] == p_toks:
         return True
     return bool(
         re.fullmatch(r"[A-Z]\d+", p) and o.startswith(p) and len(o) > len(p) and o[len(p)].isdigit()
@@ -1574,10 +1612,16 @@ def compute_canonical_block_quotas(
 ) -> dict[str, int]:
     """Compute non-double-counted required credits per canonical category for a program."""
     required: dict[str, int] = defaultdict(int)
+    has_positive_parsed_quotas = False
     if program and isinstance(program.get("block_quotas"), dict):
         quotas: dict[str, dict[str, Any]] = program["block_quotas"]
         tracks = program.get("tracks") or []
         track_ids = {str(t.get("id") or "") for t in tracks if isinstance(t, dict) and t.get("id")}
+        track_credits: dict[str, int] = {
+            str(t.get("id") or ""): int(t.get("credits") or 0)
+            for t in tracks
+            if isinstance(t, dict) and t.get("id")
+        }
 
         # 1. Deduplicate dot/dotless twin keys (e.g. A.1 and A1 both in quotas)
         dedup_ids: list[str] = []
@@ -1597,20 +1641,57 @@ def compute_canonical_block_quotas(
             seen_norm[nb] = bid
             dedup_ids.append(bid)
 
+        # Detect bilingual PDFs where block IDs double their numeric suffix (e.g. A1.1, B2.2, C1.2.1.2).
+        doubled_count = sum(
+            1
+            for bid in dedup_ids
+            if len(_block_id_tokens(bid)) >= 3
+            and _block_id_tokens(bid)[0].isalpha()
+            and (len(_block_id_tokens(bid)) - 1) % 2 == 0
+            and _block_id_tokens(bid)[1 : 1 + (len(_block_id_tokens(bid)) - 1) // 2]
+            == _block_id_tokens(bid)[1 + (len(_block_id_tokens(bid)) - 1) // 2 :]
+        )
+        collapse_doubled = doubled_count >= 4 and (
+            doubled_count / max(1, sum(1 for bid in dedup_ids if len(_block_id_tokens(bid)) >= 2))
+            >= 0.5
+        )
+
+        # Detect misparsed first-child headers like B -> "1 Cơ sở ngành..." when B.1 is absent
+        # and B.2+ exist: such blocks are sibling leaves (B.1), NOT containers of B.2+.
+        sibling_as_first_child: set[str] = set()
+        for bid in dedup_ids:
+            if len(bid) == 1 and bid.isalpha():
+                title_s = str(quotas[bid].get("title") or "").strip()
+                has_b1 = any(
+                    _block_id_tokens(o, collapse_doubled=collapse_doubled) == (bid, "1")
+                    for o in dedup_ids
+                )
+                has_b2 = any(
+                    _block_id_tokens(o, collapse_doubled=collapse_doubled) == (bid, "2")
+                    for o in dedup_ids
+                )
+                if not has_b1 and has_b2 and re.match(r"^1\b", title_s):
+                    sibling_as_first_child.add(bid)
+
+        def _is_parent(parent_id: str, child_id: str) -> bool:
+            if parent_id in sibling_as_first_child:
+                return False
+            return _is_child_block_id(parent_id, child_id, collapse_doubled=collapse_doubled)
+
         # 2. Detect mutually exclusive specialty/track alternative (OR) subtrees:
         #    - Parent P with credits C > 0 having >= 2 direct children each >= 75% of C
-        #    - Multi-branch track containers from program["tracks"] (e.g. D.2.1..D.2.5, F.1..F.5)
-        #    Keep ONLY ONE representative branch so alternative tracks are never summed!
+        #      whose sum exceeds 1.4 * C (e.g. D.2 -> D.2.1..D.2.5, F -> F.1..F.5).
+        #    - Unparented track containers whose sibling branches exceed parent budget or
+        #      represent equal-sized heavy specialty tracks (>= 9 TC each).
+        #    NEVER prune additive AND-children whose sum fits within parent credits!
         excluded_branches: set[str] = set()
 
         def _direct_children(parent_id: str, pool: list[str]) -> list[str]:
-            kids = [o for o in pool if _is_child_block_id(parent_id, o)]
-            return [k for k in kids if not any(_is_child_block_id(other, k) for other in kids)]
+            kids = [o for o in pool if _is_parent(parent_id, o)]
+            return [k for k in kids if not any(_is_parent(other, k) for other in kids)]
 
-        for parent in sorted(
-            dedup_ids, key=lambda s: (len(_norm_block_id_key(s)), s.count("."), s)
-        ):
-            if any(parent == ex or _is_child_block_id(ex, parent) for ex in excluded_branches):
+        for parent in sorted(dedup_ids, key=lambda s: (len(_block_id_tokens(s)), s.count("."), s)):
+            if any(parent == ex or _is_parent(ex, parent) for ex in excluded_branches):
                 continue
             p_cr = int(quotas[parent].get("credits") or 0)
             if p_cr <= 0:
@@ -1628,6 +1709,20 @@ def compute_canonical_block_quotas(
                     for ex_b in pos_kids[1:]:
                         excluded_branches.add(ex_b)
 
+        def _branch_credit(b_id: str) -> int:
+            if b_id in quotas and int(quotas[b_id].get("credits") or 0) > 0:
+                return int(quotas[b_id].get("credits") or 0)
+            if b_id in track_credits and track_credits[b_id] > 0:
+                return track_credits[b_id]
+            desc = [
+                int(quotas[o].get("credits") or 0)
+                for o in dedup_ids
+                if _is_parent(b_id, o)
+                and not any(_is_parent(o, other) for other in dedup_ids)
+                and int(quotas[o].get("credits") or 0) > 0
+            ]
+            return sum(desc)
+
         by_parent_branch: dict[str, set[str]] = defaultdict(set)
         for tid in track_ids:
             parts = tid.split(".")
@@ -1639,24 +1734,45 @@ def compute_canonical_block_quotas(
             branches = sorted(by_parent_branch[p_anc])
             if len(branches) < 2:
                 continue
-            if any(p_anc == ex or _is_child_block_id(ex, p_anc) for ex in excluded_branches):
+            if p_anc in sibling_as_first_child:
                 continue
-            if "." in p_anc or p_anc in {"F", "E"} or all(b in track_ids for b in branches):
-                for b in branches[1:]:
-                    excluded_branches.add(b)
+            if any(p_anc == ex or _is_parent(ex, p_anc) for ex in excluded_branches):
+                continue
+            b_crs = [_branch_credit(b) for b in branches]
+            pos_crs = [c for c in b_crs if c > 0]
+            if len(pos_crs) < 2:
+                continue
+            p_cr = int((quotas.get(p_anc) or {}).get("credits") or 0)
+            if p_cr > 0:
+                # Additive AND-siblings fit inside p_cr; only prune genuine OR-tracks exceeding p_cr.
+                if (
+                    sum(pos_crs) > p_cr * 1.15
+                    and sum(1 for c in pos_crs if c >= int(p_cr * 0.6)) >= 2
+                ):
+                    for b in branches[1:]:
+                        excluded_branches.add(b)
+            else:
+                # Unparented track container: only prune heavy equal/near-equal specialty tracks (>= 9 TC),
+                # never small additive elective/core groups like (6, 3) or (3, 3).
+                if min(pos_crs) >= 9 and max(pos_crs) <= min(pos_crs) * 1.5 and sum(pos_crs) > 15:
+                    for b in branches[1:]:
+                        excluded_branches.add(b)
 
         active_ids = [
             bid
             for bid in dedup_ids
-            if not any(bid == ex or _is_child_block_id(ex, bid) for ex in excluded_branches)
+            if not any(bid == ex or _is_parent(ex, bid) for ex in excluded_branches)
         ]
 
         # Track parent blocks whose tracks are alternative electives (e.g. F -> F.1..F.5)
         parent_of_tracks: set[str] = {tid.split(".", 1)[0] for tid in track_ids if "." in tid}
 
-        # 3. Sum only leaf active blocks (skip any container that has active child blocks)
+        # 3. Sum only leaf active blocks (skip any container that has active child blocks),
+        #    and deduplicate exact identical (title, credits) blocks duplicated under different roots
+        #    (e.g. A.3.4.2 and B.1.2 both repeating "Tự chọn tự do 9 TC").
+        seen_cross_root_leaves: dict[tuple[str, int, str], str] = {}
         for bid in active_ids:
-            if any(_is_child_block_id(bid, other) for other in active_ids):
+            if any(_is_parent(bid, other) for other in active_ids):
                 continue
             info = quotas[bid]
             cr = int(info.get("credits") or 0)
@@ -1670,7 +1786,15 @@ def compute_canonical_block_quotas(
                 cat = "major_elective"
             if cat in {"pe", "defense", "grad_condition"}:
                 continue
+            root_tok = (_block_id_tokens(bid) or (bid,))[0]
+            if title_f and len(title_f) >= 12:
+                dedup_sig = (title_f, cr, cat)
+                prev_root = seen_cross_root_leaves.get(dedup_sig)
+                if prev_root is not None and prev_root != root_tok:
+                    continue
+                seen_cross_root_leaves[dedup_sig] = root_tok
             required[cat] += cr
+            has_positive_parsed_quotas = True
 
         # If tracks exist without any quota entry in block_quotas, count max track requirement once.
         unparented_tracks = [
@@ -1689,6 +1813,7 @@ def compute_canonical_block_quotas(
 
     # Supplement missing categories from mandatory course credits in workspace/program.
     mandatory_sums: dict[str, int] = defaultdict(int)
+    term_scheduled_sums: dict[str, int] = defaultdict(int)
     for c in courses_by_code.values():
         cr = int(getattr(c, "credits", 0) or 0)
         if cr <= 0:
@@ -1706,10 +1831,31 @@ def compute_canonical_block_quotas(
             is_mand is None and cat not in {"major_elective", "free_elective", "management"}
         ):
             mandatory_sums[cat] += cr
+        if getattr(c, "mandatory_term", None) is not None and cat not in {
+            "major_elective",
+            "free_elective",
+            "management",
+        }:
+            term_scheduled_sums[cat] += cr
 
     for cat, msum in mandatory_sums.items():
         if required.get(cat, 0) == 0 and msum > 0:
             required[cat] = msum
+
+    # Fallback for Format-2 K26 shards whose PDF block_quotas were empty and mandatory flags
+    # defaulted to False: use semester-assigned (mandatory_term != None) non-elective courses
+    # when total parsed credits are still below 60% of the program's total_credits.
+    prog_total_req = int((program or {}).get("total_credits") or 0)
+    if (
+        not has_positive_parsed_quotas
+        and term_scheduled_sums
+        and (prog_total_req <= 0 or sum(required.values()) < prog_total_req * 0.6)
+        and (prog_total_req <= 0 or sum(term_scheduled_sums.values()) <= prog_total_req * 1.15)
+    ):
+        for cat, tsum in term_scheduled_sums.items():
+            if required.get(cat, 0) == 0 and tsum > 0:
+                required[cat] = tsum
+
     # Ensure management B.2.3 defaults to 3 TC when management courses exist and no quota parsed.
     if required.get("management", 0) == 0 and any(
         (getattr(c, "canonical_category", "") == "management")

@@ -9,6 +9,7 @@ from hcmut_planner.curriculum_catalog import (
     search_aux_catalog_courses,
 )
 from hcmut_planner.domain.models import (
+    Grade,
     InteractiveFilter,
     WorkspaceCourse,
     WorkspaceData,
@@ -364,3 +365,178 @@ def test_p1_5_parse_dkmh_restriction_note_and_serialize():
     )
     cand = next(c for c in res["candidates"] if c["code"] == "CO2017")
     assert cand["open_sections"][0]["restriction_note"] == "Chỉ dành cho SV Khoa MT K24"
+
+
+def test_p1_review_regressions_quotas_zero_rem_caps_and_aux_custom():
+    # 1. Block quotas: preserve AND-siblings, fix A1->A.1.1, bilingual doubled IDs, cross-root dedup, K26 fallback
+    for pid, checks in (
+        ("as__vat_ly_ky_thuat__2024", {"major_elective": 9, "free_elective": 9}),
+        ("im__quan_ly_cong_nghiep__2024", {"major_elective": 18, "free_elective": 9}),
+        ("ge__ky_thuat_dia_chat__2024", {"major_elective": 9, "free_elective": 9}),
+        ("gt__ky_thuat_hang_khong__2024", {"major_elective": 6, "free_elective": 9}),
+        ("vp__xay_dung_dan_dung_cong_nghiep_va_hieu_qua__2024", {"major_core": 19}),
+        ("xd__kinh_te_xay_dung__2024", {"math_science": 30, "free_elective": 9}),
+        ("xd__ky_thuat_trac_dia_ban_do__2024", {"free_elective": 9, "major_elective": 3}),
+        ("ck__ky_thuat_co_dien_tu__2024", {"major_foundation": 29, "free_elective": 9}),
+    ):
+        prog = get_program_by_id(pid)
+        assert prog is not None
+        q = compute_canonical_block_quotas(prog, {})
+        for cat, expected_val in checks.items():
+            assert q.get(cat) == expected_val, f"{pid} {cat}: got {q.get(cat)} != {expected_val}"
+
+    # Format-2 K26 empty block_quotas fallback yields non-trivial core/gen-ed sums
+    from hcmut_planner.catalog.demo import build_demo_workspace_for_program
+
+    prog_k26 = get_program_by_id("cse__ky_thuat_may_tinh__2026")
+    assert prog_k26 is not None
+    ws_k26 = build_demo_workspace_for_program("cse__ky_thuat_may_tinh__2026")
+    q_k26 = compute_canonical_block_quotas(prog_k26, {c.code: c for c in ws_k26.courses})
+    assert sum(q_k26.values()) >= 80
+
+    # 2. When remaining FE == 0 and ME == 0, CP-SAT must NOT stuff unpinned electives
+    ws_zero_rem = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        program_name="Khoa học Máy tính 2024",
+        detected_prefix="L",
+        target_semester=6,
+        earned_credits=90,
+        courses=(
+            WorkspaceCourse(
+                code="IM1021", name="FE 1", credits=3, canonical_category="free_elective"
+            ),
+            WorkspaceCourse(
+                code="GE1013", name="FE 2", credits=3, canonical_category="free_elective"
+            ),
+            WorkspaceCourse(
+                code="CH1003", name="FE 3", credits=3, canonical_category="free_elective"
+            ),
+            WorkspaceCourse(
+                code="CO3021", name="ME 1", credits=3, canonical_category="major_elective"
+            ),
+            WorkspaceCourse(
+                code="CO3027", name="ME 2", credits=3, canonical_category="major_elective"
+            ),
+            WorkspaceCourse(
+                code="CO3029", name="ME 3", credits=3, canonical_category="major_elective"
+            ),
+            WorkspaceCourse(
+                code="CO3033", name="ME 4", credits=3, canonical_category="major_elective"
+            ),
+            WorkspaceCourse(
+                code="CO3115", name="ME 5", credits=3, canonical_category="major_elective"
+            ),
+            WorkspaceCourse(
+                code="CO3011", name="ME 6", credits=3, canonical_category="major_elective"
+            ),
+            WorkspaceCourse(
+                code="XX2001",
+                name="Core 1",
+                credits=3,
+                canonical_category="major_core",
+                is_mandatory=True,
+                mandatory_term=5,
+            ),
+            WorkspaceCourse(
+                code="XX2002",
+                name="Core 2",
+                credits=3,
+                canonical_category="major_core",
+                is_mandatory=True,
+                mandatory_term=5,
+            ),
+            WorkspaceCourse(
+                code="XX2003",
+                name="Core 3",
+                credits=3,
+                canonical_category="major_core",
+                is_mandatory=True,
+                mandatory_term=5,
+            ),
+            WorkspaceCourse(
+                code="XX2004",
+                name="Core 4",
+                credits=3,
+                canonical_category="major_core",
+                is_mandatory=True,
+                mandatory_term=5,
+            ),
+            WorkspaceCourse(
+                code="YY1001",
+                name="Extra In-CTDT FE",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=False,
+            ),
+            WorkspaceCourse(
+                code="ZZ3001",
+                name="Extra ME",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+        ),
+        grades=tuple(
+            Grade(code=c, letter="A", score=9.0, attempted=True)
+            for c in (
+                "IM1021",
+                "GE1013",
+                "CH1003",
+                "CO3021",
+                "CO3027",
+                "CO3029",
+                "CO3033",
+                "CO3115",
+                "CO3011",
+            )
+        ),
+        sections=(
+            WorkspaceSection(
+                code="XX2001",
+                group="L01",
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="XX2002",
+                group="L01",
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="XX2003",
+                group="L01",
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="XX2004",
+                group="L01",
+                slots=(WorkspaceSlot(day=5, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="YY1001",
+                group="L01",
+                slots=(WorkspaceSlot(day=2, start=7, end=9, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="ZZ3001",
+                group="L01",
+                slots=(WorkspaceSlot(day=4, start=7, end=9, campus="CS2"),),
+            ),
+        ),
+    )
+    res_zr = solve_interactive(
+        ws_zero_rem,
+        InteractiveFilter(
+            min_credits=12, max_credits=18, allowed_prefixes=("L",), enforce_tctl_gate=False
+        ),
+    )
+    assert res_zr["clusters"]
+    top_picked = {c["code"] for c in res_zr["clusters"][0]["added_courses"]}
+    assert top_picked == {"XX2001", "XX2002", "XX2003", "XX2004"}
+
+    # 3. search_aux_catalog_courses never suggests non-schedulable SA4001/ENG_GC_600
+    assert search_aux_catalog_courses(query="SA4001")["custom_code_candidate"] is None
+    assert search_aux_catalog_courses(query="ENG_GC_600")["custom_code_candidate"] is None
+    la_cand = search_aux_catalog_courses(query="LA1003")["custom_code_candidate"]
+    assert la_cand is not None and la_cand["credits"] == 2 and "Anh văn" in la_cand["name"]

@@ -492,3 +492,222 @@ def test_p0_6_protect_non_cq_mybk_ctdt_from_cq_pdf_overwrites():
     assert enriched_map["CO2013"].is_mandatory is False
     # Still enriches metadata (rules/groups) on existing MyBK courses
     assert enriched_map["CO2003"].rules
+
+
+def test_p0_review_regressions_rt_ht_jp_retake_d1_tracks_and_sh_chain():
+    # 1. Withdrawn RT and pending CH must NEVER satisfy HT (prior)
+    ws_rt = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        earned_credits=30,
+        courses=(
+            WorkspaceCourse(code="CO1023", name="Hệ thống số", credits=3),
+            WorkspaceCourse(
+                code="CO2007",
+                name="Kiến trúc Máy tính",
+                credits=4,
+                rules=(Rule(kind="prior", code="CO1023"),),
+            ),
+        ),
+        grades=(Grade(code="CO1023", letter="RT", score=None, attempted=True),),
+        sections=(
+            WorkspaceSection(
+                code="CO2007",
+                group="L01",
+                slots=(WorkspaceSlot(day=2, start=2, end=5, campus="CS2"),),
+            ),
+        ),
+    )
+    res_rt = solve_interactive(
+        ws_rt, InteractiveFilter(min_credits=0, max_credits=18, allowed_prefixes=("L",))
+    )
+    assert not any(c["code"] == "CO2007" for c in res_rt["candidates"])
+    assert any(e["code"] == "CO2007" for e in res_rt["excluded"])
+
+    # 2. DHNB K25+ standalone failed JP retake (LA1049) is NOT blocked by partner LA1051
+    ws_jp_retake = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2025",
+        student_class="MT25KHNB",
+        cohort_year=2025,
+        detected_prefix="A",
+        earned_credits=20,
+        courses=(
+            WorkspaceCourse(
+                code="CO1007",
+                name="Cấu trúc rời rạc",
+                credits=4,
+                mandatory_term=2,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="LA1049", name="Tiếng Nhật 1 - Kiến thức", credits=0, is_mandatory=False
+            ),
+            WorkspaceCourse(
+                code="LA1051", name="Tiếng Nhật 1 - Kỹ năng", credits=0, is_mandatory=False
+            ),
+        ),
+        grades=(Grade(code="LA1049", letter="F", score=2.0, attempted=True),),
+        sections=(
+            WorkspaceSection(
+                code="CO1007",
+                group="A01",
+                slots=(WorkspaceSlot(day=2, start=2, end=5, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="LA1049",
+                group="A01",
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="LA1051",
+                group="A01",
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS2"),),
+            ),
+        ),
+    )
+    res_jp = solve_interactive(
+        ws_jp_retake,
+        InteractiveFilter(
+            min_credits=4,
+            max_credits=18,
+            allowed_prefixes=("A",),
+            enforce_tctl_gate=False,
+            zero_credit_mode="auto",
+        ),
+    )
+    assert res_jp["clusters"]
+    assert "LA1049" in {c["code"] for c in res_jp["clusters"][0]["added_courses"]}
+
+    # 3. CNTN/CTTT/CTQT/SN tracks are NOT demoted when D1 registered shared L or CC courses
+    cntn_d1 = detect_class_prefix_from_progress(
+        registered_d1={"MT1003": "L01", "SP1031": "L02"},
+        program_name="Kỹ sư Tài năng Khoa học Máy tính (CNTN)",
+        section_groups=["TN01", "L01"],
+    )
+    assert cntn_d1["track"] == "CNTN"
+    assert set(cntn_d1["recommended_prefixes"]) == {"TN", "L"}
+
+    cttt_d1 = detect_class_prefix_from_progress(
+        registered_d1={"MT1003": "CC01"},
+        program_name="Chương trình Tiên tiến Điện - Điện tử (CTTT)",
+        faculty_id="tt",
+        section_groups=["TT01", "CC01"],
+    )
+    assert cttt_d1["track"] == "CTTT"
+    assert set(cttt_d1["recommended_prefixes"]) == {"TT", "CC"}
+
+    # Fallback prefix A/CC/VP must NEVER mix L into non-CQ tracks
+    fb_a = detect_class_prefix_from_progress(fallback_prefix="A", section_groups=["A01", "L01"])
+    assert fb_a["track"] == "DHNB"
+    assert fb_a["recommended_prefixes"] == ["A"]
+
+    fb_cc = detect_class_prefix_from_progress(fallback_prefix="CC", section_groups=["CC01", "L01"])
+    assert fb_cc["track"] == "CTTA"
+    assert fb_cc["recommended_prefixes"] == ["CC"]
+
+    # resolve_student_track_profile recognizes English "Japanese" titles and DTQ/CCQ prefixes
+    prof_jp_en = resolve_student_track_profile(course_names=["Japanese 1"], detected_prefix="A")
+    assert prof_jp_en.track == "DHNB"
+    prof_dtq = resolve_student_track_profile(registered_d1={"CO2003": "DTQ01"})
+    assert prof_dtq.track == "CTQT"
+
+    # 4. D1 fallback for PE keeps L-vs-CC boundary instead of leaking CC sections to CQ students
+    ws_pe_d1 = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        earned_credits=20,
+        registered_d1={"PE1003": "L01"},
+        courses=(WorkspaceCourse(code="PE1003", name="Physical Education 1", credits=0),),
+        sections=(
+            WorkspaceSection(
+                code="PE1003",
+                group="L01",
+                slots=(WorkspaceSlot(day=2, start=2, end=3, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="PE1003",
+                group="L02",
+                slots=(WorkspaceSlot(day=3, start=2, end=3, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="PE1003",
+                group="CC01",
+                slots=(WorkspaceSlot(day=4, start=2, end=3, campus="CS1"),),
+            ),
+        ),
+    )
+    res_pe = solve_interactive(
+        ws_pe_d1, InteractiveFilter(min_credits=0, max_credits=18, allowed_prefixes=("TN",))
+    )
+    d1_groups = {s["group"] for s in res_pe["course_sections"]["PE1003"]}
+    assert "L02" in d1_groups
+    assert "CC01" not in d1_groups
+
+    # 5. 3-course SH chain A -> B -> C with clash on C preserves SH invariant on all clusters
+    ws_sh3 = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        earned_credits=30,
+        courses=(
+            WorkspaceCourse(
+                code="CH2001",
+                name="Lab A",
+                credits=3,
+                rules=(Rule(kind="corequisite", code="CH2002"),),
+            ),
+            WorkspaceCourse(
+                code="CH2002",
+                name="Lec B",
+                credits=3,
+                rules=(Rule(kind="corequisite", code="CH2003"),),
+            ),
+            WorkspaceCourse(code="CH2003", name="Lec C", credits=3),
+            WorkspaceCourse(
+                code="CH1001", name="Core D", credits=3, mandatory_term=2, is_mandatory=True
+            ),
+            WorkspaceCourse(
+                code="CH1002", name="Core E", credits=3, mandatory_term=2, is_mandatory=True
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CH2001",
+                group="L01",
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CH2002",
+                group="L01",
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CH2003",
+                group="L01",
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CH1001",
+                group="L01",
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CH1002",
+                group="L01",
+                slots=(WorkspaceSlot(day=5, start=2, end=4, campus="CS2"),),
+            ),
+        ),
+    )
+    res_sh3 = solve_interactive(
+        ws_sh3,
+        InteractiveFilter(
+            min_credits=6, max_credits=15, allowed_prefixes=("L",), enforce_tctl_gate=False
+        ),
+    )
+    assert res_sh3["clusters"]
+    for cl in res_sh3["clusters"]:
+        picked = {c["code"] for c in cl["added_courses"]}
+        if "CH2001" in picked:
+            assert "CH2002" in picked and "CH2003" in picked
+        if "CH2002" in picked:
+            assert "CH2003" in picked

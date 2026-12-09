@@ -203,6 +203,7 @@ class AppState:
     last_seen: float = field(default_factory=monotonic)
     workspace: WorkspaceData | None = None
     workspace_version: int = field(default=0, repr=False)
+    default_prefixes: tuple[str, ...] = ()
     last_filter: InteractiveFilter = field(default_factory=InteractiveFilter)
     last_result: dict[str, Any] | None = None
     scan_status: Literal["idle", "running", "done", "error"] = "idle"
@@ -380,6 +381,9 @@ class AppState:
                     "gpa_10": ws.gpa_10,
                     "source_mode": ws.scan_audit.source_mode,
                     "detected_prefix": ws.detected_prefix,
+                    "default_prefixes": list(self.default_prefixes)
+                    if self.default_prefixes
+                    else ([ws.detected_prefix] if ws.detected_prefix else ["L"]),
                     "available_prefixes": summarize_workspace_prefixes(
                         s.group for s in ws.sections
                     ),
@@ -1006,7 +1010,7 @@ class AppState:
             )
             if (
                 det_pref
-                and det_pref in _VALID_CLASS_PREFIXES
+                and (det_pref in _VALID_CLASS_PREFIXES or det_pref in avail_prefixes)
                 and (not avail_prefixes or det_pref in avail_prefixes)
             ):
                 # Honor multi-prefix presets for CNTN (TN+L), CTTT (TT+CC), CTQT (CN+DT+CC), SN (L+K)
@@ -1019,17 +1023,21 @@ class AppState:
             else:
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
             default_max_credits = min(30, max(18, _workspace_d1_credits(ws)))
-            flt_snap = InteractiveFilter(
-                max_credits=default_max_credits,
-                allowed_prefixes=default_pref,
-                focus_track="all",
-                max_workload=5,
-                tier2_mode="prefer_new",
-                retake_min_grade="C+",
-                max_retakes=None,
-                exclude_projects=True,
-                custom_busy_slots=tuple(custom_busy_slots[:60]),
+            flt_snap = InteractiveFilter.model_validate(
+                {
+                    "max_credits": default_max_credits,
+                    "allowed_prefixes": default_pref,
+                    "focus_track": "all",
+                    "max_workload": 5,
+                    "tier2_mode": "prefer_new",
+                    "retake_min_grade": "C+",
+                    "max_retakes": None,
+                    "exclude_projects": True,
+                    "custom_busy_slots": tuple(custom_busy_slots[:60]),
+                },
+                context={"workspace_prefixes": avail_prefixes},
             )
+            self.default_prefixes = tuple(flt_snap.allowed_prefixes)
             self.last_filter = flt_snap
             if save_cache and not self.is_ephemeral:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1275,6 +1283,16 @@ class AppState:
             "result": res,
         }
 
+    def get_workspace_section_prefixes(self) -> frozenset[str]:
+        """Return all real class-group prefixes currently open in ``self.workspace.sections``."""
+        with self.lock:
+            ws = self.workspace
+            if ws is None or not ws.sections:
+                return frozenset()
+            return frozenset(
+                p["code"] for p in summarize_workspace_prefixes(s.group for s in ws.sections)
+            )
+
     def clear_workspace(self) -> None:
         with self.lock:
             self._auth_generation += 1
@@ -1283,6 +1301,7 @@ class AppState:
             self._orig_courses = None
             self.workspace_version += 1
             self._clear_memos_locked()
+            self.default_prefixes = ()
             self.last_filter = InteractiveFilter()
             self.last_result = None
             self.mybk_storage_state = None
@@ -2025,6 +2044,7 @@ class SessionManager:
             tmpl_ws, tmpl_flt, tmpl_res = self._demo_template
             st.workspace = copy.deepcopy(tmpl_ws)
             st.workspace_version = 1
+            st.default_prefixes = tuple(tmpl_flt.allowed_prefixes)
             st.last_filter = copy.deepcopy(tmpl_flt)
             st.last_result = copy.deepcopy(tmpl_res)
         return st

@@ -3191,6 +3191,13 @@
     return parsePrefixListValue(prefixes).join(",");
   }
 
+  function getDefaultPrefixes() {
+    const metaDefaults = parsePrefixListValue(state.workspaceMeta?.default_prefixes);
+    if (metaDefaults.length) return metaDefaults;
+    const fallback = String(state.workspaceMeta?.detected_prefix || "L").trim().toUpperCase();
+    return fallback ? [fallback] : ["L"];
+  }
+
   function renderPrefixMultiChips(selectedList) {
     const wrap = $("prefixMultiChips");
     if (!wrap) return;
@@ -3640,7 +3647,7 @@
 
     const resetBtn = $("btnResetFilters");
     if (resetBtn) {
-      const defaultPref = String(state.workspaceMeta?.detected_prefix || "L").toUpperCase();
+      const defaultPref = formatPrefixListValue(getDefaultPrefixes());
       const curPref = formatPrefixListValue($("selPrefix")?.value);
       const defaultFocus = getDefaultFocusTrack();
       const isCoreDefault =
@@ -4922,14 +4929,16 @@
     const qRaw = String(state.candidateQuery || "").trim();
     const matchedCands = [];
     for (const c of res.candidates || []) {
+      const isZeroCreditCand = Number(c.credits || 0) === 0 || Boolean(c.zero_credit_bucket);
       if (state.candidateRoleFilter === "tier1" && c.tier !== 1) continue;
-      if (state.candidateRoleFilter === "elective" && (c.tier !== 2 || c.is_retake)) continue;
-      if (state.candidateRoleFilter === "retake" && !c.is_retake) continue;
       if (
-        state.candidateRoleFilter === "zero_credit" &&
-        Number(c.credits || 0) > 0 &&
-        !c.zero_credit_bucket
+        state.candidateRoleFilter === "elective" &&
+        (c.tier !== 2 || c.is_retake || isZeroCreditCand)
       ) {
+        continue;
+      }
+      if (state.candidateRoleFilter === "retake" && !c.is_retake) continue;
+      if (state.candidateRoleFilter === "zero_credit" && !isZeroCreditCand) {
         continue;
       }
       if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) continue;
@@ -11800,7 +11809,7 @@
   }
 
   function resetToDefaultFilter() {
-    const pref = state.workspaceMeta?.detected_prefix || "L";
+    const defaultPrefs = getDefaultPrefixes();
     const d1Credits = Number(state.result?.summary?.d1_credits || 0);
     const defaultMaxTc = Math.min(30, Math.max(18, Number.isFinite(d1Credits) ? d1Credits : 18));
     applyFilterToControls({
@@ -11808,7 +11817,7 @@
       rank_mode: "balanced",
       min_credits: 14,
       max_credits: defaultMaxTc,
-      allowed_prefixes: [pref],
+      allowed_prefixes: defaultPrefs,
       max_workload: DEFAULT_MAX_WORKLOAD,
       max_d1_edits: 2,
       min_gap_periods: 2,

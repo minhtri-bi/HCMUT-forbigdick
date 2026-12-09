@@ -23,6 +23,7 @@ from ..domain.text import facade_override
 from ..rules.academic import (
     compute_canonical_block_quotas,
     evaluate_standing,
+    grade_counts_as_attempted,
     infer_student_semesters,
     is_japanese_language_course,
     is_management_b23,
@@ -323,8 +324,11 @@ def _prepare_course_enrichment(
             registered_d1=registered_d1,
             primary_prefixes=matched_primary_prefixes,
         )
-        protect_non_cq_ctdt = (
-            early_track.track in {"CTQT", "CTTA", "DHNB", "CNTN"} and len(ctdt_data["courses"]) >= 5
+        protect_non_cq_ctdt = len(ctdt_data["courses"]) >= 5 and (
+            early_track.track in {"CTQT", "CTTA", "DHNB", "CNTN"}
+            or (early_track.track == "SN" and "song_nganh" not in matched_program_id.lower())
+            or (early_track.track == "CTTT" and not matched_program_id.lower().startswith("tt__"))
+            or (early_track.track == "PFIEV" and not matched_program_id.lower().startswith("vp__"))
         )
         for code, meta in prog_enr["courses"].items():
             code_u = code.strip().upper()
@@ -518,11 +522,7 @@ def _prepare_course_enrichment(
     standing = evaluate_standing(earned_est, active_est, True)
     effective_passed = earned_codes | prior_active_set
     attempted_codes: set[str] = (
-        {
-            c
-            for c, g in grades_map.items()
-            if g.attempted or g.score is not None or bool(g.letter and g.letter.strip())
-        }
+        {c for c, g in grades_map.items() if grade_counts_as_attempted(g)}
         | effective_passed
         | active_set
     )
@@ -731,8 +731,10 @@ def _prepare_course_enrichment(
             if missing_sk:
                 auto_sk_codes = missing_sk
                 wanted_codes.update(missing_sk)
-                if not any(p.startswith("SK") for p in search_prefixes):
-                    search_prefixes.append("SK")
+                sk_prefixes, _ = _build_adaptive_search_prefixes(missing_sk)
+                for sk_p in sk_prefixes:
+                    if sk_p not in search_prefixes:
+                        search_prefixes.append(sk_p)
 
     return {
         "courses_map": courses_map,

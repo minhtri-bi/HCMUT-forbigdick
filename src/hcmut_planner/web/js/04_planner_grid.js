@@ -804,14 +804,16 @@
     const qRaw = String(state.candidateQuery || "").trim();
     const matchedCands = [];
     for (const c of res.candidates || []) {
+      const isZeroCreditCand = Number(c.credits || 0) === 0 || Boolean(c.zero_credit_bucket);
       if (state.candidateRoleFilter === "tier1" && c.tier !== 1) continue;
-      if (state.candidateRoleFilter === "elective" && (c.tier !== 2 || c.is_retake)) continue;
-      if (state.candidateRoleFilter === "retake" && !c.is_retake) continue;
       if (
-        state.candidateRoleFilter === "zero_credit" &&
-        Number(c.credits || 0) > 0 &&
-        !c.zero_credit_bucket
+        state.candidateRoleFilter === "elective" &&
+        (c.tier !== 2 || c.is_retake || isZeroCreditCand)
       ) {
+        continue;
+      }
+      if (state.candidateRoleFilter === "retake" && !c.is_retake) continue;
+      if (state.candidateRoleFilter === "zero_credit" && !isZeroCreditCand) {
         continue;
       }
       if (state.candidateRoleFilter === "pinned" && !state.pinnedCodes.has(c.code)) continue;

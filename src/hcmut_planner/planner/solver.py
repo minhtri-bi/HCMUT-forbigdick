@@ -322,8 +322,15 @@ def solve_interactive(
         if len(b23_vars) > 1:
             model.add(sum(b23_vars) <= 1)
 
-        # TCTD remaining-credit cap covering BOTH in-CTĐT and outside-CTĐT free_elective courses
-        # (+1 TC tolerance for 4-TC GE1013; protects pinned/forced courses)
+        # TCTD & Major Elective remaining-credit caps (also enforced at remaining == 0 so
+        # already-satisfied elective blocks are not over-stuffed; always keeps pinned/forced
+        # courses and guards joint min_credits reachability to avoid spurious INFEASIBLE).
+        max_avail_tc = d1_credits + sum(
+            courses_by_code[c].credits
+            for c in extra_codes
+            if c not in zero_credit_policies and courses_by_code[c].credits > 0
+        )
+
         fe_quota_cp = int(block_quotas.get("free_elective", 0))
         fe_done_cp = int(block_done_credits.get("free_elective", 0))
         fe_rem_cp = max(0, fe_quota_cp - fe_done_cp) if fe_quota_cp > 0 else 0
@@ -334,21 +341,23 @@ def solve_interactive(
             and not assessments[c].is_retake
             and courses_by_code[c].credits > 0
         ]
-        if fe_quota_cp > 0 and fe_rem_cp > 0 and tctd_cp_codes:
+        if fe_quota_cp > 0 and tctd_cp_codes:
             pinned_tctd_cr = sum(
                 courses_by_code[c].credits
                 for c in tctd_cp_codes
                 if c in pinned_set or c in force_include_set
             )
-            eff_tctd_cap = max(fe_rem_cp + 1, pinned_tctd_cr)
-            if sum(courses_by_code[c].credits for c in tctd_cp_codes) > eff_tctd_cap:
+            eff_tctd_cap = max(fe_rem_cp + 1, pinned_tctd_cr) if fe_rem_cp > 0 else pinned_tctd_cr
+            tctd_total_cr = sum(courses_by_code[c].credits for c in tctd_cp_codes)
+            if tctd_total_cr > eff_tctd_cap and (
+                fe_rem_cp > 0 or (max_avail_tc - (tctd_total_cr - eff_tctd_cap)) >= flt.min_credits
+            ):
                 model.add(
                     sum(courses_by_code[c].credits * take_var[c] for c in tctd_cp_codes)
                     <= eff_tctd_cap
                 )
+                max_avail_tc -= tctd_total_cr - eff_tctd_cap
 
-        # Major elective (TC chuyên ngành) remaining-credit cap (+2 TC tolerance for 3-4 TC course
-        # granularity; protects pinned/forced courses and only enforces when min_credits stays reachable)
         me_quota_cp = int(block_quotas.get("major_elective", 0))
         me_done_cp = int(block_done_credits.get("major_elective", 0))
         me_rem_cp = max(0, me_quota_cp - me_done_cp) if me_quota_cp > 0 else 0
@@ -359,26 +368,22 @@ def solve_interactive(
             and not assessments[c].is_retake
             and courses_by_code[c].credits > 0
         ]
-        if me_quota_cp > 0 and me_rem_cp > 0 and me_cp_codes:
+        if me_quota_cp > 0 and me_cp_codes:
             pinned_me_cr = sum(
                 courses_by_code[c].credits
                 for c in me_cp_codes
                 if c in pinned_set or c in force_include_set
             )
-            eff_me_cap = max(me_rem_cp + 2, pinned_me_cr)
+            eff_me_cap = max(me_rem_cp + 2, pinned_me_cr) if me_rem_cp > 0 else pinned_me_cr
             me_total_cr = sum(courses_by_code[c].credits for c in me_cp_codes)
-            non_me_cr = sum(
-                courses_by_code[c].credits
-                for c in extra_codes
-                if c not in me_cp_codes and courses_by_code[c].credits > 0
-            )
             if (
                 me_total_cr > eff_me_cap
-                and (d1_credits + non_me_cr + eff_me_cap) >= flt.min_credits
+                and (max_avail_tc - (me_total_cr - eff_me_cap)) >= flt.min_credits
             ):
                 model.add(
                     sum(courses_by_code[c].credits * take_var[c] for c in me_cp_codes) <= eff_me_cap
                 )
+                max_avail_tc -= me_total_cr - eff_me_cap
 
         # Pairwise TCTD content-conflict guard (e.g. IM1021 <-> CI3289, GE1013 <-> CI1069)
         tctd_override_set = pinned_set | force_include_set
@@ -416,13 +421,30 @@ def solve_interactive(
                 if req in take_var:
                     model.add(take_var[c_code] <= take_var[req])
 
-        # ĐHNB K25+ Japanese KT + KN pairing: take same-level KT & KN together when both available
+        # ĐHNB K25+ Japanese KT + KN pairing: take same-level KT & KN together when both are
+        # schedulable in CP-SAT (never kill a standalone failed retake or explicit single-pin).
+        def _is_cp_schedulable_jp(jp_code: str) -> bool:
+            if jp_code in force_include_set or jp_code in pinned_set or jp_code in anchor_map:
+                return True
+            pol = zero_credit_policies.get(jp_code)
+            if pol is not None:
+                return bool(pol.allow_in_cp_sat)
+            if courses_by_code[jp_code].credits == 0:
+                return jp_code in failed_codes or assessments[jp_code].tier == 1
+            return True
+
         if track_profile.jp_curriculum_variant == "dhnb_k25":
             for kt_code, kn_code in JP_DHNB_K25_PAIRS:
                 if kt_code in take_var and kn_code in take_var:
                     kt_ov = kt_code in pinned_set or kt_code in force_include_set
                     kn_ov = kn_code in pinned_set or kn_code in force_include_set
-                    if not (kt_ov ^ kn_ov):
+                    one_failed_only = (kt_code in failed_codes) ^ (kn_code in failed_codes)
+                    if (
+                        not (kt_ov ^ kn_ov)
+                        and not one_failed_only
+                        and _is_cp_schedulable_jp(kt_code)
+                        and _is_cp_schedulable_jp(kn_code)
+                    ):
                         model.add(take_var[kt_code] == take_var[kn_code])
 
         # Pairwise time & campus-travel conflicts

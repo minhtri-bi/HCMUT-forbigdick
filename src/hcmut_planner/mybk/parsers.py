@@ -484,14 +484,26 @@ def _merge_best_grade(
     cand_attempts = max(
         1, int(attempts if attempts is not None else (prev.attempts if prev else 1))
     )
+    cand_canon = canonicalize_mybk_grade_letter(letter) or ""
+    cand_attempted = cand_canon not in {"RT", "CH"}
     if prev is None:
-        return Grade(code=code, letter=letter, score=score, attempted=True, attempts=cand_attempts)
+        return Grade(
+            code=code, letter=letter, score=score, attempted=cand_attempted, attempts=cand_attempts
+        )
     prev_key = _grade_rank_key(prev.letter, prev.score)
     cand_key = _grade_rank_key(letter, score, synthesized_dt=synthesized_dt)
     if cand_key > prev_key:
-        return Grade(code=code, letter=letter, score=score, attempted=True, attempts=cand_attempts)
-    if cand_attempts != prev.attempts:
-        return prev.model_copy(update={"attempts": cand_attempts})
+        return Grade(
+            code=code,
+            letter=letter,
+            score=score,
+            attempted=cand_attempted or prev.attempted,
+            attempts=cand_attempts,
+        )
+    if cand_attempts != prev.attempts or (cand_attempted and not prev.attempted):
+        return prev.model_copy(
+            update={"attempts": cand_attempts, "attempted": prev.attempted or cand_attempted}
+        )
     return prev
 
 
@@ -733,8 +745,13 @@ def parse_mybk_ctdt_tables(page_text: str, tables: list[list[list[str]]]) -> dic
                     if lt_n is not None or sc_n is not None:
                         prev_g = grades.get(code)
                         if prev_g is None:
+                            lt_canon = canonicalize_mybk_grade_letter(lt_n) or ""
                             grades[code] = Grade(
-                                code=code, letter=lt_n, score=sc_n, attempted=True, attempts=1
+                                code=code,
+                                letter=lt_n,
+                                score=sc_n,
+                                attempted=lt_canon not in {"RT", "CH"},
+                                attempts=1,
                             )
                         else:
                             is_distinct_attempt = (prev_g.letter or "") != (

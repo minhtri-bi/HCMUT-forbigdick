@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    ValidationInfo,
     field_validator,
     model_serializer,
     model_validator,
@@ -564,13 +565,22 @@ class InteractiveFilter(_Base):
 
     @field_validator("allowed_prefixes", mode="after")
     @classmethod
-    def _validate_hcmut_prefixes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+    def _validate_hcmut_prefixes(
+        cls, value: tuple[str, ...], info: ValidationInfo
+    ) -> tuple[str, ...]:
+        ctx = info.context if isinstance(info.context, dict) else {}
+        raw_ws_prefs = ctx.get("workspace_prefixes") or ()
+        extra_ws_prefixes = {
+            str(p).strip().upper()
+            for p in raw_ws_prefs
+            if isinstance(p, str) and re.fullmatch(r"[A-Za-z]{1,4}", p.strip())
+        }
         cleaned: list[str] = []
         for raw in value:
             code = raw.strip().upper()
             if not code:
                 continue
-            if code not in _VALID_CLASS_PREFIXES:
+            if code not in _VALID_CLASS_PREFIXES and code not in extra_ws_prefixes:
                 valid = ", ".join(HCMUT_CLASS_PREFIXES)
                 raise ValueError(
                     f"Mã nhóm lớp '{code}' không thuộc hệ thống HCMUT (chỉ nhận các mã chuẩn: {valid} và mã mở rộng MyBK)."

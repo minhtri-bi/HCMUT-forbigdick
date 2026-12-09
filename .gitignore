@@ -8,6 +8,6 @@ __pycache__/
 build/
 dist/
 .omp/
-data/
+/data/
 outputs/
 config/user_profile.yaml

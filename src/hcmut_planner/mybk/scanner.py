@@ -2700,15 +2700,18 @@ def _scan_mybk_via_http(
             prog.partial_failed_codes = sorted(failed_codes)
 
         to_fetch = sorted(scheduled_courses)
-        active_auto_tctd_only = (
-            set(active_auto_tctd) - set(registered_d1) - set(merged_protected_codes)
+        raw_auto_sk = tuple(enriched.get("auto_sk_codes") or ())
+        active_auto_discovered_only = (
+            (set(active_auto_tctd) | set(raw_auto_sk))
+            - set(registered_d1)
+            - set(merged_protected_codes)
         )
         missing_fetched_codes = [
             code
             for code in to_fetch
             if code in found_ids
             and code not in courses_map
-            and (code not in active_auto_tctd_only or bool(sections_by_code.get(code)))
+            and (code not in active_auto_discovered_only or bool(sections_by_code.get(code)))
         ]
         if missing_fetched_codes:
             shared_courses = load_shared_courses()

@@ -1372,7 +1372,10 @@ def make_handler(
                     return
 
                 if path == "/api/solve":
-                    flt = cur_state._clamp_filter_for_mode(SolveRequest.model_validate(body))
+                    ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
+                    flt = cur_state._clamp_filter_for_mode(
+                        SolveRequest.model_validate(body, context=ws_pref_ctx)
+                    )
                     result = cur_state.run_solve(flt)
                     self._send_json(
                         HTTPStatus.OK,
@@ -1388,9 +1391,10 @@ def make_handler(
 
                 if path == "/api/roadmap/check-sat":
                     req_sat = RoadmapCheckSatRequest.model_validate(body)
+                    ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
                     eff_flt = (
                         cur_state._clamp_filter_for_mode(
-                            SolveRequest.model_validate(req_sat.filter)
+                            SolveRequest.model_validate(req_sat.filter, context=ws_pref_ctx)
                         )
                         if isinstance(req_sat.filter, dict) and req_sat.filter
                         else None
@@ -1430,8 +1434,9 @@ def make_handler(
                             sess_headers,
                         )
                         return
+                    ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
                     eff_flt = cur_state._clamp_filter_for_mode(
-                        SolveRequest.model_validate(req_var.filter)
+                        SolveRequest.model_validate(req_var.filter, context=ws_pref_ctx)
                         if isinstance(req_var.filter, dict) and req_var.filter
                         else last_flt
                     )

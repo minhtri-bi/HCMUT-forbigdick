@@ -205,6 +205,7 @@ def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):
         assert loaded["ok"] is True
         st_payload = _get_json("/api/state")
         assert st_payload["workspace_meta"]["track_prefix_presets"]
+        assert st_payload["workspace_meta"]["default_prefixes"] == ["TN", "L"]
 
         # Multi-prefix solve (TN + L) succeeds and returns restriction_note
         solved = _post_json(
@@ -220,6 +221,52 @@ def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):
         with pytest.raises(HTTPError) as exc_bad:
             _post_json("/api/solve", {"allowed_prefixes": ["CI"]})
         assert exc_bad.value.code == 400
+
+        # Dynamic workspace prefix (e.g. XYZ01 from live MyBK) loads & solves cleanly without HTTP 400
+        ws_dyn = WorkspaceData(
+            term="HK262",
+            detected_prefix="XYZ",
+            courses=(WorkspaceCourse(code="CO1007", name="Cấu trúc rời rạc", credits=4),),
+            sections=(
+                WorkspaceSection(
+                    code="CO1007",
+                    group="XYZ01",
+                    slots=(WorkspaceSlot(day=2, start=2, end=5, room="H6-201", campus="CS2"),),
+                ),
+            ),
+        )
+        dyn_loaded = _post_json(
+            "/api/workspace/load",
+            {"source": "json", "workspace": ws_dyn.model_dump(mode="json")},
+        )
+        assert dyn_loaded["ok"] is True
+        dyn_solved = _post_json(
+            "/api/solve",
+            {"min_credits": 4, "max_credits": 8, "allowed_prefixes": ["XYZ"]},
+        )
+        assert dyn_solved["ok"] is True
+        assert dyn_solved["result"]["clusters"]
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_aux_courses_seed_packaged_and_not_gitignored():
+    """Packaged rules/data/aux_courses_seed.json must exist, load cleanly, and never be gitignored."""
+    import subprocess
+
+    from hcmut_planner.rules.config import load_aux_courses_seed
+
+    seed_path = REPO_ROOT / "src" / "hcmut_planner" / "rules" / "data" / "aux_courses_seed.json"
+    assert seed_path.is_file()
+    seed = load_aux_courses_seed()
+    for required_code in ("LA0017", "LA0019", "LA1021", "LA1049", "LA4017", "SA0001", "SP1041"):
+        assert required_code in seed
+    gi = subprocess.run(
+        ["git", "check-ignore", str(seed_path.relative_to(REPO_ROOT))],
+        check=False,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert gi.returncode == 1, f"aux_courses_seed.json is gitignored: {gi.stdout}"

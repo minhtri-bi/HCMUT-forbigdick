@@ -1342,7 +1342,7 @@
   }
 
   function resetToDefaultFilter() {
-    const pref = state.workspaceMeta?.detected_prefix || "L";
+    const defaultPrefs = getDefaultPrefixes();
     const d1Credits = Number(state.result?.summary?.d1_credits || 0);
     const defaultMaxTc = Math.min(30, Math.max(18, Number.isFinite(d1Credits) ? d1Credits : 18));
     applyFilterToControls({
@@ -1350,7 +1350,7 @@
       rank_mode: "balanced",
       min_credits: 14,
       max_credits: defaultMaxTc,
-      allowed_prefixes: [pref],
+      allowed_prefixes: defaultPrefs,
       max_workload: DEFAULT_MAX_WORKLOAD,
       max_d1_edits: 2,
       min_gap_periods: 2,
