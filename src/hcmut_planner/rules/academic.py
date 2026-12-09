@@ -574,6 +574,8 @@ def check_tctl_gate_with_tag(
     program_tctl_gates: dict[str, int] | None = None,
     canonical_category: str = "",
     name: str = "",
+    mandatory_term: int | None = None,
+    total_credits_required: int = 0,
 ) -> tuple[str, str] | None:
     """Return (full_reason, short_tag <=30 chars) if projected TCTL is insufficient."""
     upper = code.strip().upper()
@@ -599,6 +601,13 @@ def check_tctl_gate_with_tag(
             )
         return None
 
+    # Proportional graduation defaults for 5-year / dual-degree programs (150–163 TC)
+    # when the CTĐT does not provide explicit course-specific tctl_gates.
+    is_five_year = int(total_credits_required or 0) >= 150
+    capstone_min = round(total_credits_required * 0.78) if is_five_year else 100
+    spec_proj_min = round(total_credits_required * 0.66) if is_five_year else 85
+    intern_min = round(total_credits_required * 0.62) if is_five_year else 80
+
     nf = fold_vi(name)
     if any(
         k in nf
@@ -609,42 +618,42 @@ def check_tctl_gate_with_tag(
             "capstone",
         )
     ):
-        if standing.projected_tctl < 100:
+        if standing.projected_tctl < capstone_min:
             return (
                 (
-                    f"Đồ án / Luận văn Tốt nghiệp ({upper}) yêu cầu ≥ 100 TC tích lũy "
+                    f"Đồ án / Luận văn Tốt nghiệp ({upper}) yêu cầu ≥ {capstone_min} TC tích lũy "
                     f"(dự kiến hiện có {standing.projected_tctl} TC)"
                 ),
-                "Cần ≥100 TCTL",
+                f"Cần ≥{capstone_min} TCTL",
             )
         return None
     if "do an chuyen nganh" in nf:
-        if standing.projected_tctl < 85:
+        if standing.projected_tctl < spec_proj_min:
             return (
                 (
-                    f"Đồ án Chuyên ngành ({upper}) yêu cầu ≥ 85 TC tích lũy "
+                    f"Đồ án Chuyên ngành ({upper}) yêu cầu ≥ {spec_proj_min} TC tích lũy "
                     f"(dự kiến hiện có {standing.projected_tctl} TC)"
                 ),
-                "Cần ≥85 TCTL",
+                f"Cần ≥{spec_proj_min} TCTL",
             )
         return None
     if any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
-        if standing.projected_tctl < 80:
+        if standing.projected_tctl < intern_min:
             return (
                 (
-                    f"Thực tập ngoài trường ({upper}) yêu cầu ≥ 80 TC tích lũy "
+                    f"Thực tập ngoài trường ({upper}) yêu cầu ≥ {intern_min} TC tích lũy "
                     f"(dự kiến hiện có {standing.projected_tctl} TC)"
                 ),
-                "Cần ≥80 TCTL",
+                f"Cần ≥{intern_min} TCTL",
             )
         return None
-    if canonical_category == "graduation" and standing.projected_tctl < 85:
+    if canonical_category == "graduation" and standing.projected_tctl < spec_proj_min:
         return (
             (
-                f"Học phần tốt nghiệp ({upper}) yêu cầu ≥ 85 TC tích lũy "
+                f"Học phần tốt nghiệp ({upper}) yêu cầu ≥ {spec_proj_min} TC tích lũy "
                 f"(dự kiến hiện có {standing.projected_tctl} TC)"
             ),
-            "Cần ≥85 TCTL",
+            f"Cần ≥{spec_proj_min} TCTL",
         )
 
     if (
@@ -654,7 +663,11 @@ def check_tctl_gate_with_tag(
     ):
         return None
 
-    if re.fullmatch(r"[A-Z]{2}4\d{3}", upper) and not standing.unlocks_4xxx:
+    if (
+        re.fullmatch(r"[A-Z]{2}4\d{3}", upper)
+        and not standing.unlocks_4xxx
+        and not (mandatory_term is not None and mandatory_term <= 6)
+    ):
         return (
             (
                 f"Môn năm 4 ({upper}) yêu cầu bậc SV_N4 (≥ 85 TC tích lũy; "
@@ -662,7 +675,11 @@ def check_tctl_gate_with_tag(
             ),
             "Cần bậc SV_N4 (≥85 TC)",
         )
-    if re.fullmatch(r"[A-Z]{2}3\d{3}", upper) and not standing.unlocks_3xxx:
+    if (
+        re.fullmatch(r"[A-Z]{2}3\d{3}", upper)
+        and not standing.unlocks_3xxx
+        and not (mandatory_term is not None and mandatory_term <= 4)
+    ):
         return (
             (
                 f"Môn năm 3 ({upper}) yêu cầu bậc SV_N3 (≥ 55 TC tích lũy; "
@@ -680,6 +697,8 @@ def check_tctl_gate(
     program_tctl_gates: dict[str, int] | None = None,
     canonical_category: str = "",
     name: str = "",
+    mandatory_term: int | None = None,
+    total_credits_required: int = 0,
 ) -> str | None:
     """Return a Vietnamese blocking reason if projected TCTL is insufficient for this course."""
     hit = check_tctl_gate_with_tag(
@@ -688,6 +707,8 @@ def check_tctl_gate(
         program_tctl_gates=program_tctl_gates,
         canonical_category=canonical_category,
         name=name,
+        mandatory_term=mandatory_term,
+        total_credits_required=total_credits_required,
     )
     return hit[0] if hit is not None else None
 
@@ -1524,6 +1545,27 @@ def course_catalog_label(
 # ---------------------------------------------------------------------------
 
 
+def _norm_block_id_key(bid: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", bid.strip().upper())
+
+
+def _is_child_block_id(parent: str, other: str) -> bool:
+    """Return True if block ``other`` is a child of ``parent`` (dotted, dashed, or dotless)."""
+    p = parent.strip().upper()
+    o = other.strip().upper()
+    if not p or not o or p == o:
+        return False
+    p_dot = p.replace("-", ".")
+    o_dot = o.replace("-", ".")
+    if o_dot.startswith(f"{p_dot}."):
+        return True
+    if len(p) == 1 and p.isalpha() and o.startswith(p) and len(o) >= 2 and o[1].isdigit():
+        return True
+    return bool(
+        re.fullmatch(r"[A-Z]\d+", p) and o.startswith(p) and len(o) > len(p) and o[len(p)].isdigit()
+    )
+
+
 def compute_canonical_block_quotas(
     program: dict[str, Any] | None,
     courses_by_code: dict[str, Any],
@@ -1535,35 +1577,107 @@ def compute_canonical_block_quotas(
     if program and isinstance(program.get("block_quotas"), dict):
         quotas: dict[str, dict[str, Any]] = program["block_quotas"]
         tracks = program.get("tracks") or []
-        track_ids = {str(t.get("id") or "") for t in tracks if isinstance(t, dict)}
-        non_track_ids = [bid for bid in quotas if bid not in track_ids]
+        track_ids = {str(t.get("id") or "") for t in tracks if isinstance(t, dict) and t.get("id")}
 
-        # Skip parent container blocks whose dot-children are also listed (except track parents).
-        parent_of_tracks: set[str] = set()
+        # 1. Deduplicate dot/dotless twin keys (e.g. A.1 and A1 both in quotas)
+        dedup_ids: list[str] = []
+        seen_norm: dict[str, str] = {}
+        for bid, q_info in quotas.items():
+            nb = _norm_block_id_key(bid)
+            if nb in seen_norm:
+                prev = seen_norm[nb]
+                if (
+                    "." in bid
+                    and "." not in prev
+                    and q_info.get("credits") == quotas[prev].get("credits")
+                ):
+                    dedup_ids[dedup_ids.index(prev)] = bid
+                    seen_norm[nb] = bid
+                continue
+            seen_norm[nb] = bid
+            dedup_ids.append(bid)
+
+        # 2. Detect mutually exclusive specialty/track alternative (OR) subtrees:
+        #    - Parent P with credits C > 0 having >= 2 direct children each >= 75% of C
+        #    - Multi-branch track containers from program["tracks"] (e.g. D.2.1..D.2.5, F.1..F.5)
+        #    Keep ONLY ONE representative branch so alternative tracks are never summed!
+        excluded_branches: set[str] = set()
+
+        def _direct_children(parent_id: str, pool: list[str]) -> list[str]:
+            kids = [o for o in pool if _is_child_block_id(parent_id, o)]
+            return [k for k in kids if not any(_is_child_block_id(other, k) for other in kids)]
+
+        for parent in sorted(
+            dedup_ids, key=lambda s: (len(_norm_block_id_key(s)), s.count("."), s)
+        ):
+            if any(parent == ex or _is_child_block_id(ex, parent) for ex in excluded_branches):
+                continue
+            p_cr = int(quotas[parent].get("credits") or 0)
+            if p_cr <= 0:
+                continue
+            kids = sorted(_direct_children(parent, dedup_ids))
+            pos_kids = [k for k in kids if int(quotas[k].get("credits") or 0) > 0]
+            if len(pos_kids) >= 2:
+                kid_crs = [int(quotas[k].get("credits") or 0) for k in pos_kids]
+                heavy_kids = [
+                    k
+                    for k, c in zip(pos_kids, kid_crs, strict=True)
+                    if c >= max(3, int(p_cr * 0.75))
+                ]
+                if len(heavy_kids) >= 2 and sum(kid_crs) > p_cr * 1.4:
+                    for ex_b in pos_kids[1:]:
+                        excluded_branches.add(ex_b)
+
+        by_parent_branch: dict[str, set[str]] = defaultdict(set)
         for tid in track_ids:
-            if "." in tid:
-                parent_of_tracks.add(tid.split(".", 1)[0])
+            parts = tid.split(".")
+            for depth in range(1, len(parts)):
+                p_anc = ".".join(parts[:depth])
+                branch = ".".join(parts[: depth + 1])
+                by_parent_branch[p_anc].add(branch)
+        for p_anc in sorted(by_parent_branch, key=lambda s: (s.count("."), len(s), s)):
+            branches = sorted(by_parent_branch[p_anc])
+            if len(branches) < 2:
+                continue
+            if any(p_anc == ex or _is_child_block_id(ex, p_anc) for ex in excluded_branches):
+                continue
+            if "." in p_anc or p_anc in {"F", "E"} or all(b in track_ids for b in branches):
+                for b in branches[1:]:
+                    excluded_branches.add(b)
 
-        for bid in non_track_ids:
-            if any(other != bid and other.startswith(f"{bid}.") for other in non_track_ids):
+        active_ids = [
+            bid
+            for bid in dedup_ids
+            if not any(bid == ex or _is_child_block_id(ex, bid) for ex in excluded_branches)
+        ]
+
+        # Track parent blocks whose tracks are alternative electives (e.g. F -> F.1..F.5)
+        parent_of_tracks: set[str] = {tid.split(".", 1)[0] for tid in track_ids if "." in tid}
+
+        # 3. Sum only leaf active blocks (skip any container that has active child blocks)
+        for bid in active_ids:
+            if any(_is_child_block_id(bid, other) for other in active_ids):
                 continue
             info = quotas[bid]
             cr = int(info.get("credits") or 0)
             if cr <= 0:
                 continue
             cat = str(info.get("cat") or "major_foundation")
-            if bid in parent_of_tracks and cat == "major_core":
+            title_f = fold_vi(str(info.get("title") or ""))
+            if any(k in title_f for k in ("tu chon tu do", "free elective", "free optional")):
+                cat = "free_elective"
+            elif bid in parent_of_tracks and cat == "major_core":
                 cat = "major_elective"
             if cat in {"pe", "defense", "grad_condition"}:
                 continue
             required[cat] += cr
 
-        # If tracks exist without a parent quota block, count max track requirement once.
+        # If tracks exist without any quota entry in block_quotas, count max track requirement once.
         unparented_tracks = [
             int(t.get("credits") or 0)
             for t in tracks
             if isinstance(t, dict)
-            and str(t.get("id") or "") not in non_track_ids
+            and str(t.get("id") or "") not in quotas
             and (
                 "." not in str(t.get("id") or "")
                 or str(t.get("id") or "").split(".", 1)[0] not in quotas

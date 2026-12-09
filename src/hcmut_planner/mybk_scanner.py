@@ -108,6 +108,7 @@ from .planner_advanced import (
     WorkspaceSlot,
 )
 from .requirements_engine import (
+    SK_SUPPLEMENTARY_CODES,
     classify_zero_credit_course,
     is_shcd_schedulable_code,
     resolve_student_track_profile,
@@ -345,6 +346,25 @@ def _scrub_sections_for_shared_cache(secs: list[WorkspaceSection]) -> list[Works
     return [s.model_copy(update={"action": ""}) if s.action else s for s in secs]
 
 
+_RESTRICTION_HEADER_CUES = (
+    "ghi chú",
+    "ghi chu",
+    "đối tượng",
+    "doi tuong",
+    "hạn chế",
+    "han che",
+    "lưu ý",
+    "luu y",
+    "khoa/ngành",
+    "khoa / nganh",
+)
+_RESTRICTION_CELL_RE = re.compile(
+    r"(?:chỉ\s+dành|dành\s+cho|hạn\s+chế|không\s+đăng\s+ký|khoa\s+|ngành\s+|"
+    r"\b(?:cttt|ctta|ctqt|dhnb|đhnb|pfiev|cntn|kstn|oisp|clc|k2[0-9])\b)",
+    re.IGNORECASE,
+)
+
+
 def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
     """Parse live HTML returned by ``getThongTinNhomLopMonHoc.action`` into sections."""
     soup = BeautifulSoup(html, "html.parser")
@@ -353,6 +373,16 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
 
     for grid_tbl in soup.find_all("table", class_="gridTable"):
         outer_rows = [tr for tr in grid_tbl.find_all("tr") if tr.find_parent("table") is grid_tbl]
+        note_col_idx: int | None = None
+        for hdr_tr in outer_rows[:2]:
+            ths = hdr_tr.find_all("th", recursive=False)
+            if ths:
+                for col_idx, th in enumerate(ths):
+                    th_txt = th.get_text(" ", strip=True).lower()
+                    if any(cue in th_txt for cue in _RESTRICTION_HEADER_CUES):
+                        note_col_idx = col_idx
+                        break
+                break
         i = 0
         while i < len(outer_rows):
             tr = outer_rows[i]
@@ -371,6 +401,17 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
             if m_cap:
                 reg, cap = int(m_cap.group(1)), int(m_cap.group(2))
             action_txt = tds[-1].get_text(" ", strip=True)
+            restriction_note = ""
+            if note_col_idx is not None and 2 <= note_col_idx < len(tds) - 1:
+                raw_note = tds[note_col_idx].get_text(" ", strip=True)
+                if raw_note and raw_note not in {"-", "--", "N/A"}:
+                    restriction_note = raw_note[:160]
+            elif len(tds) >= 9:
+                for mid_td in tds[2:-1]:
+                    cand_txt = mid_td.get_text(" ", strip=True)
+                    if cand_txt and len(cand_txt) >= 4 and _RESTRICTION_CELL_RE.search(cand_txt):
+                        restriction_note = cand_txt[:160]
+                        break
 
             slots: list[WorkspaceSlot] = []
             if i + 1 < len(outer_rows):
@@ -429,6 +470,7 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                         registered=reg,
                         capacity=cap,
                         action=action_txt,
+                        restriction_note=restriction_note,
                         slots=tuple(slots),
                     )
                 )
@@ -5751,6 +5793,47 @@ def _build_dkmh_workspace_course(
         eff_credits = tc_c if 0 <= tc_c <= 12 else 0
         home_cat = ""
 
+    zc_extra = classify_zero_credit_course(
+        upper, eff_name, credits=eff_credits, canonical_category=home_cat
+    )
+    is_aux_non_tctd = upper.startswith("LA") or zc_extra.bucket in {
+        "pe",
+        "defense",
+        "sk_skills",
+        "sp_oisp",
+        "shcd",
+        "jp_lang",
+        "jp_culture",
+        "remedial_en",
+        "cntn_d3",
+    }
+    if is_aux_non_tctd:
+        bucket_to_cat = {
+            "pe": "pe",
+            "defense": "defense",
+            "sk_skills": "soft_skills_env",
+            "sp_oisp": "soft_skills_env",
+            "jp_culture": "soft_skills_env",
+            "jp_lang": "foreign_lang",
+            "remedial_en": "foreign_lang",
+            "shcd": "grad_condition",
+            "cntn_d3": "major_core" if upper[2:3] in {"3", "4"} else "major_foundation",
+        }
+        cat = (
+            "foreign_lang"
+            if upper.startswith("LA")
+            else bucket_to_cat.get(zc_extra.bucket, home_cat)
+        )
+        return WorkspaceCourse(
+            code=upper,
+            name=eff_name,
+            credits=0 if zc_extra.is_zero_credit else eff_credits,
+            mandatory_term=None,
+            canonical_category=cat,
+            is_mandatory=False if outside_ctdt else None,
+            outside_ctdt=bool(outside_ctdt) if upper.startswith("LA100") else False,
+        )
+
     if outside_ctdt:
         cat = "foreign_lang" if upper.startswith("LA") else "free_elective"
         return WorkspaceCourse(
@@ -6099,7 +6182,11 @@ def _prepare_course_enrichment(
                     ):
                         pruned_count += 1
                         continue
-                    if re.fullmatch(r"[A-Z]{2}4\d{3}", code) and standing.projected_tctl < 80:
+                    if (
+                        re.fullmatch(r"[A-Z]{2}4\d{3}", code)
+                        and standing.projected_tctl < 80
+                        and not (c_obj.mandatory_term is not None and c_obj.mandatory_term <= 6)
+                    ):
                         pruned_count += 1
                         continue
                 if _is_capstone_or_thesis_course(c_obj) and standing.projected_tctl < 90:
@@ -6218,6 +6305,40 @@ def _prepare_course_enrichment(
                 max_codes=8,
             )
 
+    # Auto-scan K25+ Supplementary Skills (SK1001..SK4003) when student is K25+ and still needs SK quota
+    auto_sk_codes: tuple[str, ...] = ()
+    scan_track_profile = resolve_student_track_profile(
+        program_name=prog_raw_name,
+        program_id=matched_program_id,
+        program_code=matched_program_code,
+        faculty_id=matched_faculty_id,
+        faculty_name=matched_faculty_name,
+        student_class=detected_student_class,
+        detected_prefix=detected_prefix,
+        cohort_year=matched_cohort_year,
+        course_codes=all_seen_codes,
+        course_names=[c.name for c in courses_map.values()],
+        registered_d1=registered_d1,
+        primary_prefixes=matched_primary_prefixes,
+    )
+    if scan_track_profile.sk_quota > 0 and (matched_prog_enr is not None or len(courses_map) >= 15):
+        sk_done_codes = {
+            c for c in (effective_passed | set(registered_d1)) if c.strip().upper().startswith("SK")
+        }
+        if len(sk_done_codes) < scan_track_profile.sk_quota:
+            missing_sk = tuple(
+                sorted(
+                    c
+                    for c in SK_SUPPLEMENTARY_CODES
+                    if c not in sk_done_codes and c not in active_set
+                )
+            )
+            if missing_sk:
+                auto_sk_codes = missing_sk
+                wanted_codes.update(missing_sk)
+                if not any(p.startswith("SK") for p in search_prefixes):
+                    search_prefixes.append("SK")
+
     return {
         "courses_map": courses_map,
         "grades_map": grades_map,
@@ -6234,6 +6355,7 @@ def _prepare_course_enrichment(
         "standing": standing,
         "wanted_codes": wanted_codes,
         "auto_tctd_codes": auto_tctd_codes,
+        "auto_sk_codes": auto_sk_codes,
         "pruned_count": pruned_count,
         "is_sparse_ctdt": is_sparse_ctdt,
         "search_prefixes": search_prefixes,

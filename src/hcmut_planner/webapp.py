@@ -73,6 +73,7 @@ from .curriculum_catalog import (
     load_local_overlay,
     match_program_for_workspace,
     save_local_overlay,
+    search_aux_catalog_courses,
     search_tctd_catalog_courses,
 )
 from .hcmut_rules import (
@@ -1566,7 +1567,8 @@ class AppState:
         limit: int = 40,
     ) -> dict[str, Any]:
         eff_limit = max(1, min(100, int(limit)))
-        eff_mode = "recommended" if (mode or "").strip().lower() == "recommended" else "all"
+        raw_mode = (mode or "").strip().lower()
+        eff_mode = raw_mode if raw_mode in {"recommended", "aux"} else "all"
         with self.lock:
             ws = self.workspace
             overlay_snap = self.catalog_overlay
@@ -1670,6 +1672,22 @@ class AppState:
             search_kwargs["mode"] = eff_mode
         if _fn_accepts_kwarg(search_tctd_catalog_courses, "student_context"):
             search_kwargs["student_context"] = student_ctx
+
+        if eff_mode == "aux":
+            aux_res = search_aux_catalog_courses(
+                query=query,
+                bucket=faculty,
+                exclude_codes=frozenset(exclude_codes),
+                limit=eff_limit,
+                overlay=overlay_snap,
+            )
+            return {
+                **aux_res,
+                "audit": fe_summary,
+                "is_demo": is_demo,
+                "has_live_session": has_live_session,
+                "public_demo": self.public_demo,
+            }
 
         res = search_tctd_catalog_courses(**search_kwargs)
         return {

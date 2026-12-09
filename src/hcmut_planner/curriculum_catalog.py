@@ -488,7 +488,20 @@ def classify_canonical_category(
     if is_cntn_d3_code(upper):
         return "major_core" if upper[2:3] in {"3", "4"} else "major_foundation"
 
-    # 2. Course-name graduation / PE / defense cues
+    # 2. Course-name / block-title high-priority cues (free elective BEFORE 'chuan dau ra'!)
+    if any(
+        k in bf or k in nf
+        for k in (
+            "tu chon tu do",
+            "free elective",
+            "free optional",
+            "tu chon bo sung",
+            "tu chon (khac)",
+            "tu chon khac",
+            "other/free",
+        )
+    ):
+        return "free_elective"
     if any(k in nf for k in ("dieu kien tieng anh", "hoat dong sinh vien", "chuan dau ra")):
         return "grad_condition"
     if any(
@@ -3934,6 +3947,106 @@ def search_tctd_catalog_courses(
     )
 
 
+_AUX_BUCKET_LABELS: dict[str, str] = {
+    "sk_skills": "KN bổ trợ K25+ (SK*)",
+    "shcd": "SHCD hội trường (SA0001–0009)",
+    "remedial_en": "AV cơ bản (LA0017/19)",
+    "jp_lang": "Tiếng Nhật (LA*)",
+    "jp_culture": "Văn hóa Nhật (SP1043)",
+    "pe": "Giáo dục Thể chất (PE*)",
+    "defense": "Giáo dục Quốc phòng (MI*)",
+    "sp_oisp": "KN OISP K≤24 (SP*)",
+    "cntn_d3": "CNTN mở rộng (D.3)",
+}
+_AUX_BUCKET_ORDER: tuple[str, ...] = (
+    "sk_skills",
+    "shcd",
+    "remedial_en",
+    "jp_lang",
+    "jp_culture",
+    "pe",
+    "defense",
+    "sp_oisp",
+    "cntn_d3",
+)
+
+
+def search_aux_catalog_courses(
+    *,
+    query: str = "",
+    bucket: str = "",
+    exclude_codes: Iterable[str] = frozenset(),
+    limit: int = 60,
+    overlay: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Search official catalog & seed metadata for auxiliary / 0-TC courses (SK/SA/LA/PE/MI/SP/CNTN D.3)."""
+    from .rules.config import load_aux_courses_seed
+    from .rules.zero_credit import classify_zero_credit_course
+
+    shared = dict(load_shared_courses(overlay=overlay))
+    for code_s, entry_s in load_aux_courses_seed().items():
+        shared.setdefault(code_s, entry_s)
+
+    q_fold = fold_vi(query or "")
+    q_up = (query or "").strip().upper()
+    bucket_filter = (bucket or "").strip().lower()
+    excluded = {str(c).strip().upper() for c in exclude_codes if str(c).strip()}
+    bucket_counts: Counter[str] = Counter()
+    items: list[dict[str, Any]] = []
+
+    for code, meta in sorted(shared.items()):
+        upper = str(code).strip().upper()
+        name = str(meta.get("name") or upper).strip() or upper
+        credits = int(meta.get("credits") or 0)
+        cat = str(meta.get("cat") or "").strip()
+        zc = classify_zero_credit_course(upper, name, credits=credits, canonical_category=cat)
+        if not zc.schedulable or zc.bucket not in _AUX_BUCKET_LABELS:
+            continue
+        bucket_counts[zc.bucket] += 1
+        if bucket_filter and zc.bucket != bucket_filter:
+            continue
+        if (
+            q_fold
+            and q_up not in upper
+            and q_fold not in fold_vi(name)
+            and q_fold not in fold_vi(zc.bucket_label)
+        ):
+            continue
+        items.append(
+            {
+                "code": upper,
+                "name": name,
+                "credits": credits,
+                "faculty_prefix": upper[:2],
+                "faculty_label": _AUX_BUCKET_LABELS[zc.bucket],
+                "bucket": zc.bucket,
+                "bucket_label": zc.bucket_label,
+                "in_workspace": upper in excluded,
+                "eligibility_kind": "aux_zero_credit",
+                "eligibility_tag": zc.bucket_label,
+                "note": zc.rule_ref or _AUX_BUCKET_LABELS[zc.bucket],
+                "severity": "safe",
+            }
+        )
+
+    order_map = {b: idx for idx, b in enumerate(_AUX_BUCKET_ORDER)}
+    items.sort(
+        key=lambda r: (bool(r["in_workspace"]), order_map.get(str(r["bucket"]), 99), r["code"])
+    )
+    total_matches = len(items)
+    eff_limit = max(1, min(120, int(limit)))
+    return {
+        "mode": "aux",
+        "items": items[:eff_limit],
+        "total_matches": total_matches,
+        "buckets": [
+            {"id": b, "label": _AUX_BUCKET_LABELS[b], "count": bucket_counts.get(b, 0)}
+            for b in _AUX_BUCKET_ORDER
+            if bucket_counts.get(b, 0) > 0
+        ],
+    }
+
+
 def _extract_section_intervals(existing_sections: Iterable[Any]) -> list[tuple[int, int, int]]:
     """Extract (day, start, end) intervals from WorkspaceSection models or dicts."""
     intervals: list[tuple[int, int, int]] = []
@@ -3975,13 +4088,43 @@ def build_demo_extra_course_and_sections(
     credits = raw_credits if 0 <= raw_credits <= 30 else 3
     home_cat = str(base.get("cat") or "").strip()
 
+    from .rules.zero_credit import classify_zero_credit_course
+
+    zc = classify_zero_credit_course(upper, name, credits=credits, canonical_category=home_cat)
+    is_aux_non_tctd = upper.startswith("LA") or zc.bucket in {
+        "pe",
+        "defense",
+        "sk_skills",
+        "sp_oisp",
+        "shcd",
+        "jp_lang",
+        "jp_culture",
+        "remedial_en",
+        "cntn_d3",
+    }
     if upper.startswith("LA"):
         canonical_cat = "foreign_lang"
+    elif is_aux_non_tctd:
+        bucket_to_cat = {
+            "pe": "pe",
+            "defense": "defense",
+            "sk_skills": "soft_skills_env",
+            "sp_oisp": "soft_skills_env",
+            "jp_culture": "soft_skills_env",
+            "jp_lang": "foreign_lang",
+            "remedial_en": "foreign_lang",
+            "shcd": "grad_condition",
+            "cntn_d3": "major_core" if upper[2:3] in {"3", "4"} else "major_foundation",
+        }
+        canonical_cat = bucket_to_cat.get(zc.bucket, home_cat or "soft_skills_env")
     elif outside_ctdt:
         canonical_cat = "free_elective"
     else:
         canonical_cat = home_cat
 
+    eff_outside_ctdt = (
+        False if (is_aux_non_tctd and not upper.startswith("LA100")) else bool(outside_ctdt)
+    )
     course_payload: dict[str, Any] = {
         "code": upper,
         "name": name,
@@ -3992,7 +4135,7 @@ def build_demo_extra_course_and_sections(
         "catalog": "ctdt",
         "canonical_category": canonical_cat,
         "is_mandatory": False,
-        "outside_ctdt": bool(outside_ctdt),
+        "outside_ctdt": eff_outside_ctdt,
     }
 
     dur = max(2, min(4, credits if credits > 0 else 3))

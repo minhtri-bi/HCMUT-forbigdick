@@ -1,0 +1,366 @@
+"""Regression & integration tests for P1 fixes (P1-1 .. P1-5)."""
+
+from __future__ import annotations
+
+from hcmut_planner.curriculum_catalog import (
+    build_demo_extra_course_and_sections,
+    classify_canonical_category,
+    get_program_by_id,
+    search_aux_catalog_courses,
+)
+from hcmut_planner.domain.models import (
+    InteractiveFilter,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+from hcmut_planner.mybk_scanner import (
+    _build_dkmh_workspace_course,
+    _prepare_course_enrichment,
+    parse_dkmh_sections_html,
+)
+from hcmut_planner.planner_advanced import solve_interactive
+from hcmut_planner.rules.academic import (
+    check_tctl_gate_with_tag,
+    compute_canonical_block_quotas,
+    evaluate_standing,
+)
+
+
+def _slot(day: int, start: int, end: int) -> WorkspaceSlot:
+    return WorkspaceSlot(day=day, start=start, end=end, room="H6-201", campus="CS2")
+
+
+def _sec(code: str, group: str, day: int, start: int, end: int) -> WorkspaceSection:
+    return WorkspaceSection(
+        code=code,
+        group=group,
+        registered=10,
+        capacity=50,
+        slots=(_slot(day, start, end),),
+    )
+
+
+# ---------------------------------------------------------------------------
+# P1-1: Non-double-counted block quotas, free_elective priority & CTTT track split
+# ---------------------------------------------------------------------------
+
+
+def test_p1_1_block_quotas_no_double_counting_and_free_elective_classification():
+    # 1. cse__khoa_hoc_may_tinh__2026: previously summed all 5 tracks (188 TC), now exact 128 TC!
+    khmt_26 = get_program_by_id("cse__khoa_hoc_may_tinh__2026")
+    assert khmt_26 is not None
+    bq_26 = compute_canonical_block_quotas(khmt_26, {})
+    assert sum(bq_26.values()) == 128
+
+    # 2. as__co_ky_thuat__2024: N / N1 / N2 "Môn tự chọn tự do (... chuẩn đầu ra ...)" -> free_elective (9 TC)
+    ckt_24 = get_program_by_id("as__co_ky_thuat__2024")
+    assert ckt_24 is not None
+    bq_ckt = compute_canonical_block_quotas(ckt_24, {})
+    assert bq_ckt.get("free_elective") == 9
+    assert (
+        classify_canonical_category(
+            "",
+            "Môn tự chọn tự do (không trùng 50% chuẩn đầu ra)",
+            "Môn tự chọn tự do (không trùng 50% chuẩn đầu ra)",
+        )
+        == "free_elective"
+    )
+
+    # 3. CTTT 2024 programs have isolated 5-track subsets (not 20 mixed tracks across 4 specialties)
+    for pid in (
+        "tt__ky_thuat_dieu_khien_va_tu_dong_hoa__2024",
+        "tt__he_thong_nang_luong__2024",
+        "tt__he_thong_vien_thong__2024",
+        "tt__vi_mach_he_thong_phan_cung__2024",
+    ):
+        prog_tt = get_program_by_id(pid)
+        assert prog_tt is not None
+        assert len(prog_tt.get("tracks") or ()) == 5
+
+
+# ---------------------------------------------------------------------------
+# P1-2: Auto-scan SK* for K25+, aux/0-TC catalog search & no free_elective mislabeling
+# ---------------------------------------------------------------------------
+
+
+def test_p1_2_k25_auto_scan_sk_and_aux_course_classification():
+    # 1. K25 student on 2024 CTĐT without SK* in courses_map gets auto_sk_codes + "SK" search prefix
+    mybk_courses = {
+        f"CO10{i:02d}": WorkspaceCourse(code=f"CO10{i:02d}", name=f"Môn {i}", credits=3)
+        for i in range(1, 17)
+    }
+    prep = _prepare_course_enrichment(
+        ctdt_data={
+            "program_name": "Khoa học Máy tính K25",
+            "student_class": "MT25KH01",
+            "courses": mybk_courses,
+            "grades": {},
+            "earned_credits": 14,
+        },
+        tkb_data={"active": [], "active_courses": {}, "detected_prefix": "L"},
+        registered_d1={},
+        enrichment={},
+    )
+    assert "SK1001" in prep["auto_sk_codes"]
+    assert "SK1001" in prep["wanted_codes"]
+    assert any(p.startswith("SK") for p in prep["search_prefixes"])
+
+    # 2. Adding SK1001 / SA0004 / LA0017 / PE1003 via extra-course path MUST NOT label free_elective!
+    for code, expected_cat in (
+        ("SK1001", "soft_skills_env"),
+        ("SA0004", "grad_condition"),
+        ("LA0017", "foreign_lang"),
+        ("PE1003", "pe"),
+        ("SP1041", "soft_skills_env"),
+    ):
+        built = build_demo_extra_course_and_sections(code, outside_ctdt=True)
+        assert built is not None
+        course_dict, _secs = built
+        assert course_dict["canonical_category"] == expected_cat
+        assert course_dict["outside_ctdt"] is False
+
+        live_c = _build_dkmh_workspace_course(code, "", 0, {}, outside_ctdt=True)
+        assert live_c.canonical_category == expected_cat
+        assert live_c.outside_ctdt is False
+
+    # 3. Aux catalog search surfaces SK*, SA0001..0009, LA0017/19, JP K25+ codes
+    aux_res = search_aux_catalog_courses(query="SK1001")
+    assert any(
+        item["code"] == "SK1001" and item["bucket"] == "sk_skills" for item in aux_res["items"]
+    )
+    aux_shcd = search_aux_catalog_courses(bucket="shcd")
+    assert any(item["code"] == "SA0004" for item in aux_shcd["items"])
+
+
+# ---------------------------------------------------------------------------
+# P1-3: CP-SAT cap for in-CTĐT free_elective AND major_elective remaining credits
+# ---------------------------------------------------------------------------
+
+
+def test_p1_3_in_ctdt_free_elective_and_major_elective_cp_sat_caps():
+    # Program needs 3 TC free_elective (in-CTĐT!) and 6 TC major_elective.
+    # Supply 3 in-CTĐT free_elective (9 TC) + 4 major_elective (12 TC) + 2 mandatory (6 TC).
+    # Request min_credits=12, max_credits=18 -> solver must cap free_elective <= 4 TC (3+1 tol)
+    # and major_elective <= 8 TC (6+2 tol)!
+    ws = WorkspaceData(
+        term="HK262",
+        program_name="Synthetic Cap Program",
+        student_class="CO2401",
+        detected_prefix="L",
+        target_semester=6,
+        earned_credits=70,
+        courses=(
+            WorkspaceCourse(
+                code="CO3001",
+                name="Bắt buộc 1",
+                credits=3,
+                mandatory_term=6,
+                canonical_category="major_core",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO3002",
+                name="Bắt buộc 2",
+                credits=3,
+                mandatory_term=6,
+                canonical_category="major_core",
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="CO3201",
+                name="TCCN 1",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+            WorkspaceCourse(
+                code="CO3203",
+                name="TCCN 2",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+            WorkspaceCourse(
+                code="CO3205",
+                name="TCCN 3",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+            WorkspaceCourse(
+                code="CO3207",
+                name="TCCN 4",
+                credits=3,
+                canonical_category="major_elective",
+                is_mandatory=False,
+            ),
+            # In-CTĐT free_elective courses (outside_ctdt=False!)
+            WorkspaceCourse(
+                code="IM2001",
+                name="TCTD 1",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=False,
+            ),
+            WorkspaceCourse(
+                code="IM2003",
+                name="TCTD 2",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=False,
+            ),
+            WorkspaceCourse(
+                code="IM2005",
+                name="TCTD 3",
+                credits=3,
+                canonical_category="free_elective",
+                is_mandatory=False,
+                outside_ctdt=False,
+            ),
+        ),
+        sections=(
+            _sec("CO3001", "L01", 2, 2, 4),
+            _sec("CO3002", "L01", 2, 7, 9),
+            _sec("CO3201", "L01", 3, 2, 4),
+            _sec("CO3203", "L01", 3, 7, 9),
+            _sec("CO3205", "L01", 4, 2, 4),
+            _sec("CO3207", "L01", 4, 7, 9),
+            _sec("IM2001", "L01", 5, 2, 4),
+            _sec("IM2003", "L01", 5, 7, 9),
+            _sec("IM2005", "L01", 6, 2, 4),
+        ),
+    )
+    # Build synthetic overlay program with explicit block_quotas: free_elective=3, major_elective=6
+    fake_overlay = {
+        "programs": {
+            "cse__synthetic_cap__2024": {
+                "id": "cse__synthetic_cap__2024",
+                "faculty_id": "cse",
+                "faculty": "CSE",
+                "major": "Synthetic Cap Program",
+                "cohort": "2024",
+                "cohort_year": 2024,
+                "total_credits": 128,
+                "primary_prefixes": ["CO"],
+                "block_quotas": {
+                    "C": {
+                        "title": "Bắt buộc ngành",
+                        "mandatory": True,
+                        "credits": 6,
+                        "cat": "major_core",
+                    },
+                    "F": {
+                        "title": "TC chuyên ngành",
+                        "mandatory": False,
+                        "credits": 6,
+                        "cat": "major_elective",
+                    },
+                    "G": {
+                        "title": "Tự chọn tự do",
+                        "mandatory": False,
+                        "credits": 3,
+                        "cat": "free_elective",
+                    },
+                },
+                "tracks": [],
+                "tctl_gates": {},
+                "courses": {},
+            }
+        }
+    }
+    ws_with_prog = ws.model_copy(update={"program_id": "cse__synthetic_cap__2024"})
+    res = solve_interactive(
+        ws_with_prog,
+        InteractiveFilter(min_credits=12, max_credits=18, allowed_prefixes=("L",)),
+        catalog_overlay=fake_overlay,
+    )
+    assert res["status"] == "OPTIMAL"
+    assert res["clusters"]
+    for cl in res["clusters"]:
+        fe_cr = sum(
+            c["credits"] for c in cl["added_courses"] if c["code"] in {"IM2001", "IM2003", "IM2005"}
+        )
+        me_cr = sum(
+            c["credits"]
+            for c in cl["added_courses"]
+            if c["code"] in {"CO3201", "CO3203", "CO3205", "CO3207"}
+        )
+        assert fe_cr <= 4
+        assert me_cr <= 8
+
+
+# ---------------------------------------------------------------------------
+# P1-4: Flexible TCTL gates by mandatory_term & 5-year proportional thresholds
+# ---------------------------------------------------------------------------
+
+
+def test_p1_4_flexible_tctl_gates_for_early_term_and_five_year_programs():
+    standing_y2 = evaluate_standing(earned_credits=40, active_credits=0)
+    # 3xxx course scheduled in HK4 (mandatory_term=4) is EXEMPT from SV_N3 (>=55 TC) gate!
+    assert check_tctl_gate_with_tag("EE3001", standing_y2, mandatory_term=4) is None
+    # 3xxx course in HK5 (mandatory_term=5) is STILL gated!
+    assert check_tctl_gate_with_tag("EE3001", standing_y2, mandatory_term=5) is not None
+
+    standing_y3 = evaluate_standing(earned_credits=70, active_credits=0)
+    # 4xxx course scheduled in HK6 (mandatory_term=6) is EXEMPT from SV_N4 (>=85 TC) gate!
+    assert check_tctl_gate_with_tag("ME4001", standing_y3, mandatory_term=6) is None
+    assert check_tctl_gate_with_tag("ME4001", standing_y3, mandatory_term=7) is not None
+
+    # 5-year 163-TC PFIEV program requires proportional ĐATN threshold (~127 TC instead of 100 TC)
+    standing_105 = evaluate_standing(earned_credits=105, active_credits=0)
+    assert (
+        check_tctl_gate_with_tag(
+            "ME4337", standing_105, name="Đồ án Tốt nghiệp", total_credits_required=128
+        )
+        is None
+    )
+    hit_5yr = check_tctl_gate_with_tag(
+        "ME4337", standing_105, name="Đồ án Tốt nghiệp", total_credits_required=163
+    )
+    assert hit_5yr is not None
+    assert "127" in hit_5yr[0]
+
+
+# ---------------------------------------------------------------------------
+# P1-5: DKMH section HTML restriction_note parsing & serialization
+# ---------------------------------------------------------------------------
+
+
+def test_p1_5_parse_dkmh_restriction_note_and_serialize():
+    html = """
+    <table class="gridTable">
+      <tr>
+        <th>Nhóm-Tổ</th><th>ĐK/Sĩ số</th><th>Ngôn ngữ</th><th>Nhóm LT</th>
+        <th>Giảng viên</th><th>Nhóm BT</th><th>GV BT</th><th>Ghi chú</th><th>Thao tác</th>
+      </tr>
+      <tr>
+        <td>L01</td><td>20/60</td><td>V</td><td>L01</td>
+        <td>TS. Nguyễn A</td><td></td><td></td><td>Chỉ dành cho SV Khoa MT K24</td><td>Đăng ký</td>
+      </tr>
+      <tr>
+        <td colspan="9">
+          <table>
+            <tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>2</td><td>123456789012345</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+    """
+    secs = parse_dkmh_sections_html("CO2017", html)
+    assert len(secs) == 1
+    assert secs[0].restriction_note == "Chỉ dành cho SV Khoa MT K24"
+
+    ws = WorkspaceData(
+        term="HK262",
+        courses=(WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),),
+        sections=tuple(secs),
+    )
+    res = solve_interactive(
+        ws, InteractiveFilter(min_credits=3, max_credits=6, allowed_prefixes=("L",))
+    )
+    cand = next(c for c in res["candidates"] if c["code"] == "CO2017")
+    assert cand["open_sections"][0]["restriction_note"] == "Chỉ dành cho SV Khoa MT K24"

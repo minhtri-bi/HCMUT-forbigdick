@@ -1512,6 +1512,7 @@ def _serialize_course_section(
         "capacity": cap,
         "remaining": rem,
         "tight": bool(sec.is_tight),
+        "restriction_note": sec.restriction_note,
         "slots": [
             {
                 "day": sl.day,
@@ -2892,12 +2893,19 @@ def _prepare_solve_context(
                 continue
 
         if flt.enforce_tctl_gate and not is_prior_attempted and code not in override_set:
+            eff_total_req = int(
+                workspace.total_credits_required
+                or (program_enrichment.get("total_credits") if program_enrichment else 0)
+                or 0
+            )
             gate_hit = check_tctl_gate_with_tag(
                 code,
                 standing,
                 program_tctl_gates=program_tctl_gates,
                 canonical_category=course.canonical_category,
                 name=course.name,
+                mandatory_term=course.mandatory_term,
+                total_credits_required=eff_total_req,
             )
             if gate_hit:
                 gate_msg, gate_tag = gate_hit
@@ -4008,15 +4016,15 @@ def solve_interactive(
         if len(b23_vars) > 1:
             model.add(sum(b23_vars) <= 1)
 
-        # TCTD remaining-credit cap (+1 TC tolerance for 4-TC GE1013; protects pinned/forced courses)
+        # TCTD remaining-credit cap covering BOTH in-CTĐT and outside-CTĐT free_elective courses
+        # (+1 TC tolerance for 4-TC GE1013; protects pinned/forced courses)
         fe_quota_cp = int(block_quotas.get("free_elective", 0))
         fe_done_cp = int(block_done_credits.get("free_elective", 0))
         fe_rem_cp = max(0, fe_quota_cp - fe_done_cp) if fe_quota_cp > 0 else 0
         tctd_cp_codes = [
             c
             for c in extra_codes
-            if courses_by_code[c].outside_ctdt
-            and courses_by_code[c].canonical_category == "free_elective"
+            if courses_by_code[c].canonical_category == "free_elective"
             and not assessments[c].is_retake
             and courses_by_code[c].credits > 0
         ]
@@ -4031,6 +4039,39 @@ def solve_interactive(
                 model.add(
                     sum(courses_by_code[c].credits * take_var[c] for c in tctd_cp_codes)
                     <= eff_tctd_cap
+                )
+
+        # Major elective (TC chuyên ngành) remaining-credit cap (+2 TC tolerance for 3-4 TC course
+        # granularity; protects pinned/forced courses and only enforces when min_credits stays reachable)
+        me_quota_cp = int(block_quotas.get("major_elective", 0))
+        me_done_cp = int(block_done_credits.get("major_elective", 0))
+        me_rem_cp = max(0, me_quota_cp - me_done_cp) if me_quota_cp > 0 else 0
+        me_cp_codes = [
+            c
+            for c in extra_codes
+            if courses_by_code[c].canonical_category == "major_elective"
+            and not assessments[c].is_retake
+            and courses_by_code[c].credits > 0
+        ]
+        if me_quota_cp > 0 and me_rem_cp > 0 and me_cp_codes:
+            pinned_me_cr = sum(
+                courses_by_code[c].credits
+                for c in me_cp_codes
+                if c in pinned_set or c in force_include_set
+            )
+            eff_me_cap = max(me_rem_cp + 2, pinned_me_cr)
+            me_total_cr = sum(courses_by_code[c].credits for c in me_cp_codes)
+            non_me_cr = sum(
+                courses_by_code[c].credits
+                for c in extra_codes
+                if c not in me_cp_codes and courses_by_code[c].credits > 0
+            )
+            if (
+                me_total_cr > eff_me_cap
+                and (d1_credits + non_me_cr + eff_me_cap) >= flt.min_credits
+            ):
+                model.add(
+                    sum(courses_by_code[c].credits * take_var[c] for c in me_cp_codes) <= eff_me_cap
                 )
 
         # Pairwise TCTD content-conflict guard (e.g. IM1021 <-> CI3289, GE1013 <-> CI1069)
@@ -5041,6 +5082,7 @@ def solve_interactive(
                         "group": s.label,
                         "seats": f"{s.registered}/{s.capacity}" if s.capacity is not None else "?",
                         "tight": s.is_tight,
+                        "restriction_note": s.restriction_note,
                         "slots": ", ".join(
                             f"T{sl.day} P{sl.start}-{sl.end} ({sl.room or sl.campus})"
                             for sl in s.slots
