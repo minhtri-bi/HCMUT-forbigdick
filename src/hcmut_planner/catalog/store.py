@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..domain.text import fold_vi
+from ..rules.config import load_aux_courses_seed
 from .parser import (
     _GEN_ED_PREFIXES,
     _atomic_write_bytes,
@@ -827,7 +828,9 @@ def prune_catalog_data(
         used_codes.update(prog.get("courses", {}).keys())
 
     old_courses: dict[str, dict[str, Any]] = catalog_dict.get("courses", {})
-    new_courses = {c: copy.deepcopy(old_courses[c]) for c in sorted(used_codes) if c in old_courses}
+    aux_seed_codes = {k.strip().upper() for k in load_aux_courses_seed()}
+    kept_codes = used_codes | (aux_seed_codes & set(old_courses))
+    new_courses = {c: copy.deepcopy(old_courses[c]) for c in sorted(kept_codes) if c in old_courses}
 
     new_faculties: list[dict[str, Any]] = []
     for fac in catalog_dict.get("faculties", []):

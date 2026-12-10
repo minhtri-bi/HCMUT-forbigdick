@@ -125,7 +125,8 @@ def _safe_https_fetch(
     return payload, content_type
 
 
-def _extract_drive_file_id(url: str) -> str:
+def extract_drive_file_id(url: str) -> str:
+    """Extract Google Drive file_id from any standard Drive share/view/download URL."""
     for pat in _DRIVE_ID_PATTERNS:
         m = pat.search(url)
         if m:
@@ -133,9 +134,33 @@ def _extract_drive_file_id(url: str) -> str:
     return ""
 
 
-def _parse_cohort_year_label(label: str) -> int:
+_extract_drive_file_id = extract_drive_file_id
+
+
+def parse_cohort_year(label: str) -> int:
+    """Extract numeric 4-digit cohort year from labels like 'Từ 2026', 'Từ 2024', '2023'."""
     m = re.search(r"(20\d{2})", label)
     return int(m.group(1)) if m else 0
+
+
+_parse_cohort_year_label = parse_cohort_year
+
+
+def is_valid_pdf_bytes(data: bytes) -> bool:
+    """Return True if ``data`` begins with a PDF header within the first 1024 bytes."""
+    return len(data) >= 16 and b"%PDF-" in data[:1024]
+
+
+def is_valid_pdf_file(path: Path) -> bool:
+    """Return True if a cached file on disk exists and starts with a valid ``%PDF-`` header."""
+    if not path.is_file() or path.stat().st_size < 16:
+        return False
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(1024)
+        return b"%PDF-" in head
+    except OSError:
+        return False
 
 
 def _parse_js_string_literal(source: str, idx: int) -> tuple[str, int]:
@@ -295,8 +320,8 @@ def _extract_td_drive_links(node: Any) -> list[dict[str, Any]]:
     return out
 
 
-def fetch_remote_hcmut_index(*, timeout: int = 25) -> dict[str, Any]:
-    """Dynamically fetch live HCMUT curriculum index from `hcmut.edu.vn` via strict HTTPS allowlist."""
+def fetch_spa_curriculum_index(*, timeout: int = 30) -> dict[str, Any]:
+    """Dynamically fetch the HCMUT SPA route chunk via strict HTTPS allowlist and extract all major rows."""
     html_bytes, _ = _call_safe_https_fetch(HCMUT_INDEX_URL, timeout=timeout)
     page_html = html_bytes.decode("utf-8", errors="replace")
 
@@ -356,7 +381,7 @@ def fetch_remote_hcmut_index(*, timeout: int = 25) -> dict[str, Any]:
         raise RuntimeError("Could not locate createElement('tbody', ...) in curriculum chunk")
     tbody_node, _ = _parse_react_create_element(chunk_js, ce_start)
 
-    rows: list[dict[str, Any]] = []
+    major_rows: list[dict[str, Any]] = []
     current_faculty = ""
     remaining_span = 0
     for tr in tbody_node.get("children", []):
@@ -376,15 +401,52 @@ def fetch_remote_hcmut_index(*, timeout: int = 25) -> dict[str, Any]:
         if len(rest) < 4:
             continue
         major = _clean(_react_node_text(rest[0]))
-        fac_id = faculty_id_for(current_faculty)
-        comb = _extract_td_drive_links(rest[1])
-        ctdt = _extract_td_drive_links(rest[2])
-        khgd = _extract_td_drive_links(rest[3])
+        major_rows.append(
+            {
+                "faculty": current_faculty,
+                "major": major,
+                "combined": _extract_td_drive_links(rest[1]),
+                "ctdt": _extract_td_drive_links(rest[2]),
+                "khgd": _extract_td_drive_links(rest[3]),
+            }
+        )
 
-        # Group into per-(major, cohort_year) entries with normalized `file_ids`
+    total_links = sum(len(r["combined"]) + len(r["ctdt"]) + len(r["khgd"]) for r in major_rows)
+    unique_fids = sorted(
+        {
+            str(link["file_id"])
+            for r in major_rows
+            for col in ("combined", "ctdt", "khgd")
+            for link in r[col]
+            if link.get("file_id")
+        }
+    )
+    return {
+        "fetched_at": datetime.now(UTC).isoformat(),
+        "index_url": HCMUT_INDEX_URL,
+        "source_url": HCMUT_INDEX_URL,
+        "home_js_url": home_js_url,
+        "chunk_id": chosen_id,
+        "chunk_hash": chosen_hash,
+        "chunk_url": chunk_url,
+        "faculties_count": len({r["faculty"] for r in major_rows}),
+        "majors_count": len(major_rows),
+        "total_links": total_links,
+        "unique_file_ids_count": len(unique_fids),
+        "rows": major_rows,
+    }
+
+
+def group_spa_index_to_remote_rows(spa_index: dict[str, Any]) -> list[dict[str, Any]]:
+    """Group per-major SPA table rows into per-(major, cohort_year) entries with ``file_ids``."""
+    rows: list[dict[str, Any]] = []
+    for raw in spa_index.get("rows", []):
+        current_faculty = str(raw.get("faculty") or "")
+        major = str(raw.get("major") or "")
+        fac_id = faculty_id_for(current_faculty)
         cohorts_grouped: dict[int, dict[str, Any]] = {}
-        for kind, links in (("combined", comb), ("ctdt", ctdt), ("khgd", khgd)):
-            for item in links:
+        for kind in ("combined", "ctdt", "khgd"):
+            for item in raw.get(kind, []):
                 c_yr = int(item["cohort_year"])
                 rec = cohorts_grouped.setdefault(
                     c_yr,
@@ -398,20 +460,23 @@ def fetch_remote_hcmut_index(*, timeout: int = 25) -> dict[str, Any]:
                     },
                 )
                 rec["file_ids"][kind] = str(item["file_id"])
-
         for c_yr, rec in sorted(cohorts_grouped.items(), key=lambda kv: -kv[0]):
-            pid = f"{fac_id}__{slugify(major)}__{c_yr}"
-            rec["key"] = pid
+            rec["key"] = f"{fac_id}__{slugify(major)}__{c_yr}"
             rows.append(rec)
+    return rows
 
+
+def fetch_remote_hcmut_index(*, timeout: int = 25) -> dict[str, Any]:
+    """Dynamically fetch live HCMUT curriculum index from `hcmut.edu.vn` via strict HTTPS allowlist."""
+    spa = fetch_spa_curriculum_index(timeout=timeout)
     return {
-        "fetched_at": datetime.now(UTC).isoformat(),
-        "source_url": HCMUT_INDEX_URL,
-        "home_js_url": home_js_url,
-        "chunk_id": chosen_id,
-        "chunk_hash": chosen_hash,
-        "chunk_url": chunk_url,
-        "rows": rows,
+        "fetched_at": spa["fetched_at"],
+        "source_url": spa["source_url"],
+        "home_js_url": spa["home_js_url"],
+        "chunk_id": spa["chunk_id"],
+        "chunk_hash": spa["chunk_hash"],
+        "chunk_url": spa["chunk_url"],
+        "rows": group_spa_index_to_remote_rows(spa),
     }
 
 
@@ -532,7 +597,7 @@ def check_hcmut_page_updates(
     }
 
 
-def _extract_drive_confirm_url_safe(html_text: str, file_id: str) -> str | None:
+def extract_drive_confirm_url(html_text: str, file_id: str) -> str | None:
     """Parse Google Drive virus-scan confirmation form/token and enforce allowlist."""
     form_match = re.search(
         r'<form[^>]*id=["\']download-form["\'][^>]*action=["\']([^"\']+)["\'][^>]*>(.*?)</form>',
@@ -571,6 +636,9 @@ def _extract_drive_confirm_url_safe(html_text: str, file_id: str) -> str | None:
     return None
 
 
+_extract_drive_confirm_url_safe = extract_drive_confirm_url
+
+
 def _download_drive_pdf_bytes_safe(
     file_id: str,
     *,
@@ -582,10 +650,8 @@ def _download_drive_pdf_bytes_safe(
         raise ValueError(f"Invalid Google Drive file_id: {file_id!r}")
 
     cache_path = (raw_pdf_cache_dir / f"{file_id}.pdf") if raw_pdf_cache_dir is not None else None
-    if cache_path is not None and cache_path.is_file():
-        cached = cache_path.read_bytes()
-        if len(cached) >= 16 and b"%PDF-" in cached[:1024]:
-            return cached
+    if cache_path is not None and is_valid_pdf_file(cache_path):
+        return cache_path.read_bytes()
 
     urls = (
         f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
@@ -598,7 +664,7 @@ def _download_drive_pdf_bytes_safe(
         except (urllib.error.URLError, TimeoutError, OSError):
             continue
 
-        if len(raw) >= 16 and b"%PDF-" in raw[:1024]:
+        if is_valid_pdf_bytes(raw):
             pdf_start = raw.find(b"%PDF-")
             payload = raw[pdf_start:] if pdf_start > 0 else raw
             if cache_path is not None:
@@ -608,7 +674,7 @@ def _download_drive_pdf_bytes_safe(
         if "html" in ctype.lower() or raw[:200].lstrip().startswith(b"<"):
             html_text = raw.decode("utf-8", errors="replace")
             try:
-                confirm_url = _extract_drive_confirm_url_safe(html_text, file_id)
+                confirm_url = extract_drive_confirm_url(html_text, file_id)
             except ValueError:
                 confirm_url = None
             if confirm_url:
@@ -616,7 +682,7 @@ def _download_drive_pdf_bytes_safe(
                     raw2, _ = _call_safe_https_fetch(confirm_url, timeout=timeout, cookie_jar=cj)
                 except (urllib.error.URLError, TimeoutError, OSError):
                     continue
-                if len(raw2) >= 16 and b"%PDF-" in raw2[:1024]:
+                if is_valid_pdf_bytes(raw2):
                     pdf_start = raw2.find(b"%PDF-")
                     payload = raw2[pdf_start:] if pdf_start > 0 else raw2
                     if cache_path is not None:

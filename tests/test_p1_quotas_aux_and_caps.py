@@ -614,8 +614,12 @@ def test_p1_quotas_k2027_cttt2024_and_coarse_containers_no_double_counting():
     _p_vp1, _qe_vp1, qw_vp1 = _ws_quotas("vp__vat_lieu_va_nang_luong__2024")
     assert sum(qw_vp1.values()) == 163
     assert qw_vp1.get("foreign_lang") == 20
-    assert qw_vp1.get("major_core") == 12
-    assert qw_vp1.get("major_foundation") == 51
+    # Official PFIEV PDF (163 TC): III.1(19)+IV.1-foundation(9)=28, III.2(14)+IV.1-core(3)=17, III.3(12)+IV.2(6)=18
+    assert qw_vp1.get("major_foundation") == 28
+    assert qw_vp1.get("major_core") == 17
+    assert qw_vp1.get("major_elective") == 18
+    assert qw_vp1.get("free_elective") == 9
+    assert qw_vp1.get("graduation") == 13
 
     _p_vp2, _qe_vp2, qw_vp2 = _ws_quotas("vp__vat_lieu_polymer_va_composite__2024")
     assert sum(qw_vp2.values()) <= 163
@@ -725,10 +729,11 @@ def test_p1_quotas_enrichment_schema_partial_ws_qlcn_2020_and_or_branch_edge_cas
             assert compute_canonical_block_quotas(enr, partial, primary_prefixes=prefs) == q_enr
             assert compute_canonical_block_quotas(enr, {}, primary_prefixes=prefs) == q_enr
 
-    # 2. QLCN (im) majors must NOT have their management/major credits capped at 3 TC.
-    for pid, exp_mgmt, exp_total in (
-        ("im__ky_thuat_he_thong_cong_nghiep__2023", 21, 132),
-        ("im__logistics_va_quan_ly_chuoi_cung_ung__2023", 37, 114),
+    # 2. QLCN (im) majors:
+    #    (a) Real 2023 shards parse cleanly to exact 132 TC without hijacking "Quản lý ..." course titles.
+    for pid in (
+        "im__ky_thuat_he_thong_cong_nghiep__2023",
+        "im__logistics_va_quan_ly_chuoi_cung_ung__2023",
     ):
         prog = get_program_by_id(pid)
         assert prog is not None
@@ -738,11 +743,39 @@ def test_p1_quotas_enrichment_schema_partial_ws_qlcn_2020_and_or_branch_edge_cas
         q = compute_canonical_block_quotas(
             enr, cmap, primary_prefixes=prog.get("primary_prefixes", ())
         )
-        assert q.get("management") == exp_mgmt, f"{pid}: {q}"
-        assert sum(q.values()) == exp_total, f"{pid}: {q}"
+        assert q.get("management") == 3, f"{pid}: {q}"
+        assert q.get("major_foundation") == 34, f"{pid}: {q}"
+        assert q.get("major_core") == 18, f"{pid}: {q}"
+        assert sum(q.values()) == 132, f"{pid}: {q}"
 
-    # 3. 2020 shards where block II (free_elective=9) caught IM* management or major_core courses
-    #    must not swallow those courses into free_elective coverage.
+    #    (b) QLCN (IM primary_prefix) must NOT have multi-course management blocks capped at 3 TC,
+    #        whereas non-IM engineering majors DO cap B.2.3 gen-ed management at 3 TC.
+    synth_mgmt_courses = {
+        f"IM20{i:02d}": WorkspaceCourse(
+            code=f"IM20{i:02d}",
+            name=f"Quản trị học phần {i}",
+            credits=3,
+            canonical_category="management",
+            is_mandatory=True,
+        )
+        for i in range(1, 8)
+    }
+    synth_prog = {
+        "block_quotas": {},
+        "courses": {c: {"cat": "management", "m": True, "g": []} for c in synth_mgmt_courses},
+    }
+    q_im_uncapped = compute_canonical_block_quotas(
+        synth_prog, synth_mgmt_courses, primary_prefixes=("IM",)
+    )
+    q_non_im_capped = compute_canonical_block_quotas(
+        synth_prog, synth_mgmt_courses, primary_prefixes=("CO",)
+    )
+    assert q_im_uncapped.get("management") == 21
+    assert q_non_im_capped.get("management") == 3
+
+    # 3. 2020 shards:
+    #    (a) Cleanly resynced as__vat_ly_ky_thuat__2020 parses I (87 TC) + 1 pruned specialty track II.1 (42 TC)
+    #        without triple-counting all 3 specialties or losing management=3.
     p_vlkt = get_program_by_id("as__vat_ly_ky_thuat__2020")
     assert p_vlkt is not None
     ws_vlkt = build_demo_workspace_for_program("as__vat_ly_ky_thuat__2020")
@@ -751,8 +784,51 @@ def test_p1_quotas_enrichment_schema_partial_ws_qlcn_2020_and_or_branch_edge_cas
         {c.code: c for c in ws_vlkt.courses},
         primary_prefixes=p_vlkt.get("primary_prefixes", ()),
     )
-    assert q_vlkt.get("major_core") == 36
+    assert q_vlkt.get("major_foundation") == 30
+    assert q_vlkt.get("major_core") == 34
+    assert q_vlkt.get("graduation") == 8
     assert q_vlkt.get("management") == 3
+
+    #    (b) Legacy/overlay 2020 shard where block II (free_elective=9) caught IM* management or major_core
+    #        courses must STILL not swallow those courses into free_elective coverage.
+    legacy_ii_courses = {
+        "AS2053": WorkspaceCourse(
+            code="AS2053",
+            name="Thiết bị chẩn đoán hình ảnh y học",
+            credits=3,
+            groups=("II",),
+            canonical_category="major_core",
+            is_mandatory=True,
+        ),
+        "IM1021": WorkspaceCourse(
+            code="IM1021",
+            name="Khởi nghiệp",
+            credits=3,
+            groups=("II",),
+            canonical_category="management",
+            is_mandatory=False,
+        ),
+    }
+    q_legacy_ii = compute_canonical_block_quotas(
+        {
+            "block_quotas": {
+                "II": {
+                    "title": "Các môn bắt buộc và tự chọn của chuyên ngành",
+                    "credits": 9,
+                    "cat": "free_elective",
+                }
+            },
+            "courses": {
+                "AS2053": {"cat": "major_core", "m": True, "g": ["II"]},
+                "IM1021": {"cat": "management", "m": False, "g": ["II"]},
+            },
+        },
+        legacy_ii_courses,
+        primary_prefixes=("AS",),
+    )
+    assert q_legacy_ii.get("free_elective") == 9
+    assert q_legacy_ii.get("major_core") == 3
+    assert q_legacy_ii.get("management") == 3
 
     for pid_20 in ("ck__cong_nghe_det_may__2020", "ee__ky_thuat_dien__2020"):
         p20 = get_program_by_id(pid_20)

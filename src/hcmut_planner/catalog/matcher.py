@@ -385,6 +385,75 @@ def match_program_for_workspace(
     return best_prog
 
 
+_OVERLAY_SAFE_SOFT_SKILL_CUES: tuple[str, ...] = (
+    "moi truong",
+    "ky nang",
+    "van hoa nhat",
+    "an toan lao dong",
+    "nang suat",
+    "environment",
+    "skill",
+    "ethic",
+)
+
+
+def _infer_repaired_major_category(
+    code_u: str,
+    course_name: str,
+    base: dict[str, Any],
+    pinfo: dict[str, Any],
+    *,
+    allow_elective_fallback: bool,
+) -> str:
+    """Infer graduation/major_core/major_foundation/major_elective for a misclassified external overlay course."""
+    name_f = fold_vi(course_name)
+    if (
+        bool(base.get("cap", False))
+        or bool(base.get("intern", False))
+        or any(
+            k in name_f
+            for k in ("do an tot nghiep", "luan van tot nghiep", "thuc tap ngoai truong")
+        )
+    ):
+        return "graduation"
+    if allow_elective_fallback and pinfo.get("m") is not True and pinfo.get("t") is None:
+        return "major_elective"
+    if re.fullmatch(r"[A-Z]{2}[345]\d{2}[0-9A-Z]", code_u):
+        return "major_core"
+    return "major_foundation"
+
+
+def _repair_external_overlay_category(
+    code_u: str,
+    course_name: str,
+    course_credits: int,
+    eff_category: str,
+    groups_list: list[str],
+    base: dict[str, Any],
+    pinfo: dict[str, Any],
+) -> str:
+    """Minimal defense-in-depth guard for pre-resync external Tier 3 overlay entries."""
+    if (
+        eff_category == "soft_skills_env"
+        and course_credits >= 2
+        and "S2" in groups_list
+        and not code_u.startswith(("SK", "SP", "SA", "EN"))
+        and not any(k in fold_vi(course_name) for k in _OVERLAY_SAFE_SOFT_SKILL_CUES)
+    ):
+        return _infer_repaired_major_category(
+            code_u, course_name, base, pinfo, allow_elective_fallback=False
+        )
+    if (
+        eff_category in {"pe", "defense", "grad_condition"}
+        and course_credits > 0
+        and not code_u.startswith(("PE", "MI", "SA"))
+    ):
+        return _infer_repaired_major_category(
+            code_u, course_name, base, pinfo, allow_elective_fallback=True
+        )
+    return eff_category
+
+
 def build_program_enrichment(
     program: dict[str, Any],
     *,
@@ -416,65 +485,9 @@ def build_program_enrichment(
         course_name = str(base.get("name") or code)
         course_credits = int(base.get("credits", 0))
         groups_list = list(pinfo.get("g", []))
-        # Repair legacy shards where "Kiến thức giáo dục chuyên nghiệp (Professional Education/Knowledge)"
-        # (section S2) matched bare "professional" and mislabeled major courses as soft_skills_env.
-        if (
-            eff_category == "soft_skills_env"
-            and course_credits >= 2
-            and "S2" in groups_list
-            and not code_u.startswith(("SK", "SP", "SA", "EN"))
-            and not any(
-                k in fold_vi(course_name)
-                for k in (
-                    "moi truong",
-                    "ky nang",
-                    "van hoa nhat",
-                    "an toan lao dong",
-                    "nang suat",
-                    "environment",
-                    "skill",
-                    "ethic",
-                )
-            )
-        ):
-            name_f = fold_vi(course_name)
-            if (
-                bool(base.get("cap", False))
-                or bool(base.get("intern", False))
-                or any(
-                    k in name_f
-                    for k in ("do an tot nghiep", "luan van tot nghiep", "thuc tap ngoai truong")
-                )
-            ):
-                eff_category = "graduation"
-            elif re.fullmatch(r"[A-Z]{2}[345]\d{2}[0-9A-Z]", code_u):
-                eff_category = "major_core"
-            else:
-                eff_category = "major_foundation"
-        elif (
-            eff_category in {"pe", "defense", "grad_condition"}
-            and course_credits > 0
-            and not code_u.startswith(("PE", "MI", "SA"))
-        ):
-            # Repair legacy shards where PDF block spillover dumped credit-bearing major/graduation
-            # courses into 0-TC pe/defense sections (e.g. IM 2025 S1.9, MA/CK/GE/CSE/XD S4).
-            name_f = fold_vi(course_name)
-            if (
-                bool(base.get("cap", False))
-                or bool(base.get("intern", False))
-                or any(
-                    k in name_f
-                    for k in ("do an tot nghiep", "luan van tot nghiep", "thuc tap ngoai truong")
-                )
-            ):
-                eff_category = "graduation"
-            elif pinfo.get("m") is True or pinfo.get("t") is not None:
-                if re.fullmatch(r"[A-Z]{2}[345]\d{2}[0-9A-Z]", code_u):
-                    eff_category = "major_core"
-                else:
-                    eff_category = "major_foundation"
-            else:
-                eff_category = "major_elective"
+        eff_category = _repair_external_overlay_category(
+            code_u, course_name, course_credits, eff_category, groups_list, base, pinfo
+        )
         eff_mandatory = bool(pinfo.get("m", False))
         if code_u in {"LA1003", "LA1005", "LA1007", "LA1009"} and pinfo.get("t") is not None:
             eff_mandatory = True

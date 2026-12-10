@@ -597,3 +597,444 @@ def test_combined_2026_pypdf_fallback_teaching_plan_and_partial_page_quota_prese
     # D.2 partial-page fallback MUST recover CO2039's mandatory term = 3 even though CO2039 was already in courses!
     assert res_comb["mandatory_terms"].get("CO2003") == 3
     assert res_comb["mandatory_terms"].get("CO2039") == 3
+
+
+def test_k2026_combined_banner_does_not_flip_to_teaching_plan_and_parses_talent_asterisk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Phase 3: Combined D.1+D.2 section title & 'D.2. Chuyên ngành' keep structure mode; '*' talent codes parse."""
+    import pdfplumber
+
+    from hcmut_planner.catalog.parser import parse_curriculum_pdf
+
+    class _D1Table:
+        bbox = (0, 80, 500, 420)
+
+        def extract(self):
+            return [
+                [
+                    (
+                        "D. CẤU TRÚC VÀ KẾ HOẠCH CHƯƠNG TRÌNH ĐÀO TẠO / CURRICULUM STRUCTURE AND TEACHING\n"
+                        "PLAN\nD.1. Cấu trúc chương trình đào tạo / Curriculum structure"
+                    ),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                ["STT", "Mã học phần", "Tên học phần", "Tín chỉ", "Điều kiện đăng ký"],
+                [
+                    "A.1. Toán (yêu cầu 15 tín chỉ) / Mathematics (require 15 credits)",
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                ["1", "MT1003", "Giải tích 1 / Calculus 1", "4", ""],
+                ["C.1. Bắt buộc cơ sở ngành (yêu cầu 20 tín chỉ)", None, None, None, None],
+                ["2", "CO2003*", "Cấu trúc dữ liệu / Data Structures", "4", "TQ[MT1003]"],
+                [
+                    "D.2. Chuyên ngành (yêu cầu 9 tín chỉ) / Speciality courses (require 9 credits)",
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                ["3", "CO3061", "Nhập môn AI / Intro to AI", "3", ""],
+                [
+                    "F. Học phần tốt nghiệp (yêu cầu 10 tín chỉ) / Graduation Module (require 10 credits)",
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                ["4", "CO4347*", "Đồ án Tốt nghiệp / Capstone Project", "4", "TQ[CO2003]"],
+            ]
+
+    class _D2Table:
+        bbox = (0, 500, 500, 720)
+
+        def extract(self):
+            return [
+                ["D.2. Kế hoạch giảng dạy / Teaching plan", None, None, None, None],
+                ["STT", "Mã học phần", "Tên học phần", "Tín chỉ", "Điều kiện đăng ký"],
+                ["Học kỳ 1 (Semester 1)", None, None, "16", ""],
+                ["1", "MT1003", "Giải tích 1 / Calculus 1", "4", ""],
+                ["Học kỳ 3 (Semester 3)", None, None, "17", ""],
+                ["1", "CO2003*", "Cấu trúc dữ liệu / Data Structures", "4", ""],
+            ]
+
+    class _FakeK2026Page:
+        chars = "x" * 300
+        height = 842.0
+
+        def extract_text(self):
+            return (
+                "Mã chương trình đào tạo DH_CQ_MT_7480106_2026\n"
+                "Số tín chỉ yêu cầu 129\n"
+                "D. CẤU TRÚC VÀ KẾ HOẠCH CHƯƠNG TRÌNH ĐÀO TẠO / CURRICULUM STRUCTURE AND TEACHING PLAN\n"
+                "D.1. Cấu trúc chương trình đào tạo / Curriculum structure\n"
+                "D.2. Chuyên ngành (yêu cầu 9 tín chỉ)\n"
+                "MT1003 CO2003* CO3061 CO4347*\n"
+                "D.2. Kế hoạch giảng dạy / Teaching plan\n"
+            )
+
+        def find_tables(self):
+            return [_D1Table(), _D2Table()]
+
+        def extract_words(self):
+            # Include both "D.2. Chuyên ngành" (inside _D1Table at top=260) and "D.2. Kế hoạch giảng dạy" (at top=490)
+            return [
+                {"text": "D.2.", "x0": 20.0, "top": 260.0},
+                {"text": "Chuyên", "x0": 45.0, "top": 260.0},
+                {"text": "ngành", "x0": 90.0, "top": 260.0},
+                {"text": "D.2.", "x0": 20.0, "top": 490.0},
+                {"text": "Kế", "x0": 45.0, "top": 490.0},
+                {"text": "hoạch", "x0": 65.0, "top": 490.0},
+                {"text": "giảng", "x0": 100.0, "top": 490.0},
+                {"text": "dạy", "x0": 135.0, "top": 490.0},
+            ]
+
+    class _FakePdf:
+        def __init__(self) -> None:
+            self.pages = [_FakeK2026Page()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    dummy = tmp_path / "k2026_combined.pdf"
+    dummy.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(pdfplumber, "open", lambda _p: _FakePdf())
+    res = parse_curriculum_pdf(dummy, hint_kind="combined", faculty_id="cse")
+    assert res["status"] == "ok"
+    assert res["detected_kind"] == "combined_2026"
+    assert res["block_quotas"]["A.1"]["credits"] == 15
+    assert res["block_quotas"]["C.1"]["credits"] == 20
+    assert res["block_quotas"]["D.2"]["credits"] == 9
+    assert res["block_quotas"]["F"]["credits"] == 10
+    assert "CO2003" in res["courses"] and res["courses"]["CO2003"]["credits"] == 4
+    assert "CO4347" in res["courses"] and res["courses"]["CO4347"]["cat"] == "graduation"
+    assert res["mandatory_terms"] == {"MT1003": 1, "CO2003": 3}
+
+
+def test_honors_credit_column_and_roman_multiline_headings():
+    """Phase 3: 'Honors Credit' must not overwrite Credits col; Roman I/II.1 headings capture quotas cleanly."""
+    from hcmut_planner.catalog.parser import _detect_table_columns, _parse_block_heading
+
+    cols = _detect_table_columns(
+        [
+            "STT\nNo.",
+            "MSMH\nCourse ID",
+            "Tên môn học\nCourse Title",
+            "Tín chỉ\nCredit",
+            "Khối kiến thức\nSubject Group",
+            "Môn cốt lõi TN\nHonors Credit",
+        ]
+    )
+    assert cols is not None
+    assert cols["credits"] == 3
+    assert cols["notes"] == 5
+
+    h_roman = _parse_block_heading("I. Các môn bắt buộc (Compulsary Courses) 87")
+    assert h_roman is not None and h_roman["id"] == "I" and h_roman["quota"] == 87
+
+    h_roman_sub = _parse_block_heading("II.1 Chuyên ngành: Kỹ thuật Cơ điện tử 43")
+    assert h_roman_sub is not None and h_roman_sub["id"] == "II.1" and h_roman_sub["quota"] == 43
+
+    # 2024+ lettered block I. Điều kiện tốt nghiệp must NOT be misparsed as Roman mandatory block
+    h_grad_cond = _parse_block_heading("I. Điều kiện tốt nghiệp (yêu cầu 2 môn học)")
+    assert h_grad_cond is not None and h_grad_cond["id"] == "I" and h_grad_cond["quota"] is None
+
+    # 2022-2023 plain elective group headings
+    h_elec = _parse_block_heading("Nhóm tự chọn A (chọn 12 tín chỉ trong các học phần sau)")
+    assert h_elec is not None and h_elec["flag"] == "TC" and h_elec["quota"] == 12
+
+    # Vietnamese 'toán' homographs ('tính toán', 'an toàn', 'kế toán', 'toàn cầu') must NOT classify specialty tracks as math_science
+    from hcmut_planner.catalog.parser import _is_track_heading, classify_canonical_category
+
+    for specialty_title in (
+        "Chuyên ngành: Hệ thống tính toán hiện đại",
+        "Định hướng: An toàn thông tin",
+        "Chuyên ngành: Kế toán doanh nghiệp",
+        "Chuyên ngành: Quản trị toàn cầu",
+    ):
+        assert (
+            classify_canonical_category("XX0000", specialty_title, specialty_title)
+            != "math_science"
+        )
+        assert _is_track_heading("II.1", specialty_title, True) is True
+    assert (
+        classify_canonical_category("XX0000", "Toán và Khoa học Tự nhiên", "Toán") == "math_science"
+    )
+
+
+def test_incomplete_khgd_only_cohort_inherits_prior_ctdt_in_build_catalog_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Phase 3: Early-year KHGD-only cohort (<35 courses, <=4 sems) inherits nearest prior CTĐT structure."""
+    from hcmut_planner.catalog import parser as catalog_parser
+
+    prior_courses = {
+        f"ME{1000 + i}": {
+            "name": f"Học phần {i}",
+            "credits": 3,
+            "groups": ["CO_SO_NGANH"],
+            "cat": "major_foundation",
+            "mandatory": True,
+            "rules": [],
+        }
+        for i in range(50)
+    }
+    prior_courses["MT1003"] = {
+        "name": "Giải tích 1",
+        "credits": 4,
+        "groups": ["TOAN"],
+        "cat": "math_science",
+        "mandatory": True,
+        "rules": [],
+    }
+    parsed_by_fid = {
+        "FID_2023_CTDT": {
+            "status": "ok",
+            "program_code": "2023_CK_SN",
+            "total_credits": 162,
+            "courses": prior_courses,
+            "mandatory_terms": {},
+            "block_quotas": {
+                "S3": {
+                    "title": "Tự chọn tự do: 9 tín chỉ",
+                    "mandatory": False,
+                    "credits": 9,
+                    "cat": "free_elective",
+                }
+            },
+            "tracks": [],
+            "tctl_gates": {},
+        },
+        "FID_2023_KHGD": {
+            "status": "ok",
+            "program_code": "",
+            "total_credits": 162,
+            "courses": {},
+            "mandatory_terms": {"MT1003": 1, "ME1005": 5, "ME1010": 7},
+            "block_quotas": {},
+            "tracks": [],
+            "tctl_gates": {},
+        },
+        "FID_2024_KHGD_Y1": {
+            "status": "ok",
+            "program_code": "",
+            "total_credits": 162,
+            "courses": {
+                "MT1003": {
+                    "name": "Giải tích 1",
+                    "credits": 4,
+                    "groups": [],
+                    "cat": "math_science",
+                    "mandatory": True,
+                    "rules": [],
+                }
+            },
+            "mandatory_terms": {"MT1003": 1},
+            "block_quotas": {},
+            "tracks": [],
+            "tctl_gates": {},
+        },
+    }
+
+    def _fake_parse(pdf_path: Path, *, hint_kind: str = "ctdt", faculty_id: str = ""):
+        return parsed_by_fid[pdf_path.stem]
+
+    monkeypatch.setattr(catalog_parser, "parse_curriculum_pdf", _fake_parse)
+    spa_index = {
+        "index_url": "https://hcmut.edu.vn/test",
+        "chunk_url": "https://hcmut.edu.vn/chunk.js",
+        "faculties_count": 1,
+        "majors_count": 1,
+        "total_links": 3,
+        "unique_file_ids_count": 3,
+        "rows": [
+            {
+                "faculty": "Khoa Cơ khí",
+                "major": "Song ngành Thử nghiệm",
+                "combined": [],
+                "ctdt": [{"cohort": "2023", "cohort_year": 2023, "file_id": "FID_2023_CTDT"}],
+                "khgd": [
+                    {"cohort": "Từ 2024", "cohort_year": 2024, "file_id": "FID_2024_KHGD_Y1"},
+                    {"cohort": "2023", "cohort_year": 2023, "file_id": "FID_2023_KHGD"},
+                ],
+            }
+        ],
+    }
+    dl_res = {fid: {"status": "cached"} for fid in parsed_by_fid}
+    cat, audit = catalog_parser.build_catalog_bundle(
+        spa_index=spa_index,
+        pdf_dir=tmp_path,
+        download_results=dl_res,
+        parse_workers=1,
+    )
+    p24 = cat["programs"]["ck__song_nganh_thu_nghiem__2024"]
+    assert len(p24["courses"]) == 51
+    assert p24["total_credits"] == 162
+    assert p24["block_quotas"]["S3"]["credits"] == 9
+    assert p24["courses"]["MT1003"]["t"] == 1
+    assert p24["courses"]["ME1005"]["t"] == 5
+    audit_24 = next(
+        a for a in audit["programs"] if a["program_id"] == "ck__song_nganh_thu_nghiem__2024"
+    )
+    assert audit_24["file_ids"] == {"khgd": "FID_2024_KHGD_Y1"}
+    assert audit_24["inherited_ctdt_from"] == 2023
+
+
+def test_fetch_hcmut_curricula_script_reuses_catalog_sync_ssot():
+    """Phase 3: scripts/fetch_hcmut_curricula.py delegates SPA/Drive parsing to catalog.sync SSOT."""
+    import importlib.util
+
+    from hcmut_planner.catalog import sync as catalog_sync
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "fetch_hcmut_curricula.py"
+    spec = importlib.util.spec_from_file_location("fetch_hcmut_curricula_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod.fetch_spa_curriculum_index is catalog_sync.fetch_spa_curriculum_index
+    assert mod.extract_drive_file_id is catalog_sync.extract_drive_file_id
+    assert mod.parse_cohort_year is catalog_sync.parse_cohort_year
+    assert mod.is_valid_pdf_bytes is catalog_sync.is_valid_pdf_bytes
+    assert mod.is_valid_pdf_file is catalog_sync.is_valid_pdf_file
+
+    # Verify group_spa_index_to_remote_rows pairs combined/ctdt/khgd cleanly
+    grouped = catalog_sync.group_spa_index_to_remote_rows(
+        {
+            "rows": [
+                {
+                    "faculty": "Khoa Khoa học và Kỹ thuật Máy tính",
+                    "major": "Khoa học Máy tính",
+                    "combined": [
+                        {"cohort": "Từ 2026", "cohort_year": 2026, "file_id": "FID_2026_COMB"}
+                    ],
+                    "ctdt": [{"cohort": "Từ 2024", "cohort_year": 2024, "file_id": "FID_2024_C"}],
+                    "khgd": [{"cohort": "2024", "cohort_year": 2024, "file_id": "FID_2024_K"}],
+                }
+            ]
+        }
+    )
+    by_key = {r["key"]: r for r in grouped}
+    assert by_key["cse__khoa_hoc_may_tinh__2026"]["file_ids"] == {"combined": "FID_2026_COMB"}
+    assert by_key["cse__khoa_hoc_may_tinh__2024"]["file_ids"] == {
+        "ctdt": "FID_2024_C",
+        "khgd": "FID_2024_K",
+    }
+
+
+def test_all_318_packaged_curricula_disk_and_runtime_invariants():
+    """Phase 3.4: Verify BOTH raw on-disk packaged shards AND runtime enrichment/quotas across all 318 HCMUT CTĐTs."""
+    from hcmut_planner.catalog.matcher import build_program_enrichment
+    from hcmut_planner.catalog.store import clear_catalog_caches, load_hcmut_catalog
+    from hcmut_planner.domain.models import WorkspaceCourse
+    from hcmut_planner.rules.academic import compute_canonical_block_quotas
+
+    clear_catalog_caches()
+    cat = load_hcmut_catalog()
+    programs = cat["programs"]
+    global_courses = cat["courses"]
+
+    assert len(programs) == 318
+    assert cat["meta"]["faculties_count"] == 13
+    assert cat["meta"]["majors_count"] == 68
+    assert len(global_courses) >= 2000
+
+    ee_dual_2024_seen = 0
+    k2026_seen = 0
+    intro_codes = {"CO1005", "EE1001", "ME1001"}
+
+    for pid, prog in sorted(programs.items()):
+        raw_courses = prog["courses"]
+        raw_bq = prog.get("block_quotas") or {}
+        cohort_year = int(prog["cohort_year"])
+        total_credits = int(prog.get("total_credits") or 132)
+
+        # 1. Disk-level completeness: zero truncated shards, zero mandatory=0 shards
+        assert len(raw_courses) >= 40, f"{pid} truncated on disk: {len(raw_courses)} courses"
+        mand_cnt = sum(1 for info in raw_courses.values() if info.get("m"))
+        assert mand_cnt > 0, f"{pid} has mandatory=0 on disk"
+
+        # 2. Disk-level spillover hygiene: zero credit-bearing PE/defense/grad_condition, zero S2->soft_skills_env,
+        #    zero intro courses mislabeled as soft_skills_env, zero >6 TC soft_skills_env block quotas
+        for code, cinfo in raw_courses.items():
+            cr = int(global_courses.get(code, {}).get("credits", 0))
+            raw_cat = cinfo.get("cat")
+            if cr > 0 and not code.startswith(("PE", "MI", "SA")):
+                assert raw_cat not in {"pe", "defense", "grad_condition"}, (
+                    f"{pid} disk spillover: {code} ({cr} TC) has cat={raw_cat!r}"
+                )
+            if cr >= 2 and "S2" in (cinfo.get("g") or []):
+                assert raw_cat != "soft_skills_env", (
+                    f"{pid} disk S2 soft_skills_env spillover on {code}"
+                )
+            if code in intro_codes:
+                assert raw_cat != "soft_skills_env", (
+                    f"{pid} intro course {code} mislabeled as soft_skills_env on disk"
+                )
+        for bid, bq_val in raw_bq.items():
+            if bq_val.get("cat") == "soft_skills_env":
+                assert int(bq_val.get("credits") or 0) <= 6, (
+                    f"{pid} oversized soft_skills_env block_quota {bid}: {bq_val}"
+                )
+
+        # 3. Runtime enrichment + canonical block quotas across ALL 318 curricula
+        enr = build_program_enrichment(prog, catalog=cat)
+        wc_map = {
+            code: WorkspaceCourse(
+                code=code,
+                name=info["name"],
+                credits=info["credits"],
+                groups=tuple(info["groups"]),
+                mandatory_term=info["mandatory_term"],
+                canonical_category=info["category"],
+                is_mandatory=info["mandatory"],
+            )
+            for code, info in enr["courses"].items()
+        }
+        quotas = compute_canonical_block_quotas(
+            enr, wc_map, primary_prefixes=enr.get("primary_prefixes") or ()
+        )
+        qsum = sum(quotas.values())
+        ratio = qsum / total_credits
+        assert 0.70 <= ratio <= 1.35, (
+            f"{pid} runtime quota sum {qsum}/{total_credits} ({ratio:.1%}) out of [70%, 135%]: {quotas}"
+        )
+        assert quotas.get("major_elective", 0) <= 45, (
+            f"{pid} runtime major_elective dump ({quotas.get('major_elective')} TC): {quotas}"
+        )
+        assert not (quotas.get("major_elective", 0) > 45 and quotas.get("major_foundation", 0) == 0)
+
+        # 4. All 6 EE Dual-Degree K2024 programs repaired (>=70 courses, ~162-163 TC quotas)
+        if pid.startswith("ee__song_nganh_") and cohort_year == 2024:
+            ee_dual_2024_seen += 1
+            assert len(raw_courses) >= 70, f"{pid} has only {len(raw_courses)} courses"
+            assert total_credits in (162, 163), f"{pid} unexpected total_credits={total_credits}"
+            assert raw_bq, f"{pid} missing block_quotas"
+            assert 150 <= qsum <= 175, f"{pid} unexpected quota sum {qsum}: {quotas}"
+
+        # 5. All 44 text-layer K2026 programs across all 13 faculties have full D.1 block_quotas & accurate totals
+        if cohort_year == 2026:
+            k2026_seen += 1
+            assert len(raw_bq) >= 10, f"{pid} under-parsed K2026 block_quotas ({len(raw_bq)})"
+            assert 0.90 <= ratio <= 1.10, (
+                f"{pid} K2026 quota sum {qsum}/{total_credits} ({ratio:.1%}) out of [90%, 110%]: {quotas}"
+            )
+
+    assert ee_dual_2024_seen == 6
+    assert k2026_seen == 44
+
+    # Spot-check previously broken multi-faculty K2026 & talent-core '*' programs
+    assert "CO4347" in programs["cse__ky_thuat_may_tinh__2026"]["courses"]
+    assert programs["ma__ky_thuat_vat_lieu__2026"]["block_quotas"]
+    assert programs["im__quan_tri_kinh_doanh__2026"]["block_quotas"]
+    assert programs["ck__ky_thuat_det__2026"]["block_quotas"]
+    assert programs["xd__ky_thuat_xay_dung__2026"]["block_quotas"]

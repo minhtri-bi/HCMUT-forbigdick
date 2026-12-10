@@ -125,13 +125,14 @@ def _build_stability_workspace() -> WorkspaceData:
             capacity=60,
             slots=(WorkspaceSlot(day=5, start=7, end=10, room="B1-102", campus="CS1"),),
         ),
-        # SP1031: A01 is Tue P7-8 (CS2, open); A02 is Fri P2-3 (CS2, open).
+        # SP1031: A01 is Mon P7-8 (CS2, open — shares Mon with D1 CO2017 A01 so pure CP-SAT in
+        # free_days mode keeps D1 CO2017 A01 with 0 D1 edits); A02 is Fri P2-3 (CS2, open).
         WorkspaceSection(
             code="SP1031",
             group="A01",
             registered=20,
             capacity=60,
-            slots=(WorkspaceSlot(day=3, start=7, end=8, room="H2-101", campus="CS2"),),
+            slots=(WorkspaceSlot(day=2, start=7, end=8, room="H2-101", campus="CS2"),),
         ),
         WorkspaceSection(
             code="SP1031",

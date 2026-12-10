@@ -1862,7 +1862,9 @@ def compute_canonical_block_quotas(
             return _is_child_block_id(parent_id, child_id, collapse_doubled=collapse_doubled)
 
         # Detect cross-root misnumbered orphan sub-blocks immediately following an empty container
-        # (e.g. I.2.4=14 followed by A.3.4.1=8, A.3.4.2=3, A.3.4.3=3 where A.3.4 is absent).
+        # (e.g. I.2.4=14 followed by A.3.4.1=8, A.3.4.2=3, A.3.4.3=3 where A.3.4 is absent,
+        #  or S3=61 followed by III.1=28, III.2=27, III.3=6 where Roman III == Arabic 3).
+        _roman_to_digit = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6"}
         dedup_tok_set = {_block_id_tokens(b, collapse_doubled=collapse_doubled) for b in dedup_ids}
         direct_prog_groups = {
             _norm_block_id_key(g) for pc in prog_courses.values() for g in _prog_course_groups(pc)
@@ -1872,17 +1874,26 @@ def compute_canonical_block_quotas(
             p_cr = int(quotas[bid].get("credits") or 0)
             if p_cr <= 0 or any(_is_parent(bid, o) for o in dedup_ids):
                 continue
-            if _norm_block_id_key(bid) in direct_prog_groups:
-                continue
             b_toks = _block_id_tokens(bid, collapse_doubled=collapse_doubled)
             if not b_toks or idx_b + 2 >= len(dedup_ids):
                 continue
             nxt_toks = _block_id_tokens(dedup_ids[idx_b + 1], collapse_doubled=collapse_doubled)
-            if len(nxt_toks) < 3 or nxt_toks[0] == b_toks[0]:
+            if len(nxt_toks) < 2 or nxt_toks[0] == b_toks[0]:
                 continue
             orphan_parent = nxt_toks[:-1]
-            if orphan_parent in dedup_tok_set or orphan_parent[-1] != b_toks[-1]:
+            if orphan_parent in dedup_tok_set:
                 continue
+            is_arabic_roman_pair = (
+                len(nxt_toks) == 2
+                and len(b_toks) == 2
+                and b_toks[0] == "S"
+                and _roman_to_digit.get(orphan_parent[0]) == b_toks[1]
+            )
+            if not is_arabic_roman_pair:
+                if _norm_block_id_key(bid) in direct_prog_groups:
+                    continue
+                if len(nxt_toks) < 3 or orphan_parent[-1] != b_toks[-1]:
+                    continue
             run_crs: list[int] = []
             j = idx_b + 1
             while j < len(dedup_ids):
@@ -2002,10 +2013,26 @@ def compute_canonical_block_quotas(
                 continue
             p_cr = int((quotas.get(p_anc) or {}).get("credits") or 0)
             if p_cr > 0:
-                # Additive AND-siblings fit inside p_cr; only prune genuine OR-tracks exceeding p_cr.
+                # When every branch is directly a declared specialty track alongside mandatory non-track
+                # siblings (e.g. II.1=39 core alongside OR-tracks II.2=25 / II.3=25 inside II=72),
+                # subtract non-track siblings so OR-tracks exceeding the remaining budget are pruned cleanly
+                # without disturbing intermediate additive containers (e.g. CTTT B.1 / B.2 inside B=24).
+                eff_p_cr = p_cr
+                if all(b in track_ids for b in branches):
+                    branch_set = set(branches)
+                    non_track_cr = sum(
+                        int(quotas[k].get("credits") or 0)
+                        for k in _direct_children(p_anc, dedup_ids)
+                        if k not in branch_set
+                        and not any(k == ex or _is_parent(ex, k) for ex in excluded_branches)
+                        and int(quotas[k].get("credits") or 0) > 0
+                    )
+                    if 0 < non_track_cr < p_cr:
+                        eff_p_cr = p_cr - non_track_cr
+                # Additive AND-siblings fit inside eff_p_cr; only prune genuine OR-tracks exceeding eff_p_cr.
                 if (
-                    sum(pos_crs) > p_cr * 1.15
-                    and sum(1 for c in pos_crs if c >= int(p_cr * 0.6)) >= 2
+                    sum(pos_crs) > eff_p_cr * 1.15
+                    and sum(1 for c in pos_crs if c >= int(eff_p_cr * 0.6)) >= 2
                 ):
                     for b in branches[1:]:
                         excluded_branches.add(b)
@@ -2211,7 +2238,10 @@ def compute_canonical_block_quotas(
 
             has_subgroups = any(via_sub for _, _, _, _, _, _, via_sub in members)
             is_coarse_container = (
-                has_subgroups or cat == "major_foundation" or (cat == "political_law" and cr >= 20)
+                has_subgroups
+                or cat == "major_foundation"
+                or (cat == "political_law" and cr >= 20)
+                or (cat == "major_core" and cr >= 35 and (bid == "II" or bid.startswith("II.")))
             )
             if not is_coarse_container:
                 required[cat] += cr
