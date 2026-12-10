@@ -323,11 +323,13 @@ class SseConnectionLimiter:
             return True
 
     def release(self, owner_key: str) -> None:
-        """Release one previously acquired SSE slot for ``owner_key``."""
+        """Release one previously acquired SSE slot for ``owner_key`` (safe no-op if absent)."""
         key = owner_key or "anon"
         with self._lock:
-            self._active_total = max(0, self._active_total - 1)
             cur_owner = self._active_by_owner.get(key, 0)
+            if cur_owner <= 0:
+                return
+            self._active_total = max(0, self._active_total - 1)
             if cur_owner <= 1:
                 self._active_by_owner.pop(key, None)
             else:

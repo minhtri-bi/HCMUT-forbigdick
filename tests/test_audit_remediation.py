@@ -1427,7 +1427,10 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
                   a.click();
                 }"""
             )
-            page.wait_for_timeout(250)
+            page.wait_for_function(
+                '() => (document.getElementById("toastRegion")?.innerText || "").includes("EXDATE")',
+                timeout=5000,
+            )
             toast_text = page.locator("#toastRegion").inner_text()
             assert "EXDATE" in toast_text
             assert console_errs == [] and page_errs == []
@@ -1539,7 +1542,7 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
             tm_page.evaluate(
                 '() => { document.getElementById("ketQuaDangKy").innerHTML = "<p>Chưa đăng ký môn học nào</p>"; }'
             )
-            tm_page.wait_for_timeout(350)
+            tm_page.wait_for_selector("#bkplan-tm-hud .bkplan-tm-item.is-done", timeout=5000)
             assert "is-done" in (
                 tm_page.locator("#bkplan-tm-hud .bkplan-tm-item").first.get_attribute("class") or ""
             )
@@ -2560,17 +2563,24 @@ def test_phase1_bkalendar_dom_id_integrity_and_ci_workflow(tmp_path: Path) -> No
     spec.loader.exec_module(bundler)
     assert bundler.find_missing_dom_ids(web_dir) == []
 
-    # Negative check: synthetic dead DOM ID must be caught
+    # Negative check: synthetic dead DOM IDs in both $() and document.getElementById() must be caught
     fake_web = tmp_path / "web"
     fake_js = fake_web / "js"
     fake_js.mkdir(parents=True)
     (fake_web / "index.html").write_text('<div id="calPreviewList"></div>', encoding="utf-8")
+    (fake_js / "01_theme_studio.js").write_text(
+        'document.getElementById("calPreviewList");\ndocument.getElementById("deadThemeControl");\n',
+        encoding="utf-8",
+    )
     (fake_js / "10_bkalendar.js").write_text(
         '$("calPreviewList")?.click();\n$("calEventsList")?.addEventListener("click", () => {});\n',
         encoding="utf-8",
     )
     missing = bundler.find_missing_dom_ids(fake_web, fake_js)
-    assert missing == [("10_bkalendar.js", 2, "calEventsList")]
+    assert missing == [
+        ("01_theme_studio.js", 2, "deadThemeControl"),
+        ("10_bkalendar.js", 2, "calEventsList"),
+    ]
 
     # CI workflow covers fix/** branches, bundle check, scripts ruff, and node --check
     ci_yml = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
