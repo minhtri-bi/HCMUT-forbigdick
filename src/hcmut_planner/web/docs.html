@@ -1387,7 +1387,7 @@
           <div class="mini-card">
             <h4>Chạy Local trên Windows</h4>
             <ul>
-              <li>Chạy hoàn toàn trên <code>127.0.0.1:8765</code> bằng lệnh <code>lemmecum</code> hoặc file <code>Chay-Lich-Bach-Khoa.bat</code>.</li>
+              <li>Chạy hoàn toàn trên <code>127.0.0.1:8765</code> bằng file <code>Chay-Lich-Bach-Khoa.bat</code> hoặc lệnh <code>uv run python -m hcmut_planner.webapp</code>.</li>
               <li>Hỗ trợ cửa sổ Edge tương tác (tiện khi tài khoản bật xác thực 2 bước 2FA).</li>
               <li>Có nút <em>Mở Edge đã đăng nhập + Tô sáng</em> để vào thẳng MyBK DKMH mà không cần cài Tampermonkey.</li>
             </ul>
@@ -1427,7 +1427,7 @@
           <div class="mini-card">
             <h3>Tầng 1 · Bắt buộc</h3>
             <p>
-              Bao gồm các môn bắt buộc đến hạn/trễ hạn theo Kế hoạch giảng dạy (KHGD) và các môn học lại chưa qua (điểm <code>F</code>, <code>KD</code>..., kể cả môn <code>0 TC</code> chưa đạt). Bộ giải luôn ưu tiên giữ Tầng 1 trước khi lấp Tầng 2.
+              Bao gồm các môn bắt buộc đến hạn/trễ hạn theo Kế hoạch giảng dạy (KHGD) và các môn học lại chưa qua (điểm <code>F</code>, <code>CT</code>, <code>VT</code>, <code>KD</code>..., kể cả môn <code>0 TC</code> chưa đạt; môn rút <code>RT</code> không tính là môn rớt bắt buộc). Bộ giải luôn ưu tiên giữ Tầng 1 trước khi lấp Tầng 2.
             </p>
           </div>
           <div class="mini-card">
@@ -1553,17 +1553,17 @@
           <li><strong>Ẩn 0 TC:</strong> Ẩn toàn bộ môn <code>0 TC</code> chưa ghim để tập trung hoàn toàn vào tín chỉ chính khóa.</li>
         </ul>
         <div class="callout is-amber">
-          <span class="callout-title">Cảnh báo sàn tối thiểu 11 TC/học kỳ chính</span>
-          Theo quy chế đào tạo HCMUT, học kỳ chính yêu cầu đăng ký tối thiểu <strong>11 TC</strong> tính sàn (các môn <code>0 TC</code>, môn mở rộng CNTN <code>D.3</code> và Anh văn cơ bản <code>LA0017</code>/<code>LA0019</code> <strong>không tính</strong> vào sàn này). Khi phương án dưới 11 TC tính sàn, BK Plan hiển thị nhãn <code>&lt; 11 TC sàn</code> kèm lưu ý miễn trừ cho <strong>học kỳ cuối</strong> hoặc sinh viên theo diện <strong>lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ</strong>.
+          <span class="callout-title">Cảnh báo sàn 11 TC/HK chính, trần HK Hè (HK3 ≤ 8 TC) &amp; Cảnh báo học vụ (≤ 14 TC)</span>
+          Theo quy chế đào tạo HCMUT, học kỳ chính yêu cầu đăng ký tối thiểu <strong>11 TC</strong> tính sàn (các môn <code>0 TC</code>, môn mở rộng CNTN <code>D.3</code> và Anh văn cơ bản <code>LA0017</code>/<code>LA0019</code> <strong>không tính</strong> vào sàn này). Với <strong>Học kỳ Hè (HK3)</strong>, hệ thống tự động đặt giới hạn tối đa <strong>8 TC</strong> và không áp cảnh báo sàn 11 TC; với sinh viên diện <strong>Cảnh báo học vụ</strong> (<code>GPA 4.0 &lt; 2.00</code>), trần tín chỉ khuyến nghị được siết về <strong>≤ 14 TC/HK</strong>. Khi phương án dưới 11 TC tính sàn ở kỳ chính, BK Plan hiển thị nhãn <code>&lt; 11 TC sàn</code> kèm lưu ý miễn trừ cho <strong>học kỳ cuối</strong> hoặc sinh viên theo diện <strong>lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ</strong>.
         </div>
 
-        <h3>Xếp lịch nhận biết tuần học (lịch Lab cách tuần &amp; môn nửa học kỳ)</h3>
+        <h3>Xếp lịch nhận biết tuần học (lịch Lab cách tuần, tiết tối 15–16 &amp; Chủ nhật)</h3>
         <p>
-          Theo đúng quy tắc MyBK ĐKMH toàn trường, hai học phần có thể xếp chung một khung <strong>Thứ + Tiết</strong> nếu <strong>không có bất kỳ tuần học nào giao nhau</strong> — phổ biến ở các buổi Thí nghiệm / Lab cách tuần (tuần chẵn vs tuần lẻ trên CSE, Điện–Điện tử, Cơ khí, Hóa học, Xây dựng, Vật liệu, Địa chất, Môi trường, PFIEV, Tiên tiến) hoặc các học phần nửa đầu vs nửa cuối học kỳ (GDQP <code>MI1003</code>, Lý luận chính trị, Thực tập xưởng, Chuyên đề, SHCD <code>SA000x</code>, Kỹ năng <code>SK*</code>/<code>SP*</code>).
+          Theo đúng quy tắc MyBK ĐKMH toàn trường, hai học phần có thể xếp chung một khung <strong>Thứ + Tiết</strong> nếu <strong>không có bất kỳ tuần học nào giao nhau</strong> — phổ biến ở các buổi Thí nghiệm / Lab cách tuần (tuần chẵn vs tuần lẻ trên CSE, Điện–Điện tử, Cơ khí, Hóa học, Xây dựng, Vật liệu, Địa chất, Môi trường, PFIEV, Tiên tiến) hoặc các học phần nửa đầu vs nửa cuối học kỳ (GDQP <code>MI1003</code>, Lý luận chính trị, Thực tập xưởng, Chuyên đề, SHCD <code>SA000x</code>, Kỹ năng <code>SK*</code>/<code>SP*</code>). Lưới TKB và khung giờ bận hỗ trợ đầy đủ cả <strong>Tiết tối 15–16 (20:00–21:50)</strong>, <strong>Chủ nhật</strong> và dải riêng cho các học phần chưa xếp giờ (<code>TBA</code> như Đồ án / Thực tập).
         </p>
         <ul>
           <li><strong>Giữ nguyên biến thể Lab chẵn/lẻ:</strong> Bộ giải phân biệt đầy đủ các phân nhóm khác tuần học (VD: <code>A01_A01</code> tuần chẵn vs <code>A01_A02</code> tuần lẻ) thay vì gộp trùng mất phương án.</li>
-          <li><strong>Chuyển cơ sở &amp; nghỉ trưa đúng tuần thực học:</strong> Hai buổi CS1 ↔ CS2 hoặc hai tiết liền trưa <code>P6–P7</code> chỉ tính xung đột / phạt chuyển cơ sở khi xảy ra trong <em>cùng ít nhất một tuần</em>.</li>
+          <li><strong>Chuyển cơ sở &amp; nghỉ trưa đúng tuần thực học:</strong> Hai buổi CS1 ↔ CS2 (bao gồm cả chuyển cơ sở <em>ngay bên trong cùng một nhóm lớp</em> giữa Lý thuyết và Lab/Thí nghiệm) hoặc hai tiết liền trưa <code>P6–P7</code> chỉ tính xung đột / phạt chuyển cơ sở khi xảy ra trong <em>cùng ít nhất một tuần</em>.</li>
           <li><strong>Hiển thị rõ trên lưới TKB &amp; bảo vệ an toàn khi thiếu tuần:</strong> Khi hai môn khác tuần dùng chung một ô giờ, lưới TKB chia đôi thẻ đặt cạnh nhau kèm nhãn dải tuần gọn (VD: <code>T8,10…14</code> vs <code>T7,9…13</code>, hoặc <code>T1–7</code> vs <code>T8–15</code>) và chú thích <em>Khác tuần — không trùng lịch</em>. Nếu ít nhất một buổi thiếu dữ liệu tuần, hệ thống mặc định <strong>chặn an toàn</strong> để tránh trùng giờ ngoài ý muốn.</li>
         </ul>
       </section>
@@ -1861,7 +1861,7 @@
           <div class="mini-card">
             <h4>🔥 Theo độ nóng (mặc định)</h4>
             <p>
-              Đưa các lớp <strong>sát chỗ / ít suất trống</strong> (và bước hủy giải phóng giờ nếu có) lên bấm đầu tiên. Phù hợp nhất vào phút mở cổng ĐKMH khi nhiều lớp dễ hết chỗ trong vài chục giây.
+              Ưu tiên các lớp <strong>sát chỗ / ít suất trống</strong> bên trong từng bậc an toàn, đồng thời <strong>luôn giữ chặt thứ tự phụ thuộc</strong> (Hủy Đ1 khi chạm trần tín chỉ, Đổi nhóm Đ1 giải phóng khung giờ và môn song hành <code>SH</code> luôn đứng trước Đăng ký mới). Phù hợp nhất vào phút mở cổng ĐKMH mà không lo lỗi trùng TKB hay vượt trần TC.
             </p>
           </div>
           <div class="mini-card">
@@ -1898,7 +1898,7 @@
           <ul>
             <li><strong>Tự nhận đã đúng nhóm:</strong> khớp cả nhóm gọn lẫn nhóm lặp (ví dụ <code>L01</code> ↔ <code>L01_L01</code>) để đánh dấu xong và bỏ qua bước tìm thừa.</li>
             <li><strong>Tự nâng cấp thành ĐỔI Đ1:</strong> nếu bạn đã đăng ký môn đó ở nhóm khác, trợ lý tự chuyển thành bước đổi nhóm (ví dụ <code>L01 → L02</code>) và tô viền cam đồng bộ trên bảng Đ1 lẫn danh sách nhóm lớp.</li>
-            <li><strong>Cảnh báo môn Đ1 dư / trùng giờ:</strong> nếu trên MyBK có môn Đ1 ngoài lịch chia sẻ hoặc trùng khung tiết với môn mục tiêu, trợ lý hiện dải cảnh báo màu hổ phách nhắc bạn kiểm tra hủy trước khi bấm Chọn — giữ nguyên <strong>100% chỉ đọc</strong>, không tự bấm đăng ký hay hủy.</li>
+            <li><strong>Cảnh báo môn Đ1 dư / trùng giờ theo tuần học &amp; hỗ trợ CNTN D.3:</strong> trợ lý hỗ trợ đầy đủ 127 mã môn có hậu tố chữ của hệ CNTN (<code>CO200B</code>, <code>EE100E</code>...), chỉ đánh dấu hoàn thành bước <em>Hủy Đ1</em> sau khi bảng Đ1 trên MyBK đã tải xong hoàn toàn, và đối chiếu trùng lịch theo đúng <strong>tuần thực học</strong> (không báo hủy nhầm các buổi Lab chẵn/lẻ khác tuần) — giữ nguyên <strong>100% chỉ đọc</strong>, không tự bấm đăng ký hay hủy.</li>
           </ul>
         </div>
 
@@ -1989,7 +1989,7 @@
         <h3>Quy tắc làm tròn &amp; Giải thích các chỉ số</h3>
         <ul>
           <li><strong>Làm tròn 0.5 lên (half-up):</strong> Điểm tổng kết môn thang 10 được làm tròn đến 1 chữ số thập phân với mốc <code>0.05</code> làm tròn lên — ví dụ <code>7.95 → 8.0 (B+)</code>, <code>8.45 → 8.5 (A)</code>. Bộ giải điểm thành phần cũng tính đúng theo ngưỡng làm tròn <code>0.05</code> này.</li>
-          <li><strong>Vì sao <code>TC GPA ≠ TCTL</code>?</strong> <strong>TCTL</strong> (tín chỉ tích lũy) cộng cả các môn được miễn (<code>MT</code>, <code>DT</code> như Tiếng Anh đầu vào). Ngược lại, <strong>TC GPA</strong> là mẫu số tính điểm trung bình — <em>loại trừ</em> các môn miễn (<code>MT</code>, <code>DT</code>), môn thuộc <strong>nhóm <code>K</code></strong>, môn <strong><code>0 TC</code></strong> (GDTC, GDQP, Kỹ năng...) và trạng thái không tính điểm (<code>KD</code>, <code>RT</code>, <code>CT</code>, <code>V</code>, <code>VT</code>). Vì thế môn <code>0 TC</code> đã đạt không bao giờ được đề xuất học cải thiện.</li>
+          <li><strong>Vì sao <code>TC GPA ≠ TCTL</code>?</strong> <strong>TCTL</strong> (tín chỉ tích lũy) cộng cả các môn được miễn (<code>MT</code>, <code>DT</code> như Tiếng Anh đầu vào). Ngược lại, <strong>TC GPA</strong> là mẫu số tính điểm trung bình — <em>loại trừ</em> các môn miễn (<code>MT</code>, <code>DT</code>), môn thuộc <strong>nhóm <code>K</code></strong>, môn <strong><code>0 TC</code></strong> (GDTC, GDQP, Kỹ năng...) và trạng thái không tính điểm (<code>KD</code>, <code>RT</code>, <code>CT</code>, <code>V</code>, <code>VT</code>). Riêng các môn chưa đạt không tính GPA (<code>CT</code>, <code>VT</code>, <code>V</code>, <code>KD</code>, <code>KĐ</code>) vẫn được liệt kê trong danh sách cần học lại và tính vào mốc cảnh báo <strong>5% tín chỉ học lại</strong>; còn môn rút <code>RT</code> không tính là trượt hay học lại. Xếp loại học lực (<em>Xuất sắc / Giỏi / Khá...</em>) được xét trên điểm GPA 4.0 đã làm tròn 2 chữ số khớp giá trị hiển thị.</li>
           <li><strong>Chênh lệch nhẹ với nhãn <code>MyBK X.X</code>:</strong> Cổng MyBK hiển thị GPA tích lũy làm tròn <strong>1 chữ số thập phân</strong> (ví dụ <code>3.2</code>), còn BK Plan tính chính xác 2 chữ số (ví dụ <code>3.18</code>) trực tiếp từ từng môn có điểm để bạn theo dõi đúng độ tăng khi mô phỏng.</li>
         </ul>
 
@@ -2037,7 +2037,7 @@
 
         <h3>Khi chưa kết nối được Google Calendar (OAuth)</h3>
         <p>
-          Nếu trình duyệt chặn cửa sổ đăng nhập Google, bạn lỡ đóng popup, hoặc tài khoản tạm chưa đẩy trực tiếp được: hãy chọn <strong>Tải <code>.ics</code> → Nhập <code>.ics</code></strong> (chạy ổn định cho mọi tài khoản Google, Apple, Outlook) hoặc bấm nút <strong><code>GG ↗</code></strong> ở từng buổi trong danh sách để thêm nhanh từng sự kiện.
+          Nếu trình duyệt chặn cửa sổ đăng nhập Google, bạn lỡ đóng popup, hoặc tài khoản tạm chưa đẩy trực tiếp được: hãy chọn <strong>Tải <code>.ics</code> → Nhập <code>.ics</code></strong> (chạy ổn định cho mọi tài khoản Google, Apple, Outlook và bảo toàn trọn vẹn lịch HK1 giao năm tuần <code>35–52, 1</code> cùng mọi tuần nghỉ lễ/Tết và tuần nghỉ Lab cách tuần). Nút <strong><code>GG ↗</code></strong> ở từng buổi chỉ dùng để thêm nhanh lẻ từng sự kiện — do giới hạn URL của Google Calendar Web, liên kết <code>GG ↗</code> <strong>không mang danh sách ngày nghỉ (<code>EXDATE</code>)</strong> nên sẽ hiện cảnh báo nhắc bạn kiểm tra xóa thủ công các tuần nghỉ lễ hoặc tuần nghỉ Lab.
         </p>
 
         <h3>Mở file Excel CSV UTF-8 BOM không lỗi tiếng Việt</h3>

@@ -52,14 +52,17 @@ from .monitor import (
     parse_discord_webhook,
 )
 from .parsers import (
+    _extract_real_hocky_ids,
     _parse_dkmh_search_all_ids,
     parse_dkmh_dot_list_html,
     parse_dkmh_sections_html,
+    parse_dkmh_semester_map,
     select_latest_dkmh_dot,
 )
 from .security import (
     MYBK_HOST,
     SSO_HOST,
+    URL_DKMH_HOME,
     _sanitize_path_for_log,
     has_valid_mybk_cookies,
     is_allowed_observer_request,
@@ -663,6 +666,58 @@ class _ObserverHttpClient:
     def __init__(self, *, timeout_seconds: float = 10.0) -> None:
         self._timeout = max(2.0, float(timeout_seconds))
 
+    def get_dkmh(
+        self,
+        url: str,
+        cookie_header: str,
+    ) -> tuple[int, str, str, float]:
+        """Execute a strictly allowlisted GET to MyBK DKMH (``/dkmh/home.action`` only).
+
+        Raises ``PermissionError`` before any socket activity if ``url`` is outside
+        ``OBSERVER_ALLOWED_DKMH_GET``.
+        """
+        if not is_allowed_observer_request("GET", url):
+            safe_p = _sanitize_path_for_log(url)
+            raise PermissionError(
+                f"Observer blocked non-allowlisted request: GET {safe_p} "
+                "(only /dkmh/home.action priming GET is allowed)"
+            )
+        if not _is_safe_header_token(cookie_header, forbid_semicolon=False):
+            raise ValueError("Invalid observer Cookie header.")
+        req = Request(
+            url,
+            method="GET",
+            headers={
+                "Cookie": cookie_header,
+                "User-Agent": OBSERVER_USER_AGENT,
+                "Cache-Control": "no-cache",
+            },
+        )
+        opener = build_opener(
+            _ObserverNoRedirectHandler(),
+            HTTPSHandler(context=ssl.create_default_context()),
+        )
+        started = time.perf_counter()
+        try:
+            with opener.open(req, timeout=self._timeout) as resp:
+                status = int(getattr(resp, "status", 200) or 200)
+                location = str(resp.headers.get("Location", "") or "")
+                body = resp.read(512_000).decode("utf-8", errors="replace")
+                elapsed = max(0.001, time.perf_counter() - started)
+                return status, location, body, elapsed
+        except HTTPError as exc:
+            status = int(exc.code)
+            location = str(exc.headers.get("Location", "") or "") if exc.headers else ""
+            body = ""
+            with suppress(OSError, http.client.HTTPException):
+                body = exc.read(65_536).decode("utf-8", errors="replace")
+            with suppress(OSError):
+                exc.close()
+            elapsed = max(0.001, time.perf_counter() - started)
+            return status, location, body, elapsed
+        except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise ObserverTransientError(f"Observer network error ({type(exc).__name__})") from exc
+
     def post_dkmh(
         self,
         url: str,
@@ -789,6 +844,9 @@ class EphemeralObserverPoller:
         self._dot_code: str = ""
         self._term: str = ""
         self._hoc_ky_id: str = ""
+        self._struts_primed: bool = False
+        self._discovered_hk_ids: list[str] = []
+        self._discovered_semester_map: dict[str, str] = {}
         self._monhoc_ids: dict[str, str] = {}
         self._pause_reason: str = ""
         self._last_request_mono: float = -1e9
@@ -797,6 +855,23 @@ class EphemeralObserverPoller:
         self._requests_sent: int = 0
         self._crowd_skips: int = 0
         self._updates_published: int = 0
+
+    def _do_get(self, url: str, cookie_header: str) -> tuple[int, str, str, float]:
+        # ALWAYS enforce strict non-PII GET allowlist even when a mock fetch_fn is injected!
+        if not is_allowed_observer_request("GET", url):
+            safe_p = _sanitize_path_for_log(url)
+            raise PermissionError(
+                f"Observer blocked non-allowlisted request: GET {safe_p} "
+                "(only /dkmh/home.action priming GET is allowed)"
+            )
+        if self._custom_fetch is not None:
+            try:
+                return self._custom_fetch(url, {}, cookie_header)
+            except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+                raise ObserverTransientError(
+                    f"Observer network error ({type(exc).__name__})"
+                ) from exc
+        return self._http.get_dkmh(url, cookie_header)
 
     def _do_post(
         self, url: str, form_data: dict[str, str], cookie_header: str
@@ -822,6 +897,9 @@ class EphemeralObserverPoller:
         self._cookie_header = ""
         self._expires_mono = 0.0
         self._expires_at_iso = ""
+        self._struts_primed = False
+        self._discovered_hk_ids.clear()
+        self._discovered_semester_map.clear()
         self._monhoc_ids.clear()
 
     def _notify_operator_paused(self, reason: str) -> None:
@@ -867,6 +945,9 @@ class EphemeralObserverPoller:
             self._dot_id = str(dot_id or "").strip()
             self._hoc_ky_id = str(hoc_ky_id or "").strip()
             self._term = str(term or "").strip()
+            self._struts_primed = False
+            self._discovered_hk_ids.clear()
+            self._discovered_semester_map.clear()
             self._monhoc_ids.clear()
             self._pause_reason = ""
             self._backoff_step = 0
@@ -976,34 +1057,80 @@ class EphemeralObserverPoller:
                 if crowd_term and not self._term:
                     self._term = crowd_term
                 return self._dot_id, self._term
-            hk_id = (
-                self._hoc_ky_id or os.environ.get("HCMUT_OBSERVER_HOCKY_ID", "").strip() or "710"
-            )
-        if not self._enforce_spacing(expected_gen, thread_stop):
-            raise _ObserverAbortedError
-        url = f"https://{MYBK_HOST}/dkmh/getDanhSachDotDK.action"
-        status, loc, body, elapsed = self._do_post(url, {"hocKyId": hk_id}, cookie_header)
-        with self._lock:
-            self._last_request_mono = self._clock()
-            self._requests_sent += 1
-            if not self._is_gen_active_locked(expected_gen, thread_stop):
+            explicit_hk = self._hoc_ky_id or os.environ.get("HCMUT_OBSERVER_HOCKY_ID", "").strip()
+            term_hint = self._term.strip().upper()
+            already_primed = self._struts_primed
+            dynamic_hk_ids = list(self._discovered_hk_ids)
+            semester_map = dict(self._discovered_semester_map)
+
+        if not already_primed:
+            if not self._enforce_spacing(expected_gen, thread_stop):
                 raise _ObserverAbortedError
-        kick = _response_indicates_session_kick(status, loc, body)
-        if kick is not None:
-            raise ObserverSessionRevokedError(kick)
-        if status >= 500 or elapsed > OBSERVER_SLOW_THRESHOLD_SECONDS:
-            raise ObserverTransientError(f"Slow/5xx dot lookup (HTTP {status}, {elapsed:.1f}s)")
-        dots = parse_dkmh_dot_list_html(hk_id, body)
-        chosen = select_latest_dkmh_dot(dots, prefer_open=True)
+            st_h, loc_h, body_h, el_h = self._do_get(URL_DKMH_HOME, cookie_header)
+            with self._lock:
+                self._last_request_mono = self._clock()
+                self._requests_sent += 1
+                if not self._is_gen_active_locked(expected_gen, thread_stop):
+                    raise _ObserverAbortedError
+            kick_h = _response_indicates_session_kick(st_h, loc_h, body_h)
+            if kick_h is not None:
+                raise ObserverSessionRevokedError(kick_h)
+            if st_h >= 500 or el_h > OBSERVER_SLOW_THRESHOLD_SECONDS:
+                raise ObserverTransientError(f"Slow/5xx DKMH home prime (HTTP {st_h}, {el_h:.1f}s)")
+            dynamic_hk_ids = _extract_real_hocky_ids(body_h)
+            semester_map = parse_dkmh_semester_map(body_h)
+            with self._lock:
+                if not self._is_gen_active_locked(expected_gen, thread_stop):
+                    raise _ObserverAbortedError
+                self._struts_primed = True
+                self._discovered_hk_ids = list(dynamic_hk_ids)
+                self._discovered_semester_map = dict(semester_map)
+
+        hk_candidates: list[str] = []
+        if term_hint and term_hint in semester_map:
+            hk_candidates.append(semester_map[term_hint])
+        if explicit_hk and explicit_hk not in hk_candidates:
+            hk_candidates.append(explicit_hk)
+        for hk in dynamic_hk_ids:
+            if hk and hk not in hk_candidates:
+                hk_candidates.append(hk)
+        if not hk_candidates:
+            hk_candidates = ["710"]
+
+        url = f"https://{MYBK_HOST}/dkmh/getDanhSachDotDK.action"
+        all_dots: list[dict[str, Any]] = []
+        for hk_id in hk_candidates[:4]:
+            if not self._enforce_spacing(expected_gen, thread_stop):
+                raise _ObserverAbortedError
+            status, loc, body, elapsed = self._do_post(url, {"hocKyId": hk_id}, cookie_header)
+            with self._lock:
+                self._last_request_mono = self._clock()
+                self._requests_sent += 1
+                if not self._is_gen_active_locked(expected_gen, thread_stop):
+                    raise _ObserverAbortedError
+            kick = _response_indicates_session_kick(status, loc, body)
+            if kick is not None:
+                raise ObserverSessionRevokedError(kick)
+            if status >= 500 or elapsed > OBSERVER_SLOW_THRESHOLD_SECONDS:
+                raise ObserverTransientError(f"Slow/5xx dot lookup (HTTP {status}, {elapsed:.1f}s)")
+            dots = parse_dkmh_dot_list_html(hk_id, body)
+            all_dots.extend(dots)
+            if any(d.get("is_open") for d in dots):
+                break
+
+        chosen = select_latest_dkmh_dot(all_dots, prefer_open=True)
         if chosen is None:
             raise ObserverTransientError("No active dotDKId visible to observer")
         dot_id = str(chosen.get("dot_id") or "")
         dot_code = str(chosen.get("dot_code") or "")
+        chosen_hk = str(chosen.get("hoc_ky_id") or "")
         with self._lock:
             if not self._is_gen_active_locked(expected_gen, thread_stop):
                 raise _ObserverAbortedError
             self._dot_id = dot_id
             self._dot_code = dot_code
+            if chosen_hk:
+                self._hoc_ky_id = chosen_hk
             if not self._term and dot_code:
                 self._term = dot_code.split("_", 1)[0]
             return self._dot_id, self._term

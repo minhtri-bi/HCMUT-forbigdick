@@ -686,7 +686,7 @@
     });
 
     if ($("pngPreviewMeta")) {
-      $("pngPreviewMeta").textContent = `${canvas.width} × ${canvas.height} px · PNG 2× Retina`;
+      $("pngPreviewMeta").textContent = `${canvas.width} × ${canvas.height} px · PNG`;
     }
   }
 

@@ -369,17 +369,81 @@ def make_handler(
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 return
 
+        def _read_chunked_body(self) -> bytes:
+            buf = bytearray()
+            max_line = 4096
+            while True:
+                size_line = self.rfile.readline(max_line + 1)
+                if not size_line or len(size_line) > max_line or not size_line.endswith(b"\n"):
+                    self.close_connection = True
+                    raise ValueError("Header chunked encoding không hợp lệ.")
+                size_token = size_line.split(b";", 1)[0].strip()
+                if not size_token or not all(b in b"0123456789abcdefABCDEF" for b in size_token):
+                    self.close_connection = True
+                    raise ValueError("Kích thước chunk không hợp lệ.")
+                chunk_size = int(size_token, 16)
+                if chunk_size == 0:
+                    for _ in range(64):
+                        trailer = self.rfile.readline(max_line + 1)
+                        if not trailer or trailer in {b"\r\n", b"\n"}:
+                            break
+                        if len(trailer) > max_line:
+                            self.close_connection = True
+                            raise ValueError("Trailer chunked encoding không hợp lệ.")
+                    else:
+                        self.close_connection = True
+                        raise ValueError("Quá nhiều dòng trailer trong chunked encoding.")
+                    break
+                if len(buf) + chunk_size > MAX_JSON_BODY_BYTES:
+                    self.close_connection = True
+                    raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
+                chunk = self.rfile.read(chunk_size)
+                if len(chunk) != chunk_size:
+                    self.close_connection = True
+                    raise ValueError("Dữ liệu chunked bị cắt ngang.")
+                buf.extend(chunk)
+                crlf = self.rfile.readline(4)
+                if crlf not in {b"\r\n", b"\n"}:
+                    self.close_connection = True
+                    raise ValueError("Định dạng kết thúc chunk không hợp lệ.")
+            return bytes(buf) if buf else b"{}"
+
         def _read_json(self) -> dict[str, Any]:
-            raw_len = self.headers.get("Content-Length", "0")
-            try:
+            te_headers = [
+                v.strip().lower()
+                for v in self.headers.get_all("Transfer-Encoding", ())
+                if v and v.strip()
+            ]
+            cl_headers = [
+                v.strip() for v in self.headers.get_all("Content-Length", ()) if v and v.strip()
+            ]
+            if te_headers:
+                if cl_headers:
+                    self.close_connection = True
+                    raise ValueError(
+                        "Không chấp nhận đồng thời Transfer-Encoding và Content-Length."
+                    )
+                codings = [tok.strip() for h in te_headers for tok in h.split(",") if tok.strip()]
+                if codings != ["chunked"]:
+                    self.close_connection = True
+                    raise ValueError("Header Transfer-Encoding không được hỗ trợ.")
+                body = self._read_chunked_body()
+            else:
+                if len(set(cl_headers)) > 1:
+                    self.close_connection = True
+                    raise ValueError("Header Content-Length không hợp lệ.")
+                raw_len = cl_headers[0] if cl_headers else "0"
+                if not raw_len.isascii() or not raw_len.isdigit():
+                    self.close_connection = True
+                    raise ValueError("Header Content-Length không hợp lệ.")
+                if len(raw_len) > 16:
+                    self.close_connection = True
+                    raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
                 length = int(raw_len)
-            except ValueError as exc:
-                raise ValueError("Header Content-Length không hợp lệ.") from exc
-            if length < 0:
-                raise ValueError("Header Content-Length không hợp lệ.")
-            if length > MAX_JSON_BODY_BYTES:
-                raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
-            body = self.rfile.read(length) if length > 0 else b"{}"
+                if length > MAX_JSON_BODY_BYTES:
+                    self.close_connection = True
+                    raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
+                body = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 decoded = body.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -393,6 +457,9 @@ def make_handler(
             return data
 
         def _drain_small_body_or_close(self) -> None:
+            if self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+                return
             try:
                 raw_len = int(self.headers.get("Content-Length", "0"))
             except ValueError:

@@ -451,6 +451,30 @@ def build_program_enrichment(
                 eff_category = "major_core"
             else:
                 eff_category = "major_foundation"
+        elif (
+            eff_category in {"pe", "defense", "grad_condition"}
+            and course_credits > 0
+            and not code_u.startswith(("PE", "MI", "SA"))
+        ):
+            # Repair legacy shards where PDF block spillover dumped credit-bearing major/graduation
+            # courses into 0-TC pe/defense sections (e.g. IM 2025 S1.9, MA/CK/GE/CSE/XD S4).
+            name_f = fold_vi(course_name)
+            if (
+                bool(base.get("cap", False))
+                or bool(base.get("intern", False))
+                or any(
+                    k in name_f
+                    for k in ("do an tot nghiep", "luan van tot nghiep", "thuc tap ngoai truong")
+                )
+            ):
+                eff_category = "graduation"
+            elif pinfo.get("m") is True or pinfo.get("t") is not None:
+                if re.fullmatch(r"[A-Z]{2}[345]\d{3}", code_u):
+                    eff_category = "major_core"
+                else:
+                    eff_category = "major_foundation"
+            else:
+                eff_category = "major_elective"
         eff_mandatory = bool(pinfo.get("m", False))
         if code_u in {"LA1003", "LA1005", "LA1007", "LA1009"} and pinfo.get("t") is not None:
             eff_mandatory = True

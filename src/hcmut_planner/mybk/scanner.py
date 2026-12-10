@@ -1714,12 +1714,16 @@ def _quick_refresh_dkmh_via_http(
                 "term": term_code,
                 "dot_dk_name": dot_dk_name,
                 "available_dots": available_dots or existing_workspace.available_dots,
-                "dot_start": dot_start or existing_workspace.dot_start,
-                "dot_end": dot_end or existing_workspace.dot_end,
+                "dot_start": dot_start or (existing_workspace.dot_start if same_term else ""),
+                "dot_end": dot_end or (existing_workspace.dot_end if same_term else ""),
                 "dot_is_open": dot_is_open,
                 "dot_status_note": dot_status_note,
                 "courses": tuple(merged_courses),
-                "registered_d1": registered_d1 if ketqua_ok else existing_workspace.registered_d1,
+                "registered_d1": (
+                    registered_d1
+                    if ketqua_ok
+                    else (existing_workspace.registered_d1 if same_term else {})
+                ),
                 "sections": tuple(merged_sections),
                 "scan_audit": ScanAudit(
                     source_mode=f"mybk_quick_{audit_mode}",

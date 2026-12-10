@@ -11,6 +11,7 @@ from typing import Any
 
 from ..catalog.matcher import build_program_enrichment, match_program_for_workspace
 from ..catalog.store import load_shared_courses
+from ..domain.grade import extract_grade_letter_and_score, is_grade_passed
 from ..domain.models import (
     Grade,
     Rule,
@@ -21,11 +22,11 @@ from ..domain.models import (
 )
 from ..domain.text import facade_override
 from ..rules.academic import (
+    check_tctl_gate_with_tag,
     compute_canonical_block_quotas,
     evaluate_standing,
     grade_counts_as_attempted,
     infer_student_semesters,
-    is_japanese_language_course,
     is_management_b23,
     is_non_gpa_category_or_code,
     is_non_gpa_course,
@@ -34,14 +35,13 @@ from ..rules.academic import (
 from ..rules.config import SK_SUPPLEMENTARY_CODES
 from ..rules.tctd import TctdStudentContext, audit_tctd_progress, select_auto_scan_tctd_codes
 from ..rules.tracks import detect_class_prefix_from_progress, resolve_student_track_profile
-from ..rules.zero_credit import classify_zero_credit_course, is_shcd_schedulable_code
-from ..tables import canonicalize_mybk_grade_letter
+from ..rules.zero_credit import classify_zero_credit_course
 from .http_client import ScanProgress
 from .parsers import (
     _expand_sparse_search_prefixes,
     _normalize_optional_term,
 )
-from .security import _CTDT_ENGLISH_CODES, _PASSED_GRADE_LETTERS
+from .security import _CTDT_ENGLISH_CODES
 
 logger = logging.getLogger(__name__)
 
@@ -496,13 +496,7 @@ def _prepare_course_enrichment(
             canonical_category=c_obj.canonical_category,
         )
 
-    def _is_grade_passed(g: Grade) -> bool:
-        canon_lt = canonicalize_mybk_grade_letter(g.letter) or ""
-        return canon_lt in _PASSED_GRADE_LETTERS or (
-            not canon_lt and g.score is not None and g.score >= 4.0
-        )
-
-    earned_codes = {c for c, g in grades_map.items() if _is_grade_passed(g)}
+    earned_codes = {c for c, g in grades_map.items() if is_grade_passed(g)}
     computed_ctdt_earned = sum(
         courses_map[c].credits
         for c in earned_codes
@@ -529,6 +523,7 @@ def _prepare_course_enrichment(
     protected_set = set(registered_d1) | {
         c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
     }
+    prog_total_credits = int((matched_prog_enr or {}).get("total_credits") or 0)
 
     wanted_codes: set[str] = set(protected_set)
     pruned_count = 0
@@ -542,10 +537,10 @@ def _prepare_course_enrichment(
             wanted_codes.add(code)
             continue
         g = grades_map.get(code)
-        if g is not None and _is_grade_passed(g):
-            lt = canonicalize_mybk_grade_letter(g.letter) or ""
-            is_imp = lt in {"B+", "B", "C+", "C", "D+", "D"} or (
-                not lt and g.score is not None and 4.0 <= g.score < 8.5
+        if g is not None and is_grade_passed(g):
+            lt, norm_score, _ = extract_grade_letter_and_score(g)
+            is_imp = (lt in {"B+", "B", "C+", "C", "D+", "D"}) or (
+                not lt and norm_score is not None and 4.0 <= norm_score < 8.5
             )
             if not is_imp:
                 continue
@@ -553,35 +548,20 @@ def _prepare_course_enrichment(
             if _has_unsatisfied_strict_prereq(c_obj, effective_passed, attempted_codes):
                 pruned_count += 1
                 continue
-            code_u = code.strip().upper()
-            if code_u in prog_tctl_gates:
-                if standing.projected_tctl < prog_tctl_gates[code_u]:
-                    pruned_count += 1
-                    continue
-            else:
-                exempt_tctl_zero = (
-                    code.startswith("SK")
-                    or is_japanese_language_course(code, c_obj.name)
-                    or is_shcd_schedulable_code(code)
+            if (
+                check_tctl_gate_with_tag(
+                    code,
+                    standing,
+                    program_tctl_gates=prog_tctl_gates or None,
+                    canonical_category=c_obj.canonical_category,
+                    name=c_obj.name,
+                    mandatory_term=c_obj.mandatory_term,
+                    total_credits_required=prog_total_credits,
                 )
-                if not exempt_tctl_zero:
-                    if (
-                        re.fullmatch(r"[A-Z]{2}3\d{3}", code)
-                        and not standing.unlocks_3xxx
-                        and not (c_obj.mandatory_term is not None and c_obj.mandatory_term <= 4)
-                    ):
-                        pruned_count += 1
-                        continue
-                    if (
-                        re.fullmatch(r"[A-Z]{2}4\d{3}", code)
-                        and standing.projected_tctl < 80
-                        and not (c_obj.mandatory_term is not None and c_obj.mandatory_term <= 6)
-                    ):
-                        pruned_count += 1
-                        continue
-                if _is_capstone_or_thesis_course(c_obj) and standing.projected_tctl < 90:
-                    pruned_count += 1
-                    continue
+                is not None
+            ):
+                pruned_count += 1
+                continue
         wanted_codes.add(code)
 
     is_sparse_ctdt = len(wanted_codes) <= len(registered_d1) + 5

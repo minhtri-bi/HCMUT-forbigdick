@@ -6,8 +6,8 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
-from unicodedata import normalize
 
+from ..domain.grade import extract_grade_letter_and_score, is_grade_withdrawn
 from .academic import (
     CANONICAL_CATEGORY_LABELS,
     _infer_fallback_category,
@@ -712,8 +712,13 @@ def build_gpa_workspace_summary(
         in_ctdt = _course_in_ctdt(code, c_obj)
         attempts = max(1, int(getattr(grade, "attempts", 1) or 1))
 
-        letter_raw = normalize("NFC", (grade.letter or "").strip()).upper()
+        norm_letter, norm_score, _raw_num = extract_grade_letter_and_score(grade)
+        letter_raw = norm_letter or ""
+        valid_score_10 = (
+            norm_score if (norm_score is not None and 0.0 <= norm_score <= 10.0) else None
+        )
         is_exempt = letter_raw in _EXEMPT_LETTERS
+        is_withdrawn = letter_raw in _WITHDRAWN_LETTERS or is_grade_withdrawn(grade)
 
         if is_exempt:
             letter: str | None = _EXEMPT_LETTER_CANONICAL[letter_raw]
@@ -736,8 +741,8 @@ def build_gpa_workspace_summary(
             letter = str(row["letter"])
             gpa4 = float(row["gpa4"])
             score = (
-                round_score_1(grade.score)
-                if grade.score is not None
+                round_score_1(valid_score_10)
+                if valid_score_10 is not None
                 else REPRESENTATIVE_SCORES[letter]
             )
             if letter != "F":
@@ -765,7 +770,7 @@ def build_gpa_workspace_summary(
                 gpa_status = "non_gpa"
         elif letter_raw in _HARD_FAIL_NON_GPA_LETTERS:
             letter = letter_raw
-            score = round_score_1(grade.score) if grade.score is not None else 0.0
+            score = round_score_1(valid_score_10) if valid_score_10 is not None else 0.0
             gpa4 = 0.0
             counted_in_gpa = False
             if non_gpa:
@@ -773,16 +778,16 @@ def build_gpa_workspace_summary(
                 gpa_status = "non_gpa"
             else:
                 gpa_status = "failed_non_gpa"
-        elif letter_raw in _WITHDRAWN_LETTERS:
-            letter = letter_raw
+        elif is_withdrawn:
+            letter = letter_raw or "RT"
             score = None
             gpa4 = None
             counted_in_gpa = False
             gpa_status = "withdrawn"
             if non_gpa:
                 non_gpa_excluded_credits += credits
-        elif not letter_raw and grade.score is not None:
-            score = round_score_1(grade.score)
+        elif not letter_raw and valid_score_10 is not None:
+            score = round_score_1(valid_score_10)
             row = score_to_grade(score)
             letter = str(row["letter"])
             gpa4 = float(row["gpa4"])

@@ -102,7 +102,7 @@ uv run pytest -q
 - **Strict Acyclic Backend DAG (`src/hcmut_planner/`)**:
   `domain (L0) → rules (L1) → catalog (L2) → planner (L3) → mybk (L4) → app (L5)` (enforced by `tests/test_web_bundle_sync.py::test_backend_six_layer_acyclic_dag`). Circular imports and upward layer dependencies are forbidden.
 - **Modular Frontend Bundle (`src/hcmut_planner/web/js/*.js` → `web/app.js`)**:
-  Always edit the 16 cohesive modules under `src/hcmut_planner/web/js/` and rebuild `src/hcmut_planner/web/app.js` deterministically with `uv run python scripts/build_web_bundle.py` (never edit `app.js` by hand).
+  Always edit the 17 cohesive modules under `src/hcmut_planner/web/js/` and rebuild `src/hcmut_planner/web/app.js` deterministically with `uv run python scripts/build_web_bundle.py` (never edit `app.js` by hand).
 - **Single Source of Truth (No Band-Aid Patches)**:
   Place every invariant or math primitive in its single owning seam (e.g., week-aware slot math in `domain/schedule.py`, academic/track rules in `rules/`), never duplicate rules across layers, and never hardcode example course codes (e.g., `if code == "CO2039"`) to make a single test or user screenshot pass. Load `.agents/skills/bkplan-engineering-harness/SKILL.md` for full architectural checklists.
 

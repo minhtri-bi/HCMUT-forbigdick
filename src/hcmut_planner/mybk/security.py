@@ -80,12 +80,17 @@ ALLOWED_DKMH_POST: frozenset[str] = frozenset(
         "/dkmh/getAAOUrl.action",
     }
 )
-# Dedicated 3-endpoint allowlist for the Ephemeral Observer (ZERO PII, ZERO mutations).
+# Dedicated non-PII allowlists for the Ephemeral Observer (ZERO PII, ZERO mutations).
 OBSERVER_ALLOWED_DKMH_POST: frozenset[str] = frozenset(
     {
         "/dkmh/getDanhSachDotDK.action",
         "/dkmh/searchMonHocDangKy.action",
         "/dkmh/getThongTinNhomLopMonHoc.action",
+    }
+)
+OBSERVER_ALLOWED_DKMH_GET: frozenset[str] = frozenset(
+    {
+        "/dkmh/home.action",
     }
 )
 ALLOWED_MYBK_APP_GET: frozenset[str] = frozenset(
@@ -218,8 +223,12 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
 
     # 2. MyBK Portal (SPA + DKMH)
     if host != MYBK_HOST:
-        # Allow safe static CDN fonts/CSS GETs only; block unknown third-party writes.
-        return m == "GET" and (host in _SAFE_FONT_HOSTS or low_path.endswith(_STATIC_EXT))
+        # Allow safe Google Fonts CDN GETs and static assets hosted on official *.hcmut.edu.vn
+        # subdomains only; NEVER allow arbitrary external third-party hosts by extension alone.
+        return m == "GET" and (
+            host in _SAFE_FONT_HOSTS
+            or (_is_hcmut_cookie_domain(host) and low_path.endswith(_STATIC_EXT))
+        )
 
     # 2a. Strict positive allowlist for /dkmh/ (NEVER relaxed, case-insensitive match)
     if "/dkmh/" in low_path or low_path.startswith("/dkmh"):
@@ -382,12 +391,15 @@ def _is_http_client_request_allowed(method: str, url: str) -> bool:
 
 
 def is_allowed_observer_request(method: str, url: str) -> bool:
-    """Ultra-strict 3-action positive allowlist for the Ephemeral Seat Observer.
+    """Ultra-strict non-PII positive allowlist for the Ephemeral Seat Observer.
 
-    Permits ONLY HTTPS ``POST`` to the 3 non-PII public section lookup endpoints on
-    ``mybk.hcmut.edu.vn`` in ``OBSERVER_ALLOWED_DKMH_POST``. Hard-blocks ALL personal/PII
-    endpoints (``/api/*``, ``/app/*``, ``getKetQuaDangKy``, ``ketQuaDangKyView``,
-    ``getLichDangKy``, ``/cas/*``), ALL ``GET``/non-POST methods, and ALL write/mutation keywords.
+    Permits ONLY:
+    - HTTPS ``POST`` to the 3 non-PII public section lookup endpoints on ``mybk.hcmut.edu.vn``
+      in ``OBSERVER_ALLOWED_DKMH_POST``;
+    - HTTPS ``GET`` to ``/dkmh/home.action`` (``OBSERVER_ALLOWED_DKMH_GET``) strictly to prime
+      Struts2 and discover dynamic ``hocKyId`` values.
+    Hard-blocks ALL personal/PII endpoints (``/api/*``, ``/app/*``, ``getKetQuaDangKy``,
+    ``ketQuaDangKyView``, ``getLichDangKy``, ``dangKyMonHocForm``, ``/cas/*``) and ALL mutations.
     """
     if not isinstance(url, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
         return False
@@ -403,11 +415,14 @@ def is_allowed_observer_request(method: str, url: str) -> bool:
         return False
     if (parts.hostname or "").lower() != MYBK_HOST:
         return False
-    if method.upper() != "POST":
-        return False
+    m = method.upper()
     clean_path = _normalize_and_validate_path(parts.path)
     if clean_path is None:
         return False
-    # Exact 3-action positive allowlist is strictly tighter than any blocklist and avoids
-    # false-blocking the official read-only lookup `/dkmh/searchMonHocDangKy.action`.
-    return clean_path in OBSERVER_ALLOWED_DKMH_POST
+    if m == "POST":
+        # Exact 3-action positive allowlist is strictly tighter than any blocklist and avoids
+        # false-blocking the official read-only lookup `/dkmh/searchMonHocDangKy.action`.
+        return clean_path in OBSERVER_ALLOWED_DKMH_POST
+    if m == "GET":
+        return clean_path in OBSERVER_ALLOWED_DKMH_GET
+    return False

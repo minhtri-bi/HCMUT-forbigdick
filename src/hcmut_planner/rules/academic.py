@@ -650,9 +650,17 @@ def reconcile_earned_credits(
     *,
     total_courses: int = 0,
 ) -> tuple[int | None, str | None]:
-    """Guard against MyBK CTĐT header double-counting (e.g. reporting 80 TC when passed sum is 40)."""
+    """Guard against MyBK CTĐT header anomalies (active-term 0 TC or double-counting)."""
     if header_earned is None:
         return (computed_earned if computed_earned > 0 else None, None)
+    if header_earned <= 0 and computed_earned > 0:
+        return (
+            computed_earned,
+            (
+                f"Đã tự hiệu chỉnh TCTL từ {header_earned} → {computed_earned} TC "
+                "(học kỳ hiện tại trên MyBK trả về 0 TC tích lũy)."
+            ),
+        )
     if computed_earned >= 20 and header_earned == computed_earned * 2:
         return (
             computed_earned,
@@ -2336,6 +2344,7 @@ def compute_canonical_block_quotas(
     mandatory_sums: dict[str, int] = defaultdict(int)
     term_scheduled_sums: dict[str, int] = defaultdict(int)
     uncovered_major_elective_credits = 0
+    uncovered_major_elective_pool_credits = 0
     uncovered_has_management = False
     for code, c in courses_by_code.items():
         if code in covered_course_codes or getattr(c, "outside_ctdt", False):
@@ -2364,6 +2373,8 @@ def compute_canonical_block_quotas(
         if cat == "major_elective":
             if _resolve_is_mandatory(code, getattr(c, "is_mandatory", None), cat):
                 uncovered_major_elective_credits += cr
+            else:
+                uncovered_major_elective_pool_credits += cr
             continue
         if cat == "free_elective":
             continue
@@ -2421,13 +2432,24 @@ def compute_canonical_block_quotas(
         required["management"] = 3
 
     # Allocate unparsed major_elective pool from remaining degree credit budget rather than
-    # summing every course in a 30-50 course choice pool.
-    if required.get("major_elective", 0) == 0 and uncovered_major_elective_credits > 0:
+    # summing every course in a 30-50 course choice pool. When a full-course curriculum lacks
+    # parsed major block_quotas (e.g. Format-2 K2026 or legacy dual-degree shards) and total
+    # quotas remain below 70% of total_credits with uncovered major_elective pool courses,
+    # fill the remaining degree budget from that pool as well.
+    eff_uncovered_me = uncovered_major_elective_credits
+    if (
+        eff_uncovered_me == 0
+        and uncovered_major_elective_pool_credits > 0
+        and prog_total_req > 0
+        and sum(required.values()) < prog_total_req * 0.70
+    ):
+        eff_uncovered_me = uncovered_major_elective_pool_credits
+    if required.get("major_elective", 0) == 0 and eff_uncovered_me > 0:
         if prog_total_req > 0:
             rem_me = max(0, prog_total_req - sum(required.values()))
             if rem_me > 0:
-                required["major_elective"] = min(uncovered_major_elective_credits, rem_me)
-        elif uncovered_major_elective_credits <= 30:
+                required["major_elective"] = min(eff_uncovered_me, rem_me)
+        elif uncovered_major_elective_credits > 0 and uncovered_major_elective_credits <= 30:
             required["major_elective"] = uncovered_major_elective_credits
 
     # Final guard for unparsed legacy shards (<= 1 parsed block) whose multi-track courses all

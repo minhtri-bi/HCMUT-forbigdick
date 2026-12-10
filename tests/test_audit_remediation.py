@@ -1301,9 +1301,20 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
         groups=("E.2",),
         canonical_category="graduation",
     )
+    # Guarantee deterministic active-only block completion on `management` (earned=0, active=3/3)
+    mgmt_codes = {c.code for c in ws.courses if c.canonical_category == "management"} | {
+        "IM1013",
+        "IM1023",
+        "IM1025",
+        "IM1031",
+    }
+    filtered_grades = tuple(g for g in ws.grades if g.code not in mgmt_codes)
+    active_with_mgmt = tuple(dict.fromkeys((*ws.active, "IM1023")))
     ws_with_tba = ws.model_copy(
         update={
             "courses": (*ws.courses, tba_course),
+            "grades": filtered_grades,
+            "active": active_with_mgmt,
             "registered_d1": {**ws.registered_d1, "CO4337": "L01"},
         }
     )
@@ -1388,6 +1399,44 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
             page.wait_for_timeout(300)
             assert not page.locator("#gpaCustomCourseModal").is_hidden()
             assert "không tính vào GPA" in page.locator("#gpaCustomModalErr").inner_text()
+            assert console_errs == [] and page_errs == []
+
+            # Export PNG modal displays honest native pixel dimensions (no false "PNG 2× Retina")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+            page.click("#btnModePlanner")
+            page.wait_for_timeout(200)
+            page.click("#btnExportMenu")
+            page.wait_for_timeout(150)
+            page.click("#btnOpenExportPng")
+            page.wait_for_selector("#exportPngModal:not([hidden])", timeout=5000)
+            png_meta = page.locator("#pngPreviewMeta").inner_text()
+            assert "1920 × 1080 px · PNG" in png_meta and "Retina" not in png_meta
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+
+            # Compare Plans modal displays week labels on diff slots
+            cmp_btn = page.locator("#btnComparePlans")
+            assert cmp_btn.is_visible() and not cmp_btn.is_disabled()
+            cmp_btn.click()
+            page.wait_for_selector("#comparePlansModal:not([hidden])", timeout=5000)
+            diff_txt = page.locator("#cmpDiffGrid").inner_text()
+            assert re.search(r"T\d", diff_txt), (
+                f"Expected week label in #cmpDiffGrid, got: {diff_txt[:240]}"
+            )
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(150)
+
+            # Roadmap: active-only completion shows "Đủ sau khi qua môn kỳ này" (not "✓ Đủ chuẩn khối")
+            page.click("#btnTabRoadmap")
+            page.wait_for_selector(".rm-block-card[data-roadmap-block='management']", timeout=8000)
+            mgmt_card = page.locator(".rm-block-card[data-roadmap-block='management']").first
+            assert "is-complete" not in (mgmt_card.get_attribute("class") or "")
+            mgmt_card.click()
+            page.wait_for_selector("#rmBlockDetailPanel", timeout=5000)
+            panel_txt = page.locator("#rmBlockDetailPanel").inner_text()
+            assert "Đủ sau khi qua môn kỳ này" in panel_txt
+            assert "✓ Đủ chuẩn khối" not in panel_txt
             assert console_errs == [] and page_errs == []
 
             # Part 2: Tampermonkey v1.2.6 live DOM AJAX drop_d1 + search button + write guard
@@ -1478,5 +1527,552 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
             )
             assert tm_errs == []
             browser.close()
+    finally:
+        server.shutdown()
+
+
+def test_c12_reconcile_enrichment_grade_tctl_ssot_and_gpa_sentinels() -> None:
+    """C12 + H7 + H14: reconcile_earned_credits(0, 68), enrichment Grade/TCTL SSOT, GPA sentinel SSOT."""
+    from hcmut_planner.mybk.enrichment import _prepare_course_enrichment
+    from hcmut_planner.rules.academic import reconcile_earned_credits
+
+    # 1. C12: reconcile_earned_credits reconciles active-term 0 header when computed_earned > 0
+    rec_val, rec_note = reconcile_earned_credits(0, 68, total_courses=45)
+    assert rec_val == 68 and rec_note is not None
+    assert reconcile_earned_credits(0, 0, total_courses=10) == (0, None)
+    assert reconcile_earned_credits(None, 42) == (42, None)
+    assert reconcile_earned_credits(80, 40, total_courses=50)[0] == 40
+
+    # 2. C12 + H14: _prepare_course_enrichment delegates grade & TCTL parsing to domain/grade & academic SSOT
+    courses_low_tctl = {
+        "CO1005": WorkspaceCourse(code="CO1005", name="Nhập môn Điện toán", credits=3),
+        "EE1005": WorkspaceCourse(code="EE1005", name="Mạch điện", credits=3),
+        "ME1005": WorkspaceCourse(code="ME1005", name="Vẽ kỹ thuật", credits=3),
+        "CH1005": WorkspaceCourse(code="CH1005", name="Hóa đại cương", credits=3),
+        "MT1003": WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4),
+        "MT1005": WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4),
+        "IM3001": WorkspaceCourse(
+            code="IM3001", name="Quản trị kinh doanh", credits=3, canonical_category="management"
+        ),
+        "LA3021": WorkspaceCourse(
+            code="LA3021", name="Tiếng Pháp 3", credits=2, canonical_category="foreign_lang"
+        ),
+        "CO3005": WorkspaceCourse(code="CO3005", name="Nguyên lý ngôn ngữ lập trình", credits=4),
+        "ME5001": WorkspaceCourse(code="ME5001", name="Chuyên đề Cơ khí cao học", credits=3),
+    }
+    # Numeric MyBK sentinels (13.0/15.0/17.0/20.0) with letter=None MUST NOT count as passed!
+    enr_low = _prepare_course_enrichment(
+        ctdt_data={
+            "program_name": "Synthetic Multi-Faculty Program",
+            "student_class": "CK25L01",
+            "earned_credits": 0,
+            "courses": courses_low_tctl,
+            "grades": {
+                "CO1005": Grade.model_construct(code="CO1005", letter=None, score=12.0),  # MT
+                "EE1005": Grade.model_construct(code="EE1005", letter=None, score=21.0),  # DT
+                "ME1005": Grade.model_construct(code="ME1005", letter=None, score=13.0),  # ungraded
+                "CH1005": Grade.model_construct(code="CH1005", letter=None, score=15.0),  # CH
+                "MT1003": Grade.model_construct(code="MT1003", letter=None, score=17.0),  # RT
+                "MT1005": Grade.model_construct(code="MT1005", letter=None, score=20.0),  # sentinel
+            },
+        },
+        tkb_data={"active": [], "active_courses": {}, "detected_prefix": "L"},
+        registered_d1={},
+        enrichment={},
+    )
+    wanted_low = enr_low["wanted_codes"]
+    # Passed exempt 12.0/21.0 are excluded (not improvable); sentinels 13/15/17/20 stay wanted!
+    assert "CO1005" not in wanted_low and "EE1005" not in wanted_low
+    assert {"ME1005", "CH1005", "MT1003", "MT1005"}.issubset(wanted_low)
+    # H14 TCTL SSOT: IM3001 (B23) & LA3021 (LA*) are NEVER pruned at 6 TCTL; CO3005 & ME5001 ARE pruned!
+    assert "IM3001" in wanted_low and "LA3021" in wanted_low
+    assert "CO3005" not in wanted_low and "ME5001" not in wanted_low
+
+    # C12 active-term header=0 with 68 TC of real passed grades reconciles to 68 -> unlocks 3xxx, still gates 5xxx!
+    passed_courses = {
+        f"XX10{i:02d}": WorkspaceCourse(code=f"XX10{i:02d}", name=f"Môn nền {i}", credits=4)
+        for i in range(17)
+    }
+    passed_grades = {code: Grade(code=code, letter="A", score=8.8) for code in passed_courses}
+    enr_68 = _prepare_course_enrichment(
+        ctdt_data={
+            "program_name": "Synthetic 68TC Program",
+            "student_class": "CO23L01",
+            "earned_credits": 0,
+            "courses": {
+                **passed_courses,
+                "XX3005": WorkspaceCourse(code="XX3005", name="Môn chuyên ngành năm 3", credits=4),
+                "XX5013": WorkspaceCourse(code="XX5013", name="Chuyên đề nâng cao 5xxx", credits=3),
+            },
+            "grades": passed_grades,
+        },
+        tkb_data={"active": [], "active_courses": {}, "detected_prefix": "L"},
+        registered_d1={},
+        enrichment={},
+    )
+    assert "XX3005" in enr_68["wanted_codes"]  # 68 >= 55 -> 3xxx unlocked!
+    assert "XX5013" not in enr_68["wanted_codes"]  # 68 < 85 -> 5xxx gated!
+
+    # 3. H7: build_gpa_workspace_summary normalizes numeric MyBK sentinels via domain/grade SSOT
+    ws_sentinels = WorkspaceData(
+        term="HK262",
+        earned_credits=0,
+        courses=(
+            WorkspaceCourse(code="CO1005", name="Môn thật B", credits=3),
+            WorkspaceCourse(code="LA1003", name="Anh văn 1 (12=MT)", credits=2),
+            WorkspaceCourse(code="LA1005", name="Anh văn 2 (21=DT)", credits=2),
+            WorkspaceCourse(code="CO2003", name="Rút môn (17=RT)", credits=4),
+            WorkspaceCourse(code="CO2013", name="Sentinel 13", credits=4),
+            WorkspaceCourse(code="CO2017", name="Sentinel 15", credits=3),
+            WorkspaceCourse(code="CO2039", name="Sentinel 20", credits=3),
+            WorkspaceCourse(code="EE2003", name="Cấm thi CT+13", credits=3),
+        ),
+    ).model_copy(
+        update={
+            "grades": (
+                Grade.model_construct(code="CO1005", letter=None, score=7.5),
+                Grade.model_construct(code="LA1003", letter=None, score=12.0),
+                Grade.model_construct(code="LA1005", letter=None, score=21.0),
+                Grade.model_construct(code="CO2003", letter=None, score=17.0),
+                Grade.model_construct(code="CO2013", letter=None, score=13.0),
+                Grade.model_construct(code="CO2017", letter=None, score=15.0),
+                Grade.model_construct(code="CO2039", letter=None, score=20.0),
+                Grade.model_construct(code="EE2003", letter="CT", score=13.0),
+            ),
+        }
+    )
+    gpa_sum = build_gpa_workspace_summary(ws_sentinels)
+    by_code = {row["code"]: row for row in gpa_sum["graded_courses"]}
+    assert by_code["CO1005"]["letter"] == "B" and by_code["CO1005"]["gpa4"] == 3.0
+    assert by_code["LA1003"]["letter"] == "MT" and by_code["LA1003"]["gpa_status"] == "exempt"
+    assert by_code["LA1005"]["letter"] == "DT" and by_code["LA1005"]["gpa_status"] == "exempt"
+    assert by_code["CO2003"]["letter"] == "RT" and by_code["CO2003"]["gpa_status"] == "withdrawn"
+    assert by_code["EE2003"]["gpa_status"] == "failed_non_gpa" and by_code["EE2003"]["score"] == 0.0
+    # 13.0, 15.0, 20.0 MUST NOT turn into A+ (4.0)!
+    for skipped_code in ("CO2013", "CO2017", "CO2039"):
+        assert skipped_code not in by_code
+    assert gpa_sum["current"]["gpa_credits"] == 3
+    assert gpa_sum["current"]["computed_gpa_4"] == 3.0
+    # Reconciled earned credits = 3 (CO1005) + 2 (MT) + 2 (DT) = 7 (header was 0)
+    assert gpa_sum["current"]["earned_credits"] == 7
+
+
+def test_h15_observer_struts_prime_dynamic_hocky_and_security_gates() -> None:
+    """H15 + P2 security: Observer primes GET /dkmh/home.action & discovers hocKyId dynamically; blocks arbitrary external static GET."""
+    from hcmut_planner.mybk.seat_radar import EphemeralObserverPoller, SeatFeedHub
+    from hcmut_planner.mybk.security import (
+        OBSERVER_ALLOWED_DKMH_GET,
+        OBSERVER_ALLOWED_DKMH_POST,
+        is_allowed_observer_request,
+        is_request_allowed_readonly,
+    )
+
+    # 1. Observer allowlist preserves 3 strict POST actions + non-PII GET /dkmh/home.action only
+    assert len(OBSERVER_ALLOWED_DKMH_POST) == 3
+    assert OBSERVER_ALLOWED_DKMH_GET == frozenset({"/dkmh/home.action"})
+    assert is_allowed_observer_request("GET", "https://mybk.hcmut.edu.vn/dkmh/home.action") is True
+    assert (
+        is_allowed_observer_request("POST", "https://mybk.hcmut.edu.vn/dkmh/home.action") is False
+    )
+    assert (
+        is_allowed_observer_request("GET", "https://mybk.hcmut.edu.vn/dkmh/ketQuaDangKyView.action")
+        is False
+    )
+    assert (
+        is_allowed_observer_request(
+            "POST", "https://mybk.hcmut.edu.vn/dkmh/ketQuaDangKyView.action"
+        )
+        is False
+    )
+    assert (
+        is_allowed_observer_request("GET", "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action")
+        is False
+    )
+
+    # 2. P2 security.py: block arbitrary third-party hosts even for .js/.css/.png; allow Google Fonts & *.hcmut.edu.vn static
+    assert is_request_allowed_readonly("GET", "https://evil.example/payload.js") is False
+    assert is_request_allowed_readonly("GET", "https://attacker.com/exfil.png?secret=1") is False
+    assert is_request_allowed_readonly("GET", "https://evil-hcmut.edu.vn/app.css") is False
+    assert (
+        is_request_allowed_readonly("GET", "https://fonts.googleapis.com/css2?family=Inter") is True
+    )
+    assert is_request_allowed_readonly("GET", "https://fonts.gstatic.com/s/inter/v1.woff2") is True
+    assert is_request_allowed_readonly("GET", "https://cdn.hcmut.edu.vn/static/app.css") is True
+
+    # 3. Cold-start observer without dot_id or hoc_ky_id primes GET /dkmh/home.action & discovers hocKyId=745
+    now_t = [1000.0]
+    hub = SeatFeedHub(clock=lambda: now_t[0])
+    hub.register_session("s_cold", ["CO2039"])
+    seen_calls: list[tuple[str, dict[str, str]]] = []
+    fail_first_dot = [True]
+
+    def _dynamic_fetch(url: str, form: dict[str, str], _cookie: str) -> tuple[int, str, str, float]:
+        seen_calls.append((url, dict(form)))
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                "<html><tr onclick='getDanhSachDotDK(this, 745)'><td>HK271</td></tr></html>",
+                0.15,
+            )
+        if url.endswith("getDanhSachDotDK.action"):
+            assert form.get("hocKyId") == "745", f"Expected dynamic hocKyId=745, got {form}"
+            if fail_first_dot[0]:
+                fail_first_dot[0] = False
+                return 503, "", "Temporarily overloaded", 0.2
+            return (
+                200,
+                "",
+                (
+                    "<table><tr onclick=\"getLichDangKyByDotDKId(this, 555, 945, true, '')\">"
+                    "<td>HK271_D1</td><td>Đang mở</td></tr></table>"
+                ),
+                0.15,
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            assert form.get("dotDKId") == "945"
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 8888)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.15,
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return (
+                200,
+                "",
+                (
+                    "<table class='gridTable'><tbody>"
+                    "<tr><td>L01</td><td>45/50</td><td>V</td><td></td><td></td><td></td><td></td><td>Đăng ký</td></tr>"
+                    "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-101</td><td>CS2</td><td>12345</td></tr></table></td></tr>"
+                    "</tbody></table>"
+                ),
+                0.15,
+            )
+        return 500, "", "unexpected", 0.1
+
+    obs = EphemeralObserverPoller(
+        hub,
+        clock=lambda: now_t[0],
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_dynamic_fetch,
+    )
+    obs.inject_session(
+        [{"name": "JSESSIONID", "value": "OBS_COLD", "domain": "mybk.hcmut.edu.vn"}],
+        ttl_seconds=3600,
+        start_thread=False,
+    )
+    # First poll: primes /dkmh/home.action (discovers 745), hits 503 on getDanhSachDotDK -> BACKOFF
+    assert obs.poll_once() == 0
+    assert obs.status_snapshot()["state"] == "BACKOFF"
+    # Advance past 15s backoff: retries getDanhSachDotDK with cached hocKyId=745 (NO fallback to 710, NO redundant home GET)
+    now_t[0] += 20.0
+    assert obs.poll_once() == 1
+    home_calls = [u for u, _ in seen_calls if u.endswith("/dkmh/home.action")]
+    assert len(home_calls) == 1
+    snap = hub.cache.get("CO2039", dot_id="945")
+    assert snap is not None and snap.term == "HK271" and snap.sections[0].registered == 45
+
+
+def test_c9_all_312_full_curricula_quotas_and_zero_pe_defense_spillover() -> None:
+    """C9: 0/318 credit-bearing pe/defense/soft_skills_env spillover; 312/312 full curricula in [70%, 135%]."""
+    idx = load_catalog_index()
+    pids = [
+        c["program_id"]
+        for fac in idx.get("faculties", [])
+        for maj in fac.get("majors", [])
+        for c in maj.get("cohorts", [])
+    ]
+    assert len(pids) == 318
+    out_of_range_full: list[tuple[str, int, int, int]] = []
+    bad_zero_cat: list[tuple[str, str, str]] = []
+    for pid in pids:
+        prog = get_program_by_id(pid)
+        assert prog is not None
+        enr = build_program_enrichment(prog)
+        tot = int(enr.get("total_credits") or 0)
+        cmap: dict[str, WorkspaceCourse] = {}
+        for code, info in (enr.get("courses") or {}).items():
+            cr = int(info.get("credits") or 0)
+            cat = str(info.get("category") or "")
+            if cat in {"pe", "defense", "grad_condition"} and cr > 0:
+                bad_zero_cat.append((pid, code, cat))
+            cmap[code] = WorkspaceCourse(
+                code=code,
+                name=str(info.get("name") or code),
+                credits=cr,
+                groups=tuple(info.get("groups") or ()),
+                canonical_category=cat,
+                is_mandatory=info.get("mandatory"),
+                mandatory_term=info.get("mandatory_term"),
+            )
+        quotas = compute_canonical_block_quotas(
+            enr, cmap, primary_prefixes=enr.get("primary_prefixes") or ()
+        )
+        qsum = sum(quotas.values())
+        if len(cmap) > 15 and tot > 0 and (qsum < tot * 0.70 or qsum > tot * 1.35):
+            out_of_range_full.append((pid, qsum, tot, len(cmap)))
+
+    assert bad_zero_cat == [], (
+        f"Credit-bearing pe/defense/grad_condition found: {bad_zero_cat[:10]}"
+    )
+    assert out_of_range_full == [], f"Full curricula out of [70%, 135%]: {out_of_range_full}"
+
+
+def test_h5_quick_refresh_cross_term_does_not_leak_previous_term_d1() -> None:
+    """H5: When Quick Refresh switches terms and ketqua_ok=False, drop stale D1/dates from old term."""
+    import io
+    from http.client import HTTPMessage
+    from urllib.error import HTTPError
+    from urllib.request import HTTPCookieProcessor, HTTPSHandler, build_opener
+    from urllib.response import addinfourl
+
+    from hcmut_planner.mybk.http_client import (
+        ScanProgress,
+        _ReadOnlyHttpClient,
+        _ReadOnlyRedirectHandler,
+    )
+    from hcmut_planner.mybk.scanner import _quick_refresh_dkmh_via_http
+
+    def _resp(url: str, body: str) -> addinfourl:
+        hdrs = HTTPMessage()
+        hdrs["Content-Type"] = "text/html; charset=utf-8"
+        r = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=200)
+        r.msg = "OK"
+        return r
+
+    class _CrossTermHandler(HTTPSHandler):
+        def __init__(self, target_term: str, target_dot: str, hk_id: str) -> None:
+            super().__init__()
+            self._term = target_term
+            self._dot = target_dot
+            self._hk_id = hk_id
+
+        def https_open(self, req):  # type: ignore[override]
+            url = req.full_url
+            if "dangKyMonHocForm.action" in url:
+                return _resp(
+                    url,
+                    f"<table><tr onclick='getDanhSachDotDK(this, {self._hk_id})'><td>{self._term}</td></tr></table>",
+                )
+            if "getDanhSachDotDK.action" in url:
+                return _resp(
+                    url,
+                    f"<table><tr onclick=\"getLichDangKyByDotDKId(this, 991, 555, true, '')\">"
+                    f"<td>{self._dot}</td><td>Đang mở</td></tr></table>",
+                )
+            if "ketQuaDangKyView.action" in url:
+                return _resp(url, "<div>OK</div>")
+            if "getLichDangKy.action" in url:
+                return _resp(url, "<div></div>")
+            if "getDanhSachMonHocDangKy.action" in url:
+                return _resp(url, "<table><tr><td>CO2017</td></tr></table>")
+            if "getKetQuaDangKy.action" in url:
+                raise HTTPError(url, 500, "Server Error", HTTPMessage(), io.BytesIO(b"err"))
+            if "searchMonHocDangKy.action" in url:
+                return _resp(
+                    url,
+                    '<tr onclick="getThongTinNhomLopMonHoc(this, 1001)"><td>CO2017</td><td>Hệ điều hành</td><td>3</td></tr>',
+                )
+            if "getThongTinNhomLopMonHoc.action" in url:
+                return _resp(
+                    url,
+                    "<table class='gridTable'>"
+                    "<tr><td>L01</td><td>12/40</td><td>V</td><td></td><td></td><td></td><td></td><td>Chọn</td></tr>"
+                    "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>1234</td></tr></table></td></tr>"
+                    "</table>",
+                )
+            return _resp(url, "")
+
+    old_ws = WorkspaceData(
+        term="HK252",
+        dot_dk_name="HK252_D2",
+        dot_start="01/01/2026 08:00",
+        dot_end="05/01/2026 17:00",
+        courses=(WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3),),
+        sections=(_sec("CO2017", "L01", (_slot(2, 2, 4),), registered=35, capacity=40),),
+        registered_d1={"CO2017": "L01"},
+    )
+
+    def _run_refresh(target_term: str, target_dot: str, hk_id: str) -> WorkspaceData:
+        prog = ScanProgress()
+        client = _ReadOnlyHttpClient(
+            {"cookies": [{"name": "JSESSIONID", "value": "sid-h5", "domain": "mybk.hcmut.edu.vn"}]},
+            prog=prog,
+            timeout=5.0,
+        )
+        client._opener = build_opener(
+            HTTPCookieProcessor(client.jar),
+            _ReadOnlyRedirectHandler(prog=prog),
+            _CrossTermHandler(target_term, target_dot, hk_id),
+        )
+        try:
+            return _quick_refresh_dkmh_via_http(
+                existing_workspace=old_ws,
+                quick_codes=("CO2017",),
+                storage_state={
+                    "cookies": [
+                        {"name": "JSESSIONID", "value": "sid-h5", "domain": "mybk.hcmut.edu.vn"}
+                    ]
+                },
+                target_dot_hint=target_dot,
+                client=client,
+                prog=prog,
+                audit_mode="test",
+                emit=lambda _s, _p, _m: None,
+            )
+        finally:
+            client.close()
+
+    # Cross-term (HK252 -> HK261) with ketqua_ok=False MUST drop old registered_d1 & dot dates
+    ws_new_term = _run_refresh("HK261", "HK261_D1", "725")
+    assert ws_new_term.term == "HK261"
+    assert ws_new_term.registered_d1 == {}
+    assert ws_new_term.dot_start == "" and ws_new_term.dot_end == ""
+
+    # Same-term (HK252 -> HK252) with ketqua_ok=False preserves existing registered_d1
+    ws_same_term = _run_refresh("HK252", "HK252_D2", "710")
+    assert ws_same_term.term == "HK252"
+    assert ws_same_term.registered_d1 == {"CO2017": "L01"}
+
+
+def test_p1_p2_chunked_encoding_docs_agents_and_hygiene(tmp_path: Path) -> None:
+    """§2 P1/P2 + §3C Low + AGENTS.md: chunked JSON POST, docs/AGENTS/config/requirements/JS hygiene."""
+    import socket
+
+    from hcmut_planner.app.server import create_server
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1. Static hygiene assertions (AGENTS.md, docs.html, hcmut_requirements.json, config.py, web JS/HTML)
+    agents_txt = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+    assert "17 cohesive modules" in agents_txt
+    assert "16 cohesive modules" not in agents_txt
+
+    docs_txt = (WEB_DIR / "docs.html").read_text(encoding="utf-8")
+    assert "lemmecum" not in docs_txt.lower()
+    assert "HK3" in docs_txt and "14 TC" in docs_txt
+    assert "EXDATE" in docs_txt
+
+    req_json = json.loads(
+        (repo_root / "src" / "hcmut_planner" / "hcmut_requirements.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert req_json["tracks"]["CNTN"]["prefixes"] == ["TN", "L"]
+
+    cfg_txt = (repo_root / "src" / "hcmut_planner" / "rules" / "config.py").read_text(
+        encoding="utf-8"
+    )
+    assert "hcmut-dkmh-planner-dev" not in cfg_txt
+
+    api_js = (WEB_DIR / "js" / "03_api_and_filters.js").read_text(encoding="utf-8")
+    assert '$("stepperMaxD1")' not in api_js
+
+    wp_js = (WEB_DIR / "js" / "14_wallpaper_exporter.js").read_text(encoding="utf-8")
+    idx_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert "PNG 2× Retina" not in wp_js
+    assert "PNG 2× Retina" not in idx_html
+
+    # 2. HTTP Transfer-Encoding: chunked JSON handling & smuggling / size guards
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _raw_http(req_bytes: bytes) -> tuple[int, str]:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req_bytes)
+            chunks: list[bytes] = []
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+            raw = b"".join(chunks).decode("utf-8", errors="replace")
+            head, _, body = raw.partition("\r\n\r\n")
+            status_line = head.splitlines()[0] if head else "HTTP/1.1 0"
+            return int(status_line.split()[1]), body
+
+    try:
+        csrf = state.csrf_token
+        load_bytes = json.dumps({"source": "demo"}).encode("utf-8")
+        req_load = (
+            f"POST /api/workspace/load HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(load_bytes)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii") + load_bytes
+        st_load, body_load = _raw_http(req_load)
+        assert st_load == 200, f"Demo load failed with {st_load}: {body_load}"
+
+        payload_bytes = json.dumps(
+            {"rank_mode": "balanced", "min_credits": 14, "max_credits": 18}
+        ).encode("utf-8")
+        # Split across two valid HTTP chunks (with chunk extension on chunk #1)
+        part1, part2 = payload_bytes[:12], payload_bytes[12:]
+        chunked_wire = (
+            f"{len(part1):x};ext=1\r\n".encode("ascii")
+            + part1
+            + b"\r\n"
+            + f"{len(part2):x}\r\n".encode("ascii")
+            + part2
+            + b"\r\n0\r\n\r\n"
+        )
+        req_ok = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii") + chunked_wire
+        st_ok, body_ok = _raw_http(req_ok)
+        assert st_ok == 200, f"Chunked POST failed with {st_ok}: {body_ok}"
+        parsed_ok = json.loads(body_ok)
+        assert parsed_ok.get("ok") is True and parsed_ok.get("filter", {}).get("max_credits") == 18
+
+        # CL + TE smuggling attempt -> 400
+        req_smuggle = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Content-Length: 2\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Connection: close\r\n\r\n0\r\n\r\n"
+        ).encode("ascii")
+        st_smuggle, _ = _raw_http(req_smuggle)
+        assert st_smuggle == 400
+
+        # Malformed / non-RFC chunk sizes -> 400
+        for bad_size in ("ZZZZ", "0x2", "+2"):
+            req_bad = (
+                f"POST /api/solve HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Origin: http://127.0.0.1:{port}\r\n"
+                f"X-CSRF-Token: {csrf}\r\n"
+                f"Transfer-Encoding: chunked\r\n"
+                f"Connection: close\r\n\r\n{bad_size}\r\n{{}}\r\n0\r\n\r\n"
+            ).encode("ascii")
+            st_bad, _ = _raw_http(req_bad)
+            assert st_bad == 400, f"Expected 400 for chunk size {bad_size!r}, got {st_bad}"
+
+        # Oversized chunked body (> 2 MB declared chunk size) -> 413
+        req_big = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Connection: close\r\n\r\n300000\r\n"
+        ).encode("ascii")
+        st_big, _ = _raw_http(req_big)
+        assert st_big == 413
     finally:
         server.shutdown()

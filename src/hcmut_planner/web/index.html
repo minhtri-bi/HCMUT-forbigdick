@@ -141,7 +141,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261210b">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261210c">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1575,7 +1575,7 @@
                 <span>Chia sẻ</span>
               </button>
               <div class="popover-anchor export-menu-anchor" id="exportMenuAnchor">
-                <button type="button" class="btn btn-secondary btn-sm stage-export-btn export-menu-trigger" id="btnExportMenu" aria-expanded="false" aria-haspopup="dialog" title="Xuất .ics, ảnh PNG 2× hoặc thêm vào Google Calendar (BKalendar)">
+                <button type="button" class="btn btn-secondary btn-sm stage-export-btn export-menu-trigger" id="btnExportMenu" aria-expanded="false" aria-haspopup="dialog" title="Xuất .ics, ảnh PNG hoặc thêm vào Google Calendar (BKalendar)">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                     <polyline points="7 10 12 15 17 10"></polyline>
@@ -1670,7 +1670,7 @@
                     </svg>
                     <span>Chia sẻ</span>
                   </button>
-                  <button type="button" class="btn btn-secondary btn-xs mobile-export-png-btn" id="btnOpenExportPngMobile" title="Lưu ảnh thời khóa biểu PNG 2×">Lưu PNG</button>
+                  <button type="button" class="btn btn-secondary btn-xs mobile-export-png-btn" id="btnOpenExportPngMobile" title="Lưu ảnh thời khóa biểu PNG">Lưu PNG</button>
                   <button type="button" class="btn btn-secondary btn-xs mobile-roadmap-btn" id="btnOpenRoadmapMobile" title="Xem lộ trình CTĐT &amp; chuỗi tiên quyết">Lộ trình</button>
                   <button type="button" class="btn btn-secondary btn-xs mobile-excluded-btn view-btn" data-view="excluded" title="Xem môn bị loại &amp; trùng lịch">Bị loại</button>
                 </div>
@@ -3787,7 +3787,7 @@
     <div class="modal-backdrop" id="exportPngModal" role="dialog" aria-modal="true" aria-labelledby="exportPngTitle" hidden>
       <div class="modal-card png-modal-card">
         <div class="modal-head">
-          <h2 id="exportPngTitle">Lưu ảnh thời khóa biểu (PNG 2×)</h2>
+          <h2 id="exportPngTitle">Lưu ảnh thời khóa biểu (PNG)</h2>
           <button type="button" class="icon-btn" id="btnCloseExportPng" aria-label="Đóng">✕</button>
         </div>
 
@@ -3831,12 +3831,12 @@
           <div class="png-preview-frame" id="pngPreviewFrame">
             <canvas id="exportPngPreviewCanvas" aria-label="Xem trước ảnh thời khóa biểu PNG"></canvas>
           </div>
-          <div class="png-preview-meta muted num" id="pngPreviewMeta">1920 × 1080 px · PNG 2× Retina</div>
+          <div class="png-preview-meta muted num" id="pngPreviewMeta">1920 × 1080 px · PNG</div>
         </div>
 
         <div class="modal-foot modal-foot-split png-modal-foot">
           <button type="button" class="btn btn-secondary btn-sm" id="btnCopyTimetablePng">Copy ảnh</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btnDownloadTimetablePng" title="Tải ảnh thời khóa biểu PNG 2× về máy">Tải PNG</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnDownloadTimetablePng" title="Tải ảnh thời khóa biểu PNG độ phân giải gốc về máy">Tải PNG</button>
         </div>
       </div>
     </div>
@@ -4006,8 +4006,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261210b"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261210b"></script>
+  <script src="/static/sfx.js?v=20261210c"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261210c"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

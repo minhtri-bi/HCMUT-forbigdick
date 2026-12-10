@@ -502,7 +502,7 @@
     // 3. Nielsen Error Prevention on Stepper Rows
     const keepD1 = Boolean($("chkKeepD1")?.checked);
     const inpD1 = $("inpMaxD1Edits");
-    const rowD1 = $("stepperMaxD1Edits") || $("stepperMaxD1");
+    const rowD1 = $("stepperMaxD1Edits");
     const hintD1 = $("hintMaxD1Edits");
     if (rowD1) rowD1.classList.toggle("is-disabled", keepD1);
     if (inpD1) inpD1.disabled = keepD1;

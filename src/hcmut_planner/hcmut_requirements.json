@@ -31,7 +31,7 @@
     "CNTN": {
       "label": "Kỹ sư Tài năng (CNTN)",
       "short_label": "CNTN",
-      "prefixes": ["TN"],
+      "prefixes": ["TN", "L"],
       "pe_prefix": "L",
       "is_oisp": false,
       "exit_lang_code": "ENG_GT_700",

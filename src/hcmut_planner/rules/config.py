@@ -106,8 +106,6 @@ def load_local_khmt_enrichment(root: Path) -> dict[str, dict[str, Any]]:
     candidates = [
         root / "data" / "cache" / "catalog.review.json",
         pkg_root / "data" / "cache" / "catalog.review.json",
-        root.parent / "hcmut-dkmh-planner-dev" / "data" / "cache" / "catalog.review.json",
-        pkg_root.parent / "hcmut-dkmh-planner-dev" / "data" / "cache" / "catalog.review.json",
     ]
     cat_path = next((p for p in candidates if p.exists()), None)
     if cat_path is None:
@@ -120,8 +118,6 @@ def load_local_khmt_enrichment(root: Path) -> dict[str, dict[str, Any]]:
     road_candidates = [
         root / "data" / "cache" / "roadmap.review.json",
         pkg_root / "data" / "cache" / "roadmap.review.json",
-        root.parent / "hcmut-dkmh-planner-dev" / "data" / "cache" / "roadmap.review.json",
-        pkg_root.parent / "hcmut-dkmh-planner-dev" / "data" / "cache" / "roadmap.review.json",
     ]
     road_path = next((p for p in road_candidates if p.exists()), None)
     mandatory_terms: dict[str, int] = {}
