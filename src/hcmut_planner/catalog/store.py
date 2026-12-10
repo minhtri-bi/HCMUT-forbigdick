@@ -471,7 +471,7 @@ def _merge_overlay_into_index(
         meta = dict(base_index.get("meta", {}))
         meta["overlay_count"] = 0
         meta["storage_mode"] = "tiered_4layer"
-        return {"meta": meta, "faculties": base_index.get("faculties", [])}
+        return {"meta": meta, "faculties": copy.deepcopy(base_index.get("faculties", []))}
 
     faculties: list[dict[str, Any]] = copy.deepcopy(base_index.get("faculties", []))
     fac_by_id: dict[str, dict[str, Any]] = {f["id"]: f for f in faculties}

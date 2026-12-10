@@ -6,14 +6,15 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import Any
 
+from ..domain.grade import is_grade_passed as _domain_is_grade_passed
 from ..domain.text import fold_vi, slugify
 from .config import load_tctd_curated
 
-TCTD_EXACT_CODE_RE = re.compile(r"^[A-Z]{2}\d{4}$")
+TCTD_EXACT_CODE_RE = re.compile(r"^[A-Z]{2}\d{3}[0-9A-Z]$")
 
 # 7 general management B.2.3 courses strictly disallowed as outside-CTĐT free electives
 # (IM1021 is handled separately under whole-school exemption rules).
@@ -60,11 +61,6 @@ _ELIGIBLE_OTHER_NOTE = (
     "Ngoài CTĐT (TCTD) — cần trùng <50%, kiểm tra danh sách loại trừ BKeL & duyệt CVHT/Khoa."
 )
 _CAUTION_FOUNDATION_NOTE = "Ngoài CTĐT (CSN khoa khác) — thường không tính TCTD theo quy chế, kiểm tra BKeL & duyệt CVHT trước."
-
-_GRADE_PASS_LETTERS: frozenset[str] = frozenset(
-    {"A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "DT", "M", "MT"}
-)
-
 
 _fold_vi = fold_vi
 _slugify = slugify
@@ -489,20 +485,8 @@ def evaluate_tctd_eligibility(
 
 
 def _is_grade_passed(grade_obj: Any) -> bool:
-    """Return True if a WorkspaceGrade (or dict) represents a passed course."""
-    if isinstance(grade_obj, Mapping):
-        letter = str(grade_obj.get("letter") or "").strip().upper()
-        score = grade_obj.get("score")
-    else:
-        letter = str(getattr(grade_obj, "letter", "") or "").strip().upper()
-        score = getattr(grade_obj, "score", None)
-    if letter in _GRADE_PASS_LETTERS:
-        return True
-    if letter in {"F", "RT", "VT", "CT", "CH", "I", "W"}:
-        return False
-    if isinstance(score, (int, float)):
-        return float(score) >= 4.0
-    return False
+    """Return True if a WorkspaceGrade (or dict) represents a passed course (SSOT in domain.grade)."""
+    return _domain_is_grade_passed(grade_obj)
 
 
 def audit_tctd_progress(
@@ -615,6 +599,15 @@ def audit_tctd_progress(
 
     counted_courses: list[dict[str, Any]] = []
     ineligible_outside_courses: list[dict[str, Any]] = []
+    # Track already-accepted codes across buckets + in-CTĐT taken courses so mutually conflicting
+    # TCTD pairs (e.g. IM1021 + CI3289, or in-CTĐT IM1031 + IM1021) NEVER double-count.
+    accepted_tctd_codes: set[str] = {
+        c
+        for c in (earned_all | active_all | d1_all)
+        if c in ctdt_codes
+        and not bool(getattr(courses_by_code.get(c), "outside_ctdt", False))
+        and getattr(courses_by_code.get(c), "canonical_category", "") != "free_elective"
+    }
     earned_direct = 0
     active_direct = 0
     d1_direct = 0
@@ -639,6 +632,7 @@ def audit_tctd_progress(
                 continue
             if is_explicit_fe and not is_outside:
                 total_cr += credits
+                accepted_tctd_codes.add(code)
                 counted_courses.append(
                     {
                         "code": code,
@@ -649,15 +643,17 @@ def audit_tctd_progress(
                     }
                 )
                 continue
+            step_ctx = replace(base_ctx, taken_codes=frozenset(accepted_tctd_codes - {code}))
             verdict = evaluate_tctd_eligibility(
                 code,
                 name,
                 credits,
                 home_cat,
-                ctx=base_ctx,
+                ctx=step_ctx,
             )
             if verdict.eligible:
                 total_cr += credits
+                accepted_tctd_codes.add(code)
                 counted_courses.append(
                     {
                         "code": code,
@@ -1147,16 +1143,20 @@ def recommend_tctd_courses(
         if upper in excluded_set:
             continue
 
+        is_exact_match = bool(exact_code_query and upper == exact_code_query)
+        in_own_ctdt = upper in st.ctdt_codes
+        if in_own_ctdt and not include_ineligible and not is_exact_match:
+            continue
+
         name = str(info.get("name") or upper).strip() or upper
         credits = int(info.get("credits", 0) or 0)
         home_cat = str(info.get("cat") or "").strip()
         prefix = upper[:2] if len(upper) >= 2 and upper[:2].isalpha() else ""
 
         verdict = evaluate_tctd_eligibility(upper, name, credits, home_cat, ctx=st)
-        if verdict.eligible and prefix:
+        if verdict.eligible and not in_own_ctdt and prefix:
             faculty_counts[prefix] += 1
 
-        is_exact_match = bool(exact_code_query and upper == exact_code_query)
         if faculty_norm and prefix != faculty_norm:
             continue
         if not verdict.eligible:

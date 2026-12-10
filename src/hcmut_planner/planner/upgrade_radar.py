@@ -34,17 +34,23 @@ from ..domain.models import (
 )
 from ..domain.schedule import (
     compute_weekday_free_metrics,
-    section_has_campus_switch,
+    find_matching_section_for_group,
+    section_has_internal_campus_violation,
+    section_matches_group,
 )
-from ..domain.text import norm_group_key
 from ..rules.academic import (
     PLAN_RANKING_PILLARS,
     CourseAssessment,
     assess_course,
     is_management_b23,
 )
+from ..rules.config import JP_DHNB_K25_PAIRS, is_japanese_language_course
 from ..rules.tctd import get_tctd_conflict_pairs
-from ..rules.tracks import group_matches_prefixes
+from ..rules.tracks import (
+    group_matches_prefixes,
+    resolve_dhnb_japanese_groups,
+    section_matches_dhnb_japanese_rule,
+)
 from .eligibility import _prepare_solve_context
 from .scoring import (
     _build_cluster_from_assignment,
@@ -99,14 +105,9 @@ def _find_matching_section(
     if not secs:
         return None
     if target_group:
-        t_up = target_group.strip().upper()
-        t_key = norm_group_key(target_group)
-        for s in secs:
-            if s.label.upper() == t_up or s.group.upper() == t_up:
-                return s
-        for s in secs:
-            if norm_group_key(s.label) == t_key or norm_group_key(s.group) == t_key:
-                return s
+        matched = find_matching_section_for_group(secs, target_group)
+        if matched is not None:
+            return matched
         if not allow_fallback:
             return None
     return secs[0]
@@ -145,7 +146,9 @@ def _neutralize_target_seat_for_eval(
         and reference_sec.registered is not None
     ):
         ref_rem = max(0, int(reference_sec.capacity) - int(reference_sec.registered))
-        if ref_rem <= 5:
+        # Match WorkspaceSection.is_tight (remaining <= 10) and is_full (remaining == 0) so
+        # swapping a tight/full baseline section never fabricates artificial seat_safety gain.
+        if reference_sec.is_tight or reference_sec.is_full:
             return sec.model_copy(update={"registered": max(0, cap - ref_rem), "capacity": cap})
     return sec.model_copy(update={"registered": max(0, cap // 2), "capacity": cap})
 
@@ -157,7 +160,9 @@ def _assignment_has_conflict(
 ) -> bool:
     if not candidate.slots:
         return True
-    if flt.forbid_same_day_switch and section_has_campus_switch(candidate):
+    if section_has_internal_campus_violation(
+        candidate, flt.min_gap_periods, flt.forbid_same_day_switch
+    ):
         return True
     if _section_hits_busy_slots(candidate, flt.custom_busy_slots):
         return True
@@ -381,8 +386,10 @@ def _check_course_set_constraints(
     added_codes_after: set[str],
     d1_codes: set[str],
     ctx: dict[str, Any],
+    *,
+    flt: InteractiveFilter | None = None,
 ) -> bool:
-    """Validate SH corequisites, B.2.3 cap, and TCTD pairwise content-conflict rules (incl. D1)."""
+    """Validate SH corequisites, B.2.3 cap, TCTD conflicts, max_retakes, 0-TC caps, & K25 JP pairs."""
     all_taken = added_codes_after | d1_codes
     coreq_pairs: dict[str, tuple[str, ...]] = ctx["corequisite_pairs"]
     for c in all_taken:
@@ -411,6 +418,62 @@ def _check_course_set_constraints(
     for ca, cb in _conflict_pairs():
         if ca in all_taken and cb in all_taken:
             return False
+
+    # Enforce max_retakes (non-failed improvement retakes) matching CP-SAT solver
+    if flt is not None and flt.max_retakes is not None:
+        assessments: dict[str, CourseAssessment] = ctx["assessments"]
+        retake_cnt = sum(
+            1
+            for c in added_codes_after
+            if c in assessments and assessments[c].is_retake and not assessments[c].is_failed_retake
+        )
+        if retake_cnt > flt.max_retakes:
+            return False
+
+    # Enforce 0-TC policy eligibility & per-bucket cap_group_limit matching CP-SAT solver
+    zero_credit_policies = ctx.get("zero_credit_policies") or {}
+    pinned_set: set[str] = ctx.get("pinned_set") or set()
+    force_include_set: set[str] = ctx.get("force_include_set") or set()
+    anchor_map = ctx.get("anchor_map") or {}
+    zc_group_counts: dict[str, int] = defaultdict(int)
+    zc_group_limits: dict[str, int] = {}
+    for c in added_codes_after:
+        pol = zero_credit_policies.get(c)
+        if pol is None:
+            continue
+        is_override = c in pinned_set or c in force_include_set or c in anchor_map
+        if not pol.allow_in_cp_sat and not is_override:
+            return False
+        if pol.cap_group_key:
+            zc_group_counts[pol.cap_group_key] += 1
+            cur_lim = zc_group_limits.get(pol.cap_group_key)
+            zc_group_limits[pol.cap_group_key] = (
+                pol.cap_group_limit if cur_lim is None else max(cur_lim, pol.cap_group_limit)
+            )
+    for gkey, cnt in zc_group_counts.items():
+        if cnt > zc_group_limits.get(gkey, 1):
+            return False
+
+    # Enforce ĐHNB K25+ KT/KN pairing when both halves are eligible and unpassed
+    track_profile = ctx.get("track_profile")
+    if (
+        track_profile is not None
+        and getattr(track_profile, "jp_curriculum_variant", "") == "dhnb_k25"
+    ):
+        eligible_set = set(ctx.get("eligible_new_codes") or ()) | d1_codes
+        failed_codes: set[str] = ctx.get("failed_codes") or set()
+        for kt_code, kn_code in JP_DHNB_K25_PAIRS:
+            if kt_code in eligible_set and kn_code in eligible_set:
+                kt_ov = kt_code in pinned_set or kt_code in force_include_set
+                kn_ov = kn_code in pinned_set or kn_code in force_include_set
+                one_failed_only = (kt_code in failed_codes) ^ (kn_code in failed_codes)
+                if (
+                    not (kt_ov ^ kn_ov)
+                    and not one_failed_only
+                    and (kt_code in all_taken) != (kn_code in all_taken)
+                ):
+                    return False
+
     return True
 
 
@@ -570,7 +633,7 @@ def discover_rubric_upgrade_targets(
     current_d1_edits = sum(
         1
         for dc, sec in chosen_d1.items()
-        if dc in d1_map and sec.group != d1_map[dc] and sec.label != d1_map[dc]
+        if dc in d1_map and not section_matches_group(sec, d1_map[dc])
     )
 
     # -------------------------------------------------------------------------
@@ -586,7 +649,7 @@ def discover_rubric_upgrade_targets(
             *(s for j, (_, s, _) in enumerate(chosen_add) if j != idx),
         ]
         for alt in usable_sections.get(c_obj.code, ()):
-            if alt.label == cur_sec.label or not _want_section(alt):
+            if section_matches_group(alt, cur_sec.label) or not _want_section(alt):
                 continue
             if _assignment_has_conflict(alt, other_secs, flt_with_full):
                 continue
@@ -631,11 +694,11 @@ def discover_rubric_upgrade_targets(
                 *(s for k, s in chosen_d1.items() if k != dc),
                 *(s for _, s, _ in chosen_add),
             ]
-            was_edited = cur_sec.group != d1_map[dc] and cur_sec.label != d1_map[dc]
+            was_edited = not section_matches_group(cur_sec, d1_map[dc])
             for alt in usable_sections.get(dc, ()):
-                if alt.label == cur_sec.label or not _want_section(alt):
+                if section_matches_group(alt, cur_sec.label) or not _want_section(alt):
                     continue
-                is_edit = alt.group != d1_map[dc] and alt.label != d1_map[dc]
+                is_edit = not section_matches_group(alt, d1_map[dc])
                 next_edits = current_d1_edits + (1 if is_edit else 0) - (1 if was_edited else 0)
                 if next_edits > flt.max_d1_edits:
                     continue
@@ -709,7 +772,7 @@ def discover_rubric_upgrade_targets(
         if base_total_tc + add_tc > flt.max_credits:
             continue
         next_codes = add_codes_set | {code}
-        if not _check_course_set_constraints(next_codes, d1_codes_set, ctx):
+        if not _check_course_set_constraints(next_codes, d1_codes_set, ctx, flt=flt_with_full):
             continue
         secs_to_try = [s for s in usable_sections.get(code, ()) if _want_section(s)][:6]
         for sec in secs_to_try:
@@ -763,7 +826,7 @@ def discover_rubric_upgrade_targets(
             if new_tc < flt.min_credits or new_tc > flt.max_credits:
                 continue
             next_codes = (add_codes_set - {c_old.code}) | {code}
-            if not _check_course_set_constraints(next_codes, d1_codes_set, ctx):
+            if not _check_course_set_constraints(next_codes, d1_codes_set, ctx, flt=flt_with_full):
                 continue
             other_secs = [
                 *chosen_d1.values(),
@@ -838,22 +901,16 @@ def _patch_workspace_with_live_event(
     code_up = event.course_code.upper()
     kept_sections = [s for s in workspace.sections if s.code.upper() != code_up]
     live_sections = [s.to_workspace_section() for s in event.sections]
-    live_keys = {norm_group_key(s.label) for s in live_sections} | {
-        norm_group_key(s.group) for s in live_sections
-    }
-    wanted_preserve = {norm_group_key(g) for g in preserve_groups if str(g).strip()}
+    wanted_preserve = [str(g).strip() for g in preserve_groups if str(g).strip()]
     if wanted_preserve:
         for old_sec in workspace.sections:
             if old_sec.code.upper() != code_up:
                 continue
-            ok_lbl = norm_group_key(old_sec.label)
-            ok_grp = norm_group_key(old_sec.group)
-            if (ok_lbl in wanted_preserve or ok_grp in wanted_preserve) and (
-                ok_lbl not in live_keys and ok_grp not in live_keys
+            if any(section_matches_group(old_sec, pg) for pg in wanted_preserve) and not any(
+                section_matches_group(ls, old_sec.label) or section_matches_group(ls, old_sec.group)
+                for ls in live_sections
             ):
                 live_sections.append(old_sec)
-                live_keys.add(ok_lbl)
-                live_keys.add(ok_grp)
     merged_sections = tuple(kept_sections + live_sections)
     has_course = any(c.code.upper() == code_up for c in workspace.courses)
     if has_course:
@@ -920,23 +977,48 @@ def evaluate_seat_event_for_session(
     # -------------------------------------------------------------------------
     matching_rules = [r for r in explicit_rules if r.course_code.upper() == code_up]
     emitted_explicit_groups: set[str] = set()
+    d1_reg_upper = {k.strip().upper(): v for k, v in workspace.registered_d1.items() if k.strip()}
+    is_jp_course = is_japanese_language_course(code_up, course_name)
     for rule in matching_rules:
         eff_prefixes = rule.allowed_prefixes or flt.allowed_prefixes
         other_base_secs = [s for c_k, s in base_sections_by_code.items() if c_k != code_up]
+        dhnb_jp_rule = (
+            resolve_dhnb_japanese_groups(
+                allowed_prefixes=eff_prefixes,
+                detected_prefix=workspace.detected_prefix,
+                program_name=workspace.program_name,
+                program_id=workspace.program_id,
+                student_class=workspace.student_class,
+            )
+            if (is_jp_course and flt.enforce_dhnb_japanese_groups and not rule.target_group)
+            else None
+        )
+        jp_has_allowed_open = bool(
+            dhnb_jp_rule
+            and any(
+                section_matches_dhnb_japanese_rule(s.group, dhnb_jp_rule["allowed_groups"])
+                for s in event.sections
+            )
+        )
         for psec in open_secs:
             if psec.remaining < rule.min_seats:
                 continue
+            if code_up in d1_reg_upper and section_matches_group(psec, d1_reg_upper[code_up]):
+                continue
             if rule.target_group:
-                tg = rule.target_group.strip()
+                if not section_matches_group(psec, rule.target_group):
+                    continue
+            else:
+                if eff_prefixes and not group_matches_prefixes(psec.group, eff_prefixes):
+                    continue
                 if (
-                    psec.label.upper() != tg.upper()
-                    and psec.group.upper() != tg.upper()
-                    and norm_group_key(psec.label) != norm_group_key(tg)
-                    and norm_group_key(psec.group) != norm_group_key(tg)
+                    dhnb_jp_rule
+                    and jp_has_allowed_open
+                    and not section_matches_dhnb_japanese_rule(
+                        psec.group, dhnb_jp_rule["allowed_groups"]
+                    )
                 ):
                     continue
-            elif eff_prefixes and not group_matches_prefixes(psec.group, eff_prefixes):
-                continue
 
             if not _section_matches_campus_pref(psec, rule.campus_pref):
                 continue
@@ -960,7 +1042,7 @@ def evaluate_seat_event_for_session(
                 if rule.fit_current_schedule
                 else "Đúng điều kiện theo dõi"
             )
-            is_d1_swap = code_up in workspace.registered_d1
+            is_d1_swap = code_up in d1_reg_upper
             alerts.append(
                 SeatAlertEvent(
                     alert_id=f"exp_{secrets.token_hex(6)}",
@@ -984,7 +1066,7 @@ def evaluate_seat_event_for_session(
                             "action": "ĐỔI NHÓM Đ1" if is_d1_swap else "ĐĂNG KÝ MỚI Đ2",
                             "code": code_up,
                             "name": course_name,
-                            "from_group": workspace.registered_d1.get(code_up, "(Chưa ĐK)"),
+                            "from_group": d1_reg_upper.get(code_up, "(Chưa ĐK)"),
                             "to_group": psec.label,
                             "note": f"Mở {psec.remaining} suất ({psec.registered}/{psec.capacity})",
                         },
@@ -1018,7 +1100,9 @@ def evaluate_seat_event_for_session(
         )
         open_group_map = {s.label: s for s in open_secs}
         for opp in opps:
-            live_sec = open_group_map.get(opp.target_group)
+            live_sec = open_group_map.get(opp.target_group) or find_matching_section_for_group(
+                open_secs, opp.target_group
+            )
             if live_sec is None or live_sec.remaining < 1:
                 continue
             alerts.append(

@@ -18,6 +18,7 @@ from .parser import (
     RULE_TAG_TO_KIND,
     _is_major_course_code,
     _program_code_matches,
+    classify_canonical_category,
 )
 from .store import (
     describe_cohort_applicability,
@@ -412,13 +413,51 @@ def build_program_enrichment(
             if code_u.startswith("LA")
             else str(pinfo.get("cat") or base.get("cat") or "major_foundation")
         )
+        course_name = str(base.get("name") or code)
+        course_credits = int(base.get("credits", 0))
+        groups_list = list(pinfo.get("g", []))
+        # Repair legacy shards where "Kiến thức giáo dục chuyên nghiệp (Professional Education/Knowledge)"
+        # (section S2) matched bare "professional" and mislabeled major courses as soft_skills_env.
+        if (
+            eff_category == "soft_skills_env"
+            and course_credits >= 2
+            and "S2" in groups_list
+            and not code_u.startswith(("SK", "SP", "SA", "EN"))
+            and not any(
+                k in fold_vi(course_name)
+                for k in (
+                    "moi truong",
+                    "ky nang",
+                    "van hoa nhat",
+                    "an toan",
+                    "nang suat",
+                    "environment",
+                    "skill",
+                    "ethic",
+                )
+            )
+        ):
+            name_f = fold_vi(course_name)
+            if (
+                bool(base.get("cap", False))
+                or bool(base.get("intern", False))
+                or any(
+                    k in name_f
+                    for k in ("do an tot nghiep", "luan van tot nghiep", "thuc tap ngoai truong")
+                )
+            ):
+                eff_category = "graduation"
+            elif re.fullmatch(r"[A-Z]{2}[345]\d{3}", code_u):
+                eff_category = "major_core"
+            else:
+                eff_category = "major_foundation"
         eff_mandatory = bool(pinfo.get("m", False))
         if code_u in {"LA1003", "LA1005", "LA1007", "LA1009"} and pinfo.get("t") is not None:
             eff_mandatory = True
         expanded_courses[code] = {
-            "name": str(base.get("name") or code),
-            "credits": int(base.get("credits", 0)),
-            "groups": list(pinfo.get("g", [])),
+            "name": course_name,
+            "credits": course_credits,
+            "groups": groups_list,
             "category": eff_category,
             "mandatory": eff_mandatory,
             "mandatory_term": pinfo.get("t"),
@@ -428,6 +467,18 @@ def build_program_enrichment(
             "intern": bool(base.get("intern", False)),
             "cap": bool(base.get("cap", False)),
         }
+
+    block_quotas_out: dict[str, Any] = copy.deepcopy(program.get("block_quotas", {}))
+    for bid, bq in block_quotas_out.items():
+        if not isinstance(bq, dict) or bq.get("cat") != "soft_skills_env":
+            continue
+        title_s = str(bq.get("title") or "")
+        title_f = fold_vi(title_s)
+        if int(bq.get("credits") or 0) > 12 or any(
+            k in title_f
+            for k in ("giao duc chuyen nghiep", "professional education", "professional knowledge")
+        ):
+            bq["cat"] = classify_canonical_category(str(bid), title_s, title_s)
 
     return {
         "program_id": program.get("id", ""),
@@ -439,7 +490,7 @@ def build_program_enrichment(
         "program_code": program.get("program_code", ""),
         "total_credits": int(program.get("total_credits", 132)),
         "primary_prefixes": list(program.get("primary_prefixes", [])),
-        "block_quotas": copy.deepcopy(program.get("block_quotas", {})),
+        "block_quotas": block_quotas_out,
         "tracks": copy.deepcopy(program.get("tracks", [])),
         "tctl_gates": dict(program.get("tctl_gates", {})),
         "courses": expanded_courses,

@@ -571,6 +571,7 @@ def _prepare_solve_context(
         block_done_credits=block_done_credits,
         d1_credits=d1_credits_early,
         min_credits=flt.min_credits,
+        term=workspace.term,
     )
     zero_credit_classes: dict[str, ZeroCreditClassification] = {}
     zero_credit_policies: dict[str, ZeroCreditSolverPolicy] = {}

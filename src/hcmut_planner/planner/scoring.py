@@ -2190,7 +2190,10 @@ def _build_cluster_from_assignment(
         1,
     )
 
-    floor_info = evaluate_credit_floor_warning(plan_courses=[c for c, _ in all_chosen])
+    floor_info = evaluate_credit_floor_warning(
+        plan_courses=[c for c, _ in all_chosen],
+        term=workspace.term,
+    )
 
     # Rubric v2 telemetry: Capstone runway, transitive unlock depth, graduation path, 0-TC, TCTD warnings
     zc_by_all: dict[str, ZeroCreditClassification] = dict(zc_by_add)

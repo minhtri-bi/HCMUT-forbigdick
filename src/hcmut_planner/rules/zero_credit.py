@@ -9,7 +9,7 @@ from typing import Any
 from ..domain.models import (
     ZeroCreditMode,
 )
-from ..domain.text import fold_vi
+from ..domain.text import fold_vi, is_summer_term
 from .config import (
     _CFG,
     _CNTN_CFG,
@@ -319,8 +319,9 @@ def evaluate_credit_floor_warning(
     d1_credits: int = 0,
     min_credits: int | None = None,
     plan_courses: Iterable[Any] = (),
+    term: str = "",
 ) -> dict[str, Any]:
-    """Evaluate HCMUT 11-credit minimum semester floor warning (excluding 0-TC & LA0017/LA0019)."""
+    """Evaluate HCMUT 11-credit minimum semester floor warning (excluding 0-TC, LA0017/LA0019, and HK3 summer)."""
     floor = CREDIT_FLOOR_MIN_CREDITS
     floor_credits = plan_credits
     plan_items = list(plan_courses)
@@ -341,6 +342,16 @@ def evaluate_credit_floor_warning(
             if zc.counts_toward_credit_floor:
                 recomputed += c_cr
         floor_credits = recomputed
+
+    if is_summer_term(term):
+        return {
+            "min_credits": 0,
+            "plan_floor_credits": floor_credits,
+            "d1_credits": int(d1_credits),
+            "below_floor": False,
+            "warning": "",
+            "exception_note": "Học kỳ hè (HK3) không áp dụng sàn 11 TC/học kỳ (giới hạn tối đa 8 TC).",
+        }
 
     below_plan = (
         floor_credits is not None
@@ -387,6 +398,7 @@ def audit_student_requirements(
     plan_courses: Iterable[Any] = (),
     d1_credits: int = 0,
     min_credits: int | None = None,
+    term: str = "",
 ) -> dict[str, Any]:
     """Audit all zero-credit buckets, non-course graduation milestones, and 11-TC floor."""
     earned_set = {str(c).strip().upper() for c in earned_codes if str(c).strip()}
@@ -1225,6 +1237,7 @@ def audit_student_requirements(
         plan_courses=plan_courses,
         d1_credits=d1_credits,
         min_credits=min_credits,
+        term=term,
     )
 
     applicable_buckets = [b for b in buckets if b.get("applicable")]
@@ -1413,7 +1426,7 @@ def solver_policy_for_course(
             allow_in_cp_sat=True,
             cp_sat_bonus=380 if is_failed_retake else 120,
             cap_group_key=cap_key,
-            cap_group_limit=cap_limit,
+            cap_group_limit=max(1, cap_limit),
         )
 
     if zero_credit_mode == "pin_only":

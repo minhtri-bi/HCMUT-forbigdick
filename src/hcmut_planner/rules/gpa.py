@@ -63,8 +63,13 @@ _EXEMPT_LETTER_CANONICAL: dict[str, str] = {
     "DAT": "DT",
 }
 _EXEMPT_LETTERS: frozenset[str] = frozenset(_EXEMPT_LETTER_CANONICAL)
-_NON_GPA_FAIL_LETTERS: frozenset[str] = frozenset({"KD", "KĐ", "RT", "CT", "V", "VT"})
-_RETAKE_CANDIDATE_LETTERS: frozenset[str] = frozenset({"F", "D", "D+", "C", "C+", "B"})
+_HARD_FAIL_NON_GPA_LETTERS: frozenset[str] = frozenset({"KD", "KĐ", "CT", "V", "VT"})
+_WITHDRAWN_LETTERS: frozenset[str] = frozenset({"RT", "W"})
+_NON_GPA_FAIL_LETTERS: frozenset[str] = _HARD_FAIL_NON_GPA_LETTERS | _WITHDRAWN_LETTERS
+_ALL_FAILED_LETTERS: frozenset[str] = frozenset({"F"}) | _HARD_FAIL_NON_GPA_LETTERS
+_RETAKE_CANDIDATE_LETTERS: frozenset[str] = (
+    frozenset({"F", "D", "D+", "C", "C+", "B"}) | _HARD_FAIL_NON_GPA_LETTERS
+)
 _RETAKE_TARGET_LETTERS: tuple[str, ...] = ("B", "B+", "A", "A+")
 _MATRIX_TARGET_LETTERS: tuple[str, ...] = ("D", "C", "C+", "B", "B+", "A", "A+")
 
@@ -477,10 +482,15 @@ def simulate_gpa_projection(
             continue
 
         prior_row = counted_graded.get(code_u)
-        is_retake = prior_row is not None or bool(item.get("is_retake", False))
+        prior_lt_u = str(item.get("prior_letter") or "").strip().upper()
+        # CT/VT/V/KD/KĐ were not included in base gpa_credits, so passing them adds new credits
+        # to the GPA denominator (unlike F/D/C retakes already in base gpa_credits).
+        is_retake_in_denom = prior_row is not None or (
+            bool(item.get("is_retake", False)) and prior_lt_u not in _HARD_FAIL_NON_GPA_LETTERS
+        )
         old_gpa4 = 0.0
         old_score10 = 0.0
-        if is_retake:
+        if is_retake_in_denom:
             raw_old_4 = item.get("prior_gpa4")
             if raw_old_4 is None:
                 raw_old_4 = item.get("old_gpa4")
@@ -497,7 +507,7 @@ def simulate_gpa_projection(
 
         new_gpa4, new_score10, is_completed = _resolve_target_points(item, default_letter="B+")
 
-        if is_retake:
+        if is_retake_in_denom:
             # HCMUT keeps the highest grade across retake attempts (non-negative delta).
             delta4 = max(0.0, new_gpa4 - old_gpa4)
             delta10 = max(0.0, new_score10 - old_score10)
@@ -518,7 +528,8 @@ def simulate_gpa_projection(
                 pending_items.append((cr, 0.0))
                 pending_credits += cr
 
-    # 2. Retakes replace prior points without increasing credit denominator; skip if already in active.
+    # 2. Retakes replace prior points without increasing credit denominator (unless prior was
+    #    a non-GPA fail like CT/VT/KD not yet in base gpa_credits); skip if already in active.
     for item in retakes:
         if item.get("included") is False:
             continue
@@ -529,6 +540,10 @@ def simulate_gpa_projection(
             seen_codes.add(code_u)
 
         prior_row = counted_graded.get(code_u)
+        prior_lt_u = (
+            str(item.get("current_letter") or item.get("prior_letter") or "").strip().upper()
+        )
+        adds_to_denom = prior_row is None and prior_lt_u in _HARD_FAIL_NON_GPA_LETTERS
         cr_val = item.get("credits")
         cr = int(cr_val) if cr_val is not None else known_credits.get(code_u, 0)
         if cr <= 0:
@@ -549,11 +564,17 @@ def simulate_gpa_projection(
         old_score10 = float(raw_old_10) if raw_old_10 is not None else 0.0
 
         new_gpa4, new_score10, _ = _resolve_target_points(item, default_letter="A")
-        delta4 = max(0.0, new_gpa4 - old_gpa4)
-        delta10 = max(0.0, new_score10 - old_score10)
-        pts4 += cr * delta4
-        pts10 += cr * delta10
-        fixed_pts4 += cr * delta4
+        if adds_to_denom:
+            cr_total += cr
+            pts4 += cr * new_gpa4
+            pts10 += cr * new_score10
+            fixed_pts4 += cr * new_gpa4
+        else:
+            delta4 = max(0.0, new_gpa4 - old_gpa4)
+            delta10 = max(0.0, new_score10 - old_score10)
+            pts4 += cr * delta4
+            pts10 += cr * delta10
+            fixed_pts4 += cr * delta4
 
     projected_gpa4_raw = (pts4 / cr_total) if cr_total > 0 else 0.0
     projected_gpa10_raw = (pts10 / cr_total) if cr_total > 0 else 0.0
@@ -582,7 +603,7 @@ def simulate_gpa_projection(
 
 
 def _retake_priority(letter: str, credits: int) -> tuple[str, str]:
-    if letter == "F":
+    if letter in _ALL_FAILED_LETTERS:
         return ("must", "Bắt buộc học lại")
     if letter in {"D", "D+"} or (letter == "C" and credits >= 4):
         return ("high", "Nên cải thiện mạnh")
@@ -661,6 +682,7 @@ def build_gpa_workspace_summary(
     earned_codes: set[str] = set()
     graded_courses: list[dict[str, Any]] = []
     counted_graded_by_code: dict[str, dict[str, Any]] = {}
+    failed_non_gpa_by_code: dict[str, dict[str, Any]] = {}
 
     seen_grades: set[str] = set()
     for grade in workspace.grades:
@@ -741,12 +763,22 @@ def build_gpa_workspace_summary(
             else:
                 non_gpa_excluded_credits += credits
                 gpa_status = "non_gpa"
-        elif letter_raw in _NON_GPA_FAIL_LETTERS:
+        elif letter_raw in _HARD_FAIL_NON_GPA_LETTERS:
             letter = letter_raw
-            score = round_score_1(grade.score) if grade.score is not None else None
+            score = round_score_1(grade.score) if grade.score is not None else 0.0
             gpa4 = 0.0
             counted_in_gpa = False
-            gpa_status = "non_gpa"
+            if non_gpa:
+                non_gpa_excluded_credits += credits
+                gpa_status = "non_gpa"
+            else:
+                gpa_status = "failed_non_gpa"
+        elif letter_raw in _WITHDRAWN_LETTERS:
+            letter = letter_raw
+            score = None
+            gpa4 = None
+            counted_in_gpa = False
+            gpa_status = "withdrawn"
             if non_gpa:
                 non_gpa_excluded_credits += credits
         elif not letter_raw and grade.score is not None:
@@ -804,6 +836,8 @@ def build_gpa_workspace_summary(
         graded_courses.append(graded_entry)
         if counted_in_gpa:
             counted_graded_by_code[code] = graded_entry
+        elif gpa_status == "failed_non_gpa":
+            failed_non_gpa_by_code[code] = graded_entry
 
     eff_earned, _ = reconcile_earned_credits(
         workspace.earned_credits,
@@ -819,21 +853,25 @@ def build_gpa_workspace_summary(
     classification = classify_gpa4(computed_gpa_4)
     next_tier_label, next_tier_gpa4 = next_gpa_tier(computed_gpa_4)
 
-    # Build retake candidates for graded credit-bearing courses with F..B.
+    # Build retake candidates for graded credit-bearing courses with F..B plus hard non-GPA fails (CT/VT/V/KD/KĐ).
     retake_candidates: list[dict[str, Any]] = []
     active_or_d1 = active_seen | set(d1_map)
     for entry in graded_courses:
-        if not entry["counted_in_gpa"]:
+        is_failed_non_gpa = entry["gpa_status"] == "failed_non_gpa"
+        if not entry["counted_in_gpa"] and not is_failed_non_gpa:
             continue
         letter_val = entry["letter"]
         if letter_val not in _RETAKE_CANDIDATE_LETTERS:
             continue
         code = str(entry["code"])
         credits = int(entry["credits"])
+        if credits <= 0:
+            continue
         current_score = float(entry["score"]) if entry["score"] is not None else 0.0
         current_gpa4 = float(entry["gpa4"]) if entry["gpa4"] is not None else 0.0
         leverage = round(credits * max(0.0, 4.0 - current_gpa4), 2)
         priority, priority_label = _retake_priority(letter_val, credits)
+        is_failed_letter = letter_val in _ALL_FAILED_LETTERS
 
         raw_secs = sections_by_code.get(code, [])
         open_in_term = bool(raw_secs)
@@ -848,19 +886,19 @@ def build_gpa_workspace_summary(
             str(entry["name"]),
             credits,
             groups,
-            is_retake=(letter_val != "F"),
+            is_retake=(not is_failed_letter),
             unmet_kn_codes=(),
             active_or_d1_codes=active_or_d1,
             earned_codes=earned_codes,
             mandatory_term=c_obj.mandatory_term if c_obj is not None else None,
             target_semester=workspace.target_semester,
             has_lab_subgroup=any("_" in s.group for s in raw_secs),
-            is_failed_retake=(letter_val == "F"),
+            is_failed_retake=is_failed_letter,
             weekly_periods=weekly_periods,
         )
 
         projections: dict[str, dict[str, float]] = {}
-        cur_rank = _LETTER_RANK[letter_val]
+        cur_rank = _LETTER_RANK.get(letter_val, -1)
         for t_letter in _RETAKE_TARGET_LETTERS:
             if _LETTER_RANK[t_letter] <= cur_rank:
                 continue
@@ -868,7 +906,19 @@ def build_gpa_workspace_summary(
             t_score10 = REPRESENTATIVE_SCORES[t_letter]
             if not (t_gpa4 > current_gpa4 + 1e-9 or t_score10 > current_score + 1e-9):
                 continue
-            if gpa_credits > 0:
+            if is_failed_non_gpa:
+                eff_denom = gpa_credits + credits
+                if eff_denom > 0:
+                    proj_4_raw = (total_points_4 + credits * t_gpa4) / eff_denom
+                    proj_10_raw = (total_points_10 + credits * t_score10) / eff_denom
+                    delta_4 = round(proj_4_raw - base_gpa4_raw, 2)
+                    proj_4 = round(proj_4_raw, 2)
+                    proj_10 = round(proj_10_raw, 2)
+                else:
+                    delta_4 = 0.0
+                    proj_4 = 0.0
+                    proj_10 = 0.0
+            elif gpa_credits > 0:
                 proj_4_raw = (
                     total_points_4 + credits * max(0.0, t_gpa4 - current_gpa4)
                 ) / gpa_credits
@@ -910,7 +960,7 @@ def build_gpa_workspace_summary(
 
     retake_candidates.sort(
         key=lambda item: (
-            item["current_letter"] != "F",
+            item["current_letter"] not in _ALL_FAILED_LETTERS,
             -float(item["leverage"]),
             float(item["current_score"]),
             -int(item["credits"]),
@@ -929,7 +979,7 @@ def build_gpa_workspace_summary(
         ):
             return None
         cat_short, _ = course_catalog_label(code, c_obj.name, c_obj.groups, c_obj.catalog)
-        prior = counted_graded_by_code.get(code)
+        prior = counted_graded_by_code.get(code) or failed_non_gpa_by_code.get(code)
         is_retake = prior is not None
         return {
             "code": code,
@@ -964,8 +1014,16 @@ def build_gpa_workspace_summary(
     active_credits = sum(int(c["credits"]) for c in active_courses)
     active_new_credits = sum(int(c["credits"]) for c in active_courses if not c["is_retake"])
     active_retake_credits = sum(int(c["credits"]) for c in active_courses if c["is_retake"])
-    active_failed_retake_credits = sum(
+    active_failed_gpa_retake_credits = sum(
         int(c["credits"]) for c in active_courses if c["is_retake"] and c.get("prior_letter") == "F"
+    )
+    active_failed_non_gpa_retake_credits = sum(
+        int(c["credits"])
+        for c in active_courses
+        if c["is_retake"] and c.get("prior_letter") in _HARD_FAIL_NON_GPA_LETTERS
+    )
+    active_failed_retake_credits = (
+        active_failed_gpa_retake_credits + active_failed_non_gpa_retake_credits
     )
 
     planned_courses_out: list[dict[str, Any]] = []
@@ -987,7 +1045,7 @@ def build_gpa_workspace_summary(
         p_cat = c_obj.canonical_category if c_obj is not None else ""
         if is_non_gpa_course(p_code, p_name, p_credits, p_groups, canonical_category=p_cat):
             continue
-        prior = counted_graded_by_code.get(p_code)
+        prior = counted_graded_by_code.get(p_code) or failed_non_gpa_by_code.get(p_code)
         is_retake_p = prior is not None or bool(p_item.get("is_retake", False))
         p_source = str(p_item.get("source") or ("d1" if p_code in d1_map else "plan"))
         planned_seen.add(p_code)
@@ -1104,7 +1162,8 @@ def build_gpa_workspace_summary(
     unretaken_failed_credits = sum(
         int(g["credits"])
         for g in graded_courses
-        if g["counted_in_gpa"] and g["letter"] == "F" and str(g["code"]) not in active_card_codes
+        if ((g["counted_in_gpa"] and g["letter"] == "F") or g["gpa_status"] == "failed_non_gpa")
+        and str(g["code"]) not in active_card_codes
     )
     retake_total_credits = retake_from_history + active_retake_credits + unretaken_failed_credits
     retake_ratio_pct = (
@@ -1148,8 +1207,10 @@ def build_gpa_workspace_summary(
         max_possible_grad_raw = 4.0
         max_possible_gpa4_at_graduation = 4.0
 
-    gpa_credits_after_active = gpa_credits + active_new_credits
-    remaining_failed_after_active = max(0, failed_gpa_credits - active_failed_retake_credits)
+    gpa_credits_after_active = (
+        gpa_credits + active_new_credits + active_failed_non_gpa_retake_credits
+    )
+    remaining_failed_after_active = max(0, failed_gpa_credits - active_failed_gpa_retake_credits)
     new_gpa_denom_after_active = max(
         0, remaining_gpa_credits_after_active - remaining_failed_after_active
     )

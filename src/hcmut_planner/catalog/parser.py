@@ -540,9 +540,18 @@ def classify_canonical_category(
             "moi truong va con nguoi",
             "ky nang",
             "bo tro",
-            "professional",
+            "professional skill",
+            "professional career",
+            "professional ethic",
             "supplementary",
             "van hoa nhat",
+        )
+    ) and not any(
+        k in bf
+        for k in (
+            "giao duc chuyen nghiep",
+            "professional education",
+            "professional knowledge",
         )
     ):
         return "soft_skills_env"

@@ -60,8 +60,21 @@ _DHNB_JP_DETECT_CODES = JP_DHNB_K24_CODES | JP_DHNB_K25_CODES | frozenset({JP_CU
 _JP_DETECT_CODES = ALL_JAPANESE_LANGUAGE_CODES | frozenset({JP_CULTURE_CODE})
 
 _CLASS_CODE_LEAD_TRACK_RE = re.compile(r"(?:^|[\s_-])(VP|TN|DT|CN|TT|CC|NB)\d")
+# Require 0 or 2..3 major letters before the track token so 3-letter CQ major codes like
+# CK24CDT01 (C + DT = Cơ điện tử) are never split into a fake CTQT "DT" suffix.
 _CLASS_CODE_TAIL_TRACK_RE = re.compile(
-    r"(?:^|[\s_-])[A-Z]{2,4}\d{2}[A-Z]{0,3}(VP|TN|DT|CN|TT|CC|NB)(?:\d+[A-Z]?$|$)"
+    r"(?:^|[\s_-])[A-Z]{2,4}\d{2}(?:[A-Z]{2,3})?(VP|TN|DT|CN|TT|CC|NB)(?:\d+[A-Z]?$|$)"
+)
+# Known HCMUT standard (CQ) faculty+major class codes whose 2-letter major suffix collides with
+# track tokens (CN = Công nghệ / QLCN, TT = Tàu thủy, CDT = Cơ điện tử, KTDT = KT Điện tử).
+_CQ_MAJOR_CLASS_COLLISION_RE = re.compile(
+    r"(?:^|[\s_-])(?:CH\d{2}CN|CK\d{2}CN|QL\d{2}CN|IM\d{2}CN|GT\d{2}TT|CK\d{2}CDT|ME\d{2}CDT|DD\d{2}KTDT|EE\d{2}KTDT)\d*[A-Z]?(?:$|[\s_-])"
+)
+# Tail tokens directly after FAC+YY (e.g. DD24DT01) can be either a track code or a CQ major code
+# (Điện tử); when the student has explicit L*-only D1 major registrations and no non-CQ markers,
+# D1 evidence should win over this ambiguous tail token.
+_AMBIGUOUS_TAIL_CLASS_RE = re.compile(
+    r"(?:^|[\s_-])[A-Z]{2,3}\d{2}(DT|CN|TT|TN)\d+[A-Z]?(?:$|[\s_-])"
 )
 _CLASS_TOKEN_TO_TRACK: dict[str, TrackId] = {
     "VP": "PFIEV",
@@ -72,6 +85,16 @@ _CLASS_TOKEN_TO_TRACK: dict[str, TrackId] = {
     "CC": "CTTA",
     "NB": "DHNB",
 }
+
+
+def _is_shared_gened_code(code: str) -> bool:
+    u = str(code or "").strip().upper()
+    if not u:
+        return False
+    return u.startswith(("SP", "PE", "MI", "SK", "SA", "MT10", "PH10", "LA100", "IM10")) or u in {
+        "CH1003",
+        "EN1003",
+    }
 
 
 def class_prefix_label(prefix: str) -> str:
@@ -108,6 +131,8 @@ def match_student_class_track(student_class: str) -> TrackId | None:
     """Detect HCMUT program track from a student class code (supports MT24KHTN, CC24KHM1, etc.)."""
     cls_u = (student_class or "").strip().upper()
     if not cls_u:
+        return None
+    if _CQ_MAJOR_CLASS_COLLISION_RE.search(cls_u):
         return None
     m_tail = _CLASS_CODE_TAIL_TRACK_RE.search(cls_u)
     if m_tail:
@@ -444,8 +469,25 @@ def detect_class_prefix_from_progress(
             # Preserve CTTT / CTQT when D1 happened to register shared OISP CC courses
             track = identity_track if identity_track in {"CTTT", "CTQT"} else "CTTA"
         elif top_d1 == "L":
-            # Preserve CNTN / SN when D1 happened to register shared gen-ed L courses
-            track = identity_track if identity_track in {"CNTN", "SN"} else "CQ"
+            # Preserve CNTN / SN always, and preserve strongly established non-CQ tracks
+            # (PFIEV / DHNB / CTTT / CTQT / CTTA) when D1 only contains shared gen-ed L courses
+            # (e.g. SP1031 L01) rather than CQ major courses.
+            d1_keys = [str(k).strip().upper() for k in (registered_d1 or {}) if str(k).strip()]
+            d1_all_gened = bool(d1_keys) and all(_is_shared_gened_code(k) for k in d1_keys)
+            if identity_track in {"CNTN", "SN"}:
+                track = identity_track
+            elif (
+                identity_track is not None
+                and identity_track != "CQ"
+                and d1_all_gened
+                and not (cls_track == identity_track and _AMBIGUOUS_TAIL_CLASS_RE.search(upper_cls))
+            ):
+                track = identity_track
+                prefix = identity_prefix
+                confidence = identity_confidence
+                reason = identity_reason
+            else:
+                track = "CQ"
         else:
             track = identity_track or "CQ"
             custom_unmapped_prefix = identity_track is None
@@ -671,6 +713,14 @@ def resolve_student_track_profile(
 
     cls_track = match_student_class_track(upper_cls)
     explicit_cq_d1 = "L" in d1_prefixes and not (d1_prefixes - {"L"})
+    # When a student has explicit L*-only D1 major registrations and a class code with an ambiguous
+    # 2-letter major/track tail (e.g. DD24DT01 = Điện - Điện tử CQ vs CTQT), do not let the
+    # uncorroborated class tail override explicit CQ L* enrollment.
+    d1_major_cq = explicit_cq_d1 and any(
+        not _is_shared_gened_code(str(k)) for k in (registered_d1 or {})
+    )
+    if cls_track is not None and d1_major_cq and _AMBIGUOUS_TAIL_CLASS_RE.search(upper_cls):
+        cls_track = None
 
     # 1. Track resolution (enrolled identity signals first; transient allowed_prefixes filter only as fallback)
     track: TrackId = "CQ"

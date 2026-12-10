@@ -8,11 +8,17 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..domain.grade import is_grade_attempted
 from ..domain.models import (
     FocusTrack,
     RankMode,
 )
-from ..domain.text import fold_vi, infer_student_intake_year, infer_target_semester_for_intake
+from ..domain.text import (
+    fold_vi,
+    infer_student_intake_year,
+    infer_target_semester_for_intake,
+    is_summer_term,
+)
 from .config import (
     ALL_JAPANESE_LANGUAGE_CODES,
     NON_COURSE_CERT_PREFIXES,
@@ -763,7 +769,7 @@ def check_tctl_gate_with_tag(
         return None
 
     if (
-        re.fullmatch(r"[A-Z]{2}4\d{3}", upper)
+        re.fullmatch(r"[A-Z]{2}[45]\d{3}", upper)
         and not standing.unlocks_4xxx
         and not (mandatory_term is not None and mandatory_term <= 6)
     ):
@@ -776,6 +782,9 @@ def check_tctl_gate_with_tag(
         )
     if (
         re.fullmatch(r"[A-Z]{2}3\d{3}", upper)
+        and upper not in B23_MANAGEMENT_CODES
+        and canonical_category not in {"management", "foreign_lang"}
+        and not upper.startswith("LA")
         and not standing.unlocks_3xxx
         and not (mandatory_term is not None and mandatory_term <= 4)
     ):
@@ -814,12 +823,15 @@ def check_tctl_gate(
 
 def is_project_course(code: str, name: str, credits: int, groups: tuple[str, ...]) -> bool:
     """Detect 1-TC project courses (Đồ án E.1/E.2) cleanly for any major."""
-    if any(g in {"E.1", "E.2"} for g in groups):
+    upper = code.upper()
+    if any(g in {"E.1", "E.2"} for g in groups) and (
+        credits <= 1 or (credits <= 2 and upper.startswith("CO"))
+    ):
         return True
     folded = fold_vi(name)
     if credits <= 1 and ("do an" in folded or "project" in folded):
         return True
-    return code.upper() in {"CO3009", "CO3099", "CO3101", "CO3103", "CO3105", "CO3107", "CO3109"}
+    return upper in {"CO3009", "CO3099", "CO3101", "CO3103", "CO3105", "CO3107", "CO3109"}
 
 
 B23_MANAGEMENT_CODES: frozenset[str] = frozenset(
@@ -874,9 +886,14 @@ def is_non_gpa_category_or_code(
         return True
     if pe_part(upper, name, groups) is not None:
         return True
-    return not canonical_category and any(
-        g in {"I", "J", "K"} or g.startswith("J.") for g in groups
-    )
+    if not canonical_category:
+        if any(g in {"J", "K"} or g.startswith("J.") for g in groups):
+            return True
+        if "I" in groups:
+            nf = fold_vi(name)
+            if "quoc phong" in nf or "national defense" in nf:
+                return True
+    return False
 
 
 def is_non_gpa_course(
@@ -1001,7 +1018,9 @@ def _infer_fallback_category(
     prefs = {p.strip().upper() for p in primary_prefixes if p and p.strip()}
     if upper.startswith("PE") or pe_part(upper, name, groups) is not None:
         return "pe"
-    if upper.startswith("MI") or ("I" in groups and not prefs):
+    if upper.startswith("MI") or (
+        "I" in groups and not prefs and ("quoc phong" in nf or "national defense" in nf)
+    ):
         return "defense"
     if upper.startswith(("SA", *NON_COURSE_CERT_PREFIXES)) or ("K" in groups and not prefs):
         return "grad_condition"
@@ -1644,33 +1663,18 @@ def course_catalog_label(
 # ---------------------------------------------------------------------------
 
 
-_NON_ATTEMPTED_GRADE_LETTERS: frozenset[str] = frozenset({"RT", "CH", "W", "WITHDRAWN"})
-
-
 def grade_counts_as_attempted(grade: Any) -> bool:
     """Return True iff a Grade record counts as having attempted/studied the course for HT (prior).
 
-    Withdrawn (``RT``) and not-yet-taken/pending (``CH``) records NEVER satisfy HT,
-    whereas failed attempts (``F``, ``KD``, numeric ``0.0..3.9``) and passed grades DO.
+    Withdrawn (``RT``/``W``/``17.0``) and pending/ungraded (``CH``/``I``/``13.0``/``15.0``)
+    records NEVER satisfy HT, whereas failed attempts (``F``, ``KD``, ``CT``, ``VT``, numeric
+    ``0.0..3.9``) and passed grades DO.
     """
-    raw_lt = str(getattr(grade, "letter", None) or "").strip().upper()
-    norm_lt = fold_vi(raw_lt).upper().replace(" ", "")
-    if norm_lt in _NON_ATTEMPTED_GRADE_LETTERS:
-        return False
+    raw_lt = str(getattr(grade, "letter", None) or "").strip()
     score = getattr(grade, "score", None)
-    if score is not None:
-        try:
-            sc_f = float(score)
-        except (TypeError, ValueError):
-            sc_f = -1.0
-        # MyBK numeric sentinel 17.0 represents RT (withdrawn)
-        if abs(sc_f - 17.0) < 1e-6:
-            return False
-        if sc_f >= 0.0:
-            return True
-    if raw_lt:
-        return True
-    return bool(getattr(grade, "attempted", False))
+    if not raw_lt and score is None:
+        return bool(getattr(grade, "attempted", False))
+    return is_grade_attempted(grade)
 
 
 def _norm_block_id_key(bid: str) -> str:
@@ -2331,6 +2335,7 @@ def compute_canonical_block_quotas(
     # 5. Supplement missing categories ONLY from courses NOT already covered by counted leaf blocks.
     mandatory_sums: dict[str, int] = defaultdict(int)
     term_scheduled_sums: dict[str, int] = defaultdict(int)
+    uncovered_major_elective_credits = 0
     uncovered_has_management = False
     for code, c in courses_by_code.items():
         if code in covered_course_codes or getattr(c, "outside_ctdt", False):
@@ -2356,6 +2361,12 @@ def compute_canonical_block_quotas(
             )
         ):
             uncovered_has_management = True
+        if cat == "major_elective":
+            if _resolve_is_mandatory(code, getattr(c, "is_mandatory", None), cat):
+                uncovered_major_elective_credits += cr
+            continue
+        if cat == "free_elective":
+            continue
         if _resolve_is_mandatory(code, getattr(c, "is_mandatory", None), cat):
             mandatory_sums[cat] += cr
         if getattr(c, "mandatory_term", None) is not None and cat not in {
@@ -2370,14 +2381,30 @@ def compute_canonical_block_quotas(
     if not is_qlcn and mandatory_sums.get("management", 0) > 3:
         mandatory_sums["management"] = 3
 
+    prog_total_req = int((program or {}).get("total_credits") or 0)
+    parsed_quota_count = len(program.get("block_quotas") or {}) if isinstance(program, dict) else 0
+    projected_with_mandatory = sum(required.values()) + sum(
+        msum for cat, msum in mandatory_sums.items() if required.get(cat, 0) == 0
+    )
+    unparsed_overflow = prog_total_req > 0 and projected_with_mandatory > int(prog_total_req * 1.12)
+    fallback_added_cats: set[str] = set()
     for cat, msum in mandatory_sums.items():
         if required.get(cat, 0) == 0 and msum > 0:
-            required[cat] = msum
+            eff_val = msum
+            if unparsed_overflow:
+                # Legacy 2020-2023 shards without parsed block_quotas mark unscheduled choice-pool
+                # courses (`mandatory_term=None`) as mandatory=True; prefer semester-scheduled sum.
+                t_val = term_scheduled_sums.get(cat, 0)
+                if 0 < t_val < eff_val:
+                    eff_val = t_val
+                if cat in {"intro", "soft_skills_env"} and eff_val > 6:
+                    eff_val = 6
+            required[cat] = eff_val
+            fallback_added_cats.add(cat)
 
     # Fallback for Format-2 K26 shards whose PDF block_quotas were empty and mandatory flags
     # defaulted to False: use semester-assigned (mandatory_term != None) non-elective courses
     # when total parsed credits are still below 60% of the program's total_credits.
-    prog_total_req = int((program or {}).get("total_credits") or 0)
     if (
         not has_positive_parsed_quotas
         and term_scheduled_sums
@@ -2387,10 +2414,39 @@ def compute_canonical_block_quotas(
         for cat, tsum in term_scheduled_sums.items():
             if required.get(cat, 0) == 0 and tsum > 0:
                 required[cat] = tsum
+                fallback_added_cats.add(cat)
 
     # Ensure management B.2.3 defaults to 3 TC when uncovered management courses exist and no quota parsed.
     if required.get("management", 0) == 0 and uncovered_has_management:
         required["management"] = 3
+
+    # Allocate unparsed major_elective pool from remaining degree credit budget rather than
+    # summing every course in a 30-50 course choice pool.
+    if required.get("major_elective", 0) == 0 and uncovered_major_elective_credits > 0:
+        if prog_total_req > 0:
+            rem_me = max(0, prog_total_req - sum(required.values()))
+            if rem_me > 0:
+                required["major_elective"] = min(uncovered_major_elective_credits, rem_me)
+        elif uncovered_major_elective_credits <= 30:
+            required["major_elective"] = uncovered_major_elective_credits
+
+    # Final guard for unparsed legacy shards (<= 1 parsed block) whose multi-track courses all
+    # carry semester numbers: clamp overflowing fallback major blocks to the program credit budget.
+    if (
+        prog_total_req > 0
+        and parsed_quota_count <= 1
+        and fallback_added_cats
+        and sum(required.values()) > prog_total_req + 12
+    ):
+        excess = sum(required.values()) - prog_total_req
+        for trim_cat in ("major_foundation", "major_core"):
+            if excess <= 0:
+                break
+            if trim_cat in fallback_added_cats and required.get(trim_cat, 0) > 12:
+                reducible = required[trim_cat] - 12
+                take = min(excess, reducible)
+                required[trim_cat] -= take
+                excess -= take
 
     return dict(required)
 
@@ -3106,6 +3162,30 @@ def infer_student_registration_profile(
     else:
         pace_status = "Đúng tiến độ"
 
+    summer_term = is_summer_term(term)
+    probation_cap = standing.gpa_4 is not None and 0.0 < standing.gpa_4 < 2.0
+    if summer_term:
+        credit_cap_policy: dict[str, Any] = {
+            "kind": "summer",
+            "max_credits": 8,
+            "min_credits": 0,
+            "reason": "Học kỳ hè (HK3): giới hạn đăng ký tối đa 8 TC, không áp dụng sàn 11 TC.",
+        }
+    elif probation_cap:
+        credit_cap_policy = {
+            "kind": "probation",
+            "max_credits": 14,
+            "min_credits": 11,
+            "reason": f"Cảnh báo học vụ (GPA {standing.gpa_4:.2f} < 2.0): giới hạn đăng ký tối đa 14 TC/HK.",
+        }
+    else:
+        credit_cap_policy = {
+            "kind": "standard",
+            "max_credits": 18,
+            "min_credits": 11,
+            "reason": "",
+        }
+
     progress_summary = {
         "current_semester": current_semester,
         "effective_semester": effective_semester,
@@ -3121,6 +3201,7 @@ def infer_student_registration_profile(
         "bottleneck_count": bottleneck_count,
         "retake_leverage_count": retake_leverage_count,
         "d1_heavy_count": d1_heavy_count,
+        "credit_cap_policy": credit_cap_policy,
     }
 
     # 4. Inferred focus track from actual completed/enrolled/offered courses
@@ -3319,6 +3400,14 @@ def infer_student_registration_profile(
             },
         },
     }
+
+    if summer_term or probation_cap:
+        policy_max = int(credit_cap_policy["max_credits"])
+        policy_min_cap = 3 if summer_term else 11
+        for p_cfg in presets.values():
+            fp = p_cfg["filter_patch"]
+            fp["max_credits"] = min(int(fp["max_credits"]), policy_max)
+            fp["min_credits"] = min(int(fp["min_credits"]), policy_min_cap, int(fp["max_credits"]))
 
     triggered: list[str] = []
     if failed_count > 0 or overdue_count >= 2 or bottleneck_count >= 2:

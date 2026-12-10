@@ -1807,6 +1807,7 @@ def solve_interactive(
         plan_courses=top_plan_courses if clusters_out else (),
         d1_credits=d1_credits,
         min_credits=flt.min_credits,
+        term=workspace.term,
     )
 
     return {
