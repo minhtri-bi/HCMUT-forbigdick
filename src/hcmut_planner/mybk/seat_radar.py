@@ -31,7 +31,6 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from http.cookies import CookieError, SimpleCookie
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -591,18 +590,43 @@ def _is_safe_header_token(text: str, *, forbid_semicolon: bool = True) -> bool:
     return True
 
 
-def _build_cookie_header(cookies: Sequence[dict[str, Any]]) -> str:
-    pairs: list[str] = []
+def _build_cookie_header_with_specs(
+    cookies: Sequence[dict[str, Any]],
+    *,
+    request_host: str = MYBK_HOST,
+    request_path: str = "/dkmh/",
+) -> tuple[str, dict[str, int]]:
+    """Build a deduplicated ``Cookie`` header and per-cookie path-specificity map for ``/dkmh/``."""
+    chosen: dict[str, tuple[str, int]] = {}
     for c in cookies:
         name = str(c.get("name") or "").strip()
         val = str(c.get("value") or "").strip()
         if (
-            _is_safe_header_token(name, forbid_semicolon=True)
-            and "=" not in name
-            and _is_safe_header_token(val, forbid_semicolon=True)
+            not _is_safe_header_token(name, forbid_semicolon=True)
+            or "=" in name
+            or any(ch.isspace() for ch in name)
+            or not _is_safe_header_token(val, forbid_semicolon=True)
         ):
-            pairs.append(f"{name}={val}")
-    return "; ".join(pairs)
+            continue
+        if not _is_observer_cookie_domain_allowed(
+            str(c.get("domain") or ""), request_host=request_host
+        ):
+            continue
+        raw_path = str(c.get("path") or "").strip() or "/"
+        spec = _cookie_path_specificity(raw_path, request_path=request_path)
+        if spec is None:
+            continue
+        prev = chosen.get(name)
+        if prev is None or spec >= prev[1]:
+            chosen[name] = (val, spec)
+    header = "; ".join(f"{k}={v}" for k, (v, _sp) in chosen.items())
+    specs = {k: sp for k, (_v, sp) in chosen.items()}
+    return header, specs
+
+
+def _build_cookie_header(cookies: Sequence[dict[str, Any]]) -> str:
+    header, _specs = _build_cookie_header_with_specs(cookies)
+    return header
 
 
 def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
@@ -620,6 +644,7 @@ def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
             if (
                 _is_safe_header_token(name, forbid_semicolon=True)
                 and "=" not in name
+                and not any(ch.isspace() for ch in name)
                 and _is_safe_header_token(val, forbid_semicolon=True)
             ):
                 out.append({"name": name, "value": val, "domain": MYBK_HOST, "path": "/"})
@@ -629,13 +654,25 @@ def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_cookies, list):
         return []
     sanitized = sanitize_playwright_storage_state({"cookies": raw_cookies, "origins": []})
-    return [
-        c
-        for c in (sanitized.get("cookies") or [])
-        if _is_safe_header_token(str(c.get("name") or "").strip(), forbid_semicolon=True)
-        and "=" not in str(c.get("name") or "")
-        and _is_safe_header_token(str(c.get("value") or "").strip(), forbid_semicolon=True)
-    ]
+    filtered: list[dict[str, Any]] = []
+    for c in sanitized.get("cookies") or []:
+        name = str(c.get("name") or "").strip()
+        val = str(c.get("value") or "").strip()
+        if (
+            not _is_safe_header_token(name, forbid_semicolon=True)
+            or "=" in name
+            or any(ch.isspace() for ch in name)
+            or not _is_safe_header_token(val, forbid_semicolon=True)
+        ):
+            continue
+        if not _is_observer_cookie_domain_allowed(
+            str(c.get("domain") or ""), request_host=MYBK_HOST
+        ):
+            continue
+        if _cookie_path_specificity(str(c.get("path") or "/"), request_path="/dkmh/") is None:
+            continue
+        filtered.append(c)
+    return filtered
 
 
 def _is_observer_cookie_domain_allowed(raw_domain: str, *, request_host: str = MYBK_HOST) -> bool:
@@ -671,16 +708,55 @@ def _cookie_path_specificity(raw_path: str, *, request_path: str = "/dkmh/") -> 
     return None
 
 
-def _is_morsel_expired(morsel: Any, *, now_ts: float) -> bool:
-    """Return True if a SimpleCookie morsel carries Max-Age<=0 or an expired Expires timestamp."""
-    raw_max_age = str(morsel["max-age"] or "").strip()
-    if raw_max_age:
-        try:
-            if int(raw_max_age) <= 0:
-                return True
-        except ValueError:
-            pass
-    raw_expires = str(morsel["expires"] or "").strip()
+def _parse_set_cookie_header(raw_header: str) -> tuple[str, str, dict[str, str]] | None:
+    """Parse one RFC 6265 ``Set-Cookie`` header strictly without stdlib ``SimpleCookie`` quirks.
+
+    Avoids ``SimpleCookie`` pitfalls where modern RFC 6265 extension attributes (``Partitioned``,
+    ``Priority=High``, etc.) either drop the cookie or get parsed as extra fake cookies.
+    """
+    if not isinstance(raw_header, str) or not raw_header.strip():
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_header):
+        return None
+    segments = raw_header.split(";")
+    first = segments[0]
+    if "=" not in first:
+        return None
+    raw_name, raw_val = first.split("=", 1)
+    clean_name = raw_name.strip()
+    clean_val = raw_val.strip()
+    if len(clean_val) >= 2 and clean_val[0] == '"' and clean_val[-1] == '"':
+        clean_val = clean_val[1:-1]
+    if (
+        not _is_safe_header_token(clean_name, forbid_semicolon=True)
+        or "=" in clean_name
+        or any(ch.isspace() for ch in clean_name)
+    ):
+        return None
+    if clean_val and not _is_safe_header_token(clean_val, forbid_semicolon=True):
+        return None
+
+    attrs: dict[str, str] = {}
+    for seg in segments[1:]:
+        part = seg.strip()
+        if not part:
+            continue
+        if "=" in part:
+            ak, av = part.split("=", 1)
+            ak_low = ak.strip().lower()
+            if ak_low:
+                attrs[ak_low] = av.strip()
+        else:
+            attrs[part.lower()] = ""
+    return clean_name, clean_val, attrs
+
+
+def _is_cookie_attrs_expired(attrs: dict[str, str], *, now_ts: float) -> bool:
+    """Evaluate RFC 6265 expiry with ``Max-Age`` taking precedence over ``Expires``."""
+    raw_max_age = attrs.get("max-age", "").strip()
+    if raw_max_age and re.fullmatch(r"-?\d+", raw_max_age):
+        return int(raw_max_age) <= 0
+    raw_expires = attrs.get("expires", "").strip()
     if raw_expires:
         with suppress(TypeError, ValueError, OverflowError):
             exp_dt = parsedate_to_datetime(raw_expires)
@@ -696,18 +772,20 @@ def _merge_observer_set_cookies(
     current_cookie_header: str,
     set_cookie_headers: Sequence[str],
     *,
+    cookie_specs: dict[str, int] | None = None,
     request_host: str = MYBK_HOST,
     request_path: str = "/dkmh/",
     now_ts: float | None = None,
 ) -> str:
     """Safely merge MyBK ``Set-Cookie`` headers into the observer ``Cookie`` header.
 
+    - Parses each header per RFC 6265 (safe with ``Partitioned``, ``Priority=High``, etc.).
     - Rejects CR/LF / control chars and cookies for domains outside ``mybk.hcmut.edu.vn`` /
       ``.hcmut.edu.vn``.
     - Ignores cookies whose ``Path`` does not match ``request_path``.
-    - Honors ``Max-Age<=0`` and past ``Expires`` by removing the cookie.
+    - Honors RFC 6265 ``Max-Age`` precedence over ``Expires`` and removes expired/empty cookies.
     - Gives more specific paths (e.g. ``Path=/dkmh``) precedence over broader paths (``Path=/``)
-      within the same response so Struts2/Tomcat ``JSESSIONID`` is never clobbered by a root cookie.
+      both within the same response and across sequential responses when ``cookie_specs`` is given.
     """
     if not set_cookie_headers:
         return current_cookie_header
@@ -723,6 +801,7 @@ def _merge_observer_set_cookies(
         if (
             _is_safe_header_token(k, forbid_semicolon=True)
             and "=" not in k
+            and not any(ch.isspace() for ch in k)
             and _is_safe_header_token(v, forbid_semicolon=True)
         ):
             current_pairs[k] = v
@@ -730,39 +809,35 @@ def _merge_observer_set_cookies(
     # Track best update per cookie name across this batch: name -> (specificity, is_delete, value)
     updates: dict[str, tuple[int, bool, str]] = {}
     for raw_header in set_cookie_headers:
-        if not isinstance(raw_header, str) or not raw_header.strip():
+        parsed = _parse_set_cookie_header(raw_header)
+        if parsed is None:
             continue
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_header):
+        clean_name, clean_val, attrs = parsed
+        if not _is_observer_cookie_domain_allowed(
+            attrs.get("domain", ""), request_host=request_host
+        ):
             continue
-        jar = SimpleCookie()
-        try:
-            jar.load(raw_header)
-        except (CookieError, ValueError):
+        spec = _cookie_path_specificity(attrs.get("path", ""), request_path=request_path)
+        if spec is None:
             continue
-        for name, morsel in jar.items():
-            clean_name = str(name or "").strip()
-            clean_val = str(morsel.value or "").strip()
-            if not _is_safe_header_token(clean_name, forbid_semicolon=True) or "=" in clean_name:
-                continue
-            if clean_val and not _is_safe_header_token(clean_val, forbid_semicolon=True):
-                continue
-            if not _is_observer_cookie_domain_allowed(
-                str(morsel["domain"] or ""), request_host=request_host
-            ):
-                continue
-            spec = _cookie_path_specificity(str(morsel["path"] or ""), request_path=request_path)
-            if spec is None:
-                continue
-            is_delete = _is_morsel_expired(morsel, now_ts=eff_now) or not clean_val
-            prev = updates.get(clean_name)
-            if prev is None or spec >= prev[0]:
-                updates[clean_name] = (spec, is_delete, clean_val)
+        is_delete = _is_cookie_attrs_expired(attrs, now_ts=eff_now) or not clean_val
+        prev = updates.get(clean_name)
+        if prev is None or spec >= prev[0]:
+            updates[clean_name] = (spec, is_delete, clean_val)
 
-    for name, (_spec, is_delete, val) in updates.items():
+    for name, (spec, is_delete, val) in updates.items():
+        if cookie_specs is not None and name in current_pairs and spec < cookie_specs.get(name, 0):
+            # Never allow a broader Path=/ cookie in a later response to overwrite or delete
+            # an active more-specific Path=/dkmh cookie.
+            continue
         if is_delete:
             current_pairs.pop(name, None)
+            if cookie_specs is not None:
+                cookie_specs.pop(name, None)
         else:
             current_pairs[name] = val
+            if cookie_specs is not None:
+                cookie_specs[name] = spec
 
     return "; ".join(f"{k}={v}" for k, v in current_pairs.items())
 
@@ -992,6 +1067,7 @@ class EphemeralObserverPoller:
         self._state: ObserverState = "OFF"
         self._cookies: list[dict[str, Any]] = []
         self._cookie_header: str = ""
+        self._cookie_specs: dict[str, int] = {}
         self._expires_mono: float = 0.0
         self._expires_at_iso: str = ""
         self._dot_id: str = ""
@@ -1044,7 +1120,11 @@ class EphemeralObserverPoller:
         with self._lock:
             if not self._is_gen_active_locked(expected_gen, thread_stop):
                 return
-            merged = _merge_observer_set_cookies(self._cookie_header, set_cookies)
+            merged = _merge_observer_set_cookies(
+                self._cookie_header,
+                set_cookies,
+                cookie_specs=self._cookie_specs,
+            )
             self._cookie_header = merged
             cleared = not bool(merged)
         if cleared:
@@ -1130,6 +1210,7 @@ class EphemeralObserverPoller:
     def _wipe_cookies_locked(self) -> None:
         self._cookies.clear()
         self._cookie_header = ""
+        self._cookie_specs.clear()
         self._expires_mono = 0.0
         self._expires_at_iso = ""
         self._struts_primed = False
@@ -1169,7 +1250,7 @@ class EphemeralObserverPoller:
     ) -> dict[str, Any]:
         """Inject RAM-only observer cookies with bounded TTL (60s..4h). Never touches disk."""
         clean_cookies = _parse_raw_cookie_input(raw_cookies)
-        cookie_header = _build_cookie_header(clean_cookies)
+        cookie_header, cookie_specs = _build_cookie_header_with_specs(clean_cookies)
         if not cookie_header or not has_valid_mybk_cookies({"cookies": clean_cookies}):
             raise ValueError("Cookie phiên MyBK không hợp lệ hoặc đã hết hạn.")
         clamped_ttl = max(OBSERVER_MIN_TTL_SECONDS, min(OBSERVER_MAX_TTL_SECONDS, int(ttl_seconds)))
@@ -1179,6 +1260,7 @@ class EphemeralObserverPoller:
             self._session_gen += 1
             self._cookies = clean_cookies
             self._cookie_header = cookie_header
+            self._cookie_specs = cookie_specs
             self._expires_mono = now + clamped_ttl
             self._expires_at_iso = exp_dt.isoformat(timespec="seconds")
             self._dot_id = str(dot_id or "").strip()

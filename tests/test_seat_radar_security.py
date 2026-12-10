@@ -2697,3 +2697,133 @@ def test_observer_poller_set_cookie_propagates_primes_with_dot_id_and_pause_wipe
     assert len(calls4) == 1
     assert poller4.has_active_cookies() is False
     assert poller4.status_snapshot()["state"] == "PAUSED"
+
+
+def test_observer_rfc6265_extension_attrs_storage_state_scoping_and_cross_response_path_memory():
+    """Review-fix: RFC 6265 attrs (Partitioned/Priority/Max-Age>Expires), SSO cookie scoping, cross-response Path=/dkmh."""
+    from hcmut_planner.mybk.seat_radar import (
+        _build_cookie_header_with_specs,
+        _merge_observer_set_cookies,
+    )
+
+    # 1. RFC 6265 extension attributes must NOT drop cookies or inject fake attributes as cookies
+    m_ext = _merge_observer_set_cookies(
+        "JSESSIONID=OLD",
+        [
+            "JSESSIONID=PART_1; Path=/dkmh; Partitioned; Secure; HttpOnly",
+            "BIGIP=node3; Path=/; Priority=High; SameSite=None; Secure",
+            "MAXAGE_WINS=alive; Path=/dkmh; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        ],
+        now_ts=1_700_000_000.0,
+    )
+    assert m_ext == "JSESSIONID=PART_1; BIGIP=node3; MAXAGE_WINS=alive"
+    assert "Priority=" not in m_ext
+
+    # 2. Multi-domain/multi-path Playwright storage_state drops SSO CASTGC & /app and prefers /dkmh JSESSIONID
+    raw_state = {
+        "cookies": [
+            {
+                "name": "CASTGC",
+                "value": "TGT-SSO-SECRET",
+                "domain": "sso.hcmut.edu.vn",
+                "path": "/cas",
+                "expires": time.time() + 3600,
+            },
+            {
+                "name": "JSESSIONID",
+                "value": "SSO_CAS_JSESS",
+                "domain": "sso.hcmut.edu.vn",
+                "path": "/cas",
+                "expires": time.time() + 3600,
+            },
+            {
+                "name": "JSESSIONID",
+                "value": "MYBK_ROOT_JSESS",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/",
+                "expires": time.time() + 3600,
+            },
+            {
+                "name": "JSESSIONID",
+                "value": "MYBK_DKMH_JSESS",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/dkmh",
+                "expires": time.time() + 3600,
+            },
+            {
+                "name": "APP_ONLY",
+                "value": "NO_DKMH",
+                "domain": "mybk.hcmut.edu.vn",
+                "path": "/app",
+                "expires": time.time() + 3600,
+            },
+            {
+                "name": "HCMUT_SHARED",
+                "value": "OK",
+                "domain": ".hcmut.edu.vn",
+                "path": "/",
+                "expires": time.time() + 3600,
+            },
+        ]
+    }
+    clean = _parse_raw_cookie_input(raw_state)
+    hdr, specs = _build_cookie_header_with_specs(clean)
+    assert hdr == "JSESSIONID=MYBK_DKMH_JSESS; HCMUT_SHARED=OK"
+    assert specs == {"JSESSIONID": 5, "HCMUT_SHARED": 0}
+    assert "CASTGC" not in hdr and "SSO_CAS_JSESS" not in hdr and "APP_ONLY" not in hdr
+
+    # 3. Cross-response Path=/ overwrite or Max-Age=0 MUST NOT clobber or delete active Path=/dkmh JSESSIONID
+    clock = _FakeClock(start=5000.0)
+    hub = SeatFeedHub(clock=clock)
+    hub.register_session("s_cross", ["CO2039"])
+    seen_cookies: list[tuple[str, str]] = []
+
+    def _fetch_cross_resp(url: str, _form: dict[str, str], cookie: str):
+        seen_cookies.append((url, cookie))
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                "<html>Home</html>",
+                0.05,
+                ["JSESSIONID=DKMH_STRONG; Path=/dkmh; Partitioned; HttpOnly"],
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            # Response 2 emits a root Path=/ JSESSIONID overwrite AND root Max-Age=0 deletion
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 8888)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.05,
+                ["JSESSIONID=ROOT_STALE; Path=/", "JSESSIONID=; Path=/; Max-Age=0"],
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return (
+                200,
+                "",
+                _sample_dkmh_sections_html("CO2039", "L01", 15, 50),
+                0.05,
+                ["JSESSIONID=DKMH_ROTATED; Path=/dkmh; HttpOnly"],
+            )
+        return 500, "", "", 0.05
+
+    poller = EphemeralObserverPoller(
+        hub,
+        clock=clock,
+        min_spacing_seconds=0.05,
+        crowd_fresh_seconds=30.0,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_cross_resp,
+    )
+    poller.inject_session(raw_state, dot_id="705", start_thread=False)
+    assert poller.poll_once() == 1
+    assert seen_cookies[0][1] == "JSESSIONID=MYBK_DKMH_JSESS; HCMUT_SHARED=OK"
+    assert "JSESSIONID=DKMH_STRONG" in seen_cookies[1][1]
+    # After Response 2's Path=/ clobber/delete attempt, Response 3 still carries DKMH_STRONG!
+    assert "JSESSIONID=DKMH_STRONG" in seen_cookies[2][1]
+    assert "ROOT_STALE" not in seen_cookies[2][1]
+    # Response 3's equal-specificity Path=/dkmh rotation DOES take effect for next poll!
+    clock.advance(45.0)
+    seen_cookies.clear()
+    assert poller.poll_once() == 1
+    assert "JSESSIONID=DKMH_ROTATED" in seen_cookies[0][1]
