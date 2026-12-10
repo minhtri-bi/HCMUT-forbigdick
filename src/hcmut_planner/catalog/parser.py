@@ -488,9 +488,13 @@ def classify_canonical_category(
         and credits == 0
     ):
         return "grad_condition"
-    if any(k in bf for k in ("giao duc the chat", "the chat", "physical education")):
+    if any(k in bf for k in ("giao duc the chat", "the chat", "physical education")) and (
+        upper == "XX0000" or credits == 0 or upper.startswith("PE")
+    ):
         return "pe"
-    if any(k in bf for k in ("quoc phong", "military", "national defense")):
+    if any(k in bf for k in ("quoc phong", "military", "national defense")) and (
+        upper == "XX0000" or credits == 0 or upper.startswith("MI")
+    ):
         return "defense"
     if any(k in bf for k in ("tot nghiep", "graduation", "capstone", "luan van")):
         return "graduation"
@@ -533,25 +537,36 @@ def classify_canonical_category(
         )
     ):
         return "political_law"
-    if any(
-        k in bf
-        for k in (
-            "con nguoi va moi truong",
-            "moi truong va con nguoi",
-            "ky nang",
-            "bo tro",
-            "professional skill",
-            "professional career",
-            "professional ethic",
-            "supplementary",
-            "van hoa nhat",
+    if (
+        any(
+            k in bf
+            for k in (
+                "con nguoi va moi truong",
+                "moi truong va con nguoi",
+                "ky nang",
+                "bo tro",
+                "professional skill",
+                "professional career",
+                "professional ethic",
+                "supplementary",
+                "van hoa nhat",
+            )
         )
-    ) and not any(
-        k in bf
-        for k in (
-            "giao duc chuyen nghiep",
-            "professional education",
-            "professional knowledge",
+        and not any(
+            k in bf
+            for k in (
+                "giao duc chuyen nghiep",
+                "professional education",
+                "professional knowledge",
+            )
+        )
+        and not any(
+            k in nf
+            for k in (
+                "nhap mon ve ky thuat",
+                "nhap mon ky thuat",
+                "nhap mon dien toan",
+            )
         )
     ):
         return "soft_skills_env"
@@ -1120,6 +1135,185 @@ def _parse_spanning_cell_lines(
             on_heading(h)
 
 
+def _make_pdf_parse_callbacks(
+    state: dict[str, Any],
+    courses: dict[str, dict[str, Any]],
+    mandatory_terms: dict[str, int],
+    block_quotas: dict[str, dict[str, Any]],
+    tracks: dict[str, dict[str, Any]],
+    tctl_gates: dict[str, int],
+    *,
+    faculty_id: str,
+) -> tuple[Any, Any]:
+    """Build unified ``(on_heading, on_course)`` callbacks shared by pdfplumber and pypdf paths."""
+
+    def on_heading(h: dict[str, Any]) -> None:
+        bid = h["id"]
+        title = h["title"]
+        depth = h["depth"]
+        flag = h["flag"]
+        quota = h["quota"]
+
+        if depth <= 1:
+            state["parent_title"] = title
+            state["mandatory"] = flag != "TC"
+        else:
+            if flag == "TC":
+                state["mandatory"] = False
+            elif flag == "BB":
+                state["mandatory"] = True
+
+        state["block_id"] = bid
+        state["block_title"] = title
+        state["started_structure"] = True
+
+        cat = classify_canonical_category(
+            "XX0000",
+            title,
+            title,
+            parent_title=state["parent_title"],
+            mandatory=state["mandatory"],
+            faculty_id=faculty_id,
+        )
+        if quota is not None:
+            block_quotas[bid] = {
+                "title": title,
+                "mandatory": bool(state["mandatory"]),
+                "credits": quota,
+                "cat": cat,
+            }
+        if _is_track_heading(bid, title, bool(state["mandatory"])):
+            tracks.setdefault(
+                bid,
+                {
+                    "id": bid,
+                    "label": title,
+                    "credits": quota,
+                    "codes": [],
+                },
+            )
+
+    def on_course(
+        *,
+        stt: str,
+        code: str,
+        name: str,
+        credits: int,
+        reqs_text: str,
+        notes_text: str,
+        block_override: str,
+    ) -> None:
+        code_u = code.strip().upper()
+        if not _COURSE_CODE_RE.fullmatch(code_u):
+            return
+
+        rels = _extract_relations(f"{reqs_text} {notes_text}", self_code=code_u)
+        # Check row-level TCTL gates in notes/reqs
+        m_tctl = _TCTL_NUMBER_RE.search(f"{reqs_text} {notes_text}")
+        if m_tctl:
+            val = int(m_tctl.group(1))
+            if 20 <= val <= 180:
+                tctl_gates[code_u] = val
+
+        if state["mode"] == "teaching_plan":
+            sem = state["semester"]
+            stt_clean = stt.strip()
+            is_dotted = "." in stt_clean
+            is_mandatory_slot = (
+                sem is not None
+                and not state["in_elective_sem"]
+                and not is_dotted
+                and bool(stt_clean)
+                and stt_clean.isdigit()
+            )
+            if is_mandatory_slot and sem is not None:
+                prev_sem = mandatory_terms.get(code_u)
+                if prev_sem is None or sem < prev_sem:
+                    mandatory_terms[code_u] = sem
+
+            # Also record/supplement course info in case it's KHGD-only or missing metadata
+            existing = courses.get(code_u)
+            if existing is None:
+                cat = classify_canonical_category(
+                    code_u,
+                    name,
+                    block_override or ("Bắt buộc" if is_mandatory_slot else "Tự chọn"),
+                    credits=credits,
+                    mandatory=is_mandatory_slot,
+                    faculty_id=faculty_id,
+                )
+                courses[code_u] = {
+                    "name": name or code_u,
+                    "credits": credits,
+                    "groups": [],
+                    "cat": cat,
+                    "mandatory": is_mandatory_slot,
+                    "rules": rels,
+                }
+            else:
+                if (not existing["name"] or existing["name"] == code_u) and name:
+                    existing["name"] = name
+                if existing["credits"] == 0 and credits > 0:
+                    existing["credits"] = credits
+                # Merge any supplemental prerequisites from teaching plan
+                if rels:
+                    seen_r = {(r[0], r[1]) for r in existing["rules"]}
+                    for r in rels:
+                        if (r[0], r[1]) not in seen_r:
+                            seen_r.add((r[0], r[1]))
+                            existing["rules"].append(r)
+            return
+
+        # Structure mode
+        b_title = block_override or state["block_title"]
+        b_id = state["block_id"]
+        if block_override:
+            b_id = slugify(block_override).upper()[:16]
+        mandatory = bool(state["mandatory"])
+        cat = classify_canonical_category(
+            code_u,
+            name,
+            b_title,
+            parent_title=state["parent_title"],
+            credits=credits,
+            mandatory=mandatory,
+            faculty_id=faculty_id,
+        )
+        if cat in {"free_elective", "pe"}:
+            mandatory = False
+
+        existing = courses.get(code_u)
+        if existing is None:
+            courses[code_u] = {
+                "name": name or code_u,
+                "credits": credits,
+                "groups": [b_id] if b_id else [],
+                "cat": cat,
+                "mandatory": mandatory,
+                "rules": rels,
+            }
+        else:
+            if b_id and b_id not in existing["groups"]:
+                existing["groups"].append(b_id)
+            if (not existing["name"] or existing["name"] == code_u) and name:
+                existing["name"] = name
+            if existing["credits"] == 0 and credits > 0:
+                existing["credits"] = credits
+            if mandatory:
+                existing["mandatory"] = True
+            if rels:
+                seen_r = {(r[0], r[1]) for r in existing["rules"]}
+                for r in rels:
+                    if (r[0], r[1]) not in seen_r:
+                        seen_r.add((r[0], r[1]))
+                        existing["rules"].append(r)
+
+        if b_id in tracks and code_u not in tracks[b_id]["codes"]:
+            tracks[b_id]["codes"].append(code_u)
+
+    return on_heading, on_course
+
+
 def parse_curriculum_pdf(
     pdf_path: Path | bytes | io.BytesIO,
     *,
@@ -1194,172 +1388,19 @@ def parse_curriculum_pdf(
                 "pending_heading": "",
             }
 
-            def on_heading(h: dict[str, Any]) -> None:
-                bid = h["id"]
-                title = h["title"]
-                depth = h["depth"]
-                flag = h["flag"]
-                quota = h["quota"]
-
-                if depth <= 1:
-                    state["parent_title"] = title
-                    state["mandatory"] = flag != "TC"
-                else:
-                    if flag == "TC":
-                        state["mandatory"] = False
-                    elif flag == "BB":
-                        state["mandatory"] = True
-
-                state["block_id"] = bid
-                state["block_title"] = title
-                state["started_structure"] = True
-
-                cat = classify_canonical_category(
-                    "XX0000",
-                    title,
-                    title,
-                    parent_title=state["parent_title"],
-                    mandatory=state["mandatory"],
-                    faculty_id=faculty_id,
-                )
-                if quota is not None:
-                    block_quotas[bid] = {
-                        "title": title,
-                        "mandatory": bool(state["mandatory"]),
-                        "credits": quota,
-                        "cat": cat,
-                    }
-                if _is_track_heading(bid, title, bool(state["mandatory"])):
-                    tracks.setdefault(
-                        bid,
-                        {
-                            "id": bid,
-                            "label": title,
-                            "credits": quota,
-                            "codes": [],
-                        },
-                    )
-
-            def on_course(
-                *,
-                stt: str,
-                code: str,
-                name: str,
-                credits: int,
-                reqs_text: str,
-                notes_text: str,
-                block_override: str,
-            ) -> None:
-                code_u = code.strip().upper()
-                if not _COURSE_CODE_RE.fullmatch(code_u):
-                    return
-
-                rels = _extract_relations(f"{reqs_text} {notes_text}", self_code=code_u)
-                # Check row-level TCTL gates in notes/reqs
-                m_tctl = _TCTL_NUMBER_RE.search(f"{reqs_text} {notes_text}")
-                if m_tctl:
-                    val = int(m_tctl.group(1))
-                    if 20 <= val <= 180:
-                        tctl_gates[code_u] = val
-
-                if state["mode"] == "teaching_plan":
-                    sem = state["semester"]
-                    stt_clean = stt.strip()
-                    is_dotted = "." in stt_clean
-                    is_mandatory_slot = (
-                        sem is not None
-                        and not state["in_elective_sem"]
-                        and not is_dotted
-                        and bool(stt_clean)
-                        and stt_clean.isdigit()
-                    )
-                    if is_mandatory_slot and sem is not None:
-                        prev_sem = mandatory_terms.get(code_u)
-                        if prev_sem is None or sem < prev_sem:
-                            mandatory_terms[code_u] = sem
-
-                    # Also record/supplement course info in case it's KHGD-only or missing metadata
-                    existing = courses.get(code_u)
-                    if existing is None:
-                        cat = classify_canonical_category(
-                            code_u,
-                            name,
-                            block_override or ("Bắt buộc" if is_mandatory_slot else "Tự chọn"),
-                            credits=credits,
-                            mandatory=is_mandatory_slot,
-                            faculty_id=faculty_id,
-                        )
-                        courses[code_u] = {
-                            "name": name or code_u,
-                            "credits": credits,
-                            "groups": [],
-                            "cat": cat,
-                            "mandatory": is_mandatory_slot,
-                            "rules": rels,
-                        }
-                    else:
-                        if (not existing["name"] or existing["name"] == code_u) and name:
-                            existing["name"] = name
-                        if existing["credits"] == 0 and credits > 0:
-                            existing["credits"] = credits
-                        # Merge any supplemental prerequisites from teaching plan
-                        if rels:
-                            seen_r = {(r[0], r[1]) for r in existing["rules"]}
-                            for r in rels:
-                                if (r[0], r[1]) not in seen_r:
-                                    seen_r.add((r[0], r[1]))
-                                    existing["rules"].append(r)
-                    return
-
-                # Structure mode
-                b_title = block_override or state["block_title"]
-                b_id = state["block_id"]
-                if block_override:
-                    b_id = slugify(block_override).upper()[:16]
-                mandatory = bool(state["mandatory"])
-                cat = classify_canonical_category(
-                    code_u,
-                    name,
-                    b_title,
-                    parent_title=state["parent_title"],
-                    credits=credits,
-                    mandatory=mandatory,
-                    faculty_id=faculty_id,
-                )
-                if cat in {"free_elective", "pe"}:
-                    mandatory = False
-
-                existing = courses.get(code_u)
-                if existing is None:
-                    courses[code_u] = {
-                        "name": name or code_u,
-                        "credits": credits,
-                        "groups": [b_id] if b_id else [],
-                        "cat": cat,
-                        "mandatory": mandatory,
-                        "rules": rels,
-                    }
-                else:
-                    if b_id and b_id not in existing["groups"]:
-                        existing["groups"].append(b_id)
-                    if (not existing["name"] or existing["name"] == code_u) and name:
-                        existing["name"] = name
-                    if existing["credits"] == 0 and credits > 0:
-                        existing["credits"] = credits
-                    if mandatory:
-                        existing["mandatory"] = True
-                    if rels:
-                        seen_r = {(r[0], r[1]) for r in existing["rules"]}
-                        for r in rels:
-                            if (r[0], r[1]) not in seen_r:
-                                seen_r.add((r[0], r[1]))
-                                existing["rules"].append(r)
-
-                if b_id in tracks and code_u not in tracks[b_id]["codes"]:
-                    tracks[b_id]["codes"].append(code_u)
+            on_heading, on_course = _make_pdf_parse_callbacks(
+                state,
+                courses,
+                mandatory_terms,
+                block_quotas,
+                tracks,
+                tctl_gates,
+                faculty_id=faculty_id,
+            )
 
             # Iterate every page using dynamic extract_tables() + text cues
             for page_idx, page in enumerate(pdf.pages):
+                state_before_page = dict(state)
                 page_txt = pages_text[page_idx]
                 # Detect Format 2 transition to D.2. Teaching plan from page text as well
                 if detected_kind == "combined_2026" and not state["started_structure"]:
@@ -1588,18 +1629,61 @@ def parse_curriculum_pdf(
                                 on_course=on_course,
                             )
 
-                # Page-level text fallback: if tables missed courses present in page text
+                # Page-level text fallback: recover any courses missed by table extraction
                 page_codes = {m.upper() for m in _COURSE_CODE_INLINE_RE.findall(page_txt)}
-                missing_on_page = [
+                missing_on_page = {
                     c for c in page_codes if c not in courses and c not in mandatory_terms
-                ]
-                if len(courses) + len(mandatory_terms) == courses_before_page and missing_on_page:
-                    _fallback_parse_page_text(
-                        page_txt,
-                        state=state,
-                        on_heading=on_heading,
-                        on_course=on_course,
-                    )
+                }
+                if missing_on_page:
+                    if len(courses) + len(mandatory_terms) == courses_before_page:
+                        _fallback_parse_page_text(
+                            page_txt,
+                            state=state,
+                            on_heading=on_heading,
+                            on_course=on_course,
+                        )
+                    else:
+                        fb_state = dict(state_before_page)
+                        fb_on_heading, fb_on_course = _make_pdf_parse_callbacks(
+                            fb_state,
+                            courses,
+                            mandatory_terms,
+                            block_quotas,
+                            tracks,
+                            tctl_gates,
+                            faculty_id=faculty_id,
+                        )
+
+                        def _on_missing_course(
+                            *,
+                            stt: str,
+                            code: str,
+                            name: str,
+                            credits: int,
+                            reqs_text: str,
+                            notes_text: str,
+                            block_override: str,
+                            _missing: set[str] = missing_on_page,
+                            _delegate: Any = fb_on_course,
+                        ) -> None:
+                            if code.strip().upper() not in _missing:
+                                return
+                            _delegate(
+                                stt=stt,
+                                code=code,
+                                name=name,
+                                credits=credits,
+                                reqs_text=reqs_text,
+                                notes_text=notes_text,
+                                block_override=block_override,
+                            )
+
+                        _fallback_parse_page_text(
+                            page_txt,
+                            state=fb_state,
+                            on_heading=fb_on_heading,
+                            on_course=_on_missing_course,
+                        )
 
             # Finalize tracks: drop empty tracks
             clean_tracks = [t for t in tracks.values() if t["codes"]]
@@ -1666,6 +1750,7 @@ def _parse_pdf_with_pypdf_fallback(
 
     state: dict[str, Any] = {
         "mode": "teaching_plan" if detected_kind == "khgd" else "structure",
+        "started_structure": detected_kind != "combined_2026",
         "block_id": "",
         "block_title": "",
         "parent_title": "",
@@ -1674,75 +1759,15 @@ def _parse_pdf_with_pypdf_fallback(
         "in_elective_sem": False,
     }
 
-    def on_heading(h: dict[str, Any]) -> None:
-        state["block_id"] = h["id"]
-        state["block_title"] = h["title"]
-        if h["depth"] <= 1:
-            state["parent_title"] = h["title"]
-            state["mandatory"] = h["flag"] != "TC"
-        elif h["flag"] == "TC":
-            state["mandatory"] = False
-        elif h["flag"] == "BB":
-            state["mandatory"] = True
-
-    def on_course(
-        *,
-        stt: str,
-        code: str,
-        name: str,
-        credits: int,
-        reqs_text: str,
-        notes_text: str,
-        block_override: str,
-    ) -> None:
-        code_u = code.strip().upper()
-        if not _COURSE_CODE_RE.fullmatch(code_u):
-            return
-        rels = _extract_relations(f"{reqs_text} {notes_text}", self_code=code_u)
-        sem = state["semester"]
-        stt_clean = stt.strip()
-        is_mandatory_slot = (
-            sem is not None
-            and not state["in_elective_sem"]
-            and "." not in stt_clean
-            and stt_clean.isdigit()
-        )
-        if state["mode"] == "teaching_plan" and is_mandatory_slot and sem is not None:
-            prev = mandatory_terms.get(code_u)
-            if prev is None or sem < prev:
-                mandatory_terms[code_u] = sem
-        cat = classify_canonical_category(
-            code_u,
-            name,
-            block_override or state["block_title"],
-            parent_title=state["parent_title"],
-            credits=credits,
-            mandatory=is_mandatory_slot
-            if state["mode"] == "teaching_plan"
-            else bool(state["mandatory"]),
-            faculty_id=faculty_id,
-        )
-        existing = courses.get(code_u)
-        if existing is None:
-            courses[code_u] = {
-                "name": name or code_u,
-                "credits": credits,
-                "groups": [state["block_id"]] if state["block_id"] else [],
-                "cat": cat,
-                "mandatory": is_mandatory_slot
-                if state["mode"] == "teaching_plan"
-                else bool(state["mandatory"]),
-                "rules": rels,
-            }
-        else:
-            if existing["credits"] == 0 and credits > 0:
-                existing["credits"] = credits
-            if rels:
-                seen_r = {(r[0], r[1]) for r in existing["rules"]}
-                for r in rels:
-                    if (r[0], r[1]) not in seen_r:
-                        seen_r.add((r[0], r[1]))
-                        existing["rules"].append(r)
+    on_heading, on_course = _make_pdf_parse_callbacks(
+        state,
+        courses,
+        mandatory_terms,
+        block_quotas,
+        tracks,
+        tctl_gates,
+        faculty_id=faculty_id,
+    )
 
     for page_txt in pages_text:
         _fallback_parse_page_text(
@@ -1754,6 +1779,7 @@ def _parse_pdf_with_pypdf_fallback(
 
     if not courses and not mandatory_terms:
         return None
+    clean_tracks = [t for t in tracks.values() if t["codes"]]
     return {
         "status": "ok",
         "detected_kind": detected_kind,
@@ -1764,7 +1790,7 @@ def _parse_pdf_with_pypdf_fallback(
         "courses": courses,
         "mandatory_terms": mandatory_terms,
         "block_quotas": block_quotas,
-        "tracks": list(tracks.values()),
+        "tracks": clean_tracks,
         "tctl_gates": tctl_gates,
     }
 

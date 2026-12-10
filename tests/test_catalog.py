@@ -232,3 +232,231 @@ def test_xlsx_does_not_use_formula_results_as_terms(tmp_path):
     book.close()
     with pytest.raises(ValueError, match="positive integer"):
         read_roadmap(path)
+
+
+def test_pypdf_in_runtime_dependencies_for_docker_no_dev():
+    """Phase 3: pypdf>=6 must live in [project].dependencies so Docker --no-dev has fallback parser."""
+    import tomllib
+
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    runtime_deps = [str(d).lower() for d in data["project"]["dependencies"]]
+    dev_deps = [str(d).lower() for d in data.get("dependency-groups", {}).get("dev", [])]
+    assert any(d.startswith("pypdf") for d in runtime_deps), (
+        f"pypdf missing from runtime deps: {runtime_deps}"
+    )
+    assert not any(d.startswith("pypdf") for d in dev_deps), (
+        f"pypdf duplicated in dev deps: {dev_deps}"
+    )
+
+
+def test_pypdf_fallback_populates_block_quotas_tracks_mandatory_and_tctl_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Phase 3: _parse_pdf_with_pypdf_fallback shares on_heading/on_course SSOT -> emits quotas, tracks, mandatory, TCTL."""
+    import pdfplumber
+
+    from hcmut_planner.catalog.parser import (
+        _parse_pdf_with_pypdf_fallback,
+        parse_curriculum_pdf,
+    )
+
+    pdf_path = tmp_path / "fallback_ctdt.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595.32, height=841.92)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+    )
+    lines = [
+        "CHUONG TRINH DAO TAO KHOA HOC MAY TINH 128 tin chi",
+        "B.1. Kien thuc co so nganh [BB] 18",
+        "1 CO2003 Cau truc du lieu 4 MT1003(TQ)",
+        "2 CO2017 He dieu hanh 3",
+        "B.2.1. Dinh huong Tri tue nhan tao [TC] 9",
+        "1 CO3061 Nhap mon Tri tue nhan tao 3",
+        "2 CO4337 Do an tot nghiep 4 TCTL >= 90",
+    ]
+    ops = ["BT", "/F1 10 Tf"]
+    y = 780
+    for text in lines:
+        ops.append(f"1 0 0 1 40 {y} Tm ({text}) Tj")
+        y -= 24
+    ops.append("ET")
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("ascii"))
+    page.replace_contents(stream)
+    writer.write(pdf_path)
+
+    res = _parse_pdf_with_pypdf_fallback(pdf_path, hint_kind="ctdt", faculty_id="cse")
+    assert res is not None and res["status"] == "ok"
+    assert "CO2003" in res["courses"] and "CO3061" in res["courses"]
+    assert res["courses"]["CO2003"]["mandatory"] is True
+    assert res["courses"]["CO3061"]["mandatory"] is False
+    assert res["block_quotas"], f"Expected non-empty block_quotas, got {res['block_quotas']}"
+    assert any(q["credits"] == 18 for q in res["block_quotas"].values())
+    assert any(q["credits"] == 9 for q in res["block_quotas"].values())
+    assert res["tracks"], f"Expected track populated in pypdf fallback, got {res['tracks']}"
+    assert "CO3061" in res["tracks"][0]["codes"]
+    assert res["tctl_gates"].get("CO4337") == 90
+
+    # Also prove parse_curriculum_pdf falls back seamlessly when pdfplumber raises
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("simulated malformed pdfminer object")
+
+    monkeypatch.setattr(pdfplumber, "open", _boom)
+    res_via_main = parse_curriculum_pdf(pdf_path, hint_kind="ctdt", faculty_id="cse")
+    assert res_via_main["status"] == "ok"
+    assert res_via_main["block_quotas"] == res["block_quotas"]
+    assert res_via_main["tracks"] == res["tracks"]
+
+
+def test_partial_page_fallback_recovers_missed_courses_without_clobbering_table_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Phase 3: Partial page-level fallback recovers missed courses even when table extracted some rows."""
+    import pdfplumber
+
+    from hcmut_planner.catalog.parser import parse_curriculum_pdf
+
+    class _FakeTable:
+        bbox = (0, 100, 500, 300)
+
+        def extract(self):
+            return [
+                ["STT", "Mã MH", "Tên môn học", "Số TC", "Môn TQ/HT", "Ghi chú"],
+                ["1", "CO2003", "Cấu trúc Dữ liệu (Chuẩn bảng)", "4", "MT1003(TQ)", ""],
+            ]
+
+    class _FakePage:
+        chars = "x" * 200
+
+        def extract_text(self):
+            return (
+                "CHƯƠNG TRÌNH ĐÀO TẠO CẤU TRÚC 128 tín chỉ\n"
+                "B.1. Kiến thức cơ sở ngành [BB] 18\n"
+                "1 CO2003 Cau truc du lieu bi lech 3\n"
+                "2 CO2039 Lap trinh Nang cao 3 CO1027(HT)\n"
+            )
+
+        def find_tables(self):
+            return [_FakeTable()]
+
+        def extract_words(self):
+            return []
+
+    class _FakePdf:
+        def __init__(self) -> None:
+            self.pages = [_FakePage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    dummy_pdf = tmp_path / "dummy.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(pdfplumber, "open", lambda _p: _FakePdf())
+    res = parse_curriculum_pdf(dummy_pdf, hint_kind="ctdt", faculty_id="cse")
+    assert res["status"] == "ok"
+    # Table-parsed course is preserved verbatim (never overwritten by fallback text)
+    assert res["courses"]["CO2003"]["name"] == "Cấu trúc Dữ liệu (Chuẩn bảng)"
+    assert res["courses"]["CO2003"]["credits"] == 4
+    # Missed course on the SAME page is recovered by partial page-level text fallback!
+    assert "CO2039" in res["courses"]
+    assert res["courses"]["CO2039"]["credits"] == 3
+
+
+def test_classify_canonical_category_blocks_pe_defense_and_soft_skills_spillover_schoolwide():
+    """Phase 3: Credit-bearing major/intro courses resist PE/defense/soft_skills heading spillover across faculties."""
+    from hcmut_planner.catalog.matcher import build_program_enrichment
+    from hcmut_planner.catalog.parser import classify_canonical_category
+
+    # Heading rows themselves (XX0000) still classify as pe/defense for block_quotas
+    assert (
+        classify_canonical_category("XX0000", "Giáo dục thể chất", "Giáo dục thể chất", credits=0)
+        == "pe"
+    )
+    assert (
+        classify_canonical_category(
+            "XX0000", "Giáo dục quốc phòng", "Giáo dục quốc phòng", credits=0
+        )
+        == "defense"
+    )
+    # Genuine 0-TC PE/MI courses stay pe/defense
+    assert classify_canonical_category("PE1003", "Bóng rổ", "Giáo dục thể chất", credits=0) == "pe"
+    assert (
+        classify_canonical_category("MI1003", "GDQP", "Giáo dục quốc phòng", credits=0) == "defense"
+    )
+
+    # Credit-bearing engineering courses across CSE/EE/ME/IM MUST NOT spill into pe/defense
+    for code, name, fac in (
+        ("CO2039", "Lập trình Nâng cao", "cse"),
+        ("EE2003", "Mạch điện", "ee"),
+        ("ME3001", "Chi tiết máy", "me"),
+        ("IM3005", "Quản trị sản xuất", "im"),
+    ):
+        assert (
+            classify_canonical_category(code, name, "Giáo dục thể chất", credits=3, faculty_id=fac)
+            != "pe"
+        )
+        assert (
+            classify_canonical_category(
+                code, name, "Giáo dục quốc phòng", credits=3, faculty_id=fac
+            )
+            != "defense"
+        )
+
+    # CO1005 under supplementary/soft-skills spillover stays intro
+    assert (
+        classify_canonical_category(
+            "CO1005", "Nhập môn Điện toán", "Kiến thức bổ trợ", credits=3, faculty_id="cse"
+        )
+        == "intro"
+    )
+
+    # School-wide engineering "An toàn *" courses (CH4159, CH4163, CO3099) repair to major_core while
+    # genuine occupational safety ("An toàn lao động") & EN1003 stay soft_skills_env
+    prog = {
+        "id": "synth__ch__2025",
+        "faculty_id": "ch",
+        "faculty": "Khoa Kỹ thuật Hóa học",
+        "major": "Công nghệ Thực phẩm",
+        "cohort": "Khóa 2025",
+        "cohort_year": 2025,
+        "total_credits": 132,
+        "primary_prefixes": ["CH"],
+        "courses": {
+            "CH4159": {"cat": "soft_skills_env", "m": True, "t": 7, "g": ["S2"], "r": []},
+            "CH4163": {"cat": "soft_skills_env", "m": True, "t": 7, "g": ["S2"], "r": []},
+            "ME2017": {"cat": "soft_skills_env", "m": True, "t": 4, "g": ["S2"], "r": []},
+            "EN1003": {"cat": "soft_skills_env", "m": True, "t": 2, "g": ["S2"], "r": []},
+        },
+        "block_quotas": {},
+    }
+    enr = build_program_enrichment(
+        prog,
+        catalog={
+            "courses": {
+                "CH4159": {"name": "An toàn Thực phẩm", "credits": 3, "cat": "soft_skills_env"},
+                "CH4163": {"name": "An toàn Sinh học", "credits": 3, "cat": "soft_skills_env"},
+                "ME2017": {"name": "An toàn Lao động", "credits": 2, "cat": "soft_skills_env"},
+                "EN1003": {
+                    "name": "Con người và Môi trường",
+                    "credits": 3,
+                    "cat": "soft_skills_env",
+                },
+            }
+        },
+    )
+    assert enr["courses"]["CH4159"]["category"] == "major_core"
+    assert enr["courses"]["CH4163"]["category"] == "major_core"
+    assert enr["courses"]["ME2017"]["category"] == "soft_skills_env"
+    assert enr["courses"]["EN1003"]["category"] == "soft_skills_env"

@@ -429,7 +429,7 @@ def build_program_enrichment(
                     "moi truong",
                     "ky nang",
                     "van hoa nhat",
-                    "an toan",
+                    "an toan lao dong",
                     "nang suat",
                     "environment",
                     "skill",
