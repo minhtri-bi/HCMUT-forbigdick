@@ -414,13 +414,17 @@ def test_classify_canonical_category_blocks_pe_defense_and_soft_skills_spillover
             != "defense"
         )
 
-    # CO1005 under supplementary/soft-skills spillover stays intro
-    assert (
-        classify_canonical_category(
-            "CO1005", "Nhập môn Điện toán", "Kiến thức bổ trợ", credits=3, faculty_id="cse"
+    # CO1005 / EE1001 / ME1001 under supplementary/soft-skills spillover stay intro (both VI and EN tracks)
+    for code, name, fac in (
+        ("CO1005", "Nhập môn Điện toán", "cse"),
+        ("CO1005", "Introduction to Computing", "cse"),
+        ("EE1001", "Introduction to Engineering", "ee"),
+        ("ME1001", "Nhập môn về kỹ thuật", "me"),
+    ):
+        assert (
+            classify_canonical_category(code, name, "Kiến thức bổ trợ", credits=3, faculty_id=fac)
+            == "intro"
         )
-        == "intro"
-    )
 
     # School-wide engineering "An toàn *" courses (CH4159, CH4163, CO3099) repair to major_core while
     # genuine occupational safety ("An toàn lao động") & EN1003 stay soft_skills_env
@@ -460,3 +464,136 @@ def test_classify_canonical_category_blocks_pe_defense_and_soft_skills_spillover
     assert enr["courses"]["CH4163"]["category"] == "major_core"
     assert enr["courses"]["ME2017"]["category"] == "soft_skills_env"
     assert enr["courses"]["EN1003"]["category"] == "soft_skills_env"
+
+
+def test_combined_2026_pypdf_fallback_teaching_plan_and_partial_page_quota_preservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Review-fix: pypdf fallback handles D.1->D.2 teaching_plan; partial fallback never clobbers table block_quotas & recovers D.2 mandatory_terms."""
+    import pdfplumber
+
+    from hcmut_planner.catalog.parser import (
+        _parse_pdf_with_pypdf_fallback,
+        parse_curriculum_pdf,
+    )
+
+    # 1. pypdf fallback on combined_2026 PDF transitions D.1 Structure -> D.2 Teaching Plan
+    pdf_path = tmp_path / "combined_2026_fallback.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595.32, height=841.92)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+    )
+    lines = [
+        "D.1. Cau truc chuong trinh dao tao 128 tin chi",
+        "B.1. Kien thuc co so nganh [BB] 18",
+        "1 CO2003 Cau truc du lieu 4",
+        "2 CO2039 Lap trinh Nang cao 3",
+        "D.2. Ke hoach giang day",
+        "Hoc ky 1",
+        "1 CO2003 Cau truc du lieu 4",
+        "Hoc ky 2",
+        "1 CO2039 Lap trinh Nang cao 3",
+    ]
+    ops = ["BT", "/F1 10 Tf"]
+    y = 780
+    for text in lines:
+        ops.append(f"1 0 0 1 40 {y} Tm ({text}) Tj")
+        y -= 24
+    ops.append("ET")
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(ops).encode("ascii"))
+    page.replace_contents(stream)
+    writer.write(pdf_path)
+
+    res_pypdf = _parse_pdf_with_pypdf_fallback(pdf_path, hint_kind="ctdt", faculty_id="cse")
+    assert res_pypdf is not None and res_pypdf["status"] == "ok"
+    assert res_pypdf["block_quotas"].get("B.1", {}).get("credits") == 18
+    assert res_pypdf["mandatory_terms"].get("CO2003") == 1
+    assert res_pypdf["mandatory_terms"].get("CO2039") == 2
+
+    # 2. Partial-page fallback MUST NOT clobber table-parsed block_quotas (e.g. when prereq MT1003 appears in text)
+    #    AND MUST recover missed mandatory_terms on D.2 teaching-plan pages for courses already seen in D.1!
+    class _StructTable:
+        bbox = (0, 100, 500, 300)
+
+        def extract(self):
+            return [
+                ["STT", "Mã MH", "Tên môn học", "Số TC", "Môn TQ/HT", "Ghi chú"],
+                ["B.1. Kiến thức cơ sở ngành [BB] 18", None, None, None, None, None],
+                ["1", "CO2003", "Cấu trúc Dữ liệu", "4", "MT1003(TQ)", ""],
+                ["2", "CO2039", "Lập trình Nâng cao", "3", "", ""],
+            ]
+
+    class _D2Table:
+        bbox = (0, 100, 500, 300)
+
+        def extract(self):
+            return [
+                ["Kế hoạch giảng dạy", None, None, None, None, None],
+                ["Học kỳ 3", None, None, None, None, None],
+                ["STT", "Mã MH", "Tên môn học", "Số TC", "Môn TQ/HT", "Ghi chú"],
+                ["1", "CO2003", "Cấu trúc Dữ liệu", "4", "", ""],
+            ]
+
+    class _StructPage:
+        chars = "x" * 200
+
+        def extract_text(self):
+            return (
+                "D.1. Cấu trúc chương trình đào tạo 128 tín chỉ\n"
+                "B.1. Kiến thức cơ sở ngành [BB] 99\n"
+                "1 CO2003 Cau truc du lieu 4 MT1003(TQ)\n"
+                "2 CO2039 Lap trinh Nang cao 3\n"
+            )
+
+        def find_tables(self):
+            return [_StructTable()]
+
+        def extract_words(self):
+            return []
+
+    class _D2Page:
+        chars = "x" * 200
+
+        def extract_text(self):
+            return (
+                "D.2. Kế hoạch giảng dạy\n"
+                "Học kỳ 3\n"
+                "1 CO2003 Cau truc du lieu 4\n"
+                "2 CO2039 Lap trinh Nang cao 3\n"
+            )
+
+        def find_tables(self):
+            return [_D2Table()]
+
+        def extract_words(self):
+            return []
+
+    class _FakeCombinedPdf:
+        def __init__(self) -> None:
+            self.pages = [_StructPage(), _D2Page()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    dummy_pdf = tmp_path / "combined_dummy.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(pdfplumber, "open", lambda _p: _FakeCombinedPdf())
+    res_comb = parse_curriculum_pdf(dummy_pdf, hint_kind="ctdt", faculty_id="cse")
+    assert res_comb["status"] == "ok"
+    # Table-parsed quota 18 MUST NOT be overwritten by raw text's corrupted 99
+    assert res_comb["block_quotas"]["B.1"]["credits"] == 18
+    # D.2 partial-page fallback MUST recover CO2039's mandatory term = 3 even though CO2039 was already in courses!
+    assert res_comb["mandatory_terms"].get("CO2003") == 3
+    assert res_comb["mandatory_terms"].get("CO2039") == 3

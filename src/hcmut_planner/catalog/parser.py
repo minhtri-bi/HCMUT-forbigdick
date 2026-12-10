@@ -417,6 +417,17 @@ def _course_flags(name: str, credits: int, cat: str) -> dict[str, bool]:
     return {"lab": is_lab, "proj": is_proj, "intern": is_intern, "cap": is_cap}
 
 
+_INTRO_COURSE_NAME_CUES: tuple[str, ...] = (
+    "nhap mon ve ky thuat",
+    "nhap mon ky thuat",
+    "nhap mon dien toan",
+    "nhap mon nganh",
+    "introduction to engineering",
+    "introduction to computing",
+    "introduction to computer",
+)
+
+
 def classify_canonical_category(
     code: str,
     name: str,
@@ -560,14 +571,7 @@ def classify_canonical_category(
                 "professional knowledge",
             )
         )
-        and not any(
-            k in nf
-            for k in (
-                "nhap mon ve ky thuat",
-                "nhap mon ky thuat",
-                "nhap mon dien toan",
-            )
-        )
+        and not any(k in nf for k in _INTRO_COURSE_NAME_CUES)
     ):
         return "soft_skills_env"
     if any(k in bf for k in ("nhap mon", "introduction to")) or (
@@ -673,15 +677,7 @@ def classify_canonical_category(
         )
     ):
         return "soft_skills_env"
-    if any(
-        k in nf
-        for k in (
-            "nhap mon ve ky thuat",
-            "nhap mon ky thuat",
-            "nhap mon dien toan",
-            "nhap mon nganh",
-        )
-    ):
+    if any(k in nf for k in _INTRO_COURSE_NAME_CUES):
         return "intro"
     if (
         upper.startswith("MT")
@@ -1631,9 +1627,15 @@ def parse_curriculum_pdf(
 
                 # Page-level text fallback: recover any courses missed by table extraction
                 page_codes = {m.upper() for m in _COURSE_CODE_INLINE_RE.findall(page_txt)}
-                missing_on_page = {
-                    c for c in page_codes if c not in courses and c not in mandatory_terms
-                }
+                is_tp_page = (
+                    state["mode"] == "teaching_plan" or state_before_page["mode"] == "teaching_plan"
+                )
+                if is_tp_page:
+                    missing_on_page = {c for c in page_codes if c not in mandatory_terms}
+                else:
+                    missing_on_page = {
+                        c for c in page_codes if c not in courses and c not in mandatory_terms
+                    }
                 if missing_on_page:
                     if len(courses) + len(mandatory_terms) == courses_before_page:
                         _fallback_parse_page_text(
@@ -1644,12 +1646,15 @@ def parse_curriculum_pdf(
                         )
                     else:
                         fb_state = dict(state_before_page)
+                        fb_block_quotas: dict[str, dict[str, Any]] = {}
+                        fb_tracks: dict[str, dict[str, Any]] = {}
+                        recovered_codes: set[str] = set()
                         fb_on_heading, fb_on_course = _make_pdf_parse_callbacks(
                             fb_state,
                             courses,
                             mandatory_terms,
-                            block_quotas,
-                            tracks,
+                            fb_block_quotas,
+                            fb_tracks,
                             tctl_gates,
                             faculty_id=faculty_id,
                         )
@@ -1665,12 +1670,15 @@ def parse_curriculum_pdf(
                             block_override: str,
                             _missing: set[str] = missing_on_page,
                             _delegate: Any = fb_on_course,
+                            _recovered: set[str] = recovered_codes,
                         ) -> None:
-                            if code.strip().upper() not in _missing:
+                            code_u = code.strip().upper()
+                            if code_u not in _missing:
                                 return
+                            _recovered.add(code_u)
                             _delegate(
                                 stt=stt,
-                                code=code,
+                                code=code_u,
                                 name=name,
                                 credits=credits,
                                 reqs_text=reqs_text,
@@ -1684,6 +1692,33 @@ def parse_curriculum_pdf(
                             on_heading=fb_on_heading,
                             on_course=_on_missing_course,
                         )
+                        if recovered_codes:
+                            # Backfill only genuinely missing block quotas/tracks for recovered courses
+                            # without ever overwriting cleanly table-parsed block_quotas!
+                            touched_blocks: set[str] = set()
+                            for rc in recovered_codes:
+                                c_info = courses.get(rc)
+                                if c_info:
+                                    touched_blocks.update(c_info.get("groups") or ())
+                            for bid in touched_blocks:
+                                if bid in fb_block_quotas and bid not in block_quotas:
+                                    block_quotas[bid] = fb_block_quotas[bid]
+                            for tid, t_info in fb_tracks.items():
+                                new_codes = [c for c in t_info["codes"] if c in recovered_codes]
+                                if not new_codes:
+                                    continue
+                                dest = tracks.setdefault(
+                                    tid,
+                                    {
+                                        "id": t_info["id"],
+                                        "label": t_info["label"],
+                                        "credits": t_info["credits"],
+                                        "codes": [],
+                                    },
+                                )
+                                for c in new_codes:
+                                    if c not in dest["codes"]:
+                                        dest["codes"].append(c)
 
             # Finalize tracks: drop empty tracks
             clean_tracks = [t for t in tracks.values() if t["codes"]]
@@ -1806,14 +1841,29 @@ def _fallback_parse_page_text(
     lines = [_clean(ln) for ln in page_txt.splitlines() if _clean(ln)]
     prev_vi = ""
     for ln in lines:
-        if state["mode"] == "teaching_plan":
-            if not _COURSE_CODE_INLINE_RE.search(ln):
+        has_inline_code = bool(_COURSE_CODE_INLINE_RE.search(ln))
+        lf = fold_vi(ln)
+        if not has_inline_code:
+            if (
+                state["mode"] == "teaching_plan"
+                or "ke hoach giang day" in lf
+                or "hoc ky" in lf
+                or "hoc ki" in lf
+            ):
                 sem_num = _extract_semester_number(ln)
                 if sem_num is not None:
+                    state["mode"] = "teaching_plan"
                     state["semester"] = sem_num
                     state["in_elective_sem"] = False
+                    prev_vi = ""
                     continue
-            lf = fold_vi(ln)
+            if "ke hoach giang day" in lf or "teaching plan" in lf or "program plan" in lf:
+                state["mode"] = "teaching_plan"
+                state["semester"] = None
+                state["in_elective_sem"] = False
+                prev_vi = ""
+                continue
+        if state["mode"] == "teaching_plan":
             if "cac hoc phan bat buoc" in lf or "compuls" in lf:
                 state["in_elective_sem"] = False
                 continue
