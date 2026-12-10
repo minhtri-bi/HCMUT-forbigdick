@@ -3094,7 +3094,7 @@ def infer_student_registration_profile(
         major_student_codes = {
             c
             for c in student_all_codes
-            if re.fullmatch(r"[A-Z]{2}\d{4}", c)
+            if re.fullmatch(r"[A-Z]{2}\d{3}[0-9A-Z]", c)
             and (c[:2] in primary_prefs or c[:2] not in _GEN_ED_CODE_PREFIXES)
         }
         matched_major_cnt = sum(1 for c in major_student_codes if c in prog_courses_map)

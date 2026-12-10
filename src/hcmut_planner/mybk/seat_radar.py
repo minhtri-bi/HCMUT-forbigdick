@@ -661,7 +661,7 @@ def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
 
 
 class _ObserverHttpClient:
-    """Strictly allowlisted 3-action POST-only HTTP client for the Ephemeral Observer."""
+    """Strictly allowlisted non-PII HTTP client for the Ephemeral Observer (home GET + 3 POSTs)."""
 
     def __init__(self, *, timeout_seconds: float = 10.0) -> None:
         self._timeout = max(2.0, float(timeout_seconds))
@@ -1051,12 +1051,6 @@ class EphemeralObserverPoller:
                 raise _ObserverAbortedError
             if self._dot_id:
                 return self._dot_id, self._term
-            crowd_dot, crowd_term = self._hub.latest_numeric_dot()
-            if crowd_dot:
-                self._dot_id = crowd_dot
-                if crowd_term and not self._term:
-                    self._term = crowd_term
-                return self._dot_id, self._term
             explicit_hk = self._hoc_ky_id or os.environ.get("HCMUT_OBSERVER_HOCKY_ID", "").strip()
             term_hint = self._term.strip().upper()
             already_primed = self._struts_primed
@@ -1075,8 +1069,10 @@ class EphemeralObserverPoller:
             kick_h = _response_indicates_session_kick(st_h, loc_h, body_h)
             if kick_h is not None:
                 raise ObserverSessionRevokedError(kick_h)
-            if st_h >= 500 or el_h > OBSERVER_SLOW_THRESHOLD_SECONDS:
-                raise ObserverTransientError(f"Slow/5xx DKMH home prime (HTTP {st_h}, {el_h:.1f}s)")
+            if st_h != 200 or el_h > OBSERVER_SLOW_THRESHOLD_SECONDS:
+                raise ObserverTransientError(
+                    f"Unexpected/slow DKMH home prime (HTTP {st_h}, {el_h:.1f}s)"
+                )
             dynamic_hk_ids = _extract_real_hocky_ids(body_h)
             semester_map = parse_dkmh_semester_map(body_h)
             with self._lock:
@@ -1085,6 +1081,18 @@ class EphemeralObserverPoller:
                 self._struts_primed = True
                 self._discovered_hk_ids = list(dynamic_hk_ids)
                 self._discovered_semester_map = dict(semester_map)
+
+        with self._lock:
+            if not self._is_gen_active_locked(expected_gen, thread_stop):
+                raise _ObserverAbortedError
+            if self._dot_id:
+                return self._dot_id, self._term
+            crowd_dot, crowd_term = self._hub.latest_numeric_dot()
+            if crowd_dot:
+                self._dot_id = crowd_dot
+                if crowd_term and re.fullmatch(r"HK\d{3}", crowd_term.strip().upper()):
+                    self._term = crowd_term.strip().upper()
+                return self._dot_id, self._term
 
         hk_candidates: list[str] = []
         if term_hint and term_hint in semester_map:
@@ -1111,8 +1119,10 @@ class EphemeralObserverPoller:
             kick = _response_indicates_session_kick(status, loc, body)
             if kick is not None:
                 raise ObserverSessionRevokedError(kick)
-            if status >= 500 or elapsed > OBSERVER_SLOW_THRESHOLD_SECONDS:
-                raise ObserverTransientError(f"Slow/5xx dot lookup (HTTP {status}, {elapsed:.1f}s)")
+            if status != 200 or elapsed > OBSERVER_SLOW_THRESHOLD_SECONDS:
+                raise ObserverTransientError(
+                    f"Unexpected/slow dot lookup (HTTP {status}, {elapsed:.1f}s)"
+                )
             dots = parse_dkmh_dot_list_html(hk_id, body)
             all_dots.extend(dots)
             if any(d.get("is_open") for d in dots):
@@ -1124,6 +1134,19 @@ class EphemeralObserverPoller:
         dot_id = str(chosen.get("dot_id") or "")
         dot_code = str(chosen.get("dot_code") or "")
         chosen_hk = str(chosen.get("hoc_ky_id") or "")
+        raw_chosen_term = str(chosen.get("term_code") or "").strip().upper()
+        resolved_term = (
+            raw_chosen_term
+            if re.fullmatch(r"HK\d{3}", raw_chosen_term)
+            else next(
+                (
+                    t.strip().upper()
+                    for t, hk in semester_map.items()
+                    if hk == chosen_hk and re.fullmatch(r"HK\d{3}", t.strip().upper())
+                ),
+                "",
+            )
+        )
         with self._lock:
             if not self._is_gen_active_locked(expected_gen, thread_stop):
                 raise _ObserverAbortedError
@@ -1131,8 +1154,8 @@ class EphemeralObserverPoller:
             self._dot_code = dot_code
             if chosen_hk:
                 self._hoc_ky_id = chosen_hk
-            if not self._term and dot_code:
-                self._term = dot_code.split("_", 1)[0]
+            if resolved_term:
+                self._term = resolved_term
             return self._dot_id, self._term
 
     def _poll_one_course(
@@ -1161,8 +1184,9 @@ class EphemeralObserverPoller:
         if self._is_health_monitor_blocking():
             return False
 
+        had_scope_before = bool(dot_id or term_snap)
         # Re-check Crowd freshness right before hitting upstream (term/dot-scoped once known).
-        if (dot_id or term_snap) and self._hub.cache.is_fresh(
+        if had_scope_before and self._hub.cache.is_fresh(
             course_code,
             dot_id=dot_id,
             term=term_snap,
@@ -1174,6 +1198,15 @@ class EphemeralObserverPoller:
 
         try:
             dot_id, term = self._ensure_dot_id(cookie_header, expected_gen, thread_stop)
+            if not had_scope_before and self._hub.cache.is_fresh(
+                course_code,
+                dot_id=dot_id,
+                term=term,
+                max_age_seconds=self._crowd_fresh_seconds,
+            ):
+                with self._lock:
+                    self._crowd_skips += 1
+                return False
             if not monhoc_id:
                 if not self._enforce_spacing(expected_gen, thread_stop):
                     return False
@@ -1191,8 +1224,10 @@ class EphemeralObserverPoller:
                 kick_s = _response_indicates_session_kick(st_s, loc_s, body_s)
                 if kick_s is not None:
                     raise ObserverSessionRevokedError(kick_s)
-                if st_s >= 500 or el_s > OBSERVER_SLOW_THRESHOLD_SECONDS:
-                    raise ObserverTransientError(f"Slow/5xx search (HTTP {st_s}, {el_s:.1f}s)")
+                if st_s != 200 or el_s > OBSERVER_SLOW_THRESHOLD_SECONDS:
+                    raise ObserverTransientError(
+                        f"Unexpected/slow search (HTTP {st_s}, {el_s:.1f}s)"
+                    )
                 found_ids = _parse_dkmh_search_all_ids(body_s)
                 triple = found_ids.get(course_code.upper())
                 if not triple or not triple[0]:
@@ -1219,8 +1254,8 @@ class EphemeralObserverPoller:
             kick_g = _response_indicates_session_kick(st_g, loc_g, body_g)
             if kick_g is not None:
                 raise ObserverSessionRevokedError(kick_g)
-            if st_g >= 500 or el_g > OBSERVER_SLOW_THRESHOLD_SECONDS:
-                raise ObserverTransientError(f"Slow/5xx sections (HTTP {st_g}, {el_g:.1f}s)")
+            if st_g != 200 or el_g > OBSERVER_SLOW_THRESHOLD_SECONDS:
+                raise ObserverTransientError(f"Unexpected/slow sections (HTTP {st_g}, {el_g:.1f}s)")
 
             parsed_secs = parse_dkmh_sections_html(course_code, body_g)
             with self._lock:

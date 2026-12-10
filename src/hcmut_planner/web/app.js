@@ -21044,7 +21044,7 @@
 
   /* ==========================================================================
      Features #1 (Backup Seat-Loss), #2 (Hot-Seat), #4 (Compare),
-     #5 (Critical Path Roadmap), #6 (2x Retina PNG Wallpaper Exporter)
+     #5 (Critical Path Roadmap), #6 (PNG Wallpaper Exporter)
      ========================================================================== */
 
   function extractPlanCourseGroupsList(plan) {
@@ -22461,7 +22461,7 @@
     openModal($("comparePlansModal"), triggerEl, selB);
   }
 
-  /* ---- Feature #6: Client-Side 2x Retina PNG Wallpaper Exporter ---- */
+  /* ---- Feature #6: Client-Side PNG Wallpaper Exporter ---- */
   function canvasRoundRect(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();

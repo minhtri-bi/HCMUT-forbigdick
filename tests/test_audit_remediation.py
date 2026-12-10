@@ -1931,10 +1931,17 @@ def test_h5_quick_refresh_cross_term_does_not_leak_previous_term_d1() -> None:
     assert ws_new_term.registered_d1 == {}
     assert ws_new_term.dot_start == "" and ws_new_term.dot_end == ""
 
-    # Same-term (HK252 -> HK252) with ketqua_ok=False preserves existing registered_d1
-    ws_same_term = _run_refresh("HK252", "HK252_D2", "710")
-    assert ws_same_term.term == "HK252"
-    assert ws_same_term.registered_d1 == {"CO2017": "L01"}
+    # Same-term same-dot (HK252_D2 -> HK252_D2) with ketqua_ok=False preserves D1 & dot dates
+    ws_same_dot = _run_refresh("HK252", "HK252_D2", "710")
+    assert ws_same_dot.term == "HK252"
+    assert ws_same_dot.registered_d1 == {"CO2017": "L01"}
+    assert ws_same_dot.dot_start == "01/01/2026 08:00" and ws_same_dot.dot_end == "05/01/2026 17:00"
+
+    # Same-term DIFFERENT dot (HK252_D2 -> HK252_D3): preserves D1, MUST NOT leak old dot dates!
+    ws_diff_dot = _run_refresh("HK252", "HK252_D3", "710")
+    assert ws_diff_dot.term == "HK252"
+    assert ws_diff_dot.registered_d1 == {"CO2017": "L01"}
+    assert ws_diff_dot.dot_start == "" and ws_diff_dot.dot_end == ""
 
 
 def test_p1_p2_chunked_encoding_docs_agents_and_hygiene(tmp_path: Path) -> None:
@@ -2074,5 +2081,443 @@ def test_p1_p2_chunked_encoding_docs_agents_and_hygiene(tmp_path: Path) -> None:
         ).encode("ascii")
         st_big, _ = _raw_http(req_big)
         assert st_big == 413
+
+        def _raw_http_halfclose(req_bytes: bytes) -> tuple[int, str]:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                try:
+                    sock.sendall(req_bytes)
+                    sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                chunks: list[bytes] = []
+                while True:
+                    try:
+                        data = sock.recv(4096)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                raw = b"".join(chunks).decode("utf-8", errors="replace")
+                head, _, body = raw.partition("\r\n\r\n")
+                status_line = head.splitlines()[0] if head else "HTTP/1.1 0"
+                return int(status_line.split()[1]), body
+
+        # RFC 9112 chunked edge cases: valid multi-line trailers -> 200; abrupt EOF / bare LF -> 400
+        req_trailers_ok = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Connection: close\r\n\r\n2\r\n{{}}\r\n0\r\nX-Trailer-1: a\r\nX-Trailer-2: b\r\n\r\n"
+        ).encode("ascii")
+        st_tr_ok, _ = _raw_http_halfclose(req_trailers_ok)
+        assert st_tr_ok == 200
+
+        for label, wire_bad in (
+            ("eof_after_zero", b"2\r\n{}\r\n0\r\n"),
+            ("unterminated_trailer", b"2\r\n{}\r\n0\r\nX-Trailer: val"),
+            ("bare_lf", b"2\n{}\n0\n\n"),
+            ("stray_cr_in_size", b"2\r\r\n{}\r\n0\r\n\r\n"),
+        ):
+            req_b = (
+                f"POST /api/solve HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Origin: http://127.0.0.1:{port}\r\n"
+                f"X-CSRF-Token: {csrf}\r\n"
+                f"Transfer-Encoding: chunked\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii") + wire_bad
+            st_b, _ = _raw_http_halfclose(req_b)
+            assert st_b == 400, f"Expected 400 for {label}, got {st_b}"
+
+        # Cumulative multi-chunk body exceeding MAX_JSON_BODY_BYTES (4 x 600 KB = 2.4 MB) -> 413
+        big_part = b"a" * (600 * 1024)
+        multi_chunk_wire = (
+            (f"{len(big_part):x}\r\n".encode("ascii") + big_part + b"\r\n") * 4
+        ) + b"0\r\n\r\n"
+        req_cum_big = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii") + multi_chunk_wire
+        st_cum_big, _ = _raw_http_halfclose(req_cum_big)
+        assert st_cum_big == 413
+
+        # Content-Length edge cases: truncated -> 400, leading zeros -> 200, >16 significant digits -> 413,
+        # empty TE + CL -> 400, empty duplicate CL -> 400, conflicting duplicate CL -> 400
+        req_trunc_cl = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Content-Length: 100\r\n"
+            f"Connection: close\r\n\r\n{{}}"
+        ).encode("ascii")
+        assert _raw_http_halfclose(req_trunc_cl)[0] == 400
+
+        req_leadzero_cl = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Content-Length: 00000000000000000002\r\n"
+            f"Connection: close\r\n\r\n{{}}"
+        ).encode("ascii")
+        assert _raw_http_halfclose(req_leadzero_cl)[0] == 200
+
+        req_huge_cl = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n"
+            f"Content-Length: 99999999999999999\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        assert _raw_http_halfclose(req_huge_cl)[0] == 413
+
+        for bad_hdr_label, hdr_lines in (
+            ("empty_te_with_cl", "Transfer-Encoding: \r\nContent-Length: 2\r\n"),
+            ("empty_dup_cl", "Content-Length: \r\nContent-Length: 2\r\n"),
+            ("conflicting_dup_cl", "Content-Length: 2\r\nContent-Length: 4\r\n"),
+            ("trailing_comma_te", "Transfer-Encoding: chunked,\r\n"),
+        ):
+            req_hdr = (
+                f"POST /api/solve HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Origin: http://127.0.0.1:{port}\r\n"
+                f"X-CSRF-Token: {csrf}\r\n"
+                f"{hdr_lines}"
+                f"Connection: close\r\n\r\n{{}}"
+            ).encode("ascii")
+            st_hdr, _ = _raw_http_halfclose(req_hdr)
+            assert st_hdr == 400, f"Expected 400 for {bad_hdr_label}, got {st_hdr}"
+
+        # Error-path _drain_small_body_or_close survives >4300-digit CL & empty TE without crashing
+        req_drain_huge = (
+            f"POST /api/solve HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: invalid-token\r\n"
+            f"Content-Length: {'9' * 5000}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        assert _raw_http_halfclose(req_drain_huge)[0] == 403
     finally:
         server.shutdown()
+
+
+def test_review_round2_observer_edge_cases_gpa_non_gpa_retakes_and_cntn_spillover() -> None:
+    """Verify observer priming failures, multi-semester term sync, GPA CT/VT multi-attempt retakes & CNTN D.3 spillover."""
+    from hcmut_planner.domain.models import PublicSectionSeat
+    from hcmut_planner.mybk.seat_radar import EphemeralObserverPoller, SeatFeedHub
+    from hcmut_planner.rules.gpa import build_gpa_workspace_summary
+
+    # 1. Observer: GET /dkmh/home.action CAS 302 revokes & wipes cookies immediately
+    now1 = [1000.0]
+    hub1 = SeatFeedHub(clock=lambda: now1[0])
+    hub1.register_session("s_cas", ["CO2039"])
+    obs_cas = EphemeralObserverPoller(
+        hub1,
+        clock=lambda: now1[0],
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=lambda _u, _f, _c: (302, "https://sso.hcmut.edu.vn/cas/login", "", 0.05),
+    )
+    obs_cas.inject_session(
+        [{"name": "JSESSIONID", "value": "CAS_WIPE", "domain": "mybk.hcmut.edu.vn"}],
+        start_thread=False,
+    )
+    assert obs_cas.poll_once() == 0
+    assert obs_cas.status_snapshot()["state"] == "PAUSED"
+    assert obs_cas.has_active_cookies() is False
+
+    # 2. Observer: non-200 (404) on /dkmh/home.action MUST NOT set _struts_primed=True; retries home after backoff
+    now2 = [1000.0]
+    hub2 = SeatFeedHub(clock=lambda: now2[0])
+    hub2.register_session("s_404", ["CO2039"])
+    home_attempts = [0]
+    dot_hks_seen: list[str] = []
+
+    def _fetch_404_then_ok(url: str, form: dict[str, str], _c: str) -> tuple[int, str, str, float]:
+        if url.endswith("/dkmh/home.action"):
+            home_attempts[0] += 1
+            if home_attempts[0] == 1:
+                return 404, "", "Not Found", 0.05
+            return 200, "", "<html><body>No hocKyId here</body></html>", 0.05
+        if url.endswith("getDanhSachDotDK.action"):
+            dot_hks_seen.append(str(form.get("hocKyId") or ""))
+            return 200, "", "", 0.05
+        return 500, "", "", 0.05
+
+    obs_404 = EphemeralObserverPoller(
+        hub2,
+        clock=lambda: now2[0],
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_404_then_ok,
+    )
+    obs_404.inject_session(
+        [{"name": "JSESSIONID", "value": "RETRY_404", "domain": "mybk.hcmut.edu.vn"}],
+        start_thread=False,
+    )
+    assert obs_404.poll_once() == 0
+    assert obs_404.status_snapshot()["state"] == "BACKOFF"
+    assert obs_404._struts_primed is False
+    assert dot_hks_seen == []
+    # After backoff, retries /dkmh/home.action (200 with 0 hocKyId -> falls back to ["710"])
+    now2[0] += 20.0
+    assert obs_404.poll_once() == 0
+    assert home_attempts[0] == 2
+    assert obs_404._struts_primed is True
+    assert dot_hks_seen == ["710"]
+
+    # 3. Observer: term_hint=HK271 (closed) -> falls through to HK272 (open) -> updates obs._term & snapshot term to HK272!
+    now3 = [1000.0]
+    hub3 = SeatFeedHub(clock=lambda: now3[0])
+    hub3.register_session("s_multi", ["CO2039"])
+
+    def _fetch_multi_sem(url: str, form: dict[str, str], _c: str) -> tuple[int, str, str, float]:
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                (
+                    "<table>"
+                    "<tr onclick='getDanhSachDotDK(this, 750)'><td>HK272</td></tr>"
+                    "<tr onclick='getDanhSachDotDK(this, 745)'><td>HK271</td></tr>"
+                    "</table>"
+                ),
+                0.05,
+            )
+        if url.endswith("getDanhSachDotDK.action"):
+            if form.get("hocKyId") == "745":
+                return (
+                    200,
+                    "",
+                    (
+                        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 10, 945, true, 'Closed')\">"
+                        "<td>HK271_D1</td><td>Đã đóng</td></tr></table>"
+                    ),
+                    0.05,
+                )
+            return (
+                200,
+                "",
+                (
+                    "<table><tr onclick=\"getLichDangKyByDotDKId(this, 11, 950, false, '')\">"
+                    "<td>HK272_D1</td><td>Đang mở</td></tr></table>"
+                ),
+                0.05,
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 7777)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.05,
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return (
+                200,
+                "",
+                (
+                    "<table class='gridTable'><tbody>"
+                    "<tr><td>L01</td><td>20/50</td><td>V</td><td></td><td></td><td></td><td></td><td>Đăng ký</td></tr>"
+                    "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-101</td><td>CS2</td><td>12345</td></tr></table></td></tr>"
+                    "</tbody></table>"
+                ),
+                0.05,
+            )
+        return 500, "", "", 0.05
+
+    obs_multi = EphemeralObserverPoller(
+        hub3,
+        clock=lambda: now3[0],
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_multi_sem,
+    )
+    obs_multi.inject_session(
+        [{"name": "JSESSIONID", "value": "MULTI_SEM", "domain": "mybk.hcmut.edu.vn"}],
+        term="HK271",
+        start_thread=False,
+    )
+    assert obs_multi.poll_once() == 1
+    snap_multi = hub3.cache.get("CO2039", dot_id="950")
+    assert snap_multi is not None and snap_multi.term == "HK272"
+    assert obs_multi._term == "HK272"
+
+    # 4. Observer: fallback dot_code='HK_745' resolves 'HK271' from semester_map (never corrupts to 'HK')
+    now4 = [1000.0]
+    hub4 = SeatFeedHub(clock=lambda: now4[0])
+    hub4.register_session("s_fb", ["CO2039"])
+
+    def _fetch_fallback_dot(url: str, form: dict[str, str], _c: str) -> tuple[int, str, str, float]:
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                "<table><tr onclick='getDanhSachDotDK(this, 745)'><td>HK271</td></tr></table>",
+                0.05,
+            )
+        if url.endswith("getDanhSachDotDK.action"):
+            return (
+                200,
+                "",
+                (
+                    "<table><tr onclick=\"getLichDangKyByDotDKId(this, 10, 945, false, '')\">"
+                    "<td>Đợt đăng ký chung</td><td>Đang mở</td></tr></table>"
+                ),
+                0.05,
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 7777)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.05,
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return (
+                200,
+                "",
+                (
+                    "<table class='gridTable'><tbody>"
+                    "<tr><td>L01</td><td>20/50</td><td>V</td><td></td><td></td><td></td><td></td><td>Đăng ký</td></tr>"
+                    "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-101</td><td>CS2</td><td>12345</td></tr></table></td></tr>"
+                    "</tbody></table>"
+                ),
+                0.05,
+            )
+        return 500, "", "", 0.05
+
+    obs_fb = EphemeralObserverPoller(
+        hub4,
+        clock=lambda: now4[0],
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_fallback_dot,
+    )
+    obs_fb.inject_session(
+        [{"name": "JSESSIONID", "value": "FB_DOT", "domain": "mybk.hcmut.edu.vn"}],
+        start_thread=False,
+    )
+    assert obs_fb.poll_once() == 1
+    assert obs_fb._term == "HK271"
+
+    # 5. Observer: cold start with pre-existing crowd_dot STILL primes /dkmh/home.action once
+    now5 = [1000.0]
+    hub5 = SeatFeedHub(clock=lambda: now5[0])
+    hub5.register_session("s_crowd", ["CO2039"])
+    hub5.publish_public_sections(
+        dot_id="945",
+        term="HK271",
+        course_code="CO2039",
+        sections=(
+            PublicSectionSeat(course_code="CO2039", group="L01", registered=10, capacity=50),
+        ),
+        source="crowd",
+    )
+    now5[0] += 40.0  # Make crowd snapshot stale so observer polls CO2039
+    calls5: list[str] = []
+
+    def _fetch_crowd_prime(url: str, _form: dict[str, str], _c: str) -> tuple[int, str, str, float]:
+        calls5.append(url)
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                "<html><tr onclick='getDanhSachDotDK(this, 745)'><td>HK271</td></tr></html>",
+                0.05,
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 7777)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.05,
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return (
+                200,
+                "",
+                (
+                    "<table class='gridTable'><tbody>"
+                    "<tr><td>L01</td><td>11/50</td><td>V</td><td></td><td></td><td></td><td></td><td>Đăng ký</td></tr>"
+                    "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-101</td><td>CS2</td><td>12345</td></tr></table></td></tr>"
+                    "</tbody></table>"
+                ),
+                0.05,
+            )
+        return 500, "", "", 0.05
+
+    obs_cp = EphemeralObserverPoller(
+        hub5,
+        clock=lambda: now5[0],
+        min_spacing_seconds=0.05,
+        crowd_fresh_seconds=35.0,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_crowd_prime,
+    )
+    obs_cp.inject_session(
+        [{"name": "JSESSIONID", "value": "CROWD_PRIME", "domain": "mybk.hcmut.edu.vn"}],
+        start_thread=False,
+    )
+    assert obs_cp.poll_once() == 1
+    assert calls5[0].endswith("/dkmh/home.action")
+    assert not any(u.endswith("getDanhSachDotDK.action") for u in calls5)
+
+    # 6. GPA: CT/VT/KD failed_non_gpa with attempts=2 counts historical retake credits in 5% rule
+    ws_ct = WorkspaceData(
+        term="HK262",
+        courses=(
+            WorkspaceCourse(code="EE2003", name="Mạch điện", credits=3),
+            WorkspaceCourse(code="CO1005", name="NMĐT", credits=3),
+        ),
+        active=("EE2003",),
+        grades=(
+            Grade(code="EE2003", letter="CT", score=None, attempts=2),
+            Grade(code="CO1005", letter="B", score=7.5, attempts=1),
+        ),
+    )
+    gsum_ct = build_gpa_workspace_summary(ws_ct)
+    ee_row = next(r for r in gsum_ct["graded_courses"] if r["code"] == "EE2003")
+    assert ee_row["retake_credits"] == 3
+    assert gsum_ct["credit_reconciliation"]["retake_total_credits"] == 6
+
+    # 7. Catalog matcher: CNTN D.3 alphabetic-suffix upper-level spillover classifies as major_core
+    synth_prog = {
+        "id": "synth__cntn__2025",
+        "faculty_id": "cse",
+        "faculty": "Khoa KH&KT Máy tính",
+        "major": "KHMT CNTN",
+        "cohort": "Khóa 2025",
+        "cohort_year": 2025,
+        "total_credits": 132,
+        "primary_prefixes": ["CO"],
+        "courses": {
+            "CO300A": {"cat": "defense", "m": True, "t": 5, "g": ["S2"], "r": []},
+            "ME403A": {"cat": "soft_skills_env", "m": True, "t": 7, "g": ["S2"], "r": []},
+        },
+        "block_quotas": {},
+    }
+    enr_cntn = build_program_enrichment(
+        synth_prog,
+        catalog={
+            "courses": {
+                "CO300A": {"name": "Chuyên đề CNTN", "credits": 3, "cat": "defense"},
+                "ME403A": {
+                    "name": "Thiết kế hệ cơ điện tử CNTN",
+                    "credits": 3,
+                    "cat": "soft_skills_env",
+                },
+            }
+        },
+    )
+    assert enr_cntn["courses"]["CO300A"]["category"] == "major_core"
+    assert enr_cntn["courses"]["ME403A"]["category"] == "major_core"

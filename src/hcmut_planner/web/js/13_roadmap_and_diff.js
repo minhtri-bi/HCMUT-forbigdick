@@ -1,6 +1,6 @@
   /* ==========================================================================
      Features #1 (Backup Seat-Loss), #2 (Hot-Seat), #4 (Compare),
-     #5 (Critical Path Roadmap), #6 (2x Retina PNG Wallpaper Exporter)
+     #5 (Critical Path Roadmap), #6 (PNG Wallpaper Exporter)
      ========================================================================== */
 
   function extractPlanCourseGroupsList(plan) {

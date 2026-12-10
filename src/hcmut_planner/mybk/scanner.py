@@ -1649,6 +1649,11 @@ def _quick_refresh_dkmh_via_http(
             or not existing_workspace.term
             or (term_code.strip().upper() == existing_workspace.term.strip().upper())
         )
+        same_dot = same_term and (
+            not dot_dk_name
+            or not existing_workspace.dot_dk_name
+            or (dot_dk_name.strip().upper() == existing_workspace.dot_dk_name.strip().upper())
+        )
         merged_sections = (
             [s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes]
             if same_term
@@ -1714,8 +1719,8 @@ def _quick_refresh_dkmh_via_http(
                 "term": term_code,
                 "dot_dk_name": dot_dk_name,
                 "available_dots": available_dots or existing_workspace.available_dots,
-                "dot_start": dot_start or (existing_workspace.dot_start if same_term else ""),
-                "dot_end": dot_end or (existing_workspace.dot_end if same_term else ""),
+                "dot_start": dot_start or (existing_workspace.dot_start if same_dot else ""),
+                "dot_end": dot_end or (existing_workspace.dot_end if same_dot else ""),
                 "dot_is_open": dot_is_open,
                 "dot_status_note": dot_status_note,
                 "courses": tuple(merged_courses),

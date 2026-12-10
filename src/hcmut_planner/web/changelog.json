@@ -8,7 +8,8 @@
       "Quy chế học vụ toàn trường (13 khoa · 8 hệ): sửa nhận diện hệ lớp CQ tránh trùng mã ngành, chuẩn hóa định mức tín chỉ 318 chương trình đào tạo, bổ sung trần tín chỉ HK Hè (8 TC) và cảnh báo học vụ (14 TC), giữ đủ môn song hành khi ghim/hủy Đ1 và sửa nút Học dư TCCN ở TCTD.",
       "Trợ lý ĐKMH & Radar Slot: bảo toàn thứ tự phụ thuộc (Hủy/Đổi nhóm trước Đăng ký mới) ngay cả khi sắp xếp Ưu tiên suất nóng, chặn cảnh báo trùng nhóm Đ1 hoặc sai nhóm Tiếng Nhật ĐHNB, cách ly dữ liệu sĩ số theo đúng học kỳ/đợt và ưu tiên đợt ĐKMH đang mở.",
       "Tính GPA, BKalendar & Chia sẻ lịch: làm tròn chuẩn mốc xếp loại học lực và đưa các môn CT/VT/KD vào diện cần học lại cùng cảnh báo 5% tín chỉ; sửa mốc chuyển năm tuần học HK1/HK2 trên BKalendar, thêm nhắc lịch nghỉ lễ khi mở từng sự kiện Google Calendar và giữ đủ môn TBA khi chia sẻ lịch.",
-      "Trợ lý Tampermonkey: hỗ trợ mã môn có hậu tố chữ và định dạng tiết học mới, đối chiếu trùng lịch môn đăng ký thêm theo đúng tuần thực học và tránh đánh dấu xong nhầm bước Hủy Đ1 khi danh sách đăng ký MyBK chưa tải xong."
+      "Trợ lý Tampermonkey: hỗ trợ mã môn có hậu tố chữ và định dạng tiết học mới, đối chiếu trùng lịch môn đăng ký thêm theo đúng tuần thực học và tránh đánh dấu xong nhầm bước Hủy Đ1 khi danh sách đăng ký MyBK chưa tải xong.",
+      "Trang hướng dẫn /docs, Xuất ảnh PNG & Làm mới nhanh: cập nhật /docs theo quy chế mới (HK Hè 8 TC, cảnh báo học vụ 14 TC, tiết tối 15–16, Chủ nhật, lưu ý EXDATE trên Google Calendar và CNTN D.3), chỉnh chính xác nhãn lưu ảnh PNG độ phân giải gốc, tự khôi phục TCTL khi học kỳ đang học trả về 0 và chống rò rỉ dữ liệu Đ1/mốc thời gian khi làm mới nhanh sang đợt hoặc học kỳ khác."
     ],
     "updates_tm_script": true
   },

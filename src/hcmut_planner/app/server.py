@@ -374,22 +374,26 @@ def make_handler(
             max_line = 4096
             while True:
                 size_line = self.rfile.readline(max_line + 1)
-                if not size_line or len(size_line) > max_line or not size_line.endswith(b"\n"):
+                if not size_line or len(size_line) > max_line or not size_line.endswith(b"\r\n"):
                     self.close_connection = True
                     raise ValueError("Header chunked encoding không hợp lệ.")
-                size_token = size_line.split(b";", 1)[0].strip()
+                size_token = size_line[:-2].split(b";", 1)[0].strip(b" \t")
                 if not size_token or not all(b in b"0123456789abcdefABCDEF" for b in size_token):
                     self.close_connection = True
                     raise ValueError("Kích thước chunk không hợp lệ.")
-                chunk_size = int(size_token, 16)
+                stripped_hex = size_token.lstrip(b"0") or b"0"
+                if len(stripped_hex) > 16:
+                    self.close_connection = True
+                    raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
+                chunk_size = int(stripped_hex, 16)
                 if chunk_size == 0:
                     for _ in range(64):
                         trailer = self.rfile.readline(max_line + 1)
-                        if not trailer or trailer in {b"\r\n", b"\n"}:
-                            break
-                        if len(trailer) > max_line:
+                        if not trailer or len(trailer) > max_line or not trailer.endswith(b"\r\n"):
                             self.close_connection = True
                             raise ValueError("Trailer chunked encoding không hợp lệ.")
+                        if trailer == b"\r\n":
+                            break
                     else:
                         self.close_connection = True
                         raise ValueError("Quá nhiều dòng trailer trong chunked encoding.")
@@ -402,48 +406,54 @@ def make_handler(
                     self.close_connection = True
                     raise ValueError("Dữ liệu chunked bị cắt ngang.")
                 buf.extend(chunk)
-                crlf = self.rfile.readline(4)
-                if crlf not in {b"\r\n", b"\n"}:
+                crlf = self.rfile.read(2)
+                if crlf != b"\r\n":
                     self.close_connection = True
                     raise ValueError("Định dạng kết thúc chunk không hợp lệ.")
             return bytes(buf) if buf else b"{}"
 
         def _read_json(self) -> dict[str, Any]:
-            te_headers = [
-                v.strip().lower()
-                for v in self.headers.get_all("Transfer-Encoding", ())
-                if v and v.strip()
-            ]
-            cl_headers = [
-                v.strip() for v in self.headers.get_all("Content-Length", ()) if v and v.strip()
-            ]
-            if te_headers:
-                if cl_headers:
+            raw_te = self.headers.get_all("Transfer-Encoding") or []
+            raw_cl = self.headers.get_all("Content-Length") or []
+            if raw_te:
+                if raw_cl:
                     self.close_connection = True
                     raise ValueError(
                         "Không chấp nhận đồng thời Transfer-Encoding và Content-Length."
                     )
-                codings = [tok.strip() for h in te_headers for tok in h.split(",") if tok.strip()]
+                te_vals = [v.strip().lower() for v in raw_te]
+                if any(not v for v in te_vals):
+                    self.close_connection = True
+                    raise ValueError("Header Transfer-Encoding không hợp lệ.")
+                codings = [tok.strip() for h in te_vals for tok in h.split(",")]
                 if codings != ["chunked"]:
                     self.close_connection = True
                     raise ValueError("Header Transfer-Encoding không được hỗ trợ.")
                 body = self._read_chunked_body()
             else:
-                if len(set(cl_headers)) > 1:
+                cl_vals = [v.strip() for v in raw_cl]
+                if any(not v or not v.isascii() or not v.isdigit() for v in cl_vals):
                     self.close_connection = True
                     raise ValueError("Header Content-Length không hợp lệ.")
-                raw_len = cl_headers[0] if cl_headers else "0"
-                if not raw_len.isascii() or not raw_len.isdigit():
+                cl_norm = {v.lstrip("0") or "0" for v in cl_vals}
+                if len(cl_norm) > 1:
                     self.close_connection = True
                     raise ValueError("Header Content-Length không hợp lệ.")
-                if len(raw_len) > 16:
+                norm_len = next(iter(cl_norm), "0")
+                if len(norm_len) > 16:
                     self.close_connection = True
                     raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
-                length = int(raw_len)
+                length = int(norm_len)
                 if length > MAX_JSON_BODY_BYTES:
                     self.close_connection = True
                     raise PayloadTooLargeError("Dữ liệu gửi lên vượt quá giới hạn 2 MB.")
-                body = self.rfile.read(length) if length > 0 else b"{}"
+                if length > 0:
+                    body = self.rfile.read(length)
+                    if len(body) != length:
+                        self.close_connection = True
+                        raise ValueError("Dữ liệu gửi lên bị cắt ngang.")
+                else:
+                    body = b"{}"
             try:
                 decoded = body.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -457,15 +467,29 @@ def make_handler(
             return data
 
         def _drain_small_body_or_close(self) -> None:
-            if self.headers.get("Transfer-Encoding"):
+            if self.headers.get_all("Transfer-Encoding"):
                 self.close_connection = True
                 return
-            try:
-                raw_len = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                raw_len = 0
+            raw_cl = self.headers.get_all("Content-Length") or []
+            if not raw_cl:
+                return
+            cl_vals = [v.strip() for v in raw_cl]
+            if any(not v or not v.isascii() or not v.isdigit() for v in cl_vals):
+                self.close_connection = True
+                return
+            cl_norm = {v.lstrip("0") or "0" for v in cl_vals}
+            if len(cl_norm) > 1:
+                self.close_connection = True
+                return
+            norm_len = next(iter(cl_norm))
+            if len(norm_len) > 16:
+                self.close_connection = True
+                return
+            raw_len = int(norm_len)
             if 0 < raw_len <= 65_536:
-                self.rfile.read(raw_len)
+                drained = self.rfile.read(raw_len)
+                if len(drained) != raw_len:
+                    self.close_connection = True
             elif raw_len != 0:
                 self.close_connection = True
 

@@ -447,7 +447,7 @@ def build_program_enrichment(
                 )
             ):
                 eff_category = "graduation"
-            elif re.fullmatch(r"[A-Z]{2}[345]\d{3}", code_u):
+            elif re.fullmatch(r"[A-Z]{2}[345]\d{2}[0-9A-Z]", code_u):
                 eff_category = "major_core"
             else:
                 eff_category = "major_foundation"
@@ -469,7 +469,7 @@ def build_program_enrichment(
             ):
                 eff_category = "graduation"
             elif pinfo.get("m") is True or pinfo.get("t") is not None:
-                if re.fullmatch(r"[A-Z]{2}[345]\d{3}", code_u):
+                if re.fullmatch(r"[A-Z]{2}[345]\d{2}[0-9A-Z]", code_u):
                     eff_category = "major_core"
                 else:
                     eff_category = "major_foundation"

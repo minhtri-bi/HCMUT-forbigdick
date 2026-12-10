@@ -818,7 +818,9 @@ def build_gpa_workspace_summary(
             continue
 
         retake_credits = (
-            credits * (attempts - 1) if (counted_in_gpa and credits > 0 and attempts > 1) else 0
+            credits * (attempts - 1)
+            if ((counted_in_gpa or gpa_status == "failed_non_gpa") and credits > 0 and attempts > 1)
+            else 0
         )
 
         graded_entry = {
