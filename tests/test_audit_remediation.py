@@ -1975,7 +1975,7 @@ def test_p1_p2_chunked_encoding_docs_agents_and_hygiene(tmp_path: Path) -> None:
 
     # 1. Static hygiene assertions (AGENTS.md, docs.html, hcmut_requirements.json, config.py, web JS/HTML)
     agents_txt = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
-    assert "17 cohesive modules" in agents_txt
+    assert "18 cohesive modules" in agents_txt
     assert "16 cohesive modules" not in agents_txt
 
     docs_txt = (WEB_DIR / "docs.html").read_text(encoding="utf-8")

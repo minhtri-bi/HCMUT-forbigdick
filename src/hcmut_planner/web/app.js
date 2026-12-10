@@ -1,6 +1,595 @@
 /* BK Plan — Minimal, Calm, Calendar-First Client */
 
 (() => {
+  /* ========================================================================
+     00. Schedule, Group, Week & Campus Primitives (Frontend SSOT)
+     ======================================================================== */
+
+  const PERIOD_TIMES = {
+    1: ["06:00", "06:50"],
+    2: ["07:00", "07:50"],
+    3: ["08:00", "08:50"],
+    4: ["09:00", "09:50"],
+    5: ["10:00", "10:50"],
+    6: ["11:00", "11:50"],
+    7: ["12:00", "12:50"],
+    8: ["13:00", "13:50"],
+    9: ["14:00", "14:50"],
+    10: ["15:00", "15:50"],
+    11: ["16:00", "16:50"],
+    12: ["17:00", "17:50"],
+    13: ["18:00", "18:50"],
+    14: ["19:00", "19:50"],
+    15: ["20:00", "20:50"],
+    16: ["21:00", "21:50"],
+  };
+
+  const COURSE_CODE_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
+  const PHYSICAL_CAMPUSES = new Set(["CS1", "CS2"]);
+
+  function isValidCourseCode(raw) {
+    const code = String(raw || "").trim().toUpperCase();
+    return COURSE_CODE_RE.test(code);
+  }
+
+  function normalizeCampus(rawCampus, room = "") {
+    const raw = String(rawCampus || "").trim().toUpperCase();
+    if (raw) {
+      if (
+        raw === "CS1" ||
+        raw === "1" ||
+        /\b(?:CS\s*1|CO\s*SO\s*1|CƠ\s*SỞ\s*1)\b/.test(raw) ||
+        raw.includes("BK-CS1") ||
+        raw.includes("COSO1") ||
+        raw.includes("LY THUONG KIET") ||
+        raw.includes("LÝ THƯỜNG KIỆT") ||
+        raw === "LTK"
+      ) {
+        return "CS1";
+      }
+      if (
+        raw === "CS2" ||
+        raw === "2" ||
+        /\b(?:CS\s*2|CO\s*SO\s*2|CƠ\s*SỞ\s*2)\b/.test(raw) ||
+        raw.includes("BK-CS2") ||
+        raw.includes("COSO2") ||
+        raw.includes("DI AN") ||
+        raw.includes("DĨ AN") ||
+        raw.includes("THU DUC") ||
+        raw.includes("THỦ ĐỨC") ||
+        raw.includes("LANG DAI HOC") ||
+        raw.includes("LÀNG ĐẠI HỌC")
+      ) {
+        return "CS2";
+      }
+      if (
+        raw.includes("ONLINE") ||
+        raw.includes("TRUC TUYEN") ||
+        raw.includes("TRỰC TUYẾN") ||
+        raw.includes("ELEARNING") ||
+        raw.includes("E-LEARNING")
+      ) {
+        return "ONLINE";
+      }
+    }
+    const rm = String(room || "").trim().toUpperCase();
+    if (rm) {
+      if (
+        rm.includes("ONLINE") ||
+        rm.includes("TRUC TUYEN") ||
+        rm.includes("TRỰC TUYẾN") ||
+        rm.includes("ELEARNING") ||
+        rm.includes("E-LEARNING")
+      ) {
+        return "ONLINE";
+      }
+      if (/^H[1236][- .\s]\w+/.test(rm)) return "CS2";
+      if (/^[ABC]\d{1,2}[- .\s]\w+/.test(rm)) return "CS1";
+    }
+    return "";
+  }
+
+  function isPhysicalCampusSwitch(campusA, campusB, roomA = "", roomB = "") {
+    const a = normalizeCampus(campusA, roomA);
+    const b = normalizeCampus(campusB, roomB);
+    return (a === "CS1" && b === "CS2") || (a === "CS2" && b === "CS1");
+  }
+
+  function normalizeGroupKey(group) {
+    const clean = String(group || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[\s/_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    const parts = clean.split("_");
+    if (parts.length === 2 && parts[0] && parts[0] === parts[1]) {
+      return parts[0];
+    }
+    return clean;
+  }
+
+  function groupLabelMatches(candidate, target) {
+    const normRaw = (raw) =>
+      String(raw || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[\s/_-]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    const cRaw = normRaw(candidate);
+    const tRaw = normRaw(target);
+    if (!cRaw || !tRaw) return false;
+    if (cRaw === tRaw) return true;
+    if (!tRaw.includes("_") && cRaw.startsWith(`${tRaw}_`)) return true;
+    return !cRaw.includes("_") && tRaw.startsWith(`${cRaw}_`);
+  }
+
+  function sectionMatchesGroup(secOrGroup, targetGroup) {
+    const target = String(targetGroup || "").trim();
+    if (!target) return false;
+    if (typeof secOrGroup === "string") {
+      return groupLabelMatches(secOrGroup, target);
+    }
+    if (!secOrGroup || typeof secOrGroup !== "object") return false;
+    const lbl = String(secOrGroup.label || "").trim();
+    const grp = String(secOrGroup.group || "").trim();
+    return (Boolean(lbl) && groupLabelMatches(lbl, target)) || (Boolean(grp) && groupLabelMatches(grp, target));
+  }
+
+  function parseWeekInputStrict(raw) {
+    if (raw == null) return { ok: true, weeks: [], error: "" };
+    if (Array.isArray(raw)) {
+      const uniq = new Set();
+      for (const v of raw) {
+        if (typeof v === "boolean") {
+          return { ok: false, weeks: [], error: "Tuần học phải là số nguyên từ 1 đến 53." };
+        }
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 1 || n > 53) {
+          return { ok: false, weeks: [], error: "Tuần học phải nằm trong khoảng 1–53." };
+        }
+        uniq.add(n);
+      }
+      return { ok: true, weeks: Array.from(uniq).sort((a, b) => a - b), error: "" };
+    }
+
+    const cleaned = String(raw).trim();
+    if (!cleaned) return { ok: true, weeks: [], error: "" };
+
+    if (cleaned.includes("|")) {
+      const uniq = new Set();
+      for (const rawTok of cleaned.split("|")) {
+        const tok = rawTok.trim();
+        if (!tok || tok === "-" || tok === "--" || tok === "0" || tok === "00") continue;
+        if (!/^\d{1,2}$/.test(tok)) {
+          return { ok: false, weeks: [], error: "Định dạng tuần không hợp lệ (VD: 1-8 hoặc 2,4,6,8)." };
+        }
+        const num = Number(tok);
+        if (num < 1 || num > 53) {
+          return { ok: false, weeks: [], error: "Tuần học phải nằm trong khoảng 1–53." };
+        }
+        uniq.add(num);
+      }
+      return { ok: true, weeks: Array.from(uniq).sort((a, b) => a - b), error: "" };
+    }
+
+    if (/^[0-9-]+$/.test(cleaned) && cleaned.includes("-")) {
+      const singleRange = cleaned.match(/^(\d{1,2})-(\d{1,2})$/);
+      if (!singleRange) {
+        const isPositional =
+          cleaned.length >= 3 &&
+          cleaned.length <= 53 &&
+          Array.from(cleaned).every((ch, idx) => ch === "-" || ch === String((idx + 1) % 10));
+        if (isPositional) {
+          const posWeeks = [];
+          for (let i = 0; i < cleaned.length && i < 53; i += 1) {
+            if (cleaned[i] !== "-") posWeeks.push(i + 1);
+          }
+          return { ok: true, weeks: posWeeks, error: "" };
+        }
+        const toks = cleaned.split(/-+/).filter(Boolean);
+        if (
+          toks.length >= 2 &&
+          toks.every((t) => t.length >= 1 && t.length <= 2) &&
+          toks.every((t) => Number(t) >= 1 && Number(t) <= 53)
+        ) {
+          const nums = toks.map(Number);
+          if (new Set(nums).size === nums.length && (nums.length >= 3 || nums.some((n) => n >= 10))) {
+            return { ok: true, weeks: nums.sort((a, b) => a - b), error: "" };
+          }
+        }
+      }
+    }
+
+    const uniq = new Set();
+    const parts = cleaned.split(/[,;\s]+/).filter(Boolean);
+    for (const part of parts) {
+      const m = part.match(/^(\d{1,2})(?:[-–](\d{1,2}))?$/);
+      if (!m) {
+        return {
+          ok: false,
+          weeks: [],
+          error: "Định dạng tuần chưa đúng — dùng danh sách hoặc khoảng tuần (VD: 1-8, 2,4,6,8 hoặc 35-52, 1).",
+        };
+      }
+      const first = Number(m[1]);
+      const last = m[2] != null ? Number(m[2]) : first;
+      if (first >= 1 && first <= last && last <= 53) {
+        for (let w = first; w <= last; w += 1) uniq.add(w);
+      } else if (first >= 30 && first <= 53 && last >= 1 && last <= 15) {
+        for (let w = first; w <= 52; w += 1) uniq.add(w);
+        for (let w = 1; w <= last; w += 1) uniq.add(w);
+      } else {
+        return {
+          ok: false,
+          weeks: [],
+          error: "Khoảng tuần không hợp lệ (mỗi tuần trong 1–53, tuần đầu ≤ tuần cuối hoặc giao năm HK1).",
+        };
+      }
+    }
+    return { ok: true, weeks: Array.from(uniq).sort((a, b) => a - b), error: "" };
+  }
+
+  function parseWeekList(raw) {
+    const parsed = parseWeekInputStrict(raw);
+    return parsed.ok ? parsed.weeks : [];
+  }
+
+  function normalizeSlotWeekList(it) {
+    if (Array.isArray(it)) {
+      const uniq = new Set();
+      for (const v of it) {
+        const n = Number(v);
+        if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
+      }
+      return Array.from(uniq).sort((a, b) => a - b);
+    }
+    if (typeof it === "string") {
+      return parseWeekList(it);
+    }
+    const target = it?.customBlock && typeof it.customBlock === "object" ? it.customBlock : it;
+    const raw = Array.isArray(target?.week_list)
+      ? target.week_list
+      : Array.isArray(target?.weeks)
+        ? target.weeks
+        : null;
+    if (raw) {
+      const uniq = new Set();
+      for (const v of raw) {
+        const n = Number(v);
+        if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
+      }
+      return Array.from(uniq).sort((a, b) => a - b);
+    }
+    if (target?.weeks_raw) {
+      return parseWeekList(target.weeks_raw);
+    }
+    return [];
+  }
+
+  function slotsOverlapPeriods(a, b) {
+    const as = Number(a?.start ?? a?.start_period);
+    const ae = Number(a?.end ?? a?.end_period);
+    const bs = Number(b?.start ?? b?.start_period);
+    const be = Number(b?.end ?? b?.end_period);
+    return (
+      Number.isFinite(as) &&
+      Number.isFinite(ae) &&
+      Number.isFinite(bs) &&
+      Number.isFinite(be) &&
+      as <= be &&
+      bs <= ae
+    );
+  }
+
+  function weeksOverlap(a, b) {
+    const wa = normalizeSlotWeekList(a);
+    const wb = normalizeSlotWeekList(b);
+    if (!wa.length || !wb.length) return true;
+    const setB = new Set(wb);
+    return wa.some((w) => setB.has(w));
+  }
+
+  function slotsShareWeekJs(a, b) {
+    return weeksOverlap(a, b);
+  }
+
+  function slotsAreDisjointWeeks(a, b) {
+    if (!a || !b) return false;
+    const wa = normalizeSlotWeekList(a);
+    const wb = normalizeSlotWeekList(b);
+    if (!wa.length || !wb.length) return false;
+    return !weeksOverlap(wa, wb);
+  }
+
+  function formatCompactWeekRange(weekList, startWeek) {
+    const ws = normalizeSlotWeekList(weekList);
+    if (!ws.length) {
+      const sw = Number(startWeek);
+      return Number.isInteger(sw) && sw > 0 ? `T${sw}` : "";
+    }
+    if (ws.length === 1) return `T${ws[0]}`;
+    let contiguous = true;
+    let sameParityGapped = true;
+    for (let i = 1; i < ws.length; i += 1) {
+      const diff = ws[i] - ws[i - 1];
+      if (diff !== 1) contiguous = false;
+      if (diff < 2 || diff % 2 !== 0) sameParityGapped = false;
+    }
+    if (contiguous) return `T${ws[0]}–${ws[ws.length - 1]}`;
+    if (sameParityGapped) {
+      return ws.length <= 3
+        ? `T${ws.join(",")}`
+        : `T${ws[0]},${ws[1]}…${ws[ws.length - 1]}`;
+    }
+    const runs = [];
+    let runStart = ws[0];
+    let runEnd = ws[0];
+    for (let i = 1; i < ws.length; i += 1) {
+      if (ws[i] === runEnd + 1) {
+        runEnd = ws[i];
+      } else {
+        runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+        runStart = ws[i];
+        runEnd = ws[i];
+      }
+    }
+    runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+    const joined = `T${runs.join(",")}`;
+    return joined.length <= 10 ? joined : `T${runs[0]}…${ws[ws.length - 1]}`;
+  }
+
+  function formatWeekListForInput(weekList) {
+    const ws = normalizeSlotWeekList(weekList);
+    if (!ws.length) return "";
+    const runs = [];
+    let runStart = ws[0];
+    let runEnd = ws[0];
+    for (let i = 1; i < ws.length; i += 1) {
+      if (ws[i] === runEnd + 1) {
+        runEnd = ws[i];
+      } else {
+        runs.push(runStart === runEnd ? String(runStart) : `${runStart}-${runEnd}`);
+        runStart = ws[i];
+        runEnd = ws[i];
+      }
+    }
+    runs.push(runStart === runEnd ? String(runStart) : `${runStart}-${runEnd}`);
+    return runs.join(", ");
+  }
+
+  function formatSectionCompactWeeks(sec) {
+    const slots = Array.isArray(sec?.slots) ? sec.slots : [];
+    const labels = [];
+    const seen = new Set();
+    for (const sl of slots) {
+      const ws = normalizeSlotWeekList(sl);
+      if (!ws.length) continue;
+      const lbl = formatCompactWeekRange(ws, ws[0]);
+      if (lbl && !seen.has(lbl)) {
+        seen.add(lbl);
+        labels.push(lbl);
+      }
+    }
+    return labels.join(" / ");
+  }
+
+  function slotsHaveCampusTravelViolation(slotA, slotB, minGap = 2, forbidSwitch = false) {
+    if (!slotA || !slotB) return false;
+    if (Number(slotA.day) !== Number(slotB.day)) return false;
+    if (!weeksOverlap(slotA, slotB)) return false;
+    if (!isPhysicalCampusSwitch(slotA.campus, slotB.campus, slotA.room, slotB.room)) return false;
+    const gap =
+      Math.max(Number(slotA.start ?? slotA.start_period), Number(slotB.start ?? slotB.start_period)) -
+      Math.min(Number(slotA.end ?? slotA.end_period), Number(slotB.end ?? slotB.end_period)) -
+      1;
+    if (gap < 0) return false;
+    return Boolean(forbidSwitch) || gap < Number(minGap);
+  }
+
+  function slotsConflictJs(slotA, slotB, minGap = 2, forbidSwitch = false) {
+    if (!slotA || !slotB) return false;
+    if (Number(slotA.day) !== Number(slotB.day)) return false;
+    if (!weeksOverlap(slotA, slotB)) return false;
+    const aStart = Number(slotA.start ?? slotA.start_period);
+    const aEnd = Number(slotA.end ?? slotA.end_period);
+    const bStart = Number(slotB.start ?? slotB.start_period);
+    const bEnd = Number(slotB.end ?? slotB.end_period);
+    const gap = Math.max(aStart, bStart) - Math.min(aEnd, bEnd) - 1;
+    if (gap < 0) return true;
+    return (
+      isPhysicalCampusSwitch(slotA.campus, slotB.campus, slotA.room, slotB.room) &&
+      (Boolean(forbidSwitch) || gap < Number(minGap))
+    );
+  }
+
+  function findSectionClashes(sec, courseCode, curPlan, opts = {}) {
+    const secSlots = Array.isArray(sec?.slots) ? sec.slots : [];
+    if (!secSlots.length && !sec?.hits_busy) return [];
+
+    const readDomEl = (id) => {
+      if (typeof getRuntimeDomById === "function") return getRuntimeDomById(id);
+      if (typeof globalThis !== "undefined" && typeof globalThis.$ === "function") {
+        return globalThis.$(id);
+      }
+      if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+        return document.getElementById(id);
+      }
+      return null;
+    };
+    const runtimeState =
+      typeof getRuntimeScheduleState === "function"
+        ? getRuntimeScheduleState()
+        : typeof globalThis !== "undefined" && globalThis.state && typeof globalThis.state === "object"
+          ? globalThis.state
+          : null;
+
+    const ignored = new Set();
+    const selfNorm = String(courseCode || "").trim().toUpperCase();
+    if (selfNorm) ignored.add(selfNorm);
+    for (const c of opts.ignoreCodes || []) {
+      const norm = String(c || "").trim().toUpperCase();
+      if (norm) ignored.add(norm);
+    }
+
+    const resolveMinGap = () => {
+      if (
+        opts.minGapPeriods !== undefined &&
+        opts.minGapPeriods !== null &&
+        String(opts.minGapPeriods).trim() !== ""
+      ) {
+        const n = Number(opts.minGapPeriods);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
+      }
+      const domEl = readDomEl("inpMinGap");
+      if (domEl && String(domEl.value ?? "").trim() !== "") {
+        const n = Number(domEl.value);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
+      }
+      if (
+        runtimeState?.filter?.min_gap_periods !== undefined &&
+        runtimeState?.filter?.min_gap_periods !== null
+      ) {
+        const n = Number(runtimeState.filter.min_gap_periods);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
+      }
+      return 2;
+    };
+    const minGap = resolveMinGap();
+    const forbidSwitchEl = readDomEl("chkForbidSwitch");
+    const forbidSwitch =
+      opts.forbidSameDaySwitch !== undefined
+        ? Boolean(opts.forbidSameDaySwitch)
+        : forbidSwitchEl
+          ? Boolean(forbidSwitchEl.checked)
+          : Boolean(runtimeState?.filter?.forbid_same_day_switch);
+
+    const checkCampusSwitch = (cA, cB, rA = "", rB = "") => {
+      if (typeof isPhysicalCampusSwitch === "function") {
+        return isPhysicalCampusSwitch(cA, cB, rA, rB);
+      }
+      const a = String(cA || "").trim().toUpperCase();
+      const b = String(cB || "").trim().toUpperCase();
+      return (a === "CS1" && b === "CS2") || (a === "CS2" && b === "CS1");
+    };
+
+    const shareWeek = (a, b) => {
+      if (typeof weeksOverlap === "function") return weeksOverlap(a, b);
+      if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
+      const extract = (obj) => {
+        const raw = Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+        return raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53);
+      };
+      const wa = extract(a);
+      const wb = extract(b);
+      if (!wa.length || !wb.length) return true;
+      const setB = new Set(wb);
+      return wa.some((w) => setB.has(w));
+    };
+
+    const courseClashKind = new Map();
+    if (secSlots.length && curPlan?.day_schedule) {
+      for (const dayArr of Object.values(curPlan.day_schedule)) {
+        if (!Array.isArray(dayArr)) continue;
+        for (const other of dayArr) {
+          if (!other) continue;
+          const otherCode = String(other.code || "").trim().toUpperCase();
+          if (!otherCode || ignored.has(otherCode)) continue;
+          const oDay = Number(other.day);
+          const oStart = Number(other.start);
+          const oEnd = Number(other.end);
+          for (const s of secSlots) {
+            if (Number(s.day) !== oDay) continue;
+            if (!shareWeek(s, other)) continue;
+            const sStart = Number(s.start);
+            const sEnd = Number(s.end);
+            const gap = Math.max(sStart, oStart) - Math.min(sEnd, oEnd) - 1;
+            if (gap < 0) {
+              courseClashKind.set(otherCode, "overlap");
+            } else if (
+              checkCampusSwitch(s.campus, other.campus, s.room, other.room) &&
+              (forbidSwitch || gap < minGap)
+            ) {
+              if (!courseClashKind.has(otherCode)) {
+                courseClashKind.set(otherCode, "travel");
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const clashes = [];
+    // Also detect intra-section CS1↔CS2 same-day campus travel violations (parity with backend solver)
+    let hasIntraSwitch = false;
+    for (let i = 0; i < secSlots.length && !hasIntraSwitch; i += 1) {
+      const a = secSlots[i];
+      for (let j = i + 1; j < secSlots.length; j += 1) {
+        const b = secSlots[j];
+        if (Number(a.day) !== Number(b.day)) continue;
+        if (!shareWeek(a, b)) continue;
+        if (!checkCampusSwitch(a.campus, b.campus, a.room, b.room)) continue;
+        const gap =
+          Math.max(Number(a.start), Number(b.start)) -
+          Math.min(Number(a.end), Number(b.end)) -
+          1;
+        if (forbidSwitch || gap < minGap) {
+          hasIntraSwitch = true;
+          break;
+        }
+      }
+    }
+    if (hasIntraSwitch) {
+      clashes.push("Tự chuyển cơ sở (CS1↔CS2)");
+    }
+    for (const [codeKey, kind] of courseClashKind.entries()) {
+      clashes.push(kind === "travel" ? `${codeKey} (CS1↔CS2)` : codeKey);
+    }
+
+    const customBlocks = Array.isArray(opts.customBlocks)
+      ? opts.customBlocks
+      : Array.isArray(runtimeState?.customBlocks)
+        ? runtimeState.customBlocks
+        : [];
+    const seenBusyLabels = new Set();
+    let matchedBusy = false;
+    if (secSlots.length && customBlocks.length) {
+      for (const b of customBlocks) {
+        if (!b || !b.avoid_conflict) continue;
+        const bDay = Number(b.day);
+        const bStart = Number(b.start_period);
+        const bEnd = Number(b.end_period);
+        const hits = secSlots.some(
+          (s) =>
+            Number(s.day) === bDay &&
+            Number(s.start) <= bEnd &&
+            bStart <= Number(s.end) &&
+            shareWeek(s, b)
+        );
+        if (hits) {
+          matchedBusy = true;
+          const lbl =
+            b.kind === "busy"
+              ? "Giờ bận"
+              : String(b.title || "").trim().slice(0, 18) || "Khối riêng";
+          if (!seenBusyLabels.has(lbl)) {
+            seenBusyLabels.add(lbl);
+            clashes.push(lbl);
+          }
+        }
+      }
+    }
+    if (Boolean(sec?.hits_busy) && !matchedBusy && !seenBusyLabels.has("Giờ bận")) {
+      clashes.push("Giờ bận");
+    }
+
+    return clashes;
+  }
+
+  /* ---- End 00_schedule_primitives ---- */
   const THEME_STORAGE_KEY = "bkplan_theme";
   const CUSTOM_THEME_STORAGE_KEY = "bkplan_custom_theme_v1";
   const CUSTOM_PRESETS_STORAGE_KEY = "bkplan_custom_presets_v1";
@@ -1575,7 +2164,7 @@
 
   function applyStaggerCascade(containerEl, selector, maxItems = 8) {
     if (!containerEl || prefersReducedMotion()) return;
-    if (state.skipNextCascade) return;
+    if (typeof isCascadeSkipped === "function" && isCascadeSkipped()) return;
     const nodes = containerEl.querySelectorAll(selector);
     const limit = Math.min(nodes.length, maxItems);
     for (let i = 0; i < limit; i++) {
@@ -1698,25 +2287,6 @@
   const CSRF_RELOAD_MESSAGE =
     "Phiên trình duyệt đã cũ sau khi khởi động lại app — nhấn F5 để tải lại trang.";
 
-  const PERIOD_TIMES = {
-    1: ["06:00", "06:50"],
-    2: ["07:00", "07:50"],
-    3: ["08:00", "08:50"],
-    4: ["09:00", "09:50"],
-    5: ["10:00", "10:50"],
-    6: ["11:00", "11:50"],
-    7: ["12:00", "12:50"],
-    8: ["13:00", "13:50"],
-    9: ["14:00", "14:50"],
-    10: ["15:00", "15:50"],
-    11: ["16:00", "16:50"],
-    12: ["17:00", "17:50"],
-    13: ["18:00", "18:50"],
-    14: ["19:00", "19:50"],
-    15: ["20:00", "20:50"],
-    16: ["21:00", "21:50"],
-  };
-
   const ROLE_NAMES = {
     d1_keep: "Đợt 1 giữ nguyên",
     d1_swap: "Đợt 1 đổi nhóm",
@@ -1766,6 +2336,8 @@
       label: "Kéo GPA (ưu tiên cải thiện ≤ C+)",
     },
   };
+
+  const CUSTOM_BLOCKS_STORAGE_KEY = "bkplan_custom_blocks_v1";
 
   const state = {
     hasWorkspace: false,
@@ -1924,6 +2496,7 @@
       pushing: false,
       previewTimer: null,
       gsiLoadPromise: null,
+      pushedCalendars: {},
     },
     gpa: {
       initializedKey: null,
@@ -1946,6 +2519,18 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function getRuntimeDomById(id) {
+    return $(id);
+  }
+
+  function getRuntimeScheduleState() {
+    return state;
+  }
+
+  function isCascadeSkipped() {
+    return Boolean(state.skipNextCascade);
+  }
 
   function escapeHtml(str) {
     return String(str ?? "")
@@ -2070,7 +2655,11 @@
     const seen = new Set();
     for (const item of items) {
       const code = String(item || "").trim().toUpperCase();
-      if (/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code) && !seen.has(code)) {
+      const valid =
+        typeof isValidCourseCode === "function"
+          ? isValidCourseCode(code)
+          : /^[A-Z]{2}\d{3}[A-Z0-9]$/.test(code);
+      if (valid && !seen.has(code)) {
         seen.add(code);
         out.push(code);
         if (out.length >= 20) break;
@@ -2747,8 +3336,8 @@
       errRecovery.healthBackoffIndex = 0;
       errRecovery.connectionLost = false;
 
-      if (!monitorState.eventSource) {
-        startMybkMonitorStream();
+      if (typeof ensureMybkMonitorStreamRunning === "function") {
+        ensureMybkMonitorStreamRunning();
       }
       if (errRecovery.connState !== "session_stale") {
         setConnectionBarState("recovered", {
@@ -5620,99 +6209,6 @@
     return `<span class="seat-tag seat-lvl-${st.lvl} num" title="${escapeHtml(seatTitle)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(label)}</span>`;
   }
 
-  function normalizeSlotWeekList(it) {
-    const raw = Array.isArray(it)
-      ? it
-      : Array.isArray(it?.week_list)
-        ? it.week_list
-        : Array.isArray(it?.weeks)
-          ? it.weeks
-          : [];
-    const uniq = new Set();
-    for (const v of raw) {
-      const n = Number(v);
-      if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
-    }
-    return Array.from(uniq).sort((a, b) => a - b);
-  }
-
-  function slotsOverlapPeriods(a, b) {
-    const as = Number(a?.start);
-    const ae = Number(a?.end);
-    const bs = Number(b?.start);
-    const be = Number(b?.end);
-    return Number.isFinite(as) && Number.isFinite(ae) && Number.isFinite(bs) && Number.isFinite(be) && as <= be && bs <= ae;
-  }
-
-  function slotsShareWeekJs(a, b) {
-    const wa = normalizeSlotWeekList(a);
-    const wb = normalizeSlotWeekList(b);
-    if (!wa.length || !wb.length) return true;
-    const setB = new Set(wb);
-    return wa.some((w) => setB.has(w));
-  }
-
-  function slotsAreDisjointWeeks(a, b) {
-    if (!a || !b || a.isCustomBlock || b.isCustomBlock) return false;
-    const wa = normalizeSlotWeekList(a);
-    const wb = normalizeSlotWeekList(b);
-    if (!wa.length || !wb.length) return false;
-    return !slotsShareWeekJs(wa, wb);
-  }
-
-  function formatCompactWeekRange(weekList, startWeek) {
-    const ws = normalizeSlotWeekList(weekList);
-    if (!ws.length) {
-      const sw = Number(startWeek);
-      return Number.isInteger(sw) && sw > 0 ? `T${sw}` : "";
-    }
-    if (ws.length === 1) return `T${ws[0]}`;
-    let contiguous = true;
-    let sameParityGapped = true;
-    for (let i = 1; i < ws.length; i += 1) {
-      const diff = ws[i] - ws[i - 1];
-      if (diff !== 1) contiguous = false;
-      if (diff < 2 || diff % 2 !== 0) sameParityGapped = false;
-    }
-    if (contiguous) return `T${ws[0]}–${ws[ws.length - 1]}`;
-    if (sameParityGapped) {
-      return ws.length <= 3
-        ? `T${ws.join(",")}`
-        : `T${ws[0]},${ws[1]}…${ws[ws.length - 1]}`;
-    }
-    const runs = [];
-    let runStart = ws[0];
-    let runEnd = ws[0];
-    for (let i = 1; i < ws.length; i += 1) {
-      if (ws[i] === runEnd + 1) {
-        runEnd = ws[i];
-      } else {
-        runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
-        runStart = ws[i];
-        runEnd = ws[i];
-      }
-    }
-    runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
-    const joined = `T${runs.join(",")}`;
-    return joined.length <= 10 ? joined : `T${runs[0]}…${ws[ws.length - 1]}`;
-  }
-
-  function formatSectionCompactWeeks(sec) {
-    const slots = Array.isArray(sec?.slots) ? sec.slots : [];
-    const labels = [];
-    const seen = new Set();
-    for (const sl of slots) {
-      const ws = normalizeSlotWeekList(sl);
-      if (!ws.length) continue;
-      const lbl = formatCompactWeekRange(ws, ws[0]);
-      if (lbl && !seen.has(lbl)) {
-        seen.add(lbl);
-        labels.push(lbl);
-      }
-    }
-    return labels.join(" / ");
-  }
-
   function renderMobileAgenda(plan) {
     const tabsEl = $("mobileDayTabs");
     const listEl = $("mobileAgendaList");
@@ -5783,6 +6279,10 @@
                 b.start_period === b.end_period
                   ? `T${b.start_period}`
                   : `T${b.start_period}–${b.end_period}`;
+              const cbWeeks = normalizeSlotWeekList(b);
+              const cbWeekBadge = cbWeeks.length
+                ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`Áp dụng Tuần ${cbWeeks.join(", ")}`)}">${escapeHtml(formatCompactWeekRange(cbWeeks))}</span>`
+                : "";
               const kindBadge =
                 b.kind === "busy"
                   ? `<span class="week-tag">Giờ bận</span>`
@@ -5796,7 +6296,7 @@
                   <div class="agenda-card-title">${escapeHtml(b.title)}</div>
                   <div class="agenda-card-foot mono">
                     <span class="slot-code">${escapeHtml(b.code || (b.kind === "busy" ? "Bận" : "Tùy chỉnh"))}</span>
-                    <span class="slot-meta-right">${kindBadge}</span>
+                    <span class="slot-meta-right">${cbWeekBadge}${kindBadge}</span>
                   </div>
                 </button>`;
             }
@@ -5941,6 +6441,7 @@
         customBlock: b,
         start: Number(b.start_period),
         end: Number(b.end_period),
+        week_list: normalizeSlotWeekList(b),
       });
     }
 
@@ -6018,6 +6519,7 @@
                 !other.isCustomBlock &&
                 (other.role === "d1_keep" || other.role === "d1_swap") &&
                 other.code &&
+                weeksOverlap(other, b) &&
                 !seenD1.has(other.code)
               ) {
                 seenD1.add(other.code);
@@ -6026,6 +6528,10 @@
             }
           }
         }
+        const cbWeeks = normalizeSlotWeekList(b);
+        const cbWeekTag = cbWeeks.length
+          ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`Áp dụng Tuần ${cbWeeks.join(", ")}`)}">${escapeHtml(formatCompactWeekRange(cbWeeks))}</span>`
+          : "";
         const hasD1Clash = d1ClashCodes.length > 0;
         const colorCls = `is-cb-${escapeHtml(b.color || "violet")}${isBusy ? " is-cb-busy" : ""}${hasD1Clash ? " is-d1-clash" : ""}`;
         const subLeft = hasD1Clash
@@ -6041,6 +6547,7 @@
           b.title,
           b.code ? `(${b.code})` : "",
           `${pLabel}${clockStr ? ` · ${clockStr}` : ""}`,
+          cbWeeks.length ? `Tuần ${cbWeeks.join(", ")}` : "",
           b.room || "",
           clashTip,
           b.note || "",
@@ -6057,7 +6564,7 @@
             <div class="slot-title">${escapeHtml(b.title)}</div>
             <div class="slot-sub">
               <span class="${subCls}">${escapeHtml(subLeft)}</span>
-              <span class="slot-meta-right num">${b.include_in_calendar ? `<span class="week-tag" title="Xuất trên BKalendar &amp; .ics">Cal</span>` : ""}</span>
+              <span class="slot-meta-right num">${cbWeekTag}${b.include_in_calendar ? `<span class="week-tag" title="Xuất trên BKalendar &amp; .ics">Cal</span>` : ""}</span>
             </div>
           </button>`;
       }
@@ -7030,7 +7537,7 @@
     }).length;
 
     let matchedSec = targetGrp
-      ? secs.find((s) => normalizeGroupKey(s?.group) === targetGrp) || null
+      ? secs.find((s) => sectionMatchesGroup(s, targetGrp)) || null
       : null;
     if (!matchedSec && secs.length === 1) matchedSec = secs[0];
 
@@ -7278,7 +7785,11 @@
     let totalCredits = 0;
     for (const c of decoded.courses) {
       const code = String(c?.code || "").trim().toUpperCase();
-      if (!/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code)) continue;
+      const codeOk =
+        typeof isValidCourseCode === "function"
+          ? isValidCourseCode(code)
+          : /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code);
+      if (!codeOk) continue;
       if (useSelection && !selectedCodes.has(code)) continue;
       eligible.push({ ...c, code });
       totalCredits += Number(c.credits || 0);
@@ -7652,7 +8163,7 @@
           new Set(
             plan.steps
               .map((s) => String(s.code || "").trim().toUpperCase())
-              .filter((c) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(c))
+              .filter((c) => isValidCourseCode(c))
           )
         );
         if (!codes.length) {
@@ -7976,6 +8487,18 @@
         .join("");
     }
   }
+
+  // DKMH Guide Step Sort Switch Binding
+  $("stepsSortSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-steps-sort]");
+    if (!btn) return;
+    const next = btn.dataset.stepsSort === "default" ? "default" : "hot";
+    if (state.stepsSortMode === next) return;
+    state.stepsSortMode = next;
+    sfx()?.playTap();
+    const plan = getSelectedPlan();
+    if (plan) renderD2StepsChecklist(plan);
+  });
 
   /* ========================================================================
      GPA Calculator & Retake Strategy Studio (HCMUT Official Scale)
@@ -10870,167 +11393,743 @@
     }
   }
 
-  function findSectionClashes(sec, courseCode, curPlan, opts = {}) {
-    const secSlots = Array.isArray(sec?.slots) ? sec.slots : [];
-    if (!secSlots.length && !sec?.hits_busy) return [];
+  /* ---- GPA Studio Event Bindings ---- */
+  $("gpaScaleTrackBand")?.addEventListener("click", (e) => {
+    const milestoneBtn = e.target.closest("[data-track-target]");
+    if (milestoneBtn) {
+      const val = Number(milestoneBtn.dataset.trackTarget);
+      if (!Number.isFinite(val)) return;
+      state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, val));
+      if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+    if (e.target.closest("#gpaTrackTargetPin")) {
+      const cycle = [3.0, 3.2, 3.6];
+      const cur = Number(state.gpa.targetCumGpa4) || 3.2;
+      const idx = cycle.findIndex((v) => Math.abs(v - cur) < 0.01);
+      const nextVal = cycle[(idx + 1) % cycle.length];
+      state.gpa.targetCumGpa4 = nextVal;
+      if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = nextVal.toFixed(2);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
 
-    const ignored = new Set();
-    const selfNorm = String(courseCode || "").trim().toUpperCase();
-    if (selfNorm) ignored.add(selfNorm);
-    for (const c of opts.ignoreCodes || []) {
-      const norm = String(c || "").trim().toUpperCase();
-      if (norm) ignored.add(norm);
+  // GPA Studio Interactive Bindings (Focus-Preserving In-Place Updates)
+  $("inpGpaTargetCum")?.addEventListener("input", (e) => {
+    const raw = e.target.value;
+    if (raw === "") return;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return;
+    state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, num));
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("gpaTargetPresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gpa-target]");
+    if (!btn) return;
+    const val = Number(btn.dataset.gpaTarget);
+    if (!Number.isFinite(val)) return;
+    state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, val));
+    if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("btnAutoAssignTargets")?.addEventListener("click", () => {
+    autoAssignCourseTargets();
+  });
+
+  $("btnGpaChangeProgram")?.addEventListener("click", () => {
+    if (state.gpa.programPickerOpen) {
+      closeGpaProgramPicker();
+    } else {
+      openGpaProgramPicker();
+    }
+  });
+
+  $("btnGpaCancelProgram")?.addEventListener("click", () => {
+    closeGpaProgramPicker();
+    $("btnGpaChangeProgram")?.focus();
+  });
+
+  $("inpGpaProgSearch")?.addEventListener("input", (e) => {
+    state.gpa.programPickerQuery = e.target.value || "";
+    renderGpaProgramPickerOptions();
+  });
+
+  $("selGpaProgFaculty")?.addEventListener("change", (e) => {
+    state.gpa.programPickerFacultyId = e.target.value || "ALL";
+    renderGpaProgramPickerOptions();
+  });
+
+  $("selGpaProgMajor")?.addEventListener("change", (e) => {
+    state.gpa.programPickerMajorKey = e.target.value || null;
+    renderGpaProgramPickerCohorts();
+  });
+
+  $("selGpaProgCohort")?.addEventListener("change", () => {
+    if ($("btnGpaApplyProgram")) {
+      $("btnGpaApplyProgram").disabled = !$("selGpaProgCohort")?.value || state.gpa.programPickerSaving;
+    }
+  });
+
+  $("btnGpaApplyProgram")?.addEventListener("click", () => {
+    const pid = String($("selGpaProgCohort")?.value || "").trim();
+    if (!pid) return;
+    applyGpaProgramOverride(pid);
+  });
+
+  $("btnGpaResetProgram")?.addEventListener("click", () => {
+    applyGpaProgramOverride("");
+  });
+
+  $("btnGpaImportPlan")?.addEventListener("click", () => {
+    importSelectedPlanCoursesToGpa();
+  });
+
+  $("gpaAuditFilters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gpa-audit-filter]");
+    if (!btn) return;
+    const nextFilter = btn.dataset.gpaAuditFilter || "all";
+    if (state.gpa.auditFilter === nextFilter) return;
+    state.gpa.auditFilter = nextFilter;
+    renderGpaAuditTable();
+  });
+
+  $("btnAddSelectedGpaCourse")?.addEventListener("click", () => {
+    const sel = $("selAddGpaCourse");
+    const code = String(sel?.value || "").trim().toUpperCase();
+    if (!code) {
+      showToast("Hãy chọn một môn từ danh sách trước khi thêm.");
+      return;
+    }
+    if (state.gpa.activeCourses.some((c) => String(c.code || "").toUpperCase() === code)) {
+      showToast(`Môn ${code} đã có trong bảng tính GPA.`);
+      return;
+    }
+    const summary = getFallbackGpaSummary();
+    const d1Match = (summary.d1_extra_courses || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const planMatch = (summary.planned_courses || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const candMatch = (state.result?.candidates || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const retakeMatch = (summary.retake_candidates || []).find(
+      (c) => String(c.code || "").toUpperCase() === code
+    );
+    const src = d1Match || planMatch || candMatch || retakeMatch;
+    if (!src) return;
+
+    const rawCredits = Number(src.credits);
+    if (!Number.isFinite(rawCredits) || rawCredits <= 0 || isNonGpaCourseClient(src)) {
+      showToast(`Môn ${code} có 0 TC hoặc không tính GPA nên không thể thêm vào bảng tính.`, "warn");
+      return;
     }
 
-    const resolveMinGap = () => {
-      if (
-        opts.minGapPeriods !== undefined &&
-        opts.minGapPeriods !== null &&
-        String(opts.minGapPeriods).trim() !== ""
-      ) {
-        const n = Number(opts.minGapPeriods);
-        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
-      }
-      const domEl = $("inpMinGap");
-      if (domEl && String(domEl.value ?? "").trim() !== "") {
-        const n = Number(domEl.value);
-        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
-      }
-      if (
-        state.filter?.min_gap_periods !== undefined &&
-        state.filter?.min_gap_periods !== null
-      ) {
-        const n = Number(state.filter.min_gap_periods);
-        if (Number.isFinite(n)) return Math.max(0, Math.min(12, Math.round(n)));
-      }
-      return 2;
-    };
-    const minGap = resolveMinGap();
-    const forbidSwitch =
-      opts.forbidSameDaySwitch !== undefined
-        ? Boolean(opts.forbidSameDaySwitch)
-        : $("chkForbidSwitch")
-          ? Boolean($("chkForbidSwitch").checked)
-          : Boolean(state.filter?.forbid_same_day_switch);
+    const gradedMatch = (summary.graded_courses || []).find(
+      (g) => String(g.code || "").toUpperCase() === code
+    );
+    const isRetake = Boolean(
+      src.is_retake || retakeMatch || (gradedMatch && gradedMatch.counted_in_gpa)
+    );
+    const priorGpa4 =
+      src.prior_gpa4 != null
+        ? Number(src.prior_gpa4)
+        : retakeMatch?.current_gpa4 != null
+          ? Number(retakeMatch.current_gpa4)
+          : gradedMatch?.gpa4 != null
+            ? Number(gradedMatch.gpa4)
+            : null;
+    const priorScore =
+      src.prior_score != null
+        ? Number(src.prior_score)
+        : retakeMatch?.current_score != null
+          ? Number(retakeMatch.current_score)
+          : gradedMatch?.score != null
+            ? Number(gradedMatch.score)
+            : null;
 
-    const isPhysicalCampusSwitch = (cA, cB) => {
-      const a = String(cA || "").trim().toUpperCase();
-      const b = String(cB || "").trim().toUpperCase();
-      return (a === "CS1" && b === "CS2") || (a === "CS2" && b === "CS1");
-    };
+    state.gpa.activeCourses.push({
+      id: nextGpaUid("crs"),
+      code,
+      name: String(src.name || code),
+      credits: rawCredits,
+      catalog: String(src.catalog || ""),
+      source: src.source || (d1Match ? "d1" : planMatch ? "plan" : "catalog"),
+      is_custom: false,
+      is_user_added: true,
+      is_retake: isRetake,
+      prior_gpa4: priorGpa4,
+      prior_score: priorScore,
+      included: true,
+      targetLetter: "B+",
+      manualScore: null,
+      components: cloneDefaultComponents(src.default_components),
+    });
 
-    const shareWeek = (a, b) => {
-      if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
-      const extract = (obj) => {
-        const raw = Array.isArray(obj?.week_list)
-          ? obj.week_list
-          : Array.isArray(obj?.weeks)
-            ? obj.weeks
-            : [];
-        return raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53);
-      };
-      const wa = extract(a);
-      const wb = extract(b);
-      if (!wa.length || !wb.length) return true;
-      const setB = new Set(wb);
-      return wa.some((w) => setB.has(w));
-    };
+    renderGpaAddCourseSelect();
+    renderGpaActiveCoursesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+    showToast(`Đã thêm ${src.name || code} (${code}) vào bảng tính GPA`);
+  });
 
-    const courseClashKind = new Map();
-    if (secSlots.length && curPlan?.day_schedule) {
-      for (const dayArr of Object.values(curPlan.day_schedule)) {
-        if (!Array.isArray(dayArr)) continue;
-        for (const other of dayArr) {
-          if (!other) continue;
-          const otherCode = String(other.code || "").trim().toUpperCase();
-          if (!otherCode || ignored.has(otherCode)) continue;
-          const oDay = Number(other.day);
-          const oStart = Number(other.start);
-          const oEnd = Number(other.end);
-          for (const s of secSlots) {
-            if (Number(s.day) !== oDay) continue;
-            if (!shareWeek(s, other)) continue;
-            const sStart = Number(s.start);
-            const sEnd = Number(s.end);
-            const gap = Math.max(sStart, oStart) - Math.min(sEnd, oEnd) - 1;
-            if (gap < 0) {
-              courseClashKind.set(otherCode, "overlap");
-            } else if (
-              isPhysicalCampusSwitch(s.campus, other.campus) &&
-              (forbidSwitch || gap < minGap)
-            ) {
-              if (!courseClashKind.has(otherCode)) {
-                courseClashKind.set(otherCode, "travel");
-              }
-            }
-          }
-        }
-      }
-    }
+  let gpaCustomPresetKey = "20/30/50";
 
-    const clashes = [];
-    // Also detect intra-section CS1↔CS2 same-day campus travel violations (parity with backend solver)
-    let hasIntraSwitch = false;
-    for (let i = 0; i < secSlots.length && !hasIntraSwitch; i += 1) {
-      const a = secSlots[i];
-      for (let j = i + 1; j < secSlots.length; j += 1) {
-        const b = secSlots[j];
-        if (Number(a.day) !== Number(b.day)) continue;
-        if (!shareWeek(a, b)) continue;
-        if (!isPhysicalCampusSwitch(a.campus, b.campus)) continue;
-        const gap = Math.max(Number(a.start), Number(b.start)) - Math.min(Number(a.end), Number(b.end)) - 1;
-        if (forbidSwitch || gap < minGap) {
-          hasIntraSwitch = true;
-          break;
-        }
-      }
-    }
-    if (hasIntraSwitch) {
-      clashes.push("Tự chuyển cơ sở (CS1↔CS2)");
-    }
-    for (const [codeKey, kind] of courseClashKind.entries()) {
-      clashes.push(kind === "travel" ? `${codeKey} (CS1↔CS2)` : codeKey);
-    }
-
-    const customBlocks = Array.isArray(opts.customBlocks)
-      ? opts.customBlocks
-      : Array.isArray(state.customBlocks)
-        ? state.customBlocks
-        : [];
-    const seenBusyLabels = new Set();
-    let matchedBusy = false;
-    if (secSlots.length && customBlocks.length) {
-      for (const b of customBlocks) {
-        if (!b || !b.avoid_conflict) continue;
-        const bDay = Number(b.day);
-        const bStart = Number(b.start_period);
-        const bEnd = Number(b.end_period);
-        const hits = secSlots.some(
-          (s) =>
-            Number(s.day) === bDay &&
-            Number(s.start) <= bEnd &&
-            bStart <= Number(s.end)
-        );
-        if (hits) {
-          matchedBusy = true;
-          const lbl =
-            b.kind === "busy"
-              ? "Giờ bận"
-              : String(b.title || "").trim().slice(0, 18) || "Khối riêng";
-          if (!seenBusyLabels.has(lbl)) {
-            seenBusyLabels.add(lbl);
-            clashes.push(lbl);
-          }
-        }
-      }
-    }
-    if (Boolean(sec?.hits_busy) && !matchedBusy && !seenBusyLabels.has("Giờ bận")) {
-      clashes.push("Giờ bận");
-    }
-
-    return clashes;
+  function syncGpaCustomModalUi() {
+    const crVal = Math.max(1, Math.min(12, Math.round(Number($("inpGpaCustomCredits")?.value) || 3)));
+    document.querySelectorAll("#gpaCustomCourseModal [data-custom-tc]").forEach((btn) => {
+      const match = Number(btn.dataset.customTc) === crVal;
+      btn.classList.toggle("is-active", match);
+      btn.setAttribute("aria-pressed", String(match));
+    });
+    document.querySelectorAll("#gpaCustomWeightPresets [data-custom-preset]").forEach((btn) => {
+      const match = btn.dataset.customPreset === gpaCustomPresetKey;
+      btn.classList.toggle("is-active", match);
+      btn.setAttribute("aria-pressed", String(match));
+    });
+    const isRetake = Boolean($("chkGpaCustomRetake")?.checked);
+    if ($("gpaCustomPriorRow")) $("gpaCustomPriorRow").hidden = !isRetake;
   }
 
+  function openGpaCustomCourseModal(triggerEl = null) {
+    const modal = $("gpaCustomCourseModal");
+    if (!modal) return;
+    const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
+    gpaCustomPresetKey = "20/30/50";
+    if ($("inpGpaCustomName")) {
+      $("inpGpaCustomName").value = "";
+      $("inpGpaCustomName").placeholder = `vd: Môn tùy chỉnh ${customNum}`;
+    }
+    if ($("inpGpaCustomCode")) $("inpGpaCustomCode").value = "";
+    if ($("inpGpaCustomCredits")) $("inpGpaCustomCredits").value = "3";
+    if ($("selGpaCustomTarget")) $("selGpaCustomTarget").value = "B+";
+    if ($("inpGpaCustomScore10")) $("inpGpaCustomScore10").value = "";
+    if ($("chkGpaCustomRetake")) $("chkGpaCustomRetake").checked = false;
+    if ($("selGpaCustomPrior")) $("selGpaCustomPrior").value = "C";
+    if ($("gpaCustomModalErr")) {
+      $("gpaCustomModalErr").hidden = true;
+      $("gpaCustomModalErr").textContent = "";
+    }
+    syncGpaCustomModalUi();
+    openModal(modal, triggerEl, $("inpGpaCustomName"));
+  }
+
+  $("btnAddCustomGpaCourse")?.addEventListener("click", (e) => {
+    openGpaCustomCourseModal(e.currentTarget);
+  });
+
+  $("btnCloseGpaCustomModal")?.addEventListener("click", () => closeModal($("gpaCustomCourseModal"), true));
+  $("btnCancelGpaCustomModal")?.addEventListener("click", () => closeModal($("gpaCustomCourseModal"), true));
+  $("gpaCustomCourseModal")?.addEventListener("click", (e) => {
+    if (e.target === $("gpaCustomCourseModal")) closeModal($("gpaCustomCourseModal"), true);
+    const tcBtn = e.target.closest("[data-custom-tc]");
+    if (tcBtn) {
+      if ($("inpGpaCustomCredits")) $("inpGpaCustomCredits").value = String(tcBtn.dataset.customTc || 3);
+      sfx()?.playTap();
+      syncGpaCustomModalUi();
+      return;
+    }
+    const presetBtn = e.target.closest("[data-custom-preset]");
+    if (presetBtn) {
+      gpaCustomPresetKey = String(presetBtn.dataset.customPreset || "20/30/50");
+      sfx()?.playTap();
+      syncGpaCustomModalUi();
+    }
+  });
+  $("inpGpaCustomCredits")?.addEventListener("input", syncGpaCustomModalUi);
+  $("chkGpaCustomRetake")?.addEventListener("change", () => {
+    sfx()?.playToggle(Boolean($("chkGpaCustomRetake")?.checked));
+    syncGpaCustomModalUi();
+  });
+
+  $("gpaCustomCourseForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const errEl = $("gpaCustomModalErr");
+    const showErr = (msg) => {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = msg;
+      }
+    };
+    if (errEl) errEl.hidden = true;
+
+    const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
+    const rawName = String($("inpGpaCustomName")?.value || "").trim();
+    const name = rawName || `Môn tùy chỉnh ${customNum}`;
+    const code = String($("inpGpaCustomCode")?.value || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+    if (code) {
+      const isNonGpaCustomCode =
+        /^(?:PE|MI|SK|SA)\d{3}[0-9A-Z]?$/.test(code) ||
+        code === "LA0017" ||
+        code === "LA0019" ||
+        /^SP104[13579]$|^SP105[13579]$/.test(code);
+      if (isNonGpaCustomCode) {
+        showErr(`Mã ${code} thuộc nhóm không tính vào GPA tích lũy (GDTC / GDQP / 0 TC / Tiếng Anh dự bị).`);
+        $("inpGpaCustomCode")?.focus();
+        return;
+      }
+      const dupActive = state.gpa.activeCourses.find(
+        (c) => String(c.code || "").trim().toUpperCase() === code
+      );
+      if (dupActive) {
+        showErr(`Môn ${code} đã có trong danh sách học kỳ hiện tại — hãy chỉnh trực tiếp thẻ môn đó.`);
+        $("inpGpaCustomCode")?.focus();
+        return;
+      }
+    }
+    const credits = Math.round(Number($("inpGpaCustomCredits")?.value));
+    if (!Number.isFinite(credits) || credits < 1 || credits > 12) {
+      showErr("Số tín chỉ phải nằm trong khoảng 1 – 12 TC.");
+      $("inpGpaCustomCredits")?.focus();
+      return;
+    }
+    const targetLetter = String($("selGpaCustomTarget")?.value || "B+").trim();
+    const rawScore = String($("inpGpaCustomScore10")?.value || "").trim();
+    let manualScore = null;
+    if (rawScore !== "") {
+      const parsed = Number(rawScore);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+        showErr("Điểm hệ 10 phải nằm trong khoảng 0 – 10.");
+        $("inpGpaCustomScore10")?.focus();
+        return;
+      }
+      manualScore = Math.round(parsed * 100) / 100;
+    }
+    const isRetake = Boolean($("chkGpaCustomRetake")?.checked);
+    const priorLetter = String($("selGpaCustomPrior")?.value || "C").trim();
+    const priorGpa4 = isRetake ? (GPA_LETTER_4[priorLetter] ?? 2.0) : null;
+    const priorScore = isRetake ? (GPA_LETTER_REP10[priorLetter] ?? 6.0) : null;
+    const presetDefs = GPA_WEIGHT_PRESETS[gpaCustomPresetKey] || GPA_WEIGHT_PRESETS["20/30/50"];
+
+    const newCourse = {
+      id: nextGpaUid("crs"),
+      code,
+      name,
+      credits,
+      catalog: "Tùy chỉnh",
+      source: "custom",
+      is_custom: true,
+      is_user_added: true,
+      is_retake: isRetake,
+      prior_gpa4: priorGpa4,
+      prior_score: priorScore,
+      included: true,
+      targetLetter,
+      manualScore,
+      components: cloneDefaultComponents(presetDefs),
+    };
+    state.gpa.activeCourses.push(newCourse);
+    if (manualScore !== null && state.gpa.calcMode !== "manual") {
+      state.gpa.calcMode = "manual";
+      syncGpaCalcModeUi();
+    }
+    closeModal($("gpaCustomCourseModal"), false);
+    renderGpaActiveCoursesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+    sfx()?.playPop("in");
+    showToast(`Đã thêm ${name}${code ? ` (${code})` : ""} · ${credits} TC vào bảng tính GPA`);
+    const insertedCard = document.querySelector(`[data-gpa-course-id="${newCourse.id}"]`);
+    insertedCard?.scrollIntoView?.({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
+  });
+
+  $("btnResetGpaState")?.addEventListener("click", () => {
+    const summary = getFallbackGpaSummary();
+    const key = getGpaStorageKey(summary);
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+    initGpaStateForWorkspace(key, summary, true);
+    renderGpaFull();
+    showToast("Đã đặt lại Công cụ Tính GPA về mặc định");
+  });
+
+  $("gpaCalcModeSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gpa-calc-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.gpaCalcMode === "manual" ? "manual" : "components";
+    if (state.gpa.calcMode === nextMode) return;
+    state.gpa.calcMode = nextMode;
+    syncGpaCalcModeUi();
+    for (const c of state.gpa.activeCourses) {
+      updateGpaCourseCardInPlace(c.id);
+    }
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("btnGpaCompactToggle")?.addEventListener("click", () => {
+    state.gpa.compactCards = !state.gpa.compactCards;
+    if (!(state.gpa.expandedCardIds instanceof Set)) {
+      state.gpa.expandedCardIds = new Set();
+    } else {
+      state.gpa.expandedCardIds.clear();
+    }
+    syncGpaCalcModeUi();
+    renderGpaActiveCoursesList();
+    saveGpaStateToStorage();
+    sfx()?.playToggle(state.gpa.compactCards);
+  });
+
+  $("gpaActiveList")?.addEventListener("input", (e) => {
+    const card = e.target.closest("[data-gpa-course-id]");
+    if (!card) return;
+    const courseId = card.dataset.gpaCourseId;
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    if (!course) return;
+
+    if (e.target.matches("[data-manual-score]")) {
+      const raw = e.target.value.trim();
+      const parsed = raw === "" ? null : Number(raw);
+      course.manualScore = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+      if (course.manualScore !== null && course.manualScore >= 0 && course.manualScore <= 10) {
+        course.targetLetter = scoreToHcmutGrade(course.manualScore).letter;
+      }
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const customField = e.target.dataset.customField;
+    if (customField === "name") {
+      course.name = e.target.value;
+      saveGpaStateToStorage();
+      return;
+    }
+    if (customField === "credits") {
+      const n = Number(e.target.value);
+      course.credits = Number.isFinite(n) && n >= 0 ? Math.min(12, n) : 0;
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const compField = e.target.dataset.compField;
+    if (!compField) return;
+    const row = e.target.closest("[data-comp-id]");
+    if (!row) return;
+    const comp = course.components.find((cm) => cm.id === row.dataset.compId);
+    if (!comp) return;
+
+    if (compField === "name") {
+      comp.name = e.target.value;
+    } else if (compField === "weight") {
+      const raw = e.target.value;
+      comp.weight = raw === "" ? 0 : Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 0;
+      if (course.manualScore !== null) {
+        course.manualScore = null;
+        const mInp = card.querySelector("[data-manual-score]");
+        if (mInp) mInp.value = "";
+      }
+    } else if (compField === "score") {
+      const raw = e.target.value.trim();
+      comp.score = raw === "" ? null : Number.isFinite(Number(raw)) ? Number(raw) : null;
+      if (course.manualScore !== null) {
+        course.manualScore = null;
+        const mInp = card.querySelector("[data-manual-score]");
+        if (mInp) mInp.value = "";
+      }
+    }
+
+    // Focus-safe in-place update: NEVER rebuild <input> DOM nodes here!
+    updateGpaCourseCardInPlace(courseId);
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("gpaActiveList")?.addEventListener("change", (e) => {
+    const card = e.target.closest("[data-gpa-course-id]");
+    if (!card) return;
+    const courseId = card.dataset.gpaCourseId;
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    if (!course) return;
+
+    if (e.target.matches("[data-course-include]")) {
+      course.included = Boolean(e.target.checked);
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+    if (e.target.matches("[data-course-target]")) {
+      course.targetLetter = e.target.value;
+      if (course.manualScore !== null) {
+        course.manualScore = null;
+        const mInp = card.querySelector("[data-manual-score]");
+        if (mInp) mInp.value = "";
+      }
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
+
+  $("gpaActiveList")?.addEventListener("click", (e) => {
+    const card = e.target.closest("[data-gpa-course-id]");
+    if (!card) return;
+    const courseId = card.dataset.gpaCourseId;
+    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
+    if (!course) return;
+
+    const expandBtn = e.target.closest("[data-toggle-course-expand]");
+    if (expandBtn) {
+      if (!(state.gpa.expandedCardIds instanceof Set)) {
+        state.gpa.expandedCardIds = new Set();
+      }
+      const nextExpanded = !state.gpa.expandedCardIds.has(courseId);
+      if (nextExpanded) state.gpa.expandedCardIds.add(courseId);
+      else state.gpa.expandedCardIds.delete(courseId);
+      card.classList.toggle("is-card-expanded", nextExpanded);
+      expandBtn.setAttribute("aria-expanded", String(nextExpanded));
+      expandBtn.title = getGpaExpandTooltip(nextExpanded);
+      expandBtn.setAttribute(
+        "aria-label",
+        `${nextExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${course.name}`
+      );
+      sfx()?.playTap();
+      return;
+    }
+
+    const bumpBtn = e.target.closest("[data-bump-grade]");
+    if (bumpBtn && !bumpBtn.disabled) {
+      const nextLetter = String(bumpBtn.dataset.bumpGrade || "").trim();
+      if (nextLetter && GPA_TARGET_LETTERS.includes(nextLetter)) {
+        course.targetLetter = nextLetter;
+        const targetSel = card.querySelector("[data-course-target]");
+        if (targetSel) targetSel.value = nextLetter;
+        updateGpaCourseCardInPlace(courseId);
+        updateGpaSummaryInPlace();
+        saveGpaStateToStorage();
+        sfx()?.playTap();
+      }
+      return;
+    }
+
+    const removeCourseBtn = e.target.closest("[data-remove-course]");
+    if (removeCourseBtn) {
+      state.gpa.activeCourses = state.gpa.activeCourses.filter((c) => c.id !== courseId);
+      renderGpaAddCourseSelect();
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const presetBtn = e.target.closest("[data-weight-preset]");
+    if (presetBtn) {
+      const preset = GPA_WEIGHT_PRESETS[presetBtn.dataset.weightPreset];
+      if (!preset) return;
+      const oldScores = course.components.map((cm) => cm.score);
+      course.components = preset.map((pItem, idx) => ({
+        id: nextGpaUid("cmp"),
+        name: pItem.name,
+        weight: pItem.weight,
+        score: idx < oldScores.length ? oldScores[idx] : null,
+      }));
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const autoFillBtn = e.target.closest("[data-auto-fill-weight]");
+    if (autoFillBtn) {
+      const comps = course.components;
+      if (!comps.length) return;
+      const getW = (cm) => (Number.isFinite(Number(cm.weight)) ? Math.max(0, Number(cm.weight)) : 0);
+      const lastIdx = comps.length - 1;
+      const lastWeight = getW(comps[lastIdx]);
+      const sumBeforeLast = comps.slice(0, lastIdx).reduce((acc, cm) => acc + getW(cm), 0);
+      const total = sumBeforeLast + lastWeight;
+      if (sumBeforeLast < 100) {
+        comps[lastIdx].weight = Math.round((100 - sumBeforeLast) * 100) / 100;
+      } else if (lastWeight > 0 && total > 100 && lastIdx > 0) {
+        const excess = Math.round((total - 100) * 100) / 100;
+        let largestIdx = 0;
+        for (let i = 1; i < lastIdx; i++) {
+          if (getW(comps[i]) > getW(comps[largestIdx])) largestIdx = i;
+        }
+        if (getW(comps[largestIdx]) >= excess) {
+          comps[largestIdx].weight = Math.round((getW(comps[largestIdx]) - excess) * 100) / 100;
+        } else if (total > 0) {
+          let running = 0;
+          for (let i = 0; i < lastIdx; i++) {
+            const scaled = Math.round((getW(comps[i]) / total) * 100);
+            comps[i].weight = scaled;
+            running += scaled;
+          }
+          comps[lastIdx].weight = Math.max(0, 100 - running);
+        }
+      } else if (total > 0) {
+        let running = 0;
+        for (let i = 0; i < lastIdx; i++) {
+          const scaled = Math.round((getW(comps[i]) / total) * 100);
+          comps[i].weight = scaled;
+          running += scaled;
+        }
+        comps[lastIdx].weight = Math.max(0, 100 - running);
+      }
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const addCompBtn = e.target.closest("[data-add-comp]");
+    if (addCompBtn) {
+      if (course.components.length >= 10) return;
+      const newComp = {
+        id: nextGpaUid("cmp"),
+        name: `Thành phần ${course.components.length + 1}`,
+        weight: 0,
+        score: null,
+      };
+      if (course.components.length >= 2) {
+        course.components.splice(course.components.length - 1, 0, newComp);
+      } else {
+        course.components.push(newComp);
+      }
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const removeCompBtn = e.target.closest("[data-remove-comp]");
+    if (removeCompBtn) {
+      if (course.components.length <= 1) return;
+      const compId = removeCompBtn.dataset.removeComp;
+      course.components = course.components.filter((cm) => cm.id !== compId);
+      renderGpaActiveCoursesList();
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const clearManualBtn = e.target.closest("[data-clear-manual]");
+    if (clearManualBtn) {
+      course.manualScore = null;
+      const mInp = card.querySelector("[data-manual-score]");
+      if (mInp) mInp.value = "";
+      updateGpaCourseCardInPlace(courseId);
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
+
+  $("chkGpaShowB")?.addEventListener("change", (e) => {
+    state.gpa.showBRetakes = Boolean(e.target.checked);
+    renderGpaRetakesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("btnClearGpaRetakes")?.addEventListener("click", () => {
+    for (const sel of Object.values(state.gpa.retakeSelections)) {
+      sel.selected = false;
+    }
+    renderGpaRetakesList();
+    updateGpaSummaryInPlace();
+    saveGpaStateToStorage();
+  });
+
+  $("gpaRetakeList")?.addEventListener("change", (e) => {
+    const toggleCb = e.target.closest("[data-retake-toggle]");
+    if (toggleCb) {
+      const code = toggleCb.dataset.retakeToggle;
+      const summary = getFallbackGpaSummary();
+      const cand = (summary.retake_candidates || []).find(
+        (c) => String(c.code || "").toUpperCase() === code
+      );
+      if (!state.gpa.retakeSelections[code]) {
+        state.gpa.retakeSelections[code] = {
+          selected: false,
+          targetLetter: defaultRetakeTarget(cand?.current_letter),
+        };
+      }
+      state.gpa.retakeSelections[code].selected = Boolean(toggleCb.checked);
+      toggleCb.closest("[data-retake-code]")?.classList.toggle("is-selected", Boolean(toggleCb.checked));
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+      return;
+    }
+
+    const targetSel = e.target.closest("[data-retake-target]");
+    if (targetSel) {
+      const code = targetSel.dataset.retakeTarget;
+      const summary = getFallbackGpaSummary();
+      const cand = (summary.retake_candidates || []).find(
+        (c) => String(c.code || "").toUpperCase() === code
+      );
+      if (!state.gpa.retakeSelections[code]) {
+        state.gpa.retakeSelections[code] = {
+          selected: false,
+          targetLetter: targetSel.value,
+        };
+      } else {
+        state.gpa.retakeSelections[code].targetLetter = targetSel.value;
+      }
+      const p = computeGpaProjection();
+      const rowEl = targetSel.closest("[data-retake-code]");
+      const impactEl = rowEl?.querySelector("[data-retake-impact]");
+      if (impactEl && cand) {
+        const info = formatRetakeImpactInfo(cand, targetSel.value, p.baseGpaCredits, p.curGpa4);
+        impactEl.textContent = info.text;
+        const helpBtn = rowEl?.querySelector(".inline-help-btn");
+        if (helpBtn) {
+          const termTag = state.workspaceMeta?.term || state.workspaceMeta?.dot_dk_name || "kỳ này";
+          helpBtn.dataset.helpBody = [
+            cand.priority_label || "",
+            cand.catalog ? `Khối ${cand.catalog}` : "",
+            cand.workload != null ? `Độ nặng ${cand.workload}/5` : "",
+            cand.open_in_term ? `Đang mở lớp ${termTag}` : "",
+            info.title || "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        }
+      }
+      updateGpaSummaryInPlace();
+      saveGpaStateToStorage();
+    }
+  });
+
+  $("gpaRetakeList")?.addEventListener("click", (e) => {
+    const pinBtn = e.target.closest("[data-pin-retake]");
+    if (!pinBtn) return;
+    const code = pinBtn.dataset.pinRetake;
+    if (!code) return;
+    const wasPinned = state.pinnedCodes.has(code);
+    if (wasPinned) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
+      state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
+      showToast(`Đã bỏ ghim ${code}`);
+    } else {
+      captureEditStabilityAnchor();
+      state.pinnedCodes.add(code);
+      state.excludedCodes.delete(code);
+      sfx()?.playPop("in");
+      showToast(`Đã ghim ${code} vào lịch ĐKMH`);
+    }
+    resetVariantState();
+    renderPinChips();
+    syncGpaRetakeRowsInPlace(computeGpaProjection().activeCodeSet);
+    runSolve();
+  });
+
+  /* ---- Course Click Popover (Ultra-Minimal 1-Popup Surface) ---- */
   function renderSectionSeatTag(sec) {
     if (sec?.remaining == null || sec?.capacity == null) return "";
     const rem = Number(sec.remaining);
@@ -11041,7 +12140,6 @@
     return `<span class="seat-tag seat-lvl-${lvl} num" title="${escapeHtml(`${sec.registered ?? cap - rem}/${cap} đã ĐK`)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(lbl)}</span>`;
   }
 
-  /* ---- Course Click Popover (Ultra-Minimal 1-Popup Surface) ---- */
   function openCoursePopover(slot, anchorEl) {
     closeSlotContextMenu();
     closeVariantPopover();
@@ -11606,13 +12704,8 @@
         applyFilterToControls(data.filter);
         renderApp();
         syncSelectedPlanReminders({ refreshPreview: true });
-        if (
-          typeof refreshRadarState === "function" &&
-          (radarState.data?.smart_config?.enabled ||
-            (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
-            ($("radarModal") && !$("radarModal").hidden))
-        ) {
-          refreshRadarState();
+        if (typeof refreshRadarAfterSolveIfActive === "function") {
+          refreshRadarAfterSolveIfActive();
         }
         pulsePlanRank();
       }
@@ -13260,19 +14353,7 @@
       state.selectedRank = 1;
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
-      monitorState.webhook = {
-        loaded: false,
-        loading: false,
-        busy: false,
-        configured: false,
-        masked: "",
-        notify_on: "green",
-        expires_at: null,
-        last_sent_at: null,
-        send_count: 0,
-      };
-      if ($("inpMonitorWebhookUrl")) $("inpMonitorWebhookUrl").value = "";
-      renderMonitorWebhookUi();
+      if (typeof resetMonitorWebhookState === "function") resetMonitorWebhookState();
       if (typeof resetRadarClientState === "function") resetRadarClientState();
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");
@@ -15921,741 +17002,6 @@
     });
   });
 
-  $("gpaScaleTrackBand")?.addEventListener("click", (e) => {
-    const milestoneBtn = e.target.closest("[data-track-target]");
-    if (milestoneBtn) {
-      const val = Number(milestoneBtn.dataset.trackTarget);
-      if (!Number.isFinite(val)) return;
-      state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, val));
-      if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-    if (e.target.closest("#gpaTrackTargetPin")) {
-      const cycle = [3.0, 3.2, 3.6];
-      const cur = Number(state.gpa.targetCumGpa4) || 3.2;
-      const idx = cycle.findIndex((v) => Math.abs(v - cur) < 0.01);
-      const nextVal = cycle[(idx + 1) % cycle.length];
-      state.gpa.targetCumGpa4 = nextVal;
-      if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = nextVal.toFixed(2);
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-    }
-  });
-
-  // GPA Studio Interactive Bindings (Focus-Preserving In-Place Updates)
-  $("inpGpaTargetCum")?.addEventListener("input", (e) => {
-    const raw = e.target.value;
-    if (raw === "") return;
-    const num = Number(raw);
-    if (!Number.isFinite(num)) return;
-    state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, num));
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-  });
-
-  $("gpaTargetPresets")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-gpa-target]");
-    if (!btn) return;
-    const val = Number(btn.dataset.gpaTarget);
-    if (!Number.isFinite(val)) return;
-    state.gpa.targetCumGpa4 = Math.max(0, Math.min(4, val));
-    if ($("inpGpaTargetCum")) $("inpGpaTargetCum").value = state.gpa.targetCumGpa4.toFixed(2);
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-  });
-
-  $("btnAutoAssignTargets")?.addEventListener("click", () => {
-    autoAssignCourseTargets();
-  });
-
-  $("btnGpaChangeProgram")?.addEventListener("click", () => {
-    if (state.gpa.programPickerOpen) {
-      closeGpaProgramPicker();
-    } else {
-      openGpaProgramPicker();
-    }
-  });
-
-  $("btnGpaCancelProgram")?.addEventListener("click", () => {
-    closeGpaProgramPicker();
-    $("btnGpaChangeProgram")?.focus();
-  });
-
-  $("inpGpaProgSearch")?.addEventListener("input", (e) => {
-    state.gpa.programPickerQuery = e.target.value || "";
-    renderGpaProgramPickerOptions();
-  });
-
-  $("selGpaProgFaculty")?.addEventListener("change", (e) => {
-    state.gpa.programPickerFacultyId = e.target.value || "ALL";
-    renderGpaProgramPickerOptions();
-  });
-
-  $("selGpaProgMajor")?.addEventListener("change", (e) => {
-    state.gpa.programPickerMajorKey = e.target.value || null;
-    renderGpaProgramPickerCohorts();
-  });
-
-  $("selGpaProgCohort")?.addEventListener("change", () => {
-    if ($("btnGpaApplyProgram")) {
-      $("btnGpaApplyProgram").disabled = !$("selGpaProgCohort")?.value || state.gpa.programPickerSaving;
-    }
-  });
-
-  $("btnGpaApplyProgram")?.addEventListener("click", () => {
-    const pid = String($("selGpaProgCohort")?.value || "").trim();
-    if (!pid) return;
-    applyGpaProgramOverride(pid);
-  });
-
-  $("btnGpaResetProgram")?.addEventListener("click", () => {
-    applyGpaProgramOverride("");
-  });
-
-  $("btnGpaImportPlan")?.addEventListener("click", () => {
-    importSelectedPlanCoursesToGpa();
-  });
-
-  $("gpaAuditFilters")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-gpa-audit-filter]");
-    if (!btn) return;
-    const nextFilter = btn.dataset.gpaAuditFilter || "all";
-    if (state.gpa.auditFilter === nextFilter) return;
-    state.gpa.auditFilter = nextFilter;
-    renderGpaAuditTable();
-  });
-
-  $("btnAddSelectedGpaCourse")?.addEventListener("click", () => {
-    const sel = $("selAddGpaCourse");
-    const code = String(sel?.value || "").trim().toUpperCase();
-    if (!code) {
-      showToast("Hãy chọn một môn từ danh sách trước khi thêm.");
-      return;
-    }
-    if (state.gpa.activeCourses.some((c) => String(c.code || "").toUpperCase() === code)) {
-      showToast(`Môn ${code} đã có trong bảng tính GPA.`);
-      return;
-    }
-    const summary = getFallbackGpaSummary();
-    const d1Match = (summary.d1_extra_courses || []).find(
-      (c) => String(c.code || "").toUpperCase() === code
-    );
-    const planMatch = (summary.planned_courses || []).find(
-      (c) => String(c.code || "").toUpperCase() === code
-    );
-    const candMatch = (state.result?.candidates || []).find(
-      (c) => String(c.code || "").toUpperCase() === code
-    );
-    const retakeMatch = (summary.retake_candidates || []).find(
-      (c) => String(c.code || "").toUpperCase() === code
-    );
-    const src = d1Match || planMatch || candMatch || retakeMatch;
-    if (!src) return;
-
-    const rawCredits = Number(src.credits);
-    if (!Number.isFinite(rawCredits) || rawCredits <= 0 || isNonGpaCourseClient(src)) {
-      showToast(`Môn ${code} có 0 TC hoặc không tính GPA nên không thể thêm vào bảng tính.`, "warn");
-      return;
-    }
-
-    const gradedMatch = (summary.graded_courses || []).find(
-      (g) => String(g.code || "").toUpperCase() === code
-    );
-    const isRetake = Boolean(
-      src.is_retake || retakeMatch || (gradedMatch && gradedMatch.counted_in_gpa)
-    );
-    const priorGpa4 =
-      src.prior_gpa4 != null
-        ? Number(src.prior_gpa4)
-        : retakeMatch?.current_gpa4 != null
-          ? Number(retakeMatch.current_gpa4)
-          : gradedMatch?.gpa4 != null
-            ? Number(gradedMatch.gpa4)
-            : null;
-    const priorScore =
-      src.prior_score != null
-        ? Number(src.prior_score)
-        : retakeMatch?.current_score != null
-          ? Number(retakeMatch.current_score)
-          : gradedMatch?.score != null
-            ? Number(gradedMatch.score)
-            : null;
-
-    state.gpa.activeCourses.push({
-      id: nextGpaUid("crs"),
-      code,
-      name: String(src.name || code),
-      credits: rawCredits,
-      catalog: String(src.catalog || ""),
-      source: src.source || (d1Match ? "d1" : planMatch ? "plan" : "catalog"),
-      is_custom: false,
-      is_user_added: true,
-      is_retake: isRetake,
-      prior_gpa4: priorGpa4,
-      prior_score: priorScore,
-      included: true,
-      targetLetter: "B+",
-      manualScore: null,
-      components: cloneDefaultComponents(src.default_components),
-    });
-
-    renderGpaAddCourseSelect();
-    renderGpaActiveCoursesList();
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-    showToast(`Đã thêm ${src.name || code} (${code}) vào bảng tính GPA`);
-  });
-
-  let gpaCustomPresetKey = "20/30/50";
-
-  function syncGpaCustomModalUi() {
-    const crVal = Math.max(1, Math.min(12, Math.round(Number($("inpGpaCustomCredits")?.value) || 3)));
-    document.querySelectorAll("#gpaCustomCourseModal [data-custom-tc]").forEach((btn) => {
-      const match = Number(btn.dataset.customTc) === crVal;
-      btn.classList.toggle("is-active", match);
-      btn.setAttribute("aria-pressed", String(match));
-    });
-    document.querySelectorAll("#gpaCustomWeightPresets [data-custom-preset]").forEach((btn) => {
-      const match = btn.dataset.customPreset === gpaCustomPresetKey;
-      btn.classList.toggle("is-active", match);
-      btn.setAttribute("aria-pressed", String(match));
-    });
-    const isRetake = Boolean($("chkGpaCustomRetake")?.checked);
-    if ($("gpaCustomPriorRow")) $("gpaCustomPriorRow").hidden = !isRetake;
-  }
-
-  function openGpaCustomCourseModal(triggerEl = null) {
-    const modal = $("gpaCustomCourseModal");
-    if (!modal) return;
-    const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
-    gpaCustomPresetKey = "20/30/50";
-    if ($("inpGpaCustomName")) {
-      $("inpGpaCustomName").value = "";
-      $("inpGpaCustomName").placeholder = `vd: Môn tùy chỉnh ${customNum}`;
-    }
-    if ($("inpGpaCustomCode")) $("inpGpaCustomCode").value = "";
-    if ($("inpGpaCustomCredits")) $("inpGpaCustomCredits").value = "3";
-    if ($("selGpaCustomTarget")) $("selGpaCustomTarget").value = "B+";
-    if ($("inpGpaCustomScore10")) $("inpGpaCustomScore10").value = "";
-    if ($("chkGpaCustomRetake")) $("chkGpaCustomRetake").checked = false;
-    if ($("selGpaCustomPrior")) $("selGpaCustomPrior").value = "C";
-    if ($("gpaCustomModalErr")) {
-      $("gpaCustomModalErr").hidden = true;
-      $("gpaCustomModalErr").textContent = "";
-    }
-    syncGpaCustomModalUi();
-    openModal(modal, triggerEl, $("inpGpaCustomName"));
-  }
-
-  $("btnAddCustomGpaCourse")?.addEventListener("click", (e) => {
-    openGpaCustomCourseModal(e.currentTarget);
-  });
-
-  $("btnCloseGpaCustomModal")?.addEventListener("click", () => closeModal($("gpaCustomCourseModal"), true));
-  $("btnCancelGpaCustomModal")?.addEventListener("click", () => closeModal($("gpaCustomCourseModal"), true));
-  $("gpaCustomCourseModal")?.addEventListener("click", (e) => {
-    if (e.target === $("gpaCustomCourseModal")) closeModal($("gpaCustomCourseModal"), true);
-    const tcBtn = e.target.closest("[data-custom-tc]");
-    if (tcBtn) {
-      if ($("inpGpaCustomCredits")) $("inpGpaCustomCredits").value = String(tcBtn.dataset.customTc || 3);
-      sfx()?.playTap();
-      syncGpaCustomModalUi();
-      return;
-    }
-    const presetBtn = e.target.closest("[data-custom-preset]");
-    if (presetBtn) {
-      gpaCustomPresetKey = String(presetBtn.dataset.customPreset || "20/30/50");
-      sfx()?.playTap();
-      syncGpaCustomModalUi();
-    }
-  });
-  $("inpGpaCustomCredits")?.addEventListener("input", syncGpaCustomModalUi);
-  $("chkGpaCustomRetake")?.addEventListener("change", () => {
-    sfx()?.playToggle(Boolean($("chkGpaCustomRetake")?.checked));
-    syncGpaCustomModalUi();
-  });
-
-  $("gpaCustomCourseForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const errEl = $("gpaCustomModalErr");
-    const showErr = (msg) => {
-      if (errEl) {
-        errEl.hidden = false;
-        errEl.textContent = msg;
-      }
-    };
-    if (errEl) errEl.hidden = true;
-
-    const customNum = state.gpa.activeCourses.filter((c) => c.is_custom).length + 1;
-    const rawName = String($("inpGpaCustomName")?.value || "").trim();
-    const name = rawName || `Môn tùy chỉnh ${customNum}`;
-    const code = String($("inpGpaCustomCode")?.value || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-    if (code) {
-      const isNonGpaCustomCode =
-        /^(?:PE|MI|SK|SA)\d{3}[0-9A-Z]?$/.test(code) ||
-        code === "LA0017" ||
-        code === "LA0019" ||
-        /^SP104[13579]$|^SP105[13579]$/.test(code);
-      if (isNonGpaCustomCode) {
-        showErr(`Mã ${code} thuộc nhóm không tính vào GPA tích lũy (GDTC / GDQP / 0 TC / Tiếng Anh dự bị).`);
-        $("inpGpaCustomCode")?.focus();
-        return;
-      }
-      const dupActive = state.gpa.activeCourses.find(
-        (c) => String(c.code || "").trim().toUpperCase() === code
-      );
-      if (dupActive) {
-        showErr(`Môn ${code} đã có trong danh sách học kỳ hiện tại — hãy chỉnh trực tiếp thẻ môn đó.`);
-        $("inpGpaCustomCode")?.focus();
-        return;
-      }
-    }
-    const credits = Math.round(Number($("inpGpaCustomCredits")?.value));
-    if (!Number.isFinite(credits) || credits < 1 || credits > 12) {
-      showErr("Số tín chỉ phải nằm trong khoảng 1 – 12 TC.");
-      $("inpGpaCustomCredits")?.focus();
-      return;
-    }
-    const targetLetter = String($("selGpaCustomTarget")?.value || "B+").trim();
-    const rawScore = String($("inpGpaCustomScore10")?.value || "").trim();
-    let manualScore = null;
-    if (rawScore !== "") {
-      const parsed = Number(rawScore);
-      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
-        showErr("Điểm hệ 10 phải nằm trong khoảng 0 – 10.");
-        $("inpGpaCustomScore10")?.focus();
-        return;
-      }
-      manualScore = Math.round(parsed * 100) / 100;
-    }
-    const isRetake = Boolean($("chkGpaCustomRetake")?.checked);
-    const priorLetter = String($("selGpaCustomPrior")?.value || "C").trim();
-    const priorGpa4 = isRetake ? (GPA_LETTER_4[priorLetter] ?? 2.0) : null;
-    const priorScore = isRetake ? (GPA_LETTER_REP10[priorLetter] ?? 6.0) : null;
-    const presetDefs = GPA_WEIGHT_PRESETS[gpaCustomPresetKey] || GPA_WEIGHT_PRESETS["20/30/50"];
-
-    const newCourse = {
-      id: nextGpaUid("crs"),
-      code,
-      name,
-      credits,
-      catalog: "Tùy chỉnh",
-      source: "custom",
-      is_custom: true,
-      is_user_added: true,
-      is_retake: isRetake,
-      prior_gpa4: priorGpa4,
-      prior_score: priorScore,
-      included: true,
-      targetLetter,
-      manualScore,
-      components: cloneDefaultComponents(presetDefs),
-    };
-    state.gpa.activeCourses.push(newCourse);
-    if (manualScore !== null && state.gpa.calcMode !== "manual") {
-      state.gpa.calcMode = "manual";
-      syncGpaCalcModeUi();
-    }
-    closeModal($("gpaCustomCourseModal"), false);
-    renderGpaActiveCoursesList();
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-    sfx()?.playPop("in");
-    showToast(`Đã thêm ${name}${code ? ` (${code})` : ""} · ${credits} TC vào bảng tính GPA`);
-    const insertedCard = document.querySelector(`[data-gpa-course-id="${newCourse.id}"]`);
-    insertedCard?.scrollIntoView?.({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
-  });
-
-  $("btnResetGpaState")?.addEventListener("click", () => {
-    const summary = getFallbackGpaSummary();
-    const key = getGpaStorageKey(summary);
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // Ignore storage errors.
-    }
-    initGpaStateForWorkspace(key, summary, true);
-    renderGpaFull();
-    showToast("Đã đặt lại Công cụ Tính GPA về mặc định");
-  });
-
-  $("gpaCalcModeSwitch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-gpa-calc-mode]");
-    if (!btn) return;
-    const nextMode = btn.dataset.gpaCalcMode === "manual" ? "manual" : "components";
-    if (state.gpa.calcMode === nextMode) return;
-    state.gpa.calcMode = nextMode;
-    syncGpaCalcModeUi();
-    for (const c of state.gpa.activeCourses) {
-      updateGpaCourseCardInPlace(c.id);
-    }
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-  });
-
-  $("btnGpaCompactToggle")?.addEventListener("click", () => {
-    state.gpa.compactCards = !state.gpa.compactCards;
-    if (!(state.gpa.expandedCardIds instanceof Set)) {
-      state.gpa.expandedCardIds = new Set();
-    } else {
-      state.gpa.expandedCardIds.clear();
-    }
-    syncGpaCalcModeUi();
-    renderGpaActiveCoursesList();
-    saveGpaStateToStorage();
-    sfx()?.playToggle(state.gpa.compactCards);
-  });
-
-  $("gpaActiveList")?.addEventListener("input", (e) => {
-    const card = e.target.closest("[data-gpa-course-id]");
-    if (!card) return;
-    const courseId = card.dataset.gpaCourseId;
-    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
-    if (!course) return;
-
-    if (e.target.matches("[data-manual-score]")) {
-      const raw = e.target.value.trim();
-      const parsed = raw === "" ? null : Number(raw);
-      course.manualScore = parsed !== null && Number.isFinite(parsed) ? parsed : null;
-      if (course.manualScore !== null && course.manualScore >= 0 && course.manualScore <= 10) {
-        course.targetLetter = scoreToHcmutGrade(course.manualScore).letter;
-      }
-      updateGpaCourseCardInPlace(courseId);
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const customField = e.target.dataset.customField;
-    if (customField === "name") {
-      course.name = e.target.value;
-      saveGpaStateToStorage();
-      return;
-    }
-    if (customField === "credits") {
-      const n = Number(e.target.value);
-      course.credits = Number.isFinite(n) && n >= 0 ? Math.min(12, n) : 0;
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const compField = e.target.dataset.compField;
-    if (!compField) return;
-    const row = e.target.closest("[data-comp-id]");
-    if (!row) return;
-    const comp = course.components.find((cm) => cm.id === row.dataset.compId);
-    if (!comp) return;
-
-    if (compField === "name") {
-      comp.name = e.target.value;
-    } else if (compField === "weight") {
-      const raw = e.target.value;
-      comp.weight = raw === "" ? 0 : Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 0;
-      if (course.manualScore !== null) {
-        course.manualScore = null;
-        const mInp = card.querySelector("[data-manual-score]");
-        if (mInp) mInp.value = "";
-      }
-    } else if (compField === "score") {
-      const raw = e.target.value.trim();
-      comp.score = raw === "" ? null : Number.isFinite(Number(raw)) ? Number(raw) : null;
-      if (course.manualScore !== null) {
-        course.manualScore = null;
-        const mInp = card.querySelector("[data-manual-score]");
-        if (mInp) mInp.value = "";
-      }
-    }
-
-    // Focus-safe in-place update: NEVER rebuild <input> DOM nodes here!
-    updateGpaCourseCardInPlace(courseId);
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-  });
-
-  $("gpaActiveList")?.addEventListener("change", (e) => {
-    const card = e.target.closest("[data-gpa-course-id]");
-    if (!card) return;
-    const courseId = card.dataset.gpaCourseId;
-    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
-    if (!course) return;
-
-    if (e.target.matches("[data-course-include]")) {
-      course.included = Boolean(e.target.checked);
-      updateGpaCourseCardInPlace(courseId);
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-    if (e.target.matches("[data-course-target]")) {
-      course.targetLetter = e.target.value;
-      if (course.manualScore !== null) {
-        course.manualScore = null;
-        const mInp = card.querySelector("[data-manual-score]");
-        if (mInp) mInp.value = "";
-      }
-      updateGpaCourseCardInPlace(courseId);
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-    }
-  });
-
-  $("gpaActiveList")?.addEventListener("click", (e) => {
-    const card = e.target.closest("[data-gpa-course-id]");
-    if (!card) return;
-    const courseId = card.dataset.gpaCourseId;
-    const course = state.gpa.activeCourses.find((c) => c.id === courseId);
-    if (!course) return;
-
-    const expandBtn = e.target.closest("[data-toggle-course-expand]");
-    if (expandBtn) {
-      if (!(state.gpa.expandedCardIds instanceof Set)) {
-        state.gpa.expandedCardIds = new Set();
-      }
-      const nextExpanded = !state.gpa.expandedCardIds.has(courseId);
-      if (nextExpanded) state.gpa.expandedCardIds.add(courseId);
-      else state.gpa.expandedCardIds.delete(courseId);
-      card.classList.toggle("is-card-expanded", nextExpanded);
-      expandBtn.setAttribute("aria-expanded", String(nextExpanded));
-      expandBtn.title = getGpaExpandTooltip(nextExpanded);
-      expandBtn.setAttribute(
-        "aria-label",
-        `${nextExpanded ? "Thu gọn" : "Mở rộng"} chi tiết điểm môn ${course.name}`
-      );
-      sfx()?.playTap();
-      return;
-    }
-
-    const bumpBtn = e.target.closest("[data-bump-grade]");
-    if (bumpBtn && !bumpBtn.disabled) {
-      const nextLetter = String(bumpBtn.dataset.bumpGrade || "").trim();
-      if (nextLetter && GPA_TARGET_LETTERS.includes(nextLetter)) {
-        course.targetLetter = nextLetter;
-        const targetSel = card.querySelector("[data-course-target]");
-        if (targetSel) targetSel.value = nextLetter;
-        updateGpaCourseCardInPlace(courseId);
-        updateGpaSummaryInPlace();
-        saveGpaStateToStorage();
-        sfx()?.playTap();
-      }
-      return;
-    }
-
-    const removeCourseBtn = e.target.closest("[data-remove-course]");
-    if (removeCourseBtn) {
-      state.gpa.activeCourses = state.gpa.activeCourses.filter((c) => c.id !== courseId);
-      renderGpaAddCourseSelect();
-      renderGpaActiveCoursesList();
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const presetBtn = e.target.closest("[data-weight-preset]");
-    if (presetBtn) {
-      const preset = GPA_WEIGHT_PRESETS[presetBtn.dataset.weightPreset];
-      if (!preset) return;
-      const oldScores = course.components.map((cm) => cm.score);
-      course.components = preset.map((pItem, idx) => ({
-        id: nextGpaUid("cmp"),
-        name: pItem.name,
-        weight: pItem.weight,
-        score: idx < oldScores.length ? oldScores[idx] : null,
-      }));
-      renderGpaActiveCoursesList();
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const autoFillBtn = e.target.closest("[data-auto-fill-weight]");
-    if (autoFillBtn) {
-      const comps = course.components;
-      if (!comps.length) return;
-      const getW = (cm) => (Number.isFinite(Number(cm.weight)) ? Math.max(0, Number(cm.weight)) : 0);
-      const lastIdx = comps.length - 1;
-      const lastWeight = getW(comps[lastIdx]);
-      const sumBeforeLast = comps.slice(0, lastIdx).reduce((acc, cm) => acc + getW(cm), 0);
-      const total = sumBeforeLast + lastWeight;
-      if (sumBeforeLast < 100) {
-        comps[lastIdx].weight = Math.round((100 - sumBeforeLast) * 100) / 100;
-      } else if (lastWeight > 0 && total > 100 && lastIdx > 0) {
-        const excess = Math.round((total - 100) * 100) / 100;
-        let largestIdx = 0;
-        for (let i = 1; i < lastIdx; i++) {
-          if (getW(comps[i]) > getW(comps[largestIdx])) largestIdx = i;
-        }
-        if (getW(comps[largestIdx]) >= excess) {
-          comps[largestIdx].weight = Math.round((getW(comps[largestIdx]) - excess) * 100) / 100;
-        } else if (total > 0) {
-          let running = 0;
-          for (let i = 0; i < lastIdx; i++) {
-            const scaled = Math.round((getW(comps[i]) / total) * 100);
-            comps[i].weight = scaled;
-            running += scaled;
-          }
-          comps[lastIdx].weight = Math.max(0, 100 - running);
-        }
-      } else if (total > 0) {
-        let running = 0;
-        for (let i = 0; i < lastIdx; i++) {
-          const scaled = Math.round((getW(comps[i]) / total) * 100);
-          comps[i].weight = scaled;
-          running += scaled;
-        }
-        comps[lastIdx].weight = Math.max(0, 100 - running);
-      }
-      renderGpaActiveCoursesList();
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const addCompBtn = e.target.closest("[data-add-comp]");
-    if (addCompBtn) {
-      if (course.components.length >= 10) return;
-      const newComp = {
-        id: nextGpaUid("cmp"),
-        name: `Thành phần ${course.components.length + 1}`,
-        weight: 0,
-        score: null,
-      };
-      if (course.components.length >= 2) {
-        course.components.splice(course.components.length - 1, 0, newComp);
-      } else {
-        course.components.push(newComp);
-      }
-      renderGpaActiveCoursesList();
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const removeCompBtn = e.target.closest("[data-remove-comp]");
-    if (removeCompBtn) {
-      if (course.components.length <= 1) return;
-      const compId = removeCompBtn.dataset.removeComp;
-      course.components = course.components.filter((cm) => cm.id !== compId);
-      renderGpaActiveCoursesList();
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const clearManualBtn = e.target.closest("[data-clear-manual]");
-    if (clearManualBtn) {
-      course.manualScore = null;
-      const mInp = card.querySelector("[data-manual-score]");
-      if (mInp) mInp.value = "";
-      updateGpaCourseCardInPlace(courseId);
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-    }
-  });
-
-  $("chkGpaShowB")?.addEventListener("change", (e) => {
-    state.gpa.showBRetakes = Boolean(e.target.checked);
-    renderGpaRetakesList();
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-  });
-
-  $("btnClearGpaRetakes")?.addEventListener("click", () => {
-    for (const sel of Object.values(state.gpa.retakeSelections)) {
-      sel.selected = false;
-    }
-    renderGpaRetakesList();
-    updateGpaSummaryInPlace();
-    saveGpaStateToStorage();
-  });
-
-  $("gpaRetakeList")?.addEventListener("change", (e) => {
-    const toggleCb = e.target.closest("[data-retake-toggle]");
-    if (toggleCb) {
-      const code = toggleCb.dataset.retakeToggle;
-      const summary = getFallbackGpaSummary();
-      const cand = (summary.retake_candidates || []).find(
-        (c) => String(c.code || "").toUpperCase() === code
-      );
-      if (!state.gpa.retakeSelections[code]) {
-        state.gpa.retakeSelections[code] = {
-          selected: false,
-          targetLetter: defaultRetakeTarget(cand?.current_letter),
-        };
-      }
-      state.gpa.retakeSelections[code].selected = Boolean(toggleCb.checked);
-      toggleCb.closest("[data-retake-code]")?.classList.toggle("is-selected", Boolean(toggleCb.checked));
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-      return;
-    }
-
-    const targetSel = e.target.closest("[data-retake-target]");
-    if (targetSel) {
-      const code = targetSel.dataset.retakeTarget;
-      const summary = getFallbackGpaSummary();
-      const cand = (summary.retake_candidates || []).find(
-        (c) => String(c.code || "").toUpperCase() === code
-      );
-      if (!state.gpa.retakeSelections[code]) {
-        state.gpa.retakeSelections[code] = {
-          selected: false,
-          targetLetter: targetSel.value,
-        };
-      } else {
-        state.gpa.retakeSelections[code].targetLetter = targetSel.value;
-      }
-      const p = computeGpaProjection();
-      const rowEl = targetSel.closest("[data-retake-code]");
-      const impactEl = rowEl?.querySelector("[data-retake-impact]");
-      if (impactEl && cand) {
-        const info = formatRetakeImpactInfo(cand, targetSel.value, p.baseGpaCredits, p.curGpa4);
-        impactEl.textContent = info.text;
-        const helpBtn = rowEl?.querySelector(".inline-help-btn");
-        if (helpBtn) {
-          const termTag = state.workspaceMeta?.term || state.workspaceMeta?.dot_dk_name || "kỳ này";
-          helpBtn.dataset.helpBody = [
-            cand.priority_label || "",
-            cand.catalog ? `Khối ${cand.catalog}` : "",
-            cand.workload != null ? `Độ nặng ${cand.workload}/5` : "",
-            cand.open_in_term ? `Đang mở lớp ${termTag}` : "",
-            info.title || "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-        }
-      }
-      updateGpaSummaryInPlace();
-      saveGpaStateToStorage();
-    }
-  });
-
-  $("gpaRetakeList")?.addEventListener("click", (e) => {
-    const pinBtn = e.target.closest("[data-pin-retake]");
-    if (!pinBtn) return;
-    const code = pinBtn.dataset.pinRetake;
-    if (!code) return;
-    const wasPinned = state.pinnedCodes.has(code);
-    if (wasPinned) {
-      captureEditStabilityAnchor({ excludeCodes: [code] });
-      state.pinnedCodes.delete(code);
-      sfx()?.playPop("out");
-      showToast(`Đã bỏ ghim ${code}`);
-    } else {
-      captureEditStabilityAnchor();
-      state.pinnedCodes.add(code);
-      state.excludedCodes.delete(code);
-      sfx()?.playPop("in");
-      showToast(`Đã ghim ${code} vào lịch ĐKMH`);
-    }
-    resetVariantState();
-    renderPinChips();
-    syncGpaRetakeRowsInPlace(computeGpaProjection().activeCodeSet);
-    runSolve();
-  });
-
   $("btnPrevPlan").addEventListener("click", () => stepSelectedPlan(-1));
   $("btnNextPlan").addEventListener("click", () => stepSelectedPlan(1));
 
@@ -17151,6 +17497,184 @@
   });
 
   /* ---- BKalendar Timetable & Google Calendar Export Modal ---- */
+  const GCAL_CALENDAR_REGISTRY_KEY = "bkplan_gcal_pushed_calendars_v1";
+
+  function buildGcalCalendarTargetKey(preview, source = "") {
+    const src = String(source || state.calExport?.source || "plan").trim().toLowerCase();
+    const sem = String(
+      preview?.semester || $("inpCalSemester")?.value || state.activeTerm || state.workspaceMeta?.term || ""
+    )
+      .trim()
+      .toUpperCase();
+    const summary = String(preview?.calendar_name || "BK Plan — Thời khóa biểu")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    return `${src}::${sem || "default"}::${summary}`;
+  }
+
+  function loadGcalCalendarRegistry() {
+    const fallback =
+      state.calExport?.pushedCalendars && typeof state.calExport.pushedCalendars === "object"
+        ? { ...state.calExport.pushedCalendars }
+        : {};
+    try {
+      const raw = localStorage.getItem(GCAL_CALENDAR_REGISTRY_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
+      return { ...fallback, ...parsed };
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveGcalCalendarRegistry(registry) {
+    const clean = registry && typeof registry === "object" && !Array.isArray(registry) ? { ...registry } : {};
+    if (state.calExport) {
+      state.calExport.pushedCalendars = clean;
+    }
+    try {
+      localStorage.setItem(GCAL_CALENDAR_REGISTRY_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }
+
+  function tagGcalEventBody(evBody, { targetKey, batchId, kind = "" }) {
+    const prevExt = evBody?.extendedProperties && typeof evBody.extendedProperties === "object"
+      ? evBody.extendedProperties
+      : {};
+    const prevPriv = prevExt.private && typeof prevExt.private === "object" ? prevExt.private : {};
+    const nextPriv = {
+      ...prevPriv,
+      bkplanManaged: "1",
+      bkplanKey: String(targetKey || "").slice(0, 120),
+      bkplanBatch: String(batchId || "").slice(0, 48),
+    };
+    if (kind) nextPriv.bkplanKind = String(kind).slice(0, 40);
+    return {
+      ...evBody,
+      extendedProperties: {
+        ...prevExt,
+        private: nextPriv,
+      },
+    };
+  }
+
+  async function resolveOrCreateSecondaryGoogleCalendar({
+    accessToken,
+    calSummary,
+    targetKey,
+    registry,
+    fetchFn = fetchGcalWithRetry,
+  }) {
+    const authHeaders = {
+      Authorization: `Bearer ${accessToken}`,
+    };
+    const saved = registry && typeof registry === "object" ? registry[targetKey] : null;
+    if (saved && saved.calendarId) {
+      try {
+        const checkRes = await fetchFn(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(saved.calendarId)}`,
+          { method: "GET", headers: authHeaders }
+        );
+        if (checkRes.ok) {
+          const existingCal = await checkRes.json().catch(() => ({}));
+          if (existingCal && existingCal.id && !existingCal.deleted) {
+            return {
+              calendarId: existingCal.id,
+              reused: true,
+              priorEventIds: Array.isArray(saved.eventIds) ? saved.eventIds.filter(Boolean) : [],
+            };
+          }
+        }
+      } catch {
+        // Fall through to calendarList lookup.
+      }
+    }
+
+    const wantNorm = String(calSummary || "").trim().toLowerCase().replace(/\s+/g, " ");
+    try {
+      const listRes = await fetchFn(
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=owner&maxResults=250",
+        { method: "GET", headers: authHeaders }
+      );
+      if (listRes.ok) {
+        const listData = await listRes.json().catch(() => ({}));
+        const items = Array.isArray(listData?.items) ? listData.items : [];
+        const match = items.find((item) => {
+          if (!item || !item.id || item.primary || item.deleted) return false;
+          const sumNorm = String(item.summary || "").trim().toLowerCase().replace(/\s+/g, " ");
+          return sumNorm === wantNorm;
+        });
+        if (match) {
+          return {
+            calendarId: match.id,
+            reused: true,
+            priorEventIds: Array.isArray(saved?.eventIds) ? saved.eventIds.filter(Boolean) : [],
+          };
+        }
+      }
+    } catch {
+      // Fall through to create a new secondary calendar.
+    }
+
+    const createRes = await fetchFn("https://www.googleapis.com/calendar/v3/calendars", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        summary: calSummary,
+        timeZone: "Asia/Ho_Chi_Minh",
+      }),
+    });
+    const calData = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !calData.id) {
+      throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+    }
+    return {
+      calendarId: calData.id,
+      reused: false,
+      priorEventIds: [],
+    };
+  }
+
+  async function listManagedGcalEventIds({
+    accessToken,
+    calendarId,
+    targetKey = "",
+    matchTargetKey = false,
+    fetchFn = fetchGcalWithRetry,
+  }) {
+    try {
+      const params = new URLSearchParams({
+        privateExtendedProperty: "bkplanManaged=1",
+        maxResults: "250",
+      });
+      if (matchTargetKey && targetKey) {
+        params.append("privateExtendedProperty", `bkplanKey=${String(targetKey).slice(0, 120)}`);
+      }
+      const res = await fetchFn(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => ({}));
+      const items = Array.isArray(data?.items) ? data.items : [];
+      return items
+        .filter((it) => it && it.id && it.status !== "cancelled")
+        .map((it) => String(it.id));
+    } catch {
+      return [];
+    }
+  }
+
   function getEffectiveGcalClientId() {
     return String(state.googleClientId || "").trim();
   }
@@ -17949,70 +18473,154 @@
 
       const isSingleDkmhReminder = events.length === 1 && Boolean(events[0]?.is_dkmh_reminder);
       const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
+      const targetKey = buildGcalCalendarTargetKey(preview, state.calExport.source);
+      const registry = loadGcalCalendarRegistry();
+      const batchId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       let targetCalendarId = "primary";
+      let reusedExistingCalendar = false;
+      let priorManagedIds = [];
 
       if (!isSingleDkmhReminder) {
-        setCalGapiStatus(`Đang tạo lịch "${calSummary}" trên Google Calendar...`, "info");
-        const createRes = await fetchGcalWithRetry("https://www.googleapis.com/calendar/v3/calendars", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            summary: calSummary,
-            timeZone: "Asia/Ho_Chi_Minh",
-          }),
+        setCalGapiStatus(`Đang kiểm tra hoặc tạo lịch "${calSummary}" trên Google Calendar...`, "info");
+        const resolved = await resolveOrCreateSecondaryGoogleCalendar({
+          accessToken,
+          calSummary,
+          targetKey,
+          registry,
+          fetchFn: fetchGcalWithRetry,
         });
-        const calData = await createRes.json().catch(() => ({}));
-        if (!createRes.ok || !calData.id) {
-          throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+        targetCalendarId = resolved.calendarId;
+        reusedExistingCalendar = resolved.reused;
+        if (reusedExistingCalendar) {
+          const remoteIds = await listManagedGcalEventIds({
+            accessToken,
+            calendarId: targetCalendarId,
+            fetchFn: fetchGcalWithRetry,
+          });
+          priorManagedIds = Array.from(new Set([...(resolved.priorEventIds || []), ...remoteIds]));
         }
-        targetCalendarId = calData.id;
+      } else {
+        const savedPrimary = registry[targetKey];
+        const remotePrimaryIds = await listManagedGcalEventIds({
+          accessToken,
+          calendarId: "primary",
+          targetKey,
+          matchTargetKey: true,
+          fetchFn: fetchGcalWithRetry,
+        });
+        priorManagedIds = Array.from(
+          new Set([...(Array.isArray(savedPrimary?.eventIds) ? savedPrimary.eventIds : []), ...remotePrimaryIds])
+        );
       }
 
       let inserted = 0;
+      const insertedIds = [];
+      let updatedPrimaryReminder = false;
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         setCalGapiStatus(
           isSingleDkmhReminder
-            ? `Đang thêm lời nhắc mở ĐKMH vào lịch chính (Primary)...`
+            ? `Đang cập nhật lời nhắc mở ĐKMH vào lịch chính (Primary)...`
             : `Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`,
           "info"
         );
-        const evBody = ev.gapi_event || {
+        const rawBody = ev.gapi_event || {
           summary: ev.summary,
           location: ev.location || "",
           description: ev.description || "",
           start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
           end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
         };
-        const insRes = await fetchGcalWithRetry(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(evBody),
+        const evBody = tagGcalEventBody(rawBody, {
+          targetKey,
+          batchId,
+          kind: isSingleDkmhReminder ? "dkmh_reminder" : "schedule",
+        });
+
+        let insRes = null;
+        if (isSingleDkmhReminder && priorManagedIds.length > 0) {
+          const existingId = priorManagedIds[0];
+          const putRes = await fetchGcalWithRetry(
+            `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(existingId)}`,
+            {
+              method: "PUT",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(evBody),
+            }
+          );
+          if (putRes.ok) {
+            insRes = putRes;
+            updatedPrimaryReminder = true;
           }
-        );
+        }
+        if (!insRes) {
+          insRes = await fetchGcalWithRetry(
+            `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(evBody),
+            }
+          );
+        }
         if (!insRes.ok) {
           const insErr = await insRes.json().catch(() => ({}));
           throw new Error(
             insErr?.error?.message || `Lỗi thêm sự kiện #${i + 1} (HTTP ${insRes.status})`
           );
         }
+        const insData = await insRes.json().catch(() => ({}));
+        if (insData?.id) insertedIds.push(String(insData.id));
         inserted += 1;
         if (events.length > 3 && i + 1 < events.length) {
           await new Promise((resolve) => setTimeout(resolve, 120));
         }
       }
 
+      registry[targetKey] = {
+        calendarId: targetCalendarId,
+        summary: calSummary,
+        updatedAt: Date.now(),
+        eventIds: insertedIds,
+      };
+      saveGcalCalendarRegistry(registry);
+
+      let removedOld = 0;
+      const insertedIdSet = new Set(insertedIds);
+      const staleIds = priorManagedIds.filter((id) => id && !insertedIdSet.has(id));
+      if (staleIds.length > 0) {
+        setCalGapiStatus(`Đang dọn ${staleIds.length} sự kiện cũ trên lịch "${calSummary}"...`, "info");
+        for (const oldId of staleIds) {
+          try {
+            const delRes = await fetchGcalWithRetry(
+              `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events/${encodeURIComponent(oldId)}`,
+              {
+                method: "DELETE",
+                headers: { Authorization: `Bearer ${accessToken}` },
+              }
+            );
+            if (delRes.ok || delRes.status === 204 || delRes.status === 410 || delRes.status === 404) {
+              removedOld += 1;
+            }
+          } catch {
+            // Best-effort cleanup of replaced managed events.
+          }
+        }
+      }
+
       const doneMsg = isSingleDkmhReminder
-        ? "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
-        : `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
+        ? updatedPrimaryReminder
+          ? "Đã cập nhật lời nhắc mở ĐKMH trên lịch chính (Primary) — không tạo sự kiện trùng!"
+          : "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
+        : reusedExistingCalendar
+          ? `Đã cập nhật lịch "${calSummary}" (${inserted} sự kiện${removedOld > 0 ? `, thay ${removedOld} sự kiện cũ` : ""}) — không tạo lịch trùng!`
+          : `Đã tạo lịch "${calSummary}" và đẩy thành công ${inserted} sự kiện lên Google Calendar!`;
       sfx()?.playSuccess();
       setCalGapiStatus(doneMsg, "done");
       showToast(doneMsg);
@@ -18309,32 +18917,9 @@
     );
   });
 
-  // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
-  state.sessionKeepAliveTimer = setInterval(() => {
-    pingMybkSessionIfActive(false);
-  }, SESSION_KEEPALIVE_MS);
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
-        scheduleScanFallbackPoll(state.scanRunToken, 0);
-      }
-      if (monitorState.pollTimer && !monitorState.pollInFlight && !monitorState.eventSource) {
-        scheduleMonitorFallbackPoll(0);
-      }
-      pingMybkSessionIfActive(false);
-    }
-  });
-
-  window.addEventListener("beforeunload", () => {
-    stopScanProgressStream();
-    stopMybkMonitorStream();
-  });
-
   /* ========================================================================
      Interactive Custom Timetable Blocks, Slot Context Menu & DKMH Slot Picker
      ======================================================================== */
-  const CUSTOM_BLOCKS_STORAGE_KEY = "bkplan_custom_blocks_v1";
   const CUSTOM_BLOCK_COLORS = new Set(["violet", "emerald", "amber", "rose", "cobalt", "slate"]);
 
   function generateCustomBlockId() {
@@ -18351,6 +18936,11 @@
     const rawColor = String(raw.color || "violet").trim().toLowerCase();
     const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
     const kind = raw.kind === "busy" ? "busy" : "custom";
+    const weeks = Array.isArray(raw.weeks)
+      ? normalizeSlotWeekList(raw.weeks)
+      : raw.weeks_raw
+        ? parseWeekList(raw.weeks_raw)
+        : [];
     return {
       id: String(raw.id || generateCustomBlockId()).trim().slice(0, 64),
       title,
@@ -18360,6 +18950,7 @@
       day,
       start_period: startPeriod,
       end_period: endPeriod,
+      weeks,
       color,
       kind,
       avoid_conflict: Boolean(raw.avoid_conflict),
@@ -18394,11 +18985,21 @@
     return (state.customBlocks || [])
       .filter((b) => Boolean(b.avoid_conflict))
       .slice(0, 60)
-      .map((b) => ({
-        day: Number(b.day),
-        start_period: Number(b.start_period),
-        end_period: Number(b.end_period),
-      }));
+      .map((b) => {
+        const weeks = normalizeSlotWeekList(b);
+        return weeks.length
+          ? {
+              day: Number(b.day),
+              start_period: Number(b.start_period),
+              end_period: Number(b.end_period),
+              weeks,
+            }
+          : {
+              day: Number(b.day),
+              start_period: Number(b.start_period),
+              end_period: Number(b.end_period),
+            };
+      });
   }
 
   function getCustomCalendarBlocksPayload() {
@@ -18412,6 +19013,7 @@
         day: Number(b.day),
         start_period: Number(b.start_period),
         end_period: Number(b.end_period),
+        weeks: normalizeSlotWeekList(b),
         room: b.room || "",
         note: b.note || "",
         color: b.color || "violet",
@@ -18686,6 +19288,106 @@
     });
   }
 
+  function inferActiveTermWeeks() {
+    const uniq = new Set();
+    const extractW = (obj) =>
+      typeof normalizeSlotWeekList === "function"
+        ? normalizeSlotWeekList(obj)
+        : Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+    const collectFromPlan = (plan) => {
+      if (!plan?.day_schedule) return;
+      for (const arr of Object.values(plan.day_schedule)) {
+        for (const it of arr || []) {
+          for (const w of extractW(it)) uniq.add(w);
+        }
+      }
+    };
+    collectFromPlan(getSelectedPlan());
+    if (uniq.size === 0) {
+      for (const secs of Object.values(state.result?.course_sections || {})) {
+        for (const sec of secs || []) {
+          for (const sl of sec?.slots || []) {
+            for (const w of extractW(sl)) uniq.add(w);
+          }
+        }
+      }
+    }
+    if (uniq.size === 0) {
+      return Array.from({ length: 15 }, (_, idx) => idx + 1);
+    }
+    const sorted = Array.from(uniq).sort((a, b) => a - b);
+    const hasHigh = sorted.some((w) => w >= 30);
+    const hasLow = sorted.some((w) => w <= 15);
+    if (hasHigh && hasLow) {
+      return [...sorted.filter((w) => w >= 26), ...sorted.filter((w) => w < 26)];
+    }
+    return sorted;
+  }
+
+  function computeCustomBlockWeekPreset(presetKey, termWeeks = null) {
+    const key = String(presetKey || "all").trim().toLowerCase();
+    if (key === "all") return [];
+    const base = Array.isArray(termWeeks) && termWeeks.length ? termWeeks : inferActiveTermWeeks();
+    if (key === "odd") return base.filter((w) => w % 2 === 1).sort((a, b) => a - b);
+    if (key === "even") return base.filter((w) => w % 2 === 0).sort((a, b) => a - b);
+    const mid = Math.ceil(base.length / 2);
+    if (key === "first_half") return base.slice(0, mid).sort((a, b) => a - b);
+    if (key === "second_half") return base.slice(mid).sort((a, b) => a - b);
+    return [];
+  }
+
+  function syncCbWeeksPreview() {
+    const inp = $("cbWeeksInput");
+    const hint = $("cbWeeksHint");
+    const raw = String(inp?.value || "").trim();
+    const parsed =
+      typeof parseWeekInputStrict === "function"
+        ? parseWeekInputStrict(raw)
+        : { ok: true, weeks: [], error: "" };
+    const termWeeks = inferActiveTermWeeks();
+    const sameWeeks = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+    document.querySelectorAll("#cbWeekPresets [data-cb-week-preset]").forEach((btn) => {
+      const pKey = String(btn.dataset.cbWeekPreset || "");
+      let on = false;
+      if (parsed.ok) {
+        if (pKey === "all") {
+          on = parsed.weeks.length === 0;
+        } else {
+          const target = computeCustomBlockWeekPreset(pKey, termWeeks);
+          on = target.length > 0 && sameWeeks(parsed.weeks, target);
+        }
+      }
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    if (hint) {
+      if (!raw) {
+        hint.textContent = "Áp dụng: mọi tuần trong học kỳ";
+        hint.classList.remove("is-err");
+      } else if (!parsed.ok) {
+        hint.textContent = parsed.error;
+        hint.classList.add("is-err");
+      } else if (!parsed.weeks.length) {
+        hint.textContent = "Áp dụng: mọi tuần trong học kỳ";
+        hint.classList.remove("is-err");
+      } else {
+        const compact =
+          typeof formatCompactWeekRange === "function"
+            ? formatCompactWeekRange(parsed.weeks)
+            : `T${parsed.weeks.join(",")}`;
+        hint.textContent = `Áp dụng: ${compact} (${parsed.weeks.length} tuần)`;
+        hint.classList.remove("is-err");
+      }
+    }
+    return parsed;
+  }
+
   function setCustomBlockModalTab(tab) {
     const nextTab = tab === "dkmh" ? "dkmh" : "custom";
     state.cbModal.tab = nextTab;
@@ -18825,6 +19527,11 @@
     if ($("cbCode")) $("cbCode").value = existing ? existing.code : "";
     if ($("cbRoom")) $("cbRoom").value = existing ? existing.room : "";
     if ($("cbNote")) $("cbNote").value = existing ? existing.note : "";
+    if ($("cbWeeksInput")) {
+      $("cbWeeksInput").value = existing && Array.isArray(existing.weeks) && existing.weeks.length
+        ? formatWeekListForInput(existing.weeks)
+        : "";
+    }
     const initDay = existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2));
     const initStart = existing ? existing.start_period : Math.max(1, Math.min(16, Number(startPeriod) || 2));
     const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(16, Number(endPeriod) || initStart));
@@ -18837,6 +19544,7 @@
 
     syncCbColorSwatches(existing ? existing.color : "violet");
     applyCbSlotRange(initDay, initStart, initEnd);
+    syncCbWeeksPreview();
     setCustomBlockModalTab(existing ? "custom" : tab);
 
     openModal(modal, triggerEl, existing || tab === "custom" ? $("cbTitle") : $("cbDkmhSearch"));
@@ -18849,7 +19557,11 @@
     const out = [];
     for (const it of items) {
       if (!it || (it.role !== "d1_keep" && it.role !== "d1_swap")) continue;
-      if (Number(it.start) <= Number(block.end_period) && Number(block.start_period) <= Number(it.end)) {
+      if (
+        Number(it.start) <= Number(block.end_period) &&
+        Number(block.start_period) <= Number(it.end) &&
+        weeksOverlap(it, block)
+      ) {
         const code = String(it.code || "").trim();
         if (code && !seen.has(code)) {
           seen.add(code);
@@ -19269,6 +19981,22 @@
     sfx()?.playTap();
   });
 
+  $("cbWeekPresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cb-week-preset]");
+    if (!btn) return;
+    const presetKey = String(btn.dataset.cbWeekPreset || "all");
+    const weeks = computeCustomBlockWeekPreset(presetKey);
+    if ($("cbWeeksInput")) {
+      $("cbWeeksInput").value = weeks.length ? formatWeekListForInput(weeks) : "";
+    }
+    syncCbWeeksPreview();
+    sfx()?.playTap();
+  });
+
+  $("cbWeeksInput")?.addEventListener("input", () => {
+    syncCbWeeksPreview();
+  });
+
   $("cbDkmhSearch")?.addEventListener("input", () => renderCbDkmhList());
   $("cbDkmhNoClashOnly")?.addEventListener("change", () => renderCbDkmhList());
 
@@ -19329,6 +20057,15 @@
       $("cbTitle")?.focus();
       return;
     }
+    const weeksParsed = parseWeekInputStrict($("cbWeeksInput")?.value || "");
+    if (!weeksParsed.ok) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = weeksParsed.error;
+      }
+      $("cbWeeksInput")?.focus();
+      return;
+    }
     const editId = state.cbModal.editId;
     const prevBlock = editId ? state.customBlocks.find((b) => b.id === editId) : null;
     const isBusyKind = prevBlock?.kind === "busy" && state.cbModal.color === "slate" && title.toLowerCase() === "giờ bận";
@@ -19341,6 +20078,7 @@
       day: Number($("cbDay")?.value || 2),
       start_period: Number($("cbStartPeriod")?.value || 2),
       end_period: Number($("cbEndPeriod")?.value || 2),
+      weeks: weeksParsed.weeks,
       color: state.cbModal.color,
       kind: isBusyKind ? "busy" : "custom",
       avoid_conflict: Boolean($("cbAvoidConflict")?.checked),
@@ -19378,19 +20116,6 @@
 
   const SHARE_MAX_INPUT_LEN = 16384;
   const SHARE_MAX_DECOMPRESSED_BYTES = 65536;
-
-  function normalizeGroupKey(group) {
-    const clean = String(group || "")
-      .trim()
-      .toUpperCase()
-      .replace(/[\s/_-]+/g, "_")
-      .replace(/^_+|_+$/g, "");
-    const parts = clean.split("_");
-    if (parts.length === 2 && parts[0] && parts[0] === parts[1]) {
-      return parts[0];
-    }
-    return clean;
-  }
 
   function bytesToBase64Url(bytes) {
     let bin = "";
@@ -19963,7 +20688,7 @@
       const targetGrpKey = normalizeGroupKey(c.group);
       let matchedSection = null;
       if (targetGrpKey) {
-        matchedSection = secs.find((s) => normalizeGroupKey(s?.group) === targetGrpKey) || null;
+        matchedSection = secs.find((s) => sectionMatchesGroup(s, targetGrpKey)) || null;
       }
       const secRemaining = (sec) => {
         if (!sec) return 0;
@@ -20038,7 +20763,7 @@
       slotStr,
       item?.reason || "",
     ].filter(Boolean);
-    const isValidTmCode = /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(course.code);
+    const isValidTmCode = isValidCourseCode(course.code);
     const isSelected = state.shareModal.selectedCodes.has(course.code);
     const actionBtnHtml = isValidTmCode
       ? `<button type="button" class="btn ${isSelected ? "btn-secondary" : "btn-primary"} btn-xs" data-share-toggle-code="${escapeHtml(course.code)}">${
@@ -20321,9 +21046,7 @@
     const toggleAllBtn = $("btnShareToggleAllCourses");
     if (!card) return;
 
-    const validCourses = (decoded?.courses || []).filter((c) =>
-      /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(String(c?.code || "").trim().toUpperCase())
-    );
+    const validCourses = (decoded?.courses || []).filter((c) => isValidCourseCode(c?.code));
     if (!decoded || !validCourses.length) {
       card.hidden = true;
       return;
@@ -20403,7 +21126,7 @@
       listEl.innerHTML = compat.items
         .map(({ course, status, reason }) => {
           const toneCls = getShareCourseToneClass(course.code, status, toneByCode);
-          const isValidTmCode = /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(course.code);
+          const isValidTmCode = isValidCourseCode(course.code);
           const isChecked = isValidTmCode && state.shareModal.selectedCodes.has(course.code);
           const slotStr = (course.slots || [])
             .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
@@ -20504,7 +21227,11 @@
         courses
           .filter((c) => Array.isArray(c?.slots) && c.slots.length > 0)
           .map((c) => String(c?.code || "").trim().toUpperCase())
-          .filter((code) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code))
+          .filter((code) =>
+            typeof isValidCourseCode === "function"
+              ? isValidCourseCode(code)
+              : /^[A-Z]{2}\d{3}[A-Z0-9]$/.test(code)
+          )
       );
       state.shareModal.focusedCode = "";
       state.shareModal.viewMode = hasGridItems ? "grid" : "list";
@@ -20680,6 +21407,7 @@
 
   function slotsOverlapRanges(slotsA, slotsB) {
     const shareWeek = (a, b) => {
+      if (typeof weeksOverlap === "function") return weeksOverlap(a, b);
       if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
       const extract = (obj) => {
         const raw = Array.isArray(obj?.week_list)
@@ -20745,7 +21473,11 @@
       const normCode = String(rawCode || "").trim().toUpperCase();
       if (!normCode) continue;
       const secs = state.result?.course_sections?.[normCode] || state.result?.course_sections?.[rawCode] || [];
-      const found = secs.find((s) => normalizeGroupKey(s?.group) === normalizeGroupKey(grp));
+      const found = secs.find((s) =>
+      typeof sectionMatchesGroup === "function"
+        ? sectionMatchesGroup(s, grp)
+        : normalizeGroupKey(s?.group) === normalizeGroupKey(grp)
+    );
       if (Array.isArray(found?.slots) && found.slots.length) {
         occupiedByCode.set(normCode, found.slots);
       }
@@ -20899,7 +21631,7 @@
   function toggleShareCourseSelection(code) {
     const normCode = String(code || "").trim().toUpperCase();
     const decoded = state.shareModal.decoded;
-    if (!decoded || !/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(normCode)) return;
+    if (!decoded || !isValidCourseCode(normCode)) return;
     if (state.shareModal.selectedCodes.has(normCode)) {
       state.shareModal.selectedCodes.delete(normCode);
     } else {
@@ -20955,7 +21687,7 @@
     if (!decoded) return;
     const validCodes = (decoded.courses || [])
       .map((c) => String(c?.code || "").trim().toUpperCase())
-      .filter((code) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code));
+      .filter((code) => isValidCourseCode(code));
     const allSelected = validCodes.length > 0 && validCodes.every((c) => state.shareModal.selectedCodes.has(c));
     state.shareModal.selectedCodes = allSelected ? new Set() : new Set(validCodes);
     renderDecodedShareView(decoded);
@@ -21313,8 +22045,10 @@
   }
 
   let roadmapExpandedCat = null;
+  const ROADMAP_SAT_BATCH_SIZE = 8;
   const roadmapSatCache = new Map();
   const roadmapSatInFlight = new Set();
+  const roadmapSatSeqByKey = new Map();
 
   function getRoadmapFilterSignature() {
     try {
@@ -21333,6 +22067,7 @@
         sd: flt.forbid_same_day_switch,
         zcm: flt.zero_credit_mode,
         zcb: [...(flt.zero_credit_buckets || [])].sort(),
+        busy: flt.custom_busy_slots || [],
       });
     } catch {
       return `${[...state.pinnedCodes].sort().join(",")}|${[...state.excludedCodes].sort().join(",")}`;
@@ -21554,16 +22289,31 @@
     if (!blk) return;
     const cat = String(blk.category || "");
     const courses = Array.isArray(blk.courses) ? blk.courses : [];
-    const eligibleCodes = courses
-      .filter((c) => c.status === "eligible" && c.code)
-      .map((c) => String(c.code).trim().toUpperCase())
-      .slice(0, 8);
+    const seenCodes = new Set();
+    const eligibleCodes = [];
+    for (const c of courses) {
+      if (c?.status !== "eligible" || !c.code) continue;
+      const code = String(c.code).trim().toUpperCase();
+      if (!code || seenCodes.has(code)) continue;
+      seenCodes.add(code);
+      eligibleCodes.push(code);
+    }
     if (!eligibleCodes.length) return;
 
     const satSig = getRoadmapFilterSignature();
     const cacheKey = `${satSig}::${cat}`;
-    if (!forceRecheck && roadmapSatCache.has(cacheKey)) return;
-    if (roadmapSatInFlight.has(cacheKey)) return;
+    const existingMap = forceRecheck ? null : roadmapSatCache.get(cacheKey) || null;
+    const pendingCodes = existingMap
+      ? eligibleCodes.filter((code) => !Object.prototype.hasOwnProperty.call(existingMap, code))
+      : eligibleCodes;
+    if (!forceRecheck && pendingCodes.length === 0) return;
+    if (!forceRecheck && roadmapSatInFlight.has(cacheKey)) return;
+
+    const runSeq = (roadmapSatSeqByKey.get(cacheKey) || 0) + 1;
+    roadmapSatSeqByKey.set(cacheKey, runSeq);
+    if (forceRecheck) {
+      roadmapSatCache.delete(cacheKey);
+    }
 
     roadmapSatInFlight.add(cacheKey);
     if (roadmapExpandedCat === cat) renderRoadmapView();
@@ -21574,19 +22324,31 @@
       } catch {
         curFilter = null;
       }
-      const resp = await apiPost("/api/roadmap/check-sat", {
-        codes: eligibleCodes,
-        filter: curFilter,
-      });
-      if (resp && resp.results && typeof resp.results === "object") {
-        roadmapSatCache.set(cacheKey, resp.results);
+      const merged = existingMap && !forceRecheck ? { ...existingMap } : {};
+      for (let i = 0; i < pendingCodes.length; i += ROADMAP_SAT_BATCH_SIZE) {
+        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        const batch = pendingCodes.slice(i, i + ROADMAP_SAT_BATCH_SIZE);
+        const resp = await apiPost("/api/roadmap/check-sat", {
+          codes: batch,
+          filter: curFilter,
+        });
+        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        if (resp && resp.results && typeof resp.results === "object") {
+          Object.assign(merged, resp.results);
+          roadmapSatCache.set(cacheKey, { ...merged });
+          if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+            renderRoadmapView();
+          }
+        }
       }
     } catch {
       // Fail gracefully without crashing roadmap view
     } finally {
-      roadmapSatInFlight.delete(cacheKey);
-      if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
-        renderRoadmapView();
+      if (roadmapSatSeqByKey.get(cacheKey) === runSeq) {
+        roadmapSatInFlight.delete(cacheKey);
+        if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+          renderRoadmapView();
+        }
       }
     }
   }
@@ -22461,6 +23223,235 @@
     openModal($("comparePlansModal"), triggerEl, selB);
   }
 
+  /* ---- Backup Mode, Compare Plans & Roadmap Event Bindings ---- */
+  $("backupModeChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-unblock-idx]");
+    if (!chip) return;
+    const idx = Number(chip.dataset.unblockIdx);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.blockedSections.length) return;
+    const removed = state.blockedSections.splice(idx, 1)[0];
+    if (state.blockedSections.length === 0) {
+      state.anchorPlanCourses = [];
+      state.anchorMode = "none";
+      state.selectedRank = 1;
+    }
+    resetVariantState();
+    renderBackupModeBar(getSelectedPlan());
+    renderEditStabilityBar(null);
+    sfx()?.playPop("out");
+    showToast(`Đã bỏ chặn ${removed?.code || ""} (${removed?.group || ""}) — đang xếp lại lịch.`);
+    runSolve();
+  });
+
+  $("btnClearBackupMode")?.addEventListener("click", () => {
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
+    resetVariantState();
+    renderBackupModeBar(null);
+    renderEditStabilityBar(null);
+    sfx()?.playPop("out");
+    showToast("Đã khôi phục chế độ xếp lịch bình thường.");
+    runSolve();
+  });
+
+  $("btnFreeReoptimize")?.addEventListener("click", () => {
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
+    resetVariantState();
+    renderEditStabilityBar(null);
+    sfx()?.playTap();
+    showToast("Đang tối ưu lại tự do toàn bộ phương án...");
+    runSolve();
+  });
+
+  $("btnComparePlans")?.addEventListener("click", (e) => {
+    openComparePlansModal(state.selectedRank, null, e.currentTarget);
+  });
+  $("btnCloseCompareModal")?.addEventListener("click", () => closeModal($("comparePlansModal"), true));
+  $("comparePlansModal")?.addEventListener("click", (e) => {
+    if (e.target === $("comparePlansModal")) closeModal($("comparePlansModal"), true);
+  });
+  $("cmpSelectA")?.addEventListener("change", () => renderComparePlansContent());
+  $("cmpSelectB")?.addEventListener("change", () => renderComparePlansContent());
+  $("btnComparePickA")?.addEventListener("click", () => {
+    const r = Number($("cmpSelectA")?.value);
+    if (Number.isFinite(r)) {
+      state.selectedRank = r;
+      closeVariantPopover();
+      closeModal($("comparePlansModal"), false);
+      renderPlansRail();
+      renderSelectedPlanStage();
+      syncSelectedPlanReminders({ refreshPreview: true });
+      syncUrlHash();
+      sfx()?.playSuccess();
+      showToast(`Đã chọn Phương án #${r}`);
+    }
+  });
+  $("btnComparePickB")?.addEventListener("click", () => {
+    const r = Number($("cmpSelectB")?.value);
+    if (Number.isFinite(r)) {
+      state.selectedRank = r;
+      closeVariantPopover();
+      closeModal($("comparePlansModal"), false);
+      renderPlansRail();
+      renderSelectedPlanStage();
+      syncSelectedPlanReminders({ refreshPreview: true });
+      syncUrlHash();
+      sfx()?.playSuccess();
+      showToast(`Đã chọn Phương án #${r}`);
+    }
+  });
+
+  $("btnOpenRoadmapMobile")?.addEventListener("click", () => {
+    state.stageView = "roadmap";
+    state.lastPlannerView = "roadmap";
+    state.mobileTab = "roadmap";
+    renderApp();
+    syncUrlHash();
+  });
+
+  const handleRoadmapBlockToggle = (cat) => {
+    if (!cat) return;
+    roadmapExpandedCat = roadmapExpandedCat === cat ? null : cat;
+    sfx()?.playTap();
+    renderRoadmapView();
+    if (roadmapExpandedCat) {
+      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
+        ? state.result.curriculum_health.blocks
+        : [];
+      const blk = blocks.find((b) => String(b.category || "") === roadmapExpandedCat);
+      if (blk) {
+        triggerRoadmapBlockSatCheck(blk, false);
+      }
+      $("rmBlockDetailPanel")?.scrollIntoView?.({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
+
+  $("roadmapBlocksGrid")?.addEventListener("click", (e) => {
+    const closeBtn = e.target.closest("[data-roadmap-close-detail]");
+    if (closeBtn) {
+      roadmapExpandedCat = null;
+      sfx()?.playTap();
+      renderRoadmapView();
+      return;
+    }
+    const tctdBtn = e.target.closest("#btnRoadmapOpenTctd");
+    if (tctdBtn) {
+      openTctdPickerModal(tctdBtn);
+      return;
+    }
+    const recheckBtn = e.target.closest("[data-roadmap-recheck-sat]");
+    if (recheckBtn) {
+      const cat = String(recheckBtn.dataset.roadmapRecheckSat || "");
+      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
+        ? state.result.curriculum_health.blocks
+        : [];
+      const blk = blocks.find((b) => String(b.category || "") === cat);
+      if (blk) {
+        sfx()?.playTap();
+        triggerRoadmapBlockSatCheck(blk, true);
+      }
+      return;
+    }
+    const addBtn = e.target.closest("[data-roadmap-block-add]");
+    if (addBtn) {
+      const code = String(addBtn.dataset.roadmapBlockAdd || "").trim().toUpperCase();
+      if (!code) return;
+      const raiseCap = Number(addBtn.dataset.roadmapRaiseCap || 0);
+      if (state.pinnedCodes.has(code)) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
+        state.pinnedCodes.delete(code);
+        sfx()?.playPop("out");
+        showToast(`Đã bỏ ghim ${code}`);
+      } else {
+        captureEditStabilityAnchor();
+        if (Number.isFinite(raiseCap) && raiseCap > 0 && $("inpMaxTc")) {
+          const curMax = Number($("inpMaxTc").value || 18);
+          if (raiseCap > curMax) {
+            $("inpMaxTc").value = String(Math.min(30, raiseCap));
+          }
+        }
+        state.pinnedCodes.add(code);
+        state.excludedCodes.delete(code);
+        sfx()?.playPop("in");
+        showToast(
+          raiseCap > 0
+            ? `Đã nới trần ${raiseCap} TC & ghim ${code} vào lịch!`
+            : `Đã ghim ${code} vào lịch (SAT thỏa) — đang xếp lại!`
+        );
+      }
+      resetVariantState();
+      renderPinChips();
+      renderRoadmapView();
+      runSolve();
+      return;
+    }
+    const card = e.target.closest("[data-roadmap-block]");
+    if (card) {
+      handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
+    }
+  });
+
+  $("roadmapBlocksGrid")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest("[data-roadmap-block]");
+    if (!card || e.target !== card) return;
+    e.preventDefault();
+    handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
+  });
+
+  let roadmapResizeTimer = null;
+  window.addEventListener(
+    "resize",
+    () => {
+      if (!roadmapExpandedCat || state.stageView !== "roadmap") return;
+      if (roadmapResizeTimer) clearTimeout(roadmapResizeTimer);
+      roadmapResizeTimer = setTimeout(() => {
+        roadmapResizeTimer = null;
+        if (roadmapExpandedCat && state.stageView === "roadmap") renderRoadmapView();
+      }, 120);
+    },
+    { passive: true }
+  );
+
+  $("roadmapMilestonesList")?.addEventListener("change", (e) => {
+    const chk = e.target.closest("input[data-milestone-check]");
+    if (!chk) return;
+    const msId = String(chk.dataset.milestoneCheck || "").trim();
+    if (!msId) return;
+    saveMilestoneSelfCheck(msId, Boolean(chk.checked));
+    renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
+  });
+
+  $("roadmapBottlenecksList")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-roadmap-pin]");
+    if (!btn) return;
+    const code = String(btn.dataset.roadmapPin || "").trim().toUpperCase();
+    if (!code) return;
+    if (state.pinnedCodes.has(code)) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
+      state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
+      showToast(`Đã bỏ ghim ${code}`);
+    } else {
+      captureEditStabilityAnchor();
+      state.pinnedCodes.add(code);
+      state.excludedCodes.delete(code);
+      sfx()?.playPop("in");
+      showToast(`Đã ghim môn tiên quyết ${code} — đang xếp lại lịch!`);
+    }
+    resetVariantState();
+    renderPinChips();
+    renderRoadmapView();
+    runSolve();
+  });
+
   /* ---- Feature #6: Client-Side PNG Wallpaper Exporter ---- */
   function canvasRoundRect(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
@@ -23176,246 +24167,7 @@
     }
   });
 
-  // Event bindings for #1, #2, #4, #5, #6
-  $("backupModeChips")?.addEventListener("click", (e) => {
-    const chip = e.target.closest("[data-unblock-idx]");
-    if (!chip) return;
-    const idx = Number(chip.dataset.unblockIdx);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= state.blockedSections.length) return;
-    const removed = state.blockedSections.splice(idx, 1)[0];
-    if (state.blockedSections.length === 0) {
-      state.anchorPlanCourses = [];
-      state.anchorMode = "none";
-      state.selectedRank = 1;
-    }
-    resetVariantState();
-    renderBackupModeBar(getSelectedPlan());
-    renderEditStabilityBar(null);
-    sfx()?.playPop("out");
-    showToast(`Đã bỏ chặn ${removed?.code || ""} (${removed?.group || ""}) — đang xếp lại lịch.`);
-    runSolve();
-  });
-
-  $("btnClearBackupMode")?.addEventListener("click", () => {
-    state.blockedSections = [];
-    state.anchorPlanCourses = [];
-    state.anchorMode = "none";
-    state.selectedRank = 1;
-    resetVariantState();
-    renderBackupModeBar(null);
-    renderEditStabilityBar(null);
-    sfx()?.playPop("out");
-    showToast("Đã khôi phục chế độ xếp lịch bình thường.");
-    runSolve();
-  });
-
-  $("btnFreeReoptimize")?.addEventListener("click", () => {
-    state.anchorPlanCourses = [];
-    state.anchorMode = "none";
-    state.selectedRank = 1;
-    resetVariantState();
-    renderEditStabilityBar(null);
-    sfx()?.playTap();
-    showToast("Đang tối ưu lại tự do toàn bộ phương án...");
-    runSolve();
-  });
-
-  $("stepsSortSwitch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-steps-sort]");
-    if (!btn) return;
-    const next = btn.dataset.stepsSort === "default" ? "default" : "hot";
-    if (state.stepsSortMode === next) return;
-    state.stepsSortMode = next;
-    sfx()?.playTap();
-    const plan = getSelectedPlan();
-    if (plan) renderD2StepsChecklist(plan);
-  });
-
-  $("btnComparePlans")?.addEventListener("click", (e) => {
-    openComparePlansModal(state.selectedRank, null, e.currentTarget);
-  });
-  $("btnCloseCompareModal")?.addEventListener("click", () => closeModal($("comparePlansModal"), true));
-  $("comparePlansModal")?.addEventListener("click", (e) => {
-    if (e.target === $("comparePlansModal")) closeModal($("comparePlansModal"), true);
-  });
-  $("cmpSelectA")?.addEventListener("change", () => renderComparePlansContent());
-  $("cmpSelectB")?.addEventListener("change", () => renderComparePlansContent());
-  $("btnComparePickA")?.addEventListener("click", () => {
-    const r = Number($("cmpSelectA")?.value);
-    if (Number.isFinite(r)) {
-      state.selectedRank = r;
-      closeVariantPopover();
-      closeModal($("comparePlansModal"), false);
-      renderPlansRail();
-      renderSelectedPlanStage();
-      syncSelectedPlanReminders({ refreshPreview: true });
-      syncUrlHash();
-      sfx()?.playSuccess();
-      showToast(`Đã chọn Phương án #${r}`);
-    }
-  });
-  $("btnComparePickB")?.addEventListener("click", () => {
-    const r = Number($("cmpSelectB")?.value);
-    if (Number.isFinite(r)) {
-      state.selectedRank = r;
-      closeVariantPopover();
-      closeModal($("comparePlansModal"), false);
-      renderPlansRail();
-      renderSelectedPlanStage();
-      syncSelectedPlanReminders({ refreshPreview: true });
-      syncUrlHash();
-      sfx()?.playSuccess();
-      showToast(`Đã chọn Phương án #${r}`);
-    }
-  });
-
-  $("btnOpenRoadmapMobile")?.addEventListener("click", () => {
-    state.stageView = "roadmap";
-    state.lastPlannerView = "roadmap";
-    state.mobileTab = "roadmap";
-    renderApp();
-    syncUrlHash();
-  });
-
-  const handleRoadmapBlockToggle = (cat) => {
-    if (!cat) return;
-    roadmapExpandedCat = roadmapExpandedCat === cat ? null : cat;
-    sfx()?.playTap();
-    renderRoadmapView();
-    if (roadmapExpandedCat) {
-      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
-        ? state.result.curriculum_health.blocks
-        : [];
-      const blk = blocks.find((b) => String(b.category || "") === roadmapExpandedCat);
-      if (blk) {
-        triggerRoadmapBlockSatCheck(blk, false);
-      }
-      $("rmBlockDetailPanel")?.scrollIntoView?.({
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-        block: "nearest",
-      });
-    }
-  };
-
-  $("roadmapBlocksGrid")?.addEventListener("click", (e) => {
-    const closeBtn = e.target.closest("[data-roadmap-close-detail]");
-    if (closeBtn) {
-      roadmapExpandedCat = null;
-      sfx()?.playTap();
-      renderRoadmapView();
-      return;
-    }
-    const tctdBtn = e.target.closest("#btnRoadmapOpenTctd");
-    if (tctdBtn) {
-      openTctdPickerModal(tctdBtn);
-      return;
-    }
-    const recheckBtn = e.target.closest("[data-roadmap-recheck-sat]");
-    if (recheckBtn) {
-      const cat = String(recheckBtn.dataset.roadmapRecheckSat || "");
-      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
-        ? state.result.curriculum_health.blocks
-        : [];
-      const blk = blocks.find((b) => String(b.category || "") === cat);
-      if (blk) {
-        sfx()?.playTap();
-        triggerRoadmapBlockSatCheck(blk, true);
-      }
-      return;
-    }
-    const addBtn = e.target.closest("[data-roadmap-block-add]");
-    if (addBtn) {
-      const code = String(addBtn.dataset.roadmapBlockAdd || "").trim().toUpperCase();
-      if (!code) return;
-      const raiseCap = Number(addBtn.dataset.roadmapRaiseCap || 0);
-      if (state.pinnedCodes.has(code)) {
-        captureEditStabilityAnchor({ excludeCodes: [code] });
-        state.pinnedCodes.delete(code);
-        sfx()?.playPop("out");
-        showToast(`Đã bỏ ghim ${code}`);
-      } else {
-        captureEditStabilityAnchor();
-        if (Number.isFinite(raiseCap) && raiseCap > 0 && $("inpMaxTc")) {
-          const curMax = Number($("inpMaxTc").value || 18);
-          if (raiseCap > curMax) {
-            $("inpMaxTc").value = String(Math.min(30, raiseCap));
-          }
-        }
-        state.pinnedCodes.add(code);
-        state.excludedCodes.delete(code);
-        sfx()?.playPop("in");
-        showToast(
-          raiseCap > 0
-            ? `Đã nới trần ${raiseCap} TC & ghim ${code} vào lịch!`
-            : `Đã ghim ${code} vào lịch (SAT thỏa) — đang xếp lại!`
-        );
-      }
-      resetVariantState();
-      renderPinChips();
-      renderRoadmapView();
-      runSolve();
-      return;
-    }
-    const card = e.target.closest("[data-roadmap-block]");
-    if (card) {
-      handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
-    }
-  });
-
-  $("roadmapBlocksGrid")?.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    const card = e.target.closest("[data-roadmap-block]");
-    if (!card || e.target !== card) return;
-    e.preventDefault();
-    handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
-  });
-
-  let roadmapResizeTimer = null;
-  window.addEventListener(
-    "resize",
-    () => {
-      if (!roadmapExpandedCat || state.stageView !== "roadmap") return;
-      if (roadmapResizeTimer) clearTimeout(roadmapResizeTimer);
-      roadmapResizeTimer = setTimeout(() => {
-        roadmapResizeTimer = null;
-        if (roadmapExpandedCat && state.stageView === "roadmap") renderRoadmapView();
-      }, 120);
-    },
-    { passive: true }
-  );
-
-  $("roadmapMilestonesList")?.addEventListener("change", (e) => {
-    const chk = e.target.closest("input[data-milestone-check]");
-    if (!chk) return;
-    const msId = String(chk.dataset.milestoneCheck || "").trim();
-    if (!msId) return;
-    saveMilestoneSelfCheck(msId, Boolean(chk.checked));
-    renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
-  });
-
-  $("roadmapBottlenecksList")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-roadmap-pin]");
-    if (!btn) return;
-    const code = String(btn.dataset.roadmapPin || "").trim().toUpperCase();
-    if (!code) return;
-    if (state.pinnedCodes.has(code)) {
-      captureEditStabilityAnchor({ excludeCodes: [code] });
-      state.pinnedCodes.delete(code);
-      sfx()?.playPop("out");
-      showToast(`Đã bỏ ghim ${code}`);
-    } else {
-      captureEditStabilityAnchor();
-      state.pinnedCodes.add(code);
-      state.excludedCodes.delete(code);
-      sfx()?.playPop("in");
-      showToast(`Đã ghim môn tiên quyết ${code} — đang xếp lại lịch!`);
-    }
-    resetVariantState();
-    renderPinChips();
-    renderRoadmapView();
-    runSolve();
-  });
-
+  /* ---- Wallpaper PNG Exporter Event Bindings ---- */
   $("btnOpenExportPng")?.addEventListener("click", (e) => {
     if ($("exportMenuPopover")) $("exportMenuPopover").hidden = true;
     $("btnExportMenu")?.setAttribute("aria-expanded", "false");
@@ -24264,138 +25016,36 @@
     }
   });
 
-  function runPostBootTasks() {
-    if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
-      runSolve();
-    }
-    if (errRecovery.initialShareCode && !errRecovery.initialShareHandled) {
-      errRecovery.initialShareHandled = true;
-      openShareModal("import", {
-        prefillCode: errRecovery.initialShareCode,
-        autoDecode: true,
-        fromHash: true,
-      });
+  function ensureMybkMonitorStreamRunning() {
+    if (!monitorState.eventSource) {
+      startMybkMonitorStream();
     }
   }
 
-  function wireErrorRecoveryControls() {
-    $("btnConnectionRetry")?.addEventListener("click", () => {
-      if (errRecovery.connState === "session_stale") {
-        window.location.reload();
-        return;
-      }
-      if (errRecovery.connState === "storage_corrupt") {
-        openCorruptStorageDialog();
-        return;
-      }
-      probeServerHealth({ manual: true });
-    });
-
-    $("btnConnectionDismiss")?.addEventListener("click", () => {
-      hideConnectionBar();
-    });
-
-    $("btnAppErrorRetry")?.addEventListener("click", () => {
-      probeServerHealth({ manual: true });
-    });
-
-    $("btnAppErrorReload")?.addEventListener("click", () => {
-      window.location.reload();
-    });
-
-    $("btnAppErrorResetStorage")?.addEventListener("click", () => {
-      openStorageResetConfirm();
-    });
-
-    $("btnAppErrorResetKeep")?.addEventListener("click", () => {
-      hideStorageResetConfirm(true);
-    });
-
-    $("btnAppErrorResetConfirm")?.addEventListener("click", () => {
-      executeScopedStorageReset();
-    });
-
-    $("btnAppErrorDismiss")?.addEventListener("click", () => {
-      if (errRecovery.overlayDismissible) {
-        hideAppErrorOverlay(true);
-      }
-    });
-
-    window.addEventListener("offline", () => {
-      stopHealthReconnectLoop();
-      reportConnectionLost({ reason: "offline" });
-    });
-
-    window.addEventListener("online", () => {
-      if (errRecovery.connectionLost || errRecovery.bootFailed) {
-        probeServerHealth({ manual: true });
-      }
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        if (errRecovery.healthReconnectTimer) {
-          clearTimeout(errRecovery.healthReconnectTimer);
-          errRecovery.healthReconnectTimer = null;
-        }
-        return;
-      }
-      if ((errRecovery.connectionLost || errRecovery.bootFailed) && navigator.onLine !== false) {
-        probeServerHealth({ manual: false });
-      }
-    });
-
-    window.addEventListener("beforeunload", () => {
-      stopHealthReconnectLoop();
-      if (errRecovery.recoveredHideTimer) {
-        clearTimeout(errRecovery.recoveredHideTimer);
-        errRecovery.recoveredHideTimer = null;
-      }
-    });
-
-    window.addEventListener("error", (ev) => {
-      if (isBenignGlobalError(ev?.message, ev?.filename, ev?.error)) return;
-      const detail = String(ev?.error?.message || ev?.message || "").trim();
-      showRuntimeCrashOverlay(
-        "Giao diện BK Plan vừa gặp lỗi đột ngột",
-        "Một thao tác trên trình duyệt bị gián đoạn ngoài dự kiến. Dữ liệu thời khóa biểu đã lưu vẫn an toàn — bạn có thể đóng thông báo này hoặc tải lại trang.",
-        detail
-      );
-    });
-
-    window.addEventListener("unhandledrejection", (ev) => {
-      const reason = ev?.reason;
-      const msg = typeof reason === "string" ? reason : String(reason?.message || "");
-      if (isBenignGlobalError(msg, "", reason)) return;
-      if (reason?.isNetworkError) {
-        reportConnectionLost({ reason: navigator.onLine === false ? "offline" : "disconnected" });
-        return;
-      }
-      if (reason?.isSessionStale || reason?.code === "CSRF_INVALID") {
-        reportSessionStale(CSRF_RELOAD_MESSAGE);
-        return;
-      }
-      if (reason?.status === 503 && reason?.code !== "QUEUE_FULL") {
-        reportConnectionLost({ reason: "maintenance", retryAfter: reason?.retryAfter ?? null });
-        return;
-      }
-      showRuntimeCrashOverlay(
-        "Một tác vụ nền của BK Plan vừa gặp sự cố",
-        "Yêu cầu đang xử lý bị gián đoạn ngoài dự kiến. Dữ liệu cục bộ vẫn được giữ nguyên — bạn có thể đóng thông báo hoặc tải lại trang.",
-        msg
-      );
-    });
+  function resetMonitorWebhookState() {
+    monitorState.webhook = {
+      loaded: false,
+      loading: false,
+      busy: false,
+      configured: false,
+      masked: "",
+      notify_on: "green",
+      expires_at: null,
+      last_sent_at: null,
+      send_count: 0,
+    };
+    if ($("inpMonitorWebhookUrl")) $("inpMonitorWebhookUrl").value = "";
+    renderMonitorWebhookUi();
   }
 
-  wireErrorRecoveryControls();
-  window.__BKPLAN_APP_READY__ = true;
-
-  // Read-only storage integrity check at boot (never auto-deletes user data)
-  const initialCorruptKeys = inspectCorruptStorageKeys();
-  errRecovery.corruptStorageKeys = initialCorruptKeys;
+  function syncMonitorOnVisibilityResume() {
+    if (monitorState.pollTimer && !monitorState.pollInFlight && !monitorState.eventSource) {
+      scheduleMonitorFallbackPoll(0);
+    }
+  }
 
   /* ========================================================================
-     17. BK Seat Radar — Minimalist Single Popup & Continuous Live Ticker
+     16. BK Seat Radar — Minimalist Single Popup & Continuous Live Ticker
      ======================================================================== */
   const RADAR_PREFS_KEY = "bkplan_radar_prefs_v1";
 
@@ -24642,7 +25292,7 @@
     const allSecs = Array.isArray(liveInfo?.sections) ? liveInfo.sections : [];
     const tgKey = normalizeGroupKey(targetGroup || "");
     const filtered = tgKey
-      ? allSecs.filter((s) => normalizeGroupKey(s.group || "") === tgKey)
+      ? allSecs.filter((s) => sectionMatchesGroup(s, tgKey))
       : allSecs.slice(0, 4);
     const rowsToShow = filtered.length ? filtered : allSecs.slice(0, 3);
     if (!rowsToShow.length) {
@@ -25942,17 +26592,26 @@
     runPersonalRadarPoll([], { silent: false })
   );
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && state.hasWorkspace) {
-      if (radarState.esReconnectTimer) {
-        clearTimeout(radarState.esReconnectTimer);
-        radarState.esReconnectTimer = null;
-      }
+  function refreshRadarAfterSolveIfActive() {
+    if (
+      radarState.data?.smart_config?.enabled ||
+      (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
+      ($("radarModal") && !$("radarModal").hidden)
+    ) {
       refreshRadarState();
     }
-  });
+  }
 
-  window.addEventListener("beforeunload", () => {
+  function resumeRadarOnVisibility() {
+    if (!state.hasWorkspace) return;
+    if (radarState.esReconnectTimer) {
+      clearTimeout(radarState.esReconnectTimer);
+      radarState.esReconnectTimer = null;
+    }
+    refreshRadarState();
+  }
+
+  function teardownRadarOnUnload() {
     if (radarState.esReconnectTimer) clearTimeout(radarState.esReconnectTimer);
     if (radarState.tickerTimer) clearInterval(radarState.tickerTimer);
     if (radarState.es) {
@@ -25962,7 +26621,7 @@
         // Ignore.
       }
     }
-  });
+  }
   /* ========================================================================
      Tier-2 Reusable Inline Help Popover (#inlineHelpPopover)
      ======================================================================== */
@@ -27251,6 +27910,159 @@
     });
   }
 
+  /* ========================================================================
+     17. Global Lifecycle, Error Recovery Wiring & Final Boot
+     ======================================================================== */
+
+  function runPostBootTasks() {
+    if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
+      runSolve();
+    }
+    if (errRecovery.initialShareCode && !errRecovery.initialShareHandled) {
+      errRecovery.initialShareHandled = true;
+      openShareModal("import", {
+        prefillCode: errRecovery.initialShareCode,
+        autoDecode: true,
+        fromHash: true,
+      });
+    }
+  }
+
+  function wireErrorRecoveryControls() {
+    $("btnConnectionRetry")?.addEventListener("click", () => {
+      if (errRecovery.connState === "session_stale") {
+        window.location.reload();
+        return;
+      }
+      if (errRecovery.connState === "storage_corrupt") {
+        openCorruptStorageDialog();
+        return;
+      }
+      probeServerHealth({ manual: true });
+    });
+
+    $("btnConnectionDismiss")?.addEventListener("click", () => {
+      hideConnectionBar();
+    });
+
+    $("btnAppErrorRetry")?.addEventListener("click", () => {
+      probeServerHealth({ manual: true });
+    });
+
+    $("btnAppErrorReload")?.addEventListener("click", () => {
+      window.location.reload();
+    });
+
+    $("btnAppErrorResetStorage")?.addEventListener("click", () => {
+      openStorageResetConfirm();
+    });
+
+    $("btnAppErrorResetKeep")?.addEventListener("click", () => {
+      hideStorageResetConfirm(true);
+    });
+
+    $("btnAppErrorResetConfirm")?.addEventListener("click", () => {
+      executeScopedStorageReset();
+    });
+
+    $("btnAppErrorDismiss")?.addEventListener("click", () => {
+      if (errRecovery.overlayDismissible) {
+        hideAppErrorOverlay(true);
+      }
+    });
+
+    window.addEventListener("offline", () => {
+      stopHealthReconnectLoop();
+      reportConnectionLost({ reason: "offline" });
+    });
+
+    window.addEventListener("online", () => {
+      if (errRecovery.connectionLost || errRecovery.bootFailed) {
+        probeServerHealth({ manual: true });
+      }
+    });
+
+    window.addEventListener("error", (ev) => {
+      if (isBenignGlobalError(ev?.message, ev?.filename, ev?.error)) return;
+      const detail = String(ev?.error?.message || ev?.message || "").trim();
+      showRuntimeCrashOverlay(
+        "Giao diện BK Plan vừa gặp lỗi đột ngột",
+        "Một thao tác trên trình duyệt bị gián đoạn ngoài dự kiến. Dữ liệu thời khóa biểu đã lưu vẫn an toàn — bạn có thể đóng thông báo này hoặc tải lại trang.",
+        detail
+      );
+    });
+
+    window.addEventListener("unhandledrejection", (ev) => {
+      const reason = ev?.reason;
+      const msg = typeof reason === "string" ? reason : String(reason?.message || "");
+      if (isBenignGlobalError(msg, "", reason)) return;
+      if (reason?.isNetworkError) {
+        reportConnectionLost({ reason: navigator.onLine === false ? "offline" : "disconnected" });
+        return;
+      }
+      if (reason?.isSessionStale || reason?.code === "CSRF_INVALID") {
+        reportSessionStale(CSRF_RELOAD_MESSAGE);
+        return;
+      }
+      if (reason?.status === 503 && reason?.code !== "QUEUE_FULL") {
+        reportConnectionLost({ reason: "maintenance", retryAfter: reason?.retryAfter ?? null });
+        return;
+      }
+      showRuntimeCrashOverlay(
+        "Một tác vụ nền của BK Plan vừa gặp sự cố",
+        "Yêu cầu đang xử lý bị gián đoạn ngoài dự kiến. Dữ liệu cục bộ vẫn được giữ nguyên — bạn có thể đóng thông báo hoặc tải lại trang.",
+        msg
+      );
+    });
+  }
+
+  function wireGlobalLifecycleHooks() {
+    // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
+    state.sessionKeepAliveTimer = setInterval(() => {
+      pingMybkSessionIfActive(false);
+    }, SESSION_KEEPALIVE_MS);
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (errRecovery.healthReconnectTimer) {
+          clearTimeout(errRecovery.healthReconnectTimer);
+          errRecovery.healthReconnectTimer = null;
+        }
+        return;
+      }
+      if ((errRecovery.connectionLost || errRecovery.bootFailed) && navigator.onLine !== false) {
+        probeServerHealth({ manual: false });
+      }
+      if (document.visibilityState === "visible") {
+        if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
+          scheduleScanFallbackPoll(state.scanRunToken, 0);
+        }
+        syncMonitorOnVisibilityResume();
+        pingMybkSessionIfActive(false);
+        resumeRadarOnVisibility();
+      }
+    });
+
+    window.addEventListener("beforeunload", () => {
+      stopHealthReconnectLoop();
+      if (errRecovery.recoveredHideTimer) {
+        clearTimeout(errRecovery.recoveredHideTimer);
+        errRecovery.recoveredHideTimer = null;
+      }
+      stopScanProgressStream();
+      stopMybkMonitorStream();
+      teardownRadarOnUnload();
+    });
+  }
+
+  // Wire global error recovery & lifecycle hooks after all feature modules are initialized
+  wireErrorRecoveryControls();
+  wireGlobalLifecycleHooks();
+
+  // Read-only storage integrity check at boot (never auto-deletes user data)
+  const initialCorruptKeys = inspectCorruptStorageKeys();
+  errRecovery.corruptStorageKeys = initialCorruptKeys;
+
   // Initialize Group B interaction managers once at boot
   initRoadmapTctlGateLinking();
   initFastTooltipManager();
@@ -27311,4 +28123,7 @@
         retryAfter,
       });
     });
+
+  // Mark client bundle ready only after all 18 modules & boot wiring complete
+  window.__BKPLAN_APP_READY__ = true;
 })();

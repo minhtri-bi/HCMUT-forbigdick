@@ -204,6 +204,45 @@ def sections_conflict(
     return False
 
 
+def busy_slot_week_set(busy: Any) -> frozenset[int]:
+    """Return canonical active week numbers (1..53) for a custom busy slot, or empty for all weeks."""
+    raw_weeks = busy.get("weeks") if isinstance(busy, Mapping) else getattr(busy, "weeks", ())
+    if raw_weeks:
+        return frozenset(int(w) for w in raw_weeks if not isinstance(w, bool) and 1 <= int(w) <= 53)
+    raw_mask = (
+        busy.get("weeks_raw", "") if isinstance(busy, Mapping) else getattr(busy, "weeks_raw", "")
+    )
+    if not raw_mask:
+        return frozenset()
+    return frozenset(safe_parse_week_mask(str(raw_mask)))
+
+
+def slot_hits_busy_slot(slot: ScheduleSlotLike, busy: Any) -> bool:
+    """Return True iff ``slot`` overlaps ``busy`` in day, period, and at least one shared week.
+
+    Conservative fallback: empty week sets on either ``slot`` or ``busy`` mean every week.
+    """
+    b_day = int(busy["day"]) if isinstance(busy, Mapping) else int(busy.day)
+    if slot.day != b_day:
+        return False
+    b_start = int(busy["start_period"]) if isinstance(busy, Mapping) else int(busy.start_period)
+    b_end = int(busy["end_period"]) if isinstance(busy, Mapping) else int(busy.end_period)
+    if not (slot.start <= b_end and b_start <= slot.end):
+        return False
+    w_slot = slot_week_set(slot)
+    w_busy = busy_slot_week_set(busy)
+    if not w_slot or not w_busy:
+        return True
+    return not w_slot.isdisjoint(w_busy)
+
+
+def section_hits_busy_slots(sec: ScheduleSectionLike, busy_slots: Sequence[Any]) -> bool:
+    """Return True iff any meeting slot of ``sec`` overlaps any user-defined busy interval."""
+    if not busy_slots:
+        return False
+    return any(slot_hits_busy_slot(sl, b) for sl in sec.slots for b in busy_slots)
+
+
 def section_schedule_signature(
     sec: ScheduleSectionLike,
 ) -> tuple[tuple[int, int, int, str, tuple[int, ...]], ...]:

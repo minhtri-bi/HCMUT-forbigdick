@@ -1,3 +1,5 @@
+  const CUSTOM_BLOCKS_STORAGE_KEY = "bkplan_custom_blocks_v1";
+
   const state = {
     hasWorkspace: false,
     hasCache: false,
@@ -155,6 +157,7 @@
       pushing: false,
       previewTimer: null,
       gsiLoadPromise: null,
+      pushedCalendars: {},
     },
     gpa: {
       initializedKey: null,
@@ -177,6 +180,18 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function getRuntimeDomById(id) {
+    return $(id);
+  }
+
+  function getRuntimeScheduleState() {
+    return state;
+  }
+
+  function isCascadeSkipped() {
+    return Boolean(state.skipNextCascade);
+  }
 
   function escapeHtml(str) {
     return String(str ?? "")
@@ -301,7 +316,11 @@
     const seen = new Set();
     for (const item of items) {
       const code = String(item || "").trim().toUpperCase();
-      if (/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code) && !seen.has(code)) {
+      const valid =
+        typeof isValidCourseCode === "function"
+          ? isValidCourseCode(code)
+          : /^[A-Z]{2}\d{3}[A-Z0-9]$/.test(code);
+      if (valid && !seen.has(code)) {
         seen.add(code);
         out.push(code);
         if (out.length >= 20) break;
@@ -978,8 +997,8 @@
       errRecovery.healthBackoffIndex = 0;
       errRecovery.connectionLost = false;
 
-      if (!monitorState.eventSource) {
-        startMybkMonitorStream();
+      if (typeof ensureMybkMonitorStreamRunning === "function") {
+        ensureMybkMonitorStreamRunning();
       }
       if (errRecovery.connState !== "session_stale") {
         setConnectionBarState("recovered", {

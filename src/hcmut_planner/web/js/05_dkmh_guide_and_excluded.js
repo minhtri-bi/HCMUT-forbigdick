@@ -169,7 +169,11 @@
     let totalCredits = 0;
     for (const c of decoded.courses) {
       const code = String(c?.code || "").trim().toUpperCase();
-      if (!/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code)) continue;
+      const codeOk =
+        typeof isValidCourseCode === "function"
+          ? isValidCourseCode(code)
+          : /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code);
+      if (!codeOk) continue;
       if (useSelection && !selectedCodes.has(code)) continue;
       eligible.push({ ...c, code });
       totalCredits += Number(c.credits || 0);
@@ -543,7 +547,7 @@
           new Set(
             plan.steps
               .map((s) => String(s.code || "").trim().toUpperCase())
-              .filter((c) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(c))
+              .filter((c) => isValidCourseCode(c))
           )
         );
         if (!codes.length) {
@@ -867,4 +871,16 @@
         .join("");
     }
   }
+
+  // DKMH Guide Step Sort Switch Binding
+  $("stepsSortSwitch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-steps-sort]");
+    if (!btn) return;
+    const next = btn.dataset.stepsSort === "default" ? "default" : "hot";
+    if (state.stepsSortMode === next) return;
+    state.stepsSortMode = next;
+    sfx()?.playTap();
+    const plan = getSelectedPlan();
+    if (plan) renderD2StepsChecklist(plan);
+  });
 

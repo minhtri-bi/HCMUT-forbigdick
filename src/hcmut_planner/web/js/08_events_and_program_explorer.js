@@ -715,19 +715,7 @@
       state.selectedRank = 1;
       state.gpa.initializedKey = null;
       state.smartProfileDismissed = false;
-      monitorState.webhook = {
-        loaded: false,
-        loading: false,
-        busy: false,
-        configured: false,
-        masked: "",
-        notify_on: "green",
-        expires_at: null,
-        last_sent_at: null,
-        send_count: 0,
-      };
-      if ($("inpMonitorWebhookUrl")) $("inpMonitorWebhookUrl").value = "";
-      renderMonitorWebhookUi();
+      if (typeof resetMonitorWebhookState === "function") resetMonitorWebhookState();
       if (typeof resetRadarClientState === "function") resetRadarClientState();
       $("profilePopover").hidden = true;
       $("btnProfile").setAttribute("aria-expanded", "false");

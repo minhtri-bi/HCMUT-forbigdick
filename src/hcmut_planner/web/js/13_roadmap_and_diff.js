@@ -269,8 +269,10 @@
   }
 
   let roadmapExpandedCat = null;
+  const ROADMAP_SAT_BATCH_SIZE = 8;
   const roadmapSatCache = new Map();
   const roadmapSatInFlight = new Set();
+  const roadmapSatSeqByKey = new Map();
 
   function getRoadmapFilterSignature() {
     try {
@@ -289,6 +291,7 @@
         sd: flt.forbid_same_day_switch,
         zcm: flt.zero_credit_mode,
         zcb: [...(flt.zero_credit_buckets || [])].sort(),
+        busy: flt.custom_busy_slots || [],
       });
     } catch {
       return `${[...state.pinnedCodes].sort().join(",")}|${[...state.excludedCodes].sort().join(",")}`;
@@ -510,16 +513,31 @@
     if (!blk) return;
     const cat = String(blk.category || "");
     const courses = Array.isArray(blk.courses) ? blk.courses : [];
-    const eligibleCodes = courses
-      .filter((c) => c.status === "eligible" && c.code)
-      .map((c) => String(c.code).trim().toUpperCase())
-      .slice(0, 8);
+    const seenCodes = new Set();
+    const eligibleCodes = [];
+    for (const c of courses) {
+      if (c?.status !== "eligible" || !c.code) continue;
+      const code = String(c.code).trim().toUpperCase();
+      if (!code || seenCodes.has(code)) continue;
+      seenCodes.add(code);
+      eligibleCodes.push(code);
+    }
     if (!eligibleCodes.length) return;
 
     const satSig = getRoadmapFilterSignature();
     const cacheKey = `${satSig}::${cat}`;
-    if (!forceRecheck && roadmapSatCache.has(cacheKey)) return;
-    if (roadmapSatInFlight.has(cacheKey)) return;
+    const existingMap = forceRecheck ? null : roadmapSatCache.get(cacheKey) || null;
+    const pendingCodes = existingMap
+      ? eligibleCodes.filter((code) => !Object.prototype.hasOwnProperty.call(existingMap, code))
+      : eligibleCodes;
+    if (!forceRecheck && pendingCodes.length === 0) return;
+    if (!forceRecheck && roadmapSatInFlight.has(cacheKey)) return;
+
+    const runSeq = (roadmapSatSeqByKey.get(cacheKey) || 0) + 1;
+    roadmapSatSeqByKey.set(cacheKey, runSeq);
+    if (forceRecheck) {
+      roadmapSatCache.delete(cacheKey);
+    }
 
     roadmapSatInFlight.add(cacheKey);
     if (roadmapExpandedCat === cat) renderRoadmapView();
@@ -530,19 +548,31 @@
       } catch {
         curFilter = null;
       }
-      const resp = await apiPost("/api/roadmap/check-sat", {
-        codes: eligibleCodes,
-        filter: curFilter,
-      });
-      if (resp && resp.results && typeof resp.results === "object") {
-        roadmapSatCache.set(cacheKey, resp.results);
+      const merged = existingMap && !forceRecheck ? { ...existingMap } : {};
+      for (let i = 0; i < pendingCodes.length; i += ROADMAP_SAT_BATCH_SIZE) {
+        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        const batch = pendingCodes.slice(i, i + ROADMAP_SAT_BATCH_SIZE);
+        const resp = await apiPost("/api/roadmap/check-sat", {
+          codes: batch,
+          filter: curFilter,
+        });
+        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        if (resp && resp.results && typeof resp.results === "object") {
+          Object.assign(merged, resp.results);
+          roadmapSatCache.set(cacheKey, { ...merged });
+          if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+            renderRoadmapView();
+          }
+        }
       }
     } catch {
       // Fail gracefully without crashing roadmap view
     } finally {
-      roadmapSatInFlight.delete(cacheKey);
-      if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
-        renderRoadmapView();
+      if (roadmapSatSeqByKey.get(cacheKey) === runSeq) {
+        roadmapSatInFlight.delete(cacheKey);
+        if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+          renderRoadmapView();
+        }
       }
     }
   }
@@ -1416,4 +1446,233 @@
     renderComparePlansContent();
     openModal($("comparePlansModal"), triggerEl, selB);
   }
+
+  /* ---- Backup Mode, Compare Plans & Roadmap Event Bindings ---- */
+  $("backupModeChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-unblock-idx]");
+    if (!chip) return;
+    const idx = Number(chip.dataset.unblockIdx);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.blockedSections.length) return;
+    const removed = state.blockedSections.splice(idx, 1)[0];
+    if (state.blockedSections.length === 0) {
+      state.anchorPlanCourses = [];
+      state.anchorMode = "none";
+      state.selectedRank = 1;
+    }
+    resetVariantState();
+    renderBackupModeBar(getSelectedPlan());
+    renderEditStabilityBar(null);
+    sfx()?.playPop("out");
+    showToast(`Đã bỏ chặn ${removed?.code || ""} (${removed?.group || ""}) — đang xếp lại lịch.`);
+    runSolve();
+  });
+
+  $("btnClearBackupMode")?.addEventListener("click", () => {
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
+    resetVariantState();
+    renderBackupModeBar(null);
+    renderEditStabilityBar(null);
+    sfx()?.playPop("out");
+    showToast("Đã khôi phục chế độ xếp lịch bình thường.");
+    runSolve();
+  });
+
+  $("btnFreeReoptimize")?.addEventListener("click", () => {
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    state.selectedRank = 1;
+    resetVariantState();
+    renderEditStabilityBar(null);
+    sfx()?.playTap();
+    showToast("Đang tối ưu lại tự do toàn bộ phương án...");
+    runSolve();
+  });
+
+  $("btnComparePlans")?.addEventListener("click", (e) => {
+    openComparePlansModal(state.selectedRank, null, e.currentTarget);
+  });
+  $("btnCloseCompareModal")?.addEventListener("click", () => closeModal($("comparePlansModal"), true));
+  $("comparePlansModal")?.addEventListener("click", (e) => {
+    if (e.target === $("comparePlansModal")) closeModal($("comparePlansModal"), true);
+  });
+  $("cmpSelectA")?.addEventListener("change", () => renderComparePlansContent());
+  $("cmpSelectB")?.addEventListener("change", () => renderComparePlansContent());
+  $("btnComparePickA")?.addEventListener("click", () => {
+    const r = Number($("cmpSelectA")?.value);
+    if (Number.isFinite(r)) {
+      state.selectedRank = r;
+      closeVariantPopover();
+      closeModal($("comparePlansModal"), false);
+      renderPlansRail();
+      renderSelectedPlanStage();
+      syncSelectedPlanReminders({ refreshPreview: true });
+      syncUrlHash();
+      sfx()?.playSuccess();
+      showToast(`Đã chọn Phương án #${r}`);
+    }
+  });
+  $("btnComparePickB")?.addEventListener("click", () => {
+    const r = Number($("cmpSelectB")?.value);
+    if (Number.isFinite(r)) {
+      state.selectedRank = r;
+      closeVariantPopover();
+      closeModal($("comparePlansModal"), false);
+      renderPlansRail();
+      renderSelectedPlanStage();
+      syncSelectedPlanReminders({ refreshPreview: true });
+      syncUrlHash();
+      sfx()?.playSuccess();
+      showToast(`Đã chọn Phương án #${r}`);
+    }
+  });
+
+  $("btnOpenRoadmapMobile")?.addEventListener("click", () => {
+    state.stageView = "roadmap";
+    state.lastPlannerView = "roadmap";
+    state.mobileTab = "roadmap";
+    renderApp();
+    syncUrlHash();
+  });
+
+  const handleRoadmapBlockToggle = (cat) => {
+    if (!cat) return;
+    roadmapExpandedCat = roadmapExpandedCat === cat ? null : cat;
+    sfx()?.playTap();
+    renderRoadmapView();
+    if (roadmapExpandedCat) {
+      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
+        ? state.result.curriculum_health.blocks
+        : [];
+      const blk = blocks.find((b) => String(b.category || "") === roadmapExpandedCat);
+      if (blk) {
+        triggerRoadmapBlockSatCheck(blk, false);
+      }
+      $("rmBlockDetailPanel")?.scrollIntoView?.({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
+
+  $("roadmapBlocksGrid")?.addEventListener("click", (e) => {
+    const closeBtn = e.target.closest("[data-roadmap-close-detail]");
+    if (closeBtn) {
+      roadmapExpandedCat = null;
+      sfx()?.playTap();
+      renderRoadmapView();
+      return;
+    }
+    const tctdBtn = e.target.closest("#btnRoadmapOpenTctd");
+    if (tctdBtn) {
+      openTctdPickerModal(tctdBtn);
+      return;
+    }
+    const recheckBtn = e.target.closest("[data-roadmap-recheck-sat]");
+    if (recheckBtn) {
+      const cat = String(recheckBtn.dataset.roadmapRecheckSat || "");
+      const blocks = Array.isArray(state.result?.curriculum_health?.blocks)
+        ? state.result.curriculum_health.blocks
+        : [];
+      const blk = blocks.find((b) => String(b.category || "") === cat);
+      if (blk) {
+        sfx()?.playTap();
+        triggerRoadmapBlockSatCheck(blk, true);
+      }
+      return;
+    }
+    const addBtn = e.target.closest("[data-roadmap-block-add]");
+    if (addBtn) {
+      const code = String(addBtn.dataset.roadmapBlockAdd || "").trim().toUpperCase();
+      if (!code) return;
+      const raiseCap = Number(addBtn.dataset.roadmapRaiseCap || 0);
+      if (state.pinnedCodes.has(code)) {
+        captureEditStabilityAnchor({ excludeCodes: [code] });
+        state.pinnedCodes.delete(code);
+        sfx()?.playPop("out");
+        showToast(`Đã bỏ ghim ${code}`);
+      } else {
+        captureEditStabilityAnchor();
+        if (Number.isFinite(raiseCap) && raiseCap > 0 && $("inpMaxTc")) {
+          const curMax = Number($("inpMaxTc").value || 18);
+          if (raiseCap > curMax) {
+            $("inpMaxTc").value = String(Math.min(30, raiseCap));
+          }
+        }
+        state.pinnedCodes.add(code);
+        state.excludedCodes.delete(code);
+        sfx()?.playPop("in");
+        showToast(
+          raiseCap > 0
+            ? `Đã nới trần ${raiseCap} TC & ghim ${code} vào lịch!`
+            : `Đã ghim ${code} vào lịch (SAT thỏa) — đang xếp lại!`
+        );
+      }
+      resetVariantState();
+      renderPinChips();
+      renderRoadmapView();
+      runSolve();
+      return;
+    }
+    const card = e.target.closest("[data-roadmap-block]");
+    if (card) {
+      handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
+    }
+  });
+
+  $("roadmapBlocksGrid")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest("[data-roadmap-block]");
+    if (!card || e.target !== card) return;
+    e.preventDefault();
+    handleRoadmapBlockToggle(String(card.dataset.roadmapBlock || ""));
+  });
+
+  let roadmapResizeTimer = null;
+  window.addEventListener(
+    "resize",
+    () => {
+      if (!roadmapExpandedCat || state.stageView !== "roadmap") return;
+      if (roadmapResizeTimer) clearTimeout(roadmapResizeTimer);
+      roadmapResizeTimer = setTimeout(() => {
+        roadmapResizeTimer = null;
+        if (roadmapExpandedCat && state.stageView === "roadmap") renderRoadmapView();
+      }, 120);
+    },
+    { passive: true }
+  );
+
+  $("roadmapMilestonesList")?.addEventListener("change", (e) => {
+    const chk = e.target.closest("input[data-milestone-check]");
+    if (!chk) return;
+    const msId = String(chk.dataset.milestoneCheck || "").trim();
+    if (!msId) return;
+    saveMilestoneSelfCheck(msId, Boolean(chk.checked));
+    renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
+  });
+
+  $("roadmapBottlenecksList")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-roadmap-pin]");
+    if (!btn) return;
+    const code = String(btn.dataset.roadmapPin || "").trim().toUpperCase();
+    if (!code) return;
+    if (state.pinnedCodes.has(code)) {
+      captureEditStabilityAnchor({ excludeCodes: [code] });
+      state.pinnedCodes.delete(code);
+      sfx()?.playPop("out");
+      showToast(`Đã bỏ ghim ${code}`);
+    } else {
+      captureEditStabilityAnchor();
+      state.pinnedCodes.add(code);
+      state.excludedCodes.delete(code);
+      sfx()?.playPop("in");
+      showToast(`Đã ghim môn tiên quyết ${code} — đang xếp lại lịch!`);
+    }
+    resetVariantState();
+    renderPinChips();
+    renderRoadmapView();
+    runSolve();
+  });
 

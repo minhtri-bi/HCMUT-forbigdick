@@ -5,19 +5,6 @@
   const SHARE_MAX_INPUT_LEN = 16384;
   const SHARE_MAX_DECOMPRESSED_BYTES = 65536;
 
-  function normalizeGroupKey(group) {
-    const clean = String(group || "")
-      .trim()
-      .toUpperCase()
-      .replace(/[\s/_-]+/g, "_")
-      .replace(/^_+|_+$/g, "");
-    const parts = clean.split("_");
-    if (parts.length === 2 && parts[0] && parts[0] === parts[1]) {
-      return parts[0];
-    }
-    return clean;
-  }
-
   function bytesToBase64Url(bytes) {
     let bin = "";
     const chunk = 0x8000;
@@ -589,7 +576,7 @@
       const targetGrpKey = normalizeGroupKey(c.group);
       let matchedSection = null;
       if (targetGrpKey) {
-        matchedSection = secs.find((s) => normalizeGroupKey(s?.group) === targetGrpKey) || null;
+        matchedSection = secs.find((s) => sectionMatchesGroup(s, targetGrpKey)) || null;
       }
       const secRemaining = (sec) => {
         if (!sec) return 0;
@@ -664,7 +651,7 @@
       slotStr,
       item?.reason || "",
     ].filter(Boolean);
-    const isValidTmCode = /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(course.code);
+    const isValidTmCode = isValidCourseCode(course.code);
     const isSelected = state.shareModal.selectedCodes.has(course.code);
     const actionBtnHtml = isValidTmCode
       ? `<button type="button" class="btn ${isSelected ? "btn-secondary" : "btn-primary"} btn-xs" data-share-toggle-code="${escapeHtml(course.code)}">${
@@ -947,9 +934,7 @@
     const toggleAllBtn = $("btnShareToggleAllCourses");
     if (!card) return;
 
-    const validCourses = (decoded?.courses || []).filter((c) =>
-      /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(String(c?.code || "").trim().toUpperCase())
-    );
+    const validCourses = (decoded?.courses || []).filter((c) => isValidCourseCode(c?.code));
     if (!decoded || !validCourses.length) {
       card.hidden = true;
       return;
@@ -1029,7 +1014,7 @@
       listEl.innerHTML = compat.items
         .map(({ course, status, reason }) => {
           const toneCls = getShareCourseToneClass(course.code, status, toneByCode);
-          const isValidTmCode = /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(course.code);
+          const isValidTmCode = isValidCourseCode(course.code);
           const isChecked = isValidTmCode && state.shareModal.selectedCodes.has(course.code);
           const slotStr = (course.slots || [])
             .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
@@ -1130,7 +1115,11 @@
         courses
           .filter((c) => Array.isArray(c?.slots) && c.slots.length > 0)
           .map((c) => String(c?.code || "").trim().toUpperCase())
-          .filter((code) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code))
+          .filter((code) =>
+            typeof isValidCourseCode === "function"
+              ? isValidCourseCode(code)
+              : /^[A-Z]{2}\d{3}[A-Z0-9]$/.test(code)
+          )
       );
       state.shareModal.focusedCode = "";
       state.shareModal.viewMode = hasGridItems ? "grid" : "list";
@@ -1306,6 +1295,7 @@
 
   function slotsOverlapRanges(slotsA, slotsB) {
     const shareWeek = (a, b) => {
+      if (typeof weeksOverlap === "function") return weeksOverlap(a, b);
       if (typeof slotsShareWeekJs === "function") return slotsShareWeekJs(a, b);
       const extract = (obj) => {
         const raw = Array.isArray(obj?.week_list)
@@ -1371,7 +1361,11 @@
       const normCode = String(rawCode || "").trim().toUpperCase();
       if (!normCode) continue;
       const secs = state.result?.course_sections?.[normCode] || state.result?.course_sections?.[rawCode] || [];
-      const found = secs.find((s) => normalizeGroupKey(s?.group) === normalizeGroupKey(grp));
+      const found = secs.find((s) =>
+      typeof sectionMatchesGroup === "function"
+        ? sectionMatchesGroup(s, grp)
+        : normalizeGroupKey(s?.group) === normalizeGroupKey(grp)
+    );
       if (Array.isArray(found?.slots) && found.slots.length) {
         occupiedByCode.set(normCode, found.slots);
       }
@@ -1525,7 +1519,7 @@
   function toggleShareCourseSelection(code) {
     const normCode = String(code || "").trim().toUpperCase();
     const decoded = state.shareModal.decoded;
-    if (!decoded || !/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(normCode)) return;
+    if (!decoded || !isValidCourseCode(normCode)) return;
     if (state.shareModal.selectedCodes.has(normCode)) {
       state.shareModal.selectedCodes.delete(normCode);
     } else {
@@ -1581,7 +1575,7 @@
     if (!decoded) return;
     const validCodes = (decoded.courses || [])
       .map((c) => String(c?.code || "").trim().toUpperCase())
-      .filter((code) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code));
+      .filter((code) => isValidCourseCode(code));
     const allSelected = validCodes.length > 0 && validCodes.every((c) => state.shareModal.selectedCodes.has(c));
     state.shareModal.selectedCodes = allSelected ? new Set() : new Set(validCodes);
     renderDecodedShareView(decoded);

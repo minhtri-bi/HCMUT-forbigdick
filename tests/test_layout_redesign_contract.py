@@ -596,7 +596,7 @@ assert.strictEqual(rootClasses.has("is-theme-switching"), false);
 // 3. Test computeCourseNextGradeDelta exact math (normal, retake, maxed A, excluded)
 const gpaSrc = appSrc.slice(
   appSrc.indexOf("const GPA_DEFAULT_SCALE = ["),
-  appSrc.indexOf("function findSectionClashes(")
+  appSrc.indexOf("/* ---- GPA Studio Event Bindings ---- */")
 );
 const gpaSandbox = {
   state: {

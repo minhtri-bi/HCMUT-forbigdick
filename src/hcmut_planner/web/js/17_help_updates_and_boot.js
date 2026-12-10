@@ -1286,6 +1286,159 @@
     });
   }
 
+  /* ========================================================================
+     17. Global Lifecycle, Error Recovery Wiring & Final Boot
+     ======================================================================== */
+
+  function runPostBootTasks() {
+    if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
+      runSolve();
+    }
+    if (errRecovery.initialShareCode && !errRecovery.initialShareHandled) {
+      errRecovery.initialShareHandled = true;
+      openShareModal("import", {
+        prefillCode: errRecovery.initialShareCode,
+        autoDecode: true,
+        fromHash: true,
+      });
+    }
+  }
+
+  function wireErrorRecoveryControls() {
+    $("btnConnectionRetry")?.addEventListener("click", () => {
+      if (errRecovery.connState === "session_stale") {
+        window.location.reload();
+        return;
+      }
+      if (errRecovery.connState === "storage_corrupt") {
+        openCorruptStorageDialog();
+        return;
+      }
+      probeServerHealth({ manual: true });
+    });
+
+    $("btnConnectionDismiss")?.addEventListener("click", () => {
+      hideConnectionBar();
+    });
+
+    $("btnAppErrorRetry")?.addEventListener("click", () => {
+      probeServerHealth({ manual: true });
+    });
+
+    $("btnAppErrorReload")?.addEventListener("click", () => {
+      window.location.reload();
+    });
+
+    $("btnAppErrorResetStorage")?.addEventListener("click", () => {
+      openStorageResetConfirm();
+    });
+
+    $("btnAppErrorResetKeep")?.addEventListener("click", () => {
+      hideStorageResetConfirm(true);
+    });
+
+    $("btnAppErrorResetConfirm")?.addEventListener("click", () => {
+      executeScopedStorageReset();
+    });
+
+    $("btnAppErrorDismiss")?.addEventListener("click", () => {
+      if (errRecovery.overlayDismissible) {
+        hideAppErrorOverlay(true);
+      }
+    });
+
+    window.addEventListener("offline", () => {
+      stopHealthReconnectLoop();
+      reportConnectionLost({ reason: "offline" });
+    });
+
+    window.addEventListener("online", () => {
+      if (errRecovery.connectionLost || errRecovery.bootFailed) {
+        probeServerHealth({ manual: true });
+      }
+    });
+
+    window.addEventListener("error", (ev) => {
+      if (isBenignGlobalError(ev?.message, ev?.filename, ev?.error)) return;
+      const detail = String(ev?.error?.message || ev?.message || "").trim();
+      showRuntimeCrashOverlay(
+        "Giao diện BK Plan vừa gặp lỗi đột ngột",
+        "Một thao tác trên trình duyệt bị gián đoạn ngoài dự kiến. Dữ liệu thời khóa biểu đã lưu vẫn an toàn — bạn có thể đóng thông báo này hoặc tải lại trang.",
+        detail
+      );
+    });
+
+    window.addEventListener("unhandledrejection", (ev) => {
+      const reason = ev?.reason;
+      const msg = typeof reason === "string" ? reason : String(reason?.message || "");
+      if (isBenignGlobalError(msg, "", reason)) return;
+      if (reason?.isNetworkError) {
+        reportConnectionLost({ reason: navigator.onLine === false ? "offline" : "disconnected" });
+        return;
+      }
+      if (reason?.isSessionStale || reason?.code === "CSRF_INVALID") {
+        reportSessionStale(CSRF_RELOAD_MESSAGE);
+        return;
+      }
+      if (reason?.status === 503 && reason?.code !== "QUEUE_FULL") {
+        reportConnectionLost({ reason: "maintenance", retryAfter: reason?.retryAfter ?? null });
+        return;
+      }
+      showRuntimeCrashOverlay(
+        "Một tác vụ nền của BK Plan vừa gặp sự cố",
+        "Yêu cầu đang xử lý bị gián đoạn ngoài dự kiến. Dữ liệu cục bộ vẫn được giữ nguyên — bạn có thể đóng thông báo hoặc tải lại trang.",
+        msg
+      );
+    });
+  }
+
+  function wireGlobalLifecycleHooks() {
+    // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
+    state.sessionKeepAliveTimer = setInterval(() => {
+      pingMybkSessionIfActive(false);
+    }, SESSION_KEEPALIVE_MS);
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (errRecovery.healthReconnectTimer) {
+          clearTimeout(errRecovery.healthReconnectTimer);
+          errRecovery.healthReconnectTimer = null;
+        }
+        return;
+      }
+      if ((errRecovery.connectionLost || errRecovery.bootFailed) && navigator.onLine !== false) {
+        probeServerHealth({ manual: false });
+      }
+      if (document.visibilityState === "visible") {
+        if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
+          scheduleScanFallbackPoll(state.scanRunToken, 0);
+        }
+        syncMonitorOnVisibilityResume();
+        pingMybkSessionIfActive(false);
+        resumeRadarOnVisibility();
+      }
+    });
+
+    window.addEventListener("beforeunload", () => {
+      stopHealthReconnectLoop();
+      if (errRecovery.recoveredHideTimer) {
+        clearTimeout(errRecovery.recoveredHideTimer);
+        errRecovery.recoveredHideTimer = null;
+      }
+      stopScanProgressStream();
+      stopMybkMonitorStream();
+      teardownRadarOnUnload();
+    });
+  }
+
+  // Wire global error recovery & lifecycle hooks after all feature modules are initialized
+  wireErrorRecoveryControls();
+  wireGlobalLifecycleHooks();
+
+  // Read-only storage integrity check at boot (never auto-deletes user data)
+  const initialCorruptKeys = inspectCorruptStorageKeys();
+  errRecovery.corruptStorageKeys = initialCorruptKeys;
+
   // Initialize Group B interaction managers once at boot
   initRoadmapTctlGateLinking();
   initFastTooltipManager();
@@ -1346,3 +1499,6 @@
         retryAfter,
       });
     });
+
+  // Mark client bundle ready only after all 18 modules & boot wiring complete
+  window.__BKPLAN_APP_READY__ = true;

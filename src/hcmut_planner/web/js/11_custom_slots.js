@@ -1,7 +1,6 @@
   /* ========================================================================
      Interactive Custom Timetable Blocks, Slot Context Menu & DKMH Slot Picker
      ======================================================================== */
-  const CUSTOM_BLOCKS_STORAGE_KEY = "bkplan_custom_blocks_v1";
   const CUSTOM_BLOCK_COLORS = new Set(["violet", "emerald", "amber", "rose", "cobalt", "slate"]);
 
   function generateCustomBlockId() {
@@ -18,6 +17,11 @@
     const rawColor = String(raw.color || "violet").trim().toLowerCase();
     const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
     const kind = raw.kind === "busy" ? "busy" : "custom";
+    const weeks = Array.isArray(raw.weeks)
+      ? normalizeSlotWeekList(raw.weeks)
+      : raw.weeks_raw
+        ? parseWeekList(raw.weeks_raw)
+        : [];
     return {
       id: String(raw.id || generateCustomBlockId()).trim().slice(0, 64),
       title,
@@ -27,6 +31,7 @@
       day,
       start_period: startPeriod,
       end_period: endPeriod,
+      weeks,
       color,
       kind,
       avoid_conflict: Boolean(raw.avoid_conflict),
@@ -61,11 +66,21 @@
     return (state.customBlocks || [])
       .filter((b) => Boolean(b.avoid_conflict))
       .slice(0, 60)
-      .map((b) => ({
-        day: Number(b.day),
-        start_period: Number(b.start_period),
-        end_period: Number(b.end_period),
-      }));
+      .map((b) => {
+        const weeks = normalizeSlotWeekList(b);
+        return weeks.length
+          ? {
+              day: Number(b.day),
+              start_period: Number(b.start_period),
+              end_period: Number(b.end_period),
+              weeks,
+            }
+          : {
+              day: Number(b.day),
+              start_period: Number(b.start_period),
+              end_period: Number(b.end_period),
+            };
+      });
   }
 
   function getCustomCalendarBlocksPayload() {
@@ -79,6 +94,7 @@
         day: Number(b.day),
         start_period: Number(b.start_period),
         end_period: Number(b.end_period),
+        weeks: normalizeSlotWeekList(b),
         room: b.room || "",
         note: b.note || "",
         color: b.color || "violet",
@@ -353,6 +369,106 @@
     });
   }
 
+  function inferActiveTermWeeks() {
+    const uniq = new Set();
+    const extractW = (obj) =>
+      typeof normalizeSlotWeekList === "function"
+        ? normalizeSlotWeekList(obj)
+        : Array.isArray(obj?.week_list)
+          ? obj.week_list
+          : Array.isArray(obj?.weeks)
+            ? obj.weeks
+            : [];
+    const collectFromPlan = (plan) => {
+      if (!plan?.day_schedule) return;
+      for (const arr of Object.values(plan.day_schedule)) {
+        for (const it of arr || []) {
+          for (const w of extractW(it)) uniq.add(w);
+        }
+      }
+    };
+    collectFromPlan(getSelectedPlan());
+    if (uniq.size === 0) {
+      for (const secs of Object.values(state.result?.course_sections || {})) {
+        for (const sec of secs || []) {
+          for (const sl of sec?.slots || []) {
+            for (const w of extractW(sl)) uniq.add(w);
+          }
+        }
+      }
+    }
+    if (uniq.size === 0) {
+      return Array.from({ length: 15 }, (_, idx) => idx + 1);
+    }
+    const sorted = Array.from(uniq).sort((a, b) => a - b);
+    const hasHigh = sorted.some((w) => w >= 30);
+    const hasLow = sorted.some((w) => w <= 15);
+    if (hasHigh && hasLow) {
+      return [...sorted.filter((w) => w >= 26), ...sorted.filter((w) => w < 26)];
+    }
+    return sorted;
+  }
+
+  function computeCustomBlockWeekPreset(presetKey, termWeeks = null) {
+    const key = String(presetKey || "all").trim().toLowerCase();
+    if (key === "all") return [];
+    const base = Array.isArray(termWeeks) && termWeeks.length ? termWeeks : inferActiveTermWeeks();
+    if (key === "odd") return base.filter((w) => w % 2 === 1).sort((a, b) => a - b);
+    if (key === "even") return base.filter((w) => w % 2 === 0).sort((a, b) => a - b);
+    const mid = Math.ceil(base.length / 2);
+    if (key === "first_half") return base.slice(0, mid).sort((a, b) => a - b);
+    if (key === "second_half") return base.slice(mid).sort((a, b) => a - b);
+    return [];
+  }
+
+  function syncCbWeeksPreview() {
+    const inp = $("cbWeeksInput");
+    const hint = $("cbWeeksHint");
+    const raw = String(inp?.value || "").trim();
+    const parsed =
+      typeof parseWeekInputStrict === "function"
+        ? parseWeekInputStrict(raw)
+        : { ok: true, weeks: [], error: "" };
+    const termWeeks = inferActiveTermWeeks();
+    const sameWeeks = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+    document.querySelectorAll("#cbWeekPresets [data-cb-week-preset]").forEach((btn) => {
+      const pKey = String(btn.dataset.cbWeekPreset || "");
+      let on = false;
+      if (parsed.ok) {
+        if (pKey === "all") {
+          on = parsed.weeks.length === 0;
+        } else {
+          const target = computeCustomBlockWeekPreset(pKey, termWeeks);
+          on = target.length > 0 && sameWeeks(parsed.weeks, target);
+        }
+      }
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    if (hint) {
+      if (!raw) {
+        hint.textContent = "Áp dụng: mọi tuần trong học kỳ";
+        hint.classList.remove("is-err");
+      } else if (!parsed.ok) {
+        hint.textContent = parsed.error;
+        hint.classList.add("is-err");
+      } else if (!parsed.weeks.length) {
+        hint.textContent = "Áp dụng: mọi tuần trong học kỳ";
+        hint.classList.remove("is-err");
+      } else {
+        const compact =
+          typeof formatCompactWeekRange === "function"
+            ? formatCompactWeekRange(parsed.weeks)
+            : `T${parsed.weeks.join(",")}`;
+        hint.textContent = `Áp dụng: ${compact} (${parsed.weeks.length} tuần)`;
+        hint.classList.remove("is-err");
+      }
+    }
+    return parsed;
+  }
+
   function setCustomBlockModalTab(tab) {
     const nextTab = tab === "dkmh" ? "dkmh" : "custom";
     state.cbModal.tab = nextTab;
@@ -492,6 +608,11 @@
     if ($("cbCode")) $("cbCode").value = existing ? existing.code : "";
     if ($("cbRoom")) $("cbRoom").value = existing ? existing.room : "";
     if ($("cbNote")) $("cbNote").value = existing ? existing.note : "";
+    if ($("cbWeeksInput")) {
+      $("cbWeeksInput").value = existing && Array.isArray(existing.weeks) && existing.weeks.length
+        ? formatWeekListForInput(existing.weeks)
+        : "";
+    }
     const initDay = existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2));
     const initStart = existing ? existing.start_period : Math.max(1, Math.min(16, Number(startPeriod) || 2));
     const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(16, Number(endPeriod) || initStart));
@@ -504,6 +625,7 @@
 
     syncCbColorSwatches(existing ? existing.color : "violet");
     applyCbSlotRange(initDay, initStart, initEnd);
+    syncCbWeeksPreview();
     setCustomBlockModalTab(existing ? "custom" : tab);
 
     openModal(modal, triggerEl, existing || tab === "custom" ? $("cbTitle") : $("cbDkmhSearch"));
@@ -516,7 +638,11 @@
     const out = [];
     for (const it of items) {
       if (!it || (it.role !== "d1_keep" && it.role !== "d1_swap")) continue;
-      if (Number(it.start) <= Number(block.end_period) && Number(block.start_period) <= Number(it.end)) {
+      if (
+        Number(it.start) <= Number(block.end_period) &&
+        Number(block.start_period) <= Number(it.end) &&
+        weeksOverlap(it, block)
+      ) {
         const code = String(it.code || "").trim();
         if (code && !seen.has(code)) {
           seen.add(code);
@@ -936,6 +1062,22 @@
     sfx()?.playTap();
   });
 
+  $("cbWeekPresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cb-week-preset]");
+    if (!btn) return;
+    const presetKey = String(btn.dataset.cbWeekPreset || "all");
+    const weeks = computeCustomBlockWeekPreset(presetKey);
+    if ($("cbWeeksInput")) {
+      $("cbWeeksInput").value = weeks.length ? formatWeekListForInput(weeks) : "";
+    }
+    syncCbWeeksPreview();
+    sfx()?.playTap();
+  });
+
+  $("cbWeeksInput")?.addEventListener("input", () => {
+    syncCbWeeksPreview();
+  });
+
   $("cbDkmhSearch")?.addEventListener("input", () => renderCbDkmhList());
   $("cbDkmhNoClashOnly")?.addEventListener("change", () => renderCbDkmhList());
 
@@ -996,6 +1138,15 @@
       $("cbTitle")?.focus();
       return;
     }
+    const weeksParsed = parseWeekInputStrict($("cbWeeksInput")?.value || "");
+    if (!weeksParsed.ok) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = weeksParsed.error;
+      }
+      $("cbWeeksInput")?.focus();
+      return;
+    }
     const editId = state.cbModal.editId;
     const prevBlock = editId ? state.customBlocks.find((b) => b.id === editId) : null;
     const isBusyKind = prevBlock?.kind === "busy" && state.cbModal.color === "slate" && title.toLowerCase() === "giờ bận";
@@ -1008,6 +1159,7 @@
       day: Number($("cbDay")?.value || 2),
       start_period: Number($("cbStartPeriod")?.value || 2),
       end_period: Number($("cbEndPeriod")?.value || 2),
+      weeks: weeksParsed.weeks,
       color: state.cbModal.color,
       kind: isBusyKind ? "busy" : "custom",
       avoid_conflict: Boolean($("cbAvoidConflict")?.checked),

@@ -141,7 +141,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261211a">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261211b">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -3472,6 +3472,19 @@
             <div class="cb-time-preview num" id="cbTimePreview">Thứ 2 · Tiết 2–3 (07:00–08:50)</div>
 
             <div class="field-group">
+              <label for="cbWeeksInput">Tuần áp dụng (tùy chọn)</label>
+              <div class="cb-dkmh-presets" id="cbWeekPresets" role="group" aria-label="Chọn nhanh tuần áp dụng">
+                <button type="button" class="cb-dkmh-preset-btn is-active" data-cb-week-preset="all" aria-pressed="true">Mọi tuần</button>
+                <button type="button" class="cb-dkmh-preset-btn" data-cb-week-preset="odd" aria-pressed="false">Tuần lẻ</button>
+                <button type="button" class="cb-dkmh-preset-btn" data-cb-week-preset="even" aria-pressed="false">Tuần chẵn</button>
+                <button type="button" class="cb-dkmh-preset-btn" data-cb-week-preset="first_half" aria-pressed="false">Nửa đầu</button>
+                <button type="button" class="cb-dkmh-preset-btn" data-cb-week-preset="second_half" aria-pressed="false">Nửa sau</button>
+              </div>
+              <input type="text" id="cbWeeksInput" maxlength="120" class="mono" placeholder="Để trống = mọi tuần · VD: 1-8 hoặc 2,4,6,8">
+              <div class="cb-time-preview num" id="cbWeeksHint">Áp dụng: mọi tuần trong học kỳ</div>
+            </div>
+
+            <div class="field-group">
               <span class="cb-field-label">Màu sắc khối</span>
               <div class="cb-swatches" id="cbColorSwatches" role="radiogroup" aria-label="Chọn màu khối">
                 <button type="button" class="cb-swatch is-violet is-active" data-cb-color="violet" role="radio" aria-checked="true" aria-label="Tím" title="Tím"></button>
@@ -4006,8 +4019,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261211a"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261211a"></script>
+  <script src="/static/sfx.js?v=20261211b"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261211b"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from .schedule import Campus
+from .schedule import Campus, parse_week_mask
 from .text import canonical_term
 
 Code = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,19}$")]
@@ -463,11 +463,45 @@ class CustomBusySlot(_Base):
     day: int = Field(ge=2, le=8)
     start_period: int = Field(ge=1, le=16)
     end_period: int = Field(ge=1, le=16)
+    weeks: tuple[Week, ...] = ()
+    weeks_raw: str = ""
+
+    @field_validator("weeks", mode="before")
+    @classmethod
+    def _normalize_weeks_input(cls, value: Any) -> Any:
+        if value is None or value == "":
+            return ()
+        if isinstance(value, str):
+            return parse_week_mask(value)
+        if isinstance(value, (list, tuple, set, frozenset)):
+            cleaned: list[int] = []
+            for raw in value:
+                if type(raw) is bool:
+                    raise ValueError("Tuần học phải là số nguyên từ 1 đến 53.")
+                w = int(raw)
+                if not 1 <= w <= 53:
+                    raise ValueError("Tuần học phải nằm trong khoảng 1–53.")
+                if w not in cleaned:
+                    cleaned.append(w)
+            return tuple(sorted(cleaned))
+        return value
+
+    @field_validator("weeks_raw", mode="before")
+    @classmethod
+    def _clean_weeks_raw(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()[:120]
 
     @model_validator(mode="after")
     def _validate_period_order(self) -> Self:
         if self.end_period < self.start_period:
             raise ValueError("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.")
+        if not self.weeks and self.weeks_raw:
+            parsed = parse_week_mask(self.weeks_raw)
+            object.__setattr__(self, "weeks", tuple(sorted(set(parsed))))
+        elif self.weeks:
+            object.__setattr__(self, "weeks", tuple(sorted(set(self.weeks))))
         return self
 
 

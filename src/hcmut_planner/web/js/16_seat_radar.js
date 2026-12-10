@@ -1,5 +1,5 @@
   /* ========================================================================
-     17. BK Seat Radar — Minimalist Single Popup & Continuous Live Ticker
+     16. BK Seat Radar — Minimalist Single Popup & Continuous Live Ticker
      ======================================================================== */
   const RADAR_PREFS_KEY = "bkplan_radar_prefs_v1";
 
@@ -246,7 +246,7 @@
     const allSecs = Array.isArray(liveInfo?.sections) ? liveInfo.sections : [];
     const tgKey = normalizeGroupKey(targetGroup || "");
     const filtered = tgKey
-      ? allSecs.filter((s) => normalizeGroupKey(s.group || "") === tgKey)
+      ? allSecs.filter((s) => sectionMatchesGroup(s, tgKey))
       : allSecs.slice(0, 4);
     const rowsToShow = filtered.length ? filtered : allSecs.slice(0, 3);
     if (!rowsToShow.length) {
@@ -1546,17 +1546,26 @@
     runPersonalRadarPoll([], { silent: false })
   );
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && state.hasWorkspace) {
-      if (radarState.esReconnectTimer) {
-        clearTimeout(radarState.esReconnectTimer);
-        radarState.esReconnectTimer = null;
-      }
+  function refreshRadarAfterSolveIfActive() {
+    if (
+      radarState.data?.smart_config?.enabled ||
+      (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
+      ($("radarModal") && !$("radarModal").hidden)
+    ) {
       refreshRadarState();
     }
-  });
+  }
 
-  window.addEventListener("beforeunload", () => {
+  function resumeRadarOnVisibility() {
+    if (!state.hasWorkspace) return;
+    if (radarState.esReconnectTimer) {
+      clearTimeout(radarState.esReconnectTimer);
+      radarState.esReconnectTimer = null;
+    }
+    refreshRadarState();
+  }
+
+  function teardownRadarOnUnload() {
     if (radarState.esReconnectTimer) clearTimeout(radarState.esReconnectTimer);
     if (radarState.tickerTimer) clearInterval(radarState.tickerTimer);
     if (radarState.es) {
@@ -1566,4 +1575,4 @@
         // Ignore.
       }
     }
-  });
+  }

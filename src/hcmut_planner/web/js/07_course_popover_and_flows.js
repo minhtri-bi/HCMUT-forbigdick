@@ -1,4 +1,14 @@
   /* ---- Course Click Popover (Ultra-Minimal 1-Popup Surface) ---- */
+  function renderSectionSeatTag(sec) {
+    if (sec?.remaining == null || sec?.capacity == null) return "";
+    const rem = Number(sec.remaining);
+    const cap = Number(sec.capacity);
+    if (!Number.isFinite(rem) || !Number.isFinite(cap) || cap <= 0) return "";
+    const lvl = rem <= 0 ? 4 : rem <= 3 || sec.tight ? 3 : rem <= 10 ? 2 : 0;
+    const lbl = rem <= 0 ? "Đầy" : sec.tight && rem <= 3 ? `Sát chỗ (${rem})` : `Còn ${rem}`;
+    return `<span class="seat-tag seat-lvl-${lvl} num" title="${escapeHtml(`${sec.registered ?? cap - rem}/${cap} đã ĐK`)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(lbl)}</span>`;
+  }
+
   function openCoursePopover(slot, anchorEl) {
     closeSlotContextMenu();
     closeVariantPopover();
@@ -563,13 +573,8 @@
         applyFilterToControls(data.filter);
         renderApp();
         syncSelectedPlanReminders({ refreshPreview: true });
-        if (
-          typeof refreshRadarState === "function" &&
-          (radarState.data?.smart_config?.enabled ||
-            (radarState.data?.opportunities && radarState.data.opportunities.length > 0) ||
-            ($("radarModal") && !$("radarModal").hidden))
-        ) {
-          refreshRadarState();
+        if (typeof refreshRadarAfterSolveIfActive === "function") {
+          refreshRadarAfterSolveIfActive();
         }
         pulsePlanRank();
       }

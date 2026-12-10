@@ -32,6 +32,7 @@ from ..domain.models import (
 from ..domain.schedule import (
     compute_weekday_free_metrics,
     day_has_lunch_clash,
+    section_hits_busy_slots,
     section_matches_group,
     section_schedule_signature,
     sections_conflict,
@@ -180,14 +181,8 @@ def _sections_conflict(
 
 
 def _section_hits_busy_slots(sec: WorkspaceSection, busy_slots: Sequence[CustomBusySlot]) -> bool:
-    """Return True if any meeting slot of ``sec`` overlaps any user-defined busy interval."""
-    if not busy_slots:
-        return False
-    for sl in sec.slots:
-        for b in busy_slots:
-            if sl.day == b.day and sl.start <= b.end_period and b.start_period <= sl.end:
-                return True
-    return False
+    """Return True if any meeting slot of ``sec`` overlaps any user-defined busy interval (week-aware)."""
+    return section_hits_busy_slots(sec, busy_slots)
 
 
 def _build_friend_target_map(targets: Sequence[FriendTargetCourse]) -> dict[str, str]:

@@ -1110,10 +1110,8 @@ function sliceBetween(startMarker, endMarker) {
 }
 
 const code = [
-  sliceBetween("function normalizeSlotWeekList(", "function renderMobileAgenda("),
+  sliceBetween("function normalizeCampus(", "/* ---- End 00_schedule_primitives ---- */"),
   sliceBetween("function assignOverlapLanes(", "function renderMergedTimetable("),
-  sliceBetween("function findSectionClashes(", "function renderSectionSeatTag("),
-  sliceBetween("function normalizeGroupKey(", "function bytesToBase64Url("),
   sliceBetween("const SHARE_MAX_INPUT_LEN =", "function classifySharedCourses("),
   sliceBetween("function getShareCourseToneClass(", "function syncShareViewModeUi("),
   sliceBetween("function slotsOverlapRanges(", "function applyFriendMatchFromDecoded("),

@@ -1437,99 +1437,6 @@
     return `<span class="seat-tag seat-lvl-${st.lvl} num" title="${escapeHtml(seatTitle)}"><span class="seat-dot" aria-hidden="true"></span>${escapeHtml(label)}</span>`;
   }
 
-  function normalizeSlotWeekList(it) {
-    const raw = Array.isArray(it)
-      ? it
-      : Array.isArray(it?.week_list)
-        ? it.week_list
-        : Array.isArray(it?.weeks)
-          ? it.weeks
-          : [];
-    const uniq = new Set();
-    for (const v of raw) {
-      const n = Number(v);
-      if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
-    }
-    return Array.from(uniq).sort((a, b) => a - b);
-  }
-
-  function slotsOverlapPeriods(a, b) {
-    const as = Number(a?.start);
-    const ae = Number(a?.end);
-    const bs = Number(b?.start);
-    const be = Number(b?.end);
-    return Number.isFinite(as) && Number.isFinite(ae) && Number.isFinite(bs) && Number.isFinite(be) && as <= be && bs <= ae;
-  }
-
-  function slotsShareWeekJs(a, b) {
-    const wa = normalizeSlotWeekList(a);
-    const wb = normalizeSlotWeekList(b);
-    if (!wa.length || !wb.length) return true;
-    const setB = new Set(wb);
-    return wa.some((w) => setB.has(w));
-  }
-
-  function slotsAreDisjointWeeks(a, b) {
-    if (!a || !b || a.isCustomBlock || b.isCustomBlock) return false;
-    const wa = normalizeSlotWeekList(a);
-    const wb = normalizeSlotWeekList(b);
-    if (!wa.length || !wb.length) return false;
-    return !slotsShareWeekJs(wa, wb);
-  }
-
-  function formatCompactWeekRange(weekList, startWeek) {
-    const ws = normalizeSlotWeekList(weekList);
-    if (!ws.length) {
-      const sw = Number(startWeek);
-      return Number.isInteger(sw) && sw > 0 ? `T${sw}` : "";
-    }
-    if (ws.length === 1) return `T${ws[0]}`;
-    let contiguous = true;
-    let sameParityGapped = true;
-    for (let i = 1; i < ws.length; i += 1) {
-      const diff = ws[i] - ws[i - 1];
-      if (diff !== 1) contiguous = false;
-      if (diff < 2 || diff % 2 !== 0) sameParityGapped = false;
-    }
-    if (contiguous) return `T${ws[0]}–${ws[ws.length - 1]}`;
-    if (sameParityGapped) {
-      return ws.length <= 3
-        ? `T${ws.join(",")}`
-        : `T${ws[0]},${ws[1]}…${ws[ws.length - 1]}`;
-    }
-    const runs = [];
-    let runStart = ws[0];
-    let runEnd = ws[0];
-    for (let i = 1; i < ws.length; i += 1) {
-      if (ws[i] === runEnd + 1) {
-        runEnd = ws[i];
-      } else {
-        runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
-        runStart = ws[i];
-        runEnd = ws[i];
-      }
-    }
-    runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
-    const joined = `T${runs.join(",")}`;
-    return joined.length <= 10 ? joined : `T${runs[0]}…${ws[ws.length - 1]}`;
-  }
-
-  function formatSectionCompactWeeks(sec) {
-    const slots = Array.isArray(sec?.slots) ? sec.slots : [];
-    const labels = [];
-    const seen = new Set();
-    for (const sl of slots) {
-      const ws = normalizeSlotWeekList(sl);
-      if (!ws.length) continue;
-      const lbl = formatCompactWeekRange(ws, ws[0]);
-      if (lbl && !seen.has(lbl)) {
-        seen.add(lbl);
-        labels.push(lbl);
-      }
-    }
-    return labels.join(" / ");
-  }
-
   function renderMobileAgenda(plan) {
     const tabsEl = $("mobileDayTabs");
     const listEl = $("mobileAgendaList");
@@ -1600,6 +1507,10 @@
                 b.start_period === b.end_period
                   ? `T${b.start_period}`
                   : `T${b.start_period}–${b.end_period}`;
+              const cbWeeks = normalizeSlotWeekList(b);
+              const cbWeekBadge = cbWeeks.length
+                ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`Áp dụng Tuần ${cbWeeks.join(", ")}`)}">${escapeHtml(formatCompactWeekRange(cbWeeks))}</span>`
+                : "";
               const kindBadge =
                 b.kind === "busy"
                   ? `<span class="week-tag">Giờ bận</span>`
@@ -1613,7 +1524,7 @@
                   <div class="agenda-card-title">${escapeHtml(b.title)}</div>
                   <div class="agenda-card-foot mono">
                     <span class="slot-code">${escapeHtml(b.code || (b.kind === "busy" ? "Bận" : "Tùy chỉnh"))}</span>
-                    <span class="slot-meta-right">${kindBadge}</span>
+                    <span class="slot-meta-right">${cbWeekBadge}${kindBadge}</span>
                   </div>
                 </button>`;
             }
@@ -1758,6 +1669,7 @@
         customBlock: b,
         start: Number(b.start_period),
         end: Number(b.end_period),
+        week_list: normalizeSlotWeekList(b),
       });
     }
 
@@ -1835,6 +1747,7 @@
                 !other.isCustomBlock &&
                 (other.role === "d1_keep" || other.role === "d1_swap") &&
                 other.code &&
+                weeksOverlap(other, b) &&
                 !seenD1.has(other.code)
               ) {
                 seenD1.add(other.code);
@@ -1843,6 +1756,10 @@
             }
           }
         }
+        const cbWeeks = normalizeSlotWeekList(b);
+        const cbWeekTag = cbWeeks.length
+          ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`Áp dụng Tuần ${cbWeeks.join(", ")}`)}">${escapeHtml(formatCompactWeekRange(cbWeeks))}</span>`
+          : "";
         const hasD1Clash = d1ClashCodes.length > 0;
         const colorCls = `is-cb-${escapeHtml(b.color || "violet")}${isBusy ? " is-cb-busy" : ""}${hasD1Clash ? " is-d1-clash" : ""}`;
         const subLeft = hasD1Clash
@@ -1858,6 +1775,7 @@
           b.title,
           b.code ? `(${b.code})` : "",
           `${pLabel}${clockStr ? ` · ${clockStr}` : ""}`,
+          cbWeeks.length ? `Tuần ${cbWeeks.join(", ")}` : "",
           b.room || "",
           clashTip,
           b.note || "",
@@ -1874,7 +1792,7 @@
             <div class="slot-title">${escapeHtml(b.title)}</div>
             <div class="slot-sub">
               <span class="${subCls}">${escapeHtml(subLeft)}</span>
-              <span class="slot-meta-right num">${b.include_in_calendar ? `<span class="week-tag" title="Xuất trên BKalendar &amp; .ics">Cal</span>` : ""}</span>
+              <span class="slot-meta-right num">${cbWeekTag}${b.include_in_calendar ? `<span class="week-tag" title="Xuất trên BKalendar &amp; .ics">Cal</span>` : ""}</span>
             </div>
           </button>`;
       }
@@ -2847,7 +2765,7 @@
     }).length;
 
     let matchedSec = targetGrp
-      ? secs.find((s) => normalizeGroupKey(s?.group) === targetGrp) || null
+      ? secs.find((s) => sectionMatchesGroup(s, targetGrp)) || null
       : null;
     if (!matchedSec && secs.length === 1) matchedSec = secs[0];
 

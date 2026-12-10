@@ -767,133 +767,31 @@
     }
   });
 
-  function runPostBootTasks() {
-    if (state.hasWorkspace && getCustomBusySlotsPayload().length > 0) {
-      runSolve();
-    }
-    if (errRecovery.initialShareCode && !errRecovery.initialShareHandled) {
-      errRecovery.initialShareHandled = true;
-      openShareModal("import", {
-        prefillCode: errRecovery.initialShareCode,
-        autoDecode: true,
-        fromHash: true,
-      });
+  function ensureMybkMonitorStreamRunning() {
+    if (!monitorState.eventSource) {
+      startMybkMonitorStream();
     }
   }
 
-  function wireErrorRecoveryControls() {
-    $("btnConnectionRetry")?.addEventListener("click", () => {
-      if (errRecovery.connState === "session_stale") {
-        window.location.reload();
-        return;
-      }
-      if (errRecovery.connState === "storage_corrupt") {
-        openCorruptStorageDialog();
-        return;
-      }
-      probeServerHealth({ manual: true });
-    });
-
-    $("btnConnectionDismiss")?.addEventListener("click", () => {
-      hideConnectionBar();
-    });
-
-    $("btnAppErrorRetry")?.addEventListener("click", () => {
-      probeServerHealth({ manual: true });
-    });
-
-    $("btnAppErrorReload")?.addEventListener("click", () => {
-      window.location.reload();
-    });
-
-    $("btnAppErrorResetStorage")?.addEventListener("click", () => {
-      openStorageResetConfirm();
-    });
-
-    $("btnAppErrorResetKeep")?.addEventListener("click", () => {
-      hideStorageResetConfirm(true);
-    });
-
-    $("btnAppErrorResetConfirm")?.addEventListener("click", () => {
-      executeScopedStorageReset();
-    });
-
-    $("btnAppErrorDismiss")?.addEventListener("click", () => {
-      if (errRecovery.overlayDismissible) {
-        hideAppErrorOverlay(true);
-      }
-    });
-
-    window.addEventListener("offline", () => {
-      stopHealthReconnectLoop();
-      reportConnectionLost({ reason: "offline" });
-    });
-
-    window.addEventListener("online", () => {
-      if (errRecovery.connectionLost || errRecovery.bootFailed) {
-        probeServerHealth({ manual: true });
-      }
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        if (errRecovery.healthReconnectTimer) {
-          clearTimeout(errRecovery.healthReconnectTimer);
-          errRecovery.healthReconnectTimer = null;
-        }
-        return;
-      }
-      if ((errRecovery.connectionLost || errRecovery.bootFailed) && navigator.onLine !== false) {
-        probeServerHealth({ manual: false });
-      }
-    });
-
-    window.addEventListener("beforeunload", () => {
-      stopHealthReconnectLoop();
-      if (errRecovery.recoveredHideTimer) {
-        clearTimeout(errRecovery.recoveredHideTimer);
-        errRecovery.recoveredHideTimer = null;
-      }
-    });
-
-    window.addEventListener("error", (ev) => {
-      if (isBenignGlobalError(ev?.message, ev?.filename, ev?.error)) return;
-      const detail = String(ev?.error?.message || ev?.message || "").trim();
-      showRuntimeCrashOverlay(
-        "Giao diện BK Plan vừa gặp lỗi đột ngột",
-        "Một thao tác trên trình duyệt bị gián đoạn ngoài dự kiến. Dữ liệu thời khóa biểu đã lưu vẫn an toàn — bạn có thể đóng thông báo này hoặc tải lại trang.",
-        detail
-      );
-    });
-
-    window.addEventListener("unhandledrejection", (ev) => {
-      const reason = ev?.reason;
-      const msg = typeof reason === "string" ? reason : String(reason?.message || "");
-      if (isBenignGlobalError(msg, "", reason)) return;
-      if (reason?.isNetworkError) {
-        reportConnectionLost({ reason: navigator.onLine === false ? "offline" : "disconnected" });
-        return;
-      }
-      if (reason?.isSessionStale || reason?.code === "CSRF_INVALID") {
-        reportSessionStale(CSRF_RELOAD_MESSAGE);
-        return;
-      }
-      if (reason?.status === 503 && reason?.code !== "QUEUE_FULL") {
-        reportConnectionLost({ reason: "maintenance", retryAfter: reason?.retryAfter ?? null });
-        return;
-      }
-      showRuntimeCrashOverlay(
-        "Một tác vụ nền của BK Plan vừa gặp sự cố",
-        "Yêu cầu đang xử lý bị gián đoạn ngoài dự kiến. Dữ liệu cục bộ vẫn được giữ nguyên — bạn có thể đóng thông báo hoặc tải lại trang.",
-        msg
-      );
-    });
+  function resetMonitorWebhookState() {
+    monitorState.webhook = {
+      loaded: false,
+      loading: false,
+      busy: false,
+      configured: false,
+      masked: "",
+      notify_on: "green",
+      expires_at: null,
+      last_sent_at: null,
+      send_count: 0,
+    };
+    if ($("inpMonitorWebhookUrl")) $("inpMonitorWebhookUrl").value = "";
+    renderMonitorWebhookUi();
   }
 
-  wireErrorRecoveryControls();
-  window.__BKPLAN_APP_READY__ = true;
-
-  // Read-only storage integrity check at boot (never auto-deletes user data)
-  const initialCorruptKeys = inspectCorruptStorageKeys();
-  errRecovery.corruptStorageKeys = initialCorruptKeys;
+  function syncMonitorOnVisibilityResume() {
+    if (monitorState.pollTimer && !monitorState.pollInFlight && !monitorState.eventSource) {
+      scheduleMonitorFallbackPoll(0);
+    }
+  }
 

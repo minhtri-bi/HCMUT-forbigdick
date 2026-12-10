@@ -1572,7 +1572,7 @@
 
   function applyStaggerCascade(containerEl, selector, maxItems = 8) {
     if (!containerEl || prefersReducedMotion()) return;
-    if (state.skipNextCascade) return;
+    if (typeof isCascadeSkipped === "function" && isCascadeSkipped()) return;
     const nodes = containerEl.querySelectorAll(selector);
     const limit = Math.min(nodes.length, maxItems);
     for (let i = 0; i < limit; i++) {
@@ -1694,25 +1694,6 @@
   const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
   const CSRF_RELOAD_MESSAGE =
     "Phiên trình duyệt đã cũ sau khi khởi động lại app — nhấn F5 để tải lại trang.";
-
-  const PERIOD_TIMES = {
-    1: ["06:00", "06:50"],
-    2: ["07:00", "07:50"],
-    3: ["08:00", "08:50"],
-    4: ["09:00", "09:50"],
-    5: ["10:00", "10:50"],
-    6: ["11:00", "11:50"],
-    7: ["12:00", "12:50"],
-    8: ["13:00", "13:50"],
-    9: ["14:00", "14:50"],
-    10: ["15:00", "15:50"],
-    11: ["16:00", "16:50"],
-    12: ["17:00", "17:50"],
-    13: ["18:00", "18:50"],
-    14: ["19:00", "19:50"],
-    15: ["20:00", "20:50"],
-    16: ["21:00", "21:50"],
-  };
 
   const ROLE_NAMES = {
     d1_keep: "Đợt 1 giữ nguyên",

@@ -43,6 +43,11 @@ def test_web_bundle_matches_modular_js_sources():
     assert disk_files == sorted(bundler.WEB_JS_MODULES), (
         f"Manifest mismatch: disk={disk_files} vs manifest={list(bundler.WEB_JS_MODULES)}"
     )
+    assert list(bundler.WEB_JS_MODULES) == sorted(bundler.WEB_JS_MODULES), (
+        f"WEB_JS_MODULES manifest out of numeric order: {list(bundler.WEB_JS_MODULES)}"
+    )
+    assert bundler.find_missing_dom_ids(WEB_DIR, js_dir) == []
+    assert bundler.find_tdz_forward_refs(js_dir, bundler.WEB_JS_MODULES) == []
     assembled = bundler.assemble_web_bundle(js_dir)
     actual = (WEB_DIR / "app.js").read_text(encoding="utf-8").replace("\r\n", "\n")
     assert actual == assembled, (

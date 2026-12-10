@@ -64,7 +64,7 @@ def test_h1_matches_course_search_and_slot_finder_node() -> None:
         + r"""
 const code = [
   sliceBetween("function foldVi(", "const EXCLUDED_CATEGORY_ORDER"),
-  sliceBetween("function findSectionClashes(", "function renderSectionSeatTag("),
+  sliceBetween("function findSectionClashes(", "/* ---- End 00_schedule_primitives ---- */"),
   sliceBetween("function getCourseMetaLookup(", "function clearSlotSelectionVisuals("),
 ].join("\n\n");
 
@@ -144,7 +144,7 @@ def test_h2_m1_find_section_clashes_meta_lookup_and_modal_reset_node() -> None:
         + r"""
 const code = [
   sliceBetween("function foldVi(", "const EXCLUDED_CATEGORY_ORDER"),
-  sliceBetween("function findSectionClashes(", "function renderSectionSeatTag("),
+  sliceBetween("function findSectionClashes(", "/* ---- End 00_schedule_primitives ---- */"),
   sliceBetween("function getCourseMetaLookup(", "function clearSlotSelectionVisuals("),
   sliceBetween("function applyCbSlotRange(", "function findOverlappingD1CodesForBlock("),
 ].join("\n\n");
@@ -449,7 +449,7 @@ def test_m5_friend_pin_replaces_own_lock_without_self_clash_node() -> None:
         _SLICE_HELPER_JS
         + r"""
 const code = [
-  sliceBetween("function normalizeGroupKey(", "function bytesToBase64Url("),
+  sliceBetween("function normalizeGroupKey(", "function parseWeekInputStrict("),
   sliceBetween("function slotsOverlapRanges(", "function applyFriendMatchFromDecoded("),
   sliceBetween("function applyFriendPinFromDecoded(", "// Share Modal & Friend-Match Event Bindings"),
 ].join("\n\n");
@@ -688,7 +688,7 @@ def test_l1_gpa_reverse_solver_python_js_parity_and_auto_assign_node() -> None:
 const code = [
   sliceBetween("const GPA_AUTO_STEPS =", "const GPA_WEIGHT_PRESETS ="),
   sliceBetween("function solveRequiredTermAvgGpa4(", "function describeRequiredTermBand("),
-  sliceBetween("function autoAssignCourseTargets(", "function findSectionClashes("),
+  sliceBetween("function autoAssignCourseTargets(", "/* ---- GPA Studio Event Bindings ---- */"),
 ].join("\n\n");
 
 let lastToast = "";
@@ -788,7 +788,7 @@ def test_l3_tab2_slot_range_sync_and_preset_chips_node() -> None:
         + r"""
 const code = [
   sliceBetween("function foldVi(", "const EXCLUDED_CATEGORY_ORDER"),
-  sliceBetween("function findSectionClashes(", "function renderSectionSeatTag("),
+  sliceBetween("function findSectionClashes(", "/* ---- End 00_schedule_primitives ---- */"),
   sliceBetween("function getCourseMetaLookup(", "function clearSlotSelectionVisuals("),
   sliceBetween("function applyCbSlotRange(", "function syncCbColorSwatches("),
 ].join("\n\n");
@@ -937,7 +937,7 @@ def test_l2_l3_l4_static_html_css_js_readme_contracts() -> None:
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211a"
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211b"
     assert 'TM_EXPECTED_VERSION = "1.2.6"' in js
     assert "state.lastFilter" not in js
 
@@ -971,12 +971,15 @@ def test_audit_24h_frontend_static_contracts() -> None:
     assert "Object.prototype.hasOwnProperty.call(M, raw)" in html
     assert 'id="loginFormError" role="alert"' in html
 
-    # M-FE-6: #btnClearSession resets monitorState.webhook & Compare Pick syncs reminders + closes variant popover
+    # M-FE-6: #btnClearSession resets monitorState.webhook (via TDZ-safe resetMonitorWebhookState) & Compare Pick syncs reminders + closes variant popover
     clear_idx = js.index('$("btnClearSession")?.addEventListener')
     clear_block = js[clear_idx : clear_idx + 1800]
-    assert "monitorState.webhook =" in clear_block
-    assert "inpMonitorWebhookUrl" in clear_block
-    assert "renderMonitorWebhookUi()" in clear_block
+    assert "resetMonitorWebhookState()" in clear_block
+    reset_fn_idx = js.index("function resetMonitorWebhookState()")
+    reset_fn_block = js[reset_fn_idx : reset_fn_idx + 600]
+    assert "monitorState.webhook =" in reset_fn_block
+    assert "inpMonitorWebhookUrl" in reset_fn_block
+    assert "renderMonitorWebhookUi()" in reset_fn_block
 
     cmp_pick_idx = js.index('$("btnComparePickA")?.addEventListener')
     cmp_pick_block = js[cmp_pick_idx : cmp_pick_idx + 1200]

@@ -20,6 +20,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from .domain.models import TkbCalendarRow
+from .domain.schedule import safe_parse_week_mask
 
 ASIA_HO_CHI_MINH = "Asia/Ho_Chi_Minh"
 _HCM_TZ = timezone(timedelta(hours=7))
@@ -1527,12 +1528,62 @@ def build_calendar_export_bundle(
                 if note_val:
                     blk_desc_lines.append(f"Ghi chú: {note_val}")
 
+                blk_raw_weeks = blk.get("weeks")
+                blk_weeks_list: list[int] = []
+                if isinstance(blk_raw_weeks, (list, tuple)):
+                    for rw in blk_raw_weeks:
+                        if isinstance(rw, bool):
+                            continue
+                        try:
+                            wi = int(rw)
+                        except (TypeError, ValueError):
+                            continue
+                        if 1 <= wi <= 53 and wi not in blk_weeks_list:
+                            blk_weeks_list.append(wi)
+                elif blk.get("weeks_raw"):
+                    blk_weeks_list = list(safe_parse_week_mask(str(blk.get("weeks_raw") or "")))
+
+                if blk_weeks_list:
+                    blk_desc_lines.append(
+                        f"Tuần áp dụng ({len(blk_weeks_list)} tuần): {', '.join(str(w) for w in blk_weeks_list)}"
+                    )
+
+                blk_ex_count = 0
                 if use_single_week:
                     blk_anchor_monday = start_monday_utc
                     blk_weeks_count = 1
                     blk_recurrence: list[str] = []
+                    blk_first_idx = 0
                     blk_desc_lines.append(f"Xem thử 1 tuần (Tuần hiện tại: {week_range_label})")
+                elif blk_weeks_list:
+                    blk_indexed = _weeks_list_to_indexed_tuple(blk_weeks_list, semester=semester)
+                    blk_row = TkbCalendarRow(
+                        code=code_val or "CUSTOM",
+                        name=title_val,
+                        group="Giờ bận" if kind_val == "busy" else "Tự tạo",
+                        credits=0,
+                        weekday=day_val,
+                        periods=periods_str,
+                        start_hm=start_hm,
+                        end_hm=end_hm,
+                        room=room_val,
+                        campus="",
+                        weeks=blk_indexed,
+                    )
+                    w0_blk, i1_blk = _find_index0_and_week1(blk_indexed)
+                    if _is_synthetic_relative_row(blk_row, semester, w0_blk, i1_blk):
+                        eff_w0 = w0_blk if w0_blk is not None else min_relative_week0
+                        blk_anchor_monday = start_monday_utc + timedelta(
+                            weeks=(eff_w0 - min_relative_week0)
+                        )
+                    else:
+                        blk_anchor_monday = _find_monday_of_index0(i1_blk, w0_blk, semester)
+                    blk_first_idx, blk_recurrence, blk_ex_count = _build_recurrence_lines(
+                        blk_row, blk_anchor_monday
+                    )
+                    blk_weeks_count = len(blk_weeks_list)
                 else:
+                    blk_first_idx = 0
                     if resolved_min_monday is not None and resolved_max_monday is not None:
                         blk_anchor_monday = resolved_min_monday
                         blk_weeks_count = max(
@@ -1547,8 +1598,8 @@ def build_calendar_export_bundle(
                         else []
                     )
 
-                blk_start_utc = date_of_index(0, start_hm, blk_anchor_monday, day_val)
-                blk_end_utc = date_of_index(0, end_hm, blk_anchor_monday, day_val)
+                blk_start_utc = date_of_index(blk_first_idx, start_hm, blk_anchor_monday, day_val)
+                blk_end_utc = date_of_index(blk_first_idx, end_hm, blk_anchor_monday, day_val)
                 blk_description = "\n".join(blk_desc_lines)
                 blk_rrule = next((r for r in blk_recurrence if r.startswith("RRULE:")), "")
                 blk_google_url = build_google_calendar_template_url(
@@ -1589,6 +1640,8 @@ def build_calendar_export_bundle(
                         "start_iso": format_hcm_iso(blk_start_utc),
                         "end_iso": format_hcm_iso(blk_end_utc),
                         "recurrence": blk_recurrence,
+                        "has_exdate": bool(blk_ex_count > 0),
+                        "exdate_count": int(blk_ex_count),
                         "colorId": blk_color_id,
                         "is_dkmh_reminder": False,
                         "is_custom_block": True,

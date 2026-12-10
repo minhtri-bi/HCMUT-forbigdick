@@ -886,7 +886,7 @@ def test_gpa_major_credit_reconciliation_frontend_and_docs_contract():
 const fs = require("fs");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
-const slice = src.slice(src.indexOf("const GPA_DEFAULT_SCALE = ["), src.indexOf("function findSectionClashes("));
+const slice = src.slice(src.indexOf("const GPA_DEFAULT_SCALE = ["), src.indexOf("/* ---- GPA Studio Event Bindings ---- */"));
 const sandbox = {
   state: {
     workspaceMeta: { program_id: "cs_2024", cohort_year: 2024, active_term: "HK252", source_mode: "live_mybk" },

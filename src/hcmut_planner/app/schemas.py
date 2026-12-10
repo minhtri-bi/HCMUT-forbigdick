@@ -18,6 +18,7 @@ from pydantic import (
 )
 
 from ..domain.models import CustomBusySlot, InteractiveFilter, WorkspaceData
+from ..domain.schedule import parse_week_mask
 
 _COURSE_CODE_RE = re.compile(r"^[A-Z]{2}\d{3}[0-9A-Z]$")
 
@@ -157,7 +158,7 @@ class RoadmapCheckSatRequest(_RequestDto):
                 continue
             seen.add(code)
             cleaned.append(code)
-            if len(cleaned) >= 8:
+            if len(cleaned) >= 20:
                 break
         self.codes = cleaned
         if not self.codes:
@@ -192,11 +193,35 @@ class CustomCalendarBlock(_RequestDto):
     note: str = Field(default="", max_length=300)
     color: str = Field(default="violet", max_length=24)
     kind: Literal["custom", "busy"] = "custom"
+    weeks: list[int] = Field(default_factory=list, max_length=53)
+    weeks_raw: str = Field(default="", max_length=120)
+
+    @field_validator("weeks", mode="before")
+    @classmethod
+    def _clean_weeks(cls, value: Any) -> list[int]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            return list(parse_week_mask(value))
+        if isinstance(value, (list, tuple, set, frozenset)):
+            cleaned: list[int] = []
+            for raw in value:
+                if type(raw) is bool:
+                    raise ValueError("Tuần học phải là số nguyên từ 1 đến 53.")
+                w = int(raw)
+                if not 1 <= w <= 53:
+                    raise ValueError("Tuần học phải nằm trong khoảng 1–53.")
+                if w not in cleaned:
+                    cleaned.append(w)
+            return sorted(cleaned)
+        raise TypeError("Danh sách tuần học không hợp lệ.")
 
     @model_validator(mode="after")
     def _validate_period_order(self) -> Self:
         if self.end_period < self.start_period:
             raise ValueError("Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.")
+        if not self.weeks and self.weeks_raw:
+            self.weeks = sorted(set(parse_week_mask(self.weeks_raw)))
         return self
 
 

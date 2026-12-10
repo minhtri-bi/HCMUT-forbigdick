@@ -1,4 +1,182 @@
   /* ---- BKalendar Timetable & Google Calendar Export Modal ---- */
+  const GCAL_CALENDAR_REGISTRY_KEY = "bkplan_gcal_pushed_calendars_v1";
+
+  function buildGcalCalendarTargetKey(preview, source = "") {
+    const src = String(source || state.calExport?.source || "plan").trim().toLowerCase();
+    const sem = String(
+      preview?.semester || $("inpCalSemester")?.value || state.activeTerm || state.workspaceMeta?.term || ""
+    )
+      .trim()
+      .toUpperCase();
+    const summary = String(preview?.calendar_name || "BK Plan — Thời khóa biểu")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    return `${src}::${sem || "default"}::${summary}`;
+  }
+
+  function loadGcalCalendarRegistry() {
+    const fallback =
+      state.calExport?.pushedCalendars && typeof state.calExport.pushedCalendars === "object"
+        ? { ...state.calExport.pushedCalendars }
+        : {};
+    try {
+      const raw = localStorage.getItem(GCAL_CALENDAR_REGISTRY_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
+      return { ...fallback, ...parsed };
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveGcalCalendarRegistry(registry) {
+    const clean = registry && typeof registry === "object" && !Array.isArray(registry) ? { ...registry } : {};
+    if (state.calExport) {
+      state.calExport.pushedCalendars = clean;
+    }
+    try {
+      localStorage.setItem(GCAL_CALENDAR_REGISTRY_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }
+
+  function tagGcalEventBody(evBody, { targetKey, batchId, kind = "" }) {
+    const prevExt = evBody?.extendedProperties && typeof evBody.extendedProperties === "object"
+      ? evBody.extendedProperties
+      : {};
+    const prevPriv = prevExt.private && typeof prevExt.private === "object" ? prevExt.private : {};
+    const nextPriv = {
+      ...prevPriv,
+      bkplanManaged: "1",
+      bkplanKey: String(targetKey || "").slice(0, 120),
+      bkplanBatch: String(batchId || "").slice(0, 48),
+    };
+    if (kind) nextPriv.bkplanKind = String(kind).slice(0, 40);
+    return {
+      ...evBody,
+      extendedProperties: {
+        ...prevExt,
+        private: nextPriv,
+      },
+    };
+  }
+
+  async function resolveOrCreateSecondaryGoogleCalendar({
+    accessToken,
+    calSummary,
+    targetKey,
+    registry,
+    fetchFn = fetchGcalWithRetry,
+  }) {
+    const authHeaders = {
+      Authorization: `Bearer ${accessToken}`,
+    };
+    const saved = registry && typeof registry === "object" ? registry[targetKey] : null;
+    if (saved && saved.calendarId) {
+      try {
+        const checkRes = await fetchFn(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(saved.calendarId)}`,
+          { method: "GET", headers: authHeaders }
+        );
+        if (checkRes.ok) {
+          const existingCal = await checkRes.json().catch(() => ({}));
+          if (existingCal && existingCal.id && !existingCal.deleted) {
+            return {
+              calendarId: existingCal.id,
+              reused: true,
+              priorEventIds: Array.isArray(saved.eventIds) ? saved.eventIds.filter(Boolean) : [],
+            };
+          }
+        }
+      } catch {
+        // Fall through to calendarList lookup.
+      }
+    }
+
+    const wantNorm = String(calSummary || "").trim().toLowerCase().replace(/\s+/g, " ");
+    try {
+      const listRes = await fetchFn(
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=owner&maxResults=250",
+        { method: "GET", headers: authHeaders }
+      );
+      if (listRes.ok) {
+        const listData = await listRes.json().catch(() => ({}));
+        const items = Array.isArray(listData?.items) ? listData.items : [];
+        const match = items.find((item) => {
+          if (!item || !item.id || item.primary || item.deleted) return false;
+          const sumNorm = String(item.summary || "").trim().toLowerCase().replace(/\s+/g, " ");
+          return sumNorm === wantNorm;
+        });
+        if (match) {
+          return {
+            calendarId: match.id,
+            reused: true,
+            priorEventIds: Array.isArray(saved?.eventIds) ? saved.eventIds.filter(Boolean) : [],
+          };
+        }
+      }
+    } catch {
+      // Fall through to create a new secondary calendar.
+    }
+
+    const createRes = await fetchFn("https://www.googleapis.com/calendar/v3/calendars", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        summary: calSummary,
+        timeZone: "Asia/Ho_Chi_Minh",
+      }),
+    });
+    const calData = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !calData.id) {
+      throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+    }
+    return {
+      calendarId: calData.id,
+      reused: false,
+      priorEventIds: [],
+    };
+  }
+
+  async function listManagedGcalEventIds({
+    accessToken,
+    calendarId,
+    targetKey = "",
+    matchTargetKey = false,
+    fetchFn = fetchGcalWithRetry,
+  }) {
+    try {
+      const params = new URLSearchParams({
+        privateExtendedProperty: "bkplanManaged=1",
+        maxResults: "250",
+      });
+      if (matchTargetKey && targetKey) {
+        params.append("privateExtendedProperty", `bkplanKey=${String(targetKey).slice(0, 120)}`);
+      }
+      const res = await fetchFn(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => ({}));
+      const items = Array.isArray(data?.items) ? data.items : [];
+      return items
+        .filter((it) => it && it.id && it.status !== "cancelled")
+        .map((it) => String(it.id));
+    } catch {
+      return [];
+    }
+  }
+
   function getEffectiveGcalClientId() {
     return String(state.googleClientId || "").trim();
   }
@@ -797,70 +975,154 @@
 
       const isSingleDkmhReminder = events.length === 1 && Boolean(events[0]?.is_dkmh_reminder);
       const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
+      const targetKey = buildGcalCalendarTargetKey(preview, state.calExport.source);
+      const registry = loadGcalCalendarRegistry();
+      const batchId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       let targetCalendarId = "primary";
+      let reusedExistingCalendar = false;
+      let priorManagedIds = [];
 
       if (!isSingleDkmhReminder) {
-        setCalGapiStatus(`Đang tạo lịch "${calSummary}" trên Google Calendar...`, "info");
-        const createRes = await fetchGcalWithRetry("https://www.googleapis.com/calendar/v3/calendars", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            summary: calSummary,
-            timeZone: "Asia/Ho_Chi_Minh",
-          }),
+        setCalGapiStatus(`Đang kiểm tra hoặc tạo lịch "${calSummary}" trên Google Calendar...`, "info");
+        const resolved = await resolveOrCreateSecondaryGoogleCalendar({
+          accessToken,
+          calSummary,
+          targetKey,
+          registry,
+          fetchFn: fetchGcalWithRetry,
         });
-        const calData = await createRes.json().catch(() => ({}));
-        if (!createRes.ok || !calData.id) {
-          throw new Error(calData?.error?.message || `Không thể tạo lịch (HTTP ${createRes.status})`);
+        targetCalendarId = resolved.calendarId;
+        reusedExistingCalendar = resolved.reused;
+        if (reusedExistingCalendar) {
+          const remoteIds = await listManagedGcalEventIds({
+            accessToken,
+            calendarId: targetCalendarId,
+            fetchFn: fetchGcalWithRetry,
+          });
+          priorManagedIds = Array.from(new Set([...(resolved.priorEventIds || []), ...remoteIds]));
         }
-        targetCalendarId = calData.id;
+      } else {
+        const savedPrimary = registry[targetKey];
+        const remotePrimaryIds = await listManagedGcalEventIds({
+          accessToken,
+          calendarId: "primary",
+          targetKey,
+          matchTargetKey: true,
+          fetchFn: fetchGcalWithRetry,
+        });
+        priorManagedIds = Array.from(
+          new Set([...(Array.isArray(savedPrimary?.eventIds) ? savedPrimary.eventIds : []), ...remotePrimaryIds])
+        );
       }
 
       let inserted = 0;
+      const insertedIds = [];
+      let updatedPrimaryReminder = false;
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         setCalGapiStatus(
           isSingleDkmhReminder
-            ? `Đang thêm lời nhắc mở ĐKMH vào lịch chính (Primary)...`
+            ? `Đang cập nhật lời nhắc mở ĐKMH vào lịch chính (Primary)...`
             : `Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`,
           "info"
         );
-        const evBody = ev.gapi_event || {
+        const rawBody = ev.gapi_event || {
           summary: ev.summary,
           location: ev.location || "",
           description: ev.description || "",
           start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
           end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
         };
-        const insRes = await fetchGcalWithRetry(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(evBody),
+        const evBody = tagGcalEventBody(rawBody, {
+          targetKey,
+          batchId,
+          kind: isSingleDkmhReminder ? "dkmh_reminder" : "schedule",
+        });
+
+        let insRes = null;
+        if (isSingleDkmhReminder && priorManagedIds.length > 0) {
+          const existingId = priorManagedIds[0];
+          const putRes = await fetchGcalWithRetry(
+            `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(existingId)}`,
+            {
+              method: "PUT",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(evBody),
+            }
+          );
+          if (putRes.ok) {
+            insRes = putRes;
+            updatedPrimaryReminder = true;
           }
-        );
+        }
+        if (!insRes) {
+          insRes = await fetchGcalWithRetry(
+            `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(evBody),
+            }
+          );
+        }
         if (!insRes.ok) {
           const insErr = await insRes.json().catch(() => ({}));
           throw new Error(
             insErr?.error?.message || `Lỗi thêm sự kiện #${i + 1} (HTTP ${insRes.status})`
           );
         }
+        const insData = await insRes.json().catch(() => ({}));
+        if (insData?.id) insertedIds.push(String(insData.id));
         inserted += 1;
         if (events.length > 3 && i + 1 < events.length) {
           await new Promise((resolve) => setTimeout(resolve, 120));
         }
       }
 
+      registry[targetKey] = {
+        calendarId: targetCalendarId,
+        summary: calSummary,
+        updatedAt: Date.now(),
+        eventIds: insertedIds,
+      };
+      saveGcalCalendarRegistry(registry);
+
+      let removedOld = 0;
+      const insertedIdSet = new Set(insertedIds);
+      const staleIds = priorManagedIds.filter((id) => id && !insertedIdSet.has(id));
+      if (staleIds.length > 0) {
+        setCalGapiStatus(`Đang dọn ${staleIds.length} sự kiện cũ trên lịch "${calSummary}"...`, "info");
+        for (const oldId of staleIds) {
+          try {
+            const delRes = await fetchGcalWithRetry(
+              `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events/${encodeURIComponent(oldId)}`,
+              {
+                method: "DELETE",
+                headers: { Authorization: `Bearer ${accessToken}` },
+              }
+            );
+            if (delRes.ok || delRes.status === 204 || delRes.status === 410 || delRes.status === 404) {
+              removedOld += 1;
+            }
+          } catch {
+            // Best-effort cleanup of replaced managed events.
+          }
+        }
+      }
+
       const doneMsg = isSingleDkmhReminder
-        ? "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
-        : `Đã đẩy thành công ${inserted} sự kiện vào lịch "${calSummary}" trên Google Calendar!`;
+        ? updatedPrimaryReminder
+          ? "Đã cập nhật lời nhắc mở ĐKMH trên lịch chính (Primary) — không tạo sự kiện trùng!"
+          : "Đã thêm lời nhắc mở ĐKMH vào lịch chính (Primary) trên Google Calendar!"
+        : reusedExistingCalendar
+          ? `Đã cập nhật lịch "${calSummary}" (${inserted} sự kiện${removedOld > 0 ? `, thay ${removedOld} sự kiện cũ` : ""}) — không tạo lịch trùng!`
+          : `Đã tạo lịch "${calSummary}" và đẩy thành công ${inserted} sự kiện lên Google Calendar!`;
       sfx()?.playSuccess();
       setCalGapiStatus(doneMsg, "done");
       showToast(doneMsg);
@@ -1155,27 +1417,5 @@
       "Link GG ↗ của Google không hỗ trợ tự trừ tuần nghỉ lễ (EXDATE) — hãy dùng Tải .ics hoặc Đồng bộ Google Calendar để giữ nguyên ngày nghỉ.",
       "info"
     );
-  });
-
-  // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
-  state.sessionKeepAliveTimer = setInterval(() => {
-    pingMybkSessionIfActive(false);
-  }, SESSION_KEEPALIVE_MS);
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      if (state.scanPollTimer && !state.scanPollInFlight && !state.scanEventSource) {
-        scheduleScanFallbackPoll(state.scanRunToken, 0);
-      }
-      if (monitorState.pollTimer && !monitorState.pollInFlight && !monitorState.eventSource) {
-        scheduleMonitorFallbackPoll(0);
-      }
-      pingMybkSessionIfActive(false);
-    }
-  });
-
-  window.addEventListener("beforeunload", () => {
-    stopScanProgressStream();
-    stopMybkMonitorStream();
   });
 
