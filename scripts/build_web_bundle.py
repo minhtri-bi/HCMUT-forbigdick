@@ -1,8 +1,8 @@
-"""Deterministic zero-dependency bundler assembling ``web/js/*.js`` -> ``web/app.js``.
+"""Deterministic zero-dependency bundler assembling ``web/js/*.js`` -> ``web/app.js`` and ``web/css/*.css`` -> ``web/styles.css``.
 
 Usage:
-    uv run python scripts/build_web_bundle.py          # rebuild src/hcmut_planner/web/app.js
-    uv run python scripts/build_web_bundle.py --check  # verify sync, DOM IDs, and zero TDZ forward-refs
+    uv run python scripts/build_web_bundle.py          # rebuild web/app.js and web/styles.css
+    uv run python scripts/build_web_bundle.py --check  # verify JS/CSS sync, CSS hygiene, theme token sync, DOM IDs, TDZ
 """
 
 from __future__ import annotations
@@ -18,6 +18,73 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = REPO_ROOT / "src" / "hcmut_planner" / "web"
 JS_MODULES_DIR = WEB_DIR / "js"
 BUNDLE_PATH = WEB_DIR / "app.js"
+CSS_PARTIALS_DIR = WEB_DIR / "css"
+STYLES_BUNDLE_PATH = WEB_DIR / "styles.css"
+
+# Explicit strictly ordered manifest of modular CSS partials under src/hcmut_planner/web/css/.
+WEB_CSS_PARTIALS: tuple[str, ...] = (
+    "00_tokens.css",
+    "01_base_and_shell.css",
+    "02_landing_and_scan.css",
+    "03_planner_and_timetable.css",
+    "04_dkmh_steps_and_excluded.css",
+    "05_modals_and_drawers.css",
+    "06_bkalendar.css",
+    "07_gpa_studio.css",
+    "08_roadmap_and_zero_credit.css",
+    "09_monitor_and_radar.css",
+    "10_responsive.css",
+    "11_accessibility.css",
+)
+
+# Canonical curated themes & custom baselines verified across 00_tokens.css, docs.html, error.html, 01_theme_studio.js
+CURATED_THEMES: tuple[tuple[str, str], ...] = (
+    ("pure-black", "dark"),
+    ("graphite-amber", "dark"),
+    ("obsidian-pine", "dark"),
+    ("noir-burgundy", "dark"),
+    ("warm-paper", "light"),
+    ("swiss-ash", "light"),
+)
+CUSTOM_THEME_SELECTORS: tuple[str, ...] = (
+    'html[data-theme="custom"][data-scheme="dark"]',
+    'html[data-theme="custom"][data-scheme="light"]',
+)
+REQUIRED_SHARED_THEME_TOKENS: tuple[str, ...] = (
+    "--canvas",
+    "--ink",
+    "--ink-secondary",
+    "--ink-muted",
+    "--accent",
+    "--accent-hover",
+    "--on-accent",
+    "--accent-soft",
+    "--accent-border",
+)
+CANONICAL_PALETTE_TOKENS: frozenset[str] = frozenset(
+    {
+        *REQUIRED_SHARED_THEME_TOKENS,
+        "--accent-ink",
+        "--emerald",
+        "--emerald-soft",
+        "--emerald-border",
+        "--emerald-ink",
+        "--amber",
+        "--amber-soft",
+        "--amber-border",
+        "--amber-ink",
+        "--rose",
+        "--rose-soft",
+        "--rose-border",
+        "--rose-ink",
+        "--brand-bg",
+        "--brand-fg",
+        "--brand-border",
+        "--brand-arrow",
+        "--card-bg",
+        "--subcard-bg",
+    }
+)
 
 # Explicit strictly ordered manifest of modular frontend sources under src/hcmut_planner/web/js/.
 WEB_JS_MODULES: tuple[str, ...] = (
@@ -985,18 +1052,233 @@ def assemble_web_bundle(js_dir: Path = JS_MODULES_DIR) -> str:
     return "".join(parts)
 
 
+def assemble_css_bundle(css_dir: Path = CSS_PARTIALS_DIR) -> str:
+    """Assemble ``WEB_CSS_PARTIALS`` deterministically into ``web/styles.css``."""
+    parts: list[str] = []
+    for name in WEB_CSS_PARTIALS:
+        part_path = css_dir / name
+        if not part_path.is_file():
+            raise FileNotFoundError(f"Missing CSS partial: {part_path}")
+        chunk = part_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+        parts.append(chunk)
+    return "\n\n".join(parts) + "\n"
+
+
+def check_css_hygiene(css_text: str) -> list[str]:
+    """Validate AGENTS.md CSS hygiene invariants on assembled ``styles.css``."""
+    issues: list[str] = []
+    if css_text.count("{") != css_text.count("}"):
+        issues.append(
+            f"Unbalanced CSS braces: {{={css_text.count('{')} vs }}={css_text.count('}')}"
+        )
+    if re.search(r"font-style\s*:\s*italic", css_text, re.IGNORECASE):
+        issues.append("Forbidden `font-style: italic` found in CSS")
+    if re.search(r"transition\s*:\s*all\b", css_text, re.IGNORECASE):
+        issues.append("Forbidden `transition: all` found in CSS")
+    if "http://" in css_text or "https://" in css_text:
+        issues.append("Forbidden external URL (`http://` or `https://`) found in CSS")
+    subpixel = re.findall(r"font-size\s*:\s*\d+\.5px", css_text, re.IGNORECASE)
+    if subpixel:
+        issues.append(f"Forbidden .5px subpixel font size(s): {subpixel[:5]}")
+    small_fonts = [
+        m.group(0)
+        for m in re.finditer(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", css_text, re.IGNORECASE)
+        if float(m.group(1)) < 11.0
+    ]
+    if small_fonts:
+        issues.append(f"Forbidden < 11px font size(s): {small_fonts[:5]}")
+    return issues
+
+
+def _extract_css_theme_tokens(text: str, selector: str) -> dict[str, str] | None:
+    """Extract normalized ``--token: value`` pairs from the first CSS block matching ``selector``."""
+    pat = re.compile(rf"{re.escape(selector)}[^{{]*\{{([^}}]+)\}}")
+    match = pat.search(text)
+    if not match:
+        return None
+    body = match.group(1)
+    return {
+        m.group(1): " ".join(m.group(2).strip().split()).lower()
+        for m in re.finditer(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", body)
+    }
+
+
+def _extract_head_theme_map(html_text: str) -> dict[str, tuple[str, str]]:
+    """Extract anti-FOUC ``var M = { "theme": ["scheme", "#hex"], ... }`` from HTML ``<head>``."""
+    m = re.search(r"var\s+M\s*=\s*\{([\s\S]*?)\};", html_text)
+    if not m:
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    for entry in re.finditer(
+        r'"([a-z0-9-]+)"\s*:\s*\[\s*"(dark|light)"\s*,\s*"(#[0-9a-f]{6})"\s*\]',
+        m.group(1),
+        re.IGNORECASE,
+    ):
+        out[entry.group(1)] = (entry.group(2).lower(), entry.group(3).lower())
+    return out
+
+
+def check_theme_token_sync(
+    web_dir: Path = WEB_DIR,
+    css_dir: Path | None = None,
+    js_dir: Path | None = None,
+) -> list[str]:
+    """Verify 4-file theme token SSOT sync across ``00_tokens.css``, ``docs.html``, ``error.html``, ``01_theme_studio.js``, and ``index.html``."""
+    eff_css_dir = css_dir if css_dir is not None else (web_dir / "css")
+    eff_js_dir = js_dir if js_dir is not None else (web_dir / "js")
+
+    tokens_path = eff_css_dir / "00_tokens.css"
+    docs_path = web_dir / "docs.html"
+    error_path = web_dir / "error.html"
+    index_path = web_dir / "index.html"
+    theme_js_path = eff_js_dir / "01_theme_studio.js"
+
+    issues: list[str] = []
+    for req_path in (tokens_path, docs_path, error_path, index_path, theme_js_path):
+        if not req_path.is_file():
+            issues.append(f"Missing theme sync file: {req_path}")
+    if issues:
+        return issues
+
+    ssot_css = tokens_path.read_text(encoding="utf-8")
+    docs_html = docs_path.read_text(encoding="utf-8")
+    error_html = error_path.read_text(encoding="utf-8")
+    index_html = index_path.read_text(encoding="utf-8")
+    theme_js = theme_js_path.read_text(encoding="utf-8")
+
+    all_selectors = [f'html[data-theme="{tid}"]' for tid, _ in CURATED_THEMES] + list(
+        CUSTOM_THEME_SELECTORS
+    )
+    ssot_by_sel: dict[str, dict[str, str]] = {}
+    for sel in all_selectors:
+        toks = _extract_css_theme_tokens(ssot_css, sel)
+        if toks is None:
+            issues.append(f"00_tokens.css missing theme block: {sel}")
+            continue
+        ssot_by_sel[sel] = toks
+        for req_tok in REQUIRED_SHARED_THEME_TOKENS:
+            if req_tok not in toks:
+                issues.append(f"00_tokens.css [{sel}] missing required token {req_tok}")
+
+    # 1. Verify docs.html and error.html match 00_tokens.css on every declared canonical palette token
+    for surface_name, surface_text in (("docs.html", docs_html), ("error.html", error_html)):
+        for sel, ssot_toks in ssot_by_sel.items():
+            surf_toks = _extract_css_theme_tokens(surface_text, sel)
+            if surf_toks is None:
+                issues.append(f"{surface_name} missing theme block: {sel}")
+                continue
+            for req_tok in REQUIRED_SHARED_THEME_TOKENS:
+                if req_tok not in surf_toks:
+                    issues.append(f"{surface_name} [{sel}] missing required token {req_tok}")
+            for tok_name in sorted(CANONICAL_PALETTE_TOKENS):
+                if (
+                    tok_name in surf_toks
+                    and tok_name in ssot_toks
+                    and surf_toks[tok_name] != ssot_toks[tok_name]
+                ):
+                    issues.append(
+                        f"{surface_name} [{sel}] {tok_name} drifted: "
+                        f"{surf_toks[tok_name]} != 00_tokens.css {ssot_toks[tok_name]}"
+                    )
+
+    # 2. Verify 01_theme_studio.js THEMES array matches 00_tokens.css (scheme, canvas, card-bg, accent)
+    js_themes: dict[str, tuple[str, str, list[str]]] = {}
+    for m in re.finditer(
+        r'id:\s*"([^"]+)"[\s\S]*?scheme:\s*"(dark|light)"[\s\S]*?'
+        r'themeColor:\s*"(#[0-9a-f]{6})"[\s\S]*?swatches:\s*\[([^\]]+)\]',
+        theme_js,
+        re.IGNORECASE,
+    ):
+        swatches = [s.strip().strip('"').strip("'").lower() for s in m.group(4).split(",")]
+        js_themes[m.group(1)] = (m.group(2).lower(), m.group(3).lower(), swatches)
+
+    for tid, expected_scheme in CURATED_THEMES:
+        sel = f'html[data-theme="{tid}"]'
+        ssot_toks = ssot_by_sel.get(sel)
+        if not ssot_toks:
+            continue
+        if tid not in js_themes:
+            issues.append(f"01_theme_studio.js THEMES missing entry for `{tid}`")
+            continue
+        js_scheme, js_theme_color, js_swatches = js_themes[tid]
+        exp_canvas = ssot_toks.get("--canvas", "")
+        exp_card = ssot_toks.get("--card-bg", "")
+        exp_accent = ssot_toks.get("--accent", "")
+        if js_scheme != expected_scheme:
+            issues.append(
+                f"01_theme_studio.js [{tid}] scheme={js_scheme} != expected {expected_scheme}"
+            )
+        if js_theme_color != exp_canvas:
+            issues.append(
+                f"01_theme_studio.js [{tid}] themeColor={js_theme_color} != --canvas {exp_canvas}"
+            )
+        if js_swatches != [exp_canvas, exp_card, exp_accent]:
+            issues.append(
+                f"01_theme_studio.js [{tid}] swatches={js_swatches} != "
+                f"[{exp_canvas}, {exp_card}, {exp_accent}]"
+            )
+
+    # 3. Verify 01_theme_studio.js custom inkMutBase matches 00_tokens.css custom dark/light --ink-muted
+    custom_dark_muted = ssot_by_sel.get(CUSTOM_THEME_SELECTORS[0], {}).get("--ink-muted", "")
+    custom_light_muted = ssot_by_sel.get(CUSTOM_THEME_SELECTORS[1], {}).get("--ink-muted", "")
+    m_mut_base = re.search(
+        r'const\s+inkMutBase\s*=.*hexToRgb\("(#[0-9a-f]{6})"\)[\s\S]*?hexToRgb\("(#[0-9a-f]{6})"\)',
+        theme_js,
+        re.IGNORECASE,
+    )
+    if not m_mut_base:
+        issues.append("01_theme_studio.js missing `const inkMutBase` custom dark/light muted hexes")
+    else:
+        if m_mut_base.group(1).lower() != custom_dark_muted:
+            issues.append(
+                f"01_theme_studio.js inkMutBase dark={m_mut_base.group(1).lower()} != "
+                f"00_tokens.css custom/dark --ink-muted {custom_dark_muted}"
+            )
+        if m_mut_base.group(2).lower() != custom_light_muted:
+            issues.append(
+                f"01_theme_studio.js inkMutBase light={m_mut_base.group(2).lower()} != "
+                f"00_tokens.css custom/light --ink-muted {custom_light_muted}"
+            )
+
+    # 4. Verify index.html, docs.html, error.html anti-FOUC `var M = {...}` theme maps match 00_tokens.css
+    for html_name, html_text in (
+        ("index.html", index_html),
+        ("docs.html", docs_html),
+        ("error.html", error_html),
+    ):
+        head_map = _extract_head_theme_map(html_text)
+        for tid, expected_scheme in CURATED_THEMES:
+            exp_canvas = ssot_by_sel.get(f'html[data-theme="{tid}"]', {}).get("--canvas", "")
+            if tid not in head_map:
+                issues.append(f"{html_name} anti-FOUC map M missing `{tid}`")
+            elif head_map[tid] != (expected_scheme, exp_canvas):
+                issues.append(
+                    f"{html_name} anti-FOUC map M[{tid}]={head_map[tid]} != "
+                    f"({expected_scheme}, {exp_canvas})"
+                )
+
+    return issues
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Assemble src/hcmut_planner/web/js/*.js into src/hcmut_planner/web/app.js"
+        description=(
+            "Assemble src/hcmut_planner/web/js/*.js -> web/app.js and "
+            "src/hcmut_planner/web/css/*.css -> web/styles.css"
+        )
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify web/app.js matches web/js/*.js, DOM IDs exist, and zero TDZ forward-refs exist.",
+        help=(
+            "Verify web/app.js, web/styles.css, CSS hygiene, 4-file theme token sync, "
+            "DOM IDs, and zero TDZ forward-refs."
+        ),
     )
     args = parser.parse_args(argv)
 
-    assembled = assemble_web_bundle()
+    assembled_js = assemble_web_bundle()
+    assembled_css = assemble_css_bundle()
     if args.check:
         if list(WEB_JS_MODULES) != sorted(WEB_JS_MODULES):
             print(
@@ -1004,16 +1286,57 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        disk_js = sorted(p.name for p in JS_MODULES_DIR.glob("*.js"))
+        if disk_js != list(WEB_JS_MODULES):
+            print(
+                f"ERROR: web/js/ files {disk_js} do not match WEB_JS_MODULES manifest.",
+                file=sys.stderr,
+            )
+            return 1
+        if list(WEB_CSS_PARTIALS) != sorted(WEB_CSS_PARTIALS):
+            print(
+                "ERROR: WEB_CSS_PARTIALS manifest is not in ascending filename order.",
+                file=sys.stderr,
+            )
+            return 1
+        disk_css = sorted(p.name for p in CSS_PARTIALS_DIR.glob("*.css"))
+        if disk_css != list(WEB_CSS_PARTIALS):
+            print(
+                f"ERROR: web/css/ files {disk_css} do not match WEB_CSS_PARTIALS manifest.",
+                file=sys.stderr,
+            )
+            return 1
         if not BUNDLE_PATH.is_file():
             print(f"ERROR: Missing bundle file: {BUNDLE_PATH}", file=sys.stderr)
             return 1
-        current = BUNDLE_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
-        if current != assembled:
+        current_js = BUNDLE_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if current_js != assembled_js:
             print(
                 "ERROR: src/hcmut_planner/web/app.js is out of sync with src/hcmut_planner/web/js/*.js.\n"
                 "Run: uv run python scripts/build_web_bundle.py",
                 file=sys.stderr,
             )
+            return 1
+        if not STYLES_BUNDLE_PATH.is_file():
+            print(f"ERROR: Missing stylesheet bundle file: {STYLES_BUNDLE_PATH}", file=sys.stderr)
+            return 1
+        current_css = STYLES_BUNDLE_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if current_css != assembled_css:
+            print(
+                "ERROR: src/hcmut_planner/web/styles.css is out of sync with src/hcmut_planner/web/css/*.css.\n"
+                "Run: uv run python scripts/build_web_bundle.py",
+                file=sys.stderr,
+            )
+            return 1
+        css_issues = check_css_hygiene(current_css)
+        if css_issues:
+            details = "\n".join(f"  - {issue}" for issue in css_issues)
+            print(f"ERROR: CSS hygiene check failed:\n{details}", file=sys.stderr)
+            return 1
+        token_issues = check_theme_token_sync(WEB_DIR, CSS_PARTIALS_DIR, JS_MODULES_DIR)
+        if token_issues:
+            details = "\n".join(f"  - {issue}" for issue in token_issues)
+            print(f"ERROR: 4-file theme token sync check failed:\n{details}", file=sys.stderr)
             return 1
         missing_ids = find_missing_dom_ids(WEB_DIR, JS_MODULES_DIR)
         if missing_ids:
@@ -1038,15 +1361,18 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         print(
-            f"OK: {BUNDLE_PATH.name} matches all {len(WEB_JS_MODULES)} modules in web/js/ "
-            "(0 missing DOM IDs, 0 TDZ forward-refs)."
+            f"OK: {BUNDLE_PATH.name} ({len(WEB_JS_MODULES)} JS modules) & "
+            f"{STYLES_BUNDLE_PATH.name} ({len(WEB_CSS_PARTIALS)} CSS partials) synced "
+            "(CSS hygiene clean, 4-file theme tokens synced, 0 missing DOM IDs, 0 TDZ forward-refs)."
         )
         return 0
 
-    BUNDLE_PATH.write_text(assembled, encoding="utf-8", newline="\n")
+    BUNDLE_PATH.write_text(assembled_js, encoding="utf-8", newline="\n")
+    STYLES_BUNDLE_PATH.write_text(assembled_css, encoding="utf-8", newline="\n")
     print(
-        f"Built {BUNDLE_PATH.relative_to(REPO_ROOT)} from {len(WEB_JS_MODULES)} modules "
-        f"({len(assembled.splitlines())} lines)."
+        f"Built {BUNDLE_PATH.relative_to(REPO_ROOT)} ({len(WEB_JS_MODULES)} JS modules, "
+        f"{len(assembled_js.splitlines())} lines) and {STYLES_BUNDLE_PATH.relative_to(REPO_ROOT)} "
+        f"({len(WEB_CSS_PARTIALS)} CSS partials, {len(assembled_css.splitlines())} lines)."
     )
     return 0
 

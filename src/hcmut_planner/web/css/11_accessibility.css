@@ -1,0 +1,611 @@
+/* Reduced Motion Accessibility: gentler opacity-only feedback, suppress vestibular movement */
+@keyframes reducedFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .btn:active:not(:disabled),
+  .brand:hover .brand-mark,
+  .brand:active .brand-mark,
+  .sfx-toggle-btn:hover svg,
+  .sfx-toggle-btn:active,
+  .theme-switcher-btn:active,
+  .theme-option:active,
+  .theme-mode-tab:active,
+  .custom-swatch-well:active,
+  .custom-base-chip:active,
+  .custom-accent-dot:active,
+  .custom-accent-dot:hover,
+  .custom-apply-btn:active,
+  .custom-action-btn:active,
+  .landing-catalog-btn:hover svg,
+  .cross-match-chip.is-candidate:hover .cross-match-tag,
+  .workspace-mode-btn:active,
+  .plan-card:active,
+  .slot-block:active,
+  .agenda-card:active,
+  .preset-chip:active,
+  .rubric-tab:active,
+  .credit-chip:active,
+  .rail-tab:active,
+  .view-btn:active,
+  .mobile-nav-btn:active,
+  .gpa-preset-chip:active,
+  .gpa-weight-preset:active,
+  .seg-btn:active,
+  .stepper-btn:active:not(:disabled),
+  .step-arrow:active:not(:disabled),
+  .plan-card:hover,
+  .slot-block:hover,
+  .pick-card:hover,
+  .pick-card:active,
+  .scm-item:active,
+  .cp-slot-btn:active,
+  .cb-tab:active,
+  .cb-swatch:active,
+  .tm-ext-install-btn:active,
+  .pass-toggle-btn:active,
+  .conflict-chip:hover,
+  .conflict-chip:active,
+  .landing-preview-card:hover,
+  .bento-card:hover,
+  .cal-source-tab:active,
+  .export-menu-item:active,
+  .bkal-grid-card:hover,
+  .bkal-grid-card:active,
+  .catalog-major-item:active,
+  .scan-screen-cta:hover,
+  .scan-screen-cta:active,
+  .scan-screen-btn-back:hover,
+  .scan-screen-btn-back:active,
+  .excluded-cat-chip:active,
+  .cross-match-chip.is-candidate:hover,
+  .cross-match-chip.is-candidate:active,
+  .excluded-unhide-btn:active,
+  .excluded-force-btn:active,
+  .variant-arrow:active:not(:disabled),
+  .variant-label-btn:active,
+  .variant-item:active,
+  .fm-mode-btn:active,
+  .bmb-chip:active,
+  .steps-sort-btn:active,
+  .plan-compare-btn:active,
+  .png-seg-btn:active,
+  .mybk-health-pill:active,
+  .update-tm-btn:active,
+  .update-dismiss-btn:active,
+  .topbar-updates-btn:active,
+  .topbar-docs-link:active,
+  .inline-help-btn:active,
+  .tm-more-btn:active,
+  .cp-sec-row:active:not(:disabled) {
+    transform: none !important;
+  }
+
+  .ui-switch-track::after,
+  .drawer-adv-chevron,
+  .export-menu-chevron,
+  .conflicts-toggle-btn svg,
+  .rm-progress-earned,
+  .rm-progress-active,
+  .gpa-recon-bar-earned,
+  .gpa-recon-bar-active,
+  .gpa-track-bar-cur,
+  .gpa-track-bar-proj,
+  .gpa-track-dot-cur,
+  .gpa-track-dot-proj,
+  .gpa-track-target-pin,
+  .scan-screen-progress-fill,
+  .scan-screen-title,
+  .scan-emblem-layer,
+  .brand-mark,
+  .sfx-toggle-btn svg,
+  .link-wipe-through::after {
+    transition: none !important;
+  }
+
+  .seg-slider-pill {
+    transition: clip-path 160ms var(--ease-out) !important;
+  }
+
+  .scan-screen-title.is-name-updating {
+    filter: none !important;
+    opacity: 1 !important;
+  }
+
+  .scan-check-path {
+    stroke-dashoffset: 0 !important;
+  }
+
+  .scan-orbit-ring-outer {
+    animation: scanOrbitClockwise 2.4s linear infinite !important;
+  }
+
+  .drawer-status-dot,
+  .updates-dot,
+  #planRankLabel.is-updated,
+  .scan-orbit-ring-inner,
+  .scan-emblem-core,
+  .scan-done-pulse-ring,
+  .scan-emblem-medallion,
+  .scan-screen-progress-track::after,
+  .scan-step.is-active .scan-step-dot::after,
+  .scan-queue-dot::after,
+  .landing-eyebrow-dot::after,
+  .landing-auth-card::after,
+  .scan-screen-card::after,
+  #btnLandingSubmit::after,
+  .landing-eyebrow,
+  .landing-title,
+  .landing-lead,
+  .landing-actions,
+  .landing-preview-card,
+  .landing-auth-card,
+  .bento-card,
+  .is-stagger-in,
+  .rm-progress-active,
+  .gpa-recon-bar-active,
+  .rm-progress-active::before,
+  .gpa-recon-bar-active::before {
+    animation: none !important;
+    filter: none !important;
+  }
+
+  .scan-screen-progress-track::after,
+  .scan-step.is-active .scan-step-dot::after,
+  .scan-queue-dot::after,
+  .landing-eyebrow-dot::after,
+  .landing-auth-card::after,
+  .scan-screen-card::after,
+  .btn-primary::after {
+    display: none !important;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.01ms !important;
+  }
+
+  .scan-screen-card,
+  .scan-screen:not([hidden]) .scan-emblem,
+  .scan-screen:not([hidden]) .scan-screen-badge,
+  .scan-screen:not([hidden]) .scan-screen-title,
+  .scan-screen:not([hidden]) .scan-screen-subtitle,
+  .scan-screen:not([hidden]) .scan-screen-progress,
+  .scan-screen:not([hidden]) .scan-screen-steps,
+  .scan-screen:not([hidden]) .scan-screen-audit,
+  .scan-screen:not([hidden]) .scan-screen-actions,
+  .stage-view:not([hidden]) {
+    animation: reducedFadeIn 140ms var(--ease-out) both !important;
+  }
+
+  .modal-backdrop,
+  .drawer-backdrop,
+  .popover-card,
+  .course-popover {
+    transform: none !important;
+    transition:
+      opacity 120ms var(--ease-out),
+      display 120ms allow-discrete,
+      overlay 120ms allow-discrete !important;
+  }
+
+  .modal-card,
+  .drawer-panel,
+  .toast,
+  .topbar-greeting,
+  .excluded-cross-banner,
+  .scan-screen-queue-pill {
+    transform: none !important;
+    transition: opacity 120ms var(--ease-out) !important;
+  }
+}
+
+/* Reduced Transparency Accessibility: crisp solid 5-tier surface fallbacks across all 6 themes */
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  html[data-theme="pure-black"],
+  html[data-theme="dark"] {
+    --glass-recessed: #0a0a0d;
+    --glass-pane: #111116;
+    --glass-card: #18181f;
+    --glass-elevated: #21212a;
+    --surface-calm: #111116;
+    --surface-float: #21212a;
+  }
+
+  html[data-theme="graphite-amber"] {
+    --glass-recessed: #191715;
+    --glass-pane: #201d1a;
+    --glass-card: #292521;
+    --glass-elevated: #332e29;
+    --surface-calm: #201d1a;
+    --surface-float: #332e29;
+  }
+
+  html[data-theme="obsidian-pine"] {
+    --glass-recessed: #0c1612;
+    --glass-pane: #12201a;
+    --glass-card: #182b23;
+    --glass-elevated: #21382e;
+    --surface-calm: #12201a;
+    --surface-float: #21382e;
+  }
+
+  html[data-theme="noir-burgundy"] {
+    --glass-recessed: #180f13;
+    --glass-pane: #21141a;
+    --glass-card: #2c1b23;
+    --glass-elevated: #37222c;
+    --surface-calm: #21141a;
+    --surface-float: #37222c;
+  }
+
+  html[data-theme="warm-paper"] {
+    --glass-recessed: #e7e1d3;
+    --glass-pane: #f9f6ef;
+    --glass-card: #fffefa;
+    --glass-elevated: #ffffff;
+    --surface-calm: #f9f6ef;
+    --surface-float: #ffffff;
+  }
+
+  html[data-theme="swiss-ash"] {
+    --glass-recessed: #e6e7eb;
+    --glass-pane: #f9fafb;
+    --glass-card: #ffffff;
+    --glass-elevated: #ffffff;
+    --surface-calm: #f9fafb;
+    --surface-float: #ffffff;
+  }
+
+  html[data-theme="custom"][data-scheme="dark"] {
+    --glass-recessed: #0a0a0d;
+    --glass-pane: #111116;
+    --glass-card: #18181f;
+    --glass-elevated: #21212a;
+    --surface-calm: #111116;
+    --surface-float: #21212a;
+  }
+
+  html[data-theme="custom"][data-scheme="light"] {
+    --glass-recessed: #e6e7eb;
+    --glass-pane: #f9fafb;
+    --glass-card: #ffffff;
+    --glass-elevated: #ffffff;
+    --surface-calm: #f9fafb;
+    --surface-float: #ffffff;
+  }
+
+  .topbar::before,
+  .filter-bar::before,
+  .stage::before,
+  .left-rail,
+  .landing-eyebrow,
+  .landing-preview-card,
+  .bento-card,
+  .landing-auth-card,
+  .scan-screen-card,
+  .app-error-card,
+  .popover-card,
+  .course-popover,
+  .updates-popover,
+  .inline-help-popover,
+  .tm-more-menu,
+  .modal-card,
+  .drawer-panel,
+  .export-menu-popover,
+  .update-banner-row,
+  .ws-updates-bar,
+  .scan-banner,
+  .connection-bar,
+  .mobile-bottom-nav,
+  .modal-backdrop,
+  .drawer-backdrop {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rm-block-card:active {
+    transform: none !important;
+  }
+
+  .rm-block-chevron,
+  .rm-block-detail,
+  .slot-block::before,
+  .slot-block::after,
+  .agenda-card::before,
+  .agenda-card::after,
+  .bkal-grid-card::before,
+  .bkal-grid-card::after,
+  .rm-block-card::before,
+  .rm-block-card::after,
+  .btn::before,
+  .icon-btn::before,
+  .workspace-mode-btn::before,
+  .steps-sort-btn::before,
+  .cal-source-tab::before,
+  .gpa-preset-chip::before {
+    transition: none !important;
+  }
+
+  .slot-block::before,
+  .slot-block::after,
+  .agenda-card::before,
+  .agenda-card::after,
+  .bkal-grid-card::before,
+  .bkal-grid-card::after,
+  .rm-block-card::before,
+  .rm-block-card::after,
+  .btn::before,
+  .icon-btn::before,
+  .workspace-mode-btn::before,
+  .steps-sort-btn::before,
+  .cal-source-tab::before,
+  .gpa-preset-chip::before {
+    opacity: 0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fast-tooltip,
+  .rm-tctl-tick-stem,
+  .rm-tctl-tick-label,
+  .roadmap-gate-pill,
+  .gpa-card-expand-btn svg,
+  .gpa-next-delta-chip {
+    transition: none !important;
+  }
+
+  .roadmap-gate-pill.is-gate-linked,
+  .rm-tctl-tick.is-gate-linked .rm-tctl-tick-stem,
+  .gpa-card-expand-btn:not(:disabled):active,
+  .gpa-next-delta-chip.is-actionable:not(:disabled):active {
+    transform: none !important;
+  }
+}
+
+/* Forced Colors / High-Contrast Mode Accessibility */
+@media (forced-colors: active) {
+  .connection-bar,
+  .connection-bar-badge,
+  .app-error-card,
+  .app-error-badge,
+  .app-error-medallion,
+  .app-error-detail,
+  .app-error-reset-note,
+  .app-error-reset-confirm {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  .connection-bar-icon {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .connection-bar-retry,
+  .connection-bar-dismiss,
+  .app-error-cta {
+    border: 1px solid ButtonText;
+  }
+
+  .connection-bar :focus-visible,
+  .app-error-overlay :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .rm-progress-track,
+  .gpa-recon-track,
+  .fast-tooltip {
+    border: 1px solid CanvasText;
+  }
+
+  .rm-tctl-tick-stem {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .rm-progress-earned,
+  .gpa-recon-bar-earned,
+  .rm-legend-swatch.is-earned {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .rm-progress-active,
+  .gpa-recon-bar-active,
+  .rm-legend-swatch.is-active {
+    background: Canvas;
+    border: 1px dashed Highlight;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+
+  .slot-block::before,
+  .slot-block::after,
+  .bkal-grid-card::before,
+  .bkal-grid-card::after,
+  .agenda-card::before,
+  .agenda-card::after,
+  .rm-block-card::before,
+  .rm-block-card::after,
+  .btn::before,
+  .icon-btn::before,
+  .workspace-mode-btn::before,
+  .steps-sort-btn::before,
+  .cal-source-tab::before,
+  .gpa-preset-chip::before {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
+   WCAG 2.5.8 Target Size (>= 24x24px; >= 28px on coarse touch pointers)
+   ========================================================================== */
+.step-check,
+.rm-ms-check,
+.gpa-course-include,
+.gpa-retake-check,
+.share-course-check {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  margin: -3px 0 0 -3px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.step-check,
+.rm-ms-check,
+.share-course-check {
+  margin: 0;
+}
+
+.step-check::before,
+.rm-ms-check::before,
+.gpa-course-include::before,
+.gpa-retake-check::before,
+.share-course-check::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--hairline-strong);
+  background: var(--control-bg);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.step-check:checked::before,
+.share-course-check:checked::before {
+  background: var(--emerald);
+  border-color: var(--emerald);
+}
+
+.rm-ms-check:checked::before,
+.gpa-course-include:checked::before,
+.gpa-retake-check:checked::before {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.step-check:checked::after,
+.rm-ms-check:checked::after,
+.gpa-course-include:checked::after,
+.gpa-retake-check:checked::after,
+.share-course-check:checked::after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 9px;
+  margin-top: -2px;
+  border-right: 2px solid var(--on-accent);
+  border-bottom: 2px solid var(--on-accent);
+  transform: rotate(45deg);
+}
+
+.step-check:checked::after,
+.share-course-check:checked::after {
+  border-right-color: var(--on-emerald);
+  border-bottom-color: var(--on-emerald);
+}
+
+.step-check:focus-visible,
+.rm-ms-check:focus-visible,
+.gpa-course-include:focus-visible,
+.gpa-retake-check:focus-visible,
+.share-course-check:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+
+@media (pointer: coarse) {
+  .inline-help-btn {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  .plan-compare-btn,
+  .update-detail-link,
+  .gpa-next-delta-chip.is-actionable,
+  .gpa-weight-preset,
+  .gpa-axis-mark.is-btn,
+  .gpa-scale-summary,
+  .inline-help-more,
+  .smart-why-btn,
+  .share-select-toggle {
+    min-height: 28px;
+  }
+
+  .settings-sfx-slider {
+    height: 28px;
+  }
+
+  .step-check,
+  .rm-ms-check,
+  .gpa-course-include,
+  .gpa-retake-check,
+  .share-course-check {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  .rm-ms-leading {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+@media (forced-colors: active) {
+  .step-check,
+  .rm-ms-check,
+  .gpa-course-include,
+  .gpa-retake-check,
+  .share-course-check {
+    appearance: auto;
+    -webkit-appearance: auto;
+  }
+
+  .step-check::before,
+  .step-check::after,
+  .rm-ms-check::before,
+  .rm-ms-check::after,
+  .gpa-course-include::before,
+  .gpa-course-include::after,
+  .gpa-retake-check::before,
+  .gpa-retake-check::after,
+  .share-course-check::before,
+  .share-course-check::after {
+    display: none !important;
+  }
+}

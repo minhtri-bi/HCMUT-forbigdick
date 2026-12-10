@@ -1,0 +1,1787 @@
+/* Auto-Detected Major & CTĐT Credit Cross-Check Strip */
+.gpa-program-strip {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gpa-program-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.gpa-program-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.gpa-program-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gpa-program-title {
+  font-family: var(--font-display);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.gpa-program-meta {
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+  line-height: 1.42;
+}
+
+.gpa-program-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Inline Live CTĐT Program Picker */
+.gpa-program-picker {
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--hairline-strong);
+  background: var(--subcard-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gpa-program-picker[hidden] {
+  display: none;
+}
+
+.gpa-program-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gpa-program-picker-grid .field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gpa-program-picker-grid label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  line-height: 1.3;
+}
+
+.gpa-program-picker-grid input,
+.gpa-program-picker-grid select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  font-size: var(--fs-sm);
+}
+
+.gpa-program-picker-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* CTĐT Credit Reconciliation Progress & Metric Pills */
+.gpa-credit-recon {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.gpa-recon-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gpa-recon-progress[hidden] {
+  display: none;
+}
+
+.gpa-recon-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.gpa-recon-progress-head strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* Shared with .rm-progress-track / .rm-progress-earned / .rm-progress-active below */
+
+.gpa-recon-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gpa-recon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+  background: var(--glass-well);
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.gpa-recon-pill strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.gpa-recon-pill.is-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-recon-pill.is-accent strong {
+  color: var(--accent-ink);
+}
+
+.gpa-recon-pill.is-muted {
+  color: var(--ink-muted);
+}
+
+.gpa-recon-warn {
+  line-height: 1.35;
+}
+
+.gpa-grad-horizon-note {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  line-height: 1.42;
+  margin-top: 2px;
+}
+
+.gpa-grad-horizon-note[hidden] {
+  display: none;
+}
+
+/* Unified Glass Academic Ledger (Single Hero Plane) */
+.gpa-ledger {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+
+.gpa-ledger-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 0.94fr) minmax(0, 0.94fr) minmax(0, 1.32fr);
+}
+
+@media (max-width: 1180px) and (min-width: 769px) {
+  .gpa-ledger-cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpa-ledger-col:nth-child(2) {
+    border-right: none;
+  }
+
+  .gpa-ledger-col:nth-child(1),
+  .gpa-ledger-col:nth-child(2) {
+    border-bottom: 1px solid var(--hairline);
+  }
+}
+
+.gpa-ledger-col {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.gpa-ledger-col:not(:last-child) {
+  border-right: 1px solid var(--hairline);
+}
+
+.gpa-ledger-col.is-projected {
+  background: var(--bar-tint);
+}
+
+.gpa-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gpa-kpi-label {
+  font-family: var(--font-display);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: -0.005em;
+}
+
+.gpa-target-unit {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gpa-kpi-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 1px;
+}
+
+.gpa-big-num {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-ledger-col.is-projected .gpa-big-num {
+  color: var(--accent-ink);
+}
+
+.gpa-big-denom {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gpa-mybk-tag {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-well);
+}
+
+.gpa-kpi-sub {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  line-height: 1.42;
+}
+
+.gpa-kpi-meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  line-height: 1.42;
+}
+
+.gpa-kpi-note {
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  margin-top: 0;
+}
+
+.gpa-target-input-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 1px;
+}
+
+input.gpa-target-input,
+.gpa-target-input {
+  width: 72px;
+  flex: 0 0 72px;
+  height: 30px;
+  padding: 3px 7px;
+  font-size: var(--fs-base);
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-target-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gpa-preset-chip {
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.gpa-preset-chip:not(:disabled):active {
+  transform: scale(var(--press-scale-btn));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-preset-chip:hover:not(.is-active) {
+    background: var(--btn-sec-hover);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+}
+
+.gpa-preset-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.gpa-target-bottom-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.gpa-target-verdict {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--glass-well);
+  color: var(--ink-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.45;
+  margin-top: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.gpa-target-verdict.is-emerald {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.gpa-target-verdict.is-blue {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-target-verdict.is-amber {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.gpa-target-verdict.is-rose {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+.gpa-target-actions {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.gpa-target-actions .btn {
+  width: auto;
+  min-height: 30px;
+  white-space: nowrap;
+  padding: 4px 11px;
+}
+
+/* Interactive HCMUT 4.0 Scale Progress Track (Ledger Bottom Band) */
+.gpa-scale-track-band {
+  border-top: 1px solid var(--hairline);
+  background: var(--subcard-bg);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gpa-track-canvas {
+  padding: 40px 8px 18px;
+}
+
+.gpa-track-rail {
+  position: relative;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-well);
+}
+
+.gpa-track-bar-cur {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent-border);
+  clip-path: inset(0 100% 0 0 round var(--radius-pill));
+  transition: clip-path 220ms var(--ease-out);
+}
+
+.gpa-track-bar-proj {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  clip-path: inset(0 100% 0 0 round var(--radius-pill));
+  transition: clip-path 220ms var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-track-bar-proj.is-gain {
+  background: var(--emerald);
+}
+
+.gpa-track-bar-proj.is-drop {
+  background: var(--rose);
+}
+
+.gpa-track-tick {
+  position: absolute;
+  top: -3px;
+  width: 1px;
+  height: 14px;
+  background: var(--hairline-strong);
+  pointer-events: none;
+}
+
+.gpa-track-dot-cur {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  border: 2px solid var(--gpa-dot-ring);
+  box-shadow: var(--elev-shadow);
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  transition: left 220ms var(--ease-out);
+}
+
+.gpa-track-dot-proj {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  border: 2px solid var(--gpa-dot-ring);
+  box-shadow: var(--elev-shadow);
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  transition: left 220ms var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-track-dot-proj.is-gain {
+  background: var(--emerald);
+}
+
+.gpa-track-dot-proj.is-drop {
+  background: var(--rose);
+}
+
+/* Tier 1 (lower): projected GPA readout sits right above the rail */
+.gpa-track-dot-tag {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.gpa-track-dot-proj.is-gain .gpa-track-dot-tag {
+  background: var(--emerald);
+  color: var(--on-emerald);
+}
+
+.gpa-track-dot-proj.is-drop .gpa-track-dot-tag {
+  background: var(--rose);
+  color: var(--on-rose);
+}
+
+.gpa-track-dot-proj.is-align-right .gpa-track-dot-tag {
+  left: auto;
+  right: -2px;
+  transform: none;
+}
+
+.gpa-track-dot-proj.is-align-left .gpa-track-dot-tag {
+  left: -2px;
+  transform: none;
+}
+
+/* Tier 2 (upper): target pin 28x33px hit-box with centered 2px hairline stem */
+.gpa-track-target-pin {
+  position: absolute;
+  top: -22px;
+  width: 28px;
+  height: 33px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  transform: translateX(-50%);
+  z-index: 3;
+  cursor: pointer;
+  transition: left 220ms var(--ease-out);
+}
+
+.gpa-track-target-pin::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: var(--amber);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-track-target-pin.is-reached::before {
+  background: var(--emerald);
+}
+
+.gpa-track-target-cap {
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-float);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: var(--elev-shadow);
+}
+
+.gpa-track-target-pin.is-reached .gpa-track-target-cap {
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.gpa-track-target-pin.is-align-right .gpa-track-target-cap {
+  left: auto;
+  right: 8px;
+  transform: none;
+}
+
+.gpa-track-target-pin.is-align-left .gpa-track-target-cap {
+  left: 8px;
+  transform: none;
+}
+
+.gpa-track-axis {
+  position: relative;
+  height: 26px;
+  margin-top: 8px;
+}
+
+.gpa-axis-mark {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.gpa-axis-mark.is-start {
+  transform: translateX(0);
+}
+
+.gpa-axis-mark.is-end {
+  transform: translateX(-100%);
+}
+
+.gpa-axis-mark.is-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-axis-mark.is-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-axis-mark.is-btn:hover {
+    background: var(--glass-well);
+    color: var(--ink);
+  }
+}
+
+/* Full-Width Horizontal Multi-Column Studio Body */
+.gpa-studio-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gpa-pane {
+  background: var(--glass-pane);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.gpa-retake-panel {
+  position: static;
+}
+
+.gpa-pane-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.gpa-pane-head h2 {
+  margin: 0 0 1px;
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.gpa-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.gpa-mode-switch {
+  flex-shrink: 0;
+  padding: 2px;
+}
+
+.gpa-mode-switch .seg-btn {
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: var(--fs-xs);
+}
+
+#gpaActiveSection.is-manual-mode .gpa-weight-bar,
+#gpaActiveSection.is-manual-mode .gpa-comp-table,
+#gpaActiveSection.is-manual-mode .gpa-course-foot-top {
+  display: none;
+}
+
+#gpaActiveSection.is-manual-mode .gpa-course-sheet {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+#gpaActiveSection.is-manual-mode .gpa-manual-bar {
+  padding: 7px 9px;
+}
+
+.gpa-add-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.gpa-add-select {
+  width: 210px;
+  min-width: 160px;
+  max-width: 250px;
+  height: 30px;
+  padding: 3px 26px 3px 8px;
+  font-size: var(--fs-xs);
+}
+
+#btnResetGpaState {
+  margin-left: 0;
+}
+
+/* Horizontal 3-Column Active Course Grid */
+.gpa-active-sheets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+  align-items: stretch;
+}
+
+.gpa-course-sheet {
+  padding: 11px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-course-sheet.is-excluded {
+  opacity: 0.56;
+}
+
+.gpa-course-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gpa-course-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gpa-course-include {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gpa-course-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gpa-course-name {
+  font-family: var(--font-display);
+  font-size: var(--fs-base);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.gpa-course-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+.gpa-meta-sep {
+  opacity: 0.55;
+}
+
+.gpa-inline-flag {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+}
+
+.gpa-inline-flag.is-amber {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+
+.gpa-custom-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gpa-custom-name-inp {
+  flex: 1 1 140px;
+  min-width: 110px;
+  height: 28px;
+  padding: 3px 7px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.gpa-custom-tc-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+input.gpa-custom-tc-inp,
+.gpa-custom-tc-inp {
+  width: 52px;
+  height: 28px;
+  padding: 3px 5px;
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+.gpa-course-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+select.gpa-target-select,
+.gpa-target-select {
+  width: auto;
+  min-width: 68px;
+  height: 28px;
+  padding: 2px 24px 2px 7px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+/* Lightweight Inline Weight Presets */
+.gpa-weight-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 1px 0;
+}
+
+.gpa-weight-presets {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gpa-weight-preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.gpa-weight-preset:not(:disabled):active {
+  transform: scale(var(--press-scale-btn));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-weight-preset:hover {
+    background: var(--btn-sec-hover);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+}
+
+.gpa-weight-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Flexible Component Rows */
+.gpa-comp-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gpa-comp-head,
+.gpa-comp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 76px 24px;
+  gap: 5px;
+  align-items: center;
+}
+
+.gpa-comp-head {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 0 2px;
+}
+
+.gpa-comp-row input {
+  height: 28px;
+  padding: 3px 7px;
+  font-size: var(--fs-xs);
+  min-width: 0;
+  background: var(--control-bg);
+}
+
+.gpa-comp-weight-inp,
+.gpa-comp-score-inp {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-comp-remove {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-comp-remove:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-comp-remove:hover:not(:disabled) {
+    background: var(--rose-soft);
+    color: var(--rose-ink);
+  }
+}
+
+.gpa-course-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.gpa-course-foot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gpa-course-result {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--glass-well);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.42;
+}
+
+.gpa-course-result.is-emerald {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.gpa-course-result.is-blue {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-course-result.is-amber {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.gpa-course-result.is-rose {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+.gpa-manual-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--subcard-bg);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-manual-bar.has-value {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.gpa-manual-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+input.gpa-manual-score-inp,
+.gpa-manual-score-inp {
+  width: 68px;
+  height: 28px;
+  padding: 3px 7px;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  text-align: right;
+  background: var(--control-bg);
+  flex-shrink: 0;
+}
+
+.gpa-manual-arrow {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.gpa-manual-badge {
+  margin-left: auto;
+  padding: 2.5px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.gpa-manual-badge.is-muted {
+  background: var(--glass-well);
+  border-color: var(--hairline);
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.gpa-manual-badge.is-emerald {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.gpa-manual-badge.is-blue {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-manual-badge.is-amber {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.gpa-manual-badge.is-rose {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+.gpa-manual-clear {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-manual-clear:hover {
+    background: var(--rose-soft);
+    color: var(--rose-ink);
+  }
+}
+
+/* Horizontal Multi-Column Retake Strategy Grid (Max 2 Visual Cues per Row) */
+.gpa-retake-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gpa-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.gpa-inline-check input[type="checkbox"]:not(.ui-switch-input) {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gpa-retake-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+}
+
+.gpa-retake-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.gpa-retake-row.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.gpa-retake-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.gpa-retake-check {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.gpa-retake-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gpa-retake-name-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gpa-retake-name {
+  font-size: var(--fs-base);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.gpa-retake-grade {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--ink-secondary);
+}
+
+.gpa-retake-grade.is-amber {
+  color: var(--amber-ink);
+}
+
+.gpa-retake-grade.is-rose {
+  color: var(--rose-ink);
+}
+
+.gpa-retake-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+.gpa-open-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--emerald-ink);
+  font-weight: 600;
+}
+
+.gpa-open-dot::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--emerald);
+  display: inline-block;
+}
+
+.gpa-retake-dup {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.gpa-retake-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 25px;
+}
+
+.gpa-retake-calc {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+select.gpa-retake-target-sel,
+.gpa-retake-target-sel {
+  width: auto;
+  min-width: 64px;
+  height: 28px;
+  padding: 2px 7px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.gpa-retake-impact {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--emerald-ink);
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  padding: 2.5px 8px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.gpa-retake-pin-btn {
+  flex-shrink: 0;
+}
+
+/* Collapsible Transcript & CTĐT Credit Audit */
+.gpa-audit-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gpa-audit-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gpa-audit-chip {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-audit-chip:hover:not(.is-active) {
+    background: var(--btn-sec-hover);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+}
+
+.gpa-audit-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.gpa-audit-table th,
+.gpa-audit-table td {
+  padding: 7px 10px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  vertical-align: middle;
+}
+
+.gpa-audit-table th {
+  font-size: var(--fs-xs);
+}
+
+.gpa-audit-name-cell {
+  min-width: 170px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.gpa-audit-grade {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 1px 6px;
+  margin-right: 5px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  background: var(--glass-well);
+  color: var(--ink);
+}
+
+.gpa-audit-grade.is-emerald {
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+}
+
+.gpa-audit-grade.is-amber {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+
+.gpa-audit-grade.is-rose {
+  background: var(--rose-soft);
+  color: var(--rose-ink);
+}
+
+.gpa-audit-status-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.gpa-audit-block {
+  font-size: var(--fs-xs);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.gpa-audit-block.is-muted {
+  color: var(--ink-muted);
+}
+
+.gpa-audit-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  background: var(--glass-well);
+  color: var(--ink-secondary);
+}
+
+.gpa-audit-tag.is-emerald {
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+}
+
+.gpa-audit-tag.is-amber {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+
+.gpa-audit-tag.is-rose {
+  background: var(--rose-soft);
+  color: var(--rose-ink);
+}
+
+.gpa-audit-empty {
+  text-align: center;
+  padding: 16px 10px;
+}
+
+/* Collapsible HCMUT Grading Scale Strip */
+.gpa-scale-details {
+  background: var(--glass-recessed);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 12px 18px;
+}
+
+.gpa-scale-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 0;
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+}
+
+.gpa-scale-summary::-webkit-details-marker {
+  display: none;
+}
+
+.gpa-scale-body {
+  margin-top: 12px;
+}
+
+.gpa-scale-table th,
+.gpa-scale-table td {
+  padding: 7px 11px;
+}
+
+/* GPA Mandatory Retake Pill & BKalendar Inline Credit / Collapsible OAuth Error */
+.gpa-retake-mandatory-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--rose-soft);
+  border: 1px solid var(--rose-border);
+  color: var(--rose-ink);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ---- Current Semester GPA & Custom GPA Course Modal ---- */
+.gpa-ledger-col.is-term {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--emerald) 5%, transparent) 0%,
+    transparent 100%
+  );
+}
+
+.gpa-pane-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gpa-active-term-pill {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.gpa-custom-modal-card {
+  width: min(540px, calc(100vw - 24px));
+  max-width: 540px;
+}
+
+.gpa-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gpa-custom-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gpa-custom-credits-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gpa-custom-credits-wrap input {
+  width: 68px;
+  flex-shrink: 0;
+}
+
+.gpa-custom-credit-chips,
+.gpa-custom-preset-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.gpa-custom-retake-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--subcard-bg);
+  border: 1px solid var(--hairline);
+}
+
+.gpa-custom-prior-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gpa-custom-prior-row label {
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+}
+
+.gpa-custom-prior-row select {
+  min-width: 120px;
+}
+
+.gpa-custom-modal-foot {
+  padding: 12px 0 0;
+  margin-top: 2px;
+  border-top: 1px solid var(--hairline);
+}
+
+@media (max-width: 600px) {
+  .gpa-custom-row-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* B4: GPA Compact / Expandable Course Cards & Live +1 Letter Grade Delta Cue */
+.gpa-density-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.gpa-card-expand-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--control-bg);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+.gpa-card-expand-btn:not(:disabled):active {
+  transform: scale(var(--press-scale-btn));
+}
+
+.gpa-card-expand-btn svg {
+  transition: transform 180ms var(--ease-out);
+}
+
+.gpa-course-sheet.is-card-expanded .gpa-card-expand-btn svg {
+  transform: rotate(180deg);
+}
+
+#gpaActiveSection:not(.is-compact-cards) .gpa-card-expand-btn {
+  display: none;
+}
+
+#gpaActiveSection.is-compact-cards .gpa-active-sheets {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) {
+  padding: 9px 11px;
+  gap: 6px;
+}
+
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-weight-bar,
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-comp-table,
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-course-foot-top,
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-manual-bar,
+#gpaActiveSection.is-compact-cards .gpa-course-sheet:not(.is-card-expanded) .gpa-course-foot:not(:has(.gpa-course-result:not([hidden]), .gpa-next-delta-chip:not([hidden]))) {
+  display: none;
+}
+
+#gpaActiveSection.is-compact-cards .gpa-course-sheet.is-card-expanded {
+  border-color: var(--accent-border);
+  box-shadow: var(--elev-shadow);
+}
+
+.gpa-card-delta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gpa-next-delta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+.gpa-next-delta-chip.is-actionable {
+  min-height: 24px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.gpa-next-delta-chip.is-actionable:not(:disabled):active {
+  transform: scale(var(--press-scale-btn));
+}
+
+.gpa-next-delta-chip.is-maxed {
+  background: var(--glass-recessed);
+  border-color: var(--hairline);
+  color: var(--ink-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-card-expand-btn:hover {
+    background: var(--control-bg-hover);
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+
+  .gpa-next-delta-chip.is-actionable:hover {
+    background: var(--emerald);
+    border-color: var(--emerald);
+    color: var(--on-emerald);
+  }
+}

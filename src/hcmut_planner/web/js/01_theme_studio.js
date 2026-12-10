@@ -681,7 +681,7 @@
     const minMutedTarget = style === "contrast" ? 5.2 : 4.65;
     const inkBase = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
     const inkSecBase = isDark ? mixRgb(hexToRgb("#c6c6d0"), cRgb, 0.08) : mixRgb(hexToRgb("#46464e"), cRgb, 0.06);
-    const inkMutBase = isDark ? mixRgb(hexToRgb("#9898a6"), cRgb, 0.08) : mixRgb(hexToRgb("#5d5d67"), cRgb, 0.06);
+    const inkMutBase = isDark ? mixRgb(hexToRgb("#9d9da9"), cRgb, 0.08) : mixRgb(hexToRgb("#5b5b65"), cRgb, 0.06);
     const ink = ensureReadableInk(inkBase, cRgb, sRgb, isDark, minInkTarget, [elevatedRgb]);
     const inkSecondary = ensureReadableInk(inkSecBase, cRgb, sRgb, isDark, minSecTarget, [elevatedRgb, wellOnCardRgb, wellOnSelectedCardRgb]);
     const inkMuted = ensureReadableInk(inkMutBase, cRgb, sRgb, isDark, minMutedTarget, [elevatedRgb, wellOnElevatedRgb, wellOnCardRgb, wellOnSelectedCardRgb]);

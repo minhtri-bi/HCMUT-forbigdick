@@ -30,6 +30,7 @@ hcmut_planner = [
     "curricula/courses.json.gz",
     "curricula/faculties/*.json.gz",
     "web/*",
+    "web/css/*",
     "web/js/*",
 ]
 

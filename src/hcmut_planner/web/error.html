@@ -96,7 +96,7 @@
           var worstLum = isLight ? Math.min(cLum, lum(sRgb)) : Math.max(cLum, lum(sRgb));
           var ink = isLight ? (worstLum < 0.45 ? "#09090b" : "#141416") : (worstLum > 0.08 ? "#ffffff" : "#f5f5f7");
           var ink2 = isLight ? (worstLum < 0.55 ? "#2e2e34" : "#46464e") : (worstLum > 0.05 ? "#d4d4de" : "#c2c2cc");
-          var inkM = isLight ? (worstLum < 0.55 ? "#42424a" : "#5b5b65") : (worstLum > 0.05 ? "#b4b4c0" : "#92929e");
+          var inkM = isLight ? (worstLum < 0.55 ? "#42424a" : "#5b5b65") : (worstLum > 0.05 ? "#b4b4c0" : "#9d9da9");
           var mesh = atmos === "clean" || (cv === "#000000" && atmos !== "ambient")
             ? "none"
             : isLight
@@ -171,7 +171,7 @@
       --bg-mesh: none;
       --ink: #f5f5f7;
       --ink-secondary: #c2c2cc;
-      --ink-muted: #92929e;
+      --ink-muted: #9d9da9;
       --accent: #f4f4f5;
       --accent-hover: #ffffff;
       --on-accent: #09090b;
@@ -182,16 +182,16 @@
       --brand-border: rgba(255, 255, 255, 0.20);
       --brand-arrow: #34d399;
       --emerald: #34d399;
-      --emerald-soft: rgba(52, 211, 153, 0.14);
-      --emerald-border: rgba(52, 211, 153, 0.34);
+      --emerald-soft: rgba(52, 211, 153, 0.13);
+      --emerald-border: rgba(52, 211, 153, 0.32);
       --emerald-ink: #7bf0c2;
       --amber: #f0a83a;
-      --amber-soft: rgba(240, 168, 58, 0.15);
-      --amber-border: rgba(240, 168, 58, 0.35);
+      --amber-soft: rgba(240, 168, 58, 0.14);
+      --amber-border: rgba(240, 168, 58, 0.34);
       --amber-ink: #fad189;
       --rose: #f0687d;
-      --rose-soft: rgba(240, 104, 125, 0.15);
-      --rose-border: rgba(240, 104, 125, 0.35);
+      --rose-soft: rgba(240, 104, 125, 0.14);
+      --rose-border: rgba(240, 104, 125, 0.34);
       --rose-ink: #fca6b4;
       --card-bg: #18181f;
       --subcard-bg: #0c0c10;
@@ -214,7 +214,7 @@
         linear-gradient(160deg, #121110 0%, #151311 52%, #11100f 100%);
       --ink: #f6f2eb;
       --ink-secondary: #cbc3b8;
-      --ink-muted: #a59c90;
+      --ink-muted: #b3aa9e;
       --accent: #f0b84c;
       --accent-hover: #f7c766;
       --on-accent: #161005;
@@ -257,7 +257,7 @@
         linear-gradient(158deg, #060b08 0%, #0a130e 52%, #070e0a 100%);
       --ink: #edf6f1;
       --ink-secondary: #b8cec1;
-      --ink-muted: #94b0a0;
+      --ink-muted: #9fb9aa;
       --accent: #38d9c4;
       --accent-hover: #5be6d4;
       --on-accent: #031917;
@@ -300,7 +300,7 @@
         linear-gradient(158deg, #0e080a 0%, #150c10 52%, #0f090b 100%);
       --ink: #f8eef1;
       --ink-secondary: #d1bcc3;
-      --ink-muted: #ad949d;
+      --ink-muted: #baa3ab;
       --accent: #e27ec0;
       --accent-hover: #ee97d0;
       --on-accent: #190714;

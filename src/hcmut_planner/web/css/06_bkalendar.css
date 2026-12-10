@@ -1,0 +1,465 @@
+/* ==========================================================================
+   Context-Adaptive GPA Mode & Full-Canvas Bách Khoa GPA Studio
+   ========================================================================== */
+
+body.is-gpa-mode #filterBar,
+body.is-gpa-mode .left-rail,
+body.is-gpa-mode .stage-bar,
+body.is-gpa-mode #smartProfileStrip,
+body.is-gpa-mode #headerDotWindow,
+body.is-gpa-mode #solveErrorBanner,
+body.is-bkalendar-mode #filterBar,
+body.is-bkalendar-mode .left-rail,
+body.is-bkalendar-mode .stage-bar,
+body.is-bkalendar-mode #smartProfileStrip,
+body.is-bkalendar-mode #headerDotWindow,
+body.is-bkalendar-mode #solveErrorBanner {
+  display: none !important;
+}
+
+body.is-gpa-mode .main-split,
+body.is-bkalendar-mode .main-split {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "stage";
+}
+
+body.is-gpa-mode .stage,
+body.is-bkalendar-mode .stage {
+  width: 100%;
+  max-width: 1520px;
+  margin: 0 auto;
+}
+
+body.is-gpa-mode .stage::before,
+body.is-bkalendar-mode .stage::before {
+  display: none;
+}
+
+body.is-gpa-mode .stage-scroll,
+body.is-bkalendar-mode .stage-scroll {
+  padding: 2px 2px 20px;
+}
+
+body.is-gpa-mode .stage-scroll.is-busy,
+body.is-bkalendar-mode .stage-scroll.is-busy {
+  opacity: 1;
+}
+
+/* ==========================================================================
+   Dedicated Full-Canvas BKalendar Studio (#viewBkalendar)
+   ========================================================================== */
+
+#viewBkalendar {
+  width: 100%;
+  max-width: 1520px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bkal-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-radius: var(--radius-xl);
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.bkal-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bkal-hero-title-row h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.bkal-source-tabs {
+  margin-bottom: 0;
+  background: var(--glass-well);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--inset-shadow);
+}
+
+.bkal-studio-grid {
+  display: grid;
+  grid-template-columns: minmax(310px, 380px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.bkal-pane {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+}
+
+.bkal-timetable-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.cal-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.bkal-paste-link {
+  font-size: var(--fs-xs);
+  padding: 4px 6px;
+}
+
+.cal-dkmh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bkal-pane .cal-options-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bkal-pane .cal-preview-list {
+  max-height: 540px;
+  min-height: 220px;
+}
+
+.bkal-action-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.bkal-action-bar a.btn {
+  text-decoration: none;
+}
+
+.bkal-preview-head {
+  align-items: center;
+  gap: 8px;
+}
+
+.bkal-view-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 2px;
+  gap: 2px;
+}
+
+.bkal-view-switch .seg-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: var(--fs-xs);
+}
+
+.bkal-week-grid-wrap {
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--table-bg);
+}
+
+.bkal-week-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  min-width: 540px;
+  background: var(--table-bg);
+}
+
+.bkal-week-grid th,
+.bkal-week-grid td {
+  border-right: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+  padding: 2.5px;
+  vertical-align: top;
+  height: 38px;
+}
+
+.bkal-week-grid th:last-child,
+.bkal-week-grid td:last-child {
+  border-right: none;
+}
+
+.bkal-week-grid tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.bkal-week-grid th {
+  background: var(--table-head-bg);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--fs-xs);
+  text-align: center;
+  padding: 6px 4px;
+  height: auto;
+}
+
+.bkal-week-grid .col-period {
+  width: 46px;
+  background: var(--table-head-bg);
+  color: var(--ink-secondary);
+  text-align: center;
+  font-weight: 600;
+  font-size: var(--fs-grid-tag);
+  vertical-align: middle;
+}
+
+.bkal-week-grid tr.is-lunch-after td {
+  border-bottom: 2px dashed var(--hairline-strong);
+}
+
+.bkal-week-grid .tt-cell-merged {
+  padding: 2.5px;
+  height: 1px;
+}
+
+.bkal-grid-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 100%;
+  padding: 5px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  text-decoration: none;
+  color: var(--ink);
+  font-size: var(--fs-grid-tag);
+  line-height: 1.28;
+  overflow: hidden;
+  transition:
+    transform 120ms var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.bkal-grid-card + .bkal-grid-card {
+  margin-top: 3px;
+}
+
+.bkal-grid-card:not(:disabled):active {
+  transform: scale(var(--press-scale-card));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bkal-grid-card:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--elev-shadow-hover);
+  }
+}
+
+.bkal-grid-card.is-gcal-1 { background: rgba(129, 140, 248, 0.2); border-color: rgba(165, 180, 252, 0.36); --block-glow-color: #818cf8; }
+.bkal-grid-card.is-gcal-2 { background: rgba(52, 211, 153, 0.18); border-color: rgba(110, 231, 183, 0.34); --block-glow-color: #34d399; }
+.bkal-grid-card.is-gcal-3 { background: rgba(192, 132, 252, 0.2); border-color: rgba(216, 180, 254, 0.36); --block-glow-color: #c084fc; }
+.bkal-grid-card.is-gcal-4 { background: rgba(251, 113, 133, 0.2); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #fb7185; }
+.bkal-grid-card.is-gcal-5 { background: rgba(251, 191, 36, 0.19); border-color: rgba(252, 211, 77, 0.36); --block-glow-color: #fbbf24; }
+.bkal-grid-card.is-gcal-6 { background: rgba(251, 146, 60, 0.2); border-color: rgba(253, 186, 116, 0.36); --block-glow-color: #fb923c; }
+.bkal-grid-card.is-gcal-7 { background: rgba(56, 189, 248, 0.2); border-color: rgba(125, 211, 252, 0.36); --block-glow-color: #0ea5e9; }
+.bkal-grid-card.is-gcal-8 { background: rgba(161, 161, 170, 0.18); border-color: rgba(212, 212, 216, 0.32); --block-glow-color: #a1a1aa; }
+.bkal-grid-card.is-gcal-9 { background: rgba(99, 102, 241, 0.22); border-color: rgba(165, 180, 252, 0.38); --block-glow-color: #6366f1; }
+.bkal-grid-card.is-gcal-10 { background: rgba(16, 185, 129, 0.2); border-color: rgba(110, 231, 183, 0.36); --block-glow-color: #10b981; }
+.bkal-grid-card.is-gcal-11 { background: rgba(244, 63, 94, 0.2); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #f43f5e; }
+
+html[data-scheme="light"] .bkal-grid-card.is-gcal-1,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-1,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-1 { background: rgba(121, 134, 203, 0.14); border-color: rgba(121, 134, 203, 0.36); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-2,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-2,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-2 { background: rgba(51, 182, 121, 0.13); border-color: rgba(51, 182, 121, 0.36); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-3,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-3,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-3 { background: rgba(142, 36, 170, 0.11); border-color: rgba(142, 36, 170, 0.32); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-4,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-4,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-4 { background: rgba(230, 124, 115, 0.15); border-color: rgba(230, 124, 115, 0.38); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-5,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-5,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-5 { background: rgba(246, 191, 38, 0.16); border-color: rgba(212, 155, 16, 0.38); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-6,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-6,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-6 { background: rgba(244, 81, 30, 0.12); border-color: rgba(244, 81, 30, 0.34); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-7,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-7,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-7 { background: rgba(3, 155, 229, 0.13); border-color: rgba(3, 155, 229, 0.34); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-8,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-8,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-8 { background: rgba(97, 97, 97, 0.11); border-color: rgba(97, 97, 97, 0.3); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-9,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-9,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-9 { background: rgba(63, 81, 181, 0.12); border-color: rgba(63, 81, 181, 0.34); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-10,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-10,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-10 { background: rgba(11, 128, 67, 0.12); border-color: rgba(11, 128, 67, 0.34); }
+html[data-scheme="light"] .bkal-grid-card.is-gcal-11,
+html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-11,
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 0, 0, 0.1); border-color: rgba(213, 0, 0, 0.3); }
+
+.bkal-grid-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bkal-grid-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.bkal-grid-name {
+  font-weight: 700;
+  color: var(--ink);
+  font-size: var(--fs-grid-tag);
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.bkal-grid-meta {
+  font-size: var(--fs-grid-tag);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bkal-empty-scan {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  min-height: 220px;
+  padding: 28px 16px;
+  color: var(--ink-secondary);
+  font-size: var(--fs-sm);
+}
+
+.bkal-empty-scan p {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.bkal-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#viewGpa {
+  width: 100%;
+  max-width: 1520px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bkal-credit-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+details.bkal-err-details {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--glass-recessed);
+  border: 1px solid var(--hairline);
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  text-align: left;
+}
+
+details.bkal-err-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  user-select: none;
+}
+
+details.bkal-err-details[open] > summary {
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+details.bkal-err-details pre,
+details.bkal-err-details code,
+details.bkal-err-details p,
+details.bkal-err-details .mono {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--ink-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Polished BKalendar Single-Row Studio Header & Preview Emphasis ---- */
+.bkal-unified-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 8px 14px;
+}
+
+.bkal-unified-header .bkal-source-tabs {
+  margin: 0;
+}

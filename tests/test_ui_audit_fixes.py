@@ -937,7 +937,7 @@ def test_l2_l3_l4_static_html_css_js_readme_contracts() -> None:
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211b"
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211c"
     assert 'TM_EXPECTED_VERSION = "1.2.6"' in js
     assert "state.lastFilter" not in js
 

@@ -36,7 +36,7 @@ def _load_bundler_module() -> Any:
 
 
 def test_web_bundle_matches_modular_js_sources():
-    """src/hcmut_planner/web/app.js must match web/js/*.js byte-for-byte."""
+    """src/hcmut_planner/web/app.js & styles.css must match web/js/*.js & web/css/*.css byte-for-byte."""
     bundler = _load_bundler_module()
     js_dir = WEB_DIR / "js"
     disk_files = sorted(p.name for p in js_dir.glob("*.js"))
@@ -46,6 +46,14 @@ def test_web_bundle_matches_modular_js_sources():
     assert list(bundler.WEB_JS_MODULES) == sorted(bundler.WEB_JS_MODULES), (
         f"WEB_JS_MODULES manifest out of numeric order: {list(bundler.WEB_JS_MODULES)}"
     )
+    css_dir = WEB_DIR / "css"
+    disk_css = sorted(p.name for p in css_dir.glob("*.css"))
+    assert disk_css == sorted(bundler.WEB_CSS_PARTIALS), (
+        f"CSS manifest mismatch: disk={disk_css} vs manifest={list(bundler.WEB_CSS_PARTIALS)}"
+    )
+    assert list(bundler.WEB_CSS_PARTIALS) == sorted(bundler.WEB_CSS_PARTIALS), (
+        f"WEB_CSS_PARTIALS manifest out of numeric order: {list(bundler.WEB_CSS_PARTIALS)}"
+    )
     assert bundler.find_missing_dom_ids(WEB_DIR, js_dir) == []
     assert bundler.find_tdz_forward_refs(js_dir, bundler.WEB_JS_MODULES) == []
     assembled = bundler.assemble_web_bundle(js_dir)
@@ -53,6 +61,13 @@ def test_web_bundle_matches_modular_js_sources():
     assert actual == assembled, (
         "web/app.js is out of sync with web/js/*.js — run `uv run python scripts/build_web_bundle.py`"
     )
+    assembled_css = bundler.assemble_css_bundle(css_dir)
+    actual_css = (WEB_DIR / "styles.css").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert actual_css == assembled_css, (
+        "web/styles.css is out of sync with web/css/*.css — run `uv run python scripts/build_web_bundle.py`"
+    )
+    assert bundler.check_css_hygiene(actual_css) == []
+    assert bundler.check_theme_token_sync(WEB_DIR, css_dir, js_dir) == []
     assert bundler.main(["--check"]) == 0
 
 
