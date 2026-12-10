@@ -165,6 +165,13 @@ def cmd_extract(args: argparse.Namespace) -> int:
         cli_args.append("--force")
 
     rc = _run_graphify(cli_args)
+    # graphify CLI writes a stray stat-index cache under <source>/graphify-out; clean it so git status stays clean.
+    stray_source_out = source / "graphify-out"
+    if (
+        stray_source_out.exists()
+        and stray_source_out.resolve() != (out_dir / "graphify-out").resolve()
+    ):
+        shutil.rmtree(stray_source_out, ignore_errors=True)
     if rc != 0:
         return rc
     if not graph_path.is_file():

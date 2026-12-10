@@ -191,6 +191,9 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
 _NON_GROUP_CELL_TOKENS: frozenset[str] = frozenset(
     {"CN", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "CS1", "CS2", "LT", "BT", "TN", "TH"}
 )
+_ROOM_OR_PERIOD_TOKEN_RE = re.compile(
+    r"^(?:[A-Z]\d{1,2}[-.]\d{2,4}[A-Z]?|P\d{1,2}(?:-\d{1,2})?|HK\d*)$"
+)
 
 
 def _looks_like_group_token(raw: str) -> bool:
@@ -198,7 +201,7 @@ def _looks_like_group_token(raw: str) -> bool:
     if not tok or not re.match(r"^[A-Za-z][A-Za-z0-9_/-]{1,15}$", tok):
         return False
     up = tok.upper()
-    if up in _NON_GROUP_CELL_TOKENS:
+    if up in _NON_GROUP_CELL_TOKENS or _ROOM_OR_PERIOD_TOKEN_RE.fullmatch(up):
         return False
     return bool(re.search(r"\d", up))
 

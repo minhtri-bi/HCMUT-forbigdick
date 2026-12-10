@@ -207,21 +207,30 @@ def _extract_seat_term_key(dot_or_term: str) -> str:
     return f"HK{tok}"
 
 
+_NAMED_DOT_ROUND_RE = re.compile(r"^(?:HK|DT)?(?:\d{4}|\d{2})[123]_[A-Z0-9]+$")
+
+
 def _dot_scope_matches(sub_dot_id: str, event_dot_id: str, event_term: str) -> bool:
-    """Return True iff an event belongs to a subscriber's term/dot scope (never cross-term)."""
+    """Return True iff an event belongs to a subscriber's term/dot scope (never cross-term/cross-round)."""
     sub_raw = str(sub_dot_id or "").strip().upper()
     if not sub_raw:
         return True
     ev_dot = str(event_dot_id or "").strip().upper()
-    ev_term = _extract_seat_term_key(event_term or ev_dot)
-    sub_term = _extract_seat_term_key(sub_raw)
-    if sub_term and ev_term:
-        return sub_term == ev_term
     if ev_dot and sub_raw == ev_dot:
         return True
-    if ev_dot and sub_raw and not sub_term and not ev_term:
+    sub_term = _extract_seat_term_key(sub_raw)
+    ev_term = _extract_seat_term_key(event_term or ev_dot)
+    # If both carry explicit named registration rounds (e.g. HK262_D1 vs HK262_D2), require exact match.
+    if _NAMED_DOT_ROUND_RE.fullmatch(sub_raw) and _NAMED_DOT_ROUND_RE.fullmatch(ev_dot):
         return sub_raw == ev_dot
-    return True
+    if sub_term and ev_term:
+        return sub_term == ev_term
+    # Never leak unscoped / unknown-term events into a term-scoped subscriber.
+    if sub_term and not ev_term:
+        return False
+    if ev_dot and not sub_term and not ev_term:
+        return sub_raw == ev_dot
+    return False
 
 
 class PublicSeatCache:
@@ -474,20 +483,44 @@ class SeatFeedHub:
         max_courses: int = OBSERVER_HOT_POOL_MAX_COURSES,
         crowd_fresh_seconds: float = OBSERVER_CROWD_FRESH_SECONDS,
         dot_id: str = "",
+        term: str = "",
     ) -> list[tuple[str, int, float]]:
         """Return coalesced stale courses ranked by ``(-subscriber_count, -staleness)``.
 
-        Courses freshly updated by Crowd/personal scans within ``crowd_fresh_seconds`` are
-        skipped completely so Observer never wastes requests on already-fresh data.
+        Courses freshly updated by Crowd/personal scans within ``crowd_fresh_seconds`` for the
+        active dot/term scope are skipped completely so Observer never wastes requests on
+        already-fresh data, while NEVER letting an old-term cache entry hide a new-term watcher.
         """
         counts: dict[str, int] = {}
+        scopes_by_code: dict[str, set[str]] = {}
+        has_caller_scope = bool(str(dot_id or "").strip() or str(term or "").strip())
         with self._lock:
             for sub in self._subscribers.values():
+                if has_caller_scope and not _dot_scope_matches(sub.dot_id, dot_id, term):
+                    continue
                 for code in sub.watched_codes:
                     counts[code] = counts.get(code, 0) + 1
+                    scopes_by_code.setdefault(code, set()).add(str(sub.dot_id or "").strip())
         candidates: list[tuple[str, int, float]] = []
         for code, sub_cnt in counts.items():
-            age = self.cache.age_seconds(code, dot_id=dot_id)
+            if has_caller_scope:
+                age = self.cache.age_seconds(code, dot_id=dot_id, term=term)
+            else:
+                sub_scopes = scopes_by_code.get(code) or {""}
+                # Check each subscriber scope explicitly so a stale HK262_D1 watcher is never
+                # masked by an unrelated fresh HK252 entry in _latest_by_course.
+                worst_age: float | None = None
+                has_missing = False
+                for sc in sub_scopes:
+                    sc_age = self.cache.age_seconds(
+                        code, dot_id=sc, term=_extract_seat_term_key(sc)
+                    )
+                    if sc_age is None:
+                        has_missing = True
+                        break
+                    if worst_age is None or sc_age > worst_age:
+                        worst_age = sc_age
+                age = None if has_missing else worst_age
             if age is not None and age <= crowd_fresh_seconds:
                 continue
             staleness = age if age is not None else 1_000_000.0
@@ -990,6 +1023,7 @@ class EphemeralObserverPoller:
                 expired = False
                 cookie_header = self._cookie_header
                 dot_id = self._dot_id
+                term_snap = self._term
                 monhoc_id = self._monhoc_ids.get(course_code, "")
         if expired:
             self.pause_and_wipe(
@@ -1000,9 +1034,12 @@ class EphemeralObserverPoller:
         if self._is_health_monitor_blocking():
             return False
 
-        # Re-check Crowd freshness right before hitting upstream
-        if self._hub.cache.is_fresh(
-            course_code, dot_id=dot_id, max_age_seconds=self._crowd_fresh_seconds
+        # Re-check Crowd freshness right before hitting upstream (term/dot-scoped once known).
+        if (dot_id or term_snap) and self._hub.cache.is_fresh(
+            course_code,
+            dot_id=dot_id,
+            term=term_snap,
+            max_age_seconds=self._crowd_fresh_seconds,
         ):
             with self._lock:
                 self._crowd_skips += 1
@@ -1108,6 +1145,7 @@ class EphemeralObserverPoller:
                 expired = False
                 in_backoff = now < self._backoff_until_mono
                 dot_id = self._dot_id
+                term_snap = self._term
         if expired:
             self.pause_and_wipe(
                 "Session cookie TTL expired", notify_operator=True, expected_gen=expected_gen
@@ -1120,6 +1158,7 @@ class EphemeralObserverPoller:
             max_courses=self._max_hot_courses,
             crowd_fresh_seconds=self._crowd_fresh_seconds,
             dot_id=dot_id,
+            term=term_snap,
         )
         if not hot_pool:
             return 0
@@ -1173,6 +1212,7 @@ class EphemeralObserverPoller:
                 self._state = "PAUSED"
                 self._pause_reason = "Session cookie TTL expired"
             dot_id = self._dot_id
+            term_snap = self._term
             snap = {
                 "state": self._state,
                 "has_session": bool(self._cookie_header) and ttl_rem > 0,
@@ -1191,6 +1231,7 @@ class EphemeralObserverPoller:
                 max_courses=self._max_hot_courses,
                 crowd_fresh_seconds=self._crowd_fresh_seconds,
                 dot_id=dot_id,
+                term=term_snap,
             )
         )
         snap["cache"] = self._hub.cache.stats()

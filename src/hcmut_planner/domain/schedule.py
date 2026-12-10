@@ -96,31 +96,25 @@ def parse_week_mask(mask: str) -> tuple[int, ...]:
                 raise ValueError("invalid week interval")
             pipe_weeks.add(num)
         return tuple(sorted(pipe_weeks))
-    if cleaned.isdigit() and _matches_positional_mask_digits(cleaned):
-        return tuple(range(1, len(cleaned) + 1))
-    if (
-        "--" not in cleaned
-        and not _matches_positional_mask_digits(cleaned)
-        and re.fullmatch(r"\d{1,2}(?:-\d{1,2}){2,}", cleaned)
-    ):
-        parts = [int(tok) for tok in cleaned.split("-")]
-        if all(1 <= num <= 53 for num in parts):
-            return tuple(sorted(set(parts)))
-        raise ValueError("invalid week interval")
-    if (
-        not re.fullmatch(r"[0-9-]+", cleaned)
-        or "-" not in cleaned
-        or re.fullmatch(r"\d{1,2}-\d{1,2}", cleaned)
-        or (
-            len(cleaned) < 8
-            and "--" not in cleaned
-            and cleaned.count("-") < 2
-            and not _matches_positional_mask_digits(cleaned)
-        )
-    ):
+    if re.fullmatch(r"\d{1,2}-\d{1,2}", cleaned):
         return _weeks(cleaned)
-    weeks = tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
-    return weeks
+    if _matches_positional_mask_digits(cleaned):
+        return tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
+    if re.fullmatch(r"[0-9-]+", cleaned) and "-" in cleaned:
+        tokens = [tok for tok in re.split(r"-+", cleaned) if tok]
+        if (
+            len(tokens) >= 2
+            and all(1 <= len(tok) <= 2 for tok in tokens)
+            and all(1 <= int(tok) <= 53 for tok in tokens)
+        ):
+            nums = [int(tok) for tok in tokens]
+            # Explicit dash-separated ISO week list (e.g. "35-38-41", "--35-36-37--", "35-36---39-40",
+            # "35-38-01") vs boolean/positional masks (e.g. "1-1-1-1-1-1-1-1" where digits repeat).
+            if len(set(nums)) == len(nums) and (len(nums) >= 3 or any(n >= 10 for n in nums)):
+                return tuple(sorted(nums))
+        if len(cleaned) >= 8 and (cleaned.count("-") >= 2 or "--" in cleaned):
+            return tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
+    return _weeks(cleaned)
 
 
 def _weeks(value: str) -> tuple[int, ...]:

@@ -7,9 +7,13 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
-from unicodedata import normalize
 
-from ..domain.grade import FAIL_GRADE_LETTERS, WITHDRAWN_GRADE_LETTERS
+from ..domain.grade import (
+    EXEMPT_PASS_LETTERS,
+    FAIL_GRADE_LETTERS,
+    WITHDRAWN_GRADE_LETTERS,
+    extract_grade_letter_and_score,
+)
 from ..domain.models import (
     AnchorMode,
     BlockedSection,
@@ -135,11 +139,11 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
     """Classify grade into ('passed'|'exempt'|'improvable'|'failed'|'withdrawn'|'ungraded', bonus)."""
     allowed_letters = _RETAKE_THRESHOLDS.get(retake_min_grade, _RETAKE_THRESHOLDS["C+"])
     score_ceil = _RETAKE_SCORE_CEILING.get(retake_min_grade, 7.0)
-    if grade.letter:
-        lt = normalize("NFC", grade.letter.strip()).upper()
+    lt, norm_score, raw_num = extract_grade_letter_and_score(grade)
+    if lt:
         if lt in _PASS_LETTERS:
             return "passed", 0
-        if lt in _EXEMPT_LETTERS:
+        if lt in EXEMPT_PASS_LETTERS or lt in _EXEMPT_LETTERS:
             return "exempt", 0
         if lt in _IMPROVABLE_LETTERS:
             if lt in allowed_letters:
@@ -150,17 +154,15 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
         if lt in _FAIL_LETTERS:
             return "failed", 0
         return "ungraded", 0
-    if grade.score is None:
-        return "ungraded", 0
-    if grade.score == 17.0:
+    if raw_num == 17.0:
         return "withdrawn", 0
-    if grade.score in {13.0, 15.0} or grade.score > 10.0:
+    if norm_score is None:
         return "ungraded", 0
-    if grade.score >= 8.5:
+    if norm_score >= 8.5:
         return "passed", 0
-    if grade.score >= 4.0:
-        if grade.score < score_ceil:
-            return "improvable", max(4, round(40 * (8.5 - grade.score) / 4.5))
+    if norm_score >= 4.0:
+        if norm_score < score_ceil:
+            return "improvable", max(4, round(40 * (8.5 - norm_score) / 4.5))
         return "passed", 0
     return "failed", 0
 
@@ -496,6 +498,47 @@ def _topo_order_added_by_coreqs(
     return out
 
 
+def _topo_order_dropped_by_coreqs(
+    dropped_items: list[tuple[str, str]],
+    courses_by_code: Mapping[str, WorkspaceCourse] | None,
+) -> list[tuple[str, str]]:
+    """Order dropped D1 courses so any SH dependent is dropped BEFORE its SH corequisite partner."""
+    if len(dropped_items) <= 1 or not courses_by_code:
+        return list(dropped_items)
+    idx_by_code = {code.upper(): i for i, (code, _) in enumerate(dropped_items)}
+    n = len(dropped_items)
+    adj: list[list[int]] = [[] for _ in range(n)]
+    indeg = [0] * n
+    for i, (code, _) in enumerate(dropped_items):
+        c_obj = courses_by_code.get(code.upper()) or courses_by_code.get(code)
+        if c_obj is None:
+            continue
+        for r in c_obj.rules:
+            if r.kind != "corequisite":
+                continue
+            j = idx_by_code.get(r.code.upper())
+            if j is not None and j != i:
+                # Drop dependent i BEFORE its SH coreq partner j
+                adj[i].append(j)
+                indeg[j] += 1
+    ready = [i for i in range(n) if indeg[i] == 0]
+    heapq.heapify(ready)
+    out: list[tuple[str, str]] = []
+    visited: set[int] = set()
+    while ready:
+        u = heapq.heappop(ready)
+        visited.add(u)
+        out.append(dropped_items[u])
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                heapq.heappush(ready, v)
+    for i in range(n):
+        if i not in visited:
+            out.append(dropped_items[i])
+    return out
+
+
 def _compute_safe_steps(
     d1_map: dict[str, str],
     d1_chosen: dict[str, WorkspaceSection],
@@ -525,6 +568,28 @@ def _compute_safe_steps(
         else:
             before_add.append((course, sec, assess))
 
+    def _propagate_coreqs_to_after() -> None:
+        nonlocal before_add
+        moved = True
+        while moved and before_add and after_add:
+            moved = False
+            after_codes = {c.code.upper() for c, _, _ in after_add}
+            next_before: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
+            for entry in before_add:
+                c_obj = entry[0]
+                if any(
+                    r.kind == "corequisite" and r.code.upper() in after_codes for r in c_obj.rules
+                ):
+                    after_add.append(entry)
+                    moved = True
+                else:
+                    next_before.append(entry)
+            before_add = next_before
+
+    # First propagate SH dependents whose partner already clashes with D1 so they do not
+    # consume pre-drop credit headroom before being deferred.
+    _propagate_coreqs_to_after()
+
     # Credit-cap safety when dropping D1 courses: never add a new course BEFORE dropping D1
     # if doing so would temporarily exceed max_credits on MyBK!
     if dropped_map and max_credits is not None and max_credits > 0:
@@ -550,24 +615,12 @@ def _compute_safe_steps(
         before_add = kept_before
         after_add = [*deferred_for_cap, *after_add]
 
-    # Corequisite (SH) phase safety: if course A requires SH partner B and B is in after_add,
-    # move A to after_add as well so A is never registered before B.
-    moved = True
-    while moved and before_add and after_add:
-        moved = False
-        after_codes = {c.code.upper() for c, _, _ in after_add}
-        next_before: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
-        for entry in before_add:
-            c_obj = entry[0]
-            if any(r.kind == "corequisite" and r.code.upper() in after_codes for r in c_obj.rules):
-                after_add.append(entry)
-                moved = True
-            else:
-                next_before.append(entry)
-        before_add = next_before
+    # Re-propagate SH phase safety after credit-cap deferrals so dependent A never precedes partner B.
+    _propagate_coreqs_to_after()
 
     before_add = _topo_order_added_by_coreqs(before_add)
     after_add = _topo_order_added_by_coreqs(after_add)
+    ordered_drops = _topo_order_dropped_by_coreqs(list(dropped_map.items()), courses_by_code)
 
     steps: list[dict[str, Any]] = []
     step_no = 1
@@ -621,7 +674,7 @@ def _compute_safe_steps(
         )
         step_no += 1
 
-    for code, cur_grp in dropped_map.items():
+    for code, cur_grp in ordered_drops:
         orig_sec = dropped_orig.get(code)
         steps.append(
             {
@@ -717,7 +770,12 @@ def _compute_safe_steps(
         )
         step_no += 1
 
-    after_note = "Sau khi đổi/hủy Đ1" if dropped_map else "Sau khi đổi nhóm Đ1"
+    if dropped_map and ordered_swaps:
+        after_note = "Sau khi đổi/hủy Đ1"
+    elif dropped_map:
+        after_note = "Sau khi hủy Đ1"
+    else:
+        after_note = "Sau khi đổi nhóm Đ1"
     for course, sec, assess in after_add:
         steps.append(
             {

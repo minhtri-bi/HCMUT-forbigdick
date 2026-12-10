@@ -1593,6 +1593,16 @@
   });
 
   $("mobileAgendaList")?.addEventListener("click", (e) => {
+    const customCard = e.target.closest("[data-custom-block-id]");
+    if (customCard && customCard.dataset.customBlockId) {
+      openCustomBlockModal({
+        tab: "custom",
+        editId: customCard.dataset.customBlockId,
+        sourceGrid: "timetable",
+        triggerEl: customCard,
+      });
+      return;
+    }
     const block = e.target.closest("[data-slot]");
     if (!block) return;
     try {
@@ -2130,6 +2140,26 @@
     const rawName = String($("inpGpaCustomName")?.value || "").trim();
     const name = rawName || `Môn tùy chỉnh ${customNum}`;
     const code = String($("inpGpaCustomCode")?.value || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+    if (code) {
+      const isNonGpaCustomCode =
+        /^(?:PE|MI|SK|SA)\d{3}[0-9A-Z]?$/.test(code) ||
+        code === "LA0017" ||
+        code === "LA0019" ||
+        /^SP104[13579]$|^SP105[13579]$/.test(code);
+      if (isNonGpaCustomCode) {
+        showErr(`Mã ${code} thuộc nhóm không tính vào GPA tích lũy (GDTC / GDQP / 0 TC / Tiếng Anh dự bị).`);
+        $("inpGpaCustomCode")?.focus();
+        return;
+      }
+      const dupActive = state.gpa.activeCourses.find(
+        (c) => String(c.code || "").trim().toUpperCase() === code
+      );
+      if (dupActive) {
+        showErr(`Môn ${code} đã có trong danh sách học kỳ hiện tại — hãy chỉnh trực tiếp thẻ môn đó.`);
+        $("inpGpaCustomCode")?.focus();
+        return;
+      }
+    }
     const credits = Math.round(Number($("inpGpaCustomCredits")?.value));
     if (!Number.isFinite(credits) || credits < 1 || credits > 12) {
       showErr("Số tín chỉ phải nằm trong khoảng 1 – 12 TC.");

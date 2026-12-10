@@ -285,7 +285,8 @@ def _find_monday_of_index0(
 
     w0 = week_of_index0 if week_of_index0 is not None else 1
     if sem_digit == 1:
-        anchor_year = year
+        # HK1 starts in Aug/Sep of `year`, so January-only sessions (ISO week <= 15) fall in `year + 1`.
+        anchor_year = (year + 1) if w0 <= 15 else year
     elif sem_digit == 2:
         # HK2 runs in Jan-Jun of (year + 1); only late-Dec early starts (ISO week >= 45) belong to `year`.
         anchor_year = year if w0 >= 45 else (year + 1)
@@ -1393,9 +1394,6 @@ def build_calendar_export_bundle(
                         resolved_min_monday = row_first_mon
                     if resolved_max_monday is None or row_last_mon > resolved_max_monday:
                         resolved_max_monday = row_last_mon
-            # Count unique holiday weeks across the whole schedule (excluding alternating-week Lab gaps
-            # where other regular courses meet).
-            excluded_holiday_weeks = len(all_skipped_mondays - all_active_mondays)
 
             start_utc = date_of_index(first_idx, row.start_hm, row_start_monday_utc, row.weekday)
             end_utc = date_of_index(first_idx, row.end_hm, row_start_monday_utc, row.weekday)
@@ -1483,6 +1481,10 @@ def build_calendar_export_bundle(
                     "weeks_count": 1 if use_single_week else len(active_w),
                 }
             )
+
+        # Count unique holiday weeks across the whole schedule (excluding alternating-week Lab gaps
+        # where other regular courses meet).
+        excluded_holiday_weeks = len(all_skipped_mondays - all_active_mondays)
 
         if custom_blocks:
             for blk in custom_blocks:

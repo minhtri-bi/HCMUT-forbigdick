@@ -876,7 +876,6 @@
           const curMax = Number($("inpMaxTc").value || 18);
           if (raiseCap > curMax) {
             $("inpMaxTc").value = String(Math.min(30, raiseCap));
-            if ($("drawerMaxTc")) $("drawerMaxTc").value = $("inpMaxTc").value;
           }
         }
         state.pinnedCodes.add(code);

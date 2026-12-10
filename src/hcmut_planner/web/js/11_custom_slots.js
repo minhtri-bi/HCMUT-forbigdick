@@ -535,6 +535,9 @@
     const plan = getSelectedPlan();
     if (plan) {
       renderMergedTimetable(plan);
+      if (typeof renderMobileAgenda === "function") {
+        renderMobileAgenda(plan);
+      }
     }
     state.calExport.previewKey = "";
     if (state.hasWorkspace) {

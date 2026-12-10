@@ -7829,6 +7829,26 @@ body.is-instant-stage-switch .stage-view:not([hidden]) {
   border-bottom: 2px dashed var(--hairline-strong);
 }
 
+.timetable-grid tfoot tr.tt-tba-row td {
+  height: auto;
+  padding: 8px 10px;
+  vertical-align: middle;
+  border-top: 1px solid var(--hairline-strong);
+  border-bottom: none;
+  background: var(--table-head-bg);
+  line-height: 1.45;
+}
+
+.timetable-grid tfoot tr.tt-tba-row td:not(.col-period) {
+  display: table-cell;
+  text-align: left;
+}
+
+.timetable-grid tfoot tr.tt-tba-row .pill {
+  margin: 2px 6px 2px 0;
+  vertical-align: middle;
+}
+
 .tt-cell-merged {
   padding: 3px !important;
   height: 1px;

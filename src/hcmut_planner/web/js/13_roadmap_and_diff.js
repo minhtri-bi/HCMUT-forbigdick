@@ -449,14 +449,20 @@
         ? `<button type="button" class="btn btn-primary btn-xs" id="btnRoadmapOpenTctd">+ Chọn TCTD ngoài ngành</button>`
         : "";
 
+    const earnedComplete = reqTc > 0 && earnedTc >= reqTc;
+    const pendingComplete = !earnedComplete && reqTc > 0 && remTc <= 0;
+    const detailStatusPill = earnedComplete
+      ? `<span class="pill pill-emerald num">✓ Đủ chuẩn khối</span>`
+      : pendingComplete
+        ? `<span class="pill pill-blue num">Đủ sau khi qua môn kỳ này</span>`
+        : `<span class="pill pill-neutral num">Còn thiếu ${remTc} TC</span>`;
+
     return `
       <section class="rm-block-detail glow-surface" id="rmBlockDetailPanel" data-detail-category="${escapeHtml(cat)}" aria-label="Chi tiết khối ${escapeHtml(blk.label || cat)}">
         <div class="rm-detail-head">
           <div class="rm-detail-title-wrap">
             <h3>${escapeHtml(blk.label || cat)}</h3>
-            <span class="pill ${remTc <= 0 ? "pill-emerald" : "pill-neutral"} num">${
-              remTc <= 0 ? "✓ Đủ chuẩn khối" : `Còn thiếu ${remTc} TC`
-            }</span>
+            ${detailStatusPill}
             <span class="muted num">Đã đạt ${earnedTc} TC${activeTc > 0 ? ` · Đang học +${activeTc} TC` : ""} / ${reqTc} TC</span>
           </div>
           <div class="rm-detail-head-actions">
@@ -1183,8 +1189,29 @@
     let hasDay8 = false;
     let minP = 16;
     let maxP = 1;
+    const slotWeeksSig = (it) => {
+      const wl =
+        typeof normalizeSlotWeekList === "function"
+          ? normalizeSlotWeekList(it)
+          : Array.isArray(it?.week_list)
+            ? it.week_list
+            : [];
+      return wl.length ? wl.join(",") : String(it?.weeks_raw || "").trim();
+    };
+    const slotWeekLabel = (it) => {
+      const wl =
+        typeof normalizeSlotWeekList === "function"
+          ? normalizeSlotWeekList(it)
+          : Array.isArray(it?.week_list)
+            ? it.week_list
+            : [];
+      if (wl.length && typeof formatCompactWeekRange === "function") {
+        return formatCompactWeekRange(wl, Number(it?.start_week));
+      }
+      return String(it?.weeks_raw || "").trim();
+    };
     const slotKey = (d, it) =>
-      `${d}:${Number(it.start)}:${Number(it.end)}:${String(it.code || "").toUpperCase()}:${normalizeGroupKey(it.group || "")}`;
+      `${d}:${Number(it.start)}:${Number(it.end)}:${String(it.code || "").toUpperCase()}:${normalizeGroupKey(it.group || "")}:${slotWeeksSig(it)}`;
     const aKeys = new Set();
     const bKeys = new Set();
     const entries = [];
@@ -1227,14 +1254,15 @@
         const k = slotKey(d, it);
         const isShared = bKeys.has(k);
         if (isShared) seenShared.add(k);
+        const wkLbl = slotWeekLabel(it);
         entries.push({
           day: d,
           start: s,
           end: e,
           code: String(it.code || ""),
-          sub: isShared ? `${it.group || ""}` : `A · ${it.group || ""}`,
+          sub: `${isShared ? "" : "A · "}${it.group || ""}${wkLbl ? ` · ${wkLbl}` : ""}`,
           cls: isShared ? "is-shared" : "is-a",
-          tip: `${isShared ? "Chung" : `Chỉ #${rankA}`}: ${it.name} (${it.code} ${it.group})`,
+          tip: `${isShared ? "Chung" : `Chỉ #${rankA}`}: ${it.name} (${it.code} ${it.group}${wkLbl ? ` · ${wkLbl}` : ""})`,
         });
       }
     }
@@ -1247,14 +1275,15 @@
         if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e > 16 || s > e) continue;
         const k = slotKey(d, it);
         if (seenShared.has(k)) continue;
+        const wkLbl = slotWeekLabel(it);
         entries.push({
           day: d,
           start: s,
           end: e,
           code: String(it.code || ""),
-          sub: `B · ${it.group || ""}`,
+          sub: `B · ${it.group || ""}${wkLbl ? ` · ${wkLbl}` : ""}`,
           cls: "is-b",
-          tip: `Chỉ #${rankB}: ${it.name} (${it.code} ${it.group})`,
+          tip: `Chỉ #${rankB}: ${it.name} (${it.code} ${it.group}${wkLbl ? ` · ${wkLbl}` : ""})`,
         });
       }
     }

@@ -366,6 +366,19 @@ def detect_class_prefix_from_progress(
 
     # Resolve canonical track from student identity signals first (never demote a multi-prefix
     # track like CNTN/CTTT/CTQT/SN simply because Đợt 1 happened to register gen-ed L or CC!).
+    # Mirror resolve_student_track_profile: when explicit L*-only D1 major registrations exist
+    # alongside an uncorroborated ambiguous 2-letter class tail (e.g. MT24TN01 / DD24DT01),
+    # do not let the class tail override CQ enrollment.
+    d1_keys_all = [str(k).strip().upper() for k in (registered_d1 or {}) if str(k).strip()]
+    if (
+        cls_track is not None
+        and d1_counts
+        and set(d1_counts) == {"L"}
+        and any(not _is_shared_gened_code(k) for k in d1_keys_all)
+        and _AMBIGUOUS_TAIL_CLASS_RE.search(upper_cls)
+    ):
+        cls_track = None
+
     identity_track: TrackId | None = None
     identity_prefix = "L"
     identity_confidence = 78

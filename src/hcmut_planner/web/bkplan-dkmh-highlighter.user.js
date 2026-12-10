@@ -35,12 +35,13 @@
   const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
   const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
   const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
-  const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*)$/i;
+  const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*|LT|BT|TN|TH)$/i;
+  const ROOM_OR_PERIOD_TOKEN_RE = /^(?:[A-Z]\d{1,2}[-.]\d{2,4}[A-Z]?|P\d{1,2}(?:-\d{1,2})?)$/i;
 
   function isValidGroupCode(raw) {
     const s = String(raw || "").trim();
     if (!GROUP_CODE_RE.test(s)) return false;
-    if (NON_GROUP_TOKEN_RE.test(s)) return false;
+    if (NON_GROUP_TOKEN_RE.test(s) || ROOM_OR_PERIOD_TOKEN_RE.test(s)) return false;
     return /\d/.test(s);
   }
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
@@ -219,6 +220,37 @@
     }
   }
 
+  const TM_WRITE_FN_RE =
+    /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|chuyenNhom|huyMon|xoaMon|doiNhom)/i;
+  const TM_NAV_MUTATION_KEYWORDS_RE =
+    /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
+  const TM_ENROLL_WORD_RE =
+    /(?:^|[^\p{L}\p{N}_])(dangky|đăng\s*ký|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
+
+  function isUnsafeSearchSubmitElement(el) {
+    if (!el) return true;
+    const btnLabelTxt = [el.textContent || "", el.value || ""].join(" ");
+    const btnOnclickTxt = String(el.getAttribute("onclick") || "");
+    const searchBtnBlob = [
+      btnLabelTxt,
+      el.id || "",
+      el.getAttribute("name") || "",
+      btnOnclickTxt,
+      el.getAttribute("href") || "",
+    ].join(" ");
+    const hasSearchCue =
+      /(?:^|[^\p{L}\p{N}_])(tim|tìm|search|tra\s*c[uứ]u)(?=$|[^\p{L}\p{N}_])/iu.test(btnLabelTxt) ||
+      /searchMonHoc|timKiem|search/i.test(
+        btnOnclickTxt + " " + (el.id || "") + " " + (el.getAttribute("name") || "")
+      );
+    return (
+      TM_WRITE_FN_RE.test(searchBtnBlob) ||
+      /ketQuaDangKy/i.test(searchBtnBlob) ||
+      TM_NAV_MUTATION_KEYWORDS_RE.test(searchBtnBlob) ||
+      (TM_ENROLL_WORD_RE.test(searchBtnBlob) && !hasSearchCue)
+    );
+  }
+
   function safeReadOnlyInteract(el, purpose) {
     if (
       purpose !== "search_submit" &&
@@ -340,15 +372,7 @@
         return false;
       }
     } else if (purpose === "search_submit") {
-      const searchBtnBlob = [
-        el.textContent || "",
-        el.value || "",
-        el.id || "",
-        el.getAttribute("name") || "",
-        el.getAttribute("onclick") || "",
-        el.getAttribute("href") || "",
-      ].join(" ");
-      if (/ketQuaDangKy/i.test(searchBtnBlob) || writeKeywordsRe.test(searchBtnBlob)) {
+      if (isUnsafeSearchSubmitElement(el)) {
         return false;
       }
       if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
@@ -413,6 +437,7 @@
     autoScrolledSwapKeys = new Set();
     autoScrolledSwapModalKeys = new Set();
     autoScrolledSearchKeys = new Set();
+    seenRegisteredCodes = new Set();
     lastScreen1NavClickAt = 0;
     lastScreen2NavClickAt = 0;
     screen2MissingHintShown = false;
@@ -647,6 +672,15 @@
     return { start: minP, end: maxP };
   }
 
+  function matchesPositionalWeekMask(s) {
+    if (s.length < 3 || s.length > 53) return false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch !== "-" && ch !== String((i + 1) % 10)) return false;
+    }
+    return true;
+  }
+
   function parseWeeksCell(raw) {
     const s = String(raw || "").trim();
     if (!s) return [];
@@ -658,6 +692,15 @@
         weeks.push(n);
       }
     };
+    if (s.includes("|")) {
+      const parts = s.split("|");
+      for (let i = 0; i < parts.length; i++) {
+        const tok = parts[i].trim();
+        if (!tok || tok === "-" || tok === "--" || tok === "0" || tok === "00") continue;
+        if (/^\d{1,2}$/.test(tok)) pushW(Number(tok));
+      }
+      return weeks;
+    }
     const rangeMatch = /^(\d{1,2})\s*[-–—]\s*(\d{1,2})$/.exec(s);
     if (rangeMatch && !s.includes("--")) {
       const a = Number(rangeMatch[1]);
@@ -672,9 +715,56 @@
         return weeks;
       }
     }
-    const nums = s.match(/\d{1,2}/g) || [];
-    for (let i = 0; i < nums.length; i++) {
-      pushW(Number(nums[i]));
+    if (matchesPositionalWeekMask(s)) {
+      for (let i = 0; i < s.length && i < 53; i++) {
+        if (s[i] !== "-") pushW(i + 1);
+      }
+      return weeks;
+    }
+    if (/^[0-9-]+$/.test(s) && s.includes("-")) {
+      const tokens = s.split(/-+/).filter(Boolean);
+      const validNums =
+        tokens.length >= 2 &&
+        tokens.every((tok) => tok.length >= 1 && tok.length <= 2) &&
+        tokens.every((tok) => {
+          const n = Number(tok);
+          return Number.isInteger(n) && n >= 1 && n <= 53;
+        });
+      if (validNums) {
+        const nums = tokens.map((tok) => Number(tok));
+        const uniqueNums = new Set(nums);
+        if (
+          uniqueNums.size === nums.length &&
+          (nums.length >= 3 || nums.some((n) => n >= 10))
+        ) {
+          for (let i = 0; i < nums.length; i++) pushW(nums[i]);
+          return weeks;
+        }
+      }
+      if (s.length >= 8 && (s.includes("--") || (s.match(/-/g) || []).length >= 2)) {
+        for (let i = 0; i < s.length && i < 53; i++) {
+          if (s[i] !== "-") pushW(i + 1);
+        }
+        return weeks;
+      }
+    }
+    const segs = s.split(/[,;\s]+/).filter(Boolean);
+    for (let i = 0; i < segs.length; i++) {
+      const rm = /^(\d{1,2})[-–—](\d{1,2})$/.exec(segs[i]);
+      if (rm) {
+        const a = Number(rm[1]);
+        const b = Number(rm[2]);
+        if (a >= 1 && a <= 53 && b >= 1 && b <= 53) {
+          if (a <= b) {
+            for (let w = a; w <= b; w++) pushW(w);
+          } else if (a >= 30 && b <= 15) {
+            for (let w = a; w <= 52; w++) pushW(w);
+            for (let w = 1; w <= b; w++) pushW(w);
+          }
+        }
+      } else if (/^\d{1,2}$/.test(segs[i])) {
+        pushW(Number(segs[i]));
+      }
     }
     return weeks;
   }
@@ -1893,17 +1983,18 @@
     }
   }
 
-  function hasRegisteredListContainerInDom() {
-    if (document.querySelector('#ketQuaDangKy, [id*="ketQuaDangKy" i], [id*="kqdk" i]')) {
-      return true;
-    }
-    const headings = document.querySelectorAll(".panel-heading, .panel-title, h3, h4, h5");
-    for (let i = 0; i < headings.length; i++) {
-      const txt = String(headings[i].textContent || "");
+  function hasSettledEmptyRegisteredListInDom() {
+    const containers = document.querySelectorAll(
+      '#ketQuaDangKy, [id*="ketQuaDangKy" i], [id*="kqdk" i]'
+    );
+    for (let i = 0; i < containers.length; i++) {
+      const el = containers[i];
+      if (!el) continue;
+      const txt = String(el.textContent || "").trim();
+      if (!txt) continue;
       if (
-        /danh\s*sách\s*(?:môn\s*học\s*)?đã\s*đăng\s*ký|kết\s*quả\s*đăng\s*ký|tổng\s*số\s*tín\s*chỉ/i.test(
-          txt
-        )
+        /chưa\s*đăng\s*ký|không\s*có\s*môn|tổng\s*số\s*tín\s*chỉ\s*[:\-]?\s*0\b/i.test(txt) ||
+        Boolean(el.querySelector && el.querySelector("table tr"))
       ) {
         return true;
       }
@@ -1917,13 +2008,13 @@
       if (findRegisteredPanelByCode(target.code)) {
         return false;
       }
-      // Only mark drop_d1 completed once the registered D1 list has actually loaded in DOM
-      // (either other courses exist in regMap, this code was previously observed, or the
-      // registered-courses container is rendered). Prevents premature DONE while AJAX loads.
+      // Only mark drop_d1 completed once the registered D1 list has genuinely settled in DOM
+      // (other courses loaded in regMap, this code was observed then removed, or the registered
+      // container rendered an explicit empty-result state). Never complete on an empty AJAX shell.
       if (
         (regMap && regMap.size > 0) ||
         seenRegisteredCodes.has(target.code) ||
-        hasRegisteredListContainerInDom()
+        hasSettledEmptyRegisteredListInDom()
       ) {
         return true;
       }
@@ -2513,9 +2604,6 @@
       scopes.push(group.parentElement);
     }
 
-    const writeGuardRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
-
     for (let s = 0; s < scopes.length && !searchBtn; s++) {
       const btns = scopes[s].querySelectorAll(
         'button, a, span.input-group-addon, input[type="button"]'
@@ -2529,7 +2617,7 @@
 
         const txt = String(cand.tagName === "INPUT" ? cand.value || "" : cand.textContent || "").trim();
         const oc = String(cand.getAttribute("onclick") || "");
-        if (writeGuardRe.test(txt)) continue;
+        if (isUnsafeSearchSubmitElement(cand)) continue;
 
         const hasSearchIcon = Boolean(
           cand.querySelector(".fa-search, .glyphicon-search, svg")
@@ -5058,9 +5146,7 @@
       state.dotLabel = res.dotLabel || res.dotCode || "";
       state.targets = res.targets;
       state.updatedAt = Date.now();
-      lastScreen1NavClickAt = 0;
-      lastScreen2NavClickAt = 0;
-      screen2MissingHintShown = false;
+      resetAutoSessionGuards();
       resetStepMachine("");
       saveState();
       if (res.targets.length > 0) {
@@ -5089,9 +5175,7 @@
       state.targets = [];
       state.doneCodes = {};
       state.updatedAt = Date.now();
-      lastScreen1NavClickAt = 0;
-      lastScreen2NavClickAt = 0;
-      screen2MissingHintShown = false;
+      resetAutoSessionGuards();
       resetStepMachine("");
       saveState();
       safeGmSetValue(STORAGE_KEY, "");

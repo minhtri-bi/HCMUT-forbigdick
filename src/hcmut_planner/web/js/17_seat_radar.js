@@ -986,8 +986,8 @@
     closeRadarModal(false);
     if (typeof openModal === "function" && $("loginModal")) {
       openModal($("loginModal"));
-    } else if ($("btnChangeAccount")) {
-      $("btnChangeAccount").click();
+    } else if ($("btnOpenLogin")) {
+      $("btnOpenLogin").click();
     }
   });
 

@@ -2384,19 +2384,33 @@
     return Number.isFinite(raw) ? Math.max(1, Math.min(30, Math.round(raw))) : 1;
   }
 
-  function parseViDateTimeHcm(raw, defaultHour = 8, defaultMinute = 0) {
+  function parseViDateTimeHcm(raw, defaultHour = 8, defaultMinute = 0, defaultSecond = 0) {
     if (!raw) return null;
-    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(String(raw).trim());
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(
+      String(raw).trim()
+    );
     if (!m) return null;
     const dd = Number(m[1]);
     const mm = Number(m[2]);
     const yyyy = Number(m[3]);
     const hh = m[4] !== undefined ? Number(m[4]) : defaultHour;
     const mi = m[5] !== undefined ? Number(m[5]) : defaultMinute;
-    if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || hh < 0 || hh > 23 || mi < 0 || mi > 59) {
+    const ss = m[6] !== undefined ? Number(m[6]) : defaultSecond;
+    if (
+      mm < 1 ||
+      mm > 12 ||
+      dd < 1 ||
+      dd > 31 ||
+      hh < 0 ||
+      hh > 23 ||
+      mi < 0 ||
+      mi > 59 ||
+      ss < 0 ||
+      ss > 59
+    ) {
       return null;
     }
-    const utcMs = Date.UTC(yyyy, mm - 1, dd, hh - 7, mi, 0);
+    const utcMs = Date.UTC(yyyy, mm - 1, dd, hh - 7, mi, ss);
     const dt = new Date(utcMs);
     return Number.isNaN(dt.getTime()) ? null : dt;
   }
@@ -2487,8 +2501,8 @@
     const endStr = (meta.dot_end || "").trim();
     const noteStr = (meta.dot_status_note || "").trim();
     const now = Date.now();
-    const startDt = parseViDateTimeHcm(startStr, 0, 0);
-    const endDt = parseViDateTimeHcm(endStr, 23, 59);
+    const startDt = parseViDateTimeHcm(startStr, 0, 0, 0);
+    const endDt = parseViDateTimeHcm(endStr, 23, 59, 59);
 
     let phase = "unknown";
     let statusBadge = "";

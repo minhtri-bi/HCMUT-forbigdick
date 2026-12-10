@@ -1078,6 +1078,7 @@ def test_c6_c7_h10_userscript_schedule_week_aware_and_drop_guard_in_node() -> No
         return m.group(0)
 
     fn_valid_grp = _extract(r"function isValidGroupCode\(raw\) \{[\s\S]*?\n  \}")
+    fn_match_pos = _extract(r"function matchesPositionalWeekMask\(s\) \{[\s\S]*?\n  \}")
     fn_parse_periods = _extract(r"function parsePeriodsRange\(raw\) \{[\s\S]*?\n  \}")
     fn_parse_weeks = _extract(r"function parseWeeksCell\(raw\) \{[\s\S]*?\n  \}")
     fn_share_week = _extract(r"function slotsShareWeek\(a, b\) \{[\s\S]*?\n  \}")
@@ -1090,11 +1091,13 @@ def test_c6_c7_h10_userscript_schedule_week_aware_and_drop_guard_in_node() -> No
 const assert = require("assert");
 const COURSE_CODE_EXACT_RE = /^[A-Z]{{2}}\\d{{3}}[0-9A-Z]$/;
 const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{{1,19}}$/;
-const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\\d*)$/i;
+const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\\d*|LT|BT|TN|TH)$/i;
+const ROOM_OR_PERIOD_TOKEN_RE = /^(?:[A-Z]\\d{{1,2}}[-.]\\d{{2,4}}[A-Z]?|P\\d{{1,2}}(?:-\\d{{1,2}})?)$/i;
 const formatDayShort = (d) => (d === 8 ? "CN" : `T${{d}}`);
 const formatSlotOverlap = (d, s, e) => `${{formatDayShort(d)}} (${{s}}–${{e}})`;
 
 {fn_valid_grp}
+{fn_match_pos}
 {fn_parse_periods}
 {fn_parse_weeks}
 {fn_share_week}
@@ -1105,13 +1108,30 @@ const formatSlotOverlap = (d, s, e) => `${{formatDayShort(d)}} (${{s}}–${{e}})
 assert.strictEqual(COURSE_CODE_EXACT_RE.test("CO200B"), true);
 assert.strictEqual(COURSE_CODE_EXACT_RE.test("EE100E"), true);
 
-// 2. H10: weekday/campus tokens rejected as group codes; real prefixes accepted
-for (const bad of ["CN", "T2", "T8", "CS1", "CS2", "HK", "BT"]) {{
+// 2. H10: weekday/campus/room/period tokens rejected as group codes; real prefixes accepted
+for (const bad of ["CN", "T2", "T8", "CS1", "CS2", "HK", "BT", "H6-304", "B4-201", "P2-3", "P15-16"]) {{
   assert.strictEqual(isValidGroupCode(bad), false, `Should reject ${{bad}}`);
 }}
 for (const good of ["L01", "L01_L01", "A02", "DTQ01", "CCQ02", "VP01"]) {{
   assert.strictEqual(isValidGroupCode(good), true, `Should accept ${{good}}`);
 }}
+
+// 2b. C7: parseWeeksCell handles MyBK positional, pipe, range, and dash-list masks accurately
+assert.deepStrictEqual(parseWeeksCell("123456789012345"), [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]);
+assert.deepStrictEqual(parseWeeksCell("--3456789012345--"), [3,4,5,6,7,8,9,10,11,12,13,14,15]);
+assert.deepStrictEqual(parseWeeksCell("-------8-0-2-4-----"), [8, 10, 12, 14]);
+assert.deepStrictEqual(parseWeeksCell("------7-9-1-3------"), [7, 9, 11, 13]);
+assert.deepStrictEqual(parseWeeksCell("35|36|37|--|39"), [35, 36, 37, 39]);
+assert.deepStrictEqual(parseWeeksCell("35-36---39-40"), [35, 36, 39, 40]);
+assert.deepStrictEqual(parseWeeksCell("45-03"), [45,46,47,48,49,50,51,52,1,2,3]);
+assert.strictEqual(
+  slotsShareWeek({{ weeks: parseWeeksCell("-------8-0-2-4-----") }}, {{ weeks: parseWeeksCell("------7-9-1-3------") }}),
+  false
+);
+assert.strictEqual(
+  slotsShareWeek({{ weeks: parseWeeksCell("123456789012345") }}, {{ weeks: [2, 3, 4] }}),
+  true
+);
 
 // 3. C7: parseScheduleString parses backend "Thứ 2 P2-3 (H6-304)" format
 const parsedP = parseScheduleString("Thứ 2 P2-3 (H6-304), CN P7-9 (B4-201)");
@@ -1145,8 +1165,318 @@ console.log("USERSCRIPT_NODE_AUDIT_OK");
     )
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "USERSCRIPT_NODE_AUDIT_OK" in proc.stdout
-    # Static check: drop_d1 unloaded guard present
-    assert "hasRegisteredListContainerInDom" in body
+    # Static check: drop_d1 unloaded guard present and strictly 1 .click(
+    assert "hasSettledEmptyRegisteredListInDom" in body
+    assert "isUnsafeSearchSubmitElement" in body
     assert "seenRegisteredCodes" in body
     assert body.count(".click(") == 1
     assert json.loads(json.dumps({"ok": True}))["ok"] is True
+
+
+def test_review_hardening_week_masks_drop_coreqs_sentinels_tracks_and_cache() -> None:
+    """Verify reviewer-discovered edge cases across domain, rules, planner, parsers, calendar, and radar."""
+    from types import SimpleNamespace
+
+    from hcmut_planner.calendar_export import _find_monday_of_index0
+    from hcmut_planner.mybk.parsers import _looks_like_group_token
+    from hcmut_planner.mybk.seat_radar import (
+        PublicSeatCache,
+        PublicSectionSeat,
+        SeatFeedHub,
+        SeatSnapshotEvent,
+        _dot_scope_matches,
+    )
+    from hcmut_planner.planner.scoring import _compute_safe_steps, _grade_kind
+
+    # 1. parse_week_mask: boolean positional masks, --2-digit dash lists, ranges, non-mod-10 masks
+    assert parse_week_mask("1-1-1-1-1-1-1-1") == (1, 3, 5, 7, 9, 11, 13, 15)
+    assert parse_week_mask("--35-36-37--") == (35, 36, 37)
+    assert parse_week_mask("35-36---39-40") == (35, 36, 39, 40)
+    assert parse_week_mask("35-38-01") == (1, 35, 38)
+    assert parse_week_mask("12-45-78-90") == (1, 2, 4, 5, 7, 8, 10, 11)
+    assert parse_week_mask("1-3") == (1, 2, 3)
+
+    # 2. _compute_safe_steps: drop SH dependent BEFORE SH coreq partner (PH, EE, CH multi-faculty)
+    c_coreq = WorkspaceCourse(code="PH1003", name="Vật lý đại cương 1", credits=4)
+    c_dep = WorkspaceCourse(
+        code="PH1007",
+        name="Thí nghiệm Vật lý",
+        credits=1,
+        rules=(Rule(code="PH1003", kind="corequisite"),),
+    )
+    s_coreq = _sec("PH1003", "L01", (_slot(2, 2, 4, room="B4-201", campus_val="CS1"),))
+    s_dep = _sec("PH1007", "L01", (_slot(3, 2, 4, room="B4-202", campus_val="CS1"),))
+    drop_steps = _compute_safe_steps(
+        d1_map={},
+        d1_chosen={},
+        d1_original={},
+        added=[],
+        min_gap=1,
+        forbid_switch=False,
+        d1_dropped_map={"PH1003": "L01", "PH1007": "L01"},
+        d1_dropped_original={"PH1003": s_coreq, "PH1007": s_dep},
+        courses_by_code={"PH1003": c_coreq, "PH1007": c_dep},
+    )
+    assert [st["code"] for st in drop_steps] == ["PH1007", "PH1003"]
+
+    # 3. _grade_kind parity with domain.grade on MyBK numeric sentinels (12=MT, 21=DT, 17=RT)
+    assert _grade_kind(SimpleNamespace(code="LA1003", letter=None, score=12.0)) == ("exempt", 0)  # type: ignore[arg-type]
+    assert _grade_kind(SimpleNamespace(code="PE1003", letter=None, score=21.0)) == ("exempt", 0)  # type: ignore[arg-type]
+    assert _grade_kind(SimpleNamespace(code="CO1003", letter=None, score=17.0)) == ("withdrawn", 0)  # type: ignore[arg-type]
+
+    # 4. detect_class_prefix_from_progress parity with resolve_student_track_profile for ambiguous CQ class
+    det_mt = detect_class_prefix_from_progress(
+        program_name="Kỹ thuật Môi trường",
+        student_class="MT24TN01",
+        registered_d1={"EN2001": "L01"},
+        section_groups=["L01", "TN01"],
+    )
+    prof_mt = resolve_student_track_profile(
+        program_name="Kỹ thuật Môi trường",
+        student_class="MT24TN01",
+        registered_d1={"EN2001": "L01"},
+    )
+    assert det_mt["track"] == "CQ" and prof_mt.track == "CQ"
+    # Genuine CNTN program name still resolves to CNTN even with L01 D1
+    det_cntn = detect_class_prefix_from_progress(
+        program_name="Khoa học Máy tính CNTN",
+        student_class="MT24TN01",
+        registered_d1={"CO2003": "L01"},
+        section_groups=["L01", "TN01"],
+    )
+    assert det_cntn["track"] == "CNTN"
+
+    # 5. PublicSeatCache / _dot_scope_matches / SeatFeedHub.get_hot_pool strict scope isolation
+    assert _dot_scope_matches("HK262_D1", "705", "") is False
+    assert _dot_scope_matches("HK262_D1", "705", "HK262") is True
+    assert _dot_scope_matches("HK262_D1", "HK262_D2", "HK262") is False
+    assert _dot_scope_matches("HK262_D1", "HK262_D1", "HK262") is True
+
+    cache = PublicSeatCache()
+    cache.ingest(
+        SeatSnapshotEvent(
+            dot_id="705",
+            term="HK252",
+            course_code="CO2003",
+            sections=(
+                PublicSectionSeat(
+                    course_code="CO2003",
+                    group="L01",
+                    registered=10,
+                    capacity=50,
+                    dot_id="705",
+                    term="HK252",
+                ),
+            ),
+        )
+    )
+    hub = SeatFeedHub(cache=cache)
+    hub.register_session("s_hk262", watched_codes={"CO2003"}, dot_id="HK262_D1")
+    hot_pool = hub.get_hot_pool(dot_id="")
+    assert len(hot_pool) == 1 and hot_pool[0][0] == "CO2003"
+
+    # 6. Parsers room/period token rejection & Calendar HK1 Jan rollover
+    assert not _looks_like_group_token("H6-304")
+    assert not _looks_like_group_token("B4-201")
+    assert not _looks_like_group_token("P2-3")
+    assert _looks_like_group_token("L01") and _looks_like_group_token("DTQ01")
+    assert _find_monday_of_index0(None, 2, 251).year == 2026
+    assert _find_monday_of_index0(None, 36, 251).year == 2025
+
+
+def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> None:
+    """Real browser E2E: TBA tfoot, P15-16 desktop/mobile, mobile custom-block edit, GPA guard, TM v1.2.6."""
+    import threading
+
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    from hcmut_planner.app.server import create_server
+    from hcmut_planner.catalog.demo import build_demo_workspace_for_program
+
+    ws = build_demo_workspace_for_program("cse__khoa_hoc_may_tinh__2024", target_semester=5)
+    tba_course = WorkspaceCourse(
+        code="CO4337",
+        name="Đồ án tốt nghiệp (KHMT)",
+        credits=4,
+        groups=("E.2",),
+        canonical_category="graduation",
+    )
+    ws_with_tba = ws.model_copy(
+        update={
+            "courses": (*ws.courses, tba_course),
+            "registered_d1": {**ws.registered_d1, "CO4337": "L01"},
+        }
+    )
+    server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
+    state.load_workspace(ws_with_tba, save_cache=False)
+    state.run_solve(state.last_filter)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    userscript = (WEB_DIR / "bkplan-dkmh-highlighter.user.js").read_text(encoding="utf-8")
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = None
+            for launch_kw in (
+                {"channel": "msedge", "headless": True},
+                {"channel": "chrome", "headless": True},
+                {"headless": True},
+            ):
+                try:
+                    browser = p.chromium.launch(**launch_kw)
+                    break
+                except (playwright_sync.Error, OSError):
+                    continue
+            if browser is None:
+                pytest.skip("No Chromium/Edge executable available")
+
+            # Part 1: BK Plan Web App desktop + mobile QA
+            page = browser.new_page(viewport={"width": 1366, "height": 768})
+            console_errs: list[str] = []
+            page_errs: list[str] = []
+            page.on(
+                "console",
+                lambda m: console_errs.append(m.text) if m.type == "error" else None,
+            )
+            page.on("pageerror", lambda e: page_errs.append(str(e)))
+            page.goto(base_url, wait_until="networkidle")
+            page.wait_for_selector("#timetableGrid tbody tr", timeout=15000)
+
+            # TBA <tfoot> present
+            tfoot = page.locator("#timetableGrid tfoot tr.tt-tba-row")
+            assert tfoot.count() == 1 and "CO4337" in tfoot.inner_text()
+
+            # Period 15-16 custom block saves and renders on desktop & mobile
+            page.click("#btnAddCustomBlock")
+            page.wait_for_selector("#customBlockModal:not([hidden])", timeout=5000)
+            page.fill("#cbTitle", "Lớp tối P15-16")
+            page.select_option("#cbDay", "4")
+            page.select_option("#cbStartPeriod", "15")
+            page.select_option("#cbEndPeriod", "16")
+            page.click("#btnCbSave")
+            page.wait_for_timeout(700)
+            tt_text = page.locator("#timetableGrid").inner_text()
+            assert "20:00" in tt_text and "21:00" in tt_text and "Lớp tối P15-16" in tt_text
+
+            # Mobile 390x844: custom block renders & clicking opens edit modal with 0 overflow
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(400)
+            cb_card = page.locator("#mobileAgendaList [data-custom-block-id]").first
+            assert cb_card.count() == 1 and "Lớp tối P15-16" in cb_card.inner_text()
+            cb_card.click()
+            page.wait_for_selector("#customBlockModal:not([hidden])", timeout=5000)
+            assert page.locator("#cbTitle").input_value() == "Lớp tối P15-16"
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(200)
+            assert (
+                page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") == 0
+            )
+
+            # GPA custom course rejects non-GPA PE1003
+            page.set_viewport_size({"width": 1366, "height": 768})
+            page.wait_for_timeout(200)
+            page.click("#btnTabGpa")
+            page.wait_for_timeout(400)
+            page.click("#btnAddCustomGpaCourse")
+            page.wait_for_selector("#gpaCustomCourseModal:not([hidden])", timeout=5000)
+            page.fill("#inpGpaCustomName", "Thể chất 1")
+            page.fill("#inpGpaCustomCode", "PE1003")
+            page.fill("#inpGpaCustomCredits", "2")
+            page.click("#gpaCustomCourseForm button[type='submit']")
+            page.wait_for_timeout(300)
+            assert not page.locator("#gpaCustomCourseModal").is_hidden()
+            assert "không tính vào GPA" in page.locator("#gpaCustomModalErr").inner_text()
+            assert console_errs == [] and page_errs == []
+
+            # Part 2: Tampermonkey v1.2.6 live DOM AJAX drop_d1 + search button + write guard
+            tm_page = browser.new_page()
+            tm_errs: list[str] = []
+            tm_page.on("pageerror", lambda e: tm_errs.append(str(e)))
+            tm_page.route(
+                "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="text/html; charset=utf-8",
+                    body=(
+                        "<!doctype html><html><body>"
+                        '<div class="input-group">'
+                        '<input id="txtMSMH" type="text"/>'
+                        '<span class="input-group-btn"><button id="btnSearch" type="button" '
+                        'onclick="window.__searchClicked=(window.__searchClicked||0)+1;">'
+                        "Tìm môn đăng ký</button></span></div>"
+                        '<div class="panel panel-default">'
+                        '<div class="panel-heading"><h4 class="panel-title">Danh sách môn học đã đăng ký</h4></div>'
+                        '<div id="ketQuaDangKy" class="panel-body"></div>'
+                        "</div></body></html>"
+                    ),
+                ),
+            )
+            tm_page.goto(
+                "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action",
+                wait_until="domcontentloaded",
+            )
+            tm_page.add_script_tag(content=userscript)
+            tm_page.wait_for_selector("#bkplan-tm-hud .bkplan-tm-textarea")
+            payload = json.dumps(
+                {
+                    "version": 1,
+                    "source": "plan",
+                    "plan_label": "Phương án #1",
+                    "dot_code": "HK262_D2",
+                    "targets": [
+                        {
+                            "step": "Bước 1",
+                            "action": "drop_d1",
+                            "code": "CO2003",
+                            "name": "CTDL",
+                            "from_group": "L01",
+                            "to_group": "",
+                        },
+                        {
+                            "step": "Bước 2",
+                            "action": "new",
+                            "code": "CO2039",
+                            "name": "LTNC",
+                            "from_group": "",
+                            "to_group": "L02",
+                        },
+                    ],
+                }
+            )
+            tm_page.fill("#bkplan-tm-hud .bkplan-tm-textarea", payload)
+            tm_page.click("#bkplan-tm-hud .bkplan-tm-btn-primary")
+            tm_page.wait_for_timeout(350)
+            first_cls = (
+                tm_page.locator("#bkplan-tm-hud .bkplan-tm-item").first.get_attribute("class") or ""
+            )
+            assert "is-done" not in first_cls
+
+            tm_page.locator("#bkplan-tm-hud .bkplan-tm-find-btn").last.click()
+            tm_page.wait_for_timeout(350)
+            assert tm_page.evaluate("() => window.__searchClicked || 0") == 1
+            assert tm_page.locator("#txtMSMH").input_value() == "CO2039"
+
+            tm_page.evaluate(
+                """() => {
+                  document.getElementById("ketQuaDangKy").innerHTML =
+                    '<div class="panel panel-info"><div class="panel-heading"><div class="panel-title">CO2003 - CTDL</div></div>' +
+                    '<div class="panel-body"><table><tr><td>L01</td><td>3</td></tr></table></div></div>';
+                }"""
+            )
+            tm_page.wait_for_timeout(350)
+            assert "is-done" not in (
+                tm_page.locator("#bkplan-tm-hud .bkplan-tm-item").first.get_attribute("class") or ""
+            )
+            tm_page.evaluate(
+                '() => { document.getElementById("ketQuaDangKy").innerHTML = "<p>Chưa đăng ký môn học nào</p>"; }'
+            )
+            tm_page.wait_for_timeout(350)
+            assert "is-done" in (
+                tm_page.locator("#bkplan-tm-hud .bkplan-tm-item").first.get_attribute("class") or ""
+            )
+            assert tm_errs == []
+            browser.close()
+    finally:
+        server.shutdown()

@@ -6567,19 +6567,33 @@
     return Number.isFinite(raw) ? Math.max(1, Math.min(30, Math.round(raw))) : 1;
   }
 
-  function parseViDateTimeHcm(raw, defaultHour = 8, defaultMinute = 0) {
+  function parseViDateTimeHcm(raw, defaultHour = 8, defaultMinute = 0, defaultSecond = 0) {
     if (!raw) return null;
-    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/.exec(String(raw).trim());
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(
+      String(raw).trim()
+    );
     if (!m) return null;
     const dd = Number(m[1]);
     const mm = Number(m[2]);
     const yyyy = Number(m[3]);
     const hh = m[4] !== undefined ? Number(m[4]) : defaultHour;
     const mi = m[5] !== undefined ? Number(m[5]) : defaultMinute;
-    if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || hh < 0 || hh > 23 || mi < 0 || mi > 59) {
+    const ss = m[6] !== undefined ? Number(m[6]) : defaultSecond;
+    if (
+      mm < 1 ||
+      mm > 12 ||
+      dd < 1 ||
+      dd > 31 ||
+      hh < 0 ||
+      hh > 23 ||
+      mi < 0 ||
+      mi > 59 ||
+      ss < 0 ||
+      ss > 59
+    ) {
       return null;
     }
-    const utcMs = Date.UTC(yyyy, mm - 1, dd, hh - 7, mi, 0);
+    const utcMs = Date.UTC(yyyy, mm - 1, dd, hh - 7, mi, ss);
     const dt = new Date(utcMs);
     return Number.isNaN(dt.getTime()) ? null : dt;
   }
@@ -6670,8 +6684,8 @@
     const endStr = (meta.dot_end || "").trim();
     const noteStr = (meta.dot_status_note || "").trim();
     const now = Date.now();
-    const startDt = parseViDateTimeHcm(startStr, 0, 0);
-    const endDt = parseViDateTimeHcm(endStr, 23, 59);
+    const startDt = parseViDateTimeHcm(startStr, 0, 0, 0);
+    const endDt = parseViDateTimeHcm(endStr, 23, 59, 59);
 
     let phase = "unknown";
     let statusBadge = "";
@@ -15631,6 +15645,16 @@
   });
 
   $("mobileAgendaList")?.addEventListener("click", (e) => {
+    const customCard = e.target.closest("[data-custom-block-id]");
+    if (customCard && customCard.dataset.customBlockId) {
+      openCustomBlockModal({
+        tab: "custom",
+        editId: customCard.dataset.customBlockId,
+        sourceGrid: "timetable",
+        triggerEl: customCard,
+      });
+      return;
+    }
     const block = e.target.closest("[data-slot]");
     if (!block) return;
     try {
@@ -16168,6 +16192,26 @@
     const rawName = String($("inpGpaCustomName")?.value || "").trim();
     const name = rawName || `Môn tùy chỉnh ${customNum}`;
     const code = String($("inpGpaCustomCode")?.value || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+    if (code) {
+      const isNonGpaCustomCode =
+        /^(?:PE|MI|SK|SA)\d{3}[0-9A-Z]?$/.test(code) ||
+        code === "LA0017" ||
+        code === "LA0019" ||
+        /^SP104[13579]$|^SP105[13579]$/.test(code);
+      if (isNonGpaCustomCode) {
+        showErr(`Mã ${code} thuộc nhóm không tính vào GPA tích lũy (GDTC / GDQP / 0 TC / Tiếng Anh dự bị).`);
+        $("inpGpaCustomCode")?.focus();
+        return;
+      }
+      const dupActive = state.gpa.activeCourses.find(
+        (c) => String(c.code || "").trim().toUpperCase() === code
+      );
+      if (dupActive) {
+        showErr(`Môn ${code} đã có trong danh sách học kỳ hiện tại — hãy chỉnh trực tiếp thẻ môn đó.`);
+        $("inpGpaCustomCode")?.focus();
+        return;
+      }
+    }
     const credits = Math.round(Number($("inpGpaCustomCredits")?.value));
     if (!Number.isFinite(credits) || credits < 1 || credits > 12) {
       showErr("Số tín chỉ phải nằm trong khoảng 1 – 12 TC.");
@@ -18824,6 +18868,9 @@
     const plan = getSelectedPlan();
     if (plan) {
       renderMergedTimetable(plan);
+      if (typeof renderMobileAgenda === "function") {
+        renderMobileAgenda(plan);
+      }
     }
     state.calExport.previewKey = "";
     if (state.hasWorkspace) {
@@ -21446,14 +21493,20 @@
         ? `<button type="button" class="btn btn-primary btn-xs" id="btnRoadmapOpenTctd">+ Chọn TCTD ngoài ngành</button>`
         : "";
 
+    const earnedComplete = reqTc > 0 && earnedTc >= reqTc;
+    const pendingComplete = !earnedComplete && reqTc > 0 && remTc <= 0;
+    const detailStatusPill = earnedComplete
+      ? `<span class="pill pill-emerald num">✓ Đủ chuẩn khối</span>`
+      : pendingComplete
+        ? `<span class="pill pill-blue num">Đủ sau khi qua môn kỳ này</span>`
+        : `<span class="pill pill-neutral num">Còn thiếu ${remTc} TC</span>`;
+
     return `
       <section class="rm-block-detail glow-surface" id="rmBlockDetailPanel" data-detail-category="${escapeHtml(cat)}" aria-label="Chi tiết khối ${escapeHtml(blk.label || cat)}">
         <div class="rm-detail-head">
           <div class="rm-detail-title-wrap">
             <h3>${escapeHtml(blk.label || cat)}</h3>
-            <span class="pill ${remTc <= 0 ? "pill-emerald" : "pill-neutral"} num">${
-              remTc <= 0 ? "✓ Đủ chuẩn khối" : `Còn thiếu ${remTc} TC`
-            }</span>
+            ${detailStatusPill}
             <span class="muted num">Đã đạt ${earnedTc} TC${activeTc > 0 ? ` · Đang học +${activeTc} TC` : ""} / ${reqTc} TC</span>
           </div>
           <div class="rm-detail-head-actions">
@@ -22180,8 +22233,29 @@
     let hasDay8 = false;
     let minP = 16;
     let maxP = 1;
+    const slotWeeksSig = (it) => {
+      const wl =
+        typeof normalizeSlotWeekList === "function"
+          ? normalizeSlotWeekList(it)
+          : Array.isArray(it?.week_list)
+            ? it.week_list
+            : [];
+      return wl.length ? wl.join(",") : String(it?.weeks_raw || "").trim();
+    };
+    const slotWeekLabel = (it) => {
+      const wl =
+        typeof normalizeSlotWeekList === "function"
+          ? normalizeSlotWeekList(it)
+          : Array.isArray(it?.week_list)
+            ? it.week_list
+            : [];
+      if (wl.length && typeof formatCompactWeekRange === "function") {
+        return formatCompactWeekRange(wl, Number(it?.start_week));
+      }
+      return String(it?.weeks_raw || "").trim();
+    };
     const slotKey = (d, it) =>
-      `${d}:${Number(it.start)}:${Number(it.end)}:${String(it.code || "").toUpperCase()}:${normalizeGroupKey(it.group || "")}`;
+      `${d}:${Number(it.start)}:${Number(it.end)}:${String(it.code || "").toUpperCase()}:${normalizeGroupKey(it.group || "")}:${slotWeeksSig(it)}`;
     const aKeys = new Set();
     const bKeys = new Set();
     const entries = [];
@@ -22224,14 +22298,15 @@
         const k = slotKey(d, it);
         const isShared = bKeys.has(k);
         if (isShared) seenShared.add(k);
+        const wkLbl = slotWeekLabel(it);
         entries.push({
           day: d,
           start: s,
           end: e,
           code: String(it.code || ""),
-          sub: isShared ? `${it.group || ""}` : `A · ${it.group || ""}`,
+          sub: `${isShared ? "" : "A · "}${it.group || ""}${wkLbl ? ` · ${wkLbl}` : ""}`,
           cls: isShared ? "is-shared" : "is-a",
-          tip: `${isShared ? "Chung" : `Chỉ #${rankA}`}: ${it.name} (${it.code} ${it.group})`,
+          tip: `${isShared ? "Chung" : `Chỉ #${rankA}`}: ${it.name} (${it.code} ${it.group}${wkLbl ? ` · ${wkLbl}` : ""})`,
         });
       }
     }
@@ -22244,14 +22319,15 @@
         if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e > 16 || s > e) continue;
         const k = slotKey(d, it);
         if (seenShared.has(k)) continue;
+        const wkLbl = slotWeekLabel(it);
         entries.push({
           day: d,
           start: s,
           end: e,
           code: String(it.code || ""),
-          sub: `B · ${it.group || ""}`,
+          sub: `B · ${it.group || ""}${wkLbl ? ` · ${wkLbl}` : ""}`,
           cls: "is-b",
-          tip: `Chỉ #${rankB}: ${it.name} (${it.code} ${it.group})`,
+          tip: `Chỉ #${rankB}: ${it.name} (${it.code} ${it.group}${wkLbl ? ` · ${wkLbl}` : ""})`,
         });
       }
     }
@@ -23263,7 +23339,6 @@
           const curMax = Number($("inpMaxTc").value || 18);
           if (raiseCap > curMax) {
             $("inpMaxTc").value = String(Math.min(30, raiseCap));
-            if ($("drawerMaxTc")) $("drawerMaxTc").value = $("inpMaxTc").value;
           }
         }
         state.pinnedCodes.add(code);
@@ -25307,8 +25382,8 @@
     closeRadarModal(false);
     if (typeof openModal === "function" && $("loginModal")) {
       openModal($("loginModal"));
-    } else if ($("btnChangeAccount")) {
-      $("btnChangeAccount").click();
+    } else if ($("btnOpenLogin")) {
+      $("btnOpenLogin").click();
     }
   });
 
