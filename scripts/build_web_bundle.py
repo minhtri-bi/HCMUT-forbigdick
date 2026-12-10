@@ -44,14 +44,16 @@ BUNDLE_FOOTER = "})();\n"
 _HTML_ID_RE = re.compile(r'\bid=["\']([^"\']+)["\']')
 _JS_DYN_ID_ATTR_RE = re.compile(r'\bid=["\']([^"\'\$]+)["\']')
 _JS_DYN_ID_PROP_RE = re.compile(r'\.id\s*=\s*["\']([^"\']+)["\']')
-_JS_DOLLAR_ID_RE = re.compile(r'(?<!\w)\$\(\s*["\']([^"\']+)["\']\s*\)')
+_JS_DOM_ID_LOOKUP_RE = re.compile(
+    r'(?:(?<!\w)\$|document\.getElementById)\(\s*["\']([^"\']+)["\']\s*\)'
+)
 
 
 def find_missing_dom_ids(
     web_dir: Path = WEB_DIR,
     js_dir: Path | None = None,
 ) -> list[tuple[str, int, str]]:
-    """Return ``(filename, line_no, dom_id)`` for every ``$("...")`` missing from ``index.html``."""
+    """Return ``(filename, line_no, dom_id)`` for ``$("...")`` or ``getElementById("...")`` missing from ``index.html``."""
     index_path = web_dir / "index.html"
     if not index_path.is_file():
         return []
@@ -70,7 +72,7 @@ def find_missing_dom_ids(
     missing: list[tuple[str, int, str]] = []
     for name, text in js_texts:
         for lineno, line in enumerate(text.splitlines(), 1):
-            for match in _JS_DOLLAR_ID_RE.finditer(line):
+            for match in _JS_DOM_ID_LOOKUP_RE.finditer(line):
                 dom_id = match.group(1)
                 if dom_id not in known_ids:
                     missing.append((name, lineno, dom_id))
