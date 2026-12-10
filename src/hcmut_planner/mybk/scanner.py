@@ -1101,7 +1101,9 @@ def _quick_refresh_dkmh_via_http(
         if preferred_hk_id:
             probed_hk_ids.append(preferred_hk_id)
             all_dots.extend(_fetch_q_dots(preferred_hk_id))
-            chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+            chosen_dot = select_latest_dkmh_dot(
+                all_dots, eff_dot_hint, prefer_open=not bool(eff_dot_hint)
+            )
 
         if chosen_dot is None:
             fallback_hk_ids = [hk for hk in hocky_ids[:8] if hk != preferred_hk_id]
@@ -1112,9 +1114,11 @@ def _quick_refresh_dkmh_via_http(
                     break
                 if (not eff_dot_hint) and any(d.get("is_open") for d in all_dots):
                     break
-            chosen_dot = select_latest_dkmh_dot(all_dots, eff_dot_hint)
+            chosen_dot = select_latest_dkmh_dot(
+                all_dots, eff_dot_hint, prefer_open=not bool(eff_dot_hint)
+            )
             if chosen_dot is None and all_dots:
-                chosen_dot = select_latest_dkmh_dot(all_dots, "")
+                chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
 
         if chosen_dot is None:
             if target_dot_hint and all_dots:
@@ -1271,7 +1275,7 @@ def _quick_refresh_dkmh_via_http(
                 try:
                     on_public_seats(
                         str(selected_dot_id),
-                        existing_workspace.term,
+                        term_code or existing_workspace.term,
                         code.upper(),
                         tuple(secs),
                     )
@@ -1640,9 +1644,16 @@ def _quick_refresh_dkmh_via_http(
             refreshed_sections.extend(sections_by_code[code])
             refreshed_codes.add(code)
 
-        merged_sections = [
-            s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes
-        ]
+        same_term = (
+            not term_code
+            or not existing_workspace.term
+            or (term_code.strip().upper() == existing_workspace.term.strip().upper())
+        )
+        merged_sections = (
+            [s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes]
+            if same_term
+            else []
+        )
         merged_sections.extend(refreshed_sections)
 
         existing_course_codes = {c.code.upper() for c in existing_workspace.courses}
@@ -2041,7 +2052,9 @@ def _scan_mybk_via_http(
             elif any(d.get("is_open") for d in all_dots) or (len(probed_hk_ids) >= 3 and all_dots):
                 break
 
-        chosen_dot = select_latest_dkmh_dot(all_dots, target_dot_hint)
+        chosen_dot = select_latest_dkmh_dot(
+            all_dots, target_dot_hint, prefer_open=not bool(target_dot_hint)
+        )
         if chosen_dot is None:
             if target_dot_hint and all_dots:
                 avail_str = ", ".join(

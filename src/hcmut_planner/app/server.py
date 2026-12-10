@@ -1184,8 +1184,12 @@ def make_handler(
                         ):
                             updated_payload: tuple[dict[str, Any], bool] | None = None
                             with cur_state_opt.lock:
+                                if cur_state_opt._radar_closed:
+                                    return
                                 if cur_state_opt.scan_event_seq == last_seq:
                                     cur_state_opt.scan_event_cond.wait(timeout=10.0)
+                                if cur_state_opt._radar_closed:
+                                    return
                                 if cur_state_opt.scan_event_seq != last_seq:
                                     last_seq = cur_state_opt.scan_event_seq
                                     updated_payload = (

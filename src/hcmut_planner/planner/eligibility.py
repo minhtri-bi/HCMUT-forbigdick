@@ -20,8 +20,16 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from ..domain.schedule import campus as detect_campus
-from ..domain.schedule import safe_parse_week_mask as _safe_parse_week_mask
+from ..domain.schedule import (
+    campus as detect_campus,
+)
+from ..domain.schedule import (
+    find_matching_section_for_group,
+    section_matches_group,
+)
+from ..domain.schedule import (
+    safe_parse_week_mask as _safe_parse_week_mask,
+)
 from ..domain.text import norm_group_key as _norm_group_key
 from ..rules.academic import (
     CANONICAL_CATEGORY_LABELS,
@@ -141,10 +149,12 @@ def _prepare_solve_context(
         if code not in courses_by_code:
             fallback_tc = 0 if classify_zero_credit_course(code, credits=3).is_zero_credit else 3
             courses_by_code[code] = WorkspaceCourse(code=code, name=code, credits=fallback_tc)
+    d1_placeholder_codes: set[str] = set()
     for code in workspace.registered_d1:
         upper = code.upper()
         if upper not in courses_by_code:
             courses_by_code[upper] = WorkspaceCourse(code=upper, name=upper, credits=0)
+            d1_placeholder_codes.add(upper)
 
     matched_prog: dict[str, Any] | None = None
     if workspace.program_id:
@@ -208,9 +218,29 @@ def _prepare_solve_context(
         dict(program_enrichment["tctl_gates"]) if program_enrichment else {}
     )
 
+    shared_courses_meta = (
+        load_shared_courses(overlay=catalog_overlay) if d1_placeholder_codes else {}
+    )
     for code, c_obj in list(courses_by_code.items()):
         updates: dict[str, Any] = {}
         ec = enr_courses.get(code)
+        if code in d1_placeholder_codes and c_obj.credits == 0:
+            sh_meta = shared_courses_meta.get(code) or {}
+            restored_cr = int(
+                (ec.get("credits") if isinstance(ec, dict) else None) or sh_meta.get("credits") or 0
+            )
+            restored_name = str(
+                (ec.get("name") if isinstance(ec, dict) else None) or sh_meta.get("name") or ""
+            ).strip()
+            if (
+                restored_cr > 0
+                and not classify_zero_credit_course(
+                    code, restored_name or c_obj.name, credits=restored_cr
+                ).is_zero_credit
+            ):
+                updates["credits"] = restored_cr
+            if restored_name and c_obj.name == code:
+                updates["name"] = restored_name
         if c_obj.outside_ctdt:
             eff_outside_cat = c_obj.canonical_category or (
                 "foreign_lang" if code.startswith("LA") else "free_elective"
@@ -673,10 +703,7 @@ def _prepare_solve_context(
     d1_dropped_original_sec: dict[str, WorkspaceSection | None] = {}
     for d_code, d_grp in d1_dropped_map.items():
         d_secs = sections_by_code.get(d_code, [])
-        d1_dropped_original_sec[d_code] = next(
-            (s for s in d_secs if s.group == d_grp or s.label == d_grp),
-            None,
-        )
+        d1_dropped_original_sec[d_code] = find_matching_section_for_group(d_secs, d_grp)
     d1_credits = sum(
         _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
     )
@@ -691,7 +718,7 @@ def _prepare_solve_context(
         return sorted(
             secs,
             key=lambda s: (
-                not (cur_d1 is not None and (s.group == cur_d1 or s.label == cur_d1)),
+                not (cur_d1 is not None and section_matches_group(s, cur_d1)),
                 _section_hits_busy_slots(s, flt.custom_busy_slots),
                 min((sl.day for sl in s.slots), default=9),
                 min((sl.start for sl in s.slots), default=99),
@@ -705,8 +732,18 @@ def _prepare_solve_context(
             continue
         c_obj = courses_by_code[code]
         all_secs = sections_by_code.get(code, [])
-        orig = next((s for s in all_secs if s.group == cur_grp or s.label == cur_grp), None)
+        orig = find_matching_section_for_group(all_secs, cur_grp)
         d1_original_sec[code] = orig
+        # Guard against dropping a D1 corequisite partner while keeping its SH dependent in D1.
+        if code not in force_include_set and d1_dropped_map:
+            for rule in c_obj.rules:
+                if rule.kind == "corequisite":
+                    target = rule.code.upper()
+                    if target in d1_dropped_map and target not in effective_passed:
+                        lock_errors.append(
+                            f"{code}: không thể hủy môn song hành Đ1 {target} khi vẫn giữ {code}"
+                        )
+                        lock_error_codes.add(code)
         orig_blocked = (orig is not None and _section_is_blocked(code, orig, blocked_keys)) or (
             orig is None and (code, _norm_group_key(cur_grp)) in blocked_keys
         )
@@ -749,7 +786,7 @@ def _prepare_solve_context(
             for s in all_secs
             if not _section_is_blocked(code, s, blocked_keys)
             and (
-                (orig_valid_jp and (s.group == cur_grp or s.label == cur_grp))
+                (orig_valid_jp and section_matches_group(s, cur_grp))
                 or (
                     (_section_allowed_for_course(c_obj, s) or id(s) in d1_fallback_secs)
                     and (not flt.exclude_full or not s.is_full)
@@ -761,7 +798,7 @@ def _prepare_solve_context(
         course_sections_out[code] = [
             _serialize_course_section(
                 s,
-                is_d1_original=(s.group == cur_grp or s.label == cur_grp),
+                is_d1_original=section_matches_group(s, cur_grp),
                 hits_busy=_section_hits_busy_slots(s, flt.custom_busy_slots),
             )
             for s in _sort_open_sections_for_ui(code, all_open_d1)
@@ -769,28 +806,12 @@ def _prepare_solve_context(
 
         if code in locked_map:
             want_grp = locked_map[code]
-            want_norm = _norm_group_key(want_grp)
-            locked_hit = next(
-                (
-                    s
-                    for s in all_open_d1
-                    if s.label.upper() == want_grp or s.group.upper() == want_grp
-                ),
-                None,
-            ) or next(
-                (
-                    s
-                    for s in all_secs
-                    if not _section_is_blocked(code, s, blocked_keys)
-                    and (
-                        s.label.upper() == want_grp
-                        or s.group.upper() == want_grp
-                        or _norm_group_key(s.label) == want_norm
-                        or _norm_group_key(s.group) == want_norm
-                    )
-                ),
-                None,
-            )
+            unblocked_d1_all = [
+                s for s in all_secs if not _section_is_blocked(code, s, blocked_keys)
+            ]
+            locked_hit = find_matching_section_for_group(
+                all_open_d1, want_grp
+            ) or find_matching_section_for_group(unblocked_d1_all, want_grp)
             if locked_hit is not None:
                 usable_sections[code] = [locked_hit]
                 if _section_hits_busy_slots(locked_hit, flt.custom_busy_slots):
@@ -1042,7 +1063,7 @@ def _prepare_solve_context(
             ):
                 if target not in sh_needed:
                     sh_needed.append(target)
-            elif rule.kind == "recommended" and target not in earned_codes:
+            elif rule.kind == "recommended" and target not in effective_passed:
                 unmet_kn.append(target)
         if tq_blockers and not is_prior_attempted and code not in override_set:
             if tq_codes:
@@ -1060,7 +1081,9 @@ def _prepare_solve_context(
                 )
             _exclude(code, "prereq_gate", "; ".join(tq_blockers), tq_tag)
             continue
-        if sh_needed and not is_prior_attempted and code not in override_set:
+        # Corequisite (SH) is a hard MyBK enrollment rule: pinning/locking a course must STILL
+        # enforce co-scheduling its SH partner (only explicit force_include_set bypasses SH).
+        if sh_needed and not is_prior_attempted and code not in force_include_set:
             pending_coreqs[code] = tuple(sh_needed)
 
         raw_secs_for_course = sections_by_code.get(code, [])
@@ -1197,27 +1220,8 @@ def _prepare_solve_context(
 
         if code in locked_map:
             want_grp = locked_map[code]
-            want_norm = _norm_group_key(want_grp)
-            locked_hit = next(
-                (
-                    s
-                    for s in raw_secs
-                    if not _section_is_blocked(code, s, blocked_keys)
-                    and (s.label.upper() == want_grp or s.group.upper() == want_grp)
-                ),
-                None,
-            ) or next(
-                (
-                    s
-                    for s in raw_secs
-                    if not _section_is_blocked(code, s, blocked_keys)
-                    and (
-                        _norm_group_key(s.label) == want_norm
-                        or _norm_group_key(s.group) == want_norm
-                    )
-                ),
-                None,
-            )
+            unblocked_raw = [s for s in raw_secs if not _section_is_blocked(code, s, blocked_keys)]
+            locked_hit = find_matching_section_for_group(unblocked_raw, want_grp)
             if locked_hit is not None:
                 if dhnb_jp_rule is not None and is_japanese_language_course(
                     course.code, course.name, course.catalog
@@ -1294,20 +1298,37 @@ def _prepare_solve_context(
         if dhnb_jp_rule is not None and is_japanese_language_course(
             course.code, course.name, course.catalog
         ):
-            pref_secs = [
+            std_jp_secs = [
                 s
                 for s in prefix_secs
                 if section_matches_dhnb_japanese_rule(s.group, dhnb_jp_rule["allowed_groups"])
             ]
-            if not pref_secs:
-                # Allow overflow A05+ sections when standard A01-A04 cohorts have none;
+            std_jp_open = [
+                s
+                for s in std_jp_secs
+                if (not flt.exclude_full or not s.is_full)
+                and not _section_is_blocked(code, s, blocked_keys)
+            ]
+            if std_jp_open:
+                pref_secs = std_jp_secs
+            else:
+                # Allow overflow A05+ sections when standard A01-A04 cohorts have none or all are full;
                 # NEVER cross KHMT (A01-A02) <-> non-KHMT (A03-A04).
-                pref_secs = [
+                overflow_jp_secs = [
                     s
                     for s in prefix_secs
                     if (m_ov := re.fullmatch(r"A(\d+)", normalize_section_base_group(s.group)))
                     and int(m_ov.group(1)) >= 5
                 ]
+                overflow_jp_open = [
+                    s
+                    for s in overflow_jp_secs
+                    if (not flt.exclude_full or not s.is_full)
+                    and not _section_is_blocked(code, s, blocked_keys)
+                ]
+                pref_secs = (
+                    overflow_jp_secs if overflow_jp_open else (std_jp_secs or overflow_jp_secs)
+                )
             if not pref_secs:
                 _exclude(
                     code,
@@ -1379,13 +1400,14 @@ def _prepare_solve_context(
         eligible_new_codes.append(code)
 
     # Fixed-point corequisite (SH) pruning: if required coreq B is not passed/D1 and cannot
-    # be scheduled in the same term, prune A cleanly (unless A is pinned/forced).
+    # be scheduled in the same term, prune A cleanly (including pinned/locked courses so SH is
+    # never silently violated; only explicit force_include_set bypasses SH).
     eligible_set = set(eligible_new_codes)
     while pending_coreqs:
         pruned_any = False
         for c_code in list(eligible_new_codes):
             reqs = pending_coreqs.get(c_code)
-            if not reqs or c_code in override_set:
+            if not reqs or c_code in force_include_set:
                 continue
             missing_sh = [req for req in reqs if req not in eligible_set]
             if missing_sh:

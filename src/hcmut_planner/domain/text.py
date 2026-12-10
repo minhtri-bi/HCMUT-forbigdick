@@ -27,9 +27,45 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", fold_vi(text)).strip("_")
 
 
+COURSE_CODE_PATTERN = r"[A-Z]{2}\d{3}[0-9A-Z]"
+COURSE_CODE_RE = re.compile(rf"^{COURSE_CODE_PATTERN}$")
+COURSE_CODE_FIND_RE = re.compile(rf"\b({COURSE_CODE_PATTERN})\b")
+
+
 def normalize_course_code(code: str) -> str:
     """Canonical uppercase stripped HCMUT course code."""
     return (code or "").strip().upper()
+
+
+def format_weekday_vi(day: int) -> str:
+    """Format HCMUT weekday integer (2..8) as Vietnamese label (8 -> 'Chủ nhật')."""
+    return "Chủ nhật" if int(day) == 8 else f"Thứ {int(day)}"
+
+
+def format_weekday_short_vi(day: int) -> str:
+    """Format HCMUT weekday integer (2..8) as short Vietnamese token (8 -> 'CN')."""
+    return "CN" if int(day) == 8 else f"T{int(day)}"
+
+
+def is_summer_term(term: str | int | None) -> bool:
+    """Return True iff ``term`` denotes HCMUT Summer Semester (HK3 / *3, e.g. HK253, 20253)."""
+    if isinstance(term, int) and not isinstance(term, bool):
+        return (term % 10) == 3 and (100 <= term <= 999 or 20000 <= term <= 20999)
+    raw = str(term or "").strip()
+    if not raw:
+        return False
+    folded = fold_vi(raw)
+    if (
+        "hoc ky he" in folded
+        or "hoc ki he" in folded
+        or "hoc ky 3" in folded
+        or "hoc ki 3" in folded
+    ):
+        return True
+    compact = re.sub(r"[\s_-]+", "", raw.upper())
+    if re.search(r"(?:^|[^A-Z0-9])(?:HK)?(?:20)?\d{2}3(?:$|[^0-9])", compact):
+        return True
+    return compact in {"HK3", "3"}
 
 
 def canonical_term(value: str) -> str:

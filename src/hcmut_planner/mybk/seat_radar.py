@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import http.client
 import logging
+import os
 import queue
+import re
 import ssl
 import threading
 import time
@@ -191,8 +193,39 @@ class _CacheEntry:
     prev_remaining_by_group: dict[str, int] = field(default_factory=dict)
 
 
+def _extract_seat_term_key(dot_or_term: str) -> str:
+    """Extract canonical term key (e.g. ``HK262``) from ``HK262_D1`` / ``HK262`` / ``20262``, else ``''``."""
+    raw = str(dot_or_term or "").strip().upper()
+    if not raw:
+        return ""
+    m = re.search(r"\b(?:HK)?(20\d{2}[123]|\d{2}[123])(?:$|[_-])", raw)
+    if not m:
+        return ""
+    tok = m.group(1)
+    if len(tok) == 5 and tok.startswith("20"):
+        tok = tok[2:]
+    return f"HK{tok}"
+
+
+def _dot_scope_matches(sub_dot_id: str, event_dot_id: str, event_term: str) -> bool:
+    """Return True iff an event belongs to a subscriber's term/dot scope (never cross-term)."""
+    sub_raw = str(sub_dot_id or "").strip().upper()
+    if not sub_raw:
+        return True
+    ev_dot = str(event_dot_id or "").strip().upper()
+    ev_term = _extract_seat_term_key(event_term or ev_dot)
+    sub_term = _extract_seat_term_key(sub_raw)
+    if sub_term and ev_term:
+        return sub_term == ev_term
+    if ev_dot and sub_raw == ev_dot:
+        return True
+    if ev_dot and sub_raw and not sub_term and not ev_term:
+        return sub_raw == ev_dot
+    return True
+
+
 class PublicSeatCache:
-    """Thread-safe RAM-only non-PII seat snapshot store with TTL & freshness queries."""
+    """Thread-safe RAM-only non-PII seat snapshot store with TTL & term/dot-scoped freshness queries."""
 
     def __init__(
         self,
@@ -204,10 +237,24 @@ class PublicSeatCache:
         self._clock = clock
         self._lock = threading.Lock()
         self._entries: dict[tuple[str, str], _CacheEntry] = {}
+        self._by_term: dict[tuple[str, str], _CacheEntry] = {}
         self._latest_by_course: dict[str, _CacheEntry] = {}
         self._ingest_count = 0
         self._crowd_count = 0
         self._observer_count = 0
+
+    def _lookup_locked(self, code: str, *, dot_id: str = "", term: str = "") -> _CacheEntry | None:
+        dot_key = str(dot_id or "").strip().upper()
+        term_key = _extract_seat_term_key(term or dot_key)
+        if dot_key:
+            entry = self._entries.get((dot_key, code))
+            if entry is not None:
+                return entry
+        if term_key:
+            return self._by_term.get((term_key, code))
+        if dot_key:
+            return None
+        return self._latest_by_course.get(code)
 
     def ingest(
         self,
@@ -216,11 +263,12 @@ class PublicSeatCache:
         """Store sanitized event and return per-group transitions ``(seat, prev_rem, new_rem)``."""
         now = self._clock()
         code = event.course_code.upper()
-        dot_key = str(event.dot_id or "").strip()
+        dot_key = str(event.dot_id or "").strip().upper()
+        term_key = _extract_seat_term_key(event.term or dot_key)
         key = (dot_key, code)
         new_rem_map = {s.label: s.remaining for s in event.sections}
         with self._lock:
-            prev = self._entries.get(key) or self._latest_by_course.get(code)
+            prev = self._lookup_locked(code, dot_id=dot_key, term=term_key)
             prev_rem_map = prev.remaining_by_group if prev is not None else {}
             transitions: list[tuple[PublicSectionSeat, int | None, int]] = [
                 (sec, prev_rem_map.get(sec.label), sec.remaining) for sec in event.sections
@@ -232,6 +280,8 @@ class PublicSeatCache:
                 prev_remaining_by_group=dict(prev_rem_map),
             )
             self._entries[key] = entry
+            if term_key:
+                self._by_term[(term_key, code)] = entry
             self._latest_by_course[code] = entry
             self._ingest_count += 1
             if event.source == "crowd":
@@ -247,6 +297,11 @@ class PublicSeatCache:
         ]
         for k in expired_keys:
             del self._entries[k]
+        expired_terms = [
+            k for k, v in self._by_term.items() if (now - v.stored_mono) > self._ttl_seconds
+        ]
+        for k in expired_terms:
+            del self._by_term[k]
         expired_courses = [
             c
             for c, v in self._latest_by_course.items()
@@ -255,29 +310,25 @@ class PublicSeatCache:
         for c in expired_courses:
             del self._latest_by_course[c]
 
-    def get(self, course_code: str, *, dot_id: str = "") -> SeatSnapshotEvent | None:
+    def get(
+        self, course_code: str, *, dot_id: str = "", term: str = ""
+    ) -> SeatSnapshotEvent | None:
         now = self._clock()
         code = course_code.strip().upper()
-        dot_key = str(dot_id or "").strip()
         with self._lock:
             self._prune_expired_locked(now)
-            entry = self._entries.get((dot_key, code)) if dot_key else None
-            if entry is None:
-                entry = self._latest_by_course.get(code)
+            entry = self._lookup_locked(code, dot_id=dot_id, term=term)
             return entry.event if entry is not None else None
 
     def get_with_meta(
-        self, course_code: str, *, dot_id: str = ""
+        self, course_code: str, *, dot_id: str = "", term: str = ""
     ) -> tuple[SeatSnapshotEvent, float, dict[str, int]] | None:
         """Atomically return ``(event, age_seconds, prev_remaining_by_group)`` for live UI display."""
         now = self._clock()
         code = course_code.strip().upper()
-        dot_key = str(dot_id or "").strip()
         with self._lock:
             self._prune_expired_locked(now)
-            entry = self._entries.get((dot_key, code)) if dot_key else None
-            if entry is None:
-                entry = self._latest_by_course.get(code)
+            entry = self._lookup_locked(code, dot_id=dot_id, term=term)
             if entry is None:
                 return None
             return (
@@ -286,15 +337,12 @@ class PublicSeatCache:
                 dict(entry.prev_remaining_by_group),
             )
 
-    def age_seconds(self, course_code: str, *, dot_id: str = "") -> float | None:
+    def age_seconds(self, course_code: str, *, dot_id: str = "", term: str = "") -> float | None:
         now = self._clock()
         code = course_code.strip().upper()
-        dot_key = str(dot_id or "").strip()
         with self._lock:
             self._prune_expired_locked(now)
-            entry = self._entries.get((dot_key, code)) if dot_key else None
-            if entry is None:
-                entry = self._latest_by_course.get(code)
+            entry = self._lookup_locked(code, dot_id=dot_id, term=term)
             if entry is None:
                 return None
             return max(0.0, now - entry.stored_mono)
@@ -304,9 +352,10 @@ class PublicSeatCache:
         course_code: str,
         *,
         dot_id: str = "",
+        term: str = "",
         max_age_seconds: float = OBSERVER_CROWD_FRESH_SECONDS,
     ) -> bool:
-        age = self.age_seconds(course_code, dot_id=dot_id)
+        age = self.age_seconds(course_code, dot_id=dot_id, term=term)
         return age is not None and age <= max_age_seconds
 
     def stats(self) -> dict[str, int]:
@@ -346,6 +395,12 @@ class SeatFeedHub:
         # Anti-flap memory per (session_id, course_code, group): (last_alert_mono, last_was_open)
         self._alert_gate: dict[tuple[str, str, str], tuple[float, bool]] = {}
         self._session_hourly_alerts: dict[str, deque[float]] = {}
+        self._latest_numeric_dot: tuple[str, str] = ("", "")
+
+    def latest_numeric_dot(self) -> tuple[str, str]:
+        """Return ``(dot_id, term)`` learned from recent live Crowd/personal scans, if any."""
+        with self._lock:
+            return self._latest_numeric_dot
 
     def register_session(
         self,
@@ -477,8 +532,14 @@ class SeatFeedHub:
 
         callbacks: list[Callable[[SeatSnapshotEvent], Any]] = []
         with self._lock:
+            if event.dot_id.isdigit():
+                self._latest_numeric_dot = (event.dot_id, event.term)
             for sub in self._subscribers.values():
-                if sub.callback is not None and code_up in sub.watched_codes:
+                if (
+                    sub.callback is not None
+                    and code_up in sub.watched_codes
+                    and _dot_scope_matches(sub.dot_id, event.dot_id, event.term)
+                ):
                     callbacks.append(sub.callback)
         for cb in callbacks:
             try:
@@ -876,7 +937,15 @@ class EphemeralObserverPoller:
                 raise _ObserverAbortedError
             if self._dot_id:
                 return self._dot_id, self._term
-            hk_id = self._hoc_ky_id or "710"
+            crowd_dot, crowd_term = self._hub.latest_numeric_dot()
+            if crowd_dot:
+                self._dot_id = crowd_dot
+                if crowd_term and not self._term:
+                    self._term = crowd_term
+                return self._dot_id, self._term
+            hk_id = (
+                self._hoc_ky_id or os.environ.get("HCMUT_OBSERVER_HOCKY_ID", "").strip() or "710"
+            )
         if not self._enforce_spacing(expected_gen, thread_stop):
             raise _ObserverAbortedError
         url = f"https://{MYBK_HOST}/dkmh/getDanhSachDotDK.action"
@@ -892,7 +961,7 @@ class EphemeralObserverPoller:
         if status >= 500 or elapsed > OBSERVER_SLOW_THRESHOLD_SECONDS:
             raise ObserverTransientError(f"Slow/5xx dot lookup (HTTP {status}, {elapsed:.1f}s)")
         dots = parse_dkmh_dot_list_html(hk_id, body)
-        chosen = select_latest_dkmh_dot(dots)
+        chosen = select_latest_dkmh_dot(dots, prefer_open=True)
         if chosen is None:
             raise ObserverTransientError("No active dotDKId visible to observer")
         dot_id = str(chosen.get("dot_id") or "")

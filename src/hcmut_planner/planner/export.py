@@ -71,19 +71,27 @@ def export_plan_detail_csv(plan: dict[str, Any], term: str) -> bytes:
     day_headers = ["Chủ nhật" if d == 8 else f"Thứ {d}" for d in days]
     w.writerow(["Tiết", "Khung giờ", *day_headers])
 
-    cell_text: dict[tuple[int, int], list[str]] = defaultdict(list)
+    cell_entries: dict[tuple[int, int], list[tuple[str, str]]] = defaultdict(list)
     max_p = 12
     for d_str, items in plan["day_schedule"].items():
         d = int(d_str)
         for it in items:
             label = f"{it['name']} ({it['code']} - {it['group']}) | {it['room'] or it['campus']}"
+            wk_raw = str(it.get("weeks_raw") or "").strip()
+            if not wk_raw and isinstance(it.get("week_list"), list) and it["week_list"]:
+                wk_raw = ",".join(str(x) for x in it["week_list"])
             end_p = int(it["end"])
             max_p = max(max_p, end_p)
             for p in range(it["start"], end_p + 1):
-                cell_text[(d, p)].append(label)
+                cell_entries[(d, p)].append((label, wk_raw))
+
+    def _fmt_cell(entries: list[tuple[str, str]]) -> str:
+        if len(entries) <= 1:
+            return entries[0][0] if entries else ""
+        return "\n".join(f"{lbl} [Tuần: {wk}]" if wk else lbl for lbl, wk in entries)
 
     for p in range(1, max(12, max_p) + 1):
-        row_cells = [_csv_safe("\n".join(cell_text.get((d, p), ()))) for d in days]
+        row_cells = [_csv_safe(_fmt_cell(cell_entries.get((d, p), []))) for d in days]
         if p == 1 and not any(row_cells):
             continue
         w.writerow([f"Tiết {p}", PERIOD_TIMES.get(p, ""), *row_cells])

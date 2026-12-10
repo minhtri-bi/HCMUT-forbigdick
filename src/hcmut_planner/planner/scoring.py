@@ -5,10 +5,11 @@ from __future__ import annotations
 import heapq
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from unicodedata import normalize
 
+from ..domain.grade import FAIL_GRADE_LETTERS, WITHDRAWN_GRADE_LETTERS
 from ..domain.models import (
     AnchorMode,
     BlockedSection,
@@ -27,13 +28,20 @@ from ..domain.models import (
 from ..domain.schedule import (
     compute_weekday_free_metrics,
     day_has_lunch_clash,
+    section_matches_group,
     section_schedule_signature,
     sections_conflict,
     slot_week_set,
     slots_conflict,
     slots_share_week,
 )
-from ..domain.text import norm_group_key as _norm_group_key
+from ..domain.text import (
+    format_weekday_short_vi,
+    format_weekday_vi,
+)
+from ..domain.text import (
+    norm_group_key as _norm_group_key,
+)
 from ..rules.academic import (
     CourseAssessment,
     build_plan_ranking_rubric,
@@ -52,7 +60,8 @@ from ..rules.zero_credit import (
 _PASS_LETTERS = {"A+", "A"}
 _EXEMPT_LETTERS = {"MT", "DT", "M", "MIỄN", "MIEN", "Đ", "ĐẠT", "DAT"}
 _IMPROVABLE_LETTERS = {"B+", "B", "C+", "C", "D+", "D"}
-_FAIL_LETTERS = {"F", "KD", "KĐ", "RT", "CT", "V", "VT"}
+_FAIL_LETTERS = set(FAIL_GRADE_LETTERS)
+_WITHDRAWN_LETTERS = set(WITHDRAWN_GRADE_LETTERS)
 _IMPROVE_WEIGHT = {"D": 40, "D+": 32, "C": 24, "C+": 14, "B": 8, "B+": 4}
 _RETAKE_THRESHOLDS: dict[str, set[str]] = {
     "B+": {"B+", "B", "C+", "C", "D+", "D"},
@@ -123,7 +132,7 @@ _FORCE_INCLUDE_BONUS = 650
 
 
 def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple[str, int]:
-    """Classify grade into ('passed'|'exempt'|'improvable'|'failed'|'ungraded', bonus)."""
+    """Classify grade into ('passed'|'exempt'|'improvable'|'failed'|'withdrawn'|'ungraded', bonus)."""
     allowed_letters = _RETAKE_THRESHOLDS.get(retake_min_grade, _RETAKE_THRESHOLDS["C+"])
     score_ceil = _RETAKE_SCORE_CEILING.get(retake_min_grade, 7.0)
     if grade.letter:
@@ -136,10 +145,16 @@ def _grade_kind(grade: Grade, retake_min_grade: RetakeThreshold = "C+") -> tuple
             if lt in allowed_letters:
                 return "improvable", _IMPROVE_WEIGHT[lt]
             return "passed", 0
+        if lt in _WITHDRAWN_LETTERS:
+            return "withdrawn", 0
         if lt in _FAIL_LETTERS:
             return "failed", 0
         return "ungraded", 0
     if grade.score is None:
+        return "ungraded", 0
+    if grade.score == 17.0:
+        return "withdrawn", 0
+    if grade.score in {13.0, 15.0} or grade.score > 10.0:
         return "ungraded", 0
     if grade.score >= 8.5:
         return "passed", 0
@@ -381,7 +396,23 @@ def _dedup_identical_sections(
     preferred_group_norm: str = "",
     anchor_group_norm: str = "",
 ) -> list[WorkspaceSection]:
-    """Collapse exact week-and-time duplicate sections, keeping D1, friend, and anchor matches."""
+    """Collapse exact week-and-time duplicate sections, keeping D1, friend, anchor, and unrestricted open options."""
+
+    def _is_restricted(sec: WorkspaceSection) -> bool:
+        return bool((sec.restriction_note or "").strip())
+
+    def _seat_sort_key(sec: WorkspaceSection) -> tuple[bool, bool, int, str]:
+        return (
+            sec.is_full,
+            _is_restricted(sec),
+            -(
+                (sec.capacity - sec.registered)
+                if sec.capacity is not None and sec.registered is not None
+                else 0
+            ),
+            sec.label,
+        )
+
     by_sig: dict[tuple[tuple[int, int, int, str, tuple[int, ...]], ...], list[WorkspaceSection]] = (
         defaultdict(list)
     )
@@ -391,9 +422,7 @@ def _dedup_identical_sections(
     for group_secs in by_sig.values():
         chosen_special: list[WorkspaceSection] = []
         if current_d1_group:
-            cur = [
-                s for s in group_secs if s.group == current_d1_group or s.label == current_d1_group
-            ]
+            cur = [s for s in group_secs if section_matches_group(s, current_d1_group)]
             if cur:
                 chosen_special.append(cur[0])
         if preferred_group_norm:
@@ -406,11 +435,12 @@ def _dedup_identical_sections(
                 chosen_special.append(anc[0])
         if chosen_special:
             kept.extend(chosen_special)
-            if all(s.is_full or s.is_tight for s in chosen_special):
+            if all(s.is_full or s.is_tight or _is_restricted(s) for s in chosen_special):
                 open_cands = [s for s in group_secs if s not in chosen_special and not s.is_full]
                 if open_cands:
                     open_cands.sort(
                         key=lambda s: (
+                            _is_restricted(s),
                             s.is_tight,
                             -(
                                 (s.capacity - s.registered)
@@ -422,20 +452,48 @@ def _dedup_identical_sections(
                     )
                     kept.append(open_cands[0])
             continue
-        # Prefer the section with most remaining seats.
-        group_secs.sort(
-            key=lambda s: (
-                s.is_full,
-                -(
-                    (s.capacity - s.registered)
-                    if s.capacity is not None and s.registered is not None
-                    else 0
-                ),
-                s.label,
-            )
-        )
+        # Prefer unrestricted open sections with most remaining seats (never drop open general section for a restricted one).
+        group_secs.sort(key=_seat_sort_key)
         kept.append(group_secs[0])
     return kept
+
+
+def _topo_order_added_by_coreqs(
+    items: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]],
+) -> list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]]:
+    """Order added courses so any SH corequisite partner appears before its dependent course."""
+    if len(items) <= 1:
+        return list(items)
+    idx_by_code = {c.code.upper(): i for i, (c, _, _) in enumerate(items)}
+    n = len(items)
+    adj: list[list[int]] = [[] for _ in range(n)]
+    indeg = [0] * n
+    for i, (course, _, _) in enumerate(items):
+        for r in course.rules:
+            if r.kind != "corequisite":
+                continue
+            dep_code = r.code.upper()
+            j = idx_by_code.get(dep_code)
+            if j is not None and j != i:
+                # Register partner j before dependent i
+                adj[j].append(i)
+                indeg[i] += 1
+    ready = [i for i in range(n) if indeg[i] == 0]
+    heapq.heapify(ready)
+    out: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
+    visited: set[int] = set()
+    while ready:
+        u = heapq.heappop(ready)
+        visited.add(u)
+        out.append(items[u])
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                heapq.heappush(ready, v)
+    for i in range(n):
+        if i not in visited:
+            out.append(items[i])
+    return out
 
 
 def _compute_safe_steps(
@@ -448,32 +506,98 @@ def _compute_safe_steps(
     *,
     d1_dropped_map: dict[str, str] | None = None,
     d1_dropped_original: dict[str, WorkspaceSection | None] | None = None,
+    max_credits: int | None = None,
+    d1_credits_before: int | None = None,
+    courses_by_code: Mapping[str, WorkspaceCourse] | None = None,
 ) -> list[dict[str, Any]]:
-    """Order D2 actions safely: non-clashing adds -> D1 drops/swaps -> unlocked adds -> unchanged D1."""
+    """Order D2 actions safely: non-clashing/credit-safe adds -> D1 drops/swaps -> unlocked adds -> unchanged D1."""
     before_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
     after_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
     dropped_map = d1_dropped_map or {}
     dropped_orig = d1_dropped_original or {}
     orig_secs = [s for s in (*d1_original.values(), *dropped_orig.values()) if s is not None]
 
+    # MyBK enforces actual period overlap (not campus travel preferences) when checking
+    # whether an added course can safely be registered before D1 drops/swaps.
     for course, sec, assess in added:
-        if any(_sections_conflict(sec, orig, min_gap, forbid_switch) for orig in orig_secs):
+        if any(_sections_conflict(sec, orig, 0, False) for orig in orig_secs):
             after_add.append((course, sec, assess))
         else:
             before_add.append((course, sec, assess))
+
+    # Credit-cap safety when dropping D1 courses: never add a new course BEFORE dropping D1
+    # if doing so would temporarily exceed max_credits on MyBK!
+    if dropped_map and max_credits is not None and max_credits > 0:
+        if d1_credits_before is not None:
+            live_tc = int(d1_credits_before)
+        elif courses_by_code is not None:
+            live_tc = sum(
+                max(0, courses_by_code[c].credits)
+                for c in (*d1_map, *dropped_map)
+                if c in courses_by_code
+            )
+        else:
+            live_tc = 0
+        kept_before: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
+        deferred_for_cap: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
+        for entry in before_add:
+            c_cr = max(0, int(entry[0].credits))
+            if c_cr > 0 and live_tc + c_cr > max_credits:
+                deferred_for_cap.append(entry)
+            else:
+                live_tc += c_cr
+                kept_before.append(entry)
+        before_add = kept_before
+        after_add = [*deferred_for_cap, *after_add]
+
+    # Corequisite (SH) phase safety: if course A requires SH partner B and B is in after_add,
+    # move A to after_add as well so A is never registered before B.
+    moved = True
+    while moved and before_add and after_add:
+        moved = False
+        after_codes = {c.code.upper() for c, _, _ in after_add}
+        next_before: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]] = []
+        for entry in before_add:
+            c_obj = entry[0]
+            if any(r.kind == "corequisite" and r.code.upper() in after_codes for r in c_obj.rules):
+                after_add.append(entry)
+                moved = True
+            else:
+                next_before.append(entry)
+        before_add = next_before
+
+    before_add = _topo_order_added_by_coreqs(before_add)
+    after_add = _topo_order_added_by_coreqs(after_add)
 
     steps: list[dict[str, Any]] = []
     step_no = 1
 
     def _slot_fmt(sec: WorkspaceSection) -> str:
         return "; ".join(
-            f"Thứ {sl.day} P{sl.start}-{sl.end} ({sl.room or sl.campus})" for sl in sec.slots
+            f"{format_weekday_vi(sl.day)} P{sl.start}-{sl.end} ({sl.room or sl.campus})"
+            for sl in sec.slots
+        )
+
+    def _weeks_fmt(sec: WorkspaceSection) -> str:
+        return "; ".join(
+            f"{format_weekday_short_vi(sl.day)}: {sl.weeks_raw or '*'}" for sl in sec.slots
         )
 
     def _seat_fmt(sec: WorkspaceSection) -> str:
         if sec.registered is None or sec.capacity is None:
             return "?"
         return f"{sec.registered}/{sec.capacity}"
+
+    def _coreq_deps(c_obj: WorkspaceCourse, pool_codes: set[str]) -> list[str]:
+        return sorted(
+            {
+                r.code.upper()
+                for r in c_obj.rules
+                if r.kind == "corequisite" and r.code.upper() in pool_codes
+            }
+        )
+
+    all_added_codes = {c.code.upper() for c, _, _ in added}
 
     for course, sec, assess in before_add:
         steps.append(
@@ -488,9 +612,11 @@ def _compute_safe_steps(
                 "seats": _seat_fmt(sec),
                 "tight": sec.is_tight,
                 "schedule": _slot_fmt(sec),
-                "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in sec.slots),
+                "weeks": _weeks_fmt(sec),
                 "note": "Giữ chỗ trước · không đụng Đ1",
                 "note_detail": assess.reason.strip(),
+                "dep_tier": 0,
+                "coreq_deps": _coreq_deps(course, all_added_codes),
             }
         )
         step_no += 1
@@ -509,13 +635,11 @@ def _compute_safe_steps(
                 "seats": "",
                 "tight": False,
                 "schedule": _slot_fmt(orig_sec) if orig_sec is not None else "",
-                "weeks": (
-                    "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in orig_sec.slots)
-                    if orig_sec is not None
-                    else ""
-                ),
+                "weeks": _weeks_fmt(orig_sec) if orig_sec is not None else "",
                 "note": "Hủy trước khi đăng ký môn thay thế",
                 "note_detail": "",
+                "dep_tier": 1,
+                "coreq_deps": [],
             }
         )
         step_no += 1
@@ -525,14 +649,14 @@ def _compute_safe_steps(
         chosen = d1_chosen.get(code)
         if chosen is None:
             continue
-        if chosen.group != cur_grp and chosen.label != cur_grp:
+        if not section_matches_group(chosen, cur_grp):
             raw_swaps.append((code, cur_grp, chosen))
 
-    # Topologically sort dependent D1 swaps: if swap B's new slot conflicts with swap A's old slot,
-    # A must move out first (edge A -> B) so MyBK does not reject B with a timetable overlap.
-    ordered_swaps: list[tuple[str, str, WorkspaceSection, bool]] = []
+    # Topologically sort dependent D1 swaps using pure period overlap (min_gap=0, forbid_switch=False)
+    # because MyBK only rejects real slot overlap, never cross-campus travel preferences.
+    ordered_swaps: list[tuple[str, str, WorkspaceSection, bool, int]] = []
     if len(raw_swaps) <= 1:
-        ordered_swaps = [(c, cg, ch, False) for c, cg, ch in raw_swaps]
+        ordered_swaps = [(c, cg, ch, False, 0) for c, cg, ch in raw_swaps]
     else:
         n_sw = len(raw_swaps)
         adj_sw: list[list[int]] = [[] for _ in range(n_sw)]
@@ -544,9 +668,10 @@ def _compute_safe_steps(
             for j, (_code_v, _cg_v, chosen_v) in enumerate(raw_swaps):
                 if i == j:
                     continue
-                if _sections_conflict(chosen_v, orig_u, min_gap, forbid_switch):
+                if _sections_conflict(chosen_v, orig_u, 0, False):
                     adj_sw[i].append(j)
                     indeg_sw[j] += 1
+        level_sw: list[int] = [0] * n_sw
         ready: list[int] = [idx for idx in range(n_sw) if indeg_sw[idx] == 0]
         heapq.heapify(ready)
         visited_sw: set[int] = set()
@@ -554,16 +679,18 @@ def _compute_safe_steps(
             u_idx = heapq.heappop(ready)
             visited_sw.add(u_idx)
             c_u, cg_u, ch_u = raw_swaps[u_idx]
-            ordered_swaps.append((c_u, cg_u, ch_u, False))
+            ordered_swaps.append((c_u, cg_u, ch_u, False, level_sw[u_idx]))
             for v_idx in adj_sw[u_idx]:
+                level_sw[v_idx] = max(level_sw[v_idx], level_sw[u_idx] + 1)
                 indeg_sw[v_idx] -= 1
                 if indeg_sw[v_idx] == 0:
                     heapq.heappush(ready, v_idx)
+        max_lvl = max((lvl for _, _, _, _, lvl in ordered_swaps), default=0)
         for idx, (c_rem, cg_rem, ch_rem) in enumerate(raw_swaps):
             if idx not in visited_sw:
-                ordered_swaps.append((c_rem, cg_rem, ch_rem, True))
+                ordered_swaps.append((c_rem, cg_rem, ch_rem, True, max_lvl + 1))
 
-    for code, cur_grp, chosen, is_cycle_swap in ordered_swaps:
+    for code, cur_grp, chosen, is_cycle_swap, sw_level in ordered_swaps:
         steps.append(
             {
                 "step": f"Bước {step_no}",
@@ -576,13 +703,16 @@ def _compute_safe_steps(
                 "seats": _seat_fmt(chosen),
                 "tight": chosen.is_tight,
                 "schedule": _slot_fmt(chosen),
-                "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in chosen.slots),
+                "weeks": _weeks_fmt(chosen),
                 "note": f"Đổi nhóm {cur_grp} → {chosen.label}",
                 "note_detail": (
                     "Đổi chéo khung giờ với môn Đ1 khác — cần hủy tạm 1 môn trên MyBK rồi đăng ký lại"
                     if is_cycle_swap
                     else ""
                 ),
+                "dep_tier": 2,
+                "swap_order": sw_level,
+                "coreq_deps": [],
             }
         )
         step_no += 1
@@ -601,9 +731,11 @@ def _compute_safe_steps(
                 "seats": _seat_fmt(sec),
                 "tight": sec.is_tight,
                 "schedule": _slot_fmt(sec),
-                "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in sec.slots),
+                "weeks": _weeks_fmt(sec),
                 "note": after_note,
                 "note_detail": assess.reason.strip(),
+                "dep_tier": 3,
+                "coreq_deps": _coreq_deps(course, all_added_codes),
             }
         )
         step_no += 1
@@ -626,10 +758,12 @@ def _compute_safe_steps(
                     "weeks": "",
                     "note": "Giữ nguyên nhóm Đ1 (chưa có dữ liệu lịch lớp để kiểm tra trùng giờ)",
                     "note_detail": "",
+                    "dep_tier": 4,
+                    "coreq_deps": [],
                 }
             )
             continue
-        if chosen.group == cur_grp or chosen.label == cur_grp:
+        if section_matches_group(chosen, cur_grp):
             steps.append(
                 {
                     "step": "Giữ nguyên",
@@ -642,9 +776,11 @@ def _compute_safe_steps(
                     "seats": _seat_fmt(chosen),
                     "tight": False,
                     "schedule": _slot_fmt(chosen),
-                    "weeks": "; ".join(f"T{sl.day}: {sl.weeks_raw or '*'}" for sl in chosen.slots),
+                    "weeks": _weeks_fmt(chosen),
                     "note": "Không cần thao tác",
                     "note_detail": "",
+                    "dep_tier": 4,
+                    "coreq_deps": [],
                 }
             )
     return steps
@@ -703,12 +839,15 @@ def _lunch_break_check(
                 )
                 if creates_new_clash:
                     continue
-                alt_slots = ", ".join(f"T{sl.day} P{sl.start}-{sl.end}" for sl in cand_sec.slots)
+                alt_slots = ", ".join(
+                    f"{format_weekday_short_vi(sl.day)} P{sl.start}-{sl.end}"
+                    for sl in cand_sec.slots
+                )
                 alt_tip = f" · gợi ý đổi {course.code} → {cand_sec.label} ({alt_slots})"
                 break
             if alt_tip:
                 break
-        tips.append(f"Thứ {d} liền P6–P7 (không nghỉ trưa){alt_tip}")
+        tips.append(f"{format_weekday_vi(d)} liền P6–P7 (không nghỉ trưa){alt_tip}")
     return tips
 
 
@@ -1313,29 +1452,39 @@ def score_plan_rubric(
     eff_avg_free_hd = float(cluster.get("effective_avg_free_half_days", float(free_half_days)))
     max_daily_periods = int(cluster.get("max_daily_periods", 6))
     has_saturday = bool(cluster.get("has_saturday", False))
+    has_sunday = bool(cluster.get("has_sunday", False))
+    weekend_days = int(has_saturday) + int(has_sunday)
+    has_weekend = weekend_days > 0
     early_late_count = int(cluster.get("early_late_count", 0))
 
     eff_wd = 0.65 * free_weekdays + 0.35 * eff_avg_free_wd
     eff_half = 0.60 * free_half_days + 0.40 * eff_avg_free_hd
     wd_part = min(1.0, eff_wd / 2.0)
     half_part = min(1.0, eff_half / 6.0)
-    consec_bonus = 0.08 if (consec_free_pairs >= 1 and not has_saturday) else 0.0
+    consec_bonus = 0.08 if (consec_free_pairs >= 1 and not has_weekend) else 0.0
 
     if flt.rank_mode == "free_days":
         rhythm_ratio = 0.12 + 0.48 * wd_part + 0.32 * half_part + consec_bonus
-        if has_saturday:
-            rhythm_ratio -= 0.32
+        if weekend_days > 0:
+            rhythm_ratio -= 0.32 * weekend_days
         rhythm_ratio -= 0.06 * max(0, max_daily_periods - 10)
     else:
         rhythm_ratio = 0.34 + 0.32 * wd_part + 0.26 * half_part + consec_bonus
-        if has_saturday:
-            rhythm_ratio -= 0.25
+        if weekend_days > 0:
+            rhythm_ratio -= 0.25 * weekend_days
         rhythm_ratio -= 0.12 * max(0, max_daily_periods - 7)
     rhythm_ratio -= min(0.24, 0.08 * early_late_count)
     rhythm_ratio = max(0.0, min(1.0, rhythm_ratio))
     rhythm_score = round(w_rhythm * rhythm_ratio, 1)
 
-    sat_txt = "có học T7" if has_saturday else "không học T7"
+    if has_saturday and has_sunday:
+        sat_txt = "có học T7 & CN"
+    elif has_saturday:
+        sat_txt = "có học T7"
+    elif has_sunday:
+        sat_txt = "có học CN"
+    else:
+        sat_txt = "không học cuối tuần"
     eff_wd_str = (
         str(round(eff_avg_free_wd))
         if abs(eff_avg_free_wd - round(eff_avg_free_wd)) < 0.05
@@ -1860,6 +2009,7 @@ def _build_cluster_from_assignment(
     study_days = wf_metrics.study_days
     free_weekdays = wf_metrics.free_weekdays
     has_saturday = wf_metrics.has_saturday
+    has_sunday = wf_metrics.has_sunday
     early_late_count = sum(
         1
         for items in day_items.values()
@@ -1872,7 +2022,7 @@ def _build_cluster_from_assignment(
         if code not in chosen_d1 or code not in courses_by_code:
             continue
         s = chosen_d1[code]
-        if s.group != cur_grp and s.label != cur_grp:
+        if not section_matches_group(s, cur_grp):
             d1_edits.append(
                 {
                     "code": code,
@@ -1884,6 +2034,9 @@ def _build_cluster_from_assignment(
                 }
             )
 
+    dropped_d1_cr = sum(
+        max(0, courses_by_code[c].credits) for c in (d1_dropped_map or {}) if c in courses_by_code
+    )
     steps = _compute_safe_steps(
         d1_map,
         chosen_d1,
@@ -1893,6 +2046,9 @@ def _build_cluster_from_assignment(
         flt.forbid_same_day_switch,
         d1_dropped_map=d1_dropped_map,
         d1_dropped_original=d1_dropped_original_sec,
+        max_credits=flt.max_credits,
+        d1_credits_before=d1_credits + dropped_d1_cr,
+        courses_by_code=courses_by_code,
     )
     for st in steps:
         if not st["name"] and st["code"] in courses_by_code:
@@ -1926,7 +2082,7 @@ def _build_cluster_from_assignment(
             tight_warnings.append(
                 f"{c.code} {s.label} lệch quy tắc Tiếng Nhật ({dhnb_jp_rule['reason']})"
             )
-        if c.code in d1_map and (s.group == d1_map[c.code] or s.label == d1_map[c.code]):
+        if c.code in d1_map and section_matches_group(s, d1_map[c.code]):
             continue
         if s.registered is not None and s.capacity is not None:
             section_seats.append([int(s.registered), int(s.capacity)])
@@ -2157,6 +2313,7 @@ def _build_cluster_from_assignment(
         "week_packed_pairs": wf_metrics.week_packed_pairs,
         "max_daily_periods": max_daily_periods,
         "has_saturday": has_saturday,
+        "has_sunday": has_sunday,
         "early_late_count": early_late_count,
         "unlocks_total": unlocks_total,
         "unlocks_tq_total": unlocks_tq_total,

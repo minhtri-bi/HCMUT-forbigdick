@@ -24,10 +24,12 @@ from ..domain.schedule import (
     PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES,
 )
 from ..domain.schedule import (
-    section_has_campus_switch,
+    section_has_internal_campus_violation,
+    section_matches_group,
     slot_week_set,
     slots_share_week,
 )
+from ..domain.text import format_weekday_short_vi
 from ..rules.academic import (
     PLAN_RANKING_LABELS,
     PLAN_RANKING_PILLARS,
@@ -105,6 +107,9 @@ def solve_interactive(
     force_include_set: set[str] = ctx["force_include_set"]
     eff_tier2_mode: Tier2Mode = ctx["eff_tier2_mode"]
     earned_codes: set[str] = ctx["earned_codes"]
+    effective_passed: set[str] = (
+        earned_codes | active_set if flt.assume_current_term_passed else set(earned_codes)
+    )
     improvable: dict[str, tuple[Grade, int]] = ctx["improvable"]
     failed_codes: set[str] = ctx["failed_codes"]
     standing: AcademicStanding = ctx["standing"]
@@ -157,7 +162,9 @@ def solve_interactive(
     def _section_fits_fixed_schedule(sec: WorkspaceSection) -> bool:
         if (flt.exclude_full and sec.is_full) or not sec.slots:
             return False
-        if flt.forbid_same_day_switch and section_has_campus_switch(sec):
+        if section_has_internal_campus_violation(
+            sec, flt.min_gap_periods, flt.forbid_same_day_switch
+        ):
             return False
         if _section_hits_busy_slots(sec, flt.custom_busy_slots):
             return False
@@ -304,10 +311,20 @@ def solve_interactive(
                 if (
                     not orig_d1_blocked
                     and code not in locked_map
-                    and s.group != cur_grp
-                    and s.label != cur_grp
+                    and not section_matches_group(s, cur_grp)
                 ):
                     d1_edit_flags.append(v)
+                if (
+                    code not in locked_map
+                    and not (
+                        (not flt.allow_d1_edits or flt.max_d1_edits == 0)
+                        and section_matches_group(s, cur_grp)
+                    )
+                    and section_has_internal_campus_violation(
+                        s, flt.min_gap_periods, flt.forbid_same_day_switch
+                    )
+                ):
+                    model.add(v == 0)
             model.add(sum(c_vars) == 1)
 
         if d1_edit_flags:
@@ -324,6 +341,10 @@ def solve_interactive(
                 sec_vars[(code, idx)] = (v, s)
                 all_sec_entries.append((code, idx, v, s))
                 c_vars.append(v)
+                if code not in locked_map and section_has_internal_campus_violation(
+                    s, flt.min_gap_periods, flt.forbid_same_day_switch
+                ):
+                    model.add(v == 0)
             model.add(sum(c_vars) == t)
             if code in pinned_set:
                 model.add(t == 1)
@@ -370,8 +391,9 @@ def solve_interactive(
             )
             eff_tctd_cap = max(fe_rem_cp + 1, pinned_tctd_cr) if fe_rem_cp > 0 else pinned_tctd_cr
             tctd_total_cr = sum(courses_by_code[c].credits for c in tctd_cp_codes)
-            if tctd_total_cr > eff_tctd_cap and (
-                fe_rem_cp > 0 or (max_avail_tc - (tctd_total_cr - eff_tctd_cap)) >= flt.min_credits
+            if (
+                tctd_total_cr > eff_tctd_cap
+                and (max_avail_tc - (tctd_total_cr - eff_tctd_cap)) >= flt.min_credits
             ):
                 model.add(
                     sum(courses_by_code[c].credits * take_var[c] for c in tctd_cp_codes)
@@ -632,7 +654,7 @@ def solve_interactive(
         half_day_used_vars: dict[tuple[int, str], cp_model.IntVar] = {}
         consec_free_vars: list[cp_model.IntVar] = []
         if track_days:
-            for day in range(2, 8):
+            for day in range(2, 9):
                 entries_d = day_entries.get(day, ())
                 day_sec_vs = list({id(v): v for _, v, _, _ in entries_d}.values())
                 if day_sec_vs:
@@ -729,9 +751,7 @@ def solve_interactive(
             )
         )
         unlock_kn_w = max(8, round(unlock_tq_w * 0.45))
-        use_day_tracking = flt.rank_mode in {"free_days", "light_load"} or (
-            flt.rank_mode == "capstone_prep" and is_senior_phase
-        )
+        use_day_tracking = True
 
         def _build_scored_model() -> tuple[
             cp_model.CpModel,
@@ -880,7 +900,7 @@ def solve_interactive(
                 elif a.is_political_skip:
                     score -= 70
                 elif not a.is_retake and any(
-                    r.kind == "recommended" and r.code.upper() not in earned_codes
+                    r.kind == "recommended" and r.code.upper() not in effective_passed
                     for r in c_obj.rules
                 ):
                     score -= 20
@@ -937,18 +957,22 @@ def solve_interactive(
                 terms.append(idle_penalty * gv)
             if flt.rank_mode == "free_days":
                 for day, used_d in m_day_vars.items():
-                    terms.append((-460 if day == 7 else -360) * used_d)
+                    terms.append((-460 if day in {7, 8} else -360) * used_d)
                 for hd_v in m_half_day_vars.values():
                     terms.append(-120 * hd_v)
                 for cf_v in m_consec_free_vars:
                     terms.append(110 * cf_v)
             elif use_day_tracking:
+                w_weekend = -160 if flt.rank_mode in {"light_load", "capstone_prep"} else -95
+                w_day = -70 if flt.rank_mode in {"light_load", "capstone_prep"} else -35
+                w_half = -35 if flt.rank_mode in {"light_load", "capstone_prep"} else -16
+                w_consec = 35 if flt.rank_mode in {"light_load", "capstone_prep"} else 15
                 for day, used_d in m_day_vars.items():
-                    terms.append((-160 if day == 7 else -70) * used_d)
+                    terms.append((w_weekend if day in {7, 8} else w_day) * used_d)
                 for hd_v in m_half_day_vars.values():
-                    terms.append(-35 * hd_v)
+                    terms.append(w_half * hd_v)
                 for cf_v in m_consec_free_vars:
-                    terms.append(35 * cf_v)
+                    terms.append(w_consec * cf_v)
 
             m_out.maximize(cp_model.LinearExpr.sum(terms))
             return m_out, t_out, s_out
@@ -1034,7 +1058,7 @@ def solve_interactive(
             st = solver.solve(model)
             if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 if not clusters_out:
-                    status_label = "INFEASIBLE"
+                    status_label = "TIME_LIMIT" if st == cp_model.UNKNOWN else "INFEASIBLE"
                 primary_exhausted = True
                 break
             chosen_codes = tuple(
@@ -1214,6 +1238,7 @@ def solve_interactive(
             cl["rubric_grade"] = r_grade
             cl["rubric_breakdown"] = r_breakdown
             cl["rubric_summary"] = r_summary
+            cl["rubric_max_credits"] = max_possible_credits
             plan_cg = (
                 _extract_plan_course_groups(cl)
                 if (friend_map or (anchor_map and effective_anchor_mode != "none"))
@@ -1633,7 +1658,7 @@ def solve_interactive(
                         "tight": s.is_tight,
                         "restriction_note": s.restriction_note,
                         "slots": ", ".join(
-                            f"T{sl.day} P{sl.start}-{sl.end} ({sl.room or sl.campus})"
+                            f"{format_weekday_short_vi(sl.day)} P{sl.start}-{sl.end} ({sl.room or sl.campus})"
                             for sl in s.slots
                         ),
                     }

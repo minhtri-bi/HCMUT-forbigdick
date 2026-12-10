@@ -50,7 +50,7 @@ _CUSTOM_COLOR_TO_GCAL_ID: dict[str, str] = {
     "slate": "8",
 }
 
-_COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{4})\b")
+_COURSE_CODE_RE = re.compile(r"\b([A-Z]{2}\d{3}[0-9A-Z])\b")
 _SEM_LONG_RE = re.compile(
     r"Học\s*kỳ\s*([123])\s*Năm\s*học\s*(\d{4})\s*[-–]\s*(\d{4})", re.IGNORECASE
 )
@@ -191,15 +191,17 @@ def _weeks_list_to_indexed_tuple(
     semester: int | str | None = None,
     start_year: int | None = None,
 ) -> tuple[int | None, ...]:
-    """Convert a list of active week numbers into an indexed tuple with None for skipped weeks."""
+    """Convert a list of active week numbers into an indexed tuple with None for skipped weeks.
+
+    Detects HK1 cross-year ISO rollovers (e.g. weeks ``35..52, 1..2`` or ``42..53, 1..4``) using
+    largest-gap analysis on the circular week ring so early-semester weeks ``35..39`` are NEVER dropped.
+    """
     clean = [int(w) for w in weeks if isinstance(w, int) and 1 <= w <= 53]
     if not clean:
         return ()
     unique_set = set(clean)
-    # Detect year rollover (e.g., ISO weeks 42..53 followed by 1..4)
-    if max(unique_set) >= 40 and min(unique_set) <= 15:
-        high = sorted(w for w in unique_set if w >= 40)
-        low = sorted(w for w in unique_set if w <= 15)
+    sorted_w = sorted(unique_set)
+    if len(sorted_w) >= 2:
         resolved_year: int | None = None
         if (
             isinstance(start_year, int)
@@ -216,12 +218,29 @@ def _weeks_list_to_indexed_tuple(
             max_year_week = max(iso_weeks_in_year, 53 if 53 in unique_set else 52)
         else:
             max_year_week = 53 if 53 in unique_set else 52
-        seq: list[int | None] = [
-            w if w in unique_set else None for w in range(high[0], max_year_week + 1)
-        ]
-        seq.extend(w if w in unique_set else None for w in range(1, low[-1] + 1))
-        return tuple(seq)
-    lo, hi = min(unique_set), max(unique_set)
+
+        wrap_gap = (max_year_week - sorted_w[-1]) + sorted_w[0]
+        best_gap = -1
+        best_idx = -1
+        for idx in range(len(sorted_w) - 1):
+            gap = sorted_w[idx + 1] - sorted_w[idx]
+            if gap > best_gap:
+                best_gap = gap
+                best_idx = idx
+        if (
+            best_idx >= 0
+            and best_gap > wrap_gap
+            and sorted_w[best_idx + 1] >= 26
+            and sorted_w[best_idx] <= 20
+        ):
+            high_start = sorted_w[best_idx + 1]
+            low_end = sorted_w[best_idx]
+            seq: list[int | None] = [
+                w if w in unique_set else None for w in range(high_start, max_year_week + 1)
+            ]
+            seq.extend(w if w in unique_set else None for w in range(1, low_end + 1))
+            return tuple(seq)
+    lo, hi = sorted_w[0], sorted_w[-1]
     return tuple(w if w in unique_set else None for w in range(lo, hi + 1))
 
 
@@ -268,7 +287,8 @@ def _find_monday_of_index0(
     if sem_digit == 1:
         anchor_year = year
     elif sem_digit == 2:
-        anchor_year = year if w0 >= 26 else (year + 1)
+        # HK2 runs in Jan-Jun of (year + 1); only late-Dec early starts (ISO week >= 45) belong to `year`.
+        anchor_year = year if w0 >= 45 else (year + 1)
     elif sem_digit == 3:
         anchor_year = year + 1
     else:
@@ -517,8 +537,15 @@ def parse_bkalendar_paste(
                     and _COURSE_CODE_RE.search(cols[1].upper())
                 )
             ):
-                if detected_sem is None and re.fullmatch(r"20\d{2}[123]", cols[0]):
-                    detected_sem = parse_semester_number(cols[0])
+                row_sem_num = (
+                    parse_semester_number(cols[0], default=-1)
+                    if re.fullmatch(r"20\d{2}[123]", cols[0])
+                    else -1
+                )
+                if detected_sem is None and row_sem_num != -1:
+                    detected_sem = row_sem_num
+                if detected_sem is not None and row_sem_num != -1 and row_sem_num != detected_sem:
+                    continue
                 row_obj = _build_row_from_cells(
                     semester_str=cols[0],
                     code_raw=cols[1],
@@ -1313,6 +1340,8 @@ def build_calendar_export_bundle(
 
     events: list[dict[str, Any]] = []
     excluded_holiday_weeks = 0
+    all_active_mondays: set[date] = set()
+    all_skipped_mondays: set[date] = set()
     color_map: dict[str, str] = {}
 
     if not dkmh_only:
@@ -1351,13 +1380,22 @@ def build_calendar_export_bundle(
                 first_idx, recurrence, ex_count = _build_recurrence_lines(row, row_start_monday_utc)
                 active_indices = [i for i, w in enumerate(row.weeks) if w is not None]
                 if active_indices:
+                    for ai in active_indices:
+                        all_active_mondays.add((row_start_monday_utc + timedelta(weeks=ai)).date())
+                    for sk_i in range(active_indices[0], active_indices[-1] + 1):
+                        if row.weeks[sk_i] is None:
+                            all_skipped_mondays.add(
+                                (row_start_monday_utc + timedelta(weeks=sk_i)).date()
+                            )
                     row_first_mon = row_start_monday_utc + timedelta(weeks=active_indices[0])
                     row_last_mon = row_start_monday_utc + timedelta(weeks=active_indices[-1])
                     if resolved_min_monday is None or row_first_mon < resolved_min_monday:
                         resolved_min_monday = row_first_mon
                     if resolved_max_monday is None or row_last_mon > resolved_max_monday:
                         resolved_max_monday = row_last_mon
-            excluded_holiday_weeks += ex_count
+            # Count unique holiday weeks across the whole schedule (excluding alternating-week Lab gaps
+            # where other regular courses meet).
+            excluded_holiday_weeks = len(all_skipped_mondays - all_active_mondays)
 
             start_utc = date_of_index(first_idx, row.start_hm, row_start_monday_utc, row.weekday)
             end_utc = date_of_index(first_idx, row.end_hm, row_start_monday_utc, row.weekday)
@@ -1423,6 +1461,8 @@ def build_calendar_export_bundle(
                     "start_iso": format_hcm_iso(start_utc),
                     "end_iso": format_hcm_iso(end_utc),
                     "recurrence": recurrence,
+                    "has_exdate": bool(ex_count > 0),
+                    "exdate_count": int(ex_count),
                     "colorId": color_id,
                     "is_dkmh_reminder": False,
                     "is_custom_block": False,

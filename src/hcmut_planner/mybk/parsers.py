@@ -99,6 +99,7 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                         break
 
             slots: list[WorkspaceSlot] = []
+            has_tba_meeting = False
             if i + 1 < len(outer_rows):
                 inner_tbl = outer_rows[i + 1].find("table")
                 if inner_tbl is not None:
@@ -106,18 +107,34 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                         itds = [td.get_text(" ", strip=True) for td in itr.find_all("td")]
                         if len(itds) < 4:
                             continue
-                        day_txt = itds[0].lower()
+                        day_txt = itds[0].lower().strip()
+                        if any(
+                            k in day_txt
+                            for k in ("chưa biết", "chua biet", "chưa xếp", "chua xep", "tba")
+                        ):
+                            has_tba_meeting = True
+                            continue
                         day_num: int | None = None
-                        if "chủ nhật" in day_txt or "chu nhat" in day_txt or day_txt == "cn":
+                        if (
+                            "chủ nhật" in day_txt
+                            or "chu nhat" in day_txt
+                            or bool(re.search(r"\bcn\b", day_txt))
+                        ):
                             day_num = 8
                         else:
                             m_day = re.search(r"(\d)", day_txt)
                             if m_day:
                                 day_num = int(m_day.group(1))
                         if day_num is None or not (2 <= day_num <= 8):
+                            if any(
+                                k in itds[1].lower()
+                                for k in ("chưa biết", "chua biet", "chưa xếp", "chua xep", "tba")
+                            ):
+                                has_tba_meeting = True
                             continue
                         periods = [int(x) for x in re.findall(r"\d+", itds[1])]
                         if not periods:
+                            has_tba_meeting = True
                             continue
                         st_p, en_p = min(periods), max(periods)
                         if not (1 <= st_p <= en_p <= 16):
@@ -147,6 +164,14 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                         )
                     i += 1  # consume meeting row
 
+            if has_tba_meeting:
+                tba_tag = "Có buổi Lab/TN chưa xếp lịch (TBA)"
+                restriction_note = (
+                    f"{restriction_note} · {tba_tag}"[:160]
+                    if restriction_note and tba_tag not in restriction_note
+                    else (restriction_note or tba_tag)
+                )
+
             if slots:
                 sections.append(
                     WorkspaceSection(
@@ -161,6 +186,21 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                 )
             i += 1
     return sections
+
+
+_NON_GROUP_CELL_TOKENS: frozenset[str] = frozenset(
+    {"CN", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "CS1", "CS2", "LT", "BT", "TN", "TH"}
+)
+
+
+def _looks_like_group_token(raw: str) -> bool:
+    tok = (raw or "").strip()
+    if not tok or not re.match(r"^[A-Za-z][A-Za-z0-9_/-]{1,15}$", tok):
+        return False
+    up = tok.upper()
+    if up in _NON_GROUP_CELL_TOKENS:
+        return False
+    return bool(re.search(r"\d", up))
 
 
 def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
@@ -180,14 +220,10 @@ def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
             continue
         for tr in tbl.find_all("tr"):
             tds = [td.get_text(" ", strip=True) for td in tr.find_all("td", recursive=False)]
-            if len(tds) >= 2 and re.match(r"^[A-Za-z][A-Za-z0-9_/-]{1,15}$", tds[0]):
+            if len(tds) >= 2 and _looks_like_group_token(tds[0]):
                 registered[code] = tds[0]
                 break
-            if (
-                len(tds) >= 3
-                and tds[0].isdigit()
-                and re.match(r"^[A-Za-z][A-Za-z0-9_/-]{1,15}$", tds[1])
-            ):
+            if len(tds) >= 3 and tds[0].isdigit() and _looks_like_group_token(tds[1]):
                 registered[code] = tds[1]
                 break
     return registered
@@ -195,6 +231,10 @@ def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
 
 _DOT_CODE_WITH_ROUND_RE = re.compile(
     r"\b((?:HK)?(?:\d{4}|\d{2})[123])\s*[_-]\s*([A-Za-zÀ-Ỹà-ỹ]{0,6}\d*|[A-Za-zÀ-Ỹà-ỹ]{1,6})\b",
+    re.IGNORECASE,
+)
+_DOT_VI_ROUND_RE = re.compile(
+    r"\b((?:HK)?(?:\d{4}|\d{2})[123])\s*[-–:]\s*(?:đợt\s*(?:đăng\s*ký\s*)?(\d+)|hiệu\s*chỉnh|bổ\s*sung)",
     re.IGNORECASE,
 )
 _DOT_TERM_ONLY_RE = re.compile(r"\b((?:HK)?(?:\d{4}|\d{2})[123])\b", re.IGNORECASE)
@@ -213,6 +253,16 @@ def _normalize_term_code(raw_term: str) -> str:
 
 def extract_dot_dk_code(text: str, fallback_hk_id: str = "") -> tuple[str, str]:
     """Extract normalized (dot_code, term_code) such as ('HK262_D2', 'HK262') from row text."""
+    m_vi = _DOT_VI_ROUND_RE.search(text)
+    if m_vi:
+        term_code = _normalize_term_code(m_vi.group(1))
+        matched_low = m_vi.group(0).lower()
+        if m_vi.group(2):
+            return f"{term_code}_D{m_vi.group(2)}", term_code
+        if "hiệu" in matched_low or "hieu" in matched_low:
+            return f"{term_code}_HC", term_code
+        if "bổ" in matched_low or "bo" in matched_low:
+            return f"{term_code}_BS", term_code
     m_full = _DOT_CODE_WITH_ROUND_RE.search(text)
     if m_full:
         term_code = _normalize_term_code(m_full.group(1))
@@ -369,9 +419,16 @@ def parse_dkmh_schedule_window(html_or_text: str) -> tuple[str, str]:
 
 
 def select_latest_dkmh_dot(
-    dots: list[dict[str, Any]], target_hint: str = ""
+    dots: list[dict[str, Any]],
+    target_hint: str = "",
+    *,
+    prefer_open: bool = False,
 ) -> dict[str, Any] | None:
-    """Select the newest <semester>_<round> registration dot (or match target_hint if given)."""
+    """Select the newest <semester>_<round> registration dot (or match target_hint if given).
+
+    When ``prefer_open=True``, prefers the newest currently-open registration round over
+    future pre-listed closed rounds (falling back to newest closed round only if none are open).
+    """
     if not dots:
         return None
     deduped: list[dict[str, Any]] = []
@@ -397,6 +454,10 @@ def select_latest_dkmh_dot(
         ]
         if not pool:
             return None
+    if prefer_open:
+        open_pool = [d for d in pool if d.get("is_open")]
+        if open_pool:
+            return max(open_pool, key=lambda d: d["sort_key"])
     return max(pool, key=lambda d: d["sort_key"])
 
 
@@ -846,10 +907,9 @@ def parse_mybk_tkb_tables(page_text: str, tables: list[list[list[str]]]) -> dict
                 active_courses[code] = (name or code, tc_val)
 
             for cell in row:
-                m_grp = re.fullmatch(
-                    r"([A-Z]{1,2})\d{2}(?:_[A-Z]{1,2}\d{2})?", cell.strip().upper()
-                )
-                if m_grp:
+                cell_u = cell.strip().upper()
+                m_grp = re.fullmatch(r"([A-Z]{1,4})\d{2}(?:[_/-][A-Z]{1,4}\d{2})?", cell_u)
+                if m_grp and cell_u not in _NON_GROUP_CELL_TOKENS:
                     prefixes.append(m_grp.group(1))
 
     detected_prefix = Counter(prefixes).most_common(1)[0][0] if prefixes else ""
@@ -1343,6 +1403,11 @@ def parse_mybk_ctdt_api_json(
         ),
         reverse=True,
     )
+    # Fallback earned_credits / GPA from BANGDIEM_HOCKY term summaries:
+    # Skip ungraded in-progress term rows with 0 / 0.0 when an earlier completed term has > 0!
+    fallback_zero_tctl: int | None = None
+    fallback_zero_gpa4: float | None = None
+    fallback_zero_gpa10: float | None = None
     for term_row in term_items:
         if earned_credits is None:
             tctl_val = _parse_int_opt(
@@ -1351,7 +1416,10 @@ def parse_mybk_ctdt_api_json(
                 else (term_row.get("sotctlchung") or term_row.get("soTcTlChung"))
             )
             if tctl_val is not None:
-                earned_credits = tctl_val
+                if tctl_val > 0:
+                    earned_credits = tctl_val
+                elif fallback_zero_tctl is None:
+                    fallback_zero_tctl = tctl_val
         has_explicit_gpa4 = any(
             term_row.get(k) is not None
             for k in ("diemTBTLChungHe4", "diemTbtlChungHe4", "tbtlHe4", "tbtlhe4")
@@ -1360,7 +1428,10 @@ def parse_mybk_ctdt_api_json(
             for k4 in ("diemTBTLChungHe4", "diemTbtlChungHe4", "tbtlHe4", "tbtlhe4"):
                 v4 = _parse_float_opt(term_row.get(k4))
                 if v4 is not None:
-                    gpa_4 = v4
+                    if v4 > 0.0:
+                        gpa_4 = v4
+                    elif fallback_zero_gpa4 is None:
+                        fallback_zero_gpa4 = v4
                     break
         tbtl_chung = _parse_float_opt(
             term_row.get("diemTBTLChung")
@@ -1368,7 +1439,17 @@ def parse_mybk_ctdt_api_json(
             else term_row.get("diemTbtlChung")
         )
         if tbtl_chung is not None and gpa_10 is None:
-            gpa_10 = tbtl_chung
+            if tbtl_chung > 0.0:
+                gpa_10 = tbtl_chung
+            elif fallback_zero_gpa10 is None:
+                fallback_zero_gpa10 = tbtl_chung
+
+    if earned_credits is None and fallback_zero_tctl is not None:
+        earned_credits = fallback_zero_tctl
+    if gpa_4 is None and fallback_zero_gpa4 is not None:
+        gpa_4 = fallback_zero_gpa4
+    if gpa_10 is None and fallback_zero_gpa10 is not None:
+        gpa_10 = fallback_zero_gpa10
 
     return {
         "program_name": program_name,

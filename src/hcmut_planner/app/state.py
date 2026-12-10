@@ -59,7 +59,11 @@ from ..domain.models import (
     WorkspaceData,
     WorkspaceSection,
 )
-from ..domain.schedule import section_has_campus_switch, sections_conflict
+from ..domain.schedule import (
+    find_matching_section_for_group,
+    section_has_internal_campus_violation,
+    sections_conflict,
+)
 from ..domain.text import facade_override, fold_vi, norm_group_key
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
 from ..mybk.monitor import (
@@ -96,6 +100,7 @@ from ..rules.tracks import (
     group_matches_prefixes,
     summarize_workspace_prefixes,
 )
+from ..rules.zero_credit import classify_zero_credit_course
 from ..tables import canonicalize_mybk_grade_letter
 from .errors import (
     CLOUD_MAX_SOLVE_TIME_SECONDS,
@@ -1261,8 +1266,24 @@ class AppState:
                 old = existing_map.get(code_u)
                 if old is None:
                     continue
-                if old.canonical_category in {"pe", "defense", "grad_condition"}:
+                if old.canonical_category in {
+                    "pe",
+                    "defense",
+                    "grad_condition",
+                    "soft_skills_env",
+                    "political_law",
+                }:
                     eff_out_cat = old.canonical_category
+                elif code_u.startswith("SK"):
+                    eff_out_cat = "soft_skills_env"
+                elif code_u.startswith("SP"):
+                    eff_out_cat = (
+                        "soft_skills_env"
+                        if classify_zero_credit_course(
+                            code_u, old.name, credits=old.credits
+                        ).is_zero_credit
+                        else "political_law"
+                    )
                 elif code_u.startswith("LA"):
                     eff_out_cat = "foreign_lang"
                 else:
@@ -1444,11 +1465,13 @@ class AppState:
         self.radar_alert_cond.notify_all()
 
     def close_radar(self) -> None:
-        """Mark session radar stream closed and wake any waiting SSE clients."""
+        """Mark session streams closed and wake any waiting radar/scan SSE clients."""
         with self.lock:
             self._radar_closed = True
             self.radar_alert_seq += 1
             self.radar_alert_cond.notify_all()
+            self.scan_event_seq += 1
+            self.scan_event_cond.notify_all()
 
     def is_radar_closed(self) -> bool:
         with self.lock:
@@ -1518,29 +1541,14 @@ class AppState:
                         )
             for code_k, grp_v in base_groups.items():
                 secs_k = ws_secs_by_code.get(code_k, ())
-                g_up = grp_v.upper()
-                g_norm = norm_group_key(grp_v)
-                match_sec = next(
-                    (
-                        s
-                        for s in secs_k
-                        if s.label.upper() == g_up
-                        or s.group.upper() == g_up
-                        or norm_group_key(s.label) == g_norm
-                    ),
-                    None,
-                )
+                match_sec = find_matching_section_for_group(secs_k, grp_v)
                 if match_sec is not None:
                     base_sections_by_code[code_k] = match_sec
         elif ws is not None:
             for d1_code, d1_grp in ws.registered_d1.items():
                 cu = d1_code.strip().upper()
-                g_up = str(d1_grp).strip().upper()
                 secs_k = ws_secs_by_code.get(cu, ())
-                match_sec = next(
-                    (s for s in secs_k if s.label.upper() == g_up or s.group.upper() == g_up),
-                    None,
-                )
+                match_sec = find_matching_section_for_group(secs_k, str(d1_grp))
                 if match_sec is not None:
                     base_sections_by_code[cu] = match_sec
         return base_sections_by_code
@@ -1558,13 +1566,16 @@ class AppState:
         unavailable_codes: set[str],
         overlay: dict[str, Any] | None,
         max_sections: int | None = 12,
+        term: str = "",
     ) -> tuple[dict[str, Any], float | None]:
         """Single source of truth for per-course live seat rows, deltas & week-aware fit."""
 
         def _fits_current_schedule(sec_obj: WorkspaceSection) -> bool:
             if not sec_obj.slots:
                 return True
-            if flt.forbid_same_day_switch and section_has_campus_switch(sec_obj):
+            if section_has_internal_campus_violation(
+                sec_obj, flt.min_gap_periods, flt.forbid_same_day_switch
+            ):
                 return False
             if _section_hits_busy_slots(sec_obj, flt.custom_busy_slots):
                 return False
@@ -1581,7 +1592,9 @@ class AppState:
             return True
 
         hub = self.seat_feed_hub
-        meta = hub.cache.get_with_meta(code_u, dot_id=dot_id) if hub is not None else None
+        meta = (
+            hub.cache.get_with_meta(code_u, dot_id=dot_id, term=term) if hub is not None else None
+        )
         cat_hit = lookup_catalog_course(code_u, overlay=overlay)
         c_obj = courses_by_code.get(code_u)
         c_name = (
@@ -1763,6 +1776,7 @@ class AppState:
                 unavailable_codes=unavail,
                 overlay=overlay,
                 max_sections=12,
+                term=(ws.term if ws is not None else ""),
             )
             if age_f is not None and (freshest_age is None or age_f < freshest_age):
                 freshest_age = age_f
@@ -2021,6 +2035,9 @@ class AppState:
         )
         with self.lock:
             self.radar_opportunities = list(opps)
+            self.radar_smart_config = self.radar_smart_config.model_copy(
+                update={"baseline_rank": int(baseline.get("rank", baseline_rank))}
+            )
         self._sync_radar_subscription()
         return {
             "ok": True,
@@ -2051,8 +2068,9 @@ class AppState:
             overlay = self.catalog_overlay
             unavailable_snap = set(self.radar_unavailable_courses)
         dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        ws_term = (ws.term or "") if ws is not None else ""
         hub = self.seat_feed_hub
-        hub_ev = hub.cache.get(code_up, dot_id=dot_id) if hub is not None else None
+        hub_ev = hub.cache.get(code_up, dot_id=dot_id, term=ws_term) if hub is not None else None
         ws_courses_hit = (
             any(c.code.strip().upper() == code_up for c in ws.courses) if ws is not None else False
         )
@@ -2173,6 +2191,7 @@ class AppState:
                 unavailable_codes=unavailable_snap,
                 overlay=overlay,
                 max_sections=None,
+                term=(ws.term if ws is not None else ""),
             )
             cat_hit = lookup_catalog_course(cu, overlay=overlay)
             in_ws = cu in courses_by_code or cu in ws_secs_by_code
@@ -2250,9 +2269,12 @@ class AppState:
                 limit=eff_limit - len(items),
                 overlay=overlay,
             )
+            ws_term_s = (ws.term or "") if ws is not None else ""
             for cm in cat_matches:
                 cu = cm["code"]
-                has_hub = hub is not None and hub.cache.get(cu, dot_id=dot_id) is not None
+                has_hub = (
+                    hub is not None and hub.cache.get(cu, dot_id=dot_id, term=ws_term_s) is not None
+                )
                 if has_hub:
                     items.append(_course_detail_payload(cu))
                 else:
@@ -2305,8 +2327,9 @@ class AppState:
             last_lookup = self.radar_last_group_lookup_at
 
         dot_id = (ws.dot_dk_name or "") if ws is not None else ""
+        ws_term = (ws.term or "") if ws is not None else ""
         hub = self.seat_feed_hub
-        hub_ev = hub.cache.get(code_up, dot_id=dot_id) if hub is not None else None
+        hub_ev = hub.cache.get(code_up, dot_id=dot_id, term=ws_term) if hub is not None else None
         ws_secs = (
             [s for s in ws.sections if s.code.strip().upper() == code_up] if ws is not None else []
         )
@@ -2372,11 +2395,40 @@ class AppState:
             extra_kw["on_public_seats"] = _emit_lookup
 
         try:
-            updated_ws = fetch_fn(ws, [code_up], **extra_kw)
-        except (HTTPError, URLError, TimeoutError, RuntimeError, OSError) as exc:
+            if self.scan_queue is not None:
+                ticket = self.scan_queue.acquire()
+                try:
+                    updated_ws = fetch_fn(ws, [code_up], **extra_kw)
+                finally:
+                    self.scan_queue.release(ticket)
+            else:
+                updated_ws = fetch_fn(ws, [code_up], **extra_kw)
+        except QueueFullError as exc:
             return {
                 "ok": False,
-                "error": _format_scan_worker_error(exc),
+                "rate_limited": True,
+                "retry_after_s": 10,
+                "error": str(exc),
+            }
+        except (HTTPError, URLError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
+            msg = _format_scan_worker_error(exc)
+            low_msg = msg.lower()
+            is_auth_err = any(
+                tok in low_msg
+                for tok in ("hết hạn", "đăng nhập lại", "session", "sso", "401", "403")
+            )
+            if is_auth_err:
+                with self.lock:
+                    self.radar_watch_active = False
+                    self.radar_watch_expires_mono = 0.0
+                    self.radar_watch_expires_at = ""
+                    self.radar_watch_paused_reason = msg
+                    self.radar_alert_seq += 1
+                    self.radar_alert_cond.notify_all()
+            return {
+                "ok": False,
+                "session_expired": is_auth_err,
+                "error": msg,
             }
 
         finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
@@ -2406,6 +2458,7 @@ class AppState:
                                 "sections": (*kept_secs, *found_secs),
                             }
                         )
+                        self.workspace_version += 1
                 else:
                     self.radar_unavailable_courses.add(code_up)
 
@@ -2700,7 +2753,10 @@ class AppState:
             stale_codes: list[str] = []
             for cu in target_codes:
                 if hub.cache.is_fresh(
-                    cu, dot_id=dot_hint, max_age_seconds=_RADAR_CROWD_FRESH_SKIP_SECONDS
+                    cu,
+                    dot_id=dot_hint,
+                    term=ws.term,
+                    max_age_seconds=_RADAR_CROWD_FRESH_SKIP_SECONDS,
                 ):
                     skipped_crowd.append(cu)
                 else:
@@ -2747,7 +2803,22 @@ class AppState:
             extra_kw["on_public_seats"] = _emit_personal
 
         try:
-            updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
+            if self.scan_queue is not None:
+                ticket = self.scan_queue.acquire()
+                try:
+                    updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
+                finally:
+                    self.scan_queue.release(ticket)
+            else:
+                updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
+        except QueueFullError as exc:
+            return {
+                "ok": False,
+                "rate_limited": True,
+                "retry_after_s": 10,
+                "error": str(exc),
+                "radar": self.get_radar_snapshot(),
+            }
         except HTTPError as exc:
             http_code = int(getattr(exc, "code", 0) or 0)
             msg = _format_scan_worker_error(exc)
@@ -2769,7 +2840,7 @@ class AppState:
                 "error": msg,
                 "radar": self.get_radar_snapshot(),
             }
-        except (URLError, TimeoutError, RuntimeError, OSError) as exc:
+        except (URLError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
             msg = _format_scan_worker_error(exc)
             low_msg = msg.lower()
             is_auth_err = any(
@@ -2807,7 +2878,7 @@ class AppState:
             cu
             for cu in codes_to_fetch
             if cu not in found_codes_in_fetch
-            and (hub is None or hub.cache.get(cu, dot_id=dot_hint) is None)
+            and (hub is None or hub.cache.get(cu, dot_id=dot_hint, term=updated_ws.term) is None)
         ]
         with self.lock:
             if self._auth_generation == auth_gen:
@@ -2841,6 +2912,7 @@ class AppState:
                                 "sections": (*kept_secs, *new_secs_for_fetched),
                             }
                         )
+                        self.workspace_version += 1
             self.radar_watch_polls += 1
             self.radar_watch_last_poll_at = _now_vn_iso()
             self.radar_alert_seq += 1

@@ -6,9 +6,10 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from itertools import combinations
+from typing import Any, Literal, Protocol
 
-from .text import norm_alnum
+from .text import norm_alnum, norm_group_key
 
 Campus = Literal["CS1", "CS2", "ONLINE", "UNKNOWN"]
 
@@ -98,6 +99,15 @@ def parse_week_mask(mask: str) -> tuple[int, ...]:
     if cleaned.isdigit() and _matches_positional_mask_digits(cleaned):
         return tuple(range(1, len(cleaned) + 1))
     if (
+        "--" not in cleaned
+        and not _matches_positional_mask_digits(cleaned)
+        and re.fullmatch(r"\d{1,2}(?:-\d{1,2}){2,}", cleaned)
+    ):
+        parts = [int(tok) for tok in cleaned.split("-")]
+        if all(1 <= num <= 53 for num in parts):
+            return tuple(sorted(set(parts)))
+        raise ValueError("invalid week interval")
+    if (
         not re.fullmatch(r"[0-9-]+", cleaned)
         or "-" not in cleaned
         or re.fullmatch(r"\d{1,2}-\d{1,2}", cleaned)
@@ -125,9 +135,14 @@ def _weeks(value: str) -> tuple[int, ...]:
         if not match:
             raise ValueError("unrecognized week notation; review week numbers")
         first, last = int(match[1]), int(match[2] or match[1])
-        if not 1 <= first <= last <= 53:
+        if 1 <= first <= last <= 53:
+            values.update(range(first, last + 1))
+        elif 30 <= first <= 53 and 1 <= last <= 15:
+            # Cross-year HK1 ISO week rollover (e.g. "45-03" -> weeks 45..52 and 1..3)
+            values.update(range(first, 53))
+            values.update(range(1, last + 1))
+        else:
             raise ValueError("invalid week interval")
-        values.update(range(first, last + 1))
     return tuple(sorted(values))
 
 
@@ -218,12 +233,95 @@ def day_has_campus_switch(slots: Sequence[ScheduleSlotLike]) -> bool:
     return any(slots_share_week(a, b) for a in cs1 for b in cs2)
 
 
+def group_label_matches(candidate: str, target: str) -> bool:
+    """Canonical HCMUT group/subgroup matching (handles L01 <-> L01_L01, L01-L01, L01/L01).
+
+    Prevents false prefix collisions (L01 never matches L010; L01_L02 never matches L01_L01),
+    while symmetrically matching a bare base group against its self/subgroup label.
+    """
+    c_norm = norm_group_key(candidate)
+    t_norm = norm_group_key(target)
+    if not c_norm or not t_norm:
+        return False
+    if c_norm == t_norm:
+        return True
+    if "_" not in t_norm and c_norm.startswith(f"{t_norm}_"):
+        return True
+    return "_" not in c_norm and t_norm.startswith(f"{c_norm}_")
+
+
+def section_matches_group(sec_or_group: Any, target_group: str) -> bool:
+    """Return True iff a section (or raw group string) matches ``target_group`` canonically."""
+    if not target_group or not str(target_group).strip():
+        return False
+    if isinstance(sec_or_group, str):
+        return group_label_matches(sec_or_group, target_group)
+    lbl = str(getattr(sec_or_group, "label", "") or "")
+    grp = str(getattr(sec_or_group, "group", "") or "")
+    return (bool(lbl) and group_label_matches(lbl, target_group)) or (
+        bool(grp) and group_label_matches(grp, target_group)
+    )
+
+
+def find_matching_section_for_group[T](sections: Sequence[T], target_group: str) -> T | None:
+    """Find best matching section for ``target_group`` with exact > normalized > self-subgroup > base priority."""
+    t_raw = str(target_group or "").strip()
+    if not t_raw or not sections:
+        return None
+    t_up = t_raw.upper()
+    t_norm = norm_group_key(t_raw)
+    if not t_norm:
+        return None
+
+    for s in sections:
+        lbl = str(getattr(s, "label", "") or "").strip().upper()
+        grp = str(getattr(s, "group", "") or "").strip().upper()
+        if lbl == t_up or grp == t_up:
+            return s
+    for s in sections:
+        lbl = norm_group_key(str(getattr(s, "label", "") or ""))
+        grp = norm_group_key(str(getattr(s, "group", "") or ""))
+        if lbl == t_norm or grp == t_norm:
+            return s
+    if "_" not in t_norm:
+        doubled = f"{t_norm}_{t_norm}"
+        for s in sections:
+            lbl = norm_group_key(str(getattr(s, "label", "") or ""))
+            grp = norm_group_key(str(getattr(s, "group", "") or ""))
+            if lbl == doubled or grp == doubled:
+                return s
+    for s in sections:
+        if section_matches_group(s, t_raw):
+            return s
+    return None
+
+
 def section_has_campus_switch(sec: ScheduleSectionLike) -> bool:
     """Return True iff ``sec`` visits both CS1 and CS2 on the same weekday in a shared week."""
     by_day: dict[int, list[ScheduleSlotLike]] = {}
     for sl in sec.slots:
         by_day.setdefault(sl.day, []).append(sl)
     return any(day_has_campus_switch(day_slots) for day_slots in by_day.values())
+
+
+def section_has_internal_campus_violation(
+    sec: ScheduleSectionLike,
+    min_gap: int,
+    forbid_switch: bool,
+) -> bool:
+    """Return True iff two slots inside the SAME section violate CS1<->CS2 travel in a shared week."""
+    if len(sec.slots) < 2:
+        return False
+    for sl_a, sl_b in combinations(sec.slots, 2):
+        if sl_a.day != sl_b.day:
+            continue
+        if not slots_share_week(sl_a, sl_b):
+            continue
+        if {sl_a.campus, sl_b.campus} == PHYSICAL_CAMPUSES:
+            gap = max(sl_a.start, sl_b.start) - min(sl_a.end, sl_b.end) - 1
+            if forbid_switch or gap < min_gap:
+                return True
+    return False
 
 
 def day_has_lunch_clash(slots: Sequence[ScheduleSlotLike]) -> bool:
@@ -271,6 +369,7 @@ class WeekdayFreeMetrics:
     idle_periods: int
     campus_switches: int
     has_saturday: bool
+    has_sunday: bool = False
 
 
 def compute_weekday_free_metrics(
@@ -388,6 +487,7 @@ def compute_weekday_free_metrics(
         if day_has_campus_switch(slots):
             switches_total += 1
     has_saturday = bool(normalized_by_day.get(7))
+    has_sunday = bool(normalized_by_day.get(8))
 
     return WeekdayFreeMetrics(
         study_days=study_days,
@@ -403,23 +503,61 @@ def compute_weekday_free_metrics(
         idle_periods=idle_total,
         campus_switches=switches_total,
         has_saturday=has_saturday,
+        has_sunday=has_sunday,
     )
 
 
 def campus(label: str, room: str) -> Campus:
-    """Resolve HCMUT campus identifier from explicit label or room code."""
-    mapping: dict[str, Campus] = {
-        "1": "CS1",
-        "cs1": "CS1",
-        "2": "CS2",
-        "cs2": "CS2",
-        "online": "ONLINE",
-    }
-    if label:
-        return mapping.get(norm_alnum(label), "UNKNOWN")
-    if re.fullmatch(r"H[1236][- .]\w+", room.upper()):
+    """Resolve HCMUT campus identifier from explicit label or room code (always falls back to room)."""
+    norm_lbl = norm_alnum(label or "")
+    if norm_lbl:
+        if norm_lbl in {
+            "1",
+            "cs1",
+            "cs 1",
+            "bk cs1",
+            "bk cs 1",
+            "co so 1",
+            "coso 1",
+            "coso1",
+            "ly thuong kiet",
+            "ltk",
+        } or bool(re.search(r"\b(?:cs\s*1|co\s*so\s*1)\b", norm_lbl)):
+            return "CS1"
+        if norm_lbl in {
+            "2",
+            "cs2",
+            "cs 2",
+            "bk cs2",
+            "bk cs 2",
+            "co so 2",
+            "coso 2",
+            "coso2",
+            "di an",
+            "lang dai hoc",
+        } or bool(re.search(r"\b(?:cs\s*2|co\s*so\s*2)\b", norm_lbl)):
+            return "CS2"
+        if (
+            "online" in norm_lbl
+            or "truc tuyen" in norm_lbl
+            or "elearning" in norm_lbl
+            or "e learning" in norm_lbl
+        ):
+            return "ONLINE"
+
+    room_raw = (room or "").strip()
+    room_u = room_raw.upper()
+    room_norm = norm_alnum(room_raw)
+    if room_norm and (
+        "online" in room_norm
+        or "truc tuyen" in room_norm
+        or "elearning" in room_norm
+        or "e learning" in room_norm
+    ):
+        return "ONLINE"
+    if re.fullmatch(r"H[1236][- .]\w+", room_u):
         return "CS2"
-    if re.fullmatch(r"[ABC]\d{1,2}[- .]\w+", room.upper()):
+    if re.fullmatch(r"[ABC]\d{1,2}[- .]\w+", room_u):
         return "CS1"
     return "UNKNOWN"
 

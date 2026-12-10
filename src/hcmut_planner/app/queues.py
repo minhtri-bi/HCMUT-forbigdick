@@ -142,10 +142,12 @@ class FifoScanQueue:
         return ticket, pos, total, eta
 
     def wait_for_slot(self, ticket: _ScanTicket) -> None:
-        """Block strictly in FIFO order until the reserved ticket is granted."""
+        """Block strictly in FIFO order until the reserved ticket is granted (exits cleanly if cancelled)."""
         with self._cond:
-            while not ticket.granted:
+            while not ticket.granted and not ticket.released:
                 self._cond.wait()
+            if not ticket.granted and ticket.released:
+                raise RuntimeError("Scan queue ticket cancelled before grant")
 
     def acquire(
         self,
@@ -172,6 +174,7 @@ class FifoScanQueue:
                     self._waiters.remove(ticket)
                 except ValueError:
                     pass
+                self._cond.notify_all()
                 notifications = self._snapshot_notifications_locked()
             else:
                 dur = max(

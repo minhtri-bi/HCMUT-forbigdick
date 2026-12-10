@@ -12,7 +12,11 @@ from ..domain.models import (
     WorkspaceData,
     WorkspaceSection,
 )
-from ..domain.schedule import section_has_campus_switch
+from ..domain.schedule import (
+    find_matching_section_for_group,
+    section_has_internal_campus_violation,
+    section_matches_group,
+)
 from ..rules.academic import CourseAssessment, assess_course
 from .eligibility import _prepare_solve_context
 from .scoring import (
@@ -77,15 +81,22 @@ def _enumerate_section_assignments(
         is_locked = c in locked_map
         is_uncounted = c in uncounted_d1_codes
         for sec in candidate_sections[c]:
-            if forbid_same_day_switch and section_has_campus_switch(sec):
+            if (
+                not is_locked
+                and not (
+                    cur_d1 is not None and not allow_d1_edits and section_matches_group(sec, cur_d1)
+                )
+                and section_has_internal_campus_violation(
+                    sec, min_gap_periods, forbid_same_day_switch
+                )
+            ):
                 continue
             # User-explicit locked D1 swaps and blocked-orig D1 backups are exempt from max_d1_edits
             is_counted_d1_edit = (
                 cur_d1 is not None
                 and not is_locked
                 and not is_uncounted
-                and sec.group != cur_d1
-                and sec.label != cur_d1
+                and not section_matches_group(sec, cur_d1)
             )
             next_edits = d1_edits_used + (1 if is_counted_d1_edit else 0)
             if next_edits > eff_max_edits:
@@ -199,17 +210,8 @@ def enumerate_cluster_variants(
     for code in all_codes:
         secs = list(usable_sections.get(code, ()))
         prim_grp = primary_groups.get(code, "")
-        if prim_grp and not any(
-            s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper() for s in secs
-        ):
-            prim_sec = next(
-                (
-                    s
-                    for s in sec_by_code_all.get(code, ())
-                    if s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper()
-                ),
-                None,
-            )
+        if prim_grp and not any(section_matches_group(s, prim_grp) for s in secs):
+            prim_sec = find_matching_section_for_group(sec_by_code_all.get(code, ()), prim_grp)
             if (
                 prim_sec is not None
                 and code not in locked_map
@@ -218,15 +220,7 @@ def enumerate_cluster_variants(
             ):
                 secs.insert(0, prim_sec)
         if flt.custom_busy_slots and code in d1_map and code not in locked_map and len(secs) > 1:
-            prim_hit = next(
-                (
-                    s
-                    for s in secs
-                    if prim_grp
-                    and (s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper())
-                ),
-                None,
-            )
+            prim_hit = find_matching_section_for_group(secs, prim_grp) if prim_grp else None
             if prim_hit is not None and not _section_hits_busy_slots(
                 prim_hit, flt.custom_busy_slots
             ):
@@ -286,15 +280,7 @@ def enumerate_cluster_variants(
     primary_assign: dict[str, WorkspaceSection] = {}
     for code in all_codes:
         prim_grp = primary_groups.get(code, "")
-        hit = next(
-            (
-                s
-                for s in cand_secs[code]
-                if prim_grp
-                and (s.label.upper() == prim_grp.upper() or s.group.upper() == prim_grp.upper())
-            ),
-            None,
-        )
+        hit = find_matching_section_for_group(cand_secs[code], prim_grp) if prim_grp else None
         if hit is not None:
             primary_assign[code] = hit
 
@@ -344,6 +330,7 @@ def enumerate_cluster_variants(
         if not assessments[c].is_retake and assessments[c].unlocks_codes
     )
     max_possible_credits = max(
+        int(cluster_dict.get("rubric_max_credits") or 0),
         int(cluster_dict.get("total_credits", flt.max_credits)),
         flt.min_credits,
     )
