@@ -7263,7 +7263,7 @@
   }
 
   const TM_MIN_COMPAT_VERSION = "1.2.0";
-  const TM_EXPECTED_VERSION = "1.2.6";
+  const TM_EXPECTED_VERSION = "1.2.7";
 
   function compareSemver(a, b) {
     const pa = String(a || "")

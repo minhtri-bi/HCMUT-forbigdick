@@ -32,6 +32,7 @@ hcmut_planner = [
     "web/*",
     "web/css/*",
     "web/js/*",
+    "web/tm/*",
 ]
 
 [tool.ruff]

@@ -641,7 +641,7 @@ def test_merged_web_assets_cross_branch_contracts():
     # 3. Userscript auto-update headers & expected version pin in app.js
     assert "@updateURL" in userscript and "@downloadURL" in userscript
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
-    assert m_expected_ver is not None and m_expected_ver.group(1) == "1.2.6"
+    assert m_expected_ver is not None and m_expected_ver.group(1) == "1.2.7"
 
     # 3a. Inline 3-step Allow User Scripts setup guide & auto-hide contract
     for marker in (
@@ -811,7 +811,7 @@ def test_merged_web_assets_cross_branch_contracts():
 
 
 def test_tampermonkey_script_version_sync():
-    """Verify @version, SCRIPT_VERSION, and TM_EXPECTED_VERSION stay strictly synced at 1.2.6."""
+    """Verify @version, SCRIPT_VERSION, and TM_EXPECTED_VERSION stay strictly synced at 1.2.7."""
     import re
 
     web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
@@ -822,7 +822,7 @@ def test_tampermonkey_script_version_sync():
     m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
     assert m_meta_ver and m_script_ver and m_expected_ver
-    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.6"
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.7"
     assert "@updateURL" in userscript and "@downloadURL" in userscript
 
 

@@ -932,13 +932,13 @@ def test_l2_l3_l4_static_html_css_js_readme_contracts() -> None:
     assert "6-criterion Workload Rubric" in readme
     assert "5-criterion Workload Rubric" not in readme
 
-    # Cache-buster sync across all 3 static assets + TM_EXPECTED_VERSION synced to 1.2.6
+    # Cache-buster sync across all 3 static assets + TM_EXPECTED_VERSION synced to 1.2.7
     m_css = re.search(r"/static/styles\.css\?v=(\w+)", html)
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211c"
-    assert 'TM_EXPECTED_VERSION = "1.2.6"' in js
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211d"
+    assert 'TM_EXPECTED_VERSION = "1.2.7"' in js
     assert "state.lastFilter" not in js
 
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.6
+// @version      1.2.7
 // @updateURL    https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @downloadURL  https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự đối chiếu Đ1 khi mở từ mã chia sẻ, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
@@ -18,9 +18,11 @@
 (() => {
   "use strict";
 
+  /* ==== tm/01_readonly_guard.js ==== */
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.6";
+  const SCRIPT_VERSION = "1.2.7";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
+  const CUSTOM_HOSTS_STORAGE_KEY = "bkplan_allowed_hosts_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
   const SEARCH_GUIDE_ID = "bkplan-tm-search-guide";
@@ -31,151 +33,6 @@
   const MAX_TARGETS = 60;
   const MAX_FUTURE_TS_SKEW_MS = 60000;
   const ALLOWED_BKPLAN_HOSTS = new Set(["bk-app.up.railway.app", "127.0.0.1", "localhost"]);
-
-  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
-  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
-  const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
-  const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*|LT|BT|TN|TH)$/i;
-  const ROOM_OR_PERIOD_TOKEN_RE = /^(?:[A-Z]\d{1,2}[-.]\d{2,4}[A-Z]?|P\d{1,2}(?:-\d{1,2})?)$/i;
-
-  function isValidGroupCode(raw) {
-    const s = String(raw || "").trim();
-    if (!GROUP_CODE_RE.test(s)) return false;
-    if (NON_GROUP_TOKEN_RE.test(s) || ROOM_OR_PERIOD_TOKEN_RE.test(s)) return false;
-    return /\d/.test(s);
-  }
-  const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
-  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
-  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
-  const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
-  const SCREEN1_DOT_ONCLICK_RE =
-    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
-  const SCREEN1_DOT_LOCK_RE =
-    /getLichDangKyByDotDKId\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,)]+)(?:,\s*(?:'([^']*)'|"([^"]*)"))?/i;
-  const SCREEN1_NAV_COOLDOWN_MS = 4000;
-  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
-  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
-  const SCREEN2_NAV_COOLDOWN_MS = 4000;
-  const USER_SCROLL_COOLDOWN_MS = 5000;
-  const SEARCH_INPUT_SELECTOR =
-    'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
-
-  const ROW_CLASSES = [
-    "bkplan-tm-row-new",
-    "bkplan-tm-row-swap",
-    "bkplan-tm-row-keep",
-    "bkplan-tm-row-drop",
-    "bkplan-tm-row-dim",
-    "bkplan-tm-dot-target",
-    "bkplan-tm-sec-target",
-    "bkplan-tm-sec-swap-old",
-    "bkplan-tm-sec-pair-top",
-    "bkplan-tm-sec-pair-bot",
-    "bkplan-tm-d1-swap",
-    "bkplan-tm-d1-keep",
-    "bkplan-tm-d1-drop",
-  ];
-
-  const DEFAULT_PREFS = {
-    dimUnrelated: true,
-    autoScroll: true,
-    autoStepSearch: true,
-    collapsed: false,
-  };
-
-  let state = createEmptyState();
-  let seenCodes = new Set();
-  let seenRegisteredCodes = new Set();
-  let liveRegisteredMap = new Map();
-  let liveRegisteredSchedules = new Map();
-  let liveEffectiveTargets = [];
-  let liveExtraConflicts = [];
-  let debounceTimer = null;
-  let isApplying = false;
-  let statusTimer = null;
-  let mutationObserver = null;
-  let lastUserScrollAt = 0;
-  let userScrollListenersAttached = false;
-  let hasEnteredScreen3 = false;
-  let duplicateLegacyScriptDetected = false;
-
-  let autoClickedScreen1Keys = new Set();
-  let autoClickedScreen2Keys = new Set();
-  let autoScrolledDotKeys = new Set();
-  let autoScrolledScreen2Keys = new Set();
-  let autoScrolledGridKeys = new Set();
-  let autoScrolledDropKeys = new Set();
-  let autoScrolledSwapKeys = new Set();
-  let autoScrolledSwapModalKeys = new Set();
-  let autoScrolledSearchKeys = new Set();
-  let lastScreen1NavClickAt = 0;
-  let lastScreen2NavClickAt = 0;
-  let screen2MissingHintShown = false;
-
-  // Screen 3 sequential guided search state machine (non-spam, hard-stops at manual "Chọn")
-  const stepMachine = {
-    code: "",
-    phase: "idle", // "idle" | "searched" | "expanded" | "awaiting_user" | "blocked_full_or_missing" | "done_all"
-    statusText: "",
-    statusTone: "info", // "info" | "ok" | "warn"
-    advanceTimer: null,
-    waitingAdvanceFrom: "",
-    pendingScrollToSearch: false,
-    lastStepUsedBottomPanel: false,
-    expandFailedCode: "",
-    searchFailedCode: "",
-  };
-
-  // HUD & Guide element refs
-  let hudEl = null;
-  let hudSubtitleEl = null;
-  let hudBodyEl = null;
-  let hudCollapseBtn = null;
-  let hudDupWarnEl = null;
-  let textareaEl = null;
-  let statusEl = null;
-  let hudWarnEl = null;
-  let listEl = null;
-  let dimCheckboxEl = null;
-  let scrollCheckboxEl = null;
-  let autoStepCheckboxEl = null;
-
-  /* ---- Safe GM_* Storage Wrappers ---- */
-
-  function safeGmGetValue(key, fallbackVal) {
-    try {
-      if (typeof GM_getValue === "function") {
-        return GM_getValue(key, fallbackVal);
-      }
-    } catch {
-      // Fallback cleanly when GM storage is unavailable.
-    }
-    return fallbackVal;
-  }
-
-  function safeGmSetValue(key, value) {
-    try {
-      if (typeof GM_setValue === "function") {
-        GM_setValue(key, value);
-        return true;
-      }
-    } catch {
-      // Ignore storage errors outside userscript managers.
-    }
-    return false;
-  }
-
-  function safeGmAddValueChangeListener(key, listener) {
-    try {
-      if (typeof GM_addValueChangeListener === "function") {
-        GM_addValueChangeListener(key, listener);
-        return true;
-      }
-    } catch {
-      // Ignore when GM change listener is unavailable.
-    }
-    return false;
-  }
 
   /* ---- Single Audited Read-Only Interaction Gatekeeper ---- */
 
@@ -220,12 +77,18 @@
     }
   }
 
+  // Single Source of Truth (SSOT) write-action guards shared by all read-only scanners and safeReadOnlyInteract()
   const TM_WRITE_FN_RE =
     /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|chuyenNhom|huyMon|xoaMon|doiNhom)/i;
+  const TM_KET_QUA_DANG_KY_RE = /ketQuaDangKy/i;
   const TM_NAV_MUTATION_KEYWORDS_RE =
     /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
   const TM_ENROLL_WORD_RE =
     /(?:^|[^\p{L}\p{N}_])(dangky|đăng\s*ký|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
+  const TM_WRITE_KEYWORDS_RE =
+    /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
+  const TM_ROW_MUTATION_KEYWORDS_RE =
+    /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi\s*nhom|đổi\s*nhóm|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa)(?=$|[^\p{L}\p{N}_])/iu;
 
   function isUnsafeSearchSubmitElement(el) {
     if (!el) return true;
@@ -245,7 +108,7 @@
       );
     return (
       TM_WRITE_FN_RE.test(searchBtnBlob) ||
-      /ketQuaDangKy/i.test(searchBtnBlob) ||
+      TM_KET_QUA_DANG_KY_RE.test(searchBtnBlob) ||
       TM_NAV_MUTATION_KEYWORDS_RE.test(searchBtnBlob) ||
       (TM_ENROLL_WORD_RE.test(searchBtnBlob) && !hasSearchCue)
     );
@@ -303,7 +166,8 @@
       }
     }
 
-    // Hard-reject any element whose text/value/id/name/onclick/href matches write-action keywords
+    // Hard-reject any element whose text/value/id/name/onclick/href matches SSOT write-action guards
+    // (blocks dangky, huy, chon, hieuchinh, chuyennhom and all mutation handlers).
     const attrBlob = [
       el.id || "",
       el.getAttribute("name") || "",
@@ -313,13 +177,7 @@
       el.getAttribute("aria-label") || "",
     ].join(" ");
     const metaBlob = [el.textContent || "", el.value || "", attrBlob].join(" ");
-    const writeKeywordsRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|dangky|đăng\s*ký|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu|hieuchinh|hiệu\s*chỉnh)(?=$|[^\p{L}\p{N}_])/iu;
-    const navMutationKeywordsRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
-    const writeFnRe =
-      /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|chuyenNhom|huyMon|xoaMon|doiNhom)/i;
-    if (writeFnRe.test(metaBlob)) {
+    if (TM_WRITE_FN_RE.test(metaBlob)) {
       return false;
     }
 
@@ -337,12 +195,10 @@
       const rowJoinedText = getRowJoinedText(dotRow);
       const rowOnclickTxt = String(dotRow.getAttribute("onclick") || "");
       const elOnclickTxt = String(el.getAttribute("onclick") || "");
-      const rowMutationRe =
-        /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi\s*nhom|đổi\s*nhóm|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa)(?=$|[^\p{L}\p{N}_])/iu;
       if (
-        writeFnRe.test(rowOnclickTxt) ||
-        navMutationKeywordsRe.test(attrBlob) ||
-        rowMutationRe.test(rowJoinedText)
+        TM_WRITE_FN_RE.test(rowOnclickTxt) ||
+        TM_NAV_MUTATION_KEYWORDS_RE.test(attrBlob) ||
+        TM_ROW_MUTATION_KEYWORDS_RE.test(rowJoinedText)
       ) {
         return false;
       }
@@ -363,7 +219,7 @@
         el.tagName === "INPUT" ? el.value || "" : el.textContent || ""
       ).trim();
       const onclickTxt = String(el.getAttribute("onclick") || "");
-      if (/ketQuaDangKy/i.test(metaBlob) || navMutationKeywordsRe.test(metaBlob)) {
+      if (TM_KET_QUA_DANG_KY_RE.test(metaBlob) || TM_NAV_MUTATION_KEYWORDS_RE.test(metaBlob)) {
         return false;
       }
       const hasReadOnlyNavOnclick = SCREEN2_CTA_ONCLICK_RE.test(onclickTxt);
@@ -384,9 +240,9 @@
       if (!/getThongTinNhomLopMonHoc\s*\(/i.test(rowOnclick)) {
         return false;
       }
-      // Run writeKeywordsRe against attributes only (not course title textContent such as
-      // "Cơ học lưu chất" or "Chuyển đổi số"), while preserving TR + onclick + panel + writeFnRe guards.
-      if (/ketQuaDangKy/i.test(attrBlob) || writeKeywordsRe.test(attrBlob)) {
+      // Run TM_WRITE_KEYWORDS_RE against attributes only (not course title textContent such as
+      // "Cơ học lưu chất" or "Chuyển đổi số"), while preserving TR + onclick + panel + TM_WRITE_FN_RE guards.
+      if (TM_KET_QUA_DANG_KY_RE.test(attrBlob) || TM_WRITE_KEYWORDS_RE.test(attrBlob)) {
         return false;
       }
     }
@@ -396,142 +252,23 @@
     return true;
   }
 
-  /* ---- Utilities ---- */
+  /* ==== tm/02_schedule_and_codes.js ==== */
+  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
+  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
+  const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
+  const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*|LT|BT|TN|TH)$/i;
+  const ROOM_OR_PERIOD_TOKEN_RE = /^(?:[A-Z]\d{1,2}[-.]\d{2,4}[A-Z]?|P\d{1,2}(?:-\d{1,2})?)$/i;
 
-  function compareSemver(a, b) {
-    const pa = String(a || "")
-      .trim()
-      .replace(/^v/i, "")
-      .split(".")
-      .map((n) => parseInt(n, 10) || 0);
-    const pb = String(b || "")
-      .trim()
-      .replace(/^v/i, "")
-      .split(".")
-      .map((n) => parseInt(n, 10) || 0);
-    const len = Math.max(3, pa.length, pb.length);
-    for (let i = 0; i < len; i++) {
-      const va = pa[i] || 0;
-      const vb = pb[i] || 0;
-      if (va !== vb) return va > vb ? 1 : -1;
-    }
-    return 0;
+  function isValidGroupCode(raw) {
+    const s = String(raw || "").trim();
+    if (!GROUP_CODE_RE.test(s)) return false;
+    if (NON_GROUP_TOKEN_RE.test(s) || ROOM_OR_PERIOD_TOKEN_RE.test(s)) return false;
+    return /\d/.test(s);
   }
-
-  function getPlanSessionKey() {
-    const dot = normalizeDotCode(state.dotCode || "");
-    const ts = Number(state.updatedAt) || 0;
-    const targetsSig = Array.isArray(state.targets)
-      ? state.targets.map((t) => `${t.code}:${targetCoreKey(t)}`).join(",")
-      : "";
-    return `${dot}|${ts}|${targetsSig}`;
-  }
-
-  function resetAutoSessionGuards() {
-    autoClickedScreen1Keys = new Set();
-    autoClickedScreen2Keys = new Set();
-    autoScrolledDotKeys = new Set();
-    autoScrolledScreen2Keys = new Set();
-    autoScrolledGridKeys = new Set();
-    autoScrolledDropKeys = new Set();
-    autoScrolledSwapKeys = new Set();
-    autoScrolledSwapModalKeys = new Set();
-    autoScrolledSearchKeys = new Set();
-    seenRegisteredCodes = new Set();
-    lastScreen1NavClickAt = 0;
-    lastScreen2NavClickAt = 0;
-    screen2MissingHintShown = false;
-    hasEnteredScreen3 = false;
-  }
-
-  function markUserScroll() {
-    lastUserScrollAt = Date.now();
-  }
-
-  function attachUserScrollListeners() {
-    if (userScrollListenersAttached) return;
-    userScrollListenersAttached = true;
-    const passiveOpts = { passive: true };
-    try {
-      window.addEventListener("wheel", markUserScroll, passiveOpts);
-      window.addEventListener("touchstart", markUserScroll, passiveOpts);
-      window.addEventListener("touchmove", markUserScroll, passiveOpts);
-      window.addEventListener(
-        "keydown",
-        (ev) => {
-          if (!ev) return;
-          const target = ev.target;
-          const tag = target && target.tagName ? String(target.tagName).toUpperCase() : "";
-          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-          if (target && target.isContentEditable) return;
-          const key = ev.key || "";
-          if (
-            key === "ArrowUp" ||
-            key === "ArrowDown" ||
-            key === "PageUp" ||
-            key === "PageDown" ||
-            key === "Home" ||
-            key === "End" ||
-            key === " " ||
-            key === "Spacebar"
-          ) {
-            markUserScroll();
-          }
-        },
-        passiveOpts
-      );
-    } catch {
-      // Ignore listener errors in restricted environments.
-    }
-  }
-
-  function canAutoScrollNow() {
-    if (!state.prefs.autoScroll) return false;
-    if (!lastUserScrollAt) return true;
-    return Date.now() - lastUserScrollAt >= USER_SCROLL_COOLDOWN_MS;
-  }
-
-  function isLeafCoursePanel(panel) {
-    if (!panel || panel.nodeType !== 1) return false;
-    if (hudEl && hudEl.contains(panel)) return false;
-    if (
-      typeof panel.closest === "function" &&
-      (panel.closest(".modal") || panel.closest('[role="dialog"]'))
-    ) {
-      return false;
-    }
-    if (typeof panel.querySelector === "function" && panel.querySelector(".panel")) {
-      return false;
-    }
-    return true;
-  }
-
-  function createEmptyState() {
-    return {
-      source: "plan",
-      planLabel: "",
-      dotCode: "",
-      dotLabel: "",
-      rawInput: "",
-      updatedAt: 0,
-      targets: [],
-      prefs: Object.assign({}, DEFAULT_PREFS),
-      doneCodes: {},
-    };
-  }
-
-  function normalizeSource(raw) {
-    return String(raw || "").trim().toLowerCase() === "share" ? "share" : "plan";
-  }
-
-  function clampUpdatedAt(rawVal, fallbackToNow) {
-    const now = Date.now();
-    const rawTs = Number(rawVal);
-    if (Number.isFinite(rawTs) && rawTs > 0) {
-      return Math.min(Math.floor(rawTs), now + MAX_FUTURE_TS_SKEW_MS);
-    }
-    return fallbackToNow ? now : 0;
-  }
+  const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
+  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
+  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
+  const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
 
   function normalizeCode(raw) {
     const clean = String(raw || "").trim().toUpperCase();
@@ -581,58 +318,6 @@
     ].join("|");
   }
 
-  function reconcileDoneCodes(prevDotCode, prevTargets, nextDotCode, nextTargets, currentDone) {
-    if (normalizeDotCode(prevDotCode) !== normalizeDotCode(nextDotCode)) {
-      return {};
-    }
-    const prevByCode = new Map();
-    if (Array.isArray(prevTargets)) {
-      for (let i = 0; i < prevTargets.length; i++) {
-        if (prevTargets[i] && prevTargets[i].code) {
-          prevByCode.set(prevTargets[i].code, targetCoreKey(prevTargets[i]));
-        }
-      }
-    }
-    const nextByCode = new Map();
-    if (Array.isArray(nextTargets)) {
-      for (let i = 0; i < nextTargets.length; i++) {
-        if (nextTargets[i] && nextTargets[i].code) {
-          nextByCode.set(nextTargets[i].code, targetCoreKey(nextTargets[i]));
-        }
-      }
-    }
-    const out = {};
-    const src = currentDone && typeof currentDone === "object" ? currentDone : {};
-    const keys = Object.keys(src);
-    for (let i = 0; i < keys.length; i++) {
-      const code = keys[i];
-      if (!src[code]) continue;
-      if (!prevByCode.has(code) || !nextByCode.has(code)) continue;
-      if (prevByCode.get(code) === nextByCode.get(code)) {
-        out[code] = true;
-      }
-    }
-    return out;
-  }
-
-  function hasSamePlanTargets(existingState, incomingNorm) {
-    if (!existingState || !incomingNorm) return false;
-    if (normalizeDotCode(existingState.dotCode) !== normalizeDotCode(incomingNorm.dot_code)) {
-      return false;
-    }
-    const a = Array.isArray(existingState.targets) ? existingState.targets : [];
-    const b = Array.isArray(incomingNorm.targets) ? incomingNorm.targets : [];
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (
-        normalizeCode(a[i] && a[i].code) !== normalizeCode(b[i] && b[i].code) ||
-        targetCoreKey(a[i]) !== targetCoreKey(b[i])
-      ) {
-        return false;
-      }
-    }
-    return true;
-  }
 
   function parseDayToken(raw) {
     const s = String(raw || "").trim().toLowerCase();
@@ -709,7 +394,8 @@
         if (a <= b) {
           for (let w = a; w <= b; w++) pushW(w);
         } else if (a >= 30 && b <= 15) {
-          for (let w = a; w <= 52; w++) pushW(w);
+          const yearEnd = a >= 53 ? 53 : 52;
+          for (let w = a; w <= yearEnd; w++) pushW(w);
           for (let w = 1; w <= b; w++) pushW(w);
         }
         return weeks;
@@ -758,7 +444,8 @@
           if (a <= b) {
             for (let w = a; w <= b; w++) pushW(w);
           } else if (a >= 30 && b <= 15) {
-            for (let w = a; w <= 52; w++) pushW(w);
+            const yearEnd = a >= 53 ? 53 : 52;
+            for (let w = a; w <= yearEnd; w++) pushW(w);
             for (let w = 1; w <= b; w++) pushW(w);
           }
         }
@@ -1088,6 +775,311 @@
     }
     return hasFromGroup ? "swap_d1" : "new";
   }
+
+  /* ==== tm/03_state_and_bridge.js ==== */
+  const ROW_CLASSES = [
+    "bkplan-tm-row-new",
+    "bkplan-tm-row-swap",
+    "bkplan-tm-row-keep",
+    "bkplan-tm-row-drop",
+    "bkplan-tm-row-dim",
+    "bkplan-tm-dot-target",
+    "bkplan-tm-sec-target",
+    "bkplan-tm-sec-swap-old",
+    "bkplan-tm-sec-pair-top",
+    "bkplan-tm-sec-pair-bot",
+    "bkplan-tm-d1-swap",
+    "bkplan-tm-d1-keep",
+    "bkplan-tm-d1-drop",
+  ];
+
+  const DEFAULT_PREFS = {
+    dimUnrelated: true,
+    autoScroll: true,
+    autoStepSearch: true,
+    collapsed: false,
+  };
+
+  let state = createEmptyState();
+  let seenCodes = new Set();
+  let seenRegisteredCodes = new Set();
+  let liveRegisteredMap = new Map();
+  let liveRegisteredSchedules = new Map();
+  let liveEffectiveTargets = [];
+  let liveExtraConflicts = [];
+  let debounceTimer = null;
+  let isApplying = false;
+  let statusTimer = null;
+  let mutationObserver = null;
+  let lastUserScrollAt = 0;
+  let userScrollListenersAttached = false;
+  let hasEnteredScreen3 = false;
+  let duplicateLegacyScriptDetected = false;
+  let lastChecklistSig = "";
+  let hasScreen2CtaHighlight = false;
+
+  let autoClickedScreen1Keys = new Set();
+  let autoClickedScreen2Keys = new Set();
+  let autoScrolledDotKeys = new Set();
+  let autoScrolledScreen2Keys = new Set();
+  let autoScrolledGridKeys = new Set();
+  let autoScrolledDropKeys = new Set();
+  let autoScrolledSwapKeys = new Set();
+  let autoScrolledSwapModalKeys = new Set();
+  let autoScrolledSearchKeys = new Set();
+  let lastScreen1NavClickAt = 0;
+  let lastScreen2NavClickAt = 0;
+  let screen2MissingHintShown = false;
+
+  // Screen 3 sequential guided search state machine (non-spam, hard-stops at manual "Chọn")
+  const stepMachine = {
+    code: "",
+    phase: "idle", // "idle" | "searched" | "expanded" | "awaiting_user" | "blocked_full_or_missing" | "done_all"
+    statusText: "",
+    statusTone: "info", // "info" | "ok" | "warn"
+    advanceTimer: null,
+    waitingAdvanceFrom: "",
+    pendingScrollToSearch: false,
+    lastStepUsedBottomPanel: false,
+    expandFailedCode: "",
+    searchFailedCode: "",
+  };
+
+  // HUD & Guide element refs
+  let hudEl = null;
+  let hudSubtitleEl = null;
+  let hudBodyEl = null;
+  let hudCollapseBtn = null;
+  let hudDupWarnEl = null;
+  let textareaEl = null;
+  let statusEl = null;
+  let hudWarnEl = null;
+  let listEl = null;
+  let dimCheckboxEl = null;
+  let scrollCheckboxEl = null;
+  let autoStepCheckboxEl = null;
+
+  /* ---- Safe GM_* Storage Wrappers ---- */
+
+  function safeGmGetValue(key, fallbackVal) {
+    try {
+      if (typeof GM_getValue === "function") {
+        return GM_getValue(key, fallbackVal);
+      }
+    } catch {
+      // Fallback cleanly when GM storage is unavailable.
+    }
+    return fallbackVal;
+  }
+
+  function safeGmSetValue(key, value) {
+    try {
+      if (typeof GM_setValue === "function") {
+        GM_setValue(key, value);
+        return true;
+      }
+    } catch {
+      // Ignore storage errors outside userscript managers.
+    }
+    return false;
+  }
+
+  function safeGmAddValueChangeListener(key, listener) {
+    try {
+      if (typeof GM_addValueChangeListener === "function") {
+        GM_addValueChangeListener(key, listener);
+        return true;
+      }
+    } catch {
+      // Ignore when GM change listener is unavailable.
+    }
+    return false;
+  }
+
+
+  /* ---- Utilities ---- */
+
+  function compareSemver(a, b) {
+    const pa = String(a || "")
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "")
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(3, pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va !== vb) return va > vb ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function getPlanSessionKey() {
+    const dot = normalizeDotCode(state.dotCode || "");
+    const ts = Number(state.updatedAt) || 0;
+    const targetsSig = Array.isArray(state.targets)
+      ? state.targets.map((t) => `${t.code}:${targetCoreKey(t)}`).join(",")
+      : "";
+    return `${dot}|${ts}|${targetsSig}`;
+  }
+
+  function resetAutoSessionGuards() {
+    autoClickedScreen1Keys = new Set();
+    autoClickedScreen2Keys = new Set();
+    autoScrolledDotKeys = new Set();
+    autoScrolledScreen2Keys = new Set();
+    autoScrolledGridKeys = new Set();
+    autoScrolledDropKeys = new Set();
+    autoScrolledSwapKeys = new Set();
+    autoScrolledSwapModalKeys = new Set();
+    autoScrolledSearchKeys = new Set();
+    seenCodes = new Set();
+    seenRegisteredCodes = new Set();
+    liveRegisteredMap = new Map();
+    liveRegisteredSchedules = new Map();
+    liveEffectiveTargets = [];
+    liveExtraConflicts = [];
+    lastChecklistSig = "";
+    lastUserScrollAt = 0;
+    lastScreen1NavClickAt = 0;
+    lastScreen2NavClickAt = 0;
+    screen2MissingHintShown = false;
+    hasEnteredScreen3 = false;
+  }
+
+  function markUserScroll() {
+    lastUserScrollAt = Date.now();
+  }
+
+  function attachUserScrollListeners() {
+    if (userScrollListenersAttached) return;
+    userScrollListenersAttached = true;
+    const passiveOpts = { passive: true };
+    try {
+      window.addEventListener("wheel", markUserScroll, passiveOpts);
+      window.addEventListener("touchstart", markUserScroll, passiveOpts);
+      window.addEventListener("touchmove", markUserScroll, passiveOpts);
+      window.addEventListener(
+        "keydown",
+        (ev) => {
+          if (!ev) return;
+          const target = ev.target;
+          const tag = target && target.tagName ? String(target.tagName).toUpperCase() : "";
+          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+          if (target && target.isContentEditable) return;
+          const key = ev.key || "";
+          if (
+            key === "ArrowUp" ||
+            key === "ArrowDown" ||
+            key === "PageUp" ||
+            key === "PageDown" ||
+            key === "Home" ||
+            key === "End" ||
+            key === " " ||
+            key === "Spacebar"
+          ) {
+            markUserScroll();
+          }
+        },
+        passiveOpts
+      );
+    } catch {
+      // Ignore listener errors in restricted environments.
+    }
+  }
+
+  function canAutoScrollNow() {
+    if (!state.prefs.autoScroll) return false;
+    if (!lastUserScrollAt) return true;
+    return Date.now() - lastUserScrollAt >= USER_SCROLL_COOLDOWN_MS;
+  }
+
+  function createEmptyState() {
+    return {
+      source: "plan",
+      planLabel: "",
+      dotCode: "",
+      dotLabel: "",
+      rawInput: "",
+      updatedAt: 0,
+      targets: [],
+      prefs: Object.assign({}, DEFAULT_PREFS),
+      doneCodes: {},
+    };
+  }
+
+  function normalizeSource(raw) {
+    return String(raw || "").trim().toLowerCase() === "share" ? "share" : "plan";
+  }
+
+  function clampUpdatedAt(rawVal, fallbackToNow) {
+    const now = Date.now();
+    const rawTs = Number(rawVal);
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      return Math.min(Math.floor(rawTs), now + MAX_FUTURE_TS_SKEW_MS);
+    }
+    return fallbackToNow ? now : 0;
+  }
+
+
+  function reconcileDoneCodes(prevDotCode, prevTargets, nextDotCode, nextTargets, currentDone) {
+    if (normalizeDotCode(prevDotCode) !== normalizeDotCode(nextDotCode)) {
+      return {};
+    }
+    const prevByCode = new Map();
+    if (Array.isArray(prevTargets)) {
+      for (let i = 0; i < prevTargets.length; i++) {
+        if (prevTargets[i] && prevTargets[i].code) {
+          prevByCode.set(prevTargets[i].code, targetCoreKey(prevTargets[i]));
+        }
+      }
+    }
+    const nextByCode = new Map();
+    if (Array.isArray(nextTargets)) {
+      for (let i = 0; i < nextTargets.length; i++) {
+        if (nextTargets[i] && nextTargets[i].code) {
+          nextByCode.set(nextTargets[i].code, targetCoreKey(nextTargets[i]));
+        }
+      }
+    }
+    const out = {};
+    const src = currentDone && typeof currentDone === "object" ? currentDone : {};
+    const keys = Object.keys(src);
+    for (let i = 0; i < keys.length; i++) {
+      const code = keys[i];
+      if (!src[code]) continue;
+      if (!prevByCode.has(code) || !nextByCode.has(code)) continue;
+      if (prevByCode.get(code) === nextByCode.get(code)) {
+        out[code] = true;
+      }
+    }
+    return out;
+  }
+
+  function hasSamePlanTargets(existingState, incomingNorm) {
+    if (!existingState || !incomingNorm) return false;
+    if (normalizeDotCode(existingState.dotCode) !== normalizeDotCode(incomingNorm.dot_code)) {
+      return false;
+    }
+    const a = Array.isArray(existingState.targets) ? existingState.targets : [];
+    const b = Array.isArray(incomingNorm.targets) ? incomingNorm.targets : [];
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (
+        normalizeCode(a[i] && a[i].code) !== normalizeCode(b[i] && b[i].code) ||
+        targetCoreKey(a[i]) !== targetCoreKey(b[i])
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
 
   function prefersReducedMotion() {
     try {
@@ -1560,7 +1552,9 @@
       if (!line || line.startsWith("#") || line.startsWith("//")) continue;
 
       const swapMatch =
-        /^([A-Za-z]{2}\d{4})\s*[:\s]\s*([A-Za-z0-9_/-]+)\s*(?:->|→)\s*([A-Za-z0-9_/-]+)/.exec(line);
+        /^([A-Za-z]{2}\d{3}[0-9A-Za-z])\s*[:\s]\s*([A-Za-z0-9_/-]+)\s*(?:->|→)\s*([A-Za-z0-9_/-]+)/.exec(
+          line
+        );
       if (swapMatch) {
         parsedTargets.push({
           step: "",
@@ -1575,7 +1569,7 @@
         continue;
       }
 
-      const singleMatch = /^([A-Za-z]{2}\d{4})\s*[:\s]\s*([A-Za-z0-9_/-]+)/.exec(line);
+      const singleMatch = /^([A-Za-z]{2}\d{3}[0-9A-Za-z])\s*[:\s]\s*([A-Za-z0-9_/-]+)/.exec(line);
       if (singleMatch) {
         parsedTargets.push({
           step: "",
@@ -1590,7 +1584,7 @@
         continue;
       }
 
-      const codeOnly = /^([A-Za-z]{2}\d{4})$/.exec(line);
+      const codeOnly = /^([A-Za-z]{2}\d{3}[0-9A-Za-z])$/.exec(line);
       if (codeOnly) {
         parsedTargets.push({
           step: "",
@@ -1625,9 +1619,64 @@
 
   /* ---- BK Plan Origin Bridge (Never Mounts HUD on BK Plan) ---- */
 
+  const CUSTOM_BKPLAN_HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+  function parseCustomBkPlanHosts(raw) {
+    const hosts = [];
+    if (!raw) return hosts;
+    let items = [];
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed) return hosts;
+      if (trimmed.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) items = parsed;
+        } catch {
+          items = [];
+        }
+      } else {
+        items = trimmed.split(/[\s,;]+/);
+      }
+    }
+    for (let i = 0; i < items.length && hosts.length < 16; i++) {
+      const h = String(items[i] || "")
+        .trim()
+        .toLowerCase();
+      if (!h || h.length > 253) continue;
+      if (
+        h.includes("*") ||
+        h.includes("/") ||
+        h.includes(":") ||
+        h === "onrender.com" ||
+        h.endsWith(".onrender.com") ||
+        h === "mybk.hcmut.edu.vn" ||
+        h.endsWith(".mybk.hcmut.edu.vn") ||
+        h === "sso.hcmut.edu.vn"
+      ) {
+        continue;
+      }
+      if (CUSTOM_BKPLAN_HOST_RE.test(h) || h === "localhost" || h === "127.0.0.1") {
+        hosts.push(h);
+      }
+    }
+    return hosts;
+  }
+
+  function getAllowedBkPlanHosts() {
+    const hosts = new Set(ALLOWED_BKPLAN_HOSTS);
+    const extras = parseCustomBkPlanHosts(safeGmGetValue(CUSTOM_HOSTS_STORAGE_KEY, ""));
+    for (let i = 0; i < extras.length; i++) {
+      hosts.add(extras[i]);
+    }
+    return hosts;
+  }
+
   function isBkPlanOrigin() {
     const host = String((window.location && window.location.hostname) || "").toLowerCase();
-    if (!ALLOWED_BKPLAN_HOSTS.has(host)) return false;
+    if (!getAllowedBkPlanHosts().has(host)) return false;
     return Boolean(
       document.getElementById("tmHelperBar") ||
         document.getElementById("viewSteps") ||
@@ -1663,6 +1712,35 @@
       }
     });
   }
+
+  /* ==== tm/04_dom_scanners.js ==== */
+  const SCREEN1_DOT_ONCLICK_RE =
+    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
+  const SCREEN1_DOT_LOCK_RE =
+    /getLichDangKyByDotDKId\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,)]+)(?:,\s*(?:'([^']*)'|"([^"]*)"))?/i;
+  const SCREEN1_NAV_COOLDOWN_MS = 4000;
+  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
+  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
+  const SCREEN2_NAV_COOLDOWN_MS = 4000;
+  const USER_SCROLL_COOLDOWN_MS = 5000;
+  const SEARCH_INPUT_SELECTOR =
+    'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
+
+  function isLeafCoursePanel(panel) {
+    if (!panel || panel.nodeType !== 1) return false;
+    if (hudEl && hudEl.contains(panel)) return false;
+    if (
+      typeof panel.closest === "function" &&
+      (panel.closest(".modal") || panel.closest('[role="dialog"]'))
+    ) {
+      return false;
+    }
+    if (typeof panel.querySelector === "function" && panel.querySelector(".panel")) {
+      return false;
+    }
+    return true;
+  }
+
 
   /* ---- Shared MyBK Surface Detection & Registered Panel Parsing ---- */
 
@@ -2112,17 +2190,13 @@
       }
     }
 
-    const navMutationRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
-    const writeFnRe =
-      /(huyKetQua|xoaKetQua|luuKetQua|ketQuaDangKy(?!View\s*\()|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
     const rowText = getRowJoinedText(row);
-    if (!DOT_CODE_TEST_RE.test(rowText) || navMutationRe.test(rowText)) {
+    if (!DOT_CODE_TEST_RE.test(rowText) || TM_NAV_MUTATION_KEYWORDS_RE.test(rowText)) {
       return null;
     }
 
     const rowOc = String(row.getAttribute("onclick") || "");
-    if (SCREEN1_DOT_ONCLICK_RE.test(rowOc) && !writeFnRe.test(rowOc)) {
+    if (SCREEN1_DOT_ONCLICK_RE.test(rowOc) && !TM_WRITE_FN_RE.test(rowOc)) {
       return isElementVisible(row) ? row : null;
     }
 
@@ -2136,7 +2210,7 @@
       if (!isElementVisible(cand)) continue;
       const oc = String(cand.getAttribute("onclick") || "");
       const txt = String(cand.textContent || "").trim();
-      if (writeFnRe.test(oc) || navMutationRe.test(txt)) continue;
+      if (TM_WRITE_FN_RE.test(oc) || TM_NAV_MUTATION_KEYWORDS_RE.test(txt)) continue;
       if (SCREEN1_DOT_ONCLICK_RE.test(oc)) {
         return cand;
       }
@@ -2388,9 +2462,6 @@
     const candidates = document.querySelectorAll(
       'button, a, input[type="button"], input[type="submit"], span.btn, div.btn, [onclick*="getDanhSachMonHocDangKy"]'
     );
-    const unsafeActionRe = /(huyKetQua|ketQuaDangKy|dangKyNhom|chonNhom|huyMon|xoaMon|doiNhom)/i;
-    const unsafeWordRe =
-      /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi|đổi|xoa|xóa|luu|lưu)(?=$|[^\p{L}\p{N}_])/iu;
 
     let labelFallback = null;
     for (let i = 0; i < candidates.length; i++) {
@@ -2423,7 +2494,11 @@
       const onclickTxt = String(node.getAttribute("onclick") || "");
       const hrefTxt = String(node.getAttribute("href") || "");
       const checkBlob = [labelTxt, onclickTxt, hrefTxt].join(" ");
-      if (unsafeActionRe.test(checkBlob) || unsafeWordRe.test(checkBlob)) {
+      if (
+        TM_WRITE_FN_RE.test(checkBlob) ||
+        TM_KET_QUA_DANG_KY_RE.test(checkBlob) ||
+        TM_NAV_MUTATION_KEYWORDS_RE.test(checkBlob)
+      ) {
         continue;
       }
 
@@ -2435,6 +2510,23 @@
       }
     }
     return labelFallback;
+  }
+
+  function clearScreen2CtaArtifacts(forceQuery) {
+    const oldCallout = document.getElementById(SCREEN2_CALLOUT_ID);
+    if (oldCallout) oldCallout.remove();
+    if (forceQuery || hasScreen2CtaHighlight) {
+      const prevCtas = document.querySelectorAll(".bkplan-tm-cta-target");
+      for (let i = 0; i < prevCtas.length; i++) {
+        prevCtas[i].classList.remove("bkplan-tm-cta-target");
+      }
+      hasScreen2CtaHighlight = false;
+    }
+  }
+
+  function clearSearchGuideIfPresent() {
+    const oldGuide = document.getElementById(SEARCH_GUIDE_ID);
+    if (oldGuide) oldGuide.remove();
   }
 
   function scrollScreen2CtaIntoView(ctaBtn) {
@@ -2449,9 +2541,12 @@
     }
   }
 
-  function isScreen2D1TableVisible(regMap) {
-    if (findScreen3SearchControls()) return false;
-    if (findScreen2CtaButton()) return true;
+  function isScreen2D1TableVisible(regMap, cachedCtaBtn, cachedSearchCtx) {
+    const searchCtx =
+      cachedSearchCtx !== undefined ? cachedSearchCtx : findScreen3SearchControls();
+    if (searchCtx) return false;
+    const ctaBtn = cachedCtaBtn !== undefined ? cachedCtaBtn : findScreen2CtaButton();
+    if (ctaBtn) return true;
     if (regMap && regMap.size > 0) return true;
     const panels = document.querySelectorAll(".panel-title, .panel-heading, h3, h4");
     for (let i = 0; i < panels.length; i++) {
@@ -2464,23 +2559,27 @@
     return false;
   }
 
-  function highlightScreen2Cta(hasTargets, regMap, autoScrollOn, effectiveTargets) {
-    const oldCallout = document.getElementById(SCREEN2_CALLOUT_ID);
-    if (oldCallout) oldCallout.remove();
-    const prevCtas = document.querySelectorAll(".bkplan-tm-cta-target");
-    for (let i = 0; i < prevCtas.length; i++) {
-      prevCtas[i].classList.remove("bkplan-tm-cta-target");
-    }
+  function highlightScreen2Cta(
+    hasTargets,
+    regMap,
+    autoScrollOn,
+    effectiveTargets,
+    cachedCtaBtn,
+    cachedSearchCtx
+  ) {
+    clearScreen2CtaArtifacts(true);
 
     // Only highlight Screen 2 when NOT already on Screen 3 (no search box present)
-    if (findScreen3SearchControls()) {
+    const searchCtx =
+      cachedSearchCtx !== undefined ? cachedSearchCtx : findScreen3SearchControls();
+    if (searchCtx) {
       screen2MissingHintShown = false;
       return;
     }
 
-    const ctaBtn = findScreen2CtaButton();
+    const ctaBtn = cachedCtaBtn !== undefined ? cachedCtaBtn : findScreen2CtaButton();
     if (!ctaBtn) {
-      if (hasTargets && isScreen2D1TableVisible(regMap) && !screen2MissingHintShown) {
+      if (hasTargets && isScreen2D1TableVisible(regMap, ctaBtn, searchCtx) && !screen2MissingHintShown) {
         screen2MissingHintShown = true;
         setStatus(
           "Đang ở trang kết quả Đ1 · Chưa thấy nút ĐĂNG KÝ/ HIỆU CHỈNH (có thể chưa tới giờ mở đợt)",
@@ -2509,6 +2608,7 @@
 
     if (totalRem > 0) {
       ctaBtn.classList.add("bkplan-tm-cta-target");
+      hasScreen2CtaHighlight = true;
       const ctaSessionKey = getPlanSessionKey() + "|screen2_cta";
       const canAutoNav = Boolean(
         autoScrollOn &&
@@ -4055,17 +4155,46 @@
     }
   }
 
-  /* ---- Master Highlight Orchestrator (All 3 MyBK Screens) ---- */
+  /* ---- Screen-Scoped Master Highlight Orchestrator (All 3 MyBK Screens) ---- */
+
+  function hasVisibleScreen3Dom() {
+    const courseRows = document.querySelectorAll('tr[onclick*="getThongTinNhomLopMonHoc"]');
+    for (let i = 0; i < courseRows.length; i++) {
+      const row = courseRows[i];
+      if ((!hudEl || !hudEl.contains(row)) && isElementVisible(row)) return true;
+    }
+    const gridTables = document.querySelectorAll("table.gridTable");
+    for (let i = 0; i < gridTables.length; i++) {
+      const tbl = gridTables[i];
+      if ((!hudEl || !hudEl.contains(tbl)) && isElementVisible(tbl)) return true;
+    }
+    return findVisibleSwapGroupModals().length > 0;
+  }
+
+  function detectActiveMybkScreen(searchCtx, regMap, screen2Cta, hasScreen3Dom) {
+    if (searchCtx || (hasScreen3Dom !== undefined ? hasScreen3Dom : hasVisibleScreen3Dom())) {
+      return "screen3";
+    }
+    if (
+      screen2Cta ||
+      (regMap && regMap.size > 0) ||
+      isScreen2D1TableVisible(regMap, screen2Cta, searchCtx)
+    ) {
+      return "screen2";
+    }
+    return "screen1";
+  }
 
   function applyHighlights() {
     if (isApplying) return;
     isApplying = true;
     try {
-      // Latch Screen 3 presence as early as possible before Screen 1/2 highlighters
+      // Latch Screen 3 presence as early as possible before screen-scoped routing
+      let searchCtx = null;
       try {
-        findScreen3SearchControls();
+        searchCtx = findScreen3SearchControls();
       } catch {
-        // Non-fatal search control check error.
+        searchCtx = null;
       }
 
       let regMeta = { groupsByCode: new Map(), schedulesByCode: new Map() };
@@ -4101,50 +4230,82 @@
         liveExtraConflicts = [];
       }
 
-      // Screen 1: Đợt Đăng ký highlight, auto-scroll & read-only nav open (suppressed once Screen 2/3 is visible)
+      // Route scanning strictly to the active MyBK screen so DOM mutations do not rescan inactive screens
+      let screen2Cta = null;
+      let activeScreen = "screen1";
       try {
-        highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
+        if (searchCtx || hasVisibleScreen3Dom()) {
+          activeScreen = "screen3";
+        } else {
+          screen2Cta = findScreen2CtaButton();
+          activeScreen = detectActiveMybkScreen(searchCtx, liveRegisteredMap, screen2Cta, false);
+        }
       } catch {
-        // Non-fatal Screen 1 highlight error.
+        activeScreen = searchCtx ? "screen3" : "screen1";
       }
 
-      // Screen 2: Kết quả Đợt 1 CTA highlight, auto-scroll & read-only nav open
-      try {
-        highlightScreen2Cta(hasTargets, liveRegisteredMap, autoScrollOn, effectiveTargets);
-      } catch {
-        // Non-fatal Screen 2 highlight error.
+      if (activeScreen === "screen1") {
+        clearScreen2CtaArtifacts(false);
+        clearSearchGuideIfPresent();
+        try {
+          highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
+        } catch {
+          // Non-fatal Screen 1 highlight error.
+        }
+        seenCodes = nextSeen;
+      } else if (activeScreen === "screen2") {
+        clearSearchGuideIfPresent();
+        try {
+          highlightScreen2Cta(
+            hasTargets,
+            liveRegisteredMap,
+            autoScrollOn,
+            effectiveTargets,
+            screen2Cta,
+            searchCtx
+          );
+        } catch {
+          // Non-fatal Screen 2 highlight error.
+        }
+        try {
+          highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
+        } catch {
+          // Non-fatal Screen 2 registered panel error.
+        }
+        seenCodes = nextSeen;
+      } else {
+        clearScreen2CtaArtifacts(false);
+        screen2MissingHintShown = false;
+        try {
+          highlightCourseSearchRows(targetMap, hasTargets, dimOn, nextSeen);
+        } catch {
+          // Non-fatal Screen 3 course row error.
+        }
+        try {
+          highlightExpandedGridTables(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
+        } catch {
+          // Non-fatal Screen 3 gridTable error.
+        }
+        try {
+          highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
+        } catch {
+          // Non-fatal Screen 3 registered panel error.
+        }
+        try {
+          highlightSwapGroupModals(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
+        } catch {
+          // Non-fatal swap group modal error.
+        }
+        seenCodes = nextSeen;
+        try {
+          runScreen3SearchAssistant(liveRegisteredMap, effectiveTargets, liveExtraConflicts);
+        } catch {
+          // Non-fatal Screen 3 assistant error.
+        }
       }
 
-      // Screen 3: Course rows, paired gridTable, registered D1/D2 panels + guided sequential search
       try {
-        highlightCourseSearchRows(targetMap, hasTargets, dimOn, nextSeen);
-      } catch {
-        // Non-fatal Screen 3 course row error.
-      }
-      try {
-        highlightExpandedGridTables(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
-      } catch {
-        // Non-fatal Screen 3 gridTable error.
-      }
-      try {
-        highlightRegisteredD1Panels(targetMap, hasTargets, nextSeen, liveExtraConflicts);
-      } catch {
-        // Non-fatal Screen 3 registered panel error.
-      }
-      try {
-        highlightSwapGroupModals(targetMap, hasTargets, dimOn, autoScrollOn, nextSeen);
-      } catch {
-        // Non-fatal swap group modal error.
-      }
-
-      seenCodes = nextSeen;
-      try {
-        runScreen3SearchAssistant(liveRegisteredMap, effectiveTargets, liveExtraConflicts);
-      } catch {
-        // Non-fatal Screen 3 assistant error.
-      }
-      try {
-        renderChecklist(effectiveTargets, liveExtraConflicts);
+        renderChecklist(effectiveTargets, liveExtraConflicts, Boolean(searchCtx));
       } catch {
         try {
           updateHudHeader(effectiveTargets);
@@ -4172,6 +4333,7 @@
     }, DEBOUNCE_MS);
   }
 
+  /* ==== tm/05_hud_ui.js ==== */
   /* ---- Floating Liquid-Glass HUD (Strictly createElement + textContent) ---- */
 
   function setStatus(message, tone) {
@@ -4210,20 +4372,27 @@
       hudDupWarnEl.hidden = !duplicateLegacyScriptDetected;
     }
     const dupSuffix = duplicateLegacyScriptDetected ? " · ⚠ Trùng bản cũ" : "";
+    let nextSubtitle = "Chưa nạp phương án" + dupSuffix;
     if (total > 0) {
       const parts = [];
       if (state.dotCode) parts.push(state.dotCode);
       if (state.planLabel) parts.push(state.planLabel);
       parts.push(`${doneCount}/${total} xong`);
-      hudSubtitleEl.textContent = parts.join(" · ") + dupSuffix;
-    } else {
-      hudSubtitleEl.textContent = "Chưa nạp phương án" + dupSuffix;
+      nextSubtitle = parts.join(" · ") + dupSuffix;
+    }
+    if (hudSubtitleEl.textContent !== nextSubtitle) {
+      hudSubtitleEl.textContent = nextSubtitle;
     }
 
     const collapsed = Boolean(state.prefs.collapsed);
     hudEl.classList.toggle("is-collapsed", collapsed);
-    hudBodyEl.hidden = collapsed;
-    hudCollapseBtn.textContent = collapsed ? "+" : "−";
+    if (hudBodyEl.hidden !== collapsed) {
+      hudBodyEl.hidden = collapsed;
+    }
+    const nextCollapseChar = collapsed ? "+" : "−";
+    if (hudCollapseBtn.textContent !== nextCollapseChar) {
+      hudCollapseBtn.textContent = nextCollapseChar;
+    }
     hudCollapseBtn.setAttribute("aria-expanded", String(!collapsed));
     hudCollapseBtn.setAttribute(
       "title",
@@ -4231,7 +4400,45 @@
     );
   }
 
-  function renderChecklist(effectiveTargets, extraConflicts) {
+  function computeChecklistSignature(displayTargets, hasScreen3Search) {
+    if (!Array.isArray(displayTargets) || displayTargets.length === 0) {
+      return "EMPTY";
+    }
+    const parts = [hasScreen3Search ? "S3:1" : "S3:0", String(state.source || "plan")];
+    for (let i = 0; i < displayTargets.length; i++) {
+      const item = displayTargets[i];
+      const isLiveCompleted = isTargetLiveCompleted(item, liveRegisteredMap);
+      const isDone = Boolean(state.doneCodes[item.code]) || isLiveCompleted;
+      const isSeen = seenCodes.has(item.code);
+      const btnKind = hasPanelSwapButtonForTarget(item)
+        ? "swap"
+        : hasScreen3Search && (item.action === "new" || item.action === "swap_d1")
+          ? "find"
+          : item.action === "drop_d1" &&
+              (hasScreen3Search || Boolean(findRegisteredPanelByCode(item.code)))
+            ? "drop"
+            : "";
+      parts.push(
+        [
+          item.code,
+          item.action,
+          item.from_group || "",
+          item.to_group || "",
+          item.name || "",
+          item.schedule || "",
+          item.tight ? "1" : "0",
+          item._reconciled ? "1" : "0",
+          isLiveCompleted ? "1" : "0",
+          isDone ? "1" : "0",
+          isSeen ? "1" : "0",
+          btnKind,
+        ].join("|")
+      );
+    }
+    return parts.join("\n");
+  }
+
+  function renderChecklist(effectiveTargets, extraConflicts, hasScreen3SearchArg) {
     if (!listEl) return;
     const effRaw = Array.isArray(effectiveTargets)
       ? effectiveTargets
@@ -4242,10 +4449,25 @@
 
     if (hudWarnEl) {
       const warnText = formatExtraConflictsWarning(conflicts, state.source === "share");
-      hudWarnEl.textContent = warnText;
-      hudWarnEl.hidden = !warnText;
+      if (hudWarnEl.textContent !== warnText) {
+        hudWarnEl.textContent = warnText;
+      }
+      const nextWarnHidden = !warnText;
+      if (hudWarnEl.hidden !== nextWarnHidden) {
+        hudWarnEl.hidden = nextWarnHidden;
+      }
     }
 
+    const hasScreen3Search =
+      typeof hasScreen3SearchArg === "boolean"
+        ? hasScreen3SearchArg
+        : Boolean(findScreen3SearchControls());
+    const nextSig = computeChecklistSignature(displayTargets, hasScreen3Search);
+    if (nextSig === lastChecklistSig && listEl.firstChild) {
+      return;
+    }
+
+    const prevScrollTop = typeof listEl.scrollTop === "number" ? listEl.scrollTop : 0;
     while (listEl.firstChild) {
       listEl.removeChild(listEl.firstChild);
     }
@@ -4257,10 +4479,9 @@
         "Mở từ Trợ lý ĐKMH trên BK Plan hoặc dán JSON vào ô trên."
       );
       listEl.appendChild(empty);
+      lastChecklistSig = nextSig;
       return;
     }
-
-    const hasScreen3Search = Boolean(findScreen3SearchControls());
 
     for (let i = 0; i < displayTargets.length; i++) {
       const item = displayTargets[i];
@@ -4278,6 +4499,10 @@
         state.doneCodes[item.code] = Boolean(chk.checked);
         saveState();
         row.classList.toggle("is-done", Boolean(chk.checked) || isLiveCompleted);
+        lastChecklistSig = computeChecklistSignature(
+          displayTargets,
+          Boolean(findScreen3SearchControls())
+        );
         updateHudHeader(displayTargets);
       });
       row.appendChild(chk);
@@ -4403,6 +4628,10 @@
       row.appendChild(info);
       listEl.appendChild(row);
     }
+    if (prevScrollTop > 0 && typeof listEl.scrollTop === "number") {
+      listEl.scrollTop = prevScrollTop;
+    }
+    lastChecklistSig = nextSig;
   }
 
   function injectStyles() {
@@ -4460,7 +4689,7 @@
       .bkplan-tm-cta-target {
         outline: 3px solid #10b981 !important;
         outline-offset: 2px !important;
-        box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.28), 0 8px 22px -4px rgba(11, 78, 162, 0.45) !important;
+        box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.28), 0 8px 22px -4px rgba(5, 150, 105, 0.42) !important;
         transition: box-shadow 180ms ease-out, outline-color 180ms ease-out;
       }
       .bkplan-tm-screen2-callout {
@@ -4569,10 +4798,10 @@
         border: 1px solid #34d399;
       }
       .bkplan-tm-badge-emerald-solid {
-        background: #059669;
+        background: #047857;
         color: #ffffff;
-        border: 1px solid #047857;
-        box-shadow: 0 2px 8px rgba(5, 150, 105, 0.35);
+        border: 1px solid #065f46;
+        box-shadow: 0 2px 8px rgba(4, 120, 87, 0.38);
       }
       .bkplan-tm-badge-amber {
         background: #fef3c7;
@@ -4599,10 +4828,10 @@
         padding: 10px 12px;
         scroll-margin-top: 20px;
         border-radius: 12px;
-        background: #0f172a;
-        border: 1px solid rgba(59, 130, 246, 0.45);
-        box-shadow: 0 8px 20px -8px rgba(2, 6, 23, 0.45);
-        color: #f1f5f9;
+        background: #0c0c10;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.72);
+        color: #f4f4f5;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
         font-size: 13px;
         line-height: 1.45;
@@ -4624,22 +4853,22 @@
       }
       .bkplan-tm-sg-badge.is-emerald,
       .bkplan-tm-sg-badge.is-ok {
-        background: #059669;
+        background: #047857;
         color: #ffffff;
       }
       .bkplan-tm-sg-badge.is-amber {
-        background: #d97706;
-        color: #ffffff;
+        background: #f0a83a;
+        color: #161005;
       }
       .bkplan-tm-sg-badge.is-rose {
-        background: #e11d48;
+        background: #be123c;
         color: #ffffff;
       }
       .bkplan-tm-sg-status {
         font-size: 13px;
         font-weight: 600;
         line-height: 1.4;
-        color: #e2e8f0;
+        color: #e4e4e7;
       }
       .bkplan-tm-sg-status.is-ok {
         color: #6ee7b7;
@@ -4693,7 +4922,7 @@
         display: none !important;
       }
 
-      /* Floating Liquid-Glass HUD */
+      /* Floating Pure Black OLED HUD */
       #${HUD_ID} {
         position: fixed;
         right: 16px;
@@ -4705,14 +4934,14 @@
         display: flex;
         flex-direction: column;
         border-radius: 16px;
-        background: rgba(15, 23, 42, 0.9);
-        -webkit-backdrop-filter: blur(20px) saturate(165%);
-        backdrop-filter: blur(20px) saturate(165%);
-        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(10, 10, 13, 0.94);
+        -webkit-backdrop-filter: blur(20px) saturate(140%);
+        backdrop-filter: blur(20px) saturate(140%);
+        border: 1px solid rgba(255, 255, 255, 0.14);
         box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.14),
-          0 18px 42px -12px rgba(2, 6, 23, 0.62);
-        color: #f1f5f9;
+          inset 0 1px 0 rgba(255, 255, 255, 0.12),
+          0 18px 42px -12px rgba(0, 0, 0, 0.78);
+        color: #f4f4f5;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
         font-size: 13px;
         line-height: 1.45;
@@ -4732,8 +4961,8 @@
         justify-content: space-between;
         gap: 10px;
         padding: 10px 12px;
-        background: rgba(30, 41, 59, 0.62);
-        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+        background: #14141a;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
       }
       #${HUD_ID}.is-collapsed .bkplan-tm-head {
         border-bottom: none;
@@ -4750,7 +4979,7 @@
         gap: 6px;
         font-weight: 700;
         font-size: 13px;
-        color: #f8fafc;
+        color: #fafafa;
         white-space: nowrap;
       }
       .bkplan-tm-shield-dot {
@@ -4763,7 +4992,7 @@
       }
       .bkplan-tm-sub {
         font-size: 12px;
-        color: #cbd5e1;
+        color: #a1a1aa;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
         overflow: hidden;
@@ -4773,9 +5002,9 @@
         width: 28px;
         height: 28px;
         border-radius: 8px;
-        border: 1px solid rgba(148, 163, 184, 0.28);
+        border: 1px solid rgba(255, 255, 255, 0.18);
         background: rgba(255, 255, 255, 0.08);
-        color: #f8fafc;
+        color: #f4f4f5;
         font-size: 16px;
         font-weight: 700;
         line-height: 1;
@@ -4785,7 +5014,7 @@
       }
       .bkplan-tm-collapse-btn:hover {
         background: rgba(255, 255, 255, 0.16);
-        border-color: rgba(148, 163, 184, 0.5);
+        border-color: rgba(255, 255, 255, 0.34);
       }
 
       .bkplan-tm-body {
@@ -4808,15 +5037,15 @@
         resize: vertical;
         padding: 7px 9px;
         border-radius: 10px;
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        background: rgba(2, 6, 23, 0.55);
-        color: #e2e8f0;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: #050507;
+        color: #f4f4f5;
         font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
         font-size: 12px;
         line-height: 1.45;
       }
       .bkplan-tm-textarea:focus {
-        outline: 2px solid #3b82f6;
+        outline: 2px solid #f4f4f5;
         outline-offset: 1px;
       }
 
@@ -4840,17 +5069,18 @@
       }
       .bkplan-tm-btn-primary {
         flex: 1 1 auto;
-        background: #0b4ea2;
-        border-color: rgba(96, 165, 250, 0.4);
-        color: #ffffff;
+        background: #f4f4f5;
+        border-color: #f4f4f5;
+        color: #09090b;
       }
       .bkplan-tm-btn-primary:hover {
-        background: #1361c4;
+        background: #ffffff;
+        border-color: #ffffff;
       }
       .bkplan-tm-btn-ghost {
         background: rgba(255, 255, 255, 0.06);
-        border-color: rgba(148, 163, 184, 0.25);
-        color: #cbd5e1;
+        border-color: rgba(255, 255, 255, 0.16);
+        color: #d4d4d8;
       }
       .bkplan-tm-btn-ghost:hover {
         background: rgba(255, 255, 255, 0.14);
@@ -4863,9 +5093,9 @@
         font-size: 12px;
         font-weight: 600;
         line-height: 1.4;
-        background: rgba(59, 130, 246, 0.16);
-        border: 1px solid rgba(96, 165, 250, 0.35);
-        color: #bfdbfe;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        color: #e4e4e7;
       }
       .bkplan-tm-status.is-ok {
         background: rgba(16, 185, 129, 0.16);
@@ -4890,8 +5120,8 @@
         padding: 9px 10px;
         border-radius: 10px;
         background: rgba(255, 255, 255, 0.04);
-        border: 1px dashed rgba(148, 163, 184, 0.25);
-        color: #cbd5e1;
+        border: 1px dashed rgba(255, 255, 255, 0.18);
+        color: #d4d4d8;
         font-size: 12px;
         line-height: 1.45;
       }
@@ -4901,8 +5131,8 @@
         gap: 6px;
         padding: 7px 8px;
         border-radius: 10px;
-        background: rgba(255, 255, 255, 0.055);
-        border: 1px solid rgba(148, 163, 184, 0.16);
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.1);
         transition: background-color 140ms ease-out, opacity 140ms ease-out;
       }
       .bkplan-tm-item.is-done {
@@ -4919,9 +5149,9 @@
       .bkplan-tm-code-btn {
         padding: 2px 7px;
         border-radius: 7px;
-        border: 1px solid rgba(96, 165, 250, 0.38);
-        background: rgba(11, 78, 162, 0.35);
-        color: #e0f2fe;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        background: #1e1e26;
+        color: #f4f4f5;
         font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums slashed-zero;
         font-size: 12px;
@@ -4931,15 +5161,15 @@
         transition: background-color 140ms ease-out, border-color 140ms ease-out;
       }
       .bkplan-tm-code-btn:hover {
-        background: rgba(37, 99, 235, 0.65);
-        border-color: rgba(147, 197, 253, 0.65);
+        background: #2c2c38;
+        border-color: rgba(255, 255, 255, 0.44);
       }
       .bkplan-tm-find-btn {
         padding: 2px 5px;
         border-radius: 7px;
-        border: 1px solid rgba(148, 163, 184, 0.28);
+        border: 1px solid rgba(255, 255, 255, 0.18);
         background: rgba(255, 255, 255, 0.08);
-        color: #e2e8f0;
+        color: #f4f4f5;
         font-size: 12px;
         line-height: 1.3;
         cursor: pointer;
@@ -5004,7 +5234,7 @@
       }
       .bkplan-tm-item-sub {
         font-size: 12px;
-        color: #cbd5e1;
+        color: #c4c4cc;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -5017,14 +5247,14 @@
         flex-wrap: wrap;
         gap: 7px 10px;
         padding-top: 8px;
-        border-top: 1px solid rgba(148, 163, 184, 0.16);
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
       }
       .bkplan-tm-toggle {
         display: inline-flex;
         align-items: center;
         gap: 5px;
         font-size: 12px;
-        color: #cbd5e1;
+        color: #d4d4d8;
         cursor: pointer;
         user-select: none;
       }
@@ -5032,7 +5262,7 @@
         width: 14px;
         height: 14px;
         margin: 0;
-        accent-color: #3b82f6;
+        accent-color: #10b981;
         cursor: pointer;
       }
 
@@ -5197,6 +5427,7 @@
     hudWarnEl.hidden = true;
     hudBodyEl.appendChild(hudWarnEl);
 
+    lastChecklistSig = "";
     listEl = createNode("div", "bkplan-tm-list");
     hudBodyEl.appendChild(listEl);
 

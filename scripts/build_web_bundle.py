@@ -1,8 +1,11 @@
-"""Deterministic zero-dependency bundler assembling ``web/js/*.js`` -> ``web/app.js`` and ``web/css/*.css`` -> ``web/styles.css``.
+"""Deterministic zero-dependency bundler assembling:
+- ``web/js/*.js`` -> ``web/app.js``
+- ``web/css/*.css`` -> ``web/styles.css``
+- ``web/tm/*`` -> ``web/bkplan-dkmh-highlighter.user.js``
 
 Usage:
-    uv run python scripts/build_web_bundle.py          # rebuild web/app.js and web/styles.css
-    uv run python scripts/build_web_bundle.py --check  # verify JS/CSS sync, CSS hygiene, theme token sync, DOM IDs, TDZ
+    uv run python scripts/build_web_bundle.py          # rebuild app.js, styles.css & userscript
+    uv run python scripts/build_web_bundle.py --check  # verify JS/CSS/TM sync, hygiene, tokens, DOM IDs, TDZ
 """
 
 from __future__ import annotations
@@ -20,6 +23,34 @@ JS_MODULES_DIR = WEB_DIR / "js"
 BUNDLE_PATH = WEB_DIR / "app.js"
 CSS_PARTIALS_DIR = WEB_DIR / "css"
 STYLES_BUNDLE_PATH = WEB_DIR / "styles.css"
+TM_MODULES_DIR = WEB_DIR / "tm"
+TM_BUNDLE_PATH = WEB_DIR / "bkplan-dkmh-highlighter.user.js"
+
+# Explicit strictly ordered manifest of modular Tampermonkey userscript sources under web/tm/.
+WEB_TM_JS_MODULES: tuple[str, ...] = (
+    "01_readonly_guard.js",
+    "02_schedule_and_codes.js",
+    "03_state_and_bridge.js",
+    "04_dom_scanners.js",
+    "05_hud_ui.js",
+)
+WEB_TM_SOURCES: tuple[str, ...] = (
+    "00_meta.js",
+    *WEB_TM_JS_MODULES,
+    "styles.css",
+)
+TM_CSS_PLACEHOLDER = "/* __TM_INLINE_CSS__ */"
+_TM_LEGACY_OCEAN_RE = re.compile(
+    r"#(?:0b4ea2|1361c4|3b82f6|0f172a)\b|"
+    r"rgba?\(\s*(?:11\s*,\s*78\s*,\s*162|59\s*,\s*130\s*,\s*246|37\s*,\s*99\s*,\s*235)\b",
+    re.IGNORECASE,
+)
+_TM_META_VERSION_RE = re.compile(r"^//\s*@version\s+([0-9]+\.[0-9]+\.[0-9]+)\b", re.MULTILINE)
+_TM_SCRIPT_VERSION_RE = re.compile(r'const\s+SCRIPT_VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
+_APP_TM_EXPECTED_VERSION_RE = re.compile(
+    r'const\s+TM_EXPECTED_VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"'
+)
+_TM_STYLE_TEXT_RE = re.compile(r"style\.textContent\s*=\s*`([\s\S]*?)`;")
 
 # Explicit strictly ordered manifest of modular CSS partials under src/hcmut_planner/web/css/.
 WEB_CSS_PARTIALS: tuple[str, ...] = (
@@ -1260,25 +1291,129 @@ def check_theme_token_sync(
     return issues
 
 
+def assemble_tm_bundle(
+    tm_dir: Path = TM_MODULES_DIR,
+    js_modules: Sequence[str] = WEB_TM_JS_MODULES,
+) -> str:
+    """Assemble ``web/tm/*`` deterministically into ``bkplan-dkmh-highlighter.user.js``."""
+    meta_path = tm_dir / "00_meta.js"
+    css_path = tm_dir / "styles.css"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Missing Tampermonkey metadata file: {meta_path}")
+    if not css_path.is_file():
+        raise FileNotFoundError(f"Missing Tampermonkey stylesheet file: {css_path}")
+
+    meta_text = meta_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    css_raw = css_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+    indented_css = "\n".join(f"      {line}" if line else "" for line in css_raw.splitlines())
+
+    body_chunks: list[str] = []
+    placeholder_hits = 0
+    for mod_name in js_modules:
+        mod_path = tm_dir / mod_name
+        if not mod_path.is_file():
+            raise FileNotFoundError(f"Missing Tampermonkey module: {mod_path}")
+        content = mod_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+        if TM_CSS_PLACEHOLDER in content:
+            placeholder_hits += content.count(TM_CSS_PLACEHOLDER)
+            content = content.replace(TM_CSS_PLACEHOLDER, indented_css)
+        body_chunks.append(f"  /* ==== tm/{mod_name} ==== */\n{content}")
+
+    if placeholder_hits != 1:
+        raise ValueError(
+            f"Expected exactly 1 `{TM_CSS_PLACEHOLDER}` placeholder across web/tm/*.js, "
+            f"found {placeholder_hits}."
+        )
+
+    return meta_text + '\n\n(() => {\n  "use strict";\n\n' + "\n\n".join(body_chunks) + "\n})();\n"
+
+
+def check_tm_bundle_invariants(tm_text: str, app_js_text: str) -> list[str]:
+    """Verify read-only .click( contract, 3-way version sync, and HUD CSS hygiene."""
+    issues: list[str] = []
+
+    click_count = tm_text.count(".click(")
+    if click_count != 1:
+        issues.append(
+            f"Tampermonkey userscript must contain strictly 1 `.click(` call, found {click_count}"
+        )
+    else:
+        fn_marker = "function safeReadOnlyInteract("
+        if fn_marker not in tm_text:
+            issues.append("Tampermonkey userscript missing `function safeReadOnlyInteract(`")
+        else:
+            fn_start = tm_text.index(fn_marker)
+            brace_start = tm_text.find("{", fn_start)
+            depth = 0
+            fn_end = -1
+            if brace_start >= 0:
+                for idx in range(brace_start, len(tm_text)):
+                    ch = tm_text[idx]
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            fn_end = idx
+                            break
+            click_pos = tm_text.index(".click(")
+            if not (brace_start >= 0 and fn_end > brace_start and fn_start < click_pos < fn_end):
+                issues.append(
+                    "The sole `.click(` call must reside strictly inside `safeReadOnlyInteract()`"
+                )
+
+    m_meta = _TM_META_VERSION_RE.search(tm_text)
+    m_script = _TM_SCRIPT_VERSION_RE.search(tm_text)
+    m_expected = _APP_TM_EXPECTED_VERSION_RE.search(app_js_text)
+    if not m_meta:
+        issues.append("Tampermonkey header missing `@version X.Y.Z`")
+    if not m_script:
+        issues.append('Tampermonkey body missing `const SCRIPT_VERSION = "X.Y.Z"`')
+    if not m_expected:
+        issues.append('app.js missing `const TM_EXPECTED_VERSION = "X.Y.Z"`')
+    if m_meta and m_script and m_expected:
+        v_meta, v_script, v_expected = m_meta.group(1), m_script.group(1), m_expected.group(1)
+        if not (v_meta == v_script == v_expected):
+            issues.append(
+                f"3-way Tampermonkey version mismatch: @version={v_meta}, "
+                f"SCRIPT_VERSION={v_script}, TM_EXPECTED_VERSION={v_expected}"
+            )
+
+    m_style = _TM_STYLE_TEXT_RE.search(tm_text)
+    if not m_style:
+        issues.append("Tampermonkey userscript missing injected `style.textContent = `...`;` block")
+    else:
+        tm_css = m_style.group(1)
+        for css_issue in check_css_hygiene(tm_css):
+            issues.append(f"TM CSS hygiene: {css_issue}")
+        m_ocean = _TM_LEGACY_OCEAN_RE.search(tm_css)
+        if m_ocean:
+            issues.append(f"TM CSS contains legacy ocean-blue/slate color `{m_ocean.group(0)}`")
+
+    return issues
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Assemble src/hcmut_planner/web/js/*.js -> web/app.js and "
-            "src/hcmut_planner/web/css/*.css -> web/styles.css"
+            "Assemble src/hcmut_planner/web/js/*.js -> web/app.js, "
+            "src/hcmut_planner/web/css/*.css -> web/styles.css, and "
+            "src/hcmut_planner/web/tm/* -> web/bkplan-dkmh-highlighter.user.js"
         )
     )
     parser.add_argument(
         "--check",
         action="store_true",
         help=(
-            "Verify web/app.js, web/styles.css, CSS hygiene, 4-file theme token sync, "
-            "DOM IDs, and zero TDZ forward-refs."
+            "Verify web/app.js, web/styles.css, web/bkplan-dkmh-highlighter.user.js, "
+            "CSS hygiene, 4-file theme token sync, TM invariants, DOM IDs, and zero TDZ forward-refs."
         ),
     )
     args = parser.parse_args(argv)
 
     assembled_js = assemble_web_bundle()
     assembled_css = assemble_css_bundle()
+    assembled_tm = assemble_tm_bundle()
     if args.check:
         if list(WEB_JS_MODULES) != sorted(WEB_JS_MODULES):
             print(
@@ -1306,6 +1441,19 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        if list(WEB_TM_JS_MODULES) != sorted(WEB_TM_JS_MODULES):
+            print(
+                "ERROR: WEB_TM_JS_MODULES manifest is not in ascending filename order.",
+                file=sys.stderr,
+            )
+            return 1
+        disk_tm = sorted(p.name for p in TM_MODULES_DIR.iterdir() if p.is_file())
+        if disk_tm != sorted(WEB_TM_SOURCES):
+            print(
+                f"ERROR: web/tm/ files {disk_tm} do not match WEB_TM_SOURCES manifest.",
+                file=sys.stderr,
+            )
+            return 1
         if not BUNDLE_PATH.is_file():
             print(f"ERROR: Missing bundle file: {BUNDLE_PATH}", file=sys.stderr)
             return 1
@@ -1327,6 +1475,23 @@ def main(argv: list[str] | None = None) -> int:
                 "Run: uv run python scripts/build_web_bundle.py",
                 file=sys.stderr,
             )
+            return 1
+        if not TM_BUNDLE_PATH.is_file():
+            print(f"ERROR: Missing Tampermonkey bundle file: {TM_BUNDLE_PATH}", file=sys.stderr)
+            return 1
+        current_tm = TM_BUNDLE_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if current_tm != assembled_tm:
+            print(
+                "ERROR: src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js is out of sync "
+                "with src/hcmut_planner/web/tm/*.\n"
+                "Run: uv run python scripts/build_web_bundle.py",
+                file=sys.stderr,
+            )
+            return 1
+        tm_issues = check_tm_bundle_invariants(current_tm, current_js)
+        if tm_issues:
+            details = "\n".join(f"  - {issue}" for issue in tm_issues)
+            print(f"ERROR: Tampermonkey bundle invariant check failed:\n{details}", file=sys.stderr)
             return 1
         css_issues = check_css_hygiene(current_css)
         if css_issues:
@@ -1361,18 +1526,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         print(
-            f"OK: {BUNDLE_PATH.name} ({len(WEB_JS_MODULES)} JS modules) & "
-            f"{STYLES_BUNDLE_PATH.name} ({len(WEB_CSS_PARTIALS)} CSS partials) synced "
-            "(CSS hygiene clean, 4-file theme tokens synced, 0 missing DOM IDs, 0 TDZ forward-refs)."
+            f"OK: {BUNDLE_PATH.name} ({len(WEB_JS_MODULES)} JS modules), "
+            f"{STYLES_BUNDLE_PATH.name} ({len(WEB_CSS_PARTIALS)} CSS partials) & "
+            f"{TM_BUNDLE_PATH.name} ({len(WEB_TM_SOURCES)} TM sources) synced "
+            "(CSS hygiene clean, 4-file theme tokens synced, TM 1-.click(/3-way version OK, "
+            "0 missing DOM IDs, 0 TDZ forward-refs)."
         )
         return 0
 
     BUNDLE_PATH.write_text(assembled_js, encoding="utf-8", newline="\n")
     STYLES_BUNDLE_PATH.write_text(assembled_css, encoding="utf-8", newline="\n")
+    TM_BUNDLE_PATH.write_text(assembled_tm, encoding="utf-8", newline="\n")
     print(
         f"Built {BUNDLE_PATH.relative_to(REPO_ROOT)} ({len(WEB_JS_MODULES)} JS modules, "
-        f"{len(assembled_js.splitlines())} lines) and {STYLES_BUNDLE_PATH.relative_to(REPO_ROOT)} "
-        f"({len(WEB_CSS_PARTIALS)} CSS partials, {len(assembled_css.splitlines())} lines)."
+        f"{len(assembled_js.splitlines())} lines), {STYLES_BUNDLE_PATH.relative_to(REPO_ROOT)} "
+        f"({len(WEB_CSS_PARTIALS)} CSS partials, {len(assembled_css.splitlines())} lines), and "
+        f"{TM_BUNDLE_PATH.relative_to(REPO_ROOT)} ({len(WEB_TM_SOURCES)} TM sources, "
+        f"{len(assembled_tm.splitlines())} lines)."
     )
     return 0
 

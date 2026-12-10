@@ -68,6 +68,25 @@ def test_web_bundle_matches_modular_js_sources():
     )
     assert bundler.check_css_hygiene(actual_css) == []
     assert bundler.check_theme_token_sync(WEB_DIR, css_dir, js_dir) == []
+    tm_dir = WEB_DIR / "tm"
+    disk_tm = sorted(p.name for p in tm_dir.iterdir() if p.is_file())
+    assert disk_tm == sorted(bundler.WEB_TM_SOURCES), (
+        f"TM manifest mismatch: disk={disk_tm} vs manifest={list(bundler.WEB_TM_SOURCES)}"
+    )
+    assert list(bundler.WEB_TM_JS_MODULES) == sorted(bundler.WEB_TM_JS_MODULES), (
+        f"WEB_TM_JS_MODULES manifest out of numeric order: {list(bundler.WEB_TM_JS_MODULES)}"
+    )
+    assembled_tm = bundler.assemble_tm_bundle(tm_dir)
+    actual_tm = (
+        (WEB_DIR / "bkplan-dkmh-highlighter.user.js")
+        .read_text(encoding="utf-8")
+        .replace("\r\n", "\n")
+    )
+    assert actual_tm == assembled_tm, (
+        "web/bkplan-dkmh-highlighter.user.js is out of sync with web/tm/* — "
+        "run `uv run python scripts/build_web_bundle.py`"
+    )
+    assert bundler.check_tm_bundle_invariants(actual_tm, actual) == []
     assert bundler.main(["--check"]) == 0
 
 
