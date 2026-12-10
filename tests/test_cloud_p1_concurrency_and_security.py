@@ -224,6 +224,35 @@ def test_w40_sse_per_session_cap_global_scaling_and_monitor_eviction_reclaim(
     assert lim.acquire("sid:s80") is False
     lim.release("sid:s0")
     assert lim.acquire("sid:s80") is True
+    # Releasing an unknown/absent owner must be a safe no-op and never corrupt active_total
+    before_stats = lim.stats()
+    lim.release("sid:does_not_exist")
+    assert lim.stats() == before_stats
+
+    # 1b. Deterministic true LRU eviction even when monotonic() returns the exact same tick (Windows 15.6ms)
+    from hcmut_planner.app.state import SessionManager
+
+    monkeypatch.setattr(webapp, "monotonic", lambda: 1000.0)
+    evicted_log: list[str] = []
+    sm = SessionManager(
+        root_dir=tmp_path,
+        cloud_mode=True,
+        public_demo=False,
+        max_sessions=2,
+        on_evict=evicted_log.append,
+    )
+    s1, _st1, _ = sm.get_or_create(None)
+    s2, _st2, _ = sm.get_or_create(None)
+    # Touch s1 so s2 becomes the strictly older session despite identical monotonic() == 1000.0
+    assert sm.get_existing(s1) is not None
+    s3, _st3, _ = sm.get_or_create(None)
+    assert s3 != s1 and s3 != s2
+    assert evicted_log == [s2]
+    assert sm.has_session(s1) is True and sm.has_session(s2) is False
+    # Rotating s1 notifies on_evict with s1
+    s4, _st4 = sm.rotate_session(s1)
+    assert s4 != s1 and s1 in evicted_log
+    monkeypatch.undo()
 
     # 2. Live HTTP server test: per-session 3 cap + immediate monitor SSE reclaim on eviction
     monkeypatch.setenv("HCMUT_MAX_SESSIONS", "2")
@@ -268,7 +297,7 @@ def test_w40_sse_per_session_cap_global_scaling_and_monitor_eviction_reclaim(
         # Session A opens 3 SSE streams (monitor x2 + radar x1) -> all 3 succeed
         _c1, resp_mon_a = _open_sse("/api/monitor/events", cookie_a)
         _open_sse("/api/monitor/events", cookie_a)
-        _open_sse("/api/radar/events", cookie_a)
+        _c3, resp_rad_a = _open_sse("/api/radar/events", cookie_a)
 
         # 4th SSE stream on Session A is rejected with 503 SSE_LIMIT
         st4, hdrs4, raw4 = _http_req(
@@ -280,17 +309,40 @@ def test_w40_sse_per_session_cap_global_scaling_and_monitor_eviction_reclaim(
 
         # Session B is unaffected by Session A hitting its per-session cap
         # Also touch Session B via /api/radar/events so Session A is strictly older before eviction
-        _open_sse("/api/monitor/events", cookie_b)
+        _cb1, resp_mon_b = _open_sse("/api/monitor/events", cookie_b)
         _open_sse("/api/radar/events", cookie_b)
 
-        # Open a 3rd cloud session -> evicts oldest idle Session A -> Session A's monitor SSE closes immediately!
+        # Open a 3rd cloud session -> evicts oldest idle Session A deterministically (even within 15.6ms Windows tick!)
         t0 = time.monotonic()
         _sid_c, _cookie_c, _csrf_c = _open_cloud_session("127.0.0.1", port)
-        # Drain remaining data until EOF on Session A's monitor SSE socket
+        # Drain remaining data until EOF on BOTH Session A's monitor and radar SSE sockets
         remaining = resp_mon_a.read()
+        remaining_rad = resp_rad_a.read()
         elapsed = time.monotonic() - t0
         assert elapsed < 2.5, f"Evicted session monitor SSE took too long to close: {elapsed:.2f}s"
-        assert isinstance(remaining, bytes)
+        assert isinstance(remaining, bytes) and isinstance(remaining_rad, bytes)
+
+        # Session B rotating via POST /api/session/clear must ALSO immediately close Session B's monitor SSE!
+        t1 = time.monotonic()
+        st_clr, _, _ = _http_req(
+            "127.0.0.1",
+            port,
+            "POST",
+            "/api/session/clear",
+            headers={
+                "Cookie": cookie_b,
+                "Content-Type": "application/json",
+                "X-CSRF-Token": _csrf_b,
+            },
+            body=b"{}",
+        )
+        assert st_clr == 200
+        remaining_b = resp_mon_b.read()
+        elapsed_b = time.monotonic() - t1
+        assert elapsed_b < 2.5, (
+            f"Rotated session monitor SSE took too long to close: {elapsed_b:.2f}s"
+        )
+        assert isinstance(remaining_b, bytes)
     finally:
         for c in open_conns:
             c.close()

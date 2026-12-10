@@ -267,6 +267,7 @@ class AppState:
     csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_seen: float = field(default_factory=monotonic)
+    last_seen_seq: int = field(default=0, repr=False)
     workspace: WorkspaceData | None = None
     workspace_version: int = field(default=0, repr=False)
     default_prefixes: tuple[str, ...] = ()
@@ -3671,6 +3672,7 @@ class SessionManager:
         self.scan_semaphore = threading.Semaphore(max_scans)
         self._lock = threading.Lock()
         self.sessions: dict[str, AppState] = {}
+        self._touch_seq: int = 0
         self._on_evict: Callable[[str], Any] | None = on_evict
         self.health_monitor: MybkHealthMonitor | None = None
         self.seat_feed_hub: SeatFeedHub | None = None
@@ -3765,17 +3767,22 @@ class SessionManager:
                 evicted_states.append(popped)
         return expired, evicted_states
 
+    def _touch_locked(self, st: AppState, now: float) -> None:
+        self._touch_seq += 1
+        st.last_seen = now
+        st.last_seen_seq = self._touch_seq
+
     def _evict_locked(self, now: float) -> tuple[list[str], list[AppState]]:
         evicted, evicted_states = self._evict_expired_locked(now)
         while len(self.sessions) >= self.max_sessions:
             idle_candidates = [
-                (st.last_seen, sid)
+                (st.last_seen, st.last_seen_seq, sid)
                 for sid, st in self.sessions.items()
                 if st.scan_status != "running"
             ]
             if not idle_candidates:
                 break
-            _, oldest_sid = min(idle_candidates)
+            _, _, oldest_sid = min(idle_candidates)
             popped = self.sessions.pop(oldest_sid, None)
             if popped is not None:
                 evicted_states.append(popped)
@@ -3796,7 +3803,7 @@ class SessionManager:
             expired, evicted_states = self._evict_expired_locked(now)
             st = self.sessions.get(sid) if sid else None
             if st is not None and sid:
-                st.last_seen = now
+                self._touch_locked(st, now)
                 found: tuple[str, AppState] | None = (sid, st)
             else:
                 found = None
@@ -3810,7 +3817,7 @@ class SessionManager:
             expired, evicted_states = self._evict_expired_locked(now)
             if sid and sid in self.sessions:
                 st = self.sessions[sid]
-                st.last_seen = now
+                self._touch_locked(st, now)
                 existing_found: tuple[str, AppState, bool] | None = (sid, st, False)
             else:
                 existing_found = None
@@ -3825,7 +3832,7 @@ class SessionManager:
         now_insert = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
             evicted, cap_evicted_states = self._evict_locked(now_insert)
-            new_st.last_seen = now_insert
+            self._touch_locked(new_st, now_insert)
             new_st.cookie_issued_at = now_insert
             self.sessions[new_sid] = new_st
         self._cleanup_evicted_states(cap_evicted_states)
@@ -3837,7 +3844,7 @@ class SessionManager:
         now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
         with self._lock:
             old_popped = self.sessions.get(sid)
-            new_st.last_seen = now
+            self._touch_locked(new_st, now)
             new_st.cookie_issued_at = now
             self.sessions[sid] = new_st
         if old_popped is not None:
@@ -3854,7 +3861,8 @@ class SessionManager:
             evicted, evicted_states = self._evict_locked(now)
             if old_popped is not None:
                 evicted_states.append(old_popped)
-            new_st.last_seen = now
+                evicted.append(old_sid)
+            self._touch_locked(new_st, now)
             new_st.cookie_issued_at = now
             self.sessions[new_sid] = new_st
         self._cleanup_evicted_states(evicted_states)
