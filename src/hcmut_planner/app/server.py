@@ -70,7 +70,14 @@ from .errors import (
     load_deploy_updates,
     render_error_page,
 )
-from .queues import FifoScanQueue, FifoSolveGate, QueueFullError, _env_float, _env_int
+from .queues import (
+    FifoScanQueue,
+    FifoSolveGate,
+    QueueFullError,
+    SseConnectionLimiter,
+    _env_float,
+    _env_int,
+)
 from .schemas import (
     CalendarExportRequest,
     CatalogFetchRequest,
@@ -131,14 +138,41 @@ def make_handler(
     state.health_monitor = eff_monitor
     state.seat_feed_hub = eff_seat_hub
     state.seat_observer = eff_seat_observer
+    monitor_sse_lock = threading.Lock()
+    monitor_sse_cancels: dict[str, set[threading.Event]] = {}
+
+    def _on_session_evict(evicted_sid: str) -> None:
+        eff_monitor.remove_user_webhook(evicted_sid)
+        with monitor_sse_lock:
+            cancels = list(monitor_sse_cancels.pop(evicted_sid, ()))
+        if cancels:
+            for cancel_ev in cancels:
+                cancel_ev.set()
+            with eff_monitor.lock:
+                eff_monitor.cond.notify_all()
+
     if sessions is not None:
         sessions.health_monitor = eff_monitor
         sessions.seat_feed_hub = eff_seat_hub
         sessions.seat_observer = eff_seat_observer
-        sessions.set_evict_callback(eff_monitor.remove_user_webhook)
-    sse_semaphore = threading.BoundedSemaphore(
-        _env_int("HCMUT_MAX_CONCURRENT_SSE", MAX_CONCURRENT_SSE, min_value=1)
+        sessions.set_evict_callback(_on_session_evict)
+
+    sse_per_session_limit = _env_int("HCMUT_MAX_SSE_PER_SESSION", 3, min_value=1)
+    default_sse_global = (
+        max(MAX_CONCURRENT_SSE, sessions.max_sessions * sse_per_session_limit)
+        if sessions is not None
+        else max(MAX_CONCURRENT_SSE, 240)
     )
+    sse_limiter = SseConnectionLimiter(
+        global_limit=_env_int("HCMUT_MAX_CONCURRENT_SSE", default_sse_global, min_value=1),
+        per_owner_limit=sse_per_session_limit,
+    )
+    trust_proxy_headers = os.environ.get("HCMUT_TRUST_PROXY_HEADERS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     admin_rate_lock = threading.Lock()
     admin_ip_hits: dict[str, deque[float]] = {}
     catalog_fetch_lock = threading.Lock()
@@ -171,7 +205,7 @@ def make_handler(
             return
 
         def _client_ip(self) -> str:
-            if state.cloud_mode or state.public_demo:
+            if trust_proxy_headers:
                 xff = self.headers.get("X-Forwarded-For", "")
                 if xff:
                     parts = [p.strip() for p in xff.split(",") if p.strip()]
@@ -181,6 +215,11 @@ def make_handler(
             if isinstance(addr, tuple) and addr:
                 return str(addr[0])[:64]
             return ""
+
+        def _sse_owner_key_and_limit(self, sid: str | None) -> tuple[str, int | None]:
+            if sid:
+                return f"sid:{sid}", None
+            return f"anon:{self._client_ip() or 'unknown'}", max(sse_per_session_limit, 6)
 
         def _wants_html(self, path: str) -> bool:
             headers = getattr(self, "headers", None)
@@ -756,7 +795,14 @@ def make_handler(
                     self.end_headers()
                     self.close_connection = True
                     return
-                if not sse_semaphore.acquire(blocking=False):
+                raw_mon_sid = self._extract_sid_cookie()
+                mon_sid = (
+                    raw_mon_sid
+                    if (sessions is not None and raw_mon_sid and sessions.has_session(raw_mon_sid))
+                    else None
+                )
+                mon_owner_key, mon_owner_cap = self._sse_owner_key_and_limit(mon_sid)
+                if not sse_limiter.acquire(mon_owner_key, owner_limit_override=mon_owner_cap):
                     self._send_error(
                         HTTPStatus.SERVICE_UNAVAILABLE,
                         "Hệ thống đang có quá nhiều kết nối trực tiếp cùng lúc. Vui lòng thử lại sau vài giây.",
@@ -765,6 +811,12 @@ def make_handler(
                         retry_after=5,
                     )
                     return
+                cancel_ev = threading.Event()
+                if mon_sid is not None and sessions is not None:
+                    with monitor_sse_lock:
+                        monitor_sse_cancels.setdefault(mon_sid, set()).add(cancel_ev)
+                    if not sessions.has_session(mon_sid):
+                        cancel_ev.set()
                 try:
                     if hasattr(self, "connection") and self.connection is not None:
                         with suppress(OSError):
@@ -789,7 +841,7 @@ def make_handler(
                             initial_snap = eff_monitor._snapshot_locked()
                             running_now = eff_monitor._running
                         _write_monitor_sse(initial_snap)
-                        if not running_now or eff_monitor.is_stopped():
+                        if not running_now or eff_monitor.is_stopped() or cancel_ev.is_set():
                             return
 
                         deadline = (
@@ -800,15 +852,17 @@ def make_handler(
                             facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
                             < deadline
                             and not eff_monitor.is_stopped()
+                            and not cancel_ev.is_set()
                         ):
                             updated_snap: dict[str, Any] | None = None
                             with eff_monitor.lock:
                                 if (
                                     eff_monitor.event_seq == last_seq
                                     and not eff_monitor.is_stopped()
+                                    and not cancel_ev.is_set()
                                 ):
                                     eff_monitor.cond.wait(timeout=15.0)
-                                if eff_monitor.is_stopped():
+                                if eff_monitor.is_stopped() or cancel_ev.is_set():
                                     return
                                 if eff_monitor.event_seq != last_seq:
                                     last_seq = eff_monitor.event_seq
@@ -829,7 +883,14 @@ def make_handler(
                     ):
                         return
                 finally:
-                    sse_semaphore.release()
+                    if mon_sid is not None:
+                        with monitor_sse_lock:
+                            ev_set = monitor_sse_cancels.get(mon_sid)
+                            if ev_set is not None:
+                                ev_set.discard(cancel_ev)
+                                if not ev_set:
+                                    monitor_sse_cancels.pop(mon_sid, None)
+                    sse_limiter.release(mon_owner_key)
                 return
 
             # Explicit bootstrap routes: ONLY these allocate a new cloud session.
@@ -1089,7 +1150,8 @@ def make_handler(
                     self.end_headers()
                     self.close_connection = True
                     return
-                if not sse_semaphore.acquire(blocking=False):
+                radar_owner_key, radar_owner_cap = self._sse_owner_key_and_limit(_sid)
+                if not sse_limiter.acquire(radar_owner_key, owner_limit_override=radar_owner_cap):
                     self._send_error(
                         HTTPStatus.SERVICE_UNAVAILABLE,
                         "Hệ thống đang có quá nhiều kết nối trực tiếp cùng lúc. Vui lòng thử lại sau vài giây.",
@@ -1179,7 +1241,7 @@ def make_handler(
                     ):
                         return
                 finally:
-                    sse_semaphore.release()
+                    sse_limiter.release(radar_owner_key)
                 return
 
             if path == "/api/scan/events":
@@ -1197,7 +1259,8 @@ def make_handler(
                     self.end_headers()
                     self.close_connection = True
                     return
-                if not sse_semaphore.acquire(blocking=False):
+                scan_owner_key, scan_owner_cap = self._sse_owner_key_and_limit(_sid)
+                if not sse_limiter.acquire(scan_owner_key, owner_limit_override=scan_owner_cap):
                     self._send_error(
                         HTTPStatus.SERVICE_UNAVAILABLE,
                         "Hệ thống đang có quá nhiều kết nối trực tiếp cùng lúc. Vui lòng thử lại sau vài giây.",
@@ -1304,7 +1367,7 @@ def make_handler(
                     ):
                         return
                 finally:
-                    sse_semaphore.release()
+                    sse_limiter.release(scan_owner_key)
                 return
 
             # Unknown GET routes must NEVER create or evict cloud sessions.

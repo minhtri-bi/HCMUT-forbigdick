@@ -21,7 +21,6 @@ from __future__ import annotations
 import http.client
 import logging
 import os
-import queue
 import re
 import ssl
 import threading
@@ -52,6 +51,7 @@ from .monitor import (
     MybkHealthMonitor,
     _post_discord_webhook_status,
     classify_body,
+    enqueue_shared_discord_webhook,
     parse_discord_webhook,
 )
 from .parsers import (
@@ -104,42 +104,16 @@ class _ObserverAbortedError(RuntimeError):
     """Internal signal when an in-flight poll is superseded by stop/pause/re-injection."""
 
 
-_WEBHOOK_QUEUE_MAXSIZE = 64
-_webhook_queue: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(
-    maxsize=_WEBHOOK_QUEUE_MAXSIZE
-)
-_webhook_worker_lock = threading.Lock()
-_webhook_worker_started = False
-
-
-def _webhook_worker_loop() -> None:
-    while True:
-        url, payload = _webhook_queue.get()
-        try:
-            _post_discord_webhook_status(url, payload)
-        except Exception:
-            logger.debug("Bounded radar webhook worker error", exc_info=True)
-        finally:
-            _webhook_queue.task_done()
-
-
-def _enqueue_discord_webhook(url: str, payload: dict[str, Any]) -> bool:
-    """Enqueue a validated Discord webhook POST onto a single bounded daemon worker."""
-    global _webhook_worker_started
-    with _webhook_worker_lock:
-        if not _webhook_worker_started:
-            threading.Thread(
-                target=_webhook_worker_loop,
-                name="bkplan-radar-webhook",
-                daemon=True,
-            ).start()
-            _webhook_worker_started = True
-    try:
-        _webhook_queue.put_nowait((url, payload))
-        return True
-    except queue.Full:
-        logger.debug("Radar webhook queue full; dropping oldest overflow alert")
-        return False
+def _enqueue_discord_webhook(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    health_monitor: MybkHealthMonitor | None = None,
+) -> bool:
+    """Delegate Discord webhook delivery to ``MybkHealthMonitor`` / shared monitor worker."""
+    if health_monitor is not None and hasattr(health_monitor, "enqueue_discord_webhook"):
+        return bool(health_monitor.enqueue_discord_webhook(url, payload))
+    return enqueue_shared_discord_webhook(url, payload)
 
 
 def _now_vn_iso() -> str:
@@ -1177,7 +1151,11 @@ class EphemeralObserverPoller:
                 }
             ],
         }
-        _enqueue_discord_webhook(self._operator_webhook, payload)
+        _enqueue_discord_webhook(
+            self._operator_webhook,
+            payload,
+            health_monitor=self._health_monitor,
+        )
 
     def inject_session(
         self,
@@ -1776,10 +1754,15 @@ def send_radar_discord_alert(webhook_url: str, alert: SeatAlertEvent) -> bool:
     return ok
 
 
-def dispatch_radar_discord_alert(webhook_url: str, alert: SeatAlertEvent) -> bool:
-    """Enqueue a Seat Radar Discord alert onto the bounded background webhook worker."""
+def dispatch_radar_discord_alert(
+    webhook_url: str,
+    alert: SeatAlertEvent,
+    *,
+    health_monitor: MybkHealthMonitor | None = None,
+) -> bool:
+    """Enqueue a Seat Radar Discord alert onto the unified bounded webhook worker."""
     parsed = parse_discord_webhook(webhook_url)
     if parsed is None:
         return False
     payload = build_radar_discord_embed(alert)
-    return _enqueue_discord_webhook(parsed[0], payload)
+    return _enqueue_discord_webhook(parsed[0], payload, health_monitor=health_monitor)

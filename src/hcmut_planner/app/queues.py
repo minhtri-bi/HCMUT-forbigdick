@@ -284,3 +284,60 @@ class FifoSolveGate:
                 "queued_solves": len(self._waiters),
                 "max_concurrent_solves": self._max_concurrent,
             }
+
+
+class SseConnectionLimiter:
+    """Thread-safe global + per-owner SSE connection limiter preventing single-user starvation."""
+
+    def __init__(self, *, global_limit: int = 240, per_owner_limit: int = 3) -> None:
+        self._lock = threading.Lock()
+        self._global_limit = max(1, int(global_limit))
+        self._per_owner_limit = max(1, int(per_owner_limit))
+        self._active_total = 0
+        self._active_by_owner: dict[str, int] = {}
+
+    @property
+    def global_limit(self) -> int:
+        return self._global_limit
+
+    @property
+    def per_owner_limit(self) -> int:
+        return self._per_owner_limit
+
+    def acquire(self, owner_key: str, *, owner_limit_override: int | None = None) -> bool:
+        """Atomically admit one SSE stream if both global and per-owner caps allow it."""
+        key = owner_key or "anon"
+        eff_owner_limit = (
+            max(1, int(owner_limit_override))
+            if owner_limit_override is not None
+            else self._per_owner_limit
+        )
+        with self._lock:
+            if self._active_total >= self._global_limit:
+                return False
+            cur_owner = self._active_by_owner.get(key, 0)
+            if cur_owner >= eff_owner_limit:
+                return False
+            self._active_total += 1
+            self._active_by_owner[key] = cur_owner + 1
+            return True
+
+    def release(self, owner_key: str) -> None:
+        """Release one previously acquired SSE slot for ``owner_key``."""
+        key = owner_key or "anon"
+        with self._lock:
+            self._active_total = max(0, self._active_total - 1)
+            cur_owner = self._active_by_owner.get(key, 0)
+            if cur_owner <= 1:
+                self._active_by_owner.pop(key, None)
+            else:
+                self._active_by_owner[key] = cur_owner - 1
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "active_total": self._active_total,
+                "active_owners": len(self._active_by_owner),
+                "global_limit": self._global_limit,
+                "per_owner_limit": self._per_owner_limit,
+            }

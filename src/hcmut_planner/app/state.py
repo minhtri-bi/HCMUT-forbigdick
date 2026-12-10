@@ -2401,6 +2401,9 @@ class AppState:
                     updated_ws = fetch_fn(ws, [code_up], **extra_kw)
                 finally:
                     self.scan_queue.release(ticket)
+            elif self.scan_semaphore is not None:
+                with self.scan_semaphore:
+                    updated_ws = fetch_fn(ws, [code_up], **extra_kw)
             else:
                 updated_ws = fetch_fn(ws, [code_up], **extra_kw)
         except QueueFullError as exc:
@@ -2660,7 +2663,7 @@ class AppState:
 
         if wh_url and accepted:
             for al in accepted:
-                dispatch_radar_discord_alert(wh_url, al)
+                dispatch_radar_discord_alert(wh_url, al, health_monitor=self.health_monitor)
         return accepted
 
     def trigger_personal_radar_refresh(self, codes: Sequence[str] = ()) -> dict[str, Any]:
@@ -2809,6 +2812,9 @@ class AppState:
                     updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
                 finally:
                     self.scan_queue.release(ticket)
+            elif self.scan_semaphore is not None:
+                with self.scan_semaphore:
+                    updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
             else:
                 updated_ws = fetch_fn(ws, codes_to_fetch, **extra_kw)
         except QueueFullError as exc:
@@ -3682,6 +3688,7 @@ class SessionManager:
                     root_dir=self.root_dir,
                     public_demo=True,
                     cloud_mode=self.cloud_mode,
+                    scan_semaphore=self.scan_semaphore,
                     scan_queue=self.scan_queue,
                     solve_gate=self.solve_gate,
                 )
@@ -3716,6 +3723,7 @@ class SessionManager:
             root_dir=self.root_dir,
             public_demo=self.public_demo,
             cloud_mode=self.cloud_mode,
+            scan_semaphore=self.scan_semaphore,
             scan_queue=self.scan_queue,
             solve_gate=self.solve_gate,
             health_monitor=self.health_monitor,
@@ -3773,6 +3781,13 @@ class SessionManager:
                 evicted_states.append(popped)
                 evicted.append(oldest_sid)
         return evicted, evicted_states
+
+    def has_session(self, sid: str | None) -> bool:
+        """Pure membership check without allocating, evicting, or refreshing TTL."""
+        if not sid:
+            return False
+        with self._lock:
+            return sid in self.sessions
 
     def get_existing(self, sid: str | None) -> tuple[str, AppState] | None:
         """Read-only lookup for an existing session; never allocates or capacity-evicts."""

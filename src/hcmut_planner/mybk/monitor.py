@@ -1251,6 +1251,49 @@ def _post_discord_webhook(
     return ok
 
 
+_shared_discord_queue: queue.Queue[Callable[[], Any]] = queue.Queue(
+    maxsize=MAX_DISCORD_DELIVERY_QUEUE
+)
+_shared_discord_lock = threading.Lock()
+_shared_discord_thread: threading.Thread | None = None
+
+
+def _shared_discord_worker_loop() -> None:
+    while True:
+        task = _shared_discord_queue.get()
+        try:
+            task()
+        except Exception as exc:  # noqa: BLE001 - isolate worker failure without URL leak
+            logger.debug("Shared Discord delivery worker error (%s)", type(exc).__name__)
+        finally:
+            _shared_discord_queue.task_done()
+
+
+def enqueue_shared_discord_webhook(webhook_url: str, payload: dict[str, Any]) -> bool:
+    """Enqueue a validated Discord webhook POST onto the single shared bounded daemon worker."""
+    global _shared_discord_thread
+    parsed = parse_discord_webhook(webhook_url)
+    if parsed is None:
+        return False
+    canonical_url = parsed[0]
+    with _shared_discord_lock:
+        if _shared_discord_thread is None or not _shared_discord_thread.is_alive():
+            _shared_discord_thread = threading.Thread(
+                target=_shared_discord_worker_loop,
+                name="mybk-shared-discord-worker",
+                daemon=True,
+            )
+            _shared_discord_thread.start()
+    try:
+        _shared_discord_queue.put_nowait(
+            lambda: _post_discord_webhook_status(canonical_url, payload)
+        )
+        return True
+    except queue.Full:
+        logger.debug("Shared Discord delivery queue full; dropping webhook alert")
+        return False
+
+
 class MybkHealthMonitor:
     """Thread-safe singleton server-side MyBK health monitor with SSE notification condition."""
 
@@ -1462,6 +1505,18 @@ class MybkHealthMonitor:
             logger.debug("Discord delivery queue full; dropping delivery")
             return False
         return True
+
+    def enqueue_discord_webhook(self, webhook_url: str, payload: dict[str, Any]) -> bool:
+        """Enqueue an arbitrary validated Discord webhook onto the monitor's delivery worker."""
+        parsed = parse_discord_webhook(webhook_url)
+        if parsed is None:
+            return False
+        canonical_url = parsed[0]
+        if not self._stop_event.is_set():
+            return self._enqueue_delivery(
+                lambda: _post_discord_webhook_status(canonical_url, payload)
+            )
+        return enqueue_shared_discord_webhook(canonical_url, payload)
 
     def _notify_discord_if_needed(
         self,
