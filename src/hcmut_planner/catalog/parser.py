@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import os
@@ -195,8 +196,8 @@ _BRACKET_REL_RE = re.compile(
 _BLOCK_HEADING_RE = re.compile(
     r"^([A-Z](?:\s*\.\s*\d+|\d+)*(?:\s*-\s*\d+(?:\.\d+)*)?)\s*\.\s*(.+)$"
 )
-_ROMAN_HEADING_RE = re.compile(r"^([IVX]+(?:\.\d+)?)\.?\s+(.+)$")
-_NUM_HEADING_RE = re.compile(r"^(\d+(?:\.\d+)?)\.\s+([^\d].+)$")
+_ROMAN_HEADING_RE = re.compile(r"^([IVX]+(?:\.\d+)?)\s*\.?\s+(.+)$")
+_NUM_HEADING_RE = re.compile(r"^(\d+(?:\.\d+)*(?:_[A-Za-z0-9]+)?)\s*\.\s+(.+)$")
 _SEMESTER_ARABIC_RE = re.compile(
     r"(?:học\s*k[ỳì]|hoc\s*k[yi]|semester|(?<![a-z0-9])hk|_hk)\s*0*(\d{1,2})(?![0-9])",
     re.IGNORECASE,
@@ -733,8 +734,8 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
         if bb_m.group(2):
             quota = round(float(bb_m.group(2)))
         body = cleaned[: bb_m.start()].strip()
-    else:
-        # Format 2 style: "... (yêu cầu 30 tín chỉ) / ... (require 30 credits)"
+    if quota is None:
+        # Format 2 style or inline "(Chọn 15 tín chỉ) [TC]": extract credits inside parens
         req_m = _REQUIRE_CREDITS_RE.search(cleaned)
         if req_m:
             quota = round(float(req_m.group(1)))
@@ -809,41 +810,62 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
             "depth": raw_id.count(".") + 1,
         }
 
-    # 3. Numbered heading (2022-2023 format): "1. Kiến thức giáo dục đại cương", "3. Tự chọn tự do: 9 tín chỉ"
+    # 3. Numbered heading (2022-2025 format): "1. Kiến thức giáo dục đại cương",
+    #    "1. 1. Kiến thức...", "2.1 . 2.1 Kiến thức Cơ sở ngành", "2.2.1. Tự chọn ngành", "1.1_b. ..."
     nm = _NUM_HEADING_RE.match(body)
     if nm:
         nid = nm.group(1)
-        rest = nm.group(2)
-        rf = fold_vi(rest)
-        if any(
-            k in rf
-            for k in (
-                "kien thuc",
-                "tu chon",
-                "chung chi",
-                "co so nganh",
-                "chuyen nganh",
-                "tot nghiep",
-                "giao duc",
-                "dai cuong",
-                "nganh",
-            )
-        ):
-            if quota is None:
-                qm = re.search(r"(\d{1,3})\s*(?:tín\s*chỉ|tc|credits?)", rest, re.IGNORECASE)
-                if qm:
-                    quota = int(qm.group(1))
-            if flag is None:
-                flag = "TC" if "tu chon" in rf else "BB"
-            return {
-                "id": f"S{nid}",
-                "title": _extract_vietnamese_name(rest),
-                "flag": flag,
-                "quota": quota,
-                "depth": nid.count(".") + 1,
-            }
+        rest = nm.group(2).strip()
+        if not re.match(r"^(?:\d+(?:\.\d+)?\s+)?[A-Z]{2}\d{3}[0-9A-Z]\b", rest):
+            # Strip echoed prefix when STT and title cells both contain the section number (e.g. "2.1 . 2.1 Kiến thức...")
+            rest = re.sub(rf"^{re.escape(nid)}\s*\.?\s+", "", rest).strip()
+            rf = fold_vi(rest)
+            if flag is not None or any(
+                k in rf
+                for k in (
+                    "kien thuc",
+                    "tu chon",
+                    "bat buoc",
+                    "chung chi",
+                    "co so nganh",
+                    "chuyen nganh",
+                    "tot nghiep",
+                    "giao duc",
+                    "dai cuong",
+                    "nganh",
+                    "khoa hoc tu nhien",
+                    "chinh tri",
+                    "nhap mon",
+                    "quan ly",
+                    "moi truong",
+                    "ngoai ngu",
+                )
+            ):
+                if quota is None:
+                    qm = re.search(r"(\d{1,3})\s*(?:tín\s*chỉ|tc|credits?)", rest, re.IGNORECASE)
+                    if qm:
+                        quota = int(qm.group(1))
+                if flag is None:
+                    flag = "TC" if "tu chon" in rf else "BB"
+                return {
+                    "id": f"S{nid}",
+                    "title": _extract_vietnamese_name(rest),
+                    "flag": flag,
+                    "quota": quota,
+                    "depth": nid.count(".") + 1,
+                }
 
-    # 4. Plain unnumbered subheadings in 2022-2023 CTĐT (e.g. "Toán (Mathematics)", "Nhóm tự chọn A (chọn 9 tín chỉ...)")
+    # 4. Plain unnumbered subheadings in 2022-2023 CTĐT (e.g. "Toán (Mathematics)", "Ngành (Major)",
+    #    "Nhóm tự chọn A (chọn 9 tín chỉ...)", or STT-prefixed "4 Nhóm tự chọn A (chọn 3 tín chỉ...)")
+    if re.search(r"-\s*\d{2,3}(?:\.\d+)?\s*(?:tín\s*chỉ|credits?)", cleaned, re.IGNORECASE):
+        return None
+    plain_clean = re.sub(
+        r"^\d+\s+(?=(?:nhóm|nhom)\s+(?:tự\s+chọn|tu\s+chon|quản\s+lý|quan\s+ly))",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    plain_f = fold_vi(plain_clean)
     known_plain = (
         "toan (",
         "khoa hoc tu nhien",
@@ -857,10 +879,12 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
         "nhom quan ly",
         "nhom tu chon",
         "cac mon tu chon",
-        "quan ly",
+        "quan ly (",
+        "quan ly cho ky su",
         "co so nganh",
         "bat buoc nganh",
         "tu chon nganh",
+        "nganh (",
         "chuyen nganh",
         "tot nghiep",
         "tu chon tu do",
@@ -870,25 +894,25 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
         "chung chi",
     )
     if (
-        len(cleaned) <= 160
-        and not cleaned.endswith("-")
-        and cleaned.count("(") <= cleaned.count(")")
-        and any(cf.startswith(p) or f"({p}" in cf for p in known_plain)
+        len(plain_clean) <= 160
+        and not plain_clean.endswith("-")
+        and plain_clean.count("(") <= plain_clean.count(")")
+        and any(plain_f.startswith(p) or f"({p}" in plain_f for p in known_plain)
     ):
         if quota is None:
-            qm = re.search(r"(\d{1,3})\s*(?:tín\s*chỉ|tc|credits?)", cleaned, re.IGNORECASE)
+            qm = re.search(r"(\d{1,3})\s*(?:tín\s*chỉ|tc|credits?)", plain_clean, re.IGNORECASE)
             if qm:
                 quota = int(qm.group(1))
         if flag is None:
             flag = (
                 "TC"
-                if any(k in cf for k in ("tu chon", "elective", "chon ", "toi thieu"))
-                and "bat buoc" not in cf
+                if any(k in plain_f for k in ("tu chon", "elective", "chon ", "toi thieu"))
+                and "bat buoc" not in plain_f
                 else "BB"
             )
         return {
-            "id": slugify(cleaned[:40]).upper()[:16],
-            "title": _extract_vietnamese_name(cleaned),
+            "id": slugify(plain_clean[:40]).upper()[:16],
+            "title": _extract_vietnamese_name(plain_clean),
             "flag": flag,
             "quota": quota,
             "depth": 2,
@@ -900,6 +924,21 @@ def _parse_block_heading(text: str) -> dict[str, Any] | None:
 def _is_track_heading(block_id: str, title: str, mandatory: bool) -> bool:
     """Return True if a block represents a specialty or major elective concentration track."""
     tf = fold_vi(title)
+    # Explicit specialty/orientation headings (e.g. "Chuyên ngành: Quản lý Công nghiệp",
+    # "Chuyên ngành: Quản lý Tài nguyên Đất và Khoáng sản") are ALWAYS tracks even when the
+    # specialty name itself contains general-ed words like "quản lý" or "môi trường".
+    if ("chuyen nganh:" in tf or "dinh huong:" in tf) and not re.search(
+        r"-\s*\d{2,3}(?:\.\d+)?\s*(?:tin\s*chi|credits?)", tf
+    ):
+        return True
+    # Mandatory major foundation/core blocks (e.g. "Cơ sở Ngành/Chuyên ngành (Core courses)")
+    # are NOT mutually-exclusive specialty tracks unless explicitly elective/orientation-scoped.
+    if (
+        "co so nganh" in tf
+        and mandatory
+        and not any(k in tf for k in ("tu chon", "dinh huong", "- chuyen nganh"))
+    ):
+        return False
     if _has_math_heading_cue(tf) or any(
         k in tf
         for k in (
@@ -925,13 +964,18 @@ def _is_track_heading(block_id: str, title: str, mandatory: bool) -> bool:
         k in tf
         for k in ("chuyen nganh", "dinh huong", "huong chuyen sau", "nhom tu chon", "chuyen sau")
     ):
-        # Exclude generic top-level container titles like "Ngành/Chuyên ngành" or "Các môn chuyên ngành"
-        return tf not in {
+        # Exclude generic top-level container / project titles (stripping English parens like "(Major Courses)")
+        tf_vi = re.sub(r"\s*\([^)]*\)", "", tf).strip()
+        return tf_vi not in {
             "nganh/chuyen nganh",
             "chuyen nganh",
+            "chuyen nganh chung",
+            "khoi kien thuc chuyen nganh chung",
             "cac mon chuyen nganh",
+            "bat buoc chuyen nganh",
             "tu chon chuyen nganh",
             "kien thuc chuyen nganh",
+            "do an chuyen nganh",
         }
     return bool(
         not mandatory
@@ -1059,23 +1103,31 @@ def _parse_spanning_cell_lines(
     state: dict[str, Any],
     on_heading: Any,
     on_course: Any,
+    fallback_credits: int | None = None,
 ) -> None:
     """Handle merged/spanning cells that may contain headings AND swallowed course rows."""
     lines = [_clean(ln) for ln in cell_text.splitlines() if _clean(ln)]
     if not lines:
         return
+    if state.get("mode") == "appendix":
+        return
 
     # Fast check: does this cell contain any course code at all?
     has_code = any(_COURSE_CODE_INLINE_RE.search(ln) for ln in lines)
     if not has_code:
-        # Join all lines in case of a multi-line wrapped heading
         joined = _clean(" ".join(lines))
+        if _is_elective_appendix_banner(fold_vi(joined)):
+            state["mode"] = "appendix"
+            return
         heading = _parse_block_heading(joined)
         if heading:
             on_heading(heading)
             return
         # Try line by line if multiple headings were merged into one cell
         for ln in lines:
+            if _is_elective_appendix_banner(fold_vi(ln)):
+                state["mode"] = "appendix"
+                return
             h = _parse_block_heading(ln)
             if h:
                 on_heading(h)
@@ -1085,23 +1137,42 @@ def _parse_spanning_cell_lines(
     _span_course_re = re.compile(
         r"^(?:(\d+(?:\.\d+)?)\s+)?([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\*?\s+(?:([^\d\n]{1,40}?)\s+)?(\d{1,2})\b(.*)$"
     )
+    _span_course_nocred_re = re.compile(
+        r"^(\d+(?:\.\d+)?)\s+([A-Z]{2}\d{3}[0-9A-Z]|ENG_G[CTE](?:_\d+)?|JPN_(?:GC|N[23])|FRA_GC|CNTTCB|SA\d{4})\*?(?:\s+(?!\((?:TQ|HT|SHT|SH|KN)\))(.*))?$"
+    )
     pending_heading_lines: list[str] = []
     pending_title_lines: list[str] = []
     i = 0
     while i < len(lines):
         ln = lines[i]
+        if _is_elective_appendix_banner(fold_vi(ln)):
+            state["mode"] = "appendix"
+            return
         m_row = _span_course_re.match(ln)
-        if m_row:
+        m_nocred = (
+            _span_course_nocred_re.match(ln)
+            if (m_row is None and fallback_credits is not None)
+            else None
+        )
+        if m_row or m_nocred:
             if pending_heading_lines:
                 h = _parse_block_heading(_clean(" ".join(pending_heading_lines)))
                 if h:
                     on_heading(h)
                 pending_heading_lines.clear()
-            stt = m_row.group(1) or ""
-            code = m_row.group(2).upper()
-            wrapped_title_tail = (m_row.group(3) or "").strip()
-            credits = int(m_row.group(4))
-            tail = m_row.group(5).strip()
+            if m_row is not None:
+                stt = m_row.group(1) or ""
+                code = m_row.group(2).upper()
+                wrapped_title_tail = (m_row.group(3) or "").strip()
+                credits = int(m_row.group(4))
+                tail = m_row.group(5).strip()
+            else:
+                assert m_nocred is not None and fallback_credits is not None
+                stt = m_nocred.group(1) or ""
+                code = m_nocred.group(2).upper()
+                wrapped_title_tail = ""
+                credits = int(fallback_credits)
+                tail = (m_nocred.group(3) or "").strip()
             # Vietnamese title is typically the last non-heading line right before `1 MT1003 4`
             vi_name = ""
             if pending_title_lines:
@@ -1137,8 +1208,12 @@ def _parse_spanning_cell_lines(
             # Check if the immediately following line is a course row BEFORE treating a plain
             # Vietnamese course title (like "Nhập môn về lập trình" or "Quản lý dự án cho kỹ sư")
             # as a plain block heading!
-            lookahead_has_code = (
-                i + 1 < len(lines) and _span_course_re.match(lines[i + 1]) is not None
+            lookahead_has_code = i + 1 < len(lines) and (
+                _span_course_re.match(lines[i + 1]) is not None
+                or (
+                    fallback_credits is not None
+                    and _span_course_nocred_re.match(lines[i + 1]) is not None
+                )
             )
             is_explicit_heading = bool(
                 _BLOCK_HEADING_RE.match(ln)
@@ -1147,7 +1222,7 @@ def _parse_spanning_cell_lines(
                 or _TRAILING_BB_TC_RE.search(ln)
                 or _REQUIRE_CREDITS_RE.search(ln)
                 or "(" in ln
-                or fold_vi(ln).startswith(("nhom ", "tu chon ", "chuyen nganh "))
+                or fold_vi(ln).startswith(("nhom ", "tu chon ", "chuyen nganh ", "nganh ("))
             )
             h = (
                 None
@@ -1188,16 +1263,31 @@ def _make_pdf_parse_callbacks(
     """Build unified ``(on_heading, on_course)`` callbacks shared by pdfplumber and pypdf paths."""
 
     def on_heading(h: dict[str, Any]) -> None:
+        if state["mode"] == "appendix":
+            return
         bid = h["id"]
         title = h["title"]
         depth = h["depth"]
         flag = h["flag"]
         quota = h["quota"]
 
+        prev_block_f = fold_vi(state.get("block_title") or "")
+        parent_f = fold_vi(state.get("parent_title") or "")
+        is_gened_science_elective = (
+            bid.startswith("NHOM_TU_CHON_")
+            and any(k in parent_f for k in ("dai cuong", "general"))
+            and _has_math_heading_cue(prev_block_f)
+        )
+        if is_gened_science_elective:
+            bid = f"{bid[:12]}_SCI"
+
         if depth <= 1:
             state["parent_title"] = title
+            state["sub_parent_title"] = ""
             state["mandatory"] = flag != "TC"
         else:
+            if depth == 2:
+                state["sub_parent_title"] = title
             if flag == "TC":
                 state["mandatory"] = False
             elif flag == "BB":
@@ -1207,13 +1297,22 @@ def _make_pdf_parse_callbacks(
         state["block_title"] = title
         state["started_structure"] = True
 
-        cat = classify_canonical_category(
-            "XX0000",
-            title,
-            title,
-            parent_title=state["parent_title"],
-            mandatory=state["mandatory"],
-            faculty_id=faculty_id,
+        eff_parent_title = (
+            state.get("sub_parent_title") or state["parent_title"]
+            if depth >= 3
+            else state["parent_title"]
+        )
+        cat = (
+            "math_science"
+            if is_gened_science_elective
+            else classify_canonical_category(
+                "XX0000",
+                title,
+                title,
+                parent_title=eff_parent_title,
+                mandatory=state["mandatory"],
+                faculty_id=faculty_id,
+            )
         )
         if quota is not None:
             block_quotas[bid] = {
@@ -1222,7 +1321,9 @@ def _make_pdf_parse_callbacks(
                 "credits": quota,
                 "cat": cat,
             }
-        if _is_track_heading(bid, title, bool(state["mandatory"])):
+        if not is_gened_science_elective and _is_track_heading(
+            bid, title, bool(state["mandatory"])
+        ):
             tracks.setdefault(
                 bid,
                 {
@@ -1243,6 +1344,8 @@ def _make_pdf_parse_callbacks(
         notes_text: str,
         block_override: str,
     ) -> None:
+        if state["mode"] == "appendix":
+            return
         code_u = code.strip().rstrip("*").upper()
         if not _COURSE_CODE_RE.fullmatch(code_u):
             return
@@ -1380,6 +1483,34 @@ def _is_teaching_plan_banner(row_f: str) -> bool:
     return "ke hoach giang day" in row_f or "teaching plan" in row_f or "program plan" in row_f
 
 
+def _is_elective_appendix_banner(row_f: str) -> bool:
+    """Return True for the 2021-2023 post-curriculum '**' specialty elective breakdown appendix
+    that repeats subset quotas ('chọn 1/2/6 TC') and must not clobber main curriculum block_quotas."""
+    return (
+        "hoc phan trong nhom tu chon **" in row_f
+        or "courses in the elective group **" in row_f
+        or ("nhom tu chon **" in row_f and "duoc quy dinh cho chuyen nganh" in row_f)
+    )
+
+
+def _extract_band_lines_text(page: Any, y_min: float, y_max: float) -> str:
+    """Reconstruct newline-joined text for all words within vertical band ``(y_min, y_max)``."""
+    band_lines: dict[int, list[tuple[float, str]]] = defaultdict(list)
+    for w in page.extract_words() or []:
+        top = float(w.get("top", 0.0))
+        if y_min <= top <= y_max:
+            w_txt = str(w.get("text") or "").strip()
+            if w_txt:
+                band_lines[round(top / 4.0)].append((float(w.get("x0", 0.0)), w_txt))
+    out_lines: list[str] = []
+    for _, line_words in sorted(band_lines.items()):
+        line_words.sort(key=lambda t: t[0])
+        line_txt = _clean(" ".join(t[1] for t in line_words))
+        if line_txt:
+            out_lines.append(line_txt)
+    return "\n".join(out_lines)
+
+
 def _find_d2_teaching_plan_y(page: Any) -> float | None:
     """Locate the y-coordinate of an explicit 'D.2. Kế hoạch giảng dạy / Teaching plan' line (never 'D.2. Chuyên ngành')."""
     lines_by_y: dict[int, list[tuple[float, float, str]]] = defaultdict(list)
@@ -1427,6 +1558,9 @@ def _apply_non_table_headings(
             state["mode"] = "teaching_plan"
             state["semester"] = None
             state["in_elective_sem"] = False
+            break
+        if _is_elective_appendix_banner(lf):
+            state["mode"] = "appendix"
             break
         if _is_structure_banner(lf):
             continue
@@ -1592,7 +1726,12 @@ def parse_curriculum_pdf(
                         state["semester"] = None
                         state["in_elective_sem"] = False
 
-                    for row in tbl:
+                    t_rows = (
+                        getattr(table_objs[t_idx], "rows", None)
+                        if t_idx < len(table_objs)
+                        else None
+                    )
+                    for r_idx, row in enumerate(tbl):
                         if not row:
                             continue
                         non_empty = [c for c in row if _clean(c)]
@@ -1607,7 +1746,7 @@ def parse_curriculum_pdf(
 
                         # 2. Check for Semester banners FIRST (since some banners say
                         # "Kế hoạch giảng dạy (Học kỳ 1 - 2024)" or "Kế hoạch giảng dạy học kì I"),
-                        # then Structure vs Teaching Plan transitions.
+                        # then Structure vs Teaching Plan vs Specialty Appendix transitions.
                         first_cell = _clean(row[0])
                         row_joined = _clean(" ".join(_clean(c) for c in row if c))
                         row_f = fold_vi(row_joined)
@@ -1646,6 +1785,13 @@ def parse_curriculum_pdf(
                             state["mode"] = "teaching_plan"
                             state["semester"] = None
                             state["in_elective_sem"] = False
+                            continue
+
+                        if _is_elective_appendix_banner(row_f):
+                            state["mode"] = "appendix"
+                            continue
+
+                        if state["mode"] == "appendix":
                             continue
 
                         if state["mode"] == "teaching_plan":
@@ -1725,11 +1871,40 @@ def parse_curriculum_pdf(
                                 state["in_elective_sem"] = True
                             continue
 
+                        # Recover borderless single-column STT-only rows (e.g. ['17\n17.1', None, ...])
+                        # whose heading + first course text sit in the same row bbox on the page.
+                        if (
+                            len(non_empty) == 1
+                            and first_cell
+                            and re.fullmatch(r"[\d.\s]+", first_cell)
+                            and t_rows is not None
+                            and r_idx < len(t_rows)
+                        ):
+                            row_bbox = getattr(t_rows[r_idx], "bbox", None)
+                            if row_bbox is not None:
+                                band_txt = _extract_band_lines_text(
+                                    page, float(row_bbox[1]) - 2.0, float(row_bbox[3]) + 2.0
+                                )
+                                if band_txt:
+                                    _fallback_parse_page_text(
+                                        band_txt,
+                                        state=state,
+                                        on_heading=on_heading,
+                                        on_course=on_course,
+                                    )
+                                    continue
+
                         # Structure mode: check if this row is a block heading or merged heading+course cell
                         # Combine non-empty cells except trailing pure-credit column
                         raw_primary = row[0] or ""
-                        if not _clean(raw_primary) and len(non_empty) == 1:
-                            # Continuation English-only row like [None, None, 'Calculus 1', None, None, None]
+                        col1_val = _clean(row[1]) if len(row) > 1 else ""
+                        if (
+                            not _clean(raw_primary)
+                            and len(non_empty) == 1
+                            and (not col1_val or _parse_block_heading(col1_val) is None)
+                        ):
+                            # Continuation English-only row or col-2 sub-label inside elective pool
+                            # (while preserving col-1 block headings like ['', 'Ngoại ngữ (Foreign Language)'])
                             continue
 
                         # If credits column has a number on a heading row, attach it for _parse_block_heading
@@ -1746,33 +1921,39 @@ def parse_curriculum_pdf(
                                 state=state,
                                 on_heading=on_heading,
                                 on_course=on_course,
+                                fallback_credits=int(cred_tail) if cred_tail.isdigit() else None,
                             )
                             continue
 
                         # Handle multi-line Roman heading cells:
-                        # - Top-level Roman headings with English translation on line 2 (e.g.
-                        #   "II. Các môn bắt buộc và tự chọn của chuyên ngành 65\nCompulsary and Elective...")
-                        # - Roman specialty cells that swallowed a following "1 Tự chọn tự do (Tối thiểu 9 TC)"
-                        #   placeholder row (e.g. CSE 2020 II.3..II.6).
+                        # - Header+Roman merged cells (e.g. "STT MSMH...\nNo. Course ID...\nI. Các môn bắt buộc 88")
+                        # - Top-level Roman headings with English translation on line 2
+                        # - Roman specialty cells with wrapped title + standalone credit line ("50") or swallowed placeholder
                         if raw_primary and "\n" in raw_primary:
                             prim_lines = [_clean(x) for x in raw_primary.splitlines() if _clean(x)]
-                            roman_line = next(
-                                (
-                                    ln
-                                    for ln in prim_lines
-                                    if (rm := _ROMAN_HEADING_RE.match(ln)) is not None
-                                    and "." in rm.group(1)
-                                ),
-                                None,
-                            )
-                            if (
-                                roman_line is None
-                                and prim_lines
-                                and _ROMAN_HEADING_RE.match(prim_lines[0]) is not None
-                            ):
-                                roman_line = prim_lines[0]
-                            if roman_line is not None:
+                            roman_idx: int | None = None
+                            for idx_p, ln_p in enumerate(prim_lines):
+                                rm_p = _ROMAN_HEADING_RE.match(ln_p)
+                                if rm_p is not None and "." in rm_p.group(1):
+                                    roman_idx = idx_p
+                                    break
+                            if roman_idx is None:
+                                for idx_p, ln_p in enumerate(prim_lines):
+                                    if (
+                                        _ROMAN_HEADING_RE.match(ln_p) is not None
+                                        and _parse_block_heading(ln_p) is not None
+                                    ):
+                                        roman_idx = idx_p
+                                        break
+                            if roman_idx is not None:
+                                roman_line = prim_lines[roman_idx]
                                 first_cred = cred_lines[0] if cred_lines else ""
+                                if (
+                                    not first_cred.isdigit()
+                                    and roman_idx + 1 < len(prim_lines)
+                                    and prim_lines[roman_idx + 1].isdigit()
+                                ):
+                                    first_cred = prim_lines[roman_idx + 1]
                                 roman_cand = roman_line
                                 if first_cred.isdigit() and not re.search(
                                     r"\s\d{1,3}$", roman_cand
@@ -1783,14 +1964,40 @@ def parse_curriculum_pdf(
                                     on_heading(roman_h)
                                     continue
 
-                        # Assemble full heading text from non-None cells (excluding English-only continuation)
+                        # Assemble full heading text from non-None cells (rejoining PDF column-split [BB]/[TC] tokens)
                         candidate_parts = [_clean(c) for c in row if _clean(c)]
                         candidate_text = _clean(" ".join(candidate_parts))
+                        candidate_text = re.sub(
+                            r"\[\s*([BT])\s+([BC])\s*\]", r"[\1\2]", candidate_text
+                        )
+                        candidate_text = re.sub(
+                            r"\[\s*([BT])\s*(\d{1,2})\s*([BC])\s*\]",
+                            r"[\1\3] \2",
+                            candidate_text,
+                        )
                         if cred_tail.isdigit() and not candidate_text.endswith(cred_tail):
                             candidate_text = f"{candidate_text} {cred_tail}"
 
                         heading = _parse_block_heading(candidate_text)
                         if heading:
+                            if (
+                                heading["quota"] is None
+                                and raw_cred_cell
+                                and not cred_tail.isdigit()
+                                and len(row) > 2
+                                and row[1] is None
+                                and row[2] is None
+                            ):
+                                # Recover credit digit interleaved into overlapping spanning heading text
+                                # (e.g. 'roup of Ma3' or 'nghi 3' in credits column).
+                                cleaned_cred = re.sub(
+                                    r"(?i)\b(?:part|phần|phan|nhóm|nhom|group|level)\s*\d+",
+                                    "",
+                                    cred_tail,
+                                )
+                                embedded_nums = re.findall(r"(?<!\d)(\d{1,2})(?!\d)", cleaned_cred)
+                                if len(embedded_nums) == 1 and 1 <= int(embedded_nums[0]) <= 60:
+                                    heading["quota"] = int(embedded_nums[0])
                             on_heading(heading)
                             continue
 
@@ -1801,6 +2008,7 @@ def parse_curriculum_pdf(
                                 state=state,
                                 on_heading=on_heading,
                                 on_course=on_course,
+                                fallback_credits=int(cred_tail) if cred_tail.isdigit() else None,
                             )
 
                     if t_idx < len(table_objs):
@@ -1818,6 +2026,8 @@ def parse_curriculum_pdf(
                     )
 
                 # Page-level text fallback: recover any courses missed by table extraction
+                if state["mode"] == "appendix" and state_before_page["mode"] == "appendix":
+                    continue
                 page_codes = {m.upper() for m in _COURSE_CODE_INLINE_RE.findall(page_txt)}
                 is_tp_page = (
                     state["mode"] == "teaching_plan" or state_before_page["mode"] == "teaching_plan"
@@ -2060,6 +2270,12 @@ def _fallback_parse_page_text(
                 state["in_elective_sem"] = False
                 prev_vi = ""
                 continue
+        if _is_elective_appendix_banner(lf):
+            state["mode"] = "appendix"
+            prev_vi = ""
+            continue
+        if state["mode"] == "appendix":
+            continue
         if state["mode"] == "teaching_plan":
             if "cac hoc phan bat buoc" in lf or "compuls" in lf:
                 state["in_elective_sem"] = False
@@ -2279,9 +2495,16 @@ def _filter_tracks_for_shared_pdf_major(
     if not sibling_fs:
         return tracks
     non_matching = [t for t in tracks if t not in matching]
-    if any(
-        any(sf in fold_vi(str(t.get("label") or "")) for sf in sibling_fs) for t in non_matching
-    ):
+    if len(matching) < 2:
+        return tracks
+    matched_siblings: set[str] = set()
+    for t in non_matching:
+        lf = fold_vi(str(t.get("label") or ""))
+        hit = next((sf for sf in sibling_fs if sf in lf), None)
+        if hit is None:
+            return tracks
+        matched_siblings.add(hit)
+    if len(matched_siblings) >= 2:
         return matching
     return tracks
 
@@ -2312,6 +2535,8 @@ def build_catalog_bundle(
 
     jobs: dict[tuple[str, str], tuple[str, str, str, str]] = {}
     fid_majors: dict[str, set[str]] = defaultdict(set)
+    fid_sha: dict[str, str] = {}
+    sha_majors: dict[str, set[str]] = defaultdict(set)
     faculty_major_names: dict[str, set[str]] = defaultdict(set)
     for row in spa_index.get("rows", []):
         fac_id = faculty_id_for(str(row["faculty"]).strip())
@@ -2326,6 +2551,12 @@ def build_catalog_bundle(
                     continue
                 if kind in ("combined", "ctdt"):
                     fid_majors[fid].add(row_major_key)
+                    if fid not in fid_sha:
+                        p_sha = pdf_dir / f"{fid}.pdf"
+                        if p_sha.is_file():
+                            fid_sha[fid] = hashlib.sha256(p_sha.read_bytes()).hexdigest()
+                    if fid in fid_sha:
+                        sha_majors[fid_sha[fid]].add(row_major_key)
                 key = (fid, kind)
                 if key in jobs or key in pdf_cache:
                     continue
@@ -2447,6 +2678,7 @@ def build_catalog_bundle(
             file_ids_used: dict[str, str] = {}
             parse_statuses: dict[str, str] = {}
             inherited_ctdt_from: int | None = None
+            inherited_src_fid = ""
 
             if comb_item:
                 fid = comb_item["file_id"]
@@ -2527,6 +2759,7 @@ def build_catalog_bundle(
                                                 if prev_t is None or term < prev_t:
                                                     mandatory_terms[c] = term
                                 inherited_ctdt_from = prev_yr
+                                inherited_src_fid = str(prev_src["file_id"])
                                 break
 
                 if parsed_k is not None and parsed_k["status"] == "ok":
@@ -2590,16 +2823,44 @@ def build_catalog_bundle(
                                 resolved_gates.setdefault(c, gv)
                 tctl_gates = resolved_gates
 
+            # Resolve missing total_credits (e.g. KHGD-only 5-year PFIEV cohorts) from the nearest
+            # sibling cohort of the exact same major before falling back to 132.
+            if total_credits is None:
+                for sib_yr in sorted(
+                    (y for y in cohorts_by_year if y != cohort_year),
+                    key=lambda y: (abs(y - cohort_year), -y),
+                ):
+                    sib_b = cohorts_by_year[sib_yr]
+                    sib_src = sib_b.get("ctdt") or sib_b.get("combined") or sib_b.get("khgd")
+                    sib_kind = (
+                        "ctdt"
+                        if sib_b.get("ctdt")
+                        else ("combined" if sib_b.get("combined") else "khgd")
+                    )
+                    if not sib_src:
+                        continue
+                    parsed_sib = get_parsed(sib_src["file_id"], sib_kind, fac_id)
+                    if parsed_sib.get("status") == "ok" and parsed_sib.get("total_credits"):
+                        total_credits = int(parsed_sib["total_credits"])
+                        break
+
             # Isolate specialty tracks when a multi-specialty PDF covers multiple sibling majors (e.g. CTTT 2024)
-            shared_src_fid = file_ids_used.get("combined") or file_ids_used.get("ctdt") or ""
+            shared_src_fid = (
+                file_ids_used.get("combined") or file_ids_used.get("ctdt") or inherited_src_fid
+            )
             if tracks:
+                is_shared_pdf = bool(
+                    shared_src_fid
+                    and (
+                        len(fid_majors.get(shared_src_fid, ())) >= 2
+                        or len(sha_majors.get(fid_sha.get(shared_src_fid, ""), ())) >= 2
+                    )
+                )
                 tracks = _filter_tracks_for_shared_pdf_major(
                     tracks,
                     major_name,
                     faculty_major_names.get(fac_id, ()),
-                    shared_file_id=bool(
-                        shared_src_fid and len(fid_majors.get(shared_src_fid, ())) >= 2
-                    ),
+                    shared_file_id=is_shared_pdf,
                 )
 
             # Update global deduplicated course registry

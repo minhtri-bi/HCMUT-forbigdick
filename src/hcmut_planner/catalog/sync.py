@@ -793,15 +793,26 @@ def fetch_and_ingest_hcmut_updates(
                             prev = mandatory_terms.get(c)
                             if prev is None or term < prev:
                                 mandatory_terms[c] = term
+                        for c, gate in parsed_k.get("tctl_gates", {}).items():
+                            tctl_gates.setdefault(c, gate)
                         for c, kinfo in parsed_k["courses"].items():
                             if c not in prog_courses:
                                 prog_courses[c] = copy.deepcopy(kinfo)
-                            elif kinfo["rules"]:
-                                seen_r = {(r[0], r[1]) for r in prog_courses[c]["rules"]}
-                                for r in kinfo["rules"]:
-                                    if (r[0], r[1]) not in seen_r:
-                                        seen_r.add((r[0], r[1]))
-                                        prog_courses[c]["rules"].append(r)
+                            else:
+                                cur = prog_courses[c]
+                                if (not cur.get("name") or cur["name"] == c) and kinfo.get("name"):
+                                    cur["name"] = kinfo["name"]
+                                if (
+                                    int(cur.get("credits") or 0) == 0
+                                    and int(kinfo.get("credits") or 0) > 0
+                                ):
+                                    cur["credits"] = kinfo["credits"]
+                                if kinfo["rules"]:
+                                    seen_r = {(r[0], r[1]) for r in cur["rules"]}
+                                    for r in kinfo["rules"]:
+                                        if (r[0], r[1]) not in seen_r:
+                                            seen_r.add((r[0], r[1]))
+                                            cur["rules"].append(r)
 
         if not prog_courses:
             skipped.append({"key": key, "reason": "no_courses_extracted"})

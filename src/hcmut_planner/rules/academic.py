@@ -1708,7 +1708,12 @@ def _is_child_block_id(parent: str, other: str, *, collapse_doubled: bool = Fals
         return False
     p_toks = _block_id_tokens(p, collapse_doubled=collapse_doubled)
     o_toks = _block_id_tokens(o, collapse_doubled=collapse_doubled)
-    if p_toks and len(o_toks) > len(p_toks) and o_toks[: len(p_toks)] == p_toks:
+    if (
+        p_toks
+        and len(o_toks) > len(p_toks)
+        and o_toks[: len(p_toks)] == p_toks
+        and not o_toks[len(p_toks)].isalpha()
+    ):
         return True
     return bool(
         re.fullmatch(r"[A-Z]\d+", p) and o.startswith(p) and len(o) > len(p) and o[len(p)].isdigit()
@@ -1732,6 +1737,7 @@ def compute_canonical_block_quotas(
 ) -> dict[str, int]:
     """Compute non-double-counted required credits per canonical category for a program."""
     required: dict[str, int] = defaultdict(int)
+    mandatory_counted_cats: set[str] = set()
     has_positive_parsed_quotas = False
     covered_course_codes: set[str] = set()
     prog_courses: dict[str, Any] = (
@@ -1859,6 +1865,16 @@ def compute_canonical_block_quotas(
         def _is_parent(parent_id: str, child_id: str) -> bool:
             if parent_id in sibling_as_first_child:
                 return False
+            # Guard dotless sequential numbering (e.g. A1=15 Math vs A11=0 Defense alongside A2..A9):
+            # a 0-credit dotless block must never mask a positive-credit block as an empty container.
+            if (
+                re.fullmatch(r"[A-Z]\d+", parent_id.strip().upper())
+                and "." not in child_id
+                and child_id.strip().upper().startswith(parent_id.strip().upper())
+                and int((quotas.get(parent_id) or {}).get("credits") or 0) > 0
+                and int((quotas.get(child_id) or {}).get("credits") or 0) <= 0
+            ):
+                return False
             return _is_child_block_id(parent_id, child_id, collapse_doubled=collapse_doubled)
 
         # Detect cross-root misnumbered orphan sub-blocks immediately following an empty container
@@ -1870,6 +1886,8 @@ def compute_canonical_block_quotas(
             _norm_block_id_key(g) for pc in prog_courses.values() for g in _prog_course_groups(pc)
         }
         cross_root_containers: set[str] = set()
+        cross_root_parent_credits: dict[str, int] = {}
+        cross_root_children: dict[str, list[str]] = {}
         for idx_b, bid in enumerate(dedup_ids):
             p_cr = int(quotas[bid].get("credits") or 0)
             if p_cr <= 0 or any(_is_parent(bid, o) for o in dedup_ids):
@@ -1881,30 +1899,48 @@ def compute_canonical_block_quotas(
             if len(nxt_toks) < 2 or nxt_toks[0] == b_toks[0]:
                 continue
             orphan_parent = nxt_toks[:-1]
-            if orphan_parent in dedup_tok_set:
-                continue
+            bid_title_f = fold_vi(str(quotas[bid].get("title") or ""))
             is_arabic_roman_pair = (
-                len(nxt_toks) == 2
+                orphan_parent not in dedup_tok_set
+                and len(nxt_toks) == 2
                 and len(b_toks) == 2
                 and b_toks[0] == "S"
                 and _roman_to_digit.get(orphan_parent[0]) == b_toks[1]
             )
-            if not is_arabic_roman_pair:
+            is_named_group_container = (
+                len(nxt_toks) == 2
+                and len(orphan_parent) == 1
+                and len(orphan_parent[0]) == 1
+                and orphan_parent[0].isalpha()
+                and _norm_block_id_key(bid) not in direct_prog_groups
+                and (
+                    f"nhom {orphan_parent[0].lower()}" in bid_title_f
+                    or f"group {orphan_parent[0].lower()}" in bid_title_f
+                )
+            )
+            if not is_arabic_roman_pair and not is_named_group_container:
+                if orphan_parent in dedup_tok_set:
+                    continue
                 if _norm_block_id_key(bid) in direct_prog_groups:
                     continue
                 if len(nxt_toks) < 3 or orphan_parent[-1] != b_toks[-1]:
                     continue
             run_crs: list[int] = []
+            run_bids: list[str] = []
             j = idx_b + 1
             while j < len(dedup_ids):
                 jt = _block_id_tokens(dedup_ids[j], collapse_doubled=collapse_doubled)
                 if len(jt) == len(nxt_toks) and jt[:-1] == orphan_parent:
                     run_crs.append(int(quotas[dedup_ids[j]].get("credits") or 0))
+                    run_bids.append(dedup_ids[j])
                     j += 1
                 else:
                     break
             if len(run_crs) >= 2 and all(c > 0 for c in run_crs) and sum(run_crs) == p_cr:
                 cross_root_containers.add(bid)
+                cross_root_children[bid] = run_bids
+                if not is_named_group_container:
+                    cross_root_parent_credits[".".join(orphan_parent)] = p_cr
 
         # 2. Detect mutually exclusive specialty/track alternative (OR) subtrees:
         #    - Parent P with credits C > 0 whose next-level branches (direct kids OR grouped
@@ -1973,6 +2009,47 @@ def compute_canonical_block_quotas(
                             continue
                         if idx_br in heavy_set or not keep_non_heavy:
                             excluded_branches.update(mems)
+                elif sum(branch_crs) > p_cr * 1.15:
+                    # Multi-block OR-tracks inside a single parent budget (e.g. C2=25 containing
+                    # C2.1=10 common + OR-pair C2.2.1=9/C2.2.2=9 + OR-pair C2.3.1=6/C2.3.2=6, or
+                    # C1.2=26 containing C1.2.1=11 + track pairs (9,9) and (6,6)): prune duplicate
+                    # equal-credit OR-siblings only when doing so brings total cleanly into p_cr.
+                    cand_excludes: list[str] = []
+                    cand_saved = 0
+                    for _, mems in branch_items:
+                        if len(mems) >= 2:
+                            m_crs = [int(quotas[m].get("credits") or 0) for m in mems]
+                            if len(set(m_crs)) == 1 and m_crs[0] > 0:
+                                cand_excludes.extend(mems[1:])
+                                cand_saved += sum(m_crs[1:])
+                    if (
+                        cand_saved > 0
+                        and p_cr * 0.85 <= sum(branch_crs) - cand_saved <= p_cr * 1.15
+                    ):
+                        excluded_branches.update(cand_excludes)
+                    elif not cand_excludes:
+                        by_cr_tracks: dict[int, list[str]] = defaultdict(list)
+                        for _, mems in branch_items:
+                            if len(mems) == 1:
+                                m = mems[0]
+                                mf = fold_vi(str(quotas[m].get("title") or ""))
+                                if (
+                                    m in track_ids
+                                    or _norm_block_id_key(m) in track_ids_norm
+                                    or "nhom " in mf
+                                ):
+                                    by_cr_tracks[int(quotas[m].get("credits") or 0)].append(m)
+                        pair_excludes: list[str] = []
+                        pair_saved = 0
+                        for cr_k, t_mems in by_cr_tracks.items():
+                            if len(t_mems) >= 2 and cr_k > 0:
+                                pair_excludes.extend(t_mems[1:])
+                                pair_saved += cr_k * (len(t_mems) - 1)
+                        if (
+                            pair_saved > 0
+                            and p_cr * 0.85 <= sum(branch_crs) - pair_saved <= p_cr * 1.15
+                        ):
+                            excluded_branches.update(pair_excludes)
 
         def _branch_credit(b_id: str) -> int:
             if b_id in quotas and int(quotas[b_id].get("credits") or 0) > 0:
@@ -1988,13 +2065,23 @@ def compute_canonical_block_quotas(
             ]
             return sum(desc)
 
+        tok_to_bid: dict[tuple[str, ...], str] = {}
+        for bid_k in dedup_ids:
+            tok_to_bid.setdefault(_block_id_tokens(bid_k, collapse_doubled=collapse_doubled), bid_k)
         by_parent_branch: dict[str, set[str]] = defaultdict(set)
         for tid in track_ids:
             parts = tid.split(".")
-            for depth in range(1, len(parts)):
-                p_anc = ".".join(parts[:depth])
-                branch = ".".join(parts[: depth + 1])
-                by_parent_branch[p_anc].add(branch)
+            if len(parts) >= 2:
+                for depth in range(1, len(parts)):
+                    p_anc = ".".join(parts[:depth])
+                    branch = ".".join(parts[: depth + 1])
+                    by_parent_branch[p_anc].add(branch)
+            else:
+                t_toks = _block_id_tokens(tid, collapse_doubled=collapse_doubled)
+                if len(t_toks) >= 2:
+                    p_bid = tok_to_bid.get(t_toks[:-1])
+                    if p_bid is not None:
+                        by_parent_branch[p_bid].add(tid)
         for p_anc in sorted(by_parent_branch, key=lambda s: (s.count("."), len(s), s)):
             if p_anc in sibling_as_first_child:
                 continue
@@ -2011,7 +2098,9 @@ def compute_canonical_block_quotas(
             pos_crs = [c for c in b_crs if c > 0]
             if len(pos_crs) < 2:
                 continue
-            p_cr = int((quotas.get(p_anc) or {}).get("credits") or 0)
+            p_cr = int(
+                (quotas.get(p_anc) or {}).get("credits") or 0
+            ) or cross_root_parent_credits.get(p_anc, 0)
             if p_cr > 0:
                 # When every branch is directly a declared specialty track alongside mandatory non-track
                 # siblings (e.g. II.1=39 core alongside OR-tracks II.2=25 / II.3=25 inside II=72),
@@ -2033,6 +2122,11 @@ def compute_canonical_block_quotas(
                 if (
                     sum(pos_crs) > eff_p_cr * 1.15
                     and sum(1 for c in pos_crs if c >= int(eff_p_cr * 0.6)) >= 2
+                ) or (
+                    sum(pos_crs) > eff_p_cr
+                    and len(pos_crs) >= 2
+                    and min(pos_crs) >= 9
+                    and max(pos_crs) == min(pos_crs)
                 ):
                     for b in branches[1:]:
                         excluded_branches.add(b)
@@ -2042,6 +2136,11 @@ def compute_canonical_block_quotas(
                 if min(pos_crs) >= 9 and max(pos_crs) <= min(pos_crs) * 1.5 and sum(pos_crs) > 15:
                     for b in branches[1:]:
                         excluded_branches.add(b)
+
+        # Propagate OR-branch exclusions to cross-root child blocks (e.g. C2.2.2 excluded -> B.1/B.2 excluded).
+        for cr_parent, cr_kids in cross_root_children.items():
+            if any(cr_parent == ex or _is_parent(ex, cr_parent) for ex in excluded_branches):
+                excluded_branches.update(cr_kids)
 
         active_ids = [
             bid
@@ -2081,11 +2180,14 @@ def compute_canonical_block_quotas(
         dedup_leaf_aliases: dict[str, str] = {}
         seen_cross_root_leaves: dict[tuple[str, int, str], tuple[str, str]] = {}
         for bid in active_ids:
-            if any(_is_parent(bid, other) for other in active_ids):
-                continue
             info = quotas[bid]
             cr = int(info.get("credits") or 0)
             if cr <= 0:
+                continue
+            if any(
+                _is_parent(bid, other) and int(quotas[other].get("credits") or 0) > 0
+                for other in active_ids
+            ):
                 continue
             cat = str(info.get("cat") or "major_foundation")
             title_f = fold_vi(str(info.get("title") or ""))
@@ -2231,9 +2333,12 @@ def compute_canonical_block_quotas(
         has_major_core_leaf = any(lcat == "major_core" for _, _, lcat, _ in leaf_entries)
 
         for bid, cr, cat, leaf_title_f in leaf_entries:
+            leaf_mand = bool((quotas.get(bid) or {}).get("mandatory", True))
             members = leaf_members.get(bid) or []
             if not members:
                 required[cat] += cr
+                if leaf_mand:
+                    mandatory_counted_cats.add(cat)
                 continue
 
             has_subgroups = any(via_sub for _, _, _, _, _, _, via_sub in members)
@@ -2241,10 +2346,13 @@ def compute_canonical_block_quotas(
                 has_subgroups
                 or cat == "major_foundation"
                 or (cat == "political_law" and cr >= 20)
+                or (cat == "soft_skills_env" and cr >= 9)
                 or (cat == "major_core" and cr >= 35 and (bid == "II" or bid.startswith("II.")))
             )
             if not is_coarse_container:
                 required[cat] += cr
+                if leaf_mand:
+                    mandatory_counted_cats.add(cat)
                 for m_code, _, m_cat, m_mand, m_b23, from_ws, _ in members:
                     if not from_ws:
                         continue
@@ -2283,6 +2391,8 @@ def compute_canonical_block_quotas(
 
             if not all_cats or all_cats == {cat}:
                 required[cat] += cr
+                if leaf_mand:
+                    mandatory_counted_cats.add(cat)
                 for m_code, _, _, _, _, from_ws, _ in members:
                     if from_ws:
                         covered_course_codes.add(m_code)
@@ -2296,6 +2406,7 @@ def compute_canonical_block_quotas(
                 rem = cr
                 for c_cat, m_cr in mand_by_cat.items():
                     required[c_cat] += m_cr
+                    mandatory_counted_cats.add(c_cat)
                     rem -= m_cr
                 if rem > 0 and elec_by_cat:
                     if (
@@ -2330,6 +2441,7 @@ def compute_canonical_block_quotas(
                     g_val = mand_by_cat.get(gcat, 0)
                     if 0 < g_val <= min(gcap, rem):
                         required[gcat] += g_val
+                        mandatory_counted_cats.add(gcat)
                         allocated_cats.add(gcat)
                         rem -= g_val
                 if (
@@ -2343,10 +2455,13 @@ def compute_canonical_block_quotas(
                     mc_val = mand_by_cat.get("major_core", 0)
                     if 0 < mc_val <= rem:
                         required["major_core"] += mc_val
+                        mandatory_counted_cats.add("major_core")
                         allocated_cats.add("major_core")
                         rem -= mc_val
                 if rem > 0:
                     required[cat] += rem
+                    if leaf_mand:
+                        mandatory_counted_cats.add(cat)
                     allocated_cats.add(cat)
                 has_underparsed_anc = any(_is_parent(p_id, bid) for p_id in underparsed_parents)
                 for m_code, _, _, _, _, from_ws, _ in members:
@@ -2425,12 +2540,16 @@ def compute_canonical_block_quotas(
     prog_total_req = int((program or {}).get("total_credits") or 0)
     parsed_quota_count = len(program.get("block_quotas") or {}) if isinstance(program, dict) else 0
     projected_with_mandatory = sum(required.values()) + sum(
-        msum for cat, msum in mandatory_sums.items() if required.get(cat, 0) == 0
+        msum
+        for cat, msum in mandatory_sums.items()
+        if required.get(cat, 0) == 0 or (cat not in mandatory_counted_cats and cat != "management")
     )
     unparsed_overflow = prog_total_req > 0 and projected_with_mandatory > int(prog_total_req * 1.12)
     fallback_added_cats: set[str] = set()
     for cat, msum in mandatory_sums.items():
-        if required.get(cat, 0) == 0 and msum > 0:
+        if (
+            required.get(cat, 0) == 0 or (cat not in mandatory_counted_cats and cat != "management")
+        ) and msum > 0:
             eff_val = msum
             if unparsed_overflow:
                 # Legacy 2020-2023 shards without parsed block_quotas mark unscheduled choice-pool
@@ -2440,7 +2559,7 @@ def compute_canonical_block_quotas(
                     eff_val = t_val
                 if cat in {"intro", "soft_skills_env"} and eff_val > 6:
                     eff_val = 6
-            required[cat] = eff_val
+            required[cat] += eff_val
             fallback_added_cats.add(cat)
 
     # Fallback for Format-2 K26 shards whose PDF block_quotas were empty and mandatory flags

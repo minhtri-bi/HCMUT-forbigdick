@@ -931,9 +931,224 @@ def test_fetch_hcmut_curricula_script_reuses_catalog_sync_ssot():
     }
 
 
+def test_review_parser_and_quota_root_cause_regressions():
+    """Phase 3 review: cover duplicated numeric prefixes, 3-level/variant IDs, ** appendix isolation,
+    'Ngành (Major)', leading-STT 'Nhóm tự chọn', bare 'Quản lý' non-hijack, track heading rules,
+    shared-PDF track filter safety, and dotless A1/A11 + cross-root OR-branch quota math."""
+    from hcmut_planner.catalog.parser import (
+        _fallback_parse_page_text,
+        _filter_tracks_for_shared_pdf_major,
+        _is_track_heading,
+        _make_pdf_parse_callbacks,
+        _parse_block_heading,
+    )
+    from hcmut_planner.domain.models import WorkspaceCourse
+    from hcmut_planner.rules.academic import compute_canonical_block_quotas
+
+    # 1. Duplicated-prefix, space-dot, 3-level, and variant (_b) numeric headings (e.g. IM QTKD 2025)
+    h1 = _parse_block_heading(
+        "1. 1. Kiến thức giáo dục đại cương: (Compulsory General Knowledge: ) [BB] 39"
+    )
+    assert (
+        h1 is not None
+        and h1["id"] == "S1"
+        and h1["quota"] == 39
+        and h1["title"].startswith("Kiến thức")
+    )
+    h1b = _parse_block_heading(
+        "1.1_b. 1.1_b Nhóm tự chọn Khoa học tự nhiên (Chọn ít nhất 3 tín chỉ): [TC] 3"
+    )
+    assert h1b is not None and h1b["id"] == "S1.1_b" and h1b["flag"] == "TC" and h1b["quota"] == 3
+    h21 = _parse_block_heading("2.1 . 2.1 Kiến thức Cơ sở ngành: (Core Courses:) [BB] 29")
+    assert h21 is not None and h21["id"] == "S2.1" and h21["quota"] == 29
+    h221 = _parse_block_heading(
+        "2.2.1. Tự chọn ngành Quản trị kinh doanh (chọn 6 tín chỉ trong các môn sau): [TC]"
+    )
+    assert (
+        h221 is not None and h221["id"] == "S2.2.1" and h221["flag"] == "TC" and h221["quota"] == 6
+    )
+
+    # 2. 'Ngành (Major)' plain heading, STT-prefixed 'Nhóm tự chọn', cover-line rejection, and bare 'Quản lý' non-hijack
+    h_nganh = _parse_block_heading("Ngành (Major)")
+    assert h_nganh is not None and h_nganh["flag"] == "BB"
+    h_stt_nhom = _parse_block_heading("4 Nhóm tự chọn A (chọn 3 tín chỉ trong các học phần sau)")
+    assert h_stt_nhom is not None and h_stt_nhom["flag"] == "TC" and h_stt_nhom["quota"] == 3
+    assert _parse_block_heading("Chuyên ngành: Kỹ thuật Y sinh - 129.0 Tín chỉ") is None
+    assert _parse_block_heading("Quản lý rủi ro chuỗi cung ứng") is None
+    assert _parse_block_heading("Quản lý (Management for Engineers)") is not None
+
+    # 3. Track heading rules: explicit 'Chuyên ngành: Quản lý ...' MUST be a track;
+    #    mandatory 'Cơ sở Ngành/Chuyên ngành' and generic 'Chuyên ngành (Major Courses)' must NOT.
+    assert _is_track_heading("II.1", "Chuyên ngành: Quản lý Công nghiệp", True) is True
+    assert (
+        _is_track_heading("II.4", "Chuyên ngành: Quản lý Tài nguyên Đất và Khoáng sản", True)
+        is True
+    )
+    assert _is_track_heading("III.1", "Cơ sở Ngành/Chuyên ngành (Core courses)", True) is False
+    assert _is_track_heading("C2", "Chuyên ngành (Major Courses)", True) is False
+    assert (
+        _is_track_heading(
+            "D.2.2.1.1", "Bắt buộc chuyên ngành (Compulsory Speciality Courses)", True
+        )
+        is False
+    )
+
+    # 4. _filter_tracks_for_shared_pdf_major must NOT drop valid tracks on a single-major PDF
+    #    even when one specialty shares a name with a sibling major (e.g. IM 2020 QLCN + QTKD).
+    im_2020_tracks = [
+        {"id": "II.1", "label": "Chuyên ngành: Quản lý Công nghiệp", "codes": ["IM3001"]},
+        {"id": "II.2", "label": "Chuyên ngành: Quản trị Kinh doanh", "codes": ["IM3055"]},
+    ]
+    im_filtered = _filter_tracks_for_shared_pdf_major(
+        im_2020_tracks,
+        "Quản lý công nghiệp",
+        ["Quản lý công nghiệp", "Quản trị Kinh doanh", "Kỹ thuật Hệ thống Công nghiệp"],
+        shared_file_id=False,
+    )
+    assert len(im_filtered) == 2
+
+    # 5. '**' specialty appendix must NOT overwrite main curriculum block_quotas
+    state: dict = {
+        "mode": "structure",
+        "started_structure": True,
+        "block_id": "",
+        "block_title": "",
+        "parent_title": "",
+        "sub_parent_title": "",
+        "mandatory": True,
+        "semester": None,
+        "in_elective_sem": False,
+    }
+    courses: dict = {}
+    m_terms: dict = {}
+    bq: dict = {}
+    tracks: dict = {}
+    gates: dict = {}
+    on_h, on_c = _make_pdf_parse_callbacks(
+        state, courses, m_terms, bq, tracks, gates, faculty_id="ge"
+    )
+    appendix_sample = (
+        "Nhóm tự chọn A (chọn 7 tín chỉ trong các học phần sau) **\n"
+        "1 GE3001 Thăm dò địa chất 3\n"
+        "3. Tự chọn tự do: 9 tín chỉ (Free Electives: 9 Credits)\n"
+        "Học phần trong nhóm tự chọn ** được quy định cho chuyên ngành (Courses in the Elective Group ** specified for the Speciality)\n"
+        "** Chuyên ngành: Địa chất môi trường\n"
+        "Nhóm tự chọn A (chọn 1 tín chỉ trong các học phần sau)\n"
+        "1 GE3001 Thăm dò địa chất 3"
+    )
+    _fallback_parse_page_text(
+        appendix_sample,
+        state=state,
+        on_heading=on_h,
+        on_course=on_c,
+    )
+    assert bq["NHOM_TU_CHON_A_C"]["credits"] == 7
+    assert state["mode"] == "appendix"
+
+    # 5b. Spanning-cell fallback_credits must NOT misparse wrapped prerequisite continuation lines
+    #     like "CH2003 (KN) CH2051 (TQ)" as a course row for CH2003!
+    from hcmut_planner.catalog.parser import _parse_spanning_cell_lines
+
+    span_state = dict(state, mode="structure", block_id="CO_SO_NGANH", block_title="Cơ sở ngành")
+    span_courses: dict = {}
+    span_on_h, span_on_c = _make_pdf_parse_callbacks(
+        span_state, span_courses, {}, {}, {}, {}, faculty_id="ch"
+    )
+    _parse_spanning_cell_lines(
+        "Cơ sở ngành (Core)\nQuá trình thiết bị\n12 CH3011\nCH2003 (KN) CH2051 (TQ)",
+        state=span_state,
+        on_heading=span_on_h,
+        on_course=span_on_c,
+        fallback_credits=3,
+    )
+    assert "CH3011" in span_courses and span_courses["CH3011"]["credits"] == 3
+    assert "CH2003" not in span_courses
+
+    # 6. Rules quota edge cases: dotless A1=15 not masked by A11=0; S1.1 vs S1.1_b sibling;
+    #    elective-only math_science leaf preserves uncovered mandatory math courses.
+    q_edge = compute_canonical_block_quotas(
+        {
+            "total_credits": 27,
+            "block_quotas": {
+                "A1": {"title": "Toán", "mandatory": True, "credits": 15, "cat": "math_science"},
+                "A11": {"title": "GDQP", "mandatory": True, "credits": 0, "cat": "defense"},
+                "S1.1": {"title": "Toán 2", "mandatory": True, "credits": 9, "cat": "math_science"},
+                "S1.1_b": {
+                    "title": "KHTN tự chọn",
+                    "mandatory": False,
+                    "credits": 3,
+                    "cat": "math_science",
+                },
+            },
+            "courses": {},
+        },
+        {},
+    )
+    assert q_edge.get("math_science") == 27
+
+    q_elec_plus_mand = compute_canonical_block_quotas(
+        {
+            "total_credits": 12,
+            "block_quotas": {
+                "NHOM_TU_CHON_SCI": {
+                    "title": "Nhóm tự chọn A (chọn 3 TC)",
+                    "mandatory": False,
+                    "credits": 3,
+                    "cat": "math_science",
+                }
+            },
+            "courses": {
+                "CH1003": {"g": ["NHOM_TU_CHON_SCI"], "cat": "math_science", "m": False},
+                "MT1007": {"g": ["TOAN_MATHEMATICS"], "cat": "math_science", "m": True},
+                "MT1017": {"g": ["TOAN_MATHEMATICS"], "cat": "math_science", "m": True},
+                "IM1017": {"g": ["TOAN_MATHEMATICS"], "cat": "math_science", "m": True},
+            },
+        },
+        {
+            "CH1003": WorkspaceCourse(
+                code="CH1003",
+                name="Hóa đại cương",
+                credits=3,
+                groups=("NHOM_TU_CHON_SCI",),
+                canonical_category="math_science",
+                is_mandatory=False,
+            ),
+            "MT1007": WorkspaceCourse(
+                code="MT1007",
+                name="ĐSTT",
+                credits=3,
+                groups=("TOAN_MATHEMATICS",),
+                canonical_category="math_science",
+                is_mandatory=True,
+            ),
+            "MT1017": WorkspaceCourse(
+                code="MT1017",
+                name="Giải tích KD",
+                credits=3,
+                groups=("TOAN_MATHEMATICS",),
+                canonical_category="math_science",
+                is_mandatory=True,
+            ),
+            "IM1017": WorkspaceCourse(
+                code="IM1017",
+                name="Thống kê KD",
+                credits=3,
+                groups=("TOAN_MATHEMATICS",),
+                canonical_category="math_science",
+                is_mandatory=True,
+            ),
+        },
+        primary_prefixes=("IM",),
+    )
+    assert q_elec_plus_mand.get("math_science") == 12
+
+
 def test_all_318_packaged_curricula_disk_and_runtime_invariants():
     """Phase 3.4: Verify BOTH raw on-disk packaged shards AND runtime enrichment/quotas across all 318 HCMUT CTĐTs."""
-    from hcmut_planner.catalog.matcher import build_program_enrichment
+    from hcmut_planner.catalog.matcher import (
+        _repair_external_overlay_category,
+        build_program_enrichment,
+    )
     from hcmut_planner.catalog.store import clear_catalog_caches, load_hcmut_catalog
     from hcmut_planner.domain.models import WorkspaceCourse
     from hcmut_planner.rules.academic import compute_canonical_block_quotas
@@ -955,6 +1170,7 @@ def test_all_318_packaged_curricula_disk_and_runtime_invariants():
     for pid, prog in sorted(programs.items()):
         raw_courses = prog["courses"]
         raw_bq = prog.get("block_quotas") or {}
+        raw_track_ids = {t["id"] for t in (prog.get("tracks") or [])}
         cohort_year = int(prog["cohort_year"])
         total_credits = int(prog.get("total_credits") or 132)
 
@@ -963,10 +1179,14 @@ def test_all_318_packaged_curricula_disk_and_runtime_invariants():
         mand_cnt = sum(1 for info in raw_courses.values() if info.get("m"))
         assert mand_cnt > 0, f"{pid} has mandatory=0 on disk"
 
-        # 2. Disk-level spillover hygiene: zero credit-bearing PE/defense/grad_condition, zero S2->soft_skills_env,
-        #    zero intro courses mislabeled as soft_skills_env, zero >6 TC soft_skills_env block quotas
+        # 2. Disk-level spillover & overlay-repair hygiene: zero credit-bearing PE/defense/grad_condition,
+        #    zero credit-bearing courses inside PE/defense blocks, zero S2->soft_skills_env,
+        #    zero intro courses mislabeled as soft_skills_env, zero >6 TC soft_skills_env block quotas,
+        #    zero packaged shards needing matcher._repair_external_overlay_category, and zero
+        #    direct-course "Chuyên ngành:"/"Định hướng:" blocks missing from tracks.
         for code, cinfo in raw_courses.items():
-            cr = int(global_courses.get(code, {}).get("credits", 0))
+            base = global_courses.get(code, {})
+            cr = int(base.get("credits", 0))
             raw_cat = cinfo.get("cat")
             if cr > 0 and not code.startswith(("PE", "MI", "SA")):
                 assert raw_cat not in {"pe", "defense", "grad_condition"}, (
@@ -980,13 +1200,44 @@ def test_all_318_packaged_curricula_disk_and_runtime_invariants():
                 assert raw_cat != "soft_skills_env", (
                     f"{pid} intro course {code} mislabeled as soft_skills_env on disk"
                 )
+            eff_cat = raw_cat or base.get("cat") or "major_elective"
+            assert (
+                _repair_external_overlay_category(
+                    code.upper(),
+                    str(base.get("name") or code),
+                    cr,
+                    eff_cat,
+                    list(cinfo.get("g") or []),
+                    base,
+                    cinfo,
+                )
+                == eff_cat
+            ), f"{pid} packaged course {code} still triggered external overlay repair"
+
         for bid, bq_val in raw_bq.items():
             if bq_val.get("cat") == "soft_skills_env":
-                assert int(bq_val.get("credits") or 0) <= 6, (
+                # PFIEV 5-year curricula group Intro (3) + Management (3) + Environment (3) = 9 TC under
+                # "2.2. Kỹ năng nghề nghiệp (Professional skills)"; all other faculties stay <= 6 TC.
+                max_soft_cr = 9 if pid.startswith("vp__") else 6
+                assert int(bq_val.get("credits") or 0) <= max_soft_cr, (
                     f"{pid} oversized soft_skills_env block_quota {bid}: {bq_val}"
                 )
+            if bq_val.get("cat") in {"pe", "defense"}:
+                pe_cr = sum(
+                    int(global_courses.get(c, {}).get("credits", 0))
+                    for c, ci in raw_courses.items()
+                    if bid in (ci.get("g") or [])
+                )
+                assert pe_cr == 0, f"{pid} has {pe_cr} TC credit-bearing courses inside {bid}"
+            b_title_l = str(bq_val.get("title") or "").lower()
+            if "chuyên ngành:" in b_title_l or "định hướng:" in b_title_l:
+                direct_cnt = sum(1 for ci in raw_courses.values() if bid in (ci.get("g") or []))
+                if direct_cnt > 0:
+                    assert bid in raw_track_ids, (
+                        f"{pid} specialty block {bid} ({bq_val.get('title')!r}) missing from tracks"
+                    )
 
-        # 3. Runtime enrichment + canonical block quotas across ALL 318 curricula
+        # 3. Runtime enrichment + canonical block quotas across ALL 318 curricula (tight [90%, 110%] band!)
         enr = build_program_enrichment(prog, catalog=cat)
         wc_map = {
             code: WorkspaceCourse(
@@ -1005,8 +1256,8 @@ def test_all_318_packaged_curricula_disk_and_runtime_invariants():
         )
         qsum = sum(quotas.values())
         ratio = qsum / total_credits
-        assert 0.70 <= ratio <= 1.35, (
-            f"{pid} runtime quota sum {qsum}/{total_credits} ({ratio:.1%}) out of [70%, 135%]: {quotas}"
+        assert 0.90 <= ratio <= 1.10, (
+            f"{pid} runtime quota sum {qsum}/{total_credits} ({ratio:.1%}) out of [90%, 110%]: {quotas}"
         )
         assert quotas.get("major_elective", 0) <= 45, (
             f"{pid} runtime major_elective dump ({quotas.get('major_elective')} TC): {quotas}"
@@ -1032,9 +1283,14 @@ def test_all_318_packaged_curricula_disk_and_runtime_invariants():
     assert ee_dual_2024_seen == 6
     assert k2026_seen == 44
 
-    # Spot-check previously broken multi-faculty K2026 & talent-core '*' programs
+    # Spot-check previously broken multi-faculty K2026, talent-core '*', and legacy 2020-2025 programs
     assert "CO4347" in programs["cse__ky_thuat_may_tinh__2026"]["courses"]
     assert programs["ma__ky_thuat_vat_lieu__2026"]["block_quotas"]
     assert programs["im__quan_tri_kinh_doanh__2026"]["block_quotas"]
     assert programs["ck__ky_thuat_det__2026"]["block_quotas"]
     assert programs["xd__ky_thuat_xay_dung__2026"]["block_quotas"]
+    assert len(programs["im__quan_tri_kinh_doanh__2025"]["block_quotas"]) >= 18
+    assert programs["vp__hang_khong__2020"]["total_credits"] == 163
+    assert len(programs["im__quan_ly_cong_nghiep__2020"]["tracks"]) == 2
+    assert len(programs["ge__ky_thuat_dia_chat__2020"]["tracks"]) == 4
+    assert len(programs["cse__khoa_hoc_may_tinh__2020"]["tracks"]) == 6

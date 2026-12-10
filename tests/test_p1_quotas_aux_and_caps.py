@@ -374,7 +374,17 @@ def test_p1_review_regressions_quotas_zero_rem_caps_and_aux_custom():
         ("im__quan_ly_cong_nghiep__2024", {"major_elective": 18, "free_elective": 9}),
         ("ge__ky_thuat_dia_chat__2024", {"major_elective": 9, "free_elective": 9}),
         ("gt__ky_thuat_hang_khong__2024", {"major_elective": 6, "free_elective": 9}),
-        ("vp__xay_dung_dan_dung_cong_nghiep_va_hieu_qua__2024", {"major_core": 19}),
+        (
+            "vp__xay_dung_dan_dung_cong_nghiep_va_hieu_qua__2024",
+            {
+                "math_science": 36,
+                "foreign_lang": 20,
+                "major_foundation": 39,
+                "major_core": 4,
+                "major_elective": 12,
+                "free_elective": 9,
+            },
+        ),
         ("xd__kinh_te_xay_dung__2024", {"math_science": 30, "free_elective": 9}),
         ("xd__ky_thuat_trac_dia_ban_do__2024", {"free_elective": 9, "major_elective": 3}),
         ("ck__ky_thuat_co_dien_tu__2024", {"major_foundation": 29, "free_elective": 9}),
@@ -606,10 +616,11 @@ def test_p1_quotas_k2027_cttt2024_and_coarse_containers_no_double_counting():
 
     # 3. Coarse GenEd containers, management B.2.3 cap, overflowing pools & under-parsed spillover
     _p_ge, _qe_ge, qw_ge = _ws_quotas("ge__ky_thuat_dia_chat__2024")
-    assert sum(qw_ge.values()) <= 132
+    assert sum(qw_ge.values()) == 132
     assert qw_ge.get("political_law") == 13
     assert qw_ge.get("foreign_lang") == 8
-    assert qw_ge.get("math_science") == 23
+    # Official PDF S1.1 = S1.1.1(15) + S1.1.2(8) + S1.1.3(7) = 30 TC
+    assert qw_ge.get("math_science") == 30
 
     _p_vp1, _qe_vp1, qw_vp1 = _ws_quotas("vp__vat_lieu_va_nang_luong__2024")
     assert sum(qw_vp1.values()) == 163
@@ -622,9 +633,15 @@ def test_p1_quotas_k2027_cttt2024_and_coarse_containers_no_double_counting():
     assert qw_vp1.get("graduation") == 13
 
     _p_vp2, _qe_vp2, qw_vp2 = _ws_quotas("vp__vat_lieu_polymer_va_composite__2024")
-    assert sum(qw_vp2.values()) <= 163
+    # Official PFIEV PDF (163 TC): S1(36)+S2(42)+S3(III.1=28,III.2=27,III.3=6)+S4(9)+S5(15) = 163
+    assert sum(qw_vp2.values()) == 163
     assert qw_vp2.get("foreign_lang") == 20
-    assert qw_vp2.get("math_science") == 28
+    assert qw_vp2.get("math_science") == 36
+    assert qw_vp2.get("major_foundation") == 28
+    assert qw_vp2.get("major_core") == 27
+    assert qw_vp2.get("major_elective") == 6
+    assert qw_vp2.get("free_elective") == 9
+    assert qw_vp2.get("graduation") == 15
 
     _p_vp3, _qe_vp3, qw_vp3 = _ws_quotas("vp__xay_dung_dan_dung_cong_nghiep_va_hieu_qua__2024")
     assert sum(qw_vp3.values()) <= 163
@@ -691,7 +708,7 @@ def test_p1_quotas_enrichment_schema_partial_ws_qlcn_2020_and_or_branch_edge_cas
         ("gt__ky_thuat_giao_thong_thong_minh__2027", 131),
         ("as__ky_thuat_luong_tu__2027", 132),
         ("ma__ky_thuat_che_bien_khoang_san__2027", 133),
-        ("ge__ky_thuat_dia_chat__2024", 125),
+        ("ge__ky_thuat_dia_chat__2024", 132),
         ("gt__ky_thuat_o_to__2024", 132),
     ):
         prog = get_program_by_id(pid)
@@ -864,7 +881,10 @@ def test_p1_quotas_enrichment_schema_partial_ws_qlcn_2020_and_or_branch_edge_cas
         primary_prefixes=p_nh.get("primary_prefixes", ()),
     )
     assert q_nh.get("intro") == 3
-    assert q_nh.get("major_core") == 14
+    # Official PDF (132 TC): C2.1(10) + A.1(2) + A.2(7) = 19 major_core, C2.3.1 = 6 major_elective
+    assert q_nh.get("major_core") == 19
+    assert q_nh.get("major_elective") == 6
+    assert sum(q_nh.values()) == 132
 
     # 5. OR-branch pruning preserves non-heavy additive sibling alongside 2 heavy OR-tracks.
     synth_additive_or = {

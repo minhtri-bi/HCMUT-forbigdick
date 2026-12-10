@@ -168,7 +168,8 @@ def download_drive_pdf(
                         r"<title>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL
                     )
                     title = _clean(title_m.group(1)) if title_m else ""
-                    last_error = f"non-PDF HTML response ({content_type}; title={title!r})"
+                    if not last_error.startswith("blocked confirm URL:"):
+                        last_error = f"non-PDF HTML response ({content_type}; title={title!r})"
                     if "too many users" in html_text.lower() or "quota" in html_text.lower():
                         should_retry = True
                 else:
