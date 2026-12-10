@@ -1413,6 +1413,24 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
             png_meta = page.locator("#pngPreviewMeta").inner_text()
             assert "1920 × 1080 px · PNG" in png_meta and "Retina" not in png_meta
             page.keyboard.press("Escape")
+
+            # BKalendar #calPreviewList click on GG ↗ link with data-has-exdate='1' fires EXDATE toast
+            page.evaluate(
+                """() => {
+                  const listEl = document.getElementById("calPreviewList");
+                  listEl.hidden = false;
+                  listEl.innerHTML =
+                    '<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="#noop" ' +
+                    'data-has-exdate="1">GG ↗</a>';
+                  const a = listEl.querySelector("a.cal-ev-gg-btn");
+                  a.addEventListener("click", (ev) => ev.preventDefault());
+                  a.click();
+                }"""
+            )
+            page.wait_for_timeout(250)
+            toast_text = page.locator("#toastRegion").inner_text()
+            assert "EXDATE" in toast_text
+            assert console_errs == [] and page_errs == []
             page.wait_for_timeout(150)
 
             # Compare Plans modal displays week labels on diff slots
@@ -2521,3 +2539,42 @@ def test_review_round2_observer_edge_cases_gpa_non_gpa_retakes_and_cntn_spillove
     )
     assert enr_cntn["courses"]["CO300A"]["category"] == "major_core"
     assert enr_cntn["courses"]["ME403A"]["category"] == "major_core"
+
+
+def test_phase1_bkalendar_dom_id_integrity_and_ci_workflow(tmp_path: Path) -> None:
+    """Phase 1: #calPreviewList binds EXDATE toast, DOM ID integrity guard catches dead IDs, CI covers fix/**."""
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parent.parent
+    web_dir = repo_root / "src" / "hcmut_planner" / "web"
+    bkal_js = (web_dir / "js" / "10_bkalendar.js").read_text(encoding="utf-8")
+    assert '$("calEventsList")' not in bkal_js
+    assert '$("calPreviewList")?.addEventListener("click"' in bkal_js
+
+    # DOM ID integrity guard in scripts/build_web_bundle.py
+    spec = importlib.util.spec_from_file_location(
+        "build_web_bundle_p1", repo_root / "scripts" / "build_web_bundle.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bundler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bundler)
+    assert bundler.find_missing_dom_ids(web_dir) == []
+
+    # Negative check: synthetic dead DOM ID must be caught
+    fake_web = tmp_path / "web"
+    fake_js = fake_web / "js"
+    fake_js.mkdir(parents=True)
+    (fake_web / "index.html").write_text('<div id="calPreviewList"></div>', encoding="utf-8")
+    (fake_js / "10_bkalendar.js").write_text(
+        '$("calPreviewList")?.click();\n$("calEventsList")?.addEventListener("click", () => {});\n',
+        encoding="utf-8",
+    )
+    missing = bundler.find_missing_dom_ids(fake_web, fake_js)
+    assert missing == [("10_bkalendar.js", 2, "calEventsList")]
+
+    # CI workflow covers fix/** branches, bundle check, scripts ruff, and node --check
+    ci_yml = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert '"fix/**"' in ci_yml
+    assert "scripts/build_web_bundle.py --check" in ci_yml
+    assert "node --check src/hcmut_planner/web/app.js" in ci_yml
+    assert "node --check src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js" in ci_yml

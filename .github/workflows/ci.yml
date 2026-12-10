@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main, "feat/**", "fix/**"]
   pull_request:
     branches: [main]
 
@@ -28,13 +28,22 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked
 
+      - name: Verify modular web bundle & DOM IDs
+        run: uv run --locked python scripts/build_web_bundle.py --check
+
       - name: Lint and format check (Ruff)
         run: |
-          uv run --locked ruff format --check src tests
-          uv run --locked ruff check src tests
+          uv run --locked ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
+          uv run --locked ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
 
       - name: Type check (ty)
         run: uv run --locked ty check src
+
+      - name: Syntax check frontend & userscript JS (Node)
+        run: |
+          node --check src/hcmut_planner/web/app.js
+          node --check src/hcmut_planner/web/sfx.js
+          node --check src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js
 
       - name: Run full test suite (pytest)
         run: uv run --locked pytest -q

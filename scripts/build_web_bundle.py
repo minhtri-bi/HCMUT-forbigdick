@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -40,6 +41,41 @@ WEB_JS_MODULES: tuple[str, ...] = (
 BUNDLE_HEADER = "/* BK Plan — Minimal, Calm, Calendar-First Client */\n\n(() => {\n"
 BUNDLE_FOOTER = "})();\n"
 
+_HTML_ID_RE = re.compile(r'\bid=["\']([^"\']+)["\']')
+_JS_DYN_ID_ATTR_RE = re.compile(r'\bid=["\']([^"\'\$]+)["\']')
+_JS_DYN_ID_PROP_RE = re.compile(r'\.id\s*=\s*["\']([^"\']+)["\']')
+_JS_DOLLAR_ID_RE = re.compile(r'(?<!\w)\$\(\s*["\']([^"\']+)["\']\s*\)')
+
+
+def find_missing_dom_ids(
+    web_dir: Path = WEB_DIR,
+    js_dir: Path | None = None,
+) -> list[tuple[str, int, str]]:
+    """Return ``(filename, line_no, dom_id)`` for every ``$("...")`` missing from ``index.html``."""
+    index_path = web_dir / "index.html"
+    if not index_path.is_file():
+        return []
+    eff_js_dir = js_dir if js_dir is not None else (web_dir / "js")
+    known_ids = set(_HTML_ID_RE.findall(index_path.read_text(encoding="utf-8")))
+    js_texts: list[tuple[str, str]] = []
+    for name in WEB_JS_MODULES:
+        mod_path = eff_js_dir / name
+        if not mod_path.is_file():
+            continue
+        text = mod_path.read_text(encoding="utf-8")
+        js_texts.append((name, text))
+        known_ids.update(_JS_DYN_ID_ATTR_RE.findall(text))
+        known_ids.update(_JS_DYN_ID_PROP_RE.findall(text))
+
+    missing: list[tuple[str, int, str]] = []
+    for name, text in js_texts:
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for match in _JS_DOLLAR_ID_RE.finditer(line):
+                dom_id = match.group(1)
+                if dom_id not in known_ids:
+                    missing.append((name, lineno, dom_id))
+    return missing
+
 
 def assemble_web_bundle(js_dir: Path = JS_MODULES_DIR) -> str:
     """Assemble ``WEB_JS_MODULES`` deterministically into the unified IIFE bundle string."""
@@ -63,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify web/app.js matches web/js/*.js without modifying disk.",
+        help="Verify web/app.js matches web/js/*.js and DOM IDs exist without modifying disk.",
     )
     args = parser.parse_args(argv)
 
@@ -80,7 +116,21 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: {BUNDLE_PATH.name} matches all {len(WEB_JS_MODULES)} modules in web/js/.")
+        missing_ids = find_missing_dom_ids(WEB_DIR, JS_MODULES_DIR)
+        if missing_ids:
+            details = "\n".join(
+                f"  - {name}:{lineno}: $('{dom_id}') not found in index.html"
+                for name, lineno, dom_id in missing_ids
+            )
+            print(
+                f"ERROR: Dead DOM ID reference(s) detected in web/js/:\n{details}",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"OK: {BUNDLE_PATH.name} matches all {len(WEB_JS_MODULES)} modules in web/js/ "
+            "(0 missing DOM IDs)."
+        )
         return 0
 
     BUNDLE_PATH.write_text(assembled, encoding="utf-8", newline="\n")

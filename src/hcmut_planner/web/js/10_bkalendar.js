@@ -1148,7 +1148,7 @@
     pushToGoogleCalendarApi();
   });
 
-  $("calEventsList")?.addEventListener("click", (e) => {
+  $("calPreviewList")?.addEventListener("click", (e) => {
     const ggLink = e.target.closest("a.cal-ev-gg-btn[data-has-exdate='1']");
     if (!ggLink) return;
     showToast(
