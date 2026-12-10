@@ -25,7 +25,7 @@ from hcmut_planner.domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from hcmut_planner.domain.schedule import section_hits_busy_slots
+from hcmut_planner.domain.schedule import parse_week_mask, section_hits_busy_slots
 from hcmut_planner.planner.solver import solve_interactive
 from hcmut_planner.planner.variants import enumerate_cluster_variants
 from hcmut_planner.webapp import create_server
@@ -156,7 +156,7 @@ def test_w44_manifest_order_module_ownership_and_tdz_guard(tmp_path: Path) -> No
     assert "radarState" not in m07
     assert "refreshRadarAfterSolveIfActive" in m07 and "refreshRadarAfterSolveIfActive" in m16
 
-    # Adversarial tests for TDZ forward-ref detector
+    # Adversarial tests for TDZ forward-ref detector (positive + negative + tricky JS constructs)
     synth = tmp_path / "synth_js"
     synth.mkdir()
     (synth / "01_early.js").write_text(
@@ -168,12 +168,59 @@ def test_w44_manifest_order_module_ownership_and_tdz_guard(tmp_path: Path) -> No
     const monitorState = 42;
     return radarState + monitorState;
   }
+  function safeDestructured({ radarState }) {
+    return radarState;
+  }
+  function safeDefaultObj(radarState = {}) {
+    return radarState;
+  }
+  function safeNestedDestr({ a: radarState = {} } = {}) {
+    return radarState;
+  }
   const arrowSafe = (radarState) => radarState + 1;
+  const arrowDestrSafe = ({ radarState }) => {
+    return radarState;
+  };
+  function safeForLoop() {
+    for (let radarState = 0; radarState < 2; radarState++) {
+      console.log(radarState);
+    }
+  }
+  const tplRegex = `${/['"`{]/.test(x)}`;
+  const eqRegex = x === /['"`]/;
   const badDirect = radarState.data;
   function badInFn() {
     const t = `${monitorState.status}`;
     return ok ? LateClass : { radarState };
   }
+  function badDefaultArg(x = radarState) {
+    return x;
+  }
+  const badArrowDefault = (x = radarState) => x;
+  function badComputedDestr(o) {
+    const { [radarState]: v } = o;
+    return v;
+  }
+  function badForLeak(arr) {
+    for (const radarState of arr) {
+      console.log(radarState);
+    }
+    return radarState;
+  }
+  function badForOfRhs() {
+    for (const radarState of radarState) {
+      console.log(radarState);
+    }
+  }
+  function badSelfTdz() {
+    const radarState = radarState.data;
+    return radarState;
+  }
+  function badAsiComma() {
+    const a = 1
+    x = 1, radarState = 2
+  }
+  class SubLate extends LateClass {}
 """,
         encoding="utf-8",
     )
@@ -188,10 +235,18 @@ def test_w44_manifest_order_module_ownership_and_tdz_guard(tmp_path: Path) -> No
     hits = bundler.find_tdz_forward_refs(synth, ("01_early.js", "02_late.js"))
     hit_syms = [(mod, sym, decl) for mod, _ln, sym, decl in hits]
     assert hit_syms == [
-        ("01_early.js", "radarState", "02_late.js"),
-        ("01_early.js", "monitorState", "02_late.js"),
-        ("01_early.js", "LateClass", "02_late.js"),
-        ("01_early.js", "radarState", "02_late.js"),
+        ("01_early.js", "radarState", "02_late.js"),  # badDirect
+        ("01_early.js", "monitorState", "02_late.js"),  # badInFn tpl
+        ("01_early.js", "LateClass", "02_late.js"),  # badInFn ternary
+        ("01_early.js", "radarState", "02_late.js"),  # badInFn shorthand
+        ("01_early.js", "radarState", "02_late.js"),  # badDefaultArg
+        ("01_early.js", "radarState", "02_late.js"),  # badArrowDefault
+        ("01_early.js", "radarState", "02_late.js"),  # badComputedDestr
+        ("01_early.js", "radarState", "02_late.js"),  # badForLeak
+        ("01_early.js", "radarState", "02_late.js"),  # badForOfRhs
+        ("01_early.js", "radarState", "02_late.js"),  # badSelfTdz
+        ("01_early.js", "radarState", "02_late.js"),  # badAsiComma
+        ("01_early.js", "LateClass", "02_late.js"),  # SubLate extends
     ]
 
 
@@ -252,9 +307,10 @@ assert.strictEqual(api.sectionMatchesGroup({ group: "DTQ01" }, "DTQ01"), true);
 assert.strictEqual(api.sectionMatchesGroup({ group: "L010" }, "L01"), false);
 assert.strictEqual(api.sectionMatchesGroup({ group: "L01_L02" }, "L01_L01"), false);
 
-// 4. Week parser & overlap (HK1 cross-year, HK2, pipe, positional, alternating Lab, invalid)
+// 4. Week parser & overlap (HK1 cross-year incl. week 53, HK2, pipe, positional, alternating Lab, invalid, fallbacks)
 eqJson(api.parseWeekInputStrict("1-4, 6").weeks, [1, 2, 3, 4, 6]);
 eqJson(api.parseWeekInputStrict("45-02").weeks, [1, 2, 45, 46, 47, 48, 49, 50, 51, 52]);
+eqJson(api.parseWeekInputStrict("53-02").weeks, [1, 2, 53]);
 eqJson(api.parseWeekInputStrict("1|2|-|4").weeks, [1, 2, 4]);
 eqJson(api.parseWeekInputStrict("12-4-6").weeks, [1, 2, 4, 6]);
 eqJson(api.parseWeekInputStrict("").weeks, []);
@@ -262,7 +318,17 @@ assert.strictEqual(api.parseWeekInputStrict("0-5").ok, false);
 assert.strictEqual(api.parseWeekInputStrict("54").ok, false);
 assert.strictEqual(api.parseWeekInputStrict("tuan 2").ok, false);
 assert.strictEqual(api.parseWeekInputStrict("10-5").ok, false);
+assert.strictEqual(api.parseWeekInputStrict([1.9]).ok, false);
 assert.strictEqual(api.formatWeekListForInput([1, 2, 3, 4, 6, 8, 9]), "1-4, 6, 8-9");
+
+// Fallback parity: empty weeks/week_list must fall through to weeks / weeks_raw, and booleans must be ignored
+eqJson(api.normalizeSlotWeekList({ weeks: [], weeks_raw: "2,4,6" }), [2, 4, 6]);
+eqJson(api.normalizeSlotWeekList({ week_list: [], weeks: [1, 3, 5] }), [1, 3, 5]);
+eqJson(api.normalizeSlotWeekList([true, false, 2, 4]), [2, 4]);
+assert.strictEqual(
+  api.weeksOverlap({ weeks: [], weeks_raw: "1,3,5" }, { weeks: [2, 4, 6] }),
+  false
+);
 
 assert.strictEqual(api.weeksOverlap({ weeks: [1, 3, 5] }, { weeks: [2, 4, 6] }), false);
 assert.strictEqual(api.weeksOverlap({ weeks: [1, 3, 5] }, { weeks: [3, 6] }), true);
@@ -361,27 +427,34 @@ function makeJsonResp(status, body) {
 
 const mockFetch = async (url, init = {}) => {
   const method = String(init.method || "GET").toUpperCase();
-  fetchLog.push({ method, url });
+  fetchLog.push({ method, url, body: init.body || "" });
 
-  if (method === "GET" && url.includes("/users/me/calendarList")) {
-    const items = Array.from(remoteCalendars.values()).map((c) => ({
+  const calListItemMatch = url.match(/\/users\/me\/calendarList\/([^/?]+)$/);
+  if (method === "GET" && calListItemMatch) {
+    const cid = decodeURIComponent(calListItemMatch[1]);
+    if (!remoteCalendars.has(cid)) return makeJsonResp(404, { error: { message: "Not found" } });
+    return makeJsonResp(200, remoteCalendars.get(cid));
+  }
+  if (method === "GET" && url.includes("/users/me/calendarList?")) {
+    if (sandbox.__failCalendarList) return makeJsonResp(500, { error: { message: "transient" } });
+    const u = new URL(url);
+    const pt = u.searchParams.get("pageToken") || "";
+    const allItems = Array.from(remoteCalendars.values()).map((c) => ({
       id: c.id,
       summary: c.summary,
       primary: false,
       deleted: false,
+      accessRole: c.accessRole || "owner",
     }));
-    return makeJsonResp(200, { items });
-  }
-  const calGetMatch = url.match(/\/calendars\/([^/?]+)$/);
-  if (method === "GET" && calGetMatch) {
-    const cid = decodeURIComponent(calGetMatch[1]);
-    if (!remoteCalendars.has(cid)) return makeJsonResp(404, { error: { message: "Not found" } });
-    return makeJsonResp(200, remoteCalendars.get(cid));
+    if (sandbox.__paginateCalendarList && !pt) {
+      return makeJsonResp(200, { items: [{ id: "other_cal", summary: "Other", primary: false, deleted: false, accessRole: "owner" }], nextPageToken: "page2" });
+    }
+    return makeJsonResp(200, { items: allItems });
   }
   if (method === "POST" && url.endsWith("/calendars")) {
     const body = JSON.parse(init.body || "{}");
     const id = `cal_${nextCalNum++}`;
-    remoteCalendars.set(id, { id, summary: body.summary });
+    remoteCalendars.set(id, { id, summary: body.summary, accessRole: "owner", primary: false, deleted: false });
     remoteEvents.set(id, new Map());
     return makeJsonResp(200, { id, summary: body.summary });
   }
@@ -390,6 +463,7 @@ const mockFetch = async (url, init = {}) => {
     const cid = decodeURIComponent(evListMatch[1]);
     const evMap = remoteEvents.get(cid) || new Map();
     const u = new URL(url);
+    const pt = u.searchParams.get("pageToken") || "";
     const props = u.searchParams.getAll("privateExtendedProperty");
     const items = [];
     for (const [eid, body] of evMap.entries()) {
@@ -402,10 +476,18 @@ const mockFetch = async (url, init = {}) => {
       });
       if (ok) items.push({ id: eid, status: "confirmed", ...body });
     }
+    if (sandbox.__paginateEvents && items.length > 1) {
+      if (!pt) return makeJsonResp(200, { items: items.slice(0, 1), nextPageToken: "ev_page2" });
+      return makeJsonResp(200, { items: items.slice(1) });
+    }
     return makeJsonResp(200, { items });
   }
   const evPostMatch = url.match(/\/calendars\/([^/?]+)\/events$/);
   if (method === "POST" && evPostMatch) {
+    sandbox.__evPostCount = (sandbox.__evPostCount || 0) + 1;
+    if (sandbox.__failOnEvPostCount && sandbox.__evPostCount === sandbox.__failOnEvPostCount) {
+      return makeJsonResp(500, { error: { message: "Mid-batch simulated error" } });
+    }
     const cid = decodeURIComponent(evPostMatch[1]);
     if (!remoteEvents.has(cid)) remoteEvents.set(cid, new Map());
     const body = JSON.parse(init.body || "{}");
@@ -417,6 +499,9 @@ const mockFetch = async (url, init = {}) => {
   if (evItemMatch && method === "PUT") {
     const cid = decodeURIComponent(evItemMatch[1]);
     const eid = decodeURIComponent(evItemMatch[2]);
+    if (sandbox.__deletedPrimaryIds && sandbox.__deletedPrimaryIds.has(eid)) {
+      return makeJsonResp(404, { error: { message: "Deleted event" } });
+    }
     if (!remoteEvents.has(cid)) remoteEvents.set(cid, new Map());
     const body = JSON.parse(init.body || "{}");
     remoteEvents.get(cid).set(eid, body);
@@ -536,22 +621,52 @@ const api = ctx.__api;
   assert.strictEqual(remoteEvents.get(calId1).size, 3, "2 fresh managed events + 1 manual event");
   assert(lastToast.includes("không tạo lịch trùng"), `Unexpected toast: ${lastToast}`);
 
-  // Push #3 (cleared storage / second device): discovers existing calendar via calendarList -> STILL 1 calendar
+  // Push #3 (cleared storage + paginated calendarList & events): discovers calendar on page 2 -> STILL 1 calendar
   storage.clear();
   sandbox.state.calExport.pushedCalendars = {};
+  sandbox.__paginateCalendarList = true;
+  sandbox.__paginateEvents = true;
   await api.pushToGoogleCalendarApi();
-  assert.strictEqual(remoteCalendars.size, 1, "Cleared storage should reuse existing calendar via calendarList");
-  assert.strictEqual(remoteEvents.get(calId1).size, 3);
+  assert.strictEqual(remoteCalendars.size, 1, "Paginated calendarList should reuse existing calendar across pages");
+  assert.strictEqual(remoteEvents.get(calId1).size, 3, "Paginated events cleanup should replace both managed events and keep manual event");
+  sandbox.__paginateCalendarList = false;
+  sandbox.__paginateEvents = false;
 
-  // Push #4 (user deleted calendar on Google): recreates cleanly
-  remoteCalendars.delete(calId1);
+  // Push #4 (saved calendar becomes read-only shared calendar after account switch): must NOT reuse read-only calendar
+  remoteCalendars.get(calId1).accessRole = "reader";
+  await api.pushToGoogleCalendarApi();
+  assert.strictEqual(remoteCalendars.size, 2, "Read-only calendar must not be reused for writes");
+  const calIdWritable = Array.from(remoteCalendars.keys()).find((id) => id !== calId1);
+  assert.strictEqual(remoteEvents.get(calIdWritable).size, 2);
+
+  // Push #5 (mid-batch event failure right after POST /calendars + calendarList unavailable on retry):
+  // newly created calendar MUST be persisted immediately and reused on retry (0 duplicates)
+  remoteCalendars.clear();
+  remoteEvents.clear();
+  storage.clear();
+  sandbox.state.calExport.pushedCalendars = {};
+  sandbox.__failCalendarList = true;
+  sandbox.__evPostCount = 0;
+  sandbox.__failOnEvPostCount = 2; // Ev1 succeeds, Ev2 fails with 500
+  await api.pushToGoogleCalendarApi();
+  assert.strictEqual(remoteCalendars.size, 1, "First push created 1 calendar before mid-batch failure");
+  const partialCalId = Array.from(remoteCalendars.keys())[0];
+  assert.strictEqual(remoteEvents.get(partialCalId).size, 1, "Ev1 was inserted before failure");
+  sandbox.__failOnEvPostCount = 0;
+  await api.pushToGoogleCalendarApi();
+  assert.strictEqual(remoteCalendars.size, 1, "Retry after mid-batch failure MUST reuse persisted calendarId even if calendarList fails");
+  assert.strictEqual(remoteEvents.get(partialCalId).size, 2, "Retry replaces partially-inserted Ev1 cleanly");
+  sandbox.__failCalendarList = false;
+
+  // Push #6 (user deleted calendar on Google): recreates cleanly
+  remoteCalendars.delete(partialCalId);
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteCalendars.size, 1);
   const calId2 = Array.from(remoteCalendars.keys())[0];
-  assert.notStrictEqual(calId2, calId1);
+  assert.notStrictEqual(calId2, partialCalId);
   assert.strictEqual(remoteEvents.get(calId2).size, 2);
 
-  // Push #5 & #6: Single DKMH reminder on primary updates via PUT instead of duplicating
+  // Push #7 & #8: Single DKMH reminder on primary prefers live remote ID over stale local ID and passes status="confirmed"
   remoteEvents.set("primary", new Map());
   sandbox.state.calExport.source = "dkmh_window";
   sandbox.state.calExport.preview = {
@@ -569,8 +684,20 @@ const api = ctx.__api;
   sandbox.state.calExport.previewKey = api.computeCalPayloadKey();
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteEvents.get("primary").size, 1);
+  const livePrimaryId = Array.from(remoteEvents.get("primary").keys())[0];
+  // Inject a stale deleted ID ahead of live ID in localStorage registry
+  const regNow = api.loadGcalCalendarRegistry();
+  const dkmhKey = Object.keys(regNow).find((k) => k.startsWith("dkmh_window::"));
+  regNow[dkmhKey].eventIds = ["ev_stale_deleted", livePrimaryId];
+  sandbox.localStorage.setItem("bkplan_gcal_pushed_calendars_v1", JSON.stringify(regNow));
+  sandbox.__deletedPrimaryIds = new Set(["ev_stale_deleted"]);
+  const logLenBeforePut = fetchLog.length;
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteEvents.get("primary").size, 1, "Repeat DKMH reminder push must update in-place");
+  const putCalls = fetchLog.slice(logLenBeforePut).filter((r) => r.method === "PUT");
+  assert.strictEqual(putCalls.length, 1);
+  assert(putCalls[0].url.endsWith(`/events/${livePrimaryId}`), `Expected PUT to live ID, got ${putCalls[0].url}`);
+  assert.strictEqual(JSON.parse(putCalls[0].body).status, "confirmed");
   assert(lastToast.includes("không tạo sự kiện trùng"), `Unexpected DKMH toast: ${lastToast}`);
 
   console.log(JSON.stringify({ ok: true }));
@@ -677,6 +804,61 @@ const api = ctx.__api;
   // Second call without forceRecheck hits cache -> 0 extra POST calls
   await api.triggerRoadmapBlockSatCheck({ category: "major_elective", courses }, false);
   assert.strictEqual(batchesSent.length, 3);
+
+  // Filter change mid-batch aborts remaining batches immediately (1 POST instead of 3)
+  let dynamicMaxCredits = 18;
+  sandbox.readFilterFromControls = () => ({
+    min_credits: 14,
+    max_credits: dynamicMaxCredits,
+    allowed_prefixes: ["L"],
+    custom_busy_slots: [],
+  });
+  const filterChangeBatches = [];
+  sandbox.apiPost = async (url, body) => {
+    filterChangeBatches.push([...body.codes]);
+    if (filterChangeBatches.length === 1) dynamicMaxCredits = 21;
+    const results = {};
+    for (const c of body.codes) results[c] = { code: c, feasible: true };
+    return { ok: true, results };
+  };
+  api.setExpanded("major_core");
+  await api.triggerRoadmapBlockSatCheck({ category: "major_core", courses }, false);
+  assert.strictEqual(
+    filterChangeBatches.length,
+    1,
+    `Expected stale run to abort after batch 1 on filter change, got ${filterChangeBatches.length}`
+  );
+
+  // Collapsing the block mid-batch stops subsequent batches while keeping batch 1 cached
+  const collapseBatches = [];
+  sandbox.apiPost = async (url, body) => {
+    collapseBatches.push([...body.codes]);
+    if (collapseBatches.length === 1) api.setExpanded(null);
+    const results = {};
+    for (const c of body.codes) results[c] = { code: c, feasible: true };
+    return { ok: true, results };
+  };
+  api.setExpanded("major_foundation");
+  await api.triggerRoadmapBlockSatCheck({ category: "major_foundation", courses }, false);
+  assert.strictEqual(
+    collapseBatches.length,
+    1,
+    `Expected run to abort after batch 1 on panel collapse, got ${collapseBatches.length}`
+  );
+  // Re-expanding resumes only remaining 11 uncached courses (8 + 3)
+  sandbox.apiPost = async (url, body) => {
+    collapseBatches.push([...body.codes]);
+    const results = {};
+    for (const c of body.codes) results[c] = { code: c, feasible: true };
+    return { ok: true, results };
+  };
+  api.setExpanded("major_foundation");
+  await api.triggerRoadmapBlockSatCheck({ category: "major_foundation", courses }, false);
+  assert.deepStrictEqual(
+    collapseBatches.map((b) => b.length),
+    [8, 8, 3],
+    `Expected resume to fetch remaining [8, 3] without re-fetching first 8, got ${JSON.stringify(collapseBatches)}`
+  );
 
   console.log(JSON.stringify({ ok: true }));
 })().catch((err) => {
@@ -981,6 +1163,96 @@ console.log(JSON.stringify({ ok: true }));
     assert res["ok"] is True
 
 
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_node_12_share_custom_block_weeks_roundtrip() -> None:
+    """Verify week-aware custom blocks survive Share encode/decode and dedup by weeks cleanly."""
+    script = r"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+const p00 = fs.readFileSync(payload.primitivesPath, "utf8");
+const s11 = fs.readFileSync(payload.customSlotsPath, "utf8");
+const s12 = fs.readFileSync(payload.sharePath, "utf8");
+
+const slice11 = s11.slice(0, s11.indexOf("function loadCustomBlocks()"));
+const slice12A = s12.slice(0, s12.indexOf("function buildFriendMatchSlotLookup("));
+const slice12B = s12.slice(
+  s12.indexOf("function mergeDecodedBlocksOptIn("),
+  s12.indexOf("function slotsOverlapRanges(")
+);
+
+const sandbox = {
+  TextEncoder,
+  TextDecoder,
+  Uint8Array,
+  Set,
+  Map,
+  Array,
+  Object,
+  JSON,
+  Promise,
+  Math,
+  Date,
+  btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+  atob: (s) => Buffer.from(s, "base64").toString("binary"),
+  $: (id) => (id === "shareImportBlocks" ? { checked: true } : null),
+  saveCustomBlocks: () => {},
+  state: {
+    activeTerm: "HK262",
+    workspaceMeta: { term: "HK262", dot_dk_name: "HK262_D2" },
+    customBlocks: [
+      { id: "b1", title: "Lab riêng", code: "", day: 4, start_period: 2, end_period: 4, weeks: [1, 3, 5], room: "H6", color: "violet", kind: "custom", avoid_conflict: true },
+      { id: "b2", title: "Lab riêng", code: "", day: 4, start_period: 2, end_period: 4, weeks: [2, 4, 6], room: "H6", color: "violet", kind: "custom", avoid_conflict: true },
+      { id: "b3", title: "Mọi tuần", code: "", day: 2, start_period: 8, end_period: 9, weeks: [], room: "", color: "slate", kind: "busy", avoid_conflict: true },
+    ],
+  },
+};
+const ctx = vm.createContext(sandbox);
+vm.runInContext(
+  p00 + "\n" + slice11 + "\n" + slice12A + "\n" + slice12B +
+    "\nglobalThis.__api = { encodeShareScheduleCode, decodeShareScheduleCode, mergeDecodedBlocksOptIn };",
+  ctx
+);
+const api = ctx.__api;
+
+(async () => {
+  const plan = { rank: 1, total_credits: 0, day_schedule: {}, steps: [] };
+  const enc = await api.encodeShareScheduleCode(plan, { includeCustom: true, includeBusy: true });
+  const dec = await api.decodeShareScheduleCode(enc.code);
+  assert.strictEqual(dec.blocks.length, 3);
+  assert.strictEqual(JSON.stringify(dec.blocks[0].weeks), JSON.stringify([1, 3, 5]));
+  assert.strictEqual(JSON.stringify(dec.blocks[1].weeks), JSON.stringify([2, 4, 6]));
+  assert.strictEqual(JSON.stringify(dec.blocks[2].weeks), JSON.stringify([]));
+
+  // Merge into empty customBlocks -> BOTH odd-week and even-week blocks with identical title/day/period are preserved!
+  sandbox.state.customBlocks = [];
+  const added = api.mergeDecodedBlocksOptIn(dec);
+  assert.strictEqual(added, 3, "Odd-week and even-week blocks must not collide in dedup key");
+  assert.strictEqual(sandbox.state.customBlocks.length, 3);
+  assert.strictEqual(JSON.stringify(sandbox.state.customBlocks[0].weeks), JSON.stringify([1, 3, 5]));
+  assert.strictEqual(JSON.stringify(sandbox.state.customBlocks[1].weeks), JSON.stringify([2, 4, 6]));
+
+  // Re-merging exact same decoded payload adds 0 duplicates
+  assert.strictEqual(api.mergeDecodedBlocksOptIn(dec), 0);
+
+  console.log(JSON.stringify({ ok: true }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    res = _run_node(
+        script,
+        {
+            "primitivesPath": str(JS_DIR / "00_schedule_primitives.js"),
+            "customSlotsPath": str(JS_DIR / "11_custom_slots.js"),
+            "sharePath": str(JS_DIR / "12_share_and_friend_match.js"),
+        },
+    )
+    assert res["ok"] is True
+
+
 # =============================================================================
 # 6. Backend Week-Aware CustomBusySlot, Calendar Export & Roadmap SAT Cap
 # =============================================================================
@@ -1003,7 +1275,14 @@ def test_backend_week_aware_custom_busy_slots_solver_variants_and_calendar() -> 
     with pytest.raises(ValidationError):
         CustomBusySlot(day=2, start_period=2, end_period=4, weeks=[True])  # type: ignore[list-item]
     with pytest.raises(ValidationError):
+        CustomBusySlot(day=2, start_period=2, end_period=4, weeks=[1.9])  # type: ignore[list-item]
+    with pytest.raises(ValidationError):
+        CustomCalendarBlock(id="bad", title="Bad", day=2, start_period=2, end_period=4, weeks=[1.9])  # type: ignore[list-item]
+    with pytest.raises(ValidationError):
+        CustomCalendarBlock(id="bad2", title="Bad2", day=2, start_period=2, end_period=4, weeks=123)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
         CustomBusySlot(day=2, start_period=2, end_period=4, weeks_raw="not-weeks")
+    assert parse_week_mask("53-02") == (1, 2, 53)
 
     # Multi-faculty sections: ME (Mechanical odd/even Labs), CH (Chemical all-weeks), CO200B (CNTN D.3)
     sec_me_odd = WorkspaceSection(
@@ -1109,6 +1388,53 @@ def test_backend_week_aware_custom_busy_slots_solver_variants_and_calendar() -> 
     assert custom_evs[0]["exdate_count"] == 2
     assert any(r.startswith("EXDATE;") for r in custom_evs[0]["recurrence"])
     assert "Tuần áp dụng (3 tuần): 2, 4, 6" in custom_evs[0]["description"]
+
+    # Raw dict custom block with empty weeks=[] + weeks_raw="6, 2, 4" still uses weeks_raw and sorts canonically
+    preview_raw = build_calendar_export_bundle(
+        rows=(),
+        semester=262,
+        custom_blocks=[
+            {
+                "id": "cb_raw",
+                "title": "Lab cách tuần",
+                "day": 5,
+                "start_period": 2,
+                "end_period": 4,
+                "weeks": [],
+                "weeks_raw": "6, 2, 4",
+                "kind": "busy",
+            }
+        ],
+    )
+    raw_evs = [ev for ev in preview_raw["events"] if ev.get("is_custom_block")]
+    assert len(raw_evs) == 1
+    assert raw_evs[0]["weeks_count"] == 3
+    assert raw_evs[0]["has_exdate"] is True
+    assert raw_evs[0]["exdate_count"] == 2
+    assert "Tuần áp dụng (3 tuần): 2, 4, 6" in raw_evs[0]["description"]
+
+    # HK1 cross-year custom block (weeks 48, 50, 52, 2) spans into Jan next year with EXDATEs
+    preview_hk1 = build_calendar_export_bundle(
+        rows=(),
+        semester=261,
+        custom_blocks=[
+            {
+                "id": "cb_hk1",
+                "title": "Trực nhóm HK1",
+                "day": 4,
+                "start_period": 2,
+                "end_period": 4,
+                "weeks": [48, 50, 52, 2],
+                "kind": "busy",
+            }
+        ],
+    )
+    hk1_evs = [ev for ev in preview_hk1["events"] if ev.get("is_custom_block")]
+    assert len(hk1_evs) == 1
+    assert hk1_evs[0]["weeks_count"] == 4
+    assert hk1_evs[0]["start_iso"].startswith("2026-11-")
+    assert hk1_evs[0]["has_exdate"] is True
+    assert any("202701" in r for r in hk1_evs[0]["recurrence"])
 
     # RoadmapCheckSatRequest no longer truncates silently at 8 codes
     req_12 = RoadmapCheckSatRequest.model_validate(
@@ -1237,6 +1563,24 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
                 if method == "OPTIONS":
                     route.fulfill(status=204, headers=cors_headers, body="")
                     return
+                if method == "GET" and url.endswith("/users/me/calendarList/cal_w44_1"):
+                    route.fulfill(
+                        status=200 if gcal_create_count > 0 else 404,
+                        headers=cors_headers,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "id": "cal_w44_1",
+                                "summary": gcal_created_summary,
+                                "primary": False,
+                                "deleted": False,
+                                "accessRole": "owner",
+                            }
+                            if gcal_create_count > 0
+                            else {"error": {"message": "Not found"}}
+                        ),
+                    )
+                    return
                 if method == "GET" and "/users/me/calendarList" in url:
                     items = (
                         [
@@ -1245,6 +1589,7 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
                                 "summary": gcal_created_summary,
                                 "primary": False,
                                 "deleted": False,
+                                "accessRole": "owner",
                             }
                         ]
                         if gcal_create_count > 0
@@ -1255,18 +1600,6 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
                         headers=cors_headers,
                         content_type="application/json",
                         body=json.dumps({"items": items}),
-                    )
-                    return
-                if method == "GET" and url.endswith("/calendars/cal_w44_1"):
-                    route.fulfill(
-                        status=200 if gcal_create_count > 0 else 404,
-                        headers=cors_headers,
-                        content_type="application/json",
-                        body=json.dumps(
-                            {"id": "cal_w44_1", "summary": gcal_created_summary}
-                            if gcal_create_count > 0
-                            else {"error": {"message": "Not found"}}
-                        ),
                     )
                     return
                 if method == "POST" and url.endswith("/calendars"):
@@ -1356,9 +1689,13 @@ window.google = {
             page.click('#cbWeekPresets [data-cb-week-preset="even"]')
             preset_val = page.input_value("#cbWeeksInput")
             assert preset_val.strip() != "", "Even-week preset should populate #cbWeeksInput"
+            page.fill("#cbWeeksInput", "tuan 2")
+            hint_err_cls = page.get_attribute("#cbWeeksHint", "class") or ""
+            assert "is-err" in hint_err_cls, "Invalid weeks input must show .is-err styling"
             page.fill("#cbWeeksInput", "2,4,6,8")
             hint_txt = page.text_content("#cbWeeksHint") or ""
             assert "4 tuần" in hint_txt
+            assert "is-err" not in (page.get_attribute("#cbWeeksHint", "class") or "")
 
             page.click("#btnCbSave")
             page.wait_for_selector("#customBlockModal[hidden]", state="attached", timeout=5_000)
@@ -1444,6 +1781,39 @@ window.google = {
                 f"Second GCal push unexpected status: class={second_status_cls!r} text={second_status_txt!r}"
             )
             assert gcal_create_count == 1, "Second GCal push must reuse existing secondary calendar"
+
+            # 5. Mobile 390x844 viewport check for #customBlockModal (#cbWeekPresets / #cbWeeksInput / #cbWeeksHint)
+            page.click("#btnModePlanner")
+            page.wait_for_selector("#viewCalendar:not([hidden])", timeout=5_000)
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.evaluate("() => document.getElementById('btnAddCustomBlock')?.click()")
+            page.wait_for_selector("#customBlockModal:not([hidden])", timeout=5_000)
+            mob_metrics = page.evaluate(
+                """() => {
+                  const modal = document.querySelector('#customBlockModal .modal-card');
+                  const hint = document.getElementById('cbWeeksHint');
+                  const presets = document.getElementById('cbWeekPresets');
+                  const input = document.getElementById('cbWeeksInput');
+                  const hintCs = hint ? getComputedStyle(hint) : null;
+                  const btnCs = presets?.querySelector('button') ? getComputedStyle(presets.querySelector('button')) : null;
+                  return {
+                    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                    modalRight: modal ? modal.getBoundingClientRect().right : 0,
+                    inputRight: input ? input.getBoundingClientRect().right : 0,
+                    hintTop: hint ? hint.getBoundingClientRect().top : 0,
+                    inputBottom: input ? input.getBoundingClientRect().bottom : 0,
+                    hintFs: hintCs ? parseFloat(hintCs.fontSize) : 0,
+                    btnFs: btnCs ? parseFloat(btnCs.fontSize) : 0,
+                  };
+                }"""
+            )
+            assert mob_metrics["docOverflow"] <= 1, f"Mobile horizontal overflow: {mob_metrics}"
+            assert mob_metrics["inputRight"] <= mob_metrics["modalRight"] + 1
+            assert mob_metrics["hintTop"] >= mob_metrics["inputBottom"], (
+                f"#cbWeeksHint must not overlap #cbWeeksInput: {mob_metrics}"
+            )
+            assert mob_metrics["hintFs"] >= 12.0 and mob_metrics["btnFs"] >= 12.0
+            page.click("#btnCloseCbModal")
 
             assert page_errors == [], f"Page errors detected: {page_errors}"
             assert console_errors == [], f"Console errors detected: {console_errors}"

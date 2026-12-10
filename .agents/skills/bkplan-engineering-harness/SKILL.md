@@ -2,7 +2,7 @@
 name: bkplan-engineering-harness
 description: >-
   Use when designing, refactoring, or fixing logic in BK Plan (HCMUT-forbigdick):
-  enforces the 6-layer strict backend DAG, 16-module web bundle sync, school-wide
+  enforces the 6-layer strict backend DAG, 18-module web bundle sync, school-wide
   generalization across all 13 HCMUT faculties / 68 majors / 8 tracks, and offline
   .graphify AST impact tracing before editing shared core symbols.
 ---
@@ -25,7 +25,7 @@ Every rule or primitive must live in **one** owning layer — never duplicate lo
 | **L5** | `app/` | Error catalog & `/api/updates` (`errors.py`), Pydantic DTOs (`schemas.py`), FIFO queues (`queues.py`), RAM state (`state.py`), HTTP server (`server.py`) | Bypassing pre-session routes (`/health`, `/docs`, `/api/updates`) |
 
 **Frontend source-of-truth**:
-- Edit modular files under `src/hcmut_planner/web/js/01_*.js .. 16_*.js` — **never** hand-edit `src/hcmut_planner/web/app.js` directly.
+- Edit modular files under `src/hcmut_planner/web/js/00_*.js .. 17_*.js` — **never** hand-edit `src/hcmut_planner/web/app.js` directly.
 - Rebuild deterministically via `uv run python scripts/build_web_bundle.py` and verify via `--check`.
 - Keep `?v=` identical across `styles.css`, `sfx.js`, and `app.js` in `index.html`.
 

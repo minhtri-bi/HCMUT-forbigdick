@@ -370,6 +370,7 @@
         const e = Math.max(s, Math.min(16, Number(b.end_period)));
         minP = Math.min(minP, s);
         maxP = Math.max(maxP, e);
+        const bWeeks = normalizeSlotWeekList(b);
         slots.push({
           day: d,
           start: s,
@@ -379,8 +380,8 @@
           name: String(b.title || "Khối riêng"),
           room: String(b.room || ""),
           role: isBusy ? "busy" : "custom",
-          week_list: [],
-          start_week: null,
+          week_list: bWeeks,
+          start_week: bWeeks.length ? bWeeks[0] : null,
           isCustomBlock: true,
         });
       }
@@ -561,7 +562,6 @@
         for (const { item: sl, lane } of cl.placed) {
           const isDisjoint =
             cl.items.length > 1 &&
-            !sl.isCustomBlock &&
             typeof slotsAreDisjointWeeks === "function" &&
             cl.items.some(
               (other) =>

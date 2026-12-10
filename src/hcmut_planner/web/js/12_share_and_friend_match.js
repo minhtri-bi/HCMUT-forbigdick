@@ -269,7 +269,7 @@
         const color = CUSTOM_BLOCK_COLORS.has(String(b.color || "").toLowerCase())
           ? String(b.color).toLowerCase()
           : "violet";
-        optBlocks.push([
+        const blockRow = [
           String(b.title || "").trim().slice(0, 80),
           String(b.code || "").trim().slice(0, 24),
           day,
@@ -279,7 +279,10 @@
           color,
           isBusy ? "busy" : "custom",
           b.avoid_conflict ? 1 : 0,
-        ]);
+        ];
+        const bWeeks = typeof normalizeSlotWeekList === "function" ? normalizeSlotWeekList(b) : [];
+        if (bWeeks.length) blockRow.push(bWeeks);
+        optBlocks.push(blockRow);
         if (optBlocks.length >= 40) break;
       }
     }
@@ -457,12 +460,17 @@
         const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
         const kind = row[7] === "busy" ? "busy" : "custom";
         const avoidConflict = Boolean(row[8]);
+        const bWeeks =
+          Array.isArray(row[9]) && typeof normalizeSlotWeekList === "function"
+            ? normalizeSlotWeekList(row[9])
+            : [];
         blocks.push({
           title,
           code,
           day,
           start_period: start,
           end_period: end,
+          weeks: bWeeks,
           room,
           color,
           kind,
@@ -1268,14 +1276,14 @@
 
   function mergeDecodedBlocksOptIn(decoded) {
     if (!$("shareImportBlocks")?.checked || !decoded?.blocks?.length) return 0;
-    const existingKeys = new Set(
-      (state.customBlocks || []).map(
-        (b) => `${Number(b.day)}:${Number(b.start_period)}:${Number(b.end_period)}:${String(b.title || "").trim().toLowerCase()}`
-      )
-    );
+    const blockDedupKey = (b) => {
+      const ws = typeof normalizeSlotWeekList === "function" ? normalizeSlotWeekList(b) : [];
+      return `${Number(b.day)}:${Number(b.start_period)}:${Number(b.end_period)}:${String(b.title || "").trim().toLowerCase()}:${ws.join(",")}`;
+    };
+    const existingKeys = new Set((state.customBlocks || []).map(blockDedupKey));
     let added = 0;
     for (const raw of decoded.blocks) {
-      const key = `${Number(raw.day)}:${Number(raw.start_period)}:${Number(raw.end_period)}:${String(raw.title || "").trim().toLowerCase()}`;
+      const key = blockDedupKey(raw);
       if (existingKeys.has(key)) continue;
       const sanitized = sanitizeCustomBlock({
         ...raw,

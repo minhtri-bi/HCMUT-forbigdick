@@ -20,7 +20,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from .domain.models import TkbCalendarRow
-from .domain.schedule import safe_parse_week_mask
+from .domain.schedule import busy_slot_week_set
 
 ASIA_HO_CHI_MINH = "Asia/Ho_Chi_Minh"
 _HCM_TZ = timezone(timedelta(hours=7))
@@ -1528,20 +1528,7 @@ def build_calendar_export_bundle(
                 if note_val:
                     blk_desc_lines.append(f"Ghi chú: {note_val}")
 
-                blk_raw_weeks = blk.get("weeks")
-                blk_weeks_list: list[int] = []
-                if isinstance(blk_raw_weeks, (list, tuple)):
-                    for rw in blk_raw_weeks:
-                        if isinstance(rw, bool):
-                            continue
-                        try:
-                            wi = int(rw)
-                        except (TypeError, ValueError):
-                            continue
-                        if 1 <= wi <= 53 and wi not in blk_weeks_list:
-                            blk_weeks_list.append(wi)
-                elif blk.get("weeks_raw"):
-                    blk_weeks_list = list(safe_parse_week_mask(str(blk.get("weeks_raw") or "")))
+                blk_weeks_list = sorted(busy_slot_week_set(blk))
 
                 if blk_weeks_list:
                     blk_desc_lines.append(

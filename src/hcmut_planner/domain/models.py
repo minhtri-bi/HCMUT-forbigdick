@@ -476,7 +476,7 @@ class CustomBusySlot(_Base):
         if isinstance(value, (list, tuple, set, frozenset)):
             cleaned: list[int] = []
             for raw in value:
-                if type(raw) is bool:
+                if type(raw) in {bool, float}:
                     raise ValueError("Tuần học phải là số nguyên từ 1 đến 53.")
                 w = int(raw)
                 if not 1 <= w <= 53:

@@ -75,12 +75,28 @@ _REGEX_PREV_PUNCT: frozenset[str] = frozenset(
         "(",
         "[",
         "{",
+        "${",
         ",",
         ";",
         ":",
         "?",
         "!",
         "=",
+        "==",
+        "!=",
+        "===",
+        "!==",
+        "<=",
+        ">=",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "%=",
+        "**",
+        "&=",
+        "|=",
+        "^=",
         "&",
         "|",
         "^",
@@ -96,6 +112,9 @@ _REGEX_PREV_PUNCT: frozenset[str] = frozenset(
         "??",
         "&&",
         "||",
+        "??=",
+        "&&=",
+        "||=",
     }
 )
 _JS_KEYWORDS: frozenset[str] = frozenset(
@@ -332,7 +351,28 @@ def _tokenize_js(source: str) -> list[_JsToken]:
             tokens.append(_JsToken("punct", three, line))
             i += 3
             continue
-        if two in ("=>", "?.", "??", "&&", "||", "==", "!=", "<=", ">=", "++", "--", "+=", "-="):
+        if two in (
+            "=>",
+            "?.",
+            "??",
+            "&&",
+            "||",
+            "==",
+            "!=",
+            "<=",
+            ">=",
+            "++",
+            "--",
+            "+=",
+            "-=",
+            "*=",
+            "/=",
+            "%=",
+            "**",
+            "&=",
+            "|=",
+            "^=",
+        ):
             tokens.append(_JsToken("punct", two, line))
             i += 2
             continue
@@ -347,41 +387,181 @@ def _tokenize_js(source: str) -> list[_JsToken]:
     return tokens
 
 
-def _extract_binding_names(
-    tokens: Sequence[_JsToken], start_idx: int
-) -> tuple[list[tuple[str, int]], int]:
-    """Extract identifier bindings from a ``const``/``let``/``var`` declaration starting at ``start_idx``."""
-    names: list[tuple[str, int]] = []
+_EXPR_CONT_PUNCT: frozenset[str] = frozenset(
+    {
+        ".",
+        "?.",
+        "?",
+        ":",
+        ",",
+        "&&",
+        "||",
+        "??",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "**",
+        "=",
+        "==",
+        "===",
+        "!=",
+        "!==",
+        "<",
+        ">",
+        "<=",
+        ">=",
+        "&",
+        "|",
+        "^",
+        "=>",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "%=",
+        "&=",
+        "|=",
+        "^=",
+        "&&=",
+        "||=",
+        "??=",
+    }
+)
+
+
+def _skip_expr_until(
+    tokens: Sequence[_JsToken],
+    idx: int,
+    stop_punct: set[str],
+    *,
+    end_limit: int | None = None,
+    stop_on_asi: bool = False,
+) -> int:
+    n = len(tokens) if end_limit is None else min(len(tokens), end_limit)
+    p_depth = 0
+    b_depth = 0
+    c_depth = 0
+    start_idx = idx
+    while idx < n:
+        t = tokens[idx]
+        if stop_on_asi and idx > start_idx and p_depth == 0 and b_depth == 0 and c_depth == 0:
+            prev = tokens[idx - 1]
+            if t.line > prev.line:
+                prev_can_end = prev.kind in ("ident", "lit") or (
+                    prev.kind == "punct" and prev.value in (")", "]", "}", "++", "--")
+                )
+                t_continues = (t.kind == "punct" and t.value in _EXPR_CONT_PUNCT) or (
+                    t.kind == "ident" and t.value in ("in", "of", "instanceof")
+                )
+                if prev_can_end and not t_continues:
+                    return idx
+        if t.kind == "punct":
+            v = t.value
+            if p_depth == 0 and b_depth == 0 and c_depth == 0 and v in stop_punct:
+                return idx
+            if v == "(":
+                p_depth += 1
+            elif v == ")":
+                if p_depth == 0 and ")" in stop_punct:
+                    return idx
+                p_depth = max(0, p_depth - 1)
+            elif v == "[":
+                b_depth += 1
+            elif v == "]":
+                if b_depth == 0 and "]" in stop_punct:
+                    return idx
+                b_depth = max(0, b_depth - 1)
+            elif v in ("{", "${"):
+                c_depth += 1
+            elif v == "}":
+                if c_depth == 0 and "}" in stop_punct:
+                    return idx
+                c_depth = max(0, c_depth - 1)
+        elif (
+            p_depth == 0
+            and b_depth == 0
+            and c_depth == 0
+            and t.kind == "ident"
+            and t.value in ("in", "of")
+            and ("in" in stop_punct or "of" in stop_punct)
+        ):
+            return idx
+        idx += 1
+    return idx
+
+
+def _find_matching_paren(tokens: Sequence[_JsToken], open_paren_idx: int) -> int:
     n = len(tokens)
+    if open_paren_idx >= n or tokens[open_paren_idx].value != "(":
+        return open_paren_idx
+    depth = 1
+    i = open_paren_idx + 1
+    while i < n and depth > 0:
+        tok = tokens[i]
+        if tok.kind == "punct" and tok.value == "(":
+            depth += 1
+        elif tok.kind == "punct" and tok.value == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _extract_declarators(
+    tokens: Sequence[_JsToken],
+    start_idx: int,
+    *,
+    end_limit: int | None = None,
+) -> tuple[list[tuple[list[tuple[str, int]], set[int], int]], int]:
+    """Extract per-declarator ``(names, binding_token_indices, decl_end_idx)`` for ``const``/``let``/``var``."""
+    n = len(tokens) if end_limit is None else min(len(tokens), end_limit)
+    declarators: list[tuple[list[tuple[str, int]], set[int], int]] = []
     i = start_idx
 
-    def _parse_pattern(idx: int) -> int:
+    def _parse_pattern(idx: int, names_out: list[tuple[str, int]], bind_idx_out: set[int]) -> int:
         if idx >= n:
             return idx
         tok = tokens[idx]
         if tok.kind == "ident":
-            names.append((tok.value, tok.line))
+            names_out.append((tok.value, tok.line))
+            bind_idx_out.add(idx)
             return idx + 1
         if tok.kind == "punct" and tok.value == "{":
             idx += 1
             while idx < n and not (tokens[idx].kind == "punct" and tokens[idx].value == "}"):
                 if tokens[idx].kind == "punct" and tokens[idx].value == "...":
-                    idx = _parse_pattern(idx + 1)
+                    idx = _parse_pattern(idx + 1, names_out, bind_idx_out)
+                elif tokens[idx].kind == "punct" and tokens[idx].value == "[":
+                    # Computed property key `[expr]: pattern` — expr is NOT a declared binding
+                    close_b = _skip_expr_until(tokens, idx + 1, {"]"}, end_limit=n)
+                    idx = min(n, close_b + 1)
+                    if idx < n and tokens[idx].kind == "punct" and tokens[idx].value == ":":
+                        idx = _parse_pattern(idx + 1, names_out, bind_idx_out)
                 elif tokens[idx].kind == "ident":
                     if (
                         idx + 1 < n
                         and tokens[idx + 1].kind == "punct"
                         and tokens[idx + 1].value == ":"
                     ):
-                        idx = _parse_pattern(idx + 2)
+                        idx = _parse_pattern(idx + 2, names_out, bind_idx_out)
                     else:
-                        names.append((tokens[idx].value, tokens[idx].line))
+                        names_out.append((tokens[idx].value, tokens[idx].line))
+                        bind_idx_out.add(idx)
                         idx += 1
+                elif (
+                    tokens[idx].kind == "lit"
+                    and idx + 1 < n
+                    and tokens[idx + 1].kind == "punct"
+                    and tokens[idx + 1].value == ":"
+                ):
+                    idx = _parse_pattern(idx + 2, names_out, bind_idx_out)
                 else:
                     idx += 1
-                # Skip default initializer `= expr` inside destructuring
                 if idx < n and tokens[idx].kind == "punct" and tokens[idx].value == "=":
-                    idx = _skip_expr_until(idx + 1, {",", "}"})
+                    idx = _skip_expr_until(tokens, idx + 1, {",", "}"}, end_limit=n)
                 if idx < n and tokens[idx].kind == "punct" and tokens[idx].value == ",":
                     idx += 1
             return min(n, idx + 1)
@@ -392,106 +572,81 @@ def _extract_binding_names(
                     idx += 1
                     continue
                 if tokens[idx].kind == "punct" and tokens[idx].value == "...":
-                    idx = _parse_pattern(idx + 1)
+                    idx = _parse_pattern(idx + 1, names_out, bind_idx_out)
                 else:
-                    idx = _parse_pattern(idx)
+                    idx = _parse_pattern(idx, names_out, bind_idx_out)
                 if idx < n and tokens[idx].kind == "punct" and tokens[idx].value == "=":
-                    idx = _skip_expr_until(idx + 1, {",", "]"})
+                    idx = _skip_expr_until(tokens, idx + 1, {",", "]"}, end_limit=n)
                 if idx < n and tokens[idx].kind == "punct" and tokens[idx].value == ",":
                     idx += 1
             return min(n, idx + 1)
         return idx + 1
 
-    def _skip_expr_until(idx: int, stop_punct: set[str]) -> int:
-        p_depth = 0
-        b_depth = 0
-        c_depth = 0
-        while idx < n:
-            t = tokens[idx]
-            if t.kind == "punct":
-                v = t.value
-                if p_depth == 0 and b_depth == 0 and c_depth == 0 and v in stop_punct:
-                    return idx
-                if v == "(":
-                    p_depth += 1
-                elif v == ")":
-                    if p_depth == 0 and ")" in stop_punct:
-                        return idx
-                    p_depth = max(0, p_depth - 1)
-                elif v == "[":
-                    b_depth += 1
-                elif v == "]":
-                    if b_depth == 0 and "]" in stop_punct:
-                        return idx
-                    b_depth = max(0, b_depth - 1)
-                elif v in ("{", "${"):
-                    c_depth += 1
-                elif v == "}":
-                    if c_depth == 0 and "}" in stop_punct:
-                        return idx
-                    c_depth = max(0, c_depth - 1)
-            elif (
-                p_depth == 0
-                and b_depth == 0
-                and c_depth == 0
-                and t.kind == "ident"
-                and t.value in ("in", "of")
-                and ("in" in stop_punct or "of" in stop_punct)
-            ):
-                return idx
-            idx += 1
-        return idx
-
     while i < n:
-        i = _parse_pattern(i)
+        decl_names: list[tuple[str, int]] = []
+        decl_indices: set[int] = set()
+        i = _parse_pattern(i, decl_names, decl_indices)
         if i < n and tokens[i].kind == "punct" and tokens[i].value == "=":
-            i = _skip_expr_until(i + 1, {",", ";", ")", "in", "of"})
+            i = _skip_expr_until(
+                tokens,
+                i + 1,
+                {",", ";", ")", "}", "in", "of"},
+                end_limit=n,
+                stop_on_asi=True,
+            )
+        declarators.append((decl_names, decl_indices, i))
         if i < n and tokens[i].kind == "punct" and tokens[i].value == ",":
             i += 1
             continue
         break
-    return names, i
+    return declarators, i
 
 
-def _extract_param_names(tokens: Sequence[_JsToken], open_paren_idx: int) -> tuple[set[str], int]:
-    """Extract parameter binding identifiers from ``( ... )`` starting at ``open_paren_idx``."""
+def _extract_binding_names(
+    tokens: Sequence[_JsToken], start_idx: int, *, end_limit: int | None = None
+) -> tuple[list[tuple[str, int]], int]:
+    """Extract identifier bindings from a ``const``/``let``/``var`` declaration starting at ``start_idx``."""
+    declarators, end_idx = _extract_declarators(tokens, start_idx, end_limit=end_limit)
+    names: list[tuple[str, int]] = []
+    for d_names, _, _ in declarators:
+        names.extend(d_names)
+    return names, end_idx
+
+
+def _extract_param_names(
+    tokens: Sequence[_JsToken], open_paren_idx: int
+) -> tuple[set[str], set[int], int]:
+    """Extract ``(param_names, binding_token_indices, close_paren_idx)`` from ``( ... )``."""
     params: set[str] = set()
+    bind_indices: set[int] = set()
     n = len(tokens)
     if open_paren_idx >= n or tokens[open_paren_idx].value != "(":
-        return params, open_paren_idx
-    depth = 1
-    i = open_paren_idx + 1
-    param_tokens: list[_JsToken] = []
-    while i < n and depth > 0:
-        tok = tokens[i]
-        if tok.kind == "punct" and tok.value == "(":
-            depth += 1
-        elif tok.kind == "punct" and tok.value == ")":
-            depth -= 1
-            if depth == 0:
-                break
-        param_tokens.append(tok)
-        i += 1
-    close_idx = i
+        return params, bind_indices, open_paren_idx
+    close_idx = _find_matching_paren(tokens, open_paren_idx)
 
-    # Parse comma-separated parameter patterns at top level of param_tokens
-    j = 0
-    m = len(param_tokens)
-    while j < m:
-        if param_tokens[j].kind == "punct" and param_tokens[j].value == "...":
+    j = open_paren_idx + 1
+    while j < close_idx:
+        if tokens[j].kind == "punct" and tokens[j].value == ",":
             j += 1
-        extracted, j = _extract_binding_names(param_tokens, j)
-        for name, _ in extracted:
-            params.add(name)
-        if j < m and param_tokens[j].kind == "punct" and param_tokens[j].value == ",":
+            continue
+        if tokens[j].kind == "punct" and tokens[j].value == "...":
+            j += 1
+        declarators, next_j = _extract_declarators(tokens, j, end_limit=close_idx)
+        for d_names, d_indices, _ in declarators:
+            for name, _ in d_names:
+                params.add(name)
+            bind_indices.update(d_indices)
+        if next_j <= j:
             j += 1
         else:
-            j += 1
-    return params, close_idx
+            j = next_j
+            if j < close_idx and tokens[j].kind == "punct" and tokens[j].value == ",":
+                j += 1
+    return params, bind_indices, close_idx
 
 
 def _collect_top_level_tdz_decls(tokens: Sequence[_JsToken]) -> dict[str, int]:
-    """Return ``{ident: line}`` for every top-level ``const``/``let`` declared at brace depth 0."""
+    """Return ``{ident: line}`` for every top-level ``const``/``let``/``class`` declared at brace depth 0."""
     decls: dict[str, int] = {}
     brace_depth = 0
     paren_depth = 0
@@ -524,18 +679,34 @@ def _collect_top_level_tdz_decls(tokens: Sequence[_JsToken]) -> dict[str, int]:
                 for name, ln in names:
                     if name not in _JS_KEYWORDS and name not in decls:
                         decls[name] = ln
-                # Advance through the rest of the statement cleanly, keeping brace/paren depth accurate
                 i += 1
                 continue
         i += 1
     return decls
 
 
+def _register_body_scope(
+    toks: Sequence[_JsToken],
+    pending_scopes_by_brace: dict[int, set[str]],
+    scoped_ranges: list[tuple[int, int, set[str]]],
+    body_start_idx: int,
+    names: set[str],
+) -> None:
+    n = len(toks)
+    if not names or body_start_idx >= n:
+        return
+    if toks[body_start_idx].kind == "punct" and toks[body_start_idx].value == "{":
+        pending_scopes_by_brace.setdefault(body_start_idx, set()).update(names)
+    else:
+        stmt_end = _skip_expr_until(toks, body_start_idx, {";", "}"}, stop_on_asi=True)
+        scoped_ranges.append((body_start_idx, min(n, stmt_end + 1), set(names)))
+
+
 def find_tdz_forward_refs(
     js_dir: Path = JS_MODULES_DIR,
     modules: Sequence[str] = WEB_JS_MODULES,
 ) -> list[tuple[str, int, str, str]]:
-    """Return ``(filename, line_no, symbol, declared_in_module)`` for refs to later-module ``const``/``let``."""
+    """Return ``(filename, line_no, symbol, declared_in_module)`` for refs to later-module ``const``/``let``/``class``."""
     tokenized: list[tuple[str, list[_JsToken]]] = []
     declared_in: dict[str, tuple[int, str]] = {}
 
@@ -557,33 +728,31 @@ def find_tdz_forward_refs(
         if not future_syms:
             continue
 
-        # Track nested local scopes so local vars/params shadowing a future global name aren't flagged.
+        # Track nested block scopes, exact brace-anchored parameter/for scopes, deferred local bindings,
+        # declaration binding indices, and token-range scopes (expression-bodied arrows, single-stmt `for`).
         local_scopes: list[set[str]] = [set()]
-        pending_scope_names: set[str] = set()
-        # Track expression-bodied single-param arrow `x => expr` scope until statement/comma terminator
-        expr_arrow_scopes: list[tuple[set[str], int, int]] = []  # (names, brace_depth, paren_depth)
+        pending_scopes_by_brace: dict[int, set[str]] = {}
+        decl_binding_indices: set[int] = set()
+        deferred_local_decls: dict[int, list[tuple[int, str]]] = {}
+        scoped_ranges: list[tuple[int, int, set[str]]] = []  # (start_idx, end_idx_excl, names)
+        for_header_decl_indices: set[int] = set()
         brace_depth = 0
-        paren_depth = 0
         n = len(toks)
         i = 0
 
         while i < n:
-            tok = toks[i]
+            # Activate any local declarations whose initializer just completed at token index `i`
+            if i in deferred_local_decls:
+                for scope_depth, nm in deferred_local_decls.pop(i):
+                    if scope_depth < len(local_scopes):
+                        local_scopes[scope_depth].add(nm)
 
-            # Pop expression-arrow scopes when returning to their outer terminator
-            if expr_arrow_scopes and tok.kind == "punct" and tok.value in (";", ",", ")", "]", "}"):
-                while expr_arrow_scopes:
-                    _, ab, ap = expr_arrow_scopes[-1]
-                    if brace_depth <= ab and paren_depth <= ap:
-                        expr_arrow_scopes.pop()
-                    else:
-                        break
+            tok = toks[i]
 
             if tok.kind == "punct":
                 if tok.value in ("{", "${"):
                     brace_depth += 1
-                    new_scope = set(pending_scope_names)
-                    pending_scope_names.clear()
+                    new_scope = set(pending_scopes_by_brace.pop(i, ()))
                     local_scopes.append(new_scope)
                 elif tok.value == "}":
                     brace_depth = max(0, brace_depth - 1)
@@ -591,23 +760,28 @@ def find_tdz_forward_refs(
                         local_scopes.pop()
                 elif tok.value == "(":
                     # Check if this `(` begins an arrow parameter list `(...) =>`
-                    params, close_i = _extract_param_names(toks, i)
+                    params, bind_idxs, close_i = _extract_param_names(toks, i)
                     if (
                         close_i + 1 < n
                         and toks[close_i + 1].kind == "punct"
                         and toks[close_i + 1].value == "=>"
                     ):
+                        decl_binding_indices.update(bind_idxs)
+                        body_idx = close_i + 2
                         if (
-                            close_i + 2 < n
-                            and toks[close_i + 2].kind == "punct"
-                            and toks[close_i + 2].value == "{"
+                            body_idx < n
+                            and toks[body_idx].kind == "punct"
+                            and toks[body_idx].value == "{"
                         ):
-                            pending_scope_names.update(params)
+                            pending_scopes_by_brace.setdefault(body_idx, set()).update(params)
                         else:
-                            expr_arrow_scopes.append((params, brace_depth, paren_depth))
-                    paren_depth += 1
-                elif tok.value == ")":
-                    paren_depth = max(0, paren_depth - 1)
+                            expr_end = _skip_expr_until(
+                                toks,
+                                body_idx,
+                                {",", ";", ")", "]", "}"},
+                                stop_on_asi=True,
+                            )
+                            scoped_ranges.append((body_idx, expr_end, set(params)))
                 i += 1
                 continue
 
@@ -621,11 +795,64 @@ def find_tdz_forward_refs(
                 prev_tok is not None and prev_tok.kind == "punct" and prev_tok.value in (".", "?.")
             )
 
-            # Capture local declarations (`const`/`let`/`var`) & `function`/`catch` parameter scopes
-            if not prev_is_dot and tok.value in ("const", "let", "var") and brace_depth > 0:
-                names, _ = _extract_binding_names(toks, i + 1)
-                for nm, _ in names:
-                    local_scopes[-1].add(nm)
+            # `for (const/let/var ...)` — scope strictly to loop header (post-initializer) & loop body
+            if not prev_is_dot and tok.value == "for":
+                open_idx = i + 1
+                if (
+                    open_idx < n
+                    and toks[open_idx].kind == "ident"
+                    and toks[open_idx].value == "await"
+                ):
+                    open_idx += 1
+                if open_idx < n and toks[open_idx].kind == "punct" and toks[open_idx].value == "(":
+                    close_i = _find_matching_paren(toks, open_idx)
+                    decl_kw_idx = open_idx + 1
+                    if (
+                        decl_kw_idx < close_i
+                        and toks[decl_kw_idx].kind == "ident"
+                        and toks[decl_kw_idx].value in ("const", "let", "var")
+                    ):
+                        for_header_decl_indices.add(decl_kw_idx)
+                        declarators, decl_end = _extract_declarators(
+                            toks, decl_kw_idx + 1, end_limit=close_i
+                        )
+                        loop_names: set[str] = set()
+                        for d_names, d_indices, _ in declarators:
+                            decl_binding_indices.update(d_indices)
+                            for nm, _ in d_names:
+                                loop_names.add(nm)
+                        if loop_names:
+                            # For `for (const x of expr)`, do NOT shadow `x` inside `expr` (TDZ in JS);
+                            # for C-style `for (let i = 0; i < n; i++)`, shadow `i` after the `;`.
+                            if (
+                                decl_end < close_i
+                                and toks[decl_end].kind == "punct"
+                                and toks[decl_end].value == ";"
+                            ):
+                                scoped_ranges.append((decl_end + 1, close_i, set(loop_names)))
+                            _register_body_scope(
+                                toks,
+                                pending_scopes_by_brace,
+                                scoped_ranges,
+                                close_i + 1,
+                                loop_names,
+                            )
+                i += 1
+                continue
+
+            # Local declarations (`const`/`let`/`var`) — defer shadowing until after each declarator's initializer
+            if (
+                not prev_is_dot
+                and tok.value in ("const", "let", "var")
+                and i not in for_header_decl_indices
+            ):
+                declarators, _ = _extract_declarators(tokens=toks, start_idx=i + 1)
+                for d_names, d_indices, d_end in declarators:
+                    decl_binding_indices.update(d_indices)
+                    if brace_depth > 0:
+                        target_depth = len(local_scopes) - 1
+                        for nm, _ in d_names:
+                            deferred_local_decls.setdefault(d_end, []).append((target_depth, nm))
                 i += 1
                 continue
 
@@ -634,19 +861,26 @@ def find_tdz_forward_refs(
                 if p_idx < n and toks[p_idx].kind == "punct" and toks[p_idx].value == "*":
                     p_idx += 1
                 if p_idx < n and toks[p_idx].kind == "ident":
+                    decl_binding_indices.add(p_idx)
                     if brace_depth > 0:
                         local_scopes[-1].add(toks[p_idx].value)
                     p_idx += 1
                 if p_idx < n and toks[p_idx].kind == "punct" and toks[p_idx].value == "(":
-                    params, _ = _extract_param_names(toks, p_idx)
-                    pending_scope_names.update(params)
+                    params, bind_idxs, close_i = _extract_param_names(toks, p_idx)
+                    decl_binding_indices.update(bind_idxs)
+                    _register_body_scope(
+                        toks, pending_scopes_by_brace, scoped_ranges, close_i + 1, params
+                    )
                 i += 1
                 continue
 
             if not prev_is_dot and tok.value == "catch":
                 if i + 1 < n and toks[i + 1].kind == "punct" and toks[i + 1].value == "(":
-                    params, _ = _extract_param_names(toks, i + 1)
-                    pending_scope_names.update(params)
+                    params, bind_idxs, close_i = _extract_param_names(toks, i + 1)
+                    decl_binding_indices.update(bind_idxs)
+                    _register_body_scope(
+                        toks, pending_scopes_by_brace, scoped_ranges, close_i + 1, params
+                    )
                 i += 1
                 continue
 
@@ -657,15 +891,20 @@ def find_tdz_forward_refs(
                 and next_tok.kind == "punct"
                 and next_tok.value == "=>"
             ):
-                if i + 2 < n and toks[i + 2].kind == "punct" and toks[i + 2].value == "{":
-                    pending_scope_names.add(tok.value)
+                decl_binding_indices.add(i)
+                body_idx = i + 2
+                if body_idx < n and toks[body_idx].kind == "punct" and toks[body_idx].value == "{":
+                    pending_scopes_by_brace.setdefault(body_idx, set()).add(tok.value)
                 else:
-                    expr_arrow_scopes.append(({tok.value}, brace_depth, paren_depth))
+                    expr_end = _skip_expr_until(
+                        toks, body_idx, {",", ";", ")", "]", "}"}, stop_on_asi=True
+                    )
+                    scoped_ranges.append((body_idx, expr_end, {tok.value}))
                 i += 1
                 continue
 
-            # Skip object property keys (`{ sym: val }`), member accesses (`obj.sym`), and keywords
-            if prev_is_dot or tok.value in _JS_KEYWORDS:
+            # Skip member accesses (`obj.sym`), keywords, and declaration LHS binding positions
+            if prev_is_dot or tok.value in _JS_KEYWORDS or i in decl_binding_indices:
                 i += 1
                 continue
 
@@ -681,7 +920,6 @@ def find_tdz_forward_refs(
                 i += 1
                 continue
 
-            # Skip property/parameter declaration positions directly inside `const/let/var` or `function name`
             if (
                 prev_tok is not None
                 and prev_tok.kind == "ident"
@@ -690,10 +928,9 @@ def find_tdz_forward_refs(
                 i += 1
                 continue
 
-            is_shadowed = (
-                tok.value in pending_scope_names
-                or any(tok.value in sc for sc in local_scopes)
-                or any(tok.value in sc for sc, _, _ in expr_arrow_scopes)
+            is_shadowed = any(tok.value in sc for sc in local_scopes) or any(
+                start_idx <= i < end_idx and tok.value in names
+                for start_idx, end_idx, names in scoped_ranges
             )
             if tok.value in future_syms and not is_shadowed:
                 violations.append((mod_name, tok.line, tok.value, future_syms[tok.value]))

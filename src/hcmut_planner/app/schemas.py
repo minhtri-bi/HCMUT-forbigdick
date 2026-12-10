@@ -206,7 +206,7 @@ class CustomCalendarBlock(_RequestDto):
         if isinstance(value, (list, tuple, set, frozenset)):
             cleaned: list[int] = []
             for raw in value:
-                if type(raw) is bool:
+                if type(raw) in {bool, float}:
                     raise ValueError("Tuần học phải là số nguyên từ 1 đến 53.")
                 w = int(raw)
                 if not 1 <= w <= 53:
@@ -214,7 +214,7 @@ class CustomCalendarBlock(_RequestDto):
                 if w not in cleaned:
                     cleaned.append(w)
             return sorted(cleaned)
-        raise TypeError("Danh sách tuần học không hợp lệ.")
+        raise ValueError("Danh sách tuần học không hợp lệ.")
 
     @model_validator(mode="after")
     def _validate_period_order(self) -> Self:

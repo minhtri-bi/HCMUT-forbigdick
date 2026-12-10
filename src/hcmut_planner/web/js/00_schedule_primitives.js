@@ -213,7 +213,8 @@
       if (first >= 1 && first <= last && last <= 53) {
         for (let w = first; w <= last; w += 1) uniq.add(w);
       } else if (first >= 30 && first <= 53 && last >= 1 && last <= 15) {
-        for (let w = first; w <= 52; w += 1) uniq.add(w);
+        const yearEnd = Math.max(52, first);
+        for (let w = first; w <= yearEnd; w += 1) uniq.add(w);
         for (let w = 1; w <= last; w += 1) uniq.add(w);
       } else {
         return {
@@ -232,30 +233,29 @@
   }
 
   function normalizeSlotWeekList(it) {
-    if (Array.isArray(it)) {
+    const cleanArray = (arr) => {
       const uniq = new Set();
-      for (const v of it) {
+      for (const v of arr) {
+        if (typeof v === "boolean") continue;
         const n = Number(v);
         if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
       }
       return Array.from(uniq).sort((a, b) => a - b);
+    };
+    if (Array.isArray(it)) {
+      return cleanArray(it);
     }
     if (typeof it === "string") {
       return parseWeekList(it);
     }
     const target = it?.customBlock && typeof it.customBlock === "object" ? it.customBlock : it;
-    const raw = Array.isArray(target?.week_list)
-      ? target.week_list
-      : Array.isArray(target?.weeks)
-        ? target.weeks
-        : null;
-    if (raw) {
-      const uniq = new Set();
-      for (const v of raw) {
-        const n = Number(v);
-        if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
-      }
-      return Array.from(uniq).sort((a, b) => a - b);
+    if (Array.isArray(target?.week_list) && target.week_list.length > 0) {
+      const cleaned = cleanArray(target.week_list);
+      if (cleaned.length > 0) return cleaned;
+    }
+    if (Array.isArray(target?.weeks) && target.weeks.length > 0) {
+      const cleaned = cleanArray(target.weeks);
+      if (cleaned.length > 0) return cleaned;
     }
     if (target?.weeks_raw) {
       return parseWeekList(target.weeks_raw);

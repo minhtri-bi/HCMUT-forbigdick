@@ -216,7 +216,8 @@
       if (first >= 1 && first <= last && last <= 53) {
         for (let w = first; w <= last; w += 1) uniq.add(w);
       } else if (first >= 30 && first <= 53 && last >= 1 && last <= 15) {
-        for (let w = first; w <= 52; w += 1) uniq.add(w);
+        const yearEnd = Math.max(52, first);
+        for (let w = first; w <= yearEnd; w += 1) uniq.add(w);
         for (let w = 1; w <= last; w += 1) uniq.add(w);
       } else {
         return {
@@ -235,30 +236,29 @@
   }
 
   function normalizeSlotWeekList(it) {
-    if (Array.isArray(it)) {
+    const cleanArray = (arr) => {
       const uniq = new Set();
-      for (const v of it) {
+      for (const v of arr) {
+        if (typeof v === "boolean") continue;
         const n = Number(v);
         if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
       }
       return Array.from(uniq).sort((a, b) => a - b);
+    };
+    if (Array.isArray(it)) {
+      return cleanArray(it);
     }
     if (typeof it === "string") {
       return parseWeekList(it);
     }
     const target = it?.customBlock && typeof it.customBlock === "object" ? it.customBlock : it;
-    const raw = Array.isArray(target?.week_list)
-      ? target.week_list
-      : Array.isArray(target?.weeks)
-        ? target.weeks
-        : null;
-    if (raw) {
-      const uniq = new Set();
-      for (const v of raw) {
-        const n = Number(v);
-        if (Number.isInteger(n) && n >= 1 && n <= 53) uniq.add(n);
-      }
-      return Array.from(uniq).sort((a, b) => a - b);
+    if (Array.isArray(target?.week_list) && target.week_list.length > 0) {
+      const cleaned = cleanArray(target.week_list);
+      if (cleaned.length > 0) return cleaned;
+    }
+    if (Array.isArray(target?.weeks) && target.weeks.length > 0) {
+      const cleaned = cleanArray(target.weeks);
+      if (cleaned.length > 0) return cleaned;
     }
     if (target?.weeks_raw) {
       return parseWeekList(target.weeks_raw);
@@ -17572,16 +17572,23 @@
     const authHeaders = {
       Authorization: `Bearer ${accessToken}`,
     };
+    const isWritableRole = (role) => !role || role === "owner" || role === "writer";
     const saved = registry && typeof registry === "object" ? registry[targetKey] : null;
     if (saved && saved.calendarId) {
       try {
         const checkRes = await fetchFn(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(saved.calendarId)}`,
+          `https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(saved.calendarId)}`,
           { method: "GET", headers: authHeaders }
         );
         if (checkRes.ok) {
           const existingCal = await checkRes.json().catch(() => ({}));
-          if (existingCal && existingCal.id && !existingCal.deleted) {
+          if (
+            existingCal &&
+            existingCal.id &&
+            !existingCal.deleted &&
+            !existingCal.primary &&
+            isWritableRole(existingCal.accessRole)
+          ) {
             return {
               calendarId: existingCal.id,
               reused: true,
@@ -17590,21 +17597,29 @@
           }
         }
       } catch {
-        // Fall through to calendarList lookup.
+        // Fall through to paginated calendarList lookup.
       }
     }
 
     const wantNorm = String(calSummary || "").trim().toLowerCase().replace(/\s+/g, " ");
     try {
-      const listRes = await fetchFn(
-        "https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=owner&maxResults=250",
-        { method: "GET", headers: authHeaders }
-      );
-      if (listRes.ok) {
+      let pageToken = "";
+      for (let page = 0; page < 5; page += 1) {
+        const listParams = new URLSearchParams({
+          minAccessRole: "owner",
+          maxResults: "250",
+        });
+        if (pageToken) listParams.set("pageToken", pageToken);
+        const listRes = await fetchFn(
+          `https://www.googleapis.com/calendar/v3/users/me/calendarList?${listParams.toString()}`,
+          { method: "GET", headers: authHeaders }
+        );
+        if (!listRes.ok) break;
         const listData = await listRes.json().catch(() => ({}));
         const items = Array.isArray(listData?.items) ? listData.items : [];
         const match = items.find((item) => {
           if (!item || !item.id || item.primary || item.deleted) return false;
+          if (!isWritableRole(item.accessRole)) return false;
           const sumNorm = String(item.summary || "").trim().toLowerCase().replace(/\s+/g, " ");
           return sumNorm === wantNorm;
         });
@@ -17615,6 +17630,8 @@
             priorEventIds: Array.isArray(saved?.eventIds) ? saved.eventIds.filter(Boolean) : [],
           };
         }
+        pageToken = String(listData?.nextPageToken || "").trim();
+        if (!pageToken) break;
       }
     } catch {
       // Fall through to create a new secondary calendar.
@@ -17649,29 +17666,43 @@
     matchTargetKey = false,
     fetchFn = fetchGcalWithRetry,
   }) {
+    const collected = [];
+    const seen = new Set();
     try {
-      const params = new URLSearchParams({
-        privateExtendedProperty: "bkplanManaged=1",
-        maxResults: "250",
-      });
-      if (matchTargetKey && targetKey) {
-        params.append("privateExtendedProperty", `bkplanKey=${String(targetKey).slice(0, 120)}`);
-      }
-      const res = await fetchFn(
-        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
-        {
-          method: "GET",
-          headers: { Authorization: `Bearer ${accessToken}` },
+      let pageToken = "";
+      for (let page = 0; page < 5; page += 1) {
+        const params = new URLSearchParams({
+          privateExtendedProperty: "bkplanManaged=1",
+          maxResults: "250",
+        });
+        if (matchTargetKey && targetKey) {
+          params.append("privateExtendedProperty", `bkplanKey=${String(targetKey).slice(0, 120)}`);
         }
-      );
-      if (!res.ok) return [];
-      const data = await res.json().catch(() => ({}));
-      const items = Array.isArray(data?.items) ? data.items : [];
-      return items
-        .filter((it) => it && it.id && it.status !== "cancelled")
-        .map((it) => String(it.id));
+        if (pageToken) params.set("pageToken", pageToken);
+        const res = await fetchFn(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        );
+        if (!res.ok) break;
+        const data = await res.json().catch(() => ({}));
+        const items = Array.isArray(data?.items) ? data.items : [];
+        for (const it of items) {
+          if (!it || !it.id || it.status === "cancelled") continue;
+          const eid = String(it.id);
+          if (!seen.has(eid)) {
+            seen.add(eid);
+            collected.push(eid);
+          }
+        }
+        pageToken = String(data?.nextPageToken || "").trim();
+        if (!pageToken) break;
+      }
+      return collected;
     } catch {
-      return [];
+      return collected;
     }
   }
 
@@ -18093,6 +18124,7 @@
           `${titleText}${codeGroup ? ` (${codeGroup})` : ""}`,
           `${pLabel}${roomLoc ? ` · ${roomLoc}` : ""}`,
           timeTip,
+          weeksTip,
           "Nhấn để sửa hoặc xóa khối tự tạo",
         ]
           .filter(Boolean)
@@ -18491,13 +18523,22 @@
         });
         targetCalendarId = resolved.calendarId;
         reusedExistingCalendar = resolved.reused;
-        if (reusedExistingCalendar) {
+        if (!reusedExistingCalendar) {
+          // Persist newly created calendar ID immediately so mid-batch failures never create duplicates on retry.
+          registry[targetKey] = {
+            calendarId: targetCalendarId,
+            summary: calSummary,
+            updatedAt: Date.now(),
+            eventIds: [],
+          };
+          saveGcalCalendarRegistry(registry);
+        } else {
           const remoteIds = await listManagedGcalEventIds({
             accessToken,
             calendarId: targetCalendarId,
             fetchFn: fetchGcalWithRetry,
           });
-          priorManagedIds = Array.from(new Set([...(resolved.priorEventIds || []), ...remoteIds]));
+          priorManagedIds = Array.from(new Set([...remoteIds, ...(resolved.priorEventIds || [])]));
         }
       } else {
         const savedPrimary = registry[targetKey];
@@ -18508,79 +18549,93 @@
           matchTargetKey: true,
           fetchFn: fetchGcalWithRetry,
         });
+        // Prefer confirmed live remote IDs before localStorage fallback so PUT targets an active event.
         priorManagedIds = Array.from(
-          new Set([...(Array.isArray(savedPrimary?.eventIds) ? savedPrimary.eventIds : []), ...remotePrimaryIds])
+          new Set([...remotePrimaryIds, ...(Array.isArray(savedPrimary?.eventIds) ? savedPrimary.eventIds : [])])
         );
       }
 
       let inserted = 0;
       const insertedIds = [];
       let updatedPrimaryReminder = false;
-      for (let i = 0; i < events.length; i++) {
-        const ev = events[i];
-        setCalGapiStatus(
-          isSingleDkmhReminder
-            ? `Đang cập nhật lời nhắc mở ĐKMH vào lịch chính (Primary)...`
-            : `Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`,
-          "info"
-        );
-        const rawBody = ev.gapi_event || {
-          summary: ev.summary,
-          location: ev.location || "",
-          description: ev.description || "",
-          start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
-          end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
-        };
-        const evBody = tagGcalEventBody(rawBody, {
-          targetKey,
-          batchId,
-          kind: isSingleDkmhReminder ? "dkmh_reminder" : "schedule",
-        });
-
-        let insRes = null;
-        if (isSingleDkmhReminder && priorManagedIds.length > 0) {
-          const existingId = priorManagedIds[0];
-          const putRes = await fetchGcalWithRetry(
-            `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(existingId)}`,
-            {
-              method: "PUT",
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(evBody),
-            }
+      try {
+        for (let i = 0; i < events.length; i++) {
+          const ev = events[i];
+          setCalGapiStatus(
+            isSingleDkmhReminder
+              ? `Đang cập nhật lời nhắc mở ĐKMH vào lịch chính (Primary)...`
+              : `Đang đẩy sự kiện ${i + 1}/${events.length}: ${ev.summary || ""}...`,
+            "info"
           );
-          if (putRes.ok) {
-            insRes = putRes;
-            updatedPrimaryReminder = true;
+          const rawBody = ev.gapi_event || {
+            summary: ev.summary,
+            location: ev.location || "",
+            description: ev.description || "",
+            start: { dateTime: ev.start_iso, timeZone: "Asia/Ho_Chi_Minh" },
+            end: { dateTime: ev.end_iso, timeZone: "Asia/Ho_Chi_Minh" },
+          };
+          const evBody = tagGcalEventBody(rawBody, {
+            targetKey,
+            batchId,
+            kind: isSingleDkmhReminder ? "dkmh_reminder" : "schedule",
+          });
+
+          let insRes = null;
+          if (isSingleDkmhReminder && priorManagedIds.length > 0) {
+            const existingId = priorManagedIds[0];
+            const putRes = await fetchGcalWithRetry(
+              `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(existingId)}`,
+              {
+                method: "PUT",
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ ...evBody, status: "confirmed" }),
+              }
+            );
+            if (putRes.ok) {
+              insRes = putRes;
+              updatedPrimaryReminder = true;
+            }
+          }
+          if (!insRes) {
+            insRes = await fetchGcalWithRetry(
+              `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify(evBody),
+              }
+            );
+          }
+          if (!insRes.ok) {
+            const insErr = await insRes.json().catch(() => ({}));
+            throw new Error(
+              insErr?.error?.message || `Lỗi thêm sự kiện #${i + 1} (HTTP ${insRes.status})`
+            );
+          }
+          const insData = await insRes.json().catch(() => ({}));
+          if (insData?.id) insertedIds.push(String(insData.id));
+          inserted += 1;
+          if (events.length > 3 && i + 1 < events.length) {
+            await new Promise((resolve) => setTimeout(resolve, 120));
           }
         }
-        if (!insRes) {
-          insRes = await fetchGcalWithRetry(
-            `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
-            {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(evBody),
-            }
-          );
+      } catch (insertErr) {
+        if (insertedIds.length > 0 || !isSingleDkmhReminder) {
+          registry[targetKey] = {
+            calendarId: targetCalendarId,
+            summary: calSummary,
+            updatedAt: Date.now(),
+            eventIds: Array.from(new Set([...priorManagedIds, ...insertedIds])),
+          };
+          saveGcalCalendarRegistry(registry);
         }
-        if (!insRes.ok) {
-          const insErr = await insRes.json().catch(() => ({}));
-          throw new Error(
-            insErr?.error?.message || `Lỗi thêm sự kiện #${i + 1} (HTTP ${insRes.status})`
-          );
-        }
-        const insData = await insRes.json().catch(() => ({}));
-        if (insData?.id) insertedIds.push(String(insData.id));
-        inserted += 1;
-        if (events.length > 3 && i + 1 < events.length) {
-          await new Promise((resolve) => setTimeout(resolve, 120));
-        }
+        throw insertErr;
       }
 
       registry[targetKey] = {
@@ -20381,7 +20436,7 @@
         const color = CUSTOM_BLOCK_COLORS.has(String(b.color || "").toLowerCase())
           ? String(b.color).toLowerCase()
           : "violet";
-        optBlocks.push([
+        const blockRow = [
           String(b.title || "").trim().slice(0, 80),
           String(b.code || "").trim().slice(0, 24),
           day,
@@ -20391,7 +20446,10 @@
           color,
           isBusy ? "busy" : "custom",
           b.avoid_conflict ? 1 : 0,
-        ]);
+        ];
+        const bWeeks = typeof normalizeSlotWeekList === "function" ? normalizeSlotWeekList(b) : [];
+        if (bWeeks.length) blockRow.push(bWeeks);
+        optBlocks.push(blockRow);
         if (optBlocks.length >= 40) break;
       }
     }
@@ -20569,12 +20627,17 @@
         const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
         const kind = row[7] === "busy" ? "busy" : "custom";
         const avoidConflict = Boolean(row[8]);
+        const bWeeks =
+          Array.isArray(row[9]) && typeof normalizeSlotWeekList === "function"
+            ? normalizeSlotWeekList(row[9])
+            : [];
         blocks.push({
           title,
           code,
           day,
           start_period: start,
           end_period: end,
+          weeks: bWeeks,
           room,
           color,
           kind,
@@ -21380,14 +21443,14 @@
 
   function mergeDecodedBlocksOptIn(decoded) {
     if (!$("shareImportBlocks")?.checked || !decoded?.blocks?.length) return 0;
-    const existingKeys = new Set(
-      (state.customBlocks || []).map(
-        (b) => `${Number(b.day)}:${Number(b.start_period)}:${Number(b.end_period)}:${String(b.title || "").trim().toLowerCase()}`
-      )
-    );
+    const blockDedupKey = (b) => {
+      const ws = typeof normalizeSlotWeekList === "function" ? normalizeSlotWeekList(b) : [];
+      return `${Number(b.day)}:${Number(b.start_period)}:${Number(b.end_period)}:${String(b.title || "").trim().toLowerCase()}:${ws.join(",")}`;
+    };
+    const existingKeys = new Set((state.customBlocks || []).map(blockDedupKey));
     let added = 0;
     for (const raw of decoded.blocks) {
-      const key = `${Number(raw.day)}:${Number(raw.start_period)}:${Number(raw.end_period)}:${String(raw.title || "").trim().toLowerCase()}`;
+      const key = blockDedupKey(raw);
       if (existingKeys.has(key)) continue;
       const sanitized = sanitizeCustomBlock({
         ...raw,
@@ -22325,8 +22388,13 @@
         curFilter = null;
       }
       const merged = existingMap && !forceRecheck ? { ...existingMap } : {};
+      const isRunStillActive = () =>
+        roadmapSatSeqByKey.get(cacheKey) === runSeq &&
+        getRoadmapFilterSignature() === satSig &&
+        roadmapExpandedCat === cat &&
+        state.stageView === "roadmap";
       for (let i = 0; i < pendingCodes.length; i += ROADMAP_SAT_BATCH_SIZE) {
-        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        if (!isRunStillActive()) return;
         const batch = pendingCodes.slice(i, i + ROADMAP_SAT_BATCH_SIZE);
         const resp = await apiPost("/api/roadmap/check-sat", {
           codes: batch,
@@ -22336,10 +22404,11 @@
         if (resp && resp.results && typeof resp.results === "object") {
           Object.assign(merged, resp.results);
           roadmapSatCache.set(cacheKey, { ...merged });
-          if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+          if (roadmapExpandedCat === cat && state.stageView === "roadmap" && getRoadmapFilterSignature() === satSig) {
             renderRoadmapView();
           }
         }
+        if (!isRunStillActive()) return;
       }
     } catch {
       // Fail gracefully without crashing roadmap view
@@ -23824,6 +23893,7 @@
         const e = Math.max(s, Math.min(16, Number(b.end_period)));
         minP = Math.min(minP, s);
         maxP = Math.max(maxP, e);
+        const bWeeks = normalizeSlotWeekList(b);
         slots.push({
           day: d,
           start: s,
@@ -23833,8 +23903,8 @@
           name: String(b.title || "Khối riêng"),
           room: String(b.room || ""),
           role: isBusy ? "busy" : "custom",
-          week_list: [],
-          start_week: null,
+          week_list: bWeeks,
+          start_week: bWeeks.length ? bWeeks[0] : null,
           isCustomBlock: true,
         });
       }
@@ -24015,7 +24085,6 @@
         for (const { item: sl, lane } of cl.placed) {
           const isDisjoint =
             cl.items.length > 1 &&
-            !sl.isCustomBlock &&
             typeof slotsAreDisjointWeeks === "function" &&
             cl.items.some(
               (other) =>

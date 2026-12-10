@@ -549,8 +549,13 @@
         curFilter = null;
       }
       const merged = existingMap && !forceRecheck ? { ...existingMap } : {};
+      const isRunStillActive = () =>
+        roadmapSatSeqByKey.get(cacheKey) === runSeq &&
+        getRoadmapFilterSignature() === satSig &&
+        roadmapExpandedCat === cat &&
+        state.stageView === "roadmap";
       for (let i = 0; i < pendingCodes.length; i += ROADMAP_SAT_BATCH_SIZE) {
-        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        if (!isRunStillActive()) return;
         const batch = pendingCodes.slice(i, i + ROADMAP_SAT_BATCH_SIZE);
         const resp = await apiPost("/api/roadmap/check-sat", {
           codes: batch,
@@ -560,10 +565,11 @@
         if (resp && resp.results && typeof resp.results === "object") {
           Object.assign(merged, resp.results);
           roadmapSatCache.set(cacheKey, { ...merged });
-          if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+          if (roadmapExpandedCat === cat && state.stageView === "roadmap" && getRoadmapFilterSignature() === satSig) {
             renderRoadmapView();
           }
         }
+        if (!isRunStillActive()) return;
       }
     } catch {
       // Fail gracefully without crashing roadmap view

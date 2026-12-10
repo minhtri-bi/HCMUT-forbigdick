@@ -132,8 +132,8 @@ def _weeks(value: str) -> tuple[int, ...]:
         if 1 <= first <= last <= 53:
             values.update(range(first, last + 1))
         elif 30 <= first <= 53 and 1 <= last <= 15:
-            # Cross-year HK1 ISO week rollover (e.g. "45-03" -> weeks 45..52 and 1..3)
-            values.update(range(first, 53))
+            # Cross-year HK1 ISO week rollover (e.g. "45-03" -> weeks 45..52 and 1..3; "53-02" -> 53, 1..2)
+            values.update(range(first, max(53, first + 1)))
             values.update(range(1, last + 1))
         else:
             raise ValueError("invalid week interval")
@@ -207,8 +207,23 @@ def sections_conflict(
 def busy_slot_week_set(busy: Any) -> frozenset[int]:
     """Return canonical active week numbers (1..53) for a custom busy slot, or empty for all weeks."""
     raw_weeks = busy.get("weeks") if isinstance(busy, Mapping) else getattr(busy, "weeks", ())
-    if raw_weeks:
-        return frozenset(int(w) for w in raw_weeks if not isinstance(w, bool) and 1 <= int(w) <= 53)
+    if isinstance(raw_weeks, str):
+        parsed_str = safe_parse_week_mask(raw_weeks)
+        if parsed_str:
+            return frozenset(parsed_str)
+    elif raw_weeks:
+        cleaned: set[int] = set()
+        for w in raw_weeks:
+            if isinstance(w, (bool, float)):
+                continue
+            try:
+                wi = int(w)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= wi <= 53:
+                cleaned.add(wi)
+        if cleaned:
+            return frozenset(cleaned)
     raw_mask = (
         busy.get("weeks_raw", "") if isinstance(busy, Mapping) else getattr(busy, "weeks_raw", "")
     )

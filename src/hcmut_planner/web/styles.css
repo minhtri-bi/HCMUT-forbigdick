@@ -15640,6 +15640,21 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
   font-weight: 700;
 }
 
+.cb-time-preview.cb-weeks-hint {
+  margin: 6px 0 0;
+  line-height: 1.4;
+}
+
+.cb-time-preview.is-err {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+#cbWeekPresets {
+  margin-bottom: 6px;
+}
+
 .cb-field-label {
   display: block;
   font-size: var(--fs-xs);
