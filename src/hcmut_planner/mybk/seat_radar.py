@@ -30,7 +30,9 @@ from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from http.cookies import CookieError, SimpleCookie
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -44,6 +46,7 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
+from .http_client import _decompress_http_body
 from .monitor import (
     DKMH_PROBE_URL,
     MybkHealthMonitor,
@@ -85,7 +88,8 @@ PUBLIC_SEAT_CACHE_TTL_SECONDS = 600.0
 OBSERVER_USER_AGENT = "BKPlan-SeatObserver/1.0 (+read-only)"
 
 ObserverState = Literal["OFF", "ACTIVE", "PAUSED", "BACKOFF"]
-ObserverFetchFn = Callable[[str, dict[str, str], str], tuple[int, str, str, float]]
+ObserverFetchResult = tuple[int, str, str, float] | tuple[int, str, str, float, Sequence[str]]
+ObserverFetchFn = Callable[[str, dict[str, str], str], ObserverFetchResult]
 
 
 class ObserverSessionRevokedError(RuntimeError):
@@ -660,17 +664,187 @@ def _parse_raw_cookie_input(raw_cookies: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _is_observer_cookie_domain_allowed(raw_domain: str, *, request_host: str = MYBK_HOST) -> bool:
+    """Accept only host-only, exact ``mybk.hcmut.edu.vn``, or ``.hcmut.edu.vn`` cookies."""
+    cleaned = str(raw_domain or "").strip().lower()
+    if not cleaned:
+        return True
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return False
+    dom = cleaned.lstrip(".")
+    host = request_host.strip().lower()
+    if not dom or not host:
+        return False
+    if dom == host:
+        return True
+    return dom == "hcmut.edu.vn" and host.endswith(".hcmut.edu.vn")
+
+
+def _cookie_path_specificity(raw_path: str, *, request_path: str = "/dkmh/") -> int | None:
+    """Return path specificity length if ``raw_path`` matches ``request_path``, else ``None``."""
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        # RFC 6265 default-path for /dkmh/* requests is /dkmh
+        cleaned = "/dkmh"
+    if not cleaned.startswith("/") or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return None
+    req_p = request_path if request_path.startswith("/") else f"/{request_path}"
+    norm = cleaned.rstrip("/")
+    if not norm:
+        return 0
+    if req_p == norm or req_p.startswith(f"{norm}/"):
+        return len(norm)
+    return None
+
+
+def _is_morsel_expired(morsel: Any, *, now_ts: float) -> bool:
+    """Return True if a SimpleCookie morsel carries Max-Age<=0 or an expired Expires timestamp."""
+    raw_max_age = str(morsel["max-age"] or "").strip()
+    if raw_max_age:
+        try:
+            if int(raw_max_age) <= 0:
+                return True
+        except ValueError:
+            pass
+    raw_expires = str(morsel["expires"] or "").strip()
+    if raw_expires:
+        with suppress(TypeError, ValueError, OverflowError):
+            exp_dt = parsedate_to_datetime(raw_expires)
+            if exp_dt is not None:
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=UTC)
+                if exp_dt.timestamp() <= now_ts:
+                    return True
+    return False
+
+
+def _merge_observer_set_cookies(
+    current_cookie_header: str,
+    set_cookie_headers: Sequence[str],
+    *,
+    request_host: str = MYBK_HOST,
+    request_path: str = "/dkmh/",
+    now_ts: float | None = None,
+) -> str:
+    """Safely merge MyBK ``Set-Cookie`` headers into the observer ``Cookie`` header.
+
+    - Rejects CR/LF / control chars and cookies for domains outside ``mybk.hcmut.edu.vn`` /
+      ``.hcmut.edu.vn``.
+    - Ignores cookies whose ``Path`` does not match ``request_path``.
+    - Honors ``Max-Age<=0`` and past ``Expires`` by removing the cookie.
+    - Gives more specific paths (e.g. ``Path=/dkmh``) precedence over broader paths (``Path=/``)
+      within the same response so Struts2/Tomcat ``JSESSIONID`` is never clobbered by a root cookie.
+    """
+    if not set_cookie_headers:
+        return current_cookie_header
+
+    eff_now = time.time() if now_ts is None else float(now_ts)
+    current_pairs: dict[str, str] = {}
+    for part in str(current_cookie_header or "").split(";"):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if (
+            _is_safe_header_token(k, forbid_semicolon=True)
+            and "=" not in k
+            and _is_safe_header_token(v, forbid_semicolon=True)
+        ):
+            current_pairs[k] = v
+
+    # Track best update per cookie name across this batch: name -> (specificity, is_delete, value)
+    updates: dict[str, tuple[int, bool, str]] = {}
+    for raw_header in set_cookie_headers:
+        if not isinstance(raw_header, str) or not raw_header.strip():
+            continue
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_header):
+            continue
+        jar = SimpleCookie()
+        try:
+            jar.load(raw_header)
+        except (CookieError, ValueError):
+            continue
+        for name, morsel in jar.items():
+            clean_name = str(name or "").strip()
+            clean_val = str(morsel.value or "").strip()
+            if not _is_safe_header_token(clean_name, forbid_semicolon=True) or "=" in clean_name:
+                continue
+            if clean_val and not _is_safe_header_token(clean_val, forbid_semicolon=True):
+                continue
+            if not _is_observer_cookie_domain_allowed(
+                str(morsel["domain"] or ""), request_host=request_host
+            ):
+                continue
+            spec = _cookie_path_specificity(str(morsel["path"] or ""), request_path=request_path)
+            if spec is None:
+                continue
+            is_delete = _is_morsel_expired(morsel, now_ts=eff_now) or not clean_val
+            prev = updates.get(clean_name)
+            if prev is None or spec >= prev[0]:
+                updates[clean_name] = (spec, is_delete, clean_val)
+
+    for name, (_spec, is_delete, val) in updates.items():
+        if is_delete:
+            current_pairs.pop(name, None)
+        else:
+            current_pairs[name] = val
+
+    return "; ".join(f"{k}={v}" for k, v in current_pairs.items())
+
+
+def _extract_set_cookie_headers(headers: Any) -> tuple[str, ...]:
+    if headers is None:
+        return ()
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        raw_vals = get_all("Set-Cookie") or []
+        if isinstance(raw_vals, list):
+            return tuple(str(h) for h in raw_vals if h)
+    single = headers.get("Set-Cookie") if hasattr(headers, "get") else None
+    return (str(single),) if single else ()
+
+
+def _unpack_observer_fetch_result(
+    res: ObserverFetchResult,
+) -> tuple[int, str, str, float, tuple[str, ...]]:
+    if len(res) == 5:
+        status, loc, body, elapsed, raw_sc = res
+        return int(status), str(loc), str(body), float(elapsed), tuple(str(x) for x in raw_sc if x)
+    status, loc, body, elapsed = res
+    return int(status), str(loc), str(body), float(elapsed), ()
+
+
 class _ObserverHttpClient:
     """Strictly allowlisted non-PII HTTP client for the Ephemeral Observer (home GET + 3 POSTs)."""
 
-    def __init__(self, *, timeout_seconds: float = 10.0) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = 10.0,
+        opener_factory: Callable[[], Any] | None = None,
+    ) -> None:
         self._timeout = max(2.0, float(timeout_seconds))
+        self._opener_factory = opener_factory
+
+    def _build_opener(self) -> Any:
+        if self._opener_factory is not None:
+            return self._opener_factory()
+        return build_opener(
+            _ObserverNoRedirectHandler(),
+            HTTPSHandler(context=ssl.create_default_context()),
+        )
+
+    @staticmethod
+    def _decode_body(raw: bytes, headers: Any) -> str:
+        ce = str(headers.get("Content-Encoding", "") if headers is not None else "")
+        return _decompress_http_body(raw, ce).decode("utf-8", errors="replace")
 
     def get_dkmh(
         self,
         url: str,
         cookie_header: str,
-    ) -> tuple[int, str, str, float]:
+    ) -> tuple[int, str, str, float, tuple[str, ...]]:
         """Execute a strictly allowlisted GET to MyBK DKMH (``/dkmh/home.action`` only).
 
         Raises ``PermissionError`` before any socket activity if ``url`` is outside
@@ -690,31 +864,33 @@ class _ObserverHttpClient:
             headers={
                 "Cookie": cookie_header,
                 "User-Agent": OBSERVER_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Encoding": "gzip, deflate",
                 "Cache-Control": "no-cache",
             },
         )
-        opener = build_opener(
-            _ObserverNoRedirectHandler(),
-            HTTPSHandler(context=ssl.create_default_context()),
-        )
+        opener = self._build_opener()
         started = time.perf_counter()
         try:
             with opener.open(req, timeout=self._timeout) as resp:
                 status = int(getattr(resp, "status", 200) or 200)
-                location = str(resp.headers.get("Location", "") or "")
-                body = resp.read(512_000).decode("utf-8", errors="replace")
+                location = str(resp.headers.get("Location", "") or "") if resp.headers else ""
+                raw_bytes = resp.read(512_000)
+                body = self._decode_body(raw_bytes, resp.headers)
+                set_cookies = _extract_set_cookie_headers(resp.headers)
                 elapsed = max(0.001, time.perf_counter() - started)
-                return status, location, body, elapsed
+                return status, location, body, elapsed, set_cookies
         except HTTPError as exc:
             status = int(exc.code)
             location = str(exc.headers.get("Location", "") or "") if exc.headers else ""
+            set_cookies = _extract_set_cookie_headers(exc.headers)
             body = ""
             with suppress(OSError, http.client.HTTPException):
-                body = exc.read(65_536).decode("utf-8", errors="replace")
+                body = self._decode_body(exc.read(65_536), exc.headers)
             with suppress(OSError):
                 exc.close()
             elapsed = max(0.001, time.perf_counter() - started)
-            return status, location, body, elapsed
+            return status, location, body, elapsed, set_cookies
         except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             raise ObserverTransientError(f"Observer network error ({type(exc).__name__})") from exc
 
@@ -723,7 +899,7 @@ class _ObserverHttpClient:
         url: str,
         form_data: dict[str, str],
         cookie_header: str,
-    ) -> tuple[int, str, str, float]:
+    ) -> tuple[int, str, str, float, tuple[str, ...]]:
         """Execute a strictly allowlisted POST to MyBK DKMH.
 
         Raises ``PermissionError`` before any socket activity if ``url`` is outside
@@ -746,32 +922,36 @@ class _ObserverHttpClient:
                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
                 "Cookie": cookie_header,
                 "User-Agent": OBSERVER_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Encoding": "gzip, deflate",
+                "Origin": f"https://{MYBK_HOST}",
+                "Referer": URL_DKMH_HOME,
                 "X-Requested-With": "XMLHttpRequest",
                 "Cache-Control": "no-cache",
             },
         )
-        opener = build_opener(
-            _ObserverNoRedirectHandler(),
-            HTTPSHandler(context=ssl.create_default_context()),
-        )
+        opener = self._build_opener()
         started = time.perf_counter()
         try:
             with opener.open(req, timeout=self._timeout) as resp:
                 status = int(getattr(resp, "status", 200) or 200)
-                location = str(resp.headers.get("Location", "") or "")
-                body = resp.read(512_000).decode("utf-8", errors="replace")
+                location = str(resp.headers.get("Location", "") or "") if resp.headers else ""
+                raw_bytes = resp.read(512_000)
+                body = self._decode_body(raw_bytes, resp.headers)
+                set_cookies = _extract_set_cookie_headers(resp.headers)
                 elapsed = max(0.001, time.perf_counter() - started)
-                return status, location, body, elapsed
+                return status, location, body, elapsed, set_cookies
         except HTTPError as exc:
             status = int(exc.code)
             location = str(exc.headers.get("Location", "") or "") if exc.headers else ""
+            set_cookies = _extract_set_cookie_headers(exc.headers)
             body = ""
             with suppress(OSError, http.client.HTTPException):
-                body = exc.read(65_536).decode("utf-8", errors="replace")
+                body = self._decode_body(exc.read(65_536), exc.headers)
             with suppress(OSError):
                 exc.close()
             elapsed = max(0.001, time.perf_counter() - started)
-            return status, location, body, elapsed
+            return status, location, body, elapsed, set_cookies
         except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             raise ObserverTransientError(f"Observer network error ({type(exc).__name__})") from exc
 
@@ -856,7 +1036,54 @@ class EphemeralObserverPoller:
         self._crowd_skips: int = 0
         self._updates_published: int = 0
 
-    def _do_get(self, url: str, cookie_header: str) -> tuple[int, str, str, float]:
+    def _read_cookie_header_for_request(
+        self,
+        cookie_header: str | None,
+        *,
+        expected_gen: int | None,
+        thread_stop: threading.Event | None,
+    ) -> str:
+        if expected_gen is not None:
+            with self._lock:
+                if not self._is_gen_active_locked(expected_gen, thread_stop):
+                    raise _ObserverAbortedError
+                return self._cookie_header
+        if cookie_header is not None:
+            return cookie_header
+        with self._lock:
+            return self._cookie_header
+
+    def _apply_response_set_cookies(
+        self,
+        set_cookies: tuple[str, ...],
+        *,
+        status: int,
+        location: str,
+        body: str,
+        expected_gen: int | None,
+        thread_stop: threading.Event | None,
+    ) -> None:
+        if not set_cookies or expected_gen is None:
+            return
+        if _response_indicates_session_kick(status, location, body) is not None:
+            return
+        with self._lock:
+            if not self._is_gen_active_locked(expected_gen, thread_stop):
+                return
+            merged = _merge_observer_set_cookies(self._cookie_header, set_cookies)
+            self._cookie_header = merged
+            cleared = not bool(merged)
+        if cleared:
+            raise ObserverSessionRevokedError("Observer session cookies cleared by server")
+
+    def _do_get(
+        self,
+        url: str,
+        cookie_header: str | None = None,
+        *,
+        expected_gen: int | None = None,
+        thread_stop: threading.Event | None = None,
+    ) -> tuple[int, str, str, float]:
         # ALWAYS enforce strict non-PII GET allowlist even when a mock fetch_fn is injected!
         if not is_allowed_observer_request("GET", url):
             safe_p = _sanitize_path_for_log(url)
@@ -864,17 +1091,37 @@ class EphemeralObserverPoller:
                 f"Observer blocked non-allowlisted request: GET {safe_p} "
                 "(only /dkmh/home.action priming GET is allowed)"
             )
+        eff_cookie = self._read_cookie_header_for_request(
+            cookie_header, expected_gen=expected_gen, thread_stop=thread_stop
+        )
         if self._custom_fetch is not None:
             try:
-                return self._custom_fetch(url, {}, cookie_header)
+                raw_res = self._custom_fetch(url, {}, eff_cookie)
             except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
                 raise ObserverTransientError(
                     f"Observer network error ({type(exc).__name__})"
                 ) from exc
-        return self._http.get_dkmh(url, cookie_header)
+        else:
+            raw_res = self._http.get_dkmh(url, eff_cookie)
+        status, loc, body, elapsed, set_cookies = _unpack_observer_fetch_result(raw_res)
+        self._apply_response_set_cookies(
+            set_cookies,
+            status=status,
+            location=loc,
+            body=body,
+            expected_gen=expected_gen,
+            thread_stop=thread_stop,
+        )
+        return status, loc, body, elapsed
 
     def _do_post(
-        self, url: str, form_data: dict[str, str], cookie_header: str
+        self,
+        url: str,
+        form_data: dict[str, str],
+        cookie_header: str | None = None,
+        *,
+        expected_gen: int | None = None,
+        thread_stop: threading.Event | None = None,
     ) -> tuple[int, str, str, float]:
         # ALWAYS enforce strict 3-endpoint positive allowlist even when a mock fetch_fn is injected!
         if not is_allowed_observer_request("POST", url):
@@ -883,14 +1130,28 @@ class EphemeralObserverPoller:
                 f"Observer blocked non-allowlisted request: POST {safe_p} "
                 "(only 3 non-PII public DKMH actions allowed)"
             )
+        eff_cookie = self._read_cookie_header_for_request(
+            cookie_header, expected_gen=expected_gen, thread_stop=thread_stop
+        )
         if self._custom_fetch is not None:
             try:
-                return self._custom_fetch(url, form_data, cookie_header)
+                raw_res = self._custom_fetch(url, form_data, eff_cookie)
             except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
                 raise ObserverTransientError(
                     f"Observer network error ({type(exc).__name__})"
                 ) from exc
-        return self._http.post_dkmh(url, form_data, cookie_header)
+        else:
+            raw_res = self._http.post_dkmh(url, form_data, eff_cookie)
+        status, loc, body, elapsed, set_cookies = _unpack_observer_fetch_result(raw_res)
+        self._apply_response_set_cookies(
+            set_cookies,
+            status=status,
+            location=loc,
+            body=body,
+            expected_gen=expected_gen,
+            thread_stop=thread_stop,
+        )
+        return status, loc, body, elapsed
 
     def _wipe_cookies_locked(self) -> None:
         self._cookies.clear()
@@ -1042,15 +1303,12 @@ class EphemeralObserverPoller:
 
     def _ensure_dot_id(
         self,
-        cookie_header: str,
         expected_gen: int,
         thread_stop: threading.Event | None = None,
     ) -> tuple[str, str]:
         with self._lock:
             if not self._is_gen_active_locked(expected_gen, thread_stop):
                 raise _ObserverAbortedError
-            if self._dot_id:
-                return self._dot_id, self._term
             explicit_hk = self._hoc_ky_id or os.environ.get("HCMUT_OBSERVER_HOCKY_ID", "").strip()
             term_hint = self._term.strip().upper()
             already_primed = self._struts_primed
@@ -1060,7 +1318,11 @@ class EphemeralObserverPoller:
         if not already_primed:
             if not self._enforce_spacing(expected_gen, thread_stop):
                 raise _ObserverAbortedError
-            st_h, loc_h, body_h, el_h = self._do_get(URL_DKMH_HOME, cookie_header)
+            st_h, loc_h, body_h, el_h = self._do_get(
+                URL_DKMH_HOME,
+                expected_gen=expected_gen,
+                thread_stop=thread_stop,
+            )
             with self._lock:
                 self._last_request_mono = self._clock()
                 self._requests_sent += 1
@@ -1103,6 +1365,9 @@ class EphemeralObserverPoller:
             if hk and hk not in hk_candidates:
                 hk_candidates.append(hk)
         if not hk_candidates:
+            logger.warning(
+                "Observer DKMH home returned no numeric hocKyId; falling back to default hocKyId=710."
+            )
             hk_candidates = ["710"]
 
         url = f"https://{MYBK_HOST}/dkmh/getDanhSachDotDK.action"
@@ -1110,7 +1375,12 @@ class EphemeralObserverPoller:
         for hk_id in hk_candidates[:4]:
             if not self._enforce_spacing(expected_gen, thread_stop):
                 raise _ObserverAbortedError
-            status, loc, body, elapsed = self._do_post(url, {"hocKyId": hk_id}, cookie_header)
+            status, loc, body, elapsed = self._do_post(
+                url,
+                {"hocKyId": hk_id},
+                expected_gen=expected_gen,
+                thread_stop=thread_stop,
+            )
             with self._lock:
                 self._last_request_mono = self._clock()
                 self._requests_sent += 1
@@ -1171,7 +1441,6 @@ class EphemeralObserverPoller:
                 expired = True
             else:
                 expired = False
-                cookie_header = self._cookie_header
                 dot_id = self._dot_id
                 term_snap = self._term
                 monhoc_id = self._monhoc_ids.get(course_code, "")
@@ -1197,7 +1466,7 @@ class EphemeralObserverPoller:
             return False
 
         try:
-            dot_id, term = self._ensure_dot_id(cookie_header, expected_gen, thread_stop)
+            dot_id, term = self._ensure_dot_id(expected_gen, thread_stop)
             if not had_scope_before and self._hub.cache.is_fresh(
                 course_code,
                 dot_id=dot_id,
@@ -1214,7 +1483,8 @@ class EphemeralObserverPoller:
                 st_s, loc_s, body_s, el_s = self._do_post(
                     search_url,
                     {"msmh": course_code, "dotDKId": dot_id},
-                    cookie_header,
+                    expected_gen=expected_gen,
+                    thread_stop=thread_stop,
                 )
                 with self._lock:
                     self._last_request_mono = self._clock()
@@ -1244,7 +1514,8 @@ class EphemeralObserverPoller:
             st_g, loc_g, body_g, el_g = self._do_post(
                 sec_url,
                 {"monHocId": monhoc_id},
-                cookie_header,
+                expected_gen=expected_gen,
+                thread_stop=thread_stop,
             )
             with self._lock:
                 self._last_request_mono = self._clock()

@@ -1063,7 +1063,8 @@ def _quick_refresh_dkmh_via_http(
 
     try:
         form_page_html = initial_form_html if initial_form_html is not None else _ensure_dkmh_form()
-        eff_dot_hint = target_dot_hint or existing_workspace.dot_dk_name or ""
+        explicit_dot_hint = (target_dot_hint or "").strip()
+        fallback_dot_hint = (existing_workspace.dot_dk_name or "").strip()
         semester_map = parse_dkmh_semester_map(form_page_html)
         real_hocky_ids = _extract_real_hocky_ids(form_page_html)
         if not real_hocky_ids:
@@ -1077,11 +1078,17 @@ def _quick_refresh_dkmh_via_http(
                         semester_map.setdefault(k_sem, v_hk)
             except (HTTPError, URLError, TimeoutError, OSError, ValueError):
                 pass
-        hocky_ids = real_hocky_ids or ["710"]
+        if not real_hocky_ids:
+            logger.warning(
+                "Quick Refresh found no numeric hocKyId in DKMH HTML; falling back to default hocKyId=710."
+            )
+            hocky_ids = ["710"]
+        else:
+            hocky_ids = real_hocky_ids
 
-        hint_term = _normalize_optional_term(eff_dot_hint) or _normalize_optional_term(
-            existing_workspace.term
-        )
+        hint_term = _normalize_optional_term(
+            explicit_dot_hint or fallback_dot_hint
+        ) or _normalize_optional_term(existing_workspace.term)
         preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
 
         def _fetch_q_dots(hk_id: str) -> list[dict[str, Any]]:
@@ -1101,27 +1108,39 @@ def _quick_refresh_dkmh_via_http(
         if preferred_hk_id:
             probed_hk_ids.append(preferred_hk_id)
             all_dots.extend(_fetch_q_dots(preferred_hk_id))
-            chosen_dot = select_latest_dkmh_dot(
-                all_dots, eff_dot_hint, prefer_open=not bool(eff_dot_hint)
-            )
+            if explicit_dot_hint:
+                chosen_dot = select_latest_dkmh_dot(all_dots, explicit_dot_hint, prefer_open=False)
+            elif any(d.get("is_open") for d in all_dots):
+                chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
 
         if chosen_dot is None:
             fallback_hk_ids = [hk for hk in hocky_ids[:8] if hk != preferred_hk_id]
             for hk_id in fallback_hk_ids:
                 probed_hk_ids.append(hk_id)
                 all_dots.extend(_fetch_q_dots(hk_id))
-                if eff_dot_hint and select_latest_dkmh_dot(all_dots, eff_dot_hint) is not None:
+                if (
+                    explicit_dot_hint
+                    and select_latest_dkmh_dot(all_dots, explicit_dot_hint, prefer_open=False)
+                    is not None
+                ):
                     break
-                if (not eff_dot_hint) and any(d.get("is_open") for d in all_dots):
+                if (not explicit_dot_hint) and any(d.get("is_open") for d in all_dots):
                     break
-            chosen_dot = select_latest_dkmh_dot(
-                all_dots, eff_dot_hint, prefer_open=not bool(eff_dot_hint)
-            )
-            if chosen_dot is None and all_dots:
+            if explicit_dot_hint:
+                chosen_dot = select_latest_dkmh_dot(all_dots, explicit_dot_hint, prefer_open=False)
+            elif any(d.get("is_open") for d in all_dots):
                 chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
+            else:
+                chosen_dot = (
+                    select_latest_dkmh_dot(all_dots, fallback_dot_hint, prefer_open=False)
+                    if fallback_dot_hint
+                    else None
+                )
+                if chosen_dot is None and all_dots:
+                    chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
 
         if chosen_dot is None:
-            if target_dot_hint and all_dots:
+            if explicit_dot_hint and all_dots:
                 avail_str = ", ".join(
                     dict.fromkeys(
                         d["dot_code"]
@@ -1129,7 +1148,7 @@ def _quick_refresh_dkmh_via_http(
                     )
                 )
                 raise ValueError(
-                    f"Không tìm thấy đợt '{target_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
+                    f"Không tìm thấy đợt '{explicit_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
                 )
             diag_parts = [f"Đã kiểm tra {len(probed_hk_ids)} học kỳ trên MyBK DKMH"]
             if eff_prog.blocked_urls:
@@ -1702,6 +1721,11 @@ def _quick_refresh_dkmh_via_http(
             q_notes_list.append(
                 f"Bỏ qua an toàn {len(failed_codes)} môn phản hồi chậm từ MyBK: {', '.join(sorted(failed_codes)[:8])}."
             )
+        if not same_term:
+            q_notes_list.append(
+                f"Đã chuyển sang học kỳ mới ({term_code} ≠ {existing_workspace.term}): "
+                "hãy chạy Quét đầy đủ (Full Scan) để đồng bộ lại TCTL, bảng điểm và danh sách môn đang học."
+            )
         q_notes = tuple(q_notes_list)
 
         if session_out is not None:
@@ -2035,7 +2059,13 @@ def _scan_mybk_via_http(
                         semester_map.setdefault(k_sem, v_hk)
             except (HTTPError, URLError, TimeoutError, OSError, ValueError):
                 pass
-        hocky_ids = real_hocky_ids or ["710"]
+        if not real_hocky_ids:
+            logger.warning(
+                "Full MyBK scan found no numeric hocKyId in DKMH HTML; falling back to default hocKyId=710."
+            )
+            hocky_ids = ["710"]
+        else:
+            hocky_ids = real_hocky_ids
 
         cache_hits_lock = threading.Lock()
         shared_cache_hits = [0]

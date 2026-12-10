@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import unicodedata
@@ -9,6 +10,8 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from bs4 import BeautifulSoup
+
+logger = logging.getLogger(__name__)
 
 from ..calendar_export import extract_tkb_rows_from_json, parse_tkb_rows_from_tables
 from ..domain.models import Campus, Grade, WorkspaceCourse, WorkspaceSection, WorkspaceSlot
@@ -1674,7 +1677,11 @@ def _extract_real_hocky_ids(form_page_html: str) -> list[str]:
 
 def _extract_hocky_ids(form_page_html: str) -> list[str]:
     """Extract sorted descending numeric hocKyId candidates from DKMH form HTML."""
-    return _extract_real_hocky_ids(form_page_html) or ["710"]
+    real_ids = _extract_real_hocky_ids(form_page_html)
+    if real_ids:
+        return real_ids
+    logger.warning("DKMH HTML contained no numeric hocKyId; falling back to default hocKyId=710.")
+    return ["710"]
 
 
 _DKMH_MHID_ONCLICK_RE = re.compile(

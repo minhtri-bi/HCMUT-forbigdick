@@ -276,6 +276,8 @@ def test_observer_coalescing_100_subscribers_crowd_skip_health_pause_and_backoff
 
     def _mock_fetch(url: str, form: dict[str, str], _cookie: str) -> tuple[int, str, str, float]:
         calls.append(url)
+        if url.endswith("/dkmh/home.action"):
+            return 200, "", "<html><body>DKMH Home</body></html>", 0.1
         if url.endswith("searchMonHocDangKy.action"):
             return (
                 200,
@@ -310,14 +312,24 @@ def test_observer_coalescing_100_subscribers_crowd_skip_health_pause_and_backoff
     assert poller.poll_once() == 0
     assert calls == []
 
-    # HealthMonitor UP -> exactly 1 search + 1 sections request for all 100 subscribers!
+    # HealthMonitor UP -> exactly 1 home prime + 1 search + 1 sections request for all 100 subscribers!
     health.status = "UP"
     assert poller.poll_once() == 1
-    assert len(calls) == 2
+    assert len(calls) == 3
+    assert calls[0].endswith("/dkmh/home.action")
+    assert calls[1].endswith("searchMonHocDangKy.action")
+    assert calls[2].endswith("getThongTinNhomLopMonHoc.action")
     snap_obs = hub.cache.get("CO2039", dot_id="999")
     assert snap_obs is not None
     assert snap_obs.source == "observer"
     assert snap_obs.sections[0].registered == 48 and snap_obs.sections[0].capacity == 50
+
+    # Subsequent poll after staleness skips home prime & search (1 sections request only)
+    clock.advance(45.0)
+    calls.clear()
+    assert poller.poll_once() == 1
+    assert len(calls) == 1
+    assert calls[0].endswith("getThongTinNhomLopMonHoc.action")
 
     # Verify exponential backoff on 503 (15s -> 60s -> 240s)
     clock.advance(50.0)
@@ -2320,3 +2332,368 @@ def test_playwright_radar_search_autocomplete_group_spread_and_error_ui(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_observer_set_cookie_merge_unit_security_and_path_precedence():
+    """Phase 2.1: _merge_observer_set_cookies enforces domain/path/CRLF/expiry/Path=/dkmh precedence."""
+    from hcmut_planner.mybk.seat_radar import _merge_observer_set_cookies
+
+    base = "MOD_AUTH_CAS=ST_1; JSESSIONID=OLD_000"
+
+    # 1. Updates JSESSIONID on Path=/dkmh and preserves unrelated cookies
+    merged = _merge_observer_set_cookies(
+        base,
+        ["JSESSIONID=NEW_123; Path=/dkmh; HttpOnly; Secure"],
+    )
+    assert merged == "MOD_AUTH_CAS=ST_1; JSESSIONID=NEW_123"
+
+    # 2. Path=/dkmh beats Path=/ regardless of Set-Cookie header ordering
+    m_dkmh_first = _merge_observer_set_cookies(
+        base,
+        [
+            "JSESSIONID=DKMH_WIN; Path=/dkmh; HttpOnly",
+            "JSESSIONID=ROOT_LOSE; Path=/",
+        ],
+    )
+    m_root_first = _merge_observer_set_cookies(
+        base,
+        [
+            "JSESSIONID=ROOT_LOSE; Path=/",
+            "JSESSIONID=DKMH_WIN; Path=/dkmh; HttpOnly",
+        ],
+    )
+    assert m_dkmh_first == "MOD_AUTH_CAS=ST_1; JSESSIONID=DKMH_WIN"
+    assert m_root_first == "MOD_AUTH_CAS=ST_1; JSESSIONID=DKMH_WIN"
+
+    # 3. Path=/dkmh survives a root Max-Age=0 deletion in the same response
+    m_del_root = _merge_observer_set_cookies(
+        base,
+        [
+            "JSESSIONID=DKMH_LIVE; Path=/dkmh",
+            "JSESSIONID=; Max-Age=0; Path=/",
+        ],
+    )
+    assert m_del_root == "MOD_AUTH_CAS=ST_1; JSESSIONID=DKMH_LIVE"
+
+    # 4. Reject foreign domains, non-matching paths, and CR/LF header injection
+    m_sec = _merge_observer_set_cookies(
+        base,
+        [
+            "EVIL=1; Domain=evil.com; Path=/",
+            "SSO_LEAK=1; Domain=sso.hcmut.edu.vn; Path=/",
+            "SPOOF=1; Domain=mybk.hcmut.edu.vn.evil.com; Path=/",
+            "PUBSUFFIX=1; Domain=.edu.vn; Path=/",
+            "APP_ONLY=1; Path=/app",
+            "INJ=ok\r\nX-Injected: 1; Path=/dkmh",
+            "GOOD_SUB=yes; Domain=.hcmut.edu.vn; Path=/",
+            "GOOD_HOST=yes; Domain=mybk.hcmut.edu.vn; Path=/dkmh",
+        ],
+    )
+    assert "EVIL=" not in m_sec
+    assert "SSO_LEAK=" not in m_sec
+    assert "SPOOF=" not in m_sec
+    assert "PUBSUFFIX=" not in m_sec
+    assert "APP_ONLY=" not in m_sec
+    assert "INJ=" not in m_sec
+    assert "GOOD_SUB=yes" in m_sec
+    assert "GOOD_HOST=yes" in m_sec
+
+    # 5. Max-Age=0 and expired Expires delete existing cookies; future Expires keeps cookie
+    m_exp = _merge_observer_set_cookies(
+        "MOD_AUTH_CAS=ST_1; JSESSIONID=OLD_000; KEEP=1",
+        [
+            "JSESSIONID=; Max-Age=0; Path=/dkmh",
+            "MOD_AUTH_CAS=gone; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+            "FRESH=ok; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/dkmh",
+        ],
+        now_ts=1_700_000_000.0,
+    )
+    assert m_exp == "KEEP=1; FRESH=ok"
+
+
+def test_observer_http_client_headers_decompression_and_set_cookie_collection():
+    """Phase 2.1: _ObserverHttpClient sends Origin/Referer, decompresses gzip/deflate, collects Set-Cookie."""
+    import gzip
+    import io
+    import zlib
+    from email.message import Message
+    from urllib.error import HTTPError
+
+    seen_requests: list[tuple[str, str, dict[str, str]]] = []
+
+    class _FakeResp:
+        def __init__(self, status: int, body_bytes: bytes, headers: Message) -> None:
+            self.status = status
+            self._buf = io.BytesIO(body_bytes)
+            self.headers = headers
+
+        def read(self, amt: int = -1) -> bytes:
+            return self._buf.read(amt)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def _make_headers(pairs: list[tuple[str, str]]) -> Message:
+        msg = Message()
+        for k, v in pairs:
+            msg.add_header(k, v)
+        return msg
+
+    next_mode = ["gzip_get"]
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 10.0):
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            seen_requests.append((req.get_method(), req.full_url, hdrs))
+            if next_mode[0] == "gzip_get":
+                gz = gzip.compress("<html>Xin chào DKMH</html>".encode())
+                return _FakeResp(
+                    200,
+                    gz,
+                    _make_headers(
+                        [
+                            ("Content-Encoding", "gzip"),
+                            ("Set-Cookie", "JSESSIONID=GZ_999; Path=/dkmh; HttpOnly"),
+                            ("Set-Cookie", "BIGIP=node2; Path=/"),
+                        ]
+                    ),
+                )
+            if next_mode[0] == "deflate_post":
+                raw_def = zlib.compress(b"<table>CO2039</table>")
+                return _FakeResp(
+                    200,
+                    raw_def,
+                    _make_headers(
+                        [
+                            ("Content-Encoding", "deflate"),
+                            ("Set-Cookie", "JSESSIONID=DEF_777; Path=/dkmh"),
+                        ]
+                    ),
+                )
+            err_hdrs = _make_headers(
+                [
+                    ("Location", "https://sso.hcmut.edu.vn/cas/login"),
+                    ("Set-Cookie", "JSESSIONID=; Max-Age=0; Path=/dkmh"),
+                ]
+            )
+            raise HTTPError(
+                req.full_url,
+                302,
+                "Found",
+                err_hdrs,
+                io.BytesIO(b"redirect"),
+            )
+
+    client = _ObserverHttpClient(opener_factory=lambda: _FakeOpener())
+
+    st, loc, body, _el, sc = client.get_dkmh(
+        "https://mybk.hcmut.edu.vn/dkmh/home.action",
+        "JSESSIONID=INIT",
+    )
+    assert st == 200 and loc == ""
+    assert "Xin chào DKMH" in body
+    assert sc == ("JSESSIONID=GZ_999; Path=/dkmh; HttpOnly", "BIGIP=node2; Path=/")
+    assert seen_requests[-1][2]["accept-encoding"] == "gzip, deflate"
+
+    next_mode[0] = "deflate_post"
+    st2, _loc2, body2, _el2, sc2 = client.post_dkmh(
+        "https://mybk.hcmut.edu.vn/dkmh/searchMonHocDangKy.action",
+        {"msmh": "CO2039", "dotDKId": "705"},
+        "JSESSIONID=GZ_999",
+    )
+    assert st2 == 200 and "CO2039" in body2
+    assert sc2 == ("JSESSIONID=DEF_777; Path=/dkmh",)
+    post_hdrs = seen_requests[-1][2]
+    assert post_hdrs["origin"] == "https://mybk.hcmut.edu.vn"
+    assert post_hdrs["referer"] == "https://mybk.hcmut.edu.vn/dkmh/home.action"
+    assert post_hdrs["x-requested-with"] == "XMLHttpRequest"
+
+    next_mode[0] = "http_err"
+    st3, loc3, body3, _el3, sc3 = client.get_dkmh(
+        "https://mybk.hcmut.edu.vn/dkmh/home.action",
+        "JSESSIONID=DEF_777",
+    )
+    assert st3 == 302 and "sso.hcmut.edu.vn" in loc3 and body3 == "redirect"
+    assert sc3 == ("JSESSIONID=; Max-Age=0; Path=/dkmh",)
+
+
+def test_observer_poller_set_cookie_propagates_primes_with_dot_id_and_pause_wipe_race():
+    """Phase 2.1: home Set-Cookie propagates to all 3 POSTs in poll #1; dot_id still primes; pause_and_wipe race safe."""
+    # Scenario 1: Cold start (no dot_id) — home.action rotates JSESSIONID -> all 3 POSTs use NEW_123
+    clock1 = _FakeClock(start=2000.0)
+    hub1 = SeatFeedHub(clock=clock1)
+    hub1.register_session("s1", ["CO2039"])
+    seen1: list[tuple[str, str]] = []
+
+    def _fetch_rotate(url: str, form: dict[str, str], cookie: str):
+        seen1.append((url, cookie))
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                "<html><tr onclick='getDanhSachDotDK(this, 730)'><td>HK262</td></tr></html>",
+                0.05,
+                ["JSESSIONID=NEW_123; Path=/dkmh; HttpOnly", "JSESSIONID=ROOT_NO; Path=/"],
+            )
+        if url.endswith("getDanhSachDotDK.action"):
+            return (
+                200,
+                "",
+                "<table><tr onclick=\"getLichDangKyByDotDKId(this, 10, 705, false, '')\"><td>HK262_D2</td><td>Đang mở</td></tr></table>",
+                0.05,
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 5555)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.05,
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return 200, "", _sample_dkmh_sections_html("CO2039", "L01", 12, 50), 0.05
+        return 500, "", "", 0.05
+
+    poller1 = EphemeralObserverPoller(
+        hub1,
+        clock=clock1,
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_rotate,
+    )
+    poller1.inject_session(
+        [
+            {"name": "MOD_AUTH_CAS", "value": "CAS_TOK", "domain": "mybk.hcmut.edu.vn"},
+            {"name": "JSESSIONID", "value": "STALE_000", "domain": "mybk.hcmut.edu.vn"},
+        ],
+        start_thread=False,
+    )
+    assert poller1.poll_once() == 1
+    assert len(seen1) == 4
+    assert seen1[0][0].endswith("/dkmh/home.action") and "JSESSIONID=STALE_000" in seen1[0][1]
+    for url, sent_cookie in seen1[1:]:
+        assert "JSESSIONID=NEW_123" in sent_cookie, f"Stale cookie sent to {url}: {sent_cookie}"
+        assert "MOD_AUTH_CAS=CAS_TOK" in sent_cookie
+        assert "ROOT_NO" not in sent_cookie
+
+    # Scenario 2: inject_session(..., dot_id="705") STILL primes home.action exactly once
+    clock2 = _FakeClock(start=3000.0)
+    hub2 = SeatFeedHub(clock=clock2)
+    hub2.register_session("s2", ["CO2039"])
+    seen2: list[tuple[str, str]] = []
+
+    def _fetch_with_dot(url: str, form: dict[str, str], cookie: str):
+        seen2.append((url, cookie))
+        if url.endswith("/dkmh/home.action"):
+            return (
+                200,
+                "",
+                "<html><body>Home</body></html>",
+                0.05,
+                ["JSESSIONID=PRIMED_705; Path=/dkmh"],
+            )
+        if url.endswith("searchMonHocDangKy.action"):
+            assert form.get("dotDKId") == "705"
+            return (
+                200,
+                "",
+                '<tr onclick="getThongTinNhomLopMonHoc(this, 6666)"><td>CO2039</td><td>LTNC</td><td>3</td></tr>',
+                0.05,
+            )
+        if url.endswith("getThongTinNhomLopMonHoc.action"):
+            return 200, "", _sample_dkmh_sections_html("CO2039", "L01", 20, 50), 0.05
+        return 500, "", "", 0.05
+
+    poller2 = EphemeralObserverPoller(
+        hub2,
+        clock=clock2,
+        min_spacing_seconds=0.05,
+        crowd_fresh_seconds=35.0,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_fetch_with_dot,
+    )
+    poller2.inject_session(
+        [{"name": "JSESSIONID", "value": "BEFORE_PRIME", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="705",
+        start_thread=False,
+    )
+    assert poller2.poll_once() == 1
+    assert [u.rsplit("/", 1)[-1] for u, _ in seen2] == [
+        "home.action",
+        "searchMonHocDangKy.action",
+        "getThongTinNhomLopMonHoc.action",
+    ]
+    assert "JSESSIONID=PRIMED_705" in seen2[1][1]
+    assert "JSESSIONID=PRIMED_705" in seen2[2][1]
+    # Second poll after staleness does NOT re-call home.action
+    clock2.advance(45.0)
+    seen2.clear()
+    assert poller2.poll_once() == 1
+    assert [u.rsplit("/", 1)[-1] for u, _ in seen2] == ["getThongTinNhomLopMonHoc.action"]
+    assert "JSESSIONID=PRIMED_705" in seen2[0][1]
+
+    # Scenario 3: pause_and_wipe() during in-flight request prevents Set-Cookie resurrection
+    hub3 = SeatFeedHub()
+    hub3.register_session("s3", ["CO2039"])
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _inflight_set_cookie(url: str, _form: dict[str, str], _cookie: str):
+        entered.set()
+        release.wait(2.0)
+        return (
+            200,
+            "",
+            "<html><tr onclick='getDanhSachDotDK(this, 730)'><td>HK262</td></tr></html>",
+            0.05,
+            ["JSESSIONID=ZOMBIE_RESURRECTED; Path=/dkmh"],
+        )
+
+    poller3 = EphemeralObserverPoller(
+        hub3,
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_inflight_set_cookie,
+    )
+    poller3.inject_session(
+        [{"name": "JSESSIONID", "value": "ALIVE_1", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="705",
+        start_thread=False,
+    )
+    t3 = threading.Thread(target=poller3.poll_once, daemon=True)
+    t3.start()
+    assert entered.wait(2.0)
+    poller3.pause_and_wipe("Operator manual wipe", notify_operator=False)
+    assert poller3.has_active_cookies() is False
+    release.set()
+    t3.join(2.0)
+    assert poller3.has_active_cookies() is False
+    assert poller3._cookie_header == ""
+    assert poller3.status_snapshot()["state"] == "PAUSED"
+
+    # Scenario 4: Server clears only cookie via Max-Age=0 -> session revokes cleanly (never empty Cookie)
+    hub4 = SeatFeedHub()
+    hub4.register_session("s4", ["CO2039"])
+    calls4: list[str] = []
+
+    def _clear_all_cookie(url: str, _form: dict[str, str], _cookie: str):
+        calls4.append(url)
+        return 200, "", "<html>Home</html>", 0.05, ["JSESSIONID=; Max-Age=0; Path=/dkmh"]
+
+    poller4 = EphemeralObserverPoller(
+        hub4,
+        min_spacing_seconds=0.05,
+        sleep_fn=lambda _s: None,
+        fetch_fn=_clear_all_cookie,
+    )
+    poller4.inject_session(
+        [{"name": "JSESSIONID", "value": "ONLY_COOKIE", "domain": "mybk.hcmut.edu.vn"}],
+        dot_id="705",
+        start_thread=False,
+    )
+    assert poller4.poll_once() == 0
+    assert len(calls4) == 1
+    assert poller4.has_active_cookies() is False
+    assert poller4.status_snapshot()["state"] == "PAUSED"
