@@ -672,8 +672,8 @@ def test_userscript_v125_static_security_and_readonly_invariants() -> None:
     body = USERSCRIPT_PATH.read_text(encoding="utf-8")
 
     # 1. Version & update URLs
-    assert re.search(r"@version\s+1\.2\.5\b", body) is not None
-    assert 'SCRIPT_VERSION = "1.2.5"' in body
+    assert re.search(r"@version\s+1\.2\.6\b", body) is not None
+    assert 'SCRIPT_VERSION = "1.2.6"' in body
     assert (
         re.search(
             r"@namespace\s+https://github\.com/minhtri-bi/HCMUT-forbigdick\b",
@@ -923,7 +923,7 @@ def test_h_sec_2_and_m_tm_1_origin_allowlist_clamping_and_hash_safety() -> None:
   env.body.appendChild(new env.Element("div", { id: "tmHelperBar" }));
   env.boot();
 
-  assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.5");
+  assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.6");
   env.dispatchWindowMessage({
     type: "bkplan-tm-push",
     payload: {
@@ -956,7 +956,7 @@ def test_h_sec_2_and_m_tm_1_origin_allowlist_clamping_and_hash_safety() -> None:
     });
     env.body.appendChild(new env.Element("div", { id: "viewSteps" }));
     env.boot();
-    assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.5");
+    assert.strictEqual(env.doc.documentElement.dataset.bkplanTmVersion, "1.2.6");
     env.dispatchWindowMessage({
       type: "bkplan-tm-push",
       payload: {
@@ -2261,15 +2261,15 @@ def test_v125_duplicate_legacy_script_takeover_and_modern_idempotency() -> None:
   advanceTimers(200);
 
   // 1. Active version stamped on <html>
-  assert.strictEqual(doc.documentElement.dataset.bkplanTmActiveVersion, "1.2.5");
+  assert.strictEqual(doc.documentElement.dataset.bkplanTmActiveVersion, "1.2.6");
 
   // 2. Style and HUD replaced by v1.2.5 tagged nodes
   const newStyle = doc.getElementById("bkplan-tm-style");
   const newHud = doc.getElementById("bkplan-tm-hud");
   assert.ok(newStyle && newStyle !== legacyStyle, "Legacy style MUST be replaced");
-  assert.strictEqual(newStyle.getAttribute("data-bkplan-tm-version"), "1.2.5");
+  assert.strictEqual(newStyle.getAttribute("data-bkplan-tm-version"), "1.2.6");
   assert.ok(newHud && newHud !== legacyHud, "Legacy HUD MUST be replaced");
-  assert.strictEqual(newHud.getAttribute("data-bkplan-tm-version"), "1.2.5");
+  assert.strictEqual(newHud.getAttribute("data-bkplan-tm-version"), "1.2.6");
 
   // 3. Persistent rose alert banner visible at top of .bkplan-tm-body
   const dupWarn = newHud.querySelector('.bkplan-tm-dup-warn[role="alert"]');
@@ -2310,7 +2310,7 @@ def test_v125_duplicate_legacy_script_takeover_and_modern_idempotency() -> None:
   env.boot();
   const curHud = doc.getElementById("bkplan-tm-hud");
   assert.ok(curHud && curHud !== oldHud, "Older v1.2.4 HUD must be replaced by v1.2.5");
-  assert.strictEqual(curHud.getAttribute("data-bkplan-tm-version"), "1.2.5");
+  assert.strictEqual(curHud.getAttribute("data-bkplan-tm-version"), "1.2.6");
   const dupWarn = curHud.querySelector(".bkplan-tm-dup-warn");
   assert.ok(dupWarn && !dupWarn.hidden, "Taking over older v1.2.4 HUD should display duplicate warning");
 }

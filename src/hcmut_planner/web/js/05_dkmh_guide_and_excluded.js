@@ -1,36 +1,117 @@
   function getOrderedPlanSteps(plan) {
     if (!plan || !Array.isArray(plan.steps)) return [];
     let origActionIdx = 0;
+    let seenBarrier = false;
     const decorated = plan.steps.map((st, idx) => {
       const isActionable = String(st.step).startsWith("Bước");
       const actionKey = isActionable ? `${st.code}__${origActionIdx++}` : null;
       const mappedAction = mapStepToTampermonkeyAction(st.action);
+      if (mappedAction === "drop_d1" || mappedAction === "swap_d1") {
+        seenBarrier = true;
+      }
+      const depTier = Number.isInteger(st.dep_tier)
+        ? Number(st.dep_tier)
+        : !isActionable
+          ? 4
+          : mappedAction === "drop_d1"
+            ? 1
+            : mappedAction === "swap_d1"
+              ? 2
+              : seenBarrier
+                ? 3
+                : 0;
       const hotness =
         isActionable && mappedAction !== "drop_d1"
           ? computeStepHotness(st, state.result)
           : null;
-      return { st, idx, isActionable, actionKey, mappedAction, hotness };
+      const coreqDeps = Array.isArray(st.coreq_deps)
+        ? st.coreq_deps.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean)
+        : [];
+      return { st, idx, isActionable, actionKey, mappedAction, depTier, coreqDeps, hotness };
     });
 
     if (state.stepsSortMode === "hot") {
-      decorated.sort((a, b) => {
-        const rankOf = (x) => {
-          if (!x.isActionable) return 3;
-          if (x.mappedAction === "drop_d1") return 0;
-          return 1;
-        };
-        const ra = rankOf(a);
-        const rb = rankOf(b);
-        if (ra !== rb) return ra - rb;
-        if (ra === 1) {
-          const sa = a.hotness?.score ?? 0;
-          const sb = b.hotness?.score ?? 0;
-          if (sb !== sa) return sb - sa;
+      // Preserve backend dependency tiers strictly:
+      // 0 = before_add -> 1 = drop_d1 -> 2 = swap_d1 (keep swap topo order) -> 3 = after_add -> 4 = keep_d1.
+      // Only reorder by hotness WITHIN tier 0 and tier 3, while respecting SH coreq_deps.
+      const byTier = new Map();
+      for (const item of decorated) {
+        if (!byTier.has(item.depTier)) byTier.set(item.depTier, []);
+        byTier.get(item.depTier).push(item);
+      }
+      const topoSortByHotness = (bucket) => {
+        if (bucket.length <= 1) return bucket;
+        const remaining = [...bucket];
+        const codeSet = new Set(remaining.map((x) => String(x.st.code || "").trim().toUpperCase()));
+        const emitted = new Set();
+        const out = [];
+        while (remaining.length) {
+          let bestIdx = -1;
+          for (let i = 0; i < remaining.length; i += 1) {
+            const cand = remaining[i];
+            const blocked = cand.coreqDeps.some((dep) => codeSet.has(dep) && !emitted.has(dep));
+            if (blocked) continue;
+            if (bestIdx === -1) {
+              bestIdx = i;
+              continue;
+            }
+            const curBest = remaining[bestIdx];
+            const sCand = cand.hotness?.score ?? 0;
+            const sBest = curBest.hotness?.score ?? 0;
+            if (sCand > sBest || (sCand === sBest && cand.idx < curBest.idx)) {
+              bestIdx = i;
+            }
+          }
+          if (bestIdx === -1) {
+            out.push(...remaining.sort((a, b) => a.idx - b.idx));
+            break;
+          }
+          const picked = remaining.splice(bestIdx, 1)[0];
+          emitted.add(String(picked.st.code || "").trim().toUpperCase());
+          out.push(picked);
         }
-        return a.idx - b.idx;
-      });
+        return out;
+      };
+
+      const orderedOut = [];
+      for (const tier of [0, 1, 2, 3, 4]) {
+        const bucket = byTier.get(tier) || [];
+        if (tier === 0 || tier === 3) {
+          orderedOut.push(...topoSortByHotness(bucket));
+        } else {
+          orderedOut.push(...bucket.sort((a, b) => a.idx - b.idx));
+        }
+      }
+      return orderedOut;
     }
     return decorated;
+  }
+
+  function collectPlanSlotsByCode(plan) {
+    const byCode = new Map();
+    for (const [dayStr, items] of Object.entries(plan?.day_schedule || {})) {
+      const day = Number(dayStr);
+      if (!Number.isInteger(day) || day < 2 || day > 8) continue;
+      for (const it of items || []) {
+        const code = String(it?.code || "").trim().toUpperCase();
+        const start = Number(it?.start);
+        const end = Number(it?.end);
+        if (!code || !Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end > 16 || start > end) {
+          continue;
+        }
+        const rawWeeks = Array.isArray(it.week_list)
+          ? it.week_list
+          : Array.isArray(it.weeks)
+            ? it.weeks
+            : [];
+        const weeks = Array.from(
+          new Set(rawWeeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53))
+        ).sort((a, b) => a - b);
+        if (!byCode.has(code)) byCode.set(code, []);
+        byCode.get(code).push({ day, start, end, weeks });
+      }
+    }
+    return byCode;
   }
 
   function buildTampermonkeyPayload(plan) {
@@ -42,19 +123,22 @@
     const tcSuffix = Number.isFinite(Number(plan.total_credits)) ? ` · ${plan.total_credits} TC` : "";
     const planLabel = `Phương án #${rankNum}${varSuffix}${tcSuffix}`;
 
+    const slotsByCode = collectPlanSlotsByCode(plan);
     const ordered = getOrderedPlanSteps(plan);
     let stepNum = 0;
     const targets = ordered.map(({ st, isActionable, mappedAction, hotness }) => {
       const displayStep = isActionable ? `Bước ${++stepNum}` : String(st.step || "").trim();
+      const codeUp = String(st.code || "").trim().toUpperCase();
       return {
         step: displayStep,
         action: mappedAction,
-        code: String(st.code || "").trim().toUpperCase(),
+        code: codeUp,
         name: String(st.name || "").trim(),
         from_group: String(st.from_group || "").trim().toUpperCase(),
         to_group: String(st.to_group || "").trim().toUpperCase(),
         tight: Boolean(st.tight || hotness?.level === "hot" || hotness?.level === "tight"),
         schedule: String(st.schedule || "").trim(),
+        slots: mappedAction === "drop_d1" ? [] : slotsByCode.get(codeUp) || [],
       };
     });
 
@@ -85,7 +169,7 @@
     let totalCredits = 0;
     for (const c of decoded.courses) {
       const code = String(c?.code || "").trim().toUpperCase();
-      if (!/^[A-Z]{2}\d{4}$/.test(code)) continue;
+      if (!/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code)) continue;
       if (useSelection && !selectedCodes.has(code)) continue;
       eligible.push({ ...c, code });
       totalCredits += Number(c.credits || 0);
@@ -101,6 +185,26 @@
       const scheduleStr = (c.slots || [])
         .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end})`)
         .join(", ");
+      const structSlots = (c.slots || [])
+        .map((s) => ({
+          day: Number(s.day),
+          start: Number(s.start),
+          end: Number(s.end),
+          weeks: Array.isArray(s.weeks)
+            ? s.weeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+            : [],
+        }))
+        .filter(
+          (s) =>
+            Number.isInteger(s.day) &&
+            s.day >= 2 &&
+            s.day <= 8 &&
+            Number.isInteger(s.start) &&
+            Number.isInteger(s.end) &&
+            s.start >= 1 &&
+            s.end <= 16 &&
+            s.start <= s.end
+        );
       return {
         step: `Bước ${idx + 1}`,
         action: "new",
@@ -110,6 +214,7 @@
         to_group: String(c.group || "").trim().toUpperCase(),
         tight: false,
         schedule: scheduleStr,
+        slots: structSlots,
       };
     });
 

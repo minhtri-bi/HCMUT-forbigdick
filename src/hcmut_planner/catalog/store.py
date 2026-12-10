@@ -600,7 +600,7 @@ def load_catalog_index(overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     meta = dict(base.get("meta", {}))
     meta["storage_mode"] = "tiered_4layer"
     meta["overlay_count"] = 0
-    return {"meta": meta, "faculties": base.get("faculties", [])}
+    return {"meta": meta, "faculties": copy.deepcopy(base.get("faculties", []))}
 
 
 def load_shared_courses(overlay: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:

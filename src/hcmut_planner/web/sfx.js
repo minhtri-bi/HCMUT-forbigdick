@@ -21,8 +21,10 @@
 
   let audioCtx = null;
   let masterGain = null;
-  let memoryMuteOverride = null; // Fallback only if localStorage is unavailable
+  let memoryMuteOverride = null; // Fallback & in-memory cache
   let memoryVolumeOverride = null;
+  let muteCacheLoaded = false;
+  let volumeCacheLoaded = false;
   const lastPlayedAt = Object.create(null);
   const noiseBufferCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 
@@ -41,11 +43,13 @@
   }
 
   function readStoredPref() {
+    if (muteCacheLoaded) return memoryMuteOverride;
+    muteCacheLoaded = true;
     try {
       if (typeof localStorage === "undefined") return memoryMuteOverride;
       const val = localStorage.getItem(STORAGE_KEY);
-      if (val === "on" || val === "off") return val;
-      return null;
+      memoryMuteOverride = val === "on" || val === "off" ? val : null;
+      return memoryMuteOverride;
     } catch {
       return memoryMuteOverride;
     }
@@ -53,6 +57,7 @@
 
   function writeStoredPref(pref) {
     memoryMuteOverride = pref;
+    muteCacheLoaded = true;
     try {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(STORAGE_KEY, pref);
@@ -69,6 +74,10 @@
   }
 
   function readStoredVolume() {
+    if (volumeCacheLoaded) {
+      return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
+    }
+    volumeCacheLoaded = true;
     try {
       if (typeof localStorage === "undefined") {
         return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
@@ -78,7 +87,8 @@
         return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
       }
       const num = Number(raw);
-      return Number.isFinite(num) ? clampVolume(num) : DEFAULT_VOLUME;
+      memoryVolumeOverride = Number.isFinite(num) ? clampVolume(num) : DEFAULT_VOLUME;
+      return memoryVolumeOverride;
     } catch {
       return memoryVolumeOverride == null ? DEFAULT_VOLUME : clampVolume(memoryVolumeOverride);
     }
@@ -87,6 +97,7 @@
   function writeStoredVolume(vol) {
     const clean = clampVolume(vol);
     memoryVolumeOverride = clean;
+    volumeCacheLoaded = true;
     try {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(VOLUME_STORAGE_KEY, String(clean));
@@ -95,6 +106,13 @@
       // Ignore storage quota or privacy-mode errors.
     }
     return clean;
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", (e) => {
+      if (e.key === STORAGE_KEY) muteCacheLoaded = false;
+      if (e.key === VOLUME_STORAGE_KEY) volumeCacheLoaded = false;
+    });
   }
 
   function getVolume() {

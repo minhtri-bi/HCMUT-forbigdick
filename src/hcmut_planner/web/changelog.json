@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-10-chuan-hoa-quy-che-toan-truon",
+    "deployed_at": "2026-12-10T22:05:18+07:00",
+    "title": "Chuẩn hóa quy chế toàn trường 13 khoa, đồng bộ thứ tự bước ĐKMH & nâng cấp Trợ lý Tampermonkey",
+    "bullets": [
+      "Xếp lịch & Lưới TKB: hỗ trợ đầy đủ tiết tối 15–16, Chủ nhật, mã môn có hậu tố chữ (như CNTN D.3) và hàng riêng cho môn chưa xếp giờ (TBA); chặn tự động các nhóm lớp tự chuyển CS1↔CS2 cùng buổi thiếu khoảng nghỉ và hiển thị đủ khung bận cá nhân trên điện thoại.",
+      "Quy chế học vụ toàn trường (13 khoa · 8 hệ): sửa nhận diện hệ lớp CQ tránh trùng mã ngành, chuẩn hóa định mức tín chỉ 318 chương trình đào tạo, bổ sung trần tín chỉ HK Hè (8 TC) và cảnh báo học vụ (14 TC), giữ đủ môn song hành khi ghim/hủy Đ1 và sửa nút Học dư TCCN ở TCTD.",
+      "Trợ lý ĐKMH & Radar Slot: bảo toàn thứ tự phụ thuộc (Hủy/Đổi nhóm trước Đăng ký mới) ngay cả khi sắp xếp Ưu tiên suất nóng, chặn cảnh báo trùng nhóm Đ1 hoặc sai nhóm Tiếng Nhật ĐHNB, cách ly dữ liệu sĩ số theo đúng học kỳ/đợt và ưu tiên đợt ĐKMH đang mở.",
+      "Tính GPA, BKalendar & Chia sẻ lịch: làm tròn chuẩn mốc xếp loại học lực và đưa các môn CT/VT/KD vào diện cần học lại cùng cảnh báo 5% tín chỉ; sửa mốc chuyển năm tuần học HK1/HK2 trên BKalendar, thêm nhắc lịch nghỉ lễ khi mở từng sự kiện Google Calendar và giữ đủ môn TBA khi chia sẻ lịch.",
+      "Trợ lý Tampermonkey: hỗ trợ mã môn có hậu tố chữ và định dạng tiết học mới, đối chiếu trùng lịch môn đăng ký thêm theo đúng tuần thực học và tránh đánh dấu xong nhầm bước Hủy Đ1 khi danh sách đăng ký MyBK chưa tải xong."
+    ],
+    "updates_tm_script": true
+  },
+  {
     "id": "2026-12-10-nang-do-tuong-phan-8-bo-mau",
     "deployed_at": "2026-12-10T12:16:41+07:00",
     "title": "Nâng độ tương phản 8 bộ màu, sửa nút lưu PNG điện thoại & tối ưu thao tác phím tắt",

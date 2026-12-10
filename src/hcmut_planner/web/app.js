@@ -1713,6 +1713,8 @@
     12: ["17:00", "17:50"],
     13: ["18:00", "18:50"],
     14: ["19:00", "19:50"],
+    15: ["20:00", "20:50"],
+    16: ["21:00", "21:50"],
   };
 
   const ROLE_NAMES = {
@@ -3541,14 +3543,12 @@
     const hasStrictField =
       f.enforce_tctl_gate !== undefined ||
       f.exclude_unmet_kn_specialty !== undefined ||
-      f.exclude_political_skip !== undefined ||
-      f.enforce_dhnb_japanese_groups !== undefined;
+      f.exclude_political_skip !== undefined;
     const strictRules = hasStrictField
       ? Boolean(
           f.enforce_tctl_gate ||
             f.exclude_unmet_kn_specialty ||
-            f.exclude_political_skip ||
-            f.enforce_dhnb_japanese_groups
+            f.exclude_political_skip
         )
       : true;
 
@@ -3849,8 +3849,7 @@
     $("chkStrictRules").checked = Boolean(
       flt.enforce_tctl_gate ||
         flt.exclude_unmet_kn_specialty ||
-        flt.exclude_political_skip ||
-        flt.enforce_dhnb_japanese_groups
+        flt.exclude_political_skip
     );
 
     const zcModeRaw = String(flt.zero_credit_mode || "auto").trim().toLowerCase();
@@ -3947,10 +3946,12 @@
     const maxRetakesRaw = $("selMaxRetakes")?.value ?? "";
     const maxRetakes = maxRetakesRaw === "" ? null : Number(maxRetakesRaw);
     const strictRules = $("chkStrictRules").checked;
-    const minTc = Number($("inpMinTc").value);
-    const maxTc = Number($("inpMaxTc").value);
-    const safeMin = Number.isFinite(minTc) ? minTc : 14;
-    const safeMax = Number.isFinite(maxTc) ? maxTc : 18;
+    const rawMinStr = String($("inpMinTc")?.value ?? "").trim();
+    const rawMaxStr = String($("inpMaxTc")?.value ?? "").trim();
+    const minTc = rawMinStr === "" ? NaN : Number(rawMinStr);
+    const maxTc = rawMaxStr === "" ? NaN : Number(rawMaxStr);
+    const safeMin = Number.isFinite(minTc) ? Math.max(0, Math.min(30, Math.round(minTc))) : 14;
+    const safeMax = Number.isFinite(maxTc) ? Math.max(1, Math.min(30, Math.round(maxTc))) : 18;
     const rawEdits = Number($("inpMaxD1Edits").value);
     const safeEdits = Number.isFinite(rawEdits) ? Math.max(1, Math.min(6, Math.round(rawEdits))) : 2;
     const rawGap = Number($("inpMinGap").value);
@@ -3984,7 +3985,7 @@
       enforce_tctl_gate: strictRules,
       exclude_unmet_kn_specialty: strictRules,
       exclude_political_skip: strictRules,
-      enforce_dhnb_japanese_groups: strictRules,
+      enforce_dhnb_japanese_groups: true,
       zero_credit_mode: zcModeCtrl,
       zero_credit_buckets: zcBucketsActiveCtrl ? Array.from(state.zeroCreditBuckets) : [],
       forbid_same_day_switch: $("chkForbidSwitch").checked,
@@ -4106,7 +4107,8 @@
   /* ---- D2 Checklist Storage ---- */
   function stepStorageKey(plan) {
     const dot = state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || "HK";
-    return `hcmut_d2_checks::${dot}::${plan.cluster_id}`;
+    const varIdx = Number(plan?.variant_index || 1);
+    return `hcmut_d2_checks::${dot}::${plan.cluster_id}::v${varIdx}`;
   }
 
   function readStepChecks(plan) {
@@ -5717,9 +5719,10 @@
     const cardEl = document.querySelector("#viewCalendar .calendar-card");
     if (!tabsEl || !listEl || !cardEl) return;
 
+    const customBlocks = Array.isArray(state.customBlocks) ? state.customBlocks : [];
     const days = [2, 3, 4, 5, 6];
-    if (plan.day_schedule["7"]?.length) days.push(7);
-    if (plan.day_schedule["8"]?.length) days.push(8);
+    if (plan.day_schedule["7"]?.length || customBlocks.some((b) => Number(b.day) === 7)) days.push(7);
+    if (plan.day_schedule["8"]?.length || customBlocks.some((b) => Number(b.day) === 8)) days.push(8);
 
     const activeDay =
       state.mobileDay !== "ALL" && !days.includes(Number(state.mobileDay))
@@ -5729,10 +5732,14 @@
 
     cardEl.classList.toggle("is-agenda-mode", !state.mobileCalendarGrid);
 
+    const dayCountFor = (d) =>
+      (plan.day_schedule[String(d)] || []).length +
+      customBlocks.filter((b) => Number(b.day) === d).length;
+
     const dayChips = [
       `<button type="button" class="credit-chip ${!state.mobileCalendarGrid && activeDay === "ALL" ? "is-active" : ""}" data-mob-day="ALL">Cả tuần</button>`,
       ...days.map((d) => {
-        const cnt = (plan.day_schedule[String(d)] || []).length;
+        const cnt = dayCountFor(d);
         const lbl = d === 8 ? "CN" : `T${d}`;
         const on = !state.mobileCalendarGrid && String(d) === String(activeDay);
         return `<button type="button" class="credit-chip ${on ? "is-active" : ""}" data-mob-day="${d}">${lbl}${cnt ? ` (${cnt})` : ""}</button>`;
@@ -5749,7 +5756,18 @@
     const showDays = activeDay === "ALL" ? days : [Number(activeDay)];
     const sections = showDays
       .map((d) => {
-        const items = plan.day_schedule[String(d)] || [];
+        const schedItems = plan.day_schedule[String(d)] || [];
+        const customItems = customBlocks
+          .filter((b) => Number(b.day) === d)
+          .map((b) => ({
+            isCustomBlock: true,
+            customBlock: b,
+            start: Number(b.start_period),
+            end: Number(b.end_period),
+          }));
+        const items = [...schedItems, ...customItems].sort(
+          (a, b) => Number(a.start) - Number(b.start) || Number(a.end) - Number(b.end)
+        );
         const dayTitle = d === 8 ? "Chủ nhật" : `Thứ ${d}`;
         if (!items.length) {
           if (activeDay === "ALL") return "";
@@ -5757,12 +5775,37 @@
         }
         const cards = items
           .map((it) => {
+            if (it.isCustomBlock) {
+              const b = it.customBlock;
+              const t1 = PERIOD_TIMES[b.start_period]?.[0] || "";
+              const t2 = PERIOD_TIMES[b.end_period]?.[1] || "";
+              const pLabel =
+                b.start_period === b.end_period
+                  ? `T${b.start_period}`
+                  : `T${b.start_period}–${b.end_period}`;
+              const kindBadge =
+                b.kind === "busy"
+                  ? `<span class="week-tag">Giờ bận</span>`
+                  : `<span class="week-tag">Khối riêng</span>`;
+              return `
+                <button type="button" class="agenda-card slot-custom is-custom-color-${escapeHtml(b.color || "violet")}" data-custom-block-id="${escapeHtml(b.id)}">
+                  <div class="agenda-card-top mono">
+                    <span>${pLabel}${t1 && t2 ? ` · ${t1}–${t2}` : ""}</span>
+                    <span>${escapeHtml(b.room || (b.kind === "busy" ? "Tránh xếp lịch" : "Lịch riêng"))}</span>
+                  </div>
+                  <div class="agenda-card-title">${escapeHtml(b.title)}</div>
+                  <div class="agenda-card-foot mono">
+                    <span class="slot-code">${escapeHtml(b.code || (b.kind === "busy" ? "Bận" : "Tùy chỉnh"))}</span>
+                    <span class="slot-meta-right">${kindBadge}</span>
+                  </div>
+                </button>`;
+            }
             const t1 = PERIOD_TIMES[it.start]?.[0] || "";
             const t2 = PERIOD_TIMES[it.end]?.[1] || "";
             const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
             const startWeek = Number(it.start_week);
             const normWeeks = normalizeSlotWeekList(it);
-            const isDisjointMob = items.some(
+            const isDisjointMob = schedItems.some(
               (other) => other !== it && slotsOverlapPeriods(it, other) && slotsAreDisjointWeeks(it, other)
             );
             const compactWeeks = formatCompactWeekRange(normWeeks, startWeek);
@@ -5871,10 +5914,10 @@
     let maxEnd = 12;
 
     const addGridItem = (d, it) => {
-      const s = Math.max(1, Math.min(14, Number(it.start)));
-      const e = Math.max(s, Math.min(14, Number(it.end)));
+      const s = Math.max(1, Math.min(16, Number(it.start)));
+      const e = Math.max(s, Math.min(16, Number(it.end)));
       if (s <= 1) hasP1 = true;
-      if (e > maxEnd) maxEnd = Math.min(14, e);
+      if (e > maxEnd) maxEnd = Math.min(16, e);
       const sKey = `${d}_${s}`;
       if (!byDayStart.has(sKey)) byDayStart.set(sKey, []);
       byDayStart.get(sKey).push(it);
@@ -6136,6 +6179,46 @@
       rowsHtml += `</tr>`;
     }
     rowsHtml += `</tbody>`;
+    const scheduledCodes = new Set();
+    for (const dayArr of Object.values(plan.day_schedule || {})) {
+      for (const it of dayArr || []) {
+        if (it?.code) scheduledCodes.add(String(it.code).trim().toUpperCase());
+      }
+    }
+    const tbaCourses = [];
+    const seenTba = new Set();
+    for (const st of plan.steps || []) {
+      const cUp = String(st?.code || "").trim().toUpperCase();
+      if (!cUp || scheduledCodes.has(cUp) || seenTba.has(cUp)) continue;
+      if (String(st?.action || "").toUpperCase().includes("HỦY")) continue;
+      seenTba.add(cUp);
+      tbaCourses.push({
+        code: cUp,
+        name: String(st.name || cUp),
+        group: String(st.to_group || st.from_group || "").trim(),
+        credits: Number(st.credits || 0),
+      });
+    }
+    for (const a of plan.added_courses || []) {
+      const cUp = String(a?.code || "").trim().toUpperCase();
+      if (!cUp || scheduledCodes.has(cUp) || seenTba.has(cUp)) continue;
+      seenTba.add(cUp);
+      tbaCourses.push({
+        code: cUp,
+        name: String(a.name || cUp),
+        group: String(a.group || "").trim(),
+        credits: Number(a.credits || 0),
+      });
+    }
+    if (tbaCourses.length) {
+      const tbaPills = tbaCourses
+        .map(
+          (t) =>
+            `<span class="pill pill-neutral num" title="${escapeHtml(t.name)}">${escapeHtml(t.code)}${t.group ? ` · ${escapeHtml(t.group)}` : ""}${t.credits ? ` (${t.credits} TC)` : ""} — chưa xếp tiết</span>`
+        )
+        .join(" ");
+      rowsHtml += `<tfoot><tr class="tt-tba-row"><td class="col-period mono">Chưa xếp</td><td colspan="${days.length}">${tbaPills}</td></tr></tfoot>`;
+    }
     $("timetableGrid").innerHTML = rowsHtml;
     applyStaggerCascade($("timetableGrid"), ".slot-block", 8);
   }
@@ -6587,8 +6670,8 @@
     const endStr = (meta.dot_end || "").trim();
     const noteStr = (meta.dot_status_note || "").trim();
     const now = Date.now();
-    const startDt = parseViDateTime(startStr);
-    const endDt = parseViDateTime(endStr);
+    const startDt = parseViDateTimeHcm(startStr, 0, 0);
+    const endDt = parseViDateTimeHcm(endStr, 23, 59);
 
     let phase = "unknown";
     let statusBadge = "";
@@ -6659,7 +6742,7 @@
   }
 
   const TM_MIN_COMPAT_VERSION = "1.2.0";
-  const TM_EXPECTED_VERSION = "1.2.5";
+  const TM_EXPECTED_VERSION = "1.2.6";
 
   function compareSemver(a, b) {
     const pa = String(a || "")
@@ -7013,36 +7096,117 @@
   function getOrderedPlanSteps(plan) {
     if (!plan || !Array.isArray(plan.steps)) return [];
     let origActionIdx = 0;
+    let seenBarrier = false;
     const decorated = plan.steps.map((st, idx) => {
       const isActionable = String(st.step).startsWith("Bước");
       const actionKey = isActionable ? `${st.code}__${origActionIdx++}` : null;
       const mappedAction = mapStepToTampermonkeyAction(st.action);
+      if (mappedAction === "drop_d1" || mappedAction === "swap_d1") {
+        seenBarrier = true;
+      }
+      const depTier = Number.isInteger(st.dep_tier)
+        ? Number(st.dep_tier)
+        : !isActionable
+          ? 4
+          : mappedAction === "drop_d1"
+            ? 1
+            : mappedAction === "swap_d1"
+              ? 2
+              : seenBarrier
+                ? 3
+                : 0;
       const hotness =
         isActionable && mappedAction !== "drop_d1"
           ? computeStepHotness(st, state.result)
           : null;
-      return { st, idx, isActionable, actionKey, mappedAction, hotness };
+      const coreqDeps = Array.isArray(st.coreq_deps)
+        ? st.coreq_deps.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean)
+        : [];
+      return { st, idx, isActionable, actionKey, mappedAction, depTier, coreqDeps, hotness };
     });
 
     if (state.stepsSortMode === "hot") {
-      decorated.sort((a, b) => {
-        const rankOf = (x) => {
-          if (!x.isActionable) return 3;
-          if (x.mappedAction === "drop_d1") return 0;
-          return 1;
-        };
-        const ra = rankOf(a);
-        const rb = rankOf(b);
-        if (ra !== rb) return ra - rb;
-        if (ra === 1) {
-          const sa = a.hotness?.score ?? 0;
-          const sb = b.hotness?.score ?? 0;
-          if (sb !== sa) return sb - sa;
+      // Preserve backend dependency tiers strictly:
+      // 0 = before_add -> 1 = drop_d1 -> 2 = swap_d1 (keep swap topo order) -> 3 = after_add -> 4 = keep_d1.
+      // Only reorder by hotness WITHIN tier 0 and tier 3, while respecting SH coreq_deps.
+      const byTier = new Map();
+      for (const item of decorated) {
+        if (!byTier.has(item.depTier)) byTier.set(item.depTier, []);
+        byTier.get(item.depTier).push(item);
+      }
+      const topoSortByHotness = (bucket) => {
+        if (bucket.length <= 1) return bucket;
+        const remaining = [...bucket];
+        const codeSet = new Set(remaining.map((x) => String(x.st.code || "").trim().toUpperCase()));
+        const emitted = new Set();
+        const out = [];
+        while (remaining.length) {
+          let bestIdx = -1;
+          for (let i = 0; i < remaining.length; i += 1) {
+            const cand = remaining[i];
+            const blocked = cand.coreqDeps.some((dep) => codeSet.has(dep) && !emitted.has(dep));
+            if (blocked) continue;
+            if (bestIdx === -1) {
+              bestIdx = i;
+              continue;
+            }
+            const curBest = remaining[bestIdx];
+            const sCand = cand.hotness?.score ?? 0;
+            const sBest = curBest.hotness?.score ?? 0;
+            if (sCand > sBest || (sCand === sBest && cand.idx < curBest.idx)) {
+              bestIdx = i;
+            }
+          }
+          if (bestIdx === -1) {
+            out.push(...remaining.sort((a, b) => a.idx - b.idx));
+            break;
+          }
+          const picked = remaining.splice(bestIdx, 1)[0];
+          emitted.add(String(picked.st.code || "").trim().toUpperCase());
+          out.push(picked);
         }
-        return a.idx - b.idx;
-      });
+        return out;
+      };
+
+      const orderedOut = [];
+      for (const tier of [0, 1, 2, 3, 4]) {
+        const bucket = byTier.get(tier) || [];
+        if (tier === 0 || tier === 3) {
+          orderedOut.push(...topoSortByHotness(bucket));
+        } else {
+          orderedOut.push(...bucket.sort((a, b) => a.idx - b.idx));
+        }
+      }
+      return orderedOut;
     }
     return decorated;
+  }
+
+  function collectPlanSlotsByCode(plan) {
+    const byCode = new Map();
+    for (const [dayStr, items] of Object.entries(plan?.day_schedule || {})) {
+      const day = Number(dayStr);
+      if (!Number.isInteger(day) || day < 2 || day > 8) continue;
+      for (const it of items || []) {
+        const code = String(it?.code || "").trim().toUpperCase();
+        const start = Number(it?.start);
+        const end = Number(it?.end);
+        if (!code || !Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end > 16 || start > end) {
+          continue;
+        }
+        const rawWeeks = Array.isArray(it.week_list)
+          ? it.week_list
+          : Array.isArray(it.weeks)
+            ? it.weeks
+            : [];
+        const weeks = Array.from(
+          new Set(rawWeeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53))
+        ).sort((a, b) => a - b);
+        if (!byCode.has(code)) byCode.set(code, []);
+        byCode.get(code).push({ day, start, end, weeks });
+      }
+    }
+    return byCode;
   }
 
   function buildTampermonkeyPayload(plan) {
@@ -7054,19 +7218,22 @@
     const tcSuffix = Number.isFinite(Number(plan.total_credits)) ? ` · ${plan.total_credits} TC` : "";
     const planLabel = `Phương án #${rankNum}${varSuffix}${tcSuffix}`;
 
+    const slotsByCode = collectPlanSlotsByCode(plan);
     const ordered = getOrderedPlanSteps(plan);
     let stepNum = 0;
     const targets = ordered.map(({ st, isActionable, mappedAction, hotness }) => {
       const displayStep = isActionable ? `Bước ${++stepNum}` : String(st.step || "").trim();
+      const codeUp = String(st.code || "").trim().toUpperCase();
       return {
         step: displayStep,
         action: mappedAction,
-        code: String(st.code || "").trim().toUpperCase(),
+        code: codeUp,
         name: String(st.name || "").trim(),
         from_group: String(st.from_group || "").trim().toUpperCase(),
         to_group: String(st.to_group || "").trim().toUpperCase(),
         tight: Boolean(st.tight || hotness?.level === "hot" || hotness?.level === "tight"),
         schedule: String(st.schedule || "").trim(),
+        slots: mappedAction === "drop_d1" ? [] : slotsByCode.get(codeUp) || [],
       };
     });
 
@@ -7097,7 +7264,7 @@
     let totalCredits = 0;
     for (const c of decoded.courses) {
       const code = String(c?.code || "").trim().toUpperCase();
-      if (!/^[A-Z]{2}\d{4}$/.test(code)) continue;
+      if (!/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code)) continue;
       if (useSelection && !selectedCodes.has(code)) continue;
       eligible.push({ ...c, code });
       totalCredits += Number(c.credits || 0);
@@ -7113,6 +7280,26 @@
       const scheduleStr = (c.slots || [])
         .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end})`)
         .join(", ");
+      const structSlots = (c.slots || [])
+        .map((s) => ({
+          day: Number(s.day),
+          start: Number(s.start),
+          end: Number(s.end),
+          weeks: Array.isArray(s.weeks)
+            ? s.weeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+            : [],
+        }))
+        .filter(
+          (s) =>
+            Number.isInteger(s.day) &&
+            s.day >= 2 &&
+            s.day <= 8 &&
+            Number.isInteger(s.start) &&
+            Number.isInteger(s.end) &&
+            s.start >= 1 &&
+            s.end <= 16 &&
+            s.start <= s.end
+        );
       return {
         step: `Bước ${idx + 1}`,
         action: "new",
@@ -7122,6 +7309,7 @@
         to_group: String(c.group || "").trim().toUpperCase(),
         tight: false,
         schedule: scheduleStr,
+        slots: structSlots,
       };
     });
 
@@ -7887,7 +8075,8 @@
   }
 
   function classifyGpa4(g4) {
-    const val = Number(g4) || 0;
+    // Round to 2 decimal places before comparing tier thresholds so displayed 3.20 always maps to Giỏi.
+    const val = Math.round((Number(g4) || 0) * 100) / 100;
     if (val >= 3.6 - 1e-9) {
       return { label: "Xuất sắc", rank: 4, nextLabel: null, nextThreshold: null };
     }
@@ -8730,6 +8919,7 @@
     }
 
     let addedGpaCredits = 0;
+    let passingAddedGpaCredits = 0;
     let deltaPoints4 = 0;
     let deltaPoints10 = 0;
 
@@ -8760,9 +8950,12 @@
 
       const ev = evaluateGpaCourse(course);
       const gradedRec = code ? gradedByCode.get(code) : null;
+      const priorLtUp = String(course.prior_letter || gradedRec?.letter || "").toUpperCase();
+      const isHardNonGpaFail = ["KD", "KĐ", "CT", "V", "VT"].includes(priorLtUp);
       const isPriorCounted =
-        (course.is_retake && course.prior_gpa4 != null) ||
-        Boolean(gradedRec && gradedRec.counted_in_gpa);
+        !isHardNonGpaFail &&
+        ((course.is_retake && course.prior_gpa4 != null) ||
+          Boolean(gradedRec && gradedRec.counted_in_gpa));
       const priorGpa4 =
         course.prior_gpa4 != null
           ? Number(course.prior_gpa4)
@@ -8785,6 +8978,7 @@
       const courseScore10 = ev.isCompleted
         ? ev.final10
         : GPA_LETTER_REP10[course.targetLetter] ?? 8.2;
+      const coursePasses = courseGpa4 >= 1.0 - 1e-9;
 
       termCredits += tc;
       termPoints4 += tc * courseGpa4;
@@ -8792,7 +8986,7 @@
       if (ev.isCompleted) termCompletedCount += 1;
 
       if (isPriorCounted) {
-        if (isPriorFailed) activeFailedRetakeCredits += tc;
+        if (isPriorFailed && coursePasses) activeFailedRetakeCredits += tc;
         const d4 = tc * Math.max(0, courseGpa4 - priorGpa4);
         const d10 = tc * Math.max(0, courseScore10 - priorScore10);
         deltaPoints4 += d4;
@@ -8806,6 +9000,7 @@
         }
       } else {
         addedGpaCredits += tc;
+        if (coursePasses) passingAddedGpaCredits += tc;
         deltaPoints4 += tc * courseGpa4;
         deltaPoints10 += tc * courseScore10;
         if (ev.isCompleted) {
@@ -8890,7 +9085,7 @@
           : 0;
     const hasGradHorizon = recon.total_required > 0 || baseRemBeforeActive > 0;
     const gradFutureCredits = hasGradHorizon
-      ? Math.max(0, baseRemBeforeActive - addedGpaCredits - studioFailedRetakeCredits)
+      ? Math.max(0, baseRemBeforeActive - passingAddedGpaCredits - studioFailedRetakeCredits)
       : 0;
     const unretakenFailedFuture = Math.max(0, failedGpaCredits - studioFailedRetakeCredits);
     const futureNewGpaDenom = Math.max(0, gradFutureCredits - unretakenFailedFuture);
@@ -10760,6 +10955,25 @@
     }
 
     const clashes = [];
+    // Also detect intra-section CS1↔CS2 same-day campus travel violations (parity with backend solver)
+    let hasIntraSwitch = false;
+    for (let i = 0; i < secSlots.length && !hasIntraSwitch; i += 1) {
+      const a = secSlots[i];
+      for (let j = i + 1; j < secSlots.length; j += 1) {
+        const b = secSlots[j];
+        if (Number(a.day) !== Number(b.day)) continue;
+        if (!shareWeek(a, b)) continue;
+        if (!isPhysicalCampusSwitch(a.campus, b.campus)) continue;
+        const gap = Math.max(Number(a.start), Number(b.start)) - Math.min(Number(a.end), Number(b.end)) - 1;
+        if (forbidSwitch || gap < minGap) {
+          hasIntraSwitch = true;
+          break;
+        }
+      }
+    }
+    if (hasIntraSwitch) {
+      clashes.push("Tự chuyển cơ sở (CS1↔CS2)");
+    }
     for (const [codeKey, kind] of courseClashKind.entries()) {
       clashes.push(kind === "travel" ? `${codeKey} (CS1↔CS2)` : codeKey);
     }
@@ -10991,8 +11205,8 @@
     const slotStrip = $("cpSlotStrip");
     if (slotStrip) {
       const slotDay = Math.max(2, Math.min(8, Number(slot.day) || 2));
-      const slotStart = Math.max(1, Math.min(14, Number(slot.start) || 2));
-      const slotEnd = Math.max(slotStart, Math.min(14, Number(slot.end) || slotStart));
+      const slotStart = Math.max(1, Math.min(16, Number(slot.start) || 2));
+      const slotEnd = Math.max(slotStart, Math.min(16, Number(slot.end) || slotStart));
       slotStrip.hidden = false;
       slotStrip.innerHTML = `
         <button type="button" class="cp-slot-btn is-busy" id="cpBtnSlotBusy" title="Đánh dấu bận khung giờ này &amp; giải lại lịch">⊘ Chặn bận</button>
@@ -12473,7 +12687,7 @@
         ) {
           if (typeof closeRadarSuggest === "function") closeRadarSuggest();
           else $("radarCourseSuggest").hidden = true;
-          $("inpRadarCourseSearch")?.focus();
+          $("inpRadarCode")?.focus();
           return;
         }
         closeModal(state.activeModal, true);
@@ -14516,9 +14730,9 @@
       if ($("inpCandidateSearch")) $("inpCandidateSearch").value = "";
       if (window.innerWidth <= 768) {
         state.mobileTab = "courses";
-        applyMobileTabUi?.();
-      } else if ($("btnTabCourses")) {
-        $("btnTabCourses").click();
+        applyMobileState();
+      } else if ($("railTabCourses")) {
+        $("railTabCourses").click();
       }
       renderCoursePickerRail();
       showToast("Đã lọc các môn Tự chọn chuyên ngành đang mở của ngành bạn.");
@@ -16759,7 +16973,6 @@
       cur.enforce_tctl_gate = false;
       cur.exclude_unmet_kn_specialty = false;
       cur.exclude_political_skip = false;
-      cur.enforce_dhnb_japanese_groups = false;
     } else if (action === "include_full") {
       cur.exclude_full = false;
     } else if (action === "clearpins") {
@@ -17498,8 +17711,12 @@
         }
         const timeStr = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
         const locStr = ev.location ? ` · ${ev.location}` : "";
+        const hasExdate = exdateCount > 0 || Boolean(ev.has_exdate);
+        const ggTitle = hasExdate
+          ? "Lưu ý: link GG ↗ không tự loại ngày nghỉ lễ (EXDATE) — nên dùng Tải .ics hoặc Đồng bộ Google Calendar để giữ đúng tuần nghỉ"
+          : "Thêm nhanh sự kiện này vào Google Calendar";
         const ggBtn = ev.google_url
-          ? `<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="${escapeHtml(ev.google_url)}" target="_blank" rel="noopener noreferrer" title="Thêm nhanh sự kiện này vào Google Calendar">GG ↗</a>`
+          ? `<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="${escapeHtml(ev.google_url)}" target="_blank" rel="noopener noreferrer" data-has-exdate="${hasExdate ? "1" : "0"}" title="${escapeHtml(ggTitle)}">GG ↗</a>`
           : "";
         return `
           <div class="cal-ev-row${isDkmhEv ? " is-dkmh" : ""}">
@@ -18039,6 +18256,15 @@
     pushToGoogleCalendarApi();
   });
 
+  $("calEventsList")?.addEventListener("click", (e) => {
+    const ggLink = e.target.closest("a.cal-ev-gg-btn[data-has-exdate='1']");
+    if (!ggLink) return;
+    showToast(
+      "Link GG ↗ của Google không hỗ trợ tự trừ tuần nghỉ lễ (EXDATE) — hãy dùng Tải .ics hoặc Đồng bộ Google Calendar để giữ nguyên ngày nghỉ.",
+      "info"
+    );
+  });
+
   // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)
   state.sessionKeepAliveTimer = setInterval(() => {
     pingMybkSessionIfActive(false);
@@ -18076,8 +18302,8 @@
     const title = String(raw.title || "").trim().slice(0, 120);
     if (!title) return null;
     const day = Math.max(2, Math.min(8, Math.round(Number(raw.day) || 2)));
-    const startPeriod = Math.max(1, Math.min(14, Math.round(Number(raw.start_period) || 2)));
-    const endPeriod = Math.max(startPeriod, Math.min(14, Math.round(Number(raw.end_period) || startPeriod)));
+    const startPeriod = Math.max(1, Math.min(16, Math.round(Number(raw.start_period) || 2)));
+    const endPeriod = Math.max(startPeriod, Math.min(16, Math.round(Number(raw.end_period) || startPeriod)));
     const rawColor = String(raw.color || "violet").trim().toLowerCase();
     const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
     const kind = raw.kind === "busy" ? "busy" : "custom";
@@ -18333,8 +18559,8 @@
     closeVariantPopover();
     state.slotCtxTrigger = document.activeElement;
 
-    const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
-    const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));
+    const sP = Math.max(1, Math.min(16, Number(startPeriod) || 2));
+    const eP = Math.max(sP, Math.min(16, Number(endPeriod) || sP));
     const safeDay = Math.max(2, Math.min(8, Number(day) || 2));
     state.slotCtx = { day: safeDay, startPeriod: sP, endPeriod: eP, sourceGrid };
     state.slotCtxOpenedAt = Date.now();
@@ -18361,8 +18587,8 @@
 
   function applyCbSlotRange(day, startP, endP, { rerenderDkmh = false } = {}) {
     const safeDay = Math.max(2, Math.min(8, Math.round(Number(day) || 2)));
-    const safeStart = Math.max(1, Math.min(14, Math.round(Number(startP) || 2)));
-    const safeEnd = Math.max(safeStart, Math.min(14, Math.round(Number(endP) || safeStart)));
+    const safeStart = Math.max(1, Math.min(16, Math.round(Number(startP) || 2)));
+    const safeEnd = Math.max(safeStart, Math.min(16, Math.round(Number(endP) || safeStart)));
 
     if ($("cbDay")) $("cbDay").value = String(safeDay);
     if ($("cbStartPeriod")) $("cbStartPeriod").value = String(safeStart);
@@ -18556,8 +18782,8 @@
     if ($("cbRoom")) $("cbRoom").value = existing ? existing.room : "";
     if ($("cbNote")) $("cbNote").value = existing ? existing.note : "";
     const initDay = existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2));
-    const initStart = existing ? existing.start_period : Math.max(1, Math.min(14, Number(startPeriod) || 2));
-    const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(14, Number(endPeriod) || initStart));
+    const initStart = existing ? existing.start_period : Math.max(1, Math.min(16, Number(startPeriod) || 2));
+    const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(16, Number(endPeriod) || initStart));
     if ($("cbAvoidConflict")) $("cbAvoidConflict").checked = existing ? Boolean(existing.avoid_conflict) : true;
     if ($("cbIncludeCalendar")) $("cbIncludeCalendar").checked = existing ? Boolean(existing.include_in_calendar) : true;
     if ($("btnCbDelete")) $("btnCbDelete").hidden = !Boolean(existing);
@@ -19107,11 +19333,16 @@
   const SHARE_MAX_DECOMPRESSED_BYTES = 65536;
 
   function normalizeGroupKey(group) {
-    return String(group || "")
+    const clean = String(group || "")
       .trim()
       .toUpperCase()
       .replace(/[\s/_-]+/g, "_")
       .replace(/^_+|_+$/g, "");
+    const parts = clean.split("_");
+    if (parts.length === 2 && parts[0] && parts[0] === parts[1]) {
+      return parts[0];
+    }
+    return clean;
   }
 
   function bytesToBase64Url(bytes) {
@@ -19304,6 +19535,37 @@
           );
         }
       }
+    }
+
+    // Include TBA / slotless courses (e.g. ĐATN, TTTN) that are in steps/added_courses but not day_schedule.
+    for (const st of plan.steps || []) {
+      const code = String(st?.code || "").trim().toUpperCase().slice(0, 24);
+      if (!code || code.length < 2 || byCode.has(code)) continue;
+      if (String(st?.action || "").toUpperCase().includes("HỦY")) continue;
+      const meta = metaByCode.get(code) || {};
+      byCode.set(code, {
+        code,
+        group: String(st.to_group || st.from_group || meta.group || "").trim().toUpperCase().slice(0, 32),
+        credits: Number.isFinite(Number(st.credits ?? meta.credits)) ? Number(st.credits ?? meta.credits) : 0,
+        name: String(st.name || meta.name || code).trim().slice(0, 120),
+        slots: [],
+        slotKeys: new Set(),
+      });
+      order.push(code);
+    }
+    for (const a of plan.added_courses || []) {
+      const code = String(a?.code || "").trim().toUpperCase().slice(0, 24);
+      if (!code || code.length < 2 || byCode.has(code)) continue;
+      const meta = metaByCode.get(code) || {};
+      byCode.set(code, {
+        code,
+        group: String(a.group || meta.group || "").trim().toUpperCase().slice(0, 32),
+        credits: Number.isFinite(Number(a.credits ?? meta.credits)) ? Number(a.credits ?? meta.credits) : 0,
+        name: String(a.name || meta.name || code).trim().slice(0, 120),
+        slots: [],
+        slotKeys: new Set(),
+      });
+      order.push(code);
     }
 
     return order.slice(0, 30).map((code) => {
@@ -19729,7 +19991,7 @@
       slotStr,
       item?.reason || "",
     ].filter(Boolean);
-    const isValidTmCode = /^[A-Z]{2}\d{4}$/.test(course.code);
+    const isValidTmCode = /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(course.code);
     const isSelected = state.shareModal.selectedCodes.has(course.code);
     const actionBtnHtml = isValidTmCode
       ? `<button type="button" class="btn ${isSelected ? "btn-secondary" : "btn-primary"} btn-xs" data-share-toggle-code="${escapeHtml(course.code)}">${
@@ -20013,7 +20275,7 @@
     if (!card) return;
 
     const validCourses = (decoded?.courses || []).filter((c) =>
-      /^[A-Z]{2}\d{4}$/.test(String(c?.code || "").trim().toUpperCase())
+      /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(String(c?.code || "").trim().toUpperCase())
     );
     if (!decoded || !validCourses.length) {
       card.hidden = true;
@@ -20094,7 +20356,7 @@
       listEl.innerHTML = compat.items
         .map(({ course, status, reason }) => {
           const toneCls = getShareCourseToneClass(course.code, status, toneByCode);
-          const isValidTmCode = /^[A-Z]{2}\d{4}$/.test(course.code);
+          const isValidTmCode = /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(course.code);
           const isChecked = isValidTmCode && state.shareModal.selectedCodes.has(course.code);
           const slotStr = (course.slots || [])
             .map((s) => `${Number(s.day) === 8 ? "CN" : `T${s.day}`} (${s.start}–${s.end}${s.room ? ` · ${s.room}` : ""})`)
@@ -20195,7 +20457,7 @@
         courses
           .filter((c) => Array.isArray(c?.slots) && c.slots.length > 0)
           .map((c) => String(c?.code || "").trim().toUpperCase())
-          .filter((code) => /^[A-Z]{2}\d{4}$/.test(code))
+          .filter((code) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code))
       );
       state.shareModal.focusedCode = "";
       state.shareModal.viewMode = hasGridItems ? "grid" : "list";
@@ -20590,7 +20852,7 @@
   function toggleShareCourseSelection(code) {
     const normCode = String(code || "").trim().toUpperCase();
     const decoded = state.shareModal.decoded;
-    if (!decoded || !/^[A-Z]{2}\d{4}$/.test(normCode)) return;
+    if (!decoded || !/^[A-Z]{2}\d{3}[0-9A-Z]$/.test(normCode)) return;
     if (state.shareModal.selectedCodes.has(normCode)) {
       state.shareModal.selectedCodes.delete(normCode);
     } else {
@@ -20646,7 +20908,7 @@
     if (!decoded) return;
     const validCodes = (decoded.courses || [])
       .map((c) => String(c?.code || "").trim().toUpperCase())
-      .filter((code) => /^[A-Z]{2}\d{4}$/.test(code));
+      .filter((code) => /^[A-Z]{2}\d{3}[0-9A-Z]$/.test(code));
     const allSelected = validCodes.length > 0 && validCodes.every((c) => state.shareModal.selectedCodes.has(c));
     state.shareModal.selectedCodes = allSelected ? new Set() : new Set(validCodes);
     renderDecodedShareView(decoded);
@@ -24071,6 +24333,7 @@
     tickerTimer: null,
     nextPollAtMs: 0,
     pollInFlight: false,
+    stopWatchInFlight: false,
     discoverLoading: false,
     lastDiscoverSig: "",
     expandedKeys: new Set(),
@@ -24276,10 +24539,17 @@
     const stepsHtml = steps.length
       ? `<ol class="radar-steps-ol">
           ${steps
-            .map(
-              (st) =>
-                `<li><strong class="mono">${escapeHtml(st.step || "Thao tác")}</strong>: <span class="mono">${escapeHtml(st.code || "")} → ${escapeHtml(st.to_group || "")}</span>${st.note ? ` · ${escapeHtml(st.note)}` : ""}</li>`
-            )
+            .map((st) => {
+              const actUp = String(st.action || "").toUpperCase();
+              const isDrop = actUp.includes("HỦY") || actUp === "DROP_D1";
+              const isSwap = actUp.includes("ĐỔI") || actUp === "SWAP_D1";
+              const desc = isDrop
+                ? `Hủy ${st.code || ""}${st.from_group ? ` (${st.from_group})` : ""}`
+                : isSwap && st.from_group
+                  ? `${st.code || ""}: ${st.from_group} → ${st.to_group || ""}`
+                  : `${st.code || ""} → ${st.to_group || ""}`;
+              return `<li><strong class="mono">${escapeHtml(st.step || "Thao tác")}</strong>: <span class="mono">${escapeHtml(desc)}</span>${st.note ? ` · ${escapeHtml(st.note)}` : ""}</li>`;
+            })
             .join("")}
         </ol>`
       : `<div class="muted">Mở MyBK ĐKMH để tự thao tác đăng ký nhóm lớp này.</div>`;
@@ -24295,9 +24565,9 @@
 
   function renderLiveSectionRows(courseCode, liveInfo, targetGroup) {
     const allSecs = Array.isArray(liveInfo?.sections) ? liveInfo.sections : [];
-    const tgUp = String(targetGroup || "").trim().toUpperCase();
-    const filtered = tgUp
-      ? allSecs.filter((s) => String(s.group || "").toUpperCase() === tgUp)
+    const tgKey = normalizeGroupKey(targetGroup || "");
+    const filtered = tgKey
+      ? allSecs.filter((s) => normalizeGroupKey(s.group || "") === tgKey)
       : allSecs.slice(0, 4);
     const rowsToShow = filtered.length ? filtered : allSecs.slice(0, 3);
     if (!rowsToShow.length) {
@@ -24696,19 +24966,28 @@
       const watching = Boolean(curSw.active) && Boolean(radarState.data.has_live_session);
 
       if (watching && remSec <= 0) {
-        // Max duration reached -> finalize cleanly on server
-        apiPost("/api/radar/session-watch", {
-          active: false,
-          max_duration_minutes: Number(curSw.max_duration_minutes || 30),
-          interval_seconds: Number(curSw.interval_seconds || 35),
-        })
-          .then((res) => {
-            if (res?.radar) applyRadarPayload(res.radar);
-            showToast("Đã hết thời gian theo dõi tối đa — tự động dừng quét.");
+        // Max duration reached -> finalize cleanly on server (guarded against 1s retry storms)
+        if (!radarState.stopWatchInFlight) {
+          radarState.stopWatchInFlight = true;
+          apiPost("/api/radar/session-watch", {
+            active: false,
+            max_duration_minutes: Number(curSw.max_duration_minutes || 30),
+            interval_seconds: Number(curSw.interval_seconds || 35),
           })
-          .catch(() => {
-            updateRadarLiveTicker();
-          });
+            .then((res) => {
+              if (res?.radar) applyRadarPayload(res.radar);
+              showToast("Đã hết thời gian theo dõi tối đa — tự động dừng quét.");
+            })
+            .catch(() => {
+              if (radarState.data?.session_watch) {
+                radarState.data.session_watch.active = false;
+              }
+              updateRadarLiveTicker();
+            })
+            .finally(() => {
+              radarState.stopWatchInFlight = false;
+            });
+        }
         return;
       }
 
@@ -24846,7 +25125,7 @@
         ? triggerEl
         : document.activeElement;
     if (typeof openModal === "function") {
-      openModal(modal, resolvedTrigger, $("inpRadarCourseSearch"));
+      openModal(modal, resolvedTrigger, $("inpRadarCode"));
     } else {
       modal.hidden = false;
     }

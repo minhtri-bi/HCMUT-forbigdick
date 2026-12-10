@@ -603,8 +603,12 @@
         }
         const timeStr = formatCalEventTimeRange(ev.start_iso, ev.end_iso);
         const locStr = ev.location ? ` · ${ev.location}` : "";
+        const hasExdate = exdateCount > 0 || Boolean(ev.has_exdate);
+        const ggTitle = hasExdate
+          ? "Lưu ý: link GG ↗ không tự loại ngày nghỉ lễ (EXDATE) — nên dùng Tải .ics hoặc Đồng bộ Google Calendar để giữ đúng tuần nghỉ"
+          : "Thêm nhanh sự kiện này vào Google Calendar";
         const ggBtn = ev.google_url
-          ? `<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="${escapeHtml(ev.google_url)}" target="_blank" rel="noopener noreferrer" title="Thêm nhanh sự kiện này vào Google Calendar">GG ↗</a>`
+          ? `<a class="btn btn-ghost btn-xs cal-ev-gg-btn" href="${escapeHtml(ev.google_url)}" target="_blank" rel="noopener noreferrer" data-has-exdate="${hasExdate ? "1" : "0"}" title="${escapeHtml(ggTitle)}">GG ↗</a>`
           : "";
         return `
           <div class="cal-ev-row${isDkmhEv ? " is-dkmh" : ""}">
@@ -1142,6 +1146,15 @@
 
   $("btnPushGcalApi")?.addEventListener("click", () => {
     pushToGoogleCalendarApi();
+  });
+
+  $("calEventsList")?.addEventListener("click", (e) => {
+    const ggLink = e.target.closest("a.cal-ev-gg-btn[data-has-exdate='1']");
+    if (!ggLink) return;
+    showToast(
+      "Link GG ↗ của Google không hỗ trợ tự trừ tuần nghỉ lễ (EXDATE) — hãy dùng Tải .ics hoặc Đồng bộ Google Calendar để giữ nguyên ngày nghỉ.",
+      "info"
+    );
   });
 
   // Throttled 8-min MyBK session keep-alive (only when tab visible & session live & idle)

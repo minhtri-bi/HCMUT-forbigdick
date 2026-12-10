@@ -86,8 +86,8 @@ def test_share_modal_grid_and_nologin_tm_markup_and_css_contracts():
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", index_html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", index_html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261210a"
-    assert 'const TM_EXPECTED_VERSION = "1.2.5";' in app_js
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261210b"
+    assert 'const TM_EXPECTED_VERSION = "1.2.6";' in app_js
     assert 'const TM_MIN_COMPAT_VERSION = "1.2.0";' in app_js
 
     # 6. Tier-3 docs updated under stable anchors
@@ -582,9 +582,9 @@ assert.strictEqual(dom.tmSetupAllowStep.chromiumNodes[0].hidden, true);
 assert.strictEqual(dom.tmSetupAllowStep.firefoxNodes[0].hidden, false);
 assert.strictEqual(dom.shareTmSetupAllowStep.firefoxNodes[0].hidden, false);
 
-// Installed v1.2.5 -> BOTH setup strips auto-hide immediately!
+// Installed v1.2.6 -> BOTH setup strips auto-hide immediately!
 sandbox.navigator.userAgent = "Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36";
-sandbox.document.documentElement.dataset.bkplanTmVersion = "1.2.5";
+sandbox.document.documentElement.dataset.bkplanTmVersion = "1.2.6";
 syncTampermonkeyInstallBadge();
 assert.strictEqual(dom.tmSetupStrip.hidden, true);
 assert.strictEqual(dom.shareTmSetupStrip.hidden, true);

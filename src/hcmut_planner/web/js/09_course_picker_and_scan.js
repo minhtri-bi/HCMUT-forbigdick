@@ -692,9 +692,9 @@
       if ($("inpCandidateSearch")) $("inpCandidateSearch").value = "";
       if (window.innerWidth <= 768) {
         state.mobileTab = "courses";
-        applyMobileTabUi?.();
-      } else if ($("btnTabCourses")) {
-        $("btnTabCourses").click();
+        applyMobileState();
+      } else if ($("railTabCourses")) {
+        $("railTabCourses").click();
       }
       renderCoursePickerRail();
       showToast("Đã lọc các môn Tự chọn chuyên ngành đang mở của ngành bạn.");
@@ -2935,7 +2935,6 @@
       cur.enforce_tctl_gate = false;
       cur.exclude_unmet_kn_specialty = false;
       cur.exclude_political_skip = false;
-      cur.enforce_dhnb_japanese_groups = false;
     } else if (action === "include_full") {
       cur.exclude_full = false;
     } else if (action === "clearpins") {

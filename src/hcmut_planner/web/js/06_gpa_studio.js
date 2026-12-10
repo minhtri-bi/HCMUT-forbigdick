@@ -110,7 +110,8 @@
   }
 
   function classifyGpa4(g4) {
-    const val = Number(g4) || 0;
+    // Round to 2 decimal places before comparing tier thresholds so displayed 3.20 always maps to Giỏi.
+    const val = Math.round((Number(g4) || 0) * 100) / 100;
     if (val >= 3.6 - 1e-9) {
       return { label: "Xuất sắc", rank: 4, nextLabel: null, nextThreshold: null };
     }
@@ -953,6 +954,7 @@
     }
 
     let addedGpaCredits = 0;
+    let passingAddedGpaCredits = 0;
     let deltaPoints4 = 0;
     let deltaPoints10 = 0;
 
@@ -983,9 +985,12 @@
 
       const ev = evaluateGpaCourse(course);
       const gradedRec = code ? gradedByCode.get(code) : null;
+      const priorLtUp = String(course.prior_letter || gradedRec?.letter || "").toUpperCase();
+      const isHardNonGpaFail = ["KD", "KĐ", "CT", "V", "VT"].includes(priorLtUp);
       const isPriorCounted =
-        (course.is_retake && course.prior_gpa4 != null) ||
-        Boolean(gradedRec && gradedRec.counted_in_gpa);
+        !isHardNonGpaFail &&
+        ((course.is_retake && course.prior_gpa4 != null) ||
+          Boolean(gradedRec && gradedRec.counted_in_gpa));
       const priorGpa4 =
         course.prior_gpa4 != null
           ? Number(course.prior_gpa4)
@@ -1008,6 +1013,7 @@
       const courseScore10 = ev.isCompleted
         ? ev.final10
         : GPA_LETTER_REP10[course.targetLetter] ?? 8.2;
+      const coursePasses = courseGpa4 >= 1.0 - 1e-9;
 
       termCredits += tc;
       termPoints4 += tc * courseGpa4;
@@ -1015,7 +1021,7 @@
       if (ev.isCompleted) termCompletedCount += 1;
 
       if (isPriorCounted) {
-        if (isPriorFailed) activeFailedRetakeCredits += tc;
+        if (isPriorFailed && coursePasses) activeFailedRetakeCredits += tc;
         const d4 = tc * Math.max(0, courseGpa4 - priorGpa4);
         const d10 = tc * Math.max(0, courseScore10 - priorScore10);
         deltaPoints4 += d4;
@@ -1029,6 +1035,7 @@
         }
       } else {
         addedGpaCredits += tc;
+        if (coursePasses) passingAddedGpaCredits += tc;
         deltaPoints4 += tc * courseGpa4;
         deltaPoints10 += tc * courseScore10;
         if (ev.isCompleted) {
@@ -1113,7 +1120,7 @@
           : 0;
     const hasGradHorizon = recon.total_required > 0 || baseRemBeforeActive > 0;
     const gradFutureCredits = hasGradHorizon
-      ? Math.max(0, baseRemBeforeActive - addedGpaCredits - studioFailedRetakeCredits)
+      ? Math.max(0, baseRemBeforeActive - passingAddedGpaCredits - studioFailedRetakeCredits)
       : 0;
     const unretakenFailedFuture = Math.max(0, failedGpaCredits - studioFailedRetakeCredits);
     const futureNewGpaDenom = Math.max(0, gradFutureCredits - unretakenFailedFuture);
@@ -2983,6 +2990,25 @@
     }
 
     const clashes = [];
+    // Also detect intra-section CS1↔CS2 same-day campus travel violations (parity with backend solver)
+    let hasIntraSwitch = false;
+    for (let i = 0; i < secSlots.length && !hasIntraSwitch; i += 1) {
+      const a = secSlots[i];
+      for (let j = i + 1; j < secSlots.length; j += 1) {
+        const b = secSlots[j];
+        if (Number(a.day) !== Number(b.day)) continue;
+        if (!shareWeek(a, b)) continue;
+        if (!isPhysicalCampusSwitch(a.campus, b.campus)) continue;
+        const gap = Math.max(Number(a.start), Number(b.start)) - Math.min(Number(a.end), Number(b.end)) - 1;
+        if (forbidSwitch || gap < minGap) {
+          hasIntraSwitch = true;
+          break;
+        }
+      }
+    }
+    if (hasIntraSwitch) {
+      clashes.push("Tự chuyển cơ sở (CS1↔CS2)");
+    }
     for (const [codeKey, kind] of courseClashKind.entries()) {
       clashes.push(kind === "travel" ? `${codeKey} (CS1↔CS2)` : codeKey);
     }

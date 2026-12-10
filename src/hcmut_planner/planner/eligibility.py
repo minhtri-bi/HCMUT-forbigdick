@@ -144,17 +144,18 @@ def _prepare_solve_context(
 ) -> dict[str, Any]:
     """Compute course enrichment, eligibility audit, open sections, and locked-group constraints."""
     courses_by_code = {c.code.upper(): c for c in workspace.courses}
+    synthetic_placeholder_codes: set[str] = set()
     for sec in workspace.sections:
         code = sec.code.upper()
         if code not in courses_by_code:
             fallback_tc = 0 if classify_zero_credit_course(code, credits=3).is_zero_credit else 3
             courses_by_code[code] = WorkspaceCourse(code=code, name=code, credits=fallback_tc)
-    d1_placeholder_codes: set[str] = set()
+            synthetic_placeholder_codes.add(code)
     for code in workspace.registered_d1:
         upper = code.upper()
         if upper not in courses_by_code:
             courses_by_code[upper] = WorkspaceCourse(code=upper, name=upper, credits=0)
-            d1_placeholder_codes.add(upper)
+            synthetic_placeholder_codes.add(upper)
 
     matched_prog: dict[str, Any] | None = None
     if workspace.program_id:
@@ -219,12 +220,12 @@ def _prepare_solve_context(
     )
 
     shared_courses_meta = (
-        load_shared_courses(overlay=catalog_overlay) if d1_placeholder_codes else {}
+        load_shared_courses(overlay=catalog_overlay) if synthetic_placeholder_codes else {}
     )
     for code, c_obj in list(courses_by_code.items()):
         updates: dict[str, Any] = {}
         ec = enr_courses.get(code)
-        if code in d1_placeholder_codes and c_obj.credits == 0:
+        if code in synthetic_placeholder_codes:
             sh_meta = shared_courses_meta.get(code) or {}
             restored_cr = int(
                 (ec.get("credits") if isinstance(ec, dict) else None) or sh_meta.get("credits") or 0

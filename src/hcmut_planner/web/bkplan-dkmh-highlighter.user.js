@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.5
+// @version      1.2.6
 // @updateURL    https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @downloadURL  https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự đối chiếu Đ1 khi mở từ mã chia sẻ, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
@@ -19,7 +19,7 @@
   "use strict";
 
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.5";
+  const SCRIPT_VERSION = "1.2.6";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const HUD_ID = "bkplan-tm-hud";
   const STYLE_ID = "bkplan-tm-style";
@@ -32,9 +32,17 @@
   const MAX_FUTURE_TS_SKEW_MS = 60000;
   const ALLOWED_BKPLAN_HOSTS = new Set(["bk-app.up.railway.app", "127.0.0.1", "localhost"]);
 
-  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{4}$/;
-  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{4})\b/;
+  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
+  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
   const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
+  const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*)$/i;
+
+  function isValidGroupCode(raw) {
+    const s = String(raw || "").trim();
+    if (!GROUP_CODE_RE.test(s)) return false;
+    if (NON_GROUP_TOKEN_RE.test(s)) return false;
+    return /\d/.test(s);
+  }
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
   const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
   const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
@@ -76,6 +84,7 @@
 
   let state = createEmptyState();
   let seenCodes = new Set();
+  let seenRegisteredCodes = new Set();
   let liveRegisteredMap = new Map();
   let liveRegisteredSchedules = new Map();
   let liveEffectiveTargets = [];
@@ -296,10 +305,12 @@
       const rowJoinedText = getRowJoinedText(dotRow);
       const rowOnclickTxt = String(dotRow.getAttribute("onclick") || "");
       const elOnclickTxt = String(el.getAttribute("onclick") || "");
+      const rowMutationRe =
+        /(?:^|[^\p{L}\p{N}_])(chon|chọn|huy|hủy|doi\s*nhom|đổi\s*nhóm|chuyen\s*nhom|chuyển\s*nhóm|chuyennhom|xoa|xóa)(?=$|[^\p{L}\p{N}_])/iu;
       if (
         writeFnRe.test(rowOnclickTxt) ||
-        navMutationKeywordsRe.test(metaBlob) ||
-        navMutationKeywordsRe.test(rowJoinedText)
+        navMutationKeywordsRe.test(attrBlob) ||
+        rowMutationRe.test(rowJoinedText)
       ) {
         return false;
       }
@@ -329,7 +340,15 @@
         return false;
       }
     } else if (purpose === "search_submit") {
-      if (/ketQuaDangKy/i.test(metaBlob) || writeKeywordsRe.test(metaBlob)) {
+      const searchBtnBlob = [
+        el.textContent || "",
+        el.value || "",
+        el.id || "",
+        el.getAttribute("name") || "",
+        el.getAttribute("onclick") || "",
+        el.getAttribute("href") || "",
+      ].join(" ");
+      if (/ketQuaDangKy/i.test(searchBtnBlob) || writeKeywordsRe.test(searchBtnBlob)) {
         return false;
       }
       if (!searchCtx || el !== searchCtx.button || !searchCtx.group.contains(el)) {
@@ -628,19 +647,62 @@
     return { start: minP, end: maxP };
   }
 
+  function parseWeeksCell(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return [];
+    const weeks = [];
+    const seen = new Set();
+    const pushW = (n) => {
+      if (Number.isInteger(n) && n >= 1 && n <= 53 && !seen.has(n)) {
+        seen.add(n);
+        weeks.push(n);
+      }
+    };
+    const rangeMatch = /^(\d{1,2})\s*[-–—]\s*(\d{1,2})$/.exec(s);
+    if (rangeMatch && !s.includes("--")) {
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      if (a >= 1 && a <= 53 && b >= 1 && b <= 53) {
+        if (a <= b) {
+          for (let w = a; w <= b; w++) pushW(w);
+        } else if (a >= 30 && b <= 15) {
+          for (let w = a; w <= 52; w++) pushW(w);
+          for (let w = 1; w <= b; w++) pushW(w);
+        }
+        return weeks;
+      }
+    }
+    const nums = s.match(/\d{1,2}/g) || [];
+    for (let i = 0; i < nums.length; i++) {
+      pushW(Number(nums[i]));
+    }
+    return weeks;
+  }
+
+  function slotsShareWeek(a, b) {
+    const wa = Array.isArray(a && a.weeks) ? a.weeks : [];
+    const wb = Array.isArray(b && b.weeks) ? b.weeks : [];
+    if (wa.length === 0 || wb.length === 0) return true;
+    const setB = new Set(wb);
+    for (let i = 0; i < wa.length; i++) {
+      if (setB.has(wa[i])) return true;
+    }
+    return false;
+  }
+
   function parseScheduleString(scheduleText) {
     const out = [];
     const s = String(scheduleText || "");
     if (!s) return out;
     const re =
-      /(?:^|[^\p{L}\p{N}_])(?:(CN|Chủ\s*nhật|Chu\s*nhat)|(?:Thứ|Thu|T)\s*([2-8]))(?=$|[^\p{L}\p{N}_])\s*(?:\(\s*([^)]+)\s*\)|[:\s]+(?:tiết\s*)?(\d{1,2}(?:\s*[-–—]\s*\d{1,2})?)(?=$|[^\p{L}\p{N}_/:]))/giu;
+      /(?:^|[^\p{L}\p{N}_])(?:(CN|Chủ\s*nhật|Chu\s*nhat)|(?:Thứ|Thu|T)\s*([2-8]))(?=$|[^\p{L}\p{N}_])\s*(?:\(\s*([^)]+)\s*\)|[:\s]+(?:tiết\s*|tiet\s*|p\s*)?(\d{1,2}(?:\s*[-–—]\s*\d{1,2})?)(?=$|[^\p{L}\p{N}_/:]))/giu;
     let m;
     while ((m = re.exec(s)) !== null) {
       const day = m[1] ? 8 : Number(m[2]);
       if (!(day >= 2 && day <= 8)) continue;
       const pr = parsePeriodsRange(m[3] || m[4] || "");
       if (pr) {
-        out.push({ day, start: pr.start, end: pr.end });
+        out.push({ day, start: pr.start, end: pr.end, weeks: [] });
       }
     }
     return out;
@@ -658,12 +720,15 @@
     const slots = [];
     if (!panel || typeof panel.querySelectorAll !== "function") return slots;
     const seenKeys = new Set();
-    function pushSlot(day, start, end) {
+    function pushSlot(day, start, end, weeks) {
       if (!(day >= 2 && day <= 8 && start >= 1 && end <= 16 && start <= end)) return;
-      const key = `${day}:${start}:${end}`;
+      const cleanWeeks = Array.isArray(weeks)
+        ? weeks.filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+        : [];
+      const key = `${day}:${start}:${end}:${cleanWeeks.join(",")}`;
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
-      slots.push({ day, start, end });
+      slots.push({ day, start, end, weeks: cleanWeeks });
     }
 
     const tables = panel.querySelectorAll("table");
@@ -677,6 +742,7 @@
       }
       let dayColIdx = -1;
       let periodColIdx = -1;
+      let weekColIdx = -1;
       const trs = tbl.querySelectorAll("tr");
       for (let r = 0; r < trs.length; r++) {
         const tr = trs[r];
@@ -695,6 +761,7 @@
             const hTxt = String(ths[c].textContent || "").trim().toLowerCase();
             if (dayColIdx === -1 && /^thứ$|^thu$/.test(hTxt)) dayColIdx = c;
             if (periodColIdx === -1 && /^tiết|^tiet/.test(hTxt)) periodColIdx = c;
+            if (weekColIdx === -1 && /^tuần|^tuan|^week/.test(hTxt)) weekColIdx = c;
           }
           continue;
         }
@@ -704,6 +771,11 @@
 
         const hasNestedTable = (td) =>
           Boolean(td && typeof td.querySelector === "function" && td.querySelector("table"));
+
+        const rowWeeks =
+          weekColIdx >= 0 && tds.length > weekColIdx && !hasNestedTable(tds[weekColIdx])
+            ? parseWeeksCell(getCellOwnText(tds[weekColIdx]))
+            : [];
 
         if (
           dayColIdx >= 0 &&
@@ -715,7 +787,7 @@
           const d = parseDayToken(getCellOwnText(tds[dayColIdx]));
           const pr = parsePeriodsRange(getCellOwnText(tds[periodColIdx]));
           if (d && pr) {
-            pushSlot(d, pr.start, pr.end);
+            pushSlot(d, pr.start, pr.end, rowWeeks);
             continue;
           }
         }
@@ -727,7 +799,7 @@
           if (!d) continue;
           const pr = parsePeriodsRange(getCellOwnText(tds[c + 1]));
           if (pr) {
-            pushSlot(d, pr.start, pr.end);
+            pushSlot(d, pr.start, pr.end, rowWeeks);
             foundPair = true;
           }
         }
@@ -737,7 +809,7 @@
           if (hasNestedTable(tds[c])) continue;
           const cellSlots = parseScheduleString(getCellOwnText(tds[c]));
           for (let s = 0; s < cellSlots.length; s++) {
-            pushSlot(cellSlots[s].day, cellSlots[s].start, cellSlots[s].end);
+            pushSlot(cellSlots[s].day, cellSlots[s].start, cellSlots[s].end, rowWeeks);
           }
         }
       }
@@ -805,7 +877,10 @@
     const targetSlotsList = [];
     targetMap.forEach((target) => {
       if (!target || target.action === "drop_d1") return;
-      const slots = parseScheduleString(target.schedule);
+      const slots =
+        Array.isArray(target.slots) && target.slots.length > 0
+          ? target.slots
+          : parseScheduleString(target.schedule);
       if (slots.length > 0) {
         targetSlotsList.push({ target, slots });
       }
@@ -825,6 +900,7 @@
           for (let k = 0; k < slots.length; k++) {
             const ts = slots[k];
             if (rs.day !== ts.day) continue;
+            if (!slotsShareWeek(rs, ts)) continue;
             const ovStart = Math.max(rs.start, ts.start);
             const ovEnd = Math.min(rs.end, ts.end);
             if (ovStart <= ovEnd) {
@@ -1037,6 +1113,30 @@
     const toGroup = rawTo && !rawTo.startsWith("(") ? rawTo : "";
     const hasSwapDiff = Boolean(fromGroup && toGroup && !groupsMatch(fromGroup, toGroup));
     const action = normalizeAction(raw.action, hasSwapDiff);
+    const rawSlots = Array.isArray(raw.slots) ? raw.slots.slice(0, 16) : [];
+    const cleanSlots = [];
+    for (let i = 0; i < rawSlots.length; i++) {
+      const s = rawSlots[i];
+      if (!s || typeof s !== "object") continue;
+      const d = Number(s.day);
+      const stP = Number(s.start);
+      const enP = Number(s.end);
+      if (
+        Number.isInteger(d) &&
+        d >= 2 &&
+        d <= 8 &&
+        Number.isInteger(stP) &&
+        Number.isInteger(enP) &&
+        stP >= 1 &&
+        enP <= 16 &&
+        stP <= enP
+      ) {
+        const wks = Array.isArray(s.weeks)
+          ? s.weeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
+          : [];
+        cleanSlots.push({ day: d, start: stP, end: enP, weeks: wks });
+      }
+    }
     return {
       step: String(raw.step || "").trim().slice(0, 40),
       action,
@@ -1046,6 +1146,7 @@
       to_group: action === "drop_d1" ? "" : toGroup.slice(0, 32),
       tight: Boolean(raw.tight),
       schedule: String(raw.schedule || "").trim().slice(0, 180),
+      slots: action === "drop_d1" ? [] : cleanSlots,
     };
   }
 
@@ -1534,11 +1635,12 @@
         const tds = getDirectCells(row);
         if (tds.length === 0) continue;
         const firstTxt = getCellOwnText(tds[0]);
-        if (!GROUP_CODE_RE.test(firstTxt)) continue;
+        if (!isValidGroupCode(firstTxt)) continue;
         const normGrp = normalizeGroup(firstTxt);
         if (!normGrp) continue;
         if (!groupsByCode.has(code)) groupsByCode.set(code, new Set());
         groupsByCode.get(code).add(normGrp);
+        seenRegisteredCodes.add(code);
       }
       const slots = extractScheduleSlotsFromPanel(panel);
       if (slots.length > 0) {
@@ -1791,14 +1893,39 @@
     }
   }
 
+  function hasRegisteredListContainerInDom() {
+    if (document.querySelector('#ketQuaDangKy, [id*="ketQuaDangKy" i], [id*="kqdk" i]')) {
+      return true;
+    }
+    const headings = document.querySelectorAll(".panel-heading, .panel-title, h3, h4, h5");
+    for (let i = 0; i < headings.length; i++) {
+      const txt = String(headings[i].textContent || "");
+      if (
+        /danh\s*sách\s*(?:môn\s*học\s*)?đã\s*đăng\s*ký|kết\s*quả\s*đăng\s*ký|tổng\s*số\s*tín\s*chỉ/i.test(
+          txt
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isTargetLiveCompleted(target, regMap) {
     if (!target) return false;
     if (target.action === "drop_d1") {
-      if (findScreen3SearchControls()) {
-        return !findRegisteredPanelByCode(target.code);
+      if (findRegisteredPanelByCode(target.code)) {
+        return false;
       }
-      if (regMap && regMap.size > 0) {
-        return !findRegisteredPanelByCode(target.code);
+      // Only mark drop_d1 completed once the registered D1 list has actually loaded in DOM
+      // (either other courses exist in regMap, this code was previously observed, or the
+      // registered-courses container is rendered). Prevents premature DONE while AJAX loads.
+      if (
+        (regMap && regMap.size > 0) ||
+        seenRegisteredCodes.has(target.code) ||
+        hasRegisteredListContainerInDom()
+      ) {
+        return true;
       }
       return false;
     }
@@ -3536,7 +3663,7 @@
         const tdsCheck = getDirectCells(outerRows[i]);
         if (tdsCheck.length < 8) continue;
         const rawG = getCellOwnText(tdsCheck[0]);
-        if (!GROUP_CODE_RE.test(rawG)) continue;
+        if (!isValidGroupCode(rawG)) continue;
         const normG = normalizeGroup(rawG);
         if (normTo && normG === normTo) hasExactTo = true;
         if (normFrom && normG === normFrom) hasExactFrom = true;
@@ -3549,7 +3676,7 @@
         if (tds.length < 8) continue;
 
         const rawGroup = getCellOwnText(tds[0]);
-        if (!GROUP_CODE_RE.test(rawGroup)) continue;
+        if (!isValidGroupCode(rawGroup)) continue;
         const normGroup = normalizeGroup(rawGroup);
 
         const seatText = getCellOwnText(tds[1]);
@@ -3702,7 +3829,7 @@
         if (tds.length === 0) continue;
 
         const firstTxt = getCellOwnText(tds[0]);
-        if (!GROUP_CODE_RE.test(firstTxt)) continue;
+        if (!isValidGroupCode(firstTxt)) continue;
 
         if (target.action === "drop_d1") {
           if (!normFrom || groupsMatch(target.from_group, firstTxt)) {

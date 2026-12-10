@@ -641,7 +641,7 @@ def test_merged_web_assets_cross_branch_contracts():
     # 3. Userscript auto-update headers & expected version pin in app.js
     assert "@updateURL" in userscript and "@downloadURL" in userscript
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
-    assert m_expected_ver is not None and m_expected_ver.group(1) == "1.2.5"
+    assert m_expected_ver is not None and m_expected_ver.group(1) == "1.2.6"
 
     # 3a. Inline 3-step Allow User Scripts setup guide & auto-hide contract
     for marker in (
@@ -734,10 +734,20 @@ def test_merged_web_assets_cross_branch_contracts():
     assert 'html[data-theme="dark"] .top-pill-link:hover' in docs_html
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
-    assert isinstance(changelog, list) and len(changelog) >= 13
-    assert changelog[0]["updates_tm_script"] is False
-    assert "tương phản" in changelog[0]["title"].lower() and "png" in changelog[0]["title"].lower()
-    assert len(changelog[0].get("bullets", [])) >= 4
+    assert isinstance(changelog, list) and len(changelog) >= 14
+    assert changelog[0]["updates_tm_script"] is True
+    assert (
+        "13 khoa" in changelog[0]["title"].lower()
+        and "tampermonkey" in changelog[0]["title"].lower()
+    )
+    assert len(changelog[0].get("bullets", [])) >= 5
+    assert any(
+        e.get("updates_tm_script") is False
+        and "tương phản" in e.get("title", "").lower()
+        and "png" in e.get("title", "").lower()
+        and len(e.get("bullets", [])) >= 4
+        for e in changelog
+    )
     assert any(
         e.get("updates_tm_script") is False
         and "Radar Slot" in e.get("title", "")
@@ -801,7 +811,7 @@ def test_merged_web_assets_cross_branch_contracts():
 
 
 def test_tampermonkey_script_version_sync():
-    """Verify @version, SCRIPT_VERSION, and TM_EXPECTED_VERSION stay strictly synced at 1.2.5."""
+    """Verify @version, SCRIPT_VERSION, and TM_EXPECTED_VERSION stay strictly synced at 1.2.6."""
     import re
 
     web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
@@ -812,7 +822,7 @@ def test_tampermonkey_script_version_sync():
     m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
     assert m_meta_ver and m_script_ver and m_expected_ver
-    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.5"
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.6"
     assert "@updateURL" in userscript and "@downloadURL" in userscript
 
 

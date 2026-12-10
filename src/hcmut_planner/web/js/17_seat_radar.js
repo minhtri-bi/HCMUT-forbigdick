@@ -12,6 +12,7 @@
     tickerTimer: null,
     nextPollAtMs: 0,
     pollInFlight: false,
+    stopWatchInFlight: false,
     discoverLoading: false,
     lastDiscoverSig: "",
     expandedKeys: new Set(),
@@ -217,10 +218,17 @@
     const stepsHtml = steps.length
       ? `<ol class="radar-steps-ol">
           ${steps
-            .map(
-              (st) =>
-                `<li><strong class="mono">${escapeHtml(st.step || "Thao tác")}</strong>: <span class="mono">${escapeHtml(st.code || "")} → ${escapeHtml(st.to_group || "")}</span>${st.note ? ` · ${escapeHtml(st.note)}` : ""}</li>`
-            )
+            .map((st) => {
+              const actUp = String(st.action || "").toUpperCase();
+              const isDrop = actUp.includes("HỦY") || actUp === "DROP_D1";
+              const isSwap = actUp.includes("ĐỔI") || actUp === "SWAP_D1";
+              const desc = isDrop
+                ? `Hủy ${st.code || ""}${st.from_group ? ` (${st.from_group})` : ""}`
+                : isSwap && st.from_group
+                  ? `${st.code || ""}: ${st.from_group} → ${st.to_group || ""}`
+                  : `${st.code || ""} → ${st.to_group || ""}`;
+              return `<li><strong class="mono">${escapeHtml(st.step || "Thao tác")}</strong>: <span class="mono">${escapeHtml(desc)}</span>${st.note ? ` · ${escapeHtml(st.note)}` : ""}</li>`;
+            })
             .join("")}
         </ol>`
       : `<div class="muted">Mở MyBK ĐKMH để tự thao tác đăng ký nhóm lớp này.</div>`;
@@ -236,9 +244,9 @@
 
   function renderLiveSectionRows(courseCode, liveInfo, targetGroup) {
     const allSecs = Array.isArray(liveInfo?.sections) ? liveInfo.sections : [];
-    const tgUp = String(targetGroup || "").trim().toUpperCase();
-    const filtered = tgUp
-      ? allSecs.filter((s) => String(s.group || "").toUpperCase() === tgUp)
+    const tgKey = normalizeGroupKey(targetGroup || "");
+    const filtered = tgKey
+      ? allSecs.filter((s) => normalizeGroupKey(s.group || "") === tgKey)
       : allSecs.slice(0, 4);
     const rowsToShow = filtered.length ? filtered : allSecs.slice(0, 3);
     if (!rowsToShow.length) {
@@ -637,19 +645,28 @@
       const watching = Boolean(curSw.active) && Boolean(radarState.data.has_live_session);
 
       if (watching && remSec <= 0) {
-        // Max duration reached -> finalize cleanly on server
-        apiPost("/api/radar/session-watch", {
-          active: false,
-          max_duration_minutes: Number(curSw.max_duration_minutes || 30),
-          interval_seconds: Number(curSw.interval_seconds || 35),
-        })
-          .then((res) => {
-            if (res?.radar) applyRadarPayload(res.radar);
-            showToast("Đã hết thời gian theo dõi tối đa — tự động dừng quét.");
+        // Max duration reached -> finalize cleanly on server (guarded against 1s retry storms)
+        if (!radarState.stopWatchInFlight) {
+          radarState.stopWatchInFlight = true;
+          apiPost("/api/radar/session-watch", {
+            active: false,
+            max_duration_minutes: Number(curSw.max_duration_minutes || 30),
+            interval_seconds: Number(curSw.interval_seconds || 35),
           })
-          .catch(() => {
-            updateRadarLiveTicker();
-          });
+            .then((res) => {
+              if (res?.radar) applyRadarPayload(res.radar);
+              showToast("Đã hết thời gian theo dõi tối đa — tự động dừng quét.");
+            })
+            .catch(() => {
+              if (radarState.data?.session_watch) {
+                radarState.data.session_watch.active = false;
+              }
+              updateRadarLiveTicker();
+            })
+            .finally(() => {
+              radarState.stopWatchInFlight = false;
+            });
+        }
         return;
       }
 
@@ -787,7 +804,7 @@
         ? triggerEl
         : document.activeElement;
     if (typeof openModal === "function") {
-      openModal(modal, resolvedTrigger, $("inpRadarCourseSearch"));
+      openModal(modal, resolvedTrigger, $("inpRadarCode"));
     } else {
       modal.hidden = false;
     }

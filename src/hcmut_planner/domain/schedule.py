@@ -273,23 +273,28 @@ def find_matching_section_for_group[T](sections: Sequence[T], target_group: str)
     if not t_norm:
         return None
 
+    # Pass 1: exact match on full section label (e.g. L01 -> L01, L01_L02 -> L01_L02)
     for s in sections:
         lbl = str(getattr(s, "label", "") or "").strip().upper()
-        grp = str(getattr(s, "group", "") or "").strip().upper()
-        if lbl == t_up or grp == t_up:
+        if lbl == t_up:
             return s
+    # Pass 2: normalized match on full section label (e.g. L01-L02 -> L01_L02)
     for s in sections:
         lbl = norm_group_key(str(getattr(s, "label", "") or ""))
-        grp = norm_group_key(str(getattr(s, "group", "") or ""))
-        if lbl == t_norm or grp == t_norm:
+        if lbl == t_norm:
             return s
+    # Pass 3: self-doubled lecture+lab label (e.g. L01 -> L01_L01 BEFORE L01_L02!)
     if "_" not in t_norm:
         doubled = f"{t_norm}_{t_norm}"
         for s in sections:
             lbl = norm_group_key(str(getattr(s, "label", "") or ""))
-            grp = norm_group_key(str(getattr(s, "group", "") or ""))
-            if lbl == doubled or grp == doubled:
+            if lbl == doubled:
                 return s
+    # Pass 4: base group match (e.g. L01 -> group="L01", subgroup="L02" when L01/L01_L01 absent)
+    for s in sections:
+        grp = str(getattr(s, "group", "") or "").strip().upper()
+        if grp == t_up or norm_group_key(grp) == t_norm:
+            return s
     for s in sections:
         if section_matches_group(s, t_raw):
             return s

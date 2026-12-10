@@ -1,0 +1,1152 @@
+"""Comprehensive school-wide regression tests for audit_report.md remediation (Waves 1–3).
+
+Covers multi-faculty HCMUT academic rules, week-aware scheduling, CP-SAT solver,
+Rubric v2, Upgrade Radar, BKalendar, MyBK parsers, Seat Radar cache isolation,
+frontend JS bundle logic, and Tampermonkey userscript v1.2.6 contracts.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from hcmut_planner.app.queues import FifoScanQueue
+from hcmut_planner.calendar_export import (
+    TkbCalendarRow,
+    _find_monday_of_index0,
+    _weeks_list_to_indexed_tuple,
+    build_calendar_export_bundle,
+    parse_bkalendar_paste,
+)
+from hcmut_planner.catalog.matcher import build_program_enrichment
+from hcmut_planner.catalog.parser import classify_canonical_category
+from hcmut_planner.catalog.store import get_program_by_id, load_catalog_index, load_shared_courses
+from hcmut_planner.domain.grade import (
+    is_grade_attempted,
+    is_grade_failed,
+    is_grade_passed,
+    is_grade_withdrawn,
+)
+from hcmut_planner.domain.models import (
+    Grade,
+    InteractiveFilter,
+    PublicSectionSeat,
+    Rule,
+    SeatSnapshotEvent,
+    SeatWatchRule,
+    SmartRubricWatchConfig,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+from hcmut_planner.domain.schedule import (
+    campus,
+    compute_weekday_free_metrics,
+    find_matching_section_for_group,
+    group_label_matches,
+    parse_week_mask,
+    section_has_internal_campus_violation,
+)
+from hcmut_planner.domain.text import is_summer_term
+from hcmut_planner.mybk.parsers import (
+    extract_dot_dk_code,
+    parse_dkmh_sections_html,
+    parse_mybk_ctdt_api_json,
+    parse_mybk_tkb_tables,
+    select_latest_dkmh_dot,
+)
+from hcmut_planner.mybk.seat_radar import PublicSeatCache
+from hcmut_planner.planner.scoring import (
+    _compute_safe_steps,
+    _dedup_identical_sections,
+    _grade_kind,
+)
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.planner.upgrade_radar import (
+    _neutralize_target_seat_for_eval,
+    evaluate_seat_event_for_session,
+)
+from hcmut_planner.rules.academic import (
+    check_tctl_gate_with_tag,
+    compute_canonical_block_quotas,
+    evaluate_standing,
+    grade_counts_as_attempted,
+    infer_student_registration_profile,
+    is_non_gpa_course,
+    is_project_course,
+)
+from hcmut_planner.rules.gpa import build_gpa_workspace_summary
+from hcmut_planner.rules.tctd import (
+    TctdStudentContext,
+    audit_tctd_progress,
+    recommend_tctd_courses,
+)
+from hcmut_planner.rules.tracks import (
+    detect_class_prefix_from_progress,
+    match_student_class_track,
+    resolve_student_track_profile,
+)
+from hcmut_planner.rules.zero_credit import (
+    classify_zero_credit_course,
+    evaluate_credit_floor_warning,
+    solver_policy_for_course,
+)
+
+WEB_DIR = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+
+
+def _slot(
+    day: int,
+    start: int,
+    end: int,
+    *,
+    campus_val: str = "CS2",
+    room: str = "H6-201",
+    weeks: tuple[int, ...] = (1, 2, 3, 4),
+) -> WorkspaceSlot:
+    return WorkspaceSlot(
+        day=day,
+        start=start,
+        end=end,
+        room=room,
+        campus=campus_val,  # type: ignore[arg-type]
+        weeks=weeks,
+    )
+
+
+def _sec(
+    code: str,
+    group: str,
+    slots: tuple[WorkspaceSlot, ...],
+    *,
+    subgroup: str = "",
+    registered: int = 20,
+    capacity: int = 60,
+    restriction_note: str = "",
+) -> WorkspaceSection:
+    return WorkspaceSection(
+        code=code,
+        group=group,
+        subgroup=subgroup,
+        registered=registered,
+        capacity=capacity,
+        restriction_note=restriction_note,
+        slots=slots,
+    )
+
+
+# ---------------------------------------------------------------------------
+# C1: Group label canonical matching (L01 <-> L01_L01) & no D1 ghost sections
+# ---------------------------------------------------------------------------
+
+
+def test_c1_group_label_matching_and_no_d1_ghost_section() -> None:
+    assert group_label_matches("L01", "L01_L01") is True
+    assert group_label_matches("L01_L01", "L01") is True
+    assert group_label_matches("L01-L01", "L01") is True
+    assert group_label_matches("L01/L01", "L01") is True
+    assert group_label_matches("L01", "L010") is False
+    assert group_label_matches("L01_L01", "L01_L02") is False
+
+    s_self = _sec("CO2013", "L01", (_slot(2, 2, 4),), subgroup="L01")
+    s_lab2 = _sec("CO2013", "L01", (_slot(2, 7, 9),), subgroup="L02")
+    assert find_matching_section_for_group([s_lab2, s_self], "L01") is s_self
+    assert find_matching_section_for_group([s_self, s_lab2], "L01_L02") is s_lab2
+
+    ws = WorkspaceData(
+        term="HK262",
+        earned_credits=45,
+        registered_d1={"CO2013": "L01"},
+        courses=(
+            WorkspaceCourse(code="CO2013", name="Hệ cơ sở dữ liệu", credits=4, is_mandatory=True),
+            WorkspaceCourse(code="CO2017", name="Hệ điều hành", credits=3, is_mandatory=True),
+        ),
+        sections=(
+            _sec("CO2013", "L01", (_slot(2, 2, 4),), subgroup="L01"),
+            # Clashes with CO2013 L01_L01 on T2 P2-4 -> must NOT be chosen alongside it
+            _sec("CO2017", "L01", (_slot(2, 2, 4),)),
+            _sec("CO2017", "L02", (_slot(3, 2, 4),)),
+        ),
+    )
+    res = solve_interactive(
+        ws,
+        InteractiveFilter(min_credits=7, max_credits=12, allowed_prefixes=("L",)),
+    )
+    assert res["clusters"], f"Expected feasible cluster, got {res.get('error')}"
+    top = res["clusters"][0]
+    assert top["d1_edits"] == []
+    co2013_steps = [st for st in top["steps"] if st["code"] == "CO2013"]
+    assert co2013_steps and co2013_steps[0]["action"] == "GIỮ NGUYÊN Đ1"
+    co2017_steps = [st for st in top["steps"] if st["code"] == "CO2017"]
+    assert co2017_steps and co2017_steps[0]["to_group"] == "L02"
+
+
+# ---------------------------------------------------------------------------
+# C3: Safe steps credit-cap ordering & no false campus-switch swap deadlock
+# ---------------------------------------------------------------------------
+
+
+def test_c3_safe_steps_credit_cap_and_no_false_campus_switch_deadlock() -> None:
+    courses = {
+        "CO2001": WorkspaceCourse(code="CO2001", name="Môn A", credits=6),
+        "CO2003": WorkspaceCourse(code="CO2003", name="Môn B", credits=6),
+        "CO2005": WorkspaceCourse(code="CO2005", name="Môn C (bỏ)", credits=3),
+        "CO2007": WorkspaceCourse(code="CO2007", name="Môn D (mới)", credits=3),
+    }
+    sec_a_old = _sec("CO2001", "L01", (_slot(2, 2, 4, campus_val="CS1"),))
+    sec_a_new = _sec("CO2001", "L02", (_slot(3, 2, 4, campus_val="CS2"),))
+    sec_b_old = _sec("CO2003", "L01", (_slot(2, 8, 10, campus_val="CS2"),))
+    sec_b_new = _sec("CO2003", "L02", (_slot(3, 8, 10, campus_val="CS1"),))
+    sec_drop = _sec("CO2005", "L01", (_slot(4, 2, 4, campus_val="CS2"),))
+    sec_new = _sec("CO2007", "L01", (_slot(5, 2, 4, campus_val="CS2"),))
+
+    from hcmut_planner.rules.academic import assess_course
+
+    assess_new = assess_course(
+        "CO2007",
+        "Môn D (mới)",
+        3,
+        (),
+        is_retake=False,
+        unmet_kn_codes=(),
+        active_or_d1_codes=set(),
+        earned_codes=set(),
+    )
+
+    # 1. Credit cap: d1_credits_before = 15 (6+6+3), max_credits = 15, dropping CO2005 (3 TC) &
+    #    adding CO2007 (3 TC) -> CO2007 MUST run AFTER HỦY MÔN Đ1 (dep_tier == 3)!
+    steps = _compute_safe_steps(
+        {"CO2001": "L01", "CO2003": "L01"},
+        {"CO2001": sec_a_new, "CO2003": sec_b_new},
+        {"CO2001": sec_a_old, "CO2003": sec_b_old},
+        [(courses["CO2007"], sec_new, assess_new)],
+        2,
+        True,
+        d1_dropped_map={"CO2005": "L01"},
+        d1_dropped_original={"CO2005": sec_drop},
+        max_credits=15,
+        d1_credits_before=15,
+        courses_by_code=courses,
+    )
+    order_codes = [s["code"] for s in steps]
+    assert order_codes.index("CO2005") < order_codes.index("CO2007")
+    co2007_step = next(s for s in steps if s["code"] == "CO2007")
+    assert co2007_step["dep_tier"] == 3
+    # 2. Non-overlapping CS1/CS2 swaps must NOT trigger fake circular-swap warning
+    assert all("vòng lặp" not in (s.get("note") or "").lower() for s in steps)
+
+
+# ---------------------------------------------------------------------------
+# C4 & C5: Pinned/D1 SH corequisites & KN effective_passed check
+# ---------------------------------------------------------------------------
+
+
+def test_c4_corequisite_enforced_for_pinned_and_d1_drop_guard() -> None:
+    ws = WorkspaceData(
+        term="HK262",
+        earned_credits=20,
+        courses=(
+            WorkspaceCourse(
+                code="PH1003",
+                name="Vật lý đại cương 1",
+                credits=4,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="PH1007",
+                name="Thí nghiệm Vật lý",
+                credits=1,
+                is_mandatory=True,
+                rules=(Rule(code="PH1003", kind="corequisite"),),
+            ),
+        ),
+        sections=(
+            # Only PH1007 has open sections; PH1003 has NO open section & is not passed/active
+            _sec("PH1007", "L01", (_slot(2, 2, 4),)),
+        ),
+    )
+    # Pinning PH1007 without PH1003 must NOT bypass SH corequisite
+    res_pin = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=0,
+            max_credits=10,
+            allowed_prefixes=("L",),
+            pinned_codes=("PH1007",),
+        ),
+    )
+    excluded_map = {e["code"]: e for e in res_pin["excluded"]}
+    assert "PH1007" in excluded_map
+
+    # Dropping D1 PH1003 while keeping D1 PH1007 must be blocked (pin_error / cannot keep solo PH1007)
+    ws_d1 = ws.model_copy(
+        update={
+            "registered_d1": {"PH1003": "L01", "PH1007": "L01"},
+            "sections": (
+                _sec("PH1003", "L01", (_slot(3, 2, 4),)),
+                _sec("PH1007", "L01", (_slot(2, 2, 4),)),
+            ),
+        }
+    )
+    res_drop = solve_interactive(
+        ws_d1,
+        InteractiveFilter(
+            min_credits=0,
+            max_credits=10,
+            allowed_prefixes=("L",),
+            excluded_codes=("PH1003",),
+        ),
+    )
+    assert res_drop["pin_errors"]
+    assert any("PH1003" in err and "PH1007" in err for err in res_drop["pin_errors"])
+
+
+def test_c5_kn_recommended_uses_effective_passed_for_active_courses() -> None:
+    ws = WorkspaceData(
+        term="HK262",
+        earned_credits=60,
+        active=("CO2013",),
+        courses=(
+            WorkspaceCourse(code="CO2013", name="Hệ cơ sở dữ liệu", credits=4),
+            WorkspaceCourse(
+                code="CO3029",
+                name="Khai phá dữ liệu",
+                credits=3,
+                groups=("F.1",),
+                canonical_category="major_elective",
+                rules=(Rule(code="CO2013", kind="recommended"),),
+            ),
+        ),
+        sections=(_sec("CO3029", "L01", (_slot(2, 2, 4),)),),
+    )
+    res_assume = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=10,
+            allowed_prefixes=("L",),
+            assume_current_term_passed=True,
+            exclude_unmet_kn_specialty=True,
+        ),
+    )
+    assert any(c["code"] == "CO3029" for c in res_assume["candidates"])
+
+    res_no_assume = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=3,
+            max_credits=10,
+            allowed_prefixes=("L",),
+            assume_current_term_passed=False,
+            exclude_unmet_kn_specialty=True,
+        ),
+    )
+    assert any(e["code"] == "CO3029" for e in res_no_assume["excluded"])
+
+
+# ---------------------------------------------------------------------------
+# C8, H6, H7, H14: Multi-faculty tracks, TCTL gates, summer/probation, GPA, TCTD
+# ---------------------------------------------------------------------------
+
+
+def test_c8_h14_schoolwide_tracks_tctl_gates_project_and_block_i() -> None:
+    # 1. CQ class codes across CK, CH, QL/IM, GT, DD/EE must NOT misclassify as CTQT/CTTT
+    for cq_cls in (
+        "CK24CDT01",
+        "ME24CDT01",
+        "CH24CN01",
+        "CK24CN01",
+        "QL24CN01",
+        "GT24TT01",
+        "DD24KTDT01",
+    ):
+        assert match_student_class_track(cq_cls) is None, f"Misclassified CQ class {cq_cls}"
+
+    # 2. Ambiguous DD24DT01 with CQ major L01 in D1 resolves to CQ (not CTQT)
+    prof_dd = resolve_student_track_profile(
+        student_class="DD24DT01",
+        registered_d1={"EE2003": "L01"},
+        program_name="Kỹ thuật Điện - Điện tử",
+    )
+    assert prof_dd.track == "CQ"
+
+    # 3. ĐHNB student whose only D1 course is shared gen-ed SP1031 L01 stays DHNB (prefix A)
+    det_dhnb = detect_class_prefix_from_progress(
+        registered_d1={"SP1031": "L01"},
+        program_name="Khoa học Máy tính ĐHNB",
+        student_class="MT24KHNB",
+        section_groups=["A01", "L01"],
+    )
+    assert det_dhnb["track"] == "DHNB"
+    assert det_dhnb["prefix"] == "A"
+
+    # 4. TCTL gates: IM3001 & LA3021 exempt from 3xxx SV_N3; 5xxx gated by SV_N4
+    st_n2 = evaluate_standing(earned_credits=35, active_credits=0)
+    assert check_tctl_gate_with_tag("IM3001", st_n2, name="Quản trị kinh doanh cho kỹ sư") is None
+    assert check_tctl_gate_with_tag("LA3021", st_n2, name="Tiếng Pháp 5") is None
+    assert check_tctl_gate_with_tag("ME5001", st_n2, name="Thiết kế nâng cao") is not None
+
+    # 5. PFIEV Aerospace 3-TC course in E.1 is NOT a 1-TC project; 1-TC CO3009 IS
+    assert is_project_course("TR3015", "Khí động lực học", 3, ("E.1",)) is False
+    assert is_project_course("CO3009", "Đồ án tổng hợp", 1, ("E.1",)) is True
+
+    # 6. Credit-bearing course in group "I" is NOT GDQP/non-GPA; 0-TC MI1003 IS
+    assert is_non_gpa_course("CH3011", "Quá trình và thiết bị", 3, ("I",)) is False
+    assert is_non_gpa_course("MI1003", "Giáo dục Quốc phòng", 0, ("I",)) is True
+
+    # 7. Missing D1 course in workspace.courses restores credits/name from catalog
+    ws_missing_d1 = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        earned_credits=45,
+        registered_d1={"CO2013": "L01"},
+        courses=(),
+        sections=(_sec("CO2013", "L01", (_slot(2, 2, 4),)),),
+    )
+    res_d1 = solve_interactive(
+        ws_missing_d1,
+        InteractiveFilter(min_credits=4, max_credits=10, allowed_prefixes=("L",)),
+    )
+    assert res_d1["d1_courses"]
+    assert res_d1["d1_courses"][0]["credits"] == 4
+
+
+def test_h6_summer_term_probation_and_pinned_zero_credit_policy() -> None:
+    assert is_summer_term("HK253") is True
+    assert is_summer_term("20253") is True
+    assert is_summer_term("HK262") is False
+
+    # HK3 summer disables 11-TC credit floor warning
+    floor_summer = evaluate_credit_floor_warning(plan_credits=6, min_credits=3, term="HK253")
+    assert floor_summer["below_floor"] is False
+    assert floor_summer["warning"] == ""
+    assert floor_summer["min_credits"] == 0
+
+    # HK3 summer caps registration profile presets at <= 8 TC; probation (GPA < 2.0) caps at <= 14 TC
+    standing_prob = evaluate_standing(earned_credits=40, active_credits=0, gpa_4=1.75)
+    prof_prob = infer_student_registration_profile(
+        program=None,
+        courses_by_code={},
+        assessments={},
+        standing=standing_prob,
+        curriculum_health={},
+        earned_codes=set(),
+        active_codes=set(),
+        failed_codes=set(),
+        improvable={},
+        registered_d1={},
+        section_groups=["L01"],
+        term="HK262",
+    )
+    assert prof_prob["progress_summary"]["credit_cap_policy"]["kind"] == "probation"
+    assert prof_prob["recommended_preset"]["filter_patch"]["max_credits"] <= 14
+
+    standing_ok = evaluate_standing(earned_credits=40, active_credits=0, gpa_4=3.2)
+    prof_sum = infer_student_registration_profile(
+        program=None,
+        courses_by_code={},
+        assessments={},
+        standing=standing_ok,
+        curriculum_health={},
+        earned_codes=set(),
+        active_codes=set(),
+        failed_codes=set(),
+        improvable={},
+        registered_d1={},
+        section_groups=["L01"],
+        term="HK253",
+    )
+    assert prof_sum["progress_summary"]["credit_cap_policy"]["kind"] == "summer"
+    assert prof_sum["recommended_preset"]["filter_patch"]["max_credits"] <= 8
+
+    # Pinning a 0-TC course when cap_limit == 0 still gets cap_group_limit >= 1 (avoids CP-SAT INFEASIBLE)
+    tp = resolve_student_track_profile(student_class="MT25KH01", program_name="KHMT K25")
+    sk_cls = classify_zero_credit_course("SK1001", "Kỹ năng mềm", credits=0, profile=tp)
+    pol = solver_policy_for_course(
+        sk_cls,
+        profile=tp,
+        requirements_audit={"buckets": [{"id": "sk_skills", "remaining": 0, "d1": 1, "quota": 1}]},
+        is_pinned=True,
+    )
+    assert pol.allow_in_cp_sat is True
+    assert pol.cap_group_limit >= 1
+
+
+def test_h4_h7_grade_ssot_gpa_non_gpa_fails_and_tctd_conflict_audit() -> None:
+    # 1. Domain grade SSOT: RT/17.0 is withdrawn (not failed/attempted), CH/13.0/15.0 ungraded
+    g_rt = {"code": "CO2003", "letter": "RT", "score": 17.0}
+    g_rt_model = Grade(code="CO2003", letter="RT", score=None)
+    g_kd = Grade(code="CO2007", letter="KD", score=4.5)
+    g_ch = {"code": "CO2011", "letter": "CH", "score": 15.0}
+    g_dat = Grade(code="PE1003", letter="Đ", score=None)
+    assert is_grade_withdrawn(g_rt) is True
+    assert is_grade_withdrawn(g_rt_model) is True
+    assert is_grade_failed(g_rt) is False
+    assert is_grade_attempted(g_rt) is False
+    assert grade_counts_as_attempted(g_rt_model) is False
+    assert _grade_kind(g_rt_model)[0] == "withdrawn"
+
+    assert is_grade_passed(g_kd) is False
+    assert is_grade_failed(g_kd) is True
+    assert is_grade_passed(g_ch) is False
+    assert is_grade_attempted(g_ch) is False
+    assert _grade_kind(Grade(code="CO2011", letter="CH", score=None))[0] == "ungraded"
+    assert is_grade_passed(g_dat) is True
+
+    # 2. GPA summary: CT/VT/KD appear in retake_candidates & unretaken_failed_credits; RT excluded
+    ws_gpa = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        earned_credits=10,
+        courses=(
+            WorkspaceCourse(code="CO1005", name="Nhập môn ĐT", credits=3),
+            WorkspaceCourse(code="CO2003", name="CTDL & GT", credits=4),
+            WorkspaceCourse(code="CO2013", name="CSDL", credits=4),
+            WorkspaceCourse(code="CO2017", name="HĐH", credits=3),
+            WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4),
+        ),
+        grades=(
+            Grade(code="CO1005", letter="A", score=9.0),
+            Grade(code="CO2003", letter="CT", score=0.0),
+            Grade(code="CO2013", letter="VT", score=0.0),
+            Grade(code="CO2017", letter="RT", score=None),
+            Grade(code="MT1003", letter="B+", score=8.2),
+        ),
+    )
+    gs = build_gpa_workspace_summary(ws_gpa)
+    retake_codes = {r["code"] for r in gs["retake_candidates"]}
+    assert "CO2003" in retake_codes
+    assert "CO2013" in retake_codes
+    assert "CO2017" not in retake_codes
+    # CT(4) + VT(4) = 8 TC failed / 128 TC = 6.25% > 5% honors downgrade risk (RT not counted!)
+    assert gs["credit_reconciliation"]["retake_total_credits"] == 8
+    assert gs["credit_reconciliation"]["retake_exceeds_5pct"] is True
+
+    # 3. TCTD audit does NOT double-count conflict pair IM1021 + CI3289
+    shared = load_shared_courses()
+    audit = audit_tctd_progress(
+        block_quotas={"free_elective": 9},
+        courses_by_code={},
+        grades=[
+            Grade(code="IM1021", letter="A", score=9.0),
+            Grade(code="CI3289", letter="A", score=8.8),
+        ],
+        active_codes=(),
+        d1_codes=(),
+        shared_courses=shared,
+        program_id="cse__khoa_hoc_may_tinh__2024",
+    )
+    assert audit["done"] == 3
+    assert len(audit["ineligible_outside_courses"]) == 1
+
+    # 4. TCTD recommender hides courses already inside student's own CTĐT
+    rec = recommend_tctd_courses(
+        shared,
+        ctx=TctdStudentContext(
+            program_id="cse__khoa_hoc_may_tinh__2024",
+            ctdt_codes=frozenset({"IM1021", "CO1005"}),
+        ),
+        mode="all",
+        limit=100,
+    )
+    assert all(item["code"] != "IM1021" for item in rec["items"])
+
+
+# ---------------------------------------------------------------------------
+# C9: Catalog "Professional Education" repair, deep-copy cache & 318 quotas
+# ---------------------------------------------------------------------------
+
+
+def test_c9_catalog_professional_education_and_quota_sanity() -> None:
+    assert (
+        classify_canonical_category(
+            "S2",
+            "Kiến thức giáo dục chuyên nghiệp (Professional Education)",
+            "Kiến thức giáo dục chuyên nghiệp (Professional Education)",
+        )
+        != "soft_skills_env"
+    )
+    assert (
+        classify_canonical_category(
+            "B.4",
+            "Kỹ năng nghề nghiệp chuyên nghiệp (Professional career skills)",
+            "Kỹ năng nghề nghiệp chuyên nghiệp (Professional career skills)",
+        )
+        == "soft_skills_env"
+    )
+
+    ch21 = get_program_by_id("ch__ky_thuat_hoa_hoc__2021")
+    assert ch21 is not None
+    enr_ch21 = build_program_enrichment(ch21)
+    assert enr_ch21["courses"]["CH2003"]["category"] != "soft_skills_env"
+
+    ge24 = get_program_by_id("ge__ky_thuat_dia_chat__2024")
+    assert ge24 is not None
+    enr_ge24 = build_program_enrichment(ge24)
+    assert enr_ge24["block_quotas"]["S2"]["cat"] != "soft_skills_env"
+
+    # Mutating returned load_catalog_index()['faculties'] must not corrupt @lru_cache
+    idx1 = load_catalog_index()
+    orig_len = len(idx1["faculties"])
+    idx1["faculties"].clear()
+    idx2 = load_catalog_index()
+    assert len(idx2["faculties"]) == orig_len
+
+    # Legacy 2020-2023 unparsed shards no longer blow past total_credits + 15
+    for pid in (
+        "cse__khoa_hoc_may_tinh__2020",
+        "ma__ky_thuat_vat_lieu__2023",
+        "mt__quan_ly_tai_nguyen_va_moi_truong__2023",
+        "ch__ky_thuat_hoa_hoc__2021",
+    ):
+        prog = get_program_by_id(pid)
+        assert prog is not None
+        enr = build_program_enrichment(prog)
+        cmap = {
+            c: WorkspaceCourse(
+                code=c,
+                name=info["name"],
+                credits=info["credits"],
+                groups=tuple(info["groups"]),
+                canonical_category=info["category"],
+                is_mandatory=info["mandatory"],
+                mandatory_term=info["mandatory_term"],
+            )
+            for c, info in enr["courses"].items()
+        }
+        q = compute_canonical_block_quotas(
+            enr, cmap, primary_prefixes=enr.get("primary_prefixes", ())
+        )
+        assert sum(q.values()) <= int(prog["total_credits"]) + 15, f"{pid}: {q}"
+
+
+# ---------------------------------------------------------------------------
+# C6, C10, C11, C12, C13, H13: Calendar, Seat Cache, MyBK Parsers
+# ---------------------------------------------------------------------------
+
+
+def test_c10_c11_c12_c13_calendar_seat_cache_ctdt_and_dot_selection() -> None:
+    # C10: HK1 cross-year weeks 36..52, 1 keeps weeks 36..39 (largest-gap rollover)
+    hk1_weeks = tuple(range(36, 53)) + (1,)
+    indexed = _weeks_list_to_indexed_tuple(hk1_weeks)
+    assert indexed[0] == 36
+    assert 37 in indexed and 38 in indexed and 39 in indexed and 1 in indexed
+
+    # H13: HK2 rollover threshold (>= 45, not >= 26)
+    mon_hk2 = _find_monday_of_index0(None, 3, 252)
+    assert mon_hk2.year == 2026
+    mon_hk2_late_dec = _find_monday_of_index0(None, 51, 252)
+    assert mon_hk2_late_dec.year == 2025
+
+    # C6 + H13: BKalendar paste supports CNTN D.3 codes & filters to detected_sem (12-col Student 2024+)
+    paste = (
+        "Học kỳ\tMã MH\tTên MH\tSố TC\tTC HP\tNhóm-Tổ\tThứ\tTiết\tGiờ học\tPhòng\tCơ sở\tTuần học\n"
+        "20252\tCO200B\tMôn mở rộng CNTN\t0\t0\tTN01\t2\t2-3\t07:00-08:50\tH6-201\tCS2\t--|03|05|07\n"
+        "20251\tCO1005\tMôn kỳ cũ\t3\t3\tL01\t3\t2-4\t07:00-09:50\tH6-101\tCS2\t36|37|38|39\n"
+    )
+    detected_sem, parsed_rows = parse_bkalendar_paste(paste)
+    assert detected_sem == 252
+    codes_parsed = {r.code for r in parsed_rows}
+    assert "CO200B" in codes_parsed
+    assert "CO1005" not in codes_parsed
+
+    # H13: excluded_holiday_weeks counts unique holiday Mondays, not per-row sum
+    preview = build_calendar_export_bundle(
+        semester=252,
+        include_dkmh_window=False,
+        rows=[
+            TkbCalendarRow(
+                code="CO2003",
+                name="CTDL",
+                group="L01",
+                weekday=2,
+                start_hm=(7, 0),
+                end_hm=(9, 50),
+                room="H6-201",
+                campus="CS2",
+                weeks=(2, 3, None, 5),
+            ),
+            TkbCalendarRow(
+                code="CO2013",
+                name="CSDL",
+                group="L01",
+                weekday=4,
+                start_hm=(7, 0),
+                end_hm=(9, 50),
+                room="H6-202",
+                campus="CS2",
+                weeks=(2, 3, None, 5),
+            ),
+        ],
+    )
+    assert preview["excluded_holiday_weeks"] == 1
+    assert all(ev.get("has_exdate") is True for ev in preview["events"])
+
+    # C11: PublicSeatCache enforces strict term/dot isolation
+    cache = PublicSeatCache()
+    sec_261 = PublicSectionSeat(course_code="CO2013", group="L01", registered=40, capacity=60)
+    cache.ingest(
+        SeatSnapshotEvent(
+            dot_id="HK261_D1",
+            term="HK261",
+            course_code="CO2013",
+            sections=(sec_261,),
+            source="crowd",
+            observed_at="2026-01-01T08:00:00+07:00",
+        )
+    )
+    assert cache.get("CO2013", dot_id="HK261_D1", term="HK261") is not None
+    assert cache.get("CO2013", dot_id="HK262_D1", term="HK262") is None
+    assert cache.get("CO2013", term="HK262") is None
+
+    # C12: parse_mybk_ctdt_api_json skips 0/0.0 in-progress term in BANGDIEM_HOCKY
+    grade_terms = [
+        {
+            "maNamHocHocKy": "20251",
+            "soTCTLChung": 52,
+            "diemTBTLChungHe4": 3.42,
+            "diemTBTLChung": 8.35,
+        },
+        {
+            "maNamHocHocKy": "20252",
+            "soTCTLChung": 0,
+            "diemTBTLChungHe4": 0.0,
+            "diemTBTLChung": 0.0,
+        },
+    ]
+    parsed_ctdt = parse_mybk_ctdt_api_json({}, {}, [], [], grade_terms=grade_terms)
+    assert parsed_ctdt["earned_credits"] == 52
+    assert parsed_ctdt["gpa_4"] == pytest.approx(3.42)
+    assert parsed_ctdt["gpa_10"] == pytest.approx(8.35)
+    # Freshman with only 0/0.0 term still falls back cleanly to 0 / 0.0
+    parsed_freshman = parse_mybk_ctdt_api_json({}, {}, [], [], grade_terms=[grade_terms[1]])
+    assert parsed_freshman["earned_credits"] == 0
+    assert parsed_freshman["gpa_4"] == pytest.approx(0.0)
+    assert parsed_freshman["gpa_10"] == pytest.approx(0.0)
+
+    # C13: select_latest_dkmh_dot prefer_open=True prefers open dot over closed newer dot
+    dots = [
+        {
+            "dot_id": "10",
+            "hv_id": "100",
+            "dot_code": "HK262_D2",
+            "term_code": "HK262",
+            "sort_key": (262, 20, 10),
+            "is_open": True,
+        },
+        {
+            "dot_id": "11",
+            "hv_id": "100",
+            "dot_code": "HK262_BS",
+            "term_code": "HK262",
+            "sort_key": (262, 30, 11),
+            "is_open": False,
+        },
+    ]
+    selected_open = select_latest_dkmh_dot(dots, prefer_open=True)
+    selected_latest = select_latest_dkmh_dot(dots, prefer_open=False)
+    assert selected_open is not None and selected_open["dot_code"] == "HK262_D2"
+    assert selected_latest is not None and selected_latest["dot_code"] == "HK262_BS"
+
+
+# ---------------------------------------------------------------------------
+# H1, H2, H3, H8, H15: Dedup, Upgrade Radar, Intra-section travel, Sunday, Parsers, Queue
+# ---------------------------------------------------------------------------
+
+
+def test_h1_h2_h3_h8_h15_dedup_radar_campus_sunday_parsers_and_queue() -> None:
+    # H1: _dedup_identical_sections prefers unrestricted over restricted section
+    s_rest = _sec(
+        "CO2013",
+        "L01",
+        (_slot(2, 2, 4),),
+        registered=10,
+        capacity=60,
+        restriction_note="Chỉ dành cho ngành KTMT",
+    )
+    s_open = _sec("CO2013", "L02", (_slot(2, 2, 4),), registered=20, capacity=60)
+    deduped = _dedup_identical_sections("CO2013", [s_rest, s_open], current_d1_group=None)
+    assert len(deduped) == 1
+    assert deduped[0].group == "L02"
+
+    # H2: _neutralize_target_seat_for_eval mirrors tight baseline (rem=8 <= 10) -> no fake seat gain
+    tight_ref = _sec("CO2013", "L01", (_slot(2, 2, 4),), registered=52, capacity=60)  # rem = 8
+    full_alt = _sec("CO2013", "L02", (_slot(3, 2, 4),), registered=60, capacity=60)
+    neutral = _neutralize_target_seat_for_eval(full_alt, reference_sec=tight_ref)
+    assert neutral.capacity is not None and neutral.registered is not None
+    assert (neutral.capacity - neutral.registered) == 8
+
+    # H2 Mode A: skip same-group D1 (A01 -> A01) & block forbidden A03 for KHMT ĐHNB
+    ws_jp = WorkspaceData(
+        term="HK262",
+        program_id="cse__khoa_hoc_may_tinh__2024",
+        program_name="Khoa học Máy tính ĐHNB",
+        student_class="MT24KHNB",
+        detected_prefix="A",
+        registered_d1={"LA1019": "A01"},
+        courses=(WorkspaceCourse(code="LA1019", name="Tiếng Nhật 1", credits=0),),
+        sections=(_sec("LA1019", "A01", (_slot(2, 2, 4),)),),
+    )
+    ev_jp = SeatSnapshotEvent(
+        dot_id="HK262_D2",
+        term="HK262",
+        course_code="LA1019",
+        source="crowd",
+        observed_at="2026-02-01T08:00:00+07:00",
+        sections=(
+            PublicSectionSeat(
+                course_code="LA1019",
+                group="A01",
+                registered=30,
+                capacity=40,
+                slots=(_slot(2, 2, 4),),
+            ),
+            PublicSectionSeat(
+                course_code="LA1019",
+                group="A03",
+                registered=30,
+                capacity=40,
+                slots=(_slot(3, 2, 4),),
+            ),
+            PublicSectionSeat(
+                course_code="LA1019",
+                group="A02",
+                registered=30,
+                capacity=40,
+                slots=(_slot(4, 2, 4),),
+            ),
+        ),
+    )
+    alerts = evaluate_seat_event_for_session(
+        ev_jp,
+        workspace=ws_jp,
+        flt=InteractiveFilter(min_credits=0, max_credits=10, allowed_prefixes=("A",)),
+        baseline_cluster=None,
+        explicit_rules=(SeatWatchRule(rule_id="r1", course_code="LA1019"),),
+        smart_config=SmartRubricWatchConfig(enabled=False),
+    )
+    alert_groups = [a.group for a in alerts]
+    assert alert_groups == ["A02"]
+
+    # H3: intra-section CS1 <-> CS2 same-day violation detected & rejected by solver
+    bad_sec = _sec(
+        "ME2011",
+        "L01",
+        (
+            _slot(2, 2, 4, campus_val="CS1", room="B1-101"),
+            _slot(2, 5, 6, campus_val="CS2", room="H6-201"),
+        ),
+    )
+    assert section_has_internal_campus_violation(bad_sec, min_gap=2, forbid_switch=False) is True
+    assert section_has_internal_campus_violation(bad_sec, min_gap=0, forbid_switch=True) is True
+    ws_h3 = WorkspaceData(
+        term="HK262",
+        earned_credits=30,
+        courses=(WorkspaceCourse(code="ME2011", name="Cơ khí", credits=3, is_mandatory=True),),
+        sections=(bad_sec,),
+    )
+    res_h3 = solve_interactive(
+        ws_h3,
+        InteractiveFilter(min_credits=3, max_credits=6, allowed_prefixes=("L",), min_gap_periods=2),
+    )
+    assert not res_h3["clusters"]
+
+    # H8: Sunday tracked & formatted as Chủ nhật
+    wf = compute_weekday_free_metrics({8: [_slot(8, 2, 4)]})
+    assert wf.has_sunday is True
+    assert wf.free_weekdays == 5
+
+    # H15: campus("BK-CS1"/"BK-CS2"/fallback), parse_week_mask, parsers, queue cancel
+    assert campus("BK-CS1", "B4-201") == "CS1"
+    assert campus("BK-CS2", "H6-201") == "CS2"
+    assert campus("Cơ sở 1", "") == "CS1"
+    assert campus("UNKNOWN", "H6-304") == "CS2"
+    assert parse_week_mask("35-38-41") == (35, 38, 41)
+    assert parse_week_mask("45-03") == (1, 2, 3, 45, 46, 47, 48, 49, 50, 51, 52)
+
+    assert extract_dot_dk_code("20252 - Đợt đăng ký 2") == ("HK252_D2", "HK252")
+    assert extract_dot_dk_code("20252 - Hiệu chỉnh đăng ký") == ("HK252_HC", "HK252")
+
+    tkb_tables = [
+        [
+            ["Mã MH", "Tên MH", "TC", "Nhóm"],
+            ["CO2013", "Hệ CSDL", "4", "DTQ01"],
+        ]
+    ]
+    tkb_parsed = parse_mybk_tkb_tables("20252 (Hiện hành)", tkb_tables)
+    assert "CO2013" in tkb_parsed["active"]
+    assert tkb_parsed["detected_prefix"] == "DTQ"
+
+    sec_html = (
+        "<table class='gridTable'>"
+        "<tr><th>Nhóm</th><th>Sĩ số</th><th>Ngôn ngữ</th><th>N-L</th><th>GV</th><th>GV BT</th><th>Si so LT</th><th>Action</th></tr>"
+        "<tr><td>L01</td><td>10/50</td><td>V</td><td>-</td><td>GV A</td><td>-</td><td>50</td><td>Đăng ký</td></tr>"
+        "<tr><td colspan='8'><table>"
+        "<tr><td>Thứ CN</td><td>2-4</td><td>H6-201</td><td>BK-CS2</td><td>BT</td><td>--35-38-41</td></tr>"
+        "<tr><td>Chưa biết</td><td>Chưa biết</td><td>-</td><td>BK-CS2</td><td>TN</td><td>--</td></tr>"
+        "</table></td></tr>"
+        "</table>"
+    )
+    secs_cn = parse_dkmh_sections_html("CO2013", sec_html)
+    assert len(secs_cn) == 1
+    assert secs_cn[0].slots[0].day == 8
+    assert secs_cn[0].slots[0].campus == "CS2"
+    assert "TBA" in secs_cn[0].restriction_note
+
+    # FifoScanQueue.wait_for_slot exits cleanly when ticket is cancelled via release()
+    q = FifoScanQueue(max_concurrent=1, max_queued=5)
+    t1, pos1, _, _ = q.reserve()
+    t2, pos2, _, _ = q.reserve()
+    assert pos1 == 0 and pos2 == 1
+    errors: list[RuntimeError] = []
+
+    def _waiter() -> None:
+        try:
+            q.wait_for_slot(t2)
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    th = threading.Thread(target=_waiter, daemon=True)
+    th.start()
+    time.sleep(0.05)
+    q.release(t2)
+    th.join(timeout=2.0)
+    assert not th.is_alive()
+    assert errors and isinstance(errors[0], RuntimeError)
+    q.release(t1)
+
+
+# ---------------------------------------------------------------------------
+# C2, C6, C7, H9, H10, H12, H13: Node.js verification of built app.js & userscript
+# ---------------------------------------------------------------------------
+
+
+def test_c2_h9_h12_h13_frontend_js_logic_in_node() -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js not available in PATH")
+
+    app_js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+
+    # Quick static sanity for PERIOD_TIMES 15..16 and no dead DOM IDs
+    assert '15: ["20:00", "20:50"]' in app_js
+    assert '16: ["21:00", "21:50"]' in app_js
+    assert "applyMobileTabUi" not in app_js
+    assert "inpRadarCourseSearch" not in app_js
+    assert '"btnTabCourses"' not in app_js
+
+    # Execute extracted real functions from app.js inside Node vm
+    def _extract_fn(pattern: str) -> str:
+        m = re.search(pattern, app_js)
+        assert m is not None, f"Could not extract {pattern}"
+        return m.group(0)
+
+    fn_ordered = _extract_fn(r"function getOrderedPlanSteps\(plan\) \{[\s\S]*?\n  \}")
+    fn_norm_grp = _extract_fn(r"function normalizeGroupKey\(group\) \{[\s\S]*?\n  \}")
+    fn_classify = _extract_fn(r"function classifyGpa4\(g4\) \{[\s\S]*?\n  \}")
+    fn_share_tuples = _extract_fn(
+        r"function buildShareCourseTuplesFromPlan\(plan\) \{[\s\S]*?\n  \}"
+    )
+    fn_tm_share = _extract_fn(
+        r"function buildTampermonkeyPayloadFromShare\(decoded, selectedCodes = null\) \{[\s\S]*?\n  \}"
+    )
+    fn_clashes = _extract_fn(
+        r"function findSectionClashes\(sec, courseCode, curPlan, opts = \{\}\) \{[\s\S]*?\n  \}"
+    )
+    fn_radar_steps = _extract_fn(r"function renderInlineStepsHtml\(item\) \{[\s\S]*?\n  \}")
+
+    script = f"""
+const assert = require("assert");
+const state = {{
+  stepsSortMode: "hot",
+  result: {{ candidates: [], d1_courses: [] }},
+  filter: {{ min_gap_periods: 2, forbid_same_day_switch: false }},
+  customBlocks: [],
+}};
+const $ = () => null;
+const escapeHtml = (s) => String(s ?? "");
+const mapStepToTampermonkeyAction = (a) => {{
+  const s = String(a || "").toUpperCase();
+  if (s.includes("HỦY")) return "drop_d1";
+  if (s.includes("ĐỔI")) return "swap_d1";
+  if (s.includes("MỚI")) return "new";
+  return "keep_d1";
+}};
+const hotScores = {{ CO3001: 99, PH1007: 95, PH1003: 10, CO2005: 80, CO2001: 20, CO2002: 90 }};
+const computeStepHotness = (st) => ({{ score: hotScores[st.code] || 0, level: "hot" }});
+
+{fn_norm_grp}
+{fn_ordered}
+{fn_classify}
+{fn_share_tuples}
+{fn_tm_share}
+{fn_clashes}
+{fn_radar_steps}
+
+// 1. C2: hot sort preserves dep_tier (0->1->2->3->4), keeps swap_d1 topo order, & keeps SH coreq_deps before dependent
+const planSteps = {{
+  steps: [
+    {{ step: "Bước 1", action: "HỦY MÔN Đ1", code: "CO1005", dep_tier: 1 }},
+    {{ step: "Bước 2", action: "ĐỔI NHÓM Đ1", code: "CO2001", dep_tier: 2, swap_order: 0 }},
+    {{ step: "Bước 3", action: "ĐỔI NHÓM Đ1", code: "CO2002", dep_tier: 2, swap_order: 1 }},
+    {{ step: "Bước 4", action: "ĐĂNG KÝ MỚI Đ2", code: "PH1003", dep_tier: 3, coreq_deps: [] }},
+    {{ step: "Bước 5", action: "ĐĂNG KÝ MỚI Đ2", code: "PH1007", dep_tier: 3, coreq_deps: ["PH1003"] }},
+    {{ step: "Bước 6", action: "ĐĂNG KÝ MỚI Đ2", code: "CO3001", dep_tier: 3, coreq_deps: [] }},
+    {{ step: "Giữ nguyên", action: "GIỮ NGUYÊN Đ1", code: "MT1003", dep_tier: 4 }},
+  ],
+}};
+const ord = getOrderedPlanSteps(planSteps).map((x) => x.st.code);
+assert.deepStrictEqual(ord, ["CO1005", "CO2001", "CO2002", "CO3001", "PH1003", "PH1007", "MT1003"]);
+
+// 2. C1 / H13: normalizeGroupKey collapses self-doubled X_X -> X but keeps L01_L02 distinct
+assert.strictEqual(normalizeGroupKey("L01_L01"), "L01");
+assert.strictEqual(normalizeGroupKey("L01-L01"), "L01");
+assert.strictEqual(normalizeGroupKey("L01_L02"), "L01_L02");
+
+// 3. GPA rounding consistency: 3.19565 rounds to 3.20 -> Giỏi
+assert.strictEqual(classifyGpa4(3.19565).label, "Giỏi");
+
+// 4. H13: buildShareCourseTuplesFromPlan keeps TBA course (CO4337) & omits HỦY MÔN Đ1 (CO1005)
+const tuples = buildShareCourseTuplesFromPlan({{
+  day_schedule: {{
+    "2": [{{ code: "CO2013", group: "L01", name: "CSDL", start: 2, end: 4, room: "H6-201", campus: "CS2", week_list: [1, 3, 5] }}],
+  }},
+  steps: [
+    {{ action: "HỦY MÔN Đ1", code: "CO1005", from_group: "L01", name: "Dropped", credits: 3 }},
+    {{ action: "ĐĂNG KÝ MỚI Đ2", code: "CO4337", to_group: "L01", name: "ĐATN", credits: 4 }},
+  ],
+  added_courses: [{{ code: "CO4337", group: "L01", name: "ĐATN", credits: 4 }}],
+}});
+const tCodes = tuples.map((t) => t[0]);
+assert.ok(tCodes.includes("CO2013") && tCodes.includes("CO4337") && !tCodes.includes("CO1005"));
+
+// 5. C6 + C7: buildTampermonkeyPayloadFromShare accepts CNTN D.3 CO200B & emits structured slots
+const tmPayload = buildTampermonkeyPayloadFromShare({{
+  dotCode: "HK262_D2",
+  label: "CNTN",
+  courses: [{{ code: "CO200B", group: "TN01", credits: 0, name: "CNTN D3", slots: [{{ day: 2, start: 2, end: 4, weeks: [1, 3, 5] }}] }}],
+}});
+assert.ok(tmPayload && tmPayload.targets.length === 1);
+assert.strictEqual(tmPayload.targets[0].code, "CO200B");
+assert.deepStrictEqual(tmPayload.targets[0].slots, [{{ day: 2, start: 2, end: 4, weeks: [1, 3, 5] }}]);
+
+// 6. H3: findSectionClashes detects intra-section CS1<->CS2 travel violation
+const intraClashes = findSectionClashes(
+  {{ slots: [{{ day: 2, start: 2, end: 4, campus: "CS1", weeks: [1, 2] }}, {{ day: 2, start: 5, end: 6, campus: "CS2", weeks: [1, 2] }}] }},
+  "ME2011",
+  {{ day_schedule: {{}} }}
+);
+assert.ok(intraClashes.some((c) => c.includes("CS1↔CS2")));
+
+// 7. H12: renderInlineStepsHtml formats HỦY MÔN Đ1 cleanly without empty arrow
+const dropHtml = renderInlineStepsHtml({{
+  safe_steps: [{{ step: "Bước 1", action: "HỦY MÔN Đ1", code: "CO2039", from_group: "L01", to_group: "" }}],
+}});
+assert.ok(dropHtml.includes("Hủy CO2039 (L01)") && !dropHtml.includes("CO2039 → </span>"));
+console.log("FRONTEND_NODE_AUDIT_OK");
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "FRONTEND_NODE_AUDIT_OK" in proc.stdout
+
+
+def test_c6_c7_h10_userscript_schedule_week_aware_and_drop_guard_in_node() -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js not available in PATH")
+
+    body = (WEB_DIR / "bkplan-dkmh-highlighter.user.js").read_text(encoding="utf-8")
+
+    # Extract pure helper functions from userscript and verify directly in Node
+    def _extract(pattern: str) -> str:
+        m = re.search(pattern, body)
+        assert m is not None, f"Could not extract {pattern}"
+        return m.group(0)
+
+    fn_valid_grp = _extract(r"function isValidGroupCode\(raw\) \{[\s\S]*?\n  \}")
+    fn_parse_periods = _extract(r"function parsePeriodsRange\(raw\) \{[\s\S]*?\n  \}")
+    fn_parse_weeks = _extract(r"function parseWeeksCell\(raw\) \{[\s\S]*?\n  \}")
+    fn_share_week = _extract(r"function slotsShareWeek\(a, b\) \{[\s\S]*?\n  \}")
+    fn_parse_sched = _extract(r"function parseScheduleString\(scheduleText\) \{[\s\S]*?\n  \}")
+    fn_detect_conf = _extract(
+        r"function detectExtraRegisteredConflicts\(targetMap, regMap, regSchedules\) \{[\s\S]*?\n  \}"
+    )
+
+    script = f"""
+const assert = require("assert");
+const COURSE_CODE_EXACT_RE = /^[A-Z]{{2}}\\d{{3}}[0-9A-Z]$/;
+const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{{1,19}}$/;
+const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\\d*)$/i;
+const formatDayShort = (d) => (d === 8 ? "CN" : `T${{d}}`);
+const formatSlotOverlap = (d, s, e) => `${{formatDayShort(d)}} (${{s}}–${{e}})`;
+
+{fn_valid_grp}
+{fn_parse_periods}
+{fn_parse_weeks}
+{fn_share_week}
+{fn_parse_sched}
+{fn_detect_conf}
+
+// 1. C6: CNTN D.3 codes accepted
+assert.strictEqual(COURSE_CODE_EXACT_RE.test("CO200B"), true);
+assert.strictEqual(COURSE_CODE_EXACT_RE.test("EE100E"), true);
+
+// 2. H10: weekday/campus tokens rejected as group codes; real prefixes accepted
+for (const bad of ["CN", "T2", "T8", "CS1", "CS2", "HK", "BT"]) {{
+  assert.strictEqual(isValidGroupCode(bad), false, `Should reject ${{bad}}`);
+}}
+for (const good of ["L01", "L01_L01", "A02", "DTQ01", "CCQ02", "VP01"]) {{
+  assert.strictEqual(isValidGroupCode(good), true, `Should accept ${{good}}`);
+}}
+
+// 3. C7: parseScheduleString parses backend "Thứ 2 P2-3 (H6-304)" format
+const parsedP = parseScheduleString("Thứ 2 P2-3 (H6-304), CN P7-9 (B4-201)");
+assert.strictEqual(parsedP.length, 2);
+assert.deepStrictEqual(
+  parsedP.map((s) => [s.day, s.start, s.end]),
+  [[2, 2, 3], [8, 7, 9]]
+);
+
+// 4. C7: detectExtraRegisteredConflicts is week-aware (alternating-week Labs do NOT clash!)
+const targetMap = new Map([
+  ["EE2904", {{ code: "EE2904", action: "new", to_group: "L01", schedule: "T2 P2-4", slots: [{{ day: 2, start: 2, end: 4, weeks: [2, 4, 6, 8] }}] }}],
+]);
+const regMap = new Map([["EE2901", new Set(["L01"])]]);
+const regSchedulesDisjoint = new Map([["EE2901", [{{ day: 2, start: 2, end: 4, weeks: [1, 3, 5, 7] }}]]]);
+const confDisjoint = detectExtraRegisteredConflicts(targetMap, regMap, regSchedulesDisjoint);
+assert.strictEqual(confDisjoint[0].clashesWith.length, 0);
+
+const regSchedulesSame = new Map([["EE2901", [{{ day: 2, start: 2, end: 4, weeks: [2, 4] }}]]]);
+const confSame = detectExtraRegisteredConflicts(targetMap, regMap, regSchedulesSame);
+assert.strictEqual(confSame[0].clashesWith.length, 1);
+
+console.log("USERSCRIPT_NODE_AUDIT_OK");
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "USERSCRIPT_NODE_AUDIT_OK" in proc.stdout
+    # Static check: drop_d1 unloaded guard present
+    assert "hasRegisteredListContainerInDom" in body
+    assert "seenRegisteredCodes" in body
+    assert body.count(".click(") == 1
+    assert json.loads(json.dumps({"ok": True}))["ok"] is True

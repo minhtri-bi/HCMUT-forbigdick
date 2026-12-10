@@ -156,7 +156,7 @@
         ) {
           if (typeof closeRadarSuggest === "function") closeRadarSuggest();
           else $("radarCourseSuggest").hidden = true;
-          $("inpRadarCourseSearch")?.focus();
+          $("inpRadarCode")?.focus();
           return;
         }
         closeModal(state.activeModal, true);

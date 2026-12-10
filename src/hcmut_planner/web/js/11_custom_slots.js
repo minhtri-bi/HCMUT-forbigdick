@@ -13,8 +13,8 @@
     const title = String(raw.title || "").trim().slice(0, 120);
     if (!title) return null;
     const day = Math.max(2, Math.min(8, Math.round(Number(raw.day) || 2)));
-    const startPeriod = Math.max(1, Math.min(14, Math.round(Number(raw.start_period) || 2)));
-    const endPeriod = Math.max(startPeriod, Math.min(14, Math.round(Number(raw.end_period) || startPeriod)));
+    const startPeriod = Math.max(1, Math.min(16, Math.round(Number(raw.start_period) || 2)));
+    const endPeriod = Math.max(startPeriod, Math.min(16, Math.round(Number(raw.end_period) || startPeriod)));
     const rawColor = String(raw.color || "violet").trim().toLowerCase();
     const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
     const kind = raw.kind === "busy" ? "busy" : "custom";
@@ -270,8 +270,8 @@
     closeVariantPopover();
     state.slotCtxTrigger = document.activeElement;
 
-    const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
-    const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));
+    const sP = Math.max(1, Math.min(16, Number(startPeriod) || 2));
+    const eP = Math.max(sP, Math.min(16, Number(endPeriod) || sP));
     const safeDay = Math.max(2, Math.min(8, Number(day) || 2));
     state.slotCtx = { day: safeDay, startPeriod: sP, endPeriod: eP, sourceGrid };
     state.slotCtxOpenedAt = Date.now();
@@ -298,8 +298,8 @@
 
   function applyCbSlotRange(day, startP, endP, { rerenderDkmh = false } = {}) {
     const safeDay = Math.max(2, Math.min(8, Math.round(Number(day) || 2)));
-    const safeStart = Math.max(1, Math.min(14, Math.round(Number(startP) || 2)));
-    const safeEnd = Math.max(safeStart, Math.min(14, Math.round(Number(endP) || safeStart)));
+    const safeStart = Math.max(1, Math.min(16, Math.round(Number(startP) || 2)));
+    const safeEnd = Math.max(safeStart, Math.min(16, Math.round(Number(endP) || safeStart)));
 
     if ($("cbDay")) $("cbDay").value = String(safeDay);
     if ($("cbStartPeriod")) $("cbStartPeriod").value = String(safeStart);
@@ -493,8 +493,8 @@
     if ($("cbRoom")) $("cbRoom").value = existing ? existing.room : "";
     if ($("cbNote")) $("cbNote").value = existing ? existing.note : "";
     const initDay = existing ? existing.day : Math.max(2, Math.min(8, Number(day) || 2));
-    const initStart = existing ? existing.start_period : Math.max(1, Math.min(14, Number(startPeriod) || 2));
-    const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(14, Number(endPeriod) || initStart));
+    const initStart = existing ? existing.start_period : Math.max(1, Math.min(16, Number(startPeriod) || 2));
+    const initEnd = existing ? existing.end_period : Math.max(initStart, Math.min(16, Number(endPeriod) || initStart));
     if ($("cbAvoidConflict")) $("cbAvoidConflict").checked = existing ? Boolean(existing.avoid_conflict) : true;
     if ($("cbIncludeCalendar")) $("cbIncludeCalendar").checked = existing ? Boolean(existing.include_in_calendar) : true;
     if ($("btnCbDelete")) $("btnCbDelete").hidden = !Boolean(existing);

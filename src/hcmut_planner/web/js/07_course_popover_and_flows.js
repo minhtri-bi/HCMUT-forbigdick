@@ -176,8 +176,8 @@
     const slotStrip = $("cpSlotStrip");
     if (slotStrip) {
       const slotDay = Math.max(2, Math.min(8, Number(slot.day) || 2));
-      const slotStart = Math.max(1, Math.min(14, Number(slot.start) || 2));
-      const slotEnd = Math.max(slotStart, Math.min(14, Number(slot.end) || slotStart));
+      const slotStart = Math.max(1, Math.min(16, Number(slot.start) || 2));
+      const slotEnd = Math.max(slotStart, Math.min(16, Number(slot.end) || slotStart));
       slotStrip.hidden = false;
       slotStrip.innerHTML = `
         <button type="button" class="cp-slot-btn is-busy" id="cpBtnSlotBusy" title="Đánh dấu bận khung giờ này &amp; giải lại lịch">⊘ Chặn bận</button>

@@ -1484,7 +1484,7 @@ def score_plan_rubric(
     elif has_sunday:
         sat_txt = "có học CN"
     else:
-        sat_txt = "không học cuối tuần"
+        sat_txt = "không học T7/CN"
     eff_wd_str = (
         str(round(eff_avg_free_wd))
         if abs(eff_avg_free_wd - round(eff_avg_free_wd)) < 0.05

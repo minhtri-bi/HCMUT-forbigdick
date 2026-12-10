@@ -1536,9 +1536,10 @@
     const cardEl = document.querySelector("#viewCalendar .calendar-card");
     if (!tabsEl || !listEl || !cardEl) return;
 
+    const customBlocks = Array.isArray(state.customBlocks) ? state.customBlocks : [];
     const days = [2, 3, 4, 5, 6];
-    if (plan.day_schedule["7"]?.length) days.push(7);
-    if (plan.day_schedule["8"]?.length) days.push(8);
+    if (plan.day_schedule["7"]?.length || customBlocks.some((b) => Number(b.day) === 7)) days.push(7);
+    if (plan.day_schedule["8"]?.length || customBlocks.some((b) => Number(b.day) === 8)) days.push(8);
 
     const activeDay =
       state.mobileDay !== "ALL" && !days.includes(Number(state.mobileDay))
@@ -1548,10 +1549,14 @@
 
     cardEl.classList.toggle("is-agenda-mode", !state.mobileCalendarGrid);
 
+    const dayCountFor = (d) =>
+      (plan.day_schedule[String(d)] || []).length +
+      customBlocks.filter((b) => Number(b.day) === d).length;
+
     const dayChips = [
       `<button type="button" class="credit-chip ${!state.mobileCalendarGrid && activeDay === "ALL" ? "is-active" : ""}" data-mob-day="ALL">Cả tuần</button>`,
       ...days.map((d) => {
-        const cnt = (plan.day_schedule[String(d)] || []).length;
+        const cnt = dayCountFor(d);
         const lbl = d === 8 ? "CN" : `T${d}`;
         const on = !state.mobileCalendarGrid && String(d) === String(activeDay);
         return `<button type="button" class="credit-chip ${on ? "is-active" : ""}" data-mob-day="${d}">${lbl}${cnt ? ` (${cnt})` : ""}</button>`;
@@ -1568,7 +1573,18 @@
     const showDays = activeDay === "ALL" ? days : [Number(activeDay)];
     const sections = showDays
       .map((d) => {
-        const items = plan.day_schedule[String(d)] || [];
+        const schedItems = plan.day_schedule[String(d)] || [];
+        const customItems = customBlocks
+          .filter((b) => Number(b.day) === d)
+          .map((b) => ({
+            isCustomBlock: true,
+            customBlock: b,
+            start: Number(b.start_period),
+            end: Number(b.end_period),
+          }));
+        const items = [...schedItems, ...customItems].sort(
+          (a, b) => Number(a.start) - Number(b.start) || Number(a.end) - Number(b.end)
+        );
         const dayTitle = d === 8 ? "Chủ nhật" : `Thứ ${d}`;
         if (!items.length) {
           if (activeDay === "ALL") return "";
@@ -1576,12 +1592,37 @@
         }
         const cards = items
           .map((it) => {
+            if (it.isCustomBlock) {
+              const b = it.customBlock;
+              const t1 = PERIOD_TIMES[b.start_period]?.[0] || "";
+              const t2 = PERIOD_TIMES[b.end_period]?.[1] || "";
+              const pLabel =
+                b.start_period === b.end_period
+                  ? `T${b.start_period}`
+                  : `T${b.start_period}–${b.end_period}`;
+              const kindBadge =
+                b.kind === "busy"
+                  ? `<span class="week-tag">Giờ bận</span>`
+                  : `<span class="week-tag">Khối riêng</span>`;
+              return `
+                <button type="button" class="agenda-card slot-custom is-custom-color-${escapeHtml(b.color || "violet")}" data-custom-block-id="${escapeHtml(b.id)}">
+                  <div class="agenda-card-top mono">
+                    <span>${pLabel}${t1 && t2 ? ` · ${t1}–${t2}` : ""}</span>
+                    <span>${escapeHtml(b.room || (b.kind === "busy" ? "Tránh xếp lịch" : "Lịch riêng"))}</span>
+                  </div>
+                  <div class="agenda-card-title">${escapeHtml(b.title)}</div>
+                  <div class="agenda-card-foot mono">
+                    <span class="slot-code">${escapeHtml(b.code || (b.kind === "busy" ? "Bận" : "Tùy chỉnh"))}</span>
+                    <span class="slot-meta-right">${kindBadge}</span>
+                  </div>
+                </button>`;
+            }
             const t1 = PERIOD_TIMES[it.start]?.[0] || "";
             const t2 = PERIOD_TIMES[it.end]?.[1] || "";
             const pLabel = it.start === it.end ? `T${it.start}` : `T${it.start}–${it.end}`;
             const startWeek = Number(it.start_week);
             const normWeeks = normalizeSlotWeekList(it);
-            const isDisjointMob = items.some(
+            const isDisjointMob = schedItems.some(
               (other) => other !== it && slotsOverlapPeriods(it, other) && slotsAreDisjointWeeks(it, other)
             );
             const compactWeeks = formatCompactWeekRange(normWeeks, startWeek);
@@ -1690,10 +1731,10 @@
     let maxEnd = 12;
 
     const addGridItem = (d, it) => {
-      const s = Math.max(1, Math.min(14, Number(it.start)));
-      const e = Math.max(s, Math.min(14, Number(it.end)));
+      const s = Math.max(1, Math.min(16, Number(it.start)));
+      const e = Math.max(s, Math.min(16, Number(it.end)));
       if (s <= 1) hasP1 = true;
-      if (e > maxEnd) maxEnd = Math.min(14, e);
+      if (e > maxEnd) maxEnd = Math.min(16, e);
       const sKey = `${d}_${s}`;
       if (!byDayStart.has(sKey)) byDayStart.set(sKey, []);
       byDayStart.get(sKey).push(it);
@@ -1955,6 +1996,46 @@
       rowsHtml += `</tr>`;
     }
     rowsHtml += `</tbody>`;
+    const scheduledCodes = new Set();
+    for (const dayArr of Object.values(plan.day_schedule || {})) {
+      for (const it of dayArr || []) {
+        if (it?.code) scheduledCodes.add(String(it.code).trim().toUpperCase());
+      }
+    }
+    const tbaCourses = [];
+    const seenTba = new Set();
+    for (const st of plan.steps || []) {
+      const cUp = String(st?.code || "").trim().toUpperCase();
+      if (!cUp || scheduledCodes.has(cUp) || seenTba.has(cUp)) continue;
+      if (String(st?.action || "").toUpperCase().includes("HỦY")) continue;
+      seenTba.add(cUp);
+      tbaCourses.push({
+        code: cUp,
+        name: String(st.name || cUp),
+        group: String(st.to_group || st.from_group || "").trim(),
+        credits: Number(st.credits || 0),
+      });
+    }
+    for (const a of plan.added_courses || []) {
+      const cUp = String(a?.code || "").trim().toUpperCase();
+      if (!cUp || scheduledCodes.has(cUp) || seenTba.has(cUp)) continue;
+      seenTba.add(cUp);
+      tbaCourses.push({
+        code: cUp,
+        name: String(a.name || cUp),
+        group: String(a.group || "").trim(),
+        credits: Number(a.credits || 0),
+      });
+    }
+    if (tbaCourses.length) {
+      const tbaPills = tbaCourses
+        .map(
+          (t) =>
+            `<span class="pill pill-neutral num" title="${escapeHtml(t.name)}">${escapeHtml(t.code)}${t.group ? ` · ${escapeHtml(t.group)}` : ""}${t.credits ? ` (${t.credits} TC)` : ""} — chưa xếp tiết</span>`
+        )
+        .join(" ");
+      rowsHtml += `<tfoot><tr class="tt-tba-row"><td class="col-period mono">Chưa xếp</td><td colspan="${days.length}">${tbaPills}</td></tr></tfoot>`;
+    }
     $("timetableGrid").innerHTML = rowsHtml;
     applyStaggerCascade($("timetableGrid"), ".slot-block", 8);
   }
@@ -2406,8 +2487,8 @@
     const endStr = (meta.dot_end || "").trim();
     const noteStr = (meta.dot_status_note || "").trim();
     const now = Date.now();
-    const startDt = parseViDateTime(startStr);
-    const endDt = parseViDateTime(endStr);
+    const startDt = parseViDateTimeHcm(startStr, 0, 0);
+    const endDt = parseViDateTimeHcm(endStr, 23, 59);
 
     let phase = "unknown";
     let statusBadge = "";
@@ -2478,7 +2559,7 @@
   }
 
   const TM_MIN_COMPAT_VERSION = "1.2.0";
-  const TM_EXPECTED_VERSION = "1.2.5";
+  const TM_EXPECTED_VERSION = "1.2.6";
 
   function compareSemver(a, b) {
     const pa = String(a || "")

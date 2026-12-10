@@ -435,14 +435,12 @@
     const hasStrictField =
       f.enforce_tctl_gate !== undefined ||
       f.exclude_unmet_kn_specialty !== undefined ||
-      f.exclude_political_skip !== undefined ||
-      f.enforce_dhnb_japanese_groups !== undefined;
+      f.exclude_political_skip !== undefined;
     const strictRules = hasStrictField
       ? Boolean(
           f.enforce_tctl_gate ||
             f.exclude_unmet_kn_specialty ||
-            f.exclude_political_skip ||
-            f.enforce_dhnb_japanese_groups
+            f.exclude_political_skip
         )
       : true;
 
@@ -743,8 +741,7 @@
     $("chkStrictRules").checked = Boolean(
       flt.enforce_tctl_gate ||
         flt.exclude_unmet_kn_specialty ||
-        flt.exclude_political_skip ||
-        flt.enforce_dhnb_japanese_groups
+        flt.exclude_political_skip
     );
 
     const zcModeRaw = String(flt.zero_credit_mode || "auto").trim().toLowerCase();
@@ -841,10 +838,12 @@
     const maxRetakesRaw = $("selMaxRetakes")?.value ?? "";
     const maxRetakes = maxRetakesRaw === "" ? null : Number(maxRetakesRaw);
     const strictRules = $("chkStrictRules").checked;
-    const minTc = Number($("inpMinTc").value);
-    const maxTc = Number($("inpMaxTc").value);
-    const safeMin = Number.isFinite(minTc) ? minTc : 14;
-    const safeMax = Number.isFinite(maxTc) ? maxTc : 18;
+    const rawMinStr = String($("inpMinTc")?.value ?? "").trim();
+    const rawMaxStr = String($("inpMaxTc")?.value ?? "").trim();
+    const minTc = rawMinStr === "" ? NaN : Number(rawMinStr);
+    const maxTc = rawMaxStr === "" ? NaN : Number(rawMaxStr);
+    const safeMin = Number.isFinite(minTc) ? Math.max(0, Math.min(30, Math.round(minTc))) : 14;
+    const safeMax = Number.isFinite(maxTc) ? Math.max(1, Math.min(30, Math.round(maxTc))) : 18;
     const rawEdits = Number($("inpMaxD1Edits").value);
     const safeEdits = Number.isFinite(rawEdits) ? Math.max(1, Math.min(6, Math.round(rawEdits))) : 2;
     const rawGap = Number($("inpMinGap").value);
@@ -878,7 +877,7 @@
       enforce_tctl_gate: strictRules,
       exclude_unmet_kn_specialty: strictRules,
       exclude_political_skip: strictRules,
-      enforce_dhnb_japanese_groups: strictRules,
+      enforce_dhnb_japanese_groups: true,
       zero_credit_mode: zcModeCtrl,
       zero_credit_buckets: zcBucketsActiveCtrl ? Array.from(state.zeroCreditBuckets) : [],
       forbid_same_day_switch: $("chkForbidSwitch").checked,
@@ -1000,7 +999,8 @@
   /* ---- D2 Checklist Storage ---- */
   function stepStorageKey(plan) {
     const dot = state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || "HK";
-    return `hcmut_d2_checks::${dot}::${plan.cluster_id}`;
+    const varIdx = Number(plan?.variant_index || 1);
+    return `hcmut_d2_checks::${dot}::${plan.cluster_id}::v${varIdx}`;
   }
 
   function readStepChecks(plan) {
