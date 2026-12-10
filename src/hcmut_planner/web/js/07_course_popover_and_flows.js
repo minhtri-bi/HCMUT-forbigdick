@@ -1292,7 +1292,13 @@
       container.querySelectorAll(
         'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
       )
-    ).filter((el) => el.offsetParent !== null);
+    ).filter(
+      (el) =>
+        el.offsetParent !== null &&
+        el.getAttribute("tabindex") !== "-1" &&
+        el.getAttribute("aria-hidden") !== "true" &&
+        !el.closest('[hidden], [aria-hidden="true"]')
+    );
   }
 
   function openModal(modalEl, triggerEl, initialFocusEl) {

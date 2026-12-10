@@ -87,11 +87,13 @@ def test_dark_theme_ink_muted_and_active_pills_wcag_aa() -> None:
             ratio = _contrast(mut, surf)
             assert ratio >= 4.5, f"{theme_sel} --ink-muted on {label} failed AA: {ratio:.2f}"
 
-    # Active topbar tab count pill uses --on-accent (fixes 1.0:1 invisible pill on graphite-amber)
+    # Active topbar tab count pill uses opaque --accent + --on-accent (never mixes toward --on-accent)
     assert ".workspace-mode-btn.is-active .count-pill {" in css
     pill_idx = css.index(".workspace-mode-btn.is-active .count-pill {")
     pill_body = css[pill_idx : css.index("}", pill_idx)]
+    assert "background: var(--accent);" in pill_body
     assert "color: var(--on-accent);" in pill_body
+    assert "color-mix(in srgb, var(--accent) 84%, var(--on-accent))" not in pill_body
 
     # Global readable placeholder and full opacity on compare/slot/steps/excluded/radar text rules
     assert "input::placeholder,\ntextarea::placeholder {" in css
@@ -167,40 +169,67 @@ function cr(a, b) {
 
 const combos = [
   { canvas: "#000000", accent: "#60a5fa", surfaceStyle: "layered" },
+  { canvas: "#000000", accent: "#dc2626", surfaceStyle: "layered" },
   { canvas: "#111114", accent: "#a78bfa", surfaceStyle: "glass" },
   { canvas: "#121110", accent: "#f0b84c", surfaceStyle: "contrast" },
+  { canvas: "#121110", accent: "#ea580c", surfaceStyle: "contrast", slotPalette: "vivid" },
+  { canvas: "#18181b", accent: "#059669", surfaceStyle: "layered" },
   { canvas: "#1a1f2b", accent: "#38d9c4", surfaceStyle: "solid", slotPalette: "vivid" },
   { canvas: "#f4f1e8", accent: "#703517", surfaceStyle: "layered" },
+  { canvas: "#f4f1e8", accent: "#b45309", surfaceStyle: "layered", slotPalette: "vivid" },
   { canvas: "#ffffff", accent: "#2563eb", surfaceStyle: "solid", slotPalette: "vivid" },
+  { canvas: "#ffffff", accent: "#dc2626", surfaceStyle: "layered", slotPalette: "vivid" },
+  { canvas: "#f8fafc", accent: "#0284c7", surfaceStyle: "glass", slotPalette: "vivid" },
 ];
 
 for (const cfg of combos) {
   api.setCustom(cfg, false);
   const card = hexToRgb(props.get("--card-bg"));
   const elev = hexToRgb(props.get("--surface-float"));
+  const pane = parseColorOver(props.get("--glass-pane"), hexToRgb(props.get("--canvas")));
+  const recessed = parseColorOver(props.get("--glass-recessed"), hexToRgb(props.get("--canvas")));
   const mut = hexToRgb(props.get("--ink-muted"));
+  const acc = hexToRgb(props.get("--accent"));
+  const onAcc = hexToRgb(props.get("--on-accent"));
   const accInk = hexToRgb(props.get("--accent-ink"));
   const accSoftOnCard = parseColorOver(props.get("--accent-soft"), card);
+  const accSoftOnPane = parseColorOver(props.get("--accent-soft"), pane);
+  const accSoftOnRec = parseColorOver(props.get("--accent-soft"), recessed);
   const wellOnElev = parseColorOver(props.get("--glass-well"), elev);
 
+  if (cr(onAcc, acc) < 4.5) {
+    console.error("FAIL on-accent on accent", cfg, cr(onAcc, acc));
+    process.exit(1);
+  }
   if (cr(mut, wellOnElev) < 4.5) {
     console.error("FAIL ink-muted on well@elev", cfg, cr(mut, wellOnElev));
     process.exit(1);
   }
-  if (cr(accInk, accSoftOnCard) < 4.5) {
-    console.error("FAIL accent-ink on accent-soft@card", cfg, cr(accInk, accSoftOnCard));
-    process.exit(1);
+  for (const [label, bg] of [
+    ["accent-soft@card", accSoftOnCard],
+    ["accent-soft@pane", accSoftOnPane],
+    ["accent-soft@recessed", accSoftOnRec],
+  ]) {
+    if (cr(accInk, bg) < 4.55) {
+      console.error("FAIL accent-ink on " + label, cfg, cr(accInk, bg));
+      process.exit(1);
+    }
   }
-  for (const [inkVar, slotVar] of [
-    ["--emerald-ink", "--slot-focus-bg"],
-    ["--amber-ink", "--slot-swap-bg"],
-    ["--rose-ink", "--slot-retake-bg"],
-    ["--teal-ink", "--slot-light-bg"],
+  for (const [inkVar, slotVar, softVar] of [
+    ["--emerald-ink", "--slot-focus-bg", "--emerald-soft"],
+    ["--amber-ink", "--slot-swap-bg", "--amber-soft"],
+    ["--rose-ink", "--slot-retake-bg", "--rose-soft"],
+    ["--teal-ink", "--slot-light-bg", "--teal-soft"],
   ]) {
     const fg = hexToRgb(props.get(inkVar));
-    const bg = parseColorOver(props.get(slotVar), card);
-    if (cr(fg, bg) < 4.5) {
-      console.error("FAIL semantic slot contrast", cfg, inkVar, slotVar, cr(fg, bg));
+    const bgSlot = parseColorOver(props.get(slotVar), card);
+    const bgSoftOnHighlight = parseColorOver(props.get(softVar), accSoftOnCard);
+    if (cr(fg, bgSlot) < 4.5) {
+      console.error("FAIL semantic slot contrast", cfg, inkVar, slotVar, cr(fg, bgSlot));
+      process.exit(1);
+    }
+    if (cr(fg, bgSoftOnHighlight) < 4.5) {
+      console.error("FAIL semantic pill on highlighted row", cfg, inkVar, softVar, cr(fg, bgSoftOnHighlight));
       process.exit(1);
     }
   }
@@ -233,22 +262,41 @@ def test_modal_toast_radar_focus_and_scroll_contracts() -> None:
     toast_card_body = css[toast_card_idx : css.index("}", toast_card_idx)]
     assert "pointer-events: auto;" in toast_card_body
 
-    # Backdrop scroll-lock + expanded getFocusable (a[href], textarea, summary)
+    # Backdrop scroll-lock + expanded getFocusable (excludes tabindex="-1" & aria-hidden)
     assert "body.has-open-modal {" in css
     assert 'document.body.classList.add("has-open-modal")' in js
     assert 'document.body.classList.remove("has-open-modal")' in js
     gf_idx = js.index("function getFocusable(container)")
-    gf_body = js[gf_idx : gf_idx + 320]
-    for sel in ("a[href]", "textarea:not([disabled])", "summary"):
+    gf_body = js[gf_idx : gf_idx + 460]
+    for sel in (
+        "a[href]",
+        "textarea:not([disabled])",
+        "summary",
+        'el.getAttribute("tabindex") !== "-1"',
+        'el.getAttribute("aria-hidden") !== "true"',
+    ):
         assert sel in gf_body, f"getFocusable missing {sel}"
 
-    # Radar modal routes through openModal / closeModal with no duplicate Escape listener
+    # Shared trapFocusTab pulls stray focus back inside active modal/rubricPopover/inlineHelpPopover
+    assert "function trapFocusTab(ev, container)" in js
+    trap_idx = js.index("function trapFocusTab(ev, container)")
+    trap_body = js[trap_idx : trap_idx + 420]
+    assert "!container.contains(document.activeElement)" in trap_body
+    rubric_click_idx = js.index('$("btnRubric")?.addEventListener("click"')
+    rubric_click_body = js[rubric_click_idx : rubric_click_idx + 450]
+    assert "firstFocusable.focus()" in rubric_click_body
+
+    # Radar modal routes through openModal / closeModal (including resetRadarClientState) with no duplicate Escape
     radar_open_idx = js.index("async function openRadarModal(")
     radar_open_body = js[radar_open_idx : radar_open_idx + 420]
     assert "openModal(modal," in radar_open_body
     radar_close_idx = js.index("function closeRadarModal(")
     radar_close_body = js[radar_close_idx : radar_close_idx + 350]
     assert "closeModal(modal," in radar_close_body
+    radar_reset_idx = js.index("function resetRadarClientState()")
+    radar_reset_end = js.index("async function toggleSessionWatch(", radar_reset_idx)
+    radar_reset_body = js[radar_reset_idx:radar_reset_end]
+    assert "closeModal(modal, false)" in radar_reset_body
     assert 'if (e.key === "Escape" && $("radarModal") && !$("radarModal").hidden)' not in js
     assert 'state.activeModal === $("radarModal")' in js
 
@@ -282,9 +330,21 @@ def test_mobile_export_touch_targets_nav_and_disjoint_week_contracts() -> None:
     )
     assert "font-size: 16px !important;" in css
 
-    # WCAG 2.5.8 >= 24px controls
+    # WCAG 2.5.8 >= 24px controls (incl. share-course-check, inline-help-more, gpa-scale-summary, smart-why-btn, sfx slider)
     assert "width: 28px;\n  height: 33px;" in css  # .gpa-track-target-pin
     assert "width: 24px;\n  height: 24px;\n  min-width: 24px;\n  min-height: 24px;" in css
+    assert ".gpa-retake-check,\n.share-course-check {" in css
+    for sel in (
+        ".gpa-scale-summary {",
+        ".share-select-toggle {",
+        ".smart-why-btn {",
+        ".inline-help-more {",
+    ):
+        s_idx = css.index(sel)
+        s_body = css[s_idx : css.index("}", s_idx)]
+        assert "min-height: 24px;" in s_body, f"{sel} missing WCAG 2.5.8 min-height: 24px"
+    sfx_idx = css.index(".settings-sfx-slider {")
+    assert "height: 24px;" in css[sfx_idx : css.index("}", sfx_idx)]
     assert ".tt-cell-overlap-grid .week-tag.is-disjoint-week {" in css
     assert "order: -1;" in css
 

@@ -1204,6 +1204,19 @@
       flex-wrap: wrap;
     }
 
+    .docs-footer-links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 24px;
+      padding: 2px 4px;
+    }
+
+    @media (pointer: coarse) {
+      .docs-footer-links a {
+        min-height: 28px;
+      }
+    }
+
     /* Responsive */
     @media (max-width: 960px) {
       .docs-shell {

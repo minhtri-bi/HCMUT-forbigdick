@@ -263,11 +263,11 @@
     const inkRef = scheme === "dark" ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
     const surfaces = [canvasRgb, surfaceRgb, ...extraSurfaces].filter(Boolean);
     const minC = (rgb) => Math.min(...surfaces.map((bg) => contrastRatio(rgb, bg)));
-    if (minC(accentRgb) >= 4.55) return rgbToHex(accentRgb);
+    if (minC(accentRgb) >= 4.75) return rgbToHex(accentRgb);
     let best = accentRgb;
-    for (let step = 1; step <= 16; step += 1) {
-      best = mixRgb(accentRgb, inkRef, step / 16);
-      if (minC(best) >= 4.55) break;
+    for (let step = 1; step <= 20; step += 1) {
+      best = mixRgb(accentRgb, inkRef, step / 20);
+      if (minC(best) >= 4.75) break;
     }
     return rgbToHex(best);
   }
@@ -309,7 +309,7 @@
     return rgbToHex(best);
   }
 
-  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard, elevatedRgb = null) {
+  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard, elevatedRgb = null, accentSoftOnCardRgb = null) {
     const accHsl = rgbToHsl(accentRgb);
     const hasAccentChroma = accHsl.s >= 0.18;
     const baseRoles = isDark
@@ -363,13 +363,14 @@
       const slotOnCard = blendOverRgb(rgb, surfaceRgb, slotAlpha);
       const slotOnElev = elevatedRgb ? blendOverRgb(rgb, elevatedRgb, slotAlpha) : null;
       const softOnCard = blendOverRgb(rgb, surfaceRgb, softAlpha);
+      const softOnAccentCard = accentSoftOnCardRgb ? blendOverRgb(rgb, accentSoftOnCardRgb, softAlpha) : null;
       const inkHex = ensureReadableInk(
         inkBase,
         canvasRgb,
         surfaceRgb,
         isDark,
-        4.6,
-        [elevatedRgb, slotOnCard, slotOnElev, softOnCard]
+        4.75,
+        [elevatedRgb, slotOnCard, slotOnElev, softOnCard, softOnAccentCard]
       );
       return { rgb, hex: rgbToHex(rgb), on: pickOnAccent(rgb), ink: inkHex };
     };
@@ -673,6 +674,8 @@
     const accentSoftAlpha = isDark ? 0.15 : 0.11;
     const accentSoftOnCardRgb = blendOverRgb(effARgb, cardRgb, accentSoftAlpha);
     const accentSoftOnElevRgb = blendOverRgb(effARgb, elevatedRgb, accentSoftAlpha);
+    const accentSoftOnPaneRgb = blendOverRgb(effARgb, paneRgb, accentSoftAlpha);
+    const accentSoftOnRecessedRgb = blendOverRgb(effARgb, recessedRgb, accentSoftAlpha);
     const wellOnSelectedCardRgb = blendOverRgb(wellTintRgb, accentSoftOnCardRgb, 0.08);
 
     // Guarantee ink hierarchy against canvas, card, elevated & recessed wells (honest WCAG AA/AAA)
@@ -689,8 +692,12 @@
     const onAccent = pickOnAccent(effARgb);
     const accentInk = deriveAccessibleAccentInk(effARgb, cRgb, sRgb, scheme, [
       elevatedRgb,
+      paneRgb,
+      recessedRgb,
       accentSoftOnCardRgb,
       accentSoftOnElevRgb,
+      accentSoftOnPaneRgb,
+      accentSoftOnRecessedRgb,
     ]);
     const accentHover = isDark
       ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.14))
@@ -756,7 +763,8 @@
       isDark,
       cfg.slotPalette,
       cfg.autoGuard,
-      elevatedRgb
+      elevatedRgb,
+      accentSoftOnCardRgb
     );
     if (semantic.shifted) guardsApplied.push("slots");
 
@@ -12099,7 +12107,13 @@
       container.querySelectorAll(
         'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
       )
-    ).filter((el) => el.offsetParent !== null);
+    ).filter(
+      (el) =>
+        el.offsetParent !== null &&
+        el.getAttribute("tabindex") !== "-1" &&
+        el.getAttribute("aria-hidden") !== "true" &&
+        !el.closest('[hidden], [aria-hidden="true"]')
+    );
   }
 
   function openModal(modalEl, triggerEl, initialFocusEl) {
@@ -12396,6 +12410,25 @@
     }
   });
 
+  function trapFocusTab(ev, container) {
+    const focusables = getFocusable(container);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!container.contains(document.activeElement)) {
+      ev.preventDefault();
+      (ev.shiftKey ? last : first).focus();
+      return;
+    }
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  }
+
   document.addEventListener("keydown", (e) => {
     if (appErrorOverlayOpen) {
       const overlay = $("appErrorOverlay");
@@ -12412,17 +12445,7 @@
         return;
       }
       if (e.key === "Tab" && overlay) {
-        const focusables = getFocusable(overlay);
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        trapFocusTab(e, overlay);
       }
       return;
     }
@@ -12457,25 +12480,15 @@
         return;
       }
       if (e.key === "Tab") {
+        const helpPop = $("inlineHelpPopover");
         const rubricPop = $("rubricPopover");
         const trapRoot =
-          state.activeModal === $("settingsDrawer") &&
-          rubricPop &&
-          !rubricPop.hidden &&
-          rubricPop.contains(document.activeElement)
-            ? rubricPop
-            : state.activeModal;
-        const focusables = getFocusable(trapRoot);
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+          helpPop && !helpPop.hidden
+            ? helpPop
+            : state.activeModal === $("settingsDrawer") && rubricPop && !rubricPop.hidden
+              ? rubricPop
+              : state.activeModal;
+        trapFocusTab(e, trapRoot);
       }
       return;
     }
@@ -13105,6 +13118,10 @@
     const open = pop.hidden;
     pop.hidden = !open;
     $("btnRubric").setAttribute("aria-expanded", String(open));
+    if (open) {
+      const firstFocusable = getFocusable(pop)[0];
+      if (firstFocusable) firstFocusable.focus();
+    }
   });
   $("btnCloseRubric")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -24901,7 +24918,14 @@
       $("radarGroupSpread").innerHTML = "";
     }
     renderRadarTopBadge();
-    if ($("radarModal")) $("radarModal").hidden = true;
+    const modal = $("radarModal");
+    if (modal && !modal.hidden) {
+      if (typeof closeModal === "function") {
+        closeModal(modal, false);
+      } else {
+        modal.hidden = true;
+      }
+    }
   }
 
   async function toggleSessionWatch(nextActive) {

@@ -93,6 +93,25 @@
     }
   });
 
+  function trapFocusTab(ev, container) {
+    const focusables = getFocusable(container);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!container.contains(document.activeElement)) {
+      ev.preventDefault();
+      (ev.shiftKey ? last : first).focus();
+      return;
+    }
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  }
+
   document.addEventListener("keydown", (e) => {
     if (appErrorOverlayOpen) {
       const overlay = $("appErrorOverlay");
@@ -109,17 +128,7 @@
         return;
       }
       if (e.key === "Tab" && overlay) {
-        const focusables = getFocusable(overlay);
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        trapFocusTab(e, overlay);
       }
       return;
     }
@@ -154,25 +163,15 @@
         return;
       }
       if (e.key === "Tab") {
+        const helpPop = $("inlineHelpPopover");
         const rubricPop = $("rubricPopover");
         const trapRoot =
-          state.activeModal === $("settingsDrawer") &&
-          rubricPop &&
-          !rubricPop.hidden &&
-          rubricPop.contains(document.activeElement)
-            ? rubricPop
-            : state.activeModal;
-        const focusables = getFocusable(trapRoot);
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+          helpPop && !helpPop.hidden
+            ? helpPop
+            : state.activeModal === $("settingsDrawer") && rubricPop && !rubricPop.hidden
+              ? rubricPop
+              : state.activeModal;
+        trapFocusTab(e, trapRoot);
       }
       return;
     }
@@ -802,6 +801,10 @@
     const open = pop.hidden;
     pop.hidden = !open;
     $("btnRubric").setAttribute("aria-expanded", String(open));
+    if (open) {
+      const firstFocusable = getFocusable(pop)[0];
+      if (firstFocusable) firstFocusable.focus();
+    }
   });
   $("btnCloseRubric")?.addEventListener("click", (e) => {
     e.stopPropagation();

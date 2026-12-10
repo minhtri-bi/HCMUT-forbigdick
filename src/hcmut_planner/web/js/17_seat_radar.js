@@ -859,7 +859,14 @@
       $("radarGroupSpread").innerHTML = "";
     }
     renderRadarTopBadge();
-    if ($("radarModal")) $("radarModal").hidden = true;
+    const modal = $("radarModal");
+    if (modal && !modal.hidden) {
+      if (typeof closeModal === "function") {
+        closeModal(modal, false);
+      } else {
+        modal.hidden = true;
+      }
+    }
   }
 
   async function toggleSessionWatch(nextActive) {

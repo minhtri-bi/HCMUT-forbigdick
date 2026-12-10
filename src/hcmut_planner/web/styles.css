@@ -13730,6 +13730,8 @@ html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+  min-height: 24px;
+  padding: 2px 0;
   cursor: pointer;
   font-size: var(--fs-sm);
   font-weight: 600;
@@ -16207,7 +16209,7 @@ html[data-theme="swiss-ash"] .export-menu-icon.is-violet {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 24px;
+  min-height: 25px;
   margin-left: auto;
   border: 1px solid var(--hairline-strong);
   background: var(--glass-recessed);
@@ -17414,10 +17416,13 @@ html[data-theme="swiss-ash"] .export-menu-icon.is-violet {
 }
 
 .share-select-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--accent-ink);
-  padding: 2px 6px;
+  padding: 3px 8px;
 }
 
 .share-course-list {
@@ -19265,8 +19270,9 @@ html[data-theme="swiss-ash"] .export-menu-icon.is-violet {
 .smart-why-btn {
   display: inline-flex;
   align-items: center;
+  min-height: 24px;
   margin-left: 6px;
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 6px;
   font-size: var(--fs-xs);
   font-weight: 700;
@@ -19289,9 +19295,10 @@ html[data-theme="swiss-ash"] .export-menu-icon.is-violet {
   align-items: center;
   gap: 4px;
   align-self: flex-start;
+  min-height: 24px;
   margin-top: 2px;
-  padding: 2px 6px;
-  margin-left: -6px;
+  padding: 4px 7px;
+  margin-left: -7px;
   border-radius: 7px;
   font-size: var(--fs-xs);
   font-weight: 700;
@@ -19749,7 +19756,8 @@ details.bkal-err-details .mono {
 }
 
 .workspace-mode-btn.is-active .count-pill {
-  background: color-mix(in srgb, var(--accent) 84%, var(--on-accent));
+  background: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--on-accent) 30%, transparent);
   color: var(--on-accent);
 }
 
@@ -22236,7 +22244,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 .settings-sfx-slider {
   flex: 1 1 auto;
   min-width: 0;
-  height: 18px;
+  height: 24px;
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
@@ -23357,6 +23365,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   gap: 6px;
   max-height: 126px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .radar-grp-chip {
@@ -23953,7 +23962,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 .step-check,
 .rm-ms-check,
 .gpa-course-include,
-.gpa-retake-check {
+.gpa-retake-check,
+.share-course-check {
   appearance: none;
   -webkit-appearance: none;
   position: relative;
@@ -23972,14 +23982,16 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 }
 
 .step-check,
-.rm-ms-check {
+.rm-ms-check,
+.share-course-check {
   margin: 0;
 }
 
 .step-check::before,
 .rm-ms-check::before,
 .gpa-course-include::before,
-.gpa-retake-check::before {
+.gpa-retake-check::before,
+.share-course-check::before {
   content: "";
   width: 16px;
   height: 16px;
@@ -23989,7 +24001,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
-.step-check:checked::before {
+.step-check:checked::before,
+.share-course-check:checked::before {
   background: var(--emerald);
   border-color: var(--emerald);
 }
@@ -24004,7 +24017,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 .step-check:checked::after,
 .rm-ms-check:checked::after,
 .gpa-course-include:checked::after,
-.gpa-retake-check:checked::after {
+.gpa-retake-check:checked::after,
+.share-course-check:checked::after {
   content: "";
   position: absolute;
   width: 5px;
@@ -24015,7 +24029,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   transform: rotate(45deg);
 }
 
-.step-check:checked::after {
+.step-check:checked::after,
+.share-course-check:checked::after {
   border-right-color: var(--on-emerald);
   border-bottom-color: var(--on-emerald);
 }
@@ -24023,7 +24038,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 .step-check:focus-visible,
 .rm-ms-check:focus-visible,
 .gpa-course-include:focus-visible,
-.gpa-retake-check:focus-visible {
+.gpa-retake-check:focus-visible,
+.share-course-check:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-radius: 6px;
@@ -24041,14 +24057,23 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   .update-detail-link,
   .gpa-next-delta-chip.is-actionable,
   .gpa-weight-preset,
-  .gpa-axis-mark.is-btn {
+  .gpa-axis-mark.is-btn,
+  .gpa-scale-summary,
+  .inline-help-more,
+  .smart-why-btn,
+  .share-select-toggle {
     min-height: 28px;
+  }
+
+  .settings-sfx-slider {
+    height: 28px;
   }
 
   .step-check,
   .rm-ms-check,
   .gpa-course-include,
-  .gpa-retake-check {
+  .gpa-retake-check,
+  .share-course-check {
     width: 28px;
     height: 28px;
     min-width: 28px;
@@ -24074,7 +24099,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   .step-check,
   .rm-ms-check,
   .gpa-course-include,
-  .gpa-retake-check {
+  .gpa-retake-check,
+  .share-course-check {
     appearance: auto;
     -webkit-appearance: auto;
   }
@@ -24086,7 +24112,9 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   .gpa-course-include::before,
   .gpa-course-include::after,
   .gpa-retake-check::before,
-  .gpa-retake-check::after {
+  .gpa-retake-check::after,
+  .share-course-check::before,
+  .share-course-check::after {
     display: none !important;
   }
 }
