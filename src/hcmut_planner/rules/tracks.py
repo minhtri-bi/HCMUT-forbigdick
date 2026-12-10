@@ -636,6 +636,7 @@ def resolve_student_track_profile(
     target_semester: int = 4,
     projected_tctl: int | None = None,
     primary_prefixes: Iterable[str] = (),
+    total_terms: int | None = None,
 ) -> StudentTrackProfile:
     """Resolve canonical HCMUT program track (`CQ..SN`) and cohort band (`k25_plus` vs `k24_or_earlier`)."""
     tracks_cfg: Mapping[str, Any] = _CFG.get("tracks") or {}
@@ -872,13 +873,22 @@ def resolve_student_track_profile(
         exit_lang_code = "JPN_GC"
         exit_lang_label = "Chuẩn đầu ra Tiếng Nhật CTQT (JPN_GC / ENG_GE_2)"
 
-    # Academic year (1..4) from target_semester and projected_tctl
-    sem_year = max(1, min(4, (max(1, int(target_semester)) + 1) // 2))
+    # Academic year (1..max_year) from target_semester and projected_tctl
+    max_year = (
+        max(4, min(6, (int(total_terms) + 1) // 2))
+        if total_terms is not None
+        else (5 if track in {"PFIEV", "SN"} else 4)
+    )
+    sem_year = max(1, min(max_year, (max(1, int(target_semester)) + 1) // 2))
     if projected_tctl is not None:
         tctl_year = (
-            4
-            if projected_tctl >= 85
-            else (3 if projected_tctl >= 55 else (2 if projected_tctl >= 28 else 1))
+            5
+            if (max_year >= 5 and projected_tctl >= 120)
+            else (
+                4
+                if projected_tctl >= 85
+                else (3 if projected_tctl >= 55 else (2 if projected_tctl >= 28 else 1))
+            )
         )
         academic_year = max(sem_year, tctl_year) if target_semester <= 1 else sem_year
     else:

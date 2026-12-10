@@ -88,8 +88,8 @@ def infer_intake_year(program_name: str = "", student_class: str = "") -> int | 
     return None
 
 
-def infer_target_semester_for_intake(term: str, intake_year: int) -> int:
-    """Compute suggested curriculum semester (1..8) for an offering term & intake year."""
+def infer_target_semester_for_intake(term: str, intake_year: int, *, max_terms: int = 8) -> int:
+    """Compute suggested curriculum semester (1..max_terms, clamped to 8..12) for an offering term & intake year."""
     compact = re.sub(r"[\s_-]+", "", (term or "").strip().upper())
     m4 = re.search(r"(?:HK)?(20\d{2})([123])", compact)
     if m4:
@@ -101,8 +101,9 @@ def infer_target_semester_for_intake(term: str, intake_year: int) -> int:
             return 4
         year = 2000 + int(m2.group(1))
         sem = int(m2.group(2))
+    cap = max(8, min(12, int(max_terms)))
     raw_sem = (year - int(intake_year)) * 2 + min(2, sem)
-    return max(1, min(8, raw_sem))
+    return max(1, min(cap, raw_sem))
 
 
 def facade_override[T](module_name: str, attr: str, default: T) -> T:

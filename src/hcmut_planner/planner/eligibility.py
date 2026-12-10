@@ -513,6 +513,25 @@ def _prepare_solve_context(
     d1_credits_early = sum(
         _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
     )
+    catalog_total_req = (
+        int(program_enrichment.get("total_credits") or 0) if program_enrichment else 0
+    )
+    total_credits_required = (
+        catalog_total_req
+        if catalog_total_req > 0
+        else (
+            int(workspace.total_credits_required)
+            if int(workspace.total_credits_required or 0) > 0
+            else (sum(block_quotas.values()) or 128)
+        )
+    )
+    total_terms = infer_program_total_terms(
+        program_enrichment,
+        courses_by_code,
+        total_credits_required,
+        program_name=workspace.program_name,
+        program_id=effective_program_id_early,
+    )
     track_profile: StudentTrackProfile = resolve_student_track_profile(
         program_name=workspace.program_name,
         program_id=effective_program_id_early,
@@ -529,6 +548,7 @@ def _prepare_solve_context(
         target_semester=workspace.target_semester,
         projected_tctl=standing.projected_tctl,
         primary_prefixes=primary_prefixes,
+        total_terms=total_terms,
     )
     requirements_audit_early = audit_student_requirements(
         profile=track_profile,
@@ -1424,25 +1444,6 @@ def _prepare_solve_context(
         ),
     ]
 
-    catalog_total_req = (
-        int(program_enrichment.get("total_credits") or 0) if program_enrichment else 0
-    )
-    total_credits_required = (
-        catalog_total_req
-        if catalog_total_req > 0
-        else (
-            int(workspace.total_credits_required)
-            if int(workspace.total_credits_required or 0) > 0
-            else (sum(block_quotas.values()) or 128)
-        )
-    )
-    total_terms = infer_program_total_terms(
-        program_enrichment,
-        courses_by_code,
-        total_credits_required,
-        program_name=workspace.program_name,
-        program_id=effective_program_id_early,
-    )
     graduation_path_codes = frozenset(
         compute_graduation_critical_path(
             courses_by_code,

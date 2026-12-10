@@ -87,7 +87,7 @@ class WorkspaceLoadRequest(_RequestDto):
     source: Literal["cache", "demo", "json", "program_demo"] = "cache"
     workspace: WorkspaceData | None = None
     program_id: str = ""
-    target_semester: int = Field(default=4, ge=1, le=8)
+    target_semester: int = Field(default=4, ge=1, le=12)
 
     @model_validator(mode="after")
     def _validate_workspace_payload(self) -> Self:

@@ -870,7 +870,10 @@ def audit_student_requirements(
     if profile.academic_year <= 1:
         ctxh_stage = f"Năm 1: chưa chặn (hết N1 đạt ≥ {ctxh_upcoming_target}/15 ngày)"
     elif profile.academic_year >= 4:
-        ctxh_stage = f"Năm 4/ĐATN: ≥ {ctxh_required_now}/15 ngày (TN: {ctxh_upcoming_target} ngày)"
+        ctxh_stage = (
+            f"Năm {profile.academic_year}/ĐATN: ≥ {ctxh_required_now}/15 ngày "
+            f"(TN: {ctxh_upcoming_target} ngày)"
+        )
     else:
         ctxh_stage = (
             f"Năm {profile.academic_year}: ≥ {ctxh_required_now}/15 ngày "

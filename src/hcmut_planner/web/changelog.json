@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-10-ho-tro-day-du-he-5-nam-hk-9",
+    "deployed_at": "2026-12-10T13:53:24+07:00",
+    "title": "Hỗ trợ đầy đủ hệ 5 năm (HK 9–10) cho 15 ngành PFIEV & Song ngành",
+    "bullets": [
+      "Xếp lịch: nhận diện đúng khung 10 học kỳ cho toàn bộ 15 ngành PFIEV và Song ngành (Điện–Điện tử, Giao thông) thay vì kẹt ở HK 8, tự kích hoạt tiêu chí Đường băng Đồ án kỳ cuối (HK 9–10) trên Rubric 4 trụ cột, mở khóa Đồ án tốt nghiệp đúng kỳ và giữ chuẩn 8 HK cho ngành Kiến trúc (132 TC).",
+      "Trình khám phá CTĐT: mở rộng bộ chọn Học kỳ mẫu lên HK 9–10 (Năm 5 · Kỳ 1–2) kèm nhãn 10 HK cho chương trình 5 năm, tự gợi ý đúng học kỳ theo khóa (K2022 → HK 8, K2021 trở về trước → HK 9) và cho phép tải lịch mẫu đầy đủ từ HK 1 đến HK 10.",
+      "Lộ trình & Quét MyBK: tự suy luận học kỳ 9–10 khi quét dữ liệu MyBK của sinh viên K2021 trở về trước thuộc hệ PFIEV hoặc Song ngành, nâng chuẩn Năm học lên Năm 5, cập nhật mốc CTXH Năm 5/ĐATN và đồng bộ trang hướng dẫn /docs."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-10-nang-do-tuong-phan-8-bo-mau",
     "deployed_at": "2026-12-10T12:16:41+07:00",
     "title": "Nâng độ tương phản 8 bộ màu, sửa nút lưu PNG điện thoại & tối ưu thao tác phím tắt",

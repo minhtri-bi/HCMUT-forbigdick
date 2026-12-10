@@ -13199,20 +13199,58 @@
     return cohorts[0];
   }
 
-  function suggestedSemesterForCohortYear(cohortYear) {
+  function normalizeCatalogTotalTerms(cohortObj) {
+    const raw = Number(cohortObj?.total_terms);
+    if (!Number.isFinite(raw) || raw < 8) return 8;
+    return Math.max(8, Math.min(12, Math.trunc(raw)));
+  }
+
+  function renderCatalogSemesterOptions(totalTerms) {
+    const semSel = $("selCatalogSemester");
+    if (!semSel) return;
+    const rawTerms = Number(totalTerms);
+    const maxTerms =
+      Number.isFinite(rawTerms) && rawTerms >= 8
+        ? Math.max(8, Math.min(12, Math.trunc(rawTerms)))
+        : 8;
+    const prevRaw = Number(semSel.value);
+    const opts = [];
+    for (let k = 1; k <= maxTerms; k += 1) {
+      const y = Math.ceil(k / 2);
+      const s = ((k - 1) % 2) + 1;
+      opts.push(`<option value="${k}">HK ${k} (Năm ${y} · Kỳ ${s})</option>`);
+    }
+    semSel.innerHTML = opts.join("");
+    if (Number.isFinite(prevRaw) && prevRaw >= 1) {
+      semSel.value = String(Math.max(1, Math.min(maxTerms, Math.trunc(prevRaw))));
+    } else {
+      semSel.value = "4";
+    }
+  }
+
+  function suggestedSemesterForCohortYear(cohortYear, totalTerms = 8) {
+    const rawTerms = Number(totalTerms);
+    const maxTerms =
+      Number.isFinite(rawTerms) && rawTerms >= 8
+        ? Math.max(8, Math.min(12, Math.trunc(rawTerms)))
+        : 8;
     const y = Number(cohortYear);
     if (!Number.isFinite(y) || y <= 0) return 4;
-    if (y >= 2026) return 2;
-    if (y === 2025 || y === 2024) return 4;
-    if (y === 2023) return 6;
-    return 7;
+    let suggested;
+    if (y >= 2026) suggested = 2;
+    else if (y === 2025 || y === 2024) suggested = 4;
+    else if (y === 2023) suggested = 6;
+    else if (maxTerms >= 10) suggested = y === 2022 ? 8 : 9;
+    else suggested = 7;
+    return Math.max(1, Math.min(maxTerms, suggested));
   }
 
   function applySuggestedSemesterForCohort(cohortObj) {
     if (state.catalogSemesterTouched) return;
     const semSel = $("selCatalogSemester");
     if (!semSel || !cohortObj) return;
-    const suggested = String(suggestedSemesterForCohortYear(cohortObj.cohort_year));
+    const totalTerms = normalizeCatalogTotalTerms(cohortObj);
+    const suggested = String(suggestedSemesterForCohortYear(cohortObj.cohort_year, totalTerms));
     if (Array.from(semSel.options).some((o) => o.value === suggested)) {
       semSel.value = suggested;
     }
@@ -13237,6 +13275,7 @@
     }
     const cohortObj = chosen.cohorts.find((c) => String(c.program_id) === programId);
     const cohortText = formatCohortLabel(cohortObj?.cohort || cohortObj?.cohort_year || "");
+    const totalTerms = normalizeCatalogTotalTerms(cohortObj);
     if (sumEl) {
       let summaryText = "";
       if (cohortObj && (cohortObj.k_range || cohortObj.birth_years || cohortObj.start_term)) {
@@ -13252,6 +13291,7 @@
         const statParts = [applyHead];
         if (cohortObj.courses_count != null) statParts.push(`${cohortObj.courses_count} môn`);
         if (cohortObj.total_credits != null) statParts.push(`${cohortObj.total_credits} TC`);
+        if (totalTerms > 8) statParts.push(`${totalTerms} HK`);
         summaryText = statParts.join(" · ");
       } else {
         const fallbackParts = [
@@ -13259,6 +13299,7 @@
           cohortObj?.applicable_label || cohortText,
           cohortObj?.courses_count != null ? `${cohortObj.courses_count} môn` : "",
           cohortObj?.total_credits != null ? `${cohortObj.total_credits} TC` : "",
+          totalTerms > 8 ? `${totalTerms} HK` : "",
           `HK ${semVal}`,
         ].filter(Boolean);
         summaryText = fallbackParts.join(" · ");
@@ -13305,6 +13346,7 @@
       sel.value = String((defCohort || chosen.cohorts[0]).program_id);
     }
     const selectedCohort = chosen.cohorts.find((c) => String(c.program_id) === sel.value);
+    renderCatalogSemesterOptions(normalizeCatalogTotalTerms(selectedCohort));
     applySuggestedSemesterForCohort(selectedCohort);
     updateCatalogSelectionSummary();
   }
@@ -13579,6 +13621,7 @@
             if ($("selCatalogCohort")) {
               $("selCatalogCohort").value = firstNewId;
               const cohortObj = match.cohorts.find((c) => String(c.program_id) === firstNewId);
+              renderCatalogSemesterOptions(normalizeCatalogTotalTerms(cohortObj));
               applySuggestedSemesterForCohort(cohortObj);
               updateCatalogSelectionSummary();
             }
@@ -13667,7 +13710,9 @@
 
   async function loadSelectedProgramDemo() {
     const programId = $("selCatalogCohort")?.value || "";
-    const targetSemester = Number($("selCatalogSemester")?.value) || 4;
+    const rawSem = Number($("selCatalogSemester")?.value);
+    const targetSemester =
+      Number.isFinite(rawSem) && rawSem >= 1 ? Math.max(1, Math.min(12, Math.trunc(rawSem))) : 4;
     const errEl = $("catalogError");
     const loadBtn = $("btnLoadProgramDemo");
     if (!programId) return;
@@ -13788,6 +13833,7 @@
     const chosen = entries.find((e) => e.majorKey === state.catalogMajorKey);
     const progId = $("selCatalogCohort")?.value || "";
     const cohortObj = chosen?.cohorts.find((c) => String(c.program_id) === progId);
+    renderCatalogSemesterOptions(normalizeCatalogTotalTerms(cohortObj));
     applySuggestedSemesterForCohort(cohortObj);
     updateCatalogSelectionSummary();
   });
