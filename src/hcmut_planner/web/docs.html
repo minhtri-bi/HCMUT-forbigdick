@@ -2,7 +2,7 @@
 <html lang="vi" data-theme="pure-black" data-scheme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%2309090B'/%3E%3Crect%20x='0.75'%20y='0.75'%20width='30.5'%20height='30.5'%20rx='7.25'%20stroke='%2327272A'%20stroke-width='1.5'%20fill='none'/%3E%3Crect%20x='6'%20y='6'%20width='8'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='6'%20y='16'%20width='8'%20height='10'%20rx='2'%20fill='%23F5F5F7'/%3E%3Crect%20x='16'%20y='18'%20width='10'%20height='8'%20rx='2'%20fill='%23F5F5F7'/%3E%3Cpath%20d='M17.5%2014.5L24.5%207.5M18.5%207.5H24.5V13.5'%20stroke='%2334D399'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'%20fill='none'/%3E%3C/svg%3E">
   <title>Hướng dẫn sử dụng — BK Plan</title>
@@ -464,8 +464,10 @@
       text-underline-offset: 3px;
     }
 
-    a:hover {
-      color: var(--accent-hover);
+    @media (hover: hover) and (pointer: fine) {
+      a:hover {
+        color: var(--accent-hover);
+      }
     }
 
     code {
@@ -524,10 +526,12 @@
       transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
     }
 
-    .back-link:hover {
-      color: var(--accent-ink);
-      border-color: var(--accent-border);
-      transform: translateY(-1px);
+    @media (hover: hover) and (pointer: fine) {
+      .back-link:hover {
+        color: var(--accent-ink);
+        border-color: var(--accent-border);
+        transform: translateY(-1px);
+      }
     }
 
     .brand-divider {
@@ -569,14 +573,16 @@
       white-space: nowrap;
     }
 
-    .top-pill-link:hover {
-      background: var(--accent);
-      color: var(--on-accent);
-      border-color: var(--accent);
-    }
+    @media (hover: hover) and (pointer: fine) {
+      .top-pill-link:hover {
+        background: var(--accent);
+        color: var(--on-accent);
+        border-color: var(--accent);
+      }
 
-    html[data-theme="dark"] .top-pill-link:hover {
-      color: var(--on-accent);
+      html[data-theme="dark"] .top-pill-link:hover {
+        color: var(--on-accent);
+      }
     }
 
     .theme-btn {
@@ -596,9 +602,11 @@
       white-space: nowrap;
     }
 
-    .theme-btn:hover {
-      border-color: var(--accent-border);
-      color: var(--accent-ink);
+    @media (hover: hover) and (pointer: fine) {
+      .theme-btn:hover {
+        border-color: var(--accent-border);
+        color: var(--accent-ink);
+      }
     }
 
     /* Main Shell */
@@ -625,6 +633,7 @@
       box-shadow: var(--shadow-sm);
       max-height: calc(100vh - 100px);
       overflow-y: auto;
+      overscroll-behavior: contain;
     }
 
     .toc-heading {
@@ -658,9 +667,11 @@
       transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
 
-    .toc-link:hover {
-      background: var(--accent-soft);
-      color: var(--accent-ink);
+    @media (hover: hover) and (pointer: fine) {
+      .toc-link:hover {
+        background: var(--accent-soft);
+        color: var(--accent-ink);
+      }
     }
 
     .toc-link.is-active {
@@ -725,8 +736,6 @@
       padding: 24px 26px;
       border-radius: var(--radius-lg);
       background: var(--glass-card);
-      -webkit-backdrop-filter: blur(24px) saturate(185%);
-      backdrop-filter: blur(24px) saturate(185%);
       border: 1px solid var(--glass-border);
       box-shadow: var(--shadow-md);
     }
@@ -752,13 +761,15 @@
       line-height: 1.25;
       letter-spacing: -0.02em;
       color: var(--ink);
+      text-wrap: balance;
     }
 
     .docs-hero p {
       margin: 0;
-      max-width: 68ch;
+      max-width: 64ch;
       color: var(--ink-secondary);
       font-size: 15px;
+      text-wrap: pretty;
     }
 
     /* Section Cards */
@@ -766,8 +777,6 @@
       padding: 24px 26px;
       border-radius: var(--radius-lg);
       background: var(--glass-card);
-      -webkit-backdrop-filter: blur(22px) saturate(180%);
-      backdrop-filter: blur(22px) saturate(180%);
       border: 1px solid var(--glass-border);
       box-shadow: var(--shadow-sm);
       transition: box-shadow 220ms ease, border-color 220ms ease;
@@ -795,6 +804,7 @@
       line-height: 1.3;
       letter-spacing: -0.015em;
       color: var(--ink);
+      text-wrap: balance;
     }
 
     .doc-section h3 {
@@ -803,12 +813,14 @@
       font-size: 16px;
       line-height: 1.4;
       color: var(--ink);
+      text-wrap: balance;
     }
 
     .doc-section p {
       margin: 0 0 12px;
       color: var(--ink-secondary);
-      max-width: 76ch;
+      max-width: 64ch;
+      text-wrap: pretty;
     }
 
     .doc-section p:last-child {
@@ -820,11 +832,13 @@
       margin: 8px 0 14px;
       padding-left: 22px;
       color: var(--ink-secondary);
-      max-width: 76ch;
+      max-width: 64ch;
+      text-wrap: pretty;
     }
 
     .doc-section li {
       margin-bottom: 7px;
+      text-wrap: pretty;
     }
 
     .doc-section li strong {
@@ -871,14 +885,16 @@
       padding: 14px 16px;
       border-radius: var(--radius-md);
       background: var(--glass-sub);
-      border: 1px solid var(--hairline);
+      border: 1px solid var(--hairline-soft);
     }
 
+    .mini-card h3,
     .mini-card h4 {
       margin: 0 0 6px;
       font-size: 15px;
       line-height: 1.35;
       color: var(--ink);
+      text-wrap: balance;
     }
 
     .mini-card p,
@@ -887,6 +903,7 @@
       font-size: 14px;
       line-height: 1.55;
       color: var(--ink-secondary);
+      text-wrap: pretty;
     }
 
     .mini-card ul {
@@ -1044,7 +1061,7 @@
 
     .changelog-entry.is-recent {
       border-color: var(--accent-border);
-      box-shadow: inset 3px 0 0 var(--accent);
+      background: color-mix(in srgb, var(--accent-soft) 45%, var(--glass-sub));
     }
 
     .changelog-entry-top {
@@ -1068,14 +1085,17 @@
       font-size: 16px;
       line-height: 1.4;
       color: var(--ink);
+      text-wrap: balance;
     }
 
     .changelog-bullets {
       margin: 0;
       padding-left: 20px;
+      max-width: 64ch;
       font-size: 14px;
       line-height: 1.6;
       color: var(--ink-secondary);
+      text-wrap: pretty;
     }
 
     .changelog-bullets li {
@@ -1109,14 +1129,19 @@
       cursor: pointer;
     }
 
-    .btn-action:hover {
-      background: var(--accent-hover);
+    html[data-theme="dark"] .btn-action {
       color: var(--on-accent);
     }
 
-    html[data-theme="dark"] .btn-action,
-    html[data-theme="dark"] .btn-action:hover {
-      color: var(--on-accent);
+    @media (hover: hover) and (pointer: fine) {
+      .btn-action:hover {
+        background: var(--accent-hover);
+        color: var(--on-accent);
+      }
+
+      html[data-theme="dark"] .btn-action:hover {
+        color: var(--on-accent);
+      }
     }
 
     .btn-secondary {
@@ -1135,9 +1160,11 @@
       cursor: pointer;
     }
 
-    .btn-secondary:hover {
-      border-color: var(--accent-border);
-      color: var(--accent-ink);
+    @media (hover: hover) and (pointer: fine) {
+      .btn-secondary:hover {
+        border-color: var(--accent-border);
+        color: var(--accent-ink);
+      }
     }
 
     .changelog-state {
@@ -1180,7 +1207,7 @@
     /* Responsive */
     @media (max-width: 960px) {
       .docs-shell {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         padding: 16px 14px 44px;
         gap: 0;
       }
@@ -1200,7 +1227,7 @@
 
       .card-grid,
       .endpoint-list {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
       }
     }
 
@@ -1223,7 +1250,14 @@
       *,
       *::before,
       *::after {
-        transition: none !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+      }
+      .back-link {
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+      .toc-mobile summary::after {
+        transition: none;
       }
     }
   </style>
@@ -1378,13 +1412,13 @@
 
         <div class="card-grid">
           <div class="mini-card">
-            <h4>Tầng 1 · Bắt buộc</h4>
+            <h3>Tầng 1 · Bắt buộc</h3>
             <p>
               Bao gồm các môn bắt buộc đến hạn/trễ hạn theo Kế hoạch giảng dạy (KHGD) và các môn học lại chưa qua (điểm <code>F</code>, <code>KD</code>..., kể cả môn <code>0 TC</code> chưa đạt). Bộ giải luôn ưu tiên giữ Tầng 1 trước khi lấp Tầng 2.
             </p>
           </div>
           <div class="mini-card">
-            <h4>Tầng 2 · Tự chọn mới &amp; Học cải thiện</h4>
+            <h3>Tầng 2 · Tự chọn mới &amp; Học cải thiện</h3>
             <p>
               Gồm môn tự chọn mới và môn học cải thiện điểm để nâng GPA. Bạn tùy chọn 5 chính sách phối hợp (<em>Cân bằng</em>, <em>Ưu tiên mới</em>, <em>Ưu tiên cải thiện</em>, <em>Chỉ môn mới</em>, <em>Chỉ cải thiện</em>), ngưỡng điểm cải thiện (<code>≤ B+</code> đến <code>Chỉ D</code>) và giới hạn số môn cải thiện.
             </p>
@@ -2026,14 +2060,14 @@
 
         <div class="card-grid">
           <div class="mini-card">
-            <h4>Tìm môn theo tên/mã, trải nhóm lớp &amp; báo lỗi ngay</h4>
+            <h3>Tìm môn theo tên/mã, trải nhóm lớp &amp; báo lỗi ngay</h3>
             <p>
               Gõ <strong>tên môn tiếng Việt</strong> (có dấu hoặc không dấu, ví dụ <code>Giải tích</code>, <code>Hệ điều hành</code>, <code>Tiếng Nhật</code>) hoặc <strong>mã môn</strong> (<code>CO2039</code>, <code>EE2003</code>) để mở danh sách gợi ý toàn trường (13 khoa + môn phụ 0 TC).
               Khi chọn 1 môn, toàn bộ <strong>mã nhóm lớp mở đúng của môn đó</strong> sẽ tự trải ra bên dưới kèm sĩ số thực tế (<code>49/50</code>), lịch học và trạng thái <strong>Khớp lịch</strong> nhận biết tuần học; nếu nhập mã môn không tồn tại, môn không mở lớp trong đợt ĐKMH này hoặc sai mã nhóm, Radar báo lỗi trực tiếp ngay lập tức.
             </p>
           </div>
           <div class="mini-card">
-            <h4>Săn +Δ Rubric tự động ngay trong popup</h4>
+            <h3>Săn +Δ Rubric tự động ngay trong popup</h3>
             <p>
               Từ phương án bạn đang chọn, BK Plan chạy giả lập <strong>What-If</strong> trên các nhóm đang đầy theo 3 dạng:
               <strong>Đổi nhóm</strong> (cùng môn, bớt giờ chờ/tăng ngày trống), <strong>Thêm môn</strong> (bổ sung môn mở suất khớp tuần học),

@@ -251,11 +251,16 @@
       .forEach((el) => el.classList.remove("is-slot-selecting"));
   }
 
-  function closeSlotContextMenu() {
+  function closeSlotContextMenu(restoreFocus = false) {
     const menu = $("slotContextMenu");
     if (menu) menu.hidden = true;
+    const prevTrigger = state.slotCtxTrigger;
     state.slotCtx = null;
+    state.slotCtxTrigger = null;
     clearSlotSelectionVisuals();
+    if (restoreFocus === true && prevTrigger && typeof prevTrigger.focus === "function") {
+      prevTrigger.focus();
+    }
   }
 
   function openSlotContextMenu({ x, y, day, startPeriod, endPeriod, sourceGrid = "timetable" }) {
@@ -263,6 +268,7 @@
     if (!menu) return;
     closeCoursePopover();
     closeVariantPopover();
+    state.slotCtxTrigger = document.activeElement;
 
     const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
     const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));

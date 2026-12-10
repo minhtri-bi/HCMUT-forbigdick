@@ -809,7 +809,7 @@
   $("btnOpenRoadmapMobile")?.addEventListener("click", () => {
     state.stageView = "roadmap";
     state.lastPlannerView = "roadmap";
-    state.mobileTab = "steps";
+    state.mobileTab = "roadmap";
     renderApp();
     syncUrlHash();
   });
@@ -957,6 +957,9 @@
   $("btnOpenExportPng")?.addEventListener("click", (e) => {
     if ($("exportMenuPopover")) $("exportMenuPopover").hidden = true;
     $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    openExportPngModal(e.currentTarget);
+  });
+  $("btnOpenExportPngMobile")?.addEventListener("click", (e) => {
     openExportPngModal(e.currentTarget);
   });
   $("btnCloseExportPng")?.addEventListener("click", () => closeModal($("exportPngModal"), true));

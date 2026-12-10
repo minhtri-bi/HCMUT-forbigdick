@@ -140,6 +140,16 @@
           $("btnRubric")?.focus();
           return;
         }
+        if (
+          state.activeModal === $("radarModal") &&
+          $("radarCourseSuggest") &&
+          !$("radarCourseSuggest").hidden
+        ) {
+          if (typeof closeRadarSuggest === "function") closeRadarSuggest();
+          else $("radarCourseSuggest").hidden = true;
+          $("inpRadarCourseSearch")?.focus();
+          return;
+        }
         closeModal(state.activeModal, true);
         return;
       }
@@ -174,43 +184,61 @@
       }
       if ($("themePopover") && !$("themePopover").hidden) {
         closeThemePopover(true);
+        return;
       }
       if ($("updatesPopover") && !$("updatesPopover").hidden) {
-        closeUpdatesPopover();
+        closeUpdatesPopover(true);
+        return;
       }
-      if (!$("coursePopover").hidden) closeCoursePopover();
+      if (!$("coursePopover").hidden) {
+        closeCoursePopover(true);
+        return;
+      }
+      let focusRestoreEl = null;
       if (!$("profilePopover").hidden) {
         $("profilePopover").hidden = true;
-        $("btnProfile").setAttribute("aria-expanded", "false");
+        $("btnProfile")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = $("btnProfile");
       }
       if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
         $("mybkMonitorPopover").hidden = true;
         $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnMybkHealthPill");
       }
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
-        $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+        $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnPlanAlerts");
       }
       if ($("scorePopover") && !$("scorePopover").hidden) {
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnPlanScore");
       }
       if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
         $("exportMenuPopover").hidden = true;
         $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnExportMenu");
       }
       if ($("stepsMorePopover") && !$("stepsMorePopover").hidden) {
         $("stepsMorePopover").hidden = true;
         $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnStepsMoreMenu");
       }
       if ($("rubricPopover") && !$("rubricPopover").hidden) {
         closeRubricPopover();
+        focusRestoreEl = focusRestoreEl || $("btnRubric");
       }
       if ($("variantPopover") && !$("variantPopover").hidden) {
-        closeVariantPopover();
+        closeVariantPopover(true);
+        return;
       }
       if ($("slotContextMenu") && !$("slotContextMenu").hidden) {
-        closeSlotContextMenu();
+        closeSlotContextMenu(true);
+        return;
+      }
+      if (focusRestoreEl && typeof focusRestoreEl.focus === "function") {
+        focusRestoreEl.focus();
       }
       return;
     }

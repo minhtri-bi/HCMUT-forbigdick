@@ -178,6 +178,44 @@
     pop.style.top = `${Math.round(top)}px`;
   }
 
+  let inlineHelpOpenedAt = 0;
+  let inlineHelpScrollOrigin = { winY: 0, stageTop: 0, drawerTop: 0 };
+
+  function snapshotInlineHelpScroll() {
+    const stage = $("stageScroll");
+    const drawerBody = document.querySelector("#settingsDrawer .drawer-body");
+    return {
+      winY: window.scrollY || window.pageYOffset || 0,
+      stageTop: stage ? stage.scrollTop : 0,
+      drawerTop: drawerBody ? drawerBody.scrollTop : 0,
+    };
+  }
+
+  function handleInlineHelpScroll() {
+    const pop = $("inlineHelpPopover");
+    if (!pop || pop.hidden) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - inlineHelpOpenedAt < 180) {
+      if (activeInlineHelpTrigger && document.body.contains(activeInlineHelpTrigger)) {
+        positionInlineHelpPopover(pop, activeInlineHelpTrigger);
+      }
+      return;
+    }
+    const cur = snapshotInlineHelpScroll();
+    const maxDelta = Math.max(
+      Math.abs(cur.winY - inlineHelpScrollOrigin.winY),
+      Math.abs(cur.stageTop - inlineHelpScrollOrigin.stageTop),
+      Math.abs(cur.drawerTop - inlineHelpScrollOrigin.drawerTop)
+    );
+    if (maxDelta <= 12) {
+      if (activeInlineHelpTrigger && document.body.contains(activeInlineHelpTrigger)) {
+        positionInlineHelpPopover(pop, activeInlineHelpTrigger);
+      }
+      return;
+    }
+    closeInlineHelpPopover();
+  }
+
   function toggleInlineHelpForTrigger(triggerEl) {
     const pop = $("inlineHelpPopover");
     if (!pop || !triggerEl) return;
@@ -205,6 +243,8 @@
     }
 
     activeInlineHelpTrigger = triggerEl;
+    inlineHelpOpenedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    inlineHelpScrollOrigin = snapshotInlineHelpScroll();
     triggerEl.setAttribute("aria-expanded", "true");
     positionInlineHelpPopover(pop, triggerEl);
     sfx()?.playPop("in");
@@ -229,33 +269,11 @@
     { passive: true }
   );
 
-  window.addEventListener(
-    "scroll",
-    () => {
-      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
-        closeInlineHelpPopover();
-      }
-    },
-    { passive: true }
-  );
-
-  $("stageScroll")?.addEventListener(
-    "scroll",
-    () => {
-      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
-        closeInlineHelpPopover();
-      }
-    },
-    { passive: true }
-  );
-
+  window.addEventListener("scroll", handleInlineHelpScroll, { passive: true });
+  $("stageScroll")?.addEventListener("scroll", handleInlineHelpScroll, { passive: true });
   document.querySelector("#settingsDrawer .drawer-body")?.addEventListener(
     "scroll",
-    () => {
-      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
-        closeInlineHelpPopover();
-      }
-    },
+    handleInlineHelpScroll,
     { passive: true }
   );
 
@@ -304,9 +322,12 @@
     return `${Math.max(1, Math.floor(diffSec / 86400))} ngày trước`;
   }
 
-  function closeUpdatesPopover() {
+  function closeUpdatesPopover(restoreFocus = false) {
     if ($("updatesPopover")) $("updatesPopover").hidden = true;
     $("btnUpdatesPopover")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus === true && $("btnUpdatesPopover")) {
+      $("btnUpdatesPopover").focus();
+    }
   }
 
   function renderUpdatesUi() {

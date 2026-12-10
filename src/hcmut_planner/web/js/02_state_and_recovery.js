@@ -495,8 +495,10 @@
     }
     if (state.stageView === "gpa") state.mobileTab = "gpa";
     else if (state.stageView === "bkalendar") state.mobileTab = "bkalendar";
-    else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
-    else if (state.mobileTab === "gpa" || state.mobileTab === "bkalendar") state.mobileTab = "calendar";
+    else if (state.stageView === "steps") state.mobileTab = "steps";
+    else if (state.stageView === "excluded") state.mobileTab = "excluded";
+    else if (state.stageView === "roadmap") state.mobileTab = "roadmap";
+    else if (state.mobileTab === "gpa" || state.mobileTab === "bkalendar" || state.mobileTab === "excluded" || state.mobileTab === "roadmap") state.mobileTab = "calendar";
     const rank = Number(params.get("rank") || "1");
     if (Number.isFinite(rank) && rank >= 1) state.selectedRank = rank;
     state.creditFilter = params.get("tc") || "ALL";

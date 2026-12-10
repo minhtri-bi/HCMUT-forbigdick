@@ -1846,7 +1846,9 @@
         }
         if (state.stageView === "gpa") state.mobileTab = "gpa";
         else if (state.stageView === "calendar") state.mobileTab = "calendar";
-        else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
+        else if (state.stageView === "steps") state.mobileTab = "steps";
+        else if (state.stageView === "excluded") state.mobileTab = "excluded";
+        else if (state.stageView === "roadmap") state.mobileTab = "roadmap";
         renderApp();
       };
       if (useViewTransition) {

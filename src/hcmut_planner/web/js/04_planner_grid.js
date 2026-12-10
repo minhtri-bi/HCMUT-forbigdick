@@ -83,6 +83,19 @@
       }
     }
 
+    const wsHeading = $("workspaceHeading");
+    if (wsHeading) {
+      const headingMap = {
+        calendar: "Xếp lịch thời khóa biểu",
+        steps: "Trợ lý ĐKMH",
+        excluded: "Môn bị loại và xung đột lịch",
+        roadmap: "Lộ trình chương trình đào tạo",
+        gpa: "Tính và mô phỏng điểm GPA",
+        bkalendar: "BKalendar — Xuất thời khóa biểu",
+      };
+      wsHeading.textContent = headingMap[state.stageView] || headingMap.calendar;
+    }
+
     $("landingView").hidden = true;
     $("workbenchView").hidden = false;
     $("profileAnchor").hidden = false;
@@ -980,9 +993,12 @@
     closeVariantPopover();
   }
 
-  function closeVariantPopover() {
+  function closeVariantPopover(restoreFocus = false) {
     if ($("variantPopover")) $("variantPopover").hidden = true;
     $("btnVariantLabel")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus === true && $("btnVariantLabel")) {
+      $("btnVariantLabel").focus();
+    }
   }
 
   function renderVariantControls(baseCluster, activePlan) {

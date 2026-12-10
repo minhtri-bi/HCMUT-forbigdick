@@ -779,10 +779,18 @@
     }
   }
 
-  async function openRadarModal() {
+  async function openRadarModal(triggerEl = null) {
     const modal = $("radarModal");
     if (!modal) return;
-    modal.hidden = false;
+    const resolvedTrigger =
+      triggerEl && typeof triggerEl.focus === "function"
+        ? triggerEl
+        : document.activeElement;
+    if (typeof openModal === "function") {
+      openModal(modal, resolvedTrigger, $("inpRadarCourseSearch"));
+    } else {
+      modal.hidden = false;
+    }
     radarState.unreadAlerts = 0;
     renderRadarTopBadge();
     sfx()?.playPop("in");
@@ -798,13 +806,18 @@
     }
   }
 
-  function closeRadarModal() {
+  function closeRadarModal(restoreFocus = true) {
     const modal = $("radarModal");
     if (!modal || modal.hidden) return;
-    modal.hidden = true;
-    closeRadarSuggest();
+    const shouldRestore = restoreFocus !== false;
+    if (typeof closeModal === "function") {
+      closeModal(modal, shouldRestore);
+    } else {
+      modal.hidden = true;
+      closeRadarSuggest();
+      syncRadarTimersAndSse();
+    }
     sfx()?.playPop("out");
-    syncRadarTimersAndSse();
   }
 
   function resetRadarClientState() {
@@ -915,11 +928,11 @@
     }
   }
 
-  $("btnOpenRadar")?.addEventListener("click", openRadarModal);
-  $("btnOpenRadarMobile")?.addEventListener("click", openRadarModal);
-  $("btnCloseRadar")?.addEventListener("click", closeRadarModal);
+  $("btnOpenRadar")?.addEventListener("click", (e) => openRadarModal(e.currentTarget));
+  $("btnOpenRadarMobile")?.addEventListener("click", (e) => openRadarModal(e.currentTarget));
+  $("btnCloseRadar")?.addEventListener("click", () => closeRadarModal(true));
   $("radarModal")?.addEventListener("click", (e) => {
-    if (e.target === $("radarModal")) closeRadarModal();
+    if (e.target === $("radarModal")) closeRadarModal(true);
   });
 
   $("btnRadarToggleWatch")?.addEventListener("click", () => {
@@ -946,7 +959,7 @@
   });
 
   $("btnRadarOpenLogin")?.addEventListener("click", () => {
-    closeRadarModal();
+    closeRadarModal(false);
     if (typeof openModal === "function" && $("loginModal")) {
       openModal($("loginModal"));
     } else if ($("btnChangeAccount")) {
@@ -1508,12 +1521,6 @@
   $("btnRadarRefreshPersonal")?.addEventListener("click", () =>
     runPersonalRadarPoll([], { silent: false })
   );
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && $("radarModal") && !$("radarModal").hidden) {
-      closeRadarModal();
-    }
-  });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.hasWorkspace) {

@@ -247,14 +247,24 @@
     return cLight >= 4.5 ? "#ffffff" : "#000000";
   }
 
-  function deriveAccessibleAccentInk(accentRgb, canvasRgb, surfaceRgb, scheme) {
+  function blendOverRgb(fg, bg, alpha) {
+    const a = Math.max(0, Math.min(1, alpha));
+    return {
+      r: Math.round(fg.r * a + bg.r * (1 - a)),
+      g: Math.round(fg.g * a + bg.g * (1 - a)),
+      b: Math.round(fg.b * a + bg.b * (1 - a)),
+    };
+  }
+
+  function deriveAccessibleAccentInk(accentRgb, canvasRgb, surfaceRgb, scheme, extraSurfaces = []) {
     const inkRef = scheme === "dark" ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
-    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
-    if (minC(accentRgb) >= 4.5) return rgbToHex(accentRgb);
+    const surfaces = [canvasRgb, surfaceRgb, ...extraSurfaces].filter(Boolean);
+    const minC = (rgb) => Math.min(...surfaces.map((bg) => contrastRatio(rgb, bg)));
+    if (minC(accentRgb) >= 4.55) return rgbToHex(accentRgb);
     let best = accentRgb;
-    for (let step = 1; step <= 12; step += 1) {
-      best = mixRgb(accentRgb, inkRef, step / 12);
-      if (minC(best) >= 4.5) break;
+    for (let step = 1; step <= 16; step += 1) {
+      best = mixRgb(accentRgb, inkRef, step / 16);
+      if (minC(best) >= 4.55) break;
     }
     return rgbToHex(best);
   }
@@ -283,19 +293,20 @@
     return { rgb: bestMix, adjusted: true };
   }
 
-  function ensureReadableInk(baseRgb, canvasRgb, surfaceRgb, isDark, minRatio) {
+  function ensureReadableInk(baseRgb, canvasRgb, surfaceRgb, isDark, minRatio, extraSurfaces = []) {
     const target = isDark ? RGB_WHITE : RGB_NEAR_BLACK;
-    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
+    const surfaces = [canvasRgb, surfaceRgb, ...extraSurfaces].filter(Boolean);
+    const minC = (rgb) => Math.min(...surfaces.map((bg) => contrastRatio(rgb, bg)));
     if (minC(baseRgb) >= minRatio) return rgbToHex(baseRgb);
     let best = baseRgb;
-    for (let step = 1; step <= 12; step += 1) {
-      best = mixRgb(baseRgb, target, step / 12);
+    for (let step = 1; step <= 16; step += 1) {
+      best = mixRgb(baseRgb, target, step / 16);
       if (minC(best) >= minRatio) break;
     }
     return rgbToHex(best);
   }
 
-  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard) {
+  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard, elevatedRgb = null) {
     const accHsl = rgbToHsl(accentRgb);
     const hasAccentChroma = accHsl.s >= 0.18;
     const baseRoles = isDark
@@ -331,18 +342,6 @@
     };
     const anySlotShifted = Object.values(shifts).some((item) => item.shifted);
 
-    const buildRole = (key, spec) => {
-      const rgb = hslToRgb(shifts[key].h, spec.s, spec.l);
-      const inkBase = hslToRgb(shifts[key].h, Math.min(0.88, spec.s + 0.06), isDark ? 0.78 : 0.24);
-      const inkHex = ensureReadableInk(inkBase, canvasRgb, surfaceRgb, isDark, 4.5);
-      return { rgb, hex: rgbToHex(rgb), on: pickOnAccent(rgb), ink: inkHex };
-    };
-
-    const em = buildRole("emerald", baseRoles.emerald);
-    const am = buildRole("amber", baseRoles.amber);
-    const ro = buildRole("rose", baseRoles.rose);
-    const te = buildRole("teal", baseRoles.teal);
-
     const slotAlpha = slotPalette === "vivid"
       ? (isDark ? 0.21 : 0.16)
       : slotPalette === "minimal"
@@ -353,8 +352,41 @@
       : slotPalette === "minimal"
         ? (isDark ? 0.22 : 0.18)
         : (isDark ? 0.34 : 0.27);
+    const softAlpha = isDark ? 0.15 : 0.11;
+
+    const buildRole = (key, spec) => {
+      const rgb = hslToRgb(shifts[key].h, spec.s, spec.l);
+      const inkBase = hslToRgb(shifts[key].h, Math.min(0.88, spec.s + 0.06), isDark ? 0.80 : 0.24);
+      const slotOnCard = blendOverRgb(rgb, surfaceRgb, slotAlpha);
+      const slotOnElev = elevatedRgb ? blendOverRgb(rgb, elevatedRgb, slotAlpha) : null;
+      const softOnCard = blendOverRgb(rgb, surfaceRgb, softAlpha);
+      const inkHex = ensureReadableInk(
+        inkBase,
+        canvasRgb,
+        surfaceRgb,
+        isDark,
+        4.6,
+        [elevatedRgb, slotOnCard, slotOnElev, softOnCard]
+      );
+      return { rgb, hex: rgbToHex(rgb), on: pickOnAccent(rgb), ink: inkHex };
+    };
+
+    const em = buildRole("emerald", baseRoles.emerald);
+    const am = buildRole("amber", baseRoles.amber);
+    const ro = buildRole("rose", baseRoles.rose);
+    const te = buildRole("teal", baseRoles.teal);
+
     const d1Base = isDark ? mixRgb(RGB_WHITE, canvasRgb, 0.10) : mixRgb(RGB_NEAR_BLACK, canvasRgb, 0.08);
-    const d1Ink = ensureReadableInk(isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416"), canvasRgb, surfaceRgb, isDark, 7.0);
+    const d1Alpha = slotPalette === "vivid" ? (isDark ? 0.15 : 0.11) : slotPalette === "minimal" ? (isDark ? 0.065 : 0.045) : (isDark ? 0.105 : 0.075);
+    const d1OnCard = blendOverRgb(d1Base, surfaceRgb, d1Alpha);
+    const d1Ink = ensureReadableInk(
+      isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416"),
+      canvasRgb,
+      surfaceRgb,
+      isDark,
+      7.0,
+      [elevatedRgb, d1OnCard]
+    );
 
     return {
       shifted: anySlotShifted,
@@ -607,29 +639,6 @@
     const effectiveAccent = rgbToHex(effARgb);
     const aLum = relativeLuminance(effARgb);
 
-    // Guarantee ink hierarchy against BOTH canvas & effective surface (honest WCAG AA/AAA)
-    const minInkTarget = style === "contrast" ? 8.5 : 7.0;
-    const minSecTarget = style === "contrast" ? 6.0 : 5.0;
-    const minMutedTarget = style === "contrast" ? 5.2 : 4.5;
-    const inkBase = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
-    const inkSecBase = isDark ? mixRgb(hexToRgb("#c6c6d0"), cRgb, 0.08) : mixRgb(hexToRgb("#46464e"), cRgb, 0.06);
-    const inkMutBase = isDark ? mixRgb(hexToRgb("#9898a6"), cRgb, 0.08) : mixRgb(hexToRgb("#5d5d67"), cRgb, 0.06);
-    const ink = ensureReadableInk(inkBase, cRgb, sRgb, isDark, minInkTarget);
-    const inkSecondary = ensureReadableInk(inkSecBase, cRgb, sRgb, isDark, minSecTarget);
-    const inkMuted = ensureReadableInk(inkMutBase, cRgb, sRgb, isDark, minMutedTarget);
-
-    const onAccent = pickOnAccent(effARgb);
-    const accentInk = deriveAccessibleAccentInk(effARgb, cRgb, sRgb, scheme);
-    const accentHover = isDark
-      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.14))
-      : aLum < 0.04 ? rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(effARgb, RGB_NEAR_BLACK, 0.14));
-
-    const bgMesh = cfg.atmosphere === "clean" || (cfg.canvas === "#000000" && cfg.atmosphere !== "ambient")
-      ? "none"
-      : isDark
-        ? `radial-gradient(ellipse 58% 48% at 14% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.13 : 0.065)}, transparent 62%), radial-gradient(ellipse 52% 46% at 86% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.24 : 0.14)}, transparent 60%)`
-        : `radial-gradient(ellipse 60% 52% at 12% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.11 : 0.055)}, transparent 62%), radial-gradient(ellipse 56% 48% at 88% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.22 : 0.14)}, transparent 60%)`;
-
     // True 5-Tier Monotonic Surface Ladder (never inverted, handles pure-white canvas gracefully!)
     const isPureWhiteLight = !isDark && cLum > 0.94;
     const contrastBoost = style === "contrast" ? 1.3 : 1.0;
@@ -654,6 +663,41 @@
     const floatRgb = isDark ? elevatedRgb : RGB_WHITE;
     const segActiveRgb = isDark ? mixRgb(sRgb, RGB_WHITE, 0.14 * contrastBoost) : RGB_WHITE;
     const disabledRgb = isDark ? paneRgb : mixRgb(recessedRgb, cRgb, 0.35);
+
+    const wellTintRgb = isDark ? RGB_WHITE : RGB_DARK_TINT;
+    const wellOnElevatedRgb = blendOverRgb(wellTintRgb, elevatedRgb, 0.065);
+    const wellOnCardRgb = blendOverRgb(wellTintRgb, cardRgb, 0.08);
+    const accentSoftAlpha = isDark ? 0.15 : 0.11;
+    const accentSoftOnCardRgb = blendOverRgb(effARgb, cardRgb, accentSoftAlpha);
+    const accentSoftOnElevRgb = blendOverRgb(effARgb, elevatedRgb, accentSoftAlpha);
+    const wellOnSelectedCardRgb = blendOverRgb(wellTintRgb, accentSoftOnCardRgb, 0.08);
+
+    // Guarantee ink hierarchy against canvas, card, elevated & recessed wells (honest WCAG AA/AAA)
+    const minInkTarget = style === "contrast" ? 8.5 : 7.0;
+    const minSecTarget = style === "contrast" ? 6.0 : 5.0;
+    const minMutedTarget = style === "contrast" ? 5.2 : 4.65;
+    const inkBase = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
+    const inkSecBase = isDark ? mixRgb(hexToRgb("#c6c6d0"), cRgb, 0.08) : mixRgb(hexToRgb("#46464e"), cRgb, 0.06);
+    const inkMutBase = isDark ? mixRgb(hexToRgb("#9898a6"), cRgb, 0.08) : mixRgb(hexToRgb("#5d5d67"), cRgb, 0.06);
+    const ink = ensureReadableInk(inkBase, cRgb, sRgb, isDark, minInkTarget, [elevatedRgb]);
+    const inkSecondary = ensureReadableInk(inkSecBase, cRgb, sRgb, isDark, minSecTarget, [elevatedRgb, wellOnCardRgb, wellOnSelectedCardRgb]);
+    const inkMuted = ensureReadableInk(inkMutBase, cRgb, sRgb, isDark, minMutedTarget, [elevatedRgb, wellOnElevatedRgb, wellOnCardRgb, wellOnSelectedCardRgb]);
+
+    const onAccent = pickOnAccent(effARgb);
+    const accentInk = deriveAccessibleAccentInk(effARgb, cRgb, sRgb, scheme, [
+      elevatedRgb,
+      accentSoftOnCardRgb,
+      accentSoftOnElevRgb,
+    ]);
+    const accentHover = isDark
+      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.14))
+      : aLum < 0.04 ? rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(effARgb, RGB_NEAR_BLACK, 0.14));
+
+    const bgMesh = cfg.atmosphere === "clean" || (cfg.canvas === "#000000" && cfg.atmosphere !== "ambient")
+      ? "none"
+      : isDark
+        ? `radial-gradient(ellipse 58% 48% at 14% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.13 : 0.065)}, transparent 62%), radial-gradient(ellipse 52% 46% at 86% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.24 : 0.14)}, transparent 60%)`
+        : `radial-gradient(ellipse 60% 52% at 12% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.11 : 0.055)}, transparent 62%), radial-gradient(ellipse 56% 48% at 88% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.22 : 0.14)}, transparent 60%)`;
 
     const solidMode = reduceAlpha || style === "solid";
     const isGlass = !solidMode && style === "glass";
@@ -708,7 +752,8 @@
       sRgb,
       isDark,
       cfg.slotPalette,
-      cfg.autoGuard
+      cfg.autoGuard,
+      elevatedRgb
     );
     if (semantic.shifted) guardsApplied.push("slots");
 

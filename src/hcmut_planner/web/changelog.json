@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-10-nang-do-tuong-phan-8-bo-mau",
+    "deployed_at": "2026-12-10T12:16:41+07:00",
+    "title": "Nâng độ tương phản 8 bộ màu, sửa nút lưu PNG điện thoại & tối ưu thao tác phím tắt",
+    "bullets": [
+      "Toàn bộ giao diện & Custom Theme Studio: nâng độ tương phản chữ đạt chuẩn WCAG AA trên đủ 6 bộ màu và Custom Dark/Light (huy hiệu đếm bước ĐKMH khi đang chọn, nút So sánh phương án, nhãn ô lịch và chữ gợi ý ô nhập).",
+      "Radar Slot, Hộp thoại & Thông báo: đưa thông báo Toast nổi lên trên mọi hộp thoại, khóa cuộn nền, chặn rò phím tắt khi mở Radar Slot, sửa vòng lặp Tab qua đủ liên kết/mục mở rộng và khôi phục con trỏ khi bấm Escape đóng bảng nổi.",
+      "Điện thoại & Lưới lịch khác tuần: khôi phục nút Lưu PNG ngay trên thanh nhanh điện thoại, nâng vùng chạm tối thiểu 24–28px, chặn tự phóng to ô nhập trên iOS, sửa tô sáng nhầm tab ĐKMH khi xem Lộ trình/Môn bị loại, khắc phục cắt nhãn tuần học ở ô nhiều làn và chống tự đóng hộp giải thích ? khi cuộn nhẹ.",
+      "Trang hướng dẫn /docs & Trang lỗi: chuẩn hóa kích thước chữ nguyên pixel, thu gọn độ rộng dòng đọc tiếng Việt, sửa thứ tự đề mục và gọn hóa hiệu ứng bề mặt tĩnh."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-09-radar-slot-goi-y-tim-kiem-mo",
     "deployed_at": "2026-12-09T19:19:26+07:00",
     "title": "Radar Slot: gợi ý tìm kiếm môn theo tên/mã, trải nhóm lớp & báo lỗi môn không tồn tại",

@@ -250,14 +250,24 @@
     return cLight >= 4.5 ? "#ffffff" : "#000000";
   }
 
-  function deriveAccessibleAccentInk(accentRgb, canvasRgb, surfaceRgb, scheme) {
+  function blendOverRgb(fg, bg, alpha) {
+    const a = Math.max(0, Math.min(1, alpha));
+    return {
+      r: Math.round(fg.r * a + bg.r * (1 - a)),
+      g: Math.round(fg.g * a + bg.g * (1 - a)),
+      b: Math.round(fg.b * a + bg.b * (1 - a)),
+    };
+  }
+
+  function deriveAccessibleAccentInk(accentRgb, canvasRgb, surfaceRgb, scheme, extraSurfaces = []) {
     const inkRef = scheme === "dark" ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
-    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
-    if (minC(accentRgb) >= 4.5) return rgbToHex(accentRgb);
+    const surfaces = [canvasRgb, surfaceRgb, ...extraSurfaces].filter(Boolean);
+    const minC = (rgb) => Math.min(...surfaces.map((bg) => contrastRatio(rgb, bg)));
+    if (minC(accentRgb) >= 4.55) return rgbToHex(accentRgb);
     let best = accentRgb;
-    for (let step = 1; step <= 12; step += 1) {
-      best = mixRgb(accentRgb, inkRef, step / 12);
-      if (minC(best) >= 4.5) break;
+    for (let step = 1; step <= 16; step += 1) {
+      best = mixRgb(accentRgb, inkRef, step / 16);
+      if (minC(best) >= 4.55) break;
     }
     return rgbToHex(best);
   }
@@ -286,19 +296,20 @@
     return { rgb: bestMix, adjusted: true };
   }
 
-  function ensureReadableInk(baseRgb, canvasRgb, surfaceRgb, isDark, minRatio) {
+  function ensureReadableInk(baseRgb, canvasRgb, surfaceRgb, isDark, minRatio, extraSurfaces = []) {
     const target = isDark ? RGB_WHITE : RGB_NEAR_BLACK;
-    const minC = (rgb) => Math.min(contrastRatio(rgb, canvasRgb), contrastRatio(rgb, surfaceRgb));
+    const surfaces = [canvasRgb, surfaceRgb, ...extraSurfaces].filter(Boolean);
+    const minC = (rgb) => Math.min(...surfaces.map((bg) => contrastRatio(rgb, bg)));
     if (minC(baseRgb) >= minRatio) return rgbToHex(baseRgb);
     let best = baseRgb;
-    for (let step = 1; step <= 12; step += 1) {
-      best = mixRgb(baseRgb, target, step / 12);
+    for (let step = 1; step <= 16; step += 1) {
+      best = mixRgb(baseRgb, target, step / 16);
       if (minC(best) >= minRatio) break;
     }
     return rgbToHex(best);
   }
 
-  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard) {
+  function deriveHarmonicSemanticTokens(accentRgb, canvasRgb, surfaceRgb, isDark, slotPalette, autoGuard, elevatedRgb = null) {
     const accHsl = rgbToHsl(accentRgb);
     const hasAccentChroma = accHsl.s >= 0.18;
     const baseRoles = isDark
@@ -334,18 +345,6 @@
     };
     const anySlotShifted = Object.values(shifts).some((item) => item.shifted);
 
-    const buildRole = (key, spec) => {
-      const rgb = hslToRgb(shifts[key].h, spec.s, spec.l);
-      const inkBase = hslToRgb(shifts[key].h, Math.min(0.88, spec.s + 0.06), isDark ? 0.78 : 0.24);
-      const inkHex = ensureReadableInk(inkBase, canvasRgb, surfaceRgb, isDark, 4.5);
-      return { rgb, hex: rgbToHex(rgb), on: pickOnAccent(rgb), ink: inkHex };
-    };
-
-    const em = buildRole("emerald", baseRoles.emerald);
-    const am = buildRole("amber", baseRoles.amber);
-    const ro = buildRole("rose", baseRoles.rose);
-    const te = buildRole("teal", baseRoles.teal);
-
     const slotAlpha = slotPalette === "vivid"
       ? (isDark ? 0.21 : 0.16)
       : slotPalette === "minimal"
@@ -356,8 +355,41 @@
       : slotPalette === "minimal"
         ? (isDark ? 0.22 : 0.18)
         : (isDark ? 0.34 : 0.27);
+    const softAlpha = isDark ? 0.15 : 0.11;
+
+    const buildRole = (key, spec) => {
+      const rgb = hslToRgb(shifts[key].h, spec.s, spec.l);
+      const inkBase = hslToRgb(shifts[key].h, Math.min(0.88, spec.s + 0.06), isDark ? 0.80 : 0.24);
+      const slotOnCard = blendOverRgb(rgb, surfaceRgb, slotAlpha);
+      const slotOnElev = elevatedRgb ? blendOverRgb(rgb, elevatedRgb, slotAlpha) : null;
+      const softOnCard = blendOverRgb(rgb, surfaceRgb, softAlpha);
+      const inkHex = ensureReadableInk(
+        inkBase,
+        canvasRgb,
+        surfaceRgb,
+        isDark,
+        4.6,
+        [elevatedRgb, slotOnCard, slotOnElev, softOnCard]
+      );
+      return { rgb, hex: rgbToHex(rgb), on: pickOnAccent(rgb), ink: inkHex };
+    };
+
+    const em = buildRole("emerald", baseRoles.emerald);
+    const am = buildRole("amber", baseRoles.amber);
+    const ro = buildRole("rose", baseRoles.rose);
+    const te = buildRole("teal", baseRoles.teal);
+
     const d1Base = isDark ? mixRgb(RGB_WHITE, canvasRgb, 0.10) : mixRgb(RGB_NEAR_BLACK, canvasRgb, 0.08);
-    const d1Ink = ensureReadableInk(isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416"), canvasRgb, surfaceRgb, isDark, 7.0);
+    const d1Alpha = slotPalette === "vivid" ? (isDark ? 0.15 : 0.11) : slotPalette === "minimal" ? (isDark ? 0.065 : 0.045) : (isDark ? 0.105 : 0.075);
+    const d1OnCard = blendOverRgb(d1Base, surfaceRgb, d1Alpha);
+    const d1Ink = ensureReadableInk(
+      isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416"),
+      canvasRgb,
+      surfaceRgb,
+      isDark,
+      7.0,
+      [elevatedRgb, d1OnCard]
+    );
 
     return {
       shifted: anySlotShifted,
@@ -610,29 +642,6 @@
     const effectiveAccent = rgbToHex(effARgb);
     const aLum = relativeLuminance(effARgb);
 
-    // Guarantee ink hierarchy against BOTH canvas & effective surface (honest WCAG AA/AAA)
-    const minInkTarget = style === "contrast" ? 8.5 : 7.0;
-    const minSecTarget = style === "contrast" ? 6.0 : 5.0;
-    const minMutedTarget = style === "contrast" ? 5.2 : 4.5;
-    const inkBase = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
-    const inkSecBase = isDark ? mixRgb(hexToRgb("#c6c6d0"), cRgb, 0.08) : mixRgb(hexToRgb("#46464e"), cRgb, 0.06);
-    const inkMutBase = isDark ? mixRgb(hexToRgb("#9898a6"), cRgb, 0.08) : mixRgb(hexToRgb("#5d5d67"), cRgb, 0.06);
-    const ink = ensureReadableInk(inkBase, cRgb, sRgb, isDark, minInkTarget);
-    const inkSecondary = ensureReadableInk(inkSecBase, cRgb, sRgb, isDark, minSecTarget);
-    const inkMuted = ensureReadableInk(inkMutBase, cRgb, sRgb, isDark, minMutedTarget);
-
-    const onAccent = pickOnAccent(effARgb);
-    const accentInk = deriveAccessibleAccentInk(effARgb, cRgb, sRgb, scheme);
-    const accentHover = isDark
-      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.14))
-      : aLum < 0.04 ? rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(effARgb, RGB_NEAR_BLACK, 0.14));
-
-    const bgMesh = cfg.atmosphere === "clean" || (cfg.canvas === "#000000" && cfg.atmosphere !== "ambient")
-      ? "none"
-      : isDark
-        ? `radial-gradient(ellipse 58% 48% at 14% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.13 : 0.065)}, transparent 62%), radial-gradient(ellipse 52% 46% at 86% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.24 : 0.14)}, transparent 60%)`
-        : `radial-gradient(ellipse 60% 52% at 12% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.11 : 0.055)}, transparent 62%), radial-gradient(ellipse 56% 48% at 88% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.22 : 0.14)}, transparent 60%)`;
-
     // True 5-Tier Monotonic Surface Ladder (never inverted, handles pure-white canvas gracefully!)
     const isPureWhiteLight = !isDark && cLum > 0.94;
     const contrastBoost = style === "contrast" ? 1.3 : 1.0;
@@ -657,6 +666,41 @@
     const floatRgb = isDark ? elevatedRgb : RGB_WHITE;
     const segActiveRgb = isDark ? mixRgb(sRgb, RGB_WHITE, 0.14 * contrastBoost) : RGB_WHITE;
     const disabledRgb = isDark ? paneRgb : mixRgb(recessedRgb, cRgb, 0.35);
+
+    const wellTintRgb = isDark ? RGB_WHITE : RGB_DARK_TINT;
+    const wellOnElevatedRgb = blendOverRgb(wellTintRgb, elevatedRgb, 0.065);
+    const wellOnCardRgb = blendOverRgb(wellTintRgb, cardRgb, 0.08);
+    const accentSoftAlpha = isDark ? 0.15 : 0.11;
+    const accentSoftOnCardRgb = blendOverRgb(effARgb, cardRgb, accentSoftAlpha);
+    const accentSoftOnElevRgb = blendOverRgb(effARgb, elevatedRgb, accentSoftAlpha);
+    const wellOnSelectedCardRgb = blendOverRgb(wellTintRgb, accentSoftOnCardRgb, 0.08);
+
+    // Guarantee ink hierarchy against canvas, card, elevated & recessed wells (honest WCAG AA/AAA)
+    const minInkTarget = style === "contrast" ? 8.5 : 7.0;
+    const minSecTarget = style === "contrast" ? 6.0 : 5.0;
+    const minMutedTarget = style === "contrast" ? 5.2 : 4.65;
+    const inkBase = isDark ? hexToRgb("#f5f5f7") : hexToRgb("#141416");
+    const inkSecBase = isDark ? mixRgb(hexToRgb("#c6c6d0"), cRgb, 0.08) : mixRgb(hexToRgb("#46464e"), cRgb, 0.06);
+    const inkMutBase = isDark ? mixRgb(hexToRgb("#9898a6"), cRgb, 0.08) : mixRgb(hexToRgb("#5d5d67"), cRgb, 0.06);
+    const ink = ensureReadableInk(inkBase, cRgb, sRgb, isDark, minInkTarget, [elevatedRgb]);
+    const inkSecondary = ensureReadableInk(inkSecBase, cRgb, sRgb, isDark, minSecTarget, [elevatedRgb, wellOnCardRgb, wellOnSelectedCardRgb]);
+    const inkMuted = ensureReadableInk(inkMutBase, cRgb, sRgb, isDark, minMutedTarget, [elevatedRgb, wellOnElevatedRgb, wellOnCardRgb, wellOnSelectedCardRgb]);
+
+    const onAccent = pickOnAccent(effARgb);
+    const accentInk = deriveAccessibleAccentInk(effARgb, cRgb, sRgb, scheme, [
+      elevatedRgb,
+      accentSoftOnCardRgb,
+      accentSoftOnElevRgb,
+    ]);
+    const accentHover = isDark
+      ? aLum > 0.85 ? "#ffffff" : rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.14))
+      : aLum < 0.04 ? rgbToHex(mixRgb(effARgb, RGB_WHITE, 0.12)) : rgbToHex(mixRgb(effARgb, RGB_NEAR_BLACK, 0.14));
+
+    const bgMesh = cfg.atmosphere === "clean" || (cfg.canvas === "#000000" && cfg.atmosphere !== "ambient")
+      ? "none"
+      : isDark
+        ? `radial-gradient(ellipse 58% 48% at 14% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.13 : 0.065)}, transparent 62%), radial-gradient(ellipse 52% 46% at 86% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.24 : 0.14)}, transparent 60%)`
+        : `radial-gradient(ellipse 60% 52% at 12% 10%, ${rgbaStr(effARgb, cfg.atmosphere === "ambient" ? 0.11 : 0.055)}, transparent 62%), radial-gradient(ellipse 56% 48% at 88% 88%, ${rgbaStr(sRgb, cfg.atmosphere === "ambient" ? 0.22 : 0.14)}, transparent 60%)`;
 
     const solidMode = reduceAlpha || style === "solid";
     const isGlass = !solidMode && style === "glass";
@@ -711,7 +755,8 @@
       sRgb,
       isDark,
       cfg.slotPalette,
-      cfg.autoGuard
+      cfg.autoGuard,
+      elevatedRgb
     );
     if (semantic.shifted) guardsApplied.push("slots");
 
@@ -2209,8 +2254,10 @@
     }
     if (state.stageView === "gpa") state.mobileTab = "gpa";
     else if (state.stageView === "bkalendar") state.mobileTab = "bkalendar";
-    else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
-    else if (state.mobileTab === "gpa" || state.mobileTab === "bkalendar") state.mobileTab = "calendar";
+    else if (state.stageView === "steps") state.mobileTab = "steps";
+    else if (state.stageView === "excluded") state.mobileTab = "excluded";
+    else if (state.stageView === "roadmap") state.mobileTab = "roadmap";
+    else if (state.mobileTab === "gpa" || state.mobileTab === "bkalendar" || state.mobileTab === "excluded" || state.mobileTab === "roadmap") state.mobileTab = "calendar";
     const rank = Number(params.get("rank") || "1");
     if (Number.isFinite(rank) && rank >= 1) state.selectedRank = rank;
     state.creditFilter = params.get("tc") || "ALL";
@@ -4209,6 +4256,19 @@
       }
     }
 
+    const wsHeading = $("workspaceHeading");
+    if (wsHeading) {
+      const headingMap = {
+        calendar: "Xếp lịch thời khóa biểu",
+        steps: "Trợ lý ĐKMH",
+        excluded: "Môn bị loại và xung đột lịch",
+        roadmap: "Lộ trình chương trình đào tạo",
+        gpa: "Tính và mô phỏng điểm GPA",
+        bkalendar: "BKalendar — Xuất thời khóa biểu",
+      };
+      wsHeading.textContent = headingMap[state.stageView] || headingMap.calendar;
+    }
+
     $("landingView").hidden = true;
     $("workbenchView").hidden = false;
     $("profileAnchor").hidden = false;
@@ -5106,9 +5166,12 @@
     closeVariantPopover();
   }
 
-  function closeVariantPopover() {
+  function closeVariantPopover(restoreFocus = false) {
     if ($("variantPopover")) $("variantPopover").hidden = true;
     $("btnVariantLabel")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus === true && $("btnVariantLabel")) {
+      $("btnVariantLabel").focus();
+    }
   }
 
   function renderVariantControls(baseCluster, activePlan) {
@@ -10747,6 +10810,7 @@
     closeSlotContextMenu();
     closeVariantPopover();
     state.coursePopOpenedAt = Date.now();
+    state.coursePopoverTrigger = anchorEl || document.activeElement;
 
     const pop = $("coursePopover");
     const clock1 = PERIOD_TIMES[slot.start]?.[0] || "";
@@ -11101,8 +11165,12 @@
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  function closeCoursePopover() {
+  function closeCoursePopover(restoreFocus = false) {
     $("coursePopover").hidden = true;
+    if (restoreFocus === true && state.coursePopoverTrigger && typeof state.coursePopoverTrigger.focus === "function") {
+      state.coursePopoverTrigger.focus();
+    }
+    state.coursePopoverTrigger = null;
   }
 
   /* ---- API Flows ---- */
@@ -12029,7 +12097,7 @@
   function getFocusable(container) {
     return Array.from(
       container.querySelectorAll(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
       )
     ).filter((el) => el.offsetParent !== null);
   }
@@ -12044,6 +12112,7 @@
     state.modalTrigger = triggerEl || document.activeElement;
     state.activeModal = modalEl;
     modalEl.hidden = false;
+    document.body.classList.add("has-open-modal");
     const focusTarget = initialFocusEl || getFocusable(modalEl)[0];
     if (focusTarget) focusTarget.focus();
   }
@@ -12059,6 +12128,10 @@
     closeInlineHelpPopover();
     if (modalEl === $("settingsDrawer")) {
       closeRubricPopover();
+    }
+    if (modalEl === $("radarModal")) {
+      if (typeof closeRadarSuggest === "function") closeRadarSuggest();
+      if (typeof syncRadarTimersAndSse === "function") syncRadarTimersAndSse();
     }
     if (modalEl === $("loginModal")) {
       $("inpMybkPass").value = "";
@@ -12087,6 +12160,9 @@
       }
     }
     if (state.activeModal === modalEl) state.activeModal = null;
+    if (!state.activeModal) {
+      document.body.classList.remove("has-open-modal");
+    }
     if (restoreFocus && state.modalTrigger && typeof state.modalTrigger.focus === "function") {
       state.modalTrigger.focus();
       state.modalTrigger = null;
@@ -12367,6 +12443,16 @@
           $("btnRubric")?.focus();
           return;
         }
+        if (
+          state.activeModal === $("radarModal") &&
+          $("radarCourseSuggest") &&
+          !$("radarCourseSuggest").hidden
+        ) {
+          if (typeof closeRadarSuggest === "function") closeRadarSuggest();
+          else $("radarCourseSuggest").hidden = true;
+          $("inpRadarCourseSearch")?.focus();
+          return;
+        }
         closeModal(state.activeModal, true);
         return;
       }
@@ -12401,43 +12487,61 @@
       }
       if ($("themePopover") && !$("themePopover").hidden) {
         closeThemePopover(true);
+        return;
       }
       if ($("updatesPopover") && !$("updatesPopover").hidden) {
-        closeUpdatesPopover();
+        closeUpdatesPopover(true);
+        return;
       }
-      if (!$("coursePopover").hidden) closeCoursePopover();
+      if (!$("coursePopover").hidden) {
+        closeCoursePopover(true);
+        return;
+      }
+      let focusRestoreEl = null;
       if (!$("profilePopover").hidden) {
         $("profilePopover").hidden = true;
-        $("btnProfile").setAttribute("aria-expanded", "false");
+        $("btnProfile")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = $("btnProfile");
       }
       if ($("mybkMonitorPopover") && !$("mybkMonitorPopover").hidden) {
         $("mybkMonitorPopover").hidden = true;
         $("btnMybkHealthPill")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnMybkHealthPill");
       }
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
-        $("btnPlanAlerts").setAttribute("aria-expanded", "false");
+        $("btnPlanAlerts")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnPlanAlerts");
       }
       if ($("scorePopover") && !$("scorePopover").hidden) {
         $("scorePopover").hidden = true;
         $("btnPlanScore")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnPlanScore");
       }
       if ($("exportMenuPopover") && !$("exportMenuPopover").hidden) {
         $("exportMenuPopover").hidden = true;
         $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnExportMenu");
       }
       if ($("stepsMorePopover") && !$("stepsMorePopover").hidden) {
         $("stepsMorePopover").hidden = true;
         $("btnStepsMoreMenu")?.setAttribute("aria-expanded", "false");
+        focusRestoreEl = focusRestoreEl || $("btnStepsMoreMenu");
       }
       if ($("rubricPopover") && !$("rubricPopover").hidden) {
         closeRubricPopover();
+        focusRestoreEl = focusRestoreEl || $("btnRubric");
       }
       if ($("variantPopover") && !$("variantPopover").hidden) {
-        closeVariantPopover();
+        closeVariantPopover(true);
+        return;
       }
       if ($("slotContextMenu") && !$("slotContextMenu").hidden) {
-        closeSlotContextMenu();
+        closeSlotContextMenu(true);
+        return;
+      }
+      if (focusRestoreEl && typeof focusRestoreEl.focus === "function") {
+        focusRestoreEl.focus();
       }
       return;
     }
@@ -15549,7 +15653,9 @@
         }
         if (state.stageView === "gpa") state.mobileTab = "gpa";
         else if (state.stageView === "calendar") state.mobileTab = "calendar";
-        else if (state.stageView === "steps" || state.stageView === "excluded" || state.stageView === "roadmap") state.mobileTab = "steps";
+        else if (state.stageView === "steps") state.mobileTab = "steps";
+        else if (state.stageView === "excluded") state.mobileTab = "excluded";
+        else if (state.stageView === "roadmap") state.mobileTab = "roadmap";
         renderApp();
       };
       if (useViewTransition) {
@@ -18191,11 +18297,16 @@
       .forEach((el) => el.classList.remove("is-slot-selecting"));
   }
 
-  function closeSlotContextMenu() {
+  function closeSlotContextMenu(restoreFocus = false) {
     const menu = $("slotContextMenu");
     if (menu) menu.hidden = true;
+    const prevTrigger = state.slotCtxTrigger;
     state.slotCtx = null;
+    state.slotCtxTrigger = null;
     clearSlotSelectionVisuals();
+    if (restoreFocus === true && prevTrigger && typeof prevTrigger.focus === "function") {
+      prevTrigger.focus();
+    }
   }
 
   function openSlotContextMenu({ x, y, day, startPeriod, endPeriod, sourceGrid = "timetable" }) {
@@ -18203,6 +18314,7 @@
     if (!menu) return;
     closeCoursePopover();
     closeVariantPopover();
+    state.slotCtxTrigger = document.activeElement;
 
     const sP = Math.max(1, Math.min(14, Number(startPeriod) || 2));
     const eP = Math.max(sP, Math.min(14, Number(endPeriod) || sP));
@@ -22805,7 +22917,7 @@
   $("btnOpenRoadmapMobile")?.addEventListener("click", () => {
     state.stageView = "roadmap";
     state.lastPlannerView = "roadmap";
-    state.mobileTab = "steps";
+    state.mobileTab = "roadmap";
     renderApp();
     syncUrlHash();
   });
@@ -22953,6 +23065,9 @@
   $("btnOpenExportPng")?.addEventListener("click", (e) => {
     if ($("exportMenuPopover")) $("exportMenuPopover").hidden = true;
     $("btnExportMenu")?.setAttribute("aria-expanded", "false");
+    openExportPngModal(e.currentTarget);
+  });
+  $("btnOpenExportPngMobile")?.addEventListener("click", (e) => {
     openExportPngModal(e.currentTarget);
   });
   $("btnCloseExportPng")?.addEventListener("click", () => closeModal($("exportPngModal"), true));
@@ -24706,10 +24821,18 @@
     }
   }
 
-  async function openRadarModal() {
+  async function openRadarModal(triggerEl = null) {
     const modal = $("radarModal");
     if (!modal) return;
-    modal.hidden = false;
+    const resolvedTrigger =
+      triggerEl && typeof triggerEl.focus === "function"
+        ? triggerEl
+        : document.activeElement;
+    if (typeof openModal === "function") {
+      openModal(modal, resolvedTrigger, $("inpRadarCourseSearch"));
+    } else {
+      modal.hidden = false;
+    }
     radarState.unreadAlerts = 0;
     renderRadarTopBadge();
     sfx()?.playPop("in");
@@ -24725,13 +24848,18 @@
     }
   }
 
-  function closeRadarModal() {
+  function closeRadarModal(restoreFocus = true) {
     const modal = $("radarModal");
     if (!modal || modal.hidden) return;
-    modal.hidden = true;
-    closeRadarSuggest();
+    const shouldRestore = restoreFocus !== false;
+    if (typeof closeModal === "function") {
+      closeModal(modal, shouldRestore);
+    } else {
+      modal.hidden = true;
+      closeRadarSuggest();
+      syncRadarTimersAndSse();
+    }
     sfx()?.playPop("out");
-    syncRadarTimersAndSse();
   }
 
   function resetRadarClientState() {
@@ -24842,11 +24970,11 @@
     }
   }
 
-  $("btnOpenRadar")?.addEventListener("click", openRadarModal);
-  $("btnOpenRadarMobile")?.addEventListener("click", openRadarModal);
-  $("btnCloseRadar")?.addEventListener("click", closeRadarModal);
+  $("btnOpenRadar")?.addEventListener("click", (e) => openRadarModal(e.currentTarget));
+  $("btnOpenRadarMobile")?.addEventListener("click", (e) => openRadarModal(e.currentTarget));
+  $("btnCloseRadar")?.addEventListener("click", () => closeRadarModal(true));
   $("radarModal")?.addEventListener("click", (e) => {
-    if (e.target === $("radarModal")) closeRadarModal();
+    if (e.target === $("radarModal")) closeRadarModal(true);
   });
 
   $("btnRadarToggleWatch")?.addEventListener("click", () => {
@@ -24873,7 +25001,7 @@
   });
 
   $("btnRadarOpenLogin")?.addEventListener("click", () => {
-    closeRadarModal();
+    closeRadarModal(false);
     if (typeof openModal === "function" && $("loginModal")) {
       openModal($("loginModal"));
     } else if ($("btnChangeAccount")) {
@@ -25436,12 +25564,6 @@
     runPersonalRadarPoll([], { silent: false })
   );
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && $("radarModal") && !$("radarModal").hidden) {
-      closeRadarModal();
-    }
-  });
-
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.hasWorkspace) {
       if (radarState.esReconnectTimer) {
@@ -25643,6 +25765,44 @@
     pop.style.top = `${Math.round(top)}px`;
   }
 
+  let inlineHelpOpenedAt = 0;
+  let inlineHelpScrollOrigin = { winY: 0, stageTop: 0, drawerTop: 0 };
+
+  function snapshotInlineHelpScroll() {
+    const stage = $("stageScroll");
+    const drawerBody = document.querySelector("#settingsDrawer .drawer-body");
+    return {
+      winY: window.scrollY || window.pageYOffset || 0,
+      stageTop: stage ? stage.scrollTop : 0,
+      drawerTop: drawerBody ? drawerBody.scrollTop : 0,
+    };
+  }
+
+  function handleInlineHelpScroll() {
+    const pop = $("inlineHelpPopover");
+    if (!pop || pop.hidden) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - inlineHelpOpenedAt < 180) {
+      if (activeInlineHelpTrigger && document.body.contains(activeInlineHelpTrigger)) {
+        positionInlineHelpPopover(pop, activeInlineHelpTrigger);
+      }
+      return;
+    }
+    const cur = snapshotInlineHelpScroll();
+    const maxDelta = Math.max(
+      Math.abs(cur.winY - inlineHelpScrollOrigin.winY),
+      Math.abs(cur.stageTop - inlineHelpScrollOrigin.stageTop),
+      Math.abs(cur.drawerTop - inlineHelpScrollOrigin.drawerTop)
+    );
+    if (maxDelta <= 12) {
+      if (activeInlineHelpTrigger && document.body.contains(activeInlineHelpTrigger)) {
+        positionInlineHelpPopover(pop, activeInlineHelpTrigger);
+      }
+      return;
+    }
+    closeInlineHelpPopover();
+  }
+
   function toggleInlineHelpForTrigger(triggerEl) {
     const pop = $("inlineHelpPopover");
     if (!pop || !triggerEl) return;
@@ -25670,6 +25830,8 @@
     }
 
     activeInlineHelpTrigger = triggerEl;
+    inlineHelpOpenedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    inlineHelpScrollOrigin = snapshotInlineHelpScroll();
     triggerEl.setAttribute("aria-expanded", "true");
     positionInlineHelpPopover(pop, triggerEl);
     sfx()?.playPop("in");
@@ -25694,33 +25856,11 @@
     { passive: true }
   );
 
-  window.addEventListener(
-    "scroll",
-    () => {
-      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
-        closeInlineHelpPopover();
-      }
-    },
-    { passive: true }
-  );
-
-  $("stageScroll")?.addEventListener(
-    "scroll",
-    () => {
-      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
-        closeInlineHelpPopover();
-      }
-    },
-    { passive: true }
-  );
-
+  window.addEventListener("scroll", handleInlineHelpScroll, { passive: true });
+  $("stageScroll")?.addEventListener("scroll", handleInlineHelpScroll, { passive: true });
   document.querySelector("#settingsDrawer .drawer-body")?.addEventListener(
     "scroll",
-    () => {
-      if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
-        closeInlineHelpPopover();
-      }
-    },
+    handleInlineHelpScroll,
     { passive: true }
   );
 
@@ -25769,9 +25909,12 @@
     return `${Math.max(1, Math.floor(diffSec / 86400))} ngày trước`;
   }
 
-  function closeUpdatesPopover() {
+  function closeUpdatesPopover(restoreFocus = false) {
     if ($("updatesPopover")) $("updatesPopover").hidden = true;
     $("btnUpdatesPopover")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus === true && $("btnUpdatesPopover")) {
+      $("btnUpdatesPopover").focus();
+    }
   }
 
   function renderUpdatesUi() {

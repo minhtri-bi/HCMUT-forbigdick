@@ -3,6 +3,7 @@
     closeSlotContextMenu();
     closeVariantPopover();
     state.coursePopOpenedAt = Date.now();
+    state.coursePopoverTrigger = anchorEl || document.activeElement;
 
     const pop = $("coursePopover");
     const clock1 = PERIOD_TIMES[slot.start]?.[0] || "";
@@ -357,8 +358,12 @@
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  function closeCoursePopover() {
+  function closeCoursePopover(restoreFocus = false) {
     $("coursePopover").hidden = true;
+    if (restoreFocus === true && state.coursePopoverTrigger && typeof state.coursePopoverTrigger.focus === "function") {
+      state.coursePopoverTrigger.focus();
+    }
+    state.coursePopoverTrigger = null;
   }
 
   /* ---- API Flows ---- */
@@ -1285,7 +1290,7 @@
   function getFocusable(container) {
     return Array.from(
       container.querySelectorAll(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
       )
     ).filter((el) => el.offsetParent !== null);
   }
@@ -1300,6 +1305,7 @@
     state.modalTrigger = triggerEl || document.activeElement;
     state.activeModal = modalEl;
     modalEl.hidden = false;
+    document.body.classList.add("has-open-modal");
     const focusTarget = initialFocusEl || getFocusable(modalEl)[0];
     if (focusTarget) focusTarget.focus();
   }
@@ -1315,6 +1321,10 @@
     closeInlineHelpPopover();
     if (modalEl === $("settingsDrawer")) {
       closeRubricPopover();
+    }
+    if (modalEl === $("radarModal")) {
+      if (typeof closeRadarSuggest === "function") closeRadarSuggest();
+      if (typeof syncRadarTimersAndSse === "function") syncRadarTimersAndSse();
     }
     if (modalEl === $("loginModal")) {
       $("inpMybkPass").value = "";
@@ -1343,6 +1353,9 @@
       }
     }
     if (state.activeModal === modalEl) state.activeModal = null;
+    if (!state.activeModal) {
+      document.body.classList.remove("has-open-modal");
+    }
     if (restoreFocus && state.modalTrigger && typeof state.modalTrigger.focus === "function") {
       state.modalTrigger.focus();
       state.modalTrigger = null;
