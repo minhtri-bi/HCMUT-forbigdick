@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .dkmh_scraper import DkmhBatchResult, DkmhBatchScraper
 from .http_client import (
     ScanProgress,
     clear_shared_dkmh_cache,
@@ -9,7 +10,9 @@ from .http_client import (
 )
 from .monitor import (
     VN_TZ,
+    DiscordWebhookManager,
     HealthEvaluation,
+    HealthStateMachine,
     MybkHealthMonitor,
     ProbeResult,
     canonicalize_discord_webhook,
@@ -92,8 +95,12 @@ __all__ = [
     "OBSERVER_MIN_SPACING_SECONDS",
     "SSO_HOST",
     "VN_TZ",
+    "DiscordWebhookManager",
+    "DkmhBatchResult",
+    "DkmhBatchScraper",
     "EphemeralObserverPoller",
     "HealthEvaluation",
+    "HealthStateMachine",
     "MybkHealthMonitor",
     "ObserverSessionRevokedError",
     "ObserverTransientError",
