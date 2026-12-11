@@ -267,6 +267,7 @@ class _JsToken(NamedTuple):
     kind: str  # "ident", "punct", "lit"
     value: str
     line: int
+    offset: int = 0
 
 
 def _tokenize_js(source: str) -> list[_JsToken]:
@@ -316,6 +317,7 @@ def _tokenize_js(source: str) -> list[_JsToken]:
 
         # Regex literal
         if ch == "/" and _can_start_regex():
+            start_pos = i
             start_line = line
             i += 1
             in_class = False
@@ -338,12 +340,13 @@ def _tokenize_js(source: str) -> list[_JsToken]:
                         i += 1
                     break
                 i += 1
-            tokens.append(_JsToken("lit", "/regex/", start_line))
+            tokens.append(_JsToken("lit", "/regex/", start_line, start_pos))
             continue
 
         # Single / double quoted strings
         if ch in ('"', "'"):
             quote = ch
+            start_pos = i
             start_line = line
             i += 1
             while i < n:
@@ -359,11 +362,12 @@ def _tokenize_js(source: str) -> list[_JsToken]:
                     i += 1
                     break
                 i += 1
-            tokens.append(_JsToken("lit", "str", start_line))
+            tokens.append(_JsToken("lit", "str", start_line, start_pos))
             continue
 
         # Template literal start or continuation after closing `}` of `${...}`
         if ch == "`":
+            start_pos = i
             start_line = line
             i += 1
             while i < n:
@@ -379,11 +383,11 @@ def _tokenize_js(source: str) -> list[_JsToken]:
                     continue
                 if tc == "`":
                     i += 1
-                    tokens.append(_JsToken("lit", "tpl", start_line))
+                    tokens.append(_JsToken("lit", "tpl", start_line, start_pos))
                     break
                 if tc == "$" and i + 1 < n and source[i + 1] == "{":
-                    tokens.append(_JsToken("lit", "tpl", start_line))
-                    tokens.append(_JsToken("punct", "${", line))
+                    tokens.append(_JsToken("lit", "tpl", start_line, start_pos))
+                    tokens.append(_JsToken("punct", "${", line, i))
                     brace_depth += 1
                     tpl_expr_stack.append(brace_depth)
                     i += 2
@@ -394,9 +398,10 @@ def _tokenize_js(source: str) -> list[_JsToken]:
         if ch == "}" and tpl_expr_stack and brace_depth == tpl_expr_stack[-1]:
             tpl_expr_stack.pop()
             brace_depth -= 1
-            tokens.append(_JsToken("punct", "}", line))
+            tokens.append(_JsToken("punct", "}", line, i))
             i += 1
             # Resume scanning template literal text
+            start_pos = i
             start_line = line
             while i < n:
                 tc = source[i]
@@ -411,11 +416,11 @@ def _tokenize_js(source: str) -> list[_JsToken]:
                     continue
                 if tc == "`":
                     i += 1
-                    tokens.append(_JsToken("lit", "tpl", start_line))
+                    tokens.append(_JsToken("lit", "tpl", start_line, start_pos))
                     break
                 if tc == "$" and i + 1 < n and source[i + 1] == "{":
-                    tokens.append(_JsToken("lit", "tpl", start_line))
-                    tokens.append(_JsToken("punct", "${", line))
+                    tokens.append(_JsToken("lit", "tpl", start_line, start_pos))
+                    tokens.append(_JsToken("punct", "${", line, i))
                     brace_depth += 1
                     tpl_expr_stack.append(brace_depth)
                     i += 2
@@ -425,11 +430,12 @@ def _tokenize_js(source: str) -> list[_JsToken]:
 
         # Numbers
         if ch.isdigit():
+            start_pos = i
             start_line = line
             i += 1
             while i < n and (source[i].isalnum() or source[i] in "._"):
                 i += 1
-            tokens.append(_JsToken("lit", "num", start_line))
+            tokens.append(_JsToken("lit", "num", start_line, start_pos))
             continue
 
         # Identifiers / keywords
@@ -439,14 +445,14 @@ def _tokenize_js(source: str) -> list[_JsToken]:
             i += 1
             while i < n and _IDENT_CONT_RE.match(source[i]):
                 i += 1
-            tokens.append(_JsToken("ident", source[start:i], start_line))
+            tokens.append(_JsToken("ident", source[start:i], start_line, start))
             continue
 
         # Multi-char punctuators
         two = source[i : i + 2]
         three = source[i : i + 3]
         if three in ("===", "!==", "...", "??=", "&&=", "||="):
-            tokens.append(_JsToken("punct", three, line))
+            tokens.append(_JsToken("punct", three, line, i))
             i += 3
             continue
         if two in (
@@ -471,7 +477,7 @@ def _tokenize_js(source: str) -> list[_JsToken]:
             "|=",
             "^=",
         ):
-            tokens.append(_JsToken("punct", two, line))
+            tokens.append(_JsToken("punct", two, line, i))
             i += 2
             continue
 
@@ -479,7 +485,7 @@ def _tokenize_js(source: str) -> list[_JsToken]:
             brace_depth += 1
         elif ch == "}":
             brace_depth = max(0, brace_depth - 1)
-        tokens.append(_JsToken("punct", ch, line))
+        tokens.append(_JsToken("punct", ch, line, i))
         i += 1
 
     return tokens
@@ -1328,6 +1334,47 @@ def assemble_tm_bundle(
     return meta_text + '\n\n(() => {\n  "use strict";\n\n' + "\n\n".join(body_chunks) + "\n})();\n"
 
 
+def _find_js_function_body_span(source: str, fn_name: str) -> tuple[int, int] | None:
+    """Locate ``(open_brace_offset, close_brace_offset)`` for ``function <fn_name>(...) { ... }`` via JS lexer."""
+    tokens = _tokenize_js(source)
+    n = len(tokens)
+    for idx in range(n - 3):
+        if (
+            tokens[idx].kind == "ident"
+            and tokens[idx].value == "function"
+            and tokens[idx + 1].kind == "ident"
+            and tokens[idx + 1].value == fn_name
+            and tokens[idx + 2].kind == "punct"
+            and tokens[idx + 2].value == "("
+        ):
+            paren_depth = 1
+            cur = idx + 3
+            while cur < n and paren_depth > 0:
+                if tokens[cur].kind == "punct":
+                    if tokens[cur].value == "(":
+                        paren_depth += 1
+                    elif tokens[cur].value == ")":
+                        paren_depth -= 1
+                cur += 1
+            if cur >= n or tokens[cur].kind != "punct" or tokens[cur].value != "{":
+                return None
+            body_start = tokens[cur].offset
+            depth = 1
+            cur += 1
+            while cur < n:
+                tok = tokens[cur]
+                if tok.kind == "punct":
+                    if tok.value in ("{", "${"):
+                        depth += 1
+                    elif tok.value == "}":
+                        depth -= 1
+                        if depth == 0:
+                            return body_start, tok.offset
+                cur += 1
+            return None
+    return None
+
+
 def check_tm_bundle_invariants(tm_text: str, app_js_text: str) -> list[str]:
     """Verify read-only .click( contract, 3-way version sync, and HUD CSS hygiene."""
     issues: list[str] = []
@@ -1338,26 +1385,13 @@ def check_tm_bundle_invariants(tm_text: str, app_js_text: str) -> list[str]:
             f"Tampermonkey userscript must contain strictly 1 `.click(` call, found {click_count}"
         )
     else:
-        fn_marker = "function safeReadOnlyInteract("
-        if fn_marker not in tm_text:
+        body_span = _find_js_function_body_span(tm_text, "safeReadOnlyInteract")
+        if body_span is None:
             issues.append("Tampermonkey userscript missing `function safeReadOnlyInteract(`")
         else:
-            fn_start = tm_text.index(fn_marker)
-            brace_start = tm_text.find("{", fn_start)
-            depth = 0
-            fn_end = -1
-            if brace_start >= 0:
-                for idx in range(brace_start, len(tm_text)):
-                    ch = tm_text[idx]
-                    if ch == "{":
-                        depth += 1
-                    elif ch == "}":
-                        depth -= 1
-                        if depth == 0:
-                            fn_end = idx
-                            break
+            body_start, body_end = body_span
             click_pos = tm_text.index(".click(")
-            if not (brace_start >= 0 and fn_end > brace_start and fn_start < click_pos < fn_end):
+            if not (body_start < click_pos < body_end):
                 issues.append(
                     "The sole `.click(` call must reside strictly inside `safeReadOnlyInteract()`"
                 )
@@ -1522,6 +1556,17 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(
                 f"ERROR: TDZ forward-reference(s) to later-module const/let detected:\n{details}",
+                file=sys.stderr,
+            )
+            return 1
+        tm_tdz_refs = find_tdz_forward_refs(TM_MODULES_DIR, WEB_TM_JS_MODULES)
+        if tm_tdz_refs:
+            details = "\n".join(
+                f"  - tm/{name}:{lineno}: forward-ref to `{sym}` (declared in later module tm/{decl_mod})"
+                for name, lineno, sym, decl_mod in tm_tdz_refs
+            )
+            print(
+                f"ERROR: TDZ forward-reference(s) detected in web/tm/*.js:\n{details}",
                 file=sys.stderr,
             )
             return 1

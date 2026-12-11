@@ -87,6 +87,7 @@ def test_web_bundle_matches_modular_js_sources():
         "run `uv run python scripts/build_web_bundle.py`"
     )
     assert bundler.check_tm_bundle_invariants(actual_tm, actual) == []
+    assert bundler.find_tdz_forward_refs(tm_dir, bundler.WEB_TM_JS_MODULES) == []
     assert bundler.main(["--check"]) == 0
 
 

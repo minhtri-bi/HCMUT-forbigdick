@@ -37,7 +37,9 @@
   let hasEnteredScreen3 = false;
   let duplicateLegacyScriptDetected = false;
   let lastChecklistSig = "";
+  let hasScreen1DotHighlights = false;
   let hasScreen2CtaHighlight = false;
+  let lastActiveScreen = "";
 
   let autoClickedScreen1Keys = new Set();
   let autoClickedScreen2Keys = new Set();
@@ -873,9 +875,8 @@
         h.includes(":") ||
         h === "onrender.com" ||
         h.endsWith(".onrender.com") ||
-        h === "mybk.hcmut.edu.vn" ||
-        h.endsWith(".mybk.hcmut.edu.vn") ||
-        h === "sso.hcmut.edu.vn"
+        h === "hcmut.edu.vn" ||
+        h.endsWith(".hcmut.edu.vn")
       ) {
         continue;
       }
