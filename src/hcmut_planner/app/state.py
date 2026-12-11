@@ -679,6 +679,7 @@ class AppState:
                         )
                     ),
                     "manual_program_override": bool(ws.manual_program_override),
+                    "target_semester": ws.target_semester,
                     "earned_credits": ws.earned_credits,
                     "gpa_4": ws.gpa_4,
                     "gpa_10": ws.gpa_10,

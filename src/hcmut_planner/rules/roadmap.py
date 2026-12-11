@@ -93,6 +93,8 @@ _FIVE_YEAR_PROGRAM_MARKERS: tuple[str, ...] = (
     "pfiev",
     "viet phap",
     "vp__",
+    "song nganh",
+    "song_nganh",
     "kien truc",
     "ky su 5 nam",
     "5 nam",
@@ -142,10 +144,12 @@ def infer_program_total_terms(
         mt = getattr(c_obj, "mandatory_term", None)
         if mt is None and isinstance(c_obj, Mapping):
             mt = c_obj.get("mandatory_term")
-        if isinstance(mt, int) and mt > max_mandatory_term:
+            if mt is None:
+                mt = c_obj.get("t")
+        if isinstance(mt, int) and not isinstance(mt, bool) and mt > max_mandatory_term:
             max_mandatory_term = mt
     if max_mandatory_term >= 9:
-        return max(8, min(10, max_mandatory_term))
+        return max(8, min(12, max_mandatory_term))
 
     marker_parts = [program_name, program_id]
     prog_credits = int(total_credits_required or 0)
@@ -156,11 +160,25 @@ def infer_program_total_terms(
                 marker_parts.append(str(val))
         prog_credits = max(prog_credits, int(program.get("total_credits") or 0))
     folded_meta = fold_vi(" ".join(marker_parts))
-    if prog_credits >= 150 or any(m in folded_meta for m in _FIVE_YEAR_PROGRAM_MARKERS):
+
+    if prog_credits >= 150:
         return 10
 
+    explicit_5yr = any(m in folded_meta for m in _FIVE_YEAR_PROGRAM_MARKERS if m != "kien truc")
+    if explicit_5yr:
+        return 10
+
+    if "kien truc" in folded_meta or "kien_truc" in folded_meta:
+        # Real HCMUT Architecture curricula (xd__kien_truc__2020..2026) are 4-year / 132 TC / 8 terms;
+        # only classify Architecture as 5-year when concrete 4-year evidence is absent.
+        has_concrete_4yr_evidence = (max_mandatory_term == 8 and 0 < prog_credits < 150) or (
+            0 < prog_credits < 145 and max_mandatory_term <= 8
+        )
+        if not has_concrete_4yr_evidence:
+            return 10
+
     if max_mandatory_term >= 8:
-        return max(8, min(10, max_mandatory_term))
+        return max(8, min(12, max_mandatory_term))
     return 8
 
 

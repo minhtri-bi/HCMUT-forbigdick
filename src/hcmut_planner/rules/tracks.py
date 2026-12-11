@@ -919,12 +919,25 @@ def _resolve_exit_language(
     return exit_lang_code, exit_lang_codes, exit_lang_label
 
 
-def _resolve_academic_year(target_semester: int, projected_tctl: int | None) -> int:
-    """Resolve academic year (1..4) from ``target_semester`` and optional ``projected_tctl``."""
-    sem_year = max(1, min(4, (max(1, int(target_semester)) + 1) // 2))
+def _resolve_academic_year(
+    target_semester: int,
+    projected_tctl: int | None,
+    *,
+    track: TrackId = "CQ",
+    total_terms: int | None = None,
+) -> int:
+    """Resolve academic year (1..max_year) from ``target_semester`` and optional ``projected_tctl``."""
+    max_year = (
+        max(4, min(6, (int(total_terms) + 1) // 2))
+        if total_terms is not None
+        else (5 if track in {"PFIEV", "SN"} else 4)
+    )
+    sem_year = max(1, min(max_year, (max(1, int(target_semester)) + 1) // 2))
     if projected_tctl is None:
         return sem_year
-    if projected_tctl >= 85:
+    if max_year >= 5 and projected_tctl >= 120:
+        tctl_year = 5
+    elif projected_tctl >= 85:
         tctl_year = 4
     elif projected_tctl >= 55:
         tctl_year = 3
@@ -962,6 +975,7 @@ def resolve_student_track_profile(
     target_semester: int = 4,
     projected_tctl: int | None = None,
     primary_prefixes: Iterable[str] = (),
+    total_terms: int | None = None,
 ) -> StudentTrackProfile:
     """Resolve canonical HCMUT program track (`CQ..SN`) and cohort band (`k25_plus` vs `k24_or_earlier`)."""
     tracks_cfg: Mapping[str, Any] = _CFG.get("tracks") or {}
@@ -1053,7 +1067,9 @@ def resolve_student_track_profile(
     exit_lang_code, exit_lang_codes, exit_lang_label = _resolve_exit_language(
         track, t_cfg, jp_variant
     )
-    academic_year = _resolve_academic_year(target_semester, projected_tctl)
+    academic_year = _resolve_academic_year(
+        target_semester, projected_tctl, track=track, total_terms=total_terms
+    )
 
     mos_min = t_cfg.get("mos_min_cohort")
     mos_required = bool(

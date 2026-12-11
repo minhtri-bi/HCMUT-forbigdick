@@ -25,6 +25,7 @@ from ..rules.academic import (
     compute_canonical_block_quotas,
     evaluate_standing,
     grade_counts_as_attempted,
+    infer_program_total_terms,
     infer_student_semesters,
     is_management_b23,
     is_non_gpa_category_or_code,
@@ -673,6 +674,13 @@ def _prepare_course_enrichment(
 
     # Auto-scan K25+ Supplementary Skills (SK1001..SK4003) when student is K25+ and still needs SK quota
     auto_sk_codes: tuple[str, ...] = ()
+    program_total_terms = infer_program_total_terms(
+        matched_prog_enr,
+        courses_map,
+        int(ctdt_data.get("total_credits_required") or 0),
+        program_name=prog_raw_name,
+        program_id=matched_program_id,
+    )
     scan_track_profile = resolve_student_track_profile(
         program_name=prog_raw_name,
         program_id=matched_program_id,
@@ -686,6 +694,7 @@ def _prepare_course_enrichment(
         course_names=[c.name for c in courses_map.values()],
         registered_d1=registered_d1,
         primary_prefixes=matched_primary_prefixes,
+        total_terms=program_total_terms,
     )
     if scan_track_profile.sk_quota > 0 and (matched_prog_enr is not None or len(courses_map) >= 15):
         sk_done_codes = {
@@ -718,6 +727,7 @@ def _prepare_course_enrichment(
         "matched_faculty_name": matched_faculty_name,
         "matched_cohort_year": matched_cohort_year,
         "matched_prog_note": matched_prog_note,
+        "program_total_terms": program_total_terms,
         "reconciled_earned": reconciled_earned,
         "tctl_fix_note": tctl_fix_note,
         "standing": standing,
@@ -800,6 +810,8 @@ def _finalize_workspace_from_scan(
         target_semester=None,
         program_name=ctdt_data["program_name"] or "",
         student_class=enriched["detected_student_class"],
+        max_terms=enriched.get("program_total_terms"),
+        program_id=enriched["matched_program_id"],
     )
 
     return WorkspaceData(

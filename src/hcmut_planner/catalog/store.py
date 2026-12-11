@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..domain.text import fold_vi
+from ..rules.academic import infer_program_total_terms
 from ..rules.config import load_aux_courses_seed
 from .parser import (
     _GEN_ED_PREFIXES,
@@ -25,6 +26,104 @@ from .parser import (
 )
 
 HCMUT_INDEX_URL = "https://hcmut.edu.vn/bai-viet/chuong-trinh-dao-tao-tu-khoa-2019"
+
+
+def _infer_catalog_program_total_terms(
+    prog: dict[str, Any],
+    program_id: str = "",
+    major_name: str = "",
+) -> int:
+    """Infer curriculum horizon (8..12 terms) from a Tier-2/catalog program dict."""
+    raw_courses = prog.get("courses")
+    mapped = (
+        {
+            str(code): {"mandatory_term": info.get("t")}
+            for code, info in raw_courses.items()
+            if isinstance(info, dict)
+        }
+        if isinstance(raw_courses, dict)
+        else {}
+    )
+    return infer_program_total_terms(
+        prog,
+        mapped,
+        int(prog.get("total_credits") or 0),
+        program_name=major_name or str(prog.get("major") or ""),
+        program_id=program_id or str(prog.get("id") or ""),
+    )
+
+
+def _infer_tier0_cohort_total_terms(
+    coh: dict[str, Any],
+    *,
+    major_name: str = "",
+    faculty_id: str = "",
+    faculty_name: str = "",
+) -> int:
+    """Infer curriculum horizon (8..12 terms) from Tier-0 metadata only (zero shard reads)."""
+    raw_tt = coh.get("total_terms")
+    if isinstance(raw_tt, int) and not isinstance(raw_tt, bool) and raw_tt > 0:
+        return max(8, min(12, raw_tt))
+    pid = str(coh.get("program_id") or "")
+    total_credits = int(coh.get("total_credits") or 0)
+    meta_prog: dict[str, Any] = {
+        "id": pid,
+        "program_id": pid,
+        "faculty_id": str(coh.get("faculty_id") or faculty_id),
+        "faculty": faculty_name,
+        "major": major_name,
+        "total_credits": total_credits,
+    }
+    return infer_program_total_terms(
+        meta_prog,
+        {},
+        total_credits,
+        program_name=major_name,
+        program_id=pid,
+    )
+
+
+def _index_missing_total_terms(faculties: Any) -> bool:
+    """Return True if any cohort in a Tier-0 faculties tree lacks a valid integer total_terms."""
+    if not isinstance(faculties, list):
+        return False
+    for fac in faculties:
+        if not isinstance(fac, dict):
+            continue
+        for maj in fac.get("majors", ()):
+            if not isinstance(maj, dict):
+                continue
+            for coh in maj.get("cohorts", ()):
+                if not isinstance(coh, dict):
+                    continue
+                raw_tt = coh.get("total_terms")
+                if not (isinstance(raw_tt, int) and not isinstance(raw_tt, bool) and raw_tt > 0):
+                    return True
+    return False
+
+
+def _populate_tier0_total_terms_inplace(faculties: list[dict[str, Any]]) -> None:
+    """Populate missing total_terms fields on a freshly loaded or copied Tier-0 faculties list."""
+    for fac in faculties:
+        if not isinstance(fac, dict):
+            continue
+        fid = str(fac.get("id") or "")
+        fname = str(fac.get("name") or "")
+        for maj in fac.get("majors", ()):
+            if not isinstance(maj, dict):
+                continue
+            mname = str(maj.get("name") or "")
+            for coh in maj.get("cohorts", ()):
+                if not isinstance(coh, dict):
+                    continue
+                raw_tt = coh.get("total_terms")
+                if not (isinstance(raw_tt, int) and not isinstance(raw_tt, bool) and raw_tt > 0):
+                    coh["total_terms"] = _infer_tier0_cohort_total_terms(
+                        coh,
+                        major_name=mname,
+                        faculty_id=fid,
+                        faculty_name=fname,
+                    )
 
 
 def _empty_catalog() -> dict[str, Any]:
@@ -183,6 +282,13 @@ def build_tiered_store_payloads(
                         "intake_to": app["intake_to"],
                         "program_code": str(prog.get("program_code") or ""),
                         "total_credits": int(prog.get("total_credits") or 132),
+                        "total_terms": int(
+                            _infer_catalog_program_total_terms(
+                                prog,
+                                program_id=pid,
+                                major_name=str(maj["name"]),
+                            )
+                        ),
                         "courses_count": len(prog.get("courses", {})),
                         "tracks_count": len(prog.get("tracks", [])),
                         "primary_prefixes": list(prog.get("primary_prefixes", [])),
@@ -389,6 +495,8 @@ def _load_tier0_index_cached() -> dict[str, Any] | None:
     try:
         data = json.loads(raw.decode("utf-8"))
         if isinstance(data, dict) and "faculties" in data and "meta" in data:
+            if _index_missing_total_terms(data.get("faculties")):
+                _populate_tier0_total_terms_inplace(data["faculties"])
             return data
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
@@ -472,9 +580,14 @@ def _merge_overlay_into_index(
         meta = dict(base_index.get("meta", {}))
         meta["overlay_count"] = 0
         meta["storage_mode"] = "tiered_4layer"
-        return {"meta": meta, "faculties": copy.deepcopy(base_index.get("faculties", []))}
+        faculties_copy = copy.deepcopy(base_index.get("faculties", []))
+        if _index_missing_total_terms(faculties_copy):
+            _populate_tier0_total_terms_inplace(faculties_copy)
+        return {"meta": meta, "faculties": faculties_copy}
 
     faculties: list[dict[str, Any]] = copy.deepcopy(base_index.get("faculties", []))
+    if _index_missing_total_terms(faculties):
+        _populate_tier0_total_terms_inplace(faculties)
     fac_by_id: dict[str, dict[str, Any]] = {f["id"]: f for f in faculties}
     affected_majors: list[dict[str, Any]] = []
 
@@ -517,6 +630,13 @@ def _merge_overlay_into_index(
             "cohort_year": c_year,
             "program_code": str(prog.get("program_code") or ""),
             "total_credits": int(prog.get("total_credits") or 132),
+            "total_terms": int(
+                _infer_catalog_program_total_terms(
+                    prog,
+                    program_id=pid,
+                    major_name=maj_name,
+                )
+            ),
             "courses_count": len(prog.get("courses", {})),
             "tracks_count": len(prog.get("tracks", [])),
             "primary_prefixes": list(prog.get("primary_prefixes", [])),
@@ -601,7 +721,10 @@ def load_catalog_index(overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     meta = dict(base.get("meta", {}))
     meta["storage_mode"] = "tiered_4layer"
     meta["overlay_count"] = 0
-    return {"meta": meta, "faculties": copy.deepcopy(base.get("faculties", []))}
+    faculties_copy = copy.deepcopy(base.get("faculties", []))
+    if _index_missing_total_terms(faculties_copy):
+        _populate_tier0_total_terms_inplace(faculties_copy)
+    return {"meta": meta, "faculties": faculties_copy}
 
 
 def load_shared_courses(overlay: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
@@ -737,6 +860,13 @@ def list_faculties_and_programs(
                         "intake_from": applicability["intake_from"],
                         "intake_to": applicability["intake_to"],
                         "total_credits": prog.get("total_credits", 0),
+                        "total_terms": int(
+                            _infer_catalog_program_total_terms(
+                                prog,
+                                program_id=pid,
+                                major_name=str(maj["name"]),
+                            )
+                        ),
                         "courses_count": len(prog.get("courses", {})),
                         "tracks_count": len(prog.get("tracks", [])),
                     }

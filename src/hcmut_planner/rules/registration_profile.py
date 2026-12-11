@@ -12,6 +12,7 @@ from ..domain.text import (
     infer_target_semester_for_intake,
     is_summer_term,
 )
+from .roadmap import infer_program_total_terms
 from .standing import AcademicStanding, CourseAssessment, _sanitize_track_slug
 from .tracks import detect_class_prefix_from_progress
 
@@ -58,6 +59,10 @@ def infer_student_semesters(
     target_semester: int | None = 4,
     program_name: str = "",
     student_class: str = "",
+    max_terms: int | None = None,
+    program: Mapping[str, Any] | None = None,
+    total_credits_required: int = 0,
+    program_id: str = "",
 ) -> tuple[int | None, int]:
     """Infer ``(current_semester, planning_semester)`` without misreading CTĐT edition years."""
     active_set = {str(c).strip().upper() for c in active_codes if str(c).strip()}
@@ -65,6 +70,18 @@ def infer_student_semesters(
         d1_set = {str(c).strip().upper() for c in registered_d1 if str(c).strip()}
     else:
         d1_set = {str(c).strip().upper() for c in registered_d1 if str(c).strip()}
+
+    eff_max = (
+        max(8, min(12, int(max_terms)))
+        if max_terms is not None
+        else infer_program_total_terms(
+            program,
+            courses_by_code,
+            total_credits_required,
+            program_name=program_name,
+            program_id=program_id,
+        )
+    )
 
     verified_intake = infer_student_intake_year(
         student_class=student_class,
@@ -91,9 +108,11 @@ def infer_student_semesters(
     d1_sem = _lower_median_term(d1_set)
 
     if verified_intake is not None:
-        planning_sem = infer_target_semester_for_intake(term, verified_intake)
+        planning_sem = infer_target_semester_for_intake(term, verified_intake, max_terms=eff_max)
         if _parse_term_pair(active_term) is not None:
-            current_sem: int | None = infer_target_semester_for_intake(active_term, verified_intake)
+            current_sem: int | None = infer_target_semester_for_intake(
+                active_term, verified_intake, max_terms=eff_max
+            )
         elif active_set and step_ahead == 1 and planning_sem > 1:
             current_sem = planning_sem - 1
         else:
@@ -101,11 +120,11 @@ def infer_student_semesters(
         return current_sem, planning_sem
 
     if active_sem is not None:
-        current_sem = max(1, min(8, active_sem))
-        planning_sem = max(1, min(8, current_sem + step_ahead))
+        current_sem = max(1, min(eff_max, active_sem))
+        planning_sem = max(1, min(eff_max, current_sem + step_ahead))
         return current_sem, planning_sem
 
-    if target_semester is not None and 1 <= int(target_semester) <= 8:
+    if target_semester is not None and 1 <= int(target_semester) <= eff_max:
         planning_sem = int(target_semester)
         current_sem = (
             planning_sem - 1 if (active_set and step_ahead == 1 and planning_sem > 1) else None
@@ -113,13 +132,15 @@ def infer_student_semesters(
         return current_sem, planning_sem
 
     if d1_sem is not None:
-        planning_sem = max(1, min(8, d1_sem))
+        planning_sem = max(1, min(eff_max, d1_sem))
         current_sem = (
             planning_sem - 1 if (active_set and step_ahead == 1 and planning_sem > 1) else None
         )
         return current_sem, planning_sem
 
-    planning_sem = max(1, min(8, round((int(earned_credits) + int(active_credits)) / 16.5) + 1))
+    planning_sem = max(
+        1, min(eff_max, round((int(earned_credits) + int(active_credits)) / 16.5) + 1)
+    )
     current_sem = (
         planning_sem - 1 if (active_set and step_ahead == 1 and planning_sem > 1) else None
     )
@@ -228,6 +249,13 @@ def infer_student_registration_profile(
     )
 
     # 3. Learning progress summary
+    total_terms = infer_program_total_terms(
+        program,
+        courses_by_code,
+        int(curriculum_health.get("total_credits_required") or 0),
+        program_name=program_name,
+        program_id=prog_id,
+    )
     current_semester, effective_semester = infer_student_semesters(
         courses_by_code=courses_by_code,
         active_codes=active_codes,
@@ -239,6 +267,7 @@ def infer_student_registration_profile(
         target_semester=target_semester,
         program_name=program_name,
         student_class=student_class,
+        max_terms=total_terms,
     )
 
     failed_count = len(failed_codes)
@@ -294,6 +323,7 @@ def infer_student_registration_profile(
     progress_summary = {
         "current_semester": current_semester,
         "effective_semester": effective_semester,
+        "total_terms": total_terms,
         "active_term": active_term,
         "planning_term": term,
         "pace_status": pace_status,

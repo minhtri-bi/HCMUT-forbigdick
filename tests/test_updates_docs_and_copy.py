@@ -732,13 +732,20 @@ def test_merged_web_assets_cross_branch_contracts():
     assert 'html[data-theme="dark"] .top-pill-link:hover' in docs_html
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
-    assert isinstance(changelog, list) and len(changelog) >= 14
+    assert isinstance(changelog, list) and len(changelog) >= 15
     assert changelog[0]["updates_tm_script"] is True
     assert (
         "13 khoa" in changelog[0]["title"].lower()
         and "tampermonkey" in changelog[0]["title"].lower()
     )
     assert len(changelog[0].get("bullets", [])) >= 5
+    assert any(
+        e.get("updates_tm_script") is False
+        and "5 năm" in e.get("title", "").lower()
+        and "pfiev" in e.get("title", "").lower()
+        and len(e.get("bullets", [])) >= 3
+        for e in changelog
+    )
     assert any(
         e.get("updates_tm_script") is False
         and "tương phản" in e.get("title", "").lower()

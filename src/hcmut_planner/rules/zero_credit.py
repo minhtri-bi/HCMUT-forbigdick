@@ -829,7 +829,9 @@ def _eval_ctxh_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
     if yr <= 1:
         ctxh_stage = f"Năm 1: chưa chặn (hết N1 đạt ≥ {ctxh_upcoming_target}/15 ngày)"
     elif yr >= 4:
-        ctxh_stage = f"Năm 4/ĐATN: ≥ {ctxh_required_now}/15 ngày (TN: {ctxh_upcoming_target} ngày)"
+        ctxh_stage = (
+            f"Năm {yr}/ĐATN: ≥ {ctxh_required_now}/15 ngày (TN: {ctxh_upcoming_target} ngày)"
+        )
     else:
         ctxh_stage = (
             f"Năm {yr}: ≥ {ctxh_required_now}/15 ngày (hết N{yr}: {ctxh_upcoming_target} ngày)"

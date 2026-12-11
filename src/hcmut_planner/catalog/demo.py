@@ -16,6 +16,7 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
+from ..rules.academic import infer_program_total_terms
 from .matcher import build_program_enrichment
 from .store import get_program_by_id, load_shared_courses
 
@@ -61,7 +62,6 @@ def build_demo_workspace_for_program(
 
     enrichment = build_program_enrichment(prog, catalog=catalog, overlay=overlay)
     courses_map = enrichment["courses"]
-    target_sem = max(2, min(8, int(target_semester)))
 
     ws_courses: list[WorkspaceCourse] = []
     for code, info in sorted(courses_map.items()):
@@ -84,6 +84,16 @@ def build_demo_workspace_for_program(
             )
         )
 
+    total_credits_req = int(enrichment.get("total_credits") or prog.get("total_credits") or 0)
+    max_terms = infer_program_total_terms(
+        prog,
+        {c.code: c for c in ws_courses},
+        total_credits_req,
+        program_name=enrichment["major"],
+        program_id=program_id,
+    )
+    target_sem = max(1, min(max_terms, int(target_semester)))
+
     # Identify earlier-semester courses to mark passed, plus target-semester & elective offerings.
     has_terms = any(c.mandatory_term is not None for c in ws_courses)
     if has_terms:
@@ -98,6 +108,54 @@ def build_demo_workspace_for_program(
             for c in ws_courses
             if c.mandatory_term is not None and c.mandatory_term == target_sem + 1
         ]
+        earlier_code_set = {c.code for c in earlier_courses}
+        remaining_credit_pool = sum(
+            c.credits
+            for c in ws_courses
+            if c.code not in earlier_code_set
+            and c.credits > 0
+            and c.catalog not in {"pe", "defense", "grad_condition"}
+        )
+        if not target_courses and earlier_courses and remaining_credit_pool < 16:
+            # Partial KHGD (e.g. only HK 1-2 parsed in catalog): promote the latest available term
+            # from earlier_courses into target_courses so open offerings remain schedulable.
+            max_earlier_term = max(
+                (c.mandatory_term for c in earlier_courses if c.mandatory_term is not None),
+                default=0,
+            )
+            if max_earlier_term >= 2:
+                target_courses = [
+                    c for c in earlier_courses if c.mandatory_term == max_earlier_term
+                ]
+                earlier_courses = [
+                    c for c in earlier_courses if c.mandatory_term != max_earlier_term
+                ]
+        elif not target_courses and target_sem == 1:
+            # Partial KHGD missing HK 1 rows (e.g. terms start at HK 3): select entry-level courses
+            # with no TQ/HT prerequisites so HK 1 remains schedulable at 0 earned credits.
+            target_courses = sorted(
+                (
+                    c
+                    for c in ws_courses
+                    if c.credits > 0
+                    and c.catalog
+                    in {
+                        "math_science",
+                        "intro",
+                        "foreign_lang",
+                        "political_law",
+                        "major_foundation",
+                    }
+                    and c.code not in {"SP1033", "SP1035", "SP1037", "SP1039"}
+                    and not re.fullmatch(r"[A-Z]{2}[34]\d{3}", c.code)
+                    and not any(r.kind in {"prerequisite", "prior"} for r in c.rules)
+                ),
+                key=lambda c: (
+                    0 if re.fullmatch(r"[A-Z]{2}1\d{3}", c.code) else 1,
+                    c.mandatory_term or 99,
+                    c.code,
+                ),
+            )[:8]
     else:
         # Synthesize semester ordering cleanly for cohorts without KHGD terms (e.g. 2019-2023)
         gen_and_found = [
@@ -107,20 +165,85 @@ def build_demo_workspace_for_program(
             and c.catalog
             in {"math_science", "intro", "foreign_lang", "political_law", "major_foundation"}
         ]
-        mid = min(len(gen_and_found), max(10, (target_sem - 1) * 5))
+        mid = 0 if target_sem <= 1 else min(len(gen_and_found), max(10, (target_sem - 1) * 5))
         earlier_courses = gen_and_found[:mid]
         earlier_set_tmp = {c.code for c in earlier_courses}
+        target_cats = (
+            {"math_science", "intro", "foreign_lang", "political_law"}
+            if target_sem <= 1
+            else {"major_foundation", "major_core", "political_law", "foreign_lang"}
+        )
         target_courses = [
             c
             for c in ws_courses
-            if c.code not in earlier_set_tmp
-            and c.credits > 0
-            and c.catalog in {"major_foundation", "major_core", "political_law", "foreign_lang"}
+            if c.code not in earlier_set_tmp and c.credits > 0 and c.catalog in target_cats
         ][:5]
         upcoming_courses = []
 
     # Sort earlier courses deterministically; pick 2 retakeable C/C+ courses (credits >= 2, GPA-bearing)
-    earlier_sorted = sorted(earlier_courses, key=lambda c: (c.mandatory_term or 9, c.code))
+    earlier_sorted = sorted(earlier_courses, key=lambda c: (c.mandatory_term or 99, c.code))
+    target_floor = 0
+    if total_credits_req > 0:
+        if target_sem >= max_terms:
+            target_floor = round(total_credits_req * 0.80)
+        elif target_sem == max_terms - 1:
+            target_floor = round(total_credits_req * 0.72)
+
+    if has_terms and target_sem >= max_terms - 1:
+        earlier_codes_cur = {c.code for c in earlier_sorted}
+        target_upcoming_codes = {c.code for c in target_courses} | {
+            c.code for c in upcoming_courses
+        }
+        ws_by_code = {c.code: c for c in ws_courses}
+
+        # Satisfy any unnumbered direct TQ/HT prerequisites of target_courses (e.g. CI5001 -> CI5027).
+        for tc in target_courses:
+            for rule in tc.rules:
+                if rule.kind not in {"prerequisite", "prior"}:
+                    continue
+                req_c = ws_by_code.get(rule.code)
+                if (
+                    req_c is not None
+                    and req_c.mandatory_term is None
+                    and req_c.code not in earlier_codes_cur
+                    and req_c.code not in target_upcoming_codes
+                    and not courses_map[req_c.code]["cap"]
+                ):
+                    earlier_sorted.append(req_c)
+                    earlier_codes_cur.add(req_c.code)
+
+        # Top up earlier_sorted with unnumbered non-graduation courses until realistic senior TCTL floor.
+        if target_floor > 0:
+            cur_tctl = sum(
+                c.credits
+                for c in earlier_sorted
+                if c.credits > 0 and c.catalog not in {"pe", "defense", "grad_condition"}
+            )
+            if cur_tctl < target_floor:
+                topup_candidates = sorted(
+                    (
+                        c
+                        for c in ws_courses
+                        if c.mandatory_term is None
+                        and c.credits > 0
+                        and c.code not in earlier_codes_cur
+                        and c.code not in target_upcoming_codes
+                        and c.catalog not in {"pe", "defense", "grad_condition", "graduation"}
+                        and not courses_map[c.code]["cap"]
+                        and not courses_map[c.code]["intern"]
+                    ),
+                    key=lambda c: (
+                        0 if c.catalog in {"management", "soft_skills_env", "free_elective"} else 1,
+                        c.code,
+                    ),
+                )
+                for cand in topup_candidates:
+                    if cur_tctl >= target_floor:
+                        break
+                    earlier_sorted.append(cand)
+                    earlier_codes_cur.add(cand.code)
+                    cur_tctl += cand.credits
+
     retake_pool = [
         c
         for c in earlier_sorted
@@ -129,7 +252,7 @@ def build_demo_workspace_for_program(
         and not c.code.startswith(("PE", "MI", "SA", "LA"))
     ]
     # Prefer 3-4 TC math/science/foundation courses for realistic GPA improvement leverage
-    retake_pool.sort(key=lambda c: (-c.credits, c.mandatory_term or 9, c.code))
+    retake_pool.sort(key=lambda c: (-c.credits, c.mandatory_term or 99, c.code))
     retake_codes = [c.code for c in retake_pool[:2]]
 
     pass_pattern = (
@@ -162,7 +285,9 @@ def build_demo_workspace_for_program(
             gpa10_num += score * c.credits
             gpa_den += c.credits
 
-    # Ensure sufficient earned credits for realistic target_semester standing
+    # Ensure sufficient earned credits for realistic senior/final-term standing (incl. partial KHGD)
+    if target_floor > 0 and target_sem >= max_terms - 1:
+        earned_credits = max(earned_credits, target_floor)
     gpa_4 = round(gpa4_num / gpa_den, 2) if gpa_den else 3.25
     gpa_10 = round(gpa10_num / gpa_den, 2) if gpa_den else 7.80
 
@@ -206,6 +331,34 @@ def build_demo_workspace_for_program(
         if len(open_pool) >= 16:
             break
         add_open(c)
+
+    # Fallback pool when a final-term or partial-KHGD program still has few open credits
+    if len(open_pool) < 6 or sum(c.credits for c in open_pool) < 18:
+        fallback_candidates = sorted(
+            (
+                c
+                for c in ws_courses
+                if c.code not in passed_codes
+                and c.code not in seen_open
+                and c.credits > 0
+                and c.catalog not in {"pe", "defense", "grad_condition", "graduation"}
+                and not courses_map[c.code]["cap"]
+                and not courses_map[c.code]["intern"]
+            ),
+            key=lambda c: (
+                sum(
+                    1
+                    for r in c.rules
+                    if r.kind in {"prerequisite", "prior"} and r.code not in passed_codes
+                ),
+                c.mandatory_term or 99,
+                c.code,
+            ),
+        )
+        for c in fallback_candidates:
+            if len(open_pool) >= 16:
+                break
+            add_open(c)
 
     # Generate 3 non-overlapping open sections (L01, L02, L03) per course across CS1 & CS2
     # Assign primary window idx = course_idx % len(_DEMO_SLOT_WINDOWS) so L01 of the first 8 courses
@@ -271,6 +424,7 @@ def build_demo_workspace_for_program(
         faculty_name=enrichment["faculty"],
         cohort_year=int(enrichment["cohort_year"]) or None,
         student_class=f"L01-{enrichment['faculty_id'].upper()}",
+        total_credits_required=total_credits_req,
         detected_prefix="L",
         target_semester=target_sem,
         earned_credits=earned_credits,
