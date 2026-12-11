@@ -1791,9 +1791,13 @@ def test_playwright_radar_single_popup_live_ticker_and_mobile_qa(
                 timeout=5000,
             )
 
-            # 3. Add ME2001 via input (quick-add) -> live card shows 50/50
+            # 3. Add ME2001 via input (quick-add) -> wait for initial background refresh to settle
+            # so _offline_fetch cannot race and overwrite the subsequent 49/50 SSE event with stale 50/50.
             page.fill("#inpRadarCode", "ME2001")
-            page.click("#btnRadarAddRule")
+            with page.expect_response(
+                lambda r: "/api/radar/refresh" in r.url and r.status == 200, timeout=5000
+            ):
+                page.click("#btnRadarAddRule")
             page.wait_for_function(
                 "() => document.querySelector('#radarWatchList')?.textContent?.includes('ME2001')",
                 timeout=5000,
