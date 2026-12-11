@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from hcmut_planner.gpa_engine import _solve_required_term_avg_gpa4, simulate_gpa_projection
+from hcmut_planner.rules.gpa import _solve_required_term_avg_gpa4, simulate_gpa_projection
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = REPO_ROOT / "src" / "hcmut_planner" / "web"

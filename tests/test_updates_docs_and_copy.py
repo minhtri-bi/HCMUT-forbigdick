@@ -12,34 +12,32 @@ from typing import Any
 
 import pytest
 
-from hcmut_planner import webapp
-from hcmut_planner.gpa_engine import (
-    HCMUT_GRADE_SCALE,
-    REPRESENTATIVE_SCORES,
-    classify_gpa4,
-    simulate_gpa_projection,
-)
-from hcmut_planner.hcmut_rules import (
-    check_tctl_gate_with_tag,
-    evaluate_standing,
-)
-from hcmut_planner.models import Grade, Rule
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.app import errors as app_errors
+from hcmut_planner.app.errors import load_deploy_updates
+from hcmut_planner.app.schemas import CalendarExportRequest
+from hcmut_planner.app.server import create_server
+from hcmut_planner.app.state import AppState, _build_calendar_bundle_for_state
+from hcmut_planner.domain.models import (
     CustomBusySlot,
+    Grade,
     InteractiveFilter,
+    Rule,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
-    _lunch_break_check,
-    solve_interactive,
 )
-from hcmut_planner.webapp import (
-    AppState,
-    CalendarExportRequest,
-    _build_calendar_bundle_for_state,
-    create_server,
-    load_deploy_updates,
+from hcmut_planner.planner.cluster import _lunch_break_check
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.rules.academic import (
+    check_tctl_gate_with_tag,
+    evaluate_standing,
+)
+from hcmut_planner.rules.gpa import (
+    HCMUT_GRADE_SCALE,
+    REPRESENTATIVE_SCORES,
+    classify_gpa4,
+    simulate_gpa_projection,
 )
 
 _VN_TZ = timezone(timedelta(hours=7))
@@ -152,7 +150,7 @@ def test_webapp_presession_docs_and_updates_routes(tmp_path: Path, monkeypatch: 
     (fake_web / "changelog.json").write_text(
         json.dumps(entries, ensure_ascii=False), encoding="utf-8"
     )
-    monkeypatch.setattr(webapp, "_WEB_DIR", fake_web)
+    monkeypatch.setattr(app_errors, "_WEB_DIR", fake_web)
 
     # Cloud mode enabled -> SessionManager active -> pre-session routes MUST NOT create sessions
     server, _st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from hcmut_planner.curriculum_catalog import load_shared_courses
+from hcmut_planner.catalog.store import load_shared_courses
 from hcmut_planner.domain.models import (
     Grade,
     InteractiveFilter,
@@ -15,8 +15,8 @@ from hcmut_planner.domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from hcmut_planner.mybk_scanner import _prepare_course_enrichment
-from hcmut_planner.planner_advanced import solve_interactive
+from hcmut_planner.mybk.enrichment import _prepare_course_enrichment
+from hcmut_planner.planner.solver import solve_interactive
 from hcmut_planner.rules.academic import (
     check_tctl_gate_with_tag,
     evaluate_standing,

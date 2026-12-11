@@ -11,19 +11,19 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
-from hcmut_planner.models import Rule
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.domain.models import (
     BlockedSection,
     CustomBusySlot,
     FriendTargetCourse,
     InteractiveFilter,
+    Rule,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
-    enumerate_cluster_variants,
-    solve_interactive,
 )
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.planner.variants import enumerate_cluster_variants
 from hcmut_planner.webapp import create_server
 
 

@@ -27,7 +27,6 @@ from pydantic import ValidationError
 
 from ..catalog.store import load_local_overlay
 from ..domain.models import WorkspaceData
-from ..domain.text import facade_override
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.seat_radar import EphemeralObserverPoller, SeatFeedHub
 from .errors import (
@@ -224,7 +223,7 @@ def make_handler(
 
         def _slide_cookie_headers(self, sid: str, cur_state: AppState) -> dict[str, str]:
             headers: dict[str, str] = {}
-            now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+            now = monotonic()
             should_emit = False
             with cur_state.lock:
                 if (now - cur_state.cookie_issued_at) >= 300.0:
@@ -252,9 +251,7 @@ def make_handler(
             sid, cur_state, is_new = ctx.sessions.get_or_create(sid_in)
             if is_new:
                 with cur_state.lock:
-                    cur_state.cookie_issued_at = facade_override(
-                        "hcmut_planner.webapp", "monotonic", monotonic
-                    )()
+                    cur_state.cookie_issued_at = monotonic()
                 return sid, cur_state, {"Set-Cookie": self._build_session_cookie_header(sid)}
             return sid, cur_state, self._slide_cookie_headers(sid, cur_state)
 
@@ -518,7 +515,7 @@ def make_handler(
                 return False
 
             ip_key = self._client_ip() or "unknown"
-            now_m = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+            now_m = monotonic()
             with ctx.admin_rate_lock:
                 if len(ctx.admin_ip_hits) > 256:
                     stale_ips = [
@@ -923,11 +920,11 @@ def run_web_server(
             flush=True,
         )
         if open_browser:
-            facade_override("hcmut_planner.webapp", "webbrowser", webbrowser).open(url)
+            webbrowser.open(url)
         return
 
     monitor = MybkHealthMonitor()
-    server, app_state = facade_override("hcmut_planner.webapp", "create_server", create_server)(
+    server, app_state = create_server(
         host=host,
         port=port,
         root_dir=root_dir,
@@ -941,9 +938,7 @@ def run_web_server(
     url = f"http://{host}:{actual_port}"
     print(f"HCMUT DKMH Planner Web UI đang chạy tại: {url} (Nhấn Ctrl+C để dừng)", flush=True)
     if open_browser:
-        threading.Timer(
-            0.4, lambda: facade_override("hcmut_planner.webapp", "webbrowser", webbrowser).open(url)
-        ).start()
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     prev_sigterm: Any = None
     installed_sigterm = False
     if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):

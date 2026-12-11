@@ -11,30 +11,34 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from hcmut_planner.curriculum_catalog import (
+from hcmut_planner.app.schemas import _sanitize_extra_course_codes
+from hcmut_planner.app.server import create_server
+from hcmut_planner.catalog.parser import (
     _COURSE_CODE_RE,
     classify_canonical_category,
 )
-from hcmut_planner.hcmut_rules import (
-    JAPANESE_LANGUAGE_CODES,
-    check_tctl_gate_with_tag,
-    evaluate_standing,
-    is_japanese_language_course,
-    is_non_gpa_category_or_code,
-)
-from hcmut_planner.models import Grade
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.domain.models import (
+    ZERO_CREDIT_BUCKET_IDS,
+    Grade,
     InteractiveFilter,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
-    solve_interactive,
 )
-from hcmut_planner.requirements_engine import (
+from hcmut_planner.mybk import enrichment as mybk_enrichment
+from hcmut_planner.mybk import parsers as mybk_parsers
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.rules.academic import (
+    check_tctl_gate_with_tag,
+    evaluate_standing,
+    is_non_gpa_category_or_code,
+)
+from hcmut_planner.rules.config import (
     ALL_JAPANESE_LANGUAGE_CODES,
     CNTN_D3_RE,
     EXIT_LANGUAGE_ALIASES,
+    JAPANESE_LANGUAGE_CODES,
     JP_CTQT_NUT_ALL_CODES,
     JP_CTQT_NUT_EE_CODES,
     JP_CTQT_NUT_GENERAL_CODES,
@@ -44,17 +48,15 @@ from hcmut_planner.requirements_engine import (
     OISP_SOFT_SKILL_CODE,
     SHCD_SCHEDULABLE_CODES,
     SK_SUPPLEMENTARY_CODES,
-    ZERO_CREDIT_BUCKET_IDS,
+    is_cntn_d3_code,
+    is_japanese_language_course,
+)
+from hcmut_planner.rules.tracks import resolve_student_track_profile
+from hcmut_planner.rules.zero_credit import (
     audit_student_requirements,
     classify_zero_credit_course,
     evaluate_credit_floor_warning,
-    is_cntn_d3_code,
-    resolve_student_track_profile,
     solver_policy_for_course,
-)
-from hcmut_planner.webapp import (
-    _sanitize_extra_course_codes,
-    create_server,
 )
 
 
@@ -1334,7 +1336,6 @@ def test_solver_d1_zero_credit_caps_spurious_credits_and_only_zero_floor() -> No
 
 def test_mybk_scanner_cntn_d3_exit_certs_and_pre_scrape_pruning() -> None:
     """Verify mybk_scanner parses CNTN D.3 & exit certs and preserves SK3xxx/LA3xxx/SA0004 in pre-scrape pruning."""
-    from hcmut_planner import mybk_scanner
 
     ctdt_rows = [
         {"mamonhoc": "CO200B", "tenmonhoc": "Mở rộng CTDL (D.3)", "sotc": 0},
@@ -1351,7 +1352,7 @@ def test_mybk_scanner_cntn_d3_exit_certs_and_pre_scrape_pruning() -> None:
         {"maMonHoc": "ENG_GC_600", "tenMonHoc": "Chuẩn TA", "soTinChi": 0, "diemChu": "DT"},
         {"maMonHoc": "CNTTCB", "tenMonHoc": "CNTTCB", "soTinChi": 0, "diemChu": "DT"},
     ]
-    parsed = mybk_scanner.parse_mybk_ctdt_api_json({}, {}, ctdt_rows, grade_rows)
+    parsed = mybk_parsers.parse_mybk_ctdt_api_json({}, {}, ctdt_rows, grade_rows)
     assert {"CO200B", "ENG_GC_600", "CNTTCB", "SA0004", "SK3001", "LA3029"} <= set(
         parsed["courses"]
     )
@@ -1361,7 +1362,7 @@ def test_mybk_scanner_cntn_d3_exit_certs_and_pre_scrape_pruning() -> None:
     # while pruning SA4001, ENG_GC_600, CNTTCB, and credit-bearing 3xxx CO3005.
     courses_prune = dict(parsed["courses"])
     courses_prune["EE100E"] = WorkspaceCourse(code="EE100E", name="Mở rộng Mạch (D.3)", credits=0)
-    enriched = mybk_scanner._prepare_course_enrichment(
+    enriched = mybk_enrichment._prepare_course_enrichment(
         ctdt_data={
             "program_name": "Kỹ sư Tài năng KHMT (2025)",
             "student_class": "MT25TN01",
@@ -1391,13 +1392,12 @@ def test_mybk_scanner_cntn_d3_exit_certs_and_pre_scrape_pruning() -> None:
         '<table><tr onclick="getThongTinNhomLopMonHoc(this, 99123)">'
         "<td>1</td><td>CO200B</td><td>Mở rộng CTDL</td><td>0</td></tr></table>"
     )
-    found = mybk_scanner._parse_dkmh_search_all_ids(html_search)
+    found = mybk_parsers._parse_dkmh_search_all_ids(html_search)
     assert "CO200B" in found and found["CO200B"][0] == "99123"
 
 
 def test_official_exit_languages_pfiev_dual_and_jpn_n2() -> None:
     """Verify official exit language codes (CNTN=ENG_GT_700, CTTA/CTTT=ENG_GE_2, PFIEV=ENG_GT_700+FRA_GC, JPN_N2)."""
-    from hcmut_planner import mybk_scanner
 
     # 1. CNTN requires ENG_GT_700 (ENG_GC_600 alone must NOT satisfy it)
     prof_cntn = resolve_student_track_profile(
@@ -1457,7 +1457,7 @@ def test_official_exit_languages_pfiev_dual_and_jpn_n2() -> None:
     assert ms_n2["status"] == "verified_mybk"
     assert ms_n2["verification_source"] == "mybk"
     assert "JPN_N2" in ms_n2["progress_label"]
-    parsed_n2 = mybk_scanner.parse_mybk_ctdt_api_json(
+    parsed_n2 = mybk_parsers.parse_mybk_ctdt_api_json(
         {},
         {},
         [{"mamonhoc": "JPN_N2", "tenmonhoc": "Chuẩn Tiếng Nhật N2", "sotc": 0}],
@@ -1973,7 +1973,6 @@ def test_ctqt_japan_detection_nagaoka_sp1043_no_cap_nhat_false_positive() -> Non
 
 def test_sk_k25_milestone_copy_and_html_table_certificate_parsing() -> None:
     """Verify SK milestone progress/detail honesty (no '4/2' or premature Y3/Y4 claims) and HTML table cert parsing."""
-    from hcmut_planner import mybk_scanner
 
     sk_pool = ("SK1001", "SK1003", "SK2001", "SK2003")
     sk_courses = {
@@ -2010,7 +2009,7 @@ def test_sk_k25_milestone_copy_and_html_table_certificate_parsing() -> None:
     assert ms_y1_4["progress_label"] == "4/4 môn (đủ định mức)"
 
     # HTML DOM table parser (parse_mybk_ctdt_tables) extracts exit languages & certificates
-    parsed_html = mybk_scanner.parse_mybk_ctdt_tables(
+    parsed_html = mybk_parsers.parse_mybk_ctdt_tables(
         page_text="Ngành: PFIEV\nKhóa: 2025",
         tables=[
             [

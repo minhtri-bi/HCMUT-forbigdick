@@ -9,15 +9,25 @@ from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 from urllib.response import addinfourl
 
 import pytest
 
-from hcmut_planner import mybk_scanner, webapp
-from hcmut_planner.mybk_monitor import MybkHealthMonitor
-from hcmut_planner.mybk_scanner import (
+from hcmut_planner.app import session_runner as app_session_runner
+from hcmut_planner.app.server import make_handler
+from hcmut_planner.app.state import AppState
+from hcmut_planner.domain.models import (
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+from hcmut_planner.mybk import enrichment as mybk_enrichment
+from hcmut_planner.mybk import http_client as mybk_http_client
+from hcmut_planner.mybk import scanner as mybk_scanner_mod
+from hcmut_planner.mybk.http_client import (
     _DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS,
     _DKMH_OVERLOAD_SECTION_TIMEOUT_SECONDS,
     _DKMH_SECTION_TIMEOUT_SECONDS,
@@ -28,16 +38,10 @@ from hcmut_planner.mybk_scanner import (
     _ReadOnlyHttpClient,
     _ReadOnlyRedirectHandler,
     _resolve_dkmh_scan_profile,
-    _scan_mybk_via_http,
     clear_shared_dkmh_cache,
 )
-from hcmut_planner.planner_advanced import (
-    WorkspaceCourse,
-    WorkspaceData,
-    WorkspaceSection,
-    WorkspaceSlot,
-)
-from hcmut_planner.webapp import AppState, make_handler
+from hcmut_planner.mybk.monitor import MybkHealthMonitor
+from hcmut_planner.mybk.scanner import _scan_mybk_via_http
 
 _FORM_HTML = (
     "<html><body><table>"
@@ -199,7 +203,7 @@ def test_dkmh_http_caller_escalates_timeout_mid_scan_and_retries_empty_ketqua() 
     class _Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
             seen_timeouts.append(float(getattr(req, "timeout", 0.0) or 0.0))
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/dkmh/getKetQuaDangKy.action":
                 calls["ketqua"] += 1
                 if calls["ketqua"] == 1:
@@ -240,11 +244,11 @@ def test_stage5_fallback_runs_even_with_partial_pass1_errors_and_recovers(
 ) -> None:
     """When pass 1 has prefix_hits_count == 0 AND 1 prefix errored, sequential fallback still recovers."""
     clear_shared_dkmh_cache()
-    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
-    monkeypatch.setattr(mybk_scanner, "load_local_khmt_enrichment", lambda _r: {})
-    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mybk_http_client, "_dkmh_http_worker_count", lambda _http: 2)
+    monkeypatch.setattr(mybk_scanner_mod, "load_local_khmt_enrichment", lambda _r: {})
+    monkeypatch.setattr(mybk_enrichment, "match_program_for_workspace", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        mybk_scanner,
+        mybk_scanner_mod,
         "_fetch_ctdt_and_tkb_via_http",
         lambda *_a, **_kw: (
             {
@@ -288,7 +292,7 @@ def test_stage5_fallback_runs_even_with_partial_pass1_errors_and_recovers(
 
     class _PartialContentionHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -354,10 +358,10 @@ def test_open_dot_zero_sections_raises_and_preserves_existing_workspace(
 ) -> None:
     """When an open dot returns 0 sections across target courses, scan raises instead of wiping workspace."""
     clear_shared_dkmh_cache()
-    monkeypatch.setattr(mybk_scanner, "load_local_khmt_enrichment", lambda _r: {})
-    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mybk_scanner_mod, "load_local_khmt_enrichment", lambda _r: {})
+    monkeypatch.setattr(mybk_enrichment, "match_program_for_workspace", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        mybk_scanner,
+        mybk_scanner_mod,
         "_fetch_ctdt_and_tkb_via_http",
         lambda *_a, **_kw: (
             {
@@ -391,7 +395,7 @@ def test_open_dot_zero_sections_raises_and_preserves_existing_workspace(
 
     class _AllEmptyOpenDotHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
             if path == "/dkmh/getDanhSachDotDK.action":
@@ -440,7 +444,7 @@ def test_open_dot_zero_sections_raises_and_preserves_existing_workspace(
         captured_health.append(str(kwargs.get("mybk_health") or ""))
         raise RuntimeError("MyBK DKMH không trả về nhóm lớp nào")
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _failing_scan)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _failing_scan)
     state.start_scan(mode="session")
     deadline = time.monotonic() + 5.0
     while state.scan_status == "running" and time.monotonic() < deadline:
@@ -476,7 +480,7 @@ def test_load_workspace_and_quick_refresh_auto_raise_max_credits_for_d1_over_18(
         "cookies": [{"name": "JSESSIONID", "value": "sid-qr", "domain": "mybk.hcmut.edu.vn"}],
         "origins": [],
     }
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", lambda **_kw: ws_22)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", lambda **_kw: ws_22)
     state.start_scan(mode="session", only_codes=("CO3001",))
     deadline = time.monotonic() + 5.0
     while state.scan_status == "running" and time.monotonic() < deadline:

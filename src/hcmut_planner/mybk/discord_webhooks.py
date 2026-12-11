@@ -33,7 +33,6 @@ from .health_prober import (
     USER_AGENT,
     VN_TZ,
     _NoRedirectHandler,
-    _resolve_monitor_override,
 )
 
 logger = logging.getLogger(__name__)
@@ -551,7 +550,7 @@ def _post_discord_webhook_ex(
     if not target_url:
         return False, None, None
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    opener = _resolve_monitor_override("build_opener", build_opener)(
+    opener = build_opener(
         _NoRedirectHandler(),
         HTTPSHandler(context=ssl.create_default_context()),
     )
@@ -589,9 +588,9 @@ def _post_discord_webhook_ex(
 def _post_discord_webhook_status(
     webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
 ) -> tuple[bool, int | None]:
-    ok, status, _msg_id = _resolve_monitor_override(
-        "_post_discord_webhook_ex", _post_discord_webhook_ex
-    )(webhook_url, payload, wait=False, timeout_sec=timeout_sec)
+    ok, status, _msg_id = _post_discord_webhook_ex(
+        webhook_url, payload, wait=False, timeout_sec=timeout_sec
+    )
     return ok, status
 
 
@@ -610,7 +609,7 @@ def _patch_discord_webhook_message(
     if "content" in payload:
         patch_body_dict["content"] = payload["content"]
     body = json.dumps(patch_body_dict, ensure_ascii=False).encode("utf-8")
-    opener = _resolve_monitor_override("build_opener", build_opener)(
+    opener = build_opener(
         _NoRedirectHandler(),
         HTTPSHandler(context=ssl.create_default_context()),
     )
@@ -641,9 +640,7 @@ def _patch_discord_webhook_message(
 def _post_discord_webhook(
     webhook_url: str, payload: dict[str, Any], timeout_sec: float = 8.0
 ) -> bool:
-    ok, _status = _resolve_monitor_override(
-        "_post_discord_webhook_status", _post_discord_webhook_status
-    )(webhook_url, payload, timeout_sec=timeout_sec)
+    ok, _status = _post_discord_webhook_status(webhook_url, payload, timeout_sec=timeout_sec)
     return ok
 
 
@@ -682,9 +679,7 @@ def enqueue_shared_discord_webhook(webhook_url: str, payload: dict[str, Any]) ->
             _shared_discord_thread.start()
     try:
         _shared_discord_queue.put_nowait(
-            lambda: _resolve_monitor_override(
-                "_post_discord_webhook_status", _post_discord_webhook_status
-            )(canonical_url, payload)
+            lambda: _post_discord_webhook_status(canonical_url, payload)
         )
         return True
     except queue.Full:
@@ -808,9 +803,7 @@ class DiscordWebhookManager:
         canonical_url = parsed[0]
         if not self._stop_event.is_set():
             return self.enqueue_delivery(
-                lambda: _resolve_monitor_override(
-                    "_post_discord_webhook_status", _post_discord_webhook_status
-                )(canonical_url, payload)
+                lambda: _post_discord_webhook_status(canonical_url, payload)
             )
         return enqueue_shared_discord_webhook(canonical_url, payload)
 
@@ -1327,9 +1320,7 @@ class DiscordWebhookManager:
                 if sender is not None:
                     ok, status_code, msg_id = _invoke_discord_sender(sender, url, payload)
                 else:
-                    ok, status_code, msg_id = _resolve_monitor_override(
-                        "_post_discord_webhook_ex", _post_discord_webhook_ex
-                    )(url, payload, wait=True)
+                    ok, status_code, msg_id = _post_discord_webhook_ex(url, payload, wait=True)
             finally:
                 with self.lock:
                     cur = self._user_webhooks.get(key)
@@ -1371,9 +1362,7 @@ class DiscordWebhookManager:
             elif sender is not None:
                 return
             else:
-                ok, status_code = _resolve_monitor_override(
-                    "_patch_discord_webhook_message", _patch_discord_webhook_message
-                )(url, message_id, payload)
+                ok, status_code = _patch_discord_webhook_message(url, message_id, payload)
             with self.lock:
                 cur = self._user_webhooks.get(key)
                 if cur is None or cur.url != url or cur.last_message_id != message_id:

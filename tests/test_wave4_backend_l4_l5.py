@@ -31,7 +31,8 @@ import pytest
 
 from hcmut_planner import app as app_pkg
 from hcmut_planner import mybk as mybk_pkg
-from hcmut_planner import mybk_monitor, mybk_scanner, webapp
+from hcmut_planner import webapp
+from hcmut_planner.app import session_runner as session_runner_mod
 from hcmut_planner.app.queues import FifoScanQueue, SseConnectionLimiter
 from hcmut_planner.app.radar_manager import SessionRadarManager
 from hcmut_planner.app.server import create_server
@@ -672,7 +673,7 @@ def test_stream_sse_unit_and_all_three_endpoints_cleanup_eviction_parity(
         scan_release.wait(timeout=10.0)
         return _make_multi_faculty_workspace()
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _paused_scan)
+    monkeypatch.setattr(session_runner_mod, "scan_mybk_readonly", _paused_scan)
 
     server, _root_st = create_server(
         host="127.0.0.1",
@@ -892,18 +893,20 @@ def test_wave4_l4_l5_modules_six_layer_acyclic_dag_and_exports():
     for rel in expected_files:
         assert (REPO_ROOT / rel).is_file(), f"Missing Wave 4.2 module: {rel}"
 
-    # Verify public/facade re-export identity across L4 & L5
+    # Verify public L4/L5 package re-export identity and thin webapp entrypoint
     assert mybk_pkg.DkmhBatchScraper is DkmhBatchScraper
     assert mybk_pkg.HealthStateMachine is HealthStateMachine
     assert mybk_pkg.DiscordWebhookManager is DiscordWebhookManager
-    assert mybk_monitor.MybkHealthMonitor is MybkHealthMonitor
-    assert callable(mybk_scanner._scan_mybk_via_http)
-    assert callable(mybk_scanner._quick_refresh_dkmh_via_http)
+    assert mybk_pkg.MybkHealthMonitor is MybkHealthMonitor
+    from hcmut_planner.mybk import scanner as mybk_scanner_mod
+
+    assert callable(mybk_scanner_mod._scan_mybk_via_http)
+    assert callable(mybk_scanner_mod._quick_refresh_dkmh_via_http)
     assert app_pkg.WorkspaceStore is WorkspaceStore
     assert app_pkg.MybkSessionRunner is MybkSessionRunner
     assert app_pkg.SessionRadarManager is SessionRadarManager
     assert app_pkg.stream_sse is stream_sse
-    assert webapp.AppState is AppState
+    assert app_pkg.AppState is AppState
     assert webapp.create_server is create_server
 
     # Independent AST DAG verification specifically asserting L4 never imports L5 and 0 cycles

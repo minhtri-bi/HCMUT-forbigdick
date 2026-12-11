@@ -9,7 +9,8 @@ from urllib.error import HTTPError
 
 import pytest
 
-from hcmut_planner import webapp
+from hcmut_planner.app import session_runner as session_runner_mod
+from hcmut_planner.app.state import AppState
 
 _VALID_COOKIES: dict[str, Any] = {
     "cookies": [
@@ -23,7 +24,7 @@ _VALID_COOKIES: dict[str, Any] = {
 }
 
 
-def _wait_scan_terminal(state: webapp.AppState, timeout: float = 3.0) -> dict[str, Any]:
+def _wait_scan_terminal(state: AppState, timeout: float = 3.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with state.lock:
@@ -34,7 +35,7 @@ def _wait_scan_terminal(state: webapp.AppState, timeout: float = 3.0) -> dict[st
 
 
 def test_scan_status_payload_exposes_session_fields(tmp_path: Path) -> None:
-    st = webapp.AppState(root_dir=tmp_path)
+    st = AppState(root_dir=tmp_path)
     with st.lock:
         payload_empty = st.scan_status_payload_locked()
     assert payload_empty["has_mybk_session"] is False
@@ -76,9 +77,9 @@ def test_worker_error_preserves_ctdt_tkb_cache_and_session_and_formats_http_500(
             fp=None,
         )
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan_fail_500)
+    monkeypatch.setattr(session_runner_mod, "scan_mybk_readonly", _fake_scan_fail_500)
 
-    st = webapp.AppState(root_dir=tmp_path)
+    st = AppState(root_dir=tmp_path)
     st.start_scan(mode="credentials", username="student.test@hcmut.edu.vn", password="pw")
     payload = _wait_scan_terminal(st)
 
@@ -125,9 +126,9 @@ def test_worker_session_expired_still_clears_session_and_cache(
             ctdt_tkb_out["tkb_data"] = {"rows": []}
         raise RuntimeError("SESSION_EXPIRED: Phiên MyBK đã hết hạn.")
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan_expired)
+    monkeypatch.setattr(session_runner_mod, "scan_mybk_readonly", _fake_scan_expired)
 
-    st = webapp.AppState(root_dir=tmp_path)
+    st = AppState(root_dir=tmp_path)
     st.start_scan(mode="credentials", username="student.test", password="pw")
     payload = _wait_scan_terminal(st)
 
@@ -191,8 +192,8 @@ def test_partial_stage23_empty_ctdt_does_not_populate_webapp_ctdt_cache(
             fp=None,
         )
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan_partial_ctdt)
-    st = webapp.AppState(root_dir=tmp_path)
+    monkeypatch.setattr(session_runner_mod, "scan_mybk_readonly", _fake_scan_partial_ctdt)
+    st = AppState(root_dir=tmp_path)
     st.start_scan(mode="credentials", username="student.partial", password="pw")
     payload = _wait_scan_terminal(st)
     assert payload["status"] == "error"

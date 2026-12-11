@@ -15,7 +15,6 @@ from http import HTTPStatus
 from time import monotonic
 from typing import Any
 
-from ..domain.text import facade_override
 from .errors import SSE_WRITE_TIMEOUT_SECONDS, _validate_header_pair
 from .queues import SseConnectionLimiter
 
@@ -117,11 +116,8 @@ def stream_sse(
             if not keep_going:
                 return
 
-            mono_fn = facade_override("hcmut_planner.webapp", "monotonic", monotonic)
-            deadline = mono_fn() + float(max_duration_seconds)
-            while facade_override("hcmut_planner.webapp", "monotonic", monotonic)() < deadline and (
-                should_continue is None or should_continue()
-            ):
+            deadline = monotonic() + float(max_duration_seconds)
+            while monotonic() < deadline and (should_continue is None or should_continue()):
                 events, keep_going = next_step(float(keepalive_interval_seconds))
                 if events:
                     for ev_name, ev_payload in events:

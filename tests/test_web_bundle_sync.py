@@ -92,10 +92,34 @@ def test_web_bundle_matches_modular_js_sources():
 
 
 def test_backend_six_layer_acyclic_dag():
-    """Verify zero circular imports and zero upward layer violations across all 6 backend layers."""
+    """Verify strict 6-layer acyclic DAG, zero facade_override, and clean root entrypoints."""
     src_root = REPO_ROOT / "src" / "hcmut_planner"
+
+    # 1. Root package modules strictly limited to __init__.py + thin cli.py & webapp.py entrypoints
+    root_py = {p.name for p in src_root.glob("*.py")}
+    assert root_py == {"__init__.py", "cli.py", "webapp.py"}, (
+        f"Unexpected root shim/legacy modules in src/hcmut_planner/: {sorted(root_py)}"
+    )
+    webapp_src = (src_root / "webapp.py").read_text(encoding="utf-8")
+    assert len(webapp_src.splitlines()) <= 30, "webapp.py must stay a thin runnable entrypoint"
+    assert 'if __name__ == "__main__":' in webapp_src
+
+    # 2. Zero facade_override usage anywhere in src/hcmut_planner/
+    facade_hits: list[str] = []
+    all_py = sorted(src_root.rglob("*.py"))
+    known_mods: set[str] = set()
+    for p in all_py:
+        rel = p.relative_to(src_root).with_suffix("")
+        parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
+        known_mods.add(".".join(("hcmut_planner", *parts)))
+        src_text = p.read_text(encoding="utf-8")
+        if "facade_override" in src_text:
+            facade_hits.append(str(p.relative_to(REPO_ROOT)))
+    assert facade_hits == [], f"Retired facade_override references found in: {facade_hits}"
+
+    # 3. Full AST dependency graph (ImportFrom + Import + relative alias targets)
     graph: dict[str, list[str]] = {}
-    for p in sorted(src_root.rglob("*.py")):
+    for p in all_py:
         rel = p.relative_to(src_root).with_suffix("")
         parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
         mod = ".".join(("hcmut_planner", *parts))
@@ -109,13 +133,28 @@ def test_backend_six_layer_acyclic_dag():
                 if node.level > 1:
                     base = base[: -(node.level - 1)]
                 target = ".".join([*base, *(node.module.split(".") if node.module else [])])
-                deps.add(target)
+                sub_hits = [
+                    f"{target}.{alias.name}"
+                    for alias in node.names
+                    if f"{target}.{alias.name}" in known_mods
+                ]
+                if node.module or len(sub_hits) < len(node.names):
+                    deps.add(target)
+                deps.update(sub_hits)
             elif (
                 isinstance(node, ast.ImportFrom)
                 and node.module
                 and node.module.startswith("hcmut_planner")
             ):
                 deps.add(node.module)
+                for alias in node.names:
+                    sub_target = f"{node.module}.{alias.name}"
+                    if sub_target in known_mods:
+                        deps.add(sub_target)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "hcmut_planner" or alias.name.startswith("hcmut_planner."):
+                        deps.add(alias.name)
         graph[mod] = sorted(deps)
 
     visited: set[str] = set()
@@ -140,6 +179,7 @@ def test_backend_six_layer_acyclic_dag():
 
     layer_rank = {"domain": 0, "rules": 1, "catalog": 2, "planner": 3, "mybk": 4, "app": 5}
     violations: list[str] = []
+    entrypoint_leaks: list[str] = []
     for mod, deps in graph.items():
         parts = mod.split(".")
         if len(parts) >= 2 and parts[1] in layer_rank:
@@ -150,7 +190,10 @@ def test_backend_six_layer_acyclic_dag():
                     dst_rank = layer_rank[dparts[1]]
                     if dst_rank > src_rank:
                         violations.append(f"{mod} (L{src_rank}) -> {d} (L{dst_rank})")
+                elif len(dparts) >= 2 and dparts[1] in {"cli", "webapp"}:
+                    entrypoint_leaks.append(f"{mod} (L{src_rank}) -> {d}")
     assert violations == [], f"Upward layer DAG violations: {violations}"
+    assert entrypoint_leaks == [], f"L0-L5 must never import root entrypoints: {entrypoint_leaks}"
 
 
 def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):

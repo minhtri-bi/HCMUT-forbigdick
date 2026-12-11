@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -383,512 +383,458 @@ def evaluate_credit_floor_warning(
     }
 
 
-def audit_student_requirements(
-    *,
-    profile: StudentTrackProfile,
-    courses_by_code: Mapping[str, Any],
-    earned_codes: Iterable[str],
-    active_codes: Iterable[str] = (),
-    d1_codes: Iterable[str] = (),
-    planned_codes: Iterable[str] = (),
-    assume_current_term_passed: bool = True,
-    block_quotas: Mapping[str, int] | None = None,
-    block_done_credits: Mapping[str, int] | None = None,
-    plan_credits: int | None = None,
-    plan_courses: Iterable[Any] = (),
-    d1_credits: int = 0,
-    min_credits: int | None = None,
-    term: str = "",
-) -> dict[str, Any]:
-    """Audit all zero-credit buckets, non-course graduation milestones, and 11-TC floor."""
-    earned_set = {str(c).strip().upper() for c in earned_codes if str(c).strip()}
-    active_set = {str(c).strip().upper() for c in active_codes if str(c).strip()} - earned_set
-    d1_set = {str(c).strip().upper() for c in d1_codes if str(c).strip()} - earned_set - active_set
-    planned_set = (
-        {str(c).strip().upper() for c in planned_codes if str(c).strip()}
-        - earned_set
-        - active_set
-        - d1_set
-    )
-    eff_active = active_set if assume_current_term_passed else set()
-    effective_done_set = earned_set | eff_active | d1_set
-    all_known_codes = set(courses_by_code) | earned_set | active_set | d1_set | planned_set
+@dataclass(frozen=True, slots=True)
+class _AuditContext:
+    profile: StudentTrackProfile
+    courses_by_code: Mapping[str, Any]
+    earned_set: frozenset[str]
+    eff_active: frozenset[str]
+    d1_set: frozenset[str]
+    planned_set: frozenset[str]
+    effective_done_set: frozenset[str]
+    all_known_codes: frozenset[str]
+    cls_map: Mapping[str, ZeroCreditClassification]
+    block_quotas: Mapping[str, int]
+    block_done_credits: Mapping[str, int]
+    sk_eff: int
+    sk_quota: int
+    sk_required_now: int
+    sk_upcoming_target: int
 
-    # Pre-classify all known codes once
-    cls_map: dict[str, ZeroCreditClassification] = {}
-    for code in all_known_codes:
-        c_obj = courses_by_code.get(code)
-        cls_map[code] = classify_zero_credit_course(
-            code,
-            getattr(c_obj, "name", "") if c_obj is not None else "",
-            credits=int(getattr(c_obj, "credits", 0) or 0) if c_obj is not None else 0,
-            groups=tuple(getattr(c_obj, "groups", ()) or ()) if c_obj is not None else (),
-            canonical_category=str(getattr(c_obj, "canonical_category", "") or "")
-            if c_obj is not None
-            else "",
-            raw_catalog=str(getattr(c_obj, "catalog", "") or "") if c_obj is not None else "",
-            profile=profile,
-        )
-
-    def _codes_in(bucket_id: str, pool: set[str], subgroup: str | None = None) -> list[str]:
+    def codes_in(
+        self,
+        bucket_id: str,
+        pool: frozenset[str] | set[str],
+        subgroup: str | None = None,
+    ) -> list[str]:
         return sorted(
             c
             for c in pool
-            if c in cls_map
-            and cls_map[c].bucket == bucket_id
-            and (subgroup is None or cls_map[c].subgroup == subgroup)
+            if c in self.cls_map
+            and self.cls_map[c].bucket == bucket_id
+            and (subgroup is None or self.cls_map[c].subgroup == subgroup)
         )
 
-    buckets: list[dict[str, Any]] = []
+    def pe_parts_in(
+        self,
+        pool: frozenset[str] | set[str],
+        *,
+        allowed_parts: frozenset[int],
+    ) -> set[int]:
+        out: set[int] = set()
+        for c in pool:
+            if c not in self.cls_map or self.cls_map[c].bucket != "pe":
+                continue
+            c_obj = self.courses_by_code.get(c)
+            part = _detect_pe_part(
+                c,
+                getattr(c_obj, "name", "") if c_obj is not None else "",
+                tuple(getattr(c_obj, "groups", ()) or ()) if c_obj is not None else (),
+            )
+            if part in allowed_parts:
+                out.add(part)
+        return out
 
-    # 1. PE (HP1 + HP2)
-    pe_parts_earned = {
-        p
-        for c in earned_set
-        if c in cls_map
-        and cls_map[c].bucket == "pe"
-        and (
-            p := _detect_pe_part(
-                c,
-                getattr(courses_by_code.get(c), "name", ""),
-                tuple(getattr(courses_by_code.get(c), "groups", ()) or ()),
-            )
-        )
-        in {1, 2}
-    }
-    pe_parts_active = {
-        p
-        for c in eff_active
-        if c in cls_map
-        and cls_map[c].bucket == "pe"
-        and (
-            p := _detect_pe_part(
-                c,
-                getattr(courses_by_code.get(c), "name", ""),
-                tuple(getattr(courses_by_code.get(c), "groups", ()) or ()),
-            )
-        )
-        in {1, 2}
-    } - pe_parts_earned
+
+@dataclass(frozen=True, slots=True)
+class _SingleItemBucketSpec:
+    bucket_id: str
+    label: str
+    short_label: str
+    done_note: str
+    needed_note: str
+    always_show: bool
+    is_applicable: Callable[[StudentTrackProfile], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class _PresenceBucketSpec:
+    bucket_id: str
+    label: str
+    short_label: str
+    incomplete_status: str
+    note: str
+
+
+_DEFENSE_SPEC = _SingleItemBucketSpec(
+    bucket_id="defense",
+    label="Giáo dục Quốc phòng (MI1003)",
+    short_label="GDQP",
+    done_note="Đã hoàn thành MI1003",
+    needed_note="Cần hoàn thành MI1003 (0 TC)",
+    always_show=True,
+    is_applicable=lambda _p: True,
+)
+_JP_CULTURE_SPEC = _SingleItemBucketSpec(
+    bucket_id="jp_culture",
+    label="Văn hóa Nhật (SP1043)",
+    short_label="Văn hóa Nhật",
+    done_note="Đã đạt SP1043",
+    needed_note="Bắt buộc 0 TC cho hệ ĐHNB & CTQT Nhật (NUT EE) (không cộng GPA)",
+    always_show=False,
+    is_applicable=lambda p: p.requires_jp_culture,
+)
+_SHCD_SPEC = _PresenceBucketSpec(
+    bucket_id="shcd",
+    label="Sinh hoạt công dân (SA0001–SA0009)",
+    short_label="SHCD",
+    incomplete_status="optional",
+    note="Có lịch hội trường (SA0004 định kỳ, SA0005/07/09 cuối khóa) · tách riêng SA4001 CTXH",
+)
+_REMEDIAL_EN_SPEC = _PresenceBucketSpec(
+    bucket_id="remedial_en",
+    label="Anh văn cơ bản CCAS_0 (LA0017/19)",
+    short_label="AV cơ bản",
+    incomplete_status="needed",
+    note="Ngoài CTĐT chuẩn · 0 TC và không tính vào sàn 11 TC/học kỳ",
+)
+
+
+def _compute_sk_milestone_targets(
+    profile: StudentTrackProfile,
+    sk_quota: int,
+) -> tuple[int, int]:
+    required_now = 0
+    upcoming_target = 0
+    if profile.sk_yearly_milestones:
+        for yr, req_n in profile.sk_yearly_milestones:
+            if profile.academic_year >= yr:
+                required_now = max(required_now, req_n)
+        upcoming_sk = [
+            req_n for yr, req_n in profile.sk_yearly_milestones if yr > profile.academic_year
+        ]
+        upcoming_target = min(upcoming_sk) if upcoming_sk else max(required_now, sk_quota or 4)
+    return required_now, upcoming_target
+
+
+def _eval_pe_bucket(ctx: _AuditContext) -> dict[str, Any]:
+    parts_12 = frozenset({1, 2})
+    pe_parts_earned = ctx.pe_parts_in(ctx.earned_set, allowed_parts=parts_12)
+    pe_parts_active = ctx.pe_parts_in(ctx.eff_active, allowed_parts=parts_12) - pe_parts_earned
     pe_parts_d1 = (
-        {
-            p
-            for c in d1_set
-            if c in cls_map
-            and cls_map[c].bucket == "pe"
-            and (
-                p := _detect_pe_part(
-                    c,
-                    getattr(courses_by_code.get(c), "name", ""),
-                    tuple(getattr(courses_by_code.get(c), "groups", ()) or ()),
-                )
-            )
-            in {1, 2}
-        }
-        - pe_parts_earned
-        - pe_parts_active
+        ctx.pe_parts_in(ctx.d1_set, allowed_parts=parts_12) - pe_parts_earned - pe_parts_active
     )
     pe_parts_planned = (
-        {
-            p
-            for c in planned_set
-            if c in cls_map
-            and cls_map[c].bucket == "pe"
-            and (
-                p := _detect_pe_part(
-                    c,
-                    getattr(courses_by_code.get(c), "name", ""),
-                    tuple(getattr(courses_by_code.get(c), "groups", ()) or ()),
-                )
-            )
-            in {1, 2}
-        }
+        ctx.pe_parts_in(ctx.planned_set, allowed_parts=parts_12)
         - pe_parts_earned
         - pe_parts_active
         - pe_parts_d1
     )
     pe_done_parts = sorted(pe_parts_earned | pe_parts_active | pe_parts_d1)
     pe_done_parts_all = sorted(
-        {
-            p
-            for c in (earned_set | eff_active | d1_set)
-            if c in cls_map
-            and cls_map[c].bucket == "pe"
-            and (
-                p := _detect_pe_part(
-                    c,
-                    getattr(courses_by_code.get(c), "name", ""),
-                    tuple(getattr(courses_by_code.get(c), "groups", ()) or ()),
-                )
-            )
-            in {1, 2, 3}
-        }
+        ctx.pe_parts_in(ctx.effective_done_set, allowed_parts=frozenset({1, 2, 3}))
     )
     pe_missing_parts = [p for p in (1, 2) if p not in pe_done_parts]
     pe_eff = len(pe_done_parts)
-    buckets.append(
-        {
-            "id": "pe",
-            "label": "Giáo dục Thể chất (GDTC)",
-            "short_label": "GDTC",
-            "done": len(pe_parts_earned),
-            "active": len(pe_parts_active),
-            "d1": len(pe_parts_d1),
-            "planned": len(pe_parts_planned),
-            "effective_done": pe_eff,
-            "quota": 2,
-            "remaining": max(0, 2 - pe_eff),
-            "status": "satisfied" if pe_eff >= 2 else ("in_progress" if pe_eff > 0 else "needed"),
-            "verified_codes": _codes_in("pe", earned_set),
-            "pending_codes": _codes_in("pe", eff_active | d1_set | planned_set),
-            "done_parts": pe_done_parts_all,
-            "missing_parts": pe_missing_parts,
-            "pe_prefix_hint": profile.expected_pe_prefix,
-            "note": (
-                f"Đủ 2 học phần (HP1 + HP2) · nhóm lớp chuẩn {profile.expected_pe_prefix}*"
-                if pe_eff >= 2
-                else f"Thiếu {', '.join(f'HP{p}' for p in pe_missing_parts)} · ưu tiên nhóm lớp {profile.expected_pe_prefix}*"
-            ),
-            "applicable": True,
-        }
+    pref = ctx.profile.expected_pe_prefix
+    return {
+        "id": "pe",
+        "label": "Giáo dục Thể chất (GDTC)",
+        "short_label": "GDTC",
+        "done": len(pe_parts_earned),
+        "active": len(pe_parts_active),
+        "d1": len(pe_parts_d1),
+        "planned": len(pe_parts_planned),
+        "effective_done": pe_eff,
+        "quota": 2,
+        "remaining": max(0, 2 - pe_eff),
+        "status": "satisfied" if pe_eff >= 2 else ("in_progress" if pe_eff > 0 else "needed"),
+        "verified_codes": ctx.codes_in("pe", ctx.earned_set),
+        "pending_codes": ctx.codes_in("pe", ctx.eff_active | ctx.d1_set | ctx.planned_set),
+        "done_parts": pe_done_parts_all,
+        "missing_parts": pe_missing_parts,
+        "pe_prefix_hint": pref,
+        "note": (
+            f"Đủ 2 học phần (HP1 + HP2) · nhóm lớp chuẩn {pref}*"
+            if pe_eff >= 2
+            else f"Thiếu {', '.join(f'HP{p}' for p in pe_missing_parts)} · ưu tiên nhóm lớp {pref}*"
+        ),
+        "applicable": True,
+    }
+
+
+def _eval_single_item_bucket(
+    ctx: _AuditContext,
+    spec: _SingleItemBucketSpec,
+) -> dict[str, Any] | None:
+    earned = ctx.codes_in(spec.bucket_id, ctx.earned_set)
+    active = ctx.codes_in(spec.bucket_id, ctx.eff_active)
+    d1 = ctx.codes_in(spec.bucket_id, ctx.d1_set)
+    planned = ctx.codes_in(spec.bucket_id, ctx.planned_set)
+    applicable = spec.is_applicable(ctx.profile)
+    if not (
+        spec.always_show
+        or applicable
+        or earned
+        or active
+        or d1
+        or ctx.codes_in(spec.bucket_id, ctx.all_known_codes)
+    ):
+        return None
+    eff = min(1, len(earned) + len(active) + len(d1))
+    return {
+        "id": spec.bucket_id,
+        "label": spec.label,
+        "short_label": spec.short_label,
+        "done": min(1, len(earned)),
+        "active": min(1, len(active)) if not earned else 0,
+        "d1": min(1, len(d1)) if not (earned or active) else 0,
+        "planned": min(1, len(planned)) if eff == 0 else 0,
+        "effective_done": eff,
+        "quota": 1,
+        "remaining": max(0, 1 - eff),
+        "status": "satisfied" if eff >= 1 else "needed",
+        "verified_codes": earned,
+        "pending_codes": sorted(set(active) | set(d1) | set(planned)),
+        "note": spec.done_note if eff >= 1 else spec.needed_note,
+        "applicable": applicable,
+    }
+
+
+def _eval_sk_bucket(ctx: _AuditContext) -> dict[str, Any] | None:
+    sk_earned = ctx.codes_in("sk_skills", ctx.earned_set)
+    sk_active = ctx.codes_in("sk_skills", ctx.eff_active)
+    sk_d1 = ctx.codes_in("sk_skills", ctx.d1_set)
+    sk_planned = ctx.codes_in("sk_skills", ctx.planned_set)
+    if not (
+        ctx.sk_quota > 0
+        or sk_earned
+        or sk_active
+        or sk_d1
+        or ctx.codes_in("sk_skills", ctx.all_known_codes)
+    ):
+        return None
+    eff_q = max(1, ctx.sk_quota) if ctx.sk_quota > 0 else (4 if ctx.profile.is_oisp else 1)
+    sk_rem = max(0, eff_q - ctx.sk_eff)
+    if ctx.sk_eff >= eff_q:
+        sk_status = "satisfied"
+    elif ctx.sk_required_now > 0 and ctx.sk_eff < ctx.sk_required_now:
+        sk_status = "overdue"
+    elif ctx.sk_eff > 0 or (
+        ctx.profile.sk_yearly_milestones and ctx.sk_eff < ctx.sk_upcoming_target
+    ):
+        sk_status = "in_progress"
+    else:
+        sk_status = "needed"
+    ms_note = (
+        " · Mốc: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4 (chặn TT/TN)"
+        if ctx.profile.sk_yearly_milestones
+        else " · Chọn 1/8 môn SK1001–SK4003"
     )
+    return {
+        "id": "sk_skills",
+        "label": "Kỹ năng bổ trợ K25+ (SK1001–SK4003)",
+        "short_label": "KN bổ trợ",
+        "done": len(sk_earned),
+        "active": len(sk_active),
+        "d1": len(sk_d1),
+        "planned": len(sk_planned),
+        "effective_done": ctx.sk_eff,
+        "quota": eff_q,
+        "remaining": sk_rem,
+        "status": sk_status,
+        "verified_codes": sk_earned,
+        "pending_codes": sorted(set(sk_active) | set(sk_d1) | set(sk_planned)),
+        "yearly_milestones": {str(y): r for y, r in ctx.profile.sk_yearly_milestones},
+        "required_now": ctx.sk_required_now,
+        "upcoming_target": ctx.sk_upcoming_target,
+        "year_target_now": ctx.sk_required_now,
+        "note": f"Đã đạt/đang học {ctx.sk_eff}/{eff_q} môn{ms_note}",
+        "applicable": ctx.sk_quota > 0,
+    }
 
-    # 2. National Defense (MI1003)
-    def_earned = _codes_in("defense", earned_set)
-    def_active = _codes_in("defense", eff_active)
-    def_d1 = _codes_in("defense", d1_set)
-    def_planned = _codes_in("defense", planned_set)
-    def_eff = min(1, len(def_earned) + len(def_active) + len(def_d1))
-    buckets.append(
-        {
-            "id": "defense",
-            "label": "Giáo dục Quốc phòng (MI1003)",
-            "short_label": "GDQP",
-            "done": min(1, len(def_earned)),
-            "active": min(1, len(def_active)) if not def_earned else 0,
-            "d1": min(1, len(def_d1)) if not (def_earned or def_active) else 0,
-            "planned": min(1, len(def_planned)) if def_eff == 0 else 0,
-            "effective_done": def_eff,
-            "quota": 1,
-            "remaining": max(0, 1 - def_eff),
-            "status": "satisfied" if def_eff >= 1 else "needed",
-            "verified_codes": def_earned,
-            "pending_codes": sorted(set(def_active) | set(def_d1) | set(def_planned)),
-            "note": "Đã hoàn thành MI1003" if def_eff >= 1 else "Cần hoàn thành MI1003 (0 TC)",
-            "applicable": True,
-        }
-    )
 
-    # 3. K25+ Supplementary Skills (SK1001..SK4003)
-    sk_earned = _codes_in("sk_skills", earned_set)
-    sk_active = _codes_in("sk_skills", eff_active)
-    sk_d1 = _codes_in("sk_skills", d1_set)
-    sk_planned = _codes_in("sk_skills", planned_set)
-    sk_eff = len(sk_earned) + len(sk_active) + len(sk_d1)
-    sk_quota = profile.sk_quota
-    sk_required_now = 0
-    sk_upcoming_target = 0
-    if profile.sk_yearly_milestones:
-        for yr, req_n in profile.sk_yearly_milestones:
-            if profile.academic_year >= yr:
-                sk_required_now = max(sk_required_now, req_n)
-        upcoming_sk = [
-            req_n for yr, req_n in profile.sk_yearly_milestones if yr > profile.academic_year
-        ]
-        sk_upcoming_target = (
-            min(upcoming_sk) if upcoming_sk else max(sk_required_now, sk_quota or 4)
-        )
-    if sk_quota > 0 or sk_earned or sk_active or sk_d1 or _codes_in("sk_skills", all_known_codes):
-        eff_q = max(1, sk_quota) if sk_quota > 0 else (4 if profile.is_oisp else 1)
-        sk_rem = max(0, eff_q - sk_eff)
-        if sk_eff >= eff_q:
-            sk_status = "satisfied"
-        elif sk_required_now > 0 and sk_eff < sk_required_now:
-            sk_status = "overdue"
-        elif sk_eff > 0 or (profile.sk_yearly_milestones and sk_eff < sk_upcoming_target):
-            sk_status = "in_progress"
-        else:
-            sk_status = "needed"
-        ms_note = (
-            " · Mốc: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4 (chặn TT/TN)"
-            if profile.sk_yearly_milestones
-            else " · Chọn 1/8 môn SK1001–SK4003"
-        )
-        buckets.append(
-            {
-                "id": "sk_skills",
-                "label": "Kỹ năng bổ trợ K25+ (SK1001–SK4003)",
-                "short_label": "KN bổ trợ",
-                "done": len(sk_earned),
-                "active": len(sk_active),
-                "d1": len(sk_d1),
-                "planned": len(sk_planned),
-                "effective_done": sk_eff,
-                "quota": eff_q,
-                "remaining": sk_rem,
-                "status": sk_status,
-                "verified_codes": sk_earned,
-                "pending_codes": sorted(set(sk_active) | set(sk_d1) | set(sk_planned)),
-                "yearly_milestones": {str(y): r for y, r in profile.sk_yearly_milestones},
-                "required_now": sk_required_now,
-                "upcoming_target": sk_upcoming_target,
-                "year_target_now": sk_required_now,
-                "note": f"Đã đạt/đang học {sk_eff}/{eff_q} môn{ms_note}",
-                "applicable": sk_quota > 0,
-            }
-        )
-
-    # 4. K<=2024 OISP Skills (SP1041 + 1/9 Social Skills)
-    sp_soft_earned = _codes_in("sp_oisp", earned_set, "sp_soft")
-    sp_soft_active = _codes_in("sp_oisp", eff_active, "sp_soft")
-    sp_soft_d1 = _codes_in("sp_oisp", d1_set, "sp_soft")
+def _eval_sp_oisp_bucket(ctx: _AuditContext) -> dict[str, Any] | None:
+    sp_soft_earned = ctx.codes_in("sp_oisp", ctx.earned_set, "sp_soft")
+    sp_soft_active = ctx.codes_in("sp_oisp", ctx.eff_active, "sp_soft")
+    sp_soft_d1 = ctx.codes_in("sp_oisp", ctx.d1_set, "sp_soft")
     sp_soft_pending = sorted(set(sp_soft_active) | set(sp_soft_d1))
     sp_soft_done = bool(sp_soft_earned or sp_soft_pending)
-    sp_soc_earned = _codes_in("sp_oisp", earned_set, "sp_social")
-    sp_soc_active = _codes_in("sp_oisp", eff_active, "sp_social")
-    sp_soc_d1 = _codes_in("sp_oisp", d1_set, "sp_social")
+
+    sp_soc_earned = ctx.codes_in("sp_oisp", ctx.earned_set, "sp_social")
+    sp_soc_active = ctx.codes_in("sp_oisp", ctx.eff_active, "sp_social")
+    sp_soc_d1 = ctx.codes_in("sp_oisp", ctx.d1_set, "sp_social")
     sp_soc_pending = sorted(set(sp_soc_active) | set(sp_soc_d1))
     sp_soc_done = bool(sp_soc_earned or sp_soc_pending)
-    sp_planned = _codes_in("sp_oisp", planned_set)
-    if (
-        profile.requires_sp_oisp
+    sp_planned = ctx.codes_in("sp_oisp", ctx.planned_set)
+
+    if not (
+        ctx.profile.requires_sp_oisp
         or sp_soft_done
         or sp_soc_done
-        or _codes_in("sp_oisp", all_known_codes)
+        or ctx.codes_in("sp_oisp", ctx.all_known_codes)
     ):
-        sp_done_cnt = int(bool(sp_soft_earned)) + int(bool(sp_soc_earned))
-        sp_active_cnt = int(not sp_soft_earned and bool(sp_soft_active)) + int(
-            not sp_soc_earned and bool(sp_soc_active)
-        )
-        sp_d1_cnt = int(not sp_soft_earned and not sp_soft_active and bool(sp_soft_d1)) + int(
-            not sp_soc_earned and not sp_soc_active and bool(sp_soc_d1)
-        )
-        sp_eff = int(sp_soft_done) + int(sp_soc_done)
-        missing_parts_txt: list[str] = []
-        if not sp_soft_done:
-            missing_parts_txt.append("SP1041 (Kỹ năng mềm / OISP Camp)")
-        if not sp_soc_done:
-            missing_parts_txt.append("1/9 Kỹ năng xã hội (SP1013–SP1045)")
-        buckets.append(
-            {
-                "id": "sp_oisp",
-                "label": "Kỹ năng OISP K≤24 (SP1041 + 1/9 KNXH)",
-                "short_label": "KN OISP",
-                "done": sp_done_cnt,
-                "active": sp_active_cnt,
-                "d1": sp_d1_cnt,
-                "planned": min(max(0, 2 - sp_eff), len(sp_planned)),
-                "effective_done": sp_eff,
-                "quota": 2,
-                "remaining": max(0, 2 - sp_eff),
-                "status": "satisfied"
-                if sp_eff >= 2
-                else ("in_progress" if sp_eff > 0 else "needed"),
-                "verified_codes": sorted(set(sp_soft_earned) | set(sp_soc_earned)),
-                "pending_codes": sorted(
-                    set(sp_soft_pending) | set(sp_soc_pending) | set(sp_planned)
-                ),
-                "soft_done": sp_soft_done,
-                "social_done": sp_soc_done,
-                "note": (
-                    "Đủ SP1041 & 1/9 Kỹ năng xã hội (QĐ 1260 PL6)"
-                    if sp_eff >= 2
-                    else f"Thiếu: {', '.join(missing_parts_txt)}"
-                ),
-                "applicable": profile.requires_sp_oisp,
-            }
-        )
+        return None
 
-    # 5. Japanese Language (0 TC) & Japanese Culture (SP1043)
-    jp_earned = _codes_in("jp_lang", earned_set)
-    jp_active = _codes_in("jp_lang", eff_active)
-    jp_d1 = _codes_in("jp_lang", d1_set)
-    jp_planned = _codes_in("jp_lang", planned_set)
-    if (
-        profile.requires_jp_lang
+    sp_done_cnt = int(bool(sp_soft_earned)) + int(bool(sp_soc_earned))
+    sp_active_cnt = int(not sp_soft_earned and bool(sp_soft_active)) + int(
+        not sp_soc_earned and bool(sp_soc_active)
+    )
+    sp_d1_cnt = int(not sp_soft_earned and not sp_soft_active and bool(sp_soft_d1)) + int(
+        not sp_soc_earned and not sp_soc_active and bool(sp_soc_d1)
+    )
+    sp_eff = int(sp_soft_done) + int(sp_soc_done)
+    missing_parts_txt: list[str] = []
+    if not sp_soft_done:
+        missing_parts_txt.append("SP1041 (Kỹ năng mềm / OISP Camp)")
+    if not sp_soc_done:
+        missing_parts_txt.append("1/9 Kỹ năng xã hội (SP1013–SP1045)")
+    return {
+        "id": "sp_oisp",
+        "label": "Kỹ năng OISP K≤24 (SP1041 + 1/9 KNXH)",
+        "short_label": "KN OISP",
+        "done": sp_done_cnt,
+        "active": sp_active_cnt,
+        "d1": sp_d1_cnt,
+        "planned": min(max(0, 2 - sp_eff), len(sp_planned)),
+        "effective_done": sp_eff,
+        "quota": 2,
+        "remaining": max(0, 2 - sp_eff),
+        "status": "satisfied" if sp_eff >= 2 else ("in_progress" if sp_eff > 0 else "needed"),
+        "verified_codes": sorted(set(sp_soft_earned) | set(sp_soc_earned)),
+        "pending_codes": sorted(set(sp_soft_pending) | set(sp_soc_pending) | set(sp_planned)),
+        "soft_done": sp_soft_done,
+        "social_done": sp_soc_done,
+        "note": (
+            "Đủ SP1041 & 1/9 Kỹ năng xã hội (QĐ 1260 PL6)"
+            if sp_eff >= 2
+            else f"Thiếu: {', '.join(missing_parts_txt)}"
+        ),
+        "applicable": ctx.profile.requires_sp_oisp,
+    }
+
+
+_JP_VARIANT_QUOTA_LABELS: dict[str, tuple[int, str]] = {
+    "dhnb_k25": (16, "ĐHNB K25+ (16 môn ghép KT + KN)"),
+    "ctqt_nut_ee": (10, "CTQT Nhật NUT EE (6 chung + 4 chuyên ngành)"),
+}
+
+
+def _eval_jp_lang_bucket(ctx: _AuditContext) -> dict[str, Any] | None:
+    jp_earned = ctx.codes_in("jp_lang", ctx.earned_set)
+    jp_active = ctx.codes_in("jp_lang", ctx.eff_active)
+    jp_d1 = ctx.codes_in("jp_lang", ctx.d1_set)
+    jp_planned = ctx.codes_in("jp_lang", ctx.planned_set)
+    if not (
+        ctx.profile.requires_jp_lang
         or jp_earned
         or jp_active
         or jp_d1
-        or _codes_in("jp_lang", all_known_codes)
+        or ctx.codes_in("jp_lang", ctx.all_known_codes)
     ):
-        if profile.jp_curriculum_variant == "dhnb_k25":
-            jp_quota = 16
-            jp_var_lbl = "ĐHNB K25+ (16 môn ghép KT + KN)"
-        elif profile.jp_curriculum_variant == "ctqt_nut_ee":
-            jp_quota = 10
-            jp_var_lbl = "CTQT Nhật NUT EE (6 chung + 4 chuyên ngành)"
-        else:
-            jp_quota = 8
-            jp_var_lbl = "ĐHNB K≤24 (8 môn Tiếng Nhật 1–8)"
-        jp_eff = len(jp_earned) + len(jp_active) + len(jp_d1)
-        buckets.append(
-            {
-                "id": "jp_lang",
-                "label": "Tiếng Nhật (0 TC)",
-                "short_label": "Tiếng Nhật",
-                "done": len(jp_earned),
-                "active": len(jp_active),
-                "d1": len(jp_d1),
-                "planned": len(jp_planned),
-                "effective_done": jp_eff,
-                "quota": jp_quota,
-                "remaining": max(0, jp_quota - jp_eff),
-                "status": "satisfied"
-                if jp_eff >= jp_quota
-                else ("in_progress" if jp_eff > 0 else "needed"),
-                "verified_codes": jp_earned,
-                "pending_codes": sorted(set(jp_active) | set(jp_d1) | set(jp_planned)),
-                "note": f"{jp_var_lbl} · {jp_eff}/{jp_quota} môn",
-                "applicable": profile.requires_jp_lang,
-            }
-        )
+        return None
+    jp_quota, jp_var_lbl = _JP_VARIANT_QUOTA_LABELS.get(
+        ctx.profile.jp_curriculum_variant,
+        (8, "ĐHNB K≤24 (8 môn Tiếng Nhật 1–8)"),
+    )
+    jp_eff = len(jp_earned) + len(jp_active) + len(jp_d1)
+    return {
+        "id": "jp_lang",
+        "label": "Tiếng Nhật (0 TC)",
+        "short_label": "Tiếng Nhật",
+        "done": len(jp_earned),
+        "active": len(jp_active),
+        "d1": len(jp_d1),
+        "planned": len(jp_planned),
+        "effective_done": jp_eff,
+        "quota": jp_quota,
+        "remaining": max(0, jp_quota - jp_eff),
+        "status": "satisfied"
+        if jp_eff >= jp_quota
+        else ("in_progress" if jp_eff > 0 else "needed"),
+        "verified_codes": jp_earned,
+        "pending_codes": sorted(set(jp_active) | set(jp_d1) | set(jp_planned)),
+        "note": f"{jp_var_lbl} · {jp_eff}/{jp_quota} môn",
+        "applicable": ctx.profile.requires_jp_lang,
+    }
 
-    jpc_earned = _codes_in("jp_culture", earned_set)
-    jpc_active = _codes_in("jp_culture", eff_active)
-    jpc_d1 = _codes_in("jp_culture", d1_set)
-    jpc_pending = sorted(set(jpc_active) | set(jpc_d1))
-    jpc_planned = _codes_in("jp_culture", planned_set)
-    if (
-        profile.requires_jp_culture
-        or jpc_earned
-        or jpc_pending
-        or _codes_in("jp_culture", all_known_codes)
-    ):
-        jpc_eff = min(1, len(jpc_earned) + len(jpc_pending))
-        buckets.append(
-            {
-                "id": "jp_culture",
-                "label": "Văn hóa Nhật (SP1043)",
-                "short_label": "Văn hóa Nhật",
-                "done": min(1, len(jpc_earned)),
-                "active": min(1, len(jpc_active)) if not jpc_earned else 0,
-                "d1": min(1, len(jpc_d1)) if not (jpc_earned or jpc_active) else 0,
-                "planned": min(1, len(jpc_planned)) if jpc_eff == 0 else 0,
-                "effective_done": jpc_eff,
-                "quota": 1,
-                "remaining": max(0, 1 - jpc_eff),
-                "status": "satisfied" if jpc_eff >= 1 else "needed",
-                "verified_codes": jpc_earned,
-                "pending_codes": sorted(set(jpc_pending) | set(jpc_planned)),
-                "note": "Đã đạt SP1043"
-                if jpc_eff >= 1
-                else "Bắt buộc 0 TC cho hệ ĐHNB & CTQT Nhật (NUT EE) (không cộng GPA)",
-                "applicable": profile.requires_jp_culture,
-            }
-        )
 
-    # 6. CNTN D.3 Extension Courses (0 TC)
-    cntn_earned = _codes_in("cntn_d3", earned_set)
-    cntn_active = _codes_in("cntn_d3", eff_active)
-    cntn_d1 = _codes_in("cntn_d3", d1_set)
-    cntn_planned = _codes_in("cntn_d3", planned_set)
-    cntn_all = _codes_in("cntn_d3", all_known_codes)
-    if profile.requires_cntn_d3 or cntn_all:
-        cntn_quota = max(len(cntn_all), len(cntn_earned) + len(cntn_active) + len(cntn_d1), 1)
-        cntn_eff = len(cntn_earned) + len(cntn_active) + len(cntn_d1)
-        buckets.append(
-            {
-                "id": "cntn_d3",
-                "label": "Học phần mở rộng CNTN D.3 (0 TC)",
-                "short_label": "CNTN D.3",
-                "done": len(cntn_earned),
-                "active": len(cntn_active),
-                "d1": len(cntn_d1),
-                "planned": len(cntn_planned),
-                "effective_done": cntn_eff,
-                "quota": cntn_quota,
-                "remaining": max(0, cntn_quota - cntn_eff),
-                "status": (
-                    "satisfied"
-                    if cntn_all and cntn_eff >= len(cntn_all)
-                    else ("in_progress" if cntn_eff > 0 else "needed")
-                ),
-                "verified_codes": cntn_earned,
-                "pending_codes": sorted(set(cntn_active) | set(cntn_d1) | set(cntn_planned)),
-                "note": (
-                    f"Nhận diện {len(cntn_all)} học phần D.3 (mẫu XX###A) · không tính GPA/TCTL"
-                    if cntn_all
-                    else "Môn mở rộng bắt buộc 0 TC của hệ CNTN (mẫu XX###A, 7 khoa)"
-                ),
-                "applicable": profile.requires_cntn_d3,
-            }
-        )
+def _eval_cntn_d3_bucket(ctx: _AuditContext) -> dict[str, Any] | None:
+    cntn_earned = ctx.codes_in("cntn_d3", ctx.earned_set)
+    cntn_active = ctx.codes_in("cntn_d3", ctx.eff_active)
+    cntn_d1 = ctx.codes_in("cntn_d3", ctx.d1_set)
+    cntn_planned = ctx.codes_in("cntn_d3", ctx.planned_set)
+    cntn_all = ctx.codes_in("cntn_d3", ctx.all_known_codes)
+    if not (ctx.profile.requires_cntn_d3 or cntn_all):
+        return None
+    cntn_eff = len(cntn_earned) + len(cntn_active) + len(cntn_d1)
+    cntn_quota = max(len(cntn_all), cntn_eff, 1)
+    return {
+        "id": "cntn_d3",
+        "label": "Học phần mở rộng CNTN D.3 (0 TC)",
+        "short_label": "CNTN D.3",
+        "done": len(cntn_earned),
+        "active": len(cntn_active),
+        "d1": len(cntn_d1),
+        "planned": len(cntn_planned),
+        "effective_done": cntn_eff,
+        "quota": cntn_quota,
+        "remaining": max(0, cntn_quota - cntn_eff),
+        "status": (
+            "satisfied"
+            if cntn_all and cntn_eff >= len(cntn_all)
+            else ("in_progress" if cntn_eff > 0 else "needed")
+        ),
+        "verified_codes": cntn_earned,
+        "pending_codes": sorted(set(cntn_active) | set(cntn_d1) | set(cntn_planned)),
+        "note": (
+            f"Nhận diện {len(cntn_all)} học phần D.3 (mẫu XX###A) · không tính GPA/TCTL"
+            if cntn_all
+            else "Môn mở rộng bắt buộc 0 TC của hệ CNTN (mẫu XX###A, 7 khoa)"
+        ),
+        "applicable": ctx.profile.requires_cntn_d3,
+    }
 
-    # 7. SHCD (SA0001..SA0009, schedulable hall sessions — distinct from SA4001 CTXH)
-    shcd_earned = _codes_in("shcd", earned_set)
-    shcd_pending = _codes_in("shcd", eff_active | d1_set | planned_set)
-    shcd_all = _codes_in("shcd", all_known_codes)
-    if shcd_all:
-        shcd_eff = len(shcd_earned) + len(_codes_in("shcd", eff_active | d1_set))
-        buckets.append(
-            {
-                "id": "shcd",
-                "label": "Sinh hoạt công dân (SA0001–SA0009)",
-                "short_label": "SHCD",
-                "done": len(shcd_earned),
-                "active": len(_codes_in("shcd", eff_active)),
-                "d1": len(_codes_in("shcd", d1_set)),
-                "planned": len(_codes_in("shcd", planned_set)),
-                "effective_done": shcd_eff,
-                "quota": len(shcd_all),
-                "remaining": max(0, len(shcd_all) - shcd_eff),
-                "status": "satisfied" if shcd_eff >= len(shcd_all) else "optional",
-                "verified_codes": shcd_earned,
-                "pending_codes": shcd_pending,
-                "note": "Có lịch hội trường (SA0004 định kỳ, SA0005/07/09 cuối khóa) · tách riêng SA4001 CTXH",
-                "applicable": True,
-            }
-        )
 
-    # 8. Remedial English (LA0017 / LA0019)
-    rem_all = _codes_in("remedial_en", all_known_codes)
-    if rem_all:
-        rem_earned = _codes_in("remedial_en", earned_set)
-        rem_eff = len(rem_earned) + len(_codes_in("remedial_en", eff_active | d1_set))
-        buckets.append(
-            {
-                "id": "remedial_en",
-                "label": "Anh văn cơ bản CCAS_0 (LA0017/19)",
-                "short_label": "AV cơ bản",
-                "done": len(rem_earned),
-                "active": len(_codes_in("remedial_en", eff_active)),
-                "d1": len(_codes_in("remedial_en", d1_set)),
-                "planned": len(_codes_in("remedial_en", planned_set)),
-                "effective_done": rem_eff,
-                "quota": len(rem_all),
-                "remaining": max(0, len(rem_all) - rem_eff),
-                "status": "satisfied" if rem_eff >= len(rem_all) else "needed",
-                "verified_codes": rem_earned,
-                "pending_codes": _codes_in("remedial_en", eff_active | d1_set | planned_set),
-                "note": "Ngoài CTĐT chuẩn · 0 TC và không tính vào sàn 11 TC/học kỳ",
-                "applicable": True,
-            }
-        )
+def _eval_presence_bucket(
+    ctx: _AuditContext,
+    spec: _PresenceBucketSpec,
+) -> dict[str, Any] | None:
+    all_codes = ctx.codes_in(spec.bucket_id, ctx.all_known_codes)
+    if not all_codes:
+        return None
+    earned = ctx.codes_in(spec.bucket_id, ctx.earned_set)
+    eff = len(earned) + len(ctx.codes_in(spec.bucket_id, ctx.eff_active | ctx.d1_set))
+    return {
+        "id": spec.bucket_id,
+        "label": spec.label,
+        "short_label": spec.short_label,
+        "done": len(earned),
+        "active": len(ctx.codes_in(spec.bucket_id, ctx.eff_active)),
+        "d1": len(ctx.codes_in(spec.bucket_id, ctx.d1_set)),
+        "planned": len(ctx.codes_in(spec.bucket_id, ctx.planned_set)),
+        "effective_done": eff,
+        "quota": len(all_codes),
+        "remaining": max(0, len(all_codes) - eff),
+        "status": "satisfied" if eff >= len(all_codes) else spec.incomplete_status,
+        "verified_codes": earned,
+        "pending_codes": ctx.codes_in(
+            spec.bucket_id, ctx.eff_active | ctx.d1_set | ctx.planned_set
+        ),
+        "note": spec.note,
+        "applicable": True,
+    }
 
-    # ------------------------------------------------------------------
-    # Non-Course Graduation & Progression Milestone Gates
-    # ------------------------------------------------------------------
-    milestones: list[dict[str, Any]] = []
 
-    # M1: SA4001 CTXH (QĐ 1260 PL3.C from HK1/2026-2027: Y1=0 -> Y2=4 -> Y3=8 -> Y4/ĐATN=12 -> TN=15)
+def _eval_ctxh_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
     ctxh_cfg: Mapping[str, Any] = _MILESTONE_CFG.get("ctxh_sa4001") or {}
     raw_ctxh_req: Mapping[str, Any] = ctxh_cfg.get("yearly_days") or {}
     raw_ctxh_up: Mapping[str, Any] = ctxh_cfg.get("end_of_year_target_days") or {}
     ctxh_req_map = {int(k): int(v) for k, v in raw_ctxh_req.items()} or {1: 0, 2: 4, 3: 8, 4: 12}
     ctxh_up_map = {int(k): int(v) for k, v in raw_ctxh_up.items()} or {1: 4, 2: 8, 3: 12, 4: 15}
-    ctxh_required_now = ctxh_req_map.get(profile.academic_year, 12)
-    ctxh_upcoming_target = ctxh_up_map.get(profile.academic_year, 15)
-    ctxh_mybk_ok = CTXH_CODE in earned_set
-    if profile.academic_year <= 1:
+    yr = ctx.profile.academic_year
+    ctxh_required_now = ctxh_req_map.get(yr, 12)
+    ctxh_upcoming_target = ctxh_up_map.get(yr, 15)
+    ctxh_mybk_ok = CTXH_CODE in ctx.earned_set
+    if yr <= 1:
         ctxh_stage = f"Năm 1: chưa chặn (hết N1 đạt ≥ {ctxh_upcoming_target}/15 ngày)"
-    elif profile.academic_year >= 4:
+    elif yr >= 4:
         ctxh_stage = f"Năm 4/ĐATN: ≥ {ctxh_required_now}/15 ngày (TN: {ctxh_upcoming_target} ngày)"
     else:
         ctxh_stage = (
-            f"Năm {profile.academic_year}: ≥ {ctxh_required_now}/15 ngày "
-            f"(hết N{profile.academic_year}: {ctxh_upcoming_target} ngày)"
+            f"Năm {yr}: ≥ {ctxh_required_now}/15 ngày (hết N{yr}: {ctxh_upcoming_target} ngày)"
         )
-    milestones.append(
+    return [
         {
             "id": "ctxh_sa4001",
             "code": CTXH_CODE,
@@ -912,51 +858,57 @@ def audit_student_requirements(
             ),
             "applicable": True,
         }
-    )
+    ]
 
-    # M2: CNTTCB (from K21, blocks SV_N2)
-    if profile.cnttcb_required:
-        cntt_ok = any(c.startswith("CNTT") for c in earned_set)
-        milestones.append(
-            {
-                "id": "cnttcb",
-                "code": "CNTTCB",
-                "label": "Chứng chỉ Tin học cơ bản (CNTTCB)",
-                "category": "progression",
-                "status": "verified_mybk" if cntt_ok else "self_check",
-                "verification_source": "mybk" if cntt_ok else "self_check",
-                "blocks": "Chặn chuyển bậc SV_N2",
-                "target_stage": "Trước Năm 2 (SV_N2)",
-                "progress_label": "Đạt trên MyBK" if cntt_ok else "Tự đánh dấu",
-                "detail": "Áp dụng từ K21; cần hoàn thành chuẩn CNTT cơ bản để tránh bị chặn bậc SV_N2.",
-                "applicable": True,
-            }
-        )
 
-    # M3: MOS Excel (CTTA/CTTT from K23, DHNB from K24, blocks Capstone/ĐATN)
-    if profile.mos_required:
-        mos_ok = any(c.startswith("MOS") for c in earned_set)
-        milestones.append(
-            {
-                "id": "mos_excel",
-                "code": "MOS_EXCEL",
-                "label": "Chứng chỉ MOS Excel",
-                "category": "graduation",
-                "status": "verified_mybk" if mos_ok else "self_check",
-                "verification_source": "mybk" if mos_ok else "self_check",
-                "blocks": "Chặn Đồ án tốt nghiệp / Capstone",
-                "target_stage": "Trước ĐATN / Capstone",
-                "progress_label": "Đạt trên MyBK" if mos_ok else "Tự đánh dấu",
-                "detail": (
-                    "Bắt buộc cho hệ ĐHNB từ K24 để mở khóa Đồ án tốt nghiệp."
-                    if profile.track == "DHNB"
-                    else "Bắt buộc cho hệ CTTA / CTTT từ K23 để mở khóa Đồ án tốt nghiệp / Capstone."
-                ),
-                "applicable": True,
-            }
-        )
+def _eval_cnttcb_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
+    if not ctx.profile.cnttcb_required:
+        return []
+    cntt_ok = any(c.startswith("CNTT") for c in ctx.earned_set)
+    return [
+        {
+            "id": "cnttcb",
+            "code": "CNTTCB",
+            "label": "Chứng chỉ Tin học cơ bản (CNTTCB)",
+            "category": "progression",
+            "status": "verified_mybk" if cntt_ok else "self_check",
+            "verification_source": "mybk" if cntt_ok else "self_check",
+            "blocks": "Chặn chuyển bậc SV_N2",
+            "target_stage": "Trước Năm 2 (SV_N2)",
+            "progress_label": "Đạt trên MyBK" if cntt_ok else "Tự đánh dấu",
+            "detail": "Áp dụng từ K21; cần hoàn thành chuẩn CNTT cơ bản để tránh bị chặn bậc SV_N2.",
+            "applicable": True,
+        }
+    ]
 
-    # M4: Exit language certificate code(s) by track (supports dual requirement e.g. PFIEV ENG_GT_700 + FRA_GC)
+
+def _eval_mos_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
+    if not ctx.profile.mos_required:
+        return []
+    mos_ok = any(c.startswith("MOS") for c in ctx.earned_set)
+    return [
+        {
+            "id": "mos_excel",
+            "code": "MOS_EXCEL",
+            "label": "Chứng chỉ MOS Excel",
+            "category": "graduation",
+            "status": "verified_mybk" if mos_ok else "self_check",
+            "verification_source": "mybk" if mos_ok else "self_check",
+            "blocks": "Chặn Đồ án tốt nghiệp / Capstone",
+            "target_stage": "Trước ĐATN / Capstone",
+            "progress_label": "Đạt trên MyBK" if mos_ok else "Tự đánh dấu",
+            "detail": (
+                "Bắt buộc cho hệ ĐHNB từ K24 để mở khóa Đồ án tốt nghiệp."
+                if ctx.profile.track == "DHNB"
+                else "Bắt buộc cho hệ CTTA / CTTT từ K23 để mở khóa Đồ án tốt nghiệp / Capstone."
+            ),
+            "applicable": True,
+        }
+    ]
+
+
+def _eval_exit_language_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
+    profile = ctx.profile
     req_exit_codes = profile.exit_lang_codes or (profile.exit_lang_code,)
     matched_exit_codes: list[str] = []
     missing_exit_codes: list[str] = []
@@ -964,7 +916,7 @@ def audit_student_requirements(
         lang_aliases = EXIT_LANGUAGE_ALIASES.get(req_code, frozenset({req_code}))
         if profile.track == "CTQT":
             lang_aliases = lang_aliases | EXIT_LANGUAGE_ALIASES.get("ENG_GE_2", frozenset())
-        hits = sorted(lang_aliases & earned_set)
+        hits = sorted(lang_aliases & ctx.earned_set)
         if hits:
             matched_exit_codes.append(hits[0])
         else:
@@ -995,17 +947,16 @@ def audit_student_requirements(
                 f"Chuẩn đầu ra song ngữ hệ {profile.track_short}: cần đạt cả "
                 f"{' và '.join(req_exit_codes)}."
             )
+    elif all_exit_verified:
+        exit_prog = f"Đạt {matched_exit_codes[0]}"
+        exit_detail = f"Đã xác nhận mã chuẩn đầu ra {', '.join(matched_exit_codes)} trên MyBK."
     else:
-        if all_exit_verified:
-            exit_prog = f"Đạt {matched_exit_codes[0]}"
-            exit_detail = f"Đã xác nhận mã chuẩn đầu ra {', '.join(matched_exit_codes)} trên MyBK."
-        else:
-            exit_prog = profile.exit_lang_code
-            exit_detail = (
-                f"Chuẩn đầu ra ngoại ngữ theo hệ {profile.track_short} ({profile.exit_lang_code})."
-            )
+        exit_prog = profile.exit_lang_code
+        exit_detail = (
+            f"Chuẩn đầu ra ngoại ngữ theo hệ {profile.track_short} ({profile.exit_lang_code})."
+        )
 
-    milestones.append(
+    return [
         {
             "id": "exit_language",
             "code": profile.exit_lang_code,
@@ -1022,215 +973,350 @@ def audit_student_requirements(
             "detail": exit_detail,
             "applicable": True,
         }
-    )
+    ]
 
-    # M5: K25+ OISP SK Yearly Milestones (MyBK-verified! QĐ 1260 PL3.D: Y1=0 -> Y2=2 -> Y3=3 -> Y4=4)
-    if profile.sk_yearly_milestones:
-        sk_total_target = max(sk_quota or 4, sk_upcoming_target, 4)
-        if sk_required_now > 0 and sk_eff < sk_required_now:
-            sk_ms_status = "action_needed"
-            sk_ms_stage = (
-                f"Năm {profile.academic_year} (hết N{profile.academic_year - 1}): "
-                f"cần ≥ {sk_required_now}/{sk_total_target} môn"
-            )
-            sk_ms_prog = f"{sk_eff}/{sk_required_now} môn (tổng {sk_total_target})"
+
+def _eval_sk_yearly_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
+    profile = ctx.profile
+    if not profile.sk_yearly_milestones:
+        return []
+    sk_total_target = max(ctx.sk_quota or 4, ctx.sk_upcoming_target, 4)
+    if ctx.sk_required_now > 0 and ctx.sk_eff < ctx.sk_required_now:
+        sk_ms_status = "action_needed"
+        sk_ms_stage = (
+            f"Năm {profile.academic_year} (hết N{profile.academic_year - 1}): "
+            f"cần ≥ {ctx.sk_required_now}/{sk_total_target} môn"
+        )
+        sk_ms_prog = f"{ctx.sk_eff}/{ctx.sk_required_now} môn (tổng {sk_total_target})"
+        sk_ms_detail = (
+            f"Hiện mới có {ctx.sk_eff}/{ctx.sk_required_now} môn SK cho Năm {profile.academic_year} "
+            "(mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
+        )
+    elif ctx.sk_eff >= sk_total_target:
+        sk_ms_status = "verified_mybk"
+        sk_ms_stage = f"Hoàn tất đủ {sk_total_target}/{sk_total_target} môn SK"
+        sk_ms_prog = f"{ctx.sk_eff}/{sk_total_target} môn (đủ định mức)"
+        sk_ms_detail = (
+            f"Đã đạt/đang học đủ {ctx.sk_eff}/{sk_total_target} môn SK "
+            "(đáp ứng trọn bộ mốc Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
+        )
+    elif ctx.sk_eff >= ctx.sk_upcoming_target:
+        sk_ms_status = "verified_mybk"
+        sk_ms_stage = (
+            f"Đạt mục tiêu hết N{profile.academic_year} "
+            f"(vào Năm {profile.academic_year + 1}): ≥ {ctx.sk_upcoming_target}/{sk_total_target} môn"
+        )
+        sk_ms_prog = f"{ctx.sk_eff}/{sk_total_target} môn (đạt mốc ≥ {ctx.sk_upcoming_target})"
+        sk_ms_detail = (
+            f"Đã đạt/đang học {ctx.sk_eff}/{sk_total_target} môn SK — đã đạt mục tiêu hết "
+            f"N{profile.academic_year} (≥ {ctx.sk_upcoming_target}). "
+            "Mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4."
+        )
+    else:
+        sk_ms_status = "upcoming"
+        sk_ms_stage = (
+            f"Mục tiêu hết N{profile.academic_year} (vào Năm {profile.academic_year + 1}): "
+            f"≥ {ctx.sk_upcoming_target}/{sk_total_target} môn"
+        )
+        sk_ms_prog = f"{ctx.sk_eff}/{ctx.sk_upcoming_target} môn (tổng {sk_total_target})"
+        if ctx.sk_required_now == 0:
             sk_ms_detail = (
-                f"Hiện mới có {sk_eff}/{sk_required_now} môn SK cho Năm {profile.academic_year} "
-                "(mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
-            )
-        elif sk_eff >= sk_total_target:
-            sk_ms_status = "verified_mybk"
-            sk_ms_stage = f"Hoàn tất đủ {sk_total_target}/{sk_total_target} môn SK"
-            sk_ms_prog = f"{sk_eff}/{sk_total_target} môn (đủ định mức)"
-            sk_ms_detail = (
-                f"Đã đạt/đang học đủ {sk_eff}/{sk_total_target} môn SK "
-                "(đáp ứng trọn bộ mốc Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4)."
-            )
-        elif sk_eff >= sk_upcoming_target:
-            sk_ms_status = "verified_mybk"
-            sk_ms_stage = (
-                f"Đạt mục tiêu hết N{profile.academic_year} "
-                f"(vào Năm {profile.academic_year + 1}): ≥ {sk_upcoming_target}/{sk_total_target} môn"
-            )
-            sk_ms_prog = f"{sk_eff}/{sk_total_target} môn (đạt mốc ≥ {sk_upcoming_target})"
-            sk_ms_detail = (
-                f"Đã đạt/đang học {sk_eff}/{sk_total_target} môn SK — đã đạt mục tiêu hết "
-                f"N{profile.academic_year} (≥ {sk_upcoming_target}). "
+                f"Năm 1 chưa bị chặn mốc SK ({ctx.sk_eff}/{ctx.sk_upcoming_target} môn hướng tới hết N1). "
                 "Mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4."
             )
         else:
-            sk_ms_status = "upcoming"
-            sk_ms_stage = (
-                f"Mục tiêu hết N{profile.academic_year} (vào Năm {profile.academic_year + 1}): "
-                f"≥ {sk_upcoming_target}/{sk_total_target} môn"
+            sk_ms_detail = (
+                f"Đúng tiến độ Năm {profile.academic_year} (đạt yêu cầu ≥ {ctx.sk_required_now}); "
+                f"mục tiêu hết N{profile.academic_year} (Năm {profile.academic_year + 1}) "
+                f"đạt ≥ {ctx.sk_upcoming_target}/{sk_total_target} môn."
             )
-            sk_ms_prog = f"{sk_eff}/{sk_upcoming_target} môn (tổng {sk_total_target})"
-            if sk_required_now == 0:
-                sk_ms_detail = (
-                    f"Năm 1 chưa bị chặn mốc SK ({sk_eff}/{sk_upcoming_target} môn hướng tới hết N1). "
-                    "Mốc chuẩn: Năm 2 (hết N1) ≥ 2 · Năm 3 (hết N2) ≥ 3 · Năm 4 (hết N3) ≥ 4."
-                )
-            else:
-                sk_ms_detail = (
-                    f"Đúng tiến độ Năm {profile.academic_year} (đạt yêu cầu ≥ {sk_required_now}); "
-                    f"mục tiêu hết N{profile.academic_year} (Năm {profile.academic_year + 1}) "
-                    f"đạt ≥ {sk_upcoming_target}/{sk_total_target} môn."
-                )
-        milestones.append(
-            {
-                "id": "sk_yearly_milestones",
-                "code": "SK_K25",
-                "label": "Mốc Kỹ năng bổ trợ theo năm (K25+ OISP)",
-                "category": "progression",
-                "status": sk_ms_status,
-                "verification_source": "mybk",
-                "required_now": sk_required_now,
-                "upcoming_target": sk_upcoming_target,
-                "blocks": "Chặn Thực tập & Tốt nghiệp",
-                "target_stage": sk_ms_stage,
-                "progress_label": sk_ms_prog,
-                "detail": sk_ms_detail,
-                "applicable": True,
-            }
+    return [
+        {
+            "id": "sk_yearly_milestones",
+            "code": "SK_K25",
+            "label": "Mốc Kỹ năng bổ trợ theo năm (K25+ OISP)",
+            "category": "progression",
+            "status": sk_ms_status,
+            "verification_source": "mybk",
+            "required_now": ctx.sk_required_now,
+            "upcoming_target": ctx.sk_upcoming_target,
+            "blocks": "Chặn Thực tập & Tốt nghiệp",
+            "target_stage": sk_ms_stage,
+            "progress_label": sk_ms_prog,
+            "detail": sk_ms_detail,
+            "applicable": True,
+        }
+    ]
+
+
+def _eval_k24_gened_milestones(ctx: _AuditContext) -> list[dict[str, Any]]:
+    if not ctx.profile.k24_gened_gates_applicable:
+        return []
+    intro_codes = [
+        c
+        for c, obj in ctx.courses_by_code.items()
+        if str(getattr(obj, "canonical_category", "")).lower() == "intro"
+        and int(getattr(obj, "credits", 0) or 0) > 0
+    ]
+    intro_done = any(c in ctx.effective_done_set for c in intro_codes)
+    if intro_codes:
+        intro_status = (
+            "verified_mybk"
+            if intro_done
+            else ("action_needed" if ctx.profile.academic_year >= 2 else "upcoming")
+        )
+        intro_src = "mybk"
+        intro_prog = "Đạt trên MyBK" if intro_done else f"Chưa xong ({intro_codes[0]})"
+    else:
+        intro_status = "self_check"
+        intro_src = "self_check"
+        intro_prog = "Kiểm tra CTĐT"
+
+    ms_req = int(ctx.block_quotas.get("math_science", 0) or 0)
+    mg_req = int(ctx.block_quotas.get("management", 0) or 0)
+    ms_done = int(ctx.block_done_credits.get("math_science", 0) or 0)
+    mg_done = int(ctx.block_done_credits.get("management", 0) or 0)
+    if ms_req > 0 or mg_req > 0:
+        y4_ok = (ms_req == 0 or ms_done >= ms_req) and (mg_req == 0 or mg_done >= mg_req)
+        y4_status = (
+            "verified_mybk"
+            if y4_ok
+            else ("action_needed" if ctx.profile.academic_year >= 4 else "upcoming")
+        )
+        y4_src = "mybk"
+        y4_parts: list[str] = []
+        if ms_req > 0:
+            y4_parts.append(f"Toán-KHTN {ms_done}/{ms_req} TC")
+        if mg_req > 0:
+            y4_parts.append(f"QL {mg_done}/{mg_req} TC")
+        y4_prog = " · ".join(y4_parts)
+    else:
+        y4_status = "self_check"
+        y4_src = "self_check"
+        y4_prog = "Kiểm tra CTĐT"
+
+    return [
+        {
+            "id": "k24_gened_y2",
+            "code": "GENED_Y2",
+            "label": "Nhập môn ngành trước Năm 2 (K24+)",
+            "category": "progression",
+            "status": intro_status,
+            "verification_source": intro_src,
+            "blocks": "Ràng buộc tiến độ chuyển Năm 2",
+            "target_stage": "Trước Năm 2",
+            "progress_label": intro_prog,
+            "detail": "Quy chế K24+ yêu cầu hoàn thành học phần Nhập môn ngành / kỹ thuật trước khi bước sang Năm 2.",
+            "applicable": True,
+        },
+        {
+            "id": "k24_gened_y4",
+            "code": "GENED_Y4",
+            "label": "Toán–KHTN & Quản lý trước Năm 4 (K24+)",
+            "category": "progression",
+            "status": y4_status,
+            "verification_source": y4_src,
+            "blocks": "Ràng buộc tiến độ chuyển Năm 4",
+            "target_stage": "Trước Năm 4",
+            "progress_label": y4_prog,
+            "detail": "Quy chế K24+ yêu cầu hoàn tất khối Toán–Khoa học tự nhiên và Quản lý đại cương (B.2.3) trước Năm 4.",
+            "applicable": True,
+        },
+    ]
+
+
+def _eval_pfiev_milestones(ctx: _AuditContext) -> list[dict[str, Any]]:
+    if ctx.profile.track != "PFIEV":
+        return []
+    intern_done = [
+        c
+        for c in ctx.effective_done_set
+        if c in ctx.courses_by_code
+        and any(
+            k in fold_vi(str(getattr(ctx.courses_by_code[c], "name", "")))
+            for k in ("thuc tap", "internship", "kien tap")
+        )
+    ]
+    intern_ok = len(intern_done) >= 3
+    return [
+        {
+            "id": "pfiev_stage_exam",
+            "code": "PFIEV_HK4",
+            "label": "Kỳ thi chuyển giai đoạn HK4 (PFIEV)",
+            "category": "progression",
+            "status": "self_check",
+            "verification_source": "self_check",
+            "blocks": "Chuyển sang giai đoạn Kỹ sư chuyên ngành",
+            "target_stage": "Cuối HK4",
+            "progress_label": "Tự đánh dấu",
+            "detail": "Kỳ thi tổng hợp cuối giai đoạn Đại cương (HK4) bắt buộc của chương trình Việt - Pháp PFIEV.",
+            "applicable": True,
+        },
+        {
+            "id": "pfiev_internships",
+            "code": "PFIEV_TT3",
+            "label": "3 đợt Thực tập PFIEV (Công nhân · Kỹ thuật · Kỹ sư)",
+            "category": "graduation",
+            "status": "verified_mybk" if intern_ok else "self_check",
+            "verification_source": "mybk" if intern_ok else "self_check",
+            "blocks": "Xét tốt nghiệp kỹ sư PFIEV",
+            "target_stage": "Đủ 3/3 đợt thực tập",
+            "progress_label": f"{len(intern_done)}/3 đợt trên MyBK",
+            "detail": "Chương trình PFIEV yêu cầu hoàn thành đủ 3 đợt: Thực tập Công nhân, Thực tập Kỹ thuật và Thực tập Kỹ sư.",
+            "applicable": True,
+        },
+    ]
+
+
+def _eval_lab_safety_milestone(ctx: _AuditContext) -> list[dict[str, Any]]:
+    if not ctx.profile.is_lab_faculty:
+        return []
+    return [
+        {
+            "id": "lab_safety_lms",
+            "code": "LAB_LMS",
+            "label": "An toàn phòng thí nghiệm (LMS)",
+            "category": "safety",
+            "status": "self_check",
+            "verification_source": "self_check",
+            "blocks": "Điều kiện vào Lab / Xưởng thực hành",
+            "target_stage": "Trước học phần Thí nghiệm / Xưởng",
+            "progress_label": "Nhắc nhở LMS",
+            "detail": "Sinh viên các khoa có phòng thí nghiệm / xưởng cần hoàn thành bài kiểm tra An toàn PTN trên BKeL/LMS trước khi tham gia thực hành.",
+            "applicable": True,
+        }
+    ]
+
+
+_BUCKET_EVALUATORS: tuple[Callable[[_AuditContext], dict[str, Any] | None], ...] = (
+    _eval_pe_bucket,
+    lambda ctx: _eval_single_item_bucket(ctx, _DEFENSE_SPEC),
+    _eval_sk_bucket,
+    _eval_sp_oisp_bucket,
+    _eval_jp_lang_bucket,
+    lambda ctx: _eval_single_item_bucket(ctx, _JP_CULTURE_SPEC),
+    _eval_cntn_d3_bucket,
+    lambda ctx: _eval_presence_bucket(ctx, _SHCD_SPEC),
+    lambda ctx: _eval_presence_bucket(ctx, _REMEDIAL_EN_SPEC),
+)
+
+_MILESTONE_EVALUATORS: tuple[Callable[[_AuditContext], list[dict[str, Any]]], ...] = (
+    _eval_ctxh_milestone,
+    _eval_cnttcb_milestone,
+    _eval_mos_milestone,
+    _eval_exit_language_milestone,
+    _eval_sk_yearly_milestone,
+    _eval_k24_gened_milestones,
+    _eval_pfiev_milestones,
+    _eval_lab_safety_milestone,
+)
+
+
+def _build_audit_context(
+    *,
+    profile: StudentTrackProfile,
+    courses_by_code: Mapping[str, Any],
+    earned_codes: Iterable[str],
+    active_codes: Iterable[str],
+    d1_codes: Iterable[str],
+    planned_codes: Iterable[str],
+    assume_current_term_passed: bool,
+    block_quotas: Mapping[str, int] | None,
+    block_done_credits: Mapping[str, int] | None,
+) -> _AuditContext:
+    earned_set = frozenset(str(c).strip().upper() for c in earned_codes if str(c).strip())
+    active_set = (
+        frozenset(str(c).strip().upper() for c in active_codes if str(c).strip()) - earned_set
+    )
+    d1_set = (
+        frozenset(str(c).strip().upper() for c in d1_codes if str(c).strip())
+        - earned_set
+        - active_set
+    )
+    planned_set = (
+        frozenset(str(c).strip().upper() for c in planned_codes if str(c).strip())
+        - earned_set
+        - active_set
+        - d1_set
+    )
+    eff_active = active_set if assume_current_term_passed else frozenset()
+    effective_done_set = earned_set | eff_active | d1_set
+    all_known_codes = frozenset(courses_by_code) | earned_set | active_set | d1_set | planned_set
+
+    cls_map: dict[str, ZeroCreditClassification] = {}
+    for code in all_known_codes:
+        c_obj = courses_by_code.get(code)
+        cls_map[code] = classify_zero_credit_course(
+            code,
+            getattr(c_obj, "name", "") if c_obj is not None else "",
+            credits=int(getattr(c_obj, "credits", 0) or 0) if c_obj is not None else 0,
+            groups=tuple(getattr(c_obj, "groups", ()) or ()) if c_obj is not None else (),
+            canonical_category=str(getattr(c_obj, "canonical_category", "") or "")
+            if c_obj is not None
+            else "",
+            raw_catalog=str(getattr(c_obj, "catalog", "") or "") if c_obj is not None else "",
+            profile=profile,
         )
 
-    # M6 & M7: K24+ GenEd year gates (Intro before Y2; Math/Science + Management before Y4)
-    if profile.k24_gened_gates_applicable:
-        intro_codes = [
-            c
-            for c, obj in courses_by_code.items()
-            if str(getattr(obj, "canonical_category", "")).lower() == "intro"
-            and int(getattr(obj, "credits", 0) or 0) > 0
-        ]
-        intro_done = any(c in effective_done_set for c in intro_codes)
-        if intro_codes:
-            intro_status = (
-                "verified_mybk"
-                if intro_done
-                else ("action_needed" if profile.academic_year >= 2 else "upcoming")
-            )
-            intro_src = "mybk"
-            intro_prog = "Đạt trên MyBK" if intro_done else f"Chưa xong ({intro_codes[0]})"
-        else:
-            intro_status = "self_check"
-            intro_src = "self_check"
-            intro_prog = "Kiểm tra CTĐT"
-        milestones.append(
-            {
-                "id": "k24_gened_y2",
-                "code": "GENED_Y2",
-                "label": "Nhập môn ngành trước Năm 2 (K24+)",
-                "category": "progression",
-                "status": intro_status,
-                "verification_source": intro_src,
-                "blocks": "Ràng buộc tiến độ chuyển Năm 2",
-                "target_stage": "Trước Năm 2",
-                "progress_label": intro_prog,
-                "detail": "Quy chế K24+ yêu cầu hoàn thành học phần Nhập môn ngành / kỹ thuật trước khi bước sang Năm 2.",
-                "applicable": True,
-            }
-        )
+    sk_eff = sum(1 for c in effective_done_set if c in cls_map and cls_map[c].bucket == "sk_skills")
+    sk_quota = profile.sk_quota
+    sk_required_now, sk_upcoming_target = _compute_sk_milestone_targets(profile, sk_quota)
 
-        quotas_m = block_quotas or {}
-        done_m = block_done_credits or {}
-        ms_req = int(quotas_m.get("math_science", 0) or 0)
-        mg_req = int(quotas_m.get("management", 0) or 0)
-        ms_done = int(done_m.get("math_science", 0) or 0)
-        mg_done = int(done_m.get("management", 0) or 0)
-        if ms_req > 0 or mg_req > 0:
-            y4_ok = (ms_req == 0 or ms_done >= ms_req) and (mg_req == 0 or mg_done >= mg_req)
-            y4_status = (
-                "verified_mybk"
-                if y4_ok
-                else ("action_needed" if profile.academic_year >= 4 else "upcoming")
-            )
-            y4_src = "mybk"
-            y4_parts: list[str] = []
-            if ms_req > 0:
-                y4_parts.append(f"Toán-KHTN {ms_done}/{ms_req} TC")
-            if mg_req > 0:
-                y4_parts.append(f"QL {mg_done}/{mg_req} TC")
-            y4_prog = " · ".join(y4_parts)
-        else:
-            y4_status = "self_check"
-            y4_src = "self_check"
-            y4_prog = "Kiểm tra CTĐT"
-        milestones.append(
-            {
-                "id": "k24_gened_y4",
-                "code": "GENED_Y4",
-                "label": "Toán–KHTN & Quản lý trước Năm 4 (K24+)",
-                "category": "progression",
-                "status": y4_status,
-                "verification_source": y4_src,
-                "blocks": "Ràng buộc tiến độ chuyển Năm 4",
-                "target_stage": "Trước Năm 4",
-                "progress_label": y4_prog,
-                "detail": "Quy chế K24+ yêu cầu hoàn tất khối Toán–Khoa học tự nhiên và Quản lý đại cương (B.2.3) trước Năm 4.",
-                "applicable": True,
-            }
-        )
+    return _AuditContext(
+        profile=profile,
+        courses_by_code=courses_by_code,
+        earned_set=earned_set,
+        eff_active=eff_active,
+        d1_set=d1_set,
+        planned_set=planned_set,
+        effective_done_set=effective_done_set,
+        all_known_codes=all_known_codes,
+        cls_map=cls_map,
+        block_quotas=block_quotas or {},
+        block_done_credits=block_done_credits or {},
+        sk_eff=sk_eff,
+        sk_quota=sk_quota,
+        sk_required_now=sk_required_now,
+        sk_upcoming_target=sk_upcoming_target,
+    )
 
-    # M8 & M9: PFIEV HK4 stage exam & 3 internships
-    if profile.track == "PFIEV":
-        milestones.append(
-            {
-                "id": "pfiev_stage_exam",
-                "code": "PFIEV_HK4",
-                "label": "Kỳ thi chuyển giai đoạn HK4 (PFIEV)",
-                "category": "progression",
-                "status": "self_check",
-                "verification_source": "self_check",
-                "blocks": "Chuyển sang giai đoạn Kỹ sư chuyên ngành",
-                "target_stage": "Cuối HK4",
-                "progress_label": "Tự đánh dấu",
-                "detail": "Kỳ thi tổng hợp cuối giai đoạn Đại cương (HK4) bắt buộc của chương trình Việt - Pháp PFIEV.",
-                "applicable": True,
-            }
-        )
-        intern_done = [
-            c
-            for c in effective_done_set
-            if c in courses_by_code
-            and any(
-                k in fold_vi(str(getattr(courses_by_code[c], "name", "")))
-                for k in ("thuc tap", "internship", "kien tap")
-            )
-        ]
-        intern_ok = len(intern_done) >= 3
-        milestones.append(
-            {
-                "id": "pfiev_internships",
-                "code": "PFIEV_TT3",
-                "label": "3 đợt Thực tập PFIEV (Công nhân · Kỹ thuật · Kỹ sư)",
-                "category": "graduation",
-                "status": "verified_mybk" if intern_ok else "self_check",
-                "verification_source": "mybk" if intern_ok else "self_check",
-                "blocks": "Xét tốt nghiệp kỹ sư PFIEV",
-                "target_stage": "Đủ 3/3 đợt thực tập",
-                "progress_label": f"{len(intern_done)}/3 đợt trên MyBK",
-                "detail": "Chương trình PFIEV yêu cầu hoàn thành đủ 3 đợt: Thực tập Công nhân, Thực tập Kỹ thuật và Thực tập Kỹ sư.",
-                "applicable": True,
-            }
-        )
 
-    # M10: Lab Safety LMS reminder for lab faculties
-    if profile.is_lab_faculty:
-        milestones.append(
-            {
-                "id": "lab_safety_lms",
-                "code": "LAB_LMS",
-                "label": "An toàn phòng thí nghiệm (LMS)",
-                "category": "safety",
-                "status": "self_check",
-                "verification_source": "self_check",
-                "blocks": "Điều kiện vào Lab / Xưởng thực hành",
-                "target_stage": "Trước học phần Thí nghiệm / Xưởng",
-                "progress_label": "Nhắc nhở LMS",
-                "detail": "Sinh viên các khoa có phòng thí nghiệm / xưởng cần hoàn thành bài kiểm tra An toàn PTN trên BKeL/LMS trước khi tham gia thực hành.",
-                "applicable": True,
-            }
-        )
+def audit_student_requirements(
+    *,
+    profile: StudentTrackProfile,
+    courses_by_code: Mapping[str, Any],
+    earned_codes: Iterable[str],
+    active_codes: Iterable[str] = (),
+    d1_codes: Iterable[str] = (),
+    planned_codes: Iterable[str] = (),
+    assume_current_term_passed: bool = True,
+    block_quotas: Mapping[str, int] | None = None,
+    block_done_credits: Mapping[str, int] | None = None,
+    plan_credits: int | None = None,
+    plan_courses: Iterable[Any] = (),
+    d1_credits: int = 0,
+    min_credits: int | None = None,
+    term: str = "",
+) -> dict[str, Any]:
+    """Audit all zero-credit buckets, non-course graduation milestones, and 11-TC floor."""
+    ctx = _build_audit_context(
+        profile=profile,
+        courses_by_code=courses_by_code,
+        earned_codes=earned_codes,
+        active_codes=active_codes,
+        d1_codes=d1_codes,
+        planned_codes=planned_codes,
+        assume_current_term_passed=assume_current_term_passed,
+        block_quotas=block_quotas,
+        block_done_credits=block_done_credits,
+    )
+
+    buckets: list[dict[str, Any]] = [
+        bucket for evaluator in _BUCKET_EVALUATORS if (bucket := evaluator(ctx)) is not None
+    ]
+    milestones: list[dict[str, Any]] = [
+        milestone for evaluator in _MILESTONE_EVALUATORS for milestone in evaluator(ctx)
+    ]
 
     credit_floor = evaluate_credit_floor_warning(
         plan_credits=plan_credits,

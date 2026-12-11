@@ -674,6 +674,277 @@ class StudentTrackProfile:
         }
 
 
+def _extract_d1_prefixes(registered_d1: Mapping[str, str] | None) -> set[str]:
+    prefixes: set[str] = set()
+    for grp in (registered_d1 or {}).values():
+        m = re.match(r"^([A-Za-z]+)", str(grp).strip())
+        if m:
+            prefixes.add(m.group(1).upper())
+    return prefixes
+
+
+def _resolve_effective_class_track(
+    upper_cls: str,
+    registered_d1: Mapping[str, str] | None,
+    d1_prefixes: set[str],
+) -> tuple[TrackId | None, bool]:
+    cls_track = match_student_class_track(upper_cls)
+    explicit_cq_d1 = "L" in d1_prefixes and not (d1_prefixes - {"L"})
+    # When a student has explicit L*-only D1 major registrations and a class code with an ambiguous
+    # 2-letter major/track tail (e.g. DD24DT01 = Điện - Điện tử CQ vs CTQT), do not let the
+    # uncorroborated class tail override explicit CQ L* enrollment.
+    d1_major_cq = explicit_cq_d1 and any(
+        not _is_shared_gened_code(str(k)) for k in (registered_d1 or {})
+    )
+    if cls_track is not None and d1_major_cq and _AMBIGUOUS_TAIL_CLASS_RE.search(upper_cls):
+        cls_track = None
+    return cls_track, explicit_cq_d1
+
+
+def _fallback_track_from_allowed_prefixes(allow_u: set[str]) -> tuple[TrackId, str]:
+    """Infer track from transient ``allowed_prefixes`` filter only when no student identity exists."""
+    if "VP" in allow_u:
+        return "PFIEV", "Nhận diện hệ Việt - Pháp (PFIEV / VP)"
+    if "TN" in allow_u:
+        return "CNTN", "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
+    if {"CN", "DT", "DTQ"} & allow_u:
+        return "CTQT", "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
+    if "A" in allow_u:
+        return "DHNB", "Nhận diện hệ Định hướng Nhật Bản (ĐHNB / nhóm A)"
+    if "TT" in allow_u:
+        return "CTTT", "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
+    if allow_u <= {"CC", "CCQ"}:
+        return "CTTA", "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
+    if "K" in allow_u:
+        return "SN", "Nhận diện hệ Song ngành / Đặc thù (SN)"
+    return "CQ", "Hệ Tiêu chuẩn / Đại trà (CQ / L)"
+
+
+def _resolve_track_from_signals(
+    *,
+    eff_fid: str,
+    cls_track: TrackId | None,
+    explicit_cq_d1: bool,
+    folded_prog: str,
+    upper_prog: str,
+    folded_names: str,
+    upper_cls: str,
+    pref_u: str,
+    d1_prefixes: set[str],
+    allow_u: set[str],
+    has_cntn_d3: bool,
+    has_ctqt_nut_jp: bool,
+    has_dhnb_jp: bool,
+    has_french: bool,
+) -> tuple[TrackId, str]:
+    """Resolve canonical track (enrolled identity signals first; transient filter only as fallback)."""
+    if (
+        eff_fid == "vp"
+        or cls_track == "PFIEV"
+        or any(k in folded_prog for k in ("pfiev", "viet phap", "_vp_"))
+        or "_VP_" in upper_prog
+        or "VP" in d1_prefixes
+        or pref_u == "VP"
+        or (has_french and not explicit_cq_d1 and pref_u != "L")
+    ):
+        return "PFIEV", "Nhận diện hệ Việt - Pháp (PFIEV / VP)"
+
+    if (
+        has_cntn_d3
+        or cls_track == "CNTN"
+        or any(k in folded_prog for k in ("tai nang", "kstn", "cntn", "_tn_"))
+        or "_TN_" in upper_prog
+        or "TN" in d1_prefixes
+        or pref_u == "TN"
+    ):
+        return "CNTN", "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
+
+    if (
+        has_ctqt_nut_jp
+        or cls_track == "CTQT"
+        or any(
+            k in folded_prog
+            for k in ("chuyen tiep quoc te", "ctqt", "dao tao quoc te", "nagaoka", "_dt_", "_cn_")
+        )
+        or bool({"CN", "DT", "DTQ"} & d1_prefixes)
+        or pref_u in {"CN", "DT", "DTQ"}
+    ):
+        return "CTQT", "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
+
+    has_dhnb_course_cue = (
+        has_dhnb_jp
+        or "tieng nhat" in folded_names
+        or "van hoa nhat" in folded_names
+        or bool(re.search(r"\bjapanese\b", folded_names))
+    )
+    if (
+        cls_track == "DHNB"
+        or any(k in folded_prog for k in ("dhnb", "dinh huong nhat", "nhat ban"))
+        or "A" in d1_prefixes
+        or (has_dhnb_course_cue and not explicit_cq_d1 and pref_u != "L")
+    ):
+        return "DHNB", "Nhận diện hệ Định hướng Nhật Bản (ĐHNB / nhóm A)"
+
+    if (
+        eff_fid == "tt"
+        or cls_track == "CTTT"
+        or any(k in folded_prog for k in ("tien tien", "cttt", "_tt_"))
+        or "_TT_" in upper_prog
+        or "TT" in d1_prefixes
+        or pref_u == "TT"
+    ):
+        return "CTTT", "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
+
+    if (
+        cls_track == "CTTA"
+        or any(
+            k in folded_prog
+            for k in (
+                "giang day bang tieng anh",
+                "ctta",
+                "chat luong cao",
+                "clc",
+                "oisp",
+                "_cc_",
+                "dh_cc",
+            )
+        )
+        or "_CC_" in upper_prog
+        or bool({"CC", "CCQ"} & d1_prefixes)
+        or pref_u in {"CC", "CCQ"}
+    ):
+        return "CTTA", "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
+
+    if any(k in folded_prog for k in ("song nganh", "_sn_")) or "K" in d1_prefixes or pref_u == "K":
+        return "SN", "Nhận diện hệ Song ngành / Đặc thù (SN)"
+
+    if not upper_cls and not d1_prefixes and pref_u not in {"L", "K"} and allow_u:
+        return _fallback_track_from_allowed_prefixes(allow_u)
+
+    return "CQ", "Hệ Tiêu chuẩn / Đại trà (CQ / L)"
+
+
+def _resolve_cohort_year_and_band(
+    *,
+    student_class: str,
+    program_name: str,
+    program_id: str,
+    cohort_year: int | None,
+    has_sk_codes: bool,
+    has_sp_oisp_codes: bool,
+    has_jp_k25_codes: bool,
+    has_jp_k24_codes: bool,
+) -> tuple[int | None, CohortBand]:
+    """Resolve cohort year (verified intake > explicit cohort_year > program edition) and band."""
+    verified_intake = _infer_verified_intake_year(student_class, program_name)
+    resolved_cohort: int | None = None
+    if verified_intake is not None:
+        resolved_cohort = verified_intake
+    elif cohort_year is not None and 2015 <= int(cohort_year) <= 2035:
+        resolved_cohort = int(cohort_year)
+    else:
+        ed = _infer_edition_year(program_name) or _infer_edition_year(program_id)
+        if ed is not None and 2015 <= ed <= 2035:
+            resolved_cohort = ed
+
+    if resolved_cohort is not None:
+        return resolved_cohort, ("k25_plus" if resolved_cohort >= 2025 else "k24_or_earlier")
+    if has_sk_codes or has_jp_k25_codes:
+        return None, "k25_plus"
+    if has_sp_oisp_codes or has_jp_k24_codes:
+        return None, "k24_or_earlier"
+    return None, "unknown"
+
+
+def _resolve_sk_policy(
+    t_cfg: Mapping[str, Any],
+    *,
+    cohort_band: CohortBand,
+    is_oisp: bool,
+    has_sk_codes: bool,
+) -> tuple[int, int, tuple[tuple[int, int], ...]]:
+    """Resolve K25+ supplementary skills (SK) quota, term cap, and yearly milestones."""
+    if cohort_band != "k25_plus" and not has_sk_codes:
+        return 0, 1, ()
+    sk_quota = int(t_cfg.get("sk_k25_quota") or (4 if is_oisp else 1))
+    sk_max_per_term = int(t_cfg.get("sk_k25_max_per_term") or (2 if is_oisp else 1))
+    raw_ms: Mapping[str, Any] = t_cfg.get("sk_k25_yearly_milestones") or {}
+    sk_yearly_milestones = tuple(sorted((int(y), int(req)) for y, req in raw_ms.items()))
+    return sk_quota, sk_max_per_term, sk_yearly_milestones
+
+
+def _resolve_jp_policy(
+    *,
+    track: TrackId,
+    cohort_band: CohortBand,
+    upper_codes: set[str],
+    folded_prog: str,
+    has_ctqt_nut_jp: bool,
+    has_jp_k25_codes: bool,
+    has_jp_k24_codes: bool,
+) -> tuple[bool, bool, str]:
+    """Resolve Japanese language requirement, SP1043 culture requirement, and curriculum variant."""
+    if track == "DHNB":
+        jp_variant = (
+            "dhnb_k25"
+            if (cohort_band == "k25_plus" or (has_jp_k25_codes and not has_jp_k24_codes))
+            else "dhnb_k24"
+        )
+        return True, True, jp_variant
+    if track == "CTQT" and (
+        has_ctqt_nut_jp
+        or JP_CULTURE_CODE in upper_codes
+        or any(k in folded_prog for k in ("nhat ban", "tieng nhat", "nagaoka", "japan"))
+        or bool(re.search(r"\bnut\b", folded_prog))
+    ):
+        return True, True, "ctqt_nut_ee"
+    return False, False, "none"
+
+
+def _resolve_exit_language(
+    track: TrackId,
+    t_cfg: Mapping[str, Any],
+    jp_variant: str,
+) -> tuple[str, tuple[str, ...], str]:
+    """Resolve track exit-language certificate code(s) and display label."""
+    if track == "CTQT" and jp_variant == "ctqt_nut_ee":
+        return "JPN_GC", ("JPN_GC",), "Chuẩn đầu ra Tiếng Nhật CTQT (JPN_GC / ENG_GE_2)"
+    raw_exit_codes = t_cfg.get("exit_lang_codes")
+    if isinstance(raw_exit_codes, (list, tuple)) and raw_exit_codes:
+        exit_lang_codes = tuple(str(c).strip().upper() for c in raw_exit_codes if str(c).strip())
+    else:
+        exit_lang_codes = (str(t_cfg.get("exit_lang_code") or "ENG_GC_600").strip().upper(),)
+    exit_lang_code = str(t_cfg.get("exit_lang_code") or " + ".join(exit_lang_codes))
+    exit_lang_label = str(t_cfg.get("exit_lang_label") or "Chuẩn đầu ra Ngoại ngữ")
+    return exit_lang_code, exit_lang_codes, exit_lang_label
+
+
+def _resolve_academic_year(target_semester: int, projected_tctl: int | None) -> int:
+    """Resolve academic year (1..4) from ``target_semester`` and optional ``projected_tctl``."""
+    sem_year = max(1, min(4, (max(1, int(target_semester)) + 1) // 2))
+    if projected_tctl is None:
+        return sem_year
+    if projected_tctl >= 85:
+        tctl_year = 4
+    elif projected_tctl >= 55:
+        tctl_year = 3
+    elif projected_tctl >= 28:
+        tctl_year = 2
+    else:
+        tctl_year = 1
+    return max(sem_year, tctl_year) if target_semester <= 1 else sem_year
+
+
+def _format_cohort_note(resolved_cohort: int | None, cohort_band: CohortBand) -> str:
+    if resolved_cohort is not None:
+        return f"K{str(resolved_cohort)[-2:]}"
+    if cohort_band == "k25_plus":
+        return "K25+"
+    if cohort_band == "k24_or_earlier":
+        return "K≤24"
+    return "chưa rõ khóa"
+
+
 def resolve_student_track_profile(
     *,
     program_name: str = "",
@@ -703,12 +974,7 @@ def resolve_student_track_profile(
     pref_u = (detected_prefix or "").strip().upper()
     allow_u = {str(p).strip().upper() for p in allowed_prefixes if str(p).strip()}
 
-    d1_prefixes: set[str] = set()
-    for grp in (registered_d1 or {}).values():
-        m = re.match(r"^([A-Za-z]+)", str(grp).strip())
-        if m:
-            d1_prefixes.add(m.group(1).upper())
-
+    d1_prefixes = _extract_d1_prefixes(registered_d1)
     eff_fid = _infer_faculty_short_id(
         faculty_id=faculty_id,
         program_id=program_id,
@@ -723,148 +989,26 @@ def resolve_student_track_profile(
     has_french = bool(upper_codes & _FRENCH_LANG_CODES) or any(
         k in folded_names for k in ("phap van", "tieng phap")
     )
-
-    cls_track = match_student_class_track(upper_cls)
-    explicit_cq_d1 = "L" in d1_prefixes and not (d1_prefixes - {"L"})
-    # When a student has explicit L*-only D1 major registrations and a class code with an ambiguous
-    # 2-letter major/track tail (e.g. DD24DT01 = Điện - Điện tử CQ vs CTQT), do not let the
-    # uncorroborated class tail override explicit CQ L* enrollment.
-    d1_major_cq = explicit_cq_d1 and any(
-        not _is_shared_gened_code(str(k)) for k in (registered_d1 or {})
+    cls_track, explicit_cq_d1 = _resolve_effective_class_track(
+        upper_cls, registered_d1, d1_prefixes
     )
-    if cls_track is not None and d1_major_cq and _AMBIGUOUS_TAIL_CLASS_RE.search(upper_cls):
-        cls_track = None
 
-    # 1. Track resolution (enrolled identity signals first; transient allowed_prefixes filter only as fallback)
-    track: TrackId = "CQ"
-    reason = "Hệ Tiêu chuẩn / Đại trà (mặc định)"
-
-    if (
-        eff_fid == "vp"
-        or cls_track == "PFIEV"
-        or any(k in folded_prog for k in ("pfiev", "viet phap", "_vp_"))
-        or "_VP_" in upper_prog
-        or "VP" in d1_prefixes
-        or pref_u == "VP"
-        or (has_french and not explicit_cq_d1 and pref_u != "L")
-    ):
-        track = "PFIEV"
-        reason = "Nhận diện hệ Việt - Pháp (PFIEV / VP)"
-    elif (
-        has_cntn_d3
-        or cls_track == "CNTN"
-        or any(k in folded_prog for k in ("tai nang", "kstn", "cntn", "_tn_"))
-        or "_TN_" in upper_prog
-        or "TN" in d1_prefixes
-        or pref_u == "TN"
-    ):
-        track = "CNTN"
-        reason = "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
-    elif (
-        has_ctqt_nut_jp
-        or cls_track == "CTQT"
-        or any(
-            k in folded_prog
-            for k in ("chuyen tiep quoc te", "ctqt", "dao tao quoc te", "nagaoka", "_dt_", "_cn_")
-        )
-        or bool({"CN", "DT", "DTQ"} & d1_prefixes)
-        or pref_u in {"CN", "DT", "DTQ"}
-    ):
-        track = "CTQT"
-        reason = "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
-    elif (
-        cls_track == "DHNB"
-        or any(k in folded_prog for k in ("dhnb", "dinh huong nhat", "nhat ban"))
-        or "A" in d1_prefixes
-        or (
-            (
-                has_dhnb_jp
-                or "tieng nhat" in folded_names
-                or "van hoa nhat" in folded_names
-                or bool(re.search(r"\bjapanese\b", folded_names))
-            )
-            and not explicit_cq_d1
-            and pref_u != "L"
-        )
-    ):
-        track = "DHNB"
-        reason = "Nhận diện hệ Định hướng Nhật Bản (ĐHNB / nhóm A)"
-    elif (
-        eff_fid == "tt"
-        or cls_track == "CTTT"
-        or any(k in folded_prog for k in ("tien tien", "cttt", "_tt_"))
-        or "_TT_" in upper_prog
-        or "TT" in d1_prefixes
-        or pref_u == "TT"
-    ):
-        track = "CTTT"
-        reason = "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
-    elif (
-        cls_track == "CTTA"
-        or any(
-            k in folded_prog
-            for k in (
-                "giang day bang tieng anh",
-                "ctta",
-                "chat luong cao",
-                "clc",
-                "oisp",
-                "_cc_",
-                "dh_cc",
-            )
-        )
-        or "_CC_" in upper_prog
-        or bool({"CC", "CCQ"} & d1_prefixes)
-        or pref_u in {"CC", "CCQ"}
-    ):
-        track = "CTTA"
-        reason = "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
-    elif (
-        any(k in folded_prog for k in ("song nganh", "_sn_")) or "K" in d1_prefixes or pref_u == "K"
-    ):
-        track = "SN"
-        reason = "Nhận diện hệ Song ngành / Đặc thù (SN)"
-    elif not upper_cls and not d1_prefixes and pref_u not in {"L", "K"} and allow_u:
-        # Only fall back to transient allowed_prefixes when NO enrolled student signal exists
-        if "VP" in allow_u:
-            track = "PFIEV"
-            reason = "Nhận diện hệ Việt - Pháp (PFIEV / VP)"
-        elif "TN" in allow_u:
-            track = "CNTN"
-            reason = "Nhận diện hệ Kỹ sư Tài năng (CNTN / D.3)"
-        elif {"CN", "DT", "DTQ"} & allow_u:
-            track = "CTQT"
-            reason = "Nhận diện hệ Chuyển tiếp Quốc tế (CTQT)"
-        elif "A" in allow_u:
-            track = "DHNB"
-            reason = "Nhận diện hệ Định hướng Nhật Bản (ĐHNB / nhóm A)"
-        elif "TT" in allow_u:
-            track = "CTTT"
-            reason = "Nhận diện Chương trình Tiên tiến (CTTT / TT)"
-        elif allow_u <= {"CC", "CCQ"}:
-            track = "CTTA"
-            reason = "Nhận diện hệ Giảng dạy bằng Tiếng Anh / CLC (CTTA / CC)"
-        elif "K" in allow_u:
-            track = "SN"
-            reason = "Nhận diện hệ Song ngành / Đặc thù (SN)"
-        else:
-            track = "CQ"
-            reason = "Hệ Tiêu chuẩn / Đại trà (CQ / L)"
-    else:
-        track = "CQ"
-        reason = "Hệ Tiêu chuẩn / Đại trà (CQ / L)"
-
-    # 2. Cohort year & band resolution (verified student intake > explicit cohort_year > program edition)
-    verified_intake = _infer_verified_intake_year(student_class, program_name)
-    resolved_cohort: int | None = None
-    if verified_intake is not None:
-        resolved_cohort = verified_intake
-    elif cohort_year is not None and 2015 <= int(cohort_year) <= 2035:
-        resolved_cohort = int(cohort_year)
-    else:
-        ed = _infer_edition_year(program_name) or _infer_edition_year(program_id)
-        if ed is not None and 2015 <= ed <= 2035:
-            resolved_cohort = ed
+    track, reason = _resolve_track_from_signals(
+        eff_fid=eff_fid,
+        cls_track=cls_track,
+        explicit_cq_d1=explicit_cq_d1,
+        folded_prog=folded_prog,
+        upper_prog=upper_prog,
+        folded_names=folded_names,
+        upper_cls=upper_cls,
+        pref_u=pref_u,
+        d1_prefixes=d1_prefixes,
+        allow_u=allow_u,
+        has_cntn_d3=has_cntn_d3,
+        has_ctqt_nut_jp=has_ctqt_nut_jp,
+        has_dhnb_jp=has_dhnb_jp,
+        has_french=has_french,
+    )
 
     has_sk_codes = bool(upper_codes & SK_SUPPLEMENTARY_CODES) or any(
         c.startswith("SK") for c in upper_codes
@@ -873,79 +1017,43 @@ def resolve_student_track_profile(
     has_jp_k25_codes = bool(upper_codes & JP_DHNB_K25_CODES)
     has_jp_k24_codes = bool(upper_codes & JP_DHNB_K24_CODES)
 
-    if resolved_cohort is not None:
-        cohort_band: CohortBand = "k25_plus" if resolved_cohort >= 2025 else "k24_or_earlier"
-    elif has_sk_codes or has_jp_k25_codes:
-        cohort_band = "k25_plus"
-    elif has_sp_oisp_codes or has_jp_k24_codes:
-        cohort_band = "k24_or_earlier"
-    else:
-        cohort_band = "unknown"
+    resolved_cohort, cohort_band = _resolve_cohort_year_and_band(
+        student_class=student_class,
+        program_name=program_name,
+        program_id=program_id,
+        cohort_year=cohort_year,
+        has_sk_codes=has_sk_codes,
+        has_sp_oisp_codes=has_sp_oisp_codes,
+        has_jp_k25_codes=has_jp_k25_codes,
+        has_jp_k24_codes=has_jp_k24_codes,
+    )
 
     t_cfg: Mapping[str, Any] = tracks_cfg.get(track) or tracks_cfg.get("CQ") or {}
     is_oisp = bool(t_cfg.get("is_oisp", False))
-
-    # SK K25+ quota & yearly milestones
-    if cohort_band == "k25_plus" or has_sk_codes:
-        sk_quota = int(t_cfg.get("sk_k25_quota") or (4 if is_oisp else 1))
-        sk_max_per_term = int(t_cfg.get("sk_k25_max_per_term") or (2 if is_oisp else 1))
-        raw_ms: Mapping[str, Any] = t_cfg.get("sk_k25_yearly_milestones") or {}
-        sk_yearly_milestones = tuple(sorted((int(y), int(req)) for y, req in raw_ms.items()))
-    else:
-        sk_quota = 0
-        sk_max_per_term = 1
-        sk_yearly_milestones = ()
-
+    sk_quota, sk_max_per_term, sk_yearly_milestones = _resolve_sk_policy(
+        t_cfg,
+        cohort_band=cohort_band,
+        is_oisp=is_oisp,
+        has_sk_codes=has_sk_codes,
+    )
     requires_sp_oisp = bool(
         (is_oisp and cohort_band == "k24_or_earlier")
         or (is_oisp and cohort_band == "unknown" and not has_sk_codes)
         or (has_sp_oisp_codes and cohort_band != "k25_plus")
     )
-    requires_cntn_d3 = track == "CNTN"
-
-    if track == "DHNB":
-        requires_jp_lang = True
-        if cohort_band == "k25_plus" or (has_jp_k25_codes and not has_jp_k24_codes):
-            jp_variant = "dhnb_k25"
-        else:
-            jp_variant = "dhnb_k24"
-    elif track == "CTQT" and (
-        has_ctqt_nut_jp
-        or JP_CULTURE_CODE in upper_codes
-        or any(k in folded_prog for k in ("nhat ban", "tieng nhat", "nagaoka", "japan"))
-        or bool(re.search(r"\bnut\b", folded_prog))
-    ):
-        requires_jp_lang = True
-        jp_variant = "ctqt_nut_ee"
-    else:
-        requires_jp_lang = False
-        jp_variant = "none"
-
-    requires_jp_culture = track == "DHNB" or jp_variant == "ctqt_nut_ee"
-
-    raw_exit_codes = t_cfg.get("exit_lang_codes")
-    if isinstance(raw_exit_codes, (list, tuple)) and raw_exit_codes:
-        exit_lang_codes = tuple(str(c).strip().upper() for c in raw_exit_codes if str(c).strip())
-    else:
-        exit_lang_codes = (str(t_cfg.get("exit_lang_code") or "ENG_GC_600").strip().upper(),)
-    exit_lang_code = str(t_cfg.get("exit_lang_code") or " + ".join(exit_lang_codes))
-    exit_lang_label = str(t_cfg.get("exit_lang_label") or "Chuẩn đầu ra Ngoại ngữ")
-    if track == "CTQT" and jp_variant == "ctqt_nut_ee":
-        exit_lang_codes = ("JPN_GC",)
-        exit_lang_code = "JPN_GC"
-        exit_lang_label = "Chuẩn đầu ra Tiếng Nhật CTQT (JPN_GC / ENG_GE_2)"
-
-    # Academic year (1..4) from target_semester and projected_tctl
-    sem_year = max(1, min(4, (max(1, int(target_semester)) + 1) // 2))
-    if projected_tctl is not None:
-        tctl_year = (
-            4
-            if projected_tctl >= 85
-            else (3 if projected_tctl >= 55 else (2 if projected_tctl >= 28 else 1))
-        )
-        academic_year = max(sem_year, tctl_year) if target_semester <= 1 else sem_year
-    else:
-        academic_year = sem_year
+    requires_jp_lang, requires_jp_culture, jp_variant = _resolve_jp_policy(
+        track=track,
+        cohort_band=cohort_band,
+        upper_codes=upper_codes,
+        folded_prog=folded_prog,
+        has_ctqt_nut_jp=has_ctqt_nut_jp,
+        has_jp_k25_codes=has_jp_k25_codes,
+        has_jp_k24_codes=has_jp_k24_codes,
+    )
+    exit_lang_code, exit_lang_codes, exit_lang_label = _resolve_exit_language(
+        track, t_cfg, jp_variant
+    )
+    academic_year = _resolve_academic_year(target_semester, projected_tctl)
 
     mos_min = t_cfg.get("mos_min_cohort")
     mos_required = bool(
@@ -953,18 +1061,8 @@ def resolve_student_track_profile(
     )
     cnttcb_required = bool(resolved_cohort is None or resolved_cohort >= 2021)
     k24_gened_gates_applicable = bool(resolved_cohort is not None and resolved_cohort >= 2024)
+    cohort_txt = _format_cohort_note(resolved_cohort, cohort_band)
 
-    cohort_txt = (
-        f"K{str(resolved_cohort)[-2:]}"
-        if resolved_cohort is not None
-        else (
-            "K25+"
-            if cohort_band == "k25_plus"
-            else "K≤24"
-            if cohort_band == "k24_or_earlier"
-            else "chưa rõ khóa"
-        )
-    )
     return StudentTrackProfile(
         track=track,
         track_label=str(t_cfg.get("label") or track),
@@ -979,7 +1077,7 @@ def resolve_student_track_profile(
         sk_max_per_term=sk_max_per_term,
         sk_yearly_milestones=sk_yearly_milestones,
         requires_sp_oisp=requires_sp_oisp,
-        requires_cntn_d3=requires_cntn_d3,
+        requires_cntn_d3=(track == "CNTN"),
         requires_jp_lang=requires_jp_lang,
         requires_jp_culture=requires_jp_culture,
         jp_curriculum_variant=jp_variant,

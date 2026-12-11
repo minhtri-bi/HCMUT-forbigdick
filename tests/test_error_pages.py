@@ -15,6 +15,10 @@ from typing import Any
 import pytest
 
 from hcmut_planner import webapp
+from hcmut_planner.app import errors as app_errors
+from hcmut_planner.app import queues as app_queues
+from hcmut_planner.app import routes_workspace as app_routes_workspace
+from hcmut_planner.app import state as app_state
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
 ERROR_HTML = WEB_DIR / "error.html"
@@ -43,7 +47,7 @@ def _running_server(
     *,
     public_demo: bool = False,
     cloud_mode: bool = False,
-) -> Iterator[tuple[str, int, webapp.AppState]]:
+) -> Iterator[tuple[str, int, app_state.AppState]]:
     server, state = webapp.create_server(
         host="127.0.0.1",
         port=0,
@@ -90,12 +94,12 @@ def _extract_scripts(html_text: str) -> list[str]:
 def test_render_error_page_all_statuses_and_theme_security_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert set(webapp.ERROR_CATALOG.keys()) == set(ALL_ERROR_CODES)
+    assert set(app_errors.ERROR_CATALOG.keys()) == set(ALL_ERROR_CODES)
 
     for code in ALL_ERROR_CODES:
         retry = 12 if code in {429, 503} else None
-        allow = webapp.ALLOWED_METHODS if code == 405 else ""
-        rendered = webapp.render_error_page(
+        allow = app_errors.ALLOWED_METHODS if code == 405 else ""
+        rendered = app_errors.render_error_page(
             code,
             request_path="/demo-missing" if code in {404, 405} else "",
             retry_after=retry,
@@ -137,24 +141,24 @@ def test_render_error_page_all_statuses_and_theme_security_contract(
         assert rendered.index("<script>") < rendered.index("<style>")
 
     # Traversal paths omitted; long paths safely truncated; placeholders not double-expanded
-    trav_html = webapp.render_error_page(404, request_path="/a/../etc/passwd").decode("utf-8")
+    trav_html = app_errors.render_error_page(404, request_path="/a/../etc/passwd").decode("utf-8")
     assert "etc/passwd" not in trav_html
-    enc_trav_html = webapp.render_error_page(404, request_path="/%2e%2e/secret").decode("utf-8")
+    enc_trav_html = app_errors.render_error_page(404, request_path="/%2e%2e/secret").decode("utf-8")
     assert "secret" not in enc_trav_html
     long_path = "/" + ("x" * 240)
-    long_html = webapp.render_error_page(404, request_path=long_path).decode("utf-8")
+    long_html = app_errors.render_error_page(404, request_path=long_path).decode("utf-8")
     assert ("x" * 165) not in long_html
     assert "…" in long_html
-    token_html = webapp.render_error_page(404, request_path="/__ERR_TITLE__").decode("utf-8")
+    token_html = app_errors.render_error_page(404, request_path="/__ERR_TITLE__").decode("utf-8")
     assert "/__ERR_TITLE__" in token_html
 
     # 500 defense-in-depth: never reflect detail into HTML
-    s500_html = webapp.render_error_page(500, detail="SECRET_500_TOKEN").decode("utf-8")
+    s500_html = app_errors.render_error_page(500, detail="SECRET_500_TOKEN").decode("utf-8")
     assert "SECRET_500_TOKEN" not in s500_html
 
     # Hardcoded fallback when error.html cannot be read
-    monkeypatch.setattr(webapp, "_WEB_DIR", tmp_path)
-    fallback_html = webapp.render_error_page(503, retry_after=15).decode("utf-8")
+    monkeypatch.setattr(app_errors, "_WEB_DIR", tmp_path)
+    fallback_html = app_errors.render_error_page(503, retry_after=15).decode("utf-8")
     assert 'role="alert"' in fallback_html
     assert 'id="errPrimaryAction"' in fallback_html
     assert 'id="errCountdown"' in fallback_html
@@ -166,7 +170,7 @@ def test_render_error_page_all_statuses_and_theme_security_contract(
         return
 
     # Validate inline JS syntax + anti-FOUC theme engine + countdown behavior under Node vm
-    sample_html = webapp.render_error_page(429, retry_after=12).decode("utf-8")
+    sample_html = app_errors.render_error_page(429, retry_after=12).decode("utf-8")
     scripts = _extract_scripts(sample_html)
     assert len(scripts) == 2
 
@@ -577,7 +581,7 @@ def test_http_429_retry_after_and_countdown_markup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        webapp,
+        app_routes_workspace,
         "check_hcmut_page_updates",
         lambda **_kwargs: {
             "checked_at": "2026-12-07T00:00:00Z",
@@ -605,7 +609,7 @@ def test_http_429_retry_after_and_countdown_markup(
         assert data["retry_after"] == int(retry_hdr)
         assert data["error"]
 
-    html_429 = webapp.render_error_page(429, retry_after=12).decode("utf-8")
+    html_429 = app_errors.render_error_page(429, retry_after=12).decode("utf-8")
     assert 'id="errCountdown"' in html_429
     assert 'data-retry-after="12"' in html_429
     assert 'role="status"' in html_429
@@ -621,7 +625,7 @@ def test_http_500_sanitizes_exception_and_overrides_send_error(
     def _boom(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(f"DB connection failed with {secret_marker}")
 
-    monkeypatch.setattr(webapp, "list_faculties_and_programs", _boom)
+    monkeypatch.setattr(app_routes_workspace, "list_faculties_and_programs", _boom)
 
     with _running_server(tmp_path) as (host, port, state):
         # 1. API GET crash -> 500 JSON hiding exception & traceback
@@ -747,7 +751,7 @@ def test_http_503_maintenance_mode_and_queue_full(
         assert json.loads(raw_hlth2.decode("utf-8"))["maintenance"] is False
 
         def _queue_full(*_args: Any, **_kwargs: Any) -> Any:
-            raise webapp.QueueFullError(webapp.FifoSolveGate.SOLVE_BUSY_MSG)
+            raise app_queues.QueueFullError(app_queues.FifoSolveGate.SOLVE_BUSY_MSG)
 
         monkeypatch.setattr(state, "run_solve", _queue_full)
         st_qf, hdrs_qf, raw_qf = _http_request(

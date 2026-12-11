@@ -13,7 +13,6 @@ from ..domain.models import (
     InteractiveFilter,
     Rule,
     ScanAudit,
-    Snapshot,
     Tier2Mode,
     WorkspaceCourse,
     WorkspaceData,
@@ -81,59 +80,6 @@ from .rubric import (
     _section_hits_busy_slots,
     _section_is_blocked,
 )
-
-
-def workspace_from_snapshot(snapshot: Snapshot, label: str = "demo") -> WorkspaceData:
-    """Adapt an existing Snapshot (like demo.json) into WorkspaceData seamlessly."""
-    courses = tuple(
-        WorkspaceCourse(
-            code=c.code,
-            name=c.name,
-            credits=c.credits,
-            mandatory_term=c.mandatory_term,
-            groups=(c.block,) if c.block else (),
-            rules=c.rules,
-        )
-        for c in snapshot.courses
-    )
-    sections = tuple(
-        WorkspaceSection(
-            code=s.code,
-            group=s.group,
-            subgroup=s.subgroup,
-            registered=s.registered,
-            capacity=s.capacity,
-            slots=tuple(
-                WorkspaceSlot(
-                    day=sl.day,
-                    start=sl.start,
-                    end=sl.end,
-                    room=sl.room,
-                    campus=sl.campus,
-                    weeks=sl.weeks,
-                )
-                for sl in s.slots
-            ),
-        )
-        for s in snapshot.sections
-    )
-    prefixes = [
-        m.group(0).upper() for s in sections if (m := re.match(r"^[A-Za-z]+", s.group)) is not None
-    ]
-    detected = max(set(prefixes), key=prefixes.count) if prefixes else "L"
-    return WorkspaceData(
-        term=snapshot.term,
-        dot_dk_name=f"{snapshot.term} ({label})",
-        program_name="Dữ liệu mẫu HCMUT (Demo)",
-        detected_prefix=detected,
-        target_semester=5,
-        courses=courses,
-        grades=snapshot.grades,
-        active=snapshot.active,
-        registered_d1={},
-        sections=sections,
-        scan_audit=ScanAudit(source_mode=label, read_only_verified=True),
-    )
 
 
 def _prepare_solve_context(
@@ -1642,7 +1588,7 @@ def build_workspace_from_d2_capture(
     dot_dk_name: str = "HK262_D2",
     active_term: str = "HK261",
     program_name: str = "Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
-    detected_prefix: str = "A",
+    detected_prefix: str = "",
 ) -> WorkspaceData:
     """Build a sanitized WorkspaceData from a captured DKMH JSON + CTĐT enrichment."""
     courses: dict[str, WorkspaceCourse] = {}

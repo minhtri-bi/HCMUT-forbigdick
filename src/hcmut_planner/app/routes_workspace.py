@@ -18,9 +18,8 @@ from ..catalog.store import (
 )
 from ..catalog.sync import check_hcmut_page_updates, fetch_and_ingest_hcmut_updates
 from ..domain.models import WorkspaceData
-from ..domain.text import facade_override
 from ..mybk.scanner import open_dkmh_with_cached_session_browser
-from .errors import _MIME, _WEB_DIR
+from .errors import _MIME, get_web_dir
 from .routes_context import ServerContext
 from .schemas import (
     CatalogFetchRequest,
@@ -60,7 +59,7 @@ def handle_bootstrap_get(handler: Any, _ctx: ServerContext, path: str) -> bool:
     """Handle explicit session-allocating bootstrap GET routes (``/``, ``/index.html``, ``/api/state``)."""
     if path in {"/", "/index.html"}:
         _sid, cur_state, sess_headers = handler._resolve_session()
-        html_path = facade_override("hcmut_planner.webapp", "_WEB_DIR", _WEB_DIR) / "index.html"
+        html_path = get_web_dir() / "index.html"
         page_html = html_path.read_text(encoding="utf-8").replace(
             "__CSRF_TOKEN__", cur_state.csrf_token
         )
@@ -99,11 +98,7 @@ def handle_peek_get(
                 overlay_snap = cur_state_opt.catalog_overlay
         else:
             overlay_snap = empty_overlay()
-        catalog_tree = facade_override(
-            "hcmut_planner.webapp",
-            "list_faculties_and_programs",
-            list_faculties_and_programs,
-        )(overlay=overlay_snap)
+        catalog_tree = list_faculties_and_programs(overlay=overlay_snap)
         handler._send_json(
             HTTPStatus.OK,
             {
@@ -298,7 +293,7 @@ def handle_post(
 
     if path == "/api/catalog/check_updates":
         EmptyRequest.model_validate(body)
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with cur_state.lock:
             if (
                 cur_state.last_catalog_check_at > 0.0
@@ -315,9 +310,7 @@ def handle_post(
                 return True
             cur_state.last_catalog_check_at = now
             overlay_snap = cur_state.catalog_overlay
-        diff = facade_override(
-            "hcmut_planner.webapp", "check_hcmut_page_updates", check_hcmut_page_updates
-        )(min_cohort=2020, overlay=overlay_snap)
+        diff = check_hcmut_page_updates(min_cohort=2020, overlay=overlay_snap)
         handler._send_json(
             HTTPStatus.OK,
             {
@@ -345,7 +338,7 @@ def handle_post(
             )
             return True
         req_fetch = CatalogFetchRequest.model_validate(body)
-        now_fetch = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now_fetch = monotonic()
         with ctx.catalog_fetch_lock:
             if ctx.catalog_fetch_in_flight[0]:
                 handler._send_error(
@@ -381,11 +374,7 @@ def handle_post(
             raw_cache_dir = (
                 None if cur_state.is_ephemeral else (cur_state.root_dir / "data" / "hcmut_pdfs_raw")
             )
-            updated_overlay, sync_summary = facade_override(
-                "hcmut_planner.webapp",
-                "fetch_and_ingest_hcmut_updates",
-                fetch_and_ingest_hcmut_updates,
-            )(
+            updated_overlay, sync_summary = fetch_and_ingest_hcmut_updates(
                 req_fetch.keys,
                 min_cohort=2020,
                 overlay=overlay_snap,
@@ -401,9 +390,7 @@ def handle_post(
         finally:
             with ctx.catalog_fetch_lock:
                 ctx.catalog_fetch_in_flight[0] = False
-                ctx.catalog_fetch_last_at[0] = facade_override(
-                    "hcmut_planner.webapp", "monotonic", monotonic
-                )()
+                ctx.catalog_fetch_last_at[0] = monotonic()
         ingested_out = [
             {
                 "program_id": str(item.get("program_id") or item.get("key") or ""),
@@ -552,10 +539,7 @@ def handle_post(
 
         req_local = LocalOpenDkmhHighlighterRequest.model_validate(body)
         clean_payload = _sanitize_dkmh_highlighter_payload(req_local.payload)
-        script_path = (
-            facade_override("hcmut_planner.webapp", "_WEB_DIR", _WEB_DIR)
-            / "bkplan-dkmh-highlighter.user.js"
-        )
+        script_path = get_web_dir() / "bkplan-dkmh-highlighter.user.js"
         if not script_path.is_file():
             handler._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -564,11 +548,7 @@ def handle_post(
             )
             return True
         userscript_source = script_path.read_text(encoding="utf-8")
-        launch_res = facade_override(
-            "hcmut_planner.webapp",
-            "open_dkmh_with_cached_session_browser",
-            open_dkmh_with_cached_session_browser,
-        )(
+        launch_res = open_dkmh_with_cached_session_browser(
             storage_snap,
             clean_payload,
             userscript_source,

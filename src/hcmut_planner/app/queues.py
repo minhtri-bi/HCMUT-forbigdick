@@ -11,8 +11,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
 
-from ..domain.text import facade_override
-
 logger = logging.getLogger(__name__)
 
 
@@ -121,7 +119,7 @@ class FifoScanQueue:
                 self._active += 1
                 ticket = _ScanTicket(
                     granted=True,
-                    started_at=facade_override("hcmut_planner.webapp", "monotonic", monotonic)(),
+                    started_at=monotonic(),
                 )
                 return ticket, 0, 0, 0
             if len(self._waiters) >= self._max_queued:
@@ -177,18 +175,12 @@ class FifoScanQueue:
                 self._cond.notify_all()
                 notifications = self._snapshot_notifications_locked()
             else:
-                dur = max(
-                    0.1,
-                    facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
-                    - ticket.started_at,
-                )
+                dur = max(0.1, monotonic() - ticket.started_at)
                 self._ema_seconds = max(3.0, min(30.0, 0.7 * self._ema_seconds + 0.3 * dur))
                 if self._waiters:
                     nxt = self._waiters.popleft()
                     nxt.granted = True
-                    nxt.started_at = facade_override(
-                        "hcmut_planner.webapp", "monotonic", monotonic
-                    )()
+                    nxt.started_at = monotonic()
                     self._cond.notify_all()
                     notifications = self._snapshot_notifications_locked()
                 else:
@@ -233,7 +225,7 @@ class FifoSolveGate:
 
     def acquire(self, *, timeout: float | None = None) -> _SolveTicket:
         eff_timeout = self._timeout_seconds if timeout is None else max(0.01, float(timeout))
-        deadline = facade_override("hcmut_planner.webapp", "monotonic", monotonic)() + eff_timeout
+        deadline = monotonic() + eff_timeout
         with self._cond:
             if self._active < self._max_concurrent and not self._waiters:
                 self._active += 1
@@ -241,7 +233,7 @@ class FifoSolveGate:
             ticket = _SolveTicket(granted=False)
             self._waiters.append(ticket)
             while not ticket.granted:
-                rem = deadline - facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+                rem = deadline - monotonic()
                 if rem <= 0.0:
                     try:
                         self._waiters.remove(ticket)

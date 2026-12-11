@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from ortools.sat.python import cp_model
 
-from hcmut_planner import planner, planner_advanced
+from hcmut_planner import planner
 from hcmut_planner.domain.models import (
     BlockedSection,
     Grade,
@@ -847,29 +847,17 @@ def test_scoring_facade_reexports_and_layer3_internal_acyclic_dag() -> None:
     scoring_lines = (PLANNER_DIR / "scoring.py").read_text(encoding="utf-8").splitlines()
     assert len(scoring_lines) < 150
 
-    # 3. planner/__init__.py & planner_advanced.py preserve all public re-exports
+    # 3. planner/__init__.py preserves all public re-exports directly from L3 submodules
     assert planner.SolveContext is context_mod.SolveContext
     assert planner.CourseConstraintSpec is constraints_mod.CourseConstraintSpec
     assert planner.CpSatModelBuilder is CpSatModelBuilder
     assert planner.ClusterSearchRunner is ClusterSearchRunner
     assert planner.SolveResponseAssembler is SolveResponseAssembler
-    assert planner.solve_interactive is planner_advanced.solve_interactive
-    assert (
-        planner.score_plan_rubric
-        is planner_advanced.score_plan_rubric
-        is rubric_mod.score_plan_rubric
-    )
-    assert (
-        planner._compute_safe_steps
-        is planner_advanced._compute_safe_steps
-        is steps_mod._compute_safe_steps
-    )
-    assert (
-        planner._dedup_identical_sections
-        is planner_advanced._dedup_identical_sections
-        is cluster_mod._dedup_identical_sections
-    )
-    assert planner._prepare_solve_context is planner_advanced._prepare_solve_context
+    assert planner.solve_interactive is solve_interactive
+    assert planner.score_plan_rubric is rubric_mod.score_plan_rubric
+    assert planner._compute_safe_steps is steps_mod._compute_safe_steps
+    assert planner._dedup_identical_sections is cluster_mod._dedup_identical_sections
+    assert planner._prepare_solve_context is _prepare_solve_context
 
     # 4. Empty candidate pool (D1-only plan) + legacy dict mapping adapter edge cases
     ws_d1_only = WorkspaceData(

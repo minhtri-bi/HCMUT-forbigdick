@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..domain.grade import extract_grade_letter_and_score, is_grade_withdrawn
-from .academic import (
+from .standing import (
     CANONICAL_CATEGORY_LABELS,
     _infer_fallback_category,
     assess_course,

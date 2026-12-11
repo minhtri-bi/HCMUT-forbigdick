@@ -1,9 +1,8 @@
-"""Pure text, term, cohort, and facade-hook primitives (Layer 0 — zero internal deps)."""
+"""Pure text, term, and cohort normalization primitives (Layer 0 — zero internal deps)."""
 
 from __future__ import annotations
 
 import re
-import sys
 from functools import lru_cache
 from unicodedata import combining, normalize
 
@@ -139,17 +138,3 @@ def infer_target_semester_for_intake(term: str, intake_year: int) -> int:
         sem = int(m2.group(2))
     raw_sem = (year - int(intake_year)) * 2 + min(2, sem)
     return max(1, min(8, raw_sem))
-
-
-def facade_override[T](module_name: str, attr: str, default: T) -> T:
-    """Return a runtime monkeypatched attribute from a legacy facade module when present.
-
-    Keeps internal subpackages strictly acyclic while preserving full compatibility with
-    ``monkeypatch.setattr(legacy_module, attr, fake)`` tests.
-    """
-    mod = sys.modules.get(module_name)
-    if mod is not None and hasattr(mod, attr):
-        val = getattr(mod, attr)
-        if val is not default:
-            return val
-    return default

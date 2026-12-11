@@ -16,7 +16,6 @@ import pytest
 from pydantic import ValidationError
 
 from hcmut_planner.app.schemas import CustomCalendarBlock, RoadmapCheckSatRequest
-from hcmut_planner.calendar_export import build_calendar_export_bundle
 from hcmut_planner.domain.models import (
     CustomBusySlot,
     InteractiveFilter,
@@ -26,6 +25,7 @@ from hcmut_planner.domain.models import (
     WorkspaceSlot,
 )
 from hcmut_planner.domain.schedule import parse_week_mask, section_hits_busy_slots
+from hcmut_planner.planner.calendar_ics import build_calendar_export_bundle
 from hcmut_planner.planner.solver import solve_interactive
 from hcmut_planner.planner.variants import enumerate_cluster_variants
 from hcmut_planner.webapp import create_server

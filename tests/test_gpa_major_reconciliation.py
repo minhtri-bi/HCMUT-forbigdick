@@ -9,41 +9,43 @@ import threading
 from http.client import HTTPMessage
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener, urlopen
 from urllib.response import addinfourl
 
 import pytest
 
-from hcmut_planner import mybk_scanner
-from hcmut_planner.calendar_export import TkbCalendarRow
-from hcmut_planner.gpa_engine import (
-    build_gpa_workspace_summary,
-    calculate_course_target,
-    round_score_1,
-)
-from hcmut_planner.hcmut_rules import (
-    evaluate_curriculum_health,
-    evaluate_standing,
-    is_non_gpa_course,
-)
-from hcmut_planner.models import Grade
-from hcmut_planner.mybk_scanner import (
-    ScanProgress,
-    _prepare_course_enrichment,
-    _ReadOnlyHttpClient,
-    _ReadOnlyRedirectHandler,
-    _scan_mybk_via_http,
-    parse_mybk_ctdt_api_json,
-    parse_mybk_ctdt_tables,
-)
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.domain.models import (
+    Grade,
     InteractiveFilter,
     ScanAudit,
+    TkbCalendarRow,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
-    solve_interactive,
+)
+from hcmut_planner.mybk.enrichment import _prepare_course_enrichment
+from hcmut_planner.mybk.http_client import (
+    ScanProgress,
+    _ReadOnlyHttpClient,
+    _ReadOnlyRedirectHandler,
+)
+from hcmut_planner.mybk.parsers import (
+    parse_mybk_ctdt_api_json,
+    parse_mybk_ctdt_tables,
+)
+from hcmut_planner.mybk.scanner import _scan_mybk_via_http
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.rules.academic import (
+    evaluate_curriculum_health,
+    evaluate_standing,
+    is_non_gpa_course,
+)
+from hcmut_planner.rules.gpa import (
+    build_gpa_workspace_summary,
+    calculate_course_target,
+    round_score_1,
 )
 from hcmut_planner.webapp import create_server
 
@@ -305,7 +307,7 @@ def test_tkb_only_scan_preserves_profile_and_synthesizes_courses():
 
     class _TkbHandler(HTTPSHandler):
         def https_open(self, req: Request):
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             if parts.path.startswith("/app/login"):
                 return _resp(
                     req.full_url,

@@ -15,11 +15,16 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from ..domain.text import facade_override
-
 logger = logging.getLogger(__name__)
 
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+
+def get_web_dir() -> Path:
+    """Return the active static/template web directory (dynamic lookup for test overrides)."""
+    return _WEB_DIR
+
+
 DEFAULT_GOOGLE_OAUTH_CLIENT_ID = (
     "86874240427-hol3472kru3o8jjr02do37mbmvjbmf63.apps.googleusercontent.com"
 )
@@ -43,11 +48,7 @@ def load_deploy_updates(
     clamped_hours = max(1, min(168, int(window_hours)))
     now_utc = (now or datetime.now(UTC)).astimezone(UTC)
     server_time = now_utc.astimezone(_VN_TZ).isoformat(timespec="seconds")
-    path = (
-        changelog_path
-        if changelog_path is not None
-        else (facade_override("hcmut_planner.webapp", "_WEB_DIR", _WEB_DIR) / "changelog.json")
-    )
+    path = changelog_path if changelog_path is not None else (_WEB_DIR / "changelog.json")
 
     raw_items: list[Any] = []
     if path.is_file():
@@ -580,9 +581,7 @@ def render_error_page(
     )
 
     try:
-        template = (
-            facade_override("hcmut_planner.webapp", "_WEB_DIR", _WEB_DIR) / "error.html"
-        ).read_text(encoding="utf-8")
+        template = (_WEB_DIR / "error.html").read_text(encoding="utf-8")
     except OSError:
         template = _FALLBACK_ERROR_HTML
 

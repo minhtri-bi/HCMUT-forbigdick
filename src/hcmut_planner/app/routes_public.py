@@ -13,14 +13,13 @@ from urllib.parse import SplitResult, parse_qs
 
 from pydantic import ValidationError
 
-from ..domain.text import facade_override
 from ..mybk.http_client import get_shared_dkmh_cache_stats
 from .errors import (
     _MIME,
     _STATIC_BLOCKED_TEMPLATES,
-    _WEB_DIR,
     PayloadTooLargeError,
     _is_maintenance_mode,
+    get_web_dir,
     load_deploy_updates,
 )
 from .queues import _env_int
@@ -78,7 +77,7 @@ def handle_pre_session_get(
         if "/" in rel or "\\" in rel or ".." in rel or rel.lower() in _STATIC_BLOCKED_TEMPLATES:
             handler._send_error(HTTPStatus.NOT_FOUND, "Không tìm thấy tệp.", error_code="NOT_FOUND")
             return True
-        target = facade_override("hcmut_planner.webapp", "_WEB_DIR", _WEB_DIR) / rel
+        target = get_web_dir() / rel
         if not target.is_file():
             handler._send_error(HTTPStatus.NOT_FOUND, "Không tìm thấy tệp.", error_code="NOT_FOUND")
             return True
@@ -87,7 +86,7 @@ def handle_pre_session_get(
         return True
 
     if path in {"/docs", "/docs/"}:
-        docs_path = facade_override("hcmut_planner.webapp", "_WEB_DIR", _WEB_DIR) / "docs.html"
+        docs_path = get_web_dir() / "docs.html"
         if not docs_path.is_file():
             handler._send_error(
                 HTTPStatus.NOT_FOUND,

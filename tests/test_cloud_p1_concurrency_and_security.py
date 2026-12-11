@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 
 from hcmut_planner import webapp
+from hcmut_planner.app import radar_manager as radar_manager_mod
+from hcmut_planner.app import state as app_state_mod
 from hcmut_planner.app.queues import FifoScanQueue, SseConnectionLimiter
 from hcmut_planner.app.state import AppState
 from hcmut_planner.domain.models import (
@@ -30,7 +32,7 @@ from hcmut_planner.domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from hcmut_planner.mybk import monitor as monitor_mod
+from hcmut_planner.mybk import discord_webhooks as discord_webhooks_mod
 from hcmut_planner.mybk import seat_radar as seat_radar_mod
 from hcmut_planner.mybk.monitor import (
     VN_TZ,
@@ -148,7 +150,7 @@ def test_w40_radar_40_concurrent_sessions_never_exceed_max_concurrent_scans(
             with counter_lock:
                 in_flight -= 1
 
-    monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _fake_quick_fetch)
+    monkeypatch.setattr(radar_manager_mod, "quick_fetch_extra_courses_via_http", _fake_quick_fetch)
 
     ws = _make_radar_workspace()
     storage_state = {
@@ -232,7 +234,7 @@ def test_w40_sse_per_session_cap_global_scaling_and_monitor_eviction_reclaim(
     # 1b. Deterministic true LRU eviction even when monotonic() returns the exact same tick (Windows 15.6ms)
     from hcmut_planner.app.state import SessionManager
 
-    monkeypatch.setattr(webapp, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(app_state_mod, "monotonic", lambda: 1000.0)
     evicted_log: list[str] = []
     sm = SessionManager(
         root_dir=tmp_path,
@@ -374,7 +376,7 @@ def test_w40_unified_discord_worker_reuses_monitor_delivery_without_duplicate_th
             done_ev.set()
         return True, 204
 
-    monkeypatch.setattr(monitor_mod, "_post_discord_webhook_status", _spy_post)
+    monkeypatch.setattr(discord_webhooks_mod, "_post_discord_webhook_status", _spy_post)
 
     valid_wh = "https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKlMnOpQrStUvWxYz"
     bad_wh = "https://evil.example/api/webhooks/1/secret"

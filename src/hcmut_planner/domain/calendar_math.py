@@ -1,0 +1,383 @@
+"""Pure BKalendar-compatible ISO-week, semester rollover, and datetime math (Layer 0).
+
+MIT License Attribution:
+    ISO-week anchor resolution (``resolve_start_monday_utc``, ``_find_index0_and_week1``,
+    ``_find_monday_of_index0``) and ``date_of_index`` are adapted from ``bkalendar/core``
+    (Copyright (c) 2022 BKalendar, MIT License).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta, timezone
+
+from .models import TkbCalendarRow
+
+ASIA_HO_CHI_MINH = "Asia/Ho_Chi_Minh"
+_HCM_TZ = timezone(timedelta(hours=7))
+
+_SEM_LONG_RE = re.compile(
+    r"Học\s*kỳ\s*([123])\s*Năm\s*học\s*(\d{4})\s*[-–]\s*(\d{4})", re.IGNORECASE
+)
+_SEM_SHORT_RE = re.compile(r"\b(?:HK)?(20\d{2}[123]|\d{2}[123])\b", re.IGNORECASE)
+_VN_DT_RE = re.compile(
+    r"(?P<d1>\d{1,2})/(?P<m1>\d{1,2})/(?P<y1>\d{4})(?:\s+(?P<h1>\d{1,2}):(?P<min1>\d{2})(?::\d{2})?)?"
+    r"|(?P<h2>\d{1,2}):(?P<min2>\d{2})(?::\d{2})?\s+(?P<d2>\d{1,2})/(?P<m2>\d{1,2})/(?P<y2>\d{4})"
+    r"|(?P<y3>\d{4})-(?P<m3>\d{2})-(?P<d3>\d{2})(?:[ T](?P<h3>\d{1,2}):(?P<min3>\d{2})(?::\d{2})?)?"
+)
+
+
+def period_to_hm(start_period: int, end_period: int) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Convert HCMUT period bounds (1..16) to exact GMT+7 (hour, minute) pairs.
+
+    Tiết ``p`` runs from ``(5 + p):00`` to ``(5 + p):50``, clamped safely to ``1..16``.
+    """
+    sp = max(1, min(16, int(start_period)))
+    ep = max(sp, min(16, int(end_period)))
+    return (5 + sp, 0), (5 + ep, 50)
+
+
+def parse_semester_number(term_or_sem: str | int | None, *, default: int | None = None) -> int:
+    """Parse HCMUT semester identifiers into 3-digit numeric code (e.g. 'HK262' -> 262)."""
+    if isinstance(term_or_sem, int) and not isinstance(term_or_sem, bool):
+        if 20000 <= term_or_sem <= 20999:
+            return term_or_sem % 1000
+        if 100 <= term_or_sem <= 999 and (term_or_sem % 10) in {1, 2, 3}:
+            return term_or_sem
+    text = str(term_or_sem or "").strip()
+    if text:
+        m_long = _SEM_LONG_RE.search(text)
+        if m_long:
+            sem_digit = int(m_long.group(1))
+            start_year = int(m_long.group(2))
+            return (start_year % 100) * 10 + sem_digit
+        m_short = _SEM_SHORT_RE.search(text)
+        if m_short:
+            raw = m_short.group(1)
+            if len(raw) == 5 and raw.startswith("20"):
+                raw = raw[2:]
+            val = int(raw)
+            if (val % 10) in {1, 2, 3}:
+                return val
+    if default is not None:
+        return default
+    now_hcm = datetime.now(_HCM_TZ)
+    if now_hcm.month >= 8:
+        return (now_hcm.year % 100) * 10 + 1
+    if now_hcm.month <= 5:
+        return ((now_hcm.year - 1) % 100) * 10 + 2
+    return ((now_hcm.year - 1) % 100) * 10 + 3
+
+
+def format_semester_label(semester: int) -> str:
+    """Format 3-digit semester code (e.g. 262) as canonical 'HK262'."""
+    return f"HK{semester:03d}"
+
+
+def parse_week_pipe_string(
+    raw: str,
+    *,
+    semester: int | str | None = None,
+) -> tuple[int | None, ...]:
+    """Parse MyBK pipe-separated week mask (e.g. '--|09|10|--|12|') preserving None gaps."""
+    s = raw.strip()
+    if not s:
+        return ()
+    if "|" in s:
+        s = s.removesuffix("|")
+        out: list[int | None] = []
+        for tok in s.split("|"):
+            t = tok.strip()
+            if not t or t in {"--", "-", "0", "00"}:
+                out.append(None)
+            elif t.isdigit():
+                val = int(t)
+                out.append(val if 1 <= val <= 53 else None)
+            else:
+                out.append(None)
+        return tuple(out)
+    # Compact dash/digit mask or range notation (e.g. '1-15', '1 - 5', or '1,2,3,5')
+    if re.fullmatch(r"\d+(?:\s*[-–]\s*\d+)?(?:\s*[,;\s]\s*\d+(?:\s*[-–]\s*\d+)?)*", s):
+        nums: list[int] = []
+        for m in re.finditer(r"(\d+)(?:\s*[-–]\s*(\d+))?", s):
+            a = int(m.group(1))
+            b = int(m.group(2) or m.group(1))
+            if 1 <= a <= b <= 53:
+                nums.extend(range(a, b + 1))
+        if nums:
+            return _weeks_list_to_indexed_tuple(nums, semester=semester)
+    return ()
+
+
+def _weeks_list_to_indexed_tuple(
+    weeks: Sequence[int],
+    *,
+    semester: int | str | None = None,
+    start_year: int | None = None,
+) -> tuple[int | None, ...]:
+    """Convert a list of active week numbers into an indexed tuple with None for skipped weeks.
+
+    Detects HK1 cross-year ISO rollovers (e.g. weeks ``35..52, 1..2`` or ``42..53, 1..4``) using
+    largest-gap analysis on the circular week ring so early-semester weeks ``35..39`` are NEVER dropped.
+    """
+    clean = [int(w) for w in weeks if isinstance(w, int) and 1 <= w <= 53]
+    if not clean:
+        return ()
+    unique_set = set(clean)
+    sorted_w = sorted(unique_set)
+    if len(sorted_w) >= 2:
+        resolved_year: int | None = None
+        if (
+            isinstance(start_year, int)
+            and not isinstance(start_year, bool)
+            and 1900 <= start_year <= 9999
+        ):
+            resolved_year = start_year
+        elif semester is not None:
+            sem_num = parse_semester_number(semester, default=-1)
+            if sem_num >= 100:
+                resolved_year = 2000 + (sem_num // 10)
+        if resolved_year is not None:
+            iso_weeks_in_year = date(resolved_year, 12, 28).isocalendar().week
+            max_year_week = max(iso_weeks_in_year, 53 if 53 in unique_set else 52)
+        else:
+            max_year_week = 53 if 53 in unique_set else 52
+
+        wrap_gap = (max_year_week - sorted_w[-1]) + sorted_w[0]
+        best_gap = -1
+        best_idx = -1
+        for idx in range(len(sorted_w) - 1):
+            gap = sorted_w[idx + 1] - sorted_w[idx]
+            if gap > best_gap:
+                best_gap = gap
+                best_idx = idx
+        if (
+            best_idx >= 0
+            and best_gap > wrap_gap
+            and sorted_w[best_idx + 1] >= 26
+            and sorted_w[best_idx] <= 20
+        ):
+            high_start = sorted_w[best_idx + 1]
+            low_end = sorted_w[best_idx]
+            seq: list[int | None] = [
+                w if w in unique_set else None for w in range(high_start, max_year_week + 1)
+            ]
+            seq.extend(w if w in unique_set else None for w in range(1, low_end + 1))
+            return tuple(seq)
+    lo, hi = sorted_w[0], sorted_w[-1]
+    return tuple(w if w in unique_set else None for w in range(lo, hi + 1))
+
+
+def _is_row_unresolvable(row: TkbCalendarRow) -> bool:
+    return not row.weeks or all(w is None for w in row.weeks)
+
+
+def _find_index0_and_week1(weeks: Sequence[int | None]) -> tuple[int | None, int | None]:
+    """Port of BKalendar ``findIndex0AndWeek1`` from ``resolver.ts``."""
+    week_of_index0: int | None = None
+    index_of_week1: int | None = None
+    for index, week in enumerate(weeks):
+        if week is None:
+            continue
+        if week - index <= 0:
+            index_of_week1 = index - week + 1
+            break
+        if week_of_index0 is None:
+            week_of_index0 = week - index
+    return week_of_index0, index_of_week1
+
+
+def _monday_of_iso_week(year: int, iso_week: int) -> datetime:
+    """Return UTC midnight of the Monday of ISO ``iso_week`` in ``year`` via Jan 4 anchor."""
+    jan4 = datetime(year, 1, 4, tzinfo=UTC)
+    target = jan4 + timedelta(weeks=iso_week - 1)
+    return target - timedelta(days=target.weekday())
+
+
+def _find_monday_of_index0(
+    index_of_week1: int | None,
+    week_of_index0: int | None,
+    semester: int,
+) -> datetime:
+    """Port of BKalendar ``findMondayOfIndex0`` from ``resolver.ts`` using Jan 4 ISO anchor."""
+    year = 2000 + (semester // 10)
+    sem_digit = semester % 10
+
+    if index_of_week1 is not None:
+        d = datetime(year + 1, 1, 4, tzinfo=UTC) - timedelta(weeks=index_of_week1)
+        return d - timedelta(days=d.weekday())
+
+    w0 = week_of_index0 if week_of_index0 is not None else 1
+    if sem_digit == 1:
+        # HK1 starts in Aug/Sep of `year`, so January-only sessions (ISO week <= 15) fall in `year + 1`.
+        anchor_year = (year + 1) if w0 <= 15 else year
+    elif sem_digit == 2:
+        # HK2 runs in Jan-Jun of (year + 1); only late-Dec early starts (ISO week >= 45) belong to `year`.
+        anchor_year = year if w0 >= 45 else (year + 1)
+    elif sem_digit == 3:
+        anchor_year = year + 1
+    else:
+        anchor_year = year
+    return _monday_of_iso_week(anchor_year, w0)
+
+
+def _fallback_semester_monday_utc(semester: int) -> datetime:
+    """Canonical HCMUT fallback Monday UTC when weeks are synthetic (1..15) or missing."""
+    year = 2000 + (semester // 10)
+    sem_digit = semester % 10
+    if sem_digit == 1:
+        return _monday_of_iso_week(year, 36)
+    if sem_digit == 2:
+        return _monday_of_iso_week(year + 1, 2)
+    if sem_digit == 3:
+        return _monday_of_iso_week(year + 1, 24)
+    return _monday_of_iso_week(year, 36)
+
+
+def _is_synthetic_relative_row(
+    row: TkbCalendarRow,
+    semester: int,
+    week_of_index0: int | None,
+    index_of_week1: int | None,
+) -> bool:
+    """Detect synthetic relative week ranges (e.g. 1..15 or late-start 3..15) on HK1/HK3."""
+    sem_digit = semester % 10
+    active_weeks = [w for w in row.weeks if w is not None]
+    if not active_weeks:
+        return False
+    return (
+        index_of_week1 is None
+        and week_of_index0 is not None
+        and week_of_index0 <= 15
+        and max(active_weeks) <= 20
+        and sem_digit in {1, 3}
+    )
+
+
+def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> datetime:
+    """Resolve the UTC midnight Monday of week index 0 for ``rows`` in ``semester``.
+
+    Uses exact BKalendar Jan 4 ISO-week anchoring (handling HK1 year rollover ``49->03``,
+    early/late HK2 ``weekOfIndex0 >= 26``, and HK3), plus a graceful fallback for synthetic
+    relative ``1..15`` demo week lists or empty week masks.
+    """
+    candidates: list[datetime] = []
+    synthetic_only = True
+
+    for row in rows:
+        if _is_row_unresolvable(row):
+            continue
+        active_weeks = [w for w in row.weeks if w is not None]
+        if not active_weeks:
+            continue
+        week_of_index0, index_of_week1 = _find_index0_and_week1(row.weeks)
+
+        is_synthetic_relative = _is_synthetic_relative_row(
+            row, semester, week_of_index0, index_of_week1
+        )
+        if not is_synthetic_relative:
+            synthetic_only = False
+            monday = _find_monday_of_index0(index_of_week1, week_of_index0, semester)
+            candidates.append(monday)
+
+    if candidates:
+        counts: dict[datetime, int] = {}
+        for cand in candidates:
+            counts[cand] = counts.get(cand, 0) + 1
+        return max(counts.items(), key=lambda kv: (kv[1], -kv[0].timestamp()))[0]
+
+    if synthetic_only or not candidates:
+        return _fallback_semester_monday_utc(semester)
+    return _fallback_semester_monday_utc(semester)
+
+
+def date_of_index(
+    index: int,
+    hm: tuple[int, int],
+    start_monday_utc: datetime,
+    weekday: int,
+) -> datetime:
+    """Compute exact UTC datetime for week ``index``, HCMUT ``weekday`` (2..8), and GMT+7 ``hm``."""
+    base = (
+        start_monday_utc.astimezone(UTC)
+        if start_monday_utc.tzinfo is not None
+        else start_monday_utc.replace(tzinfo=UTC)
+    )
+    return base + timedelta(
+        weeks=index,
+        days=weekday - 2,
+        hours=hm[0] - 7,
+        minutes=hm[1],
+    )
+
+
+def format_utc_ical(dt: datetime) -> str:
+    """Format a datetime as RFC 5545 UTC timestamp ``YYYYMMDDTHHMMSSZ``."""
+    u = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    return u.strftime("%Y%m%dT%H%M%SZ")
+
+
+def format_hcm_ical(dt: datetime) -> str:
+    """Format a datetime as RFC 5545 local ``Asia/Ho_Chi_Minh`` timestamp ``YYYYMMDDTHHMMSS``."""
+    h = dt.astimezone(_HCM_TZ) if dt.tzinfo is not None else dt.replace(tzinfo=_HCM_TZ)
+    return h.strftime("%Y%m%dT%H%M%S")
+
+
+def format_hcm_iso(dt: datetime) -> str:
+    """Format a datetime as ISO-8601 string in ``Asia/Ho_Chi_Minh`` (+07:00)."""
+    h = dt.astimezone(_HCM_TZ) if dt.tzinfo is not None else dt.replace(tzinfo=_HCM_TZ)
+    return h.isoformat(timespec="seconds")
+
+
+def parse_vn_datetime(
+    raw: str, *, default_hour: int = 8, default_minute: int = 0
+) -> datetime | None:
+    """Parse Vietnamese/ISO date-time string into timezone-aware ``Asia/Ho_Chi_Minh`` datetime."""
+    text = raw.strip()
+    if not text:
+        return None
+    m = _VN_DT_RE.search(text)
+    if not m:
+        return None
+    if m.group("d1"):
+        day, month, year = int(m.group("d1")), int(m.group("m1")), int(m.group("y1"))
+        hour = int(m.group("h1")) if m.group("h1") is not None else default_hour
+        minute = int(m.group("min1")) if m.group("min1") is not None else default_minute
+    elif m.group("d2"):
+        day, month, year = int(m.group("d2")), int(m.group("m2")), int(m.group("y2"))
+        hour, minute = int(m.group("h2")), int(m.group("min2"))
+    else:
+        year, month, day = int(m.group("y3")), int(m.group("m3")), int(m.group("d3"))
+        hour = int(m.group("h3")) if m.group("h3") is not None else default_hour
+        minute = int(m.group("min3")) if m.group("min3") is not None else default_minute
+    try:
+        return datetime(year, month, day, hour, minute, tzinfo=_HCM_TZ)
+    except ValueError:
+        return None
+
+
+__all__ = [
+    "ASIA_HO_CHI_MINH",
+    "_HCM_TZ",
+    "_SEM_LONG_RE",
+    "_SEM_SHORT_RE",
+    "_VN_DT_RE",
+    "_fallback_semester_monday_utc",
+    "_find_index0_and_week1",
+    "_find_monday_of_index0",
+    "_is_row_unresolvable",
+    "_is_synthetic_relative_row",
+    "_monday_of_iso_week",
+    "_weeks_list_to_indexed_tuple",
+    "date_of_index",
+    "format_hcm_ical",
+    "format_hcm_iso",
+    "format_semester_label",
+    "format_utc_ical",
+    "parse_semester_number",
+    "parse_vn_datetime",
+    "parse_week_pipe_string",
+    "period_to_hm",
+    "resolve_start_monday_utc",
+]

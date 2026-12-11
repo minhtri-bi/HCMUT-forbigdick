@@ -4,7 +4,6 @@ from .demo import (
     build_demo_extra_course_and_sections,
     build_demo_workspace_for_program,
 )
-from .legacy_reader import read_catalog, read_roadmap
 from .matcher import (
     build_program_enrichment,
     is_qlcn_program_id,
@@ -95,8 +94,6 @@ __all__ = [
     "parse_cohort_year",
     "parse_curriculum_pdf",
     "prune_catalog_data",
-    "read_catalog",
-    "read_roadmap",
     "save_local_overlay",
     "search_all_catalog_courses",
     "search_aux_catalog_courses",

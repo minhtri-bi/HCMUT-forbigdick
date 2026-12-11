@@ -233,7 +233,8 @@ def test_dkmh_cta_hierarchy_gpa_term_custom_modal_and_proximity_glow_contracts()
 
 def test_roadmap_block_courses_and_real_cpsat_probe() -> None:
     """Backend enriches each curriculum_health block with courses and probes real CP-SAT feasibility."""
-    from hcmut_planner.webapp import AppState, RoadmapCheckSatRequest, _load_demo_workspace
+    from hcmut_planner.app.schemas import RoadmapCheckSatRequest
+    from hcmut_planner.app.state import AppState, _load_demo_workspace
 
     app_state = AppState(root_dir=Path(__file__).resolve().parents[1])
     res = app_state.load_workspace(_load_demo_workspace(), save_cache=False)

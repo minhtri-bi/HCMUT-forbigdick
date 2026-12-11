@@ -18,7 +18,6 @@ from hcmut_planner import webapp
 from hcmut_planner.domain.models import (
     Grade,
     InteractiveFilter,
-    Slot,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
@@ -105,7 +104,7 @@ def test_domain_week_set_and_mask_parsing() -> None:
     sl_raw_only = _wslot(3, 9, 12, weeks=(), weeks_raw="-------8-0-2-4-----")
     assert slot_week_set(sl_raw_only) == frozenset({8, 10, 12, 14})
 
-    sl_legacy = Slot(day=3, start=9, end=12, campus="CS1", weeks=(7, 9, 11, 13))
+    sl_legacy = WorkspaceSlot(day=3, start=9, end=12, campus="CS1", weeks=(7, 9, 11, 13))
     assert slot_week_set(sl_legacy) == frozenset({7, 9, 11, 13})
     assert not slots_share_week(sl_raw_only, sl_legacy)
 

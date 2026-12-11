@@ -981,11 +981,12 @@ def test_personal_radar_refresh_http_cooldown_single_publish_and_webhook_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """HTTP Proof: POST /api/radar/refresh 1x/30s 429, zero double-publish, cookie refresh & webhook rate/cooldown."""
+    import hcmut_planner.app.radar_manager as radar_manager_mod
     import hcmut_planner.app.state as app_state_mod
-    import hcmut_planner.webapp as webapp_mod
 
     fake_now = [2000.0]
-    monkeypatch.setattr(webapp_mod, "monotonic", lambda: fake_now[0], raising=False)
+    monkeypatch.setattr(radar_manager_mod, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(app_state_mod, "monotonic", lambda: fake_now[0])
 
     ws = WorkspaceData(
         term="HK262",
@@ -1033,10 +1034,8 @@ def test_personal_radar_refresh_http_cooldown_single_publish_and_webhook_guards(
             on_public_seats("DOT99", cur_ws.term, "CO2039", (open_sec,))
         return cur_ws.model_copy(update={"sections": (open_sec,)})
 
-    monkeypatch.setattr(
-        webapp_mod, "quick_fetch_extra_courses_via_http", _fake_fetch, raising=False
-    )
-    monkeypatch.setattr(app_state_mod, "send_radar_discord_alert", lambda _u, _a: True)
+    monkeypatch.setattr(radar_manager_mod, "quick_fetch_extra_courses_via_http", _fake_fetch)
+    monkeypatch.setattr(radar_manager_mod, "send_radar_discord_alert", lambda _u, _a: True)
 
     server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
     state.load_workspace(ws, save_cache=False)
@@ -1206,10 +1205,12 @@ def test_radar_session_watch_lifecycle_bounds_expiry_crowd_skip_and_auth_pause(
     """User-configurable logged-in MyBK session watcher: bounds, Crowd-fresh skip, workspace sync, expiry & 401/429 pause."""
     from urllib.error import HTTPError
 
-    import hcmut_planner.webapp as webapp_mod
+    import hcmut_planner.app.radar_manager as radar_manager_mod
+    import hcmut_planner.app.state as app_state_mod
 
     fake_now = [5000.0]
-    monkeypatch.setattr(webapp_mod, "monotonic", lambda: fake_now[0], raising=False)
+    monkeypatch.setattr(radar_manager_mod, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(app_state_mod, "monotonic", lambda: fake_now[0])
 
     # Multi-faculty workspace: CSE (CO2039), EEE (EE2003), Mechanical (ME2001)
     ws = WorkspaceData(
@@ -1295,9 +1296,7 @@ def test_radar_session_watch_lifecycle_bounds_expiry_crowd_skip_and_auth_pause(
                 new_secs.append(s)
         return cur_ws.model_copy(update={"sections": tuple(new_secs)})
 
-    monkeypatch.setattr(
-        webapp_mod, "quick_fetch_extra_courses_via_http", _fake_fetch, raising=False
-    )
+    monkeypatch.setattr(radar_manager_mod, "quick_fetch_extra_courses_via_http", _fake_fetch)
 
     server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
     state.seat_feed_hub = SeatFeedHub(clock=lambda: fake_now[0])
@@ -1653,7 +1652,7 @@ def test_playwright_radar_single_popup_live_ticker_and_mobile_qa(
 ):
     """Live Playwright Edge E2E: single #radarModal popup, continuous ticker, session watch, live SSE update, inline steps, dark/light & mobile 390x844."""
     playwright_sync = pytest.importorskip("playwright.sync_api")
-    import hcmut_planner.webapp as webapp_mod
+    import hcmut_planner.app.radar_manager as radar_manager_mod
 
     def _offline_fetch(
         cur_ws: WorkspaceData,
@@ -1673,9 +1672,7 @@ def test_playwright_radar_single_popup_live_ticker_and_mobile_qa(
                     on_public_seats("DOT1", cur_ws.term, c, secs)
         return cur_ws
 
-    monkeypatch.setattr(
-        webapp_mod, "quick_fetch_extra_courses_via_http", _offline_fetch, raising=False
-    )
+    monkeypatch.setattr(radar_manager_mod, "quick_fetch_extra_courses_via_http", _offline_fetch)
 
     ws = WorkspaceData(
         term="HK262",
@@ -1898,10 +1895,12 @@ def test_radar_strict_course_group_validation_schoolwide_search_and_course_group
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Strict validation rejects non-existent courses/groups; catalog-search spans all 13 faculties & spreads exact groups with 0 cloud sessions."""
-    import hcmut_planner.webapp as webapp_mod
+    import hcmut_planner.app.radar_manager as radar_manager_mod
+    import hcmut_planner.app.state as app_state_mod
 
     fake_now = [8000.0]
-    monkeypatch.setattr(webapp_mod, "monotonic", lambda: fake_now[0], raising=False)
+    monkeypatch.setattr(radar_manager_mod, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(app_state_mod, "monotonic", lambda: fake_now[0])
 
     # Multi-faculty workspace: CSE (CO2039), EEE (EE2003), Math (MT1003)
     ws = WorkspaceData(
@@ -1992,9 +1991,7 @@ def test_radar_strict_course_group_validation_schoolwide_search_and_course_group
             update={"courses": tuple(added_courses), "sections": tuple(added_secs)}
         )
 
-    monkeypatch.setattr(
-        webapp_mod, "quick_fetch_extra_courses_via_http", _fake_fetch_groups, raising=False
-    )
+    monkeypatch.setattr(radar_manager_mod, "quick_fetch_extra_courses_via_http", _fake_fetch_groups)
 
     server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=False)
     state.load_workspace(ws, save_cache=False)
@@ -2131,7 +2128,7 @@ def test_playwright_radar_search_autocomplete_group_spread_and_error_ui(
 ):
     """Live Playwright Edge E2E: search by Vietnamese name/code, spread exact course groups, reject non-existent course/group with visible inline error."""
     playwright_sync = pytest.importorskip("playwright.sync_api")
-    import hcmut_planner.webapp as webapp_mod
+    import hcmut_planner.app.radar_manager as radar_manager_mod
 
     def _offline_fetch(
         cur_ws: WorkspaceData,
@@ -2151,9 +2148,7 @@ def test_playwright_radar_search_autocomplete_group_spread_and_error_ui(
                     on_public_seats("DOT1", cur_ws.term, c, secs)
         return cur_ws
 
-    monkeypatch.setattr(
-        webapp_mod, "quick_fetch_extra_courses_via_http", _offline_fetch, raising=False
-    )
+    monkeypatch.setattr(radar_manager_mod, "quick_fetch_extra_courses_via_http", _offline_fetch)
 
     ws = WorkspaceData(
         term="HK262",

@@ -13,12 +13,11 @@ from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
-from ..calendar_export import extract_tkb_rows_from_json, parse_tkb_rows_from_tables
 from ..domain.models import Campus, Grade, WorkspaceCourse, WorkspaceSection, WorkspaceSlot
-from ..tables import (
+from ..domain.schedule import (
     campus as detect_campus,
 )
-from ..tables import (
+from ..domain.schedule import (
     canonicalize_mybk_grade_letter,
     normalize_mybk_grade,
     parse_week_mask,
@@ -27,6 +26,7 @@ from .security import (
     _COURSE_CODE_RE,
     _CTDT_OR_GRADE_CODE_RE,
 )
+from .tkb_paste_parser import extract_tkb_rows_from_json, parse_tkb_rows_from_tables
 
 
 def _scrub_sections_for_shared_cache(secs: list[WorkspaceSection]) -> list[WorkspaceSection]:

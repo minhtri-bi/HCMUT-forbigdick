@@ -4,18 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from hcmut_planner import mybk_scanner
-from hcmut_planner.curriculum_catalog import load_shared_courses, search_tctd_catalog_courses
-from hcmut_planner.models import Grade
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.catalog.matcher import search_tctd_catalog_courses
+from hcmut_planner.catalog.store import load_shared_courses
+from hcmut_planner.domain.models import (
+    Grade,
     InteractiveFilter,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
-    solve_interactive,
 )
-from hcmut_planner.tctd_engine import (
+from hcmut_planner.mybk import enrichment as mybk_enrichment
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.rules.tctd import (
     TctdStudentContext,
     audit_tctd_progress,
     evaluate_tctd_eligibility,
@@ -756,7 +757,7 @@ def test_solver_guarantees_1_and_2_tctd_clusters_even_with_plenty_tier1() -> Non
 
 def test_tctd_strict_class_prefix_blocks_cross_prefix_for_all_classes() -> None:
     """Strict class prefix filtering: outside_ctdt TCTD NEVER falls back across prefixes or partial tokens."""
-    from hcmut_planner.planner_advanced import CustomBusySlot
+    from hcmut_planner.domain.models import CustomBusySlot
 
     ws = WorkspaceData(
         term="HK262",
@@ -956,7 +957,7 @@ def test_tctd_strict_class_prefix_blocks_cross_prefix_for_all_classes() -> None:
 
 def test_demo_extra_course_sections_match_active_class_prefix() -> None:
     """build_demo_extra_course_and_sections generates sections matching the active class_prefix."""
-    from hcmut_planner.curriculum_catalog import build_demo_extra_course_and_sections
+    from hcmut_planner.catalog.demo import build_demo_extra_course_and_sections
 
     built_a = build_demo_extra_course_and_sections("IM1003", class_prefix="A")
     assert built_a is not None
@@ -995,7 +996,7 @@ def test_auto_scan_tctd_codes_in_prepare_course_enrichment() -> None:
         "detected_prefix": "L",
         "tkb_rows": [],
     }
-    enr_need = mybk_scanner._prepare_course_enrichment(
+    enr_need = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_khmt,
         tkb_data=tkb_empty,
         registered_d1={},
@@ -1017,7 +1018,7 @@ def test_auto_scan_tctd_codes_in_prepare_course_enrichment() -> None:
             "IM1009": Grade(code="IM1009", letter="A", score=9.0),
         },
     }
-    enr_done = mybk_scanner._prepare_course_enrichment(
+    enr_done = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_done,
         tkb_data=tkb_empty,
         registered_d1={},
@@ -1041,7 +1042,7 @@ def test_auto_scan_tctd_codes_in_prepare_course_enrichment() -> None:
             "IM2001": Grade(code="IM2001", letter="A", score=9.0),
         },
     }
-    enr_qlcn = mybk_scanner._prepare_course_enrichment(
+    enr_qlcn = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_qlcn,
         tkb_data={**tkb_empty, "student_class": "QL2401"},
         registered_d1={},
@@ -1080,7 +1081,7 @@ def test_auto_scan_tctd_covers_zero_quota_normal_programs_skips_song_nganh(
             "CO1005": Grade(code="CO1005", letter="A", score=9.0),
         },
     }
-    enr_k26_need = mybk_scanner._prepare_course_enrichment(
+    enr_k26_need = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_k26,
         tkb_data=tkb_empty,
         registered_d1={},
@@ -1099,7 +1100,7 @@ def test_auto_scan_tctd_covers_zero_quota_normal_programs_skips_song_nganh(
             "IM1009": Grade(code="IM1009", letter="A", score=9.0),
         },
     }
-    enr_k26_done = mybk_scanner._prepare_course_enrichment(
+    enr_k26_done = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_k26_done,
         tkb_data=tkb_empty,
         registered_d1={},
@@ -1120,7 +1121,7 @@ def test_auto_scan_tctd_covers_zero_quota_normal_programs_skips_song_nganh(
         },
         "grades": {},
     }
-    enr_sn = mybk_scanner._prepare_course_enrichment(
+    enr_sn = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_song_nganh,
         tkb_data={**tkb_empty, "student_class": "DD2401"},
         registered_d1={},
@@ -1129,12 +1130,12 @@ def test_auto_scan_tctd_covers_zero_quota_normal_programs_skips_song_nganh(
     assert "song_nganh" in enr_sn["matched_program_id"]
     assert enr_sn["auto_tctd_codes"] == ()
 
-    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mybk_enrichment, "match_program_for_workspace", lambda *_a, **_kw: None)
     unmatched_full_courses = {
         f"ZZ{1000 + i}": WorkspaceCourse(code=f"ZZ{1000 + i}", name=f"Môn {i}", credits=3)
         for i in range(16)
     }
-    enr_unmatched = mybk_scanner._prepare_course_enrichment(
+    enr_unmatched = mybk_enrichment._prepare_course_enrichment(
         ctdt_data={
             "program_name": "Chưa nhận diện tên CTĐT",
             "student_class": "",

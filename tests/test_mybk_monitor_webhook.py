@@ -18,19 +18,24 @@ from urllib.request import Request
 
 import pytest
 
-from hcmut_planner import mybk_monitor
-from hcmut_planner.mybk_monitor import (
-    DKMH_PROBE_URL,
+from hcmut_planner.mybk import discord_webhooks as discord_webhooks_mod
+from hcmut_planner.mybk import health_prober as health_prober_mod
+from hcmut_planner.mybk.discord_webhooks import (
     INVALID_DISCORD_WEBHOOK_MSG,
-    MAX_USER_WEBHOOK_SUBSCRIBERS,
     USER_WEBHOOK_TEST_COOLDOWN_SECONDS,
-    USER_WEBHOOK_TTL_SECONDS,
-    VN_TZ,
-    MybkHealthMonitor,
-    ProbeResult,
     _post_discord_webhook_status,
     mask_discord_webhook,
     validate_discord_webhook,
+)
+from hcmut_planner.mybk.health_prober import (
+    DKMH_PROBE_URL,
+    VN_TZ,
+    ProbeResult,
+)
+from hcmut_planner.mybk.monitor import (
+    MAX_USER_WEBHOOK_SUBSCRIBERS,
+    USER_WEBHOOK_TTL_SECONDS,
+    MybkHealthMonitor,
 )
 from hcmut_planner.webapp import create_server
 
@@ -456,10 +461,10 @@ def test_user_webhook_dead_401_404_auto_cleanup_and_http_status(monkeypatch: pyt
         def open(self, _req: Request, timeout: float = 8.0) -> Any:
             return _FakeResp(204)
 
-    monkeypatch.setattr(mybk_monitor, "build_opener", lambda *_a: _FakeOpener404())
+    monkeypatch.setattr(discord_webhooks_mod, "build_opener", lambda *_a: _FakeOpener404())
     assert _post_discord_webhook_status(hook_404, {"embeds": []}) == (False, 404)
 
-    monkeypatch.setattr(mybk_monitor, "build_opener", lambda *_a: _FakeOpener204())
+    monkeypatch.setattr(discord_webhooks_mod, "build_opener", lambda *_a: _FakeOpener204())
     assert _post_discord_webhook_status(hook_404, {"embeds": []}) == (True, 204)
 
     # Also test real _post_discord_webhook_ex(wait=True) + _patch_discord_webhook_message
@@ -489,19 +494,21 @@ def test_user_webhook_dead_401_404_auto_cleanup_and_http_status(monkeypatch: pyt
             return _FakeRespWithBody(self._status, self._body)
 
     monkeypatch.setattr(
-        mybk_monitor,
+        discord_webhooks_mod,
         "build_opener",
         lambda *_a: _FakeOpenerCapture(200, b'{"id": "1357924680135792468"}'),
     )
-    ok_ex, st_ex, mid_ex = mybk_monitor._post_discord_webhook_ex(
+    ok_ex, st_ex, mid_ex = discord_webhooks_mod._post_discord_webhook_ex(
         hook_404, {"username": "BK Plan", "embeds": [{"title": "UP"}]}, wait=True
     )
     assert (ok_ex, st_ex, mid_ex) == (True, 200, "1357924680135792468")
     assert captured_reqs[-1].get_method() == "POST"
     assert "wait=true" in captured_reqs[-1].full_url
 
-    monkeypatch.setattr(mybk_monitor, "build_opener", lambda *_a: _FakeOpenerCapture(200, b"{}"))
-    ok_patch, st_patch = mybk_monitor._patch_discord_webhook_message(
+    monkeypatch.setattr(
+        discord_webhooks_mod, "build_opener", lambda *_a: _FakeOpenerCapture(200, b"{}")
+    )
+    ok_patch, st_patch = discord_webhooks_mod._patch_discord_webhook_message(
         hook_404,
         "1357924680135792468",
         {"username": "ShouldStrip", "embeds": [{"title": "Edited"}]},
@@ -523,7 +530,7 @@ def test_user_webhook_dead_401_404_auto_cleanup_and_http_status(monkeypatch: pyt
         done_ev.set()
         return False, 404, None
 
-    monkeypatch.setattr(mybk_monitor, "_post_discord_webhook_ex", _fake_post_ex)
+    monkeypatch.setattr(discord_webhooks_mod, "_post_discord_webhook_ex", _fake_post_ex)
     bg_state = ["DOWN"]
     bg_mono = [100.0]
     bg_mon = MybkHealthMonitor(
@@ -868,16 +875,19 @@ def test_mybk_monitor_probes_home_action_and_detects_dkmh_overload_banners():
         "Vui lòng chờ 20 giây rồi thử lại",
     )
     for sample in overload_samples:
-        assert mybk_monitor.classify_body(sample) == "OVERLOAD", f"Missed overload: {sample!r}"
+        assert health_prober_mod.classify_body(sample) == "OVERLOAD", f"Missed overload: {sample!r}"
 
     # Normal healthy HTML stays CLEAN
     assert (
-        mybk_monitor.classify_body(
+        health_prober_mod.classify_body(
             "<html><head><title>HCMUT - Central Authentication Service</title></head><body>Vui lòng đăng nhập</body></html>"
         )
         == "CLEAN"
     )
-    assert mybk_monitor.classify_body("<html><body>Đăng ký môn học HK262</body></html>") == "CLEAN"
+    assert (
+        health_prober_mod.classify_body("<html><body>Đăng ký môn học HK262</body></html>")
+        == "CLEAN"
+    )
 
     # Regression: HTTP 503 and HTTP 200 with DKMH overload banner must evaluate to DOWN (never UP)
     # and must NOT probe SSO or trigger green-recovery Discord webhook.
@@ -1043,34 +1053,38 @@ def test_discord_post_and_edit_url_builders_and_ssrf_safety():
     """Verify ?wait=true and PATCH /messages/{id} URL builders enforce strict Discord allowlist."""
     # Preserves thread_id while appending wait=true
     hook_with_thread = f"{VALID_HOOK_A}?thread_id=998877665544332211"
-    post_url = mybk_monitor._build_discord_post_url(hook_with_thread, wait=True)
+    post_url = discord_webhooks_mod._build_discord_post_url(hook_with_thread, wait=True)
     assert post_url.startswith(f"{VALID_HOOK_A}?")
     assert "thread_id=998877665544332211" in post_url
     assert "wait=true" in post_url
 
     # Edit URL places /messages/{id} before query, preserves numeric thread_id, drops wait
-    edit_url = mybk_monitor._build_discord_edit_url(
+    edit_url = discord_webhooks_mod._build_discord_edit_url(
         f"{VALID_HOOK_A}?wait=true&thread_id=998877665544332211",
         "1234567890123456789",
     )
     assert edit_url == f"{VALID_HOOK_A}/messages/1234567890123456789?thread_id=998877665544332211"
 
     # Rejects traversal / non-numeric message IDs / non-Discord URLs
-    assert mybk_monitor._build_discord_edit_url(VALID_HOOK_A, "../123456789012") == ""
-    assert mybk_monitor._build_discord_edit_url(VALID_HOOK_A, "abc1234567890") == ""
+    assert discord_webhooks_mod._build_discord_edit_url(VALID_HOOK_A, "../123456789012") == ""
+    assert discord_webhooks_mod._build_discord_edit_url(VALID_HOOK_A, "abc1234567890") == ""
     assert (
-        mybk_monitor._build_discord_edit_url(
+        discord_webhooks_mod._build_discord_edit_url(
             "https://evil.example/api/webhooks/1/a", "123456789012"
         )
         == ""
     )
     assert (
-        mybk_monitor._build_discord_post_url("http://127.0.0.1/api/webhooks/1/a", wait=True) == ""
+        discord_webhooks_mod._build_discord_post_url("http://127.0.0.1/api/webhooks/1/a", wait=True)
+        == ""
     )
     # Arbitrary query params rejected on both POST and PATCH builders (H-SEC-5)
-    assert mybk_monitor._build_discord_post_url(f"{VALID_HOOK_A}?a=1", wait=False) == ""
-    assert mybk_monitor._build_discord_post_url(f"{VALID_HOOK_A}?a=1", wait=True) == ""
-    assert mybk_monitor._build_discord_edit_url(f"{VALID_HOOK_A}?a=1", "1234567890123456789") == ""
+    assert discord_webhooks_mod._build_discord_post_url(f"{VALID_HOOK_A}?a=1", wait=False) == ""
+    assert discord_webhooks_mod._build_discord_post_url(f"{VALID_HOOK_A}?a=1", wait=True) == ""
+    assert (
+        discord_webhooks_mod._build_discord_edit_url(f"{VALID_HOOK_A}?a=1", "1234567890123456789")
+        == ""
+    )
 
 
 def test_discord_webhook_canonicalization_dedup_cooldown_persistence_and_ip_rate_limit():
@@ -1085,13 +1099,18 @@ def test_discord_webhook_canonicalization_dedup_cooldown_persistence_and_ip_rate
         f"{VALID_HOOK_A}?=1",
     ):
         assert validate_discord_webhook(bad_q) is False
-        assert mybk_monitor.canonicalize_discord_webhook(bad_q) == ""
+        assert discord_webhooks_mod.canonicalize_discord_webhook(bad_q) == ""
 
     ptb_variant = VALID_HOOK_A.replace("https://discord.com/", "https://ptb.discord.com/")
     canary_variant = VALID_HOOK_A.replace("https://discord.com/", "https://canary.discordapp.com/")
-    assert mybk_monitor.canonicalize_discord_webhook(f"{ptb_variant}?wait=true") == VALID_HOOK_A
     assert (
-        mybk_monitor.canonicalize_discord_webhook(f"{canary_variant}?wait=false&thread_id=555666")
+        discord_webhooks_mod.canonicalize_discord_webhook(f"{ptb_variant}?wait=true")
+        == VALID_HOOK_A
+    )
+    assert (
+        discord_webhooks_mod.canonicalize_discord_webhook(
+            f"{canary_variant}?wait=false&thread_id=555666"
+        )
         == f"{VALID_HOOK_A}?thread_id=555666"
     )
 
@@ -1169,13 +1188,13 @@ def test_monitor_challenge_overflow_slow_patch_backoff_async_order_and_overload_
 ):
     """Verify M-MON-1, M-MON-2, M-MON-3, M-MON-4, and L-MON error sanitization."""
     # 1. M-MON-1: challenge_streak=1025 does NOT raise OverflowError
-    p_start = mybk_monitor.parse_vn_datetime(
-        mybk_monitor.DEFAULT_PEAK_START, mybk_monitor.DEFAULT_PEAK_START
+    p_start = health_prober_mod.parse_vn_datetime(
+        health_prober_mod.DEFAULT_PEAK_START, health_prober_mod.DEFAULT_PEAK_START
     )
-    p_end = mybk_monitor.parse_vn_datetime(
-        mybk_monitor.DEFAULT_PEAK_END, mybk_monitor.DEFAULT_PEAK_END
+    p_end = health_prober_mod.parse_vn_datetime(
+        health_prober_mod.DEFAULT_PEAK_END, health_prober_mod.DEFAULT_PEAK_END
     )
-    delay, mode = mybk_monitor.compute_next_interval_seconds(
+    delay, mode = health_prober_mod.compute_next_interval_seconds(
         datetime(2026, 12, 8, 10, 0, 0, tzinfo=VN_TZ),
         "CHALLENGE",
         1025,
@@ -1260,8 +1279,8 @@ def test_monitor_challenge_overflow_slow_patch_backoff_async_order_and_overload_
             release_first_patch.wait(timeout=3.0)
         return True, 200
 
-    monkeypatch.setattr(mybk_monitor, "_post_discord_webhook_ex", _fake_async_post_ex)
-    monkeypatch.setattr(mybk_monitor, "_patch_discord_webhook_message", _fake_async_patch)
+    monkeypatch.setattr(discord_webhooks_mod, "_post_discord_webhook_ex", _fake_async_post_ex)
+    monkeypatch.setattr(discord_webhooks_mod, "_patch_discord_webhook_message", _fake_async_patch)
     async_mono = [100.0]
     async_state = ["DOWN"]
     mon_async = MybkHealthMonitor(
@@ -1337,10 +1356,10 @@ def test_monitor_challenge_overflow_slow_patch_backoff_async_order_and_overload_
 
     # 5. M-MON-4: HTML entities + newline split -> OVERLOAD; bad 3xx redirect -> DOWN (no SSO probe)
     assert (
-        mybk_monitor.classify_body("H&#7879; th&#7889;ng &#272;KMH &#273;ang &#273;&ocirc;ng")
+        health_prober_mod.classify_body("H&#7879; th&#7889;ng &#272;KMH &#273;ang &#273;&ocirc;ng")
         == "OVERLOAD"
     )
-    assert mybk_monitor.classify_body("Hệ thống ĐKMH\n   đang\tđông") == "OVERLOAD"
+    assert health_prober_mod.classify_body("Hệ thống ĐKMH\n   đang\tđông") == "OVERLOAD"
 
     for bad_loc in (
         "/dkmh/busy.jsp",
@@ -1361,12 +1380,12 @@ def test_monitor_challenge_overflow_slow_patch_backoff_async_order_and_overload_
             seen.append(url)
             return ProbeResult(True, 302, 110, location=loc)
 
-        ev = mybk_monitor.run_two_stage_probe(probe_fn=_bad_redir_probe)
+        ev = health_prober_mod.run_two_stage_probe(probe_fn=_bad_redir_probe)
         assert ev.status == "DOWN", f"Location {bad_loc!r} must be DOWN"
         assert probed == [DKMH_PROBE_URL], f"Should not probe SSO on bad redirect {bad_loc!r}"
 
     # Healthy /dkmh/login.action redirect still probes SSO and reports UP
-    ev_ok = mybk_monitor.run_two_stage_probe(
+    ev_ok = health_prober_mod.run_two_stage_probe(
         probe_fn=lambda url, _t: (
             ProbeResult(True, 302, 100, location="/dkmh/login.action")
             if url == DKMH_PROBE_URL

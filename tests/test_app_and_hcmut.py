@@ -15,62 +15,129 @@ from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener, urlopen
 from urllib.response import addinfourl
 
 import pytest
 from pydantic import ValidationError
 
-from hcmut_planner import curriculum_catalog, mybk_scanner, webapp
-from hcmut_planner.assemble import build_snapshot
-from hcmut_planner.calendar_export import (
-    TkbCalendarRow,
-    build_calendar_export_bundle,
-    build_dkmh_window_event,
+from hcmut_planner import webapp
+from hcmut_planner.app import errors as app_errors
+from hcmut_planner.app import queues as app_queues
+from hcmut_planner.app import routes_workspace as app_routes_workspace
+from hcmut_planner.app import schemas as app_schemas
+from hcmut_planner.app import server as app_server
+from hcmut_planner.app import session_runner as app_session_runner
+from hcmut_planner.app import state as app_state
+from hcmut_planner.app import workspace_store as app_workspace_store
+from hcmut_planner.app.schemas import FetchExtraCoursesRequest, ScanStartRequest
+from hcmut_planner.app.server import create_server
+from hcmut_planner.catalog import store as catalog_store
+from hcmut_planner.catalog import sync as catalog_sync
+from hcmut_planner.catalog.demo import (
+    build_demo_extra_course_and_sections,
+    build_demo_workspace_for_program,
+)
+from hcmut_planner.catalog.matcher import (
+    is_qlcn_program_id,
+    match_program_for_workspace,
+    search_tctd_catalog_courses,
+)
+from hcmut_planner.catalog.store import (
+    clear_catalog_caches,
+    describe_cohort_applicability,
+    empty_overlay,
+    get_program_by_id,
+    list_faculties_and_programs,
+    load_hcmut_catalog,
+    load_local_overlay,
+    save_local_overlay,
+)
+from hcmut_planner.catalog.sync import (
+    _safe_https_fetch,
+    check_hcmut_page_updates,
+    fetch_and_ingest_hcmut_updates,
+)
+from hcmut_planner.cli import _default_local_root
+from hcmut_planner.domain.calendar_math import (
     date_of_index,
-    extract_tkb_rows_from_json,
-    format_ical_calendar,
-    parse_bkalendar_paste,
     parse_semester_number,
     parse_week_pipe_string,
     period_to_hm,
     resolve_start_monday_utc,
+)
+from hcmut_planner.domain.models import (
+    CustomBusySlot,
+    Grade,
+    InteractiveFilter,
+    Rule,
+    ScanAudit,
+    TkbCalendarRow,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+from hcmut_planner.domain.schedule import campus, normalize_mybk_grade, parse_week_mask
+from hcmut_planner.domain.text import infer_intake_year, infer_target_semester_for_intake
+from hcmut_planner.mybk import enrichment as mybk_enrichment
+from hcmut_planner.mybk import http_client as mybk_http_client
+from hcmut_planner.mybk import scanner as mybk_scanner_mod
+from hcmut_planner.mybk import security as mybk_security
+from hcmut_planner.mybk.enrichment import (
+    _build_dkmh_workspace_course,
+    _expand_sparse_search_prefixes,
+)
+from hcmut_planner.mybk.http_client import (
+    ScanProgress,
+    _cookiejar_from_storage_state,
+    _merge_cookiejar_into_storage_state,
+    _ReadOnlyHttpClient,
+    _ReadOnlyRedirectHandler,
+    clear_shared_dkmh_cache,
+)
+from hcmut_planner.mybk.parsers import (
+    extract_active_from_tkb_json,
+    extract_dot_dk_code,
+    parse_dkmh_dot_list_html,
+    parse_dkmh_ketqua_html,
+    parse_dkmh_schedule_window,
+    parse_dkmh_sections_html,
+    parse_dkmh_semester_map,
+    parse_dkmh_term_courses_html,
+    parse_dot_dk_key,
+    parse_mybk_ctdt_tables,
+    parse_mybk_tkb_tables,
+    select_latest_dkmh_dot,
+)
+from hcmut_planner.mybk.scanner import (
+    _quick_refresh_dkmh_via_http,
+    ping_mybk_session_readonly,
+    quick_fetch_extra_courses_via_http,
+    scan_mybk_readonly,
+)
+from hcmut_planner.mybk.security import (
+    ALLOWED_DKMH_POST,
+    URL_DKMH,
+    has_valid_mybk_cookies,
+    is_request_allowed_readonly,
+)
+from hcmut_planner.mybk.tkb_paste_parser import (
+    extract_tkb_rows_from_json,
+    parse_bkalendar_paste,
+)
+from hcmut_planner.planner.calendar_ics import (
+    build_calendar_export_bundle,
+    build_dkmh_window_event,
+    format_ical_calendar,
     safe_ics_filename,
 )
-from hcmut_planner.cli import _default_local_root
-from hcmut_planner.curriculum_catalog import (
-    _safe_https_fetch,
-    build_demo_extra_course_and_sections,
-    build_demo_workspace_for_program,
-    check_hcmut_page_updates,
-    clear_catalog_caches,
-    describe_cohort_applicability,
-    empty_overlay,
-    fetch_and_ingest_hcmut_updates,
-    get_program_by_id,
-    infer_intake_year,
-    infer_target_semester_for_intake,
-    is_qlcn_program_id,
-    list_faculties_and_programs,
-    load_hcmut_catalog,
-    load_local_overlay,
-    match_program_for_workspace,
-    save_local_overlay,
-    search_tctd_catalog_courses,
-)
-from hcmut_planner.engine import audit as audit_snapshot
-from hcmut_planner.gpa_engine import (
-    HCMUT_GRADE_SCALE,
-    build_gpa_workspace_summary,
-    calculate_course_target,
-    classify_gpa4,
-    next_gpa_tier,
-    round_score_1,
-    score_to_grade,
-    simulate_gpa_projection,
-)
-from hcmut_planner.hcmut_rules import (
+from hcmut_planner.planner.eligibility import _prepare_solve_context
+from hcmut_planner.planner.export import export_clusters_csv, export_plan_detail_csv
+from hcmut_planner.planner.rubric import _grade_kind, score_plan_rubric
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.rules.academic import (
     PLAN_RANKING_LABELS,
     PLAN_RANKING_WEIGHTS,
     WORKLOAD_RUBRIC,
@@ -81,73 +148,41 @@ from hcmut_planner.hcmut_rules import (
     check_tctl_gate,
     compute_transitive_unlocks,
     course_catalog_label,
-    detect_class_prefix_from_progress,
     effective_plan_ranking_weights,
     evaluate_standing,
     focus_relevance,
-    is_japanese_language_course,
     is_management_b23,
     is_project_course,
     is_retake_eligible_course,
+    reconcile_earned_credits,
+)
+from hcmut_planner.rules.config import (
+    is_japanese_language_course,
     load_local_khmt_enrichment,
     pe_part,
-    reconcile_earned_credits,
+)
+from hcmut_planner.rules.gpa import (
+    HCMUT_GRADE_SCALE,
+    build_gpa_workspace_summary,
+    calculate_course_target,
+    classify_gpa4,
+    next_gpa_tier,
+    round_score_1,
+    score_to_grade,
+    simulate_gpa_projection,
+)
+from hcmut_planner.rules.tracks import (
+    detect_class_prefix_from_progress,
     resolve_dhnb_japanese_groups,
     section_matches_dhnb_japanese_rule,
 )
-from hcmut_planner.models import Course, Grade, Profile, Rule, Snapshot
-from hcmut_planner.mybk_scanner import (
-    ALLOWED_DKMH_POST,
-    URL_DKMH,
-    ScanProgress,
-    _build_dkmh_workspace_course,
-    _cookiejar_from_storage_state,
-    _expand_sparse_search_prefixes,
-    _merge_cookiejar_into_storage_state,
-    _quick_refresh_dkmh_via_http,
-    _ReadOnlyHttpClient,
-    _ReadOnlyRedirectHandler,
-    extract_active_from_tkb_json,
-    extract_dot_dk_code,
-    has_valid_mybk_cookies,
-    is_request_allowed_readonly,
-    parse_dkmh_dot_list_html,
-    parse_dkmh_ketqua_html,
-    parse_dkmh_schedule_window,
-    parse_dkmh_sections_html,
-    parse_dkmh_semester_map,
-    parse_dkmh_term_courses_html,
-    parse_dot_dk_key,
-    parse_mybk_ctdt_tables,
-    parse_mybk_tkb_tables,
-    ping_mybk_session_readonly,
-    quick_fetch_extra_courses_via_http,
-    scan_mybk_readonly,
-    select_latest_dkmh_dot,
-)
-from hcmut_planner.planner_advanced import (
-    CustomBusySlot,
-    InteractiveFilter,
-    ScanAudit,
-    WorkspaceCourse,
-    WorkspaceData,
-    WorkspaceSection,
-    WorkspaceSlot,
-    _grade_kind,
-    export_clusters_csv,
-    export_plan_detail_csv,
-    score_plan_rubric,
-    solve_interactive,
-)
-from hcmut_planner.tables import campus, normalize_mybk_grade, parse_tables, parse_week_mask
-from hcmut_planner.webapp import FetchExtraCoursesRequest, ScanStartRequest, create_server
 
 
 @pytest.fixture(autouse=True)
 def _reset_shared_dkmh_cache():
-    mybk_scanner.clear_shared_dkmh_cache()
+    clear_shared_dkmh_cache()
     yield
-    mybk_scanner.clear_shared_dkmh_cache()
+    clear_shared_dkmh_cache()
 
 
 def test_tables_handles_b10_b11_campus_and_mybk_special_grade_codes():
@@ -161,37 +196,52 @@ def test_tables_handles_b10_b11_campus_and_mybk_special_grade_codes():
     assert normalize_mybk_grade("--", "13") == (None, None)
     assert normalize_mybk_grade("C", "6.0") == ("C", 6.0)
 
-    header = ["Mã MH", "Điểm số", "Điểm chữ"]
+    header = ["Mã MH", "Tên môn học", "Số TC", "Điểm số", "Điểm chữ"]
     rows = [
-        ["LA1003", "12", "--"],
-        ["MI1003", "21", ""],
-        ["MT1005", "6.0", "C"],
+        ["LA1003", "Anh văn 1", "2", "12", "--"],
+        ["MI1003", "GDQP", "0", "21", ""],
+        ["MT1005", "Giải tích 2", "4", "6.0", "C"],
     ]
-    parsed = parse_tables([[header, *rows]], "grades")
-    assert parsed == [
-        {"code": "LA1003", "letter": "MT", "score": None, "attempted": False},
-        {"code": "MI1003", "letter": "DT", "score": None, "attempted": False},
-        {"code": "MT1005", "letter": "C", "score": 6.0, "attempted": False},
-    ]
+    parsed = parse_mybk_ctdt_tables("", [[header, *rows]])
+    assert (parsed["grades"]["LA1003"].letter, parsed["grades"]["LA1003"].score) == ("MT", None)
+    assert (parsed["grades"]["MI1003"].letter, parsed["grades"]["MI1003"].score) == ("DT", None)
+    assert (parsed["grades"]["MT1005"].letter, parsed["grades"]["MT1005"].score) == ("C", 6.0)
 
     assert parse_week_mask("123--678---") == (1, 2, 3, 6, 7, 8)
 
 
 def test_assemble_drops_group_k_activity_courses():
-    cat = {
-        "courses": [
-            {"code": "CO2017", "name": "Hệ điều hành", "credits": 3},
-            {"code": "SA0002", "name": "Hoạt động công tác xã hội", "credits": 0},
-        ],
-        "blocks": {},
-        "groups": {},
-        "memberships": {
-            "CO2017": [{"group": "C"}],
-            "SA0002": [{"group": "K"}],
-        },
-    }
-    snap = build_snapshot(cat, {"mandatory_terms": {"CO2017": 4}}, [], [], [], "262", None, [], [])
-    assert [c.code for c in snap.courses] == ["CO2017"]
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        courses=(
+            WorkspaceCourse(
+                code="CO2017", name="Hệ điều hành", credits=3, mandatory_term=4, groups=("C",)
+            ),
+            WorkspaceCourse(code="SA4001", name="Hoạt động sinh viên", credits=0, groups=("K",)),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2017",
+                group="L01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="SA4001",
+                group="L01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=3, start=2, end=3, room="H6-201", campus="CS2"),),
+            ),
+        ),
+    )
+    ctx = _prepare_solve_context(
+        ws, InteractiveFilter(allowed_prefixes=("L",), enforce_tctl_gate=False)
+    )
+    assert ctx.eligible_new_codes == ["CO2017"]
+    assert ctx.excluded_categories.get("SA4001") == "grad_cond"
 
 
 def test_hcmut_tctl_standing_and_course_assessment():
@@ -1139,26 +1189,38 @@ def test_zero_credit_courses_never_evaluated_as_retake():
     assert "môn 0 TC không tính GPA" in excl["LA1053"]
     assert "môn 0 TC không tính GPA" in excl["PE1041"]
 
-    # CLI audit engine also blocks 0-credit courses from grade_improvement=True
-    snap = Snapshot(
-        schema_version=1,
+    # Production eligibility audit also blocks 0-credit courses from allow_retake=True
+    ws_zero = WorkspaceData(
         term="HK262",
-        active=(),
-        blocks={},
-        sections=(),
+        detected_prefix="L",
         courses=(
-            Course(code="LA1053", name="Tiếng Nhật 2", credits=0),
-            Course(code="MT1005", name="Giải tích 2", credits=4),
+            WorkspaceCourse(code="LA1053", name="Tiếng Nhật 2", credits=0),
+            WorkspaceCourse(code="MT1005", name="Giải tích 2", credits=4),
         ),
         grades=(
             Grade(code="LA1053", letter="C", score=6.1, attempted=True),
             Grade(code="MT1005", letter="C", score=6.0, attempted=True),
         ),
+        sections=(
+            WorkspaceSection(
+                code="LA1053",
+                group="L01",
+                slots=(WorkspaceSlot(day=2, start=2, end=3, room="B4-101", campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="MT1005",
+                group="L01",
+                slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-201", campus="CS2"),),
+            ),
+        ),
     )
-    aud = audit_snapshot(snap, Profile(offering_term="HK262", grade_improvement=True))
-    assert "MT1005" in {c.course.code for c in aud.candidates}
-    assert "LA1053" not in {c.course.code for c in aud.candidates}
-    assert "not eligible for grade improvement" in aud.excluded["LA1053"]
+    ctx_zero = _prepare_solve_context(
+        ws_zero,
+        InteractiveFilter(allowed_prefixes=("L",), allow_retake=True, enforce_tctl_gate=False),
+    )
+    assert "MT1005" in ctx_zero.eligible_new_codes
+    assert "LA1053" not in ctx_zero.eligible_new_codes
+    assert "0 TC" in ctx_zero.excluded_reasons["LA1053"]
 
 
 def test_timetable_slots_expose_parsed_start_week():
@@ -1301,18 +1363,27 @@ def test_failed_zero_credit_course_prioritized_after_mandatory():
     clash_codes = {c["code"] for c in res_clash["clusters"][0]["added_courses"]}
     assert "SP1035" in clash_codes and "LA1053" not in clash_codes
 
-    # Case 3: CLI audit engine keeps failed 0-credit courses eligible to retake
-    snap = Snapshot(
-        schema_version=1,
+    # Case 3: Production eligibility audit keeps failed 0-credit courses eligible to retake
+    ws_fail_zero = WorkspaceData(
         term="HK262",
-        active=(),
-        blocks={},
-        sections=(),
-        courses=(Course(code="LA1053", name="Tiếng Nhật 2", credits=0),),
+        program_name="Khoa học Máy tính (ĐHNB)",
+        detected_prefix="A",
+        courses=(WorkspaceCourse(code="LA1053", name="Tiếng Nhật 2", credits=0),),
         grades=(Grade(code="LA1053", letter="F", score=2.5, attempted=True),),
+        sections=(
+            WorkspaceSection(
+                code="LA1053",
+                group="A01",
+                slots=(WorkspaceSlot(day=2, start=2, end=3, room="B4-101", campus="CS1"),),
+            ),
+        ),
     )
-    aud = audit_snapshot(snap, Profile(offering_term="HK262", grade_improvement=False))
-    assert "LA1053" in {c.course.code for c in aud.candidates}
+    ctx_fail_zero = _prepare_solve_context(
+        ws_fail_zero,
+        InteractiveFilter(allowed_prefixes=("A",), allow_retake=False, enforce_tctl_gate=False),
+    )
+    assert "LA1053" in ctx_fail_zero.failed_codes
+    assert "LA1053" in ctx_fail_zero.eligible_new_codes
 
 
 def test_dkmh_latest_dot_parsing_and_selection():
@@ -1899,8 +1970,8 @@ def test_single_login_ram_session_reuse_and_expiry_safety(
                 sess_out.update(refreshed_cookies)
         return ws_mock
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan)
-    app_st = webapp.AppState(root_dir=tmp_path / "scan_state")
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_scan)
+    app_st = app_state.AppState(root_dir=tmp_path / "scan_state")
 
     def _wait_done() -> None:
         deadline = time.monotonic() + 5.0
@@ -3215,7 +3286,7 @@ def _make_fake_mybk_opener(
         def https_open(self, req: Request):
             url = req.full_url
             method = req.get_method().upper()
-            parts = mybk_scanner.urlsplit(url)
+            parts = urlsplit(url)
             calls_log.append((method, parts.path))
             ck = _parse_cookies(req)
 
@@ -3314,7 +3385,7 @@ def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
     def _forbid_playwright():
         raise AssertionError("Playwright must not be launched for session HTTP quick refresh")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     # Case 1: Valid JSESSIONID -> 0 Playwright launches, 1 getDanhSachDotDK call, updates seats
     calls1: list[tuple[str, str]] = []
@@ -3347,7 +3418,7 @@ def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client_1)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client_1)
     sess_out1: dict[str, object] = {}
     ws1 = scan_mybk_readonly(
         mode="session",
@@ -3441,7 +3512,7 @@ def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
         )
 
     # Case 4a: Mid-AJAX SSO redirect with valid TGC -> 1 silent GET URL_DKMH re-auth retry succeeds
-    mybk_scanner.clear_shared_dkmh_cache()
+    clear_shared_dkmh_cache()
     calls4a: list[tuple[str, str]] = []
     prog4a = ScanProgress()
     state4 = {
@@ -3491,7 +3562,7 @@ def test_quick_refresh_dkmh_via_http_zero_playwright_and_silent_cas_reauth(
     )
 
     # Case 4b: Mid-AJAX SSO redirect with expired TGC -> raises SESSION_EXPIRED
-    mybk_scanner.clear_shared_dkmh_cache()
+    clear_shared_dkmh_cache()
     calls4b: list[tuple[str, str]] = []
     prog4b = ScanProgress()
     c4b = _ReadOnlyHttpClient(state4, prog=prog4b)
@@ -3604,7 +3675,7 @@ def test_session_ping_logout_cloud_sliding_cookie_and_single_instance_probe(
                 return ("transient_error", storage)
             return ("expired", None)
 
-        monkeypatch.setattr(webapp, "ping_mybk_session_readonly", _fake_ping)
+        monkeypatch.setattr(app_session_runner, "ping_mybk_session_readonly", _fake_ping)
 
         # Empty body is accepted
         req_ping = Request(
@@ -3730,15 +3801,15 @@ def test_session_ping_logout_cloud_sliding_cookie_and_single_instance_probe(
         assert st.last_result is not None
 
         # 4. run_web_server() single-instance probe reuses this running local server
-        assert webapp._probe_existing_local_server("127.0.0.1", port) is True
+        assert app_server._probe_existing_local_server("127.0.0.1", port) is True
         opened_urls: list[str] = []
-        monkeypatch.setattr(webapp.webbrowser, "open", lambda u: opened_urls.append(u) or True)
+        monkeypatch.setattr(app_server.webbrowser, "open", lambda u: opened_urls.append(u) or True)
 
         def _forbid_create_server(**_kwargs):
             raise AssertionError("create_server should not be called when local server is healthy")
 
-        monkeypatch.setattr(webapp, "create_server", _forbid_create_server)
-        webapp.run_web_server(host="127.0.0.1", port=port, open_browser=True)
+        monkeypatch.setattr(app_server, "create_server", _forbid_create_server)
+        app_server.run_web_server(host="127.0.0.1", port=port, open_browser=True)
         assert opened_urls == [f"http://127.0.0.1:{port}"]
     finally:
         server.shutdown()
@@ -3754,7 +3825,7 @@ def test_session_ping_logout_cloud_sliding_cookie_and_single_instance_probe(
     cloud_th.start()
     try:
         # Local probe must reject cloud-mode server
-        assert webapp._probe_existing_local_server("127.0.0.1", cloud_port) is False
+        assert app_server._probe_existing_local_server("127.0.0.1", cloud_port) is False
 
         jar = CookieJar()
         opener = build_opener(HTTPCookieProcessor(jar))
@@ -3768,7 +3839,8 @@ def test_session_ping_logout_cloud_sliding_cookie_and_single_instance_probe(
 
         # Age cookie_issued_at past 300s via clock advance -> Set-Cookie re-emits Max-Age=1800
         real_monotonic = time.monotonic
-        monkeypatch.setattr(webapp, "monotonic", lambda: real_monotonic() + 305.0)
+        monkeypatch.setattr(app_server, "monotonic", lambda: real_monotonic() + 305.0)
+        monkeypatch.setattr(app_state, "monotonic", lambda: real_monotonic() + 305.0)
         with opener.open(f"{cloud_base}/api/state") as r_slide:
             sc_slide = r_slide.headers.get("Set-Cookie", "")
         assert "hcmut_sid=" in sc_slide
@@ -4323,7 +4395,7 @@ def test_cohort_pruning_2020_plus_floor_matching_and_intake_semester():
 
 
 def test_four_tier_curricula_storage_and_lazy_loaders():
-    pkg_dir = Path(curriculum_catalog.__file__).resolve().parent
+    pkg_dir = Path(webapp.__file__).resolve().parent
     curricula_dir = pkg_dir / "curricula"
     assert (curricula_dir / "index.json").is_file()
     assert (curricula_dir / "courses.json.gz").is_file()
@@ -4405,12 +4477,12 @@ def test_catalog_auto_diff_live_fetch_ssrf_and_webapp_endpoints(
 
     # 3. Mocked PDF ingestion into Tier 3 overlay (local atomic save + cloud RAM-only)
     monkeypatch.setattr(
-        curriculum_catalog,
+        catalog_sync,
         "_download_drive_pdf_bytes_safe",
         lambda fid, **_kw: b"%PDF-1.4\n%mock-pdf-bytes\n",
     )
     monkeypatch.setattr(
-        curriculum_catalog,
+        catalog_sync,
         "parse_curriculum_pdf",
         lambda _buf, **_kw: {
             "status": "ok",
@@ -4466,7 +4538,7 @@ def test_catalog_auto_diff_live_fetch_ssrf_and_webapp_endpoints(
     assert "cse__khoa_hoc_luong_tu__2027" in reloaded["programs"]
 
     # 4. Webapp endpoints: CSRF, extra="forbid", rate limit, public_demo 403, local persist vs cloud RAM-only
-    monkeypatch.setattr(curriculum_catalog, "fetch_remote_hcmut_index", lambda **_kw: mock_remote)
+    monkeypatch.setattr(catalog_sync, "fetch_remote_hcmut_index", lambda **_kw: mock_remote)
 
     # Local server
     srv, _st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path / "srv_local")
@@ -5064,7 +5136,7 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
         monkeypatch.delenv("HCMUT_GOOGLE_CLIENT_ID", raising=False)
         with urlopen(f"{base}/api/state") as r_st_def:
             st_default = json.loads(r_st_def.read().decode("utf-8"))
-        assert st_default["google_client_id"] == webapp.DEFAULT_GOOGLE_OAUTH_CLIENT_ID
+        assert st_default["google_client_id"] == app_errors.DEFAULT_GOOGLE_OAUTH_CLIENT_ID
 
         # 2. CSRF (403) and extra="forbid" (400) enforced on calendar endpoints
         with pytest.raises(HTTPError) as exc_csrf:
@@ -5259,13 +5331,13 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
 
 def test_semester_inference_no_false_hk6_tre_ky_chuan() -> None:
     """Verify CTĐT edition year `_2024` never triggers false HK 6 / Trễ kỳ chuẩn."""
-    from hcmut_planner.curriculum_catalog import (
-        build_demo_workspace_for_program,
+    from hcmut_planner.catalog.demo import build_demo_workspace_for_program
+    from hcmut_planner.domain.text import (
         infer_intake_year,
         infer_student_intake_year,
         infer_target_semester_for_intake,
     )
-    from hcmut_planner.hcmut_rules import infer_student_semesters
+    from hcmut_planner.rules.registration_profile import infer_student_semesters
 
     # (1) infer_student_intake_year vs infer_intake_year + 5-digit MyBK term parsing
     assert (
@@ -5424,7 +5496,7 @@ def test_tkb_only_scan_request_and_app_state_preserves_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify tkb_only=True validates and merges TKB rows without wiping sections or grades."""
-    req = webapp.ScanStartRequest(mode="session", tkb_only=True)
+    req = app_schemas.ScanStartRequest(mode="session", tkb_only=True)
     assert req.mode == "session"
     assert req.tkb_only is True
 
@@ -5434,7 +5506,7 @@ def test_tkb_only_scan_request_and_app_state_preserves_workspace(
     assert len(orig_sections) > 0
     assert len(orig_grades) > 0
 
-    st = webapp.AppState(root_dir=tmp_path)
+    st = app_state.AppState(root_dir=tmp_path)
     st.load_workspace(ws_existing, save_cache=False)
     st.mybk_storage_state = {
         "cookies": [
@@ -5477,7 +5549,7 @@ def test_tkb_only_scan_request_and_app_state_preserves_workspace(
             }
         )
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan_mybk_readonly)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_scan_mybk_readonly)
 
     st.start_scan(mode="session", tkb_only=True)
     deadline = time.monotonic() + 5.0
@@ -5968,21 +6040,21 @@ def test_day_schedule_exposes_seat_counts_and_seats_left():
 
 def test_pure_http_allowlist_for_app_and_api_endpoints():
     """Exact positive read-only allowlist covers /app/, /api/, /dkmh/, and CAS login only."""
-    check = mybk_scanner._is_http_client_request_allowed
+    check = mybk_http_client._is_http_client_request_allowed
 
     # Allowed exact /app/ GETs
-    for path in mybk_scanner.ALLOWED_MYBK_APP_GET:
+    for path in mybk_security.ALLOWED_MYBK_APP_GET:
         assert check("GET", f"https://mybk.hcmut.edu.vn{path}") is True
         assert check("POST", f"https://mybk.hcmut.edu.vn{path}") is False
         assert check("GET", f"http://mybk.hcmut.edu.vn{path}") is False
 
     # Allowed exact /api/ GETs & POSTs
-    for path in mybk_scanner.ALLOWED_MYBK_API_GET:
+    for path in mybk_security.ALLOWED_MYBK_API_GET:
         assert check("GET", f"https://mybk.hcmut.edu.vn{path}?semesterYear=20261") is True
         assert check("POST", f"https://mybk.hcmut.edu.vn{path}") is False
         assert check("GET", f"http://mybk.hcmut.edu.vn{path}") is False
 
-    for path in mybk_scanner.ALLOWED_MYBK_API_POST:
+    for path in mybk_security.ALLOWED_MYBK_API_POST:
         assert check("POST", f"https://mybk.hcmut.edu.vn{path}") is True
         assert check("GET", f"https://mybk.hcmut.edu.vn{path}") is False
         assert check("POST", f"http://mybk.hcmut.edu.vn{path}") is False
@@ -6149,7 +6221,7 @@ def _make_full_pure_http_mybk_opener(
         def https_open(self, req: Request):
             url = req.full_url
             method = req.get_method().upper()
-            parts = mybk_scanner.urlsplit(url)
+            parts = urlsplit(url)
             calls_log.append((method, parts.path))
             ck = _parse_cookies(req)
             body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
@@ -6387,7 +6459,7 @@ def test_pure_http_full_scan_credentials_session_and_tkb_only_zero_playwright(
     def _forbid_playwright():
         raise AssertionError("Playwright must NEVER be launched for credentials/session HTTP scans")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     calls: list[tuple[str, str]] = []
     real_client_cls = _ReadOnlyHttpClient
@@ -6397,7 +6469,7 @@ def test_pure_http_full_scan_credentials_session_and_tkb_only_zero_playwright(
         c._opener = _make_full_pure_http_mybk_opener(c.jar, prog or ScanProgress(), calls_log=calls)
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     # 1. Full credentials scan
     sess_out: dict[str, object] = {}
@@ -6462,7 +6534,7 @@ def test_pure_http_html_fallback_when_hid_token_missing_or_ctdt_api_pending(
     def _forbid_playwright():
         raise AssertionError("Playwright must not be launched on HTML fallback")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
     real_client_cls = _ReadOnlyHttpClient
 
     # Case A: hid_Token missing on /app/ -> falls back to GET URL_CTDT & GET URL_TKB
@@ -6475,7 +6547,7 @@ def test_pure_http_html_fallback_when_hid_token_missing_or_ctdt_api_pending(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_no_token)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_no_token)
     ws_a = scan_mybk_readonly(mode="credentials", username="sv2510001", password="secret_pw")
     paths_a = [p for _m, p in calls_a]
     assert "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao" in paths_a
@@ -6499,7 +6571,7 @@ def test_pure_http_html_fallback_when_hid_token_missing_or_ctdt_api_pending(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_pending)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_pending)
     ws_b = scan_mybk_readonly(mode="credentials", username="sv2510001", password="secret_pw")
     paths_b = [p for _m, p in calls_b]
     assert "/api/share/ket-qua-hoc-tap/danh-sach-mon-hoc-ctdt/v2" in paths_b
@@ -6654,7 +6726,7 @@ def test_session_manager_defaults_max_concurrent_scans_to_two(
     monkeypatch.delenv("HCMUT_MAX_CONCURRENT_SCANS", raising=False)
     monkeypatch.delenv("HCMUT_MAX_SCAN_QUEUE", raising=False)
     monkeypatch.delenv("HCMUT_MAX_SESSIONS", raising=False)
-    mgr = webapp.SessionManager(root_dir=tmp_path, cloud_mode=True, public_demo=False)
+    mgr = app_state.SessionManager(root_dir=tmp_path, cloud_mode=True, public_demo=False)
     assert mgr.max_sessions == 40
     assert mgr.scan_queue.stats()["max_concurrent_scans"] == 2
     assert mgr.scan_queue.stats()["max_queued_scans"] == 24
@@ -6673,7 +6745,7 @@ def test_redirect_handler_upgrades_mybk_app_http_to_https_while_blocking_dkmh_do
     handler = _ReadOnlyRedirectHandler(prog=prog)
     empty_headers = HTTPMessage()
     fp = io.BytesIO(b"")
-    base_app_req = Request(mybk_scanner.URL_APP_CAS_LOGIN, method="GET")
+    base_app_req = Request(mybk_security.URL_APP_CAS_LOGIN, method="GET")
 
     # 1. http://mybk.hcmut.edu.vn/app/... GET redirects are upgraded to https:// with 0 blocks
     r1 = handler.redirect_request(
@@ -6722,7 +6794,7 @@ def test_redirect_handler_upgrades_mybk_app_http_to_https_while_blocking_dkmh_do
         )
     with pytest.raises(ValueError, match="chỉ đọc"):
         handler.redirect_request(
-            Request(mybk_scanner.URL_APP_CAS_LOGIN, data=b"a=1", method="POST"),
+            Request(mybk_security.URL_APP_CAS_LOGIN, data=b"a=1", method="POST"),
             fp,
             307,
             "Temporary Redirect",
@@ -6749,7 +6821,7 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
     def _forbid_playwright():
         raise AssertionError("Playwright must not be launched in pure-HTTP scan")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     trace: list[tuple[str, str, str, bytes, str]] = []
     probed_hk_order: list[str] = []
@@ -6821,7 +6893,7 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
             def https_open(self, req: Request):
                 url = req.full_url
                 method = req.get_method().upper()
-                parts = mybk_scanner.urlsplit(url)
+                parts = urlsplit(url)
                 assert parts.scheme == "https", f"Plaintext HTTP must never hit wire: {url}"
                 raw_body = req.data if isinstance(req.data, bytes) else b""
                 ctype_in = req.get_header("Content-type") or ""
@@ -6962,7 +7034,7 @@ def test_pure_http_full_scan_handles_app_http_redirect_query_params_and_stage4_r
         c._opener = _make_prod_opener(c.jar, prog or ScanProgress())
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     ws = scan_mybk_readonly(mode="credentials", username="sv_prod", password="pw_prod")
     assert ws.scan_audit.blocked_requests == 0
@@ -7010,7 +7082,7 @@ def test_webapp_scan_status_surfaces_final_blocked_counts_on_error(
 
         class _BlockingHandler(HTTPSHandler):
             def https_open(self, req: Request):
-                parts = mybk_scanner.urlsplit(req.full_url)
+                parts = urlsplit(req.full_url)
                 if parts.path == "/dkmh/dangKyMonHocForm.action":
                     return _resp(req.full_url, 200, form_html)
                 if parts.path == "/app/login":
@@ -7037,7 +7109,7 @@ def test_webapp_scan_status_surfaces_final_blocked_counts_on_error(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
     port = server.server_address[1]
@@ -7087,7 +7159,7 @@ def test_app_cas_relogin_fallback_in_credentials_mode_and_diag_note(
     def _forbid_playwright():
         raise AssertionError("Playwright must not be launched")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     jwt_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzdjEifQ.sig_part_123456"
     cas_posts: list[str] = []
@@ -7148,7 +7220,7 @@ def test_app_cas_relogin_fallback_in_credentials_mode_and_diag_note(
             def https_open(self, req: Request):
                 url = req.full_url
                 method = req.get_method().upper()
-                parts = mybk_scanner.urlsplit(url)
+                parts = urlsplit(url)
                 body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
 
                 if parts.netloc == "sso.hcmut.edu.vn" and parts.path == "/cas/login":
@@ -7303,7 +7375,7 @@ def test_app_cas_relogin_fallback_in_credentials_mode_and_diag_note(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     ws = scan_mybk_readonly(
         mode="credentials",
@@ -7329,7 +7401,7 @@ def test_app_cas_bounce_via_http_port80_my_homeso_and_app_login(
     prog = ScanProgress()
     handler = _ReadOnlyRedirectHandler(prog=prog)
     r_up = handler.redirect_request(
-        Request(mybk_scanner.URL_APP_CAS_LOGIN, method="GET"),
+        Request(mybk_security.URL_APP_CAS_LOGIN, method="GET"),
         io.BytesIO(b""),
         302,
         "Found",
@@ -7367,7 +7439,7 @@ def test_app_cas_bounce_via_http_port80_my_homeso_and_app_login(
 
     class _BounceHandler(HTTPSHandler):
         def https_open(self, req: Request):
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             assert parts.scheme == "https"
             if parts.path == "/app/login":
                 bounce_step["app_login_hits"] += 1
@@ -7424,7 +7496,7 @@ def test_app_cas_bounce_via_http_port80_my_homeso_and_app_login(
         _BounceHandler(),
     )
     try:
-        ctdt_d, tkb_d, diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+        ctdt_d, tkb_d, diag = mybk_scanner_mod._fetch_ctdt_and_tkb_via_http(
             client,
             mode="session",
             need_ctdt=True,
@@ -7460,7 +7532,7 @@ def test_isolated_api_fault_tolerance_404_pending_and_bangdiem_hocky():
 
     class _IsolatedFaultHandler(HTTPSHandler):
         def https_open(self, req: Request):
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             if parts.path == "/app/login":
                 return _resp(
                     req.full_url,
@@ -7556,7 +7628,7 @@ def test_isolated_api_fault_tolerance_404_pending_and_bangdiem_hocky():
         _IsolatedFaultHandler(),
     )
     try:
-        ctdt_d, _tkb_d, diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+        ctdt_d, _tkb_d, diag = mybk_scanner_mod._fetch_ctdt_and_tkb_via_http(
             client,
             mode="session",
             need_ctdt=True,
@@ -7602,8 +7674,8 @@ def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
 
         client._opener = build_opener(_RetryHandler())
         try:
-            res = mybk_scanner._post_mybk_api_json(
-                client, mybk_scanner.URL_API_CTDT_COURSES, bearer_token="tok"
+            res = mybk_http_client._post_mybk_api_json(
+                client, mybk_security.URL_API_CTDT_COURSES, bearer_token="tok"
             )
         finally:
             client.close()
@@ -7639,9 +7711,9 @@ def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
 
     client_mssv._opener = build_opener(_MssvFallbackHandler())
     try:
-        res_m = mybk_scanner._post_mybk_api_json(
+        res_m = mybk_http_client._post_mybk_api_json(
             client_mssv,
-            mybk_scanner.URL_API_CTDT_COURSES,
+            mybk_security.URL_API_CTDT_COURSES,
             bearer_token="tok",
             student_code="2551926",
         )
@@ -7663,9 +7735,9 @@ def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
     client_500._opener = build_opener(_Err500Handler())
     try:
         with pytest.raises(HTTPError):
-            mybk_scanner._post_mybk_api_json(
+            mybk_http_client._post_mybk_api_json(
                 client_500,
-                mybk_scanner.URL_API_CTDT_COURSES,
+                mybk_security.URL_API_CTDT_COURSES,
                 bearer_token="tok",
                 student_code="2551926",
             )
@@ -7685,9 +7757,9 @@ def test_post_mybk_api_json_retries_with_empty_json_on_415_and_400():
     client_401._opener = build_opener(_Err401Handler())
     try:
         with pytest.raises(ValueError, match="SESSION_EXPIRED"):
-            mybk_scanner._post_mybk_api_json(
+            mybk_http_client._post_mybk_api_json(
                 client_401,
-                mybk_scanner.URL_API_CTDT_COURSES,
+                mybk_security.URL_API_CTDT_COURSES,
                 bearer_token="tok",
                 student_code="2551926",
             )
@@ -7704,7 +7776,7 @@ def test_tkb_only_credentials_authenticates_directly_via_app_with_zero_dkmh_requ
     def _forbid_playwright():
         raise AssertionError("Playwright must not be launched for tkb_only credentials scan")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     seen_paths: list[tuple[str, str]] = []
     token_val = "jwt-tkb-direct-444"
@@ -7741,7 +7813,7 @@ def test_tkb_only_credentials_authenticates_directly_via_app_with_zero_dkmh_requ
             def https_open(self, req: Request):
                 url = req.full_url
                 method = req.get_method().upper()
-                parts = mybk_scanner.urlsplit(url)
+                parts = urlsplit(url)
                 seen_paths.append((method, parts.path))
                 assert not parts.path.startswith("/dkmh/"), f"Unexpected /dkmh/ call: {url}"
 
@@ -7825,7 +7897,7 @@ def test_tkb_only_credentials_authenticates_directly_via_app_with_zero_dkmh_requ
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     ws = scan_mybk_readonly(
         mode="credentials",
@@ -7862,7 +7934,7 @@ def test_student_info_list_unwrap_and_tkb_previous_semester_fallback():
 
     class _ListAndSemHandler(HTTPSHandler):
         def https_open(self, req: Request):
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             if parts.path == "/app/login":
                 return _resp(
                     req.full_url,
@@ -7943,7 +8015,7 @@ def test_student_info_list_unwrap_and_tkb_previous_semester_fallback():
         _ListAndSemHandler(),
     )
     try:
-        ctdt_d, tkb_d, diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+        ctdt_d, tkb_d, diag = mybk_scanner_mod._fetch_ctdt_and_tkb_via_http(
             client,
             mode="session",
             need_ctdt=False,
@@ -7967,7 +8039,7 @@ def test_quick_refresh_dkmh_home_fallback_and_sequential_search_retry(
 ):
     """_quick_refresh_dkmh_via_http falls back to URL_DKMH_HOME for hocKyId and retries search sequentially on empty concurrent result."""
     ws = _sample_hk262_workspace().model_copy(update={"dot_dk_name": "HK262_D2"})
-    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
+    monkeypatch.setattr(mybk_http_client, "_dkmh_http_worker_count", lambda _http: 2)
 
     home_html = (
         "<table><tr onclick='getDanhSachDotDK(this, 710)'><td>Học kỳ 2 (HK262)</td></tr></table>"
@@ -8007,7 +8079,7 @@ def test_quick_refresh_dkmh_home_fallback_and_sequential_search_retry(
 
     class _QuickFallbackHandler(HTTPSHandler):
         def https_open(self, req: Request):
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
             if parts.path == "/dkmh/dangKyMonHocForm.action":
                 # Deliberately omit hocKyId to force GET /dkmh/home.action fallback
@@ -8077,7 +8149,7 @@ def test_ctdt_post_mssv_json_body_study_schema_and_zero_pii_notes(
     def _forbid_playwright():
         raise AssertionError("Playwright must not be launched")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     bearer_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIyNTUxOTI2In0.mock_sig_987654"
     post_log: list[tuple[str, str, bytes, str, str]] = []
@@ -8127,7 +8199,7 @@ def test_ctdt_post_mssv_json_body_study_schema_and_zero_pii_notes(
             def https_open(self, req: Request):
                 url = req.full_url
                 method = req.get_method().upper()
-                parts = mybk_scanner.urlsplit(url)
+                parts = urlsplit(url)
                 raw_body = req.data if isinstance(req.data, bytes) else b""
                 ctype_in = req.get_header("Content-type") or ""
                 auth_in = req.get_header("Authorization") or ""
@@ -8296,7 +8368,7 @@ def test_ctdt_post_mssv_json_body_study_schema_and_zero_pii_notes(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     ws = scan_mybk_readonly(
         mode="session",
@@ -8345,14 +8417,14 @@ def test_ctdt_post_mssv_json_body_study_schema_and_zero_pii_notes(
     assert bearer_tok not in notes_joined
 
     # 4. Verify nested class.code and maSv extraction helper
-    sid, scode, scls, smaj = mybk_scanner._extract_student_profile_from_info(
+    sid, scode, scls, smaj = mybk_scanner_mod._extract_student_profile_from_info(
         {"id": 9, "maSv": "2551999", "class": {"code": "mt25vn02"}, "major": {"nameVi": "KHMT"}}
     )
     assert (sid, scode, scls, smaj) == ("9", "2551999", "MT25VN02", "KHMT")
 
 
 def test_extract_student_name_from_info_variants_and_sanitization():
-    fn = mybk_scanner._extract_student_name_from_info
+    fn = mybk_scanner_mod._extract_student_name_from_info
 
     # lastName + firstName priority & whitespace normalization
     assert fn({"lastName": "Nguyễn   Văn", "firstName": "An"}) == "Nguyễn Văn An"
@@ -8381,11 +8453,8 @@ def test_early_student_name_streaming_before_ctdt_and_dkmh_zero_pii_notes(
 ):
     from urllib.parse import urlparse
 
-    from hcmut_planner.mybk_scanner import (
-        _ReadOnlyHttpClient,
-        _ReadOnlyRedirectHandler,
-        scan_mybk_readonly,
-    )
+    from hcmut_planner.mybk.http_client import _ReadOnlyHttpClient, _ReadOnlyRedirectHandler
+    from hcmut_planner.mybk.scanner import scan_mybk_readonly
 
     bearer_tok = "eyJhbGciOiJIUzI1NiJ9.e30.early_name_test_sig"
     form_html = (
@@ -8406,7 +8475,7 @@ def test_early_student_name_streaming_before_ctdt_and_dkmh_zero_pii_notes(
     timeline: list[tuple[str, str]] = []
     progress_events: list[tuple[str, int, str]] = []
 
-    def _on_progress(pr: mybk_scanner.ScanProgress) -> None:
+    def _on_progress(pr: mybk_http_client.ScanProgress) -> None:
         progress_events.append((pr.stage, pr.percent, pr.student_name))
         if pr.stage == "profile" and pr.student_name:
             timeline.append(("progress_profile_name", pr.student_name))
@@ -8494,7 +8563,7 @@ def test_early_student_name_streaming_before_ctdt_and_dkmh_zero_pii_notes(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     ws = scan_mybk_readonly(
         mode="session",
@@ -8551,7 +8620,7 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
                 raise ValueError("SESSION_EXPIRED: Phiên MyBK đã hết hạn, vui lòng đăng nhập lại.")
             if cb is not None:
                 cb(
-                    mybk_scanner.ScanProgress(
+                    mybk_http_client.ScanProgress(
                         stage="profile",
                         percent=30,
                         message="Đã nhận diện tài khoản MyBK — đang tải CTĐT & bảng điểm...",
@@ -8577,7 +8646,7 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
                 )
             if cb is not None:
                 cb(
-                    mybk_scanner.ScanProgress(
+                    mybk_http_client.ScanProgress(
                         stage="done",
                         percent=100,
                         message="Hoàn tất!",
@@ -8586,7 +8655,7 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
                 )
             return _sample_hk262_workspace()
 
-        monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan)
+        monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_scan)
 
         # 1. Start scan & wait for completion
         req_start = Request(
@@ -8742,7 +8811,7 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
             cb = kwargs.get("progress_cb")
             if cb is not None:
                 cb(
-                    mybk_scanner.ScanProgress(
+                    mybk_http_client.ScanProgress(
                         stage="profile",
                         percent=30,
                         message="profile",
@@ -8750,7 +8819,7 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
                     )
                 )
                 cb(
-                    mybk_scanner.ScanProgress(
+                    mybk_http_client.ScanProgress(
                         stage="done",
                         percent=100,
                         message="done",
@@ -8759,7 +8828,7 @@ def test_webapp_student_name_ram_only_lifecycle_and_cloud_isolation(
                 )
             return _sample_hk262_workspace()
 
-        monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_cloud_scan)
+        monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_cloud_scan)
 
         req_a = Request(
             f"{c_base}/api/scan/start",
@@ -9001,11 +9070,8 @@ def test_dkmh_search_prefixes_not_truncated_at_22_including_sp10(
 ):
     from urllib.parse import parse_qs, urlparse
 
-    from hcmut_planner.mybk_scanner import (
-        _ReadOnlyHttpClient,
-        _ReadOnlyRedirectHandler,
-        scan_mybk_readonly,
-    )
+    from hcmut_planner.mybk.http_client import _ReadOnlyHttpClient, _ReadOnlyRedirectHandler
+    from hcmut_planner.mybk.scanner import scan_mybk_readonly
 
     # 26 distinct 4-char prefixes alphabetically from AA10..SP10 (old [:22] cap would drop SP10!)
     prefixes_26 = [
@@ -9155,7 +9221,7 @@ def test_dkmh_search_prefixes_not_truncated_at_22_including_sp10(
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
 
     ws = scan_mybk_readonly(
         mode="session",
@@ -9208,7 +9274,7 @@ def test_webapp_serves_sfx_js_and_index_sfx_wiring(tmp_path: Path):
 
 
 def test_single_flight_ttl_cache_coalescing_isolation_empty_and_expiry():
-    cache = mybk_scanner._SingleFlightTTLCache(max_entries=3)
+    cache = mybk_http_client._SingleFlightTTLCache(max_entries=3)
 
     # 1. 10 concurrent threads on the same key -> exactly 1 upstream fetch
     calls = 0
@@ -9306,7 +9372,7 @@ def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
 ):
 
     # --- Part A: Strict FIFO order + live position/total/ETA callbacks ---
-    q = webapp.FifoScanQueue(max_concurrent=1, max_queued=3, initial_ema_seconds=6.0)
+    q = app_queues.FifoScanQueue(max_concurrent=1, max_queued=3, initial_ema_seconds=6.0)
     t0, p0, tot0, eta0 = q.reserve()
     assert (p0, tot0, eta0) == (0, 0, 0)
     assert t0.granted is True
@@ -9323,7 +9389,7 @@ def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
     # Waiter 1 received total shifts (1/2 then 1/3)
     assert any(u[0] == 1 and u[1] == 3 for u in updates_1)
     # 4th queued caller immediately hits QueueFullError
-    with pytest.raises(webapp.QueueFullError):
+    with pytest.raises(app_queues.QueueFullError):
         q.reserve()
 
     order: list[int] = []
@@ -9374,7 +9440,7 @@ def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
         scan_release.wait(timeout=5.0)
         return _sample_hk262_workspace()
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _blocked_scan)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _blocked_scan)
 
     try:
         clients = []
@@ -9434,7 +9500,7 @@ def test_fifo_solve_gate_and_per_session_memoization(
 ):
 
     # 1. FifoSolveGate(max_concurrent=1) keeps peak_active == 1 across concurrent callers
-    gate = webapp.FifoSolveGate(max_concurrent=1, timeout_seconds=5.0)
+    gate = app_queues.FifoSolveGate(max_concurrent=1, timeout_seconds=5.0)
     active = 0
     peak_active = 0
     stat_lock = threading.Lock()
@@ -9461,16 +9527,16 @@ def test_fifo_solve_gate_and_per_session_memoization(
 
     # 2. Per-session 4-entry LRU solve memo hits with 0 extra solve_interactive calls + deep copy safety
     solve_calls = 0
-    orig_solve = webapp.solve_interactive
+    orig_solve = app_workspace_store.solve_interactive
 
     def _counting_solve(ws: WorkspaceData, flt: InteractiveFilter, **kwargs: Any) -> dict[str, Any]:
         nonlocal solve_calls
         solve_calls += 1
         return orig_solve(ws, flt, **kwargs)
 
-    monkeypatch.setattr(webapp, "solve_interactive", _counting_solve)
+    monkeypatch.setattr(app_workspace_store, "solve_interactive", _counting_solve)
 
-    st = webapp.AppState(root_dir=tmp_path, cloud_mode=True, solve_gate=gate)
+    st = app_state.AppState(root_dir=tmp_path, cloud_mode=True, solve_gate=gate)
     st.load_workspace(_sample_hk262_workspace(), save_cache=False)
     assert solve_calls == 1
 
@@ -9495,7 +9561,7 @@ def test_health_capacity_stats_and_scan_status_queue_fields(
 ):
     monkeypatch.setenv("HCMUT_MAX_CONCURRENT_SCANS", "2")
     monkeypatch.setenv("HCMUT_MAX_SCAN_QUEUE", "24")
-    mybk_scanner._SHARED_DKMH_CACHE.get_or_fetch(
+    mybk_http_client._SHARED_DKMH_CACHE.get_or_fetch(
         ("course", "901", "CO2017"), lambda: ["dummy_section"], ttl_seconds=60.0
     )
 
@@ -9613,7 +9679,7 @@ def _make_variants_workspace() -> WorkspaceData:
 
 
 def test_enumerate_cluster_variants_sp1033_t6_and_t4_diff_labels_and_steps():
-    from hcmut_planner.planner_advanced import enumerate_cluster_variants
+    from hcmut_planner.planner.variants import enumerate_cluster_variants
 
     ws = _make_variants_workspace()
     flt = InteractiveFilter(
@@ -10893,7 +10959,7 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
 ):
     # 1. sanitize_playwright_storage_state normalizes cookies & filters unsafe/expired entries
     future_exp = time.time() + 3600
-    sanitized = mybk_scanner.sanitize_playwright_storage_state(
+    sanitized = mybk_security.sanitize_playwright_storage_state(
         {
             "cookies": [
                 {
@@ -11086,7 +11152,7 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
         captured_call: dict[str, object] = {}
 
         def _fake_open_browser(
-            storage_state, payload, userscript_source, target_url=mybk_scanner.URL_DKMH
+            storage_state, payload, userscript_source, target_url=mybk_security.URL_DKMH
         ):
             captured_call["storage_state"] = storage_state
             captured_call["payload"] = payload
@@ -11099,7 +11165,9 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
                 "targets_count": len(payload["targets"]),
             }
 
-        monkeypatch.setattr(webapp, "open_dkmh_with_cached_session_browser", _fake_open_browser)
+        monkeypatch.setattr(
+            app_routes_workspace, "open_dkmh_with_cached_session_browser", _fake_open_browser
+        )
 
         req_ok = Request(
             f"{local_base}/api/local/open-dkmh-highlighter",
@@ -11113,7 +11181,7 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
 
         assert ok_data["ok"] is True
         assert ok_data["reused"] is False
-        assert ok_data["url"] == mybk_scanner.URL_DKMH
+        assert ok_data["url"] == mybk_security.URL_DKMH
         assert ok_data["targets_count"] == 60
 
         clean_p = captured_call["payload"]
@@ -11125,7 +11193,7 @@ def test_local_open_dkmh_highlighter_endpoint_guards_and_sanitization(
         assert clean_p["dot_label"] == "HK262_D2 — Đợt 2"
         assert clean_p["updated_at"] == 1733550000123
 
-        capped_dot = webapp._sanitize_dkmh_highlighter_payload(
+        capped_dot = app_schemas._sanitize_dkmh_highlighter_payload(
             {
                 "app": "bk-plan-dkmh-highlighter",
                 "version": 1,
@@ -11166,21 +11234,24 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
 
     # 2. _normalize_hcmut_username strips @hcmut.edu.vn (any case) and rejects external emails
     assert (
-        mybk_scanner._normalize_hcmut_username("  ten.nguyen123@HCMUT.EDU.VN  ") == "ten.nguyen123"
+        mybk_http_client._normalize_hcmut_username("  ten.nguyen123@HCMUT.EDU.VN  ")
+        == "ten.nguyen123"
     )
-    assert mybk_scanner._normalize_hcmut_username("ten.nguyen123@hcmut.edu.vn") == "ten.nguyen123"
-    assert mybk_scanner._normalize_hcmut_username("  ten.nguyen123 ") == "ten.nguyen123"
+    assert (
+        mybk_http_client._normalize_hcmut_username("ten.nguyen123@hcmut.edu.vn") == "ten.nguyen123"
+    )
+    assert mybk_http_client._normalize_hcmut_username("  ten.nguyen123 ") == "ten.nguyen123"
     with pytest.raises(RuntimeError, match="BKNetID"):
-        mybk_scanner._normalize_hcmut_username("student@gmail.com")
+        mybk_http_client._normalize_hcmut_username("student@gmail.com")
 
     # Explicit :443 port is allowed on allowlisted HTTPS URLs; non-443 ports stay blocked
-    assert mybk_scanner.is_request_allowed_readonly(
+    assert mybk_security.is_request_allowed_readonly(
         "GET", "https://mybk.hcmut.edu.vn:443/dkmh/dangKyMonHocForm.action"
     )
-    assert mybk_scanner._is_http_client_request_allowed(
+    assert mybk_http_client._is_http_client_request_allowed(
         "POST", "https://sso.hcmut.edu.vn:443/cas/login"
     )
-    assert not mybk_scanner.is_request_allowed_readonly(
+    assert not mybk_security.is_request_allowed_readonly(
         "GET", "https://mybk.hcmut.edu.vn:8443/dkmh/dangKyMonHocForm.action"
     )
 
@@ -11202,7 +11273,7 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
             def open(self, req_obj, timeout=15.0):
                 return handler_fn(req_obj)
 
-        return mybk_scanner._ReadOnlyHttpClient(None, opener=_MockOpener())
+        return mybk_http_client._ReadOnlyHttpClient(None, opener=_MockOpener())
 
     # 3. Browser-faithful headers (Chrome UA, Origin, Content-Type without charset) & verbatim password
     seen_post: dict[str, object] = {}
@@ -11221,18 +11292,18 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
         return addinfourl(
             io.BytesIO(b"<html>DKMH OK</html>"),
             hdrs,
-            mybk_scanner.URL_DKMH,
+            mybk_security.URL_DKMH,
             code=200,
         )
 
-    st, final_url, body = mybk_scanner._cas_login_via_http(
+    st, final_url, body = mybk_http_client._cas_login_via_http(
         _make_mock_client(_happy_handler),
         username="ten.nguyen@HCMUT.edu.vn",
         password="  pw 123  ",
-        service_url=mybk_scanner.URL_DKMH,
+        service_url=mybk_security.URL_DKMH,
     )
     assert st == 200
-    assert final_url == mybk_scanner.URL_DKMH
+    assert final_url == mybk_security.URL_DKMH
     assert "DKMH OK" in body
     post_hdrs = seen_post["headers"]
     assert isinstance(post_hdrs, dict)
@@ -11265,11 +11336,11 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
         )
 
     with pytest.raises(ValueError) as exc_401:
-        mybk_scanner._cas_login_via_http(
+        mybk_http_client._cas_login_via_http(
             _make_mock_client(_err_401_handler),
             username="2312345",
             password="wrong",
-            service_url=mybk_scanner.URL_DKMH,
+            service_url=mybk_security.URL_DKMH,
         )
     msg_401 = str(exc_401.value)
     assert "HTTP 401" in msg_401
@@ -11295,11 +11366,11 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
         )
 
     with pytest.raises(ValueError) as exc_403:
-        mybk_scanner._cas_login_via_http(
+        mybk_http_client._cas_login_via_http(
             _make_mock_client(_err_403_handler),
             username="ten.nguyen",
             password="pw",
-            service_url=mybk_scanner.URL_DKMH,
+            service_url=mybk_security.URL_DKMH,
         )
     assert "HTTP 403" in str(exc_403.value)
     assert "Edge" in str(exc_403.value)
@@ -11327,19 +11398,19 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
         return addinfourl(
             io.BytesIO(b"<html>DKMH RETRY OK</html>"),
             hdrs,
-            mybk_scanner.URL_DKMH,
+            mybk_security.URL_DKMH,
             code=200,
         )
 
-    st_r, url_r, body_r = mybk_scanner._cas_login_via_http(
+    st_r, url_r, body_r = mybk_http_client._cas_login_via_http(
         _make_mock_client(_webflow_retry_ok_handler),
         username="ten.nguyen",
         password="pw",
-        service_url=mybk_scanner.URL_DKMH,
+        service_url=mybk_security.URL_DKMH,
     )
     assert post_attempts["n"] == 2
     assert st_r == 200
-    assert url_r == mybk_scanner.URL_DKMH
+    assert url_r == mybk_security.URL_DKMH
     assert "RETRY OK" in body_r
 
     # 4d. Persistent silent 200 WebFlow reset raises clear diagnostic error after 1 retry
@@ -11357,11 +11428,11 @@ def test_sso_login_password_preservation_username_normalization_and_diagnostics(
         )
 
     with pytest.raises(ValueError, match="HTTP 200 không kèm thông báo lỗi"):
-        mybk_scanner._cas_login_via_http(
+        mybk_http_client._cas_login_via_http(
             _make_mock_client(_webflow_always_blank_handler),
             username="ten.nguyen",
             password="pw",
-            service_url=mybk_scanner.URL_DKMH,
+            service_url=mybk_security.URL_DKMH,
         )
     assert persist_attempts["n"] == 2
 
@@ -11563,7 +11634,7 @@ def test_custom_busy_slots_in_solve_and_variants(tmp_path: Path):
 
 def test_custom_blocks_in_calendar_preview_and_ics_export(tmp_path: Path):
     server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
-    st.load_workspace(webapp._load_demo_workspace(), save_cache=False)
+    st.load_workspace(app_state._load_demo_workspace(), save_cache=False)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     th = threading.Thread(target=server.serve_forever, daemon=True)
     th.start()
@@ -11851,7 +11922,7 @@ def test_drop_d1_course_via_excluded_codes_frees_credits_slots_and_emits_drop_st
         assert any(d["code"] == "SP1033" for d in r_res["d1_courses"])
 
         # 4. _sanitize_dkmh_highlighter_payload preserves action == "drop_d1"
-        sanitized = webapp._sanitize_dkmh_highlighter_payload(
+        sanitized = app_schemas._sanitize_dkmh_highlighter_payload(
             {
                 "app": "bk-plan-dkmh-highlighter",
                 "version": 1,
@@ -11874,7 +11945,7 @@ def test_drop_d1_course_via_excluded_codes_frees_credits_slots_and_emits_drop_st
 
 
 def test_friend_match_solver_modes_and_variants(tmp_path: Path):
-    from hcmut_planner.planner_advanced import _norm_group_key
+    from hcmut_planner.domain.text import norm_group_key as _norm_group_key
 
     assert _norm_group_key(" a01-a01 ") == "A01_A01"
     assert _norm_group_key("A01/A01") == "A01_A01"
@@ -12102,7 +12173,7 @@ def test_friend_match_solver_modes_and_variants(tmp_path: Path):
 
 def test_shared_dkmh_cache_negative_swr_and_monhoc_id_skip(monkeypatch: pytest.MonkeyPatch):
     """Verify negative empty caching, SWR async single-flight refresh, and monhoc_id prefix skip."""
-    cache = mybk_scanner._SingleFlightTTLCache(max_entries=32)
+    cache = mybk_http_client._SingleFlightTTLCache(max_entries=32)
 
     # 1. Negative empty caching avoids repeated fetches for unoffered 0-section courses
     empty_calls = 0
@@ -12187,8 +12258,8 @@ def test_shared_dkmh_cache_negative_swr_and_monhoc_id_skip(monkeypatch: pytest.M
     assert cache.stats()["stale_hits"] >= 2
 
     # 3. Shared _SHARED_MONHOC_ID_CACHE skips searchMonHocDangKy.action on subsequent scans
-    mybk_scanner.clear_shared_dkmh_cache()
-    mybk_scanner._SHARED_MONHOC_ID_CACHE.put(
+    clear_shared_dkmh_cache()
+    mybk_http_client._SHARED_MONHOC_ID_CACHE.put(
         ("monhoc_id", "555", "CO2017"), ("1001", "Hệ điều hành", 3), ttl_seconds=1800.0
     )
     form_html = (
@@ -12216,7 +12287,7 @@ def test_shared_dkmh_cache_negative_swr_and_monhoc_id_skip(monkeypatch: pytest.M
 
     class _MonHocSkipHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             if parts.path == "/dkmh/dangKyMonHocForm.action":
                 return _resp(req.full_url, form_html)
             if parts.path == "/dkmh/getDanhSachDotDK.action":
@@ -12259,7 +12330,7 @@ def test_shared_dkmh_cache_negative_swr_and_monhoc_id_skip(monkeypatch: pytest.M
 
 def test_adaptive_3char_prefix_set_cover_and_4char_fallback(monkeypatch: pytest.MonkeyPatch):
     """Adaptive 3-char prefix merges >=2 distinct 4-char prefixes sharing code[:3] and falls back to 4-char if >=40 rows miss a code."""
-    prefixes, expected = mybk_scanner._build_adaptive_search_prefixes(
+    prefixes, expected = mybk_enrichment._build_adaptive_search_prefixes(
         ["CO2017", "CO2101", "CO2039", "SP1035", "MT1003", "MT1101", "PH1003", "PH1007"]
     )
     assert "CO2" in prefixes
@@ -12271,7 +12342,7 @@ def test_adaptive_3char_prefix_set_cover_and_4char_fallback(monkeypatch: pytest.
     assert sorted(expected["CO2"]) == ["CO2017", "CO2039", "CO2101"]
 
     # End-to-end truncated 3-char response (>=40 rows, missing CO2101) -> automatic CO21 4-char fallback!
-    mybk_scanner.clear_shared_dkmh_cache()
+    clear_shared_dkmh_cache()
     ctdt_rows = [
         {"mamonhoc": code, "tenmonhoc": f"Môn {code}", "sotc": 3, "diemchu": "", "diemso": ""}
         for code in ("CO2017", "CO2101", "SP1035", "AA1001", "AB1001", "AC1001", "AD1001", "AE1001")
@@ -12308,7 +12379,7 @@ def test_adaptive_3char_prefix_set_cover_and_4char_fallback(monkeypatch: pytest.
 
         class _TruncHandler(HTTPSHandler):
             def https_open(self, req: Request) -> Any:
-                parts = mybk_scanner.urlsplit(req.full_url)
+                parts = urlsplit(req.full_url)
                 body_str = (
                     req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
                 )
@@ -12367,7 +12438,7 @@ def test_adaptive_3char_prefix_set_cover_and_4char_fallback(monkeypatch: pytest.
         )
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _patched_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _patched_client)
     ws = scan_mybk_readonly(
         mode="session",
         storage_state={"cookies": [{"name": "JSESSIONID", "value": "sid"}], "origins": []},
@@ -12441,7 +12512,7 @@ def test_safe_pre_scrape_pruning_rules():
         "detected_prefix": "A",
         "tkb_rows": [],
     }
-    enriched = mybk_scanner._prepare_course_enrichment(
+    enriched = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_data,
         tkb_data=tkb_data,
         registered_d1={"ZZ3093": "A01"},
@@ -12465,7 +12536,7 @@ def test_aimd_controller_transient_429_503_retry_and_partial_degradation(
     """Verify AIMD backoff/recovery, _post_with_retry on 429/503, and Stage-5 graceful partial degradation."""
     # 1. AIMD controller halves limit on congestion and recovers +1 after consecutive successes
     slept: list[float] = []
-    aimd = mybk_scanner._AimdConcurrencyController(
+    aimd = mybk_http_client._AimdConcurrencyController(
         initial_limit=4,
         min_limit=1,
         max_limit=4,
@@ -12507,10 +12578,10 @@ def test_aimd_controller_transient_429_503_retry_and_partial_degradation(
             return r
 
     client._opener = build_opener(HTTPCookieProcessor(client.jar), _TransientHandler())
-    aimd2 = mybk_scanner._AimdConcurrencyController(
+    aimd2 = mybk_http_client._AimdConcurrencyController(
         initial_limit=4, min_limit=1, max_limit=4, base_cooldown=0.0, sleep_fn=retry_sleeps.append
     )
-    _, post_retry = mybk_scanner._make_dkmh_http_caller(
+    _, post_retry = mybk_http_client._make_dkmh_http_caller(
         client,
         {"hk_id": "710", "dot_id": "901"},
         aimd=aimd2,
@@ -12526,8 +12597,8 @@ def test_aimd_controller_transient_429_503_retry_and_partial_degradation(
     assert aimd2.current_limit == 1
 
     # 3. Stage 5 graceful partial degradation: 1 slow/503 course recorded in partial_failed_codes, scan succeeds!
-    mybk_scanner.clear_shared_dkmh_cache()
-    monkeypatch.setattr(mybk_scanner.time, "sleep", lambda _s: None)
+    clear_shared_dkmh_cache()
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
     sec_html = (
         '<table class="gridTable">'
         "<tr><td>A01</td><td>10/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
@@ -12551,7 +12622,7 @@ def test_aimd_controller_transient_429_503_retry_and_partial_degradation(
 
     class _PartialFailHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             body_str = (
                 req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             )
@@ -12609,7 +12680,7 @@ def test_webapp_queue_decoupled_before_solve_busy_slots_and_sse_events(
     solve_release = threading.Event()
     queue_active_during_solve: list[int] = []
 
-    orig_solve = webapp.solve_interactive
+    orig_solve = app_workspace_store.solve_interactive
 
     def _slow_solve(ws: WorkspaceData, flt: InteractiveFilter, **kwargs: Any) -> dict[str, Any]:
         if st.scan_queue is not None:
@@ -12631,11 +12702,11 @@ def test_webapp_queue_decoupled_before_solve_busy_slots_and_sse_events(
             )
         return _sample_hk262_workspace()
 
-    monkeypatch.setattr(webapp, "solve_interactive", _slow_solve)
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fast_scan)
+    monkeypatch.setattr(app_workspace_store, "solve_interactive", _slow_solve)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fast_scan)
 
     server, st = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
-    st.scan_queue = webapp.FifoScanQueue(max_concurrent=1, max_queued=4)
+    st.scan_queue = app_queues.FifoScanQueue(max_concurrent=1, max_queued=4)
     port = server.server_address[1]
     base = f"http://127.0.0.1:{port}"
     th = threading.Thread(target=server.serve_forever, daemon=True)
@@ -12749,9 +12820,9 @@ def test_webapp_per_session_ctdt_tkb_ram_cache_isolation(
             sess_out["origins"] = []
         return _sample_hk262_workspace()
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _stub_scan)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _stub_scan)
 
-    st = webapp.AppState(root_dir=tmp_path)
+    st = app_state.AppState(root_dir=tmp_path)
 
     def _wait_done() -> None:
         deadline = time.monotonic() + 5.0
@@ -13097,7 +13168,7 @@ def test_mybk_monitor_health_states_and_challenge_backoff():
     """Verify all 5 MyBK monitor states (UP, SLOW, DKMH_OK_SSO_DOWN, DOWN, CHALLENGE) and backoff."""
     from datetime import datetime
 
-    from hcmut_planner.mybk_monitor import (
+    from hcmut_planner.mybk.health_prober import (
         DEFAULT_PEAK_END,
         DEFAULT_PEAK_START,
         DKMH_PROBE_URL,
@@ -13196,7 +13267,7 @@ def test_mybk_monitor_utc7_schedule_cadence_and_peak_wake():
     """Verify baseline 120-180s clamped cleanly to 09:00:00+07:00 peak_start and peak 15-25s inside window."""
     from datetime import datetime
 
-    from hcmut_planner.mybk_monitor import (
+    from hcmut_planner.mybk.health_prober import (
         DEFAULT_PEAK_END,
         DEFAULT_PEAK_START,
         VN_TZ,
@@ -13257,12 +13328,12 @@ def test_mybk_monitor_check_now_cooldown_single_inflight_and_discord_antispam():
     """Verify 12s check-now cooldown, single-in-flight mutex, Discord transition-only anti-spam, zero secret leak."""
     from datetime import datetime
 
-    from hcmut_planner.mybk_monitor import (
+    from hcmut_planner.mybk.health_prober import (
         DKMH_PROBE_URL,
         VN_TZ,
-        MybkHealthMonitor,
         ProbeResult,
     )
+    from hcmut_planner.mybk.monitor import MybkHealthMonitor
 
     fake_mono = [100.0]
     probe_state = ["UP"]
@@ -13361,12 +13432,12 @@ def test_webapp_monitor_http_status_check_now_and_sse_events(tmp_path: Path):
     """Verify GET /api/monitor/status, POST /api/monitor/check-now, and SSE GET /api/monitor/events."""
     from datetime import datetime
 
-    from hcmut_planner.mybk_monitor import (
+    from hcmut_planner.mybk.health_prober import (
         DKMH_PROBE_URL,
         VN_TZ,
-        MybkHealthMonitor,
         ProbeResult,
     )
+    from hcmut_planner.mybk.monitor import MybkHealthMonitor
 
     secret_hook = "https://discord.com/api/webhooks/999888777666555444/SuperSecretTokenXYZ"
 
@@ -13480,7 +13551,7 @@ def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
     assert all(not cl["has_retake"] for cl in res_no_retake["clusters"])
 
     # 3. Loading KHMT workspace (with CO3029/CO3135) must NOT bias to Data & AI or workload 3
-    st_khmt = webapp.AppState(root_dir=tmp_path / "khmt")
+    st_khmt = app_state.AppState(root_dir=tmp_path / "khmt")
     res_khmt = st_khmt.load_workspace(ws_khmt, save_cache=False)
     assert st_khmt.last_filter.focus_track == "all"
     assert st_khmt.last_filter.max_workload == 5
@@ -13496,10 +13567,10 @@ def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
 
     # 4. Demo & non-KHMT workspaces share the exact same neutral defaults
     for slug, ws_other in (
-        ("demo", webapp._load_demo_workspace()),
+        ("demo", app_state._load_demo_workspace()),
         ("ck", build_demo_workspace_for_program("ck__ky_thuat_co_khi__2024", target_semester=4)),
     ):
-        st_other = webapp.AppState(root_dir=tmp_path / slug)
+        st_other = app_state.AppState(root_dir=tmp_path / slug)
         res_other = st_other.load_workspace(ws_other, save_cache=False)
         assert st_other.last_filter.focus_track == "all"
         assert st_other.last_filter.max_workload == 5
@@ -13524,8 +13595,8 @@ def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
 
 def test_exempt_pass_grade_aliases_and_diemdat_unlock_english_prereqs():
     """M/MIỄN/MIEN/Đ/ĐẠT/DAT aliases and diemDat=1 unlock LA1005 while preserving real grade D."""
-    from hcmut_planner.mybk_scanner import parse_mybk_ctdt_api_json
-    from hcmut_planner.tables import canonicalize_mybk_grade_letter
+    from hcmut_planner.domain.schedule import canonicalize_mybk_grade_letter
+    from hcmut_planner.mybk.parsers import parse_mybk_ctdt_api_json
 
     # 1. tables.py canonicalization & normalization (NFC + NFD + case-insensitive, D stays D)
     for alias in ("M", "m", "MIỄN", "MIEN", "Mie\u0302\u0303n"):
@@ -13600,36 +13671,49 @@ def test_exempt_pass_grade_aliases_and_diemdat_unlock_english_prereqs():
         assert _grade_kind(Grade(code="LA1003", letter=alias)) == ("exempt", 0)
     assert _grade_kind(Grade(code="MT1003", letter="D", score=4.5)) == ("improvable", 40)
 
-    # 5. engine.audit unlocks LA1005 when LA1003 has M or Đ, while D remains improvable
+    # 5. _prepare_solve_context unlocks LA1005 when LA1003 has M or Đ, while D remains improvable
     for exempt_lt in ("M", "Đ"):
-        snap = Snapshot(
-            schema_version=1,
-            term="262",
+        ws_aud = WorkspaceData(
+            term="HK262",
+            target_semester=2,
+            detected_prefix="L",
             courses=(
-                Course(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
-                Course(
+                WorkspaceCourse(code="LA1003", name="Anh văn 1", credits=2, mandatory_term=1),
+                WorkspaceCourse(
                     code="LA1005",
                     name="Anh văn 2",
                     credits=2,
                     mandatory_term=2,
                     rules=(Rule(kind="prerequisite", code="LA1003"),),
                 ),
-                Course(code="MT1003", name="Giải tích 1", credits=4, mandatory_term=1),
+                WorkspaceCourse(code="MT1003", name="Giải tích 1", credits=4, mandatory_term=1),
             ),
             grades=(
                 Grade(code="LA1003", letter=exempt_lt),
                 Grade(code="MT1003", letter="D", score=4.5),
             ),
-            active=(),
-            blocks={},
-            sections=(),
+            sections=(
+                WorkspaceSection(
+                    code="LA1005",
+                    group="L01",
+                    slots=(WorkspaceSlot(day=2, start=2, end=3, room="B4-201", campus="CS1"),),
+                ),
+                WorkspaceSection(
+                    code="MT1003",
+                    group="L01",
+                    slots=(WorkspaceSlot(day=3, start=2, end=4, room="H6-201", campus="CS2"),),
+                ),
+            ),
         )
-        audited = audit_snapshot(snap, Profile(offering_term="262", target_semester=2))
-        cand_map = {c.course.code: c for c in audited.candidates}
-        assert "LA1003" not in cand_map
-        assert "LA1005" in cand_map
-        assert cand_map["MT1003"].improvement is True
-        assert cand_map["MT1003"].bonus == 40
+        ctx_aud = _prepare_solve_context(
+            ws_aud,
+            InteractiveFilter(allowed_prefixes=("L",), allow_retake=True, enforce_tctl_gate=False),
+        )
+        assert "LA1003" not in ctx_aud.eligible_new_codes
+        assert "LA1003" in ctx_aud.earned_codes
+        assert "LA1005" in ctx_aud.eligible_new_codes
+        assert "MT1003" in ctx_aud.improvable
+        assert ctx_aud.improvable["MT1003"][1] == 40
 
     # 6. gpa_engine.build_gpa_workspace_summary + solve_interactive end-to-end unlock
     for exempt_lt, expected_canon in (("M", "MT"), ("Đ", "DT")):
@@ -13692,10 +13776,8 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """CTĐT English & B/B+ survive pruning, extra_codes/quick_refresh append LA2001, LA* stays foreign_lang."""
-    from hcmut_planner.curriculum_catalog import (
-        build_program_enrichment,
-        classify_canonical_category,
-    )
+    from hcmut_planner.catalog.matcher import build_program_enrichment
+    from hcmut_planner.catalog.parser import classify_canonical_category
 
     # 1. _prepare_course_enrichment: CTĐT English retained even when MT/DT/A/B+ unless active; B/B+ retained
     courses = {
@@ -13750,7 +13832,7 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
         "detected_prefix": "L",
         "tkb_rows": [],
     }
-    enr_all = mybk_scanner._prepare_course_enrichment(
+    enr_all = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_data,
         tkb_data=tkb_data,
         registered_d1={},
@@ -13765,7 +13847,7 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
 
     # When LA1007 is in active_set, it IS skipped from wanted_codes
     tkb_active_la = {**tkb_data, "active": ["LA1007"]}
-    enr_active = mybk_scanner._prepare_course_enrichment(
+    enr_active = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=ctdt_data,
         tkb_data=tkb_active_la,
         registered_d1={},
@@ -13794,7 +13876,7 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
             self._inner = inner
 
         def open(self, req: Request, timeout: float = 15.0) -> Any:
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
             if parts.path == "/dkmh/searchMonHocDangKy.action" and "LA2" in body_str.upper():
                 hdrs = HTTPMessage()
@@ -13820,7 +13902,7 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
     def _forbid_playwright() -> None:
         raise AssertionError("Playwright must not be launched during HTTP tests")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
     real_client_cls = _ReadOnlyHttpClient
 
     def _full_client(
@@ -13831,7 +13913,7 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
         c._opener = _ExtraCourseOpener(base_op)
         return c
 
-    monkeypatch.setattr(mybk_scanner, "_ReadOnlyHttpClient", _full_client)
+    monkeypatch.setattr(mybk_scanner_mod, "_ReadOnlyHttpClient", _full_client)
     ws_full = scan_mybk_readonly(
         mode="credentials",
         username="sv2510001",
@@ -13845,7 +13927,7 @@ def test_scanner_english_pruning_extra_codes_quick_refresh_and_catalog_category(
     assert any(s.code == "LA2001" and s.group == "L01" for s in ws_full.sections)
 
     # Quick refresh via HTTP appends non-CTĐT LA2001 into existing_workspace.courses
-    mybk_scanner.clear_shared_dkmh_cache()
+    clear_shared_dkmh_cache()
     base_ws = _sample_hk262_workspace().model_copy(update={"dot_dk_name": "HK262_D2"})
     assert all(c.code != "LA2001" for c in base_ws.courses)
     state_q = {
@@ -14184,7 +14266,7 @@ def test_solver_english_allowed_prefixes_fallback_vs_strict_dhnb_japanese():
 
 def test_core_solver_and_rules_bug_fixes_d1_missing_sections_locked_groups_and_assess_tier():
     """Verify Bug A (D1 missing sections), Bug B (locked_groups prefix order & no silent drop), Bug C (assess_course Tier 1)."""
-    from hcmut_planner.planner_advanced import enumerate_cluster_variants
+    from hcmut_planner.planner.variants import enumerate_cluster_variants
 
     def _sl(day: int, start: int, end: int) -> WorkspaceSlot:
         return WorkspaceSlot(day=day, start=start, end=end, room="B4-201", campus="CS1")
@@ -14391,7 +14473,7 @@ def test_webapp_extra_codes_force_include_api_and_html_js_contract(
         scan_done.set()
         return ws_english
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_scan)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_scan)
 
     server, state = create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
     port = server.server_address[1]
@@ -14651,7 +14733,7 @@ def test_scanner_outside_ctdt_tagging_and_quick_fetch_extra_courses(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Verify _build_dkmh_workspace_course outside_ctdt tagging and quick_fetch_extra_courses_via_http preservation."""
-    shared = curriculum_catalog.load_shared_courses()
+    shared = catalog_store.load_shared_courses()
 
     # 1. _build_dkmh_workspace_course with outside_ctdt=True vs False
     c_im_out = _build_dkmh_workspace_course(
@@ -14689,7 +14771,7 @@ def test_scanner_outside_ctdt_tagging_and_quick_fetch_extra_courses(
     def _forbid_playwright() -> None:
         raise AssertionError("Playwright must not be launched during pure-HTTP extra fetch")
 
-    monkeypatch.setattr(mybk_scanner, "sync_playwright", _forbid_playwright)
+    monkeypatch.setattr(mybk_scanner_mod, "sync_playwright", _forbid_playwright)
 
     im1003_search_html = (
         "<table>"
@@ -14722,7 +14804,7 @@ def test_scanner_outside_ctdt_tagging_and_quick_fetch_extra_courses(
             self._calls = calls
 
         def open(self, req: Request, timeout: float = 15.0) -> Any:
-            parts = mybk_scanner.urlsplit(req.full_url)
+            parts = urlsplit(req.full_url)
             self._calls.append(parts.path)
             body_str = (req.data or b"").decode("utf-8") if isinstance(req.data, bytes) else ""
             if parts.path == "/dkmh/searchMonHocDangKy.action":
@@ -15408,7 +15490,9 @@ def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
                 }
             )
 
-        monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _fake_quick_fetch)
+        monkeypatch.setattr(
+            app_session_runner, "quick_fetch_extra_courses_via_http", _fake_quick_fetch
+        )
         live_res = _post(
             "/api/workspace/fetch-extra-courses",
             {"codes": ["IM1003", "IM9999"], "force_include": True},
@@ -15432,7 +15516,9 @@ def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
         def _expired_quick_fetch(*args: Any, **kwargs: Any) -> WorkspaceData:
             raise ValueError("SESSION_EXPIRED: Phiên MyBK đã hết hạn.")
 
-        monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _expired_quick_fetch)
+        monkeypatch.setattr(
+            app_session_runner, "quick_fetch_extra_courses_via_http", _expired_quick_fetch
+        )
         exp_res = _post("/api/workspace/fetch-extra-courses", {"codes": ["IM1007"]})
         assert exp_res["ok"] is False
         assert exp_res["needs_login"] is True
@@ -15536,7 +15622,7 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
                 assert exc_bad.value.code == 400, (endpoint, bad_idx)
 
         # 3. Populate variants memo via /api/plan/variants
-        real_enum = webapp.enumerate_cluster_variants
+        real_enum = app_workspace_store.enumerate_cluster_variants
         enum_calls = 0
 
         def _spy_enum(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
@@ -15544,7 +15630,7 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
             enum_calls += 1
             return real_enum(*args, **kwargs)
 
-        monkeypatch.setattr(webapp, "enumerate_cluster_variants", _spy_enum)
+        monkeypatch.setattr(app_workspace_store, "enumerate_cluster_variants", _spy_enum)
 
         st_var, raw_var, _ = _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
         assert st_var == 200
@@ -15971,7 +16057,7 @@ def test_audit_m2_scanner_active_est_no_double_count_passed_retake() -> None:
     }
 
     # 1. Active retake of already-passed MT1005 (C) must NOT add to active_credits / projected_tctl
-    enr_passed_retake = mybk_scanner._prepare_course_enrichment(
+    enr_passed_retake = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=base_ctdt,
         tkb_data={
             "active_term": "HK261",
@@ -15991,7 +16077,7 @@ def test_audit_m2_scanner_active_est_no_double_count_passed_retake() -> None:
     assert "ZZ3001" not in enr_passed_retake["wanted_codes"]
 
     # 2. Active retake of failed PH1003 (F) IS counted, while passed MT1005 is still excluded
-    enr_mixed = mybk_scanner._prepare_course_enrichment(
+    enr_mixed = mybk_enrichment._prepare_course_enrichment(
         ctdt_data=base_ctdt,
         tkb_data={
             "active_term": "HK261",
@@ -16275,7 +16361,9 @@ def test_audit_m6_fetch_extra_courses_unhides_excluded_and_public_demo_guard(
                 }
             )
 
-        monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _fake_live_fetch)
+        monkeypatch.setattr(
+            app_session_runner, "quick_fetch_extra_courses_via_http", _fake_live_fetch
+        )
         req_live = Request(
             f"{base_live}/api/workspace/fetch-extra-courses",
             data=json.dumps({"codes": ["IM1003"], "force_include": True}).encode("utf-8"),
@@ -16297,7 +16385,7 @@ def test_audit_m6_fetch_extra_courses_unhides_excluded_and_public_demo_guard(
 
 
 def test_audit_l1_gpa_reverse_solver_pending_retake_floor_and_piecewise_exactness() -> None:
-    from hcmut_planner.gpa_engine import _solve_required_term_avg_gpa4
+    from hcmut_planner.rules.gpa import _solve_required_term_avg_gpa4
 
     # 1. Pending active retake (3 TC C=2.0) on GPA 3.05: target <= 3.05 MUST be already_met (0.0)
     s_ret = {

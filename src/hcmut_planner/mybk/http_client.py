@@ -44,7 +44,6 @@ from urllib.response import addinfourl
 
 from bs4 import BeautifulSoup
 
-from ..domain.text import facade_override
 from .security import (
     _SESSION_EXPIRED_MSG,
     _SPA_MUTATION_KEYWORDS,
@@ -1484,9 +1483,7 @@ def _resolve_dkmh_scan_profile(
             reprime_wait_timeout=90.0,
         )
     base_workers = (
-        facade_override(
-            "hcmut_planner.mybk_scanner", "_dkmh_http_worker_count", _dkmh_http_worker_count
-        )(http)
+        _dkmh_http_worker_count(http)
         if http is not None
         else (2 if os.environ.get("HCMUT_CLOUD_MODE") == "1" else 3)
     )

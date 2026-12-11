@@ -17,7 +17,6 @@ from pydantic import (
 )
 
 from .schedule import Campus, parse_week_mask
-from .text import canonical_term
 
 Code = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,19}$")]
 Text = Annotated[str, Field(min_length=1)]
@@ -157,15 +156,6 @@ class Rule(Model):
     code: Code
 
 
-class Course(Model):
-    code: Code
-    name: Text
-    credits: Credits
-    mandatory_term: Annotated[int, Field(ge=1)] | None = None
-    block: Text | None = None  # One applicable elective block after track selection.
-    rules: tuple[Rule, ...] = ()
-
-
 class Grade(Model):
     code: Code
     letter: Text | None = None
@@ -179,143 +169,6 @@ class Grade(Model):
         if data.get("attempts") == 1:
             data.pop("attempts", None)
         return data
-
-
-class Slot(Model):
-    day: Annotated[int, Field(ge=2, le=8)]
-    start: Period
-    end: Period
-    room: str = ""
-    campus: Campus = "UNKNOWN"
-    weeks: tuple[Week, ...] = ()  # Missing week numbers mean all weeks, never no weeks.
-
-    @model_validator(mode="after")
-    def ordered(self) -> Self:
-        if self.start > self.end:
-            raise ValueError("start period exceeds end period")
-        return self
-
-
-class Section(Model):
-    code: Code
-    group: Text
-    subgroup: str = ""
-    slots: Annotated[tuple[Slot, ...], Field(min_length=1)]
-    registered: Annotated[int, Field(ge=0)] | None = None
-    capacity: Annotated[int, Field(ge=0)] | None = None
-
-
-class Snapshot(Model):
-    schema_version: Literal[1]
-    term: Text  # Target offering term identifier, not curriculum semester number.
-
-    @field_validator("term", mode="before")
-    @classmethod
-    def normalize_term(cls, value: str) -> str:
-        return canonical_term(value)
-
-    courses: tuple[Course, ...]
-    grades: tuple[Grade, ...]  # Authoritative effective grade per course, not attempts.
-    active: tuple[Code, ...]
-    blocks: dict[str, Credits]
-    sections: tuple[Section, ...]
-
-    @model_validator(mode="after")
-    def integrity(self) -> Self:
-        codes = {c.code for c in self.courses}
-        if len(codes) != len(self.courses):
-            raise ValueError("duplicate catalog course; resolve track membership before import")
-        if len({g.code for g in self.grades}) != len(self.grades):
-            raise ValueError("multiple grades for one course; provide the official effective grade")
-        if len({(s.code, s.group, s.subgroup) for s in self.sections}) != len(self.sections):
-            raise ValueError("duplicate section; combine linked meetings before planning")
-        if any(s.code not in codes for s in self.sections):
-            raise ValueError("section references a course absent from the catalog")
-        if any(c.block is not None and c.block not in self.blocks for c in self.courses):
-            raise ValueError("missing elective block requirement")
-        return self
-
-
-class CreditRange(Model):
-    min: Credits = 14
-    max: Credits = 18
-
-    @model_validator(mode="after")
-    def ordered(self) -> Self:
-        if self.min > self.max:
-            raise ValueError("minimum credits exceeds maximum credits")
-        return self
-
-
-class Pin(Model):
-    query: Text
-    hard_required: bool = False
-    prefix_override: tuple[Text, ...] | None = None
-
-
-class Profile(Model):
-    target_semester: Annotated[int, Field(gt=0)] = 5
-    offering_term: Text  # Refuse to silently use cached sections from another term.
-
-    @field_validator("offering_term", mode="before")
-    @classmethod
-    def normalize_offering_term(cls, value: str) -> str:
-        return canonical_term(value)
-
-    credits: CreditRange = CreditRange()
-    assume_current_term_passed: bool = True
-    grade_improvement: bool = True
-    allowed_prefixes: tuple[Text, ...] = ("L",)
-    custom_regex: str | None = None
-    per_course_prefix_override: dict[Code, tuple[Text, ...]] = Field(default_factory=dict)
-    custom_mandatory_courses: tuple[Pin, ...] = ()
-    min_gap_periods: Annotated[int, Field(ge=0, le=16)] = 2
-    forbid_same_day_switch: bool = False
-    same_day_switch_penalty: Annotated[int, Field(ge=0, le=1000)] = 40
-    conflict_mode: Literal["collapsed_week", "week_aware"] = "collapsed_week"
-    capacity_policy: Literal["warn_and_penalize", "exclude_full", "ignore"] = "warn_and_penalize"
-    top_k: Annotated[int, Field(ge=1, le=20)] = 5
-    time_limit_seconds: Annotated[float, Field(gt=0, le=600)] = 15
-
-    @model_validator(mode="after")
-    def regex_compiles(self) -> Self:
-        if self.custom_regex is not None:
-            try:
-                re.compile(self.custom_regex)
-            except re.error as exc:
-                raise ValueError(f"invalid class regex: {exc}") from exc
-        return self
-
-
-class Candidate(Model):
-    course: Course
-    tier: Literal[1, 2, 3]
-    improvement: bool = False
-    bonus: int = 0
-    hard: bool = False
-    coreqs: tuple[Code, ...] = ()
-    warnings: tuple[str, ...] = ()
-    prefixes: tuple[str, ...] | None = None  # Override replaces global prefix/regex.
-
-
-class Audit(Model):
-    candidates: tuple[Candidate, ...]
-    remaining: dict[str, int]
-    excluded: dict[str, str]
-
-
-class Plan(Model):
-    sections: tuple[Section, ...]
-    credits: int
-    switches: int
-    optimal: bool
-    warnings: tuple[str, ...] = ()
-
-
-class Result(Model):
-    plans: tuple[Plan, ...]
-    status: str
-    excluded: dict[str, str]
 
 
 class TkbCalendarRow(BaseModel):
@@ -425,7 +278,7 @@ class WorkspaceData(_Base):
     total_credits_required: int = Field(default=0, ge=0, le=300)
     manual_program_override: bool = False
     student_class: str = ""
-    detected_prefix: str = "A"
+    detected_prefix: str = ""
     target_semester: int = 4
     earned_credits: int | None = None
     gpa_4: float | None = None
@@ -508,7 +361,7 @@ class CustomBusySlot(_Base):
 class InteractiveFilter(_Base):
     min_credits: int = Field(default=14, ge=0, le=30)
     max_credits: int = Field(default=18, ge=1, le=30)
-    allowed_prefixes: tuple[str, ...] = ("A",)
+    allowed_prefixes: tuple[str, ...] = ()
     allow_d1_edits: bool = True
     max_d1_edits: int = Field(default=2, ge=0, le=10)
     assume_current_term_passed: bool = True

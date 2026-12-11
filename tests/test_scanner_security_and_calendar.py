@@ -19,46 +19,58 @@ from datetime import datetime
 from http.client import HTTPMessage
 from typing import Any
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 from urllib.response import addinfourl
 
 import pytest
 
-from hcmut_planner import calendar_export, mybk_scanner
-from hcmut_planner.calendar_export import (
-    TkbCalendarRow,
-    _escape_ical_text,
+from hcmut_planner.domain.calendar_math import (
     _weeks_list_to_indexed_tuple,
-    build_calendar_export_bundle,
-    extract_tkb_rows_from_json,
-    format_ical_calendar,
-    parse_bkalendar_paste,
-    parse_tkb_rows_from_tables,
     parse_week_pipe_string,
     resolve_start_monday_utc,
-    rows_from_selected_plan,
 )
-from hcmut_planner.mybk_scanner import (
-    ALLOWED_DKMH_GET,
-    ALLOWED_DKMH_POST,
-    URL_DKMH,
-    ScanProgress,
-    _is_http_client_request_allowed,
-    _make_dkmh_http_caller,
-    _quick_refresh_dkmh_via_http,
-    _ReadOnlyHttpClient,
-    _ReadOnlyRedirectHandler,
-    _scan_mybk_via_http,
-    _SingleFlightTTLCache,
-    _upgrade_safe_mybk_app_http_url,
-    clear_shared_dkmh_cache,
-    is_request_allowed_readonly,
-)
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.domain.models import (
+    TkbCalendarRow,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
+)
+from hcmut_planner.mybk import http_client as mybk_http_client
+from hcmut_planner.mybk import scanner as mybk_scanner_mod
+from hcmut_planner.mybk import security as mybk_security
+from hcmut_planner.mybk.http_client import (
+    ScanProgress,
+    _is_http_client_request_allowed,
+    _make_dkmh_http_caller,
+    _ReadOnlyHttpClient,
+    _ReadOnlyRedirectHandler,
+    _SingleFlightTTLCache,
+    _upgrade_safe_mybk_app_http_url,
+    clear_shared_dkmh_cache,
+)
+from hcmut_planner.mybk.scanner import (
+    _quick_refresh_dkmh_via_http,
+    _scan_mybk_via_http,
+)
+from hcmut_planner.mybk.security import (
+    ALLOWED_DKMH_GET,
+    ALLOWED_DKMH_POST,
+    URL_DKMH,
+    is_request_allowed_readonly,
+)
+from hcmut_planner.mybk.tkb_paste_parser import (
+    extract_tkb_rows_from_json,
+    parse_bkalendar_paste,
+    parse_tkb_rows_from_tables,
+)
+from hcmut_planner.planner import calendar_ics
+from hcmut_planner.planner.calendar_ics import (
+    _escape_ical_text,
+    build_calendar_export_bundle,
+    format_ical_calendar,
+    rows_from_selected_plan,
 )
 
 _FORM_HTML = (
@@ -195,10 +207,10 @@ def test_readonly_allowlist_blocks_matrix_params_traversal_and_uppercase_dkmh() 
         assert _is_http_client_request_allowed("POST", url)
 
     # Legitimate MyBK API POSTs carrying ?tuychon=... in QUERY string (not path) remain allowed
-    assert is_request_allowed_readonly("POST", mybk_scanner.URL_API_CTDT_INFO)
-    assert _is_http_client_request_allowed("POST", mybk_scanner.URL_API_CTDT_INFO)
-    assert is_request_allowed_readonly("POST", mybk_scanner.URL_API_CTDT_GRADES)
-    assert _is_http_client_request_allowed("POST", mybk_scanner.URL_API_CTDT_GRADES)
+    assert is_request_allowed_readonly("POST", mybk_security.URL_API_CTDT_INFO)
+    assert _is_http_client_request_allowed("POST", mybk_security.URL_API_CTDT_INFO)
+    assert is_request_allowed_readonly("POST", mybk_security.URL_API_CTDT_GRADES)
+    assert _is_http_client_request_allowed("POST", mybk_security.URL_API_CTDT_GRADES)
 
     # Valid HTTP /app/ upgrade still works
     assert (
@@ -292,14 +304,14 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
         slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
     )
     now_mono = time.monotonic()
-    with mybk_scanner._SHARED_DKMH_CACHE._lock:
-        mybk_scanner._SHARED_DKMH_CACHE._store[("course", "555", "CO2017")] = (
+    with mybk_http_client._SHARED_DKMH_CACHE._lock:
+        mybk_http_client._SHARED_DKMH_CACHE._store[("course", "555", "CO2017")] = (
             now_mono - 5.0,
             now_mono + 200.0,
             [stale_sec],
             False,
         )
-    mybk_scanner._SHARED_MONHOC_ID_CACHE.put(
+    mybk_http_client._SHARED_MONHOC_ID_CACHE.put(
         ("monhoc_id", "555", "CO2017"), ("1001", "Hệ điều hành", 3), ttl_seconds=1800.0
     )
 
@@ -310,7 +322,7 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
         def https_open(self, req: Request) -> Any:
             if closed_flag.is_set():
                 used_after_close.set()
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/app/login":
                 return _ok_resp(req.full_url, '<html><input id="hid_Token" value="tok"/></html>')
             if path == "/api/v1/student/get-student-info":
@@ -364,8 +376,8 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
     assert not used_after_close.is_set(), "Detached SWR thread accessed http client after close()!"
     assert any(s.code == "CO2017" and s.group == "L01" for s in ws.sections)
     # Cached entry must still hold the valid non-empty section, NOT poisoned with []
-    with mybk_scanner._SHARED_DKMH_CACHE._lock:
-        entry = mybk_scanner._SHARED_DKMH_CACHE._store.get(("course", "555", "CO2017"))
+    with mybk_http_client._SHARED_DKMH_CACHE._lock:
+        entry = mybk_http_client._SHARED_DKMH_CACHE._store.get(("course", "555", "CO2017"))
         assert entry is not None and len(entry[2]) == 1 and entry[2][0].group == "L01"
 
 
@@ -433,7 +445,7 @@ def test_shared_dkmh_cache_rejects_http200_overload_and_scrubs_student_action() 
 
     class _ScrubAndNoNegHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -517,7 +529,7 @@ def test_struts_reprime_single_flight_dedup_barrier_and_no_false_gen_increment()
     class _Concurrent500Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
             nonlocal reprime_form_calls
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 with lock:
@@ -597,7 +609,7 @@ def test_struts_reprime_single_flight_dedup_barrier_and_no_false_gen_increment()
 
     class _FailFirstReprimeHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/dkmh/dangKyMonHocForm.action":
                 form_attempts["n"] += 1
                 if form_attempts["n"] == 1:
@@ -635,7 +647,7 @@ def test_struts_reprime_single_flight_dedup_barrier_and_no_false_gen_increment()
     # Part 3: Re-prime POST returning SSO login page raises SESSION_EXPIRED immediately
     class _SsoDuringReprimeHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
             if path == "/dkmh/ketQuaDangKyView.action":
@@ -724,11 +736,11 @@ def test_stage23_partial_failure_does_not_pin_empty_ctdt_and_stage5_fallback_tri
         }
         return ctdt_ok, tkb_ok, "recovered"
 
-    monkeypatch.setattr(mybk_scanner, "_fetch_ctdt_and_tkb_via_http", _fake_fetch_ctdt_tkb)
+    monkeypatch.setattr(mybk_scanner_mod, "_fetch_ctdt_and_tkb_via_http", _fake_fetch_ctdt_tkb)
 
     class _MinimalDkmhHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
             if path == "/dkmh/getDanhSachDotDK.action":
@@ -789,12 +801,12 @@ def test_stage23_partial_failure_does_not_pin_empty_ctdt_and_stage5_fallback_tri
     # --- M-SCAN-2: Stage-5 contention fallback triggers even when 1 course hits _SHARED_MONHOC_ID_CACHE ---
     clear_shared_dkmh_cache()
     # Pre-seed 1 course in _SHARED_MONHOC_ID_CACHE so found_ids is NON-empty before prefix searches!
-    mybk_scanner._SHARED_MONHOC_ID_CACHE.put(
+    mybk_http_client._SHARED_MONHOC_ID_CACHE.put(
         ("monhoc_id", "555", "CO2003"), ("2003", "CTDL", 4), ttl_seconds=1800.0
     )
-    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
+    monkeypatch.setattr(mybk_http_client, "_dkmh_http_worker_count", lambda _http: 2)
     monkeypatch.setattr(
-        mybk_scanner,
+        mybk_scanner_mod,
         "_fetch_ctdt_and_tkb_via_http",
         lambda *_a, **_kw: (
             {
@@ -831,7 +843,7 @@ def test_stage23_partial_failure_does_not_pin_empty_ctdt_and_stage5_fallback_tri
 
     class _ContentionWithHitHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -896,7 +908,7 @@ def test_quick_refresh_skips_0_section_courses_clears_empty_d1_and_caps_40_prefi
     # Part 1: 0-section extra course NOT appended to ws.courses, and legitimate empty {} registered_d1 clears stale D1
     class _QuickM3Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -959,7 +971,7 @@ def test_quick_refresh_skips_0_section_courses_clears_empty_d1_and_caps_40_prefi
 
     class _ClosedKetQua500Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
             if path == "/dkmh/getDanhSachDotDK.action":
@@ -994,7 +1006,7 @@ def test_quick_refresh_skips_0_section_courses_clears_empty_d1_and_caps_40_prefi
 
     class _PrefixCapHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -1285,5 +1297,5 @@ def test_calendar_spaced_ranges_2026_iso_week_53_semester_hint_and_rfc5545_hygie
     assert row_co2017.weeks == (48, 49, 50, 51, 52, None, 1, 2)
     assert row_co3029.weeks == tuple(range(1, 16))
     assert not any(all(w is None for w in r.weeks) for r in plan_rows)
-    # Silence unused imports check if datetime or calendar_export referenced
-    assert isinstance(datetime.now(), datetime) and calendar_export is not None
+    # Silence unused imports check if datetime or calendar_ics referenced
+    assert isinstance(datetime.now(), datetime) and calendar_ics is not None

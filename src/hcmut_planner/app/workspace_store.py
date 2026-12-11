@@ -31,7 +31,6 @@ from ..domain.models import (
     WorkspaceCourse,
     WorkspaceData,
 )
-from ..domain.text import facade_override
 from ..planner.solver import solve_interactive
 from ..planner.variants import enumerate_cluster_variants
 from ..rules.academic import is_non_gpa_category_or_code
@@ -271,13 +270,9 @@ class WorkspaceStore:
 
         if gate is not None:
             with gate.slot():
-                res = facade_override(
-                    "hcmut_planner.webapp", "solve_interactive", solve_interactive
-                )(ws, eff_flt, catalog_overlay=overlay)
+                res = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
         else:
-            res = facade_override("hcmut_planner.webapp", "solve_interactive", solve_interactive)(
-                ws, eff_flt, catalog_overlay=overlay
-            )
+            res = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
 
         with self.lock:
             if self.version == ws_ver:
@@ -325,9 +320,7 @@ class WorkspaceStore:
                 return copy.deepcopy(cached)
             cluster_snap = copy.deepcopy(target_cluster)
 
-        variants = facade_override(
-            "hcmut_planner.webapp", "enumerate_cluster_variants", enumerate_cluster_variants
-        )(
+        variants = enumerate_cluster_variants(
             ws,
             eff_flt,
             cluster_snap,
@@ -435,11 +428,7 @@ class WorkspaceStore:
                 prog = (
                     get_program_by_id(ws.program_id, overlay=overlay)
                     if ws.program_id
-                    else facade_override(
-                        "hcmut_planner.webapp",
-                        "match_program_for_workspace",
-                        match_program_for_workspace,
-                    )(
+                    else match_program_for_workspace(
                         match_name_query,
                         [c.code for c in ws.courses] + list(ws.registered_d1),
                         preferred_cohort=ws.cohort_year,
@@ -712,9 +701,7 @@ class WorkspaceStore:
                 if orig_pcode and orig_pcode.upper() not in orig_pname.upper()
                 else orig_pname
             )
-            auto_prog = facade_override(
-                "hcmut_planner.webapp", "match_program_for_workspace", match_program_for_workspace
-            )(
+            auto_prog = match_program_for_workspace(
                 match_query,
                 student_codes_for_match,
                 preferred_cohort=orig_cy,
@@ -981,12 +968,8 @@ class WorkspaceStore:
         def _probe_once(probe_flt: InteractiveFilter) -> dict[str, Any]:
             if gate is not None:
                 with gate.slot():
-                    return facade_override(
-                        "hcmut_planner.webapp", "solve_interactive", solve_interactive
-                    )(ws, probe_flt, catalog_overlay=overlay)
-            return facade_override("hcmut_planner.webapp", "solve_interactive", solve_interactive)(
-                ws, probe_flt, catalog_overlay=overlay
-            )
+                    return solve_interactive(ws, probe_flt, catalog_overlay=overlay)
+            return solve_interactive(ws, probe_flt, catalog_overlay=overlay)
 
         def _extract_match(res: dict[str, Any], target_code: str) -> dict[str, Any] | None:
             clusters = res.get("clusters") or []

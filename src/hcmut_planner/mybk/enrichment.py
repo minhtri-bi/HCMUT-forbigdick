@@ -20,7 +20,6 @@ from ..domain.models import (
     WorkspaceData,
     WorkspaceSection,
 )
-from ..domain.text import facade_override
 from ..rules.academic import (
     check_tctl_gate_with_tag,
     compute_canonical_block_quotas,
@@ -277,10 +276,7 @@ def _prepare_course_enrichment(
         tkb_data.get("student_class") or ctdt_data.get("student_class") or ""
     ).strip()
     all_seen_codes = set(courses_map) | set(registered_d1) | set(tkb_data["active"])
-    _match_prog_fn = facade_override(
-        "hcmut_planner.mybk_scanner", "match_program_for_workspace", match_program_for_workspace
-    )
-    matched_prog = _match_prog_fn(
+    matched_prog = match_program_for_workspace(
         match_name_query,
         all_seen_codes,
         preferred_cohort=preferred_cohort,
@@ -662,12 +658,7 @@ def _prepare_course_enrichment(
                 ),
                 free_elective_satisfied=False,
             )
-            _select_tctd_fn = facade_override(
-                "hcmut_planner.mybk_scanner",
-                "select_auto_scan_tctd_codes",
-                select_auto_scan_tctd_codes,
-            )
-            auto_tctd_codes = _select_tctd_fn(
+            auto_tctd_codes = select_auto_scan_tctd_codes(
                 shared_for_tctd,
                 ctx=tctd_ctx,
                 exclude_codes=(

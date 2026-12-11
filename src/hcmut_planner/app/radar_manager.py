@@ -36,7 +36,7 @@ from ..domain.schedule import (
     section_has_internal_campus_violation,
     sections_conflict,
 )
-from ..domain.text import facade_override, fold_vi, norm_group_key
+from ..domain.text import fold_vi, norm_group_key
 from ..mybk.monitor import (
     MybkHealthMonitor,
     mask_discord_webhook,
@@ -532,7 +532,7 @@ class SessionRadarManager:
 
     def get_snapshot_with_seq(self) -> tuple[dict[str, Any], int, set[str]]:
         """Atomically capture radar snapshot, alert sequence, and alert IDs for SSE sync."""
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self.lock:
             if (
                 self.watch_active
@@ -666,7 +666,7 @@ class SessionRadarManager:
             _RADAR_WATCH_MIN_INTERVAL_SECONDS,
             min(_RADAR_WATCH_MAX_INTERVAL_SECONDS, int(interval_seconds)),
         )
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         if not active:
             with self.lock:
                 self.watch_active = False
@@ -1016,7 +1016,7 @@ class SessionRadarManager:
         if not code_up or not _RADAR_COURSE_CODE_RE.fullmatch(code_up):
             raise ValueError("Mã môn không hợp lệ (VD: CO2039, EE2003, MT1003).")
 
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self.lock:
             ws = self.workspace_store.workspace
             overlay = self.workspace_store.catalog_overlay
@@ -1077,11 +1077,7 @@ class SessionRadarManager:
             "target_dot_hint": dot_id,
             "session_out": fresh_box,
         }
-        fetch_fn = facade_override(
-            "hcmut_planner.webapp",
-            "quick_fetch_extra_courses_via_http",
-            quick_fetch_extra_courses_via_http,
-        )
+        fetch_fn = quick_fetch_extra_courses_via_http
         if _fn_accepts_kwarg(fetch_fn, "mybk_health"):
             extra_kw["mybk_health"] = self.session_runner.current_mybk_health_status()
         if hub is not None and _fn_accepts_kwarg(fetch_fn, "on_public_seats"):
@@ -1119,7 +1115,7 @@ class SessionRadarManager:
                 "error": msg,
             }
 
-        finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        finished_at = monotonic()
         found_secs = [s for s in updated_ws.sections if s.code.strip().upper() == code_up]
         with self.lock:
             if self.session_runner._auth_generation == auth_gen:
@@ -1216,7 +1212,7 @@ class SessionRadarManager:
                 "Chỉ hỗ trợ link Discord Webhook hợp lệ (https://discord.com/api/webhooks/...)."
             )
         canonical = parsed[0]
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         can_send_test = False
         retry_after_s = 0
         with self.lock:
@@ -1247,10 +1243,7 @@ class SessionRadarManager:
                 title_vi="Đã kết nối BK Plan · Seat Radar!",
                 detail_vi="Bạn sẽ nhận báo ngay khi môn theo dõi hoặc cơ hội nâng điểm Rubric v2 mở suất trống (100% chỉ đọc).",
             )
-            send_fn = facade_override(
-                "hcmut_planner.app.state", "send_radar_discord_alert", send_radar_discord_alert
-            )
-            test_sent = send_fn(canonical, sample)
+            test_sent = send_radar_discord_alert(canonical, sample)
         return {
             "ok": True,
             "test_sent": test_sent,
@@ -1328,13 +1321,8 @@ class SessionRadarManager:
             self.alert_cond.notify_all()
 
         if wh_url and accepted:
-            dispatch_fn = facade_override(
-                "hcmut_planner.app.state",
-                "dispatch_radar_discord_alert",
-                dispatch_radar_discord_alert,
-            )
             for al in accepted:
-                dispatch_fn(wh_url, al, health_monitor=self.health_monitor)
+                dispatch_radar_discord_alert(wh_url, al, health_monitor=self.health_monitor)
         return accepted
 
     def trigger_personal_refresh(self, codes: Sequence[str] = ()) -> dict[str, Any]:
@@ -1343,7 +1331,7 @@ class SessionRadarManager:
             raise PublicDemoForbiddenError(
                 "Chế độ Demo công khai chỉ đọc không hỗ trợ kiểm tra trực tiếp trên MyBK."
             )
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         explicit_request = bool([c for c in codes if str(c).strip()])
         expired_msg = ""
         with self.lock:
@@ -1455,11 +1443,7 @@ class SessionRadarManager:
             "target_dot_hint": dot_hint,
             "session_out": fresh_box,
         }
-        fetch_fn = facade_override(
-            "hcmut_planner.webapp",
-            "quick_fetch_extra_courses_via_http",
-            quick_fetch_extra_courses_via_http,
-        )
+        fetch_fn = quick_fetch_extra_courses_via_http
         if _fn_accepts_kwarg(fetch_fn, "mybk_health"):
             extra_kw["mybk_health"] = self.session_runner.current_mybk_health_status()
         if hub is not None and _fn_accepts_kwarg(fetch_fn, "on_public_seats"):
@@ -1522,7 +1506,7 @@ class SessionRadarManager:
                 "radar": self.get_snapshot(),
             }
 
-        finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        finished_at = monotonic()
         fetched_set = set(codes_to_fetch)
         found_codes_in_fetch = {
             s.code.strip().upper()

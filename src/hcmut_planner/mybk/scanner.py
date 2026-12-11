@@ -27,7 +27,6 @@ from ..domain.models import (
     WorkspaceData,
     WorkspaceSection,
 )
-from ..domain.text import facade_override
 from ..rules.config import load_local_khmt_enrichment
 from .dkmh_scraper import DkmhBatchScraper, ProgressPhase, resolve_dkmh_hocky_ids
 from .enrichment import (
@@ -170,9 +169,7 @@ def _fetch_ctdt_and_tkb_via_http(
                 if mode == "session":
                     raise ValueError(_SESSION_EXPIRED_MSG)
                 if mode == "credentials" and username.strip() and password:
-                    st_app, url_app, html_app = facade_override(
-                        "hcmut_planner.mybk_scanner", "_cas_login_via_http", _cas_login_via_http
-                    )(
+                    st_app, url_app, html_app = _cas_login_via_http(
                         http,
                         username=username,
                         password=password,
@@ -194,11 +191,7 @@ def _fetch_ctdt_and_tkb_via_http(
                             if mode == "session":
                                 raise ValueError(_SESSION_EXPIRED_MSG)
                             if mode == "credentials" and username.strip() and password:
-                                st_d, url_d, html_d = facade_override(
-                                    "hcmut_planner.mybk_scanner",
-                                    "_cas_login_via_http",
-                                    _cas_login_via_http,
-                                )(
+                                st_d, url_d, html_d = _cas_login_via_http(
                                     http,
                                     username=username,
                                     password=password,
@@ -223,11 +216,7 @@ def _fetch_ctdt_and_tkb_via_http(
                                 and username.strip()
                                 and password
                             ):
-                                st_d, url_d, html_d = facade_override(
-                                    "hcmut_planner.mybk_scanner",
-                                    "_cas_login_via_http",
-                                    _cas_login_via_http,
-                                )(
+                                st_d, url_d, html_d = _cas_login_via_http(
                                     http,
                                     username=username,
                                     password=password,
@@ -713,7 +702,7 @@ def _interactive_login_via_edge(
 ) -> dict[str, Any]:
     """Open visible Edge strictly for interactive SSO/2FA login, capture cookies, and close."""
     emit("launching", 5, "Đang mở trình duyệt Edge để bạn tự đăng nhập MyBK (100% Chỉ đọc)...")
-    with facade_override("hcmut_planner.mybk_scanner", "sync_playwright", sync_playwright)() as pw:
+    with sync_playwright() as pw:
         browser = _launch_browser(pw, headless=False)
         try:
             ctx_kwargs: dict[str, Any] = {
@@ -837,9 +826,7 @@ def open_dkmh_with_cached_session_browser(
     def _browser_worker() -> None:
         global _LOCAL_DKMH_SESSION
         try:
-            with facade_override(
-                "hcmut_planner.mybk_scanner", "sync_playwright", sync_playwright
-            )() as pw:
+            with sync_playwright() as pw:
                 browser = _launch_browser(pw, headless=False)
                 try:
                     context = browser.new_context(
@@ -963,9 +950,7 @@ def ping_mybk_session_readonly(
     if not has_valid_mybk_cookies(storage_state):
         return "expired", None
     owns_client = client is None
-    http = client or facade_override(
-        "hcmut_planner.mybk_scanner", "_ReadOnlyHttpClient", _ReadOnlyHttpClient
-    )(storage_state, timeout=timeout)
+    http = client or _ReadOnlyHttpClient(storage_state, timeout=timeout)
     try:
         try:
             status, final_url, html = http.get(URL_DKMH)
@@ -1032,9 +1017,7 @@ def _quick_refresh_dkmh_via_http(
         ),
     )
     owns_client = client is None
-    http = client or facade_override(
-        "hcmut_planner.mybk_scanner", "_ReadOnlyHttpClient", _ReadOnlyHttpClient
-    )(
+    http = client or _ReadOnlyHttpClient(
         storage_state,
         prog=eff_prog,
         timeout=_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS if init_degraded else 15.0,
@@ -1397,9 +1380,7 @@ def _scan_mybk_via_http(
 
     init_degraded = _is_degraded_mybk_health(mybk_health)
     owns_client = client is None
-    http = client or facade_override(
-        "hcmut_planner.mybk_scanner", "_ReadOnlyHttpClient", _ReadOnlyHttpClient
-    )(
+    http = client or _ReadOnlyHttpClient(
         storage_state,
         prog=prog,
         timeout=_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS if init_degraded else 15.0,
@@ -1437,9 +1418,7 @@ def _scan_mybk_via_http(
                 "Đang xác thực tài khoản SSO qua HTTP chỉ đọc (chỉ giữ trong RAM)...",
             )
             login_service = URL_APP_CAS_LOGIN if tkb_only else URL_DKMH
-            st_login, post_final_url, post_html = facade_override(
-                "hcmut_planner.mybk_scanner", "_cas_login_via_http", _cas_login_via_http
-            )(
+            st_login, post_final_url, post_html = _cas_login_via_http(
                 http,
                 username=username,
                 password=password,
@@ -1498,11 +1477,7 @@ def _scan_mybk_via_http(
             app_diag_note = f"{cached_diag_raw} [ctdt_tkb=ram_cache]".strip()
             _emit_safe("ctdt", 48, "Đang dùng lại CTĐT & TKB trong phiên RAM (bỏ qua 7 API)...")
         else:
-            ctdt_data, tkb_data, app_diag_note = facade_override(
-                "hcmut_planner.mybk_scanner",
-                "_fetch_ctdt_and_tkb_via_http",
-                _fetch_ctdt_and_tkb_via_http,
-            )(
+            ctdt_data, tkb_data, app_diag_note = _fetch_ctdt_and_tkb_via_http(
                 http,
                 mode=mode,
                 need_ctdt=(not tkb_only) and (not reuse_ctdt),
@@ -1769,9 +1744,7 @@ def _scan_mybk_via_http(
                 raise RuntimeError(_format_dkmh_http_error("getKetQuaDangKy.action", exc)) from exc
 
         repo_root = root_dir or Path.cwd()
-        enrichment = facade_override(
-            "hcmut_planner.mybk_scanner", "load_local_khmt_enrichment", load_local_khmt_enrichment
-        )(repo_root)
+        enrichment = load_local_khmt_enrichment(repo_root)
         merged_protected_codes = tuple(dict.fromkeys((*quick_codes, *extra_codes)))
         enriched = _prepare_course_enrichment(
             ctdt_data=ctdt_data,

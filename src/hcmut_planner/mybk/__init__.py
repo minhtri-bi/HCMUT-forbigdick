@@ -78,6 +78,11 @@ from .security import (
     is_request_allowed_readonly,
     sanitize_playwright_storage_state,
 )
+from .tkb_paste_parser import (
+    extract_tkb_rows_from_json,
+    parse_bkalendar_paste,
+    parse_tkb_rows_from_tables,
+)
 
 __all__ = [
     "ALLOWED_DKMH_GET",
@@ -117,12 +122,14 @@ __all__ = [
     "evaluate_health",
     "extract_active_from_tkb_json",
     "extract_dot_dk_code",
+    "extract_tkb_rows_from_json",
     "get_shared_dkmh_cache_stats",
     "has_valid_mybk_cookies",
     "is_allowed_observer_request",
     "is_request_allowed_readonly",
     "mask_discord_webhook",
     "open_dkmh_with_cached_session_browser",
+    "parse_bkalendar_paste",
     "parse_discord_webhook",
     "parse_dkmh_dot_list_html",
     "parse_dkmh_ketqua_html",
@@ -135,6 +142,7 @@ __all__ = [
     "parse_mybk_ctdt_tables",
     "parse_mybk_schedule_api_json",
     "parse_mybk_tkb_tables",
+    "parse_tkb_rows_from_tables",
     "parse_vn_datetime",
     "ping_mybk_session_readonly",
     "probe_single",

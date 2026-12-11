@@ -5,7 +5,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Any
 
-from ..calendar_export import format_ical_calendar, safe_ics_filename
+from ..planner.calendar_ics import format_ical_calendar, safe_ics_filename
 from ..planner.export import export_clusters_csv, export_plan_detail_csv
 from .errors import _safe_csv_slug
 from .routes_context import ServerContext

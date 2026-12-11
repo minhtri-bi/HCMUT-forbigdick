@@ -15,49 +15,53 @@ from urllib.response import addinfourl
 import pytest
 from pydantic import ValidationError
 
-from hcmut_planner import curriculum_catalog
-from hcmut_planner.curriculum_catalog import (
+from hcmut_planner.catalog import sync as catalog_sync
+from hcmut_planner.catalog.matcher import (
+    match_program_for_workspace,
+    search_tctd_catalog_courses,
+)
+from hcmut_planner.catalog.store import (
+    load_faculty_shard,
+    load_local_overlay,
+    save_local_overlay,
+)
+from hcmut_planner.catalog.sync import (
     _safe_https_fetch,
     _validate_sync_url,
     fetch_remote_hcmut_index,
-    load_faculty_shard,
-    load_local_overlay,
-    match_program_for_workspace,
-    save_local_overlay,
-    search_tctd_catalog_courses,
 )
-from hcmut_planner.gpa_engine import build_gpa_workspace_summary, simulate_gpa_projection
-from hcmut_planner.hcmut_rules import (
-    B23_MANAGEMENT_CODES,
-    _is_qlcn_program,
-    assess_tctd_warning,
-    is_khmt_major,
-    is_management_b23,
-    normalize_section_base_group,
-)
-from hcmut_planner.models import Grade
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.domain.models import (
     BlockedSection,
     CustomBusySlot,
     FriendTargetCourse,
+    Grade,
     InteractiveFilter,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
+)
+from hcmut_planner.domain.schedule import normalize_mybk_grade, parse_week_mask
+from hcmut_planner.planner.cluster import _dedup_identical_sections
+from hcmut_planner.planner.eligibility import build_workspace_from_d2_capture
+from hcmut_planner.planner.export import export_clusters_csv, export_plan_detail_csv
+from hcmut_planner.planner.rubric import (
     _compute_anchor_diff,
     _compute_friend_match_stats,
-    _compute_safe_steps,
-    _dedup_identical_sections,
     _section_matches_friend_group,
-    build_workspace_from_d2_capture,
-    enumerate_cluster_variants,
-    export_clusters_csv,
-    export_plan_detail_csv,
     score_plan_rubric,
-    solve_interactive,
 )
-from hcmut_planner.tables import normalize_mybk_grade, parse_week_mask
+from hcmut_planner.planner.solver import solve_interactive
+from hcmut_planner.planner.steps import _compute_safe_steps
+from hcmut_planner.planner.variants import enumerate_cluster_variants
+from hcmut_planner.rules.academic import (
+    B23_MANAGEMENT_CODES,
+    _is_qlcn_program,
+    assess_tctd_warning,
+    is_management_b23,
+)
+from hcmut_planner.rules.gpa import build_gpa_workspace_summary, simulate_gpa_projection
+from hcmut_planner.rules.tracks import is_khmt_major, normalize_section_base_group
 
 
 def _slot(
@@ -910,7 +914,7 @@ def test_m_rule_2_cohorts_grouped_sync_url_port_size_cap_and_atomic_writes(
             return addinfourl(io.BytesIO(self._body), hdrs, url, code=200)
 
     monkeypatch.setattr(
-        curriculum_catalog.urllib.request,
+        catalog_sync.urllib.request,
         "build_opener",
         lambda *handlers: _FakeOpener(b"A" * 2048),
     )
@@ -945,7 +949,7 @@ def test_m_rule_2_cohorts_grouped_sync_url_port_size_cap_and_atomic_writes(
             )
         return fake_chunk_js.encode("utf-8"), "application/javascript"
 
-    monkeypatch.setattr(curriculum_catalog, "_safe_https_fetch", _fake_fetch)
+    monkeypatch.setattr(catalog_sync, "_safe_https_fetch", _fake_fetch)
     remote = fetch_remote_hcmut_index()
     assert len(remote["rows"]) == 1
     row = remote["rows"][0]

@@ -24,8 +24,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from ..domain.text import facade_override
-
 logger = logging.getLogger(__name__)
 
 VN_TZ = timezone(timedelta(hours=7))
@@ -103,14 +101,6 @@ SERVER_ERROR_PATTERNS: tuple[str, ...] = (
 )
 
 _USABLE_STATUSES = frozenset({"UP", "SLOW", "DKMH_OK_SSO_DOWN"})
-
-
-def _resolve_monitor_override[T](name: str, default: T) -> T:
-    """Resolve runtime monkeypatch from either ``mybk.monitor`` or legacy ``mybk_monitor``."""
-    val = facade_override("hcmut_planner.mybk.monitor", name, default)
-    if val is not default:
-        return val
-    return facade_override("hcmut_planner.mybk_monitor", name, default)
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -222,7 +212,7 @@ def probe_single(url: str, timeout_sec: float = DEFAULT_TIMEOUT_SECONDS) -> Prob
             body_class="ERROR",
             error="Blocked probe URL outside HCMUT MyBK/SSO allowlist",
         )
-    opener = _resolve_monitor_override("build_opener", build_opener)(
+    opener = build_opener(
         _NoRedirectHandler(),
         HTTPSHandler(context=ssl.create_default_context()),
     )

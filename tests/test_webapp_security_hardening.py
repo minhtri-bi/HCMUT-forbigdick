@@ -16,13 +16,21 @@ from typing import Any
 import pytest
 
 from hcmut_planner import webapp
-from hcmut_planner.mybk_monitor import VN_TZ, MybkHealthMonitor, ProbeResult
-from hcmut_planner.planner_advanced import (
+from hcmut_planner.app import errors as app_errors
+from hcmut_planner.app import queues as app_queues
+from hcmut_planner.app import routes_workspace as app_routes_workspace
+from hcmut_planner.app import server as app_server
+from hcmut_planner.app import session_runner as app_session_runner
+from hcmut_planner.app import sse as app_sse
+from hcmut_planner.app import state as app_state
+from hcmut_planner.app import workspace_store as app_workspace_store
+from hcmut_planner.domain.models import (
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
     WorkspaceSlot,
 )
+from hcmut_planner.mybk.monitor import VN_TZ, MybkHealthMonitor, ProbeResult
 
 VALID_HOOK_A = "https://discord.com/api/webhooks/123456789012345678/SecretTokenAlpha_0123456789XYZ"
 VALID_HOOK_B = "https://discord.com/api/webhooks/987654321098764321/SecretTokenBeta_9876543210ABC"
@@ -117,7 +125,7 @@ def _sample_workspace(term: str = "HK262") -> WorkspaceData:
     )
 
 
-def _wait_scan_terminal(state: webapp.AppState, timeout: float = 4.0) -> str:
+def _wait_scan_terminal(state: app_state.AppState, timeout: float = 4.0) -> str:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with state.lock:
@@ -131,9 +139,9 @@ def test_csv_export_sanitizes_term_against_crlf_and_unicode(tmp_path: Path) -> N
     """H-SEC-3: Sanitize ws.term in CSV Content-Disposition and reject CR/LF in _send_bytes."""
     # Direct unit test of CR/LF header guard
     with pytest.raises(ValueError, match="CR/LF"):
-        webapp._validate_header_pair("X-Test", "ok\r\nX-Injected: 1")
+        app_errors._validate_header_pair("X-Test", "ok\r\nX-Injected: 1")
     with pytest.raises(ValueError, match="CR/LF"):
-        webapp._validate_header_pair("X-Bad\nKey", "val")
+        app_errors._validate_header_pair("X-Bad\nKey", "val")
 
     server, st = webapp.create_server(host="127.0.0.1", port=0, root_dir=tmp_path)
     port = int(server.server_address[1])
@@ -279,13 +287,13 @@ def test_public_demo_session_creation_uses_cached_snapshot_without_holding_lock_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """H-SEC-4: SessionManager solves demo snapshot once at init and deepcopies outside lock."""
-    sm = webapp.SessionManager(root_dir=tmp_path, cloud_mode=False, public_demo=True)
+    sm = app_state.SessionManager(root_dir=tmp_path, cloud_mode=False, public_demo=True)
 
     # After init, creating/rotating public_demo sessions must NEVER invoke solve_interactive again
     def _forbid_solve(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("solve_interactive should not run per public_demo session")
 
-    monkeypatch.setattr(webapp, "solve_interactive", _forbid_solve)
+    monkeypatch.setattr(app_workspace_store, "solve_interactive", _forbid_solve)
 
     sid1, st1, is_new1 = sm.get_or_create(None)
     sid2, st2, is_new2 = sm.get_or_create(None)
@@ -489,16 +497,16 @@ def test_sse_cap_catalog_fetch_lock_cooldown_and_cloud_solve_time_limit_clamp(
         fetch_release.wait(timeout=3.0)
         return {"programs": {}}, {"ingested": [], "skipped": [], "meta": {}}
 
-    monkeypatch.setattr(webapp, "fetch_and_ingest_hcmut_updates", _slow_ingest)
+    monkeypatch.setattr(app_routes_workspace, "fetch_and_ingest_hcmut_updates", _slow_ingest)
 
     seen_time_limits: list[float] = []
-    real_solve = webapp.solve_interactive
+    real_solve = app_workspace_store.solve_interactive
 
     def _spy_solve(ws: Any, flt: Any, **kwargs: Any) -> dict[str, Any]:
         seen_time_limits.append(float(flt.time_limit_seconds))
         return real_solve(ws, flt, **kwargs)
 
-    monkeypatch.setattr(webapp, "solve_interactive", _spy_solve)
+    monkeypatch.setattr(app_workspace_store, "solve_interactive", _spy_solve)
 
     mon = MybkHealthMonitor(
         enabled=True,
@@ -519,8 +527,8 @@ def test_sse_cap_catalog_fetch_lock_cooldown_and_cloud_solve_time_limit_clamp(
     th.start()
     try:
         # 1. SSE cap: hold 1 open SSE stream on /api/monitor/events -> 2nd returns 503 + Retry-After
-        assert webapp.REQUEST_SOCKET_TIMEOUT_SECONDS == 15.0
-        assert webapp.SSE_WRITE_TIMEOUT_SECONDS <= 10.0
+        assert app_server.REQUEST_SOCKET_TIMEOUT_SECONDS == 15.0
+        assert app_sse.SSE_WRITE_TIMEOUT_SECONDS <= 10.0
         conn_sse = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
         try:
             conn_sse.request("GET", "/api/monitor/events")
@@ -630,8 +638,8 @@ def test_scan_worker_unexpected_exception_sets_error_clears_password_and_allows_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """H-BUG-3: Unexpected exception (IncompleteRead) sets error, releases queue, allows eviction; thread.start failure releases ticket."""
-    q = webapp.FifoScanQueue(max_concurrent=1, max_queued=2)
-    sm = webapp.SessionManager(
+    q = app_queues.FifoScanQueue(max_concurrent=1, max_queued=2)
+    sm = app_state.SessionManager(
         root_dir=tmp_path, cloud_mode=True, public_demo=False, max_sessions=1
     )
     sid1, st1, _ = sm.get_or_create(None)
@@ -640,7 +648,7 @@ def test_scan_worker_unexpected_exception_sets_error_clears_password_and_allows_
     def _boom_incomplete_read(**_kwargs: Any) -> Any:
         raise http.client.IncompleteRead(b"partial-chunk", expected=1024)
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _boom_incomplete_read)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _boom_incomplete_read)
     st1.start_scan(mode="credentials", username="sv.demo", password="SuperSecretPassword123!")
     terminal = _wait_scan_terminal(st1)
     assert terminal == "error"
@@ -655,7 +663,7 @@ def test_scan_worker_unexpected_exception_sets_error_clears_password_and_allows_
     assert sid1 not in sm.sessions
 
     # Guard thread.start() failure: releases FifoScanQueue ticket and resets scan_status = "error"
-    st_fail = webapp.AppState(root_dir=tmp_path, scan_queue=q)
+    st_fail = app_state.AppState(root_dir=tmp_path, scan_queue=q)
 
     def _boom_start(self: threading.Thread) -> None:
         raise RuntimeError("can't start new thread")
@@ -690,8 +698,8 @@ def test_logout_during_inflight_scan_or_extra_fetch_does_not_resurrect_cookies_a
             ctdt_tkb_out["tkb_data"] = {"rows": []}
         return _sample_workspace()
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _paused_scan)
-    st = webapp.AppState(root_dir=tmp_path, cloud_mode=True)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _paused_scan)
+    st = app_state.AppState(root_dir=tmp_path, cloud_mode=True)
     st.start_scan(mode="credentials", username="sv.demo", password="pw")
     assert scan_entered.wait(timeout=3.0)
     st.logout_mybk()
@@ -703,7 +711,7 @@ def test_logout_during_inflight_scan_or_extra_fetch_does_not_resurrect_cookies_a
     assert st.scan_status == "idle"
 
     # Part 2: Concurrent fetch_extra_courses serialization + logout during in-flight fetch_extra_courses
-    st2 = webapp.AppState(root_dir=tmp_path, cloud_mode=True)
+    st2 = app_state.AppState(root_dir=tmp_path, cloud_mode=True)
     st2.load_workspace(_sample_workspace(), save_cache=False)
     with st2.lock:
         st2.mybk_storage_state = dict(_VALID_COOKIES)
@@ -725,7 +733,7 @@ def test_logout_during_inflight_scan_or_extra_fetch_does_not_resurrect_cookies_a
             session_out.update(_VALID_COOKIES)
         return ws
 
-    monkeypatch.setattr(webapp, "quick_fetch_extra_courses_via_http", _paused_extra)
+    monkeypatch.setattr(app_session_runner, "quick_fetch_extra_courses_via_http", _paused_extra)
     res_box: list[dict[str, Any]] = []
 
     def _bg_extra() -> None:
@@ -749,9 +757,9 @@ def test_logout_during_inflight_scan_or_extra_fetch_does_not_resurrect_cookies_a
 
 def test_invalid_ipv6_url_and_malformed_cookie_return_clean_status_no_500(tmp_path: Path) -> None:
     """M-WEB-2 & L-WEB-2: invalid IPv6 URLs return clean 400; malformed Cookie returns 200 (no CookieError 500)."""
-    assert webapp._safe_urlsplit("//[bad") is None
-    assert webapp._safe_urlsplit("http://[bad") is None
-    assert webapp._sanitize_error_path("//[bad") == "//[bad"
+    assert app_errors._safe_urlsplit("//[bad") is None
+    assert app_errors._safe_urlsplit("http://[bad") is None
+    assert app_errors._sanitize_error_path("//[bad") == "//[bad"
 
     server, _st = webapp.create_server(host="127.0.0.1", port=0, root_dir=tmp_path, cloud_mode=True)
     port = int(server.server_address[1])
@@ -806,7 +814,7 @@ def test_ctdt_reset_restores_original_courses_and_interactive_mode_no_cross_acco
 ) -> None:
     """M-WEB-3: Resetting program_id='' restores _orig_courses when auto_prog is None; interactive scan never reuses empty-user cache."""
     # Part 1: Snapshot & restore _orig_courses on program reset
-    st = webapp.AppState(root_dir=tmp_path, cloud_mode=True)
+    st = app_state.AppState(root_dir=tmp_path, cloud_mode=True)
     orig_ws = _sample_workspace()
     st.load_workspace(orig_ws, save_cache=False)
     orig_codes = {c.code for c in orig_ws.courses}
@@ -817,7 +825,7 @@ def test_ctdt_reset_restores_original_courses_and_interactive_mode_no_cross_acco
     assert len(st.workspace.courses) > len(orig_codes)
 
     # Reset back to auto-detect when auto_prog is None -> original scanned courses restored!
-    monkeypatch.setattr(webapp, "match_program_for_workspace", lambda *_a, **_k: None)
+    monkeypatch.setattr(app_workspace_store, "match_program_for_workspace", lambda *_a, **_k: None)
     st.set_workspace_program("")
     assert st.workspace is not None
     assert st.workspace.program_id == ""
@@ -838,8 +846,8 @@ def test_ctdt_reset_restores_original_courses_and_interactive_mode_no_cross_acco
             ctdt_tkb_out["tkb_data"] = {"rows": []}
         return _sample_workspace()
 
-    monkeypatch.setattr(webapp, "scan_mybk_readonly", _fake_interactive_scan)
-    st_local = webapp.AppState(root_dir=tmp_path, cloud_mode=False)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_interactive_scan)
+    st_local = app_state.AppState(root_dir=tmp_path, cloud_mode=False)
     st_local.start_scan(mode="interactive")
     assert _wait_scan_terminal(st_local) == "done"
     assert st_local._ctdt_tkb_cache is None

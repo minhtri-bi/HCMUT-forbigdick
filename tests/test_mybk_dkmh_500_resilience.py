@@ -4,25 +4,33 @@ from __future__ import annotations
 
 import io
 import json
+import threading
+import time
 from http.client import HTTPMessage
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 from urllib.response import addinfourl
 
 import pytest
 
-from hcmut_planner import mybk_scanner
-from hcmut_planner.mybk_scanner import (
+from hcmut_planner.app import session_runner as app_session_runner
+from hcmut_planner.domain.models import Grade, WorkspaceCourse
+from hcmut_planner.mybk import enrichment as mybk_enrichment
+from hcmut_planner.mybk import http_client as mybk_http_client
+from hcmut_planner.mybk import parsers as mybk_parsers
+from hcmut_planner.mybk import scanner as mybk_scanner_mod
+from hcmut_planner.mybk import security as mybk_security
+from hcmut_planner.mybk.http_client import (
     ScanProgress,
     _AimdConcurrencyController,
     _make_dkmh_http_caller,
     _ReadOnlyHttpClient,
     _ReadOnlyRedirectHandler,
-    _scan_mybk_via_http,
     clear_shared_dkmh_cache,
 )
+from hcmut_planner.mybk.scanner import _scan_mybk_via_http
 
 _FORM_HTML = (
     "<html><body><table>"
@@ -113,7 +121,7 @@ def test_post_with_retry_500_reprime_struts_session_and_succeeds() -> None:
 
     class _Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             call_log.append((req.get_method().upper(), path))
             if path == "/dkmh/getDanhSachMonHocDangKy.action":
                 monhoc_attempts["n"] += 1
@@ -155,7 +163,7 @@ def test_get_lich_dang_ky_500_degrades_to_dot_label_window() -> None:
 
     class _Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/app/login":
                 return _ok_resp(req.full_url, '<html><input id="hid_Token" value="tok"/></html>')
             if path == "/api/v1/student/get-student-info":
@@ -218,7 +226,7 @@ def test_shared_dkmh_meta_cache_does_not_leak_hv_id_across_users() -> None:
 
         class _Handler(HTTPSHandler):
             def https_open(self, req: Request) -> Any:
-                path = mybk_scanner.urlsplit(req.full_url).path
+                path = urlsplit(req.full_url).path
                 body = (
                     req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
                 )
@@ -287,7 +295,7 @@ def test_exhausted_stage4_500_raises_vietnamese_runtime_error_with_action_name()
 
     class _Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/app/login":
                 return _ok_resp(req.full_url, '<html><input id="hid_Token" value="tok"/></html>')
             if path == "/api/v1/student/get-student-info":
@@ -341,7 +349,7 @@ def test_get_ket_qua_dang_ky_500_degrades_when_dot_closed() -> None:
 
     class _Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/app/login":
                 return _ok_resp(req.full_url, '<html><input id="hid_Token" value="tok"/></html>')
             if path == "/api/v1/student/get-student-info":
@@ -406,13 +414,14 @@ def test_stage4_always_refreshes_dkmh_form_after_stage2_3(monkeypatch: pytest.Mo
         service_url: str,
     ) -> tuple[int, str, str]:
         events.append("stage1_cas_login")
-        return 200, mybk_scanner.URL_DKMH, _FORM_HTML
+        return 200, mybk_security.URL_DKMH, _FORM_HTML
 
-    monkeypatch.setattr(mybk_scanner, "_cas_login_via_http", _fake_cas_login)
+    monkeypatch.setattr(mybk_http_client, "_cas_login_via_http", _fake_cas_login)
+    monkeypatch.setattr(mybk_scanner_mod, "_cas_login_via_http", _fake_cas_login)
 
     class _Handler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/app/login":
                 events.append("stage2_app_login")
                 return _ok_resp(req.full_url, '<html><input id="hid_Token" value="tok"/></html>')
@@ -472,12 +481,12 @@ def test_stage5_contention_fallback_handles_partial_errors_3char_split_and_extra
 ) -> None:
     """M-SCAN-2: Stage-5 fallback handles partial errors safely, splits 3-char >=40 results, and fetches extra_open."""
     clear_shared_dkmh_cache()
-    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
-    monkeypatch.setattr(mybk_scanner, "load_local_khmt_enrichment", lambda _r: {})
-    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mybk_http_client, "_dkmh_http_worker_count", lambda _http: 2)
+    monkeypatch.setattr(mybk_scanner_mod, "load_local_khmt_enrichment", lambda _r: {})
+    monkeypatch.setattr(mybk_enrichment, "match_program_for_workspace", lambda *_a, **_kw: None)
     # Sparse CTĐT (<10 courses, non-catalog ZZ codes so is_sparse_ctdt=True) across ZZ20/ZZ21 -> adaptive 3-char 'ZZ2'
     monkeypatch.setattr(
-        mybk_scanner,
+        mybk_scanner_mod,
         "_fetch_ctdt_and_tkb_via_http",
         lambda *_a, **_kw: (
             {
@@ -491,21 +500,15 @@ def test_stage5_contention_fallback_handles_partial_errors_3char_split_and_extra
                 "gpa_4": 3.4,
                 "gpa_10": 8.2,
                 "courses": {
-                    "ZZ2003": mybk_scanner.WorkspaceCourse(
-                        code="ZZ2003", name="Môn 2003", credits=4
-                    ),
-                    "ZZ2017": mybk_scanner.WorkspaceCourse(
-                        code="ZZ2017", name="Môn 2017", credits=3
-                    ),
-                    "ZZ2105": mybk_scanner.WorkspaceCourse(
-                        code="ZZ2105", name="Môn 2105", credits=3
-                    ),
+                    "ZZ2003": WorkspaceCourse(code="ZZ2003", name="Môn 2003", credits=4),
+                    "ZZ2017": WorkspaceCourse(code="ZZ2017", name="Môn 2017", credits=3),
+                    "ZZ2105": WorkspaceCourse(code="ZZ2105", name="Môn 2105", credits=3),
                 },
                 "grades": {
-                    "LA1003": mybk_scanner.Grade(code="LA1003", letter="MT", score=None),
-                    "LA1005": mybk_scanner.Grade(code="LA1005", letter="MT", score=None),
-                    "LA1007": mybk_scanner.Grade(code="LA1007", letter="MT", score=None),
-                    "LA1009": mybk_scanner.Grade(code="LA1009", letter="MT", score=None),
+                    "LA1003": Grade(code="LA1003", letter="MT", score=None),
+                    "LA1005": Grade(code="LA1005", letter="MT", score=None),
+                    "LA1007": Grade(code="LA1007", letter="MT", score=None),
+                    "LA1009": Grade(code="LA1009", letter="MT", score=None),
                 },
             },
             {
@@ -552,11 +555,11 @@ def test_stage5_contention_fallback_handles_partial_errors_3char_split_and_extra
 
     seen_msmh: list[str] = []
     phase = {"first_pass_done": False}
-    lock = mybk_scanner.threading.Lock()
+    lock = threading.Lock()
 
     class _FallbackSplitHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -620,14 +623,16 @@ def test_under_scan_fixes_4char_truncation_d1_exact_rescue_and_partial_retry(
     """Verify 4-char truncation split, missed D1 exact-code rescue, partial parallel recovery, and 0-sec auto-TCTD filter."""
     import threading
 
-    from hcmut_planner.planner_advanced import WorkspaceCourse
+    from hcmut_planner.domain.models import WorkspaceCourse
 
     clear_shared_dkmh_cache()
-    monkeypatch.setattr(mybk_scanner, "_dkmh_http_worker_count", lambda _http: 2)
-    monkeypatch.setattr(mybk_scanner, "load_local_khmt_enrichment", lambda _r: {})
-    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
-    monkeypatch.setattr(mybk_scanner, "select_auto_scan_tctd_codes", lambda *_a, **_kw: ("AS1003",))
-    monkeypatch.setattr(mybk_scanner.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(mybk_http_client, "_dkmh_http_worker_count", lambda _http: 2)
+    monkeypatch.setattr(mybk_scanner_mod, "load_local_khmt_enrichment", lambda _r: {})
+    monkeypatch.setattr(mybk_enrichment, "match_program_for_workspace", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        mybk_enrichment, "select_auto_scan_tctd_codes", lambda *_a, **_kw: ("AS1003",)
+    )
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
 
     ctdt_courses: dict[str, WorkspaceCourse] = {
         "CI2101": WorkspaceCourse(code="CI2101", name="Cơ kết cấu 1", credits=3),
@@ -640,7 +645,7 @@ def test_under_scan_fixes_4char_truncation_d1_exact_rescue_and_partial_retry(
         ctdt_courses[code_z] = WorkspaceCourse(code=code_z, name=f"Môn {code_z}", credits=3)
 
     monkeypatch.setattr(
-        mybk_scanner,
+        mybk_scanner_mod,
         "_fetch_ctdt_and_tkb_via_http",
         lambda *_a, **_kw: (
             {
@@ -720,7 +725,7 @@ def test_under_scan_fixes_4char_truncation_d1_exact_rescue_and_partial_retry(
 
     class _UnderScanHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             body = req.data.decode("utf-8", errors="ignore") if isinstance(req.data, bytes) else ""
             if path == "/dkmh/dangKyMonHocForm.action":
                 return _ok_resp(req.full_url, _FORM_HTML)
@@ -797,15 +802,14 @@ def test_under_scan_fixes_grades_outage_ch_grade_early_3xxx_and_same_term_active
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify grades API outage HTML fallback + no poison caching, CH retention, early 3xxx, and same-term active."""
-    from hcmut_planner.models import Grade, Rule
-    from hcmut_planner.planner_advanced import WorkspaceCourse
+    from hcmut_planner.domain.models import Grade, Rule, WorkspaceCourse
 
     clear_shared_dkmh_cache()
-    monkeypatch.setattr(mybk_scanner, "match_program_for_workspace", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mybk_enrichment, "match_program_for_workspace", lambda *_a, **_kw: None)
 
     class _GradesOutageHandler(HTTPSHandler):
         def https_open(self, req: Request) -> Any:
-            path = mybk_scanner.urlsplit(req.full_url).path
+            path = urlsplit(req.full_url).path
             if path == "/app/login":
                 return _ok_resp(
                     req.full_url,
@@ -883,7 +887,7 @@ def test_under_scan_fixes_grades_outage_ch_grade_early_3xxx_and_same_term_active
     out_cache_box: dict[str, Any] = {}
     client = _make_client_with_handler(_GradesOutageHandler())
     try:
-        ctdt_d, _tkb_d, _diag = mybk_scanner._fetch_ctdt_and_tkb_via_http(
+        ctdt_d, _tkb_d, _diag = mybk_scanner_mod._fetch_ctdt_and_tkb_via_http(
             client,
             mode="session",
             need_ctdt=True,
@@ -921,7 +925,7 @@ def test_under_scan_fixes_grades_outage_ch_grade_early_3xxx_and_same_term_active
         ),
         "CO3005": WorkspaceCourse(code="CO3005", name="PPL", credits=4),
     }
-    enr_outage = mybk_scanner._prepare_course_enrichment(
+    enr_outage = mybk_enrichment._prepare_course_enrichment(
         ctdt_data={
             "program_name": "Test",
             "student_class": "",
@@ -948,7 +952,7 @@ def test_under_scan_fixes_grades_outage_ch_grade_early_3xxx_and_same_term_active
     assert {"CO2003", "CO2017", "TR3075", "CO3005"}.issubset(enr_outage["wanted_codes"])
     assert enr_outage["standing"].active_credits == 0
 
-    enr_grades = mybk_scanner._prepare_course_enrichment(
+    enr_grades = mybk_enrichment._prepare_course_enrichment(
         ctdt_data={
             "program_name": "Test",
             "student_class": "",
@@ -986,9 +990,9 @@ def test_dkmh_html_parser_hardening_stt_capacity_child_onclick_and_annotated_cod
         "<div class='panel'><div class='panel-title'>CO2013 - CSDL</div>"
         "<table><tr><td>1</td><td>L02</td><td>40/50</td></tr></table></div>"
     )
-    assert mybk_scanner.parse_dkmh_ketqua_html(kq) == {"CO2013": "L02"}
+    assert mybk_parsers.parse_dkmh_ketqua_html(kq) == {"CO2013": "L02"}
 
-    secs = mybk_scanner.parse_dkmh_sections_html(
+    secs = mybk_parsers.parse_dkmh_sections_html(
         "CO2013",
         "<table class='gridTable'>"
         "<tr><td>L02</td><td>25/40 (còn)</td><td>V</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Chọn</td></tr>"
@@ -1004,8 +1008,8 @@ def test_dkmh_html_parser_hardening_stt_capacity_child_onclick_and_annotated_cod
         "<td><a onclick=\"getThongTinNhomLopMonHoc(this, '9911', 2)\">Xem</a></td>"
         "</tr></table>"
     )
-    assert mybk_scanner._parse_dkmh_search_quick_ids(search_html, ("CO2013",)) == {"CO2013": "9911"}
-    assert mybk_scanner._parse_dkmh_search_all_ids(search_html) == {
+    assert mybk_parsers._parse_dkmh_search_quick_ids(search_html, ("CO2013",)) == {"CO2013": "9911"}
+    assert mybk_parsers._parse_dkmh_search_all_ids(search_html) == {
         "CO2013": ("9911", "Hệ CSDL", 4)
     }
 
@@ -1015,15 +1019,15 @@ def test_start_scan_carries_over_manual_outside_ctdt_courses_for_same_user_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AppState.start_scan carries unpassed open outside_ctdt courses on same-user full rescan only."""
-    from hcmut_planner.models import Grade
-    from hcmut_planner.planner_advanced import (
+    from hcmut_planner.app.state import AppState
+    from hcmut_planner.domain.models import (
+        Grade,
         ScanAudit,
         WorkspaceCourse,
         WorkspaceData,
         WorkspaceSection,
         WorkspaceSlot,
     )
-    from hcmut_planner.webapp import AppState
 
     captured_extras: list[tuple[str, ...]] = []
 
@@ -1050,7 +1054,7 @@ def test_start_scan_carries_over_manual_outside_ctdt_courses_for_same_user_only(
             ),
         )
 
-    monkeypatch.setattr("hcmut_planner.webapp.scan_mybk_readonly", _fake_scan)
+    monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _fake_scan)
 
     st = AppState(root_dir=tmp_path)
     ws_live = WorkspaceData(

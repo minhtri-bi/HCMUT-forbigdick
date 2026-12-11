@@ -23,7 +23,7 @@ from ..domain.models import (
     WorkspaceCourse,
     WorkspaceSection,
 )
-from ..domain.text import facade_override
+from ..domain.schedule import canonicalize_mybk_grade_letter
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.scanner import (
@@ -34,7 +34,6 @@ from ..mybk.scanner import (
 )
 from ..mybk.seat_radar import SeatFeedHub
 from ..mybk.security import has_valid_mybk_cookies
-from ..tables import canonicalize_mybk_grade_letter
 from .errors import PublicDemoForbiddenError, _safe_urlsplit, _sanitize_error_path
 from .queues import FifoScanQueue, QueueFullError, _ScanTicket
 from .schemas import _sanitize_extra_course_codes
@@ -171,13 +170,7 @@ class MybkSessionRunner:
     def mybk_session_age_seconds(self) -> int | None:
         if not self.has_mybk_session() or self.mybk_session_updated_at is None:
             return None
-        return max(
-            0,
-            int(
-                facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
-                - self.mybk_session_updated_at
-            ),
-        )
+        return max(0, int(monotonic() - self.mybk_session_updated_at))
 
     def scan_status_payload_locked(self) -> dict[str, Any]:
         return {
@@ -231,7 +224,7 @@ class MybkSessionRunner:
                 on_logout_locked()
 
     def ping_mybk_session(self, *, min_interval_seconds: float = 60.0) -> dict[str, Any]:
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self.lock:
             if not self.has_mybk_session():
                 self.mybk_storage_state = None
@@ -262,10 +255,8 @@ class MybkSessionRunner:
             auth_gen = self._auth_generation
             self.last_ping_at = now
 
-        status, updated_state = facade_override(
-            "hcmut_planner.webapp", "ping_mybk_session_readonly", ping_mybk_session_readonly
-        )(storage_snapshot)
-        finished_at = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        status, updated_state = ping_mybk_session_readonly(storage_snapshot)
+        finished_at = monotonic()
         with self.lock:
             if self._auth_generation == auth_gen and self.mybk_storage_state is storage_snapshot:
                 if status == "alive" and updated_state is not None:
@@ -434,11 +425,7 @@ class MybkSessionRunner:
             if queue is not None:
                 ticket = queue.acquire()
             try:
-                fetch_fn = facade_override(
-                    "hcmut_planner.webapp",
-                    "quick_fetch_extra_courses_via_http",
-                    quick_fetch_extra_courses_via_http,
-                )
+                fetch_fn = quick_fetch_extra_courses_via_http
                 extra_kwargs: dict[str, Any] = {
                     "storage_state": storage_snap,
                     "target_dot_hint": ws.dot_dk_name or "",
@@ -497,9 +484,7 @@ class MybkSessionRunner:
                 )
                 if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                     self.mybk_storage_state = fresh_session_box
-                    self.mybk_session_updated_at = facade_override(
-                        "hcmut_planner.webapp", "monotonic", monotonic
-                    )()
+                    self.mybk_session_updated_at = monotonic()
 
             res = store.solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
             with self.lock:
@@ -605,11 +590,7 @@ class MybkSessionRunner:
                 and eff_user_norm
                 and self._ctdt_tkb_cache is not None
                 and self._ctdt_tkb_cache[0] == eff_user_norm
-                and (
-                    facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
-                    - self._ctdt_tkb_cache[1]
-                )
-                < _CTDT_TKB_SESSION_CACHE_TTL_SECONDS
+                and (monotonic() - self._ctdt_tkb_cache[1]) < _CTDT_TKB_SESSION_CACHE_TTL_SECONDS
             ):
                 cached_ctdt_tkb = (
                     copy.deepcopy(self._ctdt_tkb_cache[2]),
@@ -731,9 +712,7 @@ class MybkSessionRunner:
                         self.notify_scan_event_locked()
                         return
 
-                scan_fn = facade_override(
-                    "hcmut_planner.webapp", "scan_mybk_readonly", scan_mybk_readonly
-                )
+                scan_fn = scan_mybk_readonly
                 scan_kwargs.update(
                     {
                         "mode": mode,
@@ -789,7 +768,7 @@ class MybkSessionRunner:
                     ):
                         self._ctdt_tkb_cache = (
                             eff_user_norm,
-                            facade_override("hcmut_planner.webapp", "monotonic", monotonic)(),
+                            monotonic(),
                             copy.deepcopy(ctdt_tkb_box["ctdt_data"]),
                             copy.deepcopy(ctdt_tkb_box["tkb_data"]),
                             str(ctdt_tkb_box.get("diag_note") or ""),
@@ -834,9 +813,7 @@ class MybkSessionRunner:
                         )
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
-                            self.mybk_session_updated_at = facade_override(
-                                "hcmut_planner.webapp", "monotonic", monotonic
-                            )()
+                            self.mybk_session_updated_at = monotonic()
                         overlay_snap = store.catalog_overlay
                     res = store.solve_with_gate_and_memo(ws, eff_flt, overlay_snap, ws_ver)
                     with self.lock:
@@ -868,9 +845,7 @@ class MybkSessionRunner:
                             return
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
-                            self.mybk_session_updated_at = facade_override(
-                                "hcmut_planner.webapp", "monotonic", monotonic
-                            )()
+                            self.mybk_session_updated_at = monotonic()
                         self.scan_progress.stage = "done"
                         self.scan_progress.percent = 100
                         self.scan_status = "done"
@@ -902,9 +877,7 @@ class MybkSessionRunner:
                     else:
                         if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                             self.mybk_storage_state = fresh_session_box
-                            self.mybk_session_updated_at = facade_override(
-                                "hcmut_planner.webapp", "monotonic", monotonic
-                            )()
+                            self.mybk_session_updated_at = monotonic()
                         if (
                             eff_user_norm
                             and ctdt_tkb_box
@@ -913,7 +886,7 @@ class MybkSessionRunner:
                         ):
                             self._ctdt_tkb_cache = (
                                 eff_user_norm,
-                                facade_override("hcmut_planner.webapp", "monotonic", monotonic)(),
+                                monotonic(),
                                 copy.deepcopy(ctdt_tkb_box["ctdt_data"]),
                                 copy.deepcopy(ctdt_tkb_box["tkb_data"]),
                                 str(ctdt_tkb_box.get("diag_note") or ""),

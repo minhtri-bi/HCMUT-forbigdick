@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import os
+import re
 import secrets
 import threading
 from collections.abc import Callable, Sequence
@@ -22,30 +24,27 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 
-from ..calendar_export import (
-    TkbCalendarRow,
-    build_calendar_export_bundle,
-    build_dkmh_window_event,
-    parse_bkalendar_paste,
-    parse_semester_number,
-    rows_from_selected_plan,
-)
+from ..domain.calendar_math import parse_semester_number
 from ..domain.models import (
     CustomBusySlot,
+    Grade,
     InteractiveFilter,
     RadarCampusPref,
     RadarFocusPillar,
     RubricUpgradeOpportunity,
+    Rule,
+    ScanAudit,
     SeatAlertEvent,
     SeatSnapshotEvent,
     SeatWatchRule,
     SmartRubricWatchConfig,
-    Snapshot,
+    TkbCalendarRow,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
+    WorkspaceSlot,
 )
-from ..domain.text import facade_override
+from ..domain.text import canonical_term
 from ..mybk.http_client import ScanProgress
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.seat_radar import (
@@ -54,7 +53,12 @@ from ..mybk.seat_radar import (
     dispatch_radar_discord_alert,
     send_radar_discord_alert,
 )
-from ..planner.eligibility import workspace_from_snapshot
+from ..mybk.tkb_paste_parser import parse_bkalendar_paste
+from ..planner.calendar_ics import (
+    build_calendar_export_bundle,
+    build_dkmh_window_event,
+    rows_from_selected_plan,
+)
 from ..rules.tracks import get_track_prefix_presets, summarize_workspace_prefixes
 from .errors import DEFAULT_GOOGLE_OAUTH_CLIENT_ID
 from .queues import FifoScanQueue, FifoSolveGate, _env_float, _env_int
@@ -1033,8 +1037,60 @@ class AppState:
 
 
 def _load_demo_workspace() -> WorkspaceData:
-    snap = Snapshot.model_validate_json(files("hcmut_planner").joinpath("demo.json").read_bytes())
-    return workspace_from_snapshot(snap, "demo")
+    """Load the packaged synthetic ``demo.json`` directly into a ``WorkspaceData`` instance."""
+    raw = json.loads(files("hcmut_planner").joinpath("demo.json").read_text(encoding="utf-8"))
+    term = canonical_term(str(raw.get("term") or "DEMO-ONLY"))
+    courses = tuple(
+        WorkspaceCourse(
+            code=str(c["code"]).strip().upper(),
+            name=str(c.get("name") or c["code"]),
+            credits=int(c.get("credits") or 0),
+            mandatory_term=c.get("mandatory_term"),
+            groups=(str(c["block"]),) if c.get("block") else (),
+            rules=tuple(Rule.model_validate(r) for r in (c.get("rules") or ())),
+        )
+        for c in (raw.get("courses") or ())
+    )
+    sections = tuple(
+        WorkspaceSection(
+            code=str(s["code"]).strip().upper(),
+            group=str(s["group"]),
+            subgroup=str(s.get("subgroup") or ""),
+            registered=s.get("registered"),
+            capacity=s.get("capacity"),
+            slots=tuple(
+                WorkspaceSlot(
+                    day=int(sl["day"]),
+                    start=int(sl["start"]),
+                    end=int(sl["end"]),
+                    room=str(sl.get("room") or ""),
+                    campus=sl.get("campus") or "UNKNOWN",
+                    weeks=tuple(int(w) for w in (sl.get("weeks") or ())),
+                )
+                for sl in (s.get("slots") or ())
+            ),
+        )
+        for s in (raw.get("sections") or ())
+    )
+    grades = tuple(Grade.model_validate(g) for g in (raw.get("grades") or ()))
+    active = tuple(str(code).strip().upper() for code in (raw.get("active") or ()))
+    prefixes = [
+        m.group(0).upper() for s in sections if (m := re.match(r"^[A-Za-z]+", s.group)) is not None
+    ]
+    detected = max(set(prefixes), key=prefixes.count) if prefixes else "L"
+    return WorkspaceData(
+        term=term,
+        dot_dk_name=f"{term} (demo)",
+        program_name="Dữ liệu mẫu HCMUT (Demo)",
+        detected_prefix=detected,
+        target_semester=5,
+        courses=courses,
+        grades=grades,
+        active=active,
+        registered_d1={},
+        sections=sections,
+        scan_audit=ScanAudit(source_mode="demo", read_only_verified=True),
+    )
 
 
 class SessionManager:
@@ -1203,7 +1259,7 @@ class SessionManager:
 
     def get_existing(self, sid: str | None) -> tuple[str, AppState] | None:
         """Read-only lookup for an existing session; never allocates or capacity-evicts."""
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self._lock:
             expired, evicted_states = self._evict_expired_locked(now)
             st = self.sessions.get(sid) if sid else None
@@ -1217,7 +1273,7 @@ class SessionManager:
         return found
 
     def get_or_create(self, sid: str | None) -> tuple[str, AppState, bool]:
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self._lock:
             expired, evicted_states = self._evict_expired_locked(now)
             if sid and sid in self.sessions:
@@ -1233,7 +1289,7 @@ class SessionManager:
 
         new_st = self._new_state()
         new_sid = secrets.token_urlsafe(24)
-        now_insert = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now_insert = monotonic()
         with self._lock:
             evicted, cap_evicted_states = self._evict_locked(now_insert)
             self._touch_locked(new_st, now_insert)
@@ -1245,7 +1301,7 @@ class SessionManager:
 
     def reset_session(self, sid: str) -> AppState:
         new_st = self._new_state()
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self._lock:
             old_popped = self.sessions.get(sid)
             self._touch_locked(new_st, now)
@@ -1259,7 +1315,7 @@ class SessionManager:
         """Destroy ``old_sid`` and issue a fresh session ID + state outside the global lock."""
         new_st = self._new_state()
         new_sid = secrets.token_urlsafe(24)
-        now = facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
+        now = monotonic()
         with self._lock:
             old_popped = self.sessions.pop(old_sid, None)
             evicted, evicted_states = self._evict_locked(now)
@@ -1275,9 +1331,7 @@ class SessionManager:
 
     def active_count(self) -> int:
         with self._lock:
-            expired, evicted_states = self._evict_expired_locked(
-                facade_override("hcmut_planner.webapp", "monotonic", monotonic)()
-            )
+            expired, evicted_states = self._evict_expired_locked(monotonic())
             count = len(self.sessions)
         self._cleanup_evicted_states(evicted_states)
         self._notify_evicted(expired)

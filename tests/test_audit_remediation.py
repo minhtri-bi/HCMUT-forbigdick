@@ -18,16 +18,13 @@ from pathlib import Path
 import pytest
 
 from hcmut_planner.app.queues import FifoScanQueue
-from hcmut_planner.calendar_export import (
-    TkbCalendarRow,
-    _find_monday_of_index0,
-    _weeks_list_to_indexed_tuple,
-    build_calendar_export_bundle,
-    parse_bkalendar_paste,
-)
 from hcmut_planner.catalog.matcher import build_program_enrichment
 from hcmut_planner.catalog.parser import classify_canonical_category
 from hcmut_planner.catalog.store import get_program_by_id, load_catalog_index, load_shared_courses
+from hcmut_planner.domain.calendar_math import (
+    _find_monday_of_index0,
+    _weeks_list_to_indexed_tuple,
+)
 from hcmut_planner.domain.grade import (
     is_grade_attempted,
     is_grade_failed,
@@ -42,6 +39,7 @@ from hcmut_planner.domain.models import (
     SeatSnapshotEvent,
     SeatWatchRule,
     SmartRubricWatchConfig,
+    TkbCalendarRow,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
@@ -64,6 +62,8 @@ from hcmut_planner.mybk.parsers import (
     select_latest_dkmh_dot,
 )
 from hcmut_planner.mybk.seat_radar import PublicSeatCache
+from hcmut_planner.mybk.tkb_paste_parser import parse_bkalendar_paste
+from hcmut_planner.planner.calendar_ics import build_calendar_export_bundle
 from hcmut_planner.planner.scoring import (
     _compute_safe_steps,
     _dedup_identical_sections,
@@ -1177,7 +1177,7 @@ def test_review_hardening_week_masks_drop_coreqs_sentinels_tracks_and_cache() ->
     """Verify reviewer-discovered edge cases across domain, rules, planner, parsers, calendar, and radar."""
     from types import SimpleNamespace
 
-    from hcmut_planner.calendar_export import _find_monday_of_index0
+    from hcmut_planner.domain.calendar_math import _find_monday_of_index0
     from hcmut_planner.mybk.parsers import _looks_like_group_token
     from hcmut_planner.mybk.seat_radar import (
         PublicSeatCache,

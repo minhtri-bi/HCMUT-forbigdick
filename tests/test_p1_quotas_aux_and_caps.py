@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from hcmut_planner.curriculum_catalog import (
-    build_demo_extra_course_and_sections,
-    classify_canonical_category,
-    get_program_by_id,
-    search_aux_catalog_courses,
-)
+from hcmut_planner.catalog.demo import build_demo_extra_course_and_sections
+from hcmut_planner.catalog.matcher import search_aux_catalog_courses
+from hcmut_planner.catalog.parser import classify_canonical_category
+from hcmut_planner.catalog.store import get_program_by_id
 from hcmut_planner.domain.models import (
     Grade,
     InteractiveFilter,
@@ -16,12 +14,12 @@ from hcmut_planner.domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from hcmut_planner.mybk_scanner import (
+from hcmut_planner.mybk.enrichment import (
     _build_dkmh_workspace_course,
     _prepare_course_enrichment,
-    parse_dkmh_sections_html,
 )
-from hcmut_planner.planner_advanced import solve_interactive
+from hcmut_planner.mybk.parsers import parse_dkmh_sections_html
+from hcmut_planner.planner.solver import solve_interactive
 from hcmut_planner.rules.academic import (
     check_tctl_gate_with_tag,
     compute_canonical_block_quotas,

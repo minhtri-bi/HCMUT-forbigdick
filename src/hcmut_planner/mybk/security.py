@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -215,9 +215,20 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
         return False
     low_path = clean_path.lower()
 
-    # 1. HCMUT CAS SSO login
+    # 1. HCMUT CAS SSO login (block external open-redirect service= hosts)
     if host == SSO_HOST:
         if clean_path == "/cas/login" and m in {"GET", "POST"}:
+            if parts.query:
+                for qk, qv in parse_qsl(parts.query, keep_blank_values=True):
+                    if qk.lower() == "service" and qv:
+                        try:
+                            svc = urlsplit(qv)
+                        except ValueError:
+                            return False
+                        if (svc.scheme or svc.netloc) and (
+                            svc.scheme != "https" or not _is_hcmut_cookie_domain(svc.hostname or "")
+                        ):
+                            return False
             return True
         return m == "GET" and clean_path.startswith("/cas/")
 

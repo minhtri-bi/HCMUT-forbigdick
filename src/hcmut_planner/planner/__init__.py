@@ -1,5 +1,15 @@
-"""Layer 3 Planner package: context, constraints, eligibility, rubric/steps/cluster, CP-SAT solver, variants, and CSV export."""
+"""Layer 3 Planner package: context, constraints, eligibility, rubric/steps/cluster, CP-SAT solver, variants, ICS/GCal, and CSV export."""
 
+from .calendar_ics import (
+    BKALENDAR_COLOR_IDS,
+    URL_DKMH_FORM,
+    build_calendar_export_bundle,
+    build_dkmh_window_event,
+    build_google_calendar_template_url,
+    format_ical_calendar,
+    rows_from_selected_plan,
+    safe_ics_filename,
+)
 from .cluster import (
     _build_cluster_from_assignment,
     _dedup_identical_sections,
@@ -15,7 +25,6 @@ from .context import ScoringCounts, SolveContext
 from .eligibility import (
     _prepare_solve_context,
     build_workspace_from_d2_capture,
-    workspace_from_snapshot,
 )
 from .export import (
     export_clusters_csv,
@@ -40,6 +49,8 @@ from .upgrade_radar import discover_rubric_upgrade_targets, evaluate_seat_event_
 from .variants import enumerate_cluster_variants
 
 __all__ = [
+    "BKALENDAR_COLOR_IDS",
+    "URL_DKMH_FORM",
     "BuiltCpModel",
     "ClusterSearchRunner",
     "CourseConstraintSpec",
@@ -58,14 +69,19 @@ __all__ = [
     "_lunch_break_check",
     "_prepare_solve_context",
     "_section_matches_friend_group",
+    "build_calendar_export_bundle",
     "build_cluster_from_context",
+    "build_dkmh_window_event",
+    "build_google_calendar_template_url",
     "build_workspace_from_d2_capture",
     "discover_rubric_upgrade_targets",
     "enumerate_cluster_variants",
     "evaluate_seat_event_for_session",
     "export_clusters_csv",
     "export_plan_detail_csv",
+    "format_ical_calendar",
+    "rows_from_selected_plan",
+    "safe_ics_filename",
     "score_plan_rubric",
     "solve_interactive",
-    "workspace_from_snapshot",
 ]
