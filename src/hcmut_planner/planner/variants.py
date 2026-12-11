@@ -6,9 +6,7 @@ from collections import defaultdict
 from typing import Any
 
 from ..domain.models import (
-    EffectiveAnchorMode,
     InteractiveFilter,
-    WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
 )
@@ -17,14 +15,14 @@ from ..domain.schedule import (
     section_has_internal_campus_violation,
     section_matches_group,
 )
-from ..rules.academic import CourseAssessment, assess_course
+from ..rules.academic import assess_course
+from .cluster import _format_day_labels, build_cluster_from_context
+from .constraints import CourseConstraintSpec
 from .eligibility import _prepare_solve_context
-from .scoring import (
-    _build_cluster_from_assignment,
+from .rubric import (
     _compute_anchor_diff,
     _compute_friend_match_stats,
     _extract_plan_course_groups,
-    _format_day_labels,
     _friend_adjusted_rubric_score,
     _section_hits_busy_slots,
     _section_is_blocked,
@@ -38,13 +36,14 @@ def _enumerate_section_assignments(
     course_codes: list[str],
     candidate_sections: dict[str, list[WorkspaceSection]],
     *,
-    d1_map: dict[str, str],
-    locked_map: dict[str, str],
-    allow_d1_edits: bool,
-    max_d1_edits: int,
-    min_gap_periods: int,
-    forbid_same_day_switch: bool,
+    d1_map: dict[str, str] | None = None,
+    locked_map: dict[str, str] | None = None,
+    allow_d1_edits: bool = True,
+    max_d1_edits: int = 0,
+    min_gap_periods: int = 0,
+    forbid_same_day_switch: bool = False,
     uncounted_d1_codes: set[str] | frozenset[str] = frozenset(),
+    constraint_spec: CourseConstraintSpec | None = None,
     max_raw: int = 240,
     max_nodes: int = 4000,
     count_only_cap: int | None = None,
@@ -52,15 +51,36 @@ def _enumerate_section_assignments(
     """Fast MRV-ordered pure-Python backtracking over open sections of a fixed course set."""
     if not course_codes:
         return [], 0
+
+    eff_d1_map = constraint_spec.d1_map if constraint_spec is not None else (d1_map or {})
+    eff_locked_map = (
+        constraint_spec.locked_map if constraint_spec is not None else (locked_map or {})
+    )
+    eff_uncounted = (
+        constraint_spec.uncounted_d1_codes if constraint_spec is not None else uncounted_d1_codes
+    )
+    eff_max_edits = (
+        constraint_spec.max_d1_edits_allowed
+        if constraint_spec is not None
+        else (max_d1_edits if allow_d1_edits else 0)
+    )
+    eff_min_gap = (
+        constraint_spec.min_gap_periods if constraint_spec is not None else min_gap_periods
+    )
+    eff_forbid_switch = (
+        constraint_spec.forbid_same_day_switch
+        if constraint_spec is not None
+        else forbid_same_day_switch
+    )
+
     ordered = sorted(
         course_codes,
-        key=lambda c: (len(candidate_sections.get(c, ())), c not in d1_map, c),
+        key=lambda c: (len(candidate_sections.get(c, ())), c not in eff_d1_map, c),
     )
     for c in ordered:
         if not candidate_sections.get(c):
             return [], 0
 
-    eff_max_edits = max_d1_edits if allow_d1_edits else 0
     eff_cap = count_only_cap if count_only_cap is not None else max_raw
     found: list[dict[str, WorkspaceSection]] = []
     count = [0]
@@ -77,33 +97,38 @@ def _enumerate_section_assignments(
                 found.append(dict(chosen))
             return
         c = ordered[idx]
-        cur_d1 = d1_map.get(c)
-        is_locked = c in locked_map
-        is_uncounted = c in uncounted_d1_codes
+        cur_d1 = eff_d1_map.get(c)
+        is_locked = c in eff_locked_map
+        is_uncounted = c in eff_uncounted
         for sec in candidate_sections[c]:
-            if (
-                not is_locked
-                and not (
-                    cur_d1 is not None and not allow_d1_edits and section_matches_group(sec, cur_d1)
+            if constraint_spec is not None:
+                if not constraint_spec.is_section_internally_allowed(c, sec):
+                    continue
+                is_counted_d1_edit = constraint_spec.is_counted_d1_edit(c, sec)
+            else:
+                if (
+                    not is_locked
+                    and not (
+                        cur_d1 is not None
+                        and eff_max_edits == 0
+                        and section_matches_group(sec, cur_d1)
+                    )
+                    and section_has_internal_campus_violation(sec, eff_min_gap, eff_forbid_switch)
+                ):
+                    continue
+                # User-explicit locked D1 swaps and blocked-orig D1 backups are exempt from max_d1_edits
+                is_counted_d1_edit = (
+                    cur_d1 is not None
+                    and not is_locked
+                    and not is_uncounted
+                    and not section_matches_group(sec, cur_d1)
                 )
-                and section_has_internal_campus_violation(
-                    sec, min_gap_periods, forbid_same_day_switch
-                )
-            ):
-                continue
-            # User-explicit locked D1 swaps and blocked-orig D1 backups are exempt from max_d1_edits
-            is_counted_d1_edit = (
-                cur_d1 is not None
-                and not is_locked
-                and not is_uncounted
-                and not section_matches_group(sec, cur_d1)
-            )
             next_edits = d1_edits_used + (1 if is_counted_d1_edit else 0)
             if next_edits > eff_max_edits:
                 continue
             conflict = False
             for other_sec in chosen.values():
-                if _sections_conflict(sec, other_sec, min_gap_periods, forbid_same_day_switch):
+                if _sections_conflict(sec, other_sec, eff_min_gap, eff_forbid_switch):
                     conflict = True
                     break
             if conflict:
@@ -169,14 +194,14 @@ def enumerate_cluster_variants(
     """Enumerate diverse, conflict-free section variants for a single solved course cluster."""
     eff_max = max(1, min(30, int(max_variants)))
     ctx = _prepare_solve_context(workspace, flt, catalog_overlay=catalog_overlay)
-    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
-    d1_map: dict[str, str] = ctx["d1_map"]
-    locked_map: dict[str, str] = ctx["locked_map"]
-    usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
-    assessments: dict[str, CourseAssessment] = ctx["assessments"]
-    eligible_new_codes: list[str] = ctx["eligible_new_codes"]
-    friend_map: dict[str, str] = ctx["friend_map"]
-    solvable_codes = set(eligible_new_codes) | set(d1_map)
+    constraint_spec = CourseConstraintSpec.from_context(ctx, flt)
+    courses_by_code = ctx.courses_by_code
+    d1_map = ctx.d1_map
+    locked_map = ctx.locked_map
+    usable_sections = ctx.usable_sections
+    assessments = dict(ctx.assessments)
+    friend_map = ctx.friend_map
+    solvable_codes = ctx.solvable_codes
 
     d1_codes = [c for c in d1_map if c in courses_by_code]
     added_codes = [
@@ -199,14 +224,11 @@ def enumerate_cluster_variants(
         sec_by_code_all[sec.code.upper()].append(sec)
 
     cand_secs: dict[str, list[WorkspaceSection]] = {}
-    anchor_map: dict[str, str] = ctx["anchor_map"]
-    anchor_display_groups: dict[str, str] = ctx["anchor_display_groups"]
-    effective_anchor_mode: EffectiveAnchorMode = ctx["effective_anchor_mode"]
-    blocked_keys: set[tuple[str, str]] = ctx["blocked_keys"]
-    uncounted_d1_codes: set[str] = ctx["uncounted_d1_codes"]
-    pinned_set: set[str] = ctx["pinned_set"]
-    force_include_set: set[str] = ctx["force_include_set"]
-    requested_new_codes = (pinned_set | force_include_set | set(d1_map)) - set(anchor_map)
+    anchor_map = ctx.anchor_map
+    anchor_display_groups = ctx.anchor_display_groups
+    effective_anchor_mode = ctx.effective_anchor_mode
+    blocked_keys = ctx.blocked_keys
+    requested_new_codes = ctx.requested_new_codes
     for code in all_codes:
         secs = list(usable_sections.get(code, ()))
         prim_grp = primary_groups.get(code, "")
@@ -251,27 +273,21 @@ def enumerate_cluster_variants(
                 c_obj.name,
                 c_obj.credits,
                 c_obj.groups,
-                is_retake=(code in ctx["improvable"]),
+                is_retake=(code in ctx.improvable),
                 unmet_kn_codes=(),
-                active_or_d1_codes=ctx["active_set"] | set(d1_map),
-                earned_codes=ctx["earned_codes"],
+                active_or_d1_codes=ctx.active_set | set(d1_map),
+                earned_codes=ctx.earned_codes,
                 mandatory_term=c_obj.mandatory_term,
                 target_semester=workspace.target_semester,
                 canonical_category=c_obj.canonical_category,
-                primary_prefixes=ctx["primary_prefixes"],
+                primary_prefixes=ctx.primary_prefixes,
                 is_mandatory_flag=c_obj.is_mandatory,
             )
 
     raw_assignments, _ = _enumerate_section_assignments(
         all_codes,
         cand_secs,
-        d1_map=d1_map,
-        locked_map=locked_map,
-        allow_d1_edits=flt.allow_d1_edits,
-        max_d1_edits=flt.max_d1_edits,
-        min_gap_periods=flt.min_gap_periods,
-        forbid_same_day_switch=flt.forbid_same_day_switch,
-        uncounted_d1_codes=uncounted_d1_codes,
+        constraint_spec=constraint_spec,
         max_raw=240,
         max_nodes=4000,
     )
@@ -299,36 +315,7 @@ def enumerate_cluster_variants(
     if not dedup_assigns:
         return []
 
-    has_d1 = bool(d1_map)
-    eligible_overdue_count = sum(
-        1
-        for c in eligible_new_codes
-        if not assessments[c].is_retake
-        and assessments[c].tier == 1
-        and courses_by_code[c].credits > 0
-        and (mt := courses_by_code[c].mandatory_term) is not None
-        and mt < workspace.target_semester
-    )
-    eligible_on_term_count = sum(
-        1
-        for c in eligible_new_codes
-        if not assessments[c].is_retake
-        and assessments[c].tier == 1
-        and courses_by_code[c].credits > 0
-        and (mt := courses_by_code[c].mandatory_term) is not None
-        and mt == workspace.target_semester
-    )
-    eligible_tier1_count = sum(
-        1 for c in eligible_new_codes if assessments[c].tier == 1 or assessments[c].is_failed_retake
-    )
-    eligible_credit_t1_count = sum(
-        1 for c in eligible_new_codes if assessments[c].tier == 1 and courses_by_code[c].credits > 0
-    )
-    eligible_unlock_count = sum(
-        1
-        for c in eligible_new_codes
-        if not assessments[c].is_retake and assessments[c].unlocks_codes
-    )
+    counts = ctx.scoring_counts(workspace.target_semester)
     max_possible_credits = max(
         int(cluster_dict.get("rubric_max_credits") or 0),
         int(cluster_dict.get("total_credits", flt.max_credits)),
@@ -339,53 +326,33 @@ def enumerate_cluster_variants(
     scored_variants: list[
         tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
     ] = []
-    transitive_unlocks: dict[str, tuple[tuple[str, ...], int]] = ctx["transitive_unlocks"]
-    rubric_context: dict[str, Any] = ctx["rubric_context"]
-    has_zc_pending = bool(rubric_context.get("has_zero_credit_pending", False))
     for sig, assign in dedup_assigns.items():
         chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
         chosen_add = [
             (courses_by_code[c], assign[c], assessments[c]) for c in added_codes if c in assign
         ]
-        cl_item = _build_cluster_from_assignment(
+        cl_item = build_cluster_from_context(
             rank_idx=rank_val,
             chosen_d1=chosen_d1,
             chosen_add=chosen_add,
             flt=flt,
             workspace=workspace,
-            d1_map=d1_map,
-            d1_credits=ctx["d1_credits"],
-            d1_original_sec=ctx["d1_original_sec"],
-            d1_dropped_map=ctx["d1_dropped_map"],
-            d1_dropped_original_sec=ctx["d1_dropped_original_sec"],
-            courses_by_code=courses_by_code,
-            assessments=assessments,
-            usable_sections=usable_sections,
-            track_labels=ctx["track_labels"],
-            earned_codes=ctx["earned_codes"],
-            active_set=ctx["active_set"],
-            grades_by_code=ctx["grades_by_code"],
-            dhnb_jp_rule=ctx["dhnb_jp_rule"],
-            block_quotas=ctx["block_quotas"],
-            block_done_credits=ctx["block_done_credits"],
-            elective_block_cats=ctx["elective_block_cats"],
-            satisfied_elective_blocks=ctx["satisfied_elective_blocks"],
-            transitive_unlocks=transitive_unlocks,
-            rubric_context=rubric_context,
+            ctx=ctx,
+            assessments_override=assessments,
         )
         r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
             cl_item,
             flt,
-            has_d1=has_d1,
+            has_d1=ctx.has_d1,
             max_possible_credits=max_possible_credits,
-            eligible_tier1_count=eligible_tier1_count,
-            eligible_credit_t1_count=eligible_credit_t1_count,
-            eligible_unlock_count=eligible_unlock_count,
-            has_tracks=ctx["has_tracks"],
-            eligible_overdue_count=eligible_overdue_count,
-            eligible_on_term_count=eligible_on_term_count,
-            has_zero_credit_pending=has_zc_pending,
-            rubric_context=rubric_context,
+            eligible_tier1_count=counts.eligible_tier1_count,
+            eligible_credit_t1_count=counts.eligible_credit_t1_count,
+            eligible_unlock_count=counts.eligible_unlock_count,
+            has_tracks=ctx.has_tracks,
+            eligible_overdue_count=counts.eligible_overdue_count,
+            eligible_on_term_count=counts.eligible_on_term_count,
+            has_zero_credit_pending=ctx.has_zero_credit_pending,
+            rubric_context=ctx.rubric_context,
         )
         cl_item["rubric_score"] = r_score
         cl_item["rubric_grade"] = r_grade

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import secrets
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta, timezone
 from typing import Any
 
@@ -42,18 +42,18 @@ from ..rules.academic import (
     PLAN_RANKING_PILLARS,
     CourseAssessment,
     assess_course,
-    is_management_b23,
 )
-from ..rules.config import JP_DHNB_K25_PAIRS, is_japanese_language_course
-from ..rules.tctd import get_tctd_conflict_pairs
+from ..rules.config import is_japanese_language_course
 from ..rules.tracks import (
     group_matches_prefixes,
     resolve_dhnb_japanese_groups,
     section_matches_dhnb_japanese_rule,
 )
+from .cluster import build_cluster_from_context
+from .constraints import CourseConstraintSpec
+from .context import ScoringCounts, SolveContext
 from .eligibility import _prepare_solve_context
-from .scoring import (
-    _build_cluster_from_assignment,
+from .rubric import (
     _section_hits_busy_slots,
     _sections_conflict,
     score_plan_rubric,
@@ -61,14 +61,6 @@ from .scoring import (
 
 VN_TZ = timezone(timedelta(hours=7))
 _PILLAR_SHORT_LABELS: dict[str, str] = {p["id"]: p["short_label"] for p in PLAN_RANKING_PILLARS}
-_CONFLICT_PAIRS_CACHE: tuple[tuple[str, str], ...] | None = None
-
-
-def _conflict_pairs() -> tuple[tuple[str, str], ...]:
-    global _CONFLICT_PAIRS_CACHE
-    if _CONFLICT_PAIRS_CACHE is None:
-        _CONFLICT_PAIRS_CACHE = tuple(get_tctd_conflict_pairs())
-    return _CONFLICT_PAIRS_CACHE
 
 
 def _now_vn_iso() -> str:
@@ -174,30 +166,28 @@ def _assignment_has_conflict(
 
 def _ensure_assessment(
     code: str,
-    ctx: dict[str, Any],
+    ctx: SolveContext,
     workspace: WorkspaceData,
+    assessments: dict[str, CourseAssessment],
 ) -> CourseAssessment | None:
-    assessments: dict[str, CourseAssessment] = ctx["assessments"]
     if code in assessments:
         return assessments[code]
-    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
-    c_obj = courses_by_code.get(code)
+    c_obj = ctx.courses_by_code.get(code)
     if c_obj is None:
         return None
-    d1_map: dict[str, str] = ctx["d1_map"]
     a = assess_course(
         code,
         c_obj.name,
         c_obj.credits,
         c_obj.groups,
-        is_retake=(code in ctx["improvable"]),
+        is_retake=(code in ctx.improvable),
         unmet_kn_codes=(),
-        active_or_d1_codes=ctx["active_set"] | set(d1_map),
-        earned_codes=ctx["earned_codes"],
+        active_or_d1_codes=ctx.active_set | set(ctx.d1_map),
+        earned_codes=ctx.earned_codes,
         mandatory_term=c_obj.mandatory_term,
         target_semester=workspace.target_semester,
         canonical_category=c_obj.canonical_category,
-        primary_prefixes=ctx["primary_prefixes"],
+        primary_prefixes=ctx.primary_prefixes,
         is_mandatory_flag=c_obj.is_mandatory,
     )
     assessments[code] = a
@@ -206,15 +196,16 @@ def _ensure_assessment(
 
 def _reconstruct_baseline_assignment(
     baseline_cluster: dict[str, Any],
-    ctx: dict[str, Any],
+    ctx: SolveContext,
     workspace: WorkspaceData,
+    assessments: dict[str, CourseAssessment],
 ) -> tuple[
     dict[str, WorkspaceSection],
     list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]],
 ]:
-    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
-    sections_by_code: dict[str, list[WorkspaceSection]] = ctx["sections_by_code"]
-    d1_map: dict[str, str] = ctx["d1_map"]
+    courses_by_code = ctx.courses_by_code
+    sections_by_code = ctx.sections_by_code
+    d1_map = ctx.d1_map
     base_groups = _extract_baseline_groups(baseline_cluster)
 
     chosen_d1: dict[str, WorkspaceSection] = {}
@@ -244,7 +235,7 @@ def _reconstruct_baseline_assignment(
         sec = _find_matching_section(
             code, grp_str, sections_by_code, allow_fallback=not bool(grp_str)
         )
-        assess = _ensure_assessment(code, ctx, workspace)
+        assess = _ensure_assessment(code, ctx, workspace, assessments)
         if sec is not None and assess is not None:
             seen_add.add(code)
             chosen_add.append((courses_by_code[code], sec, assess))
@@ -258,91 +249,39 @@ def _build_and_score_candidate(
     chosen_add: list[tuple[WorkspaceCourse, WorkspaceSection, CourseAssessment]],
     flt: InteractiveFilter,
     workspace: WorkspaceData,
-    ctx: dict[str, Any],
+    ctx: SolveContext,
+    assessments: Mapping[str, CourseAssessment],
     max_possible_credits: int,
-    scoring_counts: dict[str, int],
+    scoring_counts: ScoringCounts,
 ) -> dict[str, Any]:
-    rubric_context: dict[str, Any] = ctx["rubric_context"]
-    cl = _build_cluster_from_assignment(
+    cl = build_cluster_from_context(
         rank_idx=1,
         chosen_d1=chosen_d1,
         chosen_add=chosen_add,
         flt=flt,
         workspace=workspace,
-        d1_map=ctx["d1_map"],
-        d1_credits=ctx["d1_credits"],
-        d1_original_sec=ctx["d1_original_sec"],
-        d1_dropped_map=ctx["d1_dropped_map"],
-        d1_dropped_original_sec=ctx["d1_dropped_original_sec"],
-        courses_by_code=ctx["courses_by_code"],
-        assessments=ctx["assessments"],
-        usable_sections=ctx["usable_sections"],
-        track_labels=ctx["track_labels"],
-        earned_codes=ctx["earned_codes"],
-        active_set=ctx["active_set"],
-        grades_by_code=ctx["grades_by_code"],
-        dhnb_jp_rule=ctx["dhnb_jp_rule"],
-        block_quotas=ctx["block_quotas"],
-        block_done_credits=ctx["block_done_credits"],
-        elective_block_cats=ctx["elective_block_cats"],
-        satisfied_elective_blocks=ctx["satisfied_elective_blocks"],
-        transitive_unlocks=ctx["transitive_unlocks"],
-        rubric_context=rubric_context,
+        ctx=ctx,
+        assessments_override=assessments,
     )
     r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
         cl,
         flt,
-        has_d1=bool(ctx["d1_map"]),
+        has_d1=ctx.has_d1,
         max_possible_credits=max_possible_credits,
-        eligible_tier1_count=scoring_counts["eligible_tier1_count"],
-        eligible_credit_t1_count=scoring_counts["eligible_credit_t1_count"],
-        eligible_unlock_count=scoring_counts["eligible_unlock_count"],
-        has_tracks=ctx["has_tracks"],
-        eligible_overdue_count=scoring_counts["eligible_overdue_count"],
-        eligible_on_term_count=scoring_counts["eligible_on_term_count"],
-        has_zero_credit_pending=bool(rubric_context.get("has_zero_credit_pending", False)),
-        rubric_context=rubric_context,
+        eligible_tier1_count=scoring_counts.eligible_tier1_count,
+        eligible_credit_t1_count=scoring_counts.eligible_credit_t1_count,
+        eligible_unlock_count=scoring_counts.eligible_unlock_count,
+        has_tracks=ctx.has_tracks,
+        eligible_overdue_count=scoring_counts.eligible_overdue_count,
+        eligible_on_term_count=scoring_counts.eligible_on_term_count,
+        has_zero_credit_pending=ctx.has_zero_credit_pending,
+        rubric_context=ctx.rubric_context,
     )
     cl["rubric_score"] = r_score
     cl["rubric_grade"] = r_grade
     cl["rubric_breakdown"] = r_breakdown
     cl["rubric_summary"] = r_summary
     return cl
-
-
-def _compute_scoring_counts(ctx: dict[str, Any], workspace: WorkspaceData) -> dict[str, int]:
-    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
-    assessments: dict[str, CourseAssessment] = ctx["assessments"]
-    eligible: list[str] = ctx["eligible_new_codes"]
-    return {
-        "eligible_tier1_count": sum(
-            1 for c in eligible if assessments[c].tier == 1 or assessments[c].is_failed_retake
-        ),
-        "eligible_credit_t1_count": sum(
-            1 for c in eligible if assessments[c].tier == 1 and courses_by_code[c].credits > 0
-        ),
-        "eligible_unlock_count": sum(
-            1 for c in eligible if not assessments[c].is_retake and assessments[c].unlocks_codes
-        ),
-        "eligible_overdue_count": sum(
-            1
-            for c in eligible
-            if not assessments[c].is_retake
-            and assessments[c].tier == 1
-            and courses_by_code[c].credits > 0
-            and (mt := courses_by_code[c].mandatory_term) is not None
-            and mt < workspace.target_semester
-        ),
-        "eligible_on_term_count": sum(
-            1
-            for c in eligible
-            if not assessments[c].is_retake
-            and assessments[c].tier == 1
-            and courses_by_code[c].credits > 0
-            and (mt := courses_by_code[c].mandatory_term) is not None
-            and mt == workspace.target_semester
-        ),
-    }
 
 
 def _describe_upgrade_summary(
@@ -385,96 +324,22 @@ def _describe_upgrade_summary(
 def _check_course_set_constraints(
     added_codes_after: set[str],
     d1_codes: set[str],
-    ctx: dict[str, Any],
+    ctx: SolveContext | Mapping[str, Any],
     *,
     flt: InteractiveFilter | None = None,
+    constraint_spec: CourseConstraintSpec | None = None,
 ) -> bool:
-    """Validate SH corequisites, B.2.3 cap, TCTD conflicts, max_retakes, 0-TC caps, & K25 JP pairs."""
-    all_taken = added_codes_after | d1_codes
-    coreq_pairs: dict[str, tuple[str, ...]] = ctx["corequisite_pairs"]
-    for c in all_taken:
-        for req in coreq_pairs.get(c, ()):
-            if req not in all_taken:
-                return False
-
-    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
-    exempt_tctd: set[str] = ctx["exempt_outside_tctd_codes"]
-    primary_prefixes: tuple[str, ...] = ctx["primary_prefixes"]
-    b23_cnt = sum(
-        1
-        for c in all_taken
-        if c not in exempt_tctd
-        and c in courses_by_code
-        and is_management_b23(
-            c,
-            courses_by_code[c].groups,
-            canonical_category=courses_by_code[c].canonical_category,
-            primary_prefixes=primary_prefixes,
-        )
-    )
-    if b23_cnt > 1:
-        return False
-
-    for ca, cb in _conflict_pairs():
-        if ca in all_taken and cb in all_taken:
-            return False
-
-    # Enforce max_retakes (non-failed improvement retakes) matching CP-SAT solver
-    if flt is not None and flt.max_retakes is not None:
-        assessments: dict[str, CourseAssessment] = ctx["assessments"]
-        retake_cnt = sum(
-            1
-            for c in added_codes_after
-            if c in assessments and assessments[c].is_retake and not assessments[c].is_failed_retake
-        )
-        if retake_cnt > flt.max_retakes:
-            return False
-
-    # Enforce 0-TC policy eligibility & per-bucket cap_group_limit matching CP-SAT solver
-    zero_credit_policies = ctx.get("zero_credit_policies") or {}
-    pinned_set: set[str] = ctx.get("pinned_set") or set()
-    force_include_set: set[str] = ctx.get("force_include_set") or set()
-    anchor_map = ctx.get("anchor_map") or {}
-    zc_group_counts: dict[str, int] = defaultdict(int)
-    zc_group_limits: dict[str, int] = {}
-    for c in added_codes_after:
-        pol = zero_credit_policies.get(c)
-        if pol is None:
-            continue
-        is_override = c in pinned_set or c in force_include_set or c in anchor_map
-        if not pol.allow_in_cp_sat and not is_override:
-            return False
-        if pol.cap_group_key:
-            zc_group_counts[pol.cap_group_key] += 1
-            cur_lim = zc_group_limits.get(pol.cap_group_key)
-            zc_group_limits[pol.cap_group_key] = (
-                pol.cap_group_limit if cur_lim is None else max(cur_lim, pol.cap_group_limit)
-            )
-    for gkey, cnt in zc_group_counts.items():
-        if cnt > zc_group_limits.get(gkey, 1):
-            return False
-
-    # Enforce ĐHNB K25+ KT/KN pairing when both halves are eligible and unpassed
-    track_profile = ctx.get("track_profile")
-    if (
-        track_profile is not None
-        and getattr(track_profile, "jp_curriculum_variant", "") == "dhnb_k25"
-    ):
-        eligible_set = set(ctx.get("eligible_new_codes") or ()) | d1_codes
-        failed_codes: set[str] = ctx.get("failed_codes") or set()
-        for kt_code, kn_code in JP_DHNB_K25_PAIRS:
-            if kt_code in eligible_set and kn_code in eligible_set:
-                kt_ov = kt_code in pinned_set or kt_code in force_include_set
-                kn_ov = kn_code in pinned_set or kn_code in force_include_set
-                one_failed_only = (kt_code in failed_codes) ^ (kn_code in failed_codes)
-                if (
-                    not (kt_ov ^ kn_ov)
-                    and not one_failed_only
-                    and (kt_code in all_taken) != (kn_code in all_taken)
-                ):
-                    return False
-
-    return True
+    """Validate SH corequisites, B.2.3 cap, TCTD conflicts, max_retakes, 0-TC caps, & K25 JP pairs via SSOT."""
+    if constraint_spec is None:
+        if isinstance(ctx, SolveContext) and flt is not None:
+            spec = CourseConstraintSpec.from_context(ctx, flt)
+        else:
+            existing_elig = tuple(ctx.get("eligible_new_codes") or ())
+            extra = tuple(dict.fromkeys([*existing_elig, *sorted(added_codes_after)]))
+            spec = CourseConstraintSpec.from_mapping(ctx, flt, extra_codes=extra)
+    else:
+        spec = constraint_spec
+    return spec.course_set_is_valid(added_codes_after, d1_codes)
 
 
 def _build_opportunity_if_valid(
@@ -571,20 +436,24 @@ def discover_rubric_upgrade_targets(
     """Discover Top-N What-If Rubric v2 upgrades over currently-FULL eligible sections."""
     flt_with_full = flt.model_copy(update={"exclude_full": False})
     ctx = _prepare_solve_context(workspace, flt_with_full, catalog_overlay=catalog_overlay)
-    chosen_d1, chosen_add = _reconstruct_baseline_assignment(baseline_cluster, ctx, workspace)
+    assessments = dict(ctx.assessments)
+    chosen_d1, chosen_add = _reconstruct_baseline_assignment(
+        baseline_cluster, ctx, workspace, assessments
+    )
     if not chosen_d1 and not chosen_add:
         return []
 
-    scoring_counts = _compute_scoring_counts(ctx, workspace)
+    constraint_spec = CourseConstraintSpec.from_context(ctx, flt_with_full)
+    scoring_counts = ctx.scoring_counts(workspace.target_semester)
     base_tc = int(baseline_cluster.get("total_credits") or flt.min_credits)
     avail_add_tc = sum(
-        max(0, ctx["courses_by_code"][c].credits)
-        for c in ctx["eligible_new_codes"]
-        if c in ctx["courses_by_code"] and ctx["usable_sections"].get(c)
+        constraint_spec.credit_value(c)
+        for c in ctx.eligible_new_codes
+        if c in ctx.courses_by_code and ctx.usable_sections.get(c)
     )
     max_possible_credits = max(
         base_tc,
-        min(flt.max_credits, ctx["d1_credits"] + avail_add_tc),
+        min(flt.max_credits, ctx.d1_credits + avail_add_tc),
     )
 
     base_cl = _build_and_score_candidate(
@@ -593,19 +462,18 @@ def discover_rubric_upgrade_targets(
         flt=flt_with_full,
         workspace=workspace,
         ctx=ctx,
+        assessments=assessments,
         max_possible_credits=max_possible_credits,
         scoring_counts=scoring_counts,
     )
     base_pillars = _pillar_scores_from_breakdown(base_cl["rubric_breakdown"])
 
-    courses_by_code: dict[str, WorkspaceCourse] = ctx["courses_by_code"]
-    usable_sections: dict[str, list[WorkspaceSection]] = ctx["usable_sections"]
-    assessments: dict[str, CourseAssessment] = ctx["assessments"]
-    d1_map: dict[str, str] = ctx["d1_map"]
-    locked_map: dict[str, str] = ctx["locked_map"]
-    pinned_set: set[str] = ctx["pinned_set"]
-    force_include_set: set[str] = ctx["force_include_set"]
-    eligible_new_codes: list[str] = ctx["eligible_new_codes"]
+    courses_by_code = ctx.courses_by_code
+    usable_sections = ctx.usable_sections
+    locked_map = ctx.locked_map
+    pinned_set = ctx.pinned_set
+    force_include_set = ctx.force_include_set
+    eligible_new_codes = ctx.eligible_new_codes
 
     d1_codes_set = set(chosen_d1)
     add_codes_set = {c.code for c, _, _ in chosen_add}
@@ -629,12 +497,8 @@ def discover_rubric_upgrade_targets(
         if prev is None or opp.score_delta > prev.score_delta:
             best_by_key[k] = opp
 
-    # Count current D1 edits
-    current_d1_edits = sum(
-        1
-        for dc, sec in chosen_d1.items()
-        if dc in d1_map and not section_matches_group(sec, d1_map[dc])
-    )
+    # Count current effective D1 edits via shared CourseConstraintSpec SSOT
+    current_d1_edits = constraint_spec.count_d1_edits(chosen_d1)
 
     # -------------------------------------------------------------------------
     # Shape 1: swap_section (alternative FULL section for an already-planned course)
@@ -651,7 +515,7 @@ def discover_rubric_upgrade_targets(
         for alt in usable_sections.get(c_obj.code, ()):
             if section_matches_group(alt, cur_sec.label) or not _want_section(alt):
                 continue
-            if _assignment_has_conflict(alt, other_secs, flt_with_full):
+            if constraint_spec.section_conflicts_with_others(alt, other_secs, code=c_obj.code):
                 continue
             eval_sec = (
                 _neutralize_target_seat_for_eval(alt, reference_sec=cur_sec)
@@ -666,6 +530,7 @@ def discover_rubric_upgrade_targets(
                 flt=flt_with_full,
                 workspace=workspace,
                 ctx=ctx,
+                assessments=assessments,
                 max_possible_credits=max_possible_credits,
                 scoring_counts=scoring_counts,
             )
@@ -684,7 +549,7 @@ def discover_rubric_upgrade_targets(
                 )
             )
 
-    if flt.allow_d1_edits and flt.max_d1_edits > 0:
+    if constraint_spec.max_d1_edits_allowed > 0:
         for dc, cur_sec in chosen_d1.items():
             if filter_code and dc != filter_code:
                 continue
@@ -694,15 +559,15 @@ def discover_rubric_upgrade_targets(
                 *(s for k, s in chosen_d1.items() if k != dc),
                 *(s for _, s, _ in chosen_add),
             ]
-            was_edited = not section_matches_group(cur_sec, d1_map[dc])
+            was_edited = constraint_spec.is_counted_d1_edit(dc, cur_sec)
             for alt in usable_sections.get(dc, ()):
                 if section_matches_group(alt, cur_sec.label) or not _want_section(alt):
                     continue
-                is_edit = not section_matches_group(alt, d1_map[dc])
+                is_edit = constraint_spec.is_counted_d1_edit(dc, alt)
                 next_edits = current_d1_edits + (1 if is_edit else 0) - (1 if was_edited else 0)
-                if next_edits > flt.max_d1_edits:
+                if next_edits > constraint_spec.max_d1_edits_allowed:
                     continue
-                if _assignment_has_conflict(alt, other_secs, flt_with_full):
+                if constraint_spec.section_conflicts_with_others(alt, other_secs, code=dc):
                     continue
                 eval_sec = (
                     _neutralize_target_seat_for_eval(alt, reference_sec=cur_sec)
@@ -717,6 +582,7 @@ def discover_rubric_upgrade_targets(
                     flt=flt_with_full,
                     workspace=workspace,
                     ctx=ctx,
+                    assessments=assessments,
                     max_possible_credits=max_possible_credits,
                     scoring_counts=scoring_counts,
                 )
@@ -747,10 +613,11 @@ def discover_rubric_upgrade_targets(
             external_candidates.append(code)
 
     # Cap search breadth cleanly to stay < 15ms even on large catalogs
+    grad_path_codes = ctx.graduation_path_codes
     external_candidates.sort(
         key=lambda c: (
             assessments[c].tier,
-            -int(c in ctx["rubric_context"].get("graduation_path_codes", ())),
+            -int(c in grad_path_codes),
             -len(assessments[c].unlocks_tq_codes),
             assessments[c].workload,
             c,
@@ -768,15 +635,17 @@ def discover_rubric_upgrade_targets(
     for code in external_candidates:
         c_obj = courses_by_code[code]
         assess = assessments[code]
-        add_tc = max(0, c_obj.credits)
+        add_tc = constraint_spec.credit_value(code)
         if base_total_tc + add_tc > flt.max_credits:
             continue
         next_codes = add_codes_set | {code}
-        if not _check_course_set_constraints(next_codes, d1_codes_set, ctx, flt=flt_with_full):
+        if not _check_course_set_constraints(
+            next_codes, d1_codes_set, ctx, flt=flt_with_full, constraint_spec=constraint_spec
+        ):
             continue
         secs_to_try = [s for s in usable_sections.get(code, ()) if _want_section(s)][:6]
         for sec in secs_to_try:
-            if _assignment_has_conflict(sec, all_base_secs, flt_with_full):
+            if constraint_spec.section_conflicts_with_others(sec, all_base_secs, code=code):
                 continue
             eval_sec = _neutralize_target_seat_for_eval(sec) if simulate_open_for_full else sec
             next_add = [*chosen_add, (c_obj, eval_sec, assess)]
@@ -786,6 +655,7 @@ def discover_rubric_upgrade_targets(
                 flt=flt_with_full,
                 workspace=workspace,
                 ctx=ctx,
+                assessments=assessments,
                 max_possible_credits=max(max_possible_credits, base_total_tc + add_tc),
                 scoring_counts=scoring_counts,
             )
@@ -822,18 +692,24 @@ def discover_rubric_upgrade_targets(
             continue
         for idx in replaceable_indices:
             c_old, _, _ = chosen_add[idx]
-            new_tc = base_total_tc - max(0, c_old.credits) + max(0, c_new.credits)
+            new_tc = (
+                base_total_tc
+                - constraint_spec.credit_value(c_old.code)
+                + constraint_spec.credit_value(c_new.code)
+            )
             if new_tc < flt.min_credits or new_tc > flt.max_credits:
                 continue
             next_codes = (add_codes_set - {c_old.code}) | {code}
-            if not _check_course_set_constraints(next_codes, d1_codes_set, ctx, flt=flt_with_full):
+            if not _check_course_set_constraints(
+                next_codes, d1_codes_set, ctx, flt=flt_with_full, constraint_spec=constraint_spec
+            ):
                 continue
             other_secs = [
                 *chosen_d1.values(),
                 *(s for j, (_, s, _) in enumerate(chosen_add) if j != idx),
             ]
             for sec in secs_to_try:
-                if _assignment_has_conflict(sec, other_secs, flt_with_full):
+                if constraint_spec.section_conflicts_with_others(sec, other_secs, code=code):
                     continue
                 eval_sec = (
                     _neutralize_target_seat_for_eval(sec, reference_sec=chosen_add[idx][1])
@@ -848,6 +724,7 @@ def discover_rubric_upgrade_targets(
                     flt=flt_with_full,
                     workspace=workspace,
                     ctx=ctx,
+                    assessments=assessments,
                     max_possible_credits=max(max_possible_credits, new_tc),
                     scoring_counts=scoring_counts,
                 )
