@@ -162,7 +162,11 @@ def test_production_csv_export_neutralizes_formulas_and_formats_sunday_and_weeks
     assert len(list(csv.reader(io.StringIO(clusters_bytes.decode("utf-8-sig"))))) >= 2
 
 
-def test_demo_workspace_and_cli_expose_only_live_web_command() -> None:
+def test_demo_workspace_and_cli_expose_only_live_web_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hcmut_planner import cli as cli_mod
+
     ws = _load_demo_workspace()
     assert ws.term == "DEMO-ONLY"
     res = solve_interactive(
@@ -183,10 +187,23 @@ def test_demo_workspace_and_cli_expose_only_live_web_command() -> None:
         assert "JP102" in picked
         assert "DM100" not in picked
 
+    captured: list[dict[str, object]] = []
+    monkeypatch.setattr(cli_mod, "run_web_server", lambda **kw: captured.append(kw))
+
     runner = CliRunner()
     help_run = runner.invoke(app, ["--help"])
     assert help_run.exit_code == 0
+    assert "Commands" in help_run.output
     assert "web" in help_run.output
+
+    # Real `hcmut-plan web` invocation (matches Dockerfile, Chay-Lich-Bach-Khoa.bat, lemmecum.cmd)
+    web_run = runner.invoke(app, ["web", "--host", "127.0.0.1", "--port", "0", "--no-browser"])
+    assert web_run.exit_code == 0, web_run.output
+    assert len(captured) == 1
+    assert captured[0]["host"] == "127.0.0.1"
+    assert captured[0]["port"] == 0
+    assert captured[0]["open_browser"] is False
+
     for retired_cmd in ("demo", "plan", "search", "catalog", "roadmap", "capture", "assemble"):
         retired_run = runner.invoke(app, [retired_cmd])
         assert retired_run.exit_code != 0

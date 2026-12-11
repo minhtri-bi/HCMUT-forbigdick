@@ -303,7 +303,6 @@ class MybkSessionRunner:
             )
             cur_flt = store.last_filter
             overlay_snap = store.catalog_overlay
-            queue = self.scan_queue
             scan_running = self.scan_status == "running"
             auth_gen = self._auth_generation
             if not is_demo and self.public_demo:
@@ -420,10 +419,7 @@ class MybkSessionRunner:
                     "state": state_payload,
                 }
 
-            ticket: _ScanTicket | None = None
             fresh_session_box: dict[str, Any] = {}
-            if queue is not None:
-                ticket = queue.acquire()
             try:
                 fetch_fn = quick_fetch_extra_courses_via_http
                 extra_kwargs: dict[str, Any] = {
@@ -442,7 +438,7 @@ class MybkSessionRunner:
                             dot_id, term_s, code_s, secs_t, source="crowd"
                         )
                     )
-                updated_ws = fetch_fn(ws, clean_codes, **extra_kwargs)
+                updated_ws = self.run_with_scan_slot(fetch_fn, ws, clean_codes, **extra_kwargs)
             except (ValueError, RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
                 if "SESSION_EXPIRED" in str(exc):
                     with self.lock:
@@ -455,9 +451,6 @@ class MybkSessionRunner:
                         "message": "Cần đăng nhập MyBK để quét lớp mở cho các mã môn vừa chọn.",
                     }
                 raise ValueError(_format_scan_worker_error(exc)) from exc
-            finally:
-                if queue is not None and ticket is not None:
-                    queue.release(ticket)
 
             sec_codes_after = {s.code.strip().upper() for s in updated_ws.sections}
             added_codes = [c for c in clean_codes if c in sec_codes_after]

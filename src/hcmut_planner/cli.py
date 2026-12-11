@@ -14,6 +14,11 @@ from .app.server import run_web_server
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
 
+@app.callback()
+def _cli_root() -> None:
+    """Lịch Bách Khoa (BK Plan) — read-only HCMUT course registration planner."""
+
+
 @contextmanager
 def _errors():
     try:

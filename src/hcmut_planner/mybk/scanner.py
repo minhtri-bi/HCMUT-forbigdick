@@ -1586,7 +1586,7 @@ def _scan_mybk_via_http(
                 active_term=eff_term,
                 program_name=tkb_prog_name,
                 student_class=tkb_student_class,
-                detected_prefix=str(tkb_data.get("detected_prefix") or "L"),
+                detected_prefix=str(tkb_data.get("detected_prefix") or ""),
                 courses=tuple(tkb_courses_map.values()),
                 active=tuple(tkb_data["active"]),
                 current_tkb_rows=tkb_rows_out,

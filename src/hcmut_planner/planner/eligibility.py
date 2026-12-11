@@ -1236,10 +1236,15 @@ def _prepare_solve_context(
                 }
             )
             opened_note = f" (hiện mở: {', '.join(opened_prefs[:4])})" if opened_prefs else ""
+            pref_label = (
+                f"thuộc nhóm {', '.join(flt.allowed_prefixes)}"
+                if flt.allowed_prefixes
+                else "phù hợp bộ lọc"
+            )
             _exclude(
                 code,
                 "no_section",
-                f"Không có lớp thuộc nhóm {', '.join(flt.allowed_prefixes)}{opened_note}",
+                f"Không có lớp {pref_label}{opened_note}",
                 "Ngoài khoa / nhóm",
             )
             continue

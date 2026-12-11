@@ -451,7 +451,9 @@ class DkmhBatchScraper:
                         attempted_ops = max(1, attempted_ops - len(prefixes))
                     retry_targets = {c for c in found_ids if c in target_codes}
                     if extra_open_selector is not None:
-                        retry_targets.update(extra_open_selector(found_ids))
+                        retry_targets.update(
+                            c for c in extra_open_selector(found_ids) if c in found_ids
+                        )
                     retry_codes = sorted(c for c in retry_targets if c not in sections_by_code)
                     for idx_r, code in enumerate(retry_codes, 1):
                         if on_course_progress is not None:
@@ -562,7 +564,7 @@ class DkmhBatchScraper:
 
             seq_targets = {c for c in found_ids if c in target_codes}
             if extra_open_selector is not None:
-                seq_targets.update(extra_open_selector(found_ids))
+                seq_targets.update(c for c in extra_open_selector(found_ids) if c in found_ids)
             seq_to_fetch = sorted(seq_targets)
 
             for idx_f, code in enumerate(seq_to_fetch, 1):

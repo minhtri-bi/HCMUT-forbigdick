@@ -449,8 +449,12 @@ def test_retired_legacy_and_root_shim_modules_are_removed(retired_mod: str) -> N
         importlib.import_module(retired_mod)
 
 
-def test_facade_override_deleted_and_live_entrypoints_preserved() -> None:
+def test_facade_override_deleted_and_live_entrypoints_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """facade_override is gone; live web/lemmecum/webapp/demo entrypoints stay intact."""
+    import sys
+
     assert not hasattr(domain_text, "facade_override")
 
     # Thin webapp.py exports match app.server directly
@@ -458,12 +462,35 @@ def test_facade_override_deleted_and_live_entrypoints_preserved() -> None:
     assert webapp.make_handler is app_server.make_handler
     assert webapp.run_web_server is app_server.run_web_server
 
-    # CLI preserves web + quick_web (lemmecum), and retires legacy Snapshot subcommands
+    # CLI preserves `hcmut-plan web` command group (Dockerfile / launchers) + `lemmecum` shortcut
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli_mod, "run_web_server", lambda **kw: calls.append(kw))
+
     runner = CliRunner()
     res_help = runner.invoke(cli_mod.app, ["--help"])
     assert res_help.exit_code == 0
+    assert "Commands" in res_help.output
     assert "web" in res_help.output
-    assert callable(cli_mod.quick_web)
+
+    # Docker CMD exact invocation: hcmut-plan web --host 0.0.0.0 --no-browser --cloud
+    res_docker = runner.invoke(
+        cli_mod.app, ["web", "--host", "0.0.0.0", "--port", "7860", "--no-browser", "--cloud"]
+    )
+    assert res_docker.exit_code == 0, res_docker.output
+    assert calls[-1]["host"] == "0.0.0.0"
+    assert calls[-1]["cloud_mode"] is True
+    assert calls[-1]["open_browser"] is False
+
+    # Direct `lemmecum` (`quick_web`) invocation without `web` subcommand
+    monkeypatch.setattr(
+        sys, "argv", ["lemmecum", "--host", "127.0.0.1", "--port", "0", "--no-browser"]
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        cli_mod.quick_web()
+    assert exc_info.value.code == 0
+    assert calls[-1]["host"] == "127.0.0.1"
+    assert calls[-1]["port"] == 0
+    assert calls[-1]["open_browser"] is False
 
     # Packaging & user-facing launchers intact
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -474,3 +501,203 @@ def test_facade_override_deleted_and_live_entrypoints_preserved() -> None:
     assert (REPO_ROOT / "Chay-Lich-Bach-Khoa.bat").is_file()
     assert (REPO_ROOT / ".github" / "workflows" / "release.yml").is_file()
     assert (SRC_ROOT / "demo.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# 7. Wave 4.3 review hardening: CAS service= bypasses, neutral diagnostics & L4/L5 boundaries
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "expected"),
+    [
+        (
+            "GET",
+            "https://sso.hcmut.edu.vn/cas/login?service=https%3A%2F%2Fmybk.hcmut.edu.vn%2Fdkmh%2FdangKyMonHocForm.action",
+            True,
+        ),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login", True),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=/app/login/cas", True),
+        ("POST", "https://sso.hcmut.edu.vn/cas/login?service=https://evil.example/steal", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=%20https://evil.example/steal", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=%5c%5cevil.example/steal", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=/%5cevil.example/steal", False),
+        (
+            "GET",
+            "https://sso.hcmut.edu.vn/cas/login?service=https://evil.example@mybk.hcmut.edu.vn/",
+            False,
+        ),
+        (
+            "GET",
+            "https://sso.hcmut.edu.vn/cas/login?service=https://mybk.hcmut.edu.vn:8443/app/",
+            False,
+        ),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=https://.hcmut.edu.vn/", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/logout?service=https://evil.example/", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/logout?url=https://evil.example/", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login/?service=https://evil.example/", False),
+        (
+            "GET",
+            "https://sso.hcmut.edu.vn/cas/login?service=https://mybk.hcmut.edu.vn/%0d%0aX-Injected:1",
+            False,
+        ),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=//evil.example/", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=javascript:alert(1)", False),
+        ("GET", "https://sso.hcmut.edu.vn/cas/login?service=http://mybk.hcmut.edu.vn/my/", False),
+    ],
+)
+def test_cas_sso_service_and_url_open_redirect_hardening(
+    method: str, url: str, expected: bool
+) -> None:
+    """Block all CAS SSO service=/url= open-redirect, CRLF, backslash, userinfo, and port bypasses."""
+    from hcmut_planner.mybk.security import (
+        _is_http_client_request_allowed,
+        is_request_allowed_readonly,
+    )
+
+    assert is_request_allowed_readonly(method, url) is expected
+    assert _is_http_client_request_allowed(method, url) is expected
+
+
+def test_neutral_filter_pairwise_conflict_reason_has_no_dangling_group_suffix() -> None:
+    """When allowed_prefixes=() (neutral default), conflict diagnostics stay grammatically clean."""
+    ws = WorkspaceData(
+        term="HK262",
+        target_semester=4,
+        earned_credits=60,
+        courses=(
+            WorkspaceCourse(code="CO2003", name="CTDL&GT", credits=4),
+            WorkspaceCourse(code="CO2007", name="Kiến trúc Máy tính", credits=4),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO2003",
+                group="L01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code="CO2007",
+                group="L01",
+                registered=10,
+                capacity=40,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS2"),),
+            ),
+        ),
+    )
+    res_neutral = solve_interactive(
+        ws, InteractiveFilter(min_credits=8, max_credits=12, pinned_codes=("CO2003", "CO2007"))
+    )
+    assert res_neutral["status"] == "INFEASIBLE"
+    conflicts_neutral = res_neutral.get("pairwise_conflicts") or []
+    assert conflicts_neutral
+    reason_neutral = conflicts_neutral[0]["reason"]
+    assert not reason_neutral.endswith(" ")
+    assert "trong nhóm" not in reason_neutral
+
+    res_scoped = solve_interactive(
+        ws,
+        InteractiveFilter(
+            min_credits=8,
+            max_credits=12,
+            allowed_prefixes=("L",),
+            pinned_codes=("CO2003", "CO2007"),
+        ),
+    )
+    conflicts_scoped = res_scoped.get("pairwise_conflicts") or []
+    assert conflicts_scoped
+    assert "trong nhóm L" in conflicts_scoped[0]["reason"]
+
+
+def test_wave42_boundary_dkmh_scraper_selector_guard_and_extra_fetch_semaphore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Wave 4.2 boundary fixes: extra_open_selector safety & fetch_extra_courses semaphore parity."""
+    import threading
+
+    from hcmut_planner.app import session_runner as app_session_runner
+    from hcmut_planner.app.state import AppState
+    from hcmut_planner.mybk.dkmh_scraper import DkmhBatchScraper
+    from hcmut_planner.mybk.http_client import ScanProgress
+
+    # 1. Sequential DkmhBatchScraper ignores unknown codes returned by extra_open_selector (no KeyError)
+    scraper = DkmhBatchScraper(
+        selected_hk_id="710",
+        selected_dot_id="705",
+        public_seats_term="HK262",
+        workers=1,
+        section_timeout=5.0,
+        cache_ttl=0.0,
+        ensure_dkmh_form=lambda: "",
+        post_with_retry=lambda *_a, **_kw: "",
+    )
+    res_batch = scraper.scrape(
+        target_codes=set(),
+        search_prefixes=(),
+        prefix_expected={},
+        found_ids={},
+        pre_resolved_codes=set(),
+        prog=ScanProgress(),
+        extra_open_selector=lambda _ids: ["GHOST999"],
+    )
+    assert res_batch.sections_by_code == {}
+    assert res_batch.failed_codes == set()
+
+    # 2. fetch_extra_courses respects scan_semaphore fallback when scan_queue is None
+    sem = threading.Semaphore(1)
+    entered = threading.Event()
+    release = threading.Event()
+    concurrent_peak = {"cur": 0, "max": 0}
+    counter_lock = threading.Lock()
+
+    def _fake_fetch(ws: WorkspaceData, _codes: list[str], **_kw: object) -> WorkspaceData:
+        with counter_lock:
+            concurrent_peak["cur"] += 1
+            concurrent_peak["max"] = max(concurrent_peak["max"], concurrent_peak["cur"])
+        entered.set()
+        release.wait(timeout=2.0)
+        with counter_lock:
+            concurrent_peak["cur"] -= 1
+        return ws
+
+    monkeypatch.setattr(app_session_runner, "quick_fetch_extra_courses_via_http", _fake_fetch)
+    st = AppState(root_dir=tmp_path, cloud_mode=True, scan_semaphore=sem, scan_queue=None)
+    st.load_workspace(
+        WorkspaceData(
+            term="HK262",
+            courses=(WorkspaceCourse(code="CO2003", name="CTDL&GT", credits=4),),
+            sections=(
+                WorkspaceSection(
+                    code="CO2003",
+                    group="L01",
+                    slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS2"),),
+                ),
+            ),
+        ),
+        save_cache=False,
+    )
+    with st.lock:
+        st.mybk_storage_state = {
+            "cookies": [{"name": "JSESSIONID", "value": "abc", "domain": "mybk.hcmut.edu.vn"}]
+        }
+
+    # Hold the semaphore externally; fetch_extra_courses must block until semaphore is released
+    assert sem.acquire(blocking=False)
+    done_ev = threading.Event()
+
+    def _worker() -> None:
+        try:
+            st.fetch_extra_courses(["IM1003"])
+        finally:
+            done_ev.set()
+
+    th = threading.Thread(target=_worker, daemon=True)
+    th.start()
+    assert not entered.wait(timeout=0.15), "fetch_extra_courses bypassed scan_semaphore fallback!"
+    sem.release()
+    assert entered.wait(timeout=2.0)
+    release.set()
+    th.join(timeout=3.0)
+    assert done_ev.is_set()
+    assert concurrent_peak["max"] == 1

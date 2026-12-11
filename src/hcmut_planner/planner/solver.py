@@ -1183,6 +1183,9 @@ class ClusterSearchRunner:
             p_solver.parameters.max_time_in_seconds = 0.5
             if p_solver.solve(pair_built.model) == cp_model.INFEASIBLE:
                 cf_kind, cf_detail = self._diagnose_pair_conflict(c1, c2)
+                pref_note = (
+                    f" trong nhóm {', '.join(flt.allowed_prefixes)}" if flt.allowed_prefixes else ""
+                )
                 pairwise_conflicts.append(
                     {
                         "code_a": c1,
@@ -1191,9 +1194,7 @@ class ClusterSearchRunner:
                         "name_b": ctx.courses_by_code[c2].name,
                         "kind": cf_kind,
                         "detail": cf_detail,
-                        "reason": (
-                            f"Trùng khung tiết hoặc vượt giới hạn đổi Đ1 trong nhóm {', '.join(flt.allowed_prefixes)}"
-                        ),
+                        "reason": f"Trùng khung tiết hoặc vượt giới hạn đổi Đ1{pref_note}",
                     }
                 )
         return pairwise_conflicts

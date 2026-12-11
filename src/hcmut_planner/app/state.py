@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import threading
+from collections import Counter
 from collections.abc import Callable, Sequence
 from importlib.resources import files
 from pathlib import Path
@@ -1077,7 +1078,7 @@ def _load_demo_workspace() -> WorkspaceData:
     prefixes = [
         m.group(0).upper() for s in sections if (m := re.match(r"^[A-Za-z]+", s.group)) is not None
     ]
-    detected = max(set(prefixes), key=prefixes.count) if prefixes else "L"
+    detected = Counter(prefixes).most_common(1)[0][0] if prefixes else "L"
     return WorkspaceData(
         term=term,
         dot_dk_name=f"{term} (demo)",

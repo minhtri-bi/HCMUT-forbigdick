@@ -196,6 +196,42 @@ def _sanitize_url_for_log(url: str) -> str:
     return safe_path or "<unknown>"
 
 
+def _is_hcmut_url_host(host: str) -> bool:
+    """Return True strictly for valid URL hostnames on ``hcmut.edu.vn`` (no leading/trailing dot)."""
+    clean = host.strip().lower()
+    if not clean or clean.startswith(".") or clean.endswith(".") or ".." in clean:
+        return False
+    return clean == "hcmut.edu.vn" or clean.endswith(".hcmut.edu.vn")
+
+
+def _is_safe_cas_service_url(raw_service: str) -> bool:
+    """Validate a CAS ``service=`` / ``url=`` parameter against open-redirect & CRLF attacks."""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_service):
+        return False
+    if raw_service != raw_service.strip():
+        return False
+    if "\\" in raw_service or raw_service.startswith("//"):
+        return False
+    try:
+        svc = urlsplit(raw_service)
+    except ValueError:
+        return False
+    if svc.scheme or svc.netloc:
+        if svc.scheme != "https":
+            return False
+        if svc.username is not None or svc.password is not None:
+            return False
+        try:
+            svc_port = svc.port
+        except ValueError:
+            return False
+        if svc_port not in (None, 443):
+            return False
+        if not _is_hcmut_url_host(svc.hostname or ""):
+            return False
+    return True
+
+
 def is_request_allowed_readonly(method: str, url: str) -> bool:
     """Exact positive read-only policy for MyBK SSO, SPA (CTĐT/TKB), and DKMH."""
     if not isinstance(url, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
@@ -206,7 +242,11 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
         return False
     if parts.scheme != "https":
         return False
-    if parts.port not in (None, 443):
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if port not in (None, 443):
         return False
     host = (parts.hostname or "").lower()
     m = method.upper()
@@ -215,20 +255,13 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
         return False
     low_path = clean_path.lower()
 
-    # 1. HCMUT CAS SSO login (block external open-redirect service= hosts)
+    # 1. HCMUT CAS SSO login & /cas/* (block external open-redirect service=/url= targets)
     if host == SSO_HOST:
+        if parts.query:
+            for qk, qv in parse_qsl(parts.query, keep_blank_values=True):
+                if qk.lower() in {"service", "url"} and qv and not _is_safe_cas_service_url(qv):
+                    return False
         if clean_path == "/cas/login" and m in {"GET", "POST"}:
-            if parts.query:
-                for qk, qv in parse_qsl(parts.query, keep_blank_values=True):
-                    if qk.lower() == "service" and qv:
-                        try:
-                            svc = urlsplit(qv)
-                        except ValueError:
-                            return False
-                        if (svc.scheme or svc.netloc) and (
-                            svc.scheme != "https" or not _is_hcmut_cookie_domain(svc.hostname or "")
-                        ):
-                            return False
             return True
         return m == "GET" and clean_path.startswith("/cas/")
 

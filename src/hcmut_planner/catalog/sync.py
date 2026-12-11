@@ -88,10 +88,6 @@ class _SafeSyncRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
-def _call_safe_https_fetch(*args: Any, **kwargs: Any) -> tuple[bytes, str]:
-    return _safe_https_fetch(*args, **kwargs)
-
-
 def _safe_https_fetch(
     url: str,
     *,
@@ -320,14 +316,14 @@ def _extract_td_drive_links(node: Any) -> list[dict[str, Any]]:
 
 def fetch_spa_curriculum_index(*, timeout: int = 30) -> dict[str, Any]:
     """Dynamically fetch the HCMUT SPA route chunk via strict HTTPS allowlist and extract all major rows."""
-    html_bytes, _ = _call_safe_https_fetch(HCMUT_INDEX_URL, timeout=timeout)
+    html_bytes, _ = _safe_https_fetch(HCMUT_INDEX_URL, timeout=timeout)
     page_html = html_bytes.decode("utf-8", errors="replace")
 
     home_match = re.search(r'src=["\'](/js/home/home\.[^"\']+\.js[^"\']*)["\']', page_html)
     if home_match is None:
         raise RuntimeError("Could not locate /js/home/home.*.js in HCMUT curriculum page HTML")
     home_js_url = urllib.parse.urljoin("https://hcmut.edu.vn", home_match.group(1))
-    home_bytes, _ = _call_safe_https_fetch(home_js_url, timeout=timeout)
+    home_bytes, _ = _safe_https_fetch(home_js_url, timeout=timeout)
     home_js = home_bytes.decode("utf-8", errors="replace")
 
     route_idx = home_js.find(HCMUT_ROUTE_PATH)
@@ -360,7 +356,7 @@ def fetch_spa_curriculum_index(*, timeout: int = 30) -> dict[str, Any]:
         if not chash:
             continue
         cand_url = f"https://hcmut.edu.vn{chunk_prefix}{cid}.{chash}.js"
-        cand_bytes, _ = _call_safe_https_fetch(cand_url, timeout=timeout)
+        cand_bytes, _ = _safe_https_fetch(cand_url, timeout=timeout)
         cand_js = cand_bytes.decode("utf-8", errors="replace")
         if "drive.google.com" in cand_js and "tbody" in cand_js:
             chosen_id = cid
@@ -653,7 +649,7 @@ def _download_drive_pdf_bytes_safe(
     cj = http.cookiejar.CookieJar()
     for url in urls:
         try:
-            raw, ctype = _call_safe_https_fetch(url, timeout=timeout, cookie_jar=cj)
+            raw, ctype = _safe_https_fetch(url, timeout=timeout, cookie_jar=cj)
         except (urllib.error.URLError, TimeoutError, OSError):
             continue
 
@@ -672,7 +668,7 @@ def _download_drive_pdf_bytes_safe(
                 confirm_url = None
             if confirm_url:
                 try:
-                    raw2, _ = _call_safe_https_fetch(confirm_url, timeout=timeout, cookie_jar=cj)
+                    raw2, _ = _safe_https_fetch(confirm_url, timeout=timeout, cookie_jar=cj)
                 except (urllib.error.URLError, TimeoutError, OSError):
                     continue
                 if is_valid_pdf_bytes(raw2):
