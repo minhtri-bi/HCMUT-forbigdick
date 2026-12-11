@@ -1208,45 +1208,70 @@ class SolveResponseAssembler:
         flt: InteractiveFilter,
         ctx: SolveContext,
         *,
+        constraint_spec: CourseConstraintSpec | None = None,
         catalog_overlay: dict[str, Any] | None = None,
     ) -> None:
         self.workspace = workspace
         self.flt = flt
         self.ctx = ctx
+        self.constraint_spec = (
+            constraint_spec
+            if constraint_spec is not None
+            else CourseConstraintSpec.from_context(ctx, flt)
+        )
         self.catalog_overlay = catalog_overlay
 
     def _section_fits_fixed_schedule(self, sec: WorkspaceSection) -> bool:
         flt = self.flt
         ctx = self.ctx
+        spec = self.constraint_spec
         if (flt.exclude_full and sec.is_full) or not sec.slots:
             return False
         if section_has_internal_campus_violation(
-            sec, flt.min_gap_periods, flt.forbid_same_day_switch
+            sec, spec.min_gap_periods, spec.forbid_same_day_switch
         ):
             return False
-        if _section_hits_busy_slots(sec, flt.custom_busy_slots):
+        if _section_hits_busy_slots(sec, spec.custom_busy_slots):
             return False
         needed_swaps = 0
-        for d_code, d1_sec in ctx.d1_original_sec.items():
+        for d_code in ctx.d1_map:
+            alt_secs = ctx.usable_sections.get(d_code, ())
+            d1_sec = ctx.d1_original_sec.get(d_code)
+            if d_code in spec.uncounted_d1_codes:
+                has_uncounted_alt = any(
+                    not (flt.exclude_full and alt.is_full)
+                    and spec.is_section_internally_allowed(d_code, alt)
+                    and not _section_hits_busy_slots(alt, spec.custom_busy_slots)
+                    and not _sections_conflict(
+                        sec, alt, spec.min_gap_periods, spec.forbid_same_day_switch
+                    )
+                    for alt in alt_secs
+                )
+                if not has_uncounted_alt:
+                    return False
+                continue
             if d1_sec is None:
                 continue
-            if _sections_conflict(sec, d1_sec, flt.min_gap_periods, flt.forbid_same_day_switch):
-                if not flt.allow_d1_edits or flt.max_d1_edits <= 0 or d_code in ctx.locked_map:
+            d1_ok = spec.is_section_internally_allowed(d_code, d1_sec) and not _sections_conflict(
+                sec, d1_sec, spec.min_gap_periods, spec.forbid_same_day_switch
+            )
+            if not d1_ok:
+                if d_code in spec.locked_map or spec.max_d1_edits_allowed <= 0:
                     return False
-                alt_secs = ctx.usable_sections.get(d_code, ())
                 has_compatible_alt = any(
                     alt is not d1_sec
                     and not (flt.exclude_full and alt.is_full)
-                    and not _section_hits_busy_slots(alt, flt.custom_busy_slots)
+                    and spec.is_section_internally_allowed(d_code, alt)
+                    and not _section_hits_busy_slots(alt, spec.custom_busy_slots)
                     and not _sections_conflict(
-                        sec, alt, flt.min_gap_periods, flt.forbid_same_day_switch
+                        sec, alt, spec.min_gap_periods, spec.forbid_same_day_switch
                     )
                     for alt in alt_secs
                 )
                 if not has_compatible_alt:
                     return False
                 needed_swaps += 1
-                if needed_swaps > flt.max_d1_edits:
+                if needed_swaps > spec.max_d1_edits_allowed:
                     return False
         return True
 
@@ -1720,7 +1745,13 @@ def solve_interactive(
     """Run full HCMUT eligibility audit + ranked multi-cluster CP-SAT optimization."""
     ctx = _prepare_solve_context(workspace, flt, catalog_overlay=catalog_overlay)
     constraint_spec = CourseConstraintSpec.from_context(ctx, flt)
-    assembler = SolveResponseAssembler(workspace, flt, ctx, catalog_overlay=catalog_overlay)
+    assembler = SolveResponseAssembler(
+        workspace,
+        flt,
+        ctx,
+        constraint_spec=constraint_spec,
+        catalog_overlay=catalog_overlay,
+    )
     tctd_recs = assembler.compute_tctd_recommendations()
     model_builder = CpSatModelBuilder(
         workspace,

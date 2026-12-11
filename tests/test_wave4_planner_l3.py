@@ -953,3 +953,555 @@ def test_scoring_facade_reexports_and_layer3_internal_acyclic_dag() -> None:
     for m in l3_graph:
         if m not in visited:
             _dfs(m)
+
+
+def test_course_constraint_spec_d1_and_override_parity_b23_tctd_k25_and_credits() -> None:
+    """CP-SAT & validate_course_set agree on D1+pinned B.2.3, D1+cand K25 JP, D1+cand TCTD conflict, & credits."""
+
+    def _cp_ok(spec: CourseConstraintSpec, chosen_added: set[str]) -> bool:
+        m = cp_model.CpModel()
+        tv = {c: m.new_bool_var(f"t_{c}") for c in spec.candidate_codes}
+        spec.apply_to_cp_model(
+            m,
+            tv,
+            include_credit_bounds=False,
+            include_max_retakes=True,
+            include_disallowed_zc=True,
+        )
+        for c in spec.candidate_codes:
+            m.add(tv[c] == (1 if c in chosen_added else 0))
+        return cp_model.CpSolver().solve(m) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+
+    # 1. B.2.3 override parity: D1 IM1013 + pinned IM1023 allowed; 3rd non-overridden IM1025 blocked
+    ws_b23 = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        target_semester=4,
+        earned_credits=45,
+        registered_d1={"IM1013": "L01"},
+        courses=(
+            WorkspaceCourse(
+                code="IM1013",
+                name="Kinh tế học đại cương",
+                credits=3,
+                groups=("B.2.3",),
+                canonical_category="management",
+            ),
+            WorkspaceCourse(
+                code="IM1023",
+                name="Quản trị kinh doanh cho Kỹ sư",
+                credits=3,
+                groups=("B.2.3",),
+                canonical_category="management",
+            ),
+            WorkspaceCourse(
+                code="IM1025",
+                name="Quản lý dự án cho Kỹ sư",
+                credits=3,
+                groups=("B.2.3",),
+                canonical_category="management",
+            ),
+            WorkspaceCourse(
+                code="EE2003",
+                name="Mạch điện tử",
+                credits=3,
+                mandatory_term=4,
+                is_mandatory=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="IM1013",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="IM1023",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="IM1025",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS1"),),
+            ),
+        ),
+    )
+    flt_d1_pin = InteractiveFilter(
+        min_credits=6, max_credits=12, allowed_prefixes=("L",), pinned_codes=("IM1023",)
+    )
+    ctx_d1_pin = _prepare_solve_context(ws_b23, flt_d1_pin)
+    spec_d1_pin = CourseConstraintSpec.from_context(
+        ctx_d1_pin, flt_d1_pin, extra_codes=("IM1023", "IM1025", "EE2003")
+    )
+    assert _cp_ok(spec_d1_pin, {"IM1023", "EE2003"}) is True
+    assert spec_d1_pin.validate_course_set({"IM1023", "EE2003"}, {"IM1013"}) == (True, "")
+    assert _cp_ok(spec_d1_pin, {"IM1023", "IM1025"}) is False
+    assert spec_d1_pin.validate_course_set({"IM1023", "IM1025"}, {"IM1013"}) == (
+        False,
+        "b23_limit_exceeded",
+    )
+
+    # 2. Two explicitly pinned B.2.3 courses (0 in D1) allowed; 3rd unpinned B.2.3 blocked
+    ws_two_pins = ws_b23.model_copy(update={"registered_d1": {}})
+    flt_two_pins = InteractiveFilter(
+        min_credits=6,
+        max_credits=12,
+        allowed_prefixes=("L",),
+        pinned_codes=("IM1013", "IM1023"),
+    )
+    ctx_two_pins = _prepare_solve_context(ws_two_pins, flt_two_pins)
+    spec_two_pins = CourseConstraintSpec.from_context(ctx_two_pins, flt_two_pins)
+    assert "IM1025" in spec_two_pins.candidate_codes
+    assert _cp_ok(spec_two_pins, {"IM1013", "IM1023"}) is True
+    assert spec_two_pins.validate_course_set({"IM1013", "IM1023"}, set()) == (True, "")
+    assert _cp_ok(spec_two_pins, {"IM1013", "IM1023", "IM1025"}) is False
+    assert spec_two_pins.validate_course_set({"IM1013", "IM1023", "IM1025"}, set()) == (
+        False,
+        "b23_limit_exceeded",
+    )
+
+    # 3. ĐHNB K25+ KT already in D1 + KN in eligible_new_codes -> omitting KN rejected by BOTH CP-SAT & validator
+    kt_code, kn_code = JP_DHNB_K25_PAIRS[0]
+    ws_jp_d1 = WorkspaceData(
+        term="HK262",
+        program_name="Khoa học Máy tính - Chương trình Định hướng Nhật Bản (K2025)",
+        faculty_name="Khoa Khoa học và Kỹ thuật Máy tính",
+        student_class="MT25KHNB01",
+        cohort_year=2025,
+        detected_prefix="A",
+        target_semester=2,
+        earned_credits=45,
+        registered_d1={kt_code: "A01"},
+        courses=(
+            WorkspaceCourse(
+                code="CO1007",
+                name="Cấu trúc rời rạc",
+                credits=4,
+                mandatory_term=2,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code=kt_code,
+                name="Tiếng Nhật 1 - Kiến thức",
+                credits=0,
+                mandatory_term=2,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code=kn_code,
+                name="Tiếng Nhật 1 - Kỹ năng",
+                credits=0,
+                mandatory_term=2,
+                is_mandatory=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="CO1007",
+                group="A01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=5, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code=kt_code,
+                group="A01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS2"),),
+            ),
+            WorkspaceSection(
+                code=kn_code,
+                group="A01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS2"),),
+            ),
+        ),
+    )
+    flt_jp = InteractiveFilter(
+        min_credits=4,
+        max_credits=12,
+        allowed_prefixes=("A",),
+        zero_credit_mode="include",
+        zero_credit_buckets=("jp_lang",),
+    )
+    ctx_jp = _prepare_solve_context(ws_jp_d1, flt_jp)
+    spec_jp = CourseConstraintSpec.from_context(ctx_jp, flt_jp)
+    assert _cp_ok(spec_jp, {"CO1007"}) is False
+    assert spec_jp.validate_course_set({"CO1007"}, {kt_code}) == (
+        False,
+        f"dhnb_k25_jp_pair:{kt_code}<->{kn_code}",
+    )
+    assert _cp_ok(spec_jp, {"CO1007", kn_code}) is True
+    assert spec_jp.validate_course_set({"CO1007", kn_code}, {kt_code}) == (True, "")
+
+    # 4. TCTD conflict against D1 (GE1013 in D1 + CI1069 in candidates)
+    ws_tctd = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        target_semester=4,
+        earned_credits=45,
+        registered_d1={"GE1013": "L01"},
+        courses=(
+            WorkspaceCourse(
+                code="EE2003", name="Mạch điện tử", credits=3, mandatory_term=4, is_mandatory=True
+            ),
+            WorkspaceCourse(
+                code="GE1013",
+                name="Môi trường và con người",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+            WorkspaceCourse(
+                code="CI1069",
+                name="Kỹ thuật môi trường đại cương",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="GE1013",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="CI1069",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS1"),),
+            ),
+        ),
+    )
+    flt_tctd = InteractiveFilter(min_credits=6, max_credits=12, allowed_prefixes=("L",))
+    ctx_tctd = _prepare_solve_context(ws_tctd, flt_tctd)
+    spec_tctd = CourseConstraintSpec.from_context(ctx_tctd, flt_tctd)
+    assert _cp_ok(spec_tctd, {"EE2003", "CI1069"}) is False
+    ok_tc, reason_tc = spec_tctd.validate_course_set({"EE2003", "CI1069"}, {"GE1013"})
+    assert ok_tc is False and reason_tc.startswith("tctd_conflict:")
+    assert _cp_ok(spec_tctd, {"EE2003"}) is True
+
+    # Explicitly pinning CI1069 overrides the D1 TCTD conflict consistently in both CP-SAT & validator
+    flt_tctd_pin = flt_tctd.model_copy(update={"pinned_codes": ("CI1069",)})
+    ctx_tctd_pin = _prepare_solve_context(ws_tctd, flt_tctd_pin)
+    spec_tctd_pin = CourseConstraintSpec.from_context(ctx_tctd_pin, flt_tctd_pin)
+    assert _cp_ok(spec_tctd_pin, {"EE2003", "CI1069"}) is True
+    assert spec_tctd_pin.validate_course_set({"EE2003", "CI1069"}, {"GE1013"}) == (True, "")
+
+    # 5. Credit-bound validation respects subset d1_codes and deduplicates overlapping added/d1 sets
+    assert spec_d1_pin.validate_course_set({"EE2003"}, set(), check_credit_bounds=True) == (
+        False,
+        "below_min_credits",
+    )
+    flt_exact6 = InteractiveFilter(min_credits=6, max_credits=6, allowed_prefixes=("L",))
+    ctx_exact6 = _prepare_solve_context(ws_b23, flt_exact6)
+    spec_exact6 = CourseConstraintSpec.from_context(ctx_exact6, flt_exact6)
+    assert spec_exact6.validate_course_set(
+        {"IM1013", "EE2003"}, {"IM1013"}, check_credit_bounds=True
+    ) == (True, "")
+
+
+def test_assembler_section_fits_and_forbid_same_day_switch_cross_course_parity() -> None:
+    """SolveResponseAssembler reuses CourseConstraintSpec (blocked D1 & internal campus) and fixed-D1 switch parity."""
+    # Case 1: Blocked original D1 L01 -> alt L02 on Day 4 (uncounted edit) lets Day 2 TCTD GE1013 fit
+    ws_blk = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        target_semester=4,
+        earned_credits=45,
+        registered_d1={"EE2003": "L01"},
+        courses=(
+            WorkspaceCourse(
+                code="EE2003", name="Mạch điện tử", credits=3, mandatory_term=4, is_mandatory=True
+            ),
+            WorkspaceCourse(
+                code="GE1013",
+                name="Môi trường và con người",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L02",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="GE1013",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+        ),
+    )
+    flt_blk = InteractiveFilter(
+        min_credits=6,
+        max_credits=9,
+        allowed_prefixes=("L",),
+        allow_d1_edits=False,
+        max_d1_edits=0,
+        blocked_sections=(BlockedSection(code="EE2003", group="L01"),),
+    )
+    res_blk = solve_interactive(ws_blk, flt_blk)
+    assert res_blk["status"] == "OPTIMAL"
+    ge_cand = next(c for c in res_blk["candidates"] if c["code"] == "GE1013")
+    assert ge_cand["tctd_schedule_fits"] is True
+
+    # Case 2: Alt D1 L02 violates internal CS1->CS2 gap=0 under forbid_same_day_switch=True -> must NOT fit
+    ws_bad_alt = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        target_semester=4,
+        earned_credits=45,
+        registered_d1={"EE2003": "L01"},
+        courses=ws_blk.courses,
+        sections=(
+            WorkspaceSection(
+                code="EE2003",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE2003",
+                group="L02",
+                registered=10,
+                capacity=50,
+                slots=(
+                    WorkspaceSlot(day=4, start=2, end=3, campus="CS1"),
+                    WorkspaceSlot(day=4, start=4, end=5, campus="CS2"),
+                ),
+            ),
+            WorkspaceSection(
+                code="GE1013",
+                group="L01",
+                registered=10,
+                capacity=50,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+        ),
+    )
+    flt_strict = InteractiveFilter(
+        min_credits=6,
+        max_credits=9,
+        allowed_prefixes=("L",),
+        allow_d1_edits=True,
+        max_d1_edits=1,
+        min_gap_periods=2,
+        forbid_same_day_switch=True,
+    )
+    res_bad = solve_interactive(ws_bad_alt, flt_strict)
+    assert res_bad["status"] == "INFEASIBLE"
+    ge_bad = next(c for c in res_bad["candidates"] if c["code"] == "GE1013")
+    assert ge_bad["tctd_schedule_fits"] is False
+
+    # Case 3: Exempted fixed-D1 intra-section CS1+CS2 on Day 2 keeps D1_ONLY while rejecting a Day 2 CS2 candidate
+    ws_fixed_cross = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        target_semester=4,
+        earned_credits=45,
+        registered_d1={"ME2901": "L01"},
+        courses=(
+            WorkspaceCourse(
+                code="ME2901",
+                name="Cơ học kỹ thuật mẫu",
+                credits=3,
+                mandatory_term=4,
+                is_mandatory=True,
+            ),
+            WorkspaceCourse(
+                code="ME2903",
+                name="Sức bền vật liệu mẫu",
+                credits=3,
+                mandatory_term=4,
+                is_mandatory=True,
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="ME2901",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(
+                    WorkspaceSlot(day=2, start=2, end=3, campus="CS1", weeks=(1, 2, 3, 4)),
+                    WorkspaceSlot(day=2, start=4, end=5, campus="CS2", weeks=(1, 2, 3, 4)),
+                ),
+            ),
+            WorkspaceSection(
+                code="ME2903",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=8, end=9, campus="CS2", weeks=(1, 2, 3, 4)),),
+            ),
+        ),
+    )
+    flt_fixed_cross = InteractiveFilter(
+        min_credits=3,
+        max_credits=9,
+        allowed_prefixes=("L",),
+        allow_d1_edits=True,
+        max_d1_edits=0,
+        min_gap_periods=2,
+        forbid_same_day_switch=True,
+    )
+    res_fc = solve_interactive(ws_fixed_cross, flt_fixed_cross)
+    assert res_fc["status"] == "OPTIMAL"
+    assert [c["cluster_id"] for c in res_fc["clusters"]] == ["D1_ONLY"]
+
+
+def test_upgrade_radar_respects_elective_credit_cap_ssot() -> None:
+    """Seat Radar must reject FULL over-quota free_elective upgrades via CourseConstraintSpec."""
+    ws = WorkspaceData(
+        term="HK262",
+        detected_prefix="L",
+        target_semester=5,
+        earned_credits=60,
+        grades=(
+            Grade(code="FE1001", score=8.0, letter="A"),
+            Grade(code="FE1002", score=8.0, letter="A"),
+            Grade(code="FE1003", score=8.0, letter="A"),
+        ),
+        courses=(
+            WorkspaceCourse(
+                code="FE1001",
+                name="Tự chọn tự do 1",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+            WorkspaceCourse(
+                code="FE1002",
+                name="Tự chọn tự do 2",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+            WorkspaceCourse(
+                code="FE1003",
+                name="Tự chọn tự do 3",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+            WorkspaceCourse(
+                code="EE3901",
+                name="Hệ thống điện mẫu",
+                credits=4,
+                mandatory_term=5,
+                is_mandatory=True,
+                canonical_category="major_core",
+            ),
+            WorkspaceCourse(
+                code="EE3902",
+                name="Điện tử công suất mẫu",
+                credits=4,
+                mandatory_term=5,
+                is_mandatory=True,
+                canonical_category="major_core",
+            ),
+            WorkspaceCourse(
+                code="EE3903",
+                name="Điều khiển tự động mẫu",
+                credits=4,
+                mandatory_term=5,
+                is_mandatory=True,
+                canonical_category="major_core",
+            ),
+            WorkspaceCourse(
+                code="FE1004",
+                name="Tự chọn tự do dư định mức",
+                credits=3,
+                outside_ctdt=True,
+                canonical_category="free_elective",
+            ),
+        ),
+        sections=(
+            WorkspaceSection(
+                code="EE3901",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=2, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE3902",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=3, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="EE3903",
+                group="L01",
+                registered=20,
+                capacity=60,
+                slots=(WorkspaceSlot(day=4, start=2, end=4, campus="CS1"),),
+            ),
+            WorkspaceSection(
+                code="FE1004",
+                group="L01",
+                registered=50,
+                capacity=50,
+                slots=(WorkspaceSlot(day=5, start=2, end=4, campus="CS1"),),
+            ),
+        ),
+    )
+    flt = InteractiveFilter(
+        min_credits=12,
+        max_credits=18,
+        rank_mode="max_credits",
+        exclude_full=True,
+        allowed_prefixes=("L",),
+    )
+    base_res = solve_interactive(ws, flt)
+    assert base_res["status"] == "OPTIMAL"
+    base_plan = base_res["clusters"][0]
+    assert base_plan["total_credits"] == 12
+
+    opps = discover_rubric_upgrade_targets(ws, flt, base_plan, min_score_gain=0.1)
+    assert not any(o.target_code == "FE1004" for o in opps), (
+        f"Over-quota free_elective FE1004 should be rejected by elective credit cap, got: {opps}"
+    )

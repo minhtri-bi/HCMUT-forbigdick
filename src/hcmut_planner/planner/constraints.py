@@ -251,11 +251,16 @@ class CourseConstraintSpec:
                 )
                 max_avail_tc -= total_cat_cr - eff_cap
 
-        # Pairwise TCTD content-conflict pairs (exempt only if both explicitly overridden)
+        # Pairwise TCTD content-conflict pairs (exempt when both overridden, or one in D1 & partner overridden)
         conflict_pairs: list[tuple[str, str]] = []
         for ca, cb in get_tctd_conflict_pairs():
-            if not (ca in override_set and cb in override_set):
-                conflict_pairs.append((ca, cb))
+            if (
+                (ca in override_set and cb in override_set)
+                or (ca in d1_set and cb in override_set)
+                or (cb in d1_set and ca in override_set)
+            ):
+                continue
+            conflict_pairs.append((ca, cb))
 
         # Per-group zero-credit caps & disallowed non-CP-SAT 0-TC courses
         zc_cap_groups: dict[str, list[str]] = defaultdict(list)
@@ -451,7 +456,9 @@ class CourseConstraintSpec:
         """
         added_set = set(added_codes)
         d1_set = set(d1_codes)
+        added_only = added_set - d1_set
         all_taken = added_set | d1_set
+        override_set = self.pinned_codes | self.force_include_codes
 
         if check_pins:
             for p_code in self.pinned_codes:
@@ -459,7 +466,12 @@ class CourseConstraintSpec:
                     return False, f"missing_pinned:{p_code}"
 
         if check_credit_bounds:
-            total_tc = self.d1_credits + sum(self.credit_value(c) for c in added_set)
+            d1_tc = (
+                self.d1_credits
+                if d1_set == set(self.d1_map)
+                else sum(self.credit_value(c) for c in d1_set)
+            )
+            total_tc = d1_tc + sum(self.credit_value(c) for c in added_only)
             if total_tc < self.min_credits:
                 return False, "below_min_credits"
             if total_tc > self.max_credits:
@@ -469,8 +481,12 @@ class CourseConstraintSpec:
             if c_code in all_taken and req not in all_taken:
                 return False, f"missing_corequisite:{c_code}->{req}"
 
+        # Non-overridden B.2.3 candidates may not push total B.2.3 count above 1
+        non_ov_b23_added = [
+            c for c in added_only if c in self.b23_all_codes and c not in override_set
+        ]
         b23_cnt = sum(1 for c in all_taken if c in self.b23_all_codes)
-        if b23_cnt > 1:
+        if non_ov_b23_added and b23_cnt > 1:
             return False, "b23_limit_exceeded"
 
         for ca, cb in self.tctd_conflict_pairs:
@@ -478,16 +494,16 @@ class CourseConstraintSpec:
                 return False, f"tctd_conflict:{ca}<->{cb}"
 
         if self.max_retakes is not None:
-            retake_cnt = sum(1 for c in added_set if c in self.capped_retake_codes)
+            retake_cnt = sum(1 for c in added_only if c in self.capped_retake_codes)
             if retake_cnt > self.max_retakes:
                 return False, "max_retakes_exceeded"
 
-        for c in added_set:
+        for c in added_only:
             if c in self.disallowed_zero_credit_codes:
                 return False, f"disallowed_zero_credit:{c}"
 
         for zc_cap in self.zero_credit_group_caps:
-            cnt = sum(1 for c in zc_cap.codes if c in added_set)
+            cnt = sum(1 for c in zc_cap.codes if c in added_only)
             if cnt > zc_cap.effective_limit:
                 return False, f"zero_credit_group_cap:{zc_cap.group_key}"
 
@@ -497,7 +513,7 @@ class CourseConstraintSpec:
 
         if check_elective_caps:
             for cap in self.elective_credit_caps:
-                used_cr = sum(self.credit_value(c) for c in cap.codes if c in added_set)
+                used_cr = sum(self.credit_value(c) for c in cap.codes if c in added_only)
                 if used_cr > cap.effective_cap:
                     return False, f"elective_cap:{cap.category}"
 
@@ -536,20 +552,23 @@ class CourseConstraintSpec:
             if code in take_var:
                 model.add(take_var[code] == 1)
 
-        # Max 1 B.2.3 general management course (protects QLCN IM2xxx-4xxx & exempt TCTD like IM1021)
-        b23_vars = [take_var[c] for c in self.b23_candidate_codes if c in take_var]
-        if self.b23_d1_count >= 1:
-            non_ov_b23 = [
-                take_var[c]
-                for c in self.b23_candidate_codes
-                if c in take_var
-                and c not in self.pinned_codes
-                and c not in self.force_include_codes
-            ]
-            if non_ov_b23:
+        # Max 1 B.2.3 general management course via non-overridden picks
+        # (protects QLCN IM2xxx-4xxx, exempt TCTD like IM1021, and explicit user pins/force-includes)
+        override_set = self.pinned_codes | self.force_include_codes
+        non_ov_b23 = [
+            take_var[c] for c in self.b23_candidate_codes if c in take_var and c not in override_set
+        ]
+        ov_b23 = [
+            take_var[c] for c in self.b23_candidate_codes if c in take_var and c in override_set
+        ]
+        if non_ov_b23:
+            if self.b23_d1_count >= 1:
                 model.add(sum(non_ov_b23) == 0)
-        elif len(b23_vars) > 1:
-            model.add(sum(b23_vars) <= 1)
+            else:
+                if len(non_ov_b23) > 1:
+                    model.add(sum(non_ov_b23) <= 1)
+                for ov_v in ov_b23:
+                    model.add(sum(non_ov_b23) + ov_v <= 1)
 
         # TCTD & Major Elective remaining-credit caps
         for cap in self.elective_credit_caps:
@@ -557,10 +576,14 @@ class CourseConstraintSpec:
             if cap_terms:
                 model.add(sum(cap_terms) <= cap.effective_cap)
 
-        # Pairwise TCTD content-conflict guards
+        # Pairwise TCTD content-conflict guards (including conflicts against already-registered D1)
         for ca, cb in self.tctd_conflict_pairs:
             if ca in take_var and cb in take_var:
                 model.add_at_most_one(take_var[ca], take_var[cb])
+            elif ca in self.d1_map and cb in take_var:
+                model.add(take_var[cb] == 0)
+            elif cb in self.d1_map and ca in take_var:
+                model.add(take_var[ca] == 0)
 
         # Per-group zero-credit caps
         for zc_cap in self.zero_credit_group_caps:
@@ -568,15 +591,33 @@ class CourseConstraintSpec:
             if len(grp_vars) > zc_cap.effective_limit:
                 model.add(sum(grp_vars) <= zc_cap.effective_limit)
 
-        # Corequisite (SH) hard coupling
+        # Corequisite (SH) hard coupling (including D1 & missing candidate-pool partners)
+        cand_set = set(self.candidate_codes)
         for c_code, req in self.corequisite_implications:
-            if c_code in take_var and req in take_var:
-                model.add(take_var[c_code] <= take_var[req])
+            if c_code in take_var:
+                if req in take_var:
+                    model.add(take_var[c_code] <= take_var[req])
+                elif req not in self.d1_map and req in cand_set:
+                    model.add(take_var[c_code] == 0)
+            elif c_code in self.d1_map and req in take_var:
+                model.add(take_var[req] == 1)
 
-        # ĐHNB K25+ Japanese KT + KN pairing
+        # ĐHNB K25+ Japanese KT + KN pairing (including when one half is already registered in D1)
         for kt_code, kn_code in self.dhnb_k25_jp_pairs:
-            if kt_code in take_var and kn_code in take_var:
+            kt_in_tv = kt_code in take_var
+            kn_in_tv = kn_code in take_var
+            kt_in_d1 = kt_code in self.d1_map
+            kn_in_d1 = kn_code in self.d1_map
+            if kt_in_tv and kn_in_tv:
                 model.add(take_var[kt_code] == take_var[kn_code])
+            elif kt_in_d1 and kn_in_tv:
+                model.add(take_var[kn_code] == 1)
+            elif kn_in_d1 and kt_in_tv:
+                model.add(take_var[kt_code] == 1)
+            elif kt_in_tv and not kn_in_d1:
+                model.add(take_var[kt_code] == 0)
+            elif kn_in_tv and not kt_in_d1:
+                model.add(take_var[kn_code] == 0)
 
         if include_credit_bounds:
             total_tc_expr = self.d1_credits + sum(

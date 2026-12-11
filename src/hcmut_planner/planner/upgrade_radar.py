@@ -328,6 +328,7 @@ def _check_course_set_constraints(
     *,
     flt: InteractiveFilter | None = None,
     constraint_spec: CourseConstraintSpec | None = None,
+    check_elective_caps: bool = False,
 ) -> bool:
     """Validate SH corequisites, B.2.3 cap, TCTD conflicts, max_retakes, 0-TC caps, & K25 JP pairs via SSOT."""
     if constraint_spec is None:
@@ -339,7 +340,11 @@ def _check_course_set_constraints(
             spec = CourseConstraintSpec.from_mapping(ctx, flt, extra_codes=extra)
     else:
         spec = constraint_spec
-    return spec.course_set_is_valid(added_codes_after, d1_codes)
+    return spec.course_set_is_valid(
+        added_codes_after,
+        d1_codes,
+        check_elective_caps=check_elective_caps,
+    )
 
 
 def _build_opportunity_if_valid(
@@ -640,7 +645,12 @@ def discover_rubric_upgrade_targets(
             continue
         next_codes = add_codes_set | {code}
         if not _check_course_set_constraints(
-            next_codes, d1_codes_set, ctx, flt=flt_with_full, constraint_spec=constraint_spec
+            next_codes,
+            d1_codes_set,
+            ctx,
+            flt=flt_with_full,
+            constraint_spec=constraint_spec,
+            check_elective_caps=True,
         ):
             continue
         secs_to_try = [s for s in usable_sections.get(code, ()) if _want_section(s)][:6]
@@ -701,7 +711,12 @@ def discover_rubric_upgrade_targets(
                 continue
             next_codes = (add_codes_set - {c_old.code}) | {code}
             if not _check_course_set_constraints(
-                next_codes, d1_codes_set, ctx, flt=flt_with_full, constraint_spec=constraint_spec
+                next_codes,
+                d1_codes_set,
+                ctx,
+                flt=flt_with_full,
+                constraint_spec=constraint_spec,
+                check_elective_caps=True,
             ):
                 continue
             other_secs = [
