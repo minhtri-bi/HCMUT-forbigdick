@@ -1,12 +1,7 @@
-  const SCREEN1_DOT_ONCLICK_RE =
-    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
   const SCREEN1_DOT_LOCK_RE =
     /getLichDangKyByDotDKId\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,)]+)(?:,\s*(?:'([^']*)'|"([^"]*)"))?/i;
   const SCREEN1_NAV_COOLDOWN_MS = 4000;
-  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
-  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
   const SCREEN2_NAV_COOLDOWN_MS = 4000;
-  const USER_SCROLL_COOLDOWN_MS = 5000;
   const SEARCH_INPUT_SELECTOR =
     'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
 
@@ -70,7 +65,7 @@
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      if (!isLeafCoursePanel(panel)) continue;
+      if (!isLeafCoursePanel(panel) || !isElementVisible(panel)) continue;
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
       if (typeof titleEl.closest === "function" && titleEl.closest(".panel") !== panel) continue;
@@ -115,7 +110,7 @@
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      if (!isLeafCoursePanel(panel)) continue;
+      if (!isLeafCoursePanel(panel) || !isElementVisible(panel)) continue;
       if (panel.querySelector("table.gridTable")) continue;
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
@@ -583,6 +578,7 @@
     );
 
     // Group rows by enclosing table
+    hasScreen1DotHighlights = false;
     const byTable = new Map();
     for (let i = 0; i < candidateRows.length; i++) {
       const tr = candidateRows[i];
@@ -686,6 +682,7 @@
         const tr = rows[i];
         if (tr === bestRow) {
           tr.classList.add("bkplan-tm-dot-target");
+          hasScreen1DotHighlights = true;
           const tds = getDirectCells(tr);
           let hostTd = tds.length >= 2 ? tds[1] : tds[0];
           for (let k = 0; k < tds.length; k++) {
@@ -705,6 +702,7 @@
           appendBadge(hostTd, badgeText, "bkplan-tm-badge-emerald-solid");
         } else if (dimOn) {
           tr.classList.add("bkplan-tm-row-dim");
+          hasScreen1DotHighlights = true;
         }
       }
 
@@ -796,6 +794,26 @@
     return labelFallback;
   }
 
+  function clearScreen1DotArtifacts(forceQuery) {
+    if (!forceQuery && !hasScreen1DotHighlights) return;
+    const prevDotRows = document.querySelectorAll("tr.bkplan-tm-dot-target, tr.bkplan-tm-row-dim");
+    for (let i = 0; i < prevDotRows.length; i++) {
+      const tr = prevDotRows[i];
+      if (hudEl && hudEl.contains(tr)) continue;
+      if (tr.closest("table.gridTable")) continue;
+      const oc = String(tr.getAttribute("onclick") || "");
+      if (oc.includes("getThongTinNhomLopMonHoc")) continue;
+      if (
+        tr.classList.contains("bkplan-tm-dot-target") ||
+        (tr.classList.contains("bkplan-tm-row-dim") &&
+          (SCREEN1_DOT_ONCLICK_RE.test(oc) || DOT_CODE_TEST_RE.test(getRowJoinedText(tr))))
+      ) {
+        clearRowHighlight(tr);
+      }
+    }
+    hasScreen1DotHighlights = false;
+  }
+
   function clearScreen2CtaArtifacts(forceQuery) {
     const oldCallout = document.getElementById(SCREEN2_CALLOUT_ID);
     if (oldCallout) oldCallout.remove();
@@ -811,6 +829,16 @@
   function clearSearchGuideIfPresent() {
     const oldGuide = document.getElementById(SEARCH_GUIDE_ID);
     if (oldGuide) oldGuide.remove();
+  }
+
+  function leaveScreen3Cleanup() {
+    clearSearchGuideIfPresent();
+    if (stepMachine.advanceTimer || stepMachine.code || stepMachine.phase !== "idle") {
+      resetStepMachine("");
+    }
+    if (lastActiveScreen === "screen3") {
+      syncActiveSwapPanelClass(null);
+    }
   }
 
   function scrollScreen2CtaIntoView(ctaBtn) {
@@ -2530,7 +2558,7 @@
 
       if (activeScreen === "screen1") {
         clearScreen2CtaArtifacts(false);
-        clearSearchGuideIfPresent();
+        leaveScreen3Cleanup();
         try {
           highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
         } catch {
@@ -2538,7 +2566,8 @@
         }
         seenCodes = nextSeen;
       } else if (activeScreen === "screen2") {
-        clearSearchGuideIfPresent();
+        clearScreen1DotArtifacts(false);
+        leaveScreen3Cleanup();
         try {
           highlightScreen2Cta(
             hasTargets,
@@ -2558,6 +2587,7 @@
         }
         seenCodes = nextSeen;
       } else {
+        clearScreen1DotArtifacts(false);
         clearScreen2CtaArtifacts(false);
         screen2MissingHintShown = false;
         try {
@@ -2587,6 +2617,7 @@
           // Non-fatal Screen 3 assistant error.
         }
       }
+      lastActiveScreen = activeScreen;
 
       try {
         renderChecklist(effectiveTargets, liveExtraConflicts, Boolean(searchCtx));

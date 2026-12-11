@@ -11,7 +11,18 @@
   const MAX_HASH_PAYLOAD_CHARS = 32768;
   const MAX_TARGETS = 60;
   const MAX_FUTURE_TS_SKEW_MS = 60000;
+  const USER_SCROLL_COOLDOWN_MS = 5000;
   const ALLOWED_BKPLAN_HOSTS = new Set(["bk-app.up.railway.app", "127.0.0.1", "localhost"]);
+
+  // Shared course/dot/screen patterns used across read-only guards, parsers, and DOM scanners
+  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
+  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
+  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
+  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
+  const SCREEN1_DOT_ONCLICK_RE =
+    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
+  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
+  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
 
   /* ---- Single Audited Read-Only Interaction Gatekeeper ---- */
 

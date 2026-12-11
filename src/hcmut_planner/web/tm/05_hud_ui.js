@@ -160,9 +160,13 @@
       chk.checked = isDone;
       chk.setAttribute("aria-label", `Đánh dấu đã xong ${item.code}`);
       chk.addEventListener("change", () => {
+        const nextDone = Boolean(chk.checked) || isLiveCompleted;
         state.doneCodes[item.code] = Boolean(chk.checked);
+        if (chk.checked !== nextDone) {
+          chk.checked = nextDone;
+        }
         saveState();
-        row.classList.toggle("is-done", Boolean(chk.checked) || isLiveCompleted);
+        row.classList.toggle("is-done", nextDone);
         lastChecklistSig = computeChecklistSignature(
           displayTargets,
           Boolean(findScreen3SearchControls())

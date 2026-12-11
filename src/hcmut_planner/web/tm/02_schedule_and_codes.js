@@ -1,5 +1,3 @@
-  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
-  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
   const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
   const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*|LT|BT|TN|TH)$/i;
   const ROOM_OR_PERIOD_TOKEN_RE = /^(?:[A-Z]\d{1,2}[-.]\d{2,4}[A-Z]?|P\d{1,2}(?:-\d{1,2})?)$/i;
@@ -11,8 +9,6 @@
     return /\d/.test(s);
   }
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
-  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
-  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
   const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
 
   function normalizeCode(raw) {

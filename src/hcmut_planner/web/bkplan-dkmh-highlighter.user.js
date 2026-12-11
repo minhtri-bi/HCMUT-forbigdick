@@ -32,7 +32,18 @@
   const MAX_HASH_PAYLOAD_CHARS = 32768;
   const MAX_TARGETS = 60;
   const MAX_FUTURE_TS_SKEW_MS = 60000;
+  const USER_SCROLL_COOLDOWN_MS = 5000;
   const ALLOWED_BKPLAN_HOSTS = new Set(["bk-app.up.railway.app", "127.0.0.1", "localhost"]);
+
+  // Shared course/dot/screen patterns used across read-only guards, parsers, and DOM scanners
+  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
+  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
+  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
+  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
+  const SCREEN1_DOT_ONCLICK_RE =
+    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
+  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
+  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
 
   /* ---- Single Audited Read-Only Interaction Gatekeeper ---- */
 
@@ -253,8 +264,6 @@
   }
 
   /* ==== tm/02_schedule_and_codes.js ==== */
-  const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
-  const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
   const GROUP_CODE_RE = /^[A-Za-z][A-Za-z0-9_/-]{1,19}$/;
   const NON_GROUP_TOKEN_RE = /^(?:CN|T[2-8]|CS[12]|HK\d*|LT|BT|TN|TH)$/i;
   const ROOM_OR_PERIOD_TOKEN_RE = /^(?:[A-Z]\d{1,2}[-.]\d{2,4}[A-Z]?|P\d{1,2}(?:-\d{1,2})?)$/i;
@@ -266,8 +275,6 @@
     return /\d/.test(s);
   }
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
-  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
-  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
   const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
 
   function normalizeCode(raw) {
@@ -816,7 +823,9 @@
   let hasEnteredScreen3 = false;
   let duplicateLegacyScriptDetected = false;
   let lastChecklistSig = "";
+  let hasScreen1DotHighlights = false;
   let hasScreen2CtaHighlight = false;
+  let lastActiveScreen = "";
 
   let autoClickedScreen1Keys = new Set();
   let autoClickedScreen2Keys = new Set();
@@ -1652,9 +1661,8 @@
         h.includes(":") ||
         h === "onrender.com" ||
         h.endsWith(".onrender.com") ||
-        h === "mybk.hcmut.edu.vn" ||
-        h.endsWith(".mybk.hcmut.edu.vn") ||
-        h === "sso.hcmut.edu.vn"
+        h === "hcmut.edu.vn" ||
+        h.endsWith(".hcmut.edu.vn")
       ) {
         continue;
       }
@@ -1714,15 +1722,10 @@
   }
 
   /* ==== tm/04_dom_scanners.js ==== */
-  const SCREEN1_DOT_ONCLICK_RE =
-    /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
   const SCREEN1_DOT_LOCK_RE =
     /getLichDangKyByDotDKId\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,)]+)(?:,\s*(?:'([^']*)'|"([^"]*)"))?/i;
   const SCREEN1_NAV_COOLDOWN_MS = 4000;
-  const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
-  const SCREEN2_CTA_ONCLICK_RE = /getDanhSachMonHocDangKy\s*\(/i;
   const SCREEN2_NAV_COOLDOWN_MS = 4000;
-  const USER_SCROLL_COOLDOWN_MS = 5000;
   const SEARCH_INPUT_SELECTOR =
     'input[name="msmh"], input#msmh, input[id*="msmh" i], input[placeholder*="Mã môn học" i], input[placeholder*="môn học" i], input[placeholder*="MSMH" i]';
 
@@ -1786,7 +1789,7 @@
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      if (!isLeafCoursePanel(panel)) continue;
+      if (!isLeafCoursePanel(panel) || !isElementVisible(panel)) continue;
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
       if (typeof titleEl.closest === "function" && titleEl.closest(".panel") !== panel) continue;
@@ -1831,7 +1834,7 @@
     const panels = document.querySelectorAll("div.panel, .panel");
     for (let p = 0; p < panels.length; p++) {
       const panel = panels[p];
-      if (!isLeafCoursePanel(panel)) continue;
+      if (!isLeafCoursePanel(panel) || !isElementVisible(panel)) continue;
       if (panel.querySelector("table.gridTable")) continue;
       const titleEl = panel.querySelector(".panel-title");
       if (!titleEl) continue;
@@ -2299,6 +2302,7 @@
     );
 
     // Group rows by enclosing table
+    hasScreen1DotHighlights = false;
     const byTable = new Map();
     for (let i = 0; i < candidateRows.length; i++) {
       const tr = candidateRows[i];
@@ -2402,6 +2406,7 @@
         const tr = rows[i];
         if (tr === bestRow) {
           tr.classList.add("bkplan-tm-dot-target");
+          hasScreen1DotHighlights = true;
           const tds = getDirectCells(tr);
           let hostTd = tds.length >= 2 ? tds[1] : tds[0];
           for (let k = 0; k < tds.length; k++) {
@@ -2421,6 +2426,7 @@
           appendBadge(hostTd, badgeText, "bkplan-tm-badge-emerald-solid");
         } else if (dimOn) {
           tr.classList.add("bkplan-tm-row-dim");
+          hasScreen1DotHighlights = true;
         }
       }
 
@@ -2512,6 +2518,26 @@
     return labelFallback;
   }
 
+  function clearScreen1DotArtifacts(forceQuery) {
+    if (!forceQuery && !hasScreen1DotHighlights) return;
+    const prevDotRows = document.querySelectorAll("tr.bkplan-tm-dot-target, tr.bkplan-tm-row-dim");
+    for (let i = 0; i < prevDotRows.length; i++) {
+      const tr = prevDotRows[i];
+      if (hudEl && hudEl.contains(tr)) continue;
+      if (tr.closest("table.gridTable")) continue;
+      const oc = String(tr.getAttribute("onclick") || "");
+      if (oc.includes("getThongTinNhomLopMonHoc")) continue;
+      if (
+        tr.classList.contains("bkplan-tm-dot-target") ||
+        (tr.classList.contains("bkplan-tm-row-dim") &&
+          (SCREEN1_DOT_ONCLICK_RE.test(oc) || DOT_CODE_TEST_RE.test(getRowJoinedText(tr))))
+      ) {
+        clearRowHighlight(tr);
+      }
+    }
+    hasScreen1DotHighlights = false;
+  }
+
   function clearScreen2CtaArtifacts(forceQuery) {
     const oldCallout = document.getElementById(SCREEN2_CALLOUT_ID);
     if (oldCallout) oldCallout.remove();
@@ -2527,6 +2553,16 @@
   function clearSearchGuideIfPresent() {
     const oldGuide = document.getElementById(SEARCH_GUIDE_ID);
     if (oldGuide) oldGuide.remove();
+  }
+
+  function leaveScreen3Cleanup() {
+    clearSearchGuideIfPresent();
+    if (stepMachine.advanceTimer || stepMachine.code || stepMachine.phase !== "idle") {
+      resetStepMachine("");
+    }
+    if (lastActiveScreen === "screen3") {
+      syncActiveSwapPanelClass(null);
+    }
   }
 
   function scrollScreen2CtaIntoView(ctaBtn) {
@@ -4246,7 +4282,7 @@
 
       if (activeScreen === "screen1") {
         clearScreen2CtaArtifacts(false);
-        clearSearchGuideIfPresent();
+        leaveScreen3Cleanup();
         try {
           highlightDotRegistrationScreen(hasTargets, dimOn, autoScrollOn, liveRegisteredMap);
         } catch {
@@ -4254,7 +4290,8 @@
         }
         seenCodes = nextSeen;
       } else if (activeScreen === "screen2") {
-        clearSearchGuideIfPresent();
+        clearScreen1DotArtifacts(false);
+        leaveScreen3Cleanup();
         try {
           highlightScreen2Cta(
             hasTargets,
@@ -4274,6 +4311,7 @@
         }
         seenCodes = nextSeen;
       } else {
+        clearScreen1DotArtifacts(false);
         clearScreen2CtaArtifacts(false);
         screen2MissingHintShown = false;
         try {
@@ -4303,6 +4341,7 @@
           // Non-fatal Screen 3 assistant error.
         }
       }
+      lastActiveScreen = activeScreen;
 
       try {
         renderChecklist(effectiveTargets, liveExtraConflicts, Boolean(searchCtx));
@@ -4496,9 +4535,13 @@
       chk.checked = isDone;
       chk.setAttribute("aria-label", `Đánh dấu đã xong ${item.code}`);
       chk.addEventListener("change", () => {
+        const nextDone = Boolean(chk.checked) || isLiveCompleted;
         state.doneCodes[item.code] = Boolean(chk.checked);
+        if (chk.checked !== nextDone) {
+          chk.checked = nextDone;
+        }
         saveState();
-        row.classList.toggle("is-done", Boolean(chk.checked) || isLiveCompleted);
+        row.classList.toggle("is-done", nextDone);
         lastChecklistSig = computeChecklistSignature(
           displayTargets,
           Boolean(findScreen3SearchControls())

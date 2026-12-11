@@ -125,10 +125,33 @@ def test_wave46_tm_bundler_invariants_reject_regressions() -> None:
     issues_two = bundler.check_tm_bundle_invariants(tm_two_clicks, app_ok)
     assert any(".click(" in msg for msg in issues_two)
 
-    # 2. Sole .click( moved outside safeReadOnlyInteract() is rejected
+    # 2. Sole .click( moved outside safeReadOnlyInteract() is rejected (even with comment/regex braces!)
     tm_escaped_click = tm_ok.replace("el.click();", "/* moved */", 1) + "\nbtn.click();\n"
     issues_escaped = bundler.check_tm_bundle_invariants(tm_escaped_click, app_ok)
     assert any("safeReadOnlyInteract" in msg for msg in issues_escaped)
+
+    tm_comment_brace_bypass = (
+        tm_ok.replace(
+            "function safeReadOnlyInteract(el, purpose) {",
+            "function safeReadOnlyInteract(el, purpose) {\n    // fake open brace {",
+            1,
+        )
+        .replace("el.click();", "/* moved */", 1)
+        .replace(
+            "function isValidGroupCode(raw) {",
+            "function isValidGroupCode(raw) {\n    evilBtn.click();",
+            1,
+        )
+    )
+    issues_brace_bypass = bundler.check_tm_bundle_invariants(tm_comment_brace_bypass, app_ok)
+    assert any("safeReadOnlyInteract" in msg for msg in issues_brace_bypass)
+
+    # A literal comment `// }` inside safeReadOnlyInteract() must NOT false-fail lexer-backed span check
+    tm_comment_close_brace = tm_ok.replace("el.click();", "// }\n    el.click();", 1)
+    assert bundler.check_tm_bundle_invariants(tm_comment_close_brace, app_ok) == []
+
+    # 2b. Zero TDZ forward-references across web/tm/*.js
+    assert bundler.find_tdz_forward_refs(TM_DIR, bundler.WEB_TM_JS_MODULES) == []
 
     # 3. 3-way version drift is rejected (both @version vs SCRIPT_VERSION and vs TM_EXPECTED_VERSION)
     tm_bad_meta = re.sub(r"@version\s+1\.2\.7", "@version      1.2.6", tm_ok, count=1)
@@ -652,6 +675,7 @@ function createEnv(opts = {}) {
     postedMessages,
     queryLog,
     advanceTimers,
+    pendingTimers: () => timers.size,
     triggerMutation,
     dispatchWindowMessage,
     boot: () => vm.runInNewContext(scriptSrc, sandbox, { filename: "bkplan-tm.user.js" }),
@@ -707,9 +731,10 @@ function createEnv(opts = {}) {
   assert.strictEqual(clicks.length, 0, "SSOT guard must block xoaKetQua/luuKetQua/chuyenNhom on Screen 2 CTA");
 }
 
-// B. Flexible custom BK Plan origin allowlist (accepts configured FQDN, rejects wildcard/onrender/MyBK)
+// B. Flexible custom BK Plan origin allowlist (accepts configured FQDN, rejects wildcard/onrender/HCMUT)
 {
-  const rawHosts = "bkplan.myuni.edu.vn, *.evil.com, legacy.onrender.com, mybk.hcmut.edu.vn, https://bad.edu:8080/x";
+  const rawHosts =
+    "bkplan.myuni.edu.vn, *.evil.com, legacy.onrender.com, mybk.hcmut.edu.vn, dkmh.hcmut.edu.vn, lms.hcmut.edu.vn, hcmut.edu.vn, https://bad.edu:8080/x";
   // Allowed configured custom host
   const okEnv = createEnv({
     hostname: "bkplan.myuni.edu.vn",
@@ -733,8 +758,16 @@ function createEnv(opts = {}) {
   assert.strictEqual(okEnv.postedMessages[0].data.type, "bkplan-tm-ack");
   assert.strictEqual(okEnv.postedMessages[0].data.version, "1.2.7");
 
-  // Wildcard, retired onrender.com, and mybk.hcmut.edu.vn must ALL remain strictly blocked
-  for (const badHost of ["sub.evil.com", "legacy.onrender.com", "mybk.hcmut.edu.vn", "evil.up.railway.app"]) {
+  // Wildcard, retired onrender.com, and ALL *.hcmut.edu.vn domains must remain strictly blocked
+  for (const badHost of [
+    "sub.evil.com",
+    "legacy.onrender.com",
+    "mybk.hcmut.edu.vn",
+    "dkmh.hcmut.edu.vn",
+    "lms.hcmut.edu.vn",
+    "hcmut.edu.vn",
+    "evil.up.railway.app",
+  ]) {
     const badEnv = createEnv({
       hostname: badHost,
       pathname: "/",
@@ -905,6 +938,140 @@ function createEnv(opts = {}) {
   const hudWarn = doc.querySelector('#bkplan-tm-hud [data-tm-role="extra-warn"]');
   assert.ok(hudWarn && !hudWarn.hidden, "Expected week 53 rollover overlap warning");
   assert.ok(hudWarn.textContent.includes("SP1031"), `Unexpected warning: ${hudWarn.textContent}`);
+}
+
+// F. Screen 1 -> Screen 2 transition clears stale Screen 1 dot highlights & hidden S2 panel never hijacks S1
+{
+  const env = createEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "new", code: "CO2003", to_group: "L01" }],
+    },
+  });
+  const { Element, doc, body, advanceTimers, triggerMutation } = env;
+  // Stale hidden Screen 2 panel already in DOM must NOT prevent Screen 1 detection
+  const hiddenS2 = new Element("div", { id: "stale-s2" });
+  hiddenS2.hidden = true;
+  const stalePanel = new Element("div", { class: "panel" });
+  stalePanel.appendChild(new Element("div", { class: "panel-title" }, "CO2003 - CTDL"));
+  const staleTbl = new Element("table");
+  const staleTr = new Element("tr");
+  staleTr.appendChild(new Element("td", {}, "L01"));
+  staleTbl.appendChild(staleTr);
+  stalePanel.appendChild(staleTbl);
+  hiddenS2.appendChild(stalePanel);
+  body.appendChild(hiddenS2);
+
+  const s1Wrap = new Element("div", { id: "s1-wrap" });
+  const tbl = new Element("table");
+  const r1 = new Element("tr", { id: "dot1", onclick: "getLichDangKyByDotDKId(this,1,1,true,'Closed')" });
+  r1.appendChild(new Element("td", {}, "HK262_D2"));
+  const r2 = new Element("tr", { id: "dot2", onclick: "getLichDangKyByDotDKId(this,1,2,true,'Closed')" });
+  r2.appendChild(new Element("td", {}, "HK262_D1"));
+  tbl.appendChild(r1);
+  tbl.appendChild(r2);
+  s1Wrap.appendChild(tbl);
+  body.appendChild(s1Wrap);
+
+  env.boot();
+  assert.strictEqual(r1.classList.contains("bkplan-tm-dot-target"), true, "Visible Screen 1 must highlight target dot");
+  assert.strictEqual(r2.classList.contains("bkplan-tm-row-dim"), true, "Unselected dot row should dim");
+  assert.strictEqual(r1.querySelectorAll(".bkplan-tm-badge").length, 1);
+
+  // Transition via AJAX to Screen 2 while leaving Screen 1 table hidden in DOM
+  s1Wrap.hidden = true;
+  const cta = new Element("button", { onclick: "getDanhSachMonHocDangKy(this)" }, "ĐĂNG KÝ/ HIỆU CHỈNH");
+  body.appendChild(cta);
+  triggerMutation(body, [cta], []);
+  advanceTimers(200);
+
+  assert.strictEqual(r1.classList.contains("bkplan-tm-dot-target"), false, "Leaving Screen 1 must strip stale dot target class");
+  assert.strictEqual(r2.classList.contains("bkplan-tm-row-dim"), false, "Leaving Screen 1 must strip stale dot dim class");
+  assert.strictEqual(r1.querySelectorAll(".bkplan-tm-badge").length, 0, "Leaving Screen 1 must strip stale dot badges");
+}
+
+// G. Leaving Screen 3 -> Screen 2 cancels armed stepMachine.advanceTimer
+{
+  const env = createEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [
+        { action: "new", code: "CO2003", to_group: "L01" },
+        { action: "new", code: "CO2013", to_group: "L02" },
+      ],
+    },
+  });
+  const { Element, body, advanceTimers, triggerMutation, pendingTimers } = env;
+  const ig = new Element("div", { class: "input-group" });
+  ig.appendChild(new Element("input", { id: "msmh", name: "msmh" }));
+  ig.appendChild(new Element("button", { onclick: "searchMonHoc()" }, "Tìm"));
+  body.appendChild(ig);
+  env.boot();
+  advanceTimers(4000);
+  assert.strictEqual(pendingTimers(), 0, "Expected no pending timers once initial status toast expires");
+
+  // Complete CO2003 on Screen 3 -> arms 400ms advanceTimer
+  const p = new Element("div", { class: "panel" });
+  p.appendChild(new Element("div", { class: "panel-title" }, "CO2003"));
+  const pt = new Element("table");
+  const ptr = new Element("tr");
+  ptr.appendChild(new Element("td", {}, "L01"));
+  pt.appendChild(ptr);
+  p.appendChild(pt);
+  body.appendChild(p);
+  triggerMutation(body, [p], []);
+  advanceTimers(150);
+  assert.strictEqual(pendingTimers(), 1, "Expected 400ms advanceTimer to be armed on Screen 3");
+
+  // Navigate back to Screen 2 before 400ms elapses
+  ig.remove();
+  const cta = new Element("button", { onclick: "getDanhSachMonHocDangKy(this)" }, "ĐĂNG KÝ/ HIỆU CHỈNH");
+  body.appendChild(cta);
+  triggerMutation(body, [cta], [ig]);
+  advanceTimers(150);
+  assert.strictEqual(pendingTimers(), 0, "Leaving Screen 3 must cancel armed stepMachine.advanceTimer");
+}
+
+// H. HUD checklist checkbox stays synchronized with live completion across memoized re-highlights
+{
+  const env = createEnv({
+    gmPayload: {
+      app: "bk-plan-dkmh-highlighter",
+      version: 1,
+      dot_code: "HK262_D2",
+      updated_at: 1770000000000,
+      targets: [{ action: "new", code: "CO2003", to_group: "L01" }],
+    },
+  });
+  const { Element, doc, body, advanceTimers, triggerMutation } = env;
+  const p = new Element("div", { class: "panel" });
+  p.appendChild(new Element("div", { class: "panel-title" }, "CO2003"));
+  const pt = new Element("table");
+  const ptr = new Element("tr");
+  ptr.appendChild(new Element("td", {}, "L01"));
+  pt.appendChild(ptr);
+  p.appendChild(pt);
+  body.appendChild(p);
+  env.boot();
+
+  const chk = doc.querySelector("#bkplan-tm-hud .bkplan-tm-done-chk");
+  assert.strictEqual(chk.checked, true);
+  chk.checked = false;
+  for (const fn of chk._listeners.get("change") || []) fn({ target: chk });
+  const noise = new Element("div", {}, "x");
+  body.appendChild(noise);
+  triggerMutation(body, [noise], []);
+  advanceTimers(200);
+  const chkAfter = doc.querySelector("#bkplan-tm-hud .bkplan-tm-done-chk");
+  const rowAfter = doc.querySelector("#bkplan-tm-hud .bkplan-tm-item");
+  assert.strictEqual(rowAfter.classList.contains("is-done"), true);
+  assert.strictEqual(chkAfter.checked, true, "Live-completed course checkbox must stay checked in sync with .is-done");
 }
 
 console.log("WAVE46_TM_RUNTIME_OK");
