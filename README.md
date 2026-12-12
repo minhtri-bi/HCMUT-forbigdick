@@ -66,6 +66,10 @@ If Excel opens the Text Import Wizard, select **Delimited**, **65001: Unicode (U
 - **Academic & Scheduling Rules**: `KN` is advisory; `TQ` (prerequisite) and `HT` (prior study) are distinct; `SH` (co-requisite) is enforced as a selection implication and may be reciprocal. Week-aware overlap and cross-campus (`CS1` ↔ `CS2`) travel gap rules govern alternating-week Labs and half-term courses, with missing week masks conservatively spanning all weeks.
 - **Read-Only Security Boundaries**: All MyBK HTTP traffic is gated by positive allowlists (8 read-only `/dkmh/` endpoints for scans, 3 non-PII `/dkmh/` endpoints for the seat observer, strict HTTPS `*.hcmut.edu.vn` host validation on CAS `service=` redirects, and single-gate read-only DOM interaction in the Tampermonkey helper). Private student data stays transiently in RAM and never belongs in Git.
 
+## Developing a feature with Codex, LGBT or OMP
+
+Open the task's BK Plan worktree, not its parent directory. Start `lgbt` or `omp` there, or open the same folder in Codex. Follow the [feature workflow and ownership map](AGENTS.md#feature-workflow-for-codex-lgbt-and-omp). The project skill is already versioned with the code; do not copy it into a user profile.
+
 ## Verification
 
 ```powershell

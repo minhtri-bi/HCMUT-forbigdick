@@ -46,4 +46,16 @@ jobs:
           node --check src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js
 
       - name: Run full test suite (pytest)
-        run: uv run --locked pytest -q
+        run: uv run --locked pytest -q --junitxml="$env:RUNNER_TEMP/bkplan-pytest.xml"
+
+      - name: Require browser evidence for the scheduling journey
+        shell: pwsh
+        run: |
+          [xml]$report = Get-Content -LiteralPath "$env:RUNNER_TEMP/bkplan-pytest.xml" -Raw -ErrorAction Stop
+          if (-not $report.SelectSingleNode("//testcase[@name='test_playwright_disjoint_week_overlap_cell_ui']")) {
+            throw 'Missing required disjoint-week scheduling journey in pytest results'
+          }
+          $skipped = $report.SelectNodes("//testcase[starts-with(@name,'test_playwright_') and skipped]")
+          if ($skipped.Count) {
+            throw "Required browser journeys skipped: $($skipped.name -join ', ')"
+          }

@@ -2,6 +2,25 @@
 
 Operating rules and non-negotiable engineering contracts for AI agents contributing to **Lịch Bách Khoa (BK Plan)**. Read `DESIGN.md` alongside this file before changing any frontend, backend, userscript, or student-facing copy.
 
+## Feature workflow for Codex, LGBT and OMP
+
+Start in the BK Plan worktree that owns the task. This file is the shared entry point; a personal profile, an Antigravity transcript or a globally installed skill is not required.
+
+1. **Define success.** State the student-visible result, one case that must work and one boundary that must not change. For a tooling change, name the contributor-visible result instead. Keep this in the task; do not create a plan file for a small change.
+2. **Find the owner and consumers.** Use the map below. Follow actual callers before editing. Name the affected UI, export or HTTP response; do not mirror a Python rule in JavaScript just to fix one screen.
+3. **Implement in the source.** Preserve the six-layer import rule and MyBK's read-only boundary. For frontend changes, edit `web/js/`, `web/css/` or `web/tm/` under `src/hcmut_planner/`, then rebuild with `uv run python scripts/build_web_bundle.py`.
+4. **Prove the result.** Exercise the owning rule and an affected consumer. For UI, exercise the interaction in a browser against local demo or synthetic data. Name required automated browser journeys `test_playwright_*`; CI must not count a skipped journey as success. Never use a student account as a CI fixture.
+5. **Hand off.** Record the case exercised, exact check and result. Separate local, CI and live evidence. Apply the changelog and student docs rules below only when their conditions hold. A feature branch is not a production release.
+
+| If the feature changes… | Start here (relative to `src/hcmut_planner/`) | Example proof |
+| --- | --- | --- |
+| Week, group or campus overlap | `domain/schedule.py`; follow into `planner/` and affected displays or exports | Two labs at the same time on disjoint weeks fit; a shared week conflicts. Compare the displayed result with the solver. |
+| Academic policy, quotas or program horizon | `rules/`; use `catalog/` for input parsing, `planner/` for plan selection | Exercise representative programs on both sides of the rule, including missing data. |
+| Public HTTP routes or session allocation | `app/routes_public.py` for handlers; `app/server.py` for dispatch order | Request the public route without a cookie; check its response and that no session was created. |
+| MyBK data or the registration helper | `mybk/` for acquisition; `web/tm/` for the browser helper | Use a synthetic response or local page. Assert the read result and that no registration mutation is sent. |
+
+**Skills are scoped aids, not prerequisites.** The project ships `bkplan-engineering-harness` with its HCMUT generalization matrix. Select it by name in the active project's skill catalog for cross-layer or academic work. In OMP, audit the resolved name first; a reference-limited result permits guidance only, not executing unchecked scripts. If unavailable, use this workflow and the repository tests. Do not install a global copy, bypass a hold, or change another project's settings. When available, use `omp-repro-debugging` for an unexplained regression or `omp-browser-journey-qa` for a user interaction; do not load both for every feature.
+
 ---
 
 ## 1. Mandatory Deploy Changelog Rule (`src/hcmut_planner/web/changelog.json`)
@@ -66,7 +85,7 @@ Follow `DESIGN.md` strictly so future changes never re-introduce small-text clut
 ## 3. Non-Negotiable Repo Invariants & Verification Gate
 
 ### Core Codebase Invariants
-- **Pre-session HTTP routes (`src/hcmut_planner/webapp.py`)**: `GET /docs`, `GET /docs/`, and `GET /api/updates` **MUST** remain handled **before** `self._resolve_session()`. They must return `Cache-Control: no-cache`, emit **zero `Set-Cookie` headers**, and create **zero cloud sessions**.
+- **Pre-session HTTP routes**: `src/hcmut_planner/app/routes_public.py` owns the handlers; `src/hcmut_planner/app/server.py` dispatches `GET /health`, `GET /docs`, `GET /docs/`, and `GET /api/updates` **before** `self._resolve_session()`. These responses must return `Cache-Control: no-cache`, emit no `Set-Cookie` header and create no cloud session. `webapp.py` is only the runnable entrypoint.
 - **CSS hygiene (`src/hcmut_planner/web/styles.css`)**:
   - Zero `font-style: italic`.
   - Zero `transition: all` (always transition explicit properties).
@@ -104,7 +123,7 @@ uv run pytest -q
 - **Modular Frontend Bundle (`src/hcmut_planner/web/js/*.js` → `web/app.js`)**:
   Always edit the 18 cohesive modules under `src/hcmut_planner/web/js/` (`00_schedule_primitives.js` .. `17_help_updates_and_boot.js`) and rebuild `src/hcmut_planner/web/app.js` deterministically with `uv run python scripts/build_web_bundle.py` (never edit `app.js` by hand). `--check` enforces byte-for-byte bundle sync, ascending manifest order, DOM ID integrity, and zero TDZ forward-references.
 - **Single Source of Truth (No Band-Aid Patches)**:
-  Place every invariant or math primitive in its single owning seam (e.g., week-aware slot math in `domain/schedule.py`, academic/track rules in `rules/`), never duplicate rules across layers, and never hardcode example course codes (e.g., `if code == "CO2039"`) to make a single test or user screenshot pass. Load `.agents/skills/bkplan-engineering-harness/SKILL.md` for full architectural checklists.
+  Place every invariant or math primitive in its single owning seam (e.g., week-aware slot math in `domain/schedule.py`, academic/track rules in `rules/`), never duplicate rules across layers, and never hardcode example course codes (e.g., `if code == "CO2039"`) to make a single test or user screenshot pass.
 
 ---
 
