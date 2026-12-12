@@ -7,7 +7,7 @@ from typing import Any
 
 from ..planner.calendar_ics import format_ical_calendar, safe_ics_filename
 from ..planner.export import export_clusters_csv, export_plan_detail_csv
-from .errors import _safe_csv_slug
+from .errors import StaleWorkspaceError, _safe_csv_slug
 from .routes_context import ServerContext
 from .schemas import (
     CalendarExportRequest,
@@ -50,6 +50,10 @@ def handle_post(
 
     if path == "/api/roadmap/check-sat":
         req_sat = RoadmapCheckSatRequest.model_validate(body)
+        with cur_state.lock:
+            version = cur_state.workspace_version
+            if req_sat.workspace_version is not None and req_sat.workspace_version != version:
+                raise StaleWorkspaceError()
         ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
         eff_flt = (
             cur_state._clamp_filter_for_mode(
@@ -62,6 +66,9 @@ def handle_post(
             req_sat.codes,
             flt=eff_flt,
         )
+        with cur_state.lock:
+            if version != cur_state.workspace_version:
+                raise StaleWorkspaceError()
         handler._send_json(HTTPStatus.OK, sat_payload, sess_headers)
         return True
 
@@ -103,6 +110,7 @@ def handle_post(
             req_var.rank,
             flt=eff_flt,
             max_variants=req_var.max_variants,
+            base_selection_id=req_var.base_selection_id,
         )
         handler._send_json(
             HTTPStatus.OK,
@@ -119,9 +127,10 @@ def handle_post(
         req_exp = ExportPlanRequest.model_validate(body)
         with cur_state.lock:
             ws = cur_state.workspace
-        chosen, resolved_var_idx = cur_state.resolve_plan_variant(
-            req_exp.rank, req_exp.variant_index
-        )
+            chosen = cur_state.workspace_store.resolve_plan_variant_locked(
+                req_exp.rank, req_exp.selection_id
+            )
+            resolved_var_idx = chosen.get("variant_index", 1)
         if not chosen or not ws:
             raise ValueError("Chưa có kế hoạch để xuất CSV.")
         csv_bytes = export_plan_detail_csv(chosen, ws.term)

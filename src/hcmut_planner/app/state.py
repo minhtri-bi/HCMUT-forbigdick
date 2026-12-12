@@ -267,7 +267,8 @@ class AppState:
 
     @last_filter.setter
     def last_filter(self, value: InteractiveFilter) -> None:
-        self.workspace_store.last_filter = value
+        store = self.workspace_store
+        store.publish_locked(store.version, store.request_revision, value, None)
 
     @property
     def last_result(self) -> dict[str, Any] | None:
@@ -275,7 +276,8 @@ class AppState:
 
     @last_result.setter
     def last_result(self, value: dict[str, Any] | None) -> None:
-        self.workspace_store.last_result = value
+        store = self.workspace_store
+        store.publish_locked(store.version, store.request_revision, store.last_filter, value)
 
     @property
     def catalog_overlay(self) -> dict[str, Any]:
@@ -635,6 +637,8 @@ class AppState:
         dkmh_google_url = str(dkmh_ev["google_url"]) if dkmh_ev is not None else ""
         return {
             "has_workspace": ws is not None,
+            "workspace_version": self.workspace_store.version,
+            "solve_revision": self.workspace_store.snapshot.revision,
             "has_cache": self.has_cache(),
             "has_mybk_session": self.has_mybk_session(),
             "mybk_session_age_seconds": self.mybk_session_age_seconds(),
@@ -737,15 +741,11 @@ class AppState:
         *,
         flt: InteractiveFilter | None = None,
         max_variants: int = 24,
+        base_selection_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self.workspace_store.get_cluster_variants(rank, flt=flt, max_variants=max_variants)
-
-    def resolve_plan_variant(
-        self,
-        rank: int,
-        variant_index: int = 1,
-    ) -> tuple[dict[str, Any] | None, int]:
-        return self.workspace_store.resolve_plan_variant(rank, variant_index=variant_index)
+        return self.workspace_store.get_cluster_variants(
+            rank, flt=flt, max_variants=max_variants, base_selection_id=base_selection_id
+        )
 
     def _clamp_filter_for_mode(self, flt: InteractiveFilter) -> InteractiveFilter:
         return self.workspace_store.clamp_filter_for_mode(flt)
@@ -766,12 +766,14 @@ class AppState:
         save_cache: bool = False,
         custom_busy_slots: tuple[CustomBusySlot, ...] = (),
         expected_auth_gen: int | None = None,
+        expected_version: int | None = None,
     ) -> dict[str, Any]:
         return self.workspace_store.load_workspace(
             ws,
             save_cache=save_cache,
             custom_busy_slots=custom_busy_slots,
             expected_auth_gen=expected_auth_gen,
+            expected_version=expected_version,
             auth_gen_getter=lambda: self.session_runner._auth_generation,
             on_workspace_changed_locked=self.radar_manager.opportunities.clear,
             on_after_load=self.radar_manager.sync_subscription,
@@ -1201,17 +1203,12 @@ class SessionManager:
                 filter_override=copy.deepcopy(tmpl_flt),
                 default_prefixes=tuple(tmpl_flt.allowed_prefixes),
             )
-            st.workspace_store.last_result = copy.deepcopy(tmpl_res)
+            st.last_result = copy.deepcopy(tmpl_res)
         return st
 
     def _cleanup_evicted_states(self, evicted_states: Sequence[AppState]) -> None:
         """Unregister radar subscriptions and wake SSE streams outside SessionManager._lock."""
         for st in evicted_states:
-            if self.seat_feed_hub is not None:
-                try:
-                    self.seat_feed_hub.unregister_session(st.radar_session_id)
-                except Exception:
-                    logger.debug("SeatFeedHub unregister failed on session cleanup", exc_info=True)
             try:
                 st.close_radar()
             except Exception:
@@ -1346,12 +1343,13 @@ def _build_calendar_bundle_for_state(
     """Resolve schedule source + DKMH window for calendar preview and .ics export."""
     with cur_state.lock:
         ws = cur_state.workspace
-
-    needs_plan_variant = req.source in {"plan", "dkmh_window"} or bool(req.include_dkmh_window)
-    chosen_plan, resolved_var_idx = cur_state.resolve_plan_variant(
-        req.rank,
-        req.variant_index if needs_plan_variant else 1,
-    )
+        chosen_plan = None
+        if req.source == "plan" or (
+            (req.source == "dkmh_window" or req.include_dkmh_window) and req.selection_id
+        ):
+            chosen_plan = cur_state.workspace_store.resolve_plan_variant_locked(
+                req.rank, req.selection_id
+            )
 
     dot_dk_name = ws.dot_dk_name if ws is not None else ""
     dot_start = req.custom_dkmh_start or (ws.dot_start if ws is not None else "")
@@ -1403,7 +1401,7 @@ def _build_calendar_bundle_for_state(
             "Định dạng thời gian mở ĐKMH không hợp lệ (hãy dùng dạng DD/MM/YYYY HH:MM)."
         )
     bundle["selected_rank"] = chosen_plan.get("rank") if isinstance(chosen_plan, dict) else None
-    bundle["selected_variant_index"] = resolved_var_idx if isinstance(chosen_plan, dict) else None
+    bundle["selected_variant_index"] = chosen_plan.get("variant_index", 1) if chosen_plan else None
     return bundle
 
 

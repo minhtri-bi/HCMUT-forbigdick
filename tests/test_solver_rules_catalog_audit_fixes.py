@@ -384,6 +384,10 @@ def test_m_solv_1_and_2_variants_respect_locks_blocks_and_friend_match_mode() ->
     for v in blocked_vars:
         co2017_step = next(st for st in v["steps"] if st["code"] == "CO2017")
         assert co2017_step["to_group"] != "A01"
+    below_min = base_flt.model_copy(update={"min_credits": 7})
+    assert not enumerate_cluster_variants(ws, below_min, base_top)
+    excluded = base_flt.model_copy(update={"excluded_codes": ("CO2017",)})
+    assert not enumerate_cluster_variants(ws, excluded, base_top)
 
     # 3. important_first does NOT override a far higher-rubric A01 with a tight Saturday CS1 friend A02,
     #    whereas max_match DOES promote friend A02 to Variant #1.
@@ -817,9 +821,10 @@ def test_h_bug_11_12_13_m_rule_1_2_and_l_rule() -> None:
     assert im1021_conflict is not None and im1021_conflict["severity"] == "warning"
 
     # H-BUG-13: MT faculty must not be hijacked by CSE MOET substring; im/ch/mt faculties auto-detect via 2xxx-4xxx
-    mt_match = match_program_for_workspace(
-        "MT", ["EN2001", "EN2003", "EN3005", "EN3007", "EN3011", "MT1003", "PH1003"]
-    )
+    env_codes = ["EN2001", "EN2003", "EN3005", "EN3007", "EN3011", "MT1003", "PH1003"]
+    # The environmental engineering programs for 2021–2023 tie on these courses.
+    assert match_program_for_workspace("MT", env_codes) is None
+    mt_match = match_program_for_workspace("MT", env_codes, preferred_cohort=2023)
     assert mt_match is not None
     assert mt_match["id"].startswith("mt__")
 

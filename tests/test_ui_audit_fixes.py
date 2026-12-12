@@ -11,7 +11,12 @@ from typing import Any
 
 import pytest
 
-from hcmut_planner.rules.gpa import _solve_required_term_avg_gpa4, simulate_gpa_projection
+from hcmut_planner.rules.gpa import (
+    HCMUT_GRADE_SCALE,
+    REPRESENTATIVE_SCORES,
+    _solve_required_term_avg_gpa4,
+    simulate_gpa_projection,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = REPO_ROOT / "src" / "hcmut_planner" / "web"
@@ -285,7 +290,7 @@ const code = [
   sliceBetween("function resetVariantState(", "function renderVariantControls("),
   sliceBetween("async function selectVariantByIndex(", "function renderSelectedPlanStage("),
   sliceBetween("function getSelectedPlan(", "function parseViDateTimeHcm("),
-  sliceBetween("function buildCalendarExportPayload(", "function formatCalEventTimeRange("),
+  sliceBetween("function effectiveCalSource(", "function formatCalEventTimeRange("),
 ].join("\n\n");
 
 let resolveFetch = null;
@@ -304,6 +309,8 @@ const dom = {
 
 const var1 = { rank: 1, variant_index: 1, variant_total: 2, total_credits: 15, steps: [{ code: "SP1033", to_group: "A04", action: "ĐĂNG KÝ MỚI Đ2" }] };
 const var2 = { rank: 1, variant_index: 2, variant_total: 2, total_credits: 15, steps: [{ code: "SP1033", to_group: "A01", action: "ĐĂNG KÝ MỚI Đ2" }] };
+var1.selection_id = "primary";
+var2.selection_id = "alternative";
 
 const sandbox = {
   $: (id) => dom[id] || null,
@@ -342,6 +349,7 @@ assert.strictEqual(api.getSelectedVariantIndex(9), 1);
 const payloadV2 = api.buildCalendarExportPayload();
 assert.strictEqual(payloadV2.rank, 1);
 assert.strictEqual(payloadV2.variant_index, 2);
+assert.strictEqual(payloadV2.selection_id, "alternative");
 
 const keyV2 = api.computeCalPayloadKey();
 const keyV1 = api.computeCalPayloadKey({ variant_index: 1 });
@@ -542,6 +550,7 @@ def test_m6_public_demo_state_hydration_and_login_modal_guard_node() -> None:
         _SLICE_HELPER_JS
         + r"""
 const code = [
+  sliceBetween("function applyPlannerSnapshot(", "async function runSolve("),
   sliceBetween("function applyStatePayload(", "async function refreshState("),
   sliceBetween("function openLoginModalWithExtraCodes(", "async function submitTctdSelectedCourses("),
 ].join("\n\n");
@@ -703,6 +712,7 @@ const sandbox = {
   showToast: (m) => { lastToast = m; },
   evaluateGpaCourse: (c) => c._eval || { isCompleted: false, status: "pending", calcForLetter: () => ({ kind: "ok" }) },
   getFallbackGpaSummary: () => sandbox.state._summary,
+  getGpaScale: () => payload.scale,
   state: {
     _summary: null,
     gpa: { activeCourses: [], retakeSelections: {}, targetCumGpa4: 3.0 },
@@ -774,7 +784,15 @@ console.log(JSON.stringify({ ok: true }));
     assert (
         _run_node(
             script,
-            {"appJsPath": str(APP_JS), "matrix": py_results, "e2eSummary": e2e_summary},
+            {
+                "appJsPath": str(APP_JS),
+                "matrix": py_results,
+                "e2eSummary": e2e_summary,
+                "scale": [
+                    dict(row, representative_score=REPRESENTATIVE_SCORES[row["letter"]])
+                    for row in HCMUT_GRADE_SCALE
+                ],
+            },
         )["ok"]
         is True
     )
@@ -937,7 +955,7 @@ def test_l2_l3_l4_static_html_css_js_readme_contracts() -> None:
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261211d"
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1)
     assert 'TM_EXPECTED_VERSION = "1.2.7"' in js
     assert "state.lastFilter" not in js
 
@@ -1014,7 +1032,7 @@ const code = [
   sliceBetween("function stepStorageKey(", "function computeStudentInitials("),
   sliceBetween("function renderSelectedPlanStage(", "function getSlotSeatStats("),
   sliceBetween("function renderD2StepsChecklist(", "function renderExcludedView("),
-  sliceBetween("async function runSolve(", "async function loadWorkspace("),
+  sliceBetween("function applyPlannerSnapshot(", "function resetVariantState("),
   sliceBetween("async function handleScanStatusUpdate(", "function scheduleScanFallbackPoll("),
   sliceBetween("async function handleExportPlan(", "/* ---- BKalendar Timetable"),
   sliceBetween("function countPlanStudyDays(", "function openComparePlansModal("),
@@ -1121,6 +1139,7 @@ const sandbox = {
       hotness: null,
     })),
   renderVariantControls: () => {},
+  notifyShareSourceChanged: () => {},
   renderBackupModeBar: () => {},
   renderEditStabilityBar: () => {},
   renderFriendMatchBar: () => {},

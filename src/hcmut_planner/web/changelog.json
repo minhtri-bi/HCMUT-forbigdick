@@ -1,5 +1,32 @@
 [
   {
+    "id": "2026-12-12-giu-dung-phuong-an-khi-xep-c",
+    "deployed_at": "2026-12-12T17:24:18+07:00",
+    "title": "Giữ đúng phương án khi xếp, chia sẻ và xuất lịch",
+    "bullets": [
+      "Quét MyBK: chỉ dùng lại dữ liệu khi xác nhận cùng tài khoản, tránh ghép nhầm bảng điểm khi đổi tài khoản.",
+      "Phiên làm việc: kết quả quét về muộn không khôi phục dữ liệu sau khi bạn đóng phiên.",
+      "Xếp lịch: khi nhiều người cùng chờ, hủy một yêu cầu không làm mất lượt của người khác.",
+      "Xếp lịch: kết quả cũ từ thẻ khác không ghi đè bộ lọc và phương án vừa tính.",
+      "Chọn môn: khi ghim hoặc bỏ ghim liên tiếp, lịch theo lựa chọn cuối của bạn.",
+      "Xếp lịch: đọc đúng chuỗi tuần học liền nhau để phát hiện các buổi trùng lịch.",
+      "Trợ lý ĐKMH: phân biệt các phân nhóm cùng nhóm chính để bạn đối chiếu đúng lớp cần đổi.",
+      "BKalendar: báo khi vượt 60 khối giờ bận để bạn chỉnh lại, không âm thầm bỏ khối.",
+      "Xếp lịch và BKalendar: xuất đúng phương án đã chọn ra CSV và lịch, kể cả khi thứ tự gợi ý thay đổi.",
+      "BKalendar: chỉ dọn sự kiện do BK Plan quản lý trên đúng lịch sau khi cập nhật thành công, tránh xóa nhầm lịch trùng tên.",
+      "Ghép lịch bạn bè: khi đổi tùy chọn chia sẻ, mã cũ được gỡ khỏi hộp thoại để tránh gửi nhầm khối riêng tư.",
+      "Radar: lần làm mới thất bại không làm số liệu sĩ số cũ trông như vừa được cập nhật.",
+      "Tính GPA: nếu chưa xác định được ngành hoặc khóa, bạn có thể chọn CTĐT mà không mất bảng điểm.",
+      "Lộ trình: giữ bản CTĐT trước nếu chưa tải và đọc đủ tài liệu của lần cập nhật mới.",
+      "Xếp lịch và Lộ trình: dùng cùng ngưỡng tín chỉ cho thực tập, đồ án và luận văn để tránh kết luận trái nhau.",
+      "Tính GPA: quy đổi điểm theo thang điểm chữ khi mô phỏng, kể cả khi thử học cải thiện.",
+      "Môn bị loại: không tính môn chưa đạt vào tín chỉ tự do đã tích lũy.",
+      "Lộ trình: kiểm tra lại khả năng xếp lớp khi bạn đổi môn ghim, môn loại hoặc giờ bận.",
+      "BK Plan: khi máy chủ quá tải, ứng dụng báo tạm thời không phục vụ để bạn thử lại sau."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-10-chuan-hoa-quy-che-toan-truon",
     "deployed_at": "2026-12-11T04:20:00+07:00",
     "title": "Chuẩn hóa quy chế 13 khoa, tái sinh 318 CTĐT, giờ bận theo tuần, BKalendar chống trùng lịch & Trợ lý Tampermonkey",

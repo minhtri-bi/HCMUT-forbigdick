@@ -1351,6 +1351,7 @@
           <li><strong>Tinh chỉnh &amp; chọn phương án:</strong> Xem trực tiếp trên Lịch tuần, dùng <em>Chọn môn</em> để Ghim/Bỏ hoặc đổi nhóm lớp ngay khi bấm vào từng ô tiết học.</li>
           <li><strong>Thực hiện ĐKMH:</strong> Chuyển sang tab <em>Trợ lý ĐKMH</em> để theo danh sách từng bước (ưu tiên lớp sát chỗ) hoặc bật Trợ lý Tampermonkey tô sáng trực tiếp trên trang MyBK.</li>
         </ol>
+        <p>BK Plan chỉ dùng lại dữ liệu khi xác nhận bạn đang quét cùng tài khoản MyBK. Khi đổi tài khoản, hãy quét đầy đủ trước khi cập nhật riêng từng phần.</p>
 
         <h3>Danh sách trắng 8 endpoint DKMH chỉ đọc 100%</h3>
         <p>
@@ -1563,6 +1564,7 @@
         </p>
         <ul>
           <li><strong>Giữ nguyên biến thể Lab chẵn/lẻ:</strong> Bộ giải phân biệt đầy đủ các phân nhóm khác tuần học (VD: <code>A01_A01</code> tuần chẵn vs <code>A01_A02</code> tuần lẻ) thay vì gộp trùng mất phương án.</li>
+          <li><strong>Ghim và lọc lớp:</strong> Khi bạn đổi liên tiếp, Xếp lịch dùng lựa chọn cuối cùng. Hãy chờ tính xong trước khi xuất lịch.</li>
           <li><strong>Chuyển cơ sở &amp; nghỉ trưa đúng tuần thực học:</strong> Hai buổi CS1 ↔ CS2 (bao gồm cả chuyển cơ sở <em>ngay bên trong cùng một nhóm lớp</em> giữa Lý thuyết và Lab/Thí nghiệm) hoặc hai tiết liền trưa <code>P6–P7</code> chỉ tính xung đột / phạt chuyển cơ sở khi xảy ra trong <em>cùng ít nhất một tuần</em>.</li>
           <li><strong>Hiển thị rõ trên lưới TKB &amp; bảo vệ an toàn khi thiếu tuần:</strong> Khi hai môn khác tuần dùng chung một ô giờ, lưới TKB chia đôi thẻ đặt cạnh nhau kèm nhãn dải tuần gọn (VD: <code>T8,10…14</code> vs <code>T7,9…13</code>, hoặc <code>T1–7</code> vs <code>T8–15</code>) và chú thích <em>Khác tuần — không trùng lịch</em>. Nếu ít nhất một buổi thiếu dữ liệu tuần, hệ thống mặc định <strong>chặn an toàn</strong> để tránh trùng giờ ngoài ý muốn.</li>
         </ul>
@@ -1770,7 +1772,7 @@
               </tr>
               <tr>
                 <td class="num"><strong>≥ 83 TC</strong></td>
-                <td>Thực tập ngoài trường (ví dụ <code>CO3335</code>; mặc định chung các ngành ≥ 80 TC)</td>
+                <td>Thực tập ngoài trường (<code>CO3335</code>)</td>
               </tr>
               <tr>
                 <td class="num"><strong>≥ 85 TC</strong></td>
@@ -1778,15 +1780,17 @@
               </tr>
               <tr>
                 <td class="num"><strong>≥ 89 TC</strong></td>
-                <td>Đồ án Chuyên ngành (ví dụ <code>CO4029</code>; mặc định chung các ngành ≥ 85 TC)</td>
+                <td>Đồ án chuyên ngành (<code>CO4029</code>)</td>
               </tr>
               <tr>
                 <td class="num"><strong>≥ 105 TC</strong></td>
-                <td>Đồ án / Luận văn Tốt nghiệp (ví dụ <code>CO4337</code>; mặc định chung các ngành ≥ 100 TC)</td>
+                <td>Đồ án / Luận văn tốt nghiệp (<code>CO4337</code>)</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p>Các mốc 83, 89 và 105 TC trong bảng chỉ áp dụng cho mã môn tương ứng. Xếp lịch và Lộ trình ưu tiên điều kiện ghi trong CTĐT. Khi thiếu quy định cụ thể, BK Plan <strong>ước tính</strong> ngưỡng cho thực tập, đồ án chuyên ngành và tốt nghiệp lần lượt là 80, 85 và 100 TC với chương trình dưới 150 TC. Từ 150 TC, các ngưỡng ước tính lần lượt là 62%, 66% và 78% tổng số tín chỉ, làm tròn đến số nguyên gần nhất (nếu đúng nửa đơn vị, chọn số chẵn). Ví dụ, ngưỡng tốt nghiệp ước tính cho chương trình 163 TC là 127 TC. Hãy đối chiếu với quy định của ngành trước khi đăng ký.</p>
+        <p>Khi bạn đổi dữ liệu học tập, môn ghim, môn loại hoặc giờ bận, Lộ trình kiểm tra lại khả năng xếp lớp theo điều kiện mới.</p>
 
         <h3>Môn 0 TC bắt buộc &amp; Chuẩn tốt nghiệp theo hệ đào tạo (QĐ 3538, QĐ 4705, QĐ 1260 &amp; QĐ 1862)</h3>
         <p>
@@ -1855,6 +1859,7 @@
       <section class="doc-section" id="dkmh-steps">
         <span class="section-kicker">Mục 4</span>
         <h2>4. Quy trình ĐKMH Đợt 2 an toàn &amp; Trợ lý Tampermonkey</h2>
+        <p>Nếu MyBK ghi rõ phân nhóm, hãy đối chiếu cả nhóm chính và phân nhóm. Hai lớp cùng nhóm chính nhưng khác phân nhóm có thể học khác tuần. Trợ lý chỉ hướng dẫn, không tự đăng ký hoặc hủy lớp.</p>
 
         <h3>Nên chọn thứ tự bấm nào?</h3>
         <div class="card-grid">
@@ -1937,6 +1942,7 @@
         <ol>
           <li>Bấm vào nút <strong>?</strong> (hoặc đọc thẻ lý do ngắn) bên cạnh tên môn để biết vướng ở đâu (<em>Hết chỗ</em>, <em>Trùng lịch Đ1</em>, <em>Ngoài khoa / nhóm</em>, <em>Cần bậc SV_N3</em>...).</li>
           <li>Nếu bị trùng lịch với môn khác: mở <em>Chọn môn</em> để <strong>★ Ghim</strong> môn bạn muốn và <strong>✕ Bỏ</strong> môn ít ưu tiên hơn, hoặc tăng <em>Số lớp Đ1 được đổi tối đa</em>.</li>
+          <li>Khi kiểm tra tín chỉ tự do, hãy đối chiếu các môn đã đạt. Môn chưa đạt (<code>KD</code>, <code>KĐ</code>) không được tính là đã tích lũy.</li>
           <li>Nếu do lọc nhóm/sĩ số: nới bộ lọc nhóm lớp sang <em>Tất cả</em> hoặc tắt tạm <em>Chỉ lấy lớp còn chỗ</em> để xem khung giờ dự phòng.</li>
           <li>Nếu là môn Tiếng Anh đã đạt/miễn, môn cải thiện hoặc môn ngoài CTĐT: nhập mã môn vào ô <em>Mã môn quét thêm</em> (trong <em>Tùy chọn quét nâng cao</em> khi quét MyBK), rồi bấm <strong>+ Đưa vào nghiệm</strong> ngay trên thẻ môn ở tab <em>Môn bị loại</em> để bộ xếp lịch cân nhắc lại mà không cần ghim cứng từng lớp.</li>
         </ol>
@@ -1980,7 +1986,8 @@
 
         <h3>Tự nhận diện ngành, đối chiếu tín chỉ CTĐT &amp; Bảng điểm</h3>
         <ul>
-          <li><strong>Tự động khớp ngành &amp; khóa CTĐT:</strong> Ngay khi quét MyBK, tab <em>Tính GPA</em> tự nhận diện Ngành, Khoa, Khóa và tổng tín chỉ yêu cầu tốt nghiệp từ CTĐT chính thức (hoặc tổng tín chỉ MyBK) để đối chiếu trực tiếp với bảng điểm của bạn. Nếu cần đối chiếu lại với khóa/ngành khác, bấm <strong>Đổi CTĐT</strong> ngay trên thanh đầu trang — dữ liệu điểm MyBK vẫn được giữ nguyên.</li>
+          <li><strong>Khớp ngành và khóa:</strong> BK Plan chỉ tự chọn CTĐT khi có đủ thông tin. Nếu nhiều chương trình cùng khớp, bấm <strong>Đổi CTĐT</strong> để chọn đúng ngành và khóa. Bảng điểm MyBK vẫn được giữ nguyên. Nếu cập nhật CTĐT chưa đủ dữ liệu, BK Plan giữ bản trước.</li>
+          <li><strong>Mô phỏng điểm:</strong> Điểm 6,0 tương ứng chữ C và 2,00 trên thang 4. Sửa điểm dự kiến hoặc thử học cải thiện không thay đổi điểm gốc trên MyBK.</li>
           <li><strong>Đối chiếu tách bạch từng nhóm tín chỉ:</strong> Hệ thống tách rõ <strong>TCTL / Tổng TC CTĐT</strong>, <strong>TC tính GPA</strong>, <strong>Miễn / Không tính GPA</strong> (<code>MT</code>, <code>DT</code>, <code>0 TC</code>, GDTC/GDQP), <strong>Ngoài CTĐT</strong>, <strong>Đang học</strong> (tách riêng tín chỉ học mới và tín chỉ học lại), và <strong>TC còn lại đến tốt nghiệp</strong>.</li>
           <li><strong>Đối chiếu từng môn trong bảng điểm:</strong> Mở mục <em>Đối chiếu bảng điểm &amp; tín chỉ</em> để lọc nhanh theo <em>Tính GPA</em>, <em>Miễn / Không tính GPA</em>, <em>Ngoài CTĐT</em>, hoặc <em>Điểm F / Học lại</em> cùng khối kiến thức CTĐT và số lần học của từng môn.</li>
           <li><strong>Lấy môn trực tiếp từ tab Xếp lịch:</strong> Bấm <strong>Lấy từ Xếp lịch</strong> trong mục <em>Điểm kỳ này</em> để nạp các học phần tính GPA từ phương án thời khóa biểu đang chọn vào mô phỏng điểm (tự bỏ qua môn <code>0 TC</code> và không trùng lặp môn đã có).</li>
@@ -2012,6 +2019,7 @@
       <section class="doc-section" id="bkalendar">
         <span class="section-kicker">Mục 7</span>
         <h2>7. BKalendar, Xuất lịch &amp; Ghép lịch bạn bè</h2>
+        <p>BKalendar và tệp CSV dùng đúng phương án bạn chọn, kể cả phân nhóm thực hành. Nếu bạn đã tính lại lịch ở thẻ khác, hãy làm mới, chọn lại phương án rồi xuất.</p>
 
         <h3>Chế độ màu <em>Bảy sắc / Tối giản</em> áp dụng ở đâu?</h3>
         <p>
@@ -2037,7 +2045,7 @@
 
         <h3>Khi chưa kết nối được Google Calendar (OAuth) &amp; Đồng bộ lại không trùng lịch</h3>
         <p>
-          Khi bấm <strong>Thêm vào Google Calendar</strong> nhiều lần cho cùng một học kỳ / tên lịch (ví dụ sau khi đổi nhóm lớp), BK Plan tự nhận diện và <strong>tái sử dụng đúng lịch phụ đã tạo</strong>, thay thế các sự kiện do BK Plan quản lý mà <strong>không tạo thêm lịch trùng</strong> và không ảnh hưởng các sự kiện cá nhân khác của bạn.
+          Khi cập nhật, BK Plan chỉ dọn các sự kiện cũ do mình quản lý trên đúng lịch đã lưu, sau khi thêm thành công đợt mới. Nếu không xác định được lịch, BK Plan không xóa sự kiện dựa vào tên lịch. Hãy kiểm tra trước khi xuất lại.
         </p>
         <p>
           Nếu trình duyệt chặn cửa sổ đăng nhập Google, bạn lỡ đóng popup, hoặc tài khoản tạm chưa đẩy trực tiếp được: hãy chọn <strong>Tải <code>.ics</code> → Nhập <code>.ics</code></strong> (chạy ổn định cho mọi tài khoản Google, Apple, Outlook và bảo toàn trọn vẹn lịch HK1 giao năm tuần <code>35–52, 1</code> cùng mọi tuần nghỉ lễ/Tết và tuần nghỉ Lab cách tuần). Nút <strong><code>GG ↗</code></strong> ở từng buổi chỉ dùng để thêm nhanh lẻ từng sự kiện — do giới hạn URL của Google Calendar Web, liên kết <code>GG ↗</code> <strong>không mang danh sách ngày nghỉ (<code>EXDATE</code>)</strong> nên sẽ hiện cảnh báo nhắc bạn kiểm tra xóa thủ công các tuần nghỉ lễ hoặc tuần nghỉ Lab.
@@ -2046,6 +2054,7 @@
         <h3>Khối giờ bận &amp; lịch tự tạo theo tuần học</h3>
         <p>
           Khi thêm <strong>khối tự tạo</strong> hoặc <strong>khối giờ bận</strong> trên lưới tuần (<code>+ Thêm khối</code> hoặc chuột phải ô trống), bạn có thể để trống để áp dụng cho <em>mọi tuần</em> hoặc chọn nhanh <strong>Tuần lẻ / Tuần chẵn / Nửa đầu / Nửa sau</strong> hay nhập danh sách tuần (ví dụ <code>1-8</code>, <code>2,4,6,8</code>, <code>35-52, 1</code>). Bộ xếp lịch CP-SAT và BKalendar chỉ tránh trùng đúng những tuần bạn chọn, giúp bạn chặn giờ bận riêng tuần chẵn mà vẫn xếp được lớp thí nghiệm tuần lẻ.
+          Bạn có thể đặt tối đa <strong>60 khối giờ bận</strong>. Nếu vượt giới hạn, hãy gộp hoặc bỏ bớt khối. BK Plan không tự cắt phần vượt quá.
         </p>
 
         <h3>Mở file Excel CSV UTF-8 BOM không lỗi tiếng Việt</h3>
@@ -2058,6 +2067,7 @@
         <ul>
           <li>Bấm nút <strong>Chia sẻ</strong> để tạo mã lịch gọn hoặc đường dẫn chia sẻ.</li>
           <li><strong>Mặc định riêng tư:</strong> Mã chia sẻ không đính kèm họ tên, MSSV hay các khối lịch bận cá nhân. Nếu bạn chủ động bật tùy chọn kèm khối riêng tư, giao diện sẽ hiển thị cảnh báo rõ trước khi sao chép.</li>
+          <li>Khi đổi tùy chọn chia sẻ, hãy tạo lại mã trước khi gửi. Mã đã gửi cho người khác không tự thay đổi.</li>
           <li><strong>Xem lưới tuần &amp; dùng Tampermonkey không cần đăng nhập:</strong> Dán mã <code>BK1Z-...</code> vào tab <strong>Nhập mã bạn bè</strong> để xem thời khóa biểu tuần, tick chọn các môn cần lấy và bấm <strong>Mở MyBK &amp; Tự tô sáng ↗</strong> hoặc <strong>Copy JSON cấu hình</strong> ngay lập tức.</li>
           <li>Nếu đã quét MyBK hoặc mở ngành mẫu, bạn có thể dùng thêm <strong>Ghép gần giống nhất</strong> hoặc <strong>Ghim cứng môn hợp lệ</strong> để bộ giải ưu tiên tối đa các nhóm lớp học chung với bạn bè.</li>
         </ul>
@@ -2101,6 +2111,7 @@
         <ul>
           <li><strong>Tự quét bằng tài khoản đang đăng nhập (tự đặt thời gian tối đa):</strong> Khi đã đăng nhập MyBK, bạn có thể bấm <strong>Bắt đầu tự quét</strong> để dùng chính phiên đang có trong RAM (không cần nhập lại mật khẩu) kiểm tra sĩ số thực tế theo chu kỳ <code>30s–60s</code> với thời gian tối đa bạn tự chọn (<code>15 phút</code>, <code>30 phút</code>, <code>1 giờ</code>, <code>2 giờ</code> hoặc <code>4 giờ</code>). Cơ chế tự động bỏ qua lượt gửi lên MyBK khi Crowd Cache còn mới (<code>≤ 20 giây</code>), tạm dừng khi ẩn tab trình duyệt, và tự tắt hoàn toàn khi hết giờ, đăng xuất hoặc khi MyBK trả <code>401/403/429</code>/quá tải.</li>
           <li><strong>Crowd Non-PII Cache (Thụ động):</strong> Khi sinh viên quét MyBK hoặc làm mới Radar, chỉ thông tin sĩ số công khai của học phần (mã môn, nhóm lớp, sĩ số/sức chứa, lịch tuần — hoàn toàn không có MSSV, họ tên hay lịch cá nhân) được gộp vào bộ đệm RAM chung để mọi người dùng cùng theo dõi mà không tạo thêm tải lên MyBK.</li>
+          <li><strong>Độ mới của sĩ số:</strong> Chỉ lần đọc thành công mới cập nhật thời điểm ghi nhận. Nếu làm mới thất bại, đừng dùng số liệu cũ để kết luận lớp còn chỗ.</li>
           <li><strong>Observer tạm thời chỉ đọc (Tùy chọn):</strong> Khi bật ở máy chủ, Observer chỉ giữ cookie trong RAM có hạn ngắn (mặc định 2 giờ, tối đa 4 giờ), không lưu mật khẩu, khóa cứng danh sách trắng chỉ <strong>3 endpoint đọc sĩ số công khai</strong> (<code>getDanhSachDotDK.action</code>, <code>searchMonHocDangKy.action</code>, <code>getThongTinNhomLopMonHoc.action</code>), gộp chung nhiều người theo dõi cùng 1 môn thành 1 lượt kiểm tra, và tự xóa cookie lập tức khi gặp <code>401/403/429</code>, chuyển hướng SSO hoặc MyBK quá tải.</li>
           <li><strong>Thông báo tức thì &amp; chống spam:</strong> Cập nhật sĩ số và cảnh báo trực tiếp qua luồng SSE trên trình duyệt kèm tùy chọn <strong>Discord Webhook cá nhân</strong> ẩn gọn ở chân popup (chỉ chấp nhận URL chính thức của Discord, kèm cơ chế chống nháy sĩ số <code>50→49→50→49</code> và giới hạn số tin mỗi giờ).</li>
         </ul>

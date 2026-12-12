@@ -714,91 +714,66 @@ def fetch_and_ingest_hcmut_updates(
 
         fac_id = entry["faculty_id"]
         fids: dict[str, str] = entry["file_ids"]
-        prog_courses: dict[str, dict[str, Any]] = {}
-        mandatory_terms: dict[str, int] = {}
-        block_quotas: dict[str, dict[str, Any]] = {}
-        tracks: list[dict[str, Any]] = []
-        tctl_gates: dict[str, int] = {}
-        program_code = ""
-        total_credits: int | None = None
-
-        if "combined" in fids:
-            pdf_bytes = _download_drive_pdf_bytes_safe(
-                fids["combined"], raw_pdf_cache_dir=raw_pdf_cache_dir
-            )
-            if pdf_bytes is None:
-                skipped.append({"key": key, "reason": "download_failed"})
-                continue
-            parsed = parse_curriculum_pdf(
-                io.BytesIO(pdf_bytes), hint_kind="combined", faculty_id=fac_id
-            )
-            if parsed.get("status") != "ok":
-                skipped.append({"key": key, "reason": parsed.get("status", "parse_failed")})
-                continue
-            prog_courses = copy.deepcopy(parsed["courses"])
-            mandatory_terms = dict(parsed["mandatory_terms"])
-            block_quotas = dict(parsed["block_quotas"])
-            tracks = list(parsed["tracks"])
-            tctl_gates = dict(parsed["tctl_gates"])
-            program_code = str(parsed.get("program_code") or "")
-            total_credits = parsed.get("total_credits")
-        else:
-            if "ctdt" in fids:
-                pdf_bytes = _download_drive_pdf_bytes_safe(
-                    fids["ctdt"], raw_pdf_cache_dir=raw_pdf_cache_dir
-                )
-                if pdf_bytes is not None:
-                    parsed_c = parse_curriculum_pdf(
-                        io.BytesIO(pdf_bytes), hint_kind="ctdt", faculty_id=fac_id
-                    )
-                    if parsed_c.get("status") == "ok":
-                        prog_courses = copy.deepcopy(parsed_c["courses"])
-                        mandatory_terms = dict(parsed_c["mandatory_terms"])
-                        block_quotas = dict(parsed_c["block_quotas"])
-                        tracks = list(parsed_c["tracks"])
-                        tctl_gates = dict(parsed_c["tctl_gates"])
-                        program_code = str(parsed_c.get("program_code") or "")
-                        total_credits = parsed_c.get("total_credits")
-            if "khgd" in fids:
-                pdf_bytes = _download_drive_pdf_bytes_safe(
-                    fids["khgd"], raw_pdf_cache_dir=raw_pdf_cache_dir
-                )
-                if pdf_bytes is not None:
-                    parsed_k = parse_curriculum_pdf(
-                        io.BytesIO(pdf_bytes), hint_kind="khgd", faculty_id=fac_id
-                    )
-                    if parsed_k.get("status") == "ok":
-                        if total_credits is None:
-                            total_credits = parsed_k.get("total_credits")
-                        for c, term in parsed_k["mandatory_terms"].items():
-                            prev = mandatory_terms.get(c)
-                            if prev is None or term < prev:
-                                mandatory_terms[c] = term
-                        for c, gate in parsed_k.get("tctl_gates", {}).items():
-                            tctl_gates.setdefault(c, gate)
-                        for c, kinfo in parsed_k["courses"].items():
-                            if c not in prog_courses:
-                                prog_courses[c] = copy.deepcopy(kinfo)
-                            else:
-                                cur = prog_courses[c]
-                                if (not cur.get("name") or cur["name"] == c) and kinfo.get("name"):
-                                    cur["name"] = kinfo["name"]
-                                if (
-                                    int(cur.get("credits") or 0) == 0
-                                    and int(kinfo.get("credits") or 0) > 0
-                                ):
-                                    cur["credits"] = kinfo["credits"]
-                                if kinfo["rules"]:
-                                    seen_r = {(r[0], r[1]) for r in cur["rules"]}
-                                    for r in kinfo["rules"]:
-                                        if (r[0], r[1]) not in seen_r:
-                                            seen_r.add((r[0], r[1]))
-                                            cur["rules"].append(r)
-
-        if not prog_courses:
-            skipped.append({"key": key, "reason": "no_courses_extracted"})
+        if not fids or fids.keys() - {"combined", "ctdt", "khgd"}:
+            skipped.append({"key": key, "reason": "invalid_sources"})
             continue
 
+        # A fingerprint covers every declared file, not just the first usable one.
+        sources: list[dict[str, Any]] = []
+        for kind in ("combined", "ctdt", "khgd"):
+            if kind not in fids:
+                continue
+            pdf_bytes = _download_drive_pdf_bytes_safe(
+                fids[kind], raw_pdf_cache_dir=raw_pdf_cache_dir
+            )
+            if pdf_bytes is None:
+                skipped.append({"key": key, "source": kind, "reason": "download_failed"})
+                break
+            parsed = parse_curriculum_pdf(io.BytesIO(pdf_bytes), hint_kind=kind, faculty_id=fac_id)
+            if parsed.get("status") != "ok" or not parsed.get("courses"):
+                reason = parsed.get("status") or "parse_failed"
+                skipped.append(
+                    {
+                        "key": key,
+                        "source": kind,
+                        "reason": "no_courses_extracted" if reason == "ok" else reason,
+                    }
+                )
+                break
+            sources.append(parsed)
+        if len(sources) != len(fids):
+            continue
+
+        primary = sources[0]
+        prog_courses = primary["courses"]
+        mandatory_terms = primary["mandatory_terms"]
+        block_quotas = primary["block_quotas"]
+        tracks = primary["tracks"]
+        tctl_gates = primary["tctl_gates"]
+        program_code = str(primary.get("program_code") or "")
+        total_credits = primary.get("total_credits")
+        for supplement in sources[1:]:
+            if total_credits is None:
+                total_credits = supplement.get("total_credits")
+            for code, term in supplement["mandatory_terms"].items():
+                mandatory_terms[code] = min(term, mandatory_terms.get(code, term))
+            for code, gate in supplement["tctl_gates"].items():
+                tctl_gates.setdefault(code, gate)
+            for code, info in supplement["courses"].items():
+                if code not in prog_courses:
+                    prog_courses[code] = info
+                    continue
+                cur = prog_courses[code]
+                if (not cur.get("name") or cur["name"] == code) and info.get("name"):
+                    cur["name"] = info["name"]
+                if not cur.get("credits") and int(info.get("credits") or 0) > 0:
+                    cur["credits"] = info["credits"]
+                seen = {(r[0], r[1]) for r in cur["rules"]}
+                for rule in info["rules"]:
+                    pair = (rule[0], rule[1])
+                    if pair not in seen:
+                        seen.add(pair)
+                        cur["rules"].append(rule)
         compact_courses: dict[str, dict[str, Any]] = {}
         new_base_courses: dict[str, dict[str, Any]] = {}
         for code_u, info in sorted(prog_courses.items()):

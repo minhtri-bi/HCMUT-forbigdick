@@ -186,7 +186,8 @@ def _compute_safe_steps(
 
     def _weeks_fmt(sec: WorkspaceSection) -> str:
         return "; ".join(
-            f"{format_weekday_short_vi(sl.day)}: {sl.weeks_raw or '*'}" for sl in sec.slots
+            f"{format_weekday_short_vi(sl.day)}: {sl.weeks_raw or ','.join(map(str, sl.weeks)) or '*'}"
+            for sl in sec.slots
         )
 
     def _seat_fmt(sec: WorkspaceSection) -> str:
@@ -251,11 +252,12 @@ def _compute_safe_steps(
         step_no += 1
 
     raw_swaps: list[tuple[str, str, WorkspaceSection]] = []
+    keeps: list[tuple[str, str, WorkspaceSection | None]] = []
     for code, cur_grp in d1_map.items():
         chosen = d1_chosen.get(code)
-        if chosen is None:
-            continue
-        if not section_matches_group(chosen, cur_grp):
+        if chosen is None or section_matches_group(chosen, cur_grp):
+            keeps.append((code, cur_grp, chosen))
+        else:
             raw_swaps.append((code, cur_grp, chosen))
 
     # Topologically sort dependent D1 swaps using pure period overlap (min_gap=0, forbid_switch=False)
@@ -351,8 +353,7 @@ def _compute_safe_steps(
         )
         step_no += 1
 
-    for code, cur_grp in d1_map.items():
-        chosen = d1_chosen.get(code)
+    for code, cur_grp, chosen in keeps:
         if chosen is None or not chosen.slots:
             steps.append(
                 {
@@ -374,24 +375,23 @@ def _compute_safe_steps(
                 }
             )
             continue
-        if section_matches_group(chosen, cur_grp):
-            steps.append(
-                {
-                    "step": "Giữ nguyên",
-                    "action": "GIỮ NGUYÊN Đ1",
-                    "code": code,
-                    "name": "",
-                    "credits": 0,
-                    "from_group": cur_grp,
-                    "to_group": chosen.label,
-                    "seats": _seat_fmt(chosen),
-                    "tight": False,
-                    "schedule": _slot_fmt(chosen),
-                    "weeks": _weeks_fmt(chosen),
-                    "note": "Không cần thao tác",
-                    "note_detail": "",
-                    "dep_tier": 4,
-                    "coreq_deps": [],
-                }
-            )
+        steps.append(
+            {
+                "step": "Giữ nguyên",
+                "action": "GIỮ NGUYÊN Đ1",
+                "code": code,
+                "name": "",
+                "credits": 0,
+                "from_group": cur_grp,
+                "to_group": chosen.label,
+                "seats": _seat_fmt(chosen),
+                "tight": False,
+                "schedule": _slot_fmt(chosen),
+                "weeks": _weeks_fmt(chosen),
+                "note": "Không cần thao tác",
+                "note_detail": "",
+                "dep_tier": 4,
+                "coreq_deps": [],
+            }
+        )
     return steps

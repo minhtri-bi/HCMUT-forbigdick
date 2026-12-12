@@ -53,13 +53,16 @@ _RESTRICTION_CELL_RE = re.compile(
 )
 
 
-def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
+def parse_dkmh_sections_html(
+    code: str, html: str, *, require_grid: bool = False
+) -> list[WorkspaceSection]:
     """Parse live HTML returned by ``getThongTinNhomLopMonHoc.action`` into sections."""
     soup = BeautifulSoup(html, "html.parser")
     sections: list[WorkspaceSection] = []
     upper_code = code.upper()
 
-    for grid_tbl in soup.find_all("table", class_="gridTable"):
+    grids = soup.find_all("table", class_="gridTable")
+    for grid_tbl in grids:
         outer_rows = [tr for tr in grid_tbl.find_all("tr") if tr.find_parent("table") is grid_tbl]
         note_col_idx: int | None = None
         for hdr_tr in outer_rows[:2]:
@@ -188,6 +191,9 @@ def parse_dkmh_sections_html(code: str, html: str) -> list[WorkspaceSection]:
                     )
                 )
             i += 1
+    if require_grid and not sections and (not grids or any(grid.find("td") for grid in grids)):
+        # An interrupted login, malformed row or unscheduled group is not an empty offering.
+        raise ValueError(f"Chưa xác nhận được danh sách lớp của {upper_code}.")
     return sections
 
 

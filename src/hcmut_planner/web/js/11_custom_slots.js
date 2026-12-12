@@ -2,6 +2,19 @@
      Interactive Custom Timetable Blocks, Slot Context Menu & DKMH Slot Picker
      ======================================================================== */
   const CUSTOM_BLOCK_COLORS = new Set(["violet", "emerald", "amber", "rose", "cobalt", "slate"]);
+  const MAX_CUSTOM_BLOCKS = 60;
+
+  function canAddCustomBlocks(count, errorEl = null) {
+    if (state.customBlocks.length + count <= MAX_CUSTOM_BLOCKS) return true;
+    const message = `Tối đa ${MAX_CUSTOM_BLOCKS} khối lịch riêng. Hãy xóa bớt trước khi tiếp tục.`;
+    if (errorEl) {
+      errorEl.hidden = false;
+      errorEl.textContent = message;
+    } else {
+      showToast(message, "error");
+    }
+    return false;
+  }
 
   function generateCustomBlockId() {
     return `cb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -17,11 +30,7 @@
     const rawColor = String(raw.color || "violet").trim().toLowerCase();
     const color = CUSTOM_BLOCK_COLORS.has(rawColor) ? rawColor : "violet";
     const kind = raw.kind === "busy" ? "busy" : "custom";
-    const weeks = Array.isArray(raw.weeks)
-      ? normalizeSlotWeekList(raw.weeks)
-      : raw.weeks_raw
-        ? parseWeekList(raw.weeks_raw)
-        : [];
+    const weeks = normalizeSlotWeekList(raw);
     return {
       id: String(raw.id || generateCustomBlockId()).trim().slice(0, 64),
       title,
@@ -45,7 +54,7 @@
       if (!raw) return [];
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return [];
-      return arr.map(sanitizeCustomBlock).filter(Boolean).slice(0, 60);
+      return arr.map(sanitizeCustomBlock).filter(Boolean);
     } catch {
       return [];
     }
@@ -55,17 +64,17 @@
     try {
       localStorage.setItem(
         CUSTOM_BLOCKS_STORAGE_KEY,
-        JSON.stringify((state.customBlocks || []).slice(0, 60))
+        JSON.stringify(state.customBlocks)
       );
     } catch {
       // Ignore storage quota/private mode errors.
     }
+    notifyShareSourceChanged();
   }
 
   function getCustomBusySlotsPayload() {
     return (state.customBlocks || [])
       .filter((b) => Boolean(b.avoid_conflict))
-      .slice(0, 60)
       .map((b) => {
         const weeks = normalizeSlotWeekList(b);
         return weeks.length
@@ -86,7 +95,6 @@
   function getCustomCalendarBlocksPayload() {
     return (state.customBlocks || [])
       .filter((b) => Boolean(b.include_in_calendar))
-      .slice(0, 60)
       .map((b) => ({
         id: b.id,
         title: b.title,
@@ -1007,7 +1015,7 @@
       include_in_calendar: false,
     });
     closeSlotContextMenu();
-    if (!busyBlock) return;
+    if (!busyBlock || !canAddCustomBlocks(1)) return;
     state.customBlocks.push(busyBlock);
     saveCustomBlocks();
     sfx()?.playPop("in");
@@ -1149,6 +1157,7 @@
     }
     const editId = state.cbModal.editId;
     const prevBlock = editId ? state.customBlocks.find((b) => b.id === editId) : null;
+    if (!canAddCustomBlocks(prevBlock ? 0 : 1, errEl)) return;
     const isBusyKind = prevBlock?.kind === "busy" && state.cbModal.color === "slate" && title.toLowerCase() === "giờ bận";
     const block = sanitizeCustomBlock({
       id: editId || generateCustomBlockId(),

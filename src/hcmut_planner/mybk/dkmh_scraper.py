@@ -80,6 +80,7 @@ class DkmhBatchResult:
     sections_by_code: dict[str, list[WorkspaceSection]] = field(default_factory=dict)
     scheduled_courses: set[str] = field(default_factory=set)
     failed_codes: set[str] = field(default_factory=set)
+    cached_codes: set[str] = field(default_factory=set)
     searched_prefixes: set[str] = field(default_factory=set)
     attempted_ops: int = 0
     failed_ops: int = 0
@@ -126,6 +127,7 @@ class DkmhBatchScraper:
         self._only_track_target_codes = bool(only_track_target_codes)
         self._cache_hits_lock = threading.Lock()
         self._shared_cache_hits = 0
+        self._cached_codes: set[str] = set()
 
     @property
     def shared_cache_hits(self) -> int:
@@ -212,6 +214,7 @@ class DkmhBatchScraper:
                         {"monHocId": mh_id},
                         timeout=self.section_timeout,
                     ),
+                    require_grid=self._only_track_target_codes,
                 )
             ),
             ttl_seconds=self.cache_ttl,
@@ -221,8 +224,10 @@ class DkmhBatchScraper:
             sync_revalidate=True,
         )
         if from_cache:
-            self._inc_cache_hits()
-        elif self._on_public_seats is not None and secs:
+            with self._cache_hits_lock:
+                self._shared_cache_hits += 1
+                self._cached_codes.add(code.upper())
+        elif self._on_public_seats is not None and (secs or self._only_track_target_codes):
             try:
                 self._on_public_seats(
                     self.selected_dot_id,
@@ -630,6 +635,7 @@ class DkmhBatchScraper:
             sections_by_code=sections_by_code,
             scheduled_courses=scheduled_courses,
             failed_codes=failed_codes,
+            cached_codes=self._cached_codes.copy(),
             searched_prefixes=searched_prefixes,
             attempted_ops=attempted_ops,
             failed_ops=failed_ops,

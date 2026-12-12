@@ -154,7 +154,7 @@ def test_csv_export_sanitizes_term_against_crlf_and_unicode(tmp_path: Path) -> N
             ("Học kỳ 262", "hoc_ky_262"),
         ):
             ws = _sample_workspace(term=bad_term)
-            st.load_workspace(ws, save_cache=False)
+            result = st.load_workspace(ws, save_cache=False)
 
             c_plan, h_plan, raw_plan = _http_call(
                 "127.0.0.1",
@@ -162,7 +162,13 @@ def test_csv_export_sanitizes_term_against_crlf_and_unicode(tmp_path: Path) -> N
                 "POST",
                 "/api/export/plan.csv",
                 headers=hdrs,
-                body=json.dumps({"rank": 1, "variant_index": 1}).encode("utf-8"),
+                body=json.dumps(
+                    {
+                        "rank": 1,
+                        "selection_id": result["clusters"][0]["selection_id"],
+                        "variant_index": 1,
+                    }
+                ).encode("utf-8"),
             )
             assert c_plan == 200
             assert len(raw_plan) > 20

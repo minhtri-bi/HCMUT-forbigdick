@@ -381,12 +381,13 @@ def handle_post(
                 raw_pdf_cache_dir=raw_cache_dir,
                 max_items=8,
             )
-            with cur_state.lock:
-                cur_state.catalog_overlay = updated_overlay
-                cur_state.workspace_version += 1
-                cur_state._clear_memos_locked()
-            if not cur_state.is_ephemeral:
-                save_local_overlay(cur_state.root_dir, updated_overlay)
+            if sync_summary["ingested"]:
+                if not cur_state.is_ephemeral:
+                    save_local_overlay(cur_state.root_dir, updated_overlay)
+                with cur_state.lock:
+                    cur_state.catalog_overlay = updated_overlay
+                    cur_state.workspace_version += 1
+                    cur_state._clear_memos_locked()
         finally:
             with ctx.catalog_fetch_lock:
                 ctx.catalog_fetch_in_flight[0] = False
@@ -456,11 +457,13 @@ def handle_post(
         with cur_state.lock:
             flt_dump = cur_state.last_filter.model_dump()
             is_demo_val = cur_state.is_demo_workspace()
+            workspace_version = cur_state.workspace_version
         handler._send_json(
             HTTPStatus.OK,
             {
                 "ok": True,
                 "is_demo": is_demo_val,
+                "workspace_version": workspace_version,
                 "filter": flt_dump,
                 "result": result,
             },

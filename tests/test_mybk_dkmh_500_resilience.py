@@ -1092,7 +1092,7 @@ def test_start_scan_carries_over_manual_outside_ctdt_courses_for_same_user_only(
         ),
         scan_audit=ScanAudit(source_mode="mybk_live_credentials", read_only_verified=True),
     )
-    st.load_workspace(ws_live, save_cache=False)
+    st.load_workspace(ws_live, expected_auth_gen=st.session_runner._auth_generation)
     st.mybk_storage_state = {
         "cookies": [{"name": "TGC", "value": "ok", "domain": "sso.hcmut.edu.vn"}],
         "origins": [],
@@ -1112,7 +1112,7 @@ def test_start_scan_carries_over_manual_outside_ctdt_courses_for_same_user_only(
     assert captured_extras[-1] == ("IM1003",)
 
     # Restore ws_live for different-user test
-    st.load_workspace(ws_live, save_cache=False)
+    st.load_workspace(ws_live, expected_auth_gen=st.session_runner._auth_generation)
     st._last_username_norm = "2410001"
     st.start_scan(mode="credentials", username="2419999", password="pw")
     _wait_scan_done()

@@ -36,35 +36,8 @@
 
   async function deflateRawBytes(inputBytes) {
     if (typeof CompressionStream !== "function") return null;
-    try {
-      const cs = new CompressionStream("deflate-raw");
-      const writer = cs.writable.getWriter();
-      const reader = cs.readable.getReader();
-      const writePromise = (async () => {
-        await writer.write(inputBytes);
-        await writer.close();
-      })();
-      const chunks = [];
-      let total = 0;
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          total += value.byteLength;
-        }
-      }
-      await writePromise;
-      const out = new Uint8Array(total);
-      let offset = 0;
-      for (const ch of chunks) {
-        out.set(ch, offset);
-        offset += ch.byteLength;
-      }
-      return out;
-    } catch {
-      return null;
-    }
+    const stream = new Blob([inputBytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
   async function inflateRawBytes(inputBytes, maxBytes = SHARE_MAX_DECOMPRESSED_BYTES) {
@@ -234,8 +207,7 @@
     });
   }
 
-  async function encodeShareScheduleCode(plan, { includeCustom = false, includeBusy = false } = {}) {
-    if (!plan) return { code: "", prefix: "BK1", courseCount: 0, blockCount: 0 };
+  function sharePayload(plan, { includeCustom = false, includeBusy = false } = {}) {
     const dotCode = String(
       state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || ""
     )
@@ -290,6 +262,12 @@
       payload.b = optBlocks;
     }
 
+    return payload;
+  }
+
+  async function encodeShareScheduleCode(plan, options) {
+    if (!plan) return { code: "", prefix: "BK1", courseCount: 0, blockCount: 0 };
+    const payload = sharePayload(plan, options);
     const jsonText = JSON.stringify(payload);
     const rawBytes = new TextEncoder().encode(jsonText);
     const compressed = await deflateRawBytes(rawBytes);
@@ -299,8 +277,8 @@
     return {
       code: encoded,
       prefix,
-      courseCount: courses.length,
-      blockCount: optBlocks.length,
+      courseCount: payload.c.length,
+      blockCount: payload.b?.length || 0,
     };
   }
 
@@ -1096,6 +1074,28 @@
     wrap.hidden = false;
   }
 
+  function clearShareExport() {
+    const share = state.shareModal;
+    share.exportSeq++;
+    share.lastRawCode = "";
+    $("shareCodeOutput").value = "";
+    $("shareCodeMeta").textContent = "0 ký tự";
+    $("sharePrivacyBadge").textContent = "";
+    $("sharePlanSummary").textContent = "";
+    $("btnCopyShareCode").disabled = true;
+    $("btnCopyShareLink").disabled = true;
+  }
+
+  function notifyShareDialogClosed() {
+    state.shareModal.dialogOpen = false;
+    state.shareModal.decodeSeq++;
+    clearShareExport();
+  }
+
+  function notifyShareSourceChanged() {
+    if (state.shareModal.dialogOpen && state.shareModal.tab === "export") refreshShareExportCode();
+  }
+
   async function runShareDecode() {
     const inp = $("inpShareCode");
     const errEl = $("shareDecodeError");
@@ -1157,6 +1157,9 @@
   }
 
   async function refreshShareExportCode() {
+    clearShareExport();
+    const share = state.shareModal;
+    const revision = share.exportSeq;
     const plan = getSelectedPlan();
     const emptyBox = $("shareExportEmpty");
     const exportBody = $("shareExportBody");
@@ -1188,8 +1191,18 @@
     const includeCustom = Boolean(chkCustom?.checked && customBlocks.length > 0);
     const includeBusy = Boolean(chkBusy?.checked && busyBlocks.length > 0);
 
-    const res = await encodeShareScheduleCode(plan, { includeCustom, includeBusy });
-    state.shareModal.lastRawCode = res.code;
+    $("shareCodeMeta").textContent = "Đang tạo mã…";
+    let res;
+    try {
+      res = await encodeShareScheduleCode(plan, { includeCustom, includeBusy });
+    } catch {
+      if (revision === share.exportSeq) $("shareCodeMeta").textContent = "Không tạo được mã. Hãy thử lại.";
+      return;
+    }
+    if (revision !== share.exportSeq) return;
+    share.lastRawCode = res.code;
+    $("btnCopyShareCode").disabled = false;
+    $("btnCopyShareLink").disabled = false;
 
     const dotCode = String(
       state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || state.activeTerm || ""
@@ -1238,12 +1251,15 @@
     if ($("shareTabImport")) $("shareTabImport").hidden = isExport;
     if (isExport) {
       refreshShareExportCode();
+    } else {
+      clearShareExport();
     }
   }
 
   function openShareModal(initialTab = "export", { prefillCode = "", autoDecode = false, fromHash = false, triggerEl = null } = {}) {
     const modal = $("shareScheduleModal");
     if (!modal) return;
+    state.shareModal.dialogOpen = true;
     state.shareModal.openedFromHash = Boolean(fromHash);
     // Privacy default: ALWAYS reset opt-in toggles to OFF every time modal opens!
     if ($("shareIncludeCustom")) $("shareIncludeCustom").checked = false;
@@ -1263,7 +1279,7 @@
       $("shareDecodeRecovery").hidden = true;
     }
 
-    const focusTarget = targetTab === "import" ? $("inpShareCode") : $("btnCopyShareCode");
+    const focusTarget = targetTab === "import" ? $("inpShareCode") : $("shareCodeOutput");
     syncTampermonkeyInstallBadge();
     openModal(modal, triggerEl, focusTarget);
 
@@ -1281,7 +1297,7 @@
       return `${Number(b.day)}:${Number(b.start_period)}:${Number(b.end_period)}:${String(b.title || "").trim().toLowerCase()}:${ws.join(",")}`;
     };
     const existingKeys = new Set((state.customBlocks || []).map(blockDedupKey));
-    let added = 0;
+    const additions = [];
     for (const raw of decoded.blocks) {
       const key = blockDedupKey(raw);
       if (existingKeys.has(key)) continue;
@@ -1292,13 +1308,14 @@
         include_in_calendar: raw.kind !== "busy",
       });
       if (!sanitized) continue;
-      state.customBlocks.push(sanitized);
+      additions.push(sanitized);
       existingKeys.add(key);
-      added += 1;
-      if (state.customBlocks.length >= 60) break;
     }
-    if (added > 0) saveCustomBlocks();
-    return added;
+    if (!additions.length) return 0;
+    if (!canAddCustomBlocks(additions.length)) return null;
+    state.customBlocks.push(...additions);
+    saveCustomBlocks();
+    return additions.length;
   }
 
   function slotsOverlapRanges(slotsA, slotsB) {
@@ -1338,6 +1355,8 @@
     const decoded = state.shareModal.decoded;
     if (!decoded || !state.hasWorkspace || !decoded.courses.length) return;
 
+    const blocksAdded = mergeDecodedBlocksOptIn(decoded);
+    if (blocksAdded === null) return;
     state.friendTargets = decoded.courses.slice(0, 25).map((c) => ({
       code: c.code,
       group: c.group || "",
@@ -1345,7 +1364,6 @@
     state.friendMatchMode = "balanced";
     clearEditStabilityAnchor();
     state.selectedRank = 1;
-    const blocksAdded = mergeDecodedBlocksOptIn(decoded);
     clearShareHashFromUrl();
     state.shareModal.openedFromHash = false;
     closeModal($("shareScheduleModal"), false);
@@ -1360,6 +1378,8 @@
   function applyFriendPinFromDecoded() {
     const decoded = state.shareModal.decoded;
     if (!decoded || !state.hasWorkspace || !decoded.courses.length) return;
+    const blocksAdded = mergeDecodedBlocksOptIn(decoded);
+    if (blocksAdded === null) return;
     const compat = classifySharedCourses(decoded);
 
     const occupiedByCode = new Map();
@@ -1418,7 +1438,6 @@
       }
     }
 
-    const blocksAdded = mergeDecodedBlocksOptIn(decoded);
     if (touchedFriendCodes.length > 0 || blocksAdded > 0) {
       captureEditStabilityAnchor({ excludeCodes: touchedFriendCodes });
     }
@@ -1477,7 +1496,7 @@
   });
 
   $("btnCopyShareCode")?.addEventListener("click", async () => {
-    const code = String($("shareCodeOutput")?.value || state.shareModal.lastRawCode || "").trim();
+    const code = state.shareModal.lastRawCode;
     if (!code) return;
     const ok = await copyTextToClipboard(code);
     if (ok) {
@@ -1489,7 +1508,7 @@
   });
 
   $("btnCopyShareLink")?.addEventListener("click", async () => {
-    const code = String($("shareCodeOutput")?.value || state.shareModal.lastRawCode || "").trim();
+    const code = state.shareModal.lastRawCode;
     if (!code) return;
     const link = `${window.location.origin}${window.location.pathname}#share=${code}`;
     const ok = await copyTextToClipboard(link);

@@ -799,8 +799,7 @@ def _patch_workspace_with_live_event(
             if old_sec.code.upper() != code_up:
                 continue
             if any(section_matches_group(old_sec, pg) for pg in wanted_preserve) and not any(
-                section_matches_group(ls, old_sec.label) or section_matches_group(ls, old_sec.group)
-                for ls in live_sections
+                section_matches_group(ls, old_sec.label) for ls in live_sections
             ):
                 live_sections.append(old_sec)
     merged_sections = tuple(kept_sections + live_sections)

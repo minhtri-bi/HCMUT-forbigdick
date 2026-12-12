@@ -82,6 +82,15 @@ class _InFlightSlot:
     value: Any = None
 
 
+@dataclass(frozen=True, slots=True)
+class _CacheEntry:
+    stored_at: float
+    fresh_until: float
+    stale_until: float
+    value: Any
+    negative: bool
+
+
 class _SingleFlightTTLCache:
     """Thread-safe bounded RAM TTL cache with single-flight coalescing, SWR, and negative caching.
 
@@ -92,8 +101,7 @@ class _SingleFlightTTLCache:
     def __init__(self, *, max_entries: int = 1200) -> None:
         self._lock = threading.Lock()
         self._max_entries = max(1, int(max_entries))
-        # key -> (fresh_exp, stale_exp, value, is_negative)
-        self._store: OrderedDict[tuple[Any, ...], tuple[float, float, Any, bool]] = OrderedDict()
+        self._store: OrderedDict[tuple[Any, ...], _CacheEntry] = OrderedDict()
         self._inflight: dict[tuple[Any, ...], _InFlightSlot] = {}
         self._revalidating: set[tuple[Any, ...]] = set()
         self._swr_executor: ThreadPoolExecutor | None = None
@@ -121,17 +129,17 @@ class _SingleFlightTTLCache:
         if is_non_empty and ttl_seconds > 0.0:
             fresh_exp = now + ttl_seconds
             stale_exp = now + max(ttl_seconds, stale_ttl_seconds)
-            self._store[key] = (fresh_exp, stale_exp, copy.deepcopy(val), False)
+            self._store[key] = _CacheEntry(now, fresh_exp, stale_exp, copy.deepcopy(val), False)
             self._store.move_to_end(key)
             self._evict_overflow_locked()
             return True
         if (not is_non_empty) and negative_ttl_seconds > 0.0:
             if preserve_non_empty:
                 existing = self._store.get(key)
-                if existing is not None and bool(existing[2]):
+                if existing is not None and not existing.negative:
                     return False
             neg_exp = now + negative_ttl_seconds
-            self._store[key] = (neg_exp, neg_exp, copy.deepcopy(val), True)
+            self._store[key] = _CacheEntry(now, neg_exp, neg_exp, copy.deepcopy(val), True)
             self._store.move_to_end(key)
             self._evict_overflow_locked()
             return True
@@ -144,12 +152,11 @@ class _SingleFlightTTLCache:
             entry = self._store.get(key)
             if entry is None:
                 return False, None
-            fresh_exp, stale_exp, val, _is_neg = entry
-            if now < fresh_exp:
+            if now < entry.fresh_until:
                 self._store.move_to_end(key)
                 self._hits += 1
-                return True, copy.deepcopy(val)
-            if now >= stale_exp:
+                return True, copy.deepcopy(entry.value)
+            if now >= entry.stale_until:
                 self._store.pop(key, None)
             return False, None
 
@@ -256,22 +263,23 @@ class _SingleFlightTTLCache:
             while True:
                 wait_slot: _InFlightSlot | None = None
                 stale_hit_val: Any = None
-                has_hit = False
+                hit_entry: _CacheEntry | None = None
                 spawn_swr = False
                 with self._lock:
                     now = time.monotonic()
                     entry = self._store.get(key)
                     if entry is not None:
-                        fresh_exp, stale_exp, val, _is_neg = entry
-                        if now < fresh_exp:
+                        ttl = negative_ttl_seconds if entry.negative else ttl_seconds
+                        if now < min(entry.fresh_until, entry.stored_at + ttl):
                             self._store.move_to_end(key)
                             self._hits += 1
-                            hit_val = val
-                            has_hit = True
+                            hit_entry = entry
                             break
-                        if now < stale_exp:
+                        if not entry.negative and now < min(
+                            entry.stale_until, entry.stored_at + stale_ttl_seconds
+                        ):
                             self._store.move_to_end(key)
-                            stale_hit_val = copy.deepcopy(val)
+                            stale_hit_val = copy.deepcopy(entry.value)
                             if key not in self._revalidating and key not in self._inflight:
                                 self._revalidating.add(key)
                                 spawn_swr = True
@@ -285,7 +293,6 @@ class _SingleFlightTTLCache:
                         my_slot = _InFlightSlot()
                         self._inflight[key] = my_slot
                         self._misses += 1
-                        hit_val = None
                         break
                 # Wait outside lock for leader to finish.
                 finished = wait_slot.event.wait(timeout=20.0)
@@ -297,14 +304,8 @@ class _SingleFlightTTLCache:
                 # Leader failed, timed out, or returned uncacheable empty: run independently.
                 with self._lock:
                     self._misses += 1
-                hit_val = None
                 my_slot = None
                 break
-            else:  # pragma: no cover - defensive
-                hit_val = None
-                has_hit = False
-                stale_hit_val = None
-                spawn_swr = False
 
             if stale_hit_val is not None:
                 if spawn_swr:
@@ -354,8 +355,8 @@ class _SingleFlightTTLCache:
                         revalidation_executor=revalidation_executor,
                     )
                 return stale_hit_val, True
-            if has_hit:
-                return copy.deepcopy(hit_val), True
+            if hit_entry is not None:
+                return copy.deepcopy(hit_entry.value), True
         else:
             with self._lock:
                 self._misses += 1
@@ -390,10 +391,10 @@ class _SingleFlightTTLCache:
     def stats(self) -> dict[str, int]:
         with self._lock:
             now = time.monotonic()
-            expired_keys = [k for k, (_fe, se, _v, _n) in self._store.items() if now >= se]
+            expired_keys = [k for k, entry in self._store.items() if now >= entry.stale_until]
             for k in expired_keys:
                 self._store.pop(k, None)
-            neg_count = sum(1 for _fe, _se, _v, is_neg in self._store.values() if is_neg)
+            neg_count = sum(entry.negative for entry in self._store.values())
             return {
                 "entries": len(self._store),
                 "hits": self._hits,

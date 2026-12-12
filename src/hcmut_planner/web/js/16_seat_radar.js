@@ -602,15 +602,19 @@
         showToast(res.error || "Phiên MyBK đã hết hạn — tự động dừng quét.", "error");
       } else if (res?.ok && !silent) {
         const notOpen = Array.isArray(res.not_open_codes) ? res.not_open_codes : [];
-        const cnt = (res.refreshed_codes || []).length + (res.crowd_reused_codes || []).length;
-        if (notOpen.length) {
+        const failed = res.failed_codes || [];
+        const cnt = (res.refreshed_codes || []).length + (res.crowd_reused_codes || []).length + (res.cached_codes || []).length;
+        if (failed.length) {
+          const empty = notOpen.length ? ` Không có lớp mở: ${notOpen.join(", ")}.` : "";
+          showToast(`Chưa xác nhận được sĩ số: ${failed.join(", ")}.${empty}`, "error");
+        } else if (notOpen.length) {
           showToast(
             `Môn ${notOpen.join(", ")} không có lớp mở trong đợt ĐKMH hiện tại trên MyBK.`,
             "error"
           );
         } else {
           sfx()?.playSuccess();
-          showToast(`Đã cập nhật sĩ số thực tế cho ${cnt} môn.`);
+          showToast(`Đã kiểm tra sĩ số ${cnt} môn.`);
         }
       } else if (res?.error && !silent) {
         showToast(res.error, "error");

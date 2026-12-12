@@ -162,6 +162,8 @@ class SessionRadarManager:
         self.alert_cond.notify_all()
 
     def pause_watch_locked(self, reason: str = "") -> None:
+        if self.closed:
+            return
         self.watch_active = False
         self.watch_expires_mono = 0.0
         self.watch_expires_at = ""
@@ -172,10 +174,16 @@ class SessionRadarManager:
     def close(self) -> None:
         """Mark session streams closed and wake waiting radar + scan SSE clients."""
         with self.lock:
+            if self.closed:
+                return
             self.closed = True
-            self.alert_seq += 1
-            self.alert_cond.notify_all()
-            self.session_runner.notify_scan_event_locked()
+            self.clear_locked()
+            tickets = self.session_runner.close_locked()
+            self.workspace_store.clear_locked()
+            self.workspace_store.closed = True
+        for ticket, queue in tickets.items():
+            queue.cancel_waiting(ticket)
+        self.unregister_from_hub()
 
     def is_closed(self) -> bool:
         with self.lock:
@@ -197,19 +205,19 @@ class SessionRadarManager:
         if hub is None:
             return
         with self.lock:
+            if self.closed:
+                return
             codes = self.watched_codes_locked()
             ws = self.workspace_store.workspace
             dot_id = ws.dot_dk_name if ws is not None else ""
             sid = self.radar_session_id
-        if codes:
-            hub.register_session(
-                sid,
-                codes,
-                callback=self.on_seat_snapshot_event,
-                dot_id=dot_id,
-            )
-        else:
-            hub.unregister_session(sid)
+            # Hub dispatch releases its lock before invoking session callbacks.
+            if codes:
+                hub.register_session(
+                    sid, codes, callback=self.on_seat_snapshot_event, dot_id=dot_id
+                )
+            else:
+                hub.unregister_session(sid)
 
     @staticmethod
     def build_baseline_sections_map(
@@ -807,6 +815,8 @@ class SessionRadarManager:
                 )
 
         with self.lock:
+            if self.closed:
+                raise ValueError("Phiên làm việc đã kết thúc.")
             for existing in self.explicit_rules:
                 if existing.course_code == code_up and existing.target_group == grp_up:
                     raise ValueError(
@@ -1071,7 +1081,6 @@ class SessionRadarManager:
             self.last_group_lookup_at = now
 
         fresh_box: dict[str, Any] = {}
-        published_via_hook: set[str] = set()
         extra_kw: dict[str, Any] = {
             "storage_state": storage_snap,
             "target_dot_hint": dot_id,
@@ -1085,7 +1094,8 @@ class SessionRadarManager:
             def _emit_lookup(
                 d_id: str, term_s: str, c_s: str, secs_t: tuple[WorkspaceSection, ...]
             ) -> None:
-                published_via_hook.add(c_s.strip().upper())
+                if self.is_closed():
+                    return
                 hub.publish_public_sections(d_id, term_s, c_s, secs_t, source="personal")
 
             extra_kw["on_public_seats"] = _emit_lookup
@@ -1116,8 +1126,12 @@ class SessionRadarManager:
             }
 
         finished_at = monotonic()
+        if code_up in updated_ws.scan_audit.failed_codes:
+            return {"ok": False, "error": f"Chưa xác nhận được lớp mở của {code_up}. Hãy thử lại."}
         found_secs = [s for s in updated_ws.sections if s.code.strip().upper() == code_up]
         with self.lock:
+            if self.closed:
+                return {"ok": False, "error": "Phiên làm việc đã kết thúc."}
             if self.session_runner._auth_generation == auth_gen:
                 if fresh_box.get("cookies"):
                     self.session_runner.mybk_storage_state = fresh_box
@@ -1127,15 +1141,6 @@ class SessionRadarManager:
                     self.workspace_store.merge_live_sections_locked(updated_ws, {code_up})
                 else:
                     self.unavailable_courses.add(code_up)
-
-        if hub is not None and found_secs and code_up not in published_via_hook:
-            hub.publish_public_sections(
-                updated_ws.dot_dk_name or "",
-                updated_ws.term,
-                code_up,
-                found_secs,
-                source="personal",
-            )
 
         detail_res = self.search_catalog(code=code_up, limit=1)
         course_detail = detail_res["exact_course"]
@@ -1266,6 +1271,8 @@ class SessionRadarManager:
     def on_seat_snapshot_event(self, event: SeatSnapshotEvent) -> list[SeatAlertEvent]:
         """In-RAM seat-event evaluator invoked by SeatFeedHub (zero MyBK I/O)."""
         with self.lock:
+            if self.closed:
+                return []
             ws = self.workspace_store.workspace
             flt = self.workspace_store.last_filter
             rules = tuple(self.explicit_rules)
@@ -1315,6 +1322,8 @@ class SessionRadarManager:
                 accepted.append(al)
 
         with self.lock:
+            if self.closed or self.workspace_store.workspace is not ws:
+                return []
             for al in accepted:
                 self.alerts.appendleft(al)
             self.alert_seq += 1
@@ -1322,6 +1331,8 @@ class SessionRadarManager:
 
         if wh_url and accepted:
             for al in accepted:
+                if self.is_closed():
+                    break
                 dispatch_radar_discord_alert(wh_url, al, health_monitor=self.health_monitor)
         return accepted
 
@@ -1394,6 +1405,7 @@ class SessionRadarManager:
                     }
                 storage_snap = copy.deepcopy(self.session_runner.mybk_storage_state)
                 auth_gen = self.session_runner._auth_generation
+                self.last_personal_refresh_at = now
                 dot_hint = ws.dot_dk_name or ""
 
         if expired_msg:
@@ -1422,7 +1434,8 @@ class SessionRadarManager:
             codes_to_fetch = stale_codes
 
         with self.lock:
-            self.last_personal_refresh_at = now
+            if self.closed:
+                return {"ok": False, "error": "Phiên làm việc đã kết thúc."}
             if not codes_to_fetch:
                 self.watch_polls += 1
                 self.watch_last_poll_at = _now_vn_iso()
@@ -1433,11 +1446,14 @@ class SessionRadarManager:
                 "ok": True,
                 "refreshed_codes": [],
                 "crowd_reused_codes": skipped_crowd,
+                "not_open_codes": [],
+                "failed_codes": [],
+                "cached_codes": [],
                 "radar": self.get_snapshot(),
             }
 
         fresh_box: dict[str, Any] = {}
-        published_via_hook: set[str] = set()
+        observed: dict[str, bool] = {}
         extra_kw: dict[str, Any] = {
             "storage_state": storage_snap,
             "target_dot_hint": dot_hint,
@@ -1446,13 +1462,17 @@ class SessionRadarManager:
         fetch_fn = quick_fetch_extra_courses_via_http
         if _fn_accepts_kwarg(fetch_fn, "mybk_health"):
             extra_kw["mybk_health"] = self.session_runner.current_mybk_health_status()
-        if hub is not None and _fn_accepts_kwarg(fetch_fn, "on_public_seats"):
+        if _fn_accepts_kwarg(fetch_fn, "on_public_seats"):
 
             def _emit_personal(
                 dot_id: str, term_s: str, code_s: str, secs_t: tuple[WorkspaceSection, ...]
             ) -> None:
-                published_via_hook.add(code_s.strip().upper())
-                hub.publish_public_sections(dot_id, term_s, code_s, secs_t, source="personal")
+                with self.lock:
+                    if self.closed or self.session_runner._auth_generation != auth_gen:
+                        return
+                    observed[code_s.strip().upper()] = bool(secs_t)
+                if hub is not None:
+                    hub.publish_public_sections(dot_id, term_s, code_s, secs_t, source="personal")
 
             extra_kw["on_public_seats"] = _emit_personal
 
@@ -1507,52 +1527,32 @@ class SessionRadarManager:
             }
 
         finished_at = monotonic()
-        fetched_set = set(codes_to_fetch)
-        found_codes_in_fetch = {
-            s.code.strip().upper()
-            for s in updated_ws.sections
-            if s.code.strip().upper() in fetched_set
-        }
-        not_open_codes = [
-            cu
-            for cu in codes_to_fetch
-            if cu not in found_codes_in_fetch
-            and (hub is None or hub.cache.get(cu, dot_id=dot_hint, term=updated_ws.term) is None)
-        ]
+        # A merged workspace also contains old sections for failed requests.
+        # Only network callbacks establish new observations, including empty grids.
+        refreshed = [c for c in codes_to_fetch if observed.get(c)]
+        not_open_codes = [c for c in codes_to_fetch if observed.get(c) is False]
+        cached = [c for c in codes_to_fetch if c in updated_ws.scan_audit.cached_codes]
+        failed = [c for c in codes_to_fetch if c not in observed and c not in cached]
         with self.lock:
+            if self.closed:
+                return {"ok": False, "error": "Phiên làm việc đã kết thúc."}
             if self.session_runner._auth_generation == auth_gen:
                 if fresh_box.get("cookies"):
                     self.session_runner.mybk_storage_state = fresh_box
                     self.session_runner.mybk_session_updated_at = finished_at
-                for cu_ok in found_codes_in_fetch:
-                    self.unavailable_courses.discard(cu_ok)
-                for cu_missing in not_open_codes:
-                    self.unavailable_courses.add(cu_missing)
-                self.workspace_store.merge_live_sections_locked(updated_ws, fetched_set)
+                self.unavailable_courses.difference_update(refreshed)
+                self.unavailable_courses.update(not_open_codes)
+                self.workspace_store.merge_live_sections_locked(updated_ws, set(observed))
             self.watch_polls += 1
             self.watch_last_poll_at = _now_vn_iso()
             self.alert_seq += 1
             self.alert_cond.notify_all()
 
-        if hub is not None:
-            secs_by_c: dict[str, list[WorkspaceSection]] = {}
-            target_set = fetched_set - published_via_hook
-            if target_set:
-                for s in updated_ws.sections:
-                    cu = s.code.upper()
-                    if cu in target_set:
-                        secs_by_c.setdefault(cu, []).append(s)
-                for cu, s_list in secs_by_c.items():
-                    hub.publish_public_sections(
-                        updated_ws.dot_dk_name or "",
-                        updated_ws.term,
-                        cu,
-                        s_list,
-                        source="personal",
-                    )
         return {
             "ok": True,
-            "refreshed_codes": codes_to_fetch,
+            "refreshed_codes": refreshed,
+            "failed_codes": failed,
+            "cached_codes": cached,
             "crowd_reused_codes": skipped_crowd,
             "not_open_codes": not_open_codes,
             "radar": self.get_snapshot(),

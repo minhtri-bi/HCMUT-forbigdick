@@ -294,7 +294,7 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
 
     # Part 2: End-to-end _scan_mybk_via_http during SWR stale window — zero HTTP calls after close()!
     clear_shared_dkmh_cache()
-    # Pre-seed stale entry in _SHARED_DKMH_CACHE (expired fresh_exp, active stale_exp)
+    # Expire only the fresh window; use the same cache writer as a real scan.
     stale_sec = WorkspaceSection(
         code="CO2017",
         group="L01",
@@ -303,14 +303,13 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
         action="",
         slots=(WorkspaceSlot(day=2, start=2, end=4, room="H6-201", campus="CS2"),),
     )
-    now_mono = time.monotonic()
-    with mybk_http_client._SHARED_DKMH_CACHE._lock:
-        mybk_http_client._SHARED_DKMH_CACHE._store[("course", "555", "CO2017")] = (
-            now_mono - 5.0,
-            now_mono + 200.0,
-            [stale_sec],
-            False,
-        )
+    shared = mybk_http_client._SHARED_DKMH_CACHE
+    key = ("course", "555", "CO2017")
+    seeded_at = time.monotonic() - 5.0
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "monotonic", lambda: seeded_at)
+        assert shared.put(key, [stale_sec], ttl_seconds=1.0, stale_ttl_seconds=200.0)
+    assert not shared.get(key)[0]
     mybk_http_client._SHARED_MONHOC_ID_CACHE.put(
         ("monhoc_id", "555", "CO2017"), ("1001", "Hệ điều hành", 3), ttl_seconds=1800.0
     )
@@ -375,10 +374,11 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
     time.sleep(0.12)
     assert not used_after_close.is_set(), "Detached SWR thread accessed http client after close()!"
     assert any(s.code == "CO2017" and s.group == "L01" for s in ws.sections)
-    # Cached entry must still hold the valid non-empty section, NOT poisoned with []
-    with mybk_http_client._SHARED_DKMH_CACHE._lock:
-        entry = mybk_http_client._SHARED_DKMH_CACHE._store.get(("course", "555", "CO2017"))
-        assert entry is not None and len(entry[2]) == 1 and entry[2][0].group == "L01"
+    # A second empty revalidation must still return the original section.
+    cached, hit = shared.get_or_fetch(
+        key, list, ttl_seconds=1.0, stale_ttl_seconds=200.0, sync_revalidate=True
+    )
+    assert hit and cached == [stale_sec]
 
 
 # ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ from ..domain.models import (
 from ..domain.schedule import (
     compute_weekday_free_metrics,
     day_has_lunch_clash,
+    find_matching_section_for_group,
     section_matches_group,
     section_schedule_signature,
     slot_week_set,
@@ -79,9 +80,9 @@ def _dedup_identical_sections(
     for group_secs in by_sig.values():
         chosen_special: list[WorkspaceSection] = []
         if current_d1_group:
-            cur = [s for s in group_secs if section_matches_group(s, current_d1_group)]
-            if cur:
-                chosen_special.append(cur[0])
+            cur = find_matching_section_for_group(group_secs, current_d1_group)
+            if cur is not None:
+                chosen_special.append(cur)
         if preferred_group_norm:
             fr = [s for s in group_secs if _section_matches_friend_group(s, preferred_group_norm)]
             if fr and fr[0] not in chosen_special:
@@ -300,7 +301,7 @@ def _build_cluster_from_assignment(
         )
         if course.code in d1_map:
             orig_grp = d1_map[course.code]
-            role = "d1_keep" if (sec.group == orig_grp or sec.label == orig_grp) else "d1_swap"
+            role = "d1_keep" if section_matches_group(sec, orig_grp) else "d1_swap"
         elif a.is_failed_retake:
             role = "focus"
         elif a.is_retake:

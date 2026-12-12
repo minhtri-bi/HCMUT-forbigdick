@@ -86,8 +86,6 @@ def export_plan_detail_csv(plan: dict[str, Any], term: str) -> bytes:
                 cell_entries[(d, p)].append((label, wk_raw))
 
     def _fmt_cell(entries: list[tuple[str, str]]) -> str:
-        if len(entries) <= 1:
-            return entries[0][0] if entries else ""
         return "\n".join(f"{lbl} [Tuần: {wk}]" if wk else lbl for lbl, wk in entries)
 
     for p in range(1, max(12, max_p) + 1):

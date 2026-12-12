@@ -1380,10 +1380,17 @@ def test_assembler_section_fits_and_forbid_same_day_switch_cross_course_parity()
     assert [c["cluster_id"] for c in res_fc["clusters"]] == ["D1_ONLY"]
 
 
-def test_upgrade_radar_respects_elective_credit_cap_ssot() -> None:
+@pytest.mark.parametrize(
+    "program_id, last_credits",
+    [("ee__ky_thuat_dien__2024", 3), ("as__co_ky_thuat__2024", 2)],
+)
+def test_upgrade_radar_respects_elective_credit_cap_ssot(
+    program_id: str, last_credits: int
+) -> None:
     """Seat Radar must reject FULL over-quota free_elective upgrades via CourseConstraintSpec."""
     ws = WorkspaceData(
         term="HK262",
+        program_id=program_id,
         detected_prefix="L",
         target_semester=5,
         earned_credits=60,
@@ -1403,7 +1410,7 @@ def test_upgrade_radar_respects_elective_credit_cap_ssot() -> None:
             WorkspaceCourse(
                 code="FE1002",
                 name="Tự chọn tự do 2",
-                credits=3,
+                credits=last_credits,
                 outside_ctdt=True,
                 canonical_category="free_elective",
             ),
@@ -1488,6 +1495,12 @@ def test_upgrade_radar_respects_elective_credit_cap_ssot() -> None:
     assert base_res["status"] == "OPTIMAL"
     base_plan = base_res["clusters"][0]
     assert base_plan["total_credits"] == 12
+    # At 8/9 credits the course is still eligible, but 3 TC exceeds the 1 TC tolerance.
+    ctx = _prepare_solve_context(ws, flt.model_copy(update={"exclude_full": False}))
+    assert ctx.block_quotas["free_elective"] == 9
+    assert ctx.block_done_credits["free_elective"] == 6 + last_credits
+    if last_credits == 2:
+        assert "FE1004" in ctx.eligible_new_codes
 
     opps = discover_rubric_upgrade_targets(ws, flt, base_plan, min_score_gain=0.1)
     assert not any(o.target_code == "FE1004" for o in opps), (

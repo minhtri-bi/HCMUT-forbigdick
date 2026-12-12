@@ -281,72 +281,59 @@ def day_has_campus_switch(slots: Sequence[ScheduleSlotLike]) -> bool:
     return any(slots_share_week(a, b) for a in cs1 for b in cs2)
 
 
-def group_label_matches(candidate: str, target: str) -> bool:
-    """Canonical HCMUT group/subgroup matching (handles L01 <-> L01_L01, L01-L01, L01/L01).
-
-    Prevents false prefix collisions (L01 never matches L010; L01_L02 never matches L01_L01),
-    while symmetrically matching a bare base group against its self/subgroup label.
-    """
-    c_norm = norm_group_key(candidate)
-    t_norm = norm_group_key(target)
+def _group_keys_match(c_norm: str, t_norm: str) -> bool:
+    """Only fall back to the base if at least one side has no subgroup."""
     if not c_norm or not t_norm:
         return False
     if c_norm == t_norm:
         return True
-    if "_" not in t_norm and c_norm.startswith(f"{t_norm}_"):
-        return True
-    return "_" not in c_norm and t_norm.startswith(f"{c_norm}_")
+    c_base, _, c_sub = c_norm.partition("_")
+    t_base, _, t_sub = t_norm.partition("_")
+    return c_base == t_base and not (c_sub and t_sub)
+
+
+def group_label_matches(candidate: str, target: str) -> bool:
+    """Compare explicit subgroups before allowing a missing-subgroup fallback."""
+    return _group_keys_match(norm_group_key(candidate), norm_group_key(target))
+
+
+def _section_group_label(section: Any) -> str:
+    if isinstance(section, str):
+        return section
+    label = getattr(section, "label", "")
+    if label:
+        return label
+    group = getattr(section, "group", "")
+    subgroup = getattr(section, "subgroup", "")
+    return f"{group}/{subgroup}" if group and subgroup else group or ""
 
 
 def section_matches_group(sec_or_group: Any, target_group: str) -> bool:
     """Return True iff a section (or raw group string) matches ``target_group`` canonically."""
-    if not target_group or not str(target_group).strip():
-        return False
-    if isinstance(sec_or_group, str):
-        return group_label_matches(sec_or_group, target_group)
-    lbl = str(getattr(sec_or_group, "label", "") or "")
-    grp = str(getattr(sec_or_group, "group", "") or "")
-    return (bool(lbl) and group_label_matches(lbl, target_group)) or (
-        bool(grp) and group_label_matches(grp, target_group)
-    )
+    return group_label_matches(_section_group_label(sec_or_group), target_group)
 
 
 def find_matching_section_for_group[T](sections: Sequence[T], target_group: str) -> T | None:
     """Find best matching section for ``target_group`` with exact > normalized > self-subgroup > base priority."""
-    t_raw = str(target_group or "").strip()
-    if not t_raw or not sections:
+    target = str(target_group or "").strip().upper()
+    target_key = norm_group_key(target)
+    if not target_key:
         return None
-    t_up = t_raw.upper()
-    t_norm = norm_group_key(t_raw)
-    if not t_norm:
-        return None
-
-    # Pass 1: exact match on full section label (e.g. L01 -> L01, L01_L02 -> L01_L02)
-    for s in sections:
-        lbl = str(getattr(s, "label", "") or "").strip().upper()
-        if lbl == t_up:
-            return s
-    # Pass 2: normalized match on full section label (e.g. L01-L02 -> L01_L02)
-    for s in sections:
-        lbl = norm_group_key(str(getattr(s, "label", "") or ""))
-        if lbl == t_norm:
-            return s
-    # Pass 3: self-doubled lecture+lab label (e.g. L01 -> L01_L01 BEFORE L01_L02!)
-    if "_" not in t_norm:
-        doubled = f"{t_norm}_{t_norm}"
-        for s in sections:
-            lbl = norm_group_key(str(getattr(s, "label", "") or ""))
-            if lbl == doubled:
-                return s
-    # Pass 4: base group match (e.g. L01 -> group="L01", subgroup="L02" when L01/L01_L01 absent)
-    for s in sections:
-        grp = str(getattr(s, "group", "") or "").strip().upper()
-        if grp == t_up or norm_group_key(grp) == t_norm:
-            return s
-    for s in sections:
-        if section_matches_group(s, t_raw):
-            return s
-    return None
+    doubled = f"{target_key}_{target_key}" if "_" not in target_key else ""
+    best = None
+    best_rank = 3
+    for section in sections:
+        label = _section_group_label(section).strip().upper()
+        if label == target:
+            return section
+        key = norm_group_key(label)
+        if not _group_keys_match(key, target_key):
+            continue
+        rank = 0 if key == target_key else 1 if key == doubled else 2
+        if rank < best_rank:
+            best = section
+            best_rank = rank
+    return best
 
 
 def section_has_campus_switch(sec: ScheduleSectionLike) -> bool:

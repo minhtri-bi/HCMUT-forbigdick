@@ -690,7 +690,9 @@ def test_webapp_localhost_security_and_end_to_end_api(tmp_path):
         # 4. POST /api/export/plan.csv returns UTF-8 BOM CSV
         req_csv = Request(
             f"{base}/api/export/plan.csv",
-            data=b'{"rank":1}',
+            data=json.dumps(
+                {"rank": 1, "selection_id": loaded["result"]["clusters"][0]["selection_id"]}
+            ).encode(),
             headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
             method="POST",
         )
@@ -5125,6 +5127,7 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
         with urlopen(f"{base}/api/state") as r_st:
             st_data = json.loads(r_st.read().decode("utf-8"))
         assert st_data["has_current_tkb"] is True
+        selection_id = st_data["result"]["clusters"][0]["selection_id"]
         assert st_data["current_tkb_count"] == 1
         assert st_data["active_term"] == "20252"
         assert st_data["google_client_id"] == "test-client-123.apps.googleusercontent.com"
@@ -5170,6 +5173,8 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
                 "custom_dkmh_end": "10/12/2026 15:00",
             },
         ):
+            if payload["source"] in ("plan", "dkmh_window"):
+                payload["selection_id"] = selection_id
             with urlopen(
                 Request(
                     f"{base}/api/calendar/preview",
@@ -5251,9 +5256,14 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
         with urlopen(
             Request(
                 f"{base}/api/calendar/preview",
-                data=json.dumps({"source": "plan", "rank": 1, "include_dkmh_window": False}).encode(
-                    "utf-8"
-                ),
+                data=json.dumps(
+                    {
+                        "source": "plan",
+                        "rank": 1,
+                        "selection_id": selection_id,
+                        "include_dkmh_window": False,
+                    }
+                ).encode("utf-8"),
                 headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
                 method="POST",
             )
@@ -5274,9 +5284,14 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
         with urlopen(
             Request(
                 f"{base}/api/export/calendar.ics",
-                data=json.dumps({"source": "plan", "rank": 1, "include_dkmh_window": False}).encode(
-                    "utf-8"
-                ),
+                data=json.dumps(
+                    {
+                        "source": "plan",
+                        "rank": 1,
+                        "selection_id": selection_id,
+                        "include_dkmh_window": False,
+                    }
+                ).encode("utf-8"),
                 headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
                 method="POST",
             )
@@ -5291,6 +5306,7 @@ def test_webapp_calendar_preview_export_ics_and_state_contract(
                     {
                         "source": "plan",
                         "rank": 1,
+                        "selection_id": selection_id,
                         "include_dkmh_window": False,
                         "plan_scope": "full_semester",
                     }
@@ -5507,7 +5523,7 @@ def test_tkb_only_scan_request_and_app_state_preserves_workspace(
     assert len(orig_grades) > 0
 
     st = app_state.AppState(root_dir=tmp_path)
-    st.load_workspace(ws_existing, save_cache=False)
+    st.load_workspace(ws_existing, expected_auth_gen=st.session_runner._auth_generation)
     st.mybk_storage_state = {
         "cookies": [
             {
@@ -6651,6 +6667,12 @@ def test_dkmh_reminder_sync_selected_rank_preview_and_ics(tmp_path: Path):
     try:
 
         def _post(path: str, payload: dict[str, object]) -> bytes:
+            assert state.last_result is not None
+            payload["selection_id"] = next(
+                p["selection_id"]
+                for p in state.last_result["clusters"]
+                if p["rank"] == payload["rank"]
+            )
             req = Request(
                 f"http://127.0.0.1:{port}{path}",
                 data=json.dumps(payload).encode("utf-8"),
@@ -9434,10 +9456,15 @@ def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
     th.start()
     scan_release = threading.Event()
     scan_entered = threading.Event()
+    scans_started = threading.Event()
+    scan_workers: list[threading.Thread] = []
 
     def _blocked_scan(**kwargs: Any) -> WorkspaceData:
+        scan_workers.append(threading.current_thread())
+        if len(scan_workers) == 2:
+            scans_started.set()
         scan_entered.set()
-        scan_release.wait(timeout=5.0)
+        assert scan_release.wait(timeout=5.0)
         return _sample_hk262_workspace()
 
     monkeypatch.setattr(app_session_runner, "scan_mybk_readonly", _blocked_scan)
@@ -9489,10 +9516,19 @@ def test_fifo_scan_queue_order_live_updates_and_http_503_queue_full(
         err_payload = json.loads(exc_503.value.read().decode("utf-8"))
         assert err_payload["code"] == "QUEUE_FULL"
         assert err_payload["error"]
+
+        # The queue slot is released before solving. Drain both accepted scans
+        # before the next test installs a process-wide solver probe.
+        scan_release.set()
+        assert scans_started.wait(timeout=5.0)
+        for worker in scan_workers:
+            worker.join(timeout=10.0)
+            assert not worker.is_alive()
     finally:
         scan_release.set()
         server.shutdown()
         server.server_close()
+        th.join(timeout=3.0)
 
 
 def test_fifo_solve_gate_and_per_session_memoization(
@@ -9817,7 +9853,9 @@ def test_api_plan_variants_endpoint_200_404_and_400_plus_locked_groups_solve(tmp
             urlopen(
                 Request(
                     f"{base}/api/plan/variants",
-                    data=json.dumps({"rank": 1, "max_variants": 24}).encode("utf-8"),
+                    data=json.dumps(
+                        {"rank": 1, "base_selection_id": "unknown", "max_variants": 24}
+                    ).encode("utf-8"),
                     headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
                     method="POST",
                 )
@@ -9850,7 +9888,13 @@ def test_api_plan_variants_endpoint_200_404_and_400_plus_locked_groups_solve(tmp
         # 3. POST /api/plan/variants for rank=1 -> HTTP 200 with drop-in cluster variants
         var_req = Request(
             f"{base}/api/plan/variants",
-            data=json.dumps({"rank": 1, "max_variants": 24}).encode("utf-8"),
+            data=json.dumps(
+                {
+                    "rank": 1,
+                    "base_selection_id": solved["result"]["clusters"][0]["selection_id"],
+                    "max_variants": 24,
+                }
+            ).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
             method="POST",
         )
@@ -9878,7 +9922,13 @@ def test_api_plan_variants_endpoint_200_404_and_400_plus_locked_groups_solve(tmp
             urlopen(
                 Request(
                     f"{base}/api/plan/variants",
-                    data=json.dumps({"rank": 499, "max_variants": 24}).encode("utf-8"),
+                    data=json.dumps(
+                        {
+                            "rank": 499,
+                            "base_selection_id": solved["result"]["clusters"][0]["selection_id"],
+                            "max_variants": 24,
+                        }
+                    ).encode("utf-8"),
                     headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
                     method="POST",
                 )
@@ -11595,7 +11645,14 @@ def test_custom_busy_slots_in_solve_and_variants(tmp_path: Path):
         # 3. /api/plan/variants also strictly respects custom_busy_slots
         var_req = Request(
             f"{base}/api/plan/variants",
-            data=json.dumps({"rank": 1, "filter": busy_filter, "max_variants": 12}).encode("utf-8"),
+            data=json.dumps(
+                {
+                    "rank": 1,
+                    "base_selection_id": res["clusters"][0]["selection_id"],
+                    "filter": busy_filter,
+                    "max_variants": 12,
+                }
+            ).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
             method="POST",
         )
@@ -11663,6 +11720,7 @@ def test_custom_blocks_in_calendar_preview_and_ics_export(tmp_path: Path):
         cal_payload = {
             "source": "plan",
             "rank": 1,
+            "selection_id": solved_demo["result"]["clusters"][0]["selection_id"],
             "plan_scope": "full_semester",
             "include_dkmh_window": False,
             "reminder_minutes": 15,
@@ -11879,7 +11937,14 @@ def test_drop_d1_course_via_excluded_codes_frees_credits_slots_and_emits_drop_st
         # 2. /api/plan/variants respects dropped D1 course and preserves HỦY MÔN Đ1 step
         var_req = Request(
             f"{base}/api/plan/variants",
-            data=json.dumps({"rank": 1, "filter": drop_filter, "max_variants": 8}).encode("utf-8"),
+            data=json.dumps(
+                {
+                    "rank": 1,
+                    "base_selection_id": top["selection_id"],
+                    "filter": drop_filter,
+                    "max_variants": 8,
+                }
+            ).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-CSRF-Token": st.csrf_token},
             method="POST",
         )
@@ -12146,11 +12211,14 @@ def test_friend_match_solver_modes_and_variants(tmp_path: Path):
         # 6. /api/plan/variants ranks exact friend-group variant first and populates friend_match
         #    Solve with mode="off" first so primary rank=1 has CO2017 A01 (more open seats),
         #    then query variants with friend_targets=[CO2017 A02] -> variant #1 MUST be A02!
-        _post_json("/api/solve", {**base_filter, "friend_match_mode": "off"})
+        prior = _post_json("/api/solve", {**base_filter, "friend_match_mode": "off"})["result"][
+            "clusters"
+        ][0]
         var_data = _post_json(
             "/api/plan/variants",
             {
                 "rank": 1,
+                "base_selection_id": prior["selection_id"],
                 "filter": {
                     **base_filter,
                     "friend_targets": [{"code": "CO2017", "group": "A02"}],
@@ -12165,6 +12233,21 @@ def test_friend_match_solver_modes_and_variants(tmp_path: Path):
         assert v0_steps.get("CO2017") == "A02"
         assert v0["friend_match"]["matched_exact_groups"] == 1
         assert all("friend_match" in v for v in var_data["variants"])
+        for variant in var_data["variants"][:2]:
+            calendar = _post_json(
+                "/api/calendar/preview",
+                {
+                    "source": "plan",
+                    "selection_id": variant["selection_id"],
+                    "rank": 1,
+                    "plan_scope": "full_semester",
+                    "include_dkmh_window": False,
+                },
+            )
+            expected = {
+                (s["code"], s["group"]) for day in variant["day_schedule"].values() for s in day
+            }
+            assert {(e["code"], e["group"]) for e in calendar["events"]} == expected
     finally:
         server.shutdown()
         th.join()
@@ -13005,7 +13088,12 @@ def test_seat_loss_backup_blocked_sections_and_min_diff_anchor(tmp_path: Path):
         # /api/plan/variants also populates anchor_diff and ranks minimum-diff variant #1 (keeping MT2013 A01!)
         var_data = _post_json(
             "/api/plan/variants",
-            {"rank": 1, "filter": backup_flt, "max_variants": 12},
+            {
+                "rank": 1,
+                "base_selection_id": top["selection_id"],
+                "filter": backup_flt,
+                "max_variants": 12,
+            },
         )
         assert var_data["variant_count"] >= 2
         v0 = var_data["variants"][0]
@@ -15292,6 +15380,8 @@ def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
     th.start()
     try:
         csrf = state.csrf_token
+        # These POSTs solve the real demo, then assemble and serialize the workspace.
+        solve_timeout = InteractiveFilter().time_limit_seconds + 5
 
         def _post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             req = Request(
@@ -15300,7 +15390,7 @@ def test_webapp_tctd_catalog_search_fetch_extra_courses_and_ui_contract(
                 headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
                 method="POST",
             )
-            with urlopen(req, timeout=5) as resp:
+            with urlopen(req, timeout=solve_timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
 
         def _get_json(path: str) -> dict[str, Any]:
@@ -15610,6 +15700,7 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
         assert status == 200
         solved = json.loads(raw_solve.decode("utf-8"))
         assert solved["result"]["clusters"]
+        base_id = solved["result"]["clusters"][0]["selection_id"]
 
         # 2. StrictInt validation on ExportPlanRequest & CalendarExportRequest (bool, str, 0, 31 -> 400)
         for bad_idx in (True, "2", 0, 31):
@@ -15618,7 +15709,9 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
                 ("/api/calendar/preview", {"source": "plan", "rank": 1}),
             ):
                 with pytest.raises(HTTPError) as exc_bad:
-                    _post_raw(endpoint, {**base_body, "variant_index": bad_idx})
+                    _post_raw(
+                        endpoint, {**base_body, "selection_id": base_id, "variant_index": bad_idx}
+                    )
                 assert exc_bad.value.code == 400, (endpoint, bad_idx)
 
         # 3. Populate variants memo via /api/plan/variants
@@ -15632,7 +15725,9 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
 
         monkeypatch.setattr(app_workspace_store, "enumerate_cluster_variants", _spy_enum)
 
-        st_var, raw_var, _ = _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
+        st_var, raw_var, _ = _post_raw(
+            "/api/plan/variants", {"rank": 1, "base_selection_id": base_id, "max_variants": 24}
+        )
         assert st_var == 200
         var_data = json.loads(raw_var.decode("utf-8"))
         variants = var_data["variants"]
@@ -15646,10 +15741,11 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
         diff_code = diff_codes[0]
         v2_grp = v2_groups[diff_code]
 
-        # 4. Fast-path variant_index=1 skips enumerator & keeps base CSV filename
+        # Selection identity, not the displayed index, resolves the actual assignment.
         enum_calls = 0
         st_csv1, raw_csv1, hdr_csv1 = _post_raw(
-            "/api/export/plan.csv", {"rank": 1, "variant_index": 1}
+            "/api/export/plan.csv",
+            {"rank": 1, "variant_index": 1, "selection_id": variants[0]["selection_id"]},
         )
         assert st_csv1 == 200
         assert enum_calls == 0
@@ -15660,7 +15756,8 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
 
         # 5. Variant #2 hits _variants_memo (0 extra enumerator calls) across CSV, preview, and ICS
         st_csv2, raw_csv2, hdr_csv2 = _post_raw(
-            "/api/export/plan.csv", {"rank": 1, "variant_index": 2}
+            "/api/export/plan.csv",
+            {"rank": 1, "variant_index": 2, "selection_id": variants[1]["selection_id"]},
         )
         assert st_csv2 == 200
         assert enum_calls == 0
@@ -15673,6 +15770,7 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
             "source": "plan",
             "rank": 1,
             "variant_index": 2,
+            "selection_id": variants[1]["selection_id"],
             "plan_scope": "full_semester",
             "include_dkmh_window": True,
         }
@@ -15695,27 +15793,29 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
         assert v2_grp in ics2_unfolded
         assert f"Cách 2/{len(variants)}" in ics2_unfolded
 
-        # 6. Out-of-range variant_index=30 safely falls back to Variant #1 without 500
-        st_oob_csv, _, hdr_oob = _post_raw("/api/export/plan.csv", {"rank": 1, "variant_index": 30})
-        assert st_oob_csv == 200
-        assert f'filename="hcmut_{ws.term.lower()}_plan_1.csv"' in hdr_oob.get(
-            "Content-Disposition", ""
-        )
-        st_oob_prev, raw_oob_prev, _ = _post_raw(
+        for endpoint in (
+            "/api/export/plan.csv",
             "/api/calendar/preview",
-            {"source": "plan", "rank": 1, "variant_index": 30, "include_dkmh_window": True},
-        )
-        assert st_oob_prev == 200
-        assert json.loads(raw_oob_prev.decode("utf-8"))["selected_variant_index"] == 1
+            "/api/export/calendar.ics",
+        ):
+            body = {"rank": 1, "selection_id": "unknown", "variant_index": 30}
+            if endpoint != "/api/export/plan.csv":
+                body["source"] = "plan"
+            with pytest.raises(HTTPError) as invalid:
+                _post_raw(endpoint, body)
+            assert invalid.value.code == 409
 
         # 7. _variants_memo clears on workspace reload and misses on filter change
         with st.lock:
             assert len(st._variants_memo) >= 1
         st.load_workspace(ws, save_cache=False)
+        with pytest.raises(HTTPError) as stale:
+            _post_raw("/api/calendar/preview", cal_v2_body)
+        assert stale.value.code == 409
         with st.lock:
             assert len(st._variants_memo) == 0
         enum_calls = 0
-        _post_raw(
+        _, solved_raw, _ = _post_raw(
             "/api/solve",
             {
                 "allowed_prefixes": ["A"],
@@ -15726,9 +15826,18 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
                 "max_d1_edits": 1,
             },
         )
-        _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
-        assert enum_calls == 1
         _post_raw(
+            "/api/plan/variants",
+            {
+                "rank": 1,
+                "base_selection_id": json.loads(solved_raw)["result"]["clusters"][0][
+                    "selection_id"
+                ],
+                "max_variants": 24,
+            },
+        )
+        assert enum_calls == 1
+        _, solved_raw, _ = _post_raw(
             "/api/solve",
             {
                 "allowed_prefixes": ["A"],
@@ -15739,7 +15848,16 @@ def test_audit_h3_variant_export_csv_calendar_and_strict_dto(
                 "max_d1_edits": 0,
             },
         )
-        _post_raw("/api/plan/variants", {"rank": 1, "max_variants": 24})
+        _post_raw(
+            "/api/plan/variants",
+            {
+                "rank": 1,
+                "base_selection_id": json.loads(solved_raw)["result"]["clusters"][0][
+                    "selection_id"
+                ],
+                "max_variants": 24,
+            },
+        )
         assert enum_calls == 2
     finally:
         server.shutdown()

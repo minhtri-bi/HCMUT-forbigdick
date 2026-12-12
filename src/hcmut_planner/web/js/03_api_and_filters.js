@@ -977,25 +977,6 @@
     runSolve();
   }
 
-  function scheduleAutoSolve(delayMs = 0) {
-    // Filter / strategy / preference changes request a fresh global solve (unless in Seat-Loss Backup mode).
-    const wasEditAnchor = state.anchorMode === "edit";
-    clearEditStabilityAnchor();
-    if (wasEditAnchor) state.selectedRank = 1;
-    if (state.solveDebounceTimer) {
-      clearTimeout(state.solveDebounceTimer);
-      state.solveDebounceTimer = null;
-    }
-    if (delayMs <= 0) {
-      runSolve();
-      return;
-    }
-    state.solveDebounceTimer = setTimeout(() => {
-      state.solveDebounceTimer = null;
-      runSolve();
-    }, delayMs);
-  }
-
   /* ---- D2 Checklist Storage ---- */
   function stepStorageKey(plan) {
     const dot = state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || "HK";

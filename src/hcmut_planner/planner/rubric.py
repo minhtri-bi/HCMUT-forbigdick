@@ -9,6 +9,7 @@ from typing import Any
 from ..domain.grade import (
     EXEMPT_PASS_LETTERS,
     FAIL_GRADE_LETTERS,
+    LETTER_TO_GPA4,
     WITHDRAWN_GRADE_LETTERS,
     extract_grade_letter_and_score,
 )
@@ -35,6 +36,7 @@ from ..rules.academic import (
     build_plan_ranking_rubric,
     effective_plan_ranking_weights,
 )
+from ..rules.gpa import score_to_grade
 
 _PASS_LETTERS = {"A+", "A"}
 _EXEMPT_LETTERS = {"MT", "DT", "M", "MIỄN", "MIEN", "Đ", "ĐẠT", "DAT"}
@@ -58,29 +60,15 @@ _RETAKE_SCORE_CEILING: dict[str, float] = {
     "D+": 5.5,
     "D": 5.0,
 }
-_LETTER_GPA4: dict[str, float] = {
-    "A+": 4.0,
-    "A": 4.0,
-    "B+": 3.5,
-    "B": 3.0,
-    "C+": 2.5,
-    "C": 2.0,
-    "D+": 1.5,
-    "D": 1.0,
-    "F": 0.0,
-}
 
 
 def _grade_to_gpa4(grade: Grade | None) -> float:
     """Convert an HCMUT Grade (letter or 10-point score) into 4.0-scale GPA."""
-    if grade is None:
-        return 0.0
-    if grade.letter:
-        lt = grade.letter.strip().upper()
-        if lt in _LETTER_GPA4:
-            return _LETTER_GPA4[lt]
-    if grade.score is not None:
-        return max(0.0, min(4.0, round(grade.score / 10.0 * 4.0, 2)))
+    letter, score, _ = extract_grade_letter_and_score(grade)
+    if letter:
+        return LETTER_TO_GPA4.get(letter, 0.0)
+    if score is not None:
+        return float(score_to_grade(score)["gpa4"])
     return 0.0
 
 

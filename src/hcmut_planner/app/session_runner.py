@@ -18,12 +18,12 @@ from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 
 from ..catalog.demo import build_demo_extra_course_and_sections
+from ..domain.grade import is_grade_passed
 from ..domain.models import (
     CustomBusySlot,
     WorkspaceCourse,
     WorkspaceSection,
 )
-from ..domain.schedule import canonicalize_mybk_grade_letter
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.scanner import (
@@ -34,7 +34,12 @@ from ..mybk.scanner import (
 )
 from ..mybk.seat_radar import SeatFeedHub
 from ..mybk.security import has_valid_mybk_cookies
-from .errors import PublicDemoForbiddenError, _safe_urlsplit, _sanitize_error_path
+from .errors import (
+    PublicDemoForbiddenError,
+    StaleWorkspaceError,
+    _safe_urlsplit,
+    _sanitize_error_path,
+)
 from .queues import FifoScanQueue, QueueFullError, _ScanTicket
 from .schemas import _sanitize_extra_course_codes
 from .workspace_store import (
@@ -149,8 +154,11 @@ class MybkSessionRunner:
         self._last_username_norm: str = ""
         self._auth_generation: int = 0
         self._extra_fetch_in_flight: bool = False
+        self._tickets: dict[_ScanTicket, FifoScanQueue] = {}
 
     def notify_scan_event_locked(self) -> None:
+        if self.workspace_store.closed:
+            return
         self.scan_event_seq += 1
         self.scan_event_cond.notify_all()
 
@@ -196,6 +204,7 @@ class MybkSessionRunner:
         if bump_generation:
             self._auth_generation += 1
         self.mybk_storage_state = None
+        self.workspace_store.scan_generation = None
         self.mybk_session_updated_at = None
         self.student_name = ""
         self.scan_progress.student_name = ""
@@ -204,18 +213,61 @@ class MybkSessionRunner:
         self._ctdt_tkb_cache = None
         self._last_username_norm = ""
 
+    def close_locked(self) -> dict[_ScanTicket, FifoScanQueue]:
+        self.clear_auth_locked(reset_ping=True)
+        self.scan_status = "idle"
+        self.scan_progress = ScanProgress()
+        self.scan_error = ""
+        self.notify_scan_event_locked()
+        tickets, self._tickets = self._tickets, {}
+        return tickets
+
+    def _track_ticket(self, queue: FifoScanQueue, ticket: _ScanTicket, generation: int) -> None:
+        with self.lock:
+            if not self.workspace_store.closed and generation == self._auth_generation:
+                self._tickets[ticket] = queue
+                return
+        queue.release(ticket)
+        raise StaleWorkspaceError()
+
+    def _release_ticket(self, queue: FifoScanQueue, ticket: _ScanTicket) -> None:
+        with self.lock:
+            self._tickets.pop(ticket, None)
+        queue.release(ticket)
+
+    def _crowd_callback(self, hub: SeatFeedHub, generation: int) -> Callable[..., None]:
+        def emit(dot: str, term: str, code: str, sections: Any) -> None:
+            with self.lock:
+                if generation != self._auth_generation or self.workspace_store.closed:
+                    return
+            hub.publish_public_sections(dot, term, code, sections, source="crowd")
+
+        return emit
+
     def run_with_scan_slot[T](self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """Execute ``fn`` inside ``scan_queue`` (or fallback ``scan_semaphore``) concurrency cap."""
-        if self.scan_queue is not None:
-            ticket = self.scan_queue.acquire()
+        with self.lock:
+            generation = self._auth_generation
+            queue = self.scan_queue
+
+        def run() -> T:
+            with self.lock:
+                if self.workspace_store.closed or generation != self._auth_generation:
+                    raise StaleWorkspaceError()
+            return fn(*args, **kwargs)
+
+        if queue is not None:
+            ticket, *_ = queue.reserve()
+            self._track_ticket(queue, ticket, generation)
             try:
-                return fn(*args, **kwargs)
+                queue.wait_for_slot(ticket)
+                return run()
             finally:
-                self.scan_queue.release(ticket)
+                self._release_ticket(queue, ticket)
         if self.scan_semaphore is not None:
             with self.scan_semaphore:
-                return fn(*args, **kwargs)
-        return fn(*args, **kwargs)
+                return run()
+        return run()
 
     def logout_mybk(self, *, on_logout_locked: Callable[[], None] | None = None) -> None:
         with self.lock:
@@ -290,6 +342,7 @@ class MybkSessionRunner:
         store = self.workspace_store
         with self.lock:
             ws = store.workspace
+            version, revision = store.version, store.request_revision
             if ws is None:
                 raise ValueError("Chưa nạp dữ liệu lịch học.")
             if self._extra_fetch_in_flight:
@@ -397,17 +450,20 @@ class MybkSessionRunner:
                             "codes": clean_codes,
                             "message": "Phiên làm việc đã được đặt lại trong lúc tải môn.",
                         }
+                    store.require_current_locked(version, revision)
                     ws_ver = store.set_workspace_locked(
                         updated_ws,
                         clear_orig_meta=False,
                         clear_memos=True,
                         filter_override=updated_flt,
                     )
+                    revision = store.request_revision
 
                 res = store.solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
                 with self.lock:
-                    if store.version == ws_ver and self._auth_generation == auth_gen:
-                        store.last_result = res
+                    if self._auth_generation != auth_gen:
+                        raise StaleWorkspaceError()
+                    store.publish_locked(ws_ver, revision, updated_flt, res)
                     state_payload = state_payload_locked_getter()
 
                 return {
@@ -432,13 +488,12 @@ class MybkSessionRunner:
                 if self.seat_feed_hub is not None and _fn_accepts_kwarg(
                     fetch_fn, "on_public_seats"
                 ):
-                    hub_ref = self.seat_feed_hub
-                    extra_kwargs["on_public_seats"] = lambda dot_id, term_s, code_s, secs_t: (
-                        hub_ref.publish_public_sections(
-                            dot_id, term_s, code_s, secs_t, source="crowd"
-                        )
+                    extra_kwargs["on_public_seats"] = self._crowd_callback(
+                        self.seat_feed_hub, auth_gen
                     )
                 updated_ws = self.run_with_scan_slot(fetch_fn, ws, clean_codes, **extra_kwargs)
+            except (QueueFullError, StaleWorkspaceError):
+                raise
             except (ValueError, RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
                 if "SESSION_EXPIRED" in str(exc):
                     with self.lock:
@@ -468,6 +523,7 @@ class MybkSessionRunner:
                         "codes": clean_codes,
                         "message": "Phiên MyBK đã bị đăng xuất trong lúc tải thêm môn.",
                     }
+                store.require_current_locked(version, revision)
                 ws_ver = store.set_workspace_locked(
                     updated_ws,
                     clear_orig_meta=False,
@@ -475,14 +531,16 @@ class MybkSessionRunner:
                     save_cache=True,
                     filter_override=updated_flt,
                 )
+                revision = store.request_revision
                 if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                     self.mybk_storage_state = fresh_session_box
                     self.mybk_session_updated_at = monotonic()
 
             res = store.solve_with_gate_and_memo(updated_ws, updated_flt, overlay_snap, ws_ver)
             with self.lock:
-                if store.version == ws_ver and self._auth_generation == auth_gen:
-                    store.last_result = res
+                if self._auth_generation != auth_gen:
+                    raise StaleWorkspaceError()
+                store.publish_locked(ws_ver, revision, updated_flt, res)
                 state_payload = state_payload_locked_getter()
 
             return {
@@ -518,10 +576,13 @@ class MybkSessionRunner:
         eff_headless = True if self.cloud_mode else headless
         eff_user_norm = _normalize_hcmut_username(username) if mode == "credentials" else ""
         extra_codes_snap = tuple(_sanitize_extra_course_codes(extra_codes, max_items=20))
-        busy_slots_snap = tuple(custom_busy_slots[:60])
+        busy_slots_snap = custom_busy_slots
         store = self.workspace_store
 
         with self.lock:
+            if store.closed:
+                raise StaleWorkspaceError()
+            version, revision_at_start = store.version, store.request_revision
             if self.scan_status == "running":
                 raise ValueError("Đang có phiên quét MyBK chạy nền; vui lòng chờ hoàn tất.")
             saved_storage_state = self.mybk_storage_state if mode == "session" else None
@@ -530,39 +591,24 @@ class MybkSessionRunner:
                 raise ValueError(
                     "SESSION_EXPIRED: Phiên MyBK đã hết hạn hoặc chưa đăng nhập, vui lòng đăng nhập lại."
                 )
-            if mode == "interactive":
-                self._ctdt_tkb_cache = None
-                self._last_username_norm = ""
-            elif mode == "credentials" and eff_user_norm != self._last_username_norm:
-                self._ctdt_tkb_cache = None
-            elif mode == "session":
+            if mode == "session":
                 eff_user_norm = self._last_username_norm
+            elif not eff_user_norm or eff_user_norm != self._last_username_norm:
+                # Invalidate old cookies even if the next login fails after CAS.
+                self.clear_auth_locked(reset_ping=True)
 
             cur_ws = store.workspace
-            same_live_user = (
-                not tkb_only
-                and not only_codes
-                and cur_ws is not None
-                and cur_ws.scan_audit is not None
-                and str(cur_ws.scan_audit.source_mode or "").startswith("mybk_")
-                and (
-                    mode == "session"
-                    or (
-                        mode == "credentials"
-                        and bool(eff_user_norm)
-                        and eff_user_norm == self._last_username_norm
-                    )
-                )
-            )
-            if same_live_user and cur_ws is not None:
+            # Only a successful server-side scan can bind a workspace to this login.
+            # Imported audit metadata and the last attempted username are not proof.
+            same_login = store.scan_generation == self._auth_generation
+            if cur_ws is not None and not same_login:
+                busy_slots_snap = ()
+                only_codes = ()
+            if same_login and cur_ws is not None and not (tkb_only or only_codes):
                 ws_sec_codes = {s.code.strip().upper() for s in cur_ws.sections}
-                ws_passed_codes: set[str] = set()
-                for g_item in cur_ws.grades:
-                    canon_lt = canonicalize_mybk_grade_letter(g_item.letter) or ""
-                    if canon_lt in {"A+", "A", "B+", "B", "C+", "C", "D+", "D", "MT", "DT"} or (
-                        not canon_lt and g_item.score is not None and g_item.score >= 4.0
-                    ):
-                        ws_passed_codes.add(g_item.code.strip().upper())
+                ws_passed_codes = {
+                    g.code.strip().upper() for g in cur_ws.grades if is_grade_passed(g)
+                }
                 carried_outside = [
                     c.code.strip().upper()
                     for c in cur_ws.courses
@@ -591,8 +637,8 @@ class MybkSessionRunner:
                     self._ctdt_tkb_cache[4],
                 )
 
-            existing_ws = cur_ws if (only_codes or tkb_only) else None
-            existing_flt = store.last_filter if (only_codes or tkb_only) else None
+            existing_ws = cur_ws if same_login and (only_codes or tkb_only) else None
+            existing_flt = store.last_filter if existing_ws is not None else None
             auth_gen = self._auth_generation
             self.scan_status = "running"
             self.scan_error = ""
@@ -631,6 +677,7 @@ class MybkSessionRunner:
                     self.scan_progress = ScanProgress(student_name=self.student_name)
                     self.notify_scan_event_locked()
                 raise
+            self._track_ticket(queue, ticket, auth_gen)
             if q_pos > 0:
                 _on_queue_update(q_pos, q_total, q_eta)
 
@@ -647,7 +694,7 @@ class MybkSessionRunner:
                     return
                 slot_released = True
                 if queue is not None and ticket is not None:
-                    queue.release(ticket)
+                    self._release_ticket(queue, ticket)
                 elif acquired_sem and sem is not None:
                     sem.release()
 
@@ -730,11 +777,8 @@ class MybkSessionRunner:
                 if _fn_accepts_kwarg(scan_fn, "mybk_health"):
                     scan_kwargs["mybk_health"] = self.current_mybk_health_status()
                 if self.seat_feed_hub is not None and _fn_accepts_kwarg(scan_fn, "on_public_seats"):
-                    hub_scan_ref = self.seat_feed_hub
-                    scan_kwargs["on_public_seats"] = lambda dot_id, term_s, code_s, secs_t: (
-                        hub_scan_ref.publish_public_sections(
-                            dot_id, term_s, code_s, secs_t, source="crowd"
-                        )
+                    scan_kwargs["on_public_seats"] = self._crowd_callback(
+                        self.seat_feed_hub, auth_gen
                     )
 
                 try:
@@ -797,6 +841,7 @@ class MybkSessionRunner:
                             self.scan_progress = ScanProgress()
                             self.notify_scan_event_locked()
                             return
+                        store.require_current_locked(version, revision_at_start)
                         ws_ver = store.set_workspace_locked(
                             ws,
                             clear_orig_meta=True,
@@ -804,6 +849,7 @@ class MybkSessionRunner:
                             save_cache=True,
                             filter_override=eff_flt,
                         )
+                        revision = store.request_revision
                         if fresh_session_box:
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
@@ -816,8 +862,7 @@ class MybkSessionRunner:
                             self.scan_progress = ScanProgress()
                             self.notify_scan_event_locked()
                             return
-                        if store.version == ws_ver:
-                            store.last_result = res
+                        store.publish_locked(ws_ver, revision, eff_flt, res)
                         self.scan_progress.stage = "done"
                         self.scan_progress.percent = 100
                         self.scan_status = "done"
@@ -828,6 +873,7 @@ class MybkSessionRunner:
                         save_cache=not store.is_ephemeral,
                         custom_busy_slots=busy_slots_snap,
                         expected_auth_gen=auth_gen,
+                        expected_version=version,
                     )
                     with self.lock:
                         if self._auth_generation != auth_gen:
@@ -867,7 +913,7 @@ class MybkSessionRunner:
                         return
                     if "SESSION_EXPIRED" in str(exc):
                         self.clear_auth_locked(bump_generation=False)
-                    else:
+                    elif cur_ws is None or same_login:
                         if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
                             self.mybk_storage_state = fresh_session_box
                             self.mybk_session_updated_at = monotonic()
@@ -902,7 +948,7 @@ class MybkSessionRunner:
             thread.start()
         except Exception:
             if queue is not None and ticket is not None:
-                queue.release(ticket)
+                self._release_ticket(queue, ticket)
             with self.lock:
                 self.scan_status = "error"
                 self.scan_error = "Không thể khởi chạy tiến trình quét nền. Vui lòng thử lại."

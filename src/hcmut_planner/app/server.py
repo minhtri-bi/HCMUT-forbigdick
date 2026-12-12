@@ -40,6 +40,7 @@ from .errors import (
     REQUEST_SOCKET_TIMEOUT_SECONDS,
     PayloadTooLargeError,
     PublicDemoForbiddenError,
+    StaleWorkspaceError,
     _accepts_html,
     _clamp_retry_after,
     _get_error_spec,
@@ -744,6 +745,13 @@ def make_handler(
                     HTTPStatus.FORBIDDEN,
                     str(exc),
                     error_code="PUBLIC_DEMO",
+                    extra_headers=sess_headers,
+                )
+            except StaleWorkspaceError as exc:
+                self._send_error(
+                    HTTPStatus.CONFLICT,
+                    str(exc),
+                    error_code="STALE_WORKSPACE",
                     extra_headers=sess_headers,
                 )
             except ValidationError as exc:

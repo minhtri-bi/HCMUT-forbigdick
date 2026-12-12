@@ -16,13 +16,14 @@ from pydantic import (
     model_validator,
 )
 
-from .schedule import Campus, parse_week_mask
+from .schedule import Campus, parse_week_mask, safe_parse_week_mask
 
 Code = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,19}$")]
 Text = Annotated[str, Field(min_length=1)]
 Credits = Annotated[int, Field(ge=0, le=128)]
 Period = Annotated[int, Field(ge=1, le=16)]
 Week = Annotated[int, Field(ge=1, le=53)]
+MAX_CUSTOM_BLOCKS = 60
 
 TrackId = Literal["CQ", "CNTN", "CTTA", "CTTT", "DHNB", "CTQT", "PFIEV", "SN"]
 CohortBand = Literal["k25_plus", "k24_or_earlier", "unknown"]
@@ -207,6 +208,8 @@ class WorkspaceSlot(_Base):
     def _validate_period_order(self) -> Self:
         if self.start > self.end:
             raise ValueError("start period exceeds end period")
+        if not self.weeks and self.weeks_raw:
+            object.__setattr__(self, "weeks", safe_parse_week_mask(self.weeks_raw))
         return self
 
 
@@ -259,6 +262,8 @@ class ScanAudit(_Base):
     blocked_requests: int = 0
     scanned_at: str = ""
     notes: tuple[str, ...] = ()
+    cached_codes: tuple[str, ...] = ()
+    failed_codes: tuple[str, ...] = ()
 
 
 class WorkspaceData(_Base):
@@ -386,7 +391,7 @@ class InteractiveFilter(_Base):
     excluded_codes: tuple[str, ...] = ()
     force_include_codes: tuple[str, ...] = ()
     locked_groups: dict[str, str] = Field(default_factory=dict)
-    custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=60)
+    custom_busy_slots: tuple[CustomBusySlot, ...] = Field(default=(), max_length=MAX_CUSTOM_BLOCKS)
     friend_targets: tuple[FriendTargetCourse, ...] = Field(default=(), max_length=25)
     friend_match_mode: FriendMatchMode = "off"
     blocked_sections: tuple[BlockedSection, ...] = Field(default=(), max_length=60)

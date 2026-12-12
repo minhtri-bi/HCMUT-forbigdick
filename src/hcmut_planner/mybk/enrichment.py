@@ -520,7 +520,11 @@ def _prepare_course_enrichment(
     protected_set = set(registered_d1) | {
         c.strip().upper() for c in protected_codes if isinstance(c, str) and c.strip()
     }
-    prog_total_credits = int((matched_prog_enr or {}).get("total_credits") or 0)
+    prog_total_credits = int(
+        ctdt_data.get("total_credits_required")
+        or (matched_prog_enr or {}).get("total_credits")
+        or 0
+    )
 
     wanted_codes: set[str] = set(protected_set)
     pruned_count = 0

@@ -10,9 +10,9 @@ from ..domain.text import fold_vi
 from .quotas import compute_canonical_block_quotas
 from .standing import (
     CANONICAL_CATEGORY_LABELS,
-    COURSE_TCTL_GATES,
     AcademicStanding,
     _infer_fallback_category,
+    course_credit_gate,
 )
 
 _BLOCK_DISPLAY_ORDER: tuple[str, ...] = (
@@ -447,35 +447,15 @@ def evaluate_curriculum_health(
         "SV_N4": ("Bậc Năm 4 (mở môn 4xxx)", 85),
     }
     prog_gates = (program.get("tctl_gates") or {}) if program else {}
-    for g_code, req_tc in prog_gates.items():
-        gu = str(g_code).upper()
-        g_name = (
-            getattr(courses_by_code[gu], "name", gu) if gu in courses_by_code else f"Học phần {gu}"
+    gate_total = ws_total_req or total_req
+    for code in courses_by_code.keys() | prog_gates.keys():
+        course = courses_by_code.get(code)
+        name = getattr(course, "name", f"Học phần {code}")
+        gate = course_credit_gate(
+            code, name, getattr(course, "canonical_category", ""), prog_gates, gate_total
         )
-        gates_map[gu] = (g_name, int(req_tc))
-
-    for code, c in courses_by_code.items():
-        if code in gates_map:
-            continue
-        if code in COURSE_TCTL_GATES:
-            req_tc, _ = COURSE_TCTL_GATES[code]
-            gates_map[code] = (getattr(c, "name", code), req_tc)
-            continue
-        nf = fold_vi(getattr(c, "name", ""))
-        if any(
-            k in nf
-            for k in (
-                "do an tot nghiep",
-                "luan van tot nghiep",
-                "khoa luan tot nghiep",
-                "capstone",
-            )
-        ):
-            gates_map[code] = (getattr(c, "name", code), 100)
-        elif "do an chuyen nganh" in nf:
-            gates_map[code] = (getattr(c, "name", code), 85)
-        elif any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
-            gates_map[code] = (getattr(c, "name", code), 80)
+        if gate is not None:
+            gates_map[code] = (name, gate[0])
 
     tctl_gates = [
         {

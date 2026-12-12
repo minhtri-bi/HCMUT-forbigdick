@@ -82,6 +82,106 @@ from .rubric import (
 )
 
 
+def _prefix_sections(
+    course: WorkspaceCourse,
+    sections: list[WorkspaceSection],
+    prefixes: tuple[str, ...],
+    profile: StudentTrackProfile,
+    category: str = "",
+) -> list[WorkspaceSection]:
+    """Use the same fallback boundary for registered and prospective groups."""
+    matches = [s for s in sections if group_matches_prefixes(s.group, prefixes)]
+    if (
+        matches
+        or not sections
+        or is_japanese_language_course(course.code, course.name, course.catalog)
+    ):
+        return matches
+    category = category or course.canonical_category
+    zc = classify_zero_credit_course(
+        course.code,
+        course.name,
+        credits=course.credits,
+        groups=course.groups,
+        canonical_category=category,
+        raw_catalog=course.catalog,
+        profile=profile,
+    )
+    if not (
+        zc.bucket in {"pe", "defense", "sk_skills", "sp_oisp", "shcd", "remedial_en"}
+        or (zc.bucket == "cntn_d3" and profile.requires_cntn_d3)
+        or course.code.strip().upper().startswith("LA")
+        or category == "foreign_lang"
+    ):
+        return []
+    boundary = (
+        profile.expected_pe_prefix if zc.bucket == "pe" else ("CC" if profile.is_oisp else "L")
+    )
+    return [s for s in sections if group_matches_prefixes(s.group, (boundary,))] or sections
+
+
+def _course_dependencies(
+    course: WorkspaceCourse, passed: set[str], attempted: set[str], registered: dict[str, str]
+) -> tuple[tuple[str, str] | None, tuple[str, ...], tuple[str, ...]]:
+    """Return the blocking reason/tag, required same-term courses and missing recommendations."""
+    reasons: list[str] = []
+    first_tq = first_ht = ""
+    coreqs: list[str] = []
+    recommended: list[str] = []
+    for rule in course.rules:
+        target = rule.code.upper()
+        if not target or target == course.code.upper():
+            continue
+        if rule.kind == "prerequisite" and target not in passed:
+            reasons.append(f"Thiếu tiên quyết (TQ) {target}")
+            first_tq = first_tq or target
+        elif rule.kind == "prior" and target not in attempted:
+            reasons.append(f"Thiếu học trước (HT) {target}")
+            first_ht = first_ht or target
+        elif rule.kind == "corequisite" and target not in passed and target not in registered:
+            if target not in coreqs:
+                coreqs.append(target)
+        elif rule.kind == "recommended" and target not in passed:
+            recommended.append(target)
+    blocker = None
+    if reasons:
+        tag = f"Thiếu TQ: {first_tq}" if first_tq else f"Thiếu HT: {first_ht}"
+        if len(reasons) > 1:
+            tag += f" +{len(reasons) - 1}"
+        blocker = ("; ".join(reasons), tag)
+    return blocker, tuple(coreqs), tuple(recommended)
+
+
+def _term_exclusion(
+    course: WorkspaceCourse, dropped: dict[str, str], active: set[str], hidden: set[str]
+) -> tuple[str, str, str] | None:
+    code = course.code.upper()
+    if code in dropped:
+        return (
+            "user_excluded",
+            f"Đã chọn hủy môn Đ1 ({dropped[code]}) — bấm hoàn tác để giữ lại",
+            "Đã chọn hủy Đ1",
+        )
+    if not classify_zero_credit_course(
+        code,
+        course.name,
+        credits=course.credits,
+        groups=course.groups,
+        canonical_category=course.canonical_category,
+        raw_catalog=course.catalog,
+    ).schedulable:
+        return (
+            "grad_cond",
+            "Điều kiện tốt nghiệp / hoạt động sinh viên (không tính TC)",
+            "ĐK tốt nghiệp · 0 TC",
+        )
+    if code in active:
+        return "active", "Đang học trong học kỳ hiện tại", "Đang học kỳ này"
+    if code in hidden:
+        return "user_hidden", "Đã loại trừ theo lựa chọn của bạn", "Bạn đã ẩn môn này"
+    return None
+
+
 def _prepare_solve_context(
     workspace: WorkspaceData,
     flt: InteractiveFilter,
@@ -223,19 +323,6 @@ def _prepare_solve_context(
     has_tracks = bool(program_tracks) or any(
         g.startswith("F.") for c in courses_by_code.values() for g in c.groups
     )
-
-    def _is_noncredit_grad_condition(c_obj: WorkspaceCourse | None) -> bool:
-        if c_obj is None:
-            return False
-        zc = classify_zero_credit_course(
-            c_obj.code,
-            c_obj.name,
-            credits=c_obj.credits,
-            groups=c_obj.groups,
-            canonical_category=c_obj.canonical_category,
-            raw_catalog=c_obj.catalog,
-        )
-        return not zc.schedulable
 
     def _is_non_tctl_course(c_obj: WorkspaceCourse | None) -> bool:
         if c_obj is None:
@@ -586,9 +673,6 @@ def _prepare_solve_context(
 
     prefixes_cf = tuple(p.strip().casefold() for p in flt.allowed_prefixes if p.strip())
 
-    def _group_matches_prefixes(group: str, allowed_cf: tuple[str, ...]) -> bool:
-        return group_matches_prefixes(group, allowed_cf)
-
     dhnb_jp_rule = (
         resolve_dhnb_japanese_groups(
             allowed_prefixes=flt.allowed_prefixes,
@@ -606,33 +690,8 @@ def _prepare_solve_context(
         else None
     )
 
-    def _is_english_or_non_jp_foreign_lang(c_obj: WorkspaceCourse, eff_cat: str = "") -> bool:
-        code_u = c_obj.code.strip().upper()
-        if is_japanese_language_course(code_u, c_obj.name, c_obj.catalog):
-            return False
-        cat = eff_cat or c_obj.canonical_category
-        return code_u.startswith("LA") or cat == "foreign_lang"
-
-    def _allows_prefix_fallback(c_obj: WorkspaceCourse, eff_cat: str = "") -> bool:
-        if is_japanese_language_course(c_obj.code, c_obj.name, c_obj.catalog):
-            return False
-        zc = classify_zero_credit_course(
-            c_obj.code,
-            c_obj.name,
-            credits=c_obj.credits,
-            groups=c_obj.groups,
-            canonical_category=eff_cat or c_obj.canonical_category,
-            raw_catalog=c_obj.catalog,
-            profile=track_profile,
-        )
-        if zc.bucket in {"pe", "defense", "sk_skills", "sp_oisp", "shcd", "remedial_en"}:
-            return True
-        if zc.bucket == "cntn_d3" and track_profile.requires_cntn_d3:
-            return True
-        return _is_english_or_non_jp_foreign_lang(c_obj, eff_cat)
-
     def _section_allowed_for_course(c_obj: WorkspaceCourse, sec: WorkspaceSection) -> bool:
-        if not _group_matches_prefixes(sec.group, prefixes_cf):
+        if not group_matches_prefixes(sec.group, prefixes_cf):
             return False
         if dhnb_jp_rule is not None and is_japanese_language_course(
             c_obj.code, c_obj.name, c_obj.catalog
@@ -717,7 +776,6 @@ def _prepare_solve_context(
         )
         if orig_blocked:
             uncounted_d1_codes.add(code)
-        allow_fallback = _allows_prefix_fallback(c_obj)
         orig_valid_jp = (
             dhnb_jp_rule is None
             or not is_japanese_language_course(c_obj.code, c_obj.name, c_obj.catalog)
@@ -725,40 +783,23 @@ def _prepare_solve_context(
                 orig.group if orig is not None else cur_grp, dhnb_jp_rule["allowed_groups"]
             )
         ) and not orig_blocked
-        has_prefix_match = any(_section_allowed_for_course(c_obj, s) for s in all_secs)
-        d1_fallback_secs: set[int] = set()
-        if allow_fallback and not has_prefix_match:
-            zc_d1 = classify_zero_credit_course(
-                c_obj.code,
-                c_obj.name,
-                credits=c_obj.credits,
-                groups=c_obj.groups,
-                canonical_category=c_obj.canonical_category,
-                raw_catalog=c_obj.catalog,
-                profile=track_profile,
-            )
-            if zc_d1.bucket == "pe":
-                pref_list = [
-                    s
-                    for s in all_secs
-                    if group_matches_prefixes(s.group, (track_profile.expected_pe_prefix,))
-                ]
-            else:
-                boundary_pref = "CC" if track_profile.is_oisp else "L"
-                pref_list = [
-                    s for s in all_secs if group_matches_prefixes(s.group, (boundary_pref,))
-                ]
-            d1_fallback_secs = {id(s) for s in (pref_list or all_secs)}
+        allowed = _prefix_sections(c_obj, all_secs, prefixes_cf, track_profile)
+        if dhnb_jp_rule is not None and is_japanese_language_course(
+            code, c_obj.name, c_obj.catalog
+        ):
+            allowed = [
+                s
+                for s in allowed
+                if section_matches_dhnb_japanese_rule(s.group, dhnb_jp_rule["allowed_groups"])
+            ]
+        allowed_ids = {id(s) for s in allowed}
         all_open_d1 = [
             s
             for s in all_secs
             if not _section_is_blocked(code, s, blocked_keys)
             and (
                 (orig_valid_jp and section_matches_group(s, cur_grp))
-                or (
-                    (_section_allowed_for_course(c_obj, s) or id(s) in d1_fallback_secs)
-                    and (not flt.exclude_full or not s.is_full)
-                )
+                or (id(s) in allowed_ids and (not flt.exclude_full or not s.is_full))
             )
         ]
         if not all_open_d1 and orig is not None and not orig_blocked:
@@ -861,30 +902,15 @@ def _prepare_solve_context(
             is_mandatory_flag=c_obj.is_mandatory,
         )
 
+    eff_total_req = int(
+        workspace.total_credits_required or (program_enrichment or {}).get("total_credits") or 0
+    )
     for code, course in sorted(courses_by_code.items()):
         if code in d1_map:
             continue
-        if code in d1_dropped_map:
-            _exclude(
-                code,
-                "user_excluded",
-                f"Đã chọn hủy môn Đ1 ({d1_dropped_map[code]}) — bấm hoàn tác để giữ lại",
-                "Đã chọn hủy Đ1",
-            )
-            continue
-        if _is_noncredit_grad_condition(course):
-            _exclude(
-                code,
-                "grad_cond",
-                "Điều kiện tốt nghiệp / hoạt động sinh viên (không tính TC)",
-                "ĐK tốt nghiệp · 0 TC",
-            )
-            continue
-        if code in active_set:
-            _exclude(code, "active", "Đang học trong học kỳ hiện tại", "Đang học kỳ này")
-            continue
-        if code in excluded_user:
-            _exclude(code, "user_hidden", "Đã loại trừ theo lựa chọn của bạn", "Bạn đã ẩn môn này")
+        exclusion = _term_exclusion(course, d1_dropped_map, active_set, excluded_user)
+        if exclusion:
+            _exclude(code, *exclusion)
             continue
 
         is_retake = code in improvable
@@ -990,11 +1016,6 @@ def _prepare_solve_context(
                 continue
 
         if flt.enforce_tctl_gate and not is_prior_attempted and code not in override_set:
-            eff_total_req = int(
-                workspace.total_credits_required
-                or (program_enrichment.get("total_credits") if program_enrichment else 0)
-                or 0
-            )
             gate_hit = check_tctl_gate_with_tag(
                 code,
                 standing,
@@ -1009,50 +1030,16 @@ def _prepare_solve_context(
                 _exclude(code, "prereq_gate", gate_msg, gate_tag)
                 continue
 
-        tq_blockers: list[str] = []
-        tq_codes: list[str] = []
-        ht_codes: list[str] = []
-        sh_needed: list[str] = []
-        unmet_kn: list[str] = []
-        for rule in course.rules:
-            target = rule.code.upper()
-            if not target or target == code:
-                continue
-            if rule.kind == "prerequisite" and target not in effective_passed:
-                tq_blockers.append(f"Thiếu tiên quyết (TQ) {target}")
-                tq_codes.append(target)
-            elif rule.kind == "prior" and target not in attempted_codes:
-                tq_blockers.append(f"Thiếu học trước (HT) {target}")
-                ht_codes.append(target)
-            elif (
-                rule.kind == "corequisite"
-                and target not in effective_passed
-                and target not in d1_map
-            ):
-                if target not in sh_needed:
-                    sh_needed.append(target)
-            elif rule.kind == "recommended" and target not in effective_passed:
-                unmet_kn.append(target)
-        if tq_blockers and not is_prior_attempted and code not in override_set:
-            if tq_codes:
-                all_missing = [*tq_codes, *ht_codes]
-                tq_tag = (
-                    f"Thiếu TQ: {tq_codes[0]}"
-                    if len(all_missing) == 1
-                    else f"Thiếu TQ: {tq_codes[0]} +{len(all_missing) - 1}"
-                )
-            else:
-                tq_tag = (
-                    f"Thiếu HT: {ht_codes[0]}"
-                    if len(ht_codes) == 1
-                    else f"Thiếu HT: {ht_codes[0]} +{len(ht_codes) - 1}"
-                )
-            _exclude(code, "prereq_gate", "; ".join(tq_blockers), tq_tag)
+        blocker, sh_needed, unmet_kn = _course_dependencies(
+            course, effective_passed, attempted_codes, d1_map
+        )
+        if blocker and not is_prior_attempted and code not in override_set:
+            _exclude(code, "prereq_gate", *blocker)
             continue
         # Corequisite (SH) is a hard MyBK enrollment rule: pinning/locking a course must STILL
         # enforce co-scheduling its SH partner (only explicit force_include_set bypasses SH).
         if sh_needed and not is_prior_attempted and code not in force_include_set:
-            pending_coreqs[code] = tuple(sh_needed)
+            pending_coreqs[code] = sh_needed
 
         raw_secs_for_course = sections_by_code.get(code, [])
         pref_secs_for_course = [
@@ -1069,7 +1056,7 @@ def _prepare_solve_context(
             course.credits,
             course.groups,
             is_retake=is_retake,
-            unmet_kn_codes=tuple(unmet_kn),
+            unmet_kn_codes=unmet_kn,
             active_or_d1_codes=active_set | set(d1_map),
             earned_codes=earned_codes,
             mandatory_term=course.mandatory_term,
@@ -1170,21 +1157,9 @@ def _prepare_solve_context(
             _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này", "Không mở lớp")
             continue
 
-        prefix_secs = [s for s in raw_secs if _group_matches_prefixes(s.group, prefixes_cf)]
-        if not prefix_secs and _allows_prefix_fallback(course, assessment.canonical_category):
-            if zc.bucket == "pe":
-                pe_preferred = [
-                    s
-                    for s in raw_secs
-                    if group_matches_prefixes(s.group, (track_profile.expected_pe_prefix,))
-                ]
-                prefix_secs = pe_preferred or list(raw_secs)
-            else:
-                boundary_pref = "CC" if track_profile.is_oisp else "L"
-                boundary_secs = [
-                    s for s in raw_secs if group_matches_prefixes(s.group, (boundary_pref,))
-                ]
-                prefix_secs = boundary_secs or list(raw_secs)
+        prefix_secs = _prefix_sections(
+            course, raw_secs, prefixes_cf, track_profile, assessment.canonical_category
+        )
 
         if code in locked_map:
             want_grp = locked_map[code]

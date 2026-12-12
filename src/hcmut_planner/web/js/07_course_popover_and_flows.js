@@ -209,7 +209,7 @@
           avoid_conflict: true,
           include_in_calendar: false,
         });
-        if (!busyBlock) return;
+        if (!busyBlock || !canAddCustomBlocks(1)) return;
         if (state.lockedGroups[slot.code]) {
           delete state.lockedGroups[slot.code];
         }
@@ -513,11 +513,7 @@
       const srcMode = String(rawMeta?.source_mode || rawMeta?.scan_audit?.source_mode || "").toLowerCase();
       state.isDemoWorkspace = srcMode === "demo" || srcMode.startsWith("catalog_demo:");
     }
-    if (data.result !== undefined) {
-      state.result = data.result;
-      resetVariantState();
-    }
-    if (data.filter !== undefined) state.filter = data.filter;
+    applyPlannerSnapshot(data, true);
     if (state.filter) applyFilterToControls(state.filter);
     if (applyHash) applyHashToState();
     renderApp();
@@ -544,58 +540,6 @@
   async function refreshState() {
     const data = await apiGet("/api/state");
     applyStatePayload(data, { applyHash: true });
-  }
-
-  async function runSolve() {
-    if (state.isSolving) {
-      state.pendingSolve = true;
-      return;
-    }
-    state.isSolving = true;
-    state.pendingSolve = false;
-    const reqSeq = state.solveSeq;
-    $("solvingPill").hidden = false;
-    $("stageScroll").classList.add("is-busy");
-    updateDrawerLiveStatus();
-    try {
-      const flt = readFilterFromControls();
-      const data = await apiPost("/api/solve", flt);
-      if (
-        state.solveSeq === reqSeq &&
-        state.hasWorkspace &&
-        !state.pendingSolve &&
-        !state.solveDebounceTimer
-      ) {
-        state.filter = data.filter;
-        state.result = data.result;
-        resetVariantState();
-        state.creditFilter = "ALL";
-        applyFilterToControls(data.filter);
-        renderApp();
-        syncSelectedPlanReminders({ refreshPreview: true });
-        if (typeof refreshRadarAfterSolveIfActive === "function") {
-          refreshRadarAfterSolveIfActive();
-        }
-        pulsePlanRank();
-      }
-    } catch (err) {
-      if (state.solveSeq === reqSeq && state.hasWorkspace) {
-        $("solveErrorBanner").hidden = false;
-        $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
-        showToast(`Lỗi xếp lịch: ${err.message}`, "error");
-      }
-    } finally {
-      state.isSolving = false;
-      $("solvingPill").hidden = true;
-      $("stageScroll").classList.remove("is-busy");
-      updateDrawerLiveStatus();
-      if (state.pendingSolve && state.hasWorkspace && state.solveSeq === reqSeq) {
-        state.pendingSolve = false;
-        runSolve();
-      } else {
-        state.pendingSolve = false;
-      }
-    }
   }
 
   async function loadWorkspace(source) {
@@ -1352,6 +1296,7 @@
       if ($("loginContextBanner")) $("loginContextBanner").hidden = true;
     }
     if (modalEl === $("shareScheduleModal")) {
+      notifyShareDialogClosed();
       if (state.shareModal.openedFromHash || extractShareCodeFromUrl()) {
         clearShareHashFromUrl();
         state.shareModal.openedFromHash = false;

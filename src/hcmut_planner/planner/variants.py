@@ -15,7 +15,6 @@ from ..domain.schedule import (
     section_has_internal_campus_violation,
     section_matches_group,
 )
-from ..rules.academic import assess_course
 from .cluster import _format_day_labels, build_cluster_from_context
 from .constraints import CourseConstraintSpec
 from .eligibility import _prepare_solve_context
@@ -25,7 +24,6 @@ from .rubric import (
     _extract_plan_course_groups,
     _friend_adjusted_rubric_score,
     _section_hits_busy_slots,
-    _section_is_blocked,
     _section_matches_friend_group,
     _sections_conflict,
     score_plan_rubric,
@@ -210,7 +208,10 @@ def enumerate_cluster_variants(
         if isinstance(item, dict) and item.get("code")
     ]
     all_codes = list(dict.fromkeys([*d1_codes, *added_codes]))
-    if not all_codes:
+    valid, _ = constraint_spec.validate_course_set(
+        added_codes, d1_codes, check_credit_bounds=True, check_elective_caps=True, check_pins=True
+    )
+    if not all_codes or not valid or any(c not in assessments for c in added_codes):
         return []
 
     primary_groups: dict[str, str] = {}
@@ -218,29 +219,14 @@ def enumerate_cluster_variants(
         if isinstance(st, dict) and st.get("code") and st.get("to_group"):
             primary_groups[str(st["code"]).upper()] = str(st["to_group"])
 
-    # Ensure each course in cluster_dict has usable sections (including primary section if needed)
-    sec_by_code_all: dict[str, list[WorkspaceSection]] = defaultdict(list)
-    for sec in workspace.sections:
-        sec_by_code_all[sec.code.upper()].append(sec)
-
     cand_secs: dict[str, list[WorkspaceSection]] = {}
     anchor_map = ctx.anchor_map
     anchor_display_groups = ctx.anchor_display_groups
     effective_anchor_mode = ctx.effective_anchor_mode
-    blocked_keys = ctx.blocked_keys
     requested_new_codes = ctx.requested_new_codes
     for code in all_codes:
         secs = list(usable_sections.get(code, ()))
         prim_grp = primary_groups.get(code, "")
-        if prim_grp and not any(section_matches_group(s, prim_grp) for s in secs):
-            prim_sec = find_matching_section_for_group(sec_by_code_all.get(code, ()), prim_grp)
-            if (
-                prim_sec is not None
-                and code not in locked_map
-                and not _section_is_blocked(code, prim_sec, blocked_keys)
-                and not _section_hits_busy_slots(prim_sec, flt.custom_busy_slots)
-            ):
-                secs.insert(0, prim_sec)
         if flt.custom_busy_slots and code in d1_map and code not in locked_map and len(secs) > 1:
             prim_hit = find_matching_section_for_group(secs, prim_grp) if prim_grp else None
             if prim_hit is not None and not _section_hits_busy_slots(
@@ -264,25 +250,9 @@ def enumerate_cluster_variants(
             )
         cand_secs[code] = secs
 
-    # Ensure every course in all_codes has an assessment (in case filter changed slightly)
-    for code in all_codes:
-        if code not in assessments and code in courses_by_code:
-            c_obj = courses_by_code[code]
-            assessments[code] = assess_course(
-                code,
-                c_obj.name,
-                c_obj.credits,
-                c_obj.groups,
-                is_retake=(code in ctx.improvable),
-                unmet_kn_codes=(),
-                active_or_d1_codes=ctx.active_set | set(d1_map),
-                earned_codes=ctx.earned_codes,
-                mandatory_term=c_obj.mandatory_term,
-                target_semester=workspace.target_semester,
-                canonical_category=c_obj.canonical_category,
-                primary_prefixes=ctx.primary_prefixes,
-                is_mandatory_flag=c_obj.is_mandatory,
-            )
+    for code, secs in cand_secs.items():
+        if code in primary_groups and not friend_map and effective_anchor_mode == "none":
+            secs.sort(key=lambda sec: not section_matches_group(sec, primary_groups[code]))
 
     raw_assignments, _ = _enumerate_section_assignments(
         all_codes,
@@ -292,7 +262,7 @@ def enumerate_cluster_variants(
         max_nodes=4000,
     )
 
-    # Construct primary assignment explicitly so Variant #1 is guaranteed present
+    # Prefer the previous assignment in the bounded search, never bypass its constraints.
     primary_assign: dict[str, WorkspaceSection] = {}
     for code in all_codes:
         prim_grp = primary_groups.get(code, "")
@@ -307,7 +277,6 @@ def enumerate_cluster_variants(
     primary_sig: tuple[tuple[str, str], ...] | None = None
     if len(primary_assign) == len(all_codes):
         primary_sig = _assign_sig(primary_assign)
-        dedup_assigns[primary_sig] = primary_assign
     for a in raw_assignments:
         sig = _assign_sig(a)
         if sig not in dedup_assigns:

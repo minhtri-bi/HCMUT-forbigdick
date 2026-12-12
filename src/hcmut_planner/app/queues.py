@@ -38,7 +38,7 @@ class QueueFullError(RuntimeError):
     """Raised when the bounded scan queue or CP-SAT solve gate cannot admit another request."""
 
 
-@dataclass
+@dataclass(eq=False)
 class _ScanTicket:
     granted: bool = False
     on_queue_update: Callable[[int, int, int], None] | None = None
@@ -140,7 +140,7 @@ class FifoScanQueue:
         return ticket, pos, total, eta
 
     def wait_for_slot(self, ticket: _ScanTicket) -> None:
-        """Block strictly in FIFO order until the reserved ticket is granted (exits cleanly if cancelled)."""
+        """Wait for a grant, or raise RuntimeError if the reservation was cancelled."""
         with self._cond:
             while not ticket.granted and not ticket.released:
                 self._cond.wait()
@@ -160,32 +160,38 @@ class FifoScanQueue:
             self.wait_for_slot(ticket)
         return ticket
 
+    def cancel_waiting(self, ticket: _ScanTicket) -> bool:
+        """Cancel this reservation only if still queued; never revoke an active slot."""
+        return self._release(ticket, waiting_only=True)
+
     def release(self, ticket: _ScanTicket) -> None:
         """Release an active slot (or cancel a queued ticket) and wake the next FIFO waiter."""
-        notifications: list[tuple[Callable[[int, int, int], None], int, int, int]] = []
+        self._release(ticket, waiting_only=False)
+
+    def _release(self, ticket: _ScanTicket, *, waiting_only: bool) -> bool:
         with self._cond:
-            if ticket.released:
-                return
-            ticket.released = True
-            if not ticket.granted:
+            if ticket.released or (waiting_only and ticket.granted):
+                return False
+            if ticket.granted:
+                ticket.released = True
+                dur = max(0.1, monotonic() - ticket.started_at)
+                self._ema_seconds = max(3.0, min(30.0, 0.7 * self._ema_seconds + 0.3 * dur))
+                if not self._waiters:
+                    self._active -= 1
+                    return True
+                nxt = self._waiters.popleft()
+                nxt.granted = True
+                nxt.started_at = monotonic()
+            else:
                 try:
                     self._waiters.remove(ticket)
                 except ValueError:
-                    pass
-                self._cond.notify_all()
-                notifications = self._snapshot_notifications_locked()
-            else:
-                dur = max(0.1, monotonic() - ticket.started_at)
-                self._ema_seconds = max(3.0, min(30.0, 0.7 * self._ema_seconds + 0.3 * dur))
-                if self._waiters:
-                    nxt = self._waiters.popleft()
-                    nxt.granted = True
-                    nxt.started_at = monotonic()
-                    self._cond.notify_all()
-                    notifications = self._snapshot_notifications_locked()
-                else:
-                    self._active = max(0, self._active - 1)
+                    return False
+                ticket.released = True
+            self._cond.notify_all()
+            notifications = self._snapshot_notifications_locked()
         self._fire_notifications(notifications)
+        return True
 
     def stats(self) -> dict[str, int]:
         with self._cond:
@@ -197,7 +203,7 @@ class FifoScanQueue:
             }
 
 
-@dataclass
+@dataclass(eq=False)
 class _SolveTicket:
     granted: bool = False
     released: bool = False
@@ -235,10 +241,7 @@ class FifoSolveGate:
             while not ticket.granted:
                 rem = deadline - monotonic()
                 if rem <= 0.0:
-                    try:
-                        self._waiters.remove(ticket)
-                    except ValueError:
-                        pass
+                    self._waiters.remove(ticket)
                     raise QueueFullError(self.SOLVE_BUSY_MSG)
                 self._cond.wait(timeout=rem)
             return ticket
@@ -248,18 +251,12 @@ class FifoSolveGate:
             if ticket.released:
                 return
             ticket.released = True
-            if not ticket.granted:
-                try:
-                    self._waiters.remove(ticket)
-                except ValueError:
-                    pass
-                return
             if self._waiters:
                 nxt = self._waiters.popleft()
                 nxt.granted = True
                 self._cond.notify_all()
             else:
-                self._active = max(0, self._active - 1)
+                self._active -= 1
 
     @contextmanager
     def slot(self, *, timeout: float | None = None) -> Generator[None]:

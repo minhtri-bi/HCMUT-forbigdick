@@ -618,7 +618,10 @@ def test_http_api_solve_variants_and_backup_stability_contract(tmp_path: Path) -
         assert state_data["filter"]["anchor_mode"] == "edit"
 
         # 3. /api/plan/variants without explicit filter inherits last_filter (edit mode!)
-        var_resp = _post_json("/api/plan/variants", {"rank": 1, "max_variants": 12})
+        var_resp = _post_json(
+            "/api/plan/variants",
+            {"rank": 1, "base_selection_id": top_edit["selection_id"], "max_variants": 12},
+        )
         assert var_resp["variant_count"] >= 2
         assert _plan_groups(var_resp["variants"][0]) == {
             "CO2017": "A02",

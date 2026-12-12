@@ -677,6 +677,7 @@
   $("btnLogoutMybk")?.addEventListener("click", async () => {
     try {
       const data = await apiPost("/api/session/logout_mybk", {});
+      invalidateWorkspaceRequests();
       state.hasMybkSession = Boolean(data.has_mybk_session);
       state.mybkSessionAgeSeconds = null;
       state.studentName = "";
@@ -695,6 +696,7 @@
   $("btnClearSession")?.addEventListener("click", async () => {
     try {
       const data = await apiPost("/api/session/clear", {});
+      invalidateWorkspaceRequests();
       if (data.csrf_token) {
         csrfToken = data.csrf_token;
         document.querySelector('meta[name="csrf-token"]')?.setAttribute("content", csrfToken);

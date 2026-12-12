@@ -123,6 +123,13 @@ class PayloadTooLargeError(ValueError):
     """Raised when an HTTP request body exceeds the 2 MB limit."""
 
 
+class StaleWorkspaceError(ValueError):
+    """The session, workspace or requested solve changed during computation."""
+
+    def __init__(self) -> None:
+        super().__init__("Lịch đã thay đổi. Hãy tải lại phương án mới nhất.")
+
+
 class PublicDemoForbiddenError(PermissionError):
     """Raised when a live MyBK action is attempted in public_demo mode."""
 

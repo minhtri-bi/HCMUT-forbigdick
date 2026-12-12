@@ -1233,7 +1233,8 @@ def _quick_refresh_dkmh_via_http(
             rescue_selector=_quick_rescue,
         )
         sections_by_code = batch.sections_by_code
-        failed_codes = batch.failed_codes
+        failed_codes = quick_set.difference(sections_by_code)
+        eff_prog.partial_failed_codes = sorted(failed_codes)
         shared_cache_hits = batch.shared_cache_hits
 
         refreshed_sections: list[WorkspaceSection] = []
@@ -1340,6 +1341,8 @@ def _quick_refresh_dkmh_via_http(
                     blocked_requests=eff_prog.blocked_requests,
                     scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
                     notes=q_notes,
+                    cached_codes=tuple(sorted(batch.cached_codes)),
+                    failed_codes=tuple(sorted(failed_codes)),
                 ),
             }
         )

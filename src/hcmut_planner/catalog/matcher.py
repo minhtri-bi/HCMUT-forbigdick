@@ -97,21 +97,38 @@ def _score_name_and_cohort(
             score -= 12.0 * (c_year - inferred_cohort)
         if in_effective_range:
             score += 10.0
-    elif c_year == 2024:
-        score += 1.6
-    elif c_year == 2025:
-        score += 1.4
-    elif c_year == 2026:
-        score += 1.1
-    else:
-        score += max(0.0, (c_year - 2018) * 0.15)
     return score
+
+
+def _pick_unambiguous_program(
+    scored: list[tuple[float, dict[str, Any]]],
+) -> tuple[dict[str, Any] | None, float]:
+    """Do not use shard or insertion order to resolve tied programs."""
+    if not scored:
+        return None, -1.0
+    best_score = max(score for score, _ in scored)
+    tied = [prog for score, prog in scored if abs(score - best_score) <= 1e-9]
+    if len(tied) != 1:
+        return None, best_score
+    return tied[0], best_score
+
+
+def _program_course_codes(program: dict[str, Any]) -> set[str]:
+    """Return normalized course keys for a compact or full catalog program."""
+    return {
+        str(code).strip().upper() for code in (program.get("courses") or {}) if str(code).strip()
+    }
+
+
+def _names_major(folded_name: str, major: str) -> bool:
+    """Accept the full major name, including when followed by a cohort or code."""
+    name = fold_vi(major)
+    return bool(name and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", folded_name))
 
 
 def _score_programs_for_workspace(
     programs: dict[str, dict[str, Any]],
     *,
-    raw_name: str,
     folded_name: str,
     upper_name: str,
     name_tokens: set[str],
@@ -122,68 +139,70 @@ def _score_programs_for_workspace(
     ws_major_codes: set[str],
     inferred_cohort: int | None,
 ) -> tuple[dict[str, Any] | None, float]:
-    """Run exact Stage 1 (program_code) + Stage 2/3 (name + full course Jaccard + floor cohort) scoring."""
+    """Score only candidates with identity evidence and reject exact ties."""
     if not programs:
         return None, -1.0
 
-    # Stage 1: exact / authoritative program_code or 7-digit MOET code match
+    # Stage 1: exact / authoritative program_code or 7-digit MOET code match.
+    # A code match is useful evidence, but several tracks can legitimately share
+    # a MOET code, so an unresolved score tie remains manual.
     stage1_matched_majors: set[tuple[str, str]] = set()
     if upper_name:
         code_matches: list[tuple[float, dict[str, Any]]] = []
         for prog in programs.values():
             pcode = str(prog.get("program_code") or "").upper()
-            if _program_code_matches(upper_name, pcode):
-                fac_id = str(prog.get("faculty_id") or "")
-                maj_name = str(prog.get("major") or "")
-                stage1_matched_majors.add((fac_id, maj_name))
-                c_yr = int(prog.get("cohort_year") or 0)
-                # Never let a future cohort (e.g. 2026 Format-2 PDF carrying the MOET code)
-                # short-circuit away from a matching earlier cohort (e.g. 2024 Format-1 PDF).
-                if inferred_cohort and c_yr > inferred_cohort and pcode != upper_name:
-                    continue
-                bonus = 100.0
-                if pcode == upper_name:
-                    bonus += 20.0
-                if inferred_cohort:
-                    if c_yr == inferred_cohort:
-                        bonus += 25.0
-                    elif c_yr > inferred_cohort:
-                        bonus -= 20.0
-                    else:
-                        bonus -= min(12.0, (inferred_cohort - c_yr) * 1.5)
-                maj_folded = fold_vi(maj_name)
-                is_vp_prog = fac_id == "vp" or "viet phap" in maj_folded or "pfiev" in maj_folded
-                is_tt_prog = fac_id == "tt" or "tien tien" in maj_folded
-                is_dual_prog = "song nganh" in maj_folded
-                if wants_vp == is_vp_prog:
-                    bonus += 6.0 if wants_vp else 2.0
+            if not _program_code_matches(upper_name, pcode):
+                continue
+            fac_id = str(prog.get("faculty_id") or "")
+            maj_name = str(prog.get("major") or "")
+            stage1_matched_majors.add((fac_id, maj_name))
+            c_yr = int(prog.get("cohort_year") or 0)
+            # Never let a future cohort (e.g. 2026 Format-2 PDF carrying the
+            # MOET code) short-circuit a matching earlier cohort.
+            if inferred_cohort and c_yr > inferred_cohort and pcode != upper_name:
+                continue
+            bonus = 100.0
+            if pcode == upper_name:
+                bonus += 20.0
+            if inferred_cohort:
+                if c_yr == inferred_cohort:
+                    bonus += 25.0
+                elif c_yr > inferred_cohort:
+                    bonus -= 20.0
                 else:
-                    bonus -= 10.0
-                if wants_tt == is_tt_prog:
-                    bonus += 6.0 if wants_tt else 2.0
-                else:
-                    bonus -= 10.0
-                if wants_dual == is_dual_prog:
-                    bonus += 6.0 if wants_dual else 1.0
-                else:
-                    bonus -= 10.0
-                prog_codes = set(prog.get("courses", {}).keys())
-                if ws_codes and prog_codes:
-                    all_union = len(ws_codes | prog_codes)
-                    if all_union:
-                        bonus += 15.0 * (len(ws_codes & prog_codes) / all_union)
-                    if ws_major_codes:
-                        prog_prefs = set(prog.get("primary_prefixes", []))
-                        prog_major = {c for c in prog_codes if _is_major_course_code(c, prog_prefs)}
-                        if prog_major:
-                            m_inter = len(ws_major_codes & prog_major)
-                            m_union = len(ws_major_codes | prog_major)
-                            bonus += 15.0 * (m_inter / m_union)
-                            bonus += 15.0 * (m_inter / len(ws_major_codes))
-                code_matches.append((bonus, prog))
+                    bonus -= min(12.0, (inferred_cohort - c_yr) * 1.5)
+            maj_folded = fold_vi(maj_name)
+            is_vp_prog = fac_id == "vp" or "viet phap" in maj_folded or "pfiev" in maj_folded
+            is_tt_prog = fac_id == "tt" or "tien tien" in maj_folded
+            is_dual_prog = "song nganh" in maj_folded
+            if wants_vp == is_vp_prog:
+                bonus += 6.0 if wants_vp else 2.0
+            else:
+                bonus -= 10.0
+            if wants_tt == is_tt_prog:
+                bonus += 6.0 if wants_tt else 2.0
+            else:
+                bonus -= 10.0
+            if wants_dual == is_dual_prog:
+                bonus += 6.0 if wants_dual else 1.0
+            else:
+                bonus -= 10.0
+            prog_codes = _program_course_codes(prog)
+            if ws_codes and prog_codes:
+                all_union = len(ws_codes | prog_codes)
+                if all_union:
+                    bonus += 15.0 * (len(ws_codes & prog_codes) / all_union)
+                if ws_major_codes:
+                    prog_prefs = set(prog.get("primary_prefixes", []))
+                    prog_major = {c for c in prog_codes if _is_major_course_code(c, prog_prefs)}
+                    if prog_major:
+                        m_inter = len(ws_major_codes & prog_major)
+                        m_union = len(ws_major_codes | prog_major)
+                        bonus += 15.0 * (m_inter / m_union)
+                        bonus += 15.0 * (m_inter / len(ws_major_codes))
+            code_matches.append((bonus, prog))
         if code_matches:
-            code_matches.sort(key=lambda x: (-x[0], -int(x[1].get("cohort_year", 0))))
-            return code_matches[0][1], code_matches[0][0]
+            return _pick_unambiguous_program(code_matches)
 
     major_years_map: dict[tuple[str, str], list[int]] = defaultdict(list)
     for prog in programs.values():
@@ -191,15 +210,19 @@ def _score_programs_for_workspace(
         major_years_map[key_fm].append(int(prog.get("cohort_year") or 0))
 
     ws_prefs = {c[:2] for c in ws_major_codes}
-    best_prog: dict[str, Any] | None = None
-    best_score = -1.0
-
+    scored: list[tuple[float, dict[str, Any]]] = []
     for prog in programs.values():
         maj_name = str(prog.get("major") or "")
         fac_id = str(prog.get("faculty_id") or "")
         c_year = int(prog.get("cohort_year") or 0)
         key_fm = (fac_id, maj_name)
-
+        prog_codes = _program_course_codes(prog) if ws_codes else set()
+        if not (
+            key_fm in stage1_matched_majors
+            or _names_major(folded_name, maj_name)
+            or not ws_major_codes.isdisjoint(prog_codes)
+        ):
+            continue
         score = _score_name_and_cohort(
             folded_name=folded_name,
             name_tokens=name_tokens,
@@ -217,7 +240,6 @@ def _score_programs_for_workspace(
         if key_fm in stage1_matched_majors:
             score += 60.0
 
-        prog_codes = set(prog.get("courses", {}).keys())
         if ws_codes and prog_codes:
             all_inter = len(ws_codes & prog_codes)
             all_union = len(ws_codes | prog_codes)
@@ -235,11 +257,9 @@ def _score_programs_for_workspace(
 
             if ws_prefs and prog_prefs and (ws_prefs & prog_prefs):
                 score += 12.0 * (len(ws_prefs & prog_prefs) / len(ws_prefs | prog_prefs))
+        scored.append((score, prog))
 
-        if score > best_score:
-            best_score = score
-            best_prog = prog
-
+    best_prog, best_score = _pick_unambiguous_program(scored)
     if best_score < 5.0:
         return None, best_score
     return best_prog, best_score
@@ -278,7 +298,6 @@ def match_program_for_workspace(
     if catalog is not None:
         best_prog, _ = _score_programs_for_workspace(
             catalog.get("programs", {}),
-            raw_name=raw_name,
             folded_name=folded_name,
             upper_name=upper_name,
             name_tokens=name_tokens,
@@ -291,7 +310,10 @@ def match_program_for_workspace(
         )
         return best_prog
 
-    # Lazy Tier-0 pre-scoring -> load ONLY top 2 candidate faculties
+    if not folded_name and not ws_major_codes:
+        return None
+
+    # Include every exact identifier and all ties at the routing cutoff.
     idx = load_catalog_index(overlay=overlay)
     faculties = idx.get("faculties", [])
     if not faculties:
@@ -300,6 +322,7 @@ def match_program_for_workspace(
     ws_prefs = {c[:2] for c in ws_major_codes}
     fac_best_prescore: dict[str, float] = {}
     code_hit_faculties: set[str] = set()
+    name_hit_faculties: set[str] = set()
 
     for fac in faculties:
         fac_id = str(fac["id"])
@@ -307,6 +330,8 @@ def match_program_for_workspace(
         best_f = -999.0
         for maj in fac.get("majors", []):
             maj_folded = fold_vi(str(maj["name"]))
+            if _names_major(folded_name, str(maj["name"])):
+                name_hit_faculties.add(fac_id)
             cohorts = maj.get("cohorts", [])
             maj_years = [int(c.get("cohort_year", 0)) for c in cohorts]
             for coh in cohorts:
@@ -342,7 +367,12 @@ def match_program_for_workspace(
         fac_best_prescore[fac_id] = best_f
 
     ranked_fids = [fid for fid, _ in sorted(fac_best_prescore.items(), key=lambda kv: -kv[1])]
-    candidate_fids = list(dict.fromkeys([*sorted(code_hit_faculties), *ranked_fids[:2]]))
+    cutoff = fac_best_prescore[ranked_fids[min(1, len(ranked_fids) - 1)]]
+    candidate_fids = (
+        {fid for fid in ranked_fids if fac_best_prescore[fid] >= cutoff}
+        | code_hit_faculties
+        | name_hit_faculties
+    )
 
     candidate_programs: dict[str, dict[str, Any]] = {}
     for fid in candidate_fids:
@@ -350,7 +380,6 @@ def match_program_for_workspace(
 
     best_prog, best_score = _score_programs_for_workspace(
         candidate_programs,
-        raw_name=raw_name,
         folded_name=folded_name,
         upper_name=upper_name,
         name_tokens=name_tokens,
@@ -363,14 +392,13 @@ def match_program_for_workspace(
     )
 
     # Fallback to remaining shards ONLY if top-2 confidence is low (< 30.0)
-    if best_score < 30.0:
-        remaining_fids = [fid for fid in ranked_fids if fid not in set(candidate_fids)]
+    if best_prog is None or best_score < 30.0:
+        remaining_fids = [fid for fid in ranked_fids if fid not in candidate_fids]
         if remaining_fids:
             for fid in remaining_fids:
                 candidate_programs.update(load_faculty_shard(fid, overlay=overlay))
             best_prog, _ = _score_programs_for_workspace(
                 candidate_programs,
-                raw_name=raw_name,
                 folded_name=folded_name,
                 upper_name=upper_name,
                 name_tokens=name_tokens,

@@ -472,7 +472,7 @@ def test_load_workspace_and_quick_refresh_auto_raise_max_credits_for_d1_over_18(
 
     # When registered D1 <= 18 TC, default max_credits stays 18
     ws_12 = _make_d1_workspace([3, 3, 3, 3])  # 12 TC
-    state.load_workspace(ws_12, save_cache=False)
+    state.load_workspace(ws_12, expected_auth_gen=state.session_runner._auth_generation)
     assert state.last_filter.max_credits == 18
 
     # Quick refresh that discovers newly registered courses pushing D1 above 18 TC also raises max_credits

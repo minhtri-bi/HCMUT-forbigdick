@@ -10,9 +10,11 @@ from __future__ import annotations
 import copy
 import inspect
 import re
+import secrets
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ from ..catalog.matcher import (
     search_tctd_catalog_courses,
 )
 from ..catalog.store import empty_overlay, get_program_by_id
+from ..domain.grade import is_grade_passed
 from ..domain.models import (
     _VALID_CLASS_PREFIXES,
     CustomBusySlot,
@@ -40,7 +43,7 @@ from ..rules.tracks import (
     summarize_workspace_prefixes,
 )
 from ..rules.zero_credit import classify_zero_credit_course
-from .errors import CLOUD_MAX_SOLVE_TIME_SECONDS
+from .errors import CLOUD_MAX_SOLVE_TIME_SECONDS, StaleWorkspaceError
 from .queues import FifoSolveGate
 
 
@@ -100,6 +103,26 @@ def _workspace_d1_credits(ws: WorkspaceData) -> int:
     )
 
 
+def _identify_plans(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Bind issued IDs to this publication, never to a reusable solver memo."""
+    if not result or not result.get("clusters"):
+        return result
+    return {
+        **result,
+        "clusters": [
+            {**plan, "selection_id": secrets.token_hex(16)} for plan in result["clusters"]
+        ],
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class SolveSnapshot:
+    version: int
+    revision: int
+    flt: InteractiveFilter
+    result: dict[str, Any] | None
+
+
 class WorkspaceStore:
     """Single write gate for per-session ``workspace``, version tracking, and solver memos."""
 
@@ -127,11 +150,14 @@ class WorkspaceStore:
 
         self._workspace: WorkspaceData | None = workspace
         self.version: int = int(workspace_version)
+        # RAM only: an uploaded workspace must never be able to claim a login.
+        self.scan_generation: int | None = None
         self.default_prefixes: tuple[str, ...] = tuple(default_prefixes)
-        self.last_filter: InteractiveFilter = (
-            last_filter if last_filter is not None else InteractiveFilter()
+        self.closed = False
+        self.request_revision = 0
+        self.snapshot = SolveSnapshot(
+            self.version, 0, last_filter or InteractiveFilter(), _identify_plans(last_result)
         )
-        self.last_result: dict[str, Any] | None = last_result
         self.catalog_overlay: dict[str, Any] = (
             catalog_overlay if catalog_overlay is not None else empty_overlay()
         )
@@ -142,6 +168,27 @@ class WorkspaceStore:
         )
         self._orig_program_meta: tuple[str, str, str, int | None, int] | None = None
         self._orig_courses: tuple[WorkspaceCourse, ...] | None = None
+
+    @property
+    def last_filter(self) -> InteractiveFilter:
+        return self.snapshot.flt
+
+    @property
+    def last_result(self) -> dict[str, Any] | None:
+        return self.snapshot.result
+
+    def require_current_locked(self, version: int, revision: int) -> None:
+        if self.closed or self.version != version or self.request_revision != revision:
+            raise StaleWorkspaceError()
+
+    def publish_locked(
+        self, version: int, revision: int, flt: InteractiveFilter, result: dict[str, Any] | None
+    ) -> None:
+        self.require_current_locked(version, revision)
+        self.snapshot = SolveSnapshot(
+            version, revision, self.clamp_filter_for_mode(flt), _identify_plans(result)
+        )
+        self._variants_memo.clear()
 
     @property
     def workspace(self) -> WorkspaceData | None:
@@ -179,21 +226,27 @@ class WorkspaceStore:
         save_cache: bool = False,
         filter_override: InteractiveFilter | None = None,
         default_prefixes: tuple[str, ...] | None = None,
+        preserve_baseline: bool = False,
     ) -> int:
         """Single atomic write gate for ``workspace`` (caller MUST hold ``self.lock``).
 
         Automatically bumps ``self.version``, invalidates memos, and optionally persists
         the local disk cache when not running in ephemeral cloud/demo mode.
         """
+        if self.closed:
+            raise StaleWorkspaceError()
         self._workspace = ws
         if clear_orig_meta:
             self._orig_program_meta = None
             self._orig_courses = None
         self.version += 1
+        self.request_revision += 1
+        if not preserve_baseline:
+            self.snapshot = SolveSnapshot(
+                self.version, self.request_revision, filter_override or self.last_filter, None
+            )
         if clear_memos:
             self.clear_memos_locked()
-        if filter_override is not None:
-            self.last_filter = filter_override
         if default_prefixes is not None:
             self.default_prefixes = tuple(default_prefixes)
         if save_cache and ws is not None and not self.is_ephemeral:
@@ -211,8 +264,6 @@ class WorkspaceStore:
         if cur_ws is None or not fetched_codes:
             return None
         new_secs = [s for s in updated_ws.sections if s.code.strip().upper() in fetched_codes]
-        if not new_secs:
-            return None
         kept_secs = [s for s in cur_ws.sections if s.code.strip().upper() not in fetched_codes]
         cur_course_codes = {c.code.strip().upper() for c in cur_ws.courses}
         extra_courses = [
@@ -227,10 +278,11 @@ class WorkspaceStore:
                 "sections": (*kept_secs, *new_secs),
             }
         )
-        return self.set_workspace_locked(merged)
+        return self.set_workspace_locked(merged, preserve_baseline=True)
 
     def clear_locked(self) -> int:
         """Reset workspace, filter, result, and memos atomically (caller holds ``self.lock``)."""
+        self.scan_generation = None
         ws_ver = self.set_workspace_locked(
             None,
             clear_orig_meta=True,
@@ -238,7 +290,6 @@ class WorkspaceStore:
             filter_override=InteractiveFilter(),
             default_prefixes=(),
         )
-        self.last_result = None
         return ws_ver
 
     def clamp_filter_for_mode(self, flt: InteractiveFilter) -> InteractiveFilter:
@@ -288,6 +339,7 @@ class WorkspaceStore:
         *,
         flt: InteractiveFilter | None = None,
         max_variants: int = 24,
+        base_selection_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Enumerate (and LRU-cache) conflict-free variants for one solved cluster rank.
 
@@ -296,6 +348,7 @@ class WorkspaceStore:
         eff_max = max(1, min(30, int(max_variants)))
         with self.lock:
             ws = self._workspace
+            snapshot = self.snapshot
             res_snap = self.last_result
             last_flt = self.last_filter
             overlay_snap = self.catalog_overlay
@@ -312,6 +365,11 @@ class WorkspaceStore:
             )
             if target_cluster is None:
                 return []
+            if snapshot.version != ws_ver or (
+                base_selection_id is not None
+                and target_cluster["selection_id"] != base_selection_id
+            ):
+                raise StaleWorkspaceError()
             eff_flt = flt if flt is not None else (last_flt or InteractiveFilter())
             memo_key = (ws_ver, eff_flt.model_dump_json(), int(rank), eff_max)
             cached = self._variants_memo.get(memo_key)
@@ -328,57 +386,30 @@ class WorkspaceStore:
             catalog_overlay=overlay_snap,
         )
         with self.lock:
-            if self.version == ws_ver:
-                self._variants_memo[memo_key] = copy.deepcopy(variants)
-                self._variants_memo.move_to_end(memo_key)
-                while len(self._variants_memo) > 8:
-                    self._variants_memo.popitem(last=False)
+            if self.version != ws_ver or self.snapshot is not snapshot:
+                raise StaleWorkspaceError()
+            cached = self._variants_memo.get(memo_key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+            for variant in variants:
+                variant["selection_id"] = secrets.token_hex(16)
+                variant["matches_base"] = variant["day_schedule"] == target_cluster["day_schedule"]
+            self._variants_memo[memo_key] = copy.deepcopy(variants)
+            while len(self._variants_memo) > 8:
+                self._variants_memo.popitem(last=False)
         return variants
 
-    def resolve_plan_variant(
-        self,
-        rank: int,
-        variant_index: int = 1,
-    ) -> tuple[dict[str, Any] | None, int]:
-        """Resolve a cluster plan + concrete variant_index for CSV / BKalendar export."""
-        with self.lock:
-            ws = self._workspace
-            res_snap = self.last_result
-            if not isinstance(res_snap, dict):
-                return None, 1
-            clusters = res_snap.get("clusters")
-            if not isinstance(clusters, list) or not clusters:
-                return None, 1
-            base_cluster = next(
-                (c for c in clusters if isinstance(c, dict) and int(c.get("rank", 0)) == rank),
-                clusters[0] if isinstance(clusters[0], dict) else None,
-            )
-            if base_cluster is None:
-                return None, 1
-            base_snap = copy.deepcopy(base_cluster)
-            base_rank = int(base_snap.get("rank", rank))
-
-        req_var_idx = int(variant_index)
-        if req_var_idx <= 1 or ws is None:
-            return base_snap, 1
-
-        eff_max = max(24, min(30, req_var_idx))
-        variants = self.get_cluster_variants(base_rank, max_variants=eff_max)
-        if not variants:
-            return base_snap, 1
-
-        chosen = next(
-            (
-                v
-                for idx, v in enumerate(variants, start=1)
-                if isinstance(v, dict) and int(v.get("variant_index") or idx) == req_var_idx
-            ),
-            None,
-        )
-        if chosen is None:
-            return base_snap, 1
-        resolved_idx = int(chosen.get("variant_index") or req_var_idx)
-        return chosen, resolved_idx
+    def resolve_plan_variant_locked(self, rank: int, selection_id: str) -> dict[str, Any]:
+        """Resolve an issued selection under the same lock as its workspace."""
+        if not self.closed and self.snapshot.version == self.version and self.last_result:
+            for plan in self.last_result.get("clusters", ()):
+                if plan["selection_id"] == selection_id and plan["rank"] == rank:
+                    return plan
+            for variants in self._variants_memo.values():
+                for plan in variants:
+                    if plan["selection_id"] == selection_id and plan["rank"] == rank:
+                        return plan
+        raise StaleWorkspaceError()
 
     def resolve_baseline_cluster_locked(self, baseline_rank: int) -> dict[str, Any] | None:
         if not isinstance(self.last_result, dict):
@@ -408,11 +439,14 @@ class WorkspaceStore:
         save_cache: bool = False,
         custom_busy_slots: tuple[CustomBusySlot, ...] = (),
         expected_auth_gen: int | None = None,
+        expected_version: int | None = None,
         auth_gen_getter: Callable[[], int] | None = None,
         on_workspace_changed_locked: Callable[[], None] | None = None,
         on_after_load: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
+            if expected_version is not None and self.version != expected_version:
+                raise StaleWorkspaceError()
             if (
                 expected_auth_gen is not None
                 and auth_gen_getter is not None
@@ -487,7 +521,7 @@ class WorkspaceStore:
                     "retake_min_grade": "C+",
                     "max_retakes": None,
                     "exclude_projects": True,
-                    "custom_busy_slots": tuple(custom_busy_slots[:60]),
+                    "custom_busy_slots": custom_busy_slots,
                 },
                 context={"workspace_prefixes": avail_prefixes},
             )
@@ -499,20 +533,25 @@ class WorkspaceStore:
                 filter_override=flt_snap,
                 default_prefixes=tuple(flt_snap.allowed_prefixes),
             )
+            self.scan_generation = expected_auth_gen
+            revision = self.request_revision
             if on_workspace_changed_locked is not None:
                 on_workspace_changed_locked()
 
         res = self.solve_with_gate_and_memo(ws, flt_snap, overlay, ws_ver)
         with self.lock:
-            if self.version == ws_ver and (
-                expected_auth_gen is None
-                or auth_gen_getter is None
-                or auth_gen_getter() == expected_auth_gen
+            if (
+                expected_auth_gen is not None
+                and auth_gen_getter is not None
+                and auth_gen_getter() != expected_auth_gen
             ):
-                self.last_result = res
+                raise StaleWorkspaceError()
+            self.publish_locked(ws_ver, revision, flt_snap, res)
+            published = self.last_result
+            assert published is not None
         if on_after_load is not None:
             on_after_load()
-        return res
+        return published
 
     def set_workspace_program(
         self,
@@ -526,6 +565,7 @@ class WorkspaceStore:
         clean_pid = str(program_id or "").strip()
         with self.lock:
             ws = self._workspace
+            version, revision = self.version, self.request_revision
             if ws is None:
                 raise ValueError("Chưa nạp dữ liệu MyBK hoặc workspace.")
             overlay_snap = self.catalog_overlay
@@ -748,6 +788,7 @@ class WorkspaceStore:
                 )
 
         with self.lock:
+            self.require_current_locked(version, revision)
             self._orig_program_meta = orig_meta
             self._orig_courses = orig_courses
             ws_ver = self.set_workspace_locked(
@@ -755,14 +796,15 @@ class WorkspaceStore:
                 clear_orig_meta=False,
                 clear_memos=True,
                 save_cache=(not is_demo),
+                filter_override=cur_flt,
             )
+            revision = self.request_revision
             if on_workspace_changed_locked is not None:
                 on_workspace_changed_locked()
 
         res = self.solve_with_gate_and_memo(updated_ws, cur_flt, overlay_snap, ws_ver)
         with self.lock:
-            if self.version == ws_ver:
-                self.last_result = res
+            self.publish_locked(ws_ver, revision, cur_flt, res)
             state_payload = state_payload_locked_getter()
         if on_after_change is not None:
             on_after_change()
@@ -770,7 +812,9 @@ class WorkspaceStore:
         return {
             "ok": True,
             "workspace_meta": state_payload["workspace_meta"],
-            "result": res,
+            "workspace_version": ws_ver,
+            "solve_revision": revision,
+            "result": state_payload["result"],
         }
 
     def search_tctd_catalog(
@@ -832,15 +876,7 @@ class WorkspaceStore:
                     if g.code:
                         cu = g.code.strip().upper()
                         exclude_codes.add(cu)
-                        if (g.letter or "").strip().upper() not in {
-                            "F",
-                            "RT",
-                            "VT",
-                            "CT",
-                            "CH",
-                            "I",
-                            "W",
-                        }:
+                        if is_grade_passed(g):
                             taken_codes.add(cu)
                             effective_passed_codes.add(cu)
                 for d1_code in ws.registered_d1:
@@ -935,17 +971,19 @@ class WorkspaceStore:
             overlay = self.catalog_overlay
             ws_ver = self.version
             filter_changed = eff_flt != self.last_filter
-            self.last_filter = eff_flt
+            self.request_revision += 1
+            revision = self.request_revision
         res = self.solve_with_gate_and_memo(ws, eff_flt, overlay, ws_ver)
         hook_ctx: Any = None
         with self.lock:
-            if self.version == ws_ver:
-                self.last_result = res
-                if on_result_applied_locked is not None:
-                    hook_ctx = on_result_applied_locked(filter_changed)
+            self.publish_locked(ws_ver, revision, eff_flt, res)
+            published = self.last_result
+            assert published is not None
+            if on_result_applied_locked is not None:
+                hook_ctx = on_result_applied_locked(filter_changed)
         if on_after_solve is not None and hook_ctx is not None:
             on_after_solve(ws, eff_flt, overlay, ws_ver, hook_ctx)
-        return res
+        return published
 
     def check_roadmap_sat_candidates(
         self,

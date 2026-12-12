@@ -129,7 +129,8 @@
     if (!secOrGroup || typeof secOrGroup !== "object") return false;
     const lbl = String(secOrGroup.label || "").trim();
     const grp = String(secOrGroup.group || "").trim();
-    return (Boolean(lbl) && groupLabelMatches(lbl, target)) || (Boolean(grp) && groupLabelMatches(grp, target));
+    const sub = String(secOrGroup.subgroup || "").trim();
+    return groupLabelMatches(lbl || (sub ? `${grp}/${sub}` : grp), target);
   }
 
   function parseWeekInputStrict(raw) {
@@ -169,7 +170,7 @@
       return { ok: true, weeks: Array.from(uniq).sort((a, b) => a - b), error: "" };
     }
 
-    if (/^[0-9-]+$/.test(cleaned) && cleaned.includes("-")) {
+    if (/^[0-9-]+$/.test(cleaned)) {
       const singleRange = cleaned.match(/^(\d{1,2})-(\d{1,2})$/);
       if (!singleRange) {
         const isPositional =
@@ -193,6 +194,13 @@
           if (new Set(nums).size === nums.length && (nums.length >= 3 || nums.some((n) => n >= 10))) {
             return { ok: true, weeks: nums.sort((a, b) => a - b), error: "" };
           }
+        }
+        if (cleaned.length >= 8 && (cleaned.match(/-/g) || []).length >= 2) {
+          const weeks = [];
+          for (let i = 0; i < Math.min(53, cleaned.length); i++) {
+            if (cleaned[i] !== "-") weeks.push(i + 1);
+          }
+          return { ok: true, weeks, error: "" };
         }
       }
     }

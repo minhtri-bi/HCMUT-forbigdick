@@ -1116,6 +1116,8 @@ def test_session_manager_reset_hysteresis_min_seats_and_solve_sync(tmp_path: Pat
     st2 = AppState(root_dir=tmp_path, seat_feed_hub=hub)
     ws = WorkspaceData(
         term="HK262",
+        # A free-day tradeoff is an upgrade only with known curriculum progress.
+        program_id="cse__khoa_hoc_may_tinh__2024",
         earned_credits=60,
         gpa_4=3.0,
         gpa_10=7.5,

@@ -434,6 +434,8 @@ def test_sfx_reduced_motion_volume_theme_suppression_and_gpa_next_delta_node() -
     import shutil
     import subprocess
 
+    from hcmut_planner.rules.gpa import HCMUT_GRADE_SCALE, REPRESENTATIVE_SCORES
+
     node_bin = shutil.which("node")
     if not node_bin:
         return
@@ -596,7 +598,7 @@ assert.strictEqual(rootClasses.has("is-theme-switching"), false);
 
 // 3. Test computeCourseNextGradeDelta exact math (normal, retake, maxed A, excluded)
 const gpaSrc = appSrc.slice(
-  appSrc.indexOf("const GPA_DEFAULT_SCALE = ["),
+  appSrc.indexOf("const GPA_TARGET_LETTERS ="),
   appSrc.indexOf("/* ---- GPA Studio Event Bindings ---- */")
 );
 const gpaSandbox = {
@@ -605,6 +607,7 @@ const gpaSandbox = {
     isDemoWorkspace: false,
     result: {
       gpa_summary: {
+        scale: JSON.parse(process.argv[3]),
         current: { earned_credits: 60, gpa_credits: 60, total_points_4: 180, computed_gpa_4: 3.0 },
         graded_courses: [{ code: "CO2003", credits: 4, letter: "C", gpa4: 2.0, counted_in_gpa: true }],
         active_courses: [],
@@ -671,7 +674,19 @@ assert.strictEqual(dExcl.hidden, true);
 console.log(JSON.stringify({ ok: true }));
 """
     proc = subprocess.run(
-        [node_bin, "-e", harness, str(WEB_DIR / "sfx.js"), str(APP_JS)],
+        [
+            node_bin,
+            "-e",
+            harness,
+            str(WEB_DIR / "sfx.js"),
+            str(APP_JS),
+            json.dumps(
+                [
+                    dict(row, representative_score=REPRESENTATIVE_SCORES[row["letter"]])
+                    for row in HCMUT_GRADE_SCALE
+                ]
+            ),
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",

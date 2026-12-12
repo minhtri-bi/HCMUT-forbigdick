@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..domain.models import CustomBusySlot, InteractiveFilter, WorkspaceData
+from ..domain.models import MAX_CUSTOM_BLOCKS, CustomBusySlot, InteractiveFilter, WorkspaceData
 from ..domain.schedule import parse_week_mask
 
 _COURSE_CODE_RE = re.compile(r"^[A-Z]{2}\d{3}[0-9A-Z]$")
@@ -54,7 +54,9 @@ class ScanStartRequest(_RequestDto):
     only_codes: list[str] = Field(default_factory=list, max_length=20)
     extra_codes: list[str] = Field(default_factory=list)
     tkb_only: StrictBool = False
-    custom_busy_slots: list[CustomBusySlot] = Field(default_factory=list, max_length=64)
+    custom_busy_slots: list[CustomBusySlot] = Field(
+        default_factory=list, max_length=MAX_CUSTOM_BLOCKS
+    )
 
     @field_validator("mode", "username", "target_dot_hint", mode="before")
     @classmethod
@@ -136,6 +138,7 @@ class SolveRequest(InteractiveFilter):
 
 
 class RoadmapCheckSatRequest(_RequestDto):
+    workspace_version: int | None = Field(default=None, ge=0)
     codes: list[str] = Field(default_factory=list)
     filter: dict[str, Any] | None = None
 
@@ -168,6 +171,7 @@ class RoadmapCheckSatRequest(_RequestDto):
 
 class PlanVariantsRequest(_RequestDto):
     rank: int = Field(default=1, ge=1, le=500)
+    base_selection_id: str = Field(max_length=32)
     filter: dict[str, Any] | None = None
     max_variants: int = Field(default=24)
 
@@ -179,6 +183,7 @@ class PlanVariantsRequest(_RequestDto):
 
 class ExportPlanRequest(_RequestDto):
     rank: int = Field(default=1, ge=1, le=500)
+    selection_id: str = Field(max_length=32)
     variant_index: StrictInt = Field(default=1, ge=1, le=30)
 
 
@@ -228,6 +233,7 @@ class CustomCalendarBlock(_RequestDto):
 class CalendarExportRequest(_RequestDto):
     source: Literal["current_tkb", "plan", "paste", "dkmh_window"] = "current_tkb"
     rank: int = Field(default=1, ge=1, le=200)
+    selection_id: str = Field(default="", max_length=32)
     variant_index: StrictInt = Field(default=1, ge=1, le=30)
     raw_paste: str = Field(default="", max_length=120_000)
     semester: str = Field(default="", max_length=32)
@@ -238,7 +244,9 @@ class CalendarExportRequest(_RequestDto):
     custom_dkmh_start: str = Field(default="", max_length=40)
     custom_dkmh_end: str = Field(default="", max_length=40)
     plan_scope: Literal["current_week", "full_semester"] = "current_week"
-    custom_blocks: list[CustomCalendarBlock] = Field(default_factory=list, max_length=60)
+    custom_blocks: list[CustomCalendarBlock] = Field(
+        default_factory=list, max_length=MAX_CUSTOM_BLOCKS
+    )
 
 
 class EmptyRequest(_RequestDto):
@@ -422,6 +430,11 @@ def _format_validation_error(exc: ValidationError) -> str:
     if not errs:
         return "Dữ liệu yêu cầu không hợp lệ."
     first = errs[0]
+    if first["type"] == "too_long" and first["loc"][-1:] in (
+        ("custom_busy_slots",),
+        ("custom_blocks",),
+    ):
+        return f"Tối đa {MAX_CUSTOM_BLOCKS} khối lịch riêng. Hãy xóa bớt trước khi tiếp tục."
     msg = str(first.get("msg", "Dữ liệu không hợp lệ"))
     if msg.startswith("Value error, "):
         msg = msg.removeprefix("Value error, ")

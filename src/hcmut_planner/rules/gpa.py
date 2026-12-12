@@ -1272,7 +1272,10 @@ def build_gpa_workspace_summary(
     }
 
     return {
-        "scale": [dict(row) for row in HCMUT_GRADE_SCALE],
+        "scale": [
+            {**row, "representative_score": REPRESENTATIVE_SCORES[row["letter"]]}
+            for row in HCMUT_GRADE_SCALE
+        ],
         "current": {
             "earned_credits": earned_credits,
             "gpa_credits": gpa_credits,

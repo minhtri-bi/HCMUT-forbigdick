@@ -232,6 +232,34 @@ def reconcile_earned_credits(
     return (header_earned, None)
 
 
+def course_credit_gate(
+    code: str, name: str, category: str, program_gates: dict[str, int] | None, total: int
+) -> tuple[int, str] | None:
+    """Prefer explicit curriculum gates. Proportional defaults are planner estimates."""
+    if program_gates and code in program_gates:
+        required = int(program_gates[code])
+        return required, f"Học phần {code} yêu cầu ≥ {required} TC tích lũy theo CTĐT"
+    if code in COURSE_TCTL_GATES:
+        return COURSE_TCTL_GATES[code]
+
+    nf = fold_vi(name)
+    if any(
+        k in nf
+        for k in ("do an tot nghiep", "luan van tot nghiep", "khoa luan tot nghiep", "capstone")
+    ):
+        label, fixed, ratio = "Đồ án / Luận văn Tốt nghiệp", 100, 0.78
+    elif "do an chuyen nganh" in nf:
+        label, fixed, ratio = "Đồ án Chuyên ngành", 85, 0.66
+    elif any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
+        label, fixed, ratio = "Thực tập ngoài trường", 80, 0.62
+    elif category == "graduation":
+        label, fixed, ratio = "Học phần tốt nghiệp", 85, 0.66
+    else:
+        return None
+    required = round(total * ratio) if total >= 150 else fixed
+    return required, f"{label} ({code}) yêu cầu ≥ {required} TC tích lũy"
+
+
 def check_tctl_gate_with_tag(
     code: str,
     standing: AcademicStanding,
@@ -245,81 +273,17 @@ def check_tctl_gate_with_tag(
     """Return (full_reason, short_tag <=30 chars) if projected TCTL is insufficient."""
     upper = code.strip().upper()
 
-    if program_tctl_gates and upper in program_tctl_gates:
-        req = int(program_tctl_gates[upper])
-        if standing.projected_tctl < req:
-            return (
-                (
-                    f"Học phần {upper} yêu cầu ≥ {req} TC tích lũy theo CTĐT "
-                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
-                ),
-                f"Cần ≥{req} TCTL",
-            )
-        return None
-
-    if upper in COURSE_TCTL_GATES:
-        req, msg = COURSE_TCTL_GATES[upper]
+    gate = course_credit_gate(
+        upper, name, canonical_category, program_tctl_gates, total_credits_required
+    )
+    if gate is not None:
+        req, msg = gate
         if standing.projected_tctl < req:
             return (
                 f"{msg} (dự kiến hiện có {standing.projected_tctl} TC)",
                 f"Cần ≥{req} TCTL",
             )
         return None
-
-    # Proportional graduation defaults for 5-year / dual-degree programs (150–163 TC)
-    # when the CTĐT does not provide explicit course-specific tctl_gates.
-    is_five_year = int(total_credits_required or 0) >= 150
-    capstone_min = round(total_credits_required * 0.78) if is_five_year else 100
-    spec_proj_min = round(total_credits_required * 0.66) if is_five_year else 85
-    intern_min = round(total_credits_required * 0.62) if is_five_year else 80
-
-    nf = fold_vi(name)
-    if any(
-        k in nf
-        for k in (
-            "do an tot nghiep",
-            "luan van tot nghiep",
-            "khoa luan tot nghiep",
-            "capstone",
-        )
-    ):
-        if standing.projected_tctl < capstone_min:
-            return (
-                (
-                    f"Đồ án / Luận văn Tốt nghiệp ({upper}) yêu cầu ≥ {capstone_min} TC tích lũy "
-                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
-                ),
-                f"Cần ≥{capstone_min} TCTL",
-            )
-        return None
-    if "do an chuyen nganh" in nf:
-        if standing.projected_tctl < spec_proj_min:
-            return (
-                (
-                    f"Đồ án Chuyên ngành ({upper}) yêu cầu ≥ {spec_proj_min} TC tích lũy "
-                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
-                ),
-                f"Cần ≥{spec_proj_min} TCTL",
-            )
-        return None
-    if any(k in nf for k in ("thuc tap ngoai truong", "thuc tap tot nghiep", "internship")):
-        if standing.projected_tctl < intern_min:
-            return (
-                (
-                    f"Thực tập ngoài trường ({upper}) yêu cầu ≥ {intern_min} TC tích lũy "
-                    f"(dự kiến hiện có {standing.projected_tctl} TC)"
-                ),
-                f"Cần ≥{intern_min} TCTL",
-            )
-        return None
-    if canonical_category == "graduation" and standing.projected_tctl < spec_proj_min:
-        return (
-            (
-                f"Học phần tốt nghiệp ({upper}) yêu cầu ≥ {spec_proj_min} TC tích lũy "
-                f"(dự kiến hiện có {standing.projected_tctl} TC)"
-            ),
-            f"Cần ≥{spec_proj_min} TCTL",
-        )
 
     if (
         upper.startswith("SK")

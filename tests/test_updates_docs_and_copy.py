@@ -733,12 +733,13 @@ def test_merged_web_assets_cross_branch_contracts():
 
     # 5. Shipped changelog.json is non-empty, valid newest-first ISO-8601 +07:00, and zero raw semver noise
     assert isinstance(changelog, list) and len(changelog) >= 15
-    assert changelog[0]["updates_tm_script"] is True
-    assert (
-        "13 khoa" in changelog[0]["title"].lower()
-        and "tampermonkey" in changelog[0]["title"].lower()
+    assert any(
+        e.get("updates_tm_script") is True
+        and "13 khoa" in e["title"].lower()
+        and "tampermonkey" in e["title"].lower()
+        and len(e.get("bullets", [])) >= 5
+        for e in changelog
     )
-    assert len(changelog[0].get("bullets", [])) >= 5
     assert any(
         e.get("updates_tm_script") is False
         and "5 năm" in e.get("title", "").lower()
@@ -891,12 +892,12 @@ def test_gpa_major_credit_reconciliation_frontend_and_docs_contract():
 const fs = require("fs");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
-const slice = src.slice(src.indexOf("const GPA_DEFAULT_SCALE = ["), src.indexOf("/* ---- GPA Studio Event Bindings ---- */"));
+const slice = src.slice(src.indexOf("const GPA_TARGET_LETTERS ="), src.indexOf("/* ---- GPA Studio Event Bindings ---- */"));
 const sandbox = {
   state: {
     workspaceMeta: { program_id: "cs_2024", cohort_year: 2024, active_term: "HK252", source_mode: "live_mybk" },
     isDemoWorkspace: false,
-    result: {},
+    result: {gpa_summary: {scale: JSON.parse(process.argv[2])}},
     pinnedCodes: new Set(),
     gpa: { initializedKey: null, dataFingerprint: null, calcMode: "components", targetCumGpa4: 3.2, activeCourses: [], retakeSelections: {}, showBRetakes: false, auditFilter: "all", programPickerOpen: false, programPickerSaving: false, programPickerFacultyId: "ALL", programPickerQuery: "", programPickerMajorKey: null, nextId: 1 },
   },
@@ -940,6 +941,7 @@ if (!g.isNonGpaCourseClient({ code: "PE1003", credits: 0 }) || !g.isNonGpaCourse
 // Parity with gpa_engine.py: failed_gpa_credits (4 TC) already in gpa_credits (64) must not inflate grad denominator (128, not 132)
 sandbox.state.result = {
   gpa_summary: {
+    scale: JSON.parse(process.argv[2]),
     current: { earned_credits: 60, gpa_credits: 64, failed_gpa_credits: 4, total_points_4: 180, total_points_10: 450, computed_gpa_4: 2.81, computed_gpa_10: 7.03 },
     program_context: { program_id: "cs_2024", major: "KHMT", total_credits_required: 128 },
     credit_reconciliation: { total_required: 128, earned_tctl: 60, gpa_credits: 64, failed_gpa_credits: 4, remaining_to_graduate_now: 68, remaining_after_active: 68 },
@@ -959,7 +961,7 @@ if (Math.abs(pf.gradAfterActiveRequired - expectedReq) > 1e-6) throw new Error("
 if (Math.abs(pf.gradAfterActiveMax - expectedMax) > 1e-6) throw new Error("failed_gpa_credits max mismatch: " + pf.gradAfterActiveMax);
 """
     proc = subprocess.run(
-        ["node", "-e", node_script, str(web_dir / "app.js")],
+        ["node", "-e", node_script, str(web_dir / "app.js"), json.dumps(HCMUT_GRADE_SCALE)],
         capture_output=True,
         text=True,
         check=False,

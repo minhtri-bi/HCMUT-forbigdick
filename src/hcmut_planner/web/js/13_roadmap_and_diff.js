@@ -271,31 +271,29 @@
   let roadmapExpandedCat = null;
   const ROADMAP_SAT_BATCH_SIZE = 8;
   const roadmapSatCache = new Map();
-  const roadmapSatInFlight = new Set();
-  const roadmapSatSeqByKey = new Map();
+  const roadmapSatInFlight = new Map();
+  let roadmapSatSignature = null;
 
-  function getRoadmapFilterSignature() {
-    try {
-      const flt = readFilterFromControls();
-      return JSON.stringify({
-        min: flt.min_credits,
-        max: flt.max_credits,
-        pre: flt.allowed_prefixes,
-        pin: [...state.pinnedCodes].sort(),
-        exc: [...state.excludedCodes].sort(),
-        d1: flt.allow_d1_edits,
-        md1: flt.max_d1_edits,
-        ef: flt.exclude_full,
-        w: flt.max_workload,
-        g: flt.min_gap_periods,
-        sd: flt.forbid_same_day_switch,
-        zcm: flt.zero_credit_mode,
-        zcb: [...(flt.zero_credit_buckets || [])].sort(),
-        busy: flt.custom_busy_slots || [],
-      });
-    } catch {
-      return `${[...state.pinnedCodes].sort().join(",")}|${[...state.excludedCodes].sort().join(",")}`;
+  function roadmapInput() {
+    const filter = readFilterFromControls();
+    for (const field of ["pinned_codes", "excluded_codes", "force_include_codes", "zero_credit_buckets"]) {
+      filter[field]?.sort();
     }
+    if (filter.locked_groups) {
+      filter.locked_groups = Object.fromEntries(Object.entries(filter.locked_groups).sort(([a], [b]) => a.localeCompare(b)));
+    }
+    return { workspace_version: state.workspaceVersion, filter };
+  }
+
+  function getRoadmapFilterSignature(input = roadmapInput()) {
+    return JSON.stringify([state.workspaceEpoch, input]);
+  }
+
+  function selectRoadmapInput(signature) {
+    if (signature === roadmapSatSignature) return;
+    roadmapSatSignature = signature;
+    roadmapSatCache.clear();
+    roadmapSatInFlight.clear();
   }
 
   function renderRoadmapBlockDetailHtml(blk, satSig) {
@@ -524,7 +522,9 @@
     }
     if (!eligibleCodes.length) return;
 
-    const satSig = getRoadmapFilterSignature();
+    const input = roadmapInput();
+    const satSig = getRoadmapFilterSignature(input);
+    selectRoadmapInput(satSig);
     const cacheKey = `${satSig}::${cat}`;
     const existingMap = forceRecheck ? null : roadmapSatCache.get(cacheKey) || null;
     const pendingCodes = existingMap
@@ -533,50 +533,34 @@
     if (!forceRecheck && pendingCodes.length === 0) return;
     if (!forceRecheck && roadmapSatInFlight.has(cacheKey)) return;
 
-    const runSeq = (roadmapSatSeqByKey.get(cacheKey) || 0) + 1;
-    roadmapSatSeqByKey.set(cacheKey, runSeq);
+    const isCurrent = () => roadmapSatInFlight.get(cacheKey) === input &&
+      getRoadmapFilterSignature() === satSig;
+    const isOpen = () => roadmapExpandedCat === cat && state.stageView === "roadmap";
     if (forceRecheck) {
       roadmapSatCache.delete(cacheKey);
     }
 
-    roadmapSatInFlight.add(cacheKey);
+    roadmapSatInFlight.set(cacheKey, input);
     if (roadmapExpandedCat === cat) renderRoadmapView();
     try {
-      let curFilter = null;
-      try {
-        curFilter = readFilterFromControls();
-      } catch {
-        curFilter = null;
-      }
       const merged = existingMap && !forceRecheck ? { ...existingMap } : {};
-      const isRunStillActive = () =>
-        roadmapSatSeqByKey.get(cacheKey) === runSeq &&
-        getRoadmapFilterSignature() === satSig &&
-        roadmapExpandedCat === cat &&
-        state.stageView === "roadmap";
       for (let i = 0; i < pendingCodes.length; i += ROADMAP_SAT_BATCH_SIZE) {
-        if (!isRunStillActive()) return;
+        if (!isOpen() || !isCurrent()) return;
         const batch = pendingCodes.slice(i, i + ROADMAP_SAT_BATCH_SIZE);
-        const resp = await apiPost("/api/roadmap/check-sat", {
-          codes: batch,
-          filter: curFilter,
-        });
-        if (roadmapSatSeqByKey.get(cacheKey) !== runSeq) return;
+        const resp = await apiPost("/api/roadmap/check-sat", { ...input, codes: batch });
+        if (!isCurrent()) return;
         if (resp && resp.results && typeof resp.results === "object") {
           Object.assign(merged, resp.results);
-          roadmapSatCache.set(cacheKey, { ...merged });
-          if (roadmapExpandedCat === cat && state.stageView === "roadmap" && getRoadmapFilterSignature() === satSig) {
-            renderRoadmapView();
-          }
+          roadmapSatCache.set(cacheKey, merged);
+          if (isOpen()) renderRoadmapView();
         }
-        if (!isRunStillActive()) return;
       }
     } catch {
       // Fail gracefully without crashing roadmap view
     } finally {
-      if (roadmapSatSeqByKey.get(cacheKey) === runSeq) {
+      if (roadmapSatInFlight.get(cacheKey) === input) {
         roadmapSatInFlight.delete(cacheKey);
-        if (roadmapExpandedCat === cat && state.stageView === "roadmap") {
+        if (isOpen()) {
           renderRoadmapView();
         }
       }
@@ -932,6 +916,7 @@
       blocksEl.innerHTML = `<div class="empty-state">Không có thông tin khối kiến thức.</div>`;
     } else {
       const satSig = getRoadmapFilterSignature();
+      selectRoadmapInput(satSig);
       const expandedIdx = blocks.findIndex((b) => String(b.category || "") === roadmapExpandedCat);
       if (roadmapExpandedCat && expandedIdx === -1) {
         roadmapExpandedCat = null;

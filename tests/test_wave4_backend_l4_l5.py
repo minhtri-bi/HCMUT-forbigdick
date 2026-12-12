@@ -944,3 +944,102 @@ def test_wave4_l4_l5_modules_six_layer_acyclic_dag_and_exports():
                 dparts = dep.split(".")
                 if len(dparts) >= 2 and dparts[1] in layer_rank:
                     assert layer_rank[dparts[1]] <= src_r, f"Upward import: {mod} -> {dep}"
+
+
+def test_personal_refresh_distinguishes_observations_from_merged_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from hcmut_planner.app import radar_manager
+    from hcmut_planner.domain.models import ScanAudit
+    from hcmut_planner.mybk import dkmh_scraper, http_client
+
+    clock = [1000.0]
+    monkeypatch.setattr(http_client, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    cache = http_client._SingleFlightTTLCache()
+    monkeypatch.setattr(dkmh_scraper, "_SHARED_DKMH_CACHE", cache)
+    hub = SeatFeedHub(clock=lambda: clock[0])
+    codes = ["CO2017", "EE2003", "CH1003", "ME2001"]
+    old = tuple(WorkspaceSection(code=c, group="L01", registered=40, capacity=40) for c in codes)
+    state = AppState(
+        root_dir=tmp_path,
+        workspace=WorkspaceData(term="HK262", dot_dk_name="7", sections=old),
+        mybk_storage_state={
+            "cookies": [{"name": "JSESSIONID", "value": "synthetic", "domain": "mybk.hcmut.edu.vn"}]
+        },
+    )
+    state.seat_feed_hub = hub
+    for sec in old:
+        cache.put(("course", "7", sec.code), [sec], ttl_seconds=90, stale_ttl_seconds=300)
+        hub.publish_public_sections(
+            "7", "HK262", sec.code, [sec], observed_at="2026-11-30T10:00:00+07:00"
+        )
+    clock[0] += 16
+    cache.put(("course", "7", "ME2001"), [old[-1]], ttl_seconds=90)
+    inboxes: list[list[Any]] = [[], []]
+    for i, inbox in enumerate(inboxes):
+        hub.register_session(str(i), codes, callback=inbox.append, dot_id="7")
+
+    def fetch(
+        ws: WorkspaceData, requested: list[str], *, on_public_seats: Any, **kwargs: Any
+    ) -> WorkspaceData:
+        def post(action: str, data: dict[str, str], **options: Any) -> str:
+            assert action == "getThongTinNhomLopMonHoc.action"
+            return {
+                "CO2017": _section_html("L02", 2, 2, 4, "H6-301", 10, 40),
+                "EE2003": "<html>interrupted response</html>",
+                "CH1003": "<table class='gridTable'></table>",
+            }[data["monHocId"]]
+
+        scraper = DkmhBatchScraper(
+            selected_hk_id="710",
+            selected_dot_id="7",
+            public_seats_term=ws.term,
+            workers=1,
+            section_timeout=5,
+            cache_ttl=15,
+            ensure_dkmh_form=lambda: "",
+            post_with_retry=post,
+            only_track_target_codes=True,
+            on_public_seats=on_public_seats,
+        )
+        batch = scraper.scrape(
+            target_codes=set(requested),
+            search_prefixes=[],
+            prefix_expected={},
+            found_ids={c: (c, c, 3) for c in requested},
+            pre_resolved_codes=set(requested),
+            prog=ScanProgress(),
+        )
+        assert batch.failed_codes == {"EE2003"} and batch.cached_codes == {"ME2001"}
+        sections = tuple(s for s in old if s.code not in batch.sections_by_code) + tuple(
+            s for group in batch.sections_by_code.values() for s in group
+        )
+        return ws.model_copy(
+            update={
+                "sections": sections,
+                "scan_audit": ScanAudit(
+                    cached_codes=tuple(batch.cached_codes), failed_codes=tuple(batch.failed_codes)
+                ),
+            }
+        )
+
+    monkeypatch.setattr(radar_manager, "quick_fetch_extra_courses_via_http", fetch)
+    result = state.trigger_personal_radar_refresh(codes)
+    assert result["refreshed_codes"] == ["CO2017"] and result["not_open_codes"] == ["CH1003"]
+    assert result["failed_codes"] == ["EE2003"] and result["cached_codes"] == ["ME2001"]
+    assert state.workspace is not None
+    assert {(s.code, s.group) for s in state.workspace.sections} == {
+        ("CO2017", "L02"),
+        ("EE2003", "L01"),
+        ("ME2001", "L01"),
+    }
+    for events in inboxes:
+        assert {e.course_code: len(e.sections) for e in events} == {"CO2017": 1, "CH1003": 0}
+        assert len(events) == 2
+    for code in ("EE2003", "ME2001"):
+        meta = hub.cache.get_with_meta(code, dot_id="7", term="HK262")
+        assert meta is not None
+        event, age, _ = meta
+        assert age == 16 and event.observed_at == "2026-11-30T10:00:00+07:00"

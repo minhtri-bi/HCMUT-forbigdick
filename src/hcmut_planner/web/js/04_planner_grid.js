@@ -32,6 +32,7 @@
       if ($("headerDotWindow")) $("headerDotWindow").hidden = true;
       closeRubricPopover();
       if ($("drawerSmartSection")) $("drawerSmartSection").hidden = true;
+      notifyShareSourceChanged();
       if ($("filterSuggestDot")) $("filterSuggestDot").hidden = true;
       if ($("smartProfileStrip")) $("smartProfileStrip").hidden = true;
       applyDeploymentModeUi();
@@ -241,10 +242,6 @@
     }
     if ($("mobCountPlans")) $("mobCountPlans").textContent = String(res.clusters.length);
     if ($("mobCountCourses")) $("mobCountCourses").textContent = String(res.candidates.length);
-
-    if (res.clusters.length && !res.clusters.some((c) => c.rank === state.selectedRank)) {
-      state.selectedRank = res.clusters[0].rank;
-    }
 
     renderRecoveryBanner(res);
     renderSmartProfileStrip(plannerTabActive ? res.student_profile : null);
@@ -984,6 +981,98 @@
     applyStaggerCascade(listEl, ".pick-card", 8);
   }
 
+  function scheduleAutoSolve(delayMs = 0) {
+    // Filter / strategy / preference changes request a fresh global solve (unless in Seat-Loss Backup mode).
+    const wasEditAnchor = state.anchorMode === "edit";
+    clearEditStabilityAnchor();
+    if (wasEditAnchor) state.selectedRank = 1;
+    if (state.solveDebounceTimer) {
+      clearTimeout(state.solveDebounceTimer);
+      state.solveDebounceTimer = null;
+    }
+    if (delayMs <= 0) {
+      runSolve();
+      return;
+    }
+    state.solveDebounceTimer = setTimeout(() => {
+      state.solveDebounceTimer = null;
+      runSolve();
+    }, delayMs);
+  }
+
+  function invalidateWorkspaceRequests() {
+    state.workspaceEpoch++;
+    selectRoadmapInput(null);
+    state.pendingSolve = null;
+    clearTimeout(state.solveDebounceTimer);
+    state.solveDebounceTimer = null;
+  }
+
+  function applyPlannerSnapshot(data, workspaceChanged = false) {
+    if (data.result !== undefined) {
+      if (workspaceChanged) {
+        invalidateWorkspaceRequests();
+        state.workspaceVersion = data.workspace_version ?? null;
+      }
+      state.result = data.result;
+      const clusters = data.result?.clusters || [];
+      if (clusters.length && !clusters.some((c) => c.rank === state.selectedRank)) {
+        state.selectedRank = clusters[0].rank;
+      }
+      resetVariantState();
+    }
+    if (data.filter !== undefined) state.filter = data.filter;
+  }
+
+  function setPlannerBusy(busy) {
+    state.isSolving = busy;
+    $("solvingPill").hidden = !busy;
+    $("stageScroll").classList.toggle("is-busy", busy);
+    updateDrawerLiveStatus();
+  }
+
+  async function runSolve(flt = readFilterFromControls()) {
+    if (!state.hasWorkspace) return;
+    clearTimeout(state.solveDebounceTimer);
+    state.solveDebounceTimer = null;
+    const epoch = state.workspaceEpoch;
+    if (state.isSolving) {
+      state.pendingSolve = { epoch, flt };
+      return;
+    }
+    const reqSeq = state.solveSeq;
+    const isCurrent = () => state.workspaceEpoch === epoch && state.solveSeq === reqSeq &&
+      state.hasWorkspace && !state.pendingSolve && !state.solveDebounceTimer;
+    setPlannerBusy(true);
+    try {
+      const data = await apiPost("/api/solve", flt);
+      if (isCurrent()) {
+        applyPlannerSnapshot(data);
+        state.creditFilter = "ALL";
+        applyFilterToControls(data.filter);
+        renderApp();
+        syncSelectedPlanReminders({ refreshPreview: true });
+        if (typeof refreshRadarAfterSolveIfActive === "function") {
+          refreshRadarAfterSolveIfActive();
+        }
+        pulsePlanRank();
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        $("solveErrorBanner").hidden = false;
+        $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
+        showToast(`Lỗi xếp lịch: ${err.message}`, "error");
+      }
+    } finally {
+      setPlannerBusy(false);
+      const pending = state.pendingSolve;
+      state.pendingSolve = null;
+      if (pending && pending.epoch === state.workspaceEpoch && !state.solveDebounceTimer) {
+        return runSolve(pending.flt);
+      }
+    }
+  }
+
   function resetVariantState() {
     state.variantsCache.clear();
     state.activeVariantByRank = {};
@@ -1038,6 +1127,7 @@
     }
     const data = await apiPost("/api/plan/variants", {
       rank,
+      base_selection_id: state.result?.clusters?.find((c) => c.rank === rank)?.selection_id,
       filter: state.filter || readFilterFromControls(),
       max_variants: 24,
     });
@@ -1060,14 +1150,15 @@
       return;
     }
     const activePlan = getSelectedPlan();
-    const activeIdx = Number(activePlan?.variant_index || 1);
     if ($("variantPopSub")) {
       $("variantPopSub").textContent = `Phương án #${rank} · ${variants.length} cách xếp nhóm lớp không trùng lịch`;
     }
     listEl.innerHTML = variants
       .map((v, i) => {
         const vIdx = Number(v.variant_index || i + 1);
-        const isActive = vIdx === activeIdx;
+        const isActive = activePlan?.variant_index
+          ? activePlan.selection_id === v.selection_id
+          : v.matches_base;
         const diffLabel = String(
           v.diff_label || (vIdx === 1 ? "Mặc định tối ưu" : `Cách xếp #${vIdx}`)
         ).trim();
@@ -1112,15 +1203,12 @@
     try {
       const variants = await fetchVariantsForRank(rank);
       if (state.solveSeq !== seqAtStart || !variants.length) return;
-      const clamped = Math.max(1, Math.min(variants.length, targetIdx));
-      const chosen =
-        variants.find((v, i) => Number(v.variant_index || i + 1) === clamped) ||
-        variants[clamped - 1];
-      if (!chosen) return;
+      const chosen = variants.find((v) => v.variant_index === targetIdx);
+      if (!chosen?.selection_id) throw new Error("Hãy tải lại phương án mới nhất.");
       state.activeVariantByRank[rank] = {
         ...chosen,
         rank,
-        variant_index: Number(chosen.variant_index || clamped),
+        variant_index: chosen.variant_index,
         variant_total: Number(chosen.variant_total || variants.length),
       };
       renderSelectedPlanStage();
@@ -1135,6 +1223,7 @@
 
   function renderSelectedPlanStage() {
     const clusters = state.result?.clusters || [];
+    notifyShareSourceChanged();
     const baseCluster = clusters.find((c) => c.rank === state.selectedRank) || clusters[0] || null;
     const plan = getSelectedPlan();
     if (!plan || !baseCluster) {
@@ -2064,7 +2153,6 @@
     }
 
     applyFilterToControls(nextFlt);
-    state.filter = nextFlt;
     renderSmartProfileStrip(state.result?.student_profile || null);
     showToast(`Đã áp dụng bộ ĐKMH: ${preset.title || "Đề xuất"}`);
     scheduleAutoSolve(0);

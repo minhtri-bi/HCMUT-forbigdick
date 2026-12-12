@@ -152,9 +152,9 @@ def test_w44_manifest_order_module_ownership_and_tdz_guard(tmp_path: Path) -> No
     assert 'addEventListener("beforeunload"' not in m15
     assert 'addEventListener("beforeunload"' not in m16
 
-    # Zero radarState forward-ref in 07
-    assert "radarState" not in m07
-    assert "refreshRadarAfterSolveIfActive" in m07 and "refreshRadarAfterSolveIfActive" in m16
+    # The planner and workspace flows must not read the later Radar state directly.
+    assert "radarState" not in m04 and "radarState" not in m07
+    assert "refreshRadarAfterSolveIfActive" in m04 and "refreshRadarAfterSolveIfActive" in m16
 
     # Adversarial tests for TDZ forward-ref detector (positive + negative + tricky JS constructs)
     synth = tmp_path / "synth_js"
@@ -306,9 +306,15 @@ assert.strictEqual(api.sectionMatchesGroup({ group: "VP01" }, "VP01_VP02"), true
 assert.strictEqual(api.sectionMatchesGroup({ group: "DTQ01" }, "DTQ01"), true);
 assert.strictEqual(api.sectionMatchesGroup({ group: "L010" }, "L01"), false);
 assert.strictEqual(api.sectionMatchesGroup({ group: "L01_L02" }, "L01_L01"), false);
+assert.strictEqual(api.sectionMatchesGroup({ group: "L01", label: "L01/L01" }, "L01/L02"), false);
+assert.strictEqual(api.sectionMatchesGroup({ group: "DTQ01", subgroup: "DTQ02" }, "DTQ01/DTQ03"), false);
+assert.strictEqual(api.sectionMatchesGroup({ group: "CC01" }, "CC01/CC03"), true);
 
 // 4. Week parser & overlap (HK1 cross-year incl. week 53, HK2, pipe, positional, alternating Lab, invalid, fallbacks)
 eqJson(api.parseWeekInputStrict("1-4, 6").weeks, [1, 2, 3, 4, 6]);
+eqJson(api.parseWeekInputStrict("1234567").weeks, [1, 2, 3, 4, 5, 6, 7]);
+assert.strictEqual(api.weeksOverlap({ weeks_raw: "1234567" }, { weeks: [7] }), true);
+assert.strictEqual(api.weeksOverlap({ weeks_raw: "1234567" }, { weeks: [15] }), false);
 eqJson(api.parseWeekInputStrict("45-02").weeks, [1, 2, 45, 46, 47, 48, 49, 50, 51, 52]);
 eqJson(api.parseWeekInputStrict("53-02").weeks, [1, 2, 53]);
 eqJson(api.parseWeekInputStrict("1|2|-|4").weeks, [1, 2, 4]);
@@ -442,6 +448,7 @@ const mockFetch = async (url, init = {}) => {
     const allItems = Array.from(remoteCalendars.values()).map((c) => ({
       id: c.id,
       summary: c.summary,
+      description: c.description,
       primary: false,
       deleted: false,
       accessRole: c.accessRole || "owner",
@@ -454,7 +461,7 @@ const mockFetch = async (url, init = {}) => {
   if (method === "POST" && url.endsWith("/calendars")) {
     const body = JSON.parse(init.body || "{}");
     const id = `cal_${nextCalNum++}`;
-    remoteCalendars.set(id, { id, summary: body.summary, accessRole: "owner", primary: false, deleted: false });
+    remoteCalendars.set(id, { id, ...body, accessRole: "owner", primary: false, deleted: false });
     remoteEvents.set(id, new Map());
     return makeJsonResp(200, { id, summary: body.summary });
   }
@@ -468,7 +475,8 @@ const mockFetch = async (url, init = {}) => {
     const items = [];
     for (const [eid, body] of evMap.entries()) {
       const priv = body?.extendedProperties?.private || {};
-      const ok = props.every((kv) => {
+      // Repeated Google private-property constraints can match ANY one of the filters.
+      const ok = props.some((kv) => {
         const idx = kv.indexOf("=");
         const k = kv.slice(0, idx);
         const v = kv.slice(idx + 1);
@@ -477,6 +485,7 @@ const mockFetch = async (url, init = {}) => {
       if (ok) items.push({ id: eid, status: "confirmed", ...body });
     }
     if (sandbox.__paginateEvents && items.length > 1) {
+      if (pt && sandbox.__failEventPage) return makeJsonResp(500, {});
       if (!pt) return makeJsonResp(200, { items: items.slice(0, 1), nextPageToken: "ev_page2" });
       return makeJsonResp(200, { items: items.slice(1) });
     }
@@ -493,6 +502,7 @@ const mockFetch = async (url, init = {}) => {
     const body = JSON.parse(init.body || "{}");
     const eid = `ev_${nextEvNum++}`;
     remoteEvents.get(cid).set(eid, body);
+    if (sandbox.__loseReceipt) return makeJsonResp(200, {});
     return makeJsonResp(200, { id: eid });
   }
   const evItemMatch = url.match(/\/calendars\/([^/?]+)\/events\/([^/?]+)$/);
@@ -510,6 +520,7 @@ const mockFetch = async (url, init = {}) => {
   if (evItemMatch && method === "DELETE") {
     const cid = decodeURIComponent(evItemMatch[1]);
     const eid = decodeURIComponent(evItemMatch[2]);
+    if (eid === sandbox.__refuseDelete) return makeJsonResp(403, {});
     remoteEvents.get(cid)?.delete(eid);
     return makeJsonResp(204, {});
   }
@@ -527,6 +538,7 @@ const dom = {
 let lastToast = "";
 const sandbox = {
   fetch: mockFetch,
+  crypto: require("node:crypto").webcrypto,
   URL,
   URLSearchParams,
   Date,
@@ -561,6 +573,11 @@ const sandbox = {
   escapeHtml: (s) => String(s ?? ""),
   sfx: () => ({ playSuccess() {} }),
   showToast: (m) => { lastToast = m; },
+  apiPost: async (path, payload) => {
+    assert.strictEqual(path, "/api/calendar/preview");
+    assert.strictEqual(payload.selection_id, "current");
+    return sandbox.state.calExport.preview;
+  },
   getSelectedPlan: () => ({ rank: 1, variant_index: 1, total_credits: 15, steps: [] }),
   getSelectedVariantIndex: () => 1,
   getCustomCalendarBlocksPayload: () => [],
@@ -570,7 +587,7 @@ const sandbox = {
     selectedRank: 1,
     workspaceMeta: { term: "HK262" },
     activeVariantByRank: {},
-    result: { clusters: [{ rank: 1, total_credits: 15, steps: [] }] },
+    result: { clusters: [{ rank: 1, selection_id: "current", total_credits: 15, steps: [] }] },
     calExport: {
       source: "plan",
       planScope: "full_semester",
@@ -608,27 +625,57 @@ const api = ctx.__api;
   assert.strictEqual(remoteCalendars.size, 1);
   const calId1 = Array.from(remoteCalendars.keys())[0];
   assert.strictEqual(remoteEvents.get(calId1).size, 2);
-
-  // Add a manual non-BK-Plan event into that same secondary calendar -> must NEVER be deleted
-  remoteEvents.get(calId1).set("manual_user_ev", { summary: "Sinh nhật bạn" });
+  const deletedSince = (index) => fetchLog.slice(index).filter((r) => r.method === "DELETE")
+    .map((r) => new URL(r.url).pathname.split("/events/")[1]).sort();
+  const events1 = remoteEvents.get(calId1);
+  const initialIds = [...events1.keys()];
+  const tags = events1.get(initialIds[0]).extendedProperties.private;
+  const protectedIds = ["personal", "other-term", "other-batch", "legacy", "not-managed", "no-key"];
+  for (const [id, privateTags] of [
+    ["personal", {}],
+    ["other-term", { ...tags, bkplanKey: tags.bkplanKey.replace("HK262", "HK261") }],
+    ["other-batch", { ...tags, bkplanBatch: "some-other-export" }],
+    ["legacy", { bkplanManaged: "1", bkplanKey: tags.bkplanKey }],
+    ["not-managed", { bkplanKey: tags.bkplanKey, bkplanBatch: tags.bkplanBatch }],
+    ["no-key", { bkplanManaged: "1", bkplanBatch: tags.bkplanBatch }],
+  ]) events1.set(id, { extendedProperties: { private: privateTags } });
+  sandbox.__paginateEvents = true;
+  const beforeSecond = fetchLog.length;
 
   // Push #2 (repeat click): reuses calId1, 0 new calendars created, replaces 2 managed events, keeps manual event
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteCalendars.size, 1, "Repeat push must NOT create duplicate secondary calendar");
   const createCalls = fetchLog.filter((r) => r.method === "POST" && r.url.endsWith("/calendars"));
   assert.strictEqual(createCalls.length, 1);
-  assert.strictEqual(remoteEvents.get(calId1).has("manual_user_ev"), true, "Manual user event must survive");
-  assert.strictEqual(remoteEvents.get(calId1).size, 3, "2 fresh managed events + 1 manual event");
+  assert.deepStrictEqual(deletedSince(beforeSecond), initialIds.sort());
+  assert(protectedIds.every((id) => events1.has(id)));
+  const filters = new URL(fetchLog.slice(beforeSecond).find((r) => r.url.includes("/events?")).url)
+    .searchParams.getAll("privateExtendedProperty");
+  assert.deepStrictEqual(filters.sort(), ["bkplanManaged=1", `bkplanKey=${tags.bkplanKey}`, `bkplanBatch=${tags.bkplanBatch}`].sort());
   assert(lastToast.includes("không tạo lịch trùng"), `Unexpected toast: ${lastToast}`);
 
-  // Push #3 (cleared storage + paginated calendarList & events): discovers calendar on page 2 -> STILL 1 calendar
+  // Incomplete listing must not authorize any mutations, even on the verified first page.
+  sandbox.__failEventPage = true;
+  const beforeBrokenPage = fetchLog.length;
+  await api.pushToGoogleCalendarApi();
+  assert(!fetchLog.slice(beforeBrokenPage).some((r) => r.method !== "GET"));
+  assert(dom.calGapiStatus.className.includes("is-error"));
+  sandbox.__failEventPage = false;
+
+  // Lost batch metadata: recover even a renamed calendar by marker, but append only.
+  remoteCalendars.get(calId1).summary = "Renamed in Google";
+  const beforeRecovery = fetchLog.length;
+  const beforeRecoveryIds = [...events1.keys()];
   storage.clear();
   sandbox.state.calExport.pushedCalendars = {};
   sandbox.__paginateCalendarList = true;
   sandbox.__paginateEvents = true;
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteCalendars.size, 1, "Paginated calendarList should reuse existing calendar across pages");
-  assert.strictEqual(remoteEvents.get(calId1).size, 3, "Paginated events cleanup should replace both managed events and keep manual event");
+  assert.deepStrictEqual(deletedSince(beforeRecovery), []);
+  assert(beforeRecoveryIds.every((id) => events1.has(id)));
+  assert.strictEqual(events1.size, beforeRecoveryIds.length + 2);
+  assert(dom.calGapiStatus.textContent.includes("không xóa sự kiện cũ"));
   sandbox.__paginateCalendarList = false;
   sandbox.__paginateEvents = false;
 
@@ -645,18 +692,43 @@ const api = ctx.__api;
   remoteEvents.clear();
   storage.clear();
   sandbox.state.calExport.pushedCalendars = {};
-  sandbox.__failCalendarList = true;
+  sandbox.__failCalendarList = false;
   sandbox.__evPostCount = 0;
   sandbox.__failOnEvPostCount = 2; // Ev1 succeeds, Ev2 fails with 500
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteCalendars.size, 1, "First push created 1 calendar before mid-batch failure");
   const partialCalId = Array.from(remoteCalendars.keys())[0];
   assert.strictEqual(remoteEvents.get(partialCalId).size, 1, "Ev1 was inserted before failure");
+  assert(dom.calGapiStatus.innerHTML.includes("1/2"));
+  sandbox.__failCalendarList = true;
   sandbox.__failOnEvPostCount = 0;
   await api.pushToGoogleCalendarApi();
   assert.strictEqual(remoteCalendars.size, 1, "Retry after mid-batch failure MUST reuse persisted calendarId even if calendarList fails");
   assert.strictEqual(remoteEvents.get(partialCalId).size, 2, "Retry replaces partially-inserted Ev1 cleanly");
   sandbox.__failCalendarList = false;
+
+  // A successful HTTP response without an insertion receipt is not a complete replacement.
+  const goodIds = [...remoteEvents.get(partialCalId).keys()];
+  const beforeLostReceipt = fetchLog.length;
+  sandbox.__loseReceipt = true;
+  await api.pushToGoogleCalendarApi();
+  assert.deepStrictEqual(deletedSince(beforeLostReceipt), []);
+  assert(goodIds.every((id) => remoteEvents.get(partialCalId).has(id)));
+  assert(dom.calGapiStatus.className.includes("is-error"));
+  sandbox.__loseReceipt = false;
+  const partialIds = [...remoteEvents.get(partialCalId).keys()];
+  sandbox.__refuseDelete = goodIds[0];
+  const beforeRefusal = fetchLog.length;
+  await api.pushToGoogleCalendarApi();
+  assert.deepStrictEqual(deletedSince(beforeRefusal), partialIds.sort());
+  assert(dom.calGapiStatus.className.includes("is-error"));
+  assert(dom.calGapiStatus.textContent.includes("chưa dọn xong 1"));
+  const beforeRetryIds = [...remoteEvents.get(partialCalId).keys()];
+  sandbox.__refuseDelete = null;
+  const beforeRetry = fetchLog.length;
+  await api.pushToGoogleCalendarApi();
+  assert.deepStrictEqual(deletedSince(beforeRetry), beforeRetryIds.sort());
+  assert.strictEqual(remoteEvents.get(partialCalId).size, 2);
 
   // Push #6 (user deleted calendar on Google): recreates cleanly
   remoteCalendars.delete(partialCalId);
@@ -699,6 +771,40 @@ const api = ctx.__api;
   assert(putCalls[0].url.endsWith(`/events/${livePrimaryId}`), `Expected PUT to live ID, got ${putCalls[0].url}`);
   assert.strictEqual(JSON.parse(putCalls[0].body).status, "confirmed");
   assert(lastToast.includes("không tạo sự kiện trùng"), `Unexpected DKMH toast: ${lastToast}`);
+
+  // Two terms share the primary calendar. Re-exporting one never changes the other's reminder.
+  const primary = remoteEvents.get("primary");
+  sandbox.state.calExport.preview.semester = "HK261";
+  await api.pushToGoogleCalendarApi();
+  const otherTermId = [...primary.keys()].find((id) => id !== livePrimaryId);
+  assert(otherTermId);
+  const oldReminder = primary.get(otherTermId);
+  sandbox.state.calExport.preview.semester = "HK262";
+  const beforeTermSwitch = fetchLog.length;
+  await api.pushToGoogleCalendarApi();
+  assert.deepStrictEqual(fetchLog.slice(beforeTermSwitch).filter((r) => r.method !== "GET")
+    .map((r) => [r.method, new URL(r.url).pathname]), [["PUT", `/calendar/v3/calendars/primary/events/${livePrimaryId}`]]);
+  assert.strictEqual(primary.get(otherTermId), oldReminder);
+
+  // Two exact markers are ambiguous, regardless of names. No calendar or event writes.
+  sandbox.state.calExport.source = "plan";
+  sandbox.state.calExport.preview = samplePreview;
+  sandbox.state.calExport.previewKey = api.computeCalPayloadKey();
+  storage.clear();
+  sandbox.state.calExport.pushedCalendars = {};
+  remoteCalendars.set("clone", { ...remoteCalendars.get(calId2), id: "clone", summary: "Renamed copy" });
+  const beforeCollision = fetchLog.length;
+  await api.pushToGoogleCalendarApi();
+  assert(dom.calGapiStatus.className.includes("is-error"));
+  assert(!fetchLog.slice(beforeCollision).some((r) => r.method !== "GET"));
+  const beforeStale = fetchLog.length;
+  sandbox.apiPost = async () => { throw new Error("STALE_WORKSPACE"); };
+  let oauthStarted = false;
+  sandbox.window.google.accounts.oauth2.initTokenClient = () => { oauthStarted = true; throw new Error("unexpected OAuth"); };
+  await api.pushToGoogleCalendarApi();
+  assert.strictEqual(oauthStarted, false);
+  assert.strictEqual(fetchLog.length, beforeStale);
+  assert(dom.calGapiStatus.className.includes("is-error"));
 
   console.log(JSON.stringify({ ok: true }));
 })().catch((err) => {
@@ -813,6 +919,7 @@ const api = ctx.__api;
     allowed_prefixes: ["L"],
     custom_busy_slots: [],
   });
+  const oldSignature = api.getRoadmapFilterSignature();
   const filterChangeBatches = [];
   sandbox.apiPost = async (url, body) => {
     filterChangeBatches.push([...body.codes]);
@@ -823,11 +930,37 @@ const api = ctx.__api;
   };
   api.setExpanded("major_core");
   await api.triggerRoadmapBlockSatCheck({ category: "major_core", courses }, false);
+  assert(!api.roadmapSatCache.has(`${oldSignature}::major_core`));
   assert.strictEqual(
     filterChangeBatches.length,
     1,
     `Expected stale run to abort after batch 1 on filter change, got ${filterChangeBatches.length}`
   );
+  const base = sandbox.readFilterFromControls();
+  let fields = {};
+  sandbox.readFilterFromControls = () => ({ ...base, ...fields });
+  const probe = { category: "math_science", courses: courses.slice(0, 1) };
+  const submitted = [];
+  sandbox.apiPost = async (_, body) => {
+    submitted.push(JSON.parse(JSON.stringify(body)));
+    return { results: { [body.codes[0]]: { feasible: true } } };
+  };
+  api.setExpanded(probe.category);
+  sandbox.state.workspaceVersion = 1;
+  for (const change of [{}, {locked_groups: {EE2001:"L02"}}, {blocked_sections:[{code:"CH2003",group:"L01"}]},
+      {force_include_codes:["ME2001","CH2002"]}, {custom_busy_slots:[{day:2,start_period:1,end_period:2}]}]) {
+    Object.assign(fields, change);
+    const before = submitted.length;
+    await api.triggerRoadmapBlockSatCheck(probe);
+    assert.strictEqual(submitted.length, before + 1);
+    assert.strictEqual(JSON.stringify(submitted.at(-1).filter), JSON.stringify(sandbox.readFilterFromControls()));
+  }
+  fields.force_include_codes.reverse();
+  await api.triggerRoadmapBlockSatCheck(probe);
+  assert.strictEqual(submitted.length, 5);
+  sandbox.state.workspaceVersion++;
+  await api.triggerRoadmapBlockSatCheck(probe);
+  assert.strictEqual(submitted.at(-1).workspace_version, 2);
 
   // Collapsing the block mid-batch stops subsequent batches while keeping batch 1 cached
   const collapseBatches = [];
@@ -1491,6 +1624,7 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
             gcal_create_count = 0
             gcal_created_summary = "TKB HK262 — BK Plan"
             gcal_remote_events: dict[str, dict[str, Any]] = {}
+            deleted_events: list[str] = []
             gcal_next_ev = 1
 
             def _enrich_demo_payload(data: dict[str, Any]) -> dict[str, Any]:
@@ -1557,7 +1691,7 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
                 method = route.request.method.upper()
                 cors_headers = {
                     "Access-Control-Allow-Origin": "*",
-                    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                    "Access-Control-Allow-Headers": "Authorization, Content-Type, If-Match",
                     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
                 }
                 if method == "OPTIONS":
@@ -1593,7 +1727,10 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
                             }
                         ]
                         if gcal_create_count > 0
-                        else []
+                        else [
+                            {"id": name, "summary": gcal_created_summary, "accessRole": "owner"}
+                            for name in ("personal-a", "personal-b")
+                        ]
                     )
                     route.fulfill(
                         status=200,
@@ -1640,6 +1777,7 @@ def test_playwright_w44_week_busy_blocks_roadmap_batches_and_gcal_reuse(tmp_path
                     return
                 if method == "DELETE" and "/events/" in url:
                     eid = url.rsplit("/", 1)[-1]
+                    deleted_events.append(eid)
                     gcal_remote_events.pop(eid, None)
                     route.fulfill(status=204, headers=cors_headers, body="")
                     return
@@ -1674,7 +1812,6 @@ window.google = {
                     body=gsi_mock_js,
                 ),
             )
-            page.add_init_script(gsi_mock_js)
 
             page.goto(base_url, wait_until="domcontentloaded")
             page.wait_for_function("() => window.__BKPLAN_APP_READY__ === true", timeout=10_000)
@@ -1770,6 +1907,18 @@ window.google = {
                 f"First GCal push failed: class={first_status_cls!r} text={first_status_txt!r}"
             )
             assert gcal_create_count == 1
+            previous = set(gcal_remote_events)
+            assert previous
+            tags = next(iter(gcal_remote_events.values()))["extendedProperties"]["private"]
+            gcal_remote_events.update(
+                {
+                    "personal": {"summary": "Private"},
+                    "other-term": {
+                        "extendedProperties": {"private": {**tags, "bkplanKey": "HK251"}}
+                    },
+                    "legacy": {"extendedProperties": {"private": {"bkplanManaged": "1"}}},
+                }
+            )
             page.click("#btnPushGcalApi")
             page.wait_for_function(
                 "() => { const el = document.querySelector('#calGapiStatus'); return el && !el.hidden && (el.textContent.includes('không tạo lịch trùng') || el.classList.contains('is-error')); }",
@@ -1781,6 +1930,8 @@ window.google = {
                 f"Second GCal push unexpected status: class={second_status_cls!r} text={second_status_txt!r}"
             )
             assert gcal_create_count == 1, "Second GCal push must reuse existing secondary calendar"
+            assert sorted(deleted_events) == sorted(previous)
+            assert {"personal", "other-term", "legacy"} <= gcal_remote_events.keys()
 
             # 5. Mobile 390x844 viewport check for #customBlockModal (#cbWeekPresets / #cbWeeksInput / #cbWeeksHint)
             page.click("#btnModePlanner")

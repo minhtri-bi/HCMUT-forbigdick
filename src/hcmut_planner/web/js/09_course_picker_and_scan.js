@@ -635,7 +635,9 @@
         state.publicDemo = true;
         tm.isDemo = false;
       }
-      tm.error = err.message || "Không thể thêm môn TCTD.";
+      tm.error = err.code === "QUEUE_FULL" && err.retryAfter
+        ? `Hàng đợi quét đã đầy. Thử lại sau ${err.retryAfter} giây.`
+        : err.message || "Không thể thêm môn TCTD.";
       renderTctdResultsList();
       showToast(tm.error, "error");
     } finally {
@@ -2341,8 +2343,12 @@
       const variantIndex = getSelectedVariantIndex(rank);
       const { blob, disposition } = await apiPost("/api/export/plan.csv", {
         rank,
+        selection_id: plan?.selection_id,
         variant_index: variantIndex,
       });
+      if (getSelectedPlan()?.selection_id !== plan?.selection_id) {
+        throw new Error("Phương án đã thay đổi. Hãy xuất lại.");
+      }
       const fallbackName =
         variantIndex > 1
           ? `hcmut_plan_${rank}_v${variantIndex}.csv`

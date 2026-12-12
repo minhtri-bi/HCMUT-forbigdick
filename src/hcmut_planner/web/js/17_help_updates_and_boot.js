@@ -1447,6 +1447,7 @@
 
   // Load persisted custom blocks before initial state hydration
   state.customBlocks = loadCustomBlocks();
+  canAddCustomBlocks(0);
 
   // Start live MyBK health monitor stream immediately (works on landing & workbench)
   startMybkMonitorStream();
