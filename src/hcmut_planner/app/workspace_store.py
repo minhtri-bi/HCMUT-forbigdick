@@ -12,11 +12,17 @@ import inspect
 import re
 import secrets
 import threading
+import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
+from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any
+
+from pydantic_core import from_json, to_json
 
 from ..catalog.matcher import (
     build_program_enrichment,
@@ -115,12 +121,31 @@ def _identify_plans(result: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-@dataclass(frozen=True, slots=True)
+_SOLVE_MEMO_BYTES = 512 * 1024
+_VARIANT_MEMO_BYTES = 1024 * 1024
+
+
+def _pack_result(result: dict[str, Any]) -> bytes:
+    return zlib.compress(to_json(result), level=1)
+
+
+def _unpack_result(data: bytes) -> dict[str, Any]:
+    return from_json(zlib.decompress(data), cache_strings="keys")
+
+
+@dataclass(frozen=True)
 class SolveSnapshot:
     version: int
     revision: int
     flt: InteractiveFilter
-    result: dict[str, Any] | None
+    payload: dict[str, Any] | bytes | None
+
+    @cached_property
+    def result(self) -> dict[str, Any] | None:
+        # Demo sessions share only immutable bytes, never a published plan or its ID.
+        if isinstance(self.payload, bytes):
+            return _identify_plans(from_json(self.payload))
+        return self.payload
 
 
 class WorkspaceStore:
@@ -162,8 +187,9 @@ class WorkspaceStore:
             catalog_overlay if catalog_overlay is not None else empty_overlay()
         )
         self.last_catalog_check_at: float = float(last_catalog_check_at)
-        self._solve_memo: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
-        self._variants_memo: OrderedDict[tuple[int, str, int, int], list[dict[str, Any]]] = (
+        self._solve_memo: OrderedDict[tuple[int, bytes], bytes] = OrderedDict()
+        self._inflight: dict[tuple[int, bytes], Future[bytes]] = {}
+        self._variants_memo: OrderedDict[tuple[int, bytes, int, int], dict[str, bytes]] = (
             OrderedDict()
         )
         self._orig_program_meta: tuple[str, str, str, int | None, int] | None = None
@@ -227,6 +253,8 @@ class WorkspaceStore:
         filter_override: InteractiveFilter | None = None,
         default_prefixes: tuple[str, ...] | None = None,
         preserve_baseline: bool = False,
+        reuse_unchanged: bool = False,
+        demo_result: bytes | None = None,
     ) -> int:
         """Single atomic write gate for ``workspace`` (caller MUST hold ``self.lock``).
 
@@ -235,6 +263,22 @@ class WorkspaceStore:
         """
         if self.closed:
             raise StaleWorkspaceError()
+        # Only same-login refreshes can carry a memo across versions. Audit timestamps
+        # and cache provenance are scan metadata, not solver inputs.
+        carry = None
+        if (
+            reuse_unchanged
+            and filter_override is not None
+            and ws is not None
+            and self._workspace is not None
+        ):
+            filter_key = self.clamp_filter_for_mode(filter_override).model_dump_json().encode()
+            cached = self._solve_memo.get((self.version, filter_key))
+            if (
+                cached is not None
+                and self._workspace.model_copy(update={"scan_audit": ws.scan_audit}) == ws
+            ):
+                carry = (filter_key, cached)
         self._workspace = ws
         if clear_orig_meta:
             self._orig_program_meta = None
@@ -243,10 +287,15 @@ class WorkspaceStore:
         self.request_revision += 1
         if not preserve_baseline:
             self.snapshot = SolveSnapshot(
-                self.version, self.request_revision, filter_override or self.last_filter, None
+                self.version,
+                self.request_revision,
+                filter_override or self.last_filter,
+                demo_result,
             )
         if clear_memos:
             self.clear_memos_locked()
+            if carry is not None:
+                self._solve_memo[(self.version, carry[0])] = carry[1]
         if default_prefixes is not None:
             self.default_prefixes = tuple(default_prefixes)
         if save_cache and ws is not None and not self.is_ephemeral:
@@ -264,7 +313,6 @@ class WorkspaceStore:
         if cur_ws is None or not fetched_codes:
             return None
         new_secs = [s for s in updated_ws.sections if s.code.strip().upper() in fetched_codes]
-        kept_secs = [s for s in cur_ws.sections if s.code.strip().upper() not in fetched_codes]
         cur_course_codes = {c.code.strip().upper() for c in cur_ws.courses}
         extra_courses = [
             c
@@ -272,6 +320,11 @@ class WorkspaceStore:
             if c.code.strip().upper() in fetched_codes
             and c.code.strip().upper() not in cur_course_codes
         ]
+        if not extra_courses and new_secs == [
+            s for s in cur_ws.sections if s.code.strip().upper() in fetched_codes
+        ]:
+            return self.version
+        kept_secs = [s for s in cur_ws.sections if s.code.strip().upper() not in fetched_codes]
         merged = cur_ws.model_copy(
             update={
                 "courses": (*cur_ws.courses, *extra_courses),
@@ -311,27 +364,47 @@ class WorkspaceStore:
         MUST be called WITHOUT holding ``self.lock``.
         """
         eff_flt = self.clamp_filter_for_mode(flt)
-        memo_key = (ws_ver, eff_flt.model_dump_json())
+        memo_key = (ws_ver, eff_flt.model_dump_json().encode())
         with self.lock:
             cached = self._solve_memo.get(memo_key)
             if cached is not None:
                 self._solve_memo.move_to_end(memo_key)
-                return copy.deepcopy(cached)
+            flight = self._inflight.get(memo_key)
+            leader = flight is None
+            if cached is None and flight is None:
+                flight = self._inflight[memo_key] = Future()
             gate = self.solve_gate
 
-        if gate is not None:
-            with gate.slot():
-                res = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
-        else:
-            res = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
+        if cached is not None:
+            return _unpack_result(cached)
+        assert flight is not None
+        if not leader:
+            return _unpack_result(flight.result())
 
-        with self.lock:
-            if self.version == ws_ver:
-                self._solve_memo[memo_key] = copy.deepcopy(res)
-                self._solve_memo.move_to_end(memo_key)
-                while len(self._solve_memo) > 4:
-                    self._solve_memo.popitem(last=False)
-        return res
+        try:
+            with gate.slot() if gate is not None else nullcontext():
+                with self.lock:
+                    if self.closed or self.version != ws_ver:
+                        raise StaleWorkspaceError()
+                result = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
+            packed = _pack_result(result)
+            with self.lock:
+                if not self.closed and self.version == ws_ver:
+                    memo = self._solve_memo
+                    memo[memo_key] = packed
+                    while (
+                        len(memo) > 4
+                        or sum(len(k[1]) + len(v) for k, v in memo.items()) > _SOLVE_MEMO_BYTES
+                    ):
+                        memo.popitem(last=False)
+            flight.set_result(packed)
+            return result
+        except BaseException as exc:
+            flight.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                del self._inflight[memo_key]
 
     def get_cluster_variants(
         self,
@@ -371,33 +444,40 @@ class WorkspaceStore:
             ):
                 raise StaleWorkspaceError()
             eff_flt = flt if flt is not None else (last_flt or InteractiveFilter())
-            memo_key = (ws_ver, eff_flt.model_dump_json(), int(rank), eff_max)
+            memo_key = (ws_ver, eff_flt.model_dump_json().encode(), int(rank), eff_max)
             cached = self._variants_memo.get(memo_key)
             if cached is not None:
                 self._variants_memo.move_to_end(memo_key)
-                return copy.deepcopy(cached)
-            cluster_snap = copy.deepcopy(target_cluster)
+        if cached is not None:
+            return [_unpack_result(plan) for plan in cached.values()]
 
         variants = enumerate_cluster_variants(
             ws,
             eff_flt,
-            cluster_snap,
+            copy.deepcopy(target_cluster),
             max_variants=eff_max,
             catalog_overlay=overlay_snap,
         )
+        for variant in variants:
+            variant["selection_id"] = secrets.token_hex(16)
+            variant["matches_base"] = variant["day_schedule"] == target_cluster["day_schedule"]
+        packed = {v["selection_id"]: _pack_result(v) for v in variants}
         with self.lock:
-            if self.version != ws_ver or self.snapshot is not snapshot:
+            if self.closed or self.version != ws_ver or self.snapshot is not snapshot:
                 raise StaleWorkspaceError()
             cached = self._variants_memo.get(memo_key)
-            if cached is not None:
-                return copy.deepcopy(cached)
-            for variant in variants:
-                variant["selection_id"] = secrets.token_hex(16)
-                variant["matches_base"] = variant["day_schedule"] == target_cluster["day_schedule"]
-            self._variants_memo[memo_key] = copy.deepcopy(variants)
-            while len(self._variants_memo) > 8:
-                self._variants_memo.popitem(last=False)
-        return variants
+            if cached is None:
+                memo = self._variants_memo
+                memo[memo_key] = packed
+                # Keep the latest issued group exportable even if it alone exceeds budget.
+                while len(memo) > 1 and (
+                    len(memo) > 8
+                    or sum(len(k[1]) + sum(map(len, group.values())) for k, group in memo.items())
+                    > _VARIANT_MEMO_BYTES
+                ):
+                    memo.popitem(last=False)
+                return variants
+        return [_unpack_result(plan) for plan in cached.values()]
 
     def resolve_plan_variant_locked(self, rank: int, selection_id: str) -> dict[str, Any]:
         """Resolve an issued selection under the same lock as its workspace."""
@@ -405,10 +485,9 @@ class WorkspaceStore:
             for plan in self.last_result.get("clusters", ()):
                 if plan["selection_id"] == selection_id and plan["rank"] == rank:
                     return plan
-            for variants in self._variants_memo.values():
-                for plan in variants:
-                    if plan["selection_id"] == selection_id and plan["rank"] == rank:
-                        return plan
+            for key, variants in self._variants_memo.items():
+                if key[2] == rank and selection_id in variants:
+                    return _unpack_result(variants[selection_id])
         raise StaleWorkspaceError()
 
     def resolve_baseline_cluster_locked(self, baseline_rank: int) -> dict[str, Any] | None:
@@ -997,17 +1076,14 @@ class WorkspaceStore:
             ws = self._workspace
             overlay = self.catalog_overlay
             base_flt = self.clamp_filter_for_mode(flt or self.last_filter)
-            gate = self.solve_gate
+            ws_ver = self.version
 
         credits_map: dict[str, int] = {
             c.code.strip().upper(): int(c.credits or 0) for c in ws.courses
         }
 
         def _probe_once(probe_flt: InteractiveFilter) -> dict[str, Any]:
-            if gate is not None:
-                with gate.slot():
-                    return solve_interactive(ws, probe_flt, catalog_overlay=overlay)
-            return solve_interactive(ws, probe_flt, catalog_overlay=overlay)
+            return self.solve_with_gate_and_memo(ws, probe_flt, overlay, ws_ver)
 
         def _extract_match(res: dict[str, Any], target_code: str) -> dict[str, Any] | None:
             clusters = res.get("clusters") or []

@@ -19,14 +19,7 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from ..domain.schedule import (
-    PHYSICAL_CAMPUSES as _PHYSICAL_CAMPUSES,
-)
-from ..domain.schedule import (
-    section_has_internal_campus_violation,
-    slot_week_set,
-    slots_share_week,
-)
+from ..domain.schedule import section_has_internal_campus_violation, travel_gap_blocks
 from ..domain.text import format_weekday_short_vi
 from ..rules.academic import (
     PLAN_RANKING_LABELS,
@@ -55,6 +48,7 @@ from ..rules.zero_credit import (
     classify_zero_credit_course,
 )
 from .cluster import build_cluster_from_context
+from .conflicts import SectionConflictIndex, representative_week_bits
 from .constraints import CourseConstraintSpec
 from .context import SolveContext
 from .eligibility import _prepare_solve_context
@@ -112,6 +106,9 @@ class CpSatModelBuilder:
         self.ctx = ctx
         self.constraint_spec = constraint_spec
         self.tctd_recs_by_code = tctd_recs_by_code or {}
+        self.conflicts = SectionConflictIndex(
+            ctx.usable_sections, flt.min_gap_periods, flt.forbid_same_day_switch
+        )
 
     def build_base_model(
         self,
@@ -123,6 +120,31 @@ class CpSatModelBuilder:
         include_disallowed_zc: bool = False,
     ) -> BuiltCpModel:
         """Build the hard-constrained CP-SAT model (variables, schedule cliques, travel, and specs)."""
+        return self._build_model(
+            extra_codes,
+            track_days=track_days,
+            include_credit_bounds=include_credit_bounds,
+            include_max_retakes=include_max_retakes,
+            include_disallowed_zc=include_disallowed_zc,
+        )
+
+    def build_pair_feasibility_model(self, left: str, right: str) -> cp_model.CpModel:
+        """Check this course pair and its D1 obligations without scored schedule variables."""
+        built = self._build_model([left, right], feasibility_only=True)
+        built.model.add(built.take_var[left] == 1)
+        built.model.add(built.take_var[right] == 1)
+        return built.model
+
+    def _build_model(
+        self,
+        extra_codes: list[str],
+        *,
+        track_days: bool = False,
+        include_credit_bounds: bool = False,
+        include_max_retakes: bool = False,
+        include_disallowed_zc: bool = False,
+        feasibility_only: bool = False,
+    ) -> BuiltCpModel:
         ctx = self.ctx
         flt = self.flt
         if tuple(extra_codes) == self.constraint_spec.candidate_codes:
@@ -133,7 +155,6 @@ class CpSatModelBuilder:
         model = cp_model.CpModel()
         take_var: dict[str, cp_model.IntVar] = {}
         sec_vars: dict[tuple[str, int], tuple[cp_model.IntVar, WorkspaceSection]] = {}
-        all_sec_entries: list[tuple[str, int, cp_model.IntVar, WorkspaceSection]] = []
         d1_edit_flags: list[cp_model.IntVar] = []
 
         # D1 mandatory courses
@@ -145,7 +166,6 @@ class CpSatModelBuilder:
             for idx, s in enumerate(secs):
                 v = model.new_bool_var(f"d1_{code}_{idx}")
                 sec_vars[(code, idx)] = (v, s)
-                all_sec_entries.append((code, idx, v, s))
                 c_vars.append(v)
                 if spec.is_counted_d1_edit(code, s):
                     d1_edit_flags.append(v)
@@ -165,7 +185,6 @@ class CpSatModelBuilder:
             for idx, s in enumerate(secs):
                 v = model.new_bool_var(f"sec_{code}_{idx}")
                 sec_vars[(code, idx)] = (v, s)
-                all_sec_entries.append((code, idx, v, s))
                 c_vars.append(v)
                 if not spec.is_section_internally_allowed(code, s):
                     model.add(v == 0)
@@ -180,74 +199,42 @@ class CpSatModelBuilder:
             include_disallowed_zc=include_disallowed_zc,
         )
 
-        # Pairwise week-aware time & campus-travel conflicts
-        cell_known: dict[tuple[int, int], dict[int, dict[int, cp_model.IntVar]]] = defaultdict(
-            lambda: defaultdict(dict)
-        )
-        cell_wild: dict[tuple[int, int], dict[int, cp_model.IntVar]] = defaultdict(dict)
-        day_entries: dict[int, list[tuple[str, cp_model.IntVar, WorkspaceSlot, frozenset[int]]]] = (
-            defaultdict(list)
-        )
-        for code, _idx, v, s in all_sec_entries:
-            vid = id(v)
-            for sl in s.slots:
-                w_set = slot_week_set(sl)
-                for p in range(sl.start, sl.end + 1):
-                    cell = (sl.day, p)
-                    if w_set:
-                        by_wk = cell_known[cell]
-                        for w in w_set:
-                            by_wk[w][vid] = v
-                    else:
-                        cell_wild[cell][vid] = v
-                day_entries[sl.day].append((code, v, sl, w_set))
+        if feasibility_only:
+            # Each target course already has at most one chosen section. Combine its
+            # conflicting alternatives into one clique with the other section.
+            by_code: dict[str, list[cp_model.IntVar]] = {}
+            for (code, _idx), (v, sec) in sec_vars.items():
+                for other_code, others in by_code.items():
+                    if other_code == code:
+                        continue
+                    blocked = self.conflicts.blocked_sections(other_code, sec)
+                    if blocked:
+                        clique = [v]
+                        while blocked:
+                            bit = blocked & -blocked
+                            clique.append(others[bit.bit_length() - 1])
+                            blocked ^= bit
+                        model.add_at_most_one(clique)
+                by_code.setdefault(code, []).append(v)
+            return BuiltCpModel(model, take_var, sec_vars, d1_edit_flags, [], [], {}, {}, [])
 
-        emitted_cell_cliques: set[frozenset[int]] = set()
-        for cell in set(cell_known) | set(cell_wild):
-            wild_map = cell_wild.get(cell, {})
-            by_wk = cell_known.get(cell)
-            if not by_wk:
-                if len(wild_map) > 1:
-                    ckey = frozenset(wild_map)
-                    if ckey not in emitted_cell_cliques:
-                        emitted_cell_cliques.add(ckey)
-                        model.add_at_most_one(wild_map.values())
-                continue
-            for wk_map in by_wk.values():
-                if wild_map:
-                    merged_ids = frozenset(wk_map) | frozenset(wild_map)
-                    if len(merged_ids) > 1 and merged_ids not in emitted_cell_cliques:
-                        emitted_cell_cliques.add(merged_ids)
-                        merged_vars = {**wild_map, **wk_map}
-                        model.add_at_most_one(merged_vars.values())
-                elif len(wk_map) > 1:
-                    ckey = frozenset(wk_map)
-                    if ckey not in emitted_cell_cliques:
-                        emitted_cell_cliques.add(ckey)
-                        model.add_at_most_one(wk_map.values())
+        day_entries: dict[int, list[tuple[cp_model.IntVar, WorkspaceSlot, int]]] = defaultdict(list)
+        for v, sec in sec_vars.values():
+            for slot, weeks in self.conflicts.meetings(sec):
+                day_entries[slot.day].append((v, slot, weeks))
+        emitted_cliques: set[tuple[int, ...]] = set()
+
+        def exclude_together(members: dict[int, cp_model.IntVar]) -> None:
+            if len(members) > 1:
+                key = tuple(sorted(members))
+                if key not in emitted_cliques:
+                    emitted_cliques.add(key)
+                    model.add_at_most_one(members.values())
 
         # Week-aware campus travel gap + same-day switch flags + per-week worst idle estimation
         switch_flags: list[cp_model.IntVar] = []
         idle_vars: list[cp_model.IntVar] = []
         for day, entries in day_entries.items():
-            # Pairwise travel gap conflict (only when slots share at least one week)
-            travel_seen: set[tuple[int, int]] = set()
-            for (c1, v1, sl1, w1), (c2, v2, sl2, w2) in combinations(entries, 2):
-                if c1 == c2:
-                    continue
-                if w1 and w2 and w1.isdisjoint(w2):
-                    continue
-                if {sl1.campus, sl2.campus} == _PHYSICAL_CAMPUSES:
-                    gap = max(sl1.start, sl2.start) - min(sl1.end, sl2.end) - 1
-                    if gap >= 0 and (flt.forbid_same_day_switch or gap < flt.min_gap_periods):
-                        pair_key = (min(id(v1), id(v2)), max(id(v1), id(v2)))
-                        if pair_key not in travel_seen:
-                            travel_seen.add(pair_key)
-                            model.add_at_most_one(v1, v2)
-
-            known_day_weeks = sorted({w for _, _, _, ws in entries for w in ws})
-            week_keys = known_day_weeks if known_day_weeks else [0]
-
             # Group CS1/CS2 co-occurrence and idle occupancy by active week patterns
             campus_patterns: dict[
                 tuple[tuple[int, ...], tuple[int, ...]],
@@ -258,20 +245,41 @@ class CpSatModelBuilder:
                 list[tuple[int, list[cp_model.IntVar]]],
             ] = {}
 
-            for wk in week_keys:
+            for wk in representative_week_bits(ws for _, _, ws in entries):
                 cs1_map: dict[int, cp_model.IntVar] = {}
                 cs2_map: dict[int, cp_model.IntVar] = {}
+                cs1_cells: dict[int, dict[int, cp_model.IntVar]] = defaultdict(dict)
+                cs2_cells: dict[int, dict[int, cp_model.IntVar]] = defaultdict(dict)
                 p_map: dict[int, dict[int, cp_model.IntVar]] = defaultdict(dict)
-                for _, v, sl, ws in entries:
-                    if wk != 0 and ws and wk not in ws:
+                for v, sl, ws in entries:
+                    if ws and not ws & wk:
                         continue
-                    vid = id(v)
+                    vid = v.index
+                    physical_cells = None
                     if sl.campus == "CS1":
                         cs1_map[vid] = v
+                        physical_cells = cs1_cells
                     elif sl.campus == "CS2":
                         cs2_map[vid] = v
+                        physical_cells = cs2_cells
                     for p in range(sl.start, sl.end + 1):
                         p_map[p][vid] = v
+                        if physical_cells is not None and (
+                            flt.forbid_same_day_switch or flt.min_gap_periods
+                        ):
+                            physical_cells[p][vid] = v
+                for occupied in p_map.values():
+                    exclude_together(occupied)
+                # Each campus/period cell is already a clique in this active week.
+                # For a forbidden trip, its union with the opposite cell is another
+                # clique. A locked section appearing on both sides is counted once.
+                for p, left in cs1_cells.items():
+                    for q, right in cs2_cells.items():
+                        gap = abs(p - q) - 1
+                        if gap >= 0 and travel_gap_blocks(
+                            gap, flt.min_gap_periods, flt.forbid_same_day_switch
+                        ):
+                            exclude_together(left | right)
                 if cs1_map and cs2_map:
                     cp_key = (tuple(sorted(cs1_map)), tuple(sorted(cs2_map)))
                     if cp_key not in campus_patterns:
@@ -344,7 +352,7 @@ class CpSatModelBuilder:
         if track_days:
             for day in range(2, 9):
                 entries_d = day_entries.get(day, ())
-                day_sec_vs = list({id(v): v for _, v, _, _ in entries_d}.values())
+                day_sec_vs = list({v.index: v for v, _, _ in entries_d}.values())
                 if day_sec_vs:
                     used_d = model.new_bool_var(f"used_d{day}")
                     model.add_max_equality(used_d, day_sec_vs)
@@ -352,7 +360,7 @@ class CpSatModelBuilder:
                 if 2 <= day <= 6 and entries_d:
                     am_vs = list(
                         {
-                            id(v): v for _, v, sl, _ in entries_d if sl.start <= 6 and sl.end >= 1
+                            v.index: v for v, sl, _ in entries_d if sl.start <= 6 and sl.end >= 1
                         }.values()
                     )
                     if am_vs:
@@ -361,7 +369,7 @@ class CpSatModelBuilder:
                         half_day_used_vars[(day, "am")] = used_am
                     pm_vs = list(
                         {
-                            id(v): v for _, v, sl, _ in entries_d if sl.start <= 12 and sl.end >= 7
+                            v.index: v for v, sl, _ in entries_d if sl.start <= 12 and sl.end >= 7
                         }.values()
                     )
                     if pm_vs:
@@ -743,6 +751,16 @@ class ClusterSearchRunner:
                     status_label = "TIME_LIMIT" if st == cp_model.UNKNOWN else "INFEASIBLE"
                 primary_exhausted = True
                 break
+            # D1 variables survive the next course-set exclusion. Hint the first
+            # feasible assignment, never fix sections or reuse an excluded take vector.
+            if not clusters_out and ctx.d1_map and primary_limit > 1:
+                for (code, _idx), (var, _section) in sec_vars.items():
+                    if (
+                        code in ctx.d1_map
+                        and len(ctx.usable_sections[code]) > 1
+                        and solver.boolean_value(var)
+                    ):
+                        model.add_hint(var, 1)
             chosen_codes = tuple(
                 sorted(c for c in eligible_new_codes if solver.boolean_value(take_var[c]))
             )
@@ -1082,6 +1100,7 @@ class ClusterSearchRunner:
                 cl_codes,
                 ctx.usable_sections,
                 constraint_spec=self.constraint_spec,
+                conflict_index=self.model_builder.conflicts,
                 max_nodes=1200,
                 count_only_cap=24,
             )
@@ -1090,54 +1109,28 @@ class ClusterSearchRunner:
 
     def _diagnose_pair_conflict(self, c1: str, c2: str) -> tuple[str, str]:
         ctx = self.ctx
-        flt = self.flt
         secs1 = ctx.usable_sections.get(c1, ())
         secs2 = ctx.usable_sections.get(c2, ())
         if not secs1 or not secs2:
             return "schedule_conflict", "Trùng khung giờ / đổi Đ1"
 
-        has_compatible_pair = False
-        overlap_slots: list[tuple[int, int, int]] = []
-        has_campus_only = False
-        for s1 in secs1:
-            for s2 in secs2:
-                pair_overlap: tuple[int, int, int] | None = None
-                pair_campus = False
-                for sl1 in s1.slots:
-                    for sl2 in s2.slots:
-                        if sl1.day != sl2.day or not slots_share_week(sl1, sl2):
-                            continue
-                        ov_s = max(sl1.start, sl2.start)
-                        ov_e = min(sl1.end, sl2.end)
-                        if ov_s <= ov_e:
-                            pair_overlap = (sl1.day, ov_s, ov_e)
-                            break
-                        gap = ov_s - ov_e - 1
-                        if {sl1.campus, sl2.campus} == _PHYSICAL_CAMPUSES and (
-                            flt.forbid_same_day_switch or gap < flt.min_gap_periods
-                        ):
-                            pair_campus = True
-                    if pair_overlap is not None:
-                        break
-                if pair_overlap is not None:
-                    overlap_slots.append(pair_overlap)
-                elif pair_campus:
-                    has_campus_only = True
-                else:
-                    has_compatible_pair = True
-                    break
-            if has_compatible_pair:
-                break
-
-        if not has_compatible_pair:
-            if overlap_slots:
-                d_ov, s_ov, e_ov = overlap_slots[0]
-                day_lbl = "CN" if d_ov == 8 else f"T{d_ov}"
-                p_lbl = f"tiết {s_ov}" if s_ov == e_ov else f"tiết {s_ov}–{e_ov}"
-                return "direct_overlap", f"Trùng tiết {day_lbl} ({p_lbl})"
-            if has_campus_only:
-                return "campus_gap", "Xung đột chuyển CS1–CS2"
-            return "schedule_conflict", "Trùng khung giờ / đổi Đ1"
+        index = self.model_builder.conflicts
+        all_second = (1 << len(secs2)) - 1
+        if all(index.blocked_sections(c2, first) == all_second for first in secs1):
+            # Every pairing clashes. Prefer the first concrete period intersection
+            # over a travel explanation, in the same order as the section lists.
+            for first in secs1:
+                for second in secs2:
+                    for a, wa in index.meetings(first):
+                        for b, wb in index.meetings(second):
+                            if a.day != b.day or (wa and wb and not wa & wb):
+                                continue
+                            start, end = max(a.start, b.start), min(a.end, b.end)
+                            if start <= end:
+                                day_lbl = "CN" if a.day == 8 else f"T{a.day}"
+                                p_lbl = f"tiết {start}" if start == end else f"tiết {start}–{end}"
+                                return "direct_overlap", f"Trùng tiết {day_lbl} ({p_lbl})"
+            return "campus_gap", "Xung đột chuyển CS1–CS2"
 
         if ctx.d1_map:
             if self.constraint_spec.max_d1_edits_allowed == 0:
@@ -1175,13 +1168,11 @@ class ClusterSearchRunner:
         if len(diag_pool) < 2:
             return pairwise_conflicts
         for c1, c2 in combinations(diag_pool, 2):
-            pair_built = self.model_builder.build_base_model([c1, c2])
-            pair_built.model.add(pair_built.take_var[c1] == 1)
-            pair_built.model.add(pair_built.take_var[c2] == 1)
+            model = self.model_builder.build_pair_feasibility_model(c1, c2)
             p_solver = cp_model.CpSolver()
             p_solver.parameters.num_search_workers = 1
             p_solver.parameters.max_time_in_seconds = 0.5
-            if p_solver.solve(pair_built.model) == cp_model.INFEASIBLE:
+            if p_solver.solve(model) == cp_model.INFEASIBLE:
                 cf_kind, cf_detail = self._diagnose_pair_conflict(c1, c2)
                 pref_note = (
                     f" trong nhóm {', '.join(flt.allowed_prefixes)}" if flt.allowed_prefixes else ""

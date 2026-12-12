@@ -226,6 +226,7 @@ class FifoSolveGate:
         self._cond = threading.Condition()
         self._max_concurrent = max(1, int(max_concurrent))
         self._timeout_seconds = max(0.05, float(timeout_seconds))
+        self._max_queued = _env_int("HCMUT_MAX_SOLVE_QUEUE", 12, min_value=0)
         self._active = 0
         self._waiters: deque[_SolveTicket] = deque()
 
@@ -236,6 +237,8 @@ class FifoSolveGate:
             if self._active < self._max_concurrent and not self._waiters:
                 self._active += 1
                 return _SolveTicket(granted=True)
+            if len(self._waiters) >= self._max_queued:
+                raise QueueFullError(self.SOLVE_BUSY_MSG)
             ticket = _SolveTicket(granted=False)
             self._waiters.append(ticket)
             while not ticket.granted:

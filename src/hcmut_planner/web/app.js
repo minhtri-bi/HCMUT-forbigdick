@@ -3708,10 +3708,60 @@
   }
 
   /* ---- API Helpers ---- */
+  const PLAN_TRANSPORT_HEADERS = { "X-BKPlan-Transport": "rows-v1" };
+
+  function unpackPlanResponse(data) {
+    if (data?.state?.plan_rows_v1) unpackPlanResponse(data.state);
+    const rows = data?.plan_rows_v1;
+    if (!rows) return data; // Legacy server, error, or small snapshot.
+    delete data.plan_rows_v1;
+    if (data.audit_from_result) {
+      delete data.audit_from_result;
+      data.requirements_audit = data.result.requirements_audit;
+    }
+
+    // Rows belong only to this response. Decode each read-only record at first use
+    // and release its JSON string; other plans can reuse it without another parse.
+    function rowAt(index) {
+      const row = rows[index];
+      return typeof row === "string" ? (rows[index] = JSON.parse(row)) : row;
+    }
+    function expandList(ids) {
+      for (let i = 0; i < ids.length; i++) ids[i] = rowAt(ids[i]);
+      return ids;
+    }
+    function expandSchedule(days) {
+      for (const day of Object.keys(days)) expandList(days[day]);
+      return days;
+    }
+    function defer(plan, key, expand) {
+      const refs = plan[key];
+      if (!refs || (Array.isArray(refs) && !refs.length)) return;
+      Object.defineProperty(plan, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const value = expand(refs);
+          Object.defineProperty(this, key, {
+            configurable: true, enumerable: true, writable: true, value,
+          });
+          return value;
+        },
+      });
+    }
+    for (const plan of data.result?.clusters || data.variants) {
+      defer(plan, "added_courses", expandList);
+      defer(plan, "steps", expandList);
+      defer(plan, "rubric_breakdown", expandList);
+      defer(plan, "day_schedule", expandSchedule);
+    }
+    return data;
+  }
+
   async function apiGet(url) {
     let res;
     try {
-      res = await fetch(url, { cache: "no-store" });
+      res = await fetch(url, { cache: "no-store", headers: PLAN_TRANSPORT_HEADERS });
     } catch (fetchErr) {
       throw createNetworkError(fetchErr);
     }
@@ -3740,7 +3790,7 @@
       throw apiErr;
     }
     markConnectionRecoveredIfNeeded();
-    return data;
+    return unpackPlanResponse(data);
   }
 
   async function apiPost(url, payload) {
@@ -3749,6 +3799,7 @@
       res = await fetch(url, {
         method: "POST",
         headers: {
+          ...PLAN_TRANSPORT_HEADERS,
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
         },
@@ -3796,7 +3847,7 @@
       throw apiErr;
     }
     markConnectionRecoveredIfNeeded();
-    return data;
+    return unpackPlanResponse(data);
   }
 
   function downloadCsvBlob(blob, fallbackName, disposition) {
@@ -5927,11 +5978,11 @@
         const diffLabel = String(
           v.diff_label || (vIdx === 1 ? "Mặc định tối ưu" : `Cách xếp #${vIdx}`)
         ).trim();
-        const daysUsed = Array.isArray(v.days_used)
+        const daysUsed = v.study_days ?? (Array.isArray(v.days_used)
           ? v.days_used.length
           : Number.isFinite(Number(v.days_used)) && Number(v.days_used) > 0
             ? Number(v.days_used)
-            : Object.keys(v.day_schedule || {}).filter((k) => (v.day_schedule[k] || []).length > 0).length;
+            : Object.keys(v.day_schedule || {}).filter((k) => (v.day_schedule[k] || []).length > 0).length);
         const d1Edits = Number(
           v.d1_edits_count ?? (Array.isArray(v.d1_edits) ? v.d1_edits.length : v.d1_edits) ?? 0
         );
@@ -5970,12 +6021,7 @@
       if (state.solveSeq !== seqAtStart || !variants.length) return;
       const chosen = variants.find((v) => v.variant_index === targetIdx);
       if (!chosen?.selection_id) throw new Error("Hãy tải lại phương án mới nhất.");
-      state.activeVariantByRank[rank] = {
-        ...chosen,
-        rank,
-        variant_index: chosen.variant_index,
-        variant_total: Number(chosen.variant_total || variants.length),
-      };
+      state.activeVariantByRank[rank] = chosen;
       renderSelectedPlanStage();
       syncSelectedPlanReminders({ refreshPreview: true });
       pulsePlanRank();
@@ -6120,80 +6166,7 @@
         });
         btnPlanScore.classList.remove("pill-emerald", "pill-blue", "pill-amber");
         btnPlanScore.classList.add(sc >= 85 ? "pill-emerald" : sc >= 74 ? "pill-blue" : "pill-amber");
-        const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
-        if ($("scorePopSub")) {
-          const activeItems = breakdown.filter(
-            (it) => it.active !== false && Number(it.max_score ?? 0) > 0
-          );
-          const inactiveItems = breakdown.filter(
-            (it) => it.active === false && Number(it.max_score ?? 0) === 0
-          );
-          const totalCrit = breakdown.length || 12;
-          if (inactiveItems.length > 0 && activeItems.length > 0) {
-            const notes = [];
-            if (inactiveItems.some((it) => it.key === "d1_stability")) notes.push("chưa có Đ1");
-            if (inactiveItems.some((it) => it.key === "zero_credit_compliance")) notes.push("đủ 0 TC");
-            const suffix = notes.length ? notes.join(", ") : `${inactiveItems.length} tự phân bổ`;
-            $("scorePopSub").textContent = `Phương án #${plan.rank} · ${activeItems.length}/${totalCrit} tiêu chí hoạt động · 100đ (${suffix})`;
-          } else {
-            $("scorePopSub").textContent = `Phương án #${plan.rank} · 4 trụ cột · ${totalCrit} tiêu chí · 100đ`;
-          }
-        }
-        if ($("scoreBreakdownList")) {
-          const groups = groupRubricItemsByPillar(breakdown);
-          $("scoreBreakdownList").innerHTML = groups
-            .map((grp) => {
-              const pillarScore = grp.items.reduce(
-                (acc, it) => acc + (it.active === false ? 0 : Number(it.score ?? 0)),
-                0
-              );
-              const pillarMax = grp.items.reduce(
-                (acc, it) => acc + (it.active === false ? 0 : Number(it.max_score ?? 0)),
-                0
-              );
-              const rowsHtml = grp.items
-                .map((item) => {
-                  const rawMax = Number(item.max_score ?? 0);
-                  const isInactive = item.active === false && rawMax === 0;
-                  if (isInactive) {
-                    return `
-                      <div class="score-bar-item is-inactive">
-                        <div class="score-bar-head">
-                          <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
-                          <span class="pill pill-neutral">Tự phân bổ</span>
-                        </div>
-                        <div class="score-bar-track" aria-hidden="true"></div>
-                        ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
-                      </div>`;
-                  }
-                  const val = Number(item.score ?? 0);
-                  const maxVal = Math.max(0.1, rawMax || 1);
-                  const pct = Math.max(0, Math.min(100, (val / maxVal) * 100));
-                  const fillCls = pct >= 85 ? "is-great" : pct >= 65 ? "is-good" : "is-fair";
-                  return `
-                    <div class="score-bar-item">
-                      <div class="score-bar-head">
-                        <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
-                        <span class="score-bar-val num">${formatRubricPoints(val)}/${formatRubricPoints(maxVal)}đ</span>
-                      </div>
-                      <div class="score-bar-track" aria-hidden="true">
-                        <div class="score-bar-fill ${fillCls}" style="width: ${pct.toFixed(1)}%"></div>
-                      </div>
-                      ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
-                    </div>`;
-                })
-                .join("");
-              return `
-                <div class="rubric-pillar-group" data-pillar="${escapeHtml(grp.id)}">
-                  <div class="rubric-pillar-head">
-                    <span>${escapeHtml(grp.label)}</span>
-                    <span class="rubric-pillar-sub num">${formatRubricPoints(pillarScore)}/${formatRubricPoints(pillarMax)}đ</span>
-                  </div>
-                  ${rowsHtml}
-                </div>`;
-            })
-            .join("");
-        }
+        if ($("scorePopover") && !$("scorePopover").hidden) renderPlanScoreDetails(plan);
       } else {
         scoreAnchor.hidden = true;
         if ($("scorePopover")) $("scorePopover").hidden = true;
@@ -6242,6 +6215,83 @@
     renderMobileAgenda(plan);
     renderD2StepsChecklist(plan);
     renderPlanDock(plan);
+  }
+
+  function renderPlanScoreDetails(plan) {
+    const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
+    if ($("scorePopSub")) {
+      const activeItems = breakdown.filter(
+        (it) => it.active !== false && Number(it.max_score ?? 0) > 0
+      );
+      const inactiveItems = breakdown.filter(
+        (it) => it.active === false && Number(it.max_score ?? 0) === 0
+      );
+      const totalCrit = breakdown.length || 12;
+      if (inactiveItems.length > 0 && activeItems.length > 0) {
+        const notes = [];
+        if (inactiveItems.some((it) => it.key === "d1_stability")) notes.push("chưa có Đ1");
+        if (inactiveItems.some((it) => it.key === "zero_credit_compliance")) notes.push("đủ 0 TC");
+        const suffix = notes.length ? notes.join(", ") : `${inactiveItems.length} tự phân bổ`;
+        $("scorePopSub").textContent = `Phương án #${plan.rank} · ${activeItems.length}/${totalCrit} tiêu chí hoạt động · 100đ (${suffix})`;
+      } else {
+        $("scorePopSub").textContent = `Phương án #${plan.rank} · 4 trụ cột · ${totalCrit} tiêu chí · 100đ`;
+      }
+    }
+    if ($("scoreBreakdownList")) {
+      const groups = groupRubricItemsByPillar(breakdown);
+      $("scoreBreakdownList").innerHTML = groups
+        .map((grp) => {
+          const pillarScore = grp.items.reduce(
+            (acc, it) => acc + (it.active === false ? 0 : Number(it.score ?? 0)),
+            0
+          );
+          const pillarMax = grp.items.reduce(
+            (acc, it) => acc + (it.active === false ? 0 : Number(it.max_score ?? 0)),
+            0
+          );
+          const rowsHtml = grp.items
+            .map((item) => {
+              const rawMax = Number(item.max_score ?? 0);
+              const isInactive = item.active === false && rawMax === 0;
+              if (isInactive) {
+                return `
+                  <div class="score-bar-item is-inactive">
+                    <div class="score-bar-head">
+                      <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
+                      <span class="pill pill-neutral">Tự phân bổ</span>
+                    </div>
+                    <div class="score-bar-track" aria-hidden="true"></div>
+                    ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                  </div>`;
+              }
+              const val = Number(item.score ?? 0);
+              const maxVal = Math.max(0.1, rawMax || 1);
+              const pct = Math.max(0, Math.min(100, (val / maxVal) * 100));
+              const fillCls = pct >= 85 ? "is-great" : pct >= 65 ? "is-good" : "is-fair";
+              return `
+                <div class="score-bar-item">
+                  <div class="score-bar-head">
+                    <span class="score-bar-label">${escapeHtml(item.label || item.key || "")}</span>
+                    <span class="score-bar-val num">${formatRubricPoints(val)}/${formatRubricPoints(maxVal)}đ</span>
+                  </div>
+                  <div class="score-bar-track" aria-hidden="true">
+                    <div class="score-bar-fill ${fillCls}" style="width: ${pct.toFixed(1)}%"></div>
+                  </div>
+                  ${item.detail ? `<div class="score-bar-detail">${escapeHtml(item.detail)}</div>` : ""}
+                </div>`;
+            })
+            .join("");
+          return `
+            <div class="rubric-pillar-group" data-pillar="${escapeHtml(grp.id)}">
+              <div class="rubric-pillar-head">
+                <span>${escapeHtml(grp.label)}</span>
+                <span class="rubric-pillar-sub num">${formatRubricPoints(pillarScore)}/${formatRubricPoints(pillarMax)}đ</span>
+              </div>
+              ${rowsHtml}
+            </div>`;
+        })
+        .join("");
+    }
   }
 
   function getSlotSeatStats(it) {
@@ -7133,15 +7183,7 @@
     if (!clusters.length) return null;
     const base = clusters.find((c) => c.rank === state.selectedRank) || clusters[0] || null;
     if (!base) return null;
-    const activeVar = state.activeVariantByRank?.[base.rank];
-    if (activeVar) {
-      return {
-        ...activeVar,
-        rank: base.rank,
-        variant_count: Number(base.variant_count || activeVar.variant_total || 1),
-      };
-    }
-    return base;
+    return state.activeVariantByRank?.[base.rank] || base;
   }
 
   function getSelectedVariantIndex(rankOverride = null) {
@@ -14323,6 +14365,7 @@
     if (!pop) return;
     const open = pop.hidden;
     if (open) {
+      renderPlanScoreDetails(getSelectedPlan());
       closeThemePopover(false);
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;

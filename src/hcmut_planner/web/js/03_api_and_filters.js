@@ -1,8 +1,58 @@
   /* ---- API Helpers ---- */
+  const PLAN_TRANSPORT_HEADERS = { "X-BKPlan-Transport": "rows-v1" };
+
+  function unpackPlanResponse(data) {
+    if (data?.state?.plan_rows_v1) unpackPlanResponse(data.state);
+    const rows = data?.plan_rows_v1;
+    if (!rows) return data; // Legacy server, error, or small snapshot.
+    delete data.plan_rows_v1;
+    if (data.audit_from_result) {
+      delete data.audit_from_result;
+      data.requirements_audit = data.result.requirements_audit;
+    }
+
+    // Rows belong only to this response. Decode each read-only record at first use
+    // and release its JSON string; other plans can reuse it without another parse.
+    function rowAt(index) {
+      const row = rows[index];
+      return typeof row === "string" ? (rows[index] = JSON.parse(row)) : row;
+    }
+    function expandList(ids) {
+      for (let i = 0; i < ids.length; i++) ids[i] = rowAt(ids[i]);
+      return ids;
+    }
+    function expandSchedule(days) {
+      for (const day of Object.keys(days)) expandList(days[day]);
+      return days;
+    }
+    function defer(plan, key, expand) {
+      const refs = plan[key];
+      if (!refs || (Array.isArray(refs) && !refs.length)) return;
+      Object.defineProperty(plan, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const value = expand(refs);
+          Object.defineProperty(this, key, {
+            configurable: true, enumerable: true, writable: true, value,
+          });
+          return value;
+        },
+      });
+    }
+    for (const plan of data.result?.clusters || data.variants) {
+      defer(plan, "added_courses", expandList);
+      defer(plan, "steps", expandList);
+      defer(plan, "rubric_breakdown", expandList);
+      defer(plan, "day_schedule", expandSchedule);
+    }
+    return data;
+  }
+
   async function apiGet(url) {
     let res;
     try {
-      res = await fetch(url, { cache: "no-store" });
+      res = await fetch(url, { cache: "no-store", headers: PLAN_TRANSPORT_HEADERS });
     } catch (fetchErr) {
       throw createNetworkError(fetchErr);
     }
@@ -31,7 +81,7 @@
       throw apiErr;
     }
     markConnectionRecoveredIfNeeded();
-    return data;
+    return unpackPlanResponse(data);
   }
 
   async function apiPost(url, payload) {
@@ -40,6 +90,7 @@
       res = await fetch(url, {
         method: "POST",
         headers: {
+          ...PLAN_TRANSPORT_HEADERS,
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
         },
@@ -87,7 +138,7 @@
       throw apiErr;
     }
     markConnectionRecoveredIfNeeded();
-    return data;
+    return unpackPlanResponse(data);
   }
 
   function downloadCsvBlob(blob, fallbackName, disposition) {

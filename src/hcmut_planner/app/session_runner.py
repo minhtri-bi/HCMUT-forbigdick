@@ -456,6 +456,7 @@ class MybkSessionRunner:
                         clear_orig_meta=False,
                         clear_memos=True,
                         filter_override=updated_flt,
+                        reuse_unchanged=True,
                     )
                     revision = store.request_revision
 
@@ -530,6 +531,7 @@ class MybkSessionRunner:
                     clear_memos=True,
                     save_cache=True,
                     filter_override=updated_flt,
+                    reuse_unchanged=True,
                 )
                 revision = store.request_revision
                 if fresh_session_box and has_valid_mybk_cookies(fresh_session_box):
@@ -631,11 +633,8 @@ class MybkSessionRunner:
                 and self._ctdt_tkb_cache[0] == eff_user_norm
                 and (monotonic() - self._ctdt_tkb_cache[1]) < _CTDT_TKB_SESSION_CACHE_TTL_SECONDS
             ):
-                cached_ctdt_tkb = (
-                    copy.deepcopy(self._ctdt_tkb_cache[2]),
-                    copy.deepcopy(self._ctdt_tkb_cache[3]),
-                    self._ctdt_tkb_cache[4],
-                )
+                # The scanner copies inputs on use and returns detached cache data.
+                cached_ctdt_tkb = self._ctdt_tkb_cache[2:]
 
             existing_ws = cur_ws if same_login and (only_codes or tkb_only) else None
             existing_flt = store.last_filter if existing_ws is not None else None
@@ -806,8 +805,8 @@ class MybkSessionRunner:
                         self._ctdt_tkb_cache = (
                             eff_user_norm,
                             monotonic(),
-                            copy.deepcopy(ctdt_tkb_box["ctdt_data"]),
-                            copy.deepcopy(ctdt_tkb_box["tkb_data"]),
+                            ctdt_tkb_box["ctdt_data"],
+                            ctdt_tkb_box["tkb_data"],
                             str(ctdt_tkb_box.get("diag_note") or ""),
                         )
                     if mode == "credentials" and eff_user_norm:
@@ -848,6 +847,7 @@ class MybkSessionRunner:
                             clear_memos=True,
                             save_cache=True,
                             filter_override=eff_flt,
+                            reuse_unchanged=existing_ws is not None,
                         )
                         revision = store.request_revision
                         if fresh_session_box:
@@ -926,8 +926,8 @@ class MybkSessionRunner:
                             self._ctdt_tkb_cache = (
                                 eff_user_norm,
                                 monotonic(),
-                                copy.deepcopy(ctdt_tkb_box["ctdt_data"]),
-                                copy.deepcopy(ctdt_tkb_box["tkb_data"]),
+                                ctdt_tkb_box["ctdt_data"],
+                                ctdt_tkb_box["tkb_data"],
                                 str(ctdt_tkb_box.get("diag_note") or ""),
                             )
                         if mode == "credentials" and eff_user_norm:

@@ -8,6 +8,7 @@ from typing import Any
 from ..planner.calendar_ics import format_ical_calendar, safe_ics_filename
 from ..planner.export import export_clusters_csv, export_plan_detail_csv
 from .errors import StaleWorkspaceError, _safe_csv_slug
+from .plan_transport import send_plan_json
 from .routes_context import ServerContext
 from .schemas import (
     CalendarExportRequest,
@@ -36,8 +37,8 @@ def handle_post(
             SolveRequest.model_validate(body, context=ws_pref_ctx)
         )
         result = cur_state.run_solve(flt)
-        handler._send_json(
-            HTTPStatus.OK,
+        send_plan_json(
+            handler,
             {
                 "ok": True,
                 "filter": flt.model_dump(),
@@ -112,8 +113,8 @@ def handle_post(
             max_variants=req_var.max_variants,
             base_selection_id=req_var.base_selection_id,
         )
-        handler._send_json(
-            HTTPStatus.OK,
+        send_plan_json(
+            handler,
             {
                 "rank": req_var.rank,
                 "variant_count": len(variants),

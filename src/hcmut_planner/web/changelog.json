@@ -1,5 +1,19 @@
 [
   {
+    "id": "2026-12-13-giam-thoi-gian-cho-khi-quet",
+    "deployed_at": "2026-12-13T04:34:24+07:00",
+    "title": "Giảm thời gian chờ khi quét MyBK và xếp lịch",
+    "bullets": [
+      "Quét MyBK: gộp lượt tra cứu lớp trùng nhau và tự giảm số yêu cầu khi MyBK quá tải để các phiên đang quét lần lượt được phục vụ.",
+      "Xếp lịch: dùng lại kết quả khi quét bổ sung không làm thay đổi dữ liệu hoặc bộ lọc, tránh tính lại cùng một lịch ở nhiều tab.",
+      "Xếp lịch: kiểm tra các nhóm trùng tiết theo từng tuần học và khoảng nghỉ chuyển cơ sở cùng lúc để giảm thời gian tìm phương án.",
+      "Xếp lịch: chỉ đọc chi tiết từng phương án và bảng điểm xếp hạng khi cần, giúp tải danh sách nhiều lịch nhẹ hơn.",
+      "Bản dùng thử: giảm bộ nhớ khi mở phiên mới, vẫn giữ riêng bộ lọc và lịch đã chọn của từng người.",
+      "MyBK Monitor và Radar: tách kết nối cập nhật trực tiếp để sinh viên vẫn có thể mở trang và xem lịch khi nhiều người cùng theo dõi."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-12-giu-dung-phuong-an-khi-xep-c",
     "deployed_at": "2026-12-12T17:24:18+07:00",
     "title": "Giữ đúng phương án khi xếp, chia sẻ và xuất lịch",

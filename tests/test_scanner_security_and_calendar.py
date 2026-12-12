@@ -386,8 +386,16 @@ def test_swr_cache_no_detached_threads_after_http_close_and_no_empty_poisoning(
 # ---------------------------------------------------------------------------
 
 
-def test_shared_dkmh_cache_rejects_http200_overload_and_scrubs_student_action() -> None:
+def test_shared_dkmh_cache_rejects_http200_overload_and_scrubs_student_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """H-SEC-8: HTTP 200 overload/empty HTML retries instead of caching [], 0-sec not negative-cached, action scrubbed."""
+    # Synthetic overload must not throttle later tests in the same process.
+    monkeypatch.setattr(
+        mybk_http_client,
+        "_PUBLIC_READS",
+        mybk_http_client._AimdConcurrencyController(initial_limit=4),
+    )
     clear_shared_dkmh_cache()
 
     # 1. _post_with_retry retries HTTP 200 overload & empty HTML, succeeding on retry
@@ -515,8 +523,16 @@ def test_shared_dkmh_cache_rejects_http200_overload_and_scrubs_student_action() 
 # ---------------------------------------------------------------------------
 
 
-def test_struts_reprime_single_flight_dedup_barrier_and_no_false_gen_increment() -> None:
+def test_struts_reprime_single_flight_dedup_barrier_and_no_false_gen_increment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """H-BUG-4: 2 concurrent 500s re-prime once; peers pause on barrier; failed/SSO re-prime does not bump gen."""
+    # Exercise two concurrent failures independently of any previous cooldown.
+    monkeypatch.setattr(
+        mybk_http_client,
+        "_PUBLIC_READS",
+        mybk_http_client._AimdConcurrencyController(initial_limit=2),
+    )
     # Part 1: 2 concurrent workers hit HTTP 500 -> exactly 1 re-prime; 3rd peer pauses until re-prime finishes
     reprime_form_calls = 0
     reprime_in_progress = threading.Event()

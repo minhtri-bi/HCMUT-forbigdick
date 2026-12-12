@@ -25,6 +25,8 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 
+from pydantic_core import to_json
+
 from ..domain.calendar_math import parse_semester_number
 from ..domain.models import (
     CustomBusySlot,
@@ -704,7 +706,7 @@ class AppState:
                 else None
             ),
             "filter": self.last_filter.model_dump(),
-            "result": self.last_result,
+            "result": res_snap,
             "requirements_audit": (
                 res_snap.get("requirements_audit") if isinstance(res_snap, dict) else None
             ),
@@ -1141,13 +1143,13 @@ class SessionManager:
         self.health_monitor: MybkHealthMonitor | None = None
         self.seat_feed_hub: SeatFeedHub | None = None
         self.seat_observer: EphemeralObserverPoller | None = None
-        self._demo_template: tuple[WorkspaceData, InteractiveFilter, dict[str, Any]] | None = None
+        self._demo_template: tuple[WorkspaceData, InteractiveFilter, bytes] | None = None
         if self.public_demo:
             if demo_template is not None:
                 self._demo_template = (
                     copy.deepcopy(demo_template[0]),
                     copy.deepcopy(demo_template[1]),
-                    copy.deepcopy(demo_template[2]),
+                    to_json(demo_template[2]),
                 )
             else:
                 seed_state = AppState(
@@ -1161,9 +1163,9 @@ class SessionManager:
                 seed_res = seed_state.load_workspace(_load_demo_workspace(), save_cache=False)
                 assert seed_state.workspace is not None
                 self._demo_template = (
-                    copy.deepcopy(seed_state.workspace),
-                    copy.deepcopy(seed_state.last_filter),
-                    copy.deepcopy(seed_res),
+                    seed_state.workspace,
+                    seed_state.last_filter,
+                    to_json(seed_res),
                 )
 
     def set_evict_callback(self, cb: Callable[[str], Any] | None) -> None:
@@ -1199,11 +1201,16 @@ class SessionManager:
         if self.public_demo and self._demo_template is not None:
             tmpl_ws, tmpl_flt, tmpl_res = self._demo_template
             st.workspace_store.set_workspace_locked(
-                copy.deepcopy(tmpl_ws),
-                filter_override=copy.deepcopy(tmpl_flt),
+                tmpl_ws.model_copy(
+                    update={
+                        "registered_d1": tmpl_ws.registered_d1.copy(),
+                        "scan_audit": tmpl_ws.scan_audit.model_copy(),
+                    }
+                ),
+                filter_override=tmpl_flt.model_copy(deep=True),
+                demo_result=tmpl_res,
                 default_prefixes=tuple(tmpl_flt.allowed_prefixes),
             )
-            st.last_result = copy.deepcopy(tmpl_res)
         return st
 
     def _cleanup_evicted_states(self, evicted_states: Sequence[AppState]) -> None:

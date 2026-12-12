@@ -16,6 +16,7 @@ from ..domain.schedule import (
     section_matches_group,
 )
 from .cluster import _format_day_labels, build_cluster_from_context
+from .conflicts import SectionConflictIndex
 from .constraints import CourseConstraintSpec
 from .eligibility import _prepare_solve_context
 from .rubric import (
@@ -25,7 +26,6 @@ from .rubric import (
     _friend_adjusted_rubric_score,
     _section_hits_busy_slots,
     _section_matches_friend_group,
-    _sections_conflict,
     score_plan_rubric,
 )
 
@@ -42,6 +42,7 @@ def _enumerate_section_assignments(
     forbid_same_day_switch: bool = False,
     uncounted_d1_codes: set[str] | frozenset[str] = frozenset(),
     constraint_spec: CourseConstraintSpec | None = None,
+    conflict_index: SectionConflictIndex | None = None,
     max_raw: int = 240,
     max_nodes: int = 4000,
     count_only_cap: int | None = None,
@@ -79,6 +80,10 @@ def _enumerate_section_assignments(
         if not candidate_sections.get(c):
             return [], 0
 
+    if conflict_index is None:
+        conflict_index = SectionConflictIndex(candidate_sections, eff_min_gap, eff_forbid_switch)
+    index = conflict_index
+
     eff_cap = count_only_cap if count_only_cap is not None else max_raw
     found: list[dict[str, WorkspaceSection]] = []
     count = [0]
@@ -98,7 +103,12 @@ def _enumerate_section_assignments(
         cur_d1 = eff_d1_map.get(c)
         is_locked = c in eff_locked_map
         is_uncounted = c in eff_uncounted
-        for sec in candidate_sections[c]:
+        blocked = 0
+        for other in chosen.values():
+            blocked |= index.blocked_sections(c, other)
+        for section_idx, sec in enumerate(candidate_sections[c]):
+            if blocked & (1 << section_idx):
+                continue
             if constraint_spec is not None:
                 if not constraint_spec.is_section_internally_allowed(c, sec):
                     continue
@@ -123,13 +133,6 @@ def _enumerate_section_assignments(
                 )
             next_edits = d1_edits_used + (1 if is_counted_d1_edit else 0)
             if next_edits > eff_max_edits:
-                continue
-            conflict = False
-            for other_sec in chosen.values():
-                if _sections_conflict(sec, other_sec, eff_min_gap, eff_forbid_switch):
-                    conflict = True
-                    break
-            if conflict:
                 continue
             chosen[c] = sec
             _bt(idx + 1, next_edits)

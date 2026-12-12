@@ -44,7 +44,7 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
-from .http_client import _decompress_http_body
+from .http_client import _decompress_http_body, _dkmh_attempt, _observe_dkmh_attempt
 from .monitor import (
     DKMH_PROBE_URL,
     MybkHealthMonitor,
@@ -1097,6 +1097,8 @@ class EphemeralObserverPoller:
             with self._lock:
                 if not self._is_gen_active_locked(expected_gen, thread_stop):
                     raise _ObserverAbortedError
+                if self._clock() >= self._expires_mono:
+                    raise ObserverSessionRevokedError("Session cookie TTL expired")
                 return self._cookie_header
         if cookie_header is not None:
             return cookie_header
@@ -1184,19 +1186,24 @@ class EphemeralObserverPoller:
                 f"Observer blocked non-allowlisted request: POST {safe_p} "
                 "(only 3 non-PII public DKMH actions allowed)"
             )
-        eff_cookie = self._read_cookie_header_for_request(
-            cookie_header, expected_gen=expected_gen, thread_stop=thread_stop
-        )
-        if self._custom_fetch is not None:
-            try:
-                raw_res = self._custom_fetch(url, form_data, eff_cookie)
-            except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-                raise ObserverTransientError(
-                    f"Observer network error ({type(exc).__name__})"
-                ) from exc
-        else:
-            raw_res = self._http.post_dkmh(url, form_data, eff_cookie)
-        status, loc, body, elapsed, set_cookies = _unpack_observer_fetch_result(raw_res)
+        action = url.rsplit("/", 1)[-1]
+        with _dkmh_attempt(action) as public:
+            # Recheck the generation and cookie TTL after waiting for admission.
+            eff_cookie = self._read_cookie_header_for_request(
+                cookie_header, expected_gen=expected_gen, thread_stop=thread_stop
+            )
+            if self._custom_fetch is not None:
+                try:
+                    raw_res = self._custom_fetch(url, form_data, eff_cookie)
+                except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+                    raise ObserverTransientError(
+                        f"Observer network error ({type(exc).__name__})"
+                    ) from exc
+            else:
+                raw_res = self._http.post_dkmh(url, form_data, eff_cookie)
+            status, loc, body, elapsed, set_cookies = _unpack_observer_fetch_result(raw_res)
+            if public:
+                _observe_dkmh_attempt(action, status, loc, body)
         self._apply_response_set_cookies(
             set_cookies,
             status=status,

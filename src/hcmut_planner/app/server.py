@@ -13,10 +13,9 @@ import threading
 import webbrowser
 from collections import deque
 from collections.abc import Callable
-from contextlib import suppress
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -50,6 +49,7 @@ from .errors import (
     _validate_header_pair,
     render_error_page,
 )
+from .http_dispatch import ReadyHTTPServer, ReadyRequestHandler
 from .queues import (
     FifoScanQueue,
     FifoSolveGate,
@@ -105,7 +105,7 @@ def make_handler(
     monitor: MybkHealthMonitor | None = None,
     seat_hub: SeatFeedHub | None = None,
     seat_observer: EphemeralObserverPoller | None = None,
-) -> type[BaseHTTPRequestHandler]:
+) -> type[ReadyRequestHandler]:
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
     eff_seat_hub = seat_hub if seat_hub is not None else (state.seat_feed_hub or SeatFeedHub())
     eff_seat_observer = (
@@ -154,12 +154,8 @@ def make_handler(
         sessions.seat_observer = eff_seat_observer
         sessions.set_evict_callback(ctx.on_session_evict)
 
-    class Handler(BaseHTTPRequestHandler):
-        def setup(self) -> None:
-            if hasattr(self, "connection") and self.connection is not None:
-                with suppress(OSError):
-                    self.connection.settimeout(REQUEST_SOCKET_TIMEOUT_SECONDS)
-            super().setup()
+    class Handler(ReadyRequestHandler):
+        timeout = REQUEST_SOCKET_TIMEOUT_SECONDS
 
         def version_string(self) -> str:
             return "BKPlan"
@@ -777,12 +773,6 @@ def make_handler(
     return Handler
 
 
-class _LocalHTTPServer(ThreadingHTTPServer):
-    """Disable SO_REUSEADDR so Windows cannot dual-bind a new server behind a stale one."""
-
-    allow_reuse_address = False
-
-
 def create_server(
     *,
     host: str = "127.0.0.1",
@@ -867,13 +857,13 @@ def create_server(
         seat_observer=eff_observer,
     )
     if port == 0:
-        server: ThreadingHTTPServer = _LocalHTTPServer((host, 0), handler)
+        server: ThreadingHTTPServer = ReadyHTTPServer((host, 0), handler)
     else:
         server_bound: ThreadingHTTPServer | None = None
         last_err: OSError | None = None
         for candidate_port in range(port, min(port + 20, 65535)):
             try:
-                server_bound = _LocalHTTPServer((host, candidate_port), handler)
+                server_bound = ReadyHTTPServer((host, candidate_port), handler)
                 break
             except OSError as exc:
                 last_err = exc

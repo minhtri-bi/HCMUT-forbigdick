@@ -61,6 +61,9 @@ PERIOD_TIMES: dict[int, str] = {
 
 PHYSICAL_CAMPUSES: frozenset[str] = frozenset({"CS1", "CS2"})
 
+ALL_WEEK_BITS = (1 << 53) - 1
+_WEEK_BITS = tuple(1 << i for i in range(53))
+
 _EXEMPT_PASS_LETTER_ALIASES: dict[str, str] = {
     "M": "MT",
     "MIỄN": "MT",
@@ -150,14 +153,23 @@ def safe_parse_week_mask(raw: str) -> tuple[int, ...]:
         return ()
 
 
+def _slot_weeks(slot: ScheduleSlotLike) -> Sequence[int]:
+    return slot.weeks or safe_parse_week_mask(str(getattr(slot, "weeks_raw", "") or ""))
+
+
+def slot_week_bits(slot: ScheduleSlotLike) -> int:
+    """Encode known ISO weeks in 53 bits; zero means unknown, not an empty schedule."""
+    bits = 0
+    for value in _slot_weeks(slot):
+        week = int(value)
+        if 1 <= week <= 53:
+            bits |= _WEEK_BITS[week - 1]
+    return bits
+
+
 def slot_week_set(slot: ScheduleSlotLike) -> frozenset[int]:
     """Return canonical active week numbers (1..53) for a slot, or empty when unknown."""
-    if slot.weeks:
-        return frozenset(int(w) for w in slot.weeks if 1 <= int(w) <= 53)
-    raw = str(getattr(slot, "weeks_raw", "") or "")
-    if not raw:
-        return frozenset()
-    return frozenset(safe_parse_week_mask(raw))
+    return frozenset(w for value in _slot_weeks(slot) if 1 <= (w := int(value)) <= 53)
 
 
 def slots_share_week(left: ScheduleSlotLike, right: ScheduleSlotLike) -> bool:
@@ -166,11 +178,31 @@ def slots_share_week(left: ScheduleSlotLike, right: ScheduleSlotLike) -> bool:
     Conservative fallback: if either slot has no parsed week numbers (empty),
     treat it as spanning every week so missing data never produces an illegal clash.
     """
-    w_left = slot_week_set(left)
-    w_right = slot_week_set(right)
-    if not w_left or not w_right:
-        return True
-    return not w_left.isdisjoint(w_right)
+    return bool((slot_week_bits(left) or ALL_WEEK_BITS) & (slot_week_bits(right) or ALL_WEEK_BITS))
+
+
+def travel_gap_blocks(gap: int, min_gap: int, forbid_switch: bool) -> bool:
+    """Whether this many free periods between opposite physical campuses is insufficient."""
+    return forbid_switch or gap < min_gap
+
+
+def campus_gap_violation(
+    left: ScheduleSlotLike, right: ScheduleSlotLike, gap: int, min_gap: int, forbid_switch: bool
+) -> bool:
+    """Travel restriction for two meetings already known to be on the same day."""
+    return (
+        travel_gap_blocks(gap, min_gap, forbid_switch)
+        and left.campus != right.campus
+        and left.campus in PHYSICAL_CAMPUSES
+        and right.campus in PHYSICAL_CAMPUSES
+    )
+
+
+def period_or_travel_conflict(
+    left: ScheduleSlotLike, right: ScheduleSlotLike, min_gap: int, forbid_switch: bool
+) -> bool:
+    gap = max(left.start, right.start) - min(left.end, right.end) - 1
+    return gap < 0 or campus_gap_violation(left, right, gap, min_gap, forbid_switch)
 
 
 def slots_conflict(
@@ -180,14 +212,11 @@ def slots_conflict(
     forbid_switch: bool,
 ) -> bool:
     """Return True iff two slots conflict on period overlap or CS1<->CS2 travel in a shared week."""
-    if left.day != right.day:
-        return False
-    if not slots_share_week(left, right):
-        return False
-    gap = max(left.start, right.start) - min(left.end, right.end) - 1
-    if gap < 0:
-        return True
-    return {left.campus, right.campus} == PHYSICAL_CAMPUSES and (forbid_switch or gap < min_gap)
+    return (
+        left.day == right.day
+        and period_or_travel_conflict(left, right, min_gap, forbid_switch)
+        and slots_share_week(left, right)
+    )
 
 
 def sections_conflict(
@@ -276,9 +305,17 @@ def section_schedule_signature(
 
 def day_has_campus_switch(slots: Sequence[ScheduleSlotLike]) -> bool:
     """Return True iff slots on a single weekday include CS1 and CS2 in at least one shared week."""
-    cs1 = [sl for sl in slots if sl.campus == "CS1"]
-    cs2 = [sl for sl in slots if sl.campus == "CS2"]
-    return any(slots_share_week(a, b) for a in cs1 for b in cs2)
+    if len(slots) < 2:
+        return False
+    cs1 = cs2 = 0
+    for slot in slots:
+        if slot.campus == "CS1":
+            cs1 |= slot_week_bits(slot) or ALL_WEEK_BITS
+        elif slot.campus == "CS2":
+            cs2 |= slot_week_bits(slot) or ALL_WEEK_BITS
+        if cs1 & cs2:
+            return True
+    return False
 
 
 def _group_keys_match(c_norm: str, t_norm: str) -> bool:
@@ -355,20 +392,27 @@ def section_has_internal_campus_violation(
     for sl_a, sl_b in combinations(sec.slots, 2):
         if sl_a.day != sl_b.day:
             continue
-        if not slots_share_week(sl_a, sl_b):
-            continue
-        if {sl_a.campus, sl_b.campus} == PHYSICAL_CAMPUSES:
-            gap = max(sl_a.start, sl_b.start) - min(sl_a.end, sl_b.end) - 1
-            if forbid_switch or gap < min_gap:
-                return True
+        gap = max(sl_a.start, sl_b.start) - min(sl_a.end, sl_b.end) - 1
+        if campus_gap_violation(sl_a, sl_b, gap, min_gap, forbid_switch) and slots_share_week(
+            sl_a, sl_b
+        ):
+            return True
     return False
 
 
 def day_has_lunch_clash(slots: Sequence[ScheduleSlotLike]) -> bool:
     """Return True iff slots on a single weekday occupy P6 and P7 in at least one shared week."""
-    p6 = [sl for sl in slots if sl.start <= 6 <= sl.end]
-    p7 = [sl for sl in slots if sl.start <= 7 <= sl.end]
-    return any(slots_share_week(a, b) for a in p6 for b in p7)
+    p6 = p7 = 0
+    for slot in slots:
+        if slot.start <= 6 <= slot.end:
+            if slot.end >= 7:
+                return True
+            p6 |= slot_week_bits(slot) or ALL_WEEK_BITS
+        elif slot.start <= 7 <= slot.end:
+            p7 |= slot_week_bits(slot) or ALL_WEEK_BITS
+        if p6 & p7:
+            return True
+    return False
 
 
 def day_week_period_patterns(slots: Sequence[ScheduleSlotLike]) -> tuple[frozenset[int], ...]:
@@ -497,15 +541,17 @@ def compute_weekday_free_metrics(
     for d, entries_d in normalized_by_day.items():
         n_ent = len(entries_d)
         for i in range(n_ent):
-            sl_i, _ws_i, code_i = entries_d[i]
+            sl_i, ws_i, code_i = entries_d[i]
             for j in range(i + 1, n_ent):
-                sl_j, _ws_j, code_j = entries_d[j]
+                sl_j, ws_j, code_j = entries_d[j]
                 if code_i and code_j and code_i == code_j:
                     continue
                 if (
                     sl_i.start <= sl_j.end
                     and sl_j.start <= sl_i.end
-                    and not slots_share_week(sl_i, sl_j)
+                    and ws_i
+                    and ws_j
+                    and ws_i.isdisjoint(ws_j)
                 ):
                     if code_i and code_j:
                         a_c, b_c = (code_i, code_j) if code_i < code_j else (code_j, code_i)

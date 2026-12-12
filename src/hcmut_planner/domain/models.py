@@ -195,7 +195,11 @@ class _Base(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
 
-class WorkspaceSlot(_Base):
+class _FrozenBase(_Base):
+    model_config = ConfigDict(frozen=True)
+
+
+class WorkspaceSlot(_FrozenBase):
     day: int = Field(ge=2, le=8)
     start: int = Field(ge=1, le=16)
     end: int = Field(ge=1, le=16)
@@ -213,7 +217,7 @@ class WorkspaceSlot(_Base):
         return self
 
 
-class WorkspaceSection(_Base):
+class WorkspaceSection(_FrozenBase):
     code: str
     group: str
     subgroup: str = ""
@@ -242,7 +246,7 @@ class WorkspaceSection(_Base):
         return (self.capacity - self.registered) <= 10
 
 
-class WorkspaceCourse(_Base):
+class WorkspaceCourse(_FrozenBase):
     code: str
     name: str
     credits: int = Field(ge=0, le=30)

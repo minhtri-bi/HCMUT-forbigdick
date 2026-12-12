@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -192,12 +193,13 @@ class DkmhBatchScraper:
         )
         if from_cache:
             self._inc_cache_hits()
-        for c_code, triple in parsed_map.items():
-            _SHARED_MONHOC_ID_CACHE.put(
-                ("monhoc_id", self.selected_dot_id, c_code.upper()),
-                triple,
-                ttl_seconds=1800.0,
-            )
+        else:
+            for c_code, triple in parsed_map.items():
+                _SHARED_MONHOC_ID_CACHE.put(
+                    ("monhoc_id", self.selected_dot_id, c_code.upper()),
+                    triple,
+                    ttl_seconds=1800.0,
+                )
         return parsed_map
 
     def fetch_sections(
@@ -282,7 +284,7 @@ class DkmhBatchScraper:
         rescue_selector: RescueSelector | None = None,
     ) -> DkmhBatchResult:
         """Run the full prefix-discovery + section-fetch + recovery + rescue pipeline."""
-        prefixes = list(search_prefixes)
+        prefixes = search_prefixes
         sections_by_code: dict[str, list[WorkspaceSection]] = {}
         scheduled_courses: set[str] = set()
         failed_codes: set[str] = set()
@@ -298,28 +300,30 @@ class DkmhBatchScraper:
             pass1_failed_courses: list[str] = []
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
                 pending: dict[Future[Any], tuple[str, str]] = {}
-                prefix_inflight = 0
+                prefixes_left = len(prefixes)
                 sparse_submitted = False
 
-                for code in sorted(pre_resolved_codes):
-                    scheduled_courses.add(code)
-                    attempted_ops += 1
-                    pending[pool.submit(self.fetch_sections, code, found_ids[code][0])] = (
-                        "course",
-                        code,
-                    )
+                # Queue compact work descriptions, not one Future and its arguments per
+                # course. Preserve the caller's protected/wanted prefix order and append
+                # discovered work in the same order as the unbounded producer.
+                ready = deque(("course", code) for code in sorted(pre_resolved_codes))
+                ready.extend(("prefix", pref) for pref in prefixes)
+                scheduled_courses.update(pre_resolved_codes)
 
-                for pref in prefixes:
-                    attempted_ops += 1
-                    prefix_inflight += 1
-                    pending[pool.submit(self.fetch_prefix, pref)] = ("prefix", pref)
-
-                while pending:
+                while ready or pending:
+                    while ready and len(pending) < self.workers:
+                        kind, key = ready.popleft()
+                        if kind == "course":
+                            fut = pool.submit(self.fetch_sections, key, found_ids[key][0])
+                        else:
+                            fut = pool.submit(self.fetch_prefix, key)
+                        pending[fut] = (kind, key)
+                        attempted_ops += 1
                     done_futs, _ = wait(pending, return_when=FIRST_COMPLETED)
                     for fut in done_futs:
                         kind, key_str = pending.pop(fut)
                         if kind in {"prefix", "fallback_prefix"}:
-                            prefix_inflight -= 1
+                            prefixes_left -= 1
                             try:
                                 parsed_map = fut.result()
                             except ValueError as exc:
@@ -346,14 +350,10 @@ class DkmhBatchScraper:
                             prefix_hits_count += len(parsed_map)
                             self._merge_found(found_ids, parsed_map, target_codes)
 
-                            for c_code, triple in parsed_map.items():
+                            for c_code in parsed_map:
                                 if c_code in target_codes and c_code not in scheduled_courses:
                                     scheduled_courses.add(c_code)
-                                    attempted_ops += 1
-                                    pending[pool.submit(self.fetch_sections, c_code, triple[0])] = (
-                                        "course",
-                                        c_code,
-                                    )
+                                    ready.append(("course", c_code))
 
                             for sub_p, sub_expected in _compute_truncation_subprefixes(
                                 key_str,
@@ -364,12 +364,8 @@ class DkmhBatchScraper:
                             ):
                                 searched_prefixes.add(sub_p)
                                 prefix_expected[sub_p] = sub_expected
-                                attempted_ops += 1
-                                prefix_inflight += 1
-                                pending[pool.submit(self.fetch_prefix, sub_p)] = (
-                                    "fallback_prefix",
-                                    sub_p,
-                                )
+                                prefixes_left += 1
+                                ready.append(("fallback_prefix", sub_p))
                         else:
                             try:
                                 sections_by_code[key_str] = fut.result()
@@ -398,27 +394,24 @@ class DkmhBatchScraper:
 
                     if (
                         extra_open_selector is not None
-                        and prefix_inflight == 0
+                        and prefixes_left == 0
                         and not sparse_submitted
                     ):
                         sparse_submitted = True
                         for c_extra in extra_open_selector(found_ids):
                             if c_extra not in scheduled_courses and c_extra in found_ids:
                                 scheduled_courses.add(c_extra)
-                                attempted_ops += 1
-                                pending[
-                                    pool.submit(self.fetch_sections, c_extra, found_ids[c_extra][0])
-                                ] = ("course", c_extra)
+                                ready.append(("course", c_extra))
 
             if prefixes and prefix_hits_count == 0 and pass1_prefix_failed_ops < len(prefixes):
                 # Contention fallback: re-establish Struts2 DKMH state and retry sequentially.
                 pass1_prefix_failed = pass1_prefix_failed_ops
                 if self.reprime_session():
-                    retry_p_queue = list(prefixes)
+                    retry_p_queue = deque(prefixes)
                     retry_searched = set(prefixes)
                     retry_hits_count = 0
                     while retry_p_queue:
-                        pref = retry_p_queue.pop(0)
+                        pref = retry_p_queue.popleft()
                         attempted_ops += 1
                         try:
                             parsed_map = self.fetch_prefix(pref, bypass=True)
@@ -539,9 +532,9 @@ class DkmhBatchScraper:
                         if not was_failed_before:
                             failed_codes.add(code)
         else:
-            p_queue = list(prefixes)
+            p_queue = deque(prefixes)
             while p_queue:
-                pref = p_queue.pop(0)
+                pref = p_queue.popleft()
                 attempted_ops += 1
                 try:
                     parsed_map = self.fetch_prefix(pref)

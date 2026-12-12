@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
-import copy
 import gzip
 import html as html_mod
 import io
 import json
 import logging
+import marshal
 import os
 import random
 import re
 import ssl
+import sys
 import threading
 import time
 import unicodedata
 import zlib
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Generator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from http.client import (
@@ -43,7 +44,9 @@ from urllib.request import (
 from urllib.response import addinfourl
 
 from bs4 import BeautifulSoup
+from pydantic import TypeAdapter
 
+from ..domain.models import WorkspaceSection
 from .security import (
     _SESSION_EXPIRED_MSG,
     _SPA_MUTATION_KEYWORDS,
@@ -75,11 +78,7 @@ class ScanProgress:
     partial_failed_codes: list[str] = field(default_factory=list)
 
 
-@dataclass
-class _InFlightSlot:
-    event: threading.Event = field(default_factory=threading.Event)
-    ok: bool = False
-    value: Any = None
+_SECTION_LIST = TypeAdapter(list[WorkspaceSection])
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,78 +86,101 @@ class _CacheEntry:
     stored_at: float
     fresh_until: float
     stale_until: float
-    value: Any
+    data: bytes
+    size: int
+    sections: bool
     negative: bool
+
+    def unpack(self) -> Any:
+        # Both codecs only consume bytes encoded here, never network or disk input.
+        if self.sections:
+            return _SECTION_LIST.validate_json(self.data)
+        return marshal.loads(self.data)
+
+    def fresh(self, now: float, ttl: float, negative_ttl: float) -> bool:
+        caller_ttl = negative_ttl if self.negative else ttl
+        return now < min(self.fresh_until, self.stored_at + caller_ttl)
+
+
+@dataclass(slots=True)
+class _InFlightSlot:
+    event: threading.Event = field(default_factory=threading.Event)
+    entry: _CacheEntry | None = None
 
 
 class _SingleFlightTTLCache:
-    """Thread-safe bounded RAM TTL cache with single-flight coalescing, SWR, and negative caching.
+    """LRU of encoded public DKMH values, bounded by both entries and retained bytes.
 
-    Strictly stores ONLY public non-PII DKMH payloads and always returns deep copies so no
-    caller/session can mutate shared cached objects.
+    Readers decode independent values without holding the lock. In-flight slots contain
+    only successful snapshots, never account-specific exceptions or raw HTTP responses.
     """
 
-    def __init__(self, *, max_entries: int = 1200) -> None:
+    def __init__(self, *, max_entries: int = 1200, max_bytes: int = 8 << 20) -> None:
         self._lock = threading.Lock()
         self._max_entries = max(1, int(max_entries))
+        self._max_bytes = max(0, int(max_bytes))
+        self._bytes = 0
         self._store: OrderedDict[tuple[Any, ...], _CacheEntry] = OrderedDict()
         self._inflight: dict[tuple[Any, ...], _InFlightSlot] = {}
-        self._revalidating: set[tuple[Any, ...]] = set()
+        self._async_refreshes = 0
         self._swr_executor: ThreadPoolExecutor | None = None
         self._hits = 0
         self._misses = 0
         self._coalesced = 0
         self._stale_hits = 0
 
-    def _evict_overflow_locked(self) -> None:
-        while len(self._store) > self._max_entries:
-            self._store.popitem(last=False)
-
-    def _write_locked(
-        self,
-        key: tuple[Any, ...],
-        val: Any,
-        *,
-        ttl_seconds: float,
-        stale_ttl_seconds: float = 0.0,
-        negative_ttl_seconds: float = 0.0,
-        preserve_non_empty: bool = False,
-    ) -> bool:
+    @staticmethod
+    def _snapshot(
+        key: tuple[Any, ...], value: Any, ttl: float, stale_ttl: float, negative_ttl: float
+    ) -> _CacheEntry | None:
+        negative = not value
+        if negative:
+            ttl = stale_ttl = negative_ttl
+        if ttl <= 0.0:
+            return None
         now = time.monotonic()
-        is_non_empty = bool(val)
-        if is_non_empty and ttl_seconds > 0.0:
-            fresh_exp = now + ttl_seconds
-            stale_exp = now + max(ttl_seconds, stale_ttl_seconds)
-            self._store[key] = _CacheEntry(now, fresh_exp, stale_exp, copy.deepcopy(val), False)
-            self._store.move_to_end(key)
-            self._evict_overflow_locked()
-            return True
-        if (not is_non_empty) and negative_ttl_seconds > 0.0:
-            if preserve_non_empty:
-                existing = self._store.get(key)
-                if existing is not None and not existing.negative:
-                    return False
-            neg_exp = now + negative_ttl_seconds
-            self._store[key] = _CacheEntry(now, neg_exp, neg_exp, copy.deepcopy(val), True)
-            self._store.move_to_end(key)
-            self._evict_overflow_locked()
-            return True
-        return False
+        sections = (
+            isinstance(value, list) and bool(value) and isinstance(value[0], WorkspaceSection)
+        )
+        # marshal preserves native prefix-map tuples (JSON does not). Typed sections use
+        # Pydantic's serializer so they return as models, with independent nested slots.
+        data = (
+            _SECTION_LIST.dump_json(value, exclude_unset=True) if sections else marshal.dumps(value)
+        )
+        size = sys.getsizeof(data) + sys.getsizeof(key) + sum(sys.getsizeof(part) for part in key)
+        return _CacheEntry(
+            now, now + ttl, now + max(ttl, stale_ttl), data, size, sections, negative
+        )
+
+    def _remove_locked(self, key: tuple[Any, ...]) -> None:
+        old = self._store.pop(key, None)
+        if old is not None:
+            self._bytes -= old.size
+
+    def _store_locked(self, key: tuple[Any, ...], entry: _CacheEntry) -> bool:
+        self._remove_locked(key)
+        if entry.size > self._max_bytes:
+            return False
+        while len(self._store) >= self._max_entries or self._bytes + entry.size > self._max_bytes:
+            self._bytes -= self._store.popitem(last=False)[1].size
+        self._store[key] = entry
+        self._bytes += entry.size
+        return True
 
     def get(self, key: tuple[Any, ...]) -> tuple[bool, Any]:
-        """Return ``(True, deepcopy(value))`` on a fresh hit, else ``(False, None)``."""
+        """Return an independent value on a fresh hit."""
         with self._lock:
             now = time.monotonic()
             entry = self._store.get(key)
             if entry is None:
                 return False, None
-            if now < entry.fresh_until:
-                self._store.move_to_end(key)
-                self._hits += 1
-                return True, copy.deepcopy(entry.value)
-            if now >= entry.stale_until:
-                self._store.pop(key, None)
-            return False, None
+            if now >= entry.fresh_until:
+                if now >= entry.stale_until:
+                    self._remove_locked(key)
+                return False, None
+            self._store.move_to_end(key)
+            self._hits += 1
+        return True, entry.unpack()
 
     def put(
         self,
@@ -169,15 +191,11 @@ class _SingleFlightTTLCache:
         stale_ttl_seconds: float = 0.0,
         negative_ttl_seconds: float = 0.0,
     ) -> bool:
-        """Store ``val`` directly in the cache under ``key`` (respecting negative TTL)."""
+        entry = self._snapshot(key, val, ttl_seconds, stale_ttl_seconds, negative_ttl_seconds)
+        if entry is None:
+            return False
         with self._lock:
-            return self._write_locked(
-                key,
-                val,
-                ttl_seconds=ttl_seconds,
-                stale_ttl_seconds=stale_ttl_seconds,
-                negative_ttl_seconds=negative_ttl_seconds,
-            )
+            return self._store_locked(key, entry)
 
     def _get_swr_executor(self) -> ThreadPoolExecutor:
         with self._lock:
@@ -187,61 +205,6 @@ class _SingleFlightTTLCache:
                     thread_name_prefix="hcmut-dkmh-swr",
                 )
             return self._swr_executor
-
-    def _run_revalidate(
-        self,
-        key: tuple[Any, ...],
-        fetch_fn: Callable[[], Any],
-        *,
-        ttl_seconds: float,
-        stale_ttl_seconds: float,
-    ) -> tuple[bool, Any]:
-        try:
-            fresh_val = fetch_fn()
-            with self._lock:
-                stored_ok = self._write_locked(
-                    key,
-                    fresh_val,
-                    ttl_seconds=ttl_seconds,
-                    stale_ttl_seconds=stale_ttl_seconds,
-                    negative_ttl_seconds=0.0,
-                    preserve_non_empty=True,
-                )
-            return stored_ok, fresh_val
-        finally:
-            with self._lock:
-                self._revalidating.discard(key)
-
-    def _schedule_revalidate(
-        self,
-        key: tuple[Any, ...],
-        fetch_fn: Callable[[], Any],
-        *,
-        ttl_seconds: float,
-        stale_ttl_seconds: float,
-        revalidation_executor: ThreadPoolExecutor | None = None,
-    ) -> Future[Any] | None:
-        executor = (
-            revalidation_executor if revalidation_executor is not None else self._get_swr_executor()
-        )
-
-        def _bg() -> None:
-            try:
-                self._run_revalidate(
-                    key,
-                    fetch_fn,
-                    ttl_seconds=ttl_seconds,
-                    stale_ttl_seconds=stale_ttl_seconds,
-                )
-            except Exception:
-                logger.debug("Bounded SWR revalidation failed for key %r", key, exc_info=True)
-
-        try:
-            return executor.submit(_bg)
-        except RuntimeError:
-            with self._lock:
-                self._revalidating.discard(key)
-            return None
 
     def get_or_fetch(
         self,
@@ -258,145 +221,145 @@ class _SingleFlightTTLCache:
         if ttl_seconds <= 0.0 and negative_ttl_seconds <= 0.0:
             return fetch_fn(), False
 
-        my_slot: _InFlightSlot | None = None
-        if not bypass_cache:
-            while True:
-                wait_slot: _InFlightSlot | None = None
-                stale_hit_val: Any = None
-                hit_entry: _CacheEntry | None = None
-                spawn_swr = False
-                with self._lock:
-                    now = time.monotonic()
-                    entry = self._store.get(key)
-                    if entry is not None:
-                        ttl = negative_ttl_seconds if entry.negative else ttl_seconds
-                        if now < min(entry.fresh_until, entry.stored_at + ttl):
-                            self._store.move_to_end(key)
-                            self._hits += 1
-                            hit_entry = entry
-                            break
-                        if not entry.negative and now < min(
-                            entry.stale_until, entry.stored_at + stale_ttl_seconds
-                        ):
-                            self._store.move_to_end(key)
-                            stale_hit_val = copy.deepcopy(entry.value)
-                            if key not in self._revalidating and key not in self._inflight:
-                                self._revalidating.add(key)
-                                spawn_swr = True
-                            if not (sync_revalidate and spawn_swr):
-                                self._hits += 1
-                                self._stale_hits += 1
-                            break
-                        self._store.pop(key, None)
-                    wait_slot = self._inflight.get(key)
-                    if wait_slot is None:
-                        my_slot = _InFlightSlot()
-                        self._inflight[key] = my_slot
-                        self._misses += 1
-                        break
-                # Wait outside lock for leader to finish.
-                finished = wait_slot.event.wait(timeout=20.0)
-                if finished and wait_slot.ok:
-                    with self._lock:
-                        self._hits += 1
-                        self._coalesced += 1
-                    return copy.deepcopy(wait_slot.value), True
-                # Leader failed, timed out, or returned uncacheable empty: run independently.
-                with self._lock:
-                    self._misses += 1
-                my_slot = None
-                break
-
-            if stale_hit_val is not None:
-                if spawn_swr:
-                    if sync_revalidate:
-                        try:
-                            stored_ok, fresh_val = self._run_revalidate(
-                                key,
-                                fetch_fn,
-                                ttl_seconds=ttl_seconds,
-                                stale_ttl_seconds=stale_ttl_seconds,
-                            )
-                        except ValueError as exc:
-                            if "SESSION_EXPIRED" in str(exc):
-                                raise
-                            logger.debug(
-                                "Synchronous SWR revalidation failed for key %r",
-                                key,
-                                exc_info=True,
-                            )
-                            with self._lock:
-                                self._hits += 1
-                                self._stale_hits += 1
-                            return stale_hit_val, True
-                        except Exception:
-                            logger.debug(
-                                "Synchronous SWR revalidation failed for key %r",
-                                key,
-                                exc_info=True,
-                            )
-                            with self._lock:
-                                self._hits += 1
-                                self._stale_hits += 1
-                            return stale_hit_val, True
-                        if stored_ok:
-                            with self._lock:
-                                self._misses += 1
-                            return fresh_val, False
-                        with self._lock:
-                            self._hits += 1
-                            self._stale_hits += 1
-                        return stale_hit_val, True
-                    self._schedule_revalidate(
-                        key,
-                        fetch_fn,
-                        ttl_seconds=ttl_seconds,
-                        stale_ttl_seconds=stale_ttl_seconds,
-                        revalidation_executor=revalidation_executor,
-                    )
-                return stale_hit_val, True
-            if hit_entry is not None:
-                return copy.deepcopy(hit_entry.value), True
-        else:
+        if bypass_cache:
             with self._lock:
                 self._misses += 1
-
-        try:
             val = fetch_fn()
-        except Exception:
-            if my_slot is not None:
-                with self._lock:
-                    if self._inflight.get(key) is my_slot:
-                        self._inflight.pop(key, None)
-                my_slot.event.set()
-            raise
-
-        with self._lock:
-            stored_ok = self._write_locked(
+            self.put(
                 key,
                 val,
                 ttl_seconds=ttl_seconds,
                 stale_ttl_seconds=stale_ttl_seconds,
                 negative_ttl_seconds=negative_ttl_seconds,
             )
-            if my_slot is not None:
-                my_slot.ok = stored_ok
-                my_slot.value = copy.deepcopy(val) if stored_ok else None
-                if self._inflight.get(key) is my_slot:
-                    self._inflight.pop(key, None)
-        if my_slot is not None:
-            my_slot.event.set()
-        return val, False
+            return val, False
+
+        wait_deadline = None
+        background = False
+        leader_slot = None
+        stale = False
+        while True:
+            with self._lock:
+                entry = self._store.get(key)
+                now = time.monotonic()
+                if entry is not None and now >= entry.stale_until:
+                    self._remove_locked(key)
+                    entry = None
+                # Fresh hits do not need to inspect flights or evaluate the stale window.
+                if entry is not None and entry.fresh(now, ttl_seconds, negative_ttl_seconds):
+                    self._store.move_to_end(key)
+                    self._hits += 1
+                    break
+                slot = self._inflight.get(key)
+                stale = (
+                    entry is not None
+                    and not entry.negative
+                    and now < min(entry.stale_until, entry.stored_at + stale_ttl_seconds)
+                )
+                if stale and (
+                    slot is not None or (not sync_revalidate and self._async_refreshes >= 2)
+                ):
+                    self._store.move_to_end(key)
+                    self._hits += 1
+                    self._stale_hits += 1
+                    break
+                if slot is None:
+                    leader_slot = _InFlightSlot()
+                    self._inflight[key] = leader_slot
+                    background = stale and not sync_revalidate
+                    if background:
+                        self._async_refreshes += 1
+                        self._hits += 1
+                        self._stale_hits += 1
+                    else:
+                        self._misses += 1
+                    break
+            # On failure, elect ONE waiting reader to try with its own session. The leader
+            # signals in finally even on cancellation; a slow leader must not fan out retries.
+            if wait_deadline is None:
+                wait_deadline = now + _PUBLIC_FLIGHT_WAIT_SECONDS
+            if not slot.event.wait(max(0.0, wait_deadline - now)):
+                raise TimeoutError("Timed out waiting for a public DKMH read")
+            shared = slot.entry
+            if shared is not None and shared.fresh(
+                time.monotonic(), ttl_seconds, negative_ttl_seconds
+            ):
+                with self._lock:
+                    self._hits += 1
+                    self._coalesced += 1
+                return shared.unpack(), True
+
+        if leader_slot is None:
+            assert entry is not None
+            return entry.unpack(), True
+        slot = leader_slot
+
+        def finish() -> None:
+            with self._lock:
+                if self._inflight.get(key) is slot:
+                    del self._inflight[key]
+                if background:
+                    self._async_refreshes -= 1
+                slot.event.set()
+
+        def refresh() -> Any:
+            try:
+                val = fetch_fn()
+                snapshot = self._snapshot(
+                    key,
+                    val,
+                    ttl_seconds,
+                    stale_ttl_seconds,
+                    0.0 if stale else negative_ttl_seconds,
+                )
+                if snapshot is not None:
+                    with self._lock:
+                        if self._inflight.get(key) is slot:
+                            self._store_locked(key, snapshot)
+                            slot.entry = snapshot
+                return val
+            finally:
+                finish()
+
+        if background:
+            assert entry is not None
+            try:
+                executor = revalidation_executor or self._get_swr_executor()
+                future = executor.submit(refresh)
+            except RuntimeError:
+                finish()
+            else:
+                future.add_done_callback(lambda fut: finish() if fut.cancelled() else None)
+            return entry.unpack(), True
+
+        try:
+            val = refresh()
+        except Exception as exc:
+            if not stale or entry is None or "SESSION_EXPIRED" in str(exc):
+                raise
+            if time.monotonic() >= min(entry.stale_until, entry.stored_at + stale_ttl_seconds):
+                raise
+        else:
+            if val or not stale or entry is None:
+                return val, False
+            if time.monotonic() >= min(entry.stale_until, entry.stored_at + stale_ttl_seconds):
+                return val, False
+        with self._lock:
+            self._hits += 1
+            self._stale_hits += 1
+        return entry.unpack(), True
 
     def stats(self) -> dict[str, int]:
         with self._lock:
             now = time.monotonic()
             expired_keys = [k for k, entry in self._store.items() if now >= entry.stale_until]
             for k in expired_keys:
-                self._store.pop(k, None)
+                self._remove_locked(k)
             neg_count = sum(entry.negative for entry in self._store.values())
             return {
                 "entries": len(self._store),
+                "bytes": self._bytes,
+                "max_bytes": self._max_bytes,
                 "hits": self._hits,
                 "misses": self._misses,
                 "coalesced": self._coalesced,
@@ -408,7 +371,8 @@ class _SingleFlightTTLCache:
     def clear(self) -> None:
         with self._lock:
             self._store.clear()
-            self._revalidating.clear()
+            self._bytes = 0
+            self._inflight.clear()
             self._hits = 0
             self._misses = 0
             self._coalesced = 0
@@ -416,8 +380,8 @@ class _SingleFlightTTLCache:
 
 
 _SHARED_DKMH_CACHE = _SingleFlightTTLCache(max_entries=1200)
-_SHARED_DKMH_META_CACHE = _SingleFlightTTLCache(max_entries=600)
-_SHARED_MONHOC_ID_CACHE = _SingleFlightTTLCache(max_entries=3000)
+_SHARED_DKMH_META_CACHE = _SingleFlightTTLCache(max_entries=600, max_bytes=1 << 20)
+_SHARED_MONHOC_ID_CACHE = _SingleFlightTTLCache(max_entries=3000, max_bytes=1 << 20)
 
 
 class _AimdConcurrencyController:
@@ -433,6 +397,7 @@ class _AimdConcurrencyController:
         base_cooldown: float = 0.25,
         max_cooldown: float = 2.0,
         sleep_fn: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._cond = threading.Condition()
         self._min_limit = max(1, int(min_limit))
@@ -442,6 +407,9 @@ class _AimdConcurrencyController:
         self._base_cooldown = max(0.0, float(base_cooldown))
         self._max_cooldown = max(self._base_cooldown, float(max_cooldown))
         self._sleep_fn = sleep_fn
+        self._clock = clock
+        self._waiting: deque[object] = deque()
+        self._backoff_level = 0
         self._in_flight = 0
         self._success_streak = 0
         self._congestion_count = 0
@@ -463,17 +431,18 @@ class _AimdConcurrencyController:
             self._success_streak = 0
             self._limit = max(self._min_limit, self._limit // 2)
             if cooldown_seconds is not None:
-                eff_cd = max(0.0, float(cooldown_seconds))
+                eff_cd = min(self._max_cooldown, max(0.0, float(cooldown_seconds)))
             elif self._base_cooldown > 0.0:
                 cap = min(
                     self._max_cooldown,
-                    self._base_cooldown * (2 ** min(3, self._congestion_count - 1)),
+                    self._base_cooldown * (2**self._backoff_level),
                 )
                 eff_cd = random.uniform(cap * 0.5, cap)
+                self._backoff_level = min(3, self._backoff_level + 1)
             else:
                 eff_cd = 0.0
             if eff_cd > 0.0:
-                self._cooldown_until = max(self._cooldown_until, time.monotonic() + eff_cd)
+                self._cooldown_until = max(self._cooldown_until, self._clock() + eff_cd)
             self._cond.notify_all()
             return self._limit
 
@@ -482,6 +451,7 @@ class _AimdConcurrencyController:
             self._success_streak += 1
             if self._success_streak >= self._recover_after:
                 self._success_streak = 0
+                self._backoff_level = max(0, self._backoff_level - 1)
                 if self._limit < self._max_limit:
                     self._limit += 1
                     self._cond.notify_all()
@@ -489,25 +459,59 @@ class _AimdConcurrencyController:
 
     @contextmanager
     def slot(self) -> Generator[None]:
-        while True:
-            wait_cd = 0.0
+        # Only the head waits out the cooldown. A retry queues behind callers already
+        # waiting, rather than reacquiring a permit ahead of another scan.
+        ticket = object()
+        with self._cond:
+            self._waiting.append(ticket)
+        try:
+            while True:
+                with self._cond:
+                    if self._waiting[0] is not ticket or self._in_flight >= self._limit:
+                        self._cond.wait()
+                        continue
+                    delay = self._cooldown_until - self._clock()
+                    if delay <= 0:
+                        self._waiting.popleft()
+                        self._in_flight += 1
+                        self._cond.notify_all()
+                        break
+                self._sleep_fn(delay)
+        except BaseException:
             with self._cond:
-                now = time.monotonic()
-                if now < self._cooldown_until:
-                    wait_cd = self._cooldown_until - now
-                elif self._in_flight < self._limit:
-                    self._in_flight += 1
-                    break
-                else:
-                    self._cond.wait(timeout=0.2)
-            if wait_cd > 0.0:
-                self._sleep_fn(wait_cd)
+                self._waiting.remove(ticket)
+                self._cond.notify_all()
+            raise
         try:
             yield
         finally:
             with self._cond:
-                self._in_flight = max(0, self._in_flight - 1)
+                self._in_flight -= 1
                 self._cond.notify_all()
+
+
+# Only these two lookups yield shareable parsed data. The dot list, registration
+# results, priming calls and login carry account-specific state and stay per session.
+_PUBLIC_FLIGHT_WAIT_SECONDS = 60.0
+_PUBLIC_READ_ACTIONS = frozenset({"searchMonHocDangKy.action", "getThongTinNhomLopMonHoc.action"})
+_PUBLIC_READS = _AimdConcurrencyController(initial_limit=4, max_limit=4)
+_SHARED_OVERLOAD_STATUS = frozenset({429, 502, 503, 504})
+
+
+@contextmanager
+def _dkmh_attempt(action: str) -> Generator[bool]:
+    if action not in _PUBLIC_READ_ACTIONS:
+        yield False
+        return
+    with _PUBLIC_READS.slot():
+        try:
+            yield True
+        except HTTPError as exc:
+            if exc.code in _SHARED_OVERLOAD_STATUS and not _is_sso_login_response(
+                str(exc.url or ""), "", exc.code
+            ):
+                _PUBLIC_READS.on_congestion()
+            raise
 
 
 def clear_shared_dkmh_cache() -> None:
@@ -1516,8 +1520,6 @@ _DKMH_OVERLOAD_PHRASES: tuple[str, ...] = (
     "he thong tam dong",
     "tam ngung phuc vu",
     "qua nhieu nguoi truy cap",
-    "vui long thu lai sau",
-    "khong the ket noi den may chu",
     "system is overloaded",
     "temporarily unavailable",
     "service unavailable",
@@ -1528,6 +1530,12 @@ _DKMH_OVERLOAD_PHRASES: tuple[str, ...] = (
     "504 gateway",
     "gateway timeout",
     "gateway time-out",
+)
+# Generic error templates can result from one stale Struts session. Retry locally,
+# but do not narrow the shared budget on their evidence alone.
+_DKMH_SESSION_ERROR_PHRASES: tuple[str, ...] = (
+    "vui long thu lai sau",
+    "khong the ket noi den may chu",
     "connection timed out",
     "http status 500",
     "internal server error",
@@ -1559,12 +1567,12 @@ def _fold_dkmh_html_ascii(text: str) -> str:
     return re.sub(r"\s+", " ", plain).strip()
 
 
-def _is_dkmh_transient_http200(action: str, body: str) -> bool:
-    """Return True when a MyBK DKMH HTTP 200 body signals overload, empty, or missing markup."""
+def _dkmh_http200_problem(action: str, body: str) -> str | None:
+    """Distinguish explicit upstream overload from ambiguous/incomplete session markup."""
     act_name = action.rsplit("/", 1)[-1]
     stripped = body.strip() if isinstance(body, str) else ""
     if not stripped:
-        return act_name in {
+        if act_name in {
             "getThongTinNhomLopMonHoc.action",
             "searchMonHocDangKy.action",
             "getDanhSachDotDK.action",
@@ -1572,30 +1580,58 @@ def _is_dkmh_transient_http200(action: str, body: str) -> bool:
             "getKetQuaDangKy.action",
             "ketQuaDangKyView.action",
             "getDanhSachMonHocDangKy.action",
-        }
+        }:
+            return "incomplete"
+        return None
     low_raw = stripped.lower()
     # Never misclassify responses carrying legitimate DKMH markup for that action.
     if act_name == "getThongTinNhomLopMonHoc.action" and "gridtable" in low_raw:
-        return False
+        return None
     if act_name == "searchMonHocDangKy.action" and "getthongtinnhomlopmonhoc(" in low_raw:
-        return False
+        return None
     if act_name == "getDanhSachDotDK.action" and "getlichdangkybydotdkid(" in low_raw:
-        return False
+        return None
     if act_name == "dangKyMonHocForm.action" and "getdanhsachdotdk(" in low_raw:
-        return False
+        return None
     if act_name == "getKetQuaDangKy.action" and "panel-title" in low_raw:
-        return False
+        return None
 
     folded = _fold_dkmh_html_ascii(stripped)
-    if any(phrase in folded for phrase in _DKMH_OVERLOAD_PHRASES):
-        return True
-    if _DKMH_OVERLOAD_WAIT_RE.search(folded):
-        return True
-    return (
+    if any(phrase in folded for phrase in _DKMH_OVERLOAD_PHRASES) or _DKMH_OVERLOAD_WAIT_RE.search(
+        folded
+    ):
+        return "overload"
+    if any(phrase in folded for phrase in _DKMH_SESSION_ERROR_PHRASES):
+        return "incomplete"
+    if (
         act_name == "getThongTinNhomLopMonHoc.action"
         and "<table" not in low_raw
         and not any(phrase in folded for phrase in _DKMH_NO_CLASS_PHRASES)
-    )
+    ):
+        return "incomplete"
+    return None
+
+
+def _is_dkmh_transient_http200(action: str, body: str) -> bool:
+    return _dkmh_http200_problem(action, body) is not None
+
+
+def _observe_dkmh_attempt(action: str, status: int, url: str, body: str) -> bool:
+    """Classify this attempt before releasing its permit. No account data leaves the call."""
+    public = action in _PUBLIC_READ_ACTIONS
+    if _is_sso_login_response(url, body, status):
+        return False
+    if status != 200:
+        if public and status in _SHARED_OVERLOAD_STATUS:
+            _PUBLIC_READS.on_congestion()
+        return False
+    problem = _dkmh_http200_problem(action, body)
+    if public:
+        if problem == "overload":
+            _PUBLIC_READS.on_congestion()
+        elif problem is None:
+            _PUBLIC_READS.on_success()
+    return problem is not None
 
 
 def _format_dkmh_http_error(action_or_url: str, exc: HTTPError) -> str:
@@ -1758,34 +1794,46 @@ def _make_dkmh_http_caller(
         *,
         timeout: float | None = None,
     ) -> str:
-        def _call_once() -> tuple[int, str, str]:
-            reprime_ready.wait(timeout=eff_reprime_wait)
-            slot_cm = aimd.slot() if aimd is not None else nullcontext()
-            with slot_cm:
-                reprime_ready.wait(timeout=eff_reprime_wait)
-                eff_timeout = timeout
-                if (
-                    eff_timeout is not None
-                    and aimd is not None
-                    and aimd.congestion_count >= 2
-                    and eff_timeout < eff_overload_timeout
-                ):
-                    eff_timeout = eff_overload_timeout
-                try:
-                    return http.post_dkmh(action, data, timeout=eff_timeout)
-                except HTTPError as exc:
-                    if exc.code in {401, 403}:
-                        return exc.code, str(exc.url or URL_DKMH), ""
-                    raise
+        @contextmanager
+        def _admitted_attempt() -> Generator[int]:
+            while True:
+                if not reprime_ready.wait(timeout=eff_reprime_wait):
+                    raise TimeoutError("Timed out waiting for DKMH session renewal")
+                local_slot = aimd.slot() if aimd is not None else nullcontext()
+                with local_slot, _dkmh_attempt(action):
+                    # Renewal may have started while either queue was blocking. Return
+                    # both permits before waiting and use the generation actually sent.
+                    generation = auth_gen[0]
+                    if not reprime_ready.is_set():
+                        continue
+                    yield generation
+                    return
+
+        def _call_once() -> tuple[int, str, str, bool]:
+            eff_timeout = timeout
+            if (
+                eff_timeout is not None
+                and aimd is not None
+                and aimd.congestion_count >= 2
+                and eff_timeout < eff_overload_timeout
+            ):
+                eff_timeout = eff_overload_timeout
+            try:
+                st, url, body = http.post_dkmh(action, data, timeout=eff_timeout)
+            except HTTPError as exc:
+                # Use the same session-recovery path for raised and returned HTTP 500.
+                if exc.code in {401, 403, 500}:
+                    return exc.code, str(exc.url or ""), "", False
+                raise
+            return st, url, body, _observe_dkmh_attempt(action, st, url, body)
 
         def _call_with_transient_retry() -> tuple[int, str, str, int]:
             retries = max(0, int(max_transient_retries))
             reprimed_500 = False
             for attempt in range(retries + 1):
-                reprime_ready.wait(timeout=eff_reprime_wait)
-                attempt_gen = auth_gen[0]
                 try:
-                    st, final_url, body = _call_once()
+                    with _admitted_attempt() as attempt_gen:
+                        st, final_url, body, incomplete = _call_once()
                 except HTTPError as exc:
                     if exc.code in _TRANSIENT_HTTP_CODES:
                         if aimd is not None:
@@ -1793,9 +1841,6 @@ def _make_dkmh_http_caller(
                         if attempt < retries:
                             cap = min(eff_backoff_cap, backoff_base * (2**attempt))
                             sleep_fn(random.uniform(0.0, cap) if cap > 0.0 else 0.0)
-                            if exc.code == 500 and not reprimed_500:
-                                reprimed_500 = True
-                                _reprime_struts_session(action, attempt_gen, tolerate_errors=True)
                             continue
                     raise
                 except (URLError, TimeoutError, OSError):
@@ -1823,11 +1868,7 @@ def _make_dkmh_http_caller(
                         HTTPMessage(),
                         None,
                     )
-                if (
-                    st == 200
-                    and not _is_sso_login_response(final_url, body, st)
-                    and _is_dkmh_transient_http200(action, body)
-                ):
+                if incomplete:
                     if aimd is not None:
                         aimd.on_congestion()
                     if attempt < retries:
@@ -1850,6 +1891,10 @@ def _make_dkmh_http_caller(
             status, final_url, html, _ = _call_with_transient_retry()
             if _is_sso_login_response(final_url, html, status):
                 raise ValueError(_SESSION_EXPIRED_MSG)
+        if action in _PUBLIC_READ_ACTIONS and status >= 400:
+            raise HTTPError(
+                urljoin(URL_DKMH, action), status, "Public DKMH read failed", HTTPMessage(), None
+            )
         if aimd is not None:
             aimd.on_success()
         return html

@@ -9,13 +9,14 @@ and ``/api/scan/events``.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import suppress
 from http import HTTPStatus
 from time import monotonic
 from typing import Any
 
 from .errors import SSE_WRITE_TIMEOUT_SECONDS, _validate_header_pair
+from .http_dispatch import ReadyHTTPServer
 from .queues import SseConnectionLimiter
 
 SseEvent = tuple[str, Any]
@@ -99,45 +100,54 @@ def stream_sse(
         )
         return
 
-    try:
-        if on_enter is not None:
-            on_enter()
+    server = getattr(handler, "server", None)
+    stopping = server.stopping if isinstance(server, ReadyHTTPServer) else None
 
-        if hasattr(handler, "connection") and handler.connection is not None:
-            with suppress(OSError):
-                handler.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
-
-        _write_sse_headers(handler, extra_headers)
-
+    def run() -> Generator[bool, None, None]:
         try:
+            if on_enter is not None:
+                on_enter()
+            if hasattr(handler, "connection") and handler.connection is not None:
+                with suppress(OSError):
+                    handler.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
+            _write_sse_headers(handler, extra_headers)
             init_events, keep_going = initial_step()
             for ev_name, ev_payload in init_events:
                 _write_sse_event(handler, ev_name, ev_payload)
-            if not keep_going:
-                return
-
-            deadline = monotonic() + float(max_duration_seconds)
-            while monotonic() < deadline and (should_continue is None or should_continue()):
-                events, keep_going = next_step(float(keepalive_interval_seconds))
+            if keep_going and stopping is not None:
+                # Yield ownership only after the first flush, and only for streams
+                # that actually have more work. close() also runs the limiter cleanup.
+                yield True
+            deadline = monotonic() + max_duration_seconds
+            heartbeat = monotonic() + keepalive_interval_seconds
+            while keep_going and (should_continue is None or should_continue()):
+                now = monotonic()
+                if now >= deadline or (stopping is not None and stopping.is_set()):
+                    break
+                wait = max(0.0, min(deadline, heartbeat) - now)
+                if stopping is not None:
+                    # Existing route Conditions wake immediately for events/eviction;
+                    # also notice server shutdown without waiting a full heartbeat.
+                    wait = min(wait, 1.0)
+                events, keep_going = next_step(wait)
                 if events:
                     for ev_name, ev_payload in events:
                         _write_sse_event(handler, ev_name, ev_payload)
-                    if not keep_going:
-                        return
-                elif not keep_going:
-                    return
-                else:
+                elif keep_going and monotonic() >= heartbeat:
                     handler.wfile.write(b": keepalive\n\n")
                     handler.wfile.flush()
-        except (
-            BrokenPipeError,
-            ConnectionResetError,
-            ConnectionAbortedError,
-            TimeoutError,
-            OSError,
-        ):
+                else:
+                    continue
+                heartbeat = monotonic() + keepalive_interval_seconds
+        except OSError:
             return
-    finally:
-        if on_exit is not None:
-            on_exit()
-        sse_limiter.release(owner_key)
+        finally:
+            try:
+                if on_exit is not None:
+                    on_exit()
+            finally:
+                sse_limiter.release(owner_key)
+
+    frames = run()
+    if next(frames, False):
+        handler.stream_tail = frames

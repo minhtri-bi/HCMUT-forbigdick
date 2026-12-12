@@ -20,6 +20,7 @@ from ..catalog.sync import check_hcmut_page_updates, fetch_and_ingest_hcmut_upda
 from ..domain.models import WorkspaceData
 from ..mybk.scanner import open_dkmh_with_cached_session_browser
 from .errors import _MIME, get_web_dir
+from .plan_transport import send_plan_json
 from .routes_context import ServerContext
 from .schemas import (
     CatalogFetchRequest,
@@ -78,7 +79,7 @@ def handle_bootstrap_get(handler: Any, _ctx: ServerContext, path: str) -> bool:
     if path == "/api/state":
         _sid, cur_state, sess_headers = handler._resolve_session()
         payload = cur_state.get_state_payload()
-        handler._send_json(HTTPStatus.OK, payload, sess_headers)
+        send_plan_json(handler, payload, sess_headers)
         return True
 
     return False
@@ -458,8 +459,8 @@ def handle_post(
             flt_dump = cur_state.last_filter.model_dump()
             is_demo_val = cur_state.is_demo_workspace()
             workspace_version = cur_state.workspace_version
-        handler._send_json(
-            HTTPStatus.OK,
+        send_plan_json(
+            handler,
             {
                 "ok": True,
                 "is_demo": is_demo_val,
@@ -482,7 +483,7 @@ def handle_post(
                 sess_headers,
             )
             return True
-        handler._send_json(HTTPStatus.OK, payload, sess_headers)
+        send_plan_json(handler, payload, sess_headers)
         return True
 
     if path == "/api/workspace/fetch-extra-courses":
@@ -491,7 +492,7 @@ def handle_post(
             req_extra.codes,
             force_include=bool(req_extra.force_include),
         )
-        handler._send_json(HTTPStatus.OK, payload, sess_headers)
+        send_plan_json(handler, payload, sess_headers)
         return True
 
     if path == "/api/local/open-dkmh-highlighter":

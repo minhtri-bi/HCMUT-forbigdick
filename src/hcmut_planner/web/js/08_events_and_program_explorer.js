@@ -761,6 +761,7 @@
     if (!pop) return;
     const open = pop.hidden;
     if (open) {
+      renderPlanScoreDetails(getSelectedPlan());
       closeThemePopover(false);
       if (!$("alertsPopover").hidden) {
         $("alertsPopover").hidden = true;
