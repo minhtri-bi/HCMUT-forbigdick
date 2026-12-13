@@ -1471,6 +1471,7 @@
 
     if (curBar) {
       const curRight = Math.max(0, 100 - curPct);
+      curBar.parentElement.style.setProperty("--gpa-current", curPct.toFixed(2));
       curBar.style.clipPath = `inset(0 ${curRight.toFixed(2)}% 0 0 round 9999px)`;
     }
     if (projBar) {
@@ -1478,18 +1479,17 @@
       const isDrop = p.deltaGpa4 < -0.005;
       const leftPct = Math.min(curPct, projPct);
       const rightPct = Math.max(0, 100 - Math.max(curPct, projPct));
-      projBar.style.clipPath = `inset(0 ${rightPct.toFixed(2)}% 0 ${leftPct.toFixed(2)}% round 9999px)`;
+      projBar.style.clipPath = `var(--gpa-entry-clip, inset(0 ${rightPct.toFixed(2)}% 0 ${leftPct.toFixed(2)}% round 9999px))`;
       projBar.classList.toggle("is-gain", isGain);
       projBar.classList.toggle("is-drop", isDrop);
     }
     if (curDot) {
-      curDot.style.left = `${curPct.toFixed(2)}%`;
       curDot.title = `GPA hiện tại: ${p.curGpa4.toFixed(2)} / 4.0`;
     }
     if (projDot) {
       const isGain = p.deltaGpa4 > 0.005;
       const isDrop = p.deltaGpa4 < -0.005;
-      projDot.style.left = `${projPct.toFixed(2)}%`;
+      projDot.style.setProperty("--gpa-projected-position", `${projPct.toFixed(2)}cqi`);
       projDot.title = `GPA dự kiến: ${p.projGpa4.toFixed(2)} / 4.0`;
       projDot.classList.toggle("is-gain", isGain);
       projDot.classList.toggle("is-drop", isDrop);
@@ -1520,7 +1520,7 @@
     const curClassLabel = cur.classification || p.curClass.label;
 
     // Ledger Col 1: Current GPA
-    if ($("gpaCur4")) animateNumberTick($("gpaCur4"), p.curGpa4, (v) => v.toFixed(2));
+    if ($("gpaCur4")) $("gpaCur4").textContent = p.curGpa4.toFixed(2);
     if ($("gpaCurMybk")) {
       const hasMybk = cur.mybk_gpa_4 != null && Number.isFinite(Number(cur.mybk_gpa_4));
       const mybkDisp = hasMybk ? Number(cur.mybk_gpa_4).toFixed(1) : "";
@@ -1559,11 +1559,7 @@
     // Ledger Col 1b: Current Semester GPA (GPA kỳ này)
     const hasTermGpa = p.termGpa4 != null && Number.isFinite(p.termGpa4) && p.termCredits > 0;
     if ($("gpaTerm4")) {
-      if (hasTermGpa) {
-        animateNumberTick($("gpaTerm4"), p.termGpa4, (v) => v.toFixed(2));
-      } else {
-        $("gpaTerm4").textContent = "--";
-      }
+      $("gpaTerm4").textContent = hasTermGpa ? p.termGpa4.toFixed(2) : "--";
     }
     if ($("gpaTerm10")) {
       $("gpaTerm10").textContent =
@@ -1603,7 +1599,7 @@
     }
 
     // Ledger Col 2: Projected GPA
-    if ($("gpaProj4")) animateNumberTick($("gpaProj4"), p.projGpa4, (v) => v.toFixed(2));
+    if ($("gpaProj4")) $("gpaProj4").textContent = p.projGpa4.toFixed(2);
     if ($("gpaProjDeltaPill")) {
       const sign = p.deltaGpa4 >= 0 ? "+" : "";
       $("gpaProjDeltaPill").textContent = `${sign}${p.deltaGpa4.toFixed(2)}`;
@@ -2118,15 +2114,17 @@
         const hasEarned = earnedPct > 0;
         const hasActive = activePct > 0;
         if (trackEl) {
+          trackEl.style.setProperty("--gpa-earned", `${earnedPct.toFixed(2)}%`);
+          trackEl.style.setProperty("--gpa-active", `${activePct.toFixed(2)}%`);
           trackEl.classList.toggle("has-earned", hasEarned);
           trackEl.classList.toggle("has-active", hasActive);
         }
         if (earnedEl) {
-          earnedEl.style.width = `${earnedPct.toFixed(1)}%`;
+          earnedEl.style.removeProperty("width");
           earnedEl.classList.toggle("is-empty", !hasEarned);
         }
         if (activeEl) {
-          activeEl.style.width = `${activePct.toFixed(1)}%`;
+          activeEl.style.removeProperty("width");
           activeEl.classList.toggle("is-empty", !hasActive);
         }
       } else {

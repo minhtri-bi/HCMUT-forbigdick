@@ -1166,6 +1166,7 @@
       customThemeConfig = derived.config;
       root.dataset.theme = CUSTOM_THEME_ID;
       root.dataset.scheme = derived.scheme;
+      root.dataset.material = derived.config.surfaceStyle;
       root.style.colorScheme = derived.scheme;
       applyCustomThemeStyles(derived.tokens, root);
 
@@ -1225,6 +1226,7 @@
     clearCustomThemeStyles(root);
     root.dataset.theme = id;
     root.dataset.scheme = meta.scheme;
+    delete root.dataset.material;
     root.style.colorScheme = meta.scheme;
 
     if (themeMeta) {
@@ -1389,7 +1391,8 @@
   }
 
   function prefersReducedMotion() {
-    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    return document.documentElement.dataset.effects === "minimal" ||
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
   }
 
   function isPointerTrigger(evt) {
@@ -1641,7 +1644,7 @@
 
       // 2. Proximity border/surface reveal near interactive buttons & grid blocks
       const nextProx = new Set();
-      const container = targetEl?.closest?.(PROX_CONTAINER_SEL) || null;
+      const container = document.documentElement.dataset.effects === "enhanced" && targetEl?.closest(PROX_CONTAINER_SEL);
       if (container) {
         const candidates = container.querySelectorAll(PROX_TARGET_SEL);
         const cap = Math.min(candidates.length, 48);

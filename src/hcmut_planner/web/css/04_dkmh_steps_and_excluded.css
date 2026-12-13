@@ -1168,9 +1168,9 @@ tr.steps-keep-row td {
   max-width: calc(100vw - 24px);
   padding: 6px;
   border-radius: 12px;
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   box-shadow: var(--shadow-float);
   display: flex;

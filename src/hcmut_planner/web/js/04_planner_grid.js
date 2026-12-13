@@ -1,4 +1,19 @@
   /* ---- Master Render ---- */
+  // Keep async plan changes instant after keyboard input, even if rendering moves focus.
+  let plannerPointerInput = false;
+  document.addEventListener("pointerdown", () => { plannerPointerInput = true; }, { capture: true, passive: true });
+  document.addEventListener("keydown", () => { plannerPointerInput = false; }, true);
+
+  function settlePlannerSlotMotion({ target, animationName }) {
+    if (animationName !== "plannerSlotMove" && animationName !== "plannerSlotArrival") return;
+    target.classList.remove("is-plan-move", "is-plan-arrival");
+    target.style.removeProperty("--plan-from");
+  }
+  for (const surface of [$("timetableGrid"), $("mobileAgendaList")]) {
+    surface.addEventListener("animationend", settlePlannerSlotMotion);
+    surface.addEventListener("animationcancel", settlePlannerSlotMotion);
+  }
+
   function renderApp() {
     $("btnLoadCache").hidden = !state.hasCache;
     $("btnLandingCache").hidden = !state.hasCache;
@@ -28,6 +43,10 @@
       document.body.dataset.appMode = "landing";
       $("landingView").hidden = false;
       $("workbenchView").hidden = true;
+      if (state.coursePopoverTrigger) closeCoursePopover();
+      replacePlannerSlots($("timetableGrid"), "");
+      replacePlannerSlots($("mobileAgendaList"), "");
+      $("mobileDayTabs").replaceChildren();
       $("profileAnchor").hidden = true;
       $("headerTermPill").hidden = true;
       if ($("headerDotWindow")) $("headerDotWindow").hidden = true;
@@ -833,7 +852,6 @@
           </article>`;
       })
       .join("");
-    applyStaggerCascade(listEl, ".plan-card", 8);
   }
 
   function updateTctdRailTrigger() {
@@ -979,7 +997,6 @@
           </div>`;
       })
       .join("");
-    applyStaggerCascade(listEl, ".pick-card", 8);
   }
 
   function scheduleAutoSolve(delayMs = 0) {
@@ -1003,6 +1020,7 @@
 
   function invalidateWorkspaceRequests() {
     state.workspaceEpoch++;
+    state.pendingVariantSelection = null;
     selectRoadmapInput(null);
     state.pendingSolve = null;
     clearTimeout(state.solveDebounceTimer);
@@ -1029,6 +1047,7 @@
     state.isSolving = busy;
     $("solvingPill").hidden = !busy;
     $("stageScroll").classList.toggle("is-busy", busy);
+    $("timetableGrid").setAttribute("aria-busy", String(busy && !state.result?.clusters?.length));
     updateDrawerLiveStatus();
   }
 
@@ -1076,6 +1095,7 @@
 
   function resetVariantState() {
     state.variantsCache.clear();
+    state.pendingVariantSelection = null;
     state.activeVariantByRank = {};
     state.calExport.preview = null;
     state.calExport.previewKey = "";
@@ -1127,6 +1147,7 @@
 
   async function fetchVariantsForRank(rank) {
     const seqAtStart = state.solveSeq;
+    const epoch = state.workspaceEpoch;
     const key = `${seqAtStart}:${rank}`;
     if (state.variantsCache.has(key)) {
       return state.variantsCache.get(key);
@@ -1138,12 +1159,11 @@
       max_variants: 24,
     });
     const variants = Array.isArray(data?.variants) ? data.variants : [];
-    if (state.solveSeq === seqAtStart) {
-      state.variantsCache.set(key, variants);
-      const base = (state.result?.clusters || []).find((c) => c.rank === rank);
-      if (base && Number(data?.variant_count) > 0) {
-        base.variant_count = Number(data.variant_count);
-      }
+    if (state.workspaceEpoch !== epoch || state.solveSeq !== seqAtStart) return [];
+    state.variantsCache.set(key, variants);
+    const base = (state.result?.clusters || []).find((c) => c.rank === rank);
+    if (base && Number(data?.variant_count) > 0) {
+      base.variant_count = Number(data.variant_count);
     }
     return variants;
   }
@@ -1206,17 +1226,22 @@
 
   async function selectVariantByIndex(rank, targetIdx) {
     const seqAtStart = state.solveSeq;
-    const sourcePlan = getSelectedPlan();
+    const request = { source: getSelectedPlan() };
+    state.pendingVariantSelection = request;
+    const isCurrent = () => state.pendingVariantSelection === request &&
+      state.solveSeq === seqAtStart && getSelectedPlan() === request.source;
     try {
       const variants = await fetchVariantsForRank(rank);
-      if (state.solveSeq !== seqAtStart || getSelectedPlan() !== sourcePlan || !variants.length) return;
+      if (!isCurrent() || !variants.length) return;
       const chosen = variants.find((v) => v.variant_index === targetIdx);
       if (!chosen?.selection_id) throw new Error("Hãy tải lại phương án mới nhất.");
       activatePlanVariant(rank, chosen);
     } catch (err) {
-      if (state.solveSeq === seqAtStart) {
+      if (isCurrent()) {
         showToast(`Không thể tải cách xếp khác: ${err.message}`, "error");
       }
+    } finally {
+      if (state.pendingVariantSelection === request) state.pendingVariantSelection = null;
     }
   }
 
@@ -1232,6 +1257,15 @@
     notifyShareSourceChanged();
     const baseCluster = clusters.find((c) => c.rank === state.selectedRank) || clusters[0] || null;
     const plan = getSelectedPlan();
+    if (state.pendingVariantSelection && state.pendingVariantSelection.source !== plan) {
+      state.pendingVariantSelection = null;
+    }
+    const selection = `${state.workspaceEpoch}:${state.solveSeq}:${plan?.selection_id || baseCluster?.rank || ""}`;
+    if (state.plannerStageSelection !== selection) {
+      if (state.coursePopoverTrigger) closeCoursePopover();
+      if (state.slotCtx?.sourceGrid === "timetable") closeSlotContextMenu();
+      state.plannerStageSelection = selection;
+    }
     if (!plan || !baseCluster) {
       $("planRankLabel").textContent = "0 / 0";
       $("btnPrevPlan").disabled = true;
@@ -1245,9 +1279,9 @@
       $("btnPlanScore")?.setAttribute("aria-expanded", "false");
       $("alertsAnchor").hidden = true;
       $("stageIdleChip").textContent = "";
-      $("timetableGrid").innerHTML = "";
+      replacePlannerSlots($("timetableGrid"), "");
       $("stepsTableBody").innerHTML = "";
-      if ($("mobileAgendaList")) $("mobileAgendaList").innerHTML = "";
+      replacePlannerSlots($("mobileAgendaList"), "");
       if ($("mobileDayTabs")) $("mobileDayTabs").innerHTML = "";
       if ($("stepsKeepDetails")) {
         $("stepsKeepDetails").hidden = true;
@@ -1413,6 +1447,121 @@
     renderPlanDock(plan);
   }
 
+  // Cache only the two currently rendered surfaces, never a history of student plans.
+  const plannerSlotSurfaces = new WeakMap();
+
+  function plannerMeetingKey(slot) {
+    return escapeHtml(`${slot.day}/${slot.start}/${slot.end}/${slot.week_list?.join(",") || slot.weeks || ""}`);
+  }
+
+  function changedPlannerSlots(root, fragment) {
+    const oldByCode = new Map();
+    for (const node of root.querySelectorAll("[data-meeting]")) {
+      const code = node.dataset.courseCode;
+      if (!oldByCode.has(code)) oldByCode.set(code, []);
+      oldByCode.get(code).push(node);
+    }
+    // Reserve unchanged meetings first: a moved lecture must not steal the course's stationary lab.
+    const changes = [];
+    for (const to of fragment.querySelectorAll("[data-meeting]")) {
+      const old = oldByCode.get(to.dataset.courseCode);
+      const index = old ? old.findIndex((n) => n.dataset.meeting === to.dataset.meeting) : -1;
+      if (index >= 0) old.splice(index, 1);
+      else changes.push({ to });
+    }
+    for (const change of changes) change.from = oldByCode.get(change.to.dataset.courseCode)?.shift();
+    for (const old of oldByCode.values()) {
+      for (const from of old) changes.push({ from });
+    }
+    return changes;
+  }
+
+  function plannerClip(host) {
+    const box = host.getBoundingClientRect();
+    const stage = $("stageScroll").getBoundingClientRect();
+    return {
+      x: box.left, y: box.top,
+      left: Math.max(0, box.left, stage.left), right: Math.min(innerWidth, box.right, stage.right),
+      top: Math.max(0, box.top, stage.top), bottom: Math.min(innerHeight, box.bottom, stage.bottom),
+    };
+  }
+
+  function visiblePlannerRect(node, clip) {
+    const rect = node.getBoundingClientRect();
+    return rect.width && rect.height && rect.right > clip.left && rect.left < clip.right &&
+      rect.bottom > clip.top && rect.top < clip.bottom ? rect : null;
+  }
+
+  function replacePlannerSlots(root, html, scope = "week") {
+    if (!root) return;
+    const previous = plannerSlotSurfaces.get(root);
+    const sameView = previous && previous.epoch === state.workspaceEpoch && previous.scope === scope;
+    if (sameView && previous.html === html) return;
+    previous?.exits?.remove();
+    const current = { epoch: state.workspaceEpoch, scope, html };
+    plannerSlotSurfaces.set(root, current);
+    if (!sameView || !previous.html || !state.hasWorkspace || state.stageView !== "calendar" ||
+        !plannerPointerInput || document.hidden || prefersReducedMotion()) {
+      root.innerHTML = html;
+      return;
+    }
+
+    const host = root.parentElement;
+    const before = plannerClip(host);
+    if (before.left >= before.right || before.top >= before.bottom) {
+      root.innerHTML = html;
+      return;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(root); // A table fragment needs table parsing context.
+    const fragment = range.createContextualFragment(html);
+    const changes = changedPlannerSlots(root, fragment);
+    for (const c of changes) {
+      if (c.from) c.first = visiblePlannerRect(c.from, before);
+    }
+    root.replaceChildren(fragment);
+    if (!changes.length) return;
+    const after = plannerClip(host);
+    for (const c of changes) {
+      if (c.to) c.last = visiblePlannerRect(c.to, after);
+    }
+
+    for (const { from, to, first, last } of changes) {
+      if (last && first) {
+        const dx = Math.round(first.left - last.left), dy = Math.round(first.top - last.top);
+        if (!dx && !dy) continue;
+        to.style.setProperty("--plan-from", `${dx}px ${dy}px`);
+        to.classList.add("is-plan-move");
+      } else if (last) {
+        to.classList.add("is-plan-arrival");
+      } else if (!to && first) {
+        if (!current.exits) {
+          current.exits = document.createElement("div");
+          current.exits.className = "plan-slot-exits";
+          current.exits.inert = true;
+          current.exits.setAttribute("aria-hidden", "true");
+          current.exits.style.left = `${host.scrollLeft}px`;
+        }
+        // A departing tile is only a silhouette: no student text, drag payload, ID or controls.
+        const tile = document.createElement("span");
+        tile.className = "plan-slot-exit";
+        for (const cls of from.classList) {
+          if (cls.startsWith("slot-") && cls !== "slot-block") tile.classList.add(cls);
+        }
+        tile.style.cssText = `left:${first.left - after.x}px;top:${first.top - after.y}px;width:${first.width}px;height:${first.height}px`;
+        current.exits.append(tile);
+      }
+    }
+    if (current.exits) {
+      const exits = current.exits;
+      host.append(exits);
+      const remove = () => { exits.remove(); current.exits = null; };
+      const animation = exits.firstElementChild.getAnimations()[0];
+      if (animation) animation.finished.then(remove, remove);
+      else remove();
+    }
+  }
+
   function renderPlanScoreDetails(plan) {
     const breakdown = Array.isArray(plan.rubric_breakdown) ? plan.rubric_breakdown : [];
     if ($("scorePopSub")) {
@@ -1573,7 +1722,7 @@
     tabsEl.innerHTML = dayChips.join("");
 
     if (state.mobileCalendarGrid) {
-      listEl.innerHTML = "";
+      replacePlannerSlots(listEl, "", "grid");
       return;
     }
 
@@ -1647,7 +1796,7 @@
             const catBadge = it.catalog ? `<span class="week-tag">${escapeHtml(it.catalog)}</span>` : "";
             const payloadAttr = escapeHtml(JSON.stringify(it));
             return `
-              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}">
+              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-meeting="${plannerMeetingKey(it)}" data-slot="${payloadAttr}">
                 <div class="agenda-card-top mono">
                   <span>${pLabel}${t1 && t2 ? ` · ${t1}–${t2}` : ""}</span>
                   <span>${escapeHtml(it.room || it.campus)}</span>
@@ -1672,7 +1821,7 @@
       .filter(Boolean)
       .join("");
 
-    listEl.innerHTML = sections || `<div class="agenda-empty">Chưa có lịch học trong phương án này.</div>`;
+    replacePlannerSlots(listEl, sections || `<div class="agenda-empty">Chưa có lịch học trong phương án này.</div>`, String(activeDay));
   }
 
   function assignOverlapLanes(items, clusterStart, maxEnd, getStart, getEnd) {
@@ -1783,16 +1932,20 @@
 
     const friendMatchLookup = buildFriendMatchSlotLookup(plan);
 
-    const renderSlotFooter = (it, { hideWeekBadge = false } = {}) => {
-      const seatBadge = renderSlotSeatBadge(it);
-      const cs2Badge = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
+    const renderSlotLocation = (it, disjointWeek) => {
       const startWeek = Number(it.start_week);
       let weekBadge = "";
-      if (!hideWeekBadge && Number.isInteger(startWeek) && startWeek > 0) {
+      if (!disjointWeek && Number.isInteger(startWeek) && startWeek > 0) {
         const weekList = Array.isArray(it.week_list) && it.week_list.length ? ` (${it.week_list.join(", ")})` : "";
         const weekTitle = `Bắt đầu học từ Tuần ${startWeek}${weekList}`;
         weekBadge = `<span class="week-tag${startWeek > 1 ? " is-late" : ""}" title="${escapeHtml(weekTitle)}">T${startWeek}</span>`;
       }
+      const cs2 = it.campus === "CS2" ? `<span class="cs2-tag">CS2</span>` : "";
+      return `<div class="slot-top"><span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>${cs2}${disjointWeek || weekBadge}</div>`;
+    };
+
+    const renderSlotFooter = (it) => {
+      const seatBadge = renderSlotSeatBadge(it);
       let friendBadge = "";
       if (friendMatchLookup) {
         const cUp = String(it.code || "").trim().toUpperCase();
@@ -1812,7 +1965,7 @@
         }
       }
       const codeGroup = it.group ? `${it.code} ${it.group}` : `${it.code}`;
-      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${friendBadge}${seatBadge}${cs2Badge}${weekBadge}</span></div>`;
+      return `<div class="slot-sub"><span class="slot-code mono" title="${escapeHtml(`${it.code} · Nhóm ${it.group}`)}">${escapeHtml(codeGroup)}</span><span class="slot-meta-right num">${friendBadge}${seatBadge}</span></div>`;
     };
 
     const formatSlotTip = (it, catFull, pLabel, clockStr, isDisjointOverlap = false) => {
@@ -1911,13 +2064,10 @@
       const sharedCls = isDisjointOverlap ? " is-week-shared" : "";
       const disjointAttr = isDisjointOverlap ? ` data-week-disjoint="1"` : "";
       return `
-        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" draggable="${Boolean(plan.selection_id)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
-          <div class="slot-top">
-            <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
-            ${topWeekHtml}
-          </div>
+        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" draggable="${Boolean(plan.selection_id)}" data-course-code="${escapeHtml(it.code)}" data-meeting="${plannerMeetingKey(it)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
+          ${renderSlotLocation(it, topWeekHtml)}
           <div class="slot-title">${escapeHtml(it.name)}</div>
-          ${renderSlotFooter(it, { hideWeekBadge: Boolean(topWeekHtml) })}
+          ${renderSlotFooter(it)}
         </button>`;
     };
 
@@ -2055,8 +2205,7 @@
         .join(" ");
       rowsHtml += `<tfoot><tr class="tt-tba-row"><td class="col-period mono">Chưa xếp</td><td colspan="${days.length}">${tbaPills}</td></tr></tfoot>`;
     }
-    $("timetableGrid").innerHTML = rowsHtml;
-    applyStaggerCascade($("timetableGrid"), ".slot-block", 8);
+    replacePlannerSlots($("timetableGrid"), rowsHtml);
   }
 
   function filterMatchesPatch(currentFilter, patch) {

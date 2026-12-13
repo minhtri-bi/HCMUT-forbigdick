@@ -1,3 +1,37 @@
+/* The inset remains visible with motion disabled and does not replace focus outlines. */
+:is(button:enabled, [role="button"], .slot-block, .plan-card):not([aria-disabled="true"], :disabled):active {
+  box-shadow: inset 0 0 0 2px currentColor, inset 0 3px 8px rgba(0, 0, 0, 0.24);
+  transition-property: transform;
+  transition-duration: var(--dur-press);
+  transition-timing-function: ease-out;
+}
+
+html[data-effects="minimal"] {
+  --press-scale-btn: 1;
+  --press-scale-card: 1;
+}
+
+html[data-effects="minimal"] *,
+html[data-effects="minimal"] *::before,
+html[data-effects="minimal"] *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (forced-colors: active) {
+  html[data-theme] {
+    --frost-panel: Canvas;
+    --frost-float: Canvas;
+    --frost-filter: none;
+  }
+
+  button:enabled:active {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}
+
 /* Reduced Motion Accessibility: gentler opacity-only feedback, suppress vestibular movement */
 @keyframes reducedFadeIn {
   from {
@@ -60,8 +94,6 @@
   .pass-toggle-btn:active,
   .conflict-chip:hover,
   .conflict-chip:active,
-  .landing-preview-card:hover,
-  .bento-card:hover,
   .cal-source-tab:active,
   .export-menu-item:active,
   .bkal-grid-card:hover,
@@ -95,6 +127,7 @@
     transform: none !important;
   }
 
+  .mobile-bottom-nav::before,
   .ui-switch-track::after,
   .drawer-adv-chevron,
   .export-menu-chevron,
@@ -118,7 +151,7 @@
   }
 
   .seg-slider-pill {
-    transition: clip-path 160ms var(--ease-out) !important;
+    transition: none !important;
   }
 
   .scan-screen-title.is-name-updating {
@@ -145,7 +178,6 @@
   .scan-step.is-active .scan-step-dot::after,
   .scan-queue-dot::after,
   .landing-eyebrow-dot::after,
-  .landing-auth-card::after,
   .scan-screen-card::after,
   #btnLandingSubmit::after,
   .landing-eyebrow,
@@ -168,7 +200,6 @@
   .scan-step.is-active .scan-step-dot::after,
   .scan-queue-dot::after,
   .landing-eyebrow-dot::after,
-  .landing-auth-card::after,
   .scan-screen-card::after,
   .btn-primary::after {
     display: none !important;

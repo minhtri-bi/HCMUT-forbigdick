@@ -338,6 +338,93 @@
     syncSfxToggleUi();
   });
 
+  const effectsLevel = $("effectsLevel");
+  effectsLevel.value = document.documentElement.dataset.effects;
+  effectsLevel.addEventListener("change", () => {
+    document.documentElement.dataset.effects = effectsLevel.value;
+    try {
+      localStorage.setItem("bkplan_effects", effectsLevel.value);
+    } catch {
+      // Keep the setting for this page when browser storage is blocked.
+    }
+  });
+
+  function choosePreset(id) {
+    if (id === getActiveThemeId()) return;
+    // A full-page view transition swallows the next tap when comparing palettes.
+    const next = applyTheme(id, true);
+    sfx()?.playToggle(THEME_MAP[next].scheme === "dark");
+  }
+
+  function initLandingGallery() {
+    const rail = $("landingThemeRail");
+    const preview = document.querySelector(".landing-preview-card");
+    const clearPreview = () => { delete preview.dataset.previewTheme; };
+    const sync = () => {
+      clearPreview();
+      const active = getActiveThemeId();
+      for (const tile of rail.children) {
+        tile.setAttribute("aria-pressed", String(tile.dataset.preset === active));
+      }
+    };
+
+    for (const { id, label, desc } of THEMES) {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "landing-theme-tile";
+      tile.dataset.preset = id;
+      tile.title = desc;
+      tile.innerHTML = `
+        <span class="theme-timetable" data-preview-theme="${id}" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i>
+        </span>
+        <span class="theme-tile-label">${label}</span>
+        <svg class="theme-tile-check" width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M5 10l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>`;
+      const showPreview = () => { preview.dataset.previewTheme = id; };
+      tile.addEventListener("pointerenter", (event) => {
+        if (event.pointerType === "mouse") showPreview();
+      });
+      tile.addEventListener("pointerleave", clearPreview);
+      tile.addEventListener("focus", () => {
+        if (tile.matches(":focus-visible")) showPreview();
+      });
+      tile.addEventListener("blur", clearPreview);
+      tile.addEventListener("click", () => {
+        clearPreview();
+        choosePreset(id);
+      });
+      rail.append(tile);
+    }
+    sync();
+    window.addEventListener("bkplan:themechange", sync);
+
+    $("btnLandingCustom").addEventListener("click", (event) => {
+      event.stopPropagation();
+      openThemePopover(false, event.currentTarget);
+      setThemePopoverTab("custom", true);
+    });
+
+    const [, tuesday, , , friday] = preview.querySelectorAll(".mini-day-col");
+    $("btnSwapSample").addEventListener("click", () => {
+      const tuesdaySlots = [...tuesday.children].slice(1);
+      tuesday.append(...[...friday.children].slice(1));
+      friday.append(...tuesdaySlots);
+      const freeTuesday = tuesday.classList.toggle("is-day-free");
+      friday.classList.toggle("is-day-free", !freeTuesday);
+      $("samplePlanLabel").textContent = freeTuesday ? "Lịch mẫu 2" : "Lịch mẫu 1";
+      $("sampleFreeDay").textContent = freeTuesday ? "Nghỉ thứ Ba" : "Nghỉ thứ Sáu";
+      if (!prefersReducedMotion()) {
+        for (const day of [tuesday, friday]) {
+          day.animate([{ opacity: 0.55, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
+            { duration: 190, easing: "ease-out" });
+        }
+      }
+    });
+  }
+  initLandingGallery();
+
   // Multi-Theme Switcher Popover & Accessible Radiogroup
   $("btnThemeToggle")?.addEventListener("click", (e) => {
     const pop = $("themePopover");
@@ -360,8 +447,7 @@
   $("themeRadioGroup")?.addEventListener("click", (e) => {
     const opt = e.target.closest("[data-theme-choice]");
     if (!opt) return;
-    const next = applyTheme(opt.dataset.themeChoice, true);
-    sfx()?.playToggle(THEME_MAP[next]?.scheme === "dark");
+    choosePreset(opt.dataset.themeChoice);
   });
   $("themeRadioGroup")?.addEventListener("keydown", (e) => {
     const group = $("themeRadioGroup");

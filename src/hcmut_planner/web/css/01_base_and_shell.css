@@ -88,37 +88,6 @@ a,
   }
 }
 
-@keyframes magicBlurFade {
-  from {
-    opacity: 0;
-    filter: blur(6px);
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    filter: blur(0);
-    transform: translateY(0);
-  }
-}
-
-@keyframes heroCtaShimmer {
-  0%, 62% {
-    opacity: 0;
-    transform: translateX(-160%) skewX(-18deg);
-  }
-  72% {
-    opacity: 0.9;
-  }
-  94% {
-    opacity: 0.9;
-    transform: translateX(280%) skewX(-18deg);
-  }
-  100% {
-    opacity: 0;
-    transform: translateX(280%) skewX(-18deg);
-  }
-}
-
 @keyframes staggerCascadeIn {
   from {
     opacity: 0;
@@ -136,8 +105,8 @@ a,
 
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 180ms;
-  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  animation-duration: var(--dur-mid);
+  animation-timing-function: var(--ease-out);
 }
 
 ::view-transition-group(bk-topbar) {
@@ -228,7 +197,6 @@ a.btn {
 
 /* Detached Floating Glass Topbar (glass surface moved to ::before to prevent Chromium Backdrop Root clipping popovers) */
 .topbar {
-  view-transition-name: bk-topbar;
   flex: 0 0 auto;
   position: relative;
   z-index: 40;
@@ -244,6 +212,11 @@ a.btn {
   backdrop-filter: none;
   border: none;
   box-shadow: none;
+}
+
+/* A named transition root isolates the backdrop sampled by open popovers. */
+.topbar:not(:has([aria-expanded="true"])) {
+  view-transition-name: bk-topbar;
 }
 
 body.is-landing .topbar,
@@ -266,9 +239,12 @@ body.is-scanning .topbar {
   pointer-events: none;
 }
 
-.topbar::before {
-  -webkit-backdrop-filter: var(--blur-pane);
-  backdrop-filter: var(--blur-pane);
+.topbar::before,
+.filter-bar::before {
+  background: linear-gradient(115deg, var(--specular-rim-soft), transparent 38%), var(--frost-panel);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
+  border-color: var(--glass-border-strong);
 }
 
 .stage::before {
@@ -499,7 +475,7 @@ body.is-scanning .topbar {
   pointer-events: none;
   z-index: 0;
   clip-path: inset(0 100% 0 0 round var(--radius-pill));
-  transition: clip-path 240ms var(--ease-out);
+  transition: clip-path var(--dur-mid) var(--ease-out);
 }
 
 .seg-slider-pill.is-instant {
@@ -719,8 +695,8 @@ body:not(.is-landing) #headerDotWindow {
   padding: 12px;
   transform-origin: top right;
   transition:
-    opacity 180ms var(--ease-out),
-    transform 180ms var(--ease-out),
+    opacity var(--dur-mid) var(--ease-out),
+    transform var(--dur-mid) var(--ease-out),
     display var(--dur-exit) allow-discrete,
     overlay var(--dur-exit) allow-discrete;
 }
@@ -912,6 +888,18 @@ body:not(.is-landing) #headerDotWindow {
 .theme-option.is-active .theme-option-check,
 .theme-option[aria-checked="true"] .theme-option-check {
   opacity: 1;
+}
+
+@keyframes confirmPalette {
+  from { opacity: 0.5; transform: scale(0.65); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .theme-option[aria-checked="true"] .theme-option-check,
+  .landing-theme-tile[aria-pressed="true"] .theme-tile-check {
+    animation: confirmPalette var(--dur-mid) var(--ease-release);
+  }
 }
 
 /* Custom Theme Studio — Segmented Mode Tabs & Controls inside .theme-popover */
@@ -1797,9 +1785,9 @@ body:not(.is-landing) #headerDotWindow {
   z-index: 55;
   width: 356px;
   max-width: calc(100vw - 24px);
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   border-radius: 16px;
   box-shadow: var(--shadow-float);
@@ -2201,7 +2189,7 @@ body:not(.is-landing) #headerDotWindow {
     border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
     box-shadow var(--dur-fast) var(--ease-out),
-    transform 110ms var(--ease-out);
+    transform var(--dur-mid) var(--ease-release);
 }
 
 .btn:active:not(:disabled) {
@@ -2235,10 +2223,6 @@ body:not(.is-landing) #headerDotWindow {
   pointer-events: none;
   opacity: 0;
   transition: transform 420ms var(--ease-out), opacity 160ms var(--ease-out);
-}
-
-#btnLandingSubmit::after {
-  animation: heroCtaShimmer 3.6s var(--ease-in-out) infinite;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2393,7 +2377,7 @@ body:not(.is-landing) #btnOpenLogin {
   box-shadow:
     0 1px 3px rgba(0, 0, 0, 0.28),
     inset 0 1px 0 var(--specular-rim);
-  transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out);
+  transition: transform var(--dur-mid) var(--ease-release), background-color var(--dur-fast) var(--ease-out);
 }
 
 .ui-switch-input:checked + .ui-switch-track {
@@ -3150,9 +3134,9 @@ select:focus {
   gap: 10px;
   padding: 14px 16px;
   border-radius: 16px;
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   box-shadow: var(--shadow-float);
   color: var(--ink);
@@ -3340,9 +3324,9 @@ select:focus {
   max-width: min(320px, calc(100vw - 24px));
   padding: 12px 14px;
   border-radius: 14px;
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   box-shadow: var(--shadow-float);
   color: var(--ink);
@@ -3730,6 +3714,11 @@ body:not(.is-landing) .topbar-actions .mybk-health-pill.is-pending .mhp-label-sh
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.settings-pref-row select {
+  width: auto;
+  min-height: 36px;
 }
 
 .settings-pref-copy {

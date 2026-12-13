@@ -1546,9 +1546,21 @@
   });
 
   // Mobile Bottom Nav, Filter Strip, Day Agenda & JSON File Upload
+  const mobileMore = $("mobileMore");
+  window.matchMedia?.("(max-width: 768px)")?.addEventListener?.("change", ({ matches }) => {
+    if (!matches) mobileMore?.hidePopover?.();
+  });
+  $("mobileBottomNav")?.addEventListener("keydown", (e) => {
+    // Leave Tab, Escape and activation native; don't change the plan under the popover.
+    if (mobileMore?.hidePopover && mobileMore.matches(":popover-open")) e.stopPropagation();
+  });
   $("mobileBottomNav")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-mobile-tab]");
+    const btn = e.target.closest(".mobile-nav-btn[data-mobile-tab]");
     if (!btn) return;
+    if (mobileMore?.hidePopover && mobileMore.contains(btn)) {
+      mobileMore.hidePopover();
+      $("btnMobileMore")?.focus({ preventScroll: true });
+    }
     const tab = btn.dataset.mobileTab;
     if (tab === "bkalendar") {
       closeCoursePopover();

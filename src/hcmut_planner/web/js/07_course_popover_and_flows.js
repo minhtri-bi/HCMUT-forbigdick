@@ -1783,16 +1783,20 @@
     runSolve();
   }
 
+  let themeOpener = null;
+
   function closeThemePopover(restoreFocus = false) {
     const pop = $("themePopover");
     const btn = $("btnThemeToggle");
     if (!pop || pop.hidden) return;
     pop.hidden = true;
     btn?.setAttribute("aria-expanded", "false");
-    if (restoreFocus) btn?.focus();
+    themeOpener?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) (themeOpener || btn)?.focus();
+    themeOpener = null;
   }
 
-  function openThemePopover(focusActive = false) {
+  function openThemePopover(focusActive = false, opener = null) {
     const pop = $("themePopover");
     const btn = $("btnThemeToggle");
     if (!pop || !btn) return;
@@ -1840,6 +1844,8 @@
     }
     pop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
+    themeOpener = opener;
+    themeOpener?.setAttribute("aria-expanded", "true");
     syncSfxToggleUi();
     syncCustomStudioUi();
     const isCustom = getActiveThemeId() === CUSTOM_THEME_ID;

@@ -120,10 +120,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  background: var(--surface-float);
+  background: var(--frost-float);
   border: 1px solid var(--border-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   box-shadow: var(--shadow-float);
   z-index: 120;
 }

@@ -40,9 +40,9 @@
   max-width: 420px;
   height: 100%;
   border-radius: var(--radius-xl);
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   box-shadow: var(--shadow-float);
   display: flex;
@@ -56,7 +56,7 @@
 
 .drawer-backdrop[hidden] .drawer-panel {
   opacity: 0;
-  transform: translateX(28px);
+  transform: translateX(16px);
   transition: opacity var(--dur-exit) var(--ease-out), transform var(--dur-exit) var(--ease-out);
 }
 
@@ -396,9 +396,9 @@
 .modal-card {
   width: 100%;
   max-width: 476px;
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   border-radius: 16px;
   box-shadow: var(--shadow-float);

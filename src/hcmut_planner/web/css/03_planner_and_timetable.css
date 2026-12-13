@@ -481,7 +481,9 @@
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-xl);
-  background: var(--glass-pane);
+  background: var(--frost-panel);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-md);
   overflow: hidden;
@@ -512,7 +514,7 @@
   pointer-events: none;
   z-index: 0;
   clip-path: inset(0 100% 0 0 round 10px);
-  transition: clip-path 240ms var(--ease-out);
+  transition: clip-path var(--dur-mid) var(--ease-out);
 }
 
 .rail-mode-tabs.has-slider .rail-tab.is-active::after {
@@ -1178,9 +1180,9 @@
   flex-direction: column;
   gap: 8px;
   z-index: 90;
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   border-radius: 16px;
   box-shadow: var(--shadow-float);
@@ -1588,7 +1590,7 @@
   pointer-events: none;
   z-index: 0;
   clip-path: inset(0 100% 0 0 round var(--radius-pill));
-  transition: clip-path 240ms var(--ease-out);
+  transition: clip-path var(--dur-mid) var(--ease-out);
 }
 
 .view-switch.has-slider .view-btn.is-active::after {
@@ -1688,11 +1690,30 @@ body.is-instant-stage-switch .stage-view:not([hidden]) {
   overscroll-behavior: contain;
   scroll-padding-top: 72px;
   padding: 12px 16px 24px;
-  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
-.stage-scroll.is-busy {
-  opacity: 0.65;
+/* Real requests only: a populated result stays legible and interactive during a solve. */
+.stage-scroll.is-busy .calendar-card:has(#timetableGrid:empty)::after,
+.variant-loading-row:has(> .spinner)::after {
+  content: "";
+  display: block;
+  pointer-events: none;
+  height: 64px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background:
+    linear-gradient(var(--hairline), var(--hairline)) 12px 14px / 42% 8px no-repeat,
+    linear-gradient(var(--hairline), var(--hairline)) 12px 34px / 68% 8px no-repeat,
+    var(--glass-well);
+}
+
+.variant-loading-row:has(> .spinner) {
+  display: grid;
+  justify-content: stretch;
+}
+
+.variant-loading-row:has(> .spinner) > .spinner {
+  display: none;
 }
 
 /* Pills & Alerts */
@@ -1796,6 +1817,50 @@ body.is-instant-stage-switch .stage-view:not([hidden]) {
 .table-wrap {
   overflow-x: auto;
   border-radius: var(--radius-md);
+}
+
+#viewCalendar :is(.table-wrap, .mobile-agenda-wrap) {
+  position: relative;
+}
+
+/* Only changed meetings move. Exit silhouettes cannot be clicked, focused or dragged. */
+.is-plan-move {
+  animation: plannerSlotMove var(--dur-mid) var(--ease-out);
+}
+
+.is-plan-arrival {
+  animation: plannerSlotArrival var(--dur-fast) var(--ease-out);
+}
+
+.plan-slot-exits {
+  position: absolute;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: clip;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.plan-slot-exit {
+  position: absolute;
+  border-radius: 12px;
+  animation: plannerSlotExit var(--dur-exit) var(--ease-out) both;
+}
+
+@keyframes plannerSlotMove {
+  from { translate: var(--plan-from, 0 0); z-index: 2; }
+  to { translate: 0 0; z-index: 2; }
+}
+
+@keyframes plannerSlotArrival {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+
+@keyframes plannerSlotExit {
+  from { opacity: 0.78; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.86); }
 }
 
 .timetable-grid {
@@ -2027,6 +2092,41 @@ body.is-instant-stage-switch .stage-view:not([hidden]) {
   gap: 4px;
   flex: 0 0 auto;
   white-space: nowrap;
+}
+
+#timetableGrid [data-course-code] :is(.slot-sub, .slot-top, .slot-meta-right),
+#mobileAgendaList .agenda-card-foot,
+#mobileAgendaList .slot-meta-right {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+#timetableGrid [data-course-code] .slot-top {
+  justify-content: flex-start;
+}
+
+#timetableGrid [data-course-code] .slot-room {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#timetableGrid [data-course-code] .slot-code,
+#mobileAgendaList .slot-code {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#timetableGrid [data-course-code] .slot-meta-right,
+#mobileAgendaList .slot-meta-right {
+  max-width: 100%;
+}
+
+#mobileAgendaList :is(.week-tag, .seat-tag, .cs2-tag) {
+  font-size: var(--fs-xs);
 }
 
 .seat-tag {
@@ -2298,9 +2398,9 @@ html[data-theme="swiss-ash"] .seat-lvl-4 {
   max-height: min(84dvh, 560px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--surface-float);
-  -webkit-backdrop-filter: var(--blur-elevated);
-  backdrop-filter: var(--blur-elevated);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
   border: 1px solid var(--border-float);
   border-radius: 15px;
   box-shadow: var(--shadow-float);

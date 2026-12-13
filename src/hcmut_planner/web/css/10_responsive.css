@@ -187,6 +187,7 @@
       "head"
       "auth"
       "showcase"
+      "palette"
       "bento";
     row-gap: 16px;
     max-width: 660px;
@@ -541,13 +542,13 @@
 
   /* Unified Mobile Filter Trigger */
   .filter-bar {
-    padding: 5px;
+    padding: 3px;
     border-radius: 16px;
   }
 
   .unified-filter-trigger {
-    min-height: 38px;
-    padding: 6px 10px;
+    min-height: 36px;
+    padding: 4px 8px;
   }
 
   .stage-divider {
@@ -589,9 +590,8 @@
 
   .stage-bar {
     height: auto;
-    padding: 8px 10px;
-    gap: 6px;
-    row-gap: 6px;
+    padding: 5px 8px;
+    gap: 4px;
     flex-wrap: wrap;
     border-radius: 18px 18px 0 0;
   }
@@ -601,7 +601,7 @@
     flex-wrap: wrap;
     min-width: 0;
     max-width: 100%;
-    row-gap: 6px;
+    row-gap: 4px;
   }
 
   .variant-anchor {
@@ -932,68 +932,171 @@
     font-size: var(--fs-sm);
   }
 
-  /* Floating Detached Liquid Glass Capsule Bottom Dock */
+  /* Five equal touch targets; only the selection plate moves. */
   .mobile-bottom-nav {
+    --dock-bottom: max(8px, env(safe-area-inset-bottom));
+    --dock-side: max(8px, env(safe-area-inset-right), env(safe-area-inset-left));
+    --dock-width: 32rem;
+    --dock-target: 48px;
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 1px;
+    grid-template-columns: repeat(5, minmax(44px, 1fr));
+    grid-template-rows: auto;
     position: fixed;
-    left: 6px;
-    right: 6px;
-    bottom: max(10px, env(safe-area-inset-bottom));
+    inset: auto var(--dock-side) var(--dock-bottom);
+    max-width: var(--dock-width);
+    margin-inline: auto;
     z-index: 40;
     border-radius: var(--radius-2xl);
-    background: var(--surface-float);
-    -webkit-backdrop-filter: var(--blur-elevated);
-    backdrop-filter: var(--blur-elevated);
+    background: var(--frost-float);
+    -webkit-backdrop-filter: var(--frost-filter);
+    backdrop-filter: var(--frost-filter);
     border: 1px solid var(--glass-border-strong);
     box-shadow: var(--shadow-lg);
-    padding: 4px 3px;
+    padding: 4px;
+  }
+
+  body[data-mobile-tab="plans"] .mobile-bottom-nav { --dock-shift: 100%; }
+  body[data-mobile-tab="courses"] .mobile-bottom-nav { --dock-shift: 200%; }
+  body[data-mobile-tab="steps"] .mobile-bottom-nav { --dock-shift: 300%; }
+  body:is([data-mobile-tab="gpa"], [data-mobile-tab="bkalendar"]) .mobile-bottom-nav {
+    --dock-shift: 400%;
+  }
+
+  .mobile-bottom-nav::before {
+    content: "";
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2;
+    inset: 0;
+    border-radius: 16px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+    pointer-events: none;
+    transform: translateX(var(--dock-shift, 0%));
+    transition: transform var(--dur-mid) var(--ease-out);
+  }
+
+  .mobile-bottom-nav:not(:has(.mobile-nav-btn.is-active))::before {
+    content: none;
+  }
+
+  .mobile-bottom-nav:has(:focus-visible)::before {
+    transition: none;
   }
 
   .mobile-nav-btn {
-    min-width: 0;
+    position: relative;
+    min-width: 44px;
     border: none;
     background: transparent;
     color: var(--ink-muted);
     font-family: inherit;
-    font-size: var(--fs-grid-tag);
+    font-size: var(--fs-xs);
     font-weight: 600;
-    padding: 5px 1px;
-    min-height: 46px;
+    line-height: 1.3;
+    white-space: nowrap;
+    padding: 3px 0;
+    min-height: var(--dock-target);
     border-radius: 16px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 20px auto;
+    place-items: center;
+    align-content: center;
     gap: 2px;
     cursor: pointer;
-    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
+    transition: transform var(--dur-fast) var(--ease-out);
   }
 
-  .mobile-nav-btn span {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
-    line-height: 1.15;
+  .mobile-nav-btn > svg,
+  .mobile-nav-btn .mob-badge {
+    grid-area: 1 / 1;
+  }
+
+  /* The count shares the icon row, not the narrow Vietnamese label row. */
+  .mobile-nav-btn > span:has(.mob-badge) {
+    display: contents;
+  }
+
+  .mobile-nav-btn:has(.mob-badge) > svg {
+    justify-self: end;
+    margin-inline-end: 50%;
+  }
+
+  .mobile-nav-btn .mob-badge {
+    justify-self: start;
+    margin-inline-start: 50%;
+    font-style: normal;
+    font-size: var(--fs-xs);
+  }
+
+  .mobile-nav-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .mobile-nav-btn:not(:disabled):active {
     transform: scale(var(--press-scale-btn));
   }
 
-  .mobile-nav-btn.is-active {
+  .mobile-nav-btn.is-active,
+  body:is([data-mobile-tab="gpa"], [data-mobile-tab="bkalendar"]) #btnMobileMore {
     color: var(--accent-ink);
-    background: var(--accent-soft);
-    box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+    font-weight: 700;
   }
 
-  em.mob-badge,
-  .mob-badge {
-    font-style: normal;
-    font-size: var(--fs-grid-tag);
-    opacity: 0.88;
+  #mobileMore {
+    position: fixed;
+    inset: auto max(var(--dock-side), calc((100% - var(--dock-width)) / 2))
+      calc(var(--dock-bottom) + var(--dock-target) + 16px) auto;
+    margin: 0;
+    width: min(12rem, calc(100% - 16px));
+    max-height: calc(100dvh - var(--dock-bottom) - var(--dock-target) - 24px);
+    overflow-y: auto;
+    padding: 4px;
+    color: var(--ink);
+    border: 1px solid var(--border-float);
+    border-radius: var(--radius-lg);
+    background: var(--frost-float);
+    -webkit-backdrop-filter: var(--frost-filter);
+    backdrop-filter: var(--frost-filter);
+    box-shadow: var(--shadow-float);
+  }
+
+  #mobileMore:popover-open {
+    display: grid;
+    gap: 2px;
+  }
+
+  #mobileMore .mobile-nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 4px 12px;
+    font-size: var(--fs-sm);
+    border-radius: var(--radius-md);
+  }
+
+  #mobileMore .is-active {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+
+  @supports not selector(:popover-open) {
+    .mobile-bottom-nav {
+      grid-template-columns: repeat(6, minmax(44px, 1fr));
+    }
+
+    #mobileMore { display: contents; }
+    #btnMobileMore, .mobile-bottom-nav::before { display: none; }
+
+    #mobileMore .mobile-nav-btn {
+      display: grid;
+      gap: 2px;
+      padding: 3px 0;
+      font-size: var(--fs-xs);
+    }
   }
 
   /* Elevate parent container when a mobile bottom-sheet popover is open so it renders above the floating dock */
@@ -1371,8 +1474,7 @@
     padding: 0 2px;
   }
 
-  .update-banner-row,
-  .ws-updates-bar {
+  .update-banner-row {
     flex-wrap: wrap;
     padding: 7px 9px 7px 10px;
     gap: 6px;
@@ -1381,6 +1483,28 @@
   .update-banner-text {
     white-space: normal;
     flex: 1 1 180px;
+  }
+
+  .ws-updates-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px 5px;
+    padding: 3px 6px;
+  }
+
+  .ws-updates-bar .update-banner-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+  }
+
+  .ws-updates-bar:has(.update-tm-btn) .update-banner-text {
+    grid-column: 2 / -1;
+  }
+
+  .ws-updates-bar:has(.update-tm-btn) .update-banner-actions {
+    grid-column: 1 / -1;
   }
 
   .topbar-docs-link,
@@ -1508,8 +1632,8 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px 10px 4px;
+    gap: 4px;
+    padding: 0 0 6px;
   }
 
   .calendar-foot-bar {
@@ -1556,6 +1680,45 @@
   body[data-mobile-tab="plans"] .left-rail,
   body[data-mobile-tab="courses"] .left-rail {
     display: flex !important;
+  }
+}
+
+@media (max-width: 480px) {
+  /* Let workspace actions wrap beside the brand, not below a brand-only row. */
+  body:not(.is-landing, .is-scanning) .topbar {
+    justify-content: flex-start;
+    padding: 4px 6px;
+    gap: 3px 5px;
+  }
+
+  body:not(.is-landing, .is-scanning) .topbar-actions {
+    display: contents;
+  }
+
+  body:not(.is-landing, .is-scanning) .brand {
+    order: 0;
+  }
+
+  .calendar-mobile-quickbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .calendar-mobile-quickbar > .btn {
+    min-width: 0;
+    min-height: 28px;
+    padding: 2px 4px;
+    line-height: 1.3;
+  }
+}
+
+@media (max-width: 768px) and (pointer: coarse) {
+  body:not(.is-landing, .is-scanning) .topbar-actions > :is(button, a),
+  body:not(.is-landing, .is-scanning) .topbar-actions > .popover-anchor > button,
+  .ws-updates-bar .update-banner-actions > *,
+  .stage-bar-left :is(.pill-btn, .variant-arrow, .variant-label-btn) {
+    min-width: 28px;
+    min-height: 28px;
   }
 }
 

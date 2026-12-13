@@ -139,7 +139,25 @@
   font-weight: 700;
 }
 
-/* Shared with .rm-progress-track / .rm-progress-earned / .rm-progress-active below */
+/* Keep the shared roadmap colors and stripes; move the GPA segment edges, not their widths. */
+.gpa-recon-track > :is(.gpa-recon-bar-earned, .gpa-recon-bar-active) {
+  position: absolute;
+  inset: 0;
+  transition: clip-path var(--gpa-progress-time, var(--dur-mid)) var(--ease-out);
+  animation: none;
+}
+
+.gpa-recon-track.has-active {
+  --gpa-earned-cap: 0px;
+}
+
+.gpa-recon-bar-earned {
+  clip-path: inset(0 calc(100% - var(--gpa-earned, 0%)) 0 0 round var(--gpa-earned-cap, var(--radius-pill)));
+}
+
+.gpa-recon-bar-active {
+  clip-path: inset(0 calc(100% - var(--gpa-earned, 0%) - var(--gpa-active, 0%)) 0 var(--gpa-earned, 0%) round 0 var(--radius-pill) var(--radius-pill) 0);
+}
 
 .gpa-recon-pills {
   display: flex;
@@ -459,6 +477,7 @@ input.gpa-target-input,
 
 .gpa-track-rail {
   position: relative;
+  container-type: inline-size;
   height: 8px;
   border-radius: var(--radius-pill);
   background: var(--glass-well);
@@ -470,7 +489,7 @@ input.gpa-target-input,
   border-radius: var(--radius-pill);
   background: var(--accent-border);
   clip-path: inset(0 100% 0 0 round var(--radius-pill));
-  transition: clip-path 220ms var(--ease-out);
+  transition: clip-path var(--gpa-progress-time, var(--dur-mid)) var(--ease-out);
 }
 
 .gpa-track-bar-proj {
@@ -479,7 +498,7 @@ input.gpa-target-input,
   border-radius: var(--radius-pill);
   background: var(--accent);
   clip-path: inset(0 100% 0 0 round var(--radius-pill));
-  transition: clip-path 220ms var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+  transition: clip-path var(--gpa-progress-time, var(--dur-mid)) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 
 .gpa-track-bar-proj.is-gain {
@@ -509,8 +528,9 @@ input.gpa-target-input,
   border: 2px solid var(--gpa-dot-ring);
   box-shadow: var(--elev-shadow);
   transform: translate(-50%, -50%);
+  translate: calc(var(--gpa-current, 0) * 1cqi) 0;
   z-index: 2;
-  transition: left 220ms var(--ease-out);
+  transition: translate var(--gpa-progress-time, var(--dur-mid)) var(--ease-out);
 }
 
 .gpa-track-dot-proj {
@@ -523,8 +543,9 @@ input.gpa-target-input,
   border: 2px solid var(--gpa-dot-ring);
   box-shadow: var(--elev-shadow);
   transform: translate(-50%, -50%);
+  translate: var(--gpa-projected-position, 0px) 0;
   z-index: 4;
-  transition: left 220ms var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+  transition: translate var(--gpa-progress-time, var(--dur-mid)) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 
 .gpa-track-dot-proj.is-gain {
@@ -533,6 +554,27 @@ input.gpa-target-input,
 
 .gpa-track-dot-proj.is-drop {
   background: var(--rose);
+}
+
+/* On entry, reveal only the change from the real baseline. Edits retarget the existing transition. */
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :where(html:not([data-effects="minimal"]) body:not(.is-instant-stage-switch)) .gpa-track-bar-proj {
+      --gpa-entry-clip: inset(0 calc(100% - var(--gpa-current, 0) * 1%) 0 calc(var(--gpa-current, 0) * 1%) round 9999px);
+    }
+
+    :where(html:not([data-effects="minimal"]) body:not(.is-instant-stage-switch)) .gpa-track-dot-proj {
+      translate: calc(var(--gpa-current, 0) * 1cqi) 0;
+    }
+
+    :where(html:not([data-effects="minimal"]) body:not(.is-instant-stage-switch)) .gpa-recon-bar-active {
+      --gpa-active: 0%;
+    }
+  }
+}
+
+#viewGpa:has(:focus-visible) {
+  --gpa-progress-time: 0s;
 }
 
 /* Tier 1 (lower): projected GPA readout sits right above the rail */
@@ -586,7 +628,6 @@ input.gpa-target-input,
   transform: translateX(-50%);
   z-index: 3;
   cursor: pointer;
-  transition: left 220ms var(--ease-out);
 }
 
 .gpa-track-target-pin::before {

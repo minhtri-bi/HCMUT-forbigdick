@@ -35,13 +35,30 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --dur-fast: 140ms;
   --dur-mid: 190ms;
-  --dur-sheet: 210ms;
+  --dur-sheet: 240ms;
+  --dur-press: 65ms;
+  --ease-release: cubic-bezier(0.22, 1.28, 0.36, 1);
   --dur-exit: 135ms;
   --press-scale-btn: 0.96;
   --press-scale-card: 0.985;
+  --frost-panel: var(--card-bg);
+  --frost-float: var(--surface-float);
+  --frost-filter: none;
+}
+
+/* Keep text over an opaque base without blur, including custom solid palettes. */
+@supports (color: color-mix(in srgb, black, transparent)) and ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media not (prefers-reduced-transparency: reduce) {
+    html:not([data-effects="minimal"], [data-material="solid"], [data-material="contrast"]) {
+      --frost-panel: color-mix(in srgb, var(--card-bg) 78%, transparent);
+      --frost-float: color-mix(in srgb, var(--surface-float) 90%, transparent);
+      --frost-filter: var(--blur-elevated);
+    }
+  }
 }
 
 /* Theme 1: Pure Black — Đen thuần (OLED Linear Precision + legacy dark alias) */
+[data-preview-theme="pure-black"],
 :root,
 html[data-theme="pure-black"],
 html[data-theme="dark"] {
@@ -191,6 +208,7 @@ html[data-theme="dark"] {
 }
 
 /* Theme 2: Graphite Amber — Than chì Hổ phách (Warm Studio Bronze, Accent Gold vs Semantic Copper) */
+[data-preview-theme="graphite-amber"],
 html[data-theme="graphite-amber"] {
   color-scheme: dark;
 
@@ -339,6 +357,7 @@ html[data-theme="graphite-amber"] {
 }
 
 /* Theme 3: Obsidian Pine — Rừng đêm (Deep Pine + Glacier Teal Accent vs Botanical Leaf Semantic) */
+[data-preview-theme="obsidian-pine"],
 html[data-theme="obsidian-pine"] {
   color-scheme: dark;
 
@@ -487,6 +506,7 @@ html[data-theme="obsidian-pine"] {
 }
 
 /* Theme 4: Noir Burgundy — Đỏ vang trầm (Velvet Espresso + Orchid Accent vs Crimson Error) */
+[data-preview-theme="noir-burgundy"],
 html[data-theme="noir-burgundy"] {
   color-scheme: dark;
 
@@ -635,6 +655,7 @@ html[data-theme="noir-burgundy"] {
 }
 
 /* Theme 5: Warm Paper — Giấy ấm (Claude Parchment Editorial, Roasted Espresso Accent) */
+[data-preview-theme="warm-paper"],
 html[data-theme="warm-paper"] {
   color-scheme: light;
 
@@ -786,6 +807,7 @@ html[data-theme="warm-paper"] {
 }
 
 /* Theme 6: Swiss Ash — Trắng tối giản (Cool Stone Wells + Crisp Architectural White Cards) */
+[data-preview-theme="swiss-ash"],
 html[data-theme="swiss-ash"] {
   color-scheme: light;
 

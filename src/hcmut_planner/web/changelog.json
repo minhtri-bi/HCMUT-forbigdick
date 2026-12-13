@@ -1,5 +1,21 @@
 [
   {
+    "id": "2026-12-13-thu-mau-tren-lich-mau-va-cho",
+    "deployed_at": "2026-12-13T12:34:35+07:00",
+    "title": "Thử màu trên lịch mẫu và chọn mức hiệu ứng",
+    "bullets": [
+      "Trang chủ: xem trước sáu bộ màu trên thời khóa biểu, chọn để lưu hoặc mở Tự phối màu ngay dưới lịch.",
+      "Trang chủ: bấm Đổi lịch mẫu để so sánh hai phương án nghỉ thứ Ba và thứ Sáu trước khi đăng nhập.",
+      "Cài đặt: chọn Tối giản, Tiêu chuẩn hoặc Nâng cao để điều chỉnh chuyển động và ánh sáng theo thiết bị.",
+      "Xếp lịch: thanh điều hướng và bảng nổi dùng nền kính, nút có viền khi nhấn kể cả khi giảm chuyển động.",
+      "Xếp lịch: khi đổi phương án hoặc bỏ môn, chỉ các buổi học thay đổi mới chuyển động để bạn dễ đối chiếu.",
+      "Xếp lịch: giữ lịch hiện tại khi tính lại và hiện khung chờ khi tải các tổ hợp nhóm lớp.",
+      "Xếp lịch trên điện thoại: thanh dưới có vùng chạm rộng hơn, mở Thêm để tới GPA hoặc BKalendar.",
+      "Tính GPA: số điểm cập nhật ngay, thanh dự tính bắt đầu từ điểm hiện tại để thấy rõ mức tăng hoặc giảm."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-13-xem-thu-doi-nhom-va-tim-lop",
     "deployed_at": "2026-12-13T10:19:01+07:00",
     "title": "Xem thử đổi nhóm và tìm lớp thay thế khi hết chỗ",

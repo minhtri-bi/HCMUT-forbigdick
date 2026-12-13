@@ -69,6 +69,9 @@
       if (raw === "dark") raw = "pure-black";
       else if (raw === "light") raw = "warm-paper";
       var el = document.documentElement;
+      var effects = "";
+      try { effects = localStorage.getItem("bkplan_effects") || ""; } catch (e) {}
+      el.dataset.effects = effects === "minimal" || effects === "enhanced" ? effects : "standard";
       var meta = document.querySelector('meta[name="theme-color"]');
       if (raw === "custom") {
         var cfg = null;
@@ -141,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261213a">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261213b">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -804,6 +807,17 @@
             <div class="settings-pref-list">
               <div class="settings-pref-row">
                 <div class="settings-pref-copy">
+                  <label class="settings-pref-title" for="effectsLevel">Hiệu ứng</label>
+                  <span class="settings-pref-sub" id="effectsHint">Ưu tiên trợ năng của máy</span>
+                </div>
+                <select id="effectsLevel" aria-describedby="effectsHint">
+                  <option value="minimal">Tối giản</option>
+                  <option value="standard" selected>Tiêu chuẩn</option>
+                  <option value="enhanced">Nâng cao</option>
+                </select>
+              </div>
+              <div class="settings-pref-row">
+                <div class="settings-pref-copy">
                   <span class="settings-pref-title">Âm thanh giao diện</span>
                   <span class="settings-pref-sub">Phản hồi chạm nhẹ khi chọn môn &amp; đổi lịch</span>
                 </div>
@@ -1087,20 +1101,20 @@
       </div>
     </section>
 
-    <!-- Flagship Liquid Glass + Cobalt Blueprint Landing & Direct MyBK Sign-In View -->
+    <!-- Sample timetable, theme gallery and MyBK sign-in -->
     <main class="landing" id="landingView">
       <section class="updates-stack-bar" id="landingUpdatesBar" hidden aria-label="Cập nhật mới trong 24 giờ qua"></section>
       <div class="landing-grid">
         <header class="landing-hero-head">
           <div class="landing-eyebrow">
             <span class="landing-eyebrow-dot" aria-hidden="true"></span>
-            <span>HCMUT · Chỉ đọc 100% · Quét HTTP siêu tốc</span>
+            <span>HCMUT · Chỉ đọc dữ liệu MyBK</span>
           </div>
           <h1 class="landing-title">
-            Xếp lịch Bách Khoa gọn từng tiết, <span class="landing-title-accent">trọn học kỳ.</span>
+            Xếp lịch Bách Khoa <span class="landing-title-accent">Gọn từng tiết, trọn học kỳ.</span>
           </h1>
           <p class="landing-lead">
-            Đồng bộ CTĐT, điểm tích lũy và sĩ số lớp trực tiếp từ MyBK — tối ưu phương án học ít trùng, dự phóng GPA và đẩy thẳng lên Google Calendar.
+            So sánh lịch học, dự tính GPA và đồng bộ với Google Calendar.
           </p>
           <div class="landing-actions">
             <button type="button" class="btn btn-secondary landing-catalog-btn" id="btnOpenCatalogLanding" title="Trải nghiệm lịch mẫu 68 ngành thuộc 13 Khoa Bách Khoa">
@@ -1120,15 +1134,16 @@
 
         <section class="landing-preview-card glow-surface" aria-label="Xem trước phương án thời khóa biểu BK Plan">
           <div class="landing-preview-bar">
-            <div class="landing-preview-meta">
-              <span class="landing-preview-badge">Phương án #1</span>
-              <span class="landing-preview-stats mono">18 TC · 94/100</span>
+            <div class="landing-preview-meta" aria-live="polite" aria-atomic="true">
+              <span class="landing-preview-badge" id="samplePlanLabel">Lịch mẫu 1</span>
+              <span class="landing-preview-stats" id="sampleFreeDay">Nghỉ thứ Sáu</span>
             </div>
-            <div class="landing-preview-seats" aria-hidden="true">
-              <span class="seat-tag seat-lvl-0"><span class="seat-dot"></span>Còn 18</span>
-              <span class="seat-tag seat-lvl-2"><span class="seat-dot"></span>Còn 5</span>
-              <span class="seat-tag seat-lvl-4"><span class="seat-dot"></span>Còn 2</span>
-            </div>
+            <button type="button" class="btn btn-secondary" id="btnSwapSample">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7h18l-4-4M21 17H3l4 4"></path>
+              </svg>
+              Đổi lịch mẫu
+            </button>
           </div>
 
           <div class="landing-mini-grid" aria-hidden="true">
@@ -1176,7 +1191,7 @@
               <div class="mini-day-head">T6</div>
               <div class="mini-day-free-card">
                 <span class="mini-day-free-title">Trống lịch</span>
-                <span class="mini-day-free-sub mono">GPA 3.64</span>
+                <span class="mini-day-free-sub">Cả ngày</span>
               </div>
             </div>
           </div>
@@ -1190,6 +1205,19 @@
             </div>
             <span class="landing-preview-foot-note">CS1 &amp; CS2 · Ít chuyển cơ sở</span>
           </div>
+        </section>
+
+        <section class="landing-palette" aria-labelledby="paletteTitle">
+          <div class="landing-palette-head">
+            <h2 id="paletteTitle">Chọn giao diện</h2>
+            <button type="button" class="btn btn-secondary" id="btnLandingCustom" aria-controls="themePopover" aria-haspopup="dialog" aria-expanded="false">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 7h5m6 0h5M4 17h9m6 0h1"></path><circle cx="12" cy="7" r="3"></circle><circle cx="16" cy="17" r="3"></circle>
+              </svg>
+              Tự phối màu
+            </button>
+          </div>
+          <div class="landing-theme-rail" id="landingThemeRail" role="group" aria-labelledby="paletteTitle"></div>
         </section>
 
         <section class="landing-bento" aria-label="Tính năng cốt lõi">
@@ -2486,24 +2514,32 @@
           </svg>
           <span>ĐKMH</span>
         </button>
-        <button type="button" class="mobile-nav-btn" data-mobile-tab="gpa">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
-            <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+        <button type="button" id="btnMobileMore" class="mobile-nav-btn" popovertarget="mobileMore" aria-label="Thêm công cụ">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle>
           </svg>
-          <span>GPA</span>
+          <span>Thêm</span>
         </button>
-        <button type="button" class="mobile-nav-btn" data-mobile-tab="bkalendar">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="17" rx="3"></rect>
-            <line x1="8" y1="2" x2="8" y2="6"></line>
-            <line x1="16" y1="2" x2="16" y2="6"></line>
-            <line x1="3" y1="10" x2="21" y2="10"></line>
-            <path d="M12 13v5"></path>
-            <polyline points="9.5 15.5 12 18 14.5 15.5"></polyline>
-          </svg>
-          <span>BKalendar</span>
-        </button>
+        <div id="mobileMore" popover="auto" role="group" aria-label="Công cụ khác">
+          <button type="button" class="mobile-nav-btn" data-mobile-tab="gpa">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
+              <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+            </svg>
+            <span>GPA</span>
+          </button>
+          <button type="button" class="mobile-nav-btn" data-mobile-tab="bkalendar">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="17" rx="3"></rect>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+              <path d="M12 13v5"></path>
+              <polyline points="9.5 15.5 12 18 14.5 15.5"></polyline>
+            </svg>
+            <span>BKalendar</span>
+          </button>
+        </div>
       </nav>
     </div>
 
@@ -4021,8 +4057,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261213a"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261213a"></script>
+  <script src="/static/sfx.js?v=20261213b"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261213b"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {
