@@ -1031,6 +1031,7 @@
   /* ---- D2 Checklist Storage ---- */
   function stepStorageKey(plan) {
     const dot = state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || "HK";
+    if (plan.repair) return `hcmut_d2_checks::${dot}::repair::${plan.selection_id}`;
     const varIdx = Number(plan?.variant_index || 1);
     return `hcmut_d2_checks::${dot}::${plan.cluster_id}::v${varIdx}`;
   }

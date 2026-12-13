@@ -40,6 +40,7 @@ from ..domain.models import (
     WorkspaceCourse,
     WorkspaceData,
 )
+from ..planner.repair import repair_plan
 from ..planner.solver import solve_interactive
 from ..planner.variants import enumerate_cluster_variants
 from ..rules.academic import is_non_gpa_category_or_code
@@ -192,6 +193,9 @@ class WorkspaceStore:
         self._variants_memo: OrderedDict[tuple[int, bytes, int, int], dict[str, bytes]] = (
             OrderedDict()
         )
+        self._previews: OrderedDict[tuple[int, str], bytes] = OrderedDict()
+        self._repairs: OrderedDict[tuple[int, str], bytes] = OrderedDict()
+        self._repair_sources: dict[tuple[int, str], bytes] = {}
         self._orig_program_meta: tuple[str, str, str, int | None, int] | None = None
         self._orig_courses: tuple[WorkspaceCourse, ...] | None = None
 
@@ -215,6 +219,9 @@ class WorkspaceStore:
             version, revision, self.clamp_filter_for_mode(flt), _identify_plans(result)
         )
         self._variants_memo.clear()
+        self._previews.clear()
+        self._repairs.clear()
+        self._repair_sources.clear()
 
     @property
     def workspace(self) -> WorkspaceData | None:
@@ -239,9 +246,11 @@ class WorkspaceStore:
         return mode == "demo" or mode.startswith("catalog_demo:")
 
     def clear_memos_locked(self) -> None:
-        """Clear both CP-SAT solve and variant LRU memos (caller holds ``self.lock``)."""
+        """Discard solve, variant and repair memos (caller holds ``self.lock``)."""
         self._solve_memo.clear()
         self._variants_memo.clear()
+        self._previews.clear()
+        self._repairs.clear()
 
     def set_workspace_locked(
         self,
@@ -285,7 +294,18 @@ class WorkspaceStore:
             self._orig_courses = None
         self.version += 1
         self.request_revision += 1
-        if not preserve_baseline:
+        if preserve_baseline:
+            # Transfer existing compressed variants without keeping a second copy.
+            for key, variants in self._variants_memo.items():
+                self._repair_sources.update(
+                    ((key[2], token), data) for token, data in variants.items()
+                )
+            self._repair_sources.update(self._repairs)
+            size = sum(map(len, self._repair_sources.values()))
+            while len(self._repair_sources) > 1 and size > _VARIANT_MEMO_BYTES:
+                size -= len(self._repair_sources.pop(next(iter(self._repair_sources))))
+        else:
+            self._repair_sources.clear()
             self.snapshot = SolveSnapshot(
                 self.version,
                 self.request_revision,
@@ -296,6 +316,9 @@ class WorkspaceStore:
             self.clear_memos_locked()
             if carry is not None:
                 self._solve_memo[(self.version, carry[0])] = carry[1]
+        else:
+            self._previews.clear()
+            self._repairs.clear()
         if default_prefixes is not None:
             self.default_prefixes = tuple(default_prefixes)
         if save_cache and ws is not None and not self.is_ephemeral:
@@ -479,8 +502,106 @@ class WorkspaceStore:
                 return variants
         return [_unpack_result(plan) for plan in cached.values()]
 
+    def _repair_source_locked(self, rank: int, selection_id: str) -> dict[str, Any]:
+        # A live refresh invalidates exports. Only use the old plan as input to fresh
+        # eligibility and conflict checks, never as a replacement solve result.
+        if self.snapshot.version == self.version:
+            return self.resolve_plan_variant_locked(rank, selection_id)
+        if self.last_result:
+            for plan in self.last_result.get("clusters", ()):
+                if plan["rank"] == rank and plan["selection_id"] == selection_id:
+                    return plan
+        archived = self._repair_sources.get((rank, selection_id))
+        if archived is not None:
+            return _unpack_result(archived)
+        return self.resolve_plan_variant_locked(rank, selection_id)
+
+    def preview_repairs(
+        self,
+        rank: int,
+        selection_id: str,
+        *,
+        code: str,
+        target_group: str,
+        protected_codes: tuple[str, ...],
+        full_groups: Callable[[WorkspaceData, dict[str, Any]], frozenset[tuple[str, str]]],
+    ) -> list[dict[str, Any]]:
+        with self.lock:
+            ws = self.workspace
+            if self.closed or ws is None:
+                raise StaleWorkspaceError()
+            base = self._repair_source_locked(rank, selection_id)
+            version, revision = self.version, self.request_revision
+            snapshot, overlay = self.snapshot, self.catalog_overlay
+            gate = self.solve_gate
+
+        with gate.slot() if gate is not None else nullcontext():
+            with self.lock:
+                self.require_current_locked(version, revision)
+            plans = repair_plan(
+                ws,
+                snapshot.flt,
+                base,
+                code=code,
+                target_group=target_group,
+                protected_codes=protected_codes,
+                unavailable=full_groups(ws, base),
+                catalog_overlay=overlay,
+            )
+        fields = ("rank", "rubric_score", "total_credits", "idle_periods", "repair")
+        previews = {secrets.token_hex(16): plan for plan in plans}
+        packed = {
+            (rank, token): _pack_result({"plan": plan, "protected": protected_codes})
+            for token, plan in previews.items()
+        }
+        with self.lock:
+            self.require_current_locked(version, revision)
+            if self.snapshot is not snapshot:
+                raise StaleWorkspaceError()
+            self._previews.update(packed)
+            self._trim_repairs(self._previews)
+        return [
+            {"selection_id": token, **{field: plan[field] for field in fields}}
+            for token, plan in previews.items()
+        ]
+
+    @staticmethod
+    def _trim_repairs(memo: OrderedDict[tuple[int, str], bytes]) -> None:
+        while len(memo) > 3 and (len(memo) > 9 or sum(map(len, memo.values())) > 128 * 1024):
+            memo.popitem(last=False)
+
+    def apply_repair(
+        self,
+        rank: int,
+        selection_id: str,
+        *,
+        full_groups: Callable[[WorkspaceData, dict[str, Any]], frozenset[tuple[str, str]]],
+    ) -> dict[str, Any]:
+        with self.lock:
+            ws = self.workspace
+            packed = self._previews.pop((rank, selection_id), None)
+            if self.closed or ws is None or packed is None:
+                raise StaleWorkspaceError()
+            preview = _unpack_result(packed)
+            plan = preview["plan"]
+            full = full_groups(ws, plan)
+            if any(
+                (row["code"], row["group"]) in full
+                and row["role"] != "d1_keep"
+                and row["code"] not in preview["protected"]
+                for meetings in plan["day_schedule"].values()
+                for row in meetings
+            ):
+                raise StaleWorkspaceError()
+            plan["selection_id"] = secrets.token_hex(16)
+            self._repairs[rank, plan["selection_id"]] = _pack_result(plan)
+            self._trim_repairs(self._repairs)
+            return plan
+
     def resolve_plan_variant_locked(self, rank: int, selection_id: str) -> dict[str, Any]:
         """Resolve an issued selection under the same lock as its workspace."""
+        if not self.closed and (rank, selection_id) in self._repairs:
+            return _unpack_result(self._repairs[rank, selection_id])
         if not self.closed and self.snapshot.version == self.version and self.last_result:
             for plan in self.last_result.get("clusters", ()):
                 if plan["selection_id"] == selection_id and plan["rank"] == rank:

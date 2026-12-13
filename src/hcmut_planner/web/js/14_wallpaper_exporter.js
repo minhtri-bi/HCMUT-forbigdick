@@ -407,7 +407,9 @@
     const varIdx = Number(plan.variant_index || 1);
     const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
     const subParts = [`${Number(plan.total_credits || 0)} TC`, dotCode];
-    if (varIdx > 1 && varTotal > 1) {
+    if (plan.repair) {
+      subParts.splice(1, 0, "Nhóm đã chỉnh");
+    } else if (varIdx > 1 && varTotal > 1) {
       subParts.splice(1, 0, isPhone ? `C${varIdx}` : `Cách ${varIdx}/${varTotal}`);
     }
     if (!hideIdentity && state.studentName) {
@@ -750,7 +752,7 @@
     const ratioSlug = String(state.pngModal.ratio || "16:9").replace(":", "x");
     const rankNum = Number(plan.rank || 1);
     const varIdx = getSelectedVariantIndex(rankNum);
-    const varSlug = varIdx > 1 ? `-v${varIdx}` : "";
+    const varSlug = plan.repair ? "-da-chinh" : varIdx > 1 ? `-v${varIdx}` : "";
     const filename = `bkplan-tkb-pa${rankNum}${varSlug}-${ratioSlug}.png`;
     const triggerUrl = (url, revoke = false) => {
       const a = document.createElement("a");

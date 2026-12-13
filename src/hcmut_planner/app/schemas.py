@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from time import time as wall_time
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -167,6 +167,19 @@ class RoadmapCheckSatRequest(_RequestDto):
         if not self.codes:
             raise ValueError("Cần ít nhất 1 mã môn hợp lệ để kiểm tra SAT.")
         return self
+
+
+class RepairSelectionRequest(_RequestDto):
+    rank: StrictInt = Field(ge=1, le=500)
+    selection_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class PlanRepairRequest(RepairSelectionRequest):
+    code: str = Field(min_length=1, max_length=24)
+    target_group: str = Field(default="", max_length=64)
+    protected_codes: tuple[Annotated[str, Field(min_length=1, max_length=24)], ...] = Field(
+        default=(), max_length=50
+    )
 
 
 class PlanVariantsRequest(_RequestDto):

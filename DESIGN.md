@@ -7,6 +7,7 @@
   - Seat hotness / remaining slots (`🔥 Rất nóng`, `⚡ Chặt`, `1 nhóm mở`) and exact Đ1 transitions (`A01_A01 → A01_A02`, `Hủy Đ1`, concise operational dependency cues in `Trợ lý ĐKMH`).
   - Timetable cell essentials: Campus (`CS2`), Room, late start-week (`T3`), and clash markers (`⚠ Trùng Đ1`).
   - Active override mode strips (`Phương án B`, `Ghép lịch bạn bè`) and conditional mistake guards (e.g., BKNetID vs MSSV login hint, private-block share warnings).
+  - Seat loss opens no modal automatically. Show a dismissible or actionable `#repairNotice` beside the timetable. Dragging a course or choosing a group by keyboard or touch opens the same `#repairDialog` comparison. Show every changed group, weekdays, idle periods and score before confirmation. Only a confirmed server-issued selection may replace the active timetable and drive CSV or calendar export. Never mutate MyBK.
   - One concise read-only trust strip at high-friction trust moments (`#loginModal` and `#tmHelperBar`), without echoing it 4+ times across the app.
 - **Unified Solver & Transparent 3-Layer HCMUT Rubric Suite**:
   - Class group selection (`#selPrefix`) is constrained to official HCMUT prefixes (`L`, `CC`, `A`, `TN`, `VP`, `CN`, `DT`, `TT`, `P`, `K` + `Tất cả nhóm lớp`) populated dynamically from the scanned term's open sections, enforcing ĐHNB Japanese group rules (`KHMT: A01–A02`, other majors: `A03–A04`).

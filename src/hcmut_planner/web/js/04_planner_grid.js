@@ -7,6 +7,7 @@
     $("btnExportAllCsv").disabled = !hasClusters;
 
     const isLanding = !state.hasWorkspace || !state.result;
+    if (isLanding || !hasClusters) syncPlanRepair(null);
     document.body.classList.toggle("is-landing", isLanding);
     if ($("btnOpenLogin")) {
       $("btnOpenLogin").classList.toggle("btn-primary", isLanding);
@@ -1103,20 +1104,25 @@
       Number(activePlan.variant_total || baseCluster.variant_count || 1)
     );
     const curIdx = Math.max(1, Math.min(total, Number(activePlan.variant_index || 1)));
-    if (total <= 1) {
+    if (total <= 1 && !activePlan.repair) {
       anchor.hidden = true;
       closeVariantPopover();
       return;
     }
     anchor.hidden = false;
     if ($("btnVariantLabel")) {
-      $("btnVariantLabel").textContent = `Cách xếp ${curIdx}/${total} ▾`;
-      $("btnVariantLabel").title = activePlan.diff_label
+      $("btnVariantLabel").textContent = activePlan.repair ? "Nhóm đã chỉnh ▾" : `Cách xếp ${curIdx}/${total} ▾`;
+      $("btnVariantLabel").title = activePlan.repair ? "Chọn lại cách xếp nhóm lớp ban đầu" : activePlan.diff_label
         ? `${activePlan.diff_label} — bấm để xem ${total} cách xếp nhóm lớp`
         : `Xem tất cả ${total} cách xếp nhóm lớp của Phương án #${baseCluster.rank}`;
     }
-    if ($("btnPrevVariant")) $("btnPrevVariant").disabled = curIdx <= 1;
-    if ($("btnNextVariant")) $("btnNextVariant").disabled = curIdx >= total;
+    const previous = $("btnPrevVariant");
+    if (previous) {
+      previous.disabled = !activePlan.repair && curIdx <= 1;
+      previous.title = activePlan.repair ? "Trở về cách xếp gốc" : "Cách xếp trước";
+      previous.setAttribute("aria-label", previous.title);
+    }
+    if ($("btnNextVariant")) $("btnNextVariant").disabled = Boolean(activePlan.repair) || curIdx >= total;
   }
 
   async function fetchVariantsForRank(rank) {
@@ -1156,9 +1162,9 @@
     listEl.innerHTML = variants
       .map((v, i) => {
         const vIdx = Number(v.variant_index || i + 1);
-        const isActive = activePlan?.variant_index
+        const isActive = !activePlan?.repair && (activePlan?.variant_index
           ? activePlan.selection_id === v.selection_id
-          : v.matches_base;
+          : v.matches_base);
         const diffLabel = String(
           v.diff_label || (vIdx === 1 ? "Mặc định tối ưu" : `Cách xếp #${vIdx}`)
         ).trim();
@@ -1200,20 +1206,25 @@
 
   async function selectVariantByIndex(rank, targetIdx) {
     const seqAtStart = state.solveSeq;
+    const sourcePlan = getSelectedPlan();
     try {
       const variants = await fetchVariantsForRank(rank);
-      if (state.solveSeq !== seqAtStart || !variants.length) return;
+      if (state.solveSeq !== seqAtStart || getSelectedPlan() !== sourcePlan || !variants.length) return;
       const chosen = variants.find((v) => v.variant_index === targetIdx);
       if (!chosen?.selection_id) throw new Error("Hãy tải lại phương án mới nhất.");
-      state.activeVariantByRank[rank] = chosen;
-      renderSelectedPlanStage();
-      syncSelectedPlanReminders({ refreshPreview: true });
-      pulsePlanRank();
+      activatePlanVariant(rank, chosen);
     } catch (err) {
       if (state.solveSeq === seqAtStart) {
         showToast(`Không thể tải cách xếp khác: ${err.message}`, "error");
       }
     }
+  }
+
+  function activatePlanVariant(rank, plan) {
+    state.activeVariantByRank[rank] = plan;
+    renderSelectedPlanStage();
+    syncSelectedPlanReminders({ refreshPreview: true });
+    pulsePlanRank();
   }
 
   function renderSelectedPlanStage() {
@@ -1257,6 +1268,7 @@
       return;
     }
 
+    syncPlanRepair(plan);
     renderBackupModeBar(plan);
     renderEditStabilityBar(plan);
     renderFriendMatchBar(plan);
@@ -1268,7 +1280,7 @@
     if ($("stepsPlanLabel")) {
       const varIdx = Number(plan.variant_index || 1);
       const varTotal = Math.max(1, Number(plan.variant_total || baseCluster.variant_count || 1));
-      const varSuffix = varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
+      const varSuffix = plan.repair ? " · Nhóm đã chỉnh" : varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
       $("stepsPlanLabel").textContent = `Phương án #${baseCluster.rank}/${clusters.length}${varSuffix} · ${plan.total_credits} TC`;
     }
     if ($("btnStepsPrevPlan")) $("btnStepsPrevPlan").disabled = idx <= 0;
@@ -1635,7 +1647,7 @@
             const catBadge = it.catalog ? `<span class="week-tag">${escapeHtml(it.catalog)}</span>` : "";
             const payloadAttr = escapeHtml(JSON.stringify(it));
             return `
-              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}">
+              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}">
                 <div class="agenda-card-top mono">
                   <span>${pLabel}${t1 && t2 ? ` · ${t1}–${t2}` : ""}</span>
                   <span>${escapeHtml(it.room || it.campus)}</span>
@@ -1894,11 +1906,12 @@
       const topWeekHtml = isDisjointOverlap && compactWeeks
         ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`${normWeeks.length ? `Tuần ${normWeeks.join(", ")} · ` : ""}Khác tuần — không trùng lịch`)}">${escapeHtml(compactWeeks)}</span>`
         : "";
-      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr, isDisjointOverlap);
+      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr, isDisjointOverlap) +
+        (plan.selection_id ? " · Kéo sang ô khác để xem thử đổi nhóm" : "");
       const sharedCls = isDisjointOverlap ? " is-week-shared" : "";
       const disjointAttr = isDisjointOverlap ? ` data-week-disjoint="1"` : "";
       return `
-        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
+        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" draggable="${Boolean(plan.selection_id)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
           <div class="slot-top">
             <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
             ${topWeekHtml}
@@ -2454,7 +2467,7 @@
       const rankNum = plan.rank != null ? plan.rank : state.selectedRank || 1;
       const varIdx = Number(plan.variant_index || 1);
       const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
-      const varPart = varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
+      const varPart = plan.repair ? " · Nhóm đã chỉnh" : varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
       const tcPart = plan.total_credits != null ? ` (${plan.total_credits} TC)` : "";
       descLines.push(`Phương án đang chọn: Phương án #${rankNum}${varPart}${tcPart}`);
       descLines.push("Danh sách thao tác dự kiến:");

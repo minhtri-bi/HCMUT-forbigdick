@@ -132,6 +132,7 @@
       }
       return;
     }
+    if ($("repairDialog")?.open) return; // Native dialog owns focus, Escape and keyboard navigation.
 
     if (state.activeModal) {
       if (e.key === "Escape") {

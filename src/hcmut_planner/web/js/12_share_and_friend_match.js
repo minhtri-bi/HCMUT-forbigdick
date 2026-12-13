@@ -215,7 +215,7 @@
       .slice(0, 32);
     const varIdx = Number(plan.variant_index || 1);
     const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
-    const varSuffix = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+    const varSuffix = plan.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
     const planLabel = `Phương án #${Number(plan.rank || 1)}${varSuffix}`.slice(0, 48);
     const courses = buildShareCourseTuplesFromPlan(plan);
 
@@ -1210,7 +1210,7 @@
     if ($("sharePlanSummary")) {
       const varIdx = Number(plan.variant_index || 1);
       const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
-      const varSuffix = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+      const varSuffix = plan.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
       const parts = [
         `Phương án #${Number(plan.rank || 1)}${varSuffix}`,
         `${Number(plan.total_credits || 0)} TC`,

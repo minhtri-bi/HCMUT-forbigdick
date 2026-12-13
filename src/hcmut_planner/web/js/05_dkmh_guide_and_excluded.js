@@ -119,7 +119,7 @@
     const rankNum = Number(plan.rank || state.selectedRank || 1);
     const varTotal = Number(plan.variant_total || plan.variant_count || 1);
     const varIdx = Number(plan.variant_index || 1);
-    const varSuffix = varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+    const varSuffix = plan.repair ? " (Nhóm đã chỉnh)" : varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
     const tcSuffix = Number.isFinite(Number(plan.total_credits)) ? ` · ${plan.total_credits} TC` : "";
     const planLabel = `Phương án #${rankNum}${varSuffix}${tcSuffix}`;
 
@@ -359,7 +359,7 @@
       const targetGroup = String(st.to_group || st.from_group || "").trim();
       const seatLossBtn =
         isActionable && !isDropD1 && targetGroup
-          ? `<button type="button" class="btn btn-secondary btn-xs step-btn-seatloss" data-seatloss-code="${escapeHtml(st.code)}" data-seatloss-group="${escapeHtml(targetGroup)}" data-seatloss-name="${escapeHtml(st.name || st.code)}" title="Nhóm ${escapeHtml(targetGroup)} đã hết chỗ? Tìm Phương án B ít xáo trộn nhất">Hết chỗ</button>`
+          ? `<button type="button" class="btn btn-secondary btn-xs step-btn-seatloss" data-seatloss-code="${escapeHtml(st.code)}" title="Xem các nhóm thay thế cho ${escapeHtml(targetGroup)}">Hết chỗ</button>`
           : "";
       const quickCell = isActionable
         ? `<div class="step-quick-actions">
@@ -462,6 +462,7 @@
       cb.closest("tr")?.classList.toggle("is-step-done", cb.checked);
       updateBadge(cur);
       updateNextHighlight(cur);
+      syncPlanRepair(plan);
     };
 
     $("stepsTableBody").onclick = (e) => {
@@ -480,11 +481,7 @@
       }
       const seatLossBtn = e.target.closest("[data-seatloss-code]");
       if (seatLossBtn) {
-        triggerSeatLossBackup(
-          seatLossBtn.dataset.seatlossCode,
-          seatLossBtn.dataset.seatlossGroup,
-          seatLossBtn.dataset.seatlossName
-        );
+        previewSeatLoss(seatLossBtn.dataset.seatlossCode, seatLossBtn);
         return;
       }
       const btn = e.target.closest("[data-copy-code]");
@@ -508,6 +505,7 @@
     $("btnResetChecks").onclick = () => {
       writeStepChecks(plan, {});
       renderD2StepsChecklist(plan);
+      syncPlanRepair(plan);
       showToast("Đã đặt lại dấu checklist");
     };
 

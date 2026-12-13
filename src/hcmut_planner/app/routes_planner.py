@@ -14,7 +14,9 @@ from .schemas import (
     CalendarExportRequest,
     EmptyRequest,
     ExportPlanRequest,
+    PlanRepairRequest,
     PlanVariantsRequest,
+    RepairSelectionRequest,
     RoadmapCheckSatRequest,
     SolveRequest,
 )
@@ -71,6 +73,27 @@ def handle_post(
             if version != cur_state.workspace_version:
                 raise StaleWorkspaceError()
         handler._send_json(HTTPStatus.OK, sat_payload, sess_headers)
+        return True
+
+    if path == "/api/plan/repair":
+        preview = PlanRepairRequest.model_validate(body)
+        options = cur_state.workspace_store.preview_repairs(
+            preview.rank,
+            preview.selection_id,
+            code=preview.code,
+            target_group=preview.target_group,
+            protected_codes=preview.protected_codes,
+            full_groups=cur_state.radar_manager.full_groups,
+        )
+        handler._send_json(HTTPStatus.OK, {"options": options}, sess_headers)
+        return True
+
+    if path == "/api/plan/repair/apply":
+        choice = RepairSelectionRequest.model_validate(body)
+        plan = cur_state.workspace_store.apply_repair(
+            choice.rank, choice.selection_id, full_groups=cur_state.radar_manager.full_groups
+        )
+        handler._send_json(HTTPStatus.OK, {"plan": plan}, sess_headers)
         return True
 
     if path == "/api/plan/variants":

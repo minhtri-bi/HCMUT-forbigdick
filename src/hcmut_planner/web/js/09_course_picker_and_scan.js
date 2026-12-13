@@ -1609,6 +1609,7 @@
     if (!block) return;
     try {
       openCoursePopover(JSON.parse(block.dataset.slot), block);
+      if (!e.detail) $("coursePopover").querySelector("[data-repair-choose]")?.focus();
     } catch {
       // Ignore parse errors.
     }
@@ -1936,6 +1937,10 @@
     const baseCluster = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
     if (!baseCluster) return;
     const active = getSelectedPlan();
+    if (active?.repair) {
+      activatePlanVariant(baseCluster.rank, baseCluster);
+      return;
+    }
     const curIdx = Number(active?.variant_index || 1);
     if (curIdx <= 1) return;
     selectVariantByIndex(baseCluster.rank, curIdx - 1);
@@ -1989,6 +1994,7 @@
     closeSlotContextMenu();
     try {
       openCoursePopover(JSON.parse(block.dataset.slot), block);
+      if (!e.detail) $("coursePopover").querySelector("[data-repair-choose]")?.focus();
     } catch {
       // Ignore parse errors.
     }

@@ -10643,6 +10643,139 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
    Feature #1: Seat-Loss Backup Mode Bar & Action Chips
    ========================================================================== */
 
+/* Group previews highlight only cells containing a real alternative section. */
+#timetableGrid .slot-block[draggable="true"] {
+  cursor: grab;
+}
+
+#timetableGrid td.repair-drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+}
+
+#timetableGrid td.repair-drop-over {
+  outline-style: solid;
+  background: var(--accent-soft);
+}
+
+#repairNotice:not([hidden]), #repairDialog .repair-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+#repairNotice:not([hidden]) {
+  margin: 0 0 8px;
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  padding: 8px 12px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+#repairDialog {
+  box-sizing: border-box;
+  width: min(500px, calc(100vw - 24px));
+  max-height: min(85dvh, 760px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: auto;
+  border: 1px solid var(--border-float);
+  border-radius: var(--radius-md);
+  background: var(--surface-float);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  padding: 0;
+  font: inherit;
+  line-height: 1.45;
+}
+
+#repairDialog::backdrop {
+  background: color-mix(in srgb, var(--canvas) 74%, transparent);
+}
+
+#repairDialog .repair-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-float);
+}
+
+#repairDialog h2, #repairDialog h3 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+
+#repairDialog h3 {
+  font-size: var(--fs-md);
+}
+
+#repairDialog .repair-body, #repairDialog .repair-option {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+#repairDialog .repair-option, #repairDialog .repair-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+
+#repairDialog .repair-group {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+#repairDialog .repair-group:hover, #repairDialog .repair-group:focus-visible {
+  border-color: var(--accent);
+}
+
+#repairDialog .repair-group span, #repairDialog .repair-status, #repairDialog dt {
+  color: var(--ink-secondary);
+  font-size: var(--fs-sm);
+}
+
+#repairDialog .repair-changes {
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#repairDialog .repair-metrics {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+#repairDialog dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  #repairDialog button, #repairNotice button, #coursePopover [data-repair-choose] {
+    min-height: 40px;
+  }
+}
+
 .backup-mode-bar {
   display: flex;
   align-items: center;

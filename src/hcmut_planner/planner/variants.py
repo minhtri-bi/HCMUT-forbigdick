@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from ..domain.models import (
@@ -18,6 +19,7 @@ from ..domain.schedule import (
 from .cluster import _format_day_labels, build_cluster_from_context
 from .conflicts import SectionConflictIndex
 from .constraints import CourseConstraintSpec
+from .context import SolveContext
 from .eligibility import _prepare_solve_context
 from .rubric import (
     _compute_anchor_diff,
@@ -184,6 +186,83 @@ def _compute_variant_diff_label(
     return f"Đổi {parts[0]} +{len(parts) - 1} môn", swapped
 
 
+def _score_assignments(
+    workspace: WorkspaceData,
+    flt: InteractiveFilter,
+    cluster_dict: dict[str, Any],
+    ctx: SolveContext,
+    d1_codes: list[str],
+    added_codes: list[str],
+    assignments: Iterable[dict[str, WorkspaceSection]],
+) -> Iterator[tuple[dict[str, WorkspaceSection], dict[str, Any]]]:
+    """Use one rubric, step builder and anchor policy for variants and local repairs."""
+    friend_map = ctx.friend_map
+    anchor_map = ctx.anchor_map
+    effective_anchor_mode = ctx.effective_anchor_mode
+    counts = ctx.scoring_counts(workspace.target_semester)
+    max_possible_credits = max(
+        int(cluster_dict.get("rubric_max_credits") or 0),
+        int(cluster_dict.get("total_credits", flt.max_credits)),
+        flt.min_credits,
+    )
+    rank_val = int(cluster_dict.get("rank", 1))
+
+    for assign in assignments:
+        chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
+        chosen_add = [
+            (ctx.courses_by_code[c], assign[c], ctx.assessments[c])
+            for c in added_codes
+            if c in assign
+        ]
+        cl_item = build_cluster_from_context(
+            rank_idx=rank_val,
+            chosen_d1=chosen_d1,
+            chosen_add=chosen_add,
+            flt=flt,
+            workspace=workspace,
+            ctx=ctx,
+        )
+        r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
+            cl_item,
+            flt,
+            has_d1=ctx.has_d1,
+            max_possible_credits=max_possible_credits,
+            eligible_tier1_count=counts.eligible_tier1_count,
+            eligible_credit_t1_count=counts.eligible_credit_t1_count,
+            eligible_unlock_count=counts.eligible_unlock_count,
+            has_tracks=ctx.has_tracks,
+            eligible_overdue_count=counts.eligible_overdue_count,
+            eligible_on_term_count=counts.eligible_on_term_count,
+            has_zero_credit_pending=ctx.has_zero_credit_pending,
+            rubric_context=ctx.rubric_context,
+        )
+        cl_item["rubric_score"] = r_score
+        cl_item["rubric_grade"] = r_grade
+        cl_item["rubric_breakdown"] = r_breakdown
+        cl_item["rubric_summary"] = r_summary
+        plan_course_groups = (
+            _extract_plan_course_groups(cl_item)
+            if (friend_map or (anchor_map and effective_anchor_mode != "none"))
+            else {}
+        )
+        if friend_map:
+            cl_item["friend_match"] = _compute_friend_match_stats(
+                plan_course_groups,
+                friend_map,
+                ctx.solvable_codes,
+                flt.friend_match_mode,
+            )
+        if anchor_map and effective_anchor_mode != "none":
+            cl_item["anchor_diff"] = _compute_anchor_diff(
+                plan_course_groups,
+                anchor_map,
+                ctx.anchor_display_groups,
+                mode=effective_anchor_mode,
+                requested_new_codes=ctx.requested_new_codes,
+            )
+        yield assign, cl_item
+
+
 def enumerate_cluster_variants(
     workspace: WorkspaceData,
     flt: InteractiveFilter,
@@ -200,9 +279,7 @@ def enumerate_cluster_variants(
     d1_map = ctx.d1_map
     locked_map = ctx.locked_map
     usable_sections = ctx.usable_sections
-    assessments = dict(ctx.assessments)
     friend_map = ctx.friend_map
-    solvable_codes = ctx.solvable_codes
 
     d1_codes = [c for c in d1_map if c in courses_by_code]
     added_codes = [
@@ -214,7 +291,7 @@ def enumerate_cluster_variants(
     valid, _ = constraint_spec.validate_course_set(
         added_codes, d1_codes, check_credit_bounds=True, check_elective_caps=True, check_pins=True
     )
-    if not all_codes or not valid or any(c not in assessments for c in added_codes):
+    if not all_codes or not valid or any(c not in ctx.assessments for c in added_codes):
         return []
 
     primary_groups: dict[str, str] = {}
@@ -224,9 +301,7 @@ def enumerate_cluster_variants(
 
     cand_secs: dict[str, list[WorkspaceSection]] = {}
     anchor_map = ctx.anchor_map
-    anchor_display_groups = ctx.anchor_display_groups
     effective_anchor_mode = ctx.effective_anchor_mode
-    requested_new_codes = ctx.requested_new_codes
     for code in all_codes:
         secs = list(usable_sections.get(code, ()))
         prim_grp = primary_groups.get(code, "")
@@ -287,70 +362,12 @@ def enumerate_cluster_variants(
     if not dedup_assigns:
         return []
 
-    counts = ctx.scoring_counts(workspace.target_semester)
-    max_possible_credits = max(
-        int(cluster_dict.get("rubric_max_credits") or 0),
-        int(cluster_dict.get("total_credits", flt.max_credits)),
-        flt.min_credits,
-    )
-    rank_val = int(cluster_dict.get("rank", 1))
-
-    scored_variants: list[
-        tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]]
-    ] = []
-    for sig, assign in dedup_assigns.items():
-        chosen_d1 = {c: assign[c] for c in d1_codes if c in assign}
-        chosen_add = [
-            (courses_by_code[c], assign[c], assessments[c]) for c in added_codes if c in assign
-        ]
-        cl_item = build_cluster_from_context(
-            rank_idx=rank_val,
-            chosen_d1=chosen_d1,
-            chosen_add=chosen_add,
-            flt=flt,
-            workspace=workspace,
-            ctx=ctx,
-            assessments_override=assessments,
+    scored_variants = [
+        (_assign_sig(assign), assign, item)
+        for assign, item in _score_assignments(
+            workspace, flt, cluster_dict, ctx, d1_codes, added_codes, dedup_assigns.values()
         )
-        r_score, r_grade, r_breakdown, r_summary = score_plan_rubric(
-            cl_item,
-            flt,
-            has_d1=ctx.has_d1,
-            max_possible_credits=max_possible_credits,
-            eligible_tier1_count=counts.eligible_tier1_count,
-            eligible_credit_t1_count=counts.eligible_credit_t1_count,
-            eligible_unlock_count=counts.eligible_unlock_count,
-            has_tracks=ctx.has_tracks,
-            eligible_overdue_count=counts.eligible_overdue_count,
-            eligible_on_term_count=counts.eligible_on_term_count,
-            has_zero_credit_pending=ctx.has_zero_credit_pending,
-            rubric_context=ctx.rubric_context,
-        )
-        cl_item["rubric_score"] = r_score
-        cl_item["rubric_grade"] = r_grade
-        cl_item["rubric_breakdown"] = r_breakdown
-        cl_item["rubric_summary"] = r_summary
-        plan_course_groups = (
-            _extract_plan_course_groups(cl_item)
-            if (friend_map or (anchor_map and effective_anchor_mode != "none"))
-            else {}
-        )
-        if friend_map:
-            cl_item["friend_match"] = _compute_friend_match_stats(
-                plan_course_groups,
-                friend_map,
-                solvable_codes,
-                flt.friend_match_mode,
-            )
-        if anchor_map and effective_anchor_mode != "none":
-            cl_item["anchor_diff"] = _compute_anchor_diff(
-                plan_course_groups,
-                anchor_map,
-                anchor_display_groups,
-                mode=effective_anchor_mode,
-                requested_new_codes=requested_new_codes,
-            )
-        scored_variants.append((sig, assign, cl_item))
+    ]
 
     def _variant_sort_key(
         entry: tuple[tuple[tuple[str, str], ...], dict[str, WorkspaceSection], dict[str, Any]],

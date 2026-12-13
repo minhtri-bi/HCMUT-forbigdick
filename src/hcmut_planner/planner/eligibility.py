@@ -187,6 +187,9 @@ def _prepare_solve_context(
     flt: InteractiveFilter,
     *,
     catalog_overlay: dict[str, Any] | None = None,
+    exact_group_codes: frozenset[str] = frozenset(),
+    held_groups: frozenset[tuple[str, str]] = frozenset(),
+    unavailable: frozenset[tuple[str, str]] = frozenset(),
 ) -> SolveContext:
     """Compute course enrichment, eligibility audit, open sections, and locked-group constraints."""
     courses_by_code = {c.code.upper(): c for c in workspace.courses}
@@ -690,6 +693,15 @@ def _prepare_solve_context(
         else None
     )
 
+    def _seat_available(code: str, section: WorkspaceSection) -> bool:
+        # Checked registrations still occupy their seats. A closure must affect
+        # eligibility before the Japanese overflow-group rule, not just ranking.
+        if held_groups and (code, section.label) in held_groups:
+            return True
+        if unavailable and (code, section.label) in unavailable:
+            return False
+        return not flt.exclude_full or not section.is_full
+
     def _section_allowed_for_course(c_obj: WorkspaceCourse, sec: WorkspaceSection) -> bool:
         if not group_matches_prefixes(sec.group, prefixes_cf):
             return False
@@ -799,7 +811,7 @@ def _prepare_solve_context(
             if not _section_is_blocked(code, s, blocked_keys)
             and (
                 (orig_valid_jp and section_matches_group(s, cur_grp))
-                or (id(s) in allowed_ids and (not flt.exclude_full or not s.is_full))
+                or (id(s) in allowed_ids and _seat_available(code, s))
             )
         ]
         if not all_open_d1 and orig is not None and not orig_blocked:
@@ -863,12 +875,17 @@ def _prepare_solve_context(
                         d1_candidates.append(orig)
                 elif orig is not None and not orig_blocked:
                     d1_candidates = [orig]
-            usable_sections[code] = _dedup_identical_sections(
-                code,
-                d1_candidates,
-                d1_pref_grp,
-                preferred_group_norm=friend_map.get(code, ""),
-                anchor_group_norm=anchor_map.get(code, ""),
+            # A repair can target a specific lab even when its geometry is duplicated.
+            usable_sections[code] = (
+                d1_candidates
+                if code in exact_group_codes
+                else _dedup_identical_sections(
+                    code,
+                    d1_candidates,
+                    d1_pref_grp,
+                    preferred_group_norm=friend_map.get(code, ""),
+                    anchor_group_norm=anchor_map.get(code, ""),
+                )
             )
 
         if not usable_sections.get(code) and code not in lock_error_codes:
@@ -1045,9 +1062,7 @@ def _prepare_solve_context(
         pref_secs_for_course = [
             s for s in raw_secs_for_course if _section_allowed_for_course(course, s)
         ]
-        open_secs_for_course = [
-            s for s in pref_secs_for_course if not flt.exclude_full or not s.is_full
-        ]
+        open_secs_for_course = [s for s in pref_secs_for_course if _seat_available(code, s)]
         secs_for_periods = open_secs_for_course or pref_secs_for_course or raw_secs_for_course
         min_weekly_periods = _min_weekly_periods(secs_for_periods) if course.credits > 0 else 0
         assessment = assess_course(
@@ -1181,8 +1196,7 @@ def _prepare_solve_context(
                 ui_open = [
                     s
                     for s in pref_for_ui
-                    if (not flt.exclude_full or not s.is_full)
-                    and not _section_is_blocked(code, s, blocked_keys)
+                    if _seat_available(code, s) and not _section_is_blocked(code, s, blocked_keys)
                 ]
                 if locked_hit not in ui_open:
                     ui_open = [locked_hit, *ui_open]
@@ -1254,8 +1268,7 @@ def _prepare_solve_context(
             std_jp_open = [
                 s
                 for s in std_jp_secs
-                if (not flt.exclude_full or not s.is_full)
-                and not _section_is_blocked(code, s, blocked_keys)
+                if _seat_available(code, s) and not _section_is_blocked(code, s, blocked_keys)
             ]
             if std_jp_open:
                 pref_secs = std_jp_secs
@@ -1271,8 +1284,7 @@ def _prepare_solve_context(
                 overflow_jp_open = [
                     s
                     for s in overflow_jp_secs
-                    if (not flt.exclude_full or not s.is_full)
-                    and not _section_is_blocked(code, s, blocked_keys)
+                    if _seat_available(code, s) and not _section_is_blocked(code, s, blocked_keys)
                 ]
                 pref_secs = (
                     overflow_jp_secs if overflow_jp_open else (std_jp_secs or overflow_jp_secs)
@@ -1288,7 +1300,7 @@ def _prepare_solve_context(
                 continue
         else:
             pref_secs = prefix_secs
-        open_secs_unblocked = [s for s in pref_secs if not flt.exclude_full or not s.is_full]
+        open_secs_unblocked = [s for s in pref_secs if _seat_available(code, s)]
         open_secs = [
             s for s in open_secs_unblocked if not _section_is_blocked(code, s, blocked_keys)
         ]
@@ -1325,12 +1337,16 @@ def _prepare_solve_context(
         if not avail_secs:
             _exclude(code, "time_conflict", "trùng giờ bận tự đánh dấu", "Trùng giờ bận")
             continue
-        usable_sections[code] = _dedup_identical_sections(
-            code,
-            avail_secs,
-            None,
-            preferred_group_norm=friend_map.get(code, ""),
-            anchor_group_norm=anchor_map.get(code, ""),
+        usable_sections[code] = (
+            avail_secs
+            if code in exact_group_codes
+            else _dedup_identical_sections(
+                code,
+                avail_secs,
+                None,
+                preferred_group_norm=friend_map.get(code, ""),
+                anchor_group_norm=anchor_map.get(code, ""),
+            )
         )
         if zc.is_zero_credit:
             zero_credit_policies[code] = solver_policy_for_course(

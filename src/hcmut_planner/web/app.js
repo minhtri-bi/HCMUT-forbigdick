@@ -4740,6 +4740,7 @@
   /* ---- D2 Checklist Storage ---- */
   function stepStorageKey(plan) {
     const dot = state.workspaceMeta?.dot_dk_name || state.workspaceMeta?.term || "HK";
+    if (plan.repair) return `hcmut_d2_checks::${dot}::repair::${plan.selection_id}`;
     const varIdx = Number(plan?.variant_index || 1);
     return `hcmut_d2_checks::${dot}::${plan.cluster_id}::v${varIdx}`;
   }
@@ -4823,6 +4824,7 @@
     $("btnExportAllCsv").disabled = !hasClusters;
 
     const isLanding = !state.hasWorkspace || !state.result;
+    if (isLanding || !hasClusters) syncPlanRepair(null);
     document.body.classList.toggle("is-landing", isLanding);
     if ($("btnOpenLogin")) {
       $("btnOpenLogin").classList.toggle("btn-primary", isLanding);
@@ -5919,20 +5921,25 @@
       Number(activePlan.variant_total || baseCluster.variant_count || 1)
     );
     const curIdx = Math.max(1, Math.min(total, Number(activePlan.variant_index || 1)));
-    if (total <= 1) {
+    if (total <= 1 && !activePlan.repair) {
       anchor.hidden = true;
       closeVariantPopover();
       return;
     }
     anchor.hidden = false;
     if ($("btnVariantLabel")) {
-      $("btnVariantLabel").textContent = `Cách xếp ${curIdx}/${total} ▾`;
-      $("btnVariantLabel").title = activePlan.diff_label
+      $("btnVariantLabel").textContent = activePlan.repair ? "Nhóm đã chỉnh ▾" : `Cách xếp ${curIdx}/${total} ▾`;
+      $("btnVariantLabel").title = activePlan.repair ? "Chọn lại cách xếp nhóm lớp ban đầu" : activePlan.diff_label
         ? `${activePlan.diff_label} — bấm để xem ${total} cách xếp nhóm lớp`
         : `Xem tất cả ${total} cách xếp nhóm lớp của Phương án #${baseCluster.rank}`;
     }
-    if ($("btnPrevVariant")) $("btnPrevVariant").disabled = curIdx <= 1;
-    if ($("btnNextVariant")) $("btnNextVariant").disabled = curIdx >= total;
+    const previous = $("btnPrevVariant");
+    if (previous) {
+      previous.disabled = !activePlan.repair && curIdx <= 1;
+      previous.title = activePlan.repair ? "Trở về cách xếp gốc" : "Cách xếp trước";
+      previous.setAttribute("aria-label", previous.title);
+    }
+    if ($("btnNextVariant")) $("btnNextVariant").disabled = Boolean(activePlan.repair) || curIdx >= total;
   }
 
   async function fetchVariantsForRank(rank) {
@@ -5972,9 +5979,9 @@
     listEl.innerHTML = variants
       .map((v, i) => {
         const vIdx = Number(v.variant_index || i + 1);
-        const isActive = activePlan?.variant_index
+        const isActive = !activePlan?.repair && (activePlan?.variant_index
           ? activePlan.selection_id === v.selection_id
-          : v.matches_base;
+          : v.matches_base);
         const diffLabel = String(
           v.diff_label || (vIdx === 1 ? "Mặc định tối ưu" : `Cách xếp #${vIdx}`)
         ).trim();
@@ -6016,20 +6023,25 @@
 
   async function selectVariantByIndex(rank, targetIdx) {
     const seqAtStart = state.solveSeq;
+    const sourcePlan = getSelectedPlan();
     try {
       const variants = await fetchVariantsForRank(rank);
-      if (state.solveSeq !== seqAtStart || !variants.length) return;
+      if (state.solveSeq !== seqAtStart || getSelectedPlan() !== sourcePlan || !variants.length) return;
       const chosen = variants.find((v) => v.variant_index === targetIdx);
       if (!chosen?.selection_id) throw new Error("Hãy tải lại phương án mới nhất.");
-      state.activeVariantByRank[rank] = chosen;
-      renderSelectedPlanStage();
-      syncSelectedPlanReminders({ refreshPreview: true });
-      pulsePlanRank();
+      activatePlanVariant(rank, chosen);
     } catch (err) {
       if (state.solveSeq === seqAtStart) {
         showToast(`Không thể tải cách xếp khác: ${err.message}`, "error");
       }
     }
+  }
+
+  function activatePlanVariant(rank, plan) {
+    state.activeVariantByRank[rank] = plan;
+    renderSelectedPlanStage();
+    syncSelectedPlanReminders({ refreshPreview: true });
+    pulsePlanRank();
   }
 
   function renderSelectedPlanStage() {
@@ -6073,6 +6085,7 @@
       return;
     }
 
+    syncPlanRepair(plan);
     renderBackupModeBar(plan);
     renderEditStabilityBar(plan);
     renderFriendMatchBar(plan);
@@ -6084,7 +6097,7 @@
     if ($("stepsPlanLabel")) {
       const varIdx = Number(plan.variant_index || 1);
       const varTotal = Math.max(1, Number(plan.variant_total || baseCluster.variant_count || 1));
-      const varSuffix = varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
+      const varSuffix = plan.repair ? " · Nhóm đã chỉnh" : varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
       $("stepsPlanLabel").textContent = `Phương án #${baseCluster.rank}/${clusters.length}${varSuffix} · ${plan.total_credits} TC`;
     }
     if ($("btnStepsPrevPlan")) $("btnStepsPrevPlan").disabled = idx <= 0;
@@ -6451,7 +6464,7 @@
             const catBadge = it.catalog ? `<span class="week-tag">${escapeHtml(it.catalog)}</span>` : "";
             const payloadAttr = escapeHtml(JSON.stringify(it));
             return `
-              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-slot="${payloadAttr}">
+              <button type="button" class="agenda-card slot-${escapeHtml(it.role)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}">
                 <div class="agenda-card-top mono">
                   <span>${pLabel}${t1 && t2 ? ` · ${t1}–${t2}` : ""}</span>
                   <span>${escapeHtml(it.room || it.campus)}</span>
@@ -6710,11 +6723,12 @@
       const topWeekHtml = isDisjointOverlap && compactWeeks
         ? `<span class="week-tag is-disjoint-week num" title="${escapeHtml(`${normWeeks.length ? `Tuần ${normWeeks.join(", ")} · ` : ""}Khác tuần — không trùng lịch`)}">${escapeHtml(compactWeeks)}</span>`
         : "";
-      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr, isDisjointOverlap);
+      const tipStr = formatSlotTip(it, catFull, pLabel, clockStr, isDisjointOverlap) +
+        (plan.selection_id ? " · Kéo sang ô khác để xem thử đổi nhóm" : "");
       const sharedCls = isDisjointOverlap ? " is-week-shared" : "";
       const disjointAttr = isDisjointOverlap ? ` data-week-disjoint="1"` : "";
       return `
-        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
+        <button type="button" class="slot-block slot-${escapeHtml(it.role)}${sharedCls}" draggable="${Boolean(plan.selection_id)}" data-course-code="${escapeHtml(it.code)}" data-slot="${payloadAttr}"${disjointAttr}${styleAttr} title="${escapeHtml(tipStr)}">
           <div class="slot-top">
             <span class="slot-room mono">${escapeHtml(it.room || it.campus)}</span>
             ${topWeekHtml}
@@ -7270,7 +7284,7 @@
       const rankNum = plan.rank != null ? plan.rank : state.selectedRank || 1;
       const varIdx = Number(plan.variant_index || 1);
       const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
-      const varPart = varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
+      const varPart = plan.repair ? " · Nhóm đã chỉnh" : varIdx > 1 && varTotal > 1 ? ` · Cách ${varIdx}/${varTotal}` : "";
       const tcPart = plan.total_credits != null ? ` (${plan.total_credits} TC)` : "";
       descLines.push(`Phương án đang chọn: Phương án #${rankNum}${varPart}${tcPart}`);
       descLines.push("Danh sách thao tác dự kiến:");
@@ -7858,7 +7872,7 @@
     const rankNum = Number(plan.rank || state.selectedRank || 1);
     const varTotal = Number(plan.variant_total || plan.variant_count || 1);
     const varIdx = Number(plan.variant_index || 1);
-    const varSuffix = varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+    const varSuffix = plan.repair ? " (Nhóm đã chỉnh)" : varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
     const tcSuffix = Number.isFinite(Number(plan.total_credits)) ? ` · ${plan.total_credits} TC` : "";
     const planLabel = `Phương án #${rankNum}${varSuffix}${tcSuffix}`;
 
@@ -8098,7 +8112,7 @@
       const targetGroup = String(st.to_group || st.from_group || "").trim();
       const seatLossBtn =
         isActionable && !isDropD1 && targetGroup
-          ? `<button type="button" class="btn btn-secondary btn-xs step-btn-seatloss" data-seatloss-code="${escapeHtml(st.code)}" data-seatloss-group="${escapeHtml(targetGroup)}" data-seatloss-name="${escapeHtml(st.name || st.code)}" title="Nhóm ${escapeHtml(targetGroup)} đã hết chỗ? Tìm Phương án B ít xáo trộn nhất">Hết chỗ</button>`
+          ? `<button type="button" class="btn btn-secondary btn-xs step-btn-seatloss" data-seatloss-code="${escapeHtml(st.code)}" title="Xem các nhóm thay thế cho ${escapeHtml(targetGroup)}">Hết chỗ</button>`
           : "";
       const quickCell = isActionable
         ? `<div class="step-quick-actions">
@@ -8201,6 +8215,7 @@
       cb.closest("tr")?.classList.toggle("is-step-done", cb.checked);
       updateBadge(cur);
       updateNextHighlight(cur);
+      syncPlanRepair(plan);
     };
 
     $("stepsTableBody").onclick = (e) => {
@@ -8219,11 +8234,7 @@
       }
       const seatLossBtn = e.target.closest("[data-seatloss-code]");
       if (seatLossBtn) {
-        triggerSeatLossBackup(
-          seatLossBtn.dataset.seatlossCode,
-          seatLossBtn.dataset.seatlossGroup,
-          seatLossBtn.dataset.seatlossName
-        );
+        previewSeatLoss(seatLossBtn.dataset.seatlossCode, seatLossBtn);
         return;
       }
       const btn = e.target.closest("[data-copy-code]");
@@ -8247,6 +8258,7 @@
     $("btnResetChecks").onclick = () => {
       writeStepChecks(plan, {});
       renderD2StepsChecklist(plan);
+      syncPlanRepair(plan);
       showToast("Đã đặt lại dấu checklist");
     };
 
@@ -12407,8 +12419,11 @@
       });
     }
 
+    const previewBtn = curPlan?.selection_id && slot.group
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-repair-choose aria-haspopup="dialog">Xem thử đổi nhóm</button>`
+      : "";
     const seatLossFooterBtn = slot.group
-      ? `<button type="button" class="btn btn-secondary btn-sm cp-btn-seatloss" id="cpBtnSeatLoss" title="Nhóm ${escapeHtml(slot.group)} hết chỗ? Tìm Phương án B ít xáo trộn nhất">Hết chỗ → Tìm phương án B</button>`
+      ? `<button type="button" class="btn btn-secondary btn-sm cp-btn-seatloss" id="cpBtnSeatLoss" title="Xem các nhóm thay thế cho ${escapeHtml(slot.group)}">Hết chỗ</button>`
       : "";
     if (isD1) {
       const unlockFooterBtn = lockedGrp
@@ -12419,6 +12434,7 @@
           ${unlockFooterBtn}
           <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnDropD1">✕ Hủy môn Đ1</button>
         </div>
+        ${previewBtn}
         ${seatLossFooterBtn}
       `;
       $("cpBtnUnlockFooter")?.addEventListener("click", () => {
@@ -12450,6 +12466,7 @@
           ${isPinned ? "★ Bỏ ghim" : "★ Ghim"}
         </button>
         <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnExclude">✕ Xóa môn</button>
+        ${previewBtn}
         ${seatLossFooterBtn}
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
@@ -12484,8 +12501,17 @@
         runSolve();
       });
     }
+    $("cpActions").querySelector("[data-repair-choose]")?.addEventListener("click", () => {
+      if (curPlan !== getSelectedPlan()) {
+        closeCoursePopover(true);
+        showToast("Phương án đã đổi. Hãy chọn lại môn.");
+        return;
+      }
+      closeCoursePopover(true);
+      planRepair.choose(slot.code, slot.group, anchorEl);
+    });
     $("cpBtnSeatLoss")?.addEventListener("click", () => {
-      triggerSeatLossBackup(slot.code, slot.group, slot.name);
+      previewSeatLoss(slot.code, anchorEl);
     });
 
     const rect = anchorEl.getBoundingClientRect();
@@ -12527,6 +12553,398 @@
     }
     state.coursePopoverTrigger = null;
   }
+
+  /* ---- Read-only seat rescue and group previews for the selected timetable ---- */
+  function syncPlanRepair(plan) {
+    return planRepair.sync(plan);
+  }
+
+  function previewSeatLoss(code, origin) {
+    planRepair.rescue(code, origin);
+  }
+
+  const planRepair = (() => {
+    const notice = $("repairNotice");
+    const dialog = $("repairDialog");
+    const grid = $("timetableGrid");
+    const goals = { keep: "Ít đổi nhóm nhất", days: "Ưu tiên giữ ngày học", score: "Điểm cao nhất" };
+    let current = null;
+    let view = null;
+    let drag = null;
+
+    notice.innerHTML = `<span></span>
+      <button type="button" class="btn btn-secondary btn-sm" data-repair-open aria-haspopup="dialog">Xem phương án</button>`;
+    const noticeStatus = notice.querySelector("span");
+    dialog.innerHTML = `<header class="repair-head"><h2 id="repairTitle" tabindex="-1"></h2>
+      <button type="button" class="btn btn-secondary btn-sm" data-repair-cancel>Đóng</button></header>
+      <div class="repair-body" aria-live="polite"></div>`;
+    const title = dialog.querySelector("h2");
+    const body = dialog.querySelector(".repair-body");
+    const status = (text) => `<div class="repair-status">${escapeHtml(text)}</div>`;
+    const staleText = "Lịch hoặc sĩ số đã thay đổi. Đóng và xem lại phương án.";
+
+    function checkedSteps(plan) {
+      const checks = readStepChecks(plan);
+      return Object.values(checks).some(Boolean)
+        ? getOrderedPlanSteps(plan).filter(({ actionKey }) => actionKey && checks[actionKey])
+        : [];
+    }
+
+    function carryChecks(source, chosen) {
+      // Action indexes can move when the solver reorders steps. Carry exact transitions only.
+      const identity = (st) => JSON.stringify([st.code, st.action, st.from_group, st.to_group]);
+      const done = new Set(checkedSteps(source).map(({ st }) => identity(st)));
+      const checks = {};
+      if (done.size) {
+        for (const { actionKey, st } of getOrderedPlanSteps(chosen)) {
+          if (actionKey && done.has(identity(st))) checks[actionKey] = true;
+        }
+      }
+      writeStepChecks(chosen, checks);
+    }
+
+    function contextFor(plan) {
+      if (!plan?.selection_id) return null;
+      const protectedCodes = [...new Set(checkedSteps(plan).map(({ st }) => st.code))].sort();
+      const held = new Set(protectedCodes);
+      const snapshotFull = new Set();
+      for (const rows of Object.values(plan.day_schedule || {})) {
+        for (const row of rows) {
+          if (row.role === "d1_keep") held.add(row.code);
+          if (row.capacity === 0 || (row.capacity != null && row.registered != null &&
+              Number(row.registered) >= Number(row.capacity))) snapshotFull.add(row.code);
+        }
+      }
+      for (const st of plan.steps || []) {
+        if (st.action && mapStepToTampermonkeyAction(st.action) === "keep_d1") held.add(st.code);
+      }
+      const radar = getPlanSeatSnapshot();
+      const missing = [];
+      const unavailable = [];
+      for (const course of extractPlanCourseGroupsList(plan)) {
+        const { code, group } = course;
+        const live = radar?.live_seats?.[code];
+        const fullGroups = live?.full_groups ?? radar?.plan_full_groups?.[code];
+        const full = new Set(fullGroups || []);
+        let known = Array.isArray(fullGroups);
+        if (!known) {
+          for (const section of live?.sections || []) {
+            if (section.is_full) full.add(section.group);
+            if (section.group === group && typeof section.is_full === "boolean") known = true;
+          }
+        }
+        if (!known && snapshotFull.has(code)) full.add(group);
+        if (full.size) unavailable.push([code, [...full].sort()]);
+        if (group && full.has(group) && !held.has(code)) missing.push(course);
+      }
+      const epoch = state.workspaceEpoch;
+      const seq = state.solveSeq;
+      const key = JSON.stringify([epoch, seq, plan.rank, plan.selection_id, protectedCodes, unavailable]);
+      return { plan, epoch, seq, key, protectedCodes, missing, auto: null };
+    }
+
+    function isCurrent(ctx) {
+      return ctx === current && state.hasWorkspace && ctx.epoch === state.workspaceEpoch &&
+        ctx.seq === state.solveSeq && getSelectedPlan() === ctx.plan;
+    }
+
+    async function request(ctx, code, group) {
+      try {
+        const { options } = await apiPost("/api/plan/repair", {
+          rank: ctx.plan.rank, selection_id: ctx.plan.selection_id, code, target_group: group,
+          protected_codes: ctx.protectedCodes,
+        });
+        if (!Array.isArray(options)) throw new Error("Chưa nhận được danh sách phương án.");
+        return { options };
+      } catch (err) {
+        return { error: err.status === 409 ? "Bản xem trước đã cũ. Hãy xem lại lịch." : `Chưa thể xem trước: ${err.message}` };
+      }
+    }
+
+    function drawNotice(ctx, result) {
+      const lost = ctx.missing.map(({ code, group }) => `${code} · ${group}`).join("; ");
+      const label = !result ? "Đang tìm nhóm thay thế…" : result.error ? "Chưa thể xem trước" :
+        result.options.length ? `${result.options.length} phương án thay thế` : "Chưa có nhóm thay thế";
+      notice.hidden = false;
+      noticeStatus.textContent = `Hết chỗ: ${lost} · ${label}`;
+    }
+
+    function startAuto(ctx) {
+      drawNotice(ctx, null);
+      ctx.auto = request(ctx, ctx.missing[0].code, "").then((result) => {
+        if (isCurrent(ctx)) drawNotice(ctx, result);
+        return result;
+      });
+    }
+
+    function sync(plan) {
+      const next = contextFor(plan);
+      if (current?.key === next?.key && current?.plan === next?.plan) return current;
+      current = next;
+      endDrag();
+      if (dialog.open && view?.ctx !== next) {
+        if (!next) dialog.close();
+        else {
+          body.innerHTML = status(staleText);
+          title.focus();
+        }
+      }
+      if (next?.missing.length) startAuto(next);
+      else notice.hidden = true;
+      return next;
+    }
+
+    function open(ctx, code, origin, label) {
+      view = { ctx, code, origin, group: "", options: [], applying: false };
+      title.textContent = `${label} · ${code}`;
+      body.replaceChildren();
+      if (!dialog.open) dialog.showModal();
+      title.focus();
+      return view;
+    }
+
+    function active(v) {
+      return view === v && dialog.open && isCurrent(v.ctx);
+    }
+
+    const daysText = (days) => days.map((day) => day === 8 ? "CN" : `T${day}`).join(", ") || "—";
+    const deltaText = (n) => n > 0 ? `+${n}` : String(n);
+
+    function optionHtml(option, i, plan) {
+      const r = option.repair;
+      const labels = r.goals.map((goal) => goals[goal]).filter(Boolean).join(" · ");
+      const changes = r.changes.map((change) =>
+        `<li><strong>${escapeHtml(change.code)}</strong> <span class="mono">${escapeHtml(change.from_group)} → ${escapeHtml(change.to_group)}</span></li>`
+      ).join("");
+      return `<section class="repair-option"><h3>${escapeHtml(labels)}</h3>
+        <ul class="repair-changes">${changes}</ul>
+        <dl class="repair-metrics">
+          <dt>Ngày học</dt><dd>${escapeHtml(daysText(r.before_days))} → ${escapeHtml(daysText(r.after_days))}</dd>
+          <dt>Điểm lịch</dt><dd>${Number(plan.rubric_score)} → ${Number(option.rubric_score)} (${escapeHtml(deltaText(r.score_delta))})</dd>
+          <dt>Tiết chờ</dt><dd>${Number(plan.idle_periods)} → ${Number(option.idle_periods)} (${escapeHtml(deltaText(r.idle_delta))})</dd>
+          <dt>Tín chỉ</dt><dd>${Number(option.total_credits)} TC</dd>
+        </dl><button type="button" class="btn btn-primary btn-sm" data-repair-apply="${i}"
+          aria-label="Áp dụng: ${escapeHtml(labels)}">Áp dụng vào lịch</button></section>`;
+    }
+
+    async function preview(v, group) {
+      v.group = group;
+      v.options = [];
+      title.textContent = group ? `Xem thử ${v.code} → ${group}` : `Phương án thay thế · ${v.code}`;
+      body.innerHTML = status("Đang so sánh với lịch hiện tại…");
+      title.focus();
+      const result = await (!group && v.auto ? v.ctx.auto : request(v.ctx, v.code, group));
+      if (!active(v)) return;
+      if (result.error) {
+        body.innerHTML = status(result.error) + retryButton();
+        return;
+      }
+      v.options = result.options;
+      const backup = !group ? `<button type="button" class="btn btn-secondary btn-sm" data-repair-backup>Xếp lại cả danh sách môn với Phương án B</button>` : "";
+      body.innerHTML = (v.options.length
+        ? status("Chỉ xem trước · Chưa đổi lịch") +
+          v.options.map((option, i) => optionHtml(option, i, v.ctx.plan)).join("")
+        : status("Chưa tìm được nhóm phù hợp. Lịch vẫn giữ nguyên.")) + backup;
+    }
+
+    function retryButton() {
+      return `<button type="button" class="btn btn-secondary btn-sm" data-repair-retry>Xem lại phương án</button>`;
+    }
+
+    async function apply(v, option) {
+      sync(getSelectedPlan());
+      if (!active(v) || v.applying || !option?.selection_id) return;
+      if (state.isSolving || state.solveDebounceTimer) {
+        body.innerHTML = status("Đang xếp lại lịch. Chờ lịch mới rồi xem trước lại.");
+        return;
+      }
+      v.applying = true;
+      body.innerHTML = status("Đang kiểm tra phương án…");
+      title.focus();
+      try {
+        const { plan } = await apiPost("/api/plan/repair/apply", { rank: option.rank, selection_id: option.selection_id });
+        sync(getSelectedPlan());
+        if (!active(v)) return;
+        if (state.isSolving || state.solveDebounceTimer) {
+          body.innerHTML = status("Đang xếp lại lịch. Lịch chưa thay đổi.");
+          return;
+        }
+        if (!plan?.selection_id || plan.rank !== v.ctx.plan.rank || !plan.repair) {
+          throw new Error("Không nhận được lịch đã chỉnh.");
+        }
+        carryChecks(v.ctx.plan, plan);
+        dialog.close();
+        activatePlanVariant(plan.rank, plan);
+        showToast(`Đã áp dụng cách đổi nhóm cho ${v.code}`);
+      } catch (err) {
+        if (!active(v)) return;
+        const msg = err.status === 409 ? "Phương án đã cũ. Lịch chưa thay đổi." : `Chưa thể áp dụng: ${err.message}`;
+        v.options = [];
+        if (v.auto && err.status === 409) {
+          const result = { error: msg };
+          v.ctx.auto = Promise.resolve(result);
+          drawNotice(v.ctx, result);
+        }
+        body.innerHTML = status(msg) + retryButton();
+      } finally {
+        v.applying = false;
+      }
+    }
+
+    function alternatives(code, group) {
+      return (state.result?.course_sections?.[code] || []).filter((section) =>
+        section.group && section.group !== group
+      );
+    }
+
+    function groupList(v, sections) {
+      if (v.ctx.protectedCodes.includes(v.code)) {
+        body.innerHTML = status("Môn này đã đánh dấu xong trong Trợ lý ĐKMH. Lịch vẫn giữ nguyên.");
+        return;
+      }
+      if (!sections.length) {
+        body.innerHTML = status("Không có nhóm khác để xem thử.");
+        return;
+      }
+      body.innerHTML = sections.map((s) => {
+        const schedule = [s.day_labels, s.periods_label, formatSectionCompactWeeks(s), s.room].filter(Boolean).join(" · ");
+        return `<button type="button" class="repair-group" data-repair-group="${escapeHtml(s.group)}">
+          <strong>${escapeHtml(s.group)}</strong><span>${escapeHtml(schedule || "Chưa xếp tiết")}</span></button>`;
+      }).join("");
+    }
+
+    function choose(code, group, origin) {
+      const ctx = sync(getSelectedPlan());
+      if (!ctx) return;
+      groupList(open(ctx, code, origin, "Chọn nhóm để xem thử"), alternatives(code, group));
+    }
+
+    function rescue(code, origin) {
+      const ctx = sync(getSelectedPlan());
+      if (!ctx) return;
+      const lost = extractPlanCourseGroupsList(ctx.plan).find((row) => row.code === code);
+      if (!lost?.group) return;
+      closeCoursePopover();
+      const v = open(ctx, code, origin, "Phương án thay thế");
+      if (ctx.protectedCodes.includes(code)) {
+        body.innerHTML = status("Môn này đã đánh dấu xong. Bỏ dấu trong Trợ lý ĐKMH nếu bạn chưa đăng ký được.");
+        return;
+      }
+      v.lost = lost;
+      v.auto = ctx.missing[0]?.code === code;
+      preview(v, "");
+    }
+
+    notice.addEventListener("click", (event) => {
+      const trigger = event.target.closest("[data-repair-open]");
+      if (trigger && current?.missing.length) rescue(current.missing[0].code, trigger);
+    });
+    dialog.addEventListener("close", () => {
+      if (dialog.open || !view) return;
+      const { origin, code } = view;
+      view = null;
+      if (origin.isConnected && origin.getClientRects().length) origin.focus();
+      else {
+        const selector = `[data-course-code="${CSS.escape(code)}"]`;
+        const button = [...document.querySelectorAll(`#timetableGrid ${selector}, #mobileAgendaList ${selector}`)]
+          .find((el) => el.getClientRects().length);
+        button?.focus();
+      }
+    });
+    dialog.addEventListener("click", (event) => {
+      const btn = event.target.closest("button");
+      if (!btn) return;
+      if (btn.hasAttribute("data-repair-cancel")) { dialog.close(); return; }
+      const v = view;
+      sync(getSelectedPlan());
+      if (!v || !active(v) || v.applying) return;
+      if (btn.hasAttribute("data-repair-group")) preview(v, btn.dataset.repairGroup);
+      else if (btn.hasAttribute("data-repair-apply")) apply(v, v.options[Number(btn.dataset.repairApply)]);
+      else if (btn.hasAttribute("data-repair-retry")) {
+        if (v.auto) startAuto(v.ctx);
+        preview(v, v.group);
+      } else if (btn.hasAttribute("data-repair-backup")) {
+        const lost = v.lost;
+        dialog.close();
+        runSeatLossBackup(lost.code, lost.group, lost.name);
+      }
+    });
+
+    function endDrag() {
+      if (!drag) return;
+      for (const cell of drag.targets.keys()) cell.classList.remove("repair-drop-target", "repair-drop-over");
+      drag = null;
+    }
+
+    grid.addEventListener("dragstart", (event) => {
+      const origin = event.target.closest(".slot-block[draggable=true][data-course-code]");
+      if (!origin || !event.dataTransfer) return;
+      const ctx = sync(getSelectedPlan());
+      if (!ctx) { event.preventDefault(); return; }
+      const { code, group } = JSON.parse(origin.dataset.slot);
+      if (ctx.protectedCodes.includes(code)) {
+        event.preventDefault();
+        showToast("Môn này đã đánh dấu xong trong Trợ lý ĐKMH.");
+        return;
+      }
+      closeCoursePopover();
+      closeSlotContextMenu();
+      const sections = alternatives(code, group);
+      const targets = new Map();
+      for (const cell of grid.querySelectorAll("td[data-day][data-period]")) {
+        const day = Number(cell.dataset.day);
+        const start = Number(cell.dataset.period);
+        const end = start + cell.rowSpan - 1;
+        const matches = sections.filter((s) => s.slots?.some((slot) =>
+          Number(slot.day) === day && Number(slot.start) <= end && Number(slot.end) >= start
+        ));
+        if (matches.length) {
+          targets.set(cell, matches);
+          cell.classList.add("repair-drop-target");
+        }
+      }
+      if (!targets.size) {
+        event.preventDefault();
+        showToast(sections.length ? "Không có ô phù hợp trên lưới. Bấm vào môn để chọn nhóm." : "Môn này không có nhóm khác.");
+        return;
+      }
+      drag = { ctx, code, origin, targets, over: null };
+      event.dataTransfer.effectAllowed = "copy";
+      event.dataTransfer.setData("text/plain", code);
+    });
+    grid.addEventListener("dragover", (event) => {
+      if (!drag) return;
+      const cell = event.target.closest("td[data-day][data-period]");
+      const over = drag.targets.has(cell) ? cell : null;
+      if (drag.over !== over) {
+        drag.over?.classList.remove("repair-drop-over");
+        over?.classList.add("repair-drop-over");
+        drag.over = over;
+      }
+      if (over) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }
+    });
+    grid.addEventListener("drop", (event) => {
+      if (!drag) return;
+      event.preventDefault();
+      const { ctx, code, origin, targets } = drag;
+      const cell = event.target.closest("td[data-day][data-period]");
+      const matches = targets.get(cell);
+      endDrag();
+      if (!matches || !isCurrent(ctx)) return;
+      const v = open(ctx, code, origin, "Chọn nhóm ở khung giờ này");
+      if (matches.length === 1) preview(v, matches[0].group);
+      else groupList(v, matches);
+    });
+    grid.addEventListener("dragend", endDrag);
+    window.addEventListener("storage", (event) => {
+      const plan = getSelectedPlan();
+      if (plan && (!event.key || event.key === stepStorageKey(plan))) sync(plan);
+    });
+    return { sync, choose, rescue };
+  })();
 
   /* ---- API Flows ---- */
   function handleSessionExpired(onlyCodes = [], tkbOnly = false) {
@@ -13736,6 +14154,7 @@
       }
       return;
     }
+    if ($("repairDialog")?.open) return; // Native dialog owns focus, Escape and keyboard navigation.
 
     if (state.activeModal) {
       if (e.key === "Escape") {
@@ -16757,6 +17176,7 @@
     if (!block) return;
     try {
       openCoursePopover(JSON.parse(block.dataset.slot), block);
+      if (!e.detail) $("coursePopover").querySelector("[data-repair-choose]")?.focus();
     } catch {
       // Ignore parse errors.
     }
@@ -17084,6 +17504,10 @@
     const baseCluster = clusters.find((c) => c.rank === state.selectedRank) || clusters[0];
     if (!baseCluster) return;
     const active = getSelectedPlan();
+    if (active?.repair) {
+      activatePlanVariant(baseCluster.rank, baseCluster);
+      return;
+    }
     const curIdx = Number(active?.variant_index || 1);
     if (curIdx <= 1) return;
     selectVariantByIndex(baseCluster.rank, curIdx - 1);
@@ -17137,6 +17561,7 @@
     closeSlotContextMenu();
     try {
       openCoursePopover(JSON.parse(block.dataset.slot), block);
+      if (!e.detail) $("coursePopover").querySelector("[data-repair-choose]")?.focus();
     } catch {
       // Ignore parse errors.
     }
@@ -17725,7 +18150,7 @@
       ? Math.max(1, Math.min(30, Math.round(varVal)))
       : 1;
     const active = state.activeVariantByRank?.[safeRank];
-    const plan = active?.variant_index === safeVariantIndex
+    const plan = active && Number(active.variant_index || 1) === safeVariantIndex
       ? active
       : state.result?.clusters?.find((c) => c.rank === safeRank);
 
@@ -17862,7 +18287,7 @@
     } else if (src === "plan") {
       const termShort = formatTermShort(meta?.term);
       const varIdx = Number(plan?.variant_index || 1);
-      const varPart = varIdx > 1 ? ` (Cách ${varIdx})` : "";
+      const varPart = plan?.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 ? ` (Cách ${varIdx})` : "";
       defaultName = `TKB Phương án #${plan?.rank || 1}${varPart}${termShort ? ` · ${termShort}` : ""}`;
       defaultSem = meta?.term || "";
     } else if (src === "dkmh_window") {
@@ -17933,7 +18358,7 @@
       btn.setAttribute("aria-selected", String(on));
     });
     const planVarIdx = Number(plan?.variant_index || 1);
-    const planVarTag = planVarIdx > 1 ? ` · C${planVarIdx}` : "";
+    const planVarTag = plan?.repair ? " · Nhóm đã chỉnh" : planVarIdx > 1 ? ` · C${planVarIdx}` : "";
     if ($("tabCalPlan")) {
       $("tabCalPlan").textContent = plan ? `Phương án #${plan.rank}${planVarTag}` : "Phương án";
     }
@@ -18698,7 +19123,7 @@
     if (planLabelEl) {
       const varIdx = Number(plan?.variant_index || 1);
       const varTotal = Math.max(1, Number(plan?.variant_total || plan?.variant_count || 1));
-      const varPart = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+      const varPart = plan?.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
       planLabelEl.textContent = plan
         ? `Phương án #${plan.rank}${varPart} · ${plan.total_credits} TC`
         : "Phương án đang chọn";
@@ -19644,6 +20069,7 @@
       }
       lpOrigin = null;
     };
+    containerEl.addEventListener("dragstart", cancelLongPress);
 
     const parseCourseSlotFromEl = (el) => {
       if (!el?.dataset?.slot) return null;
@@ -20357,7 +20783,7 @@
       .slice(0, 32);
     const varIdx = Number(plan.variant_index || 1);
     const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
-    const varSuffix = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+    const varSuffix = plan.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
     const planLabel = `Phương án #${Number(plan.rank || 1)}${varSuffix}`.slice(0, 48);
     const courses = buildShareCourseTuplesFromPlan(plan);
 
@@ -21352,7 +21778,7 @@
     if ($("sharePlanSummary")) {
       const varIdx = Number(plan.variant_index || 1);
       const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
-      const varSuffix = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+      const varSuffix = plan.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
       const parts = [
         `Phương án #${Number(plan.rank || 1)}${varSuffix}`,
         `${Number(plan.total_credits || 0)} TC`,
@@ -21964,7 +22390,7 @@
     }
   }
 
-  function triggerSeatLossBackup(code, group, name = "") {
+  function runSeatLossBackup(code, group, name = "") {
     const codeUp = String(code || "").trim().toUpperCase();
     const grpUp = String(group || "").trim().toUpperCase();
     if (!codeUp || !grpUp) return;
@@ -23909,7 +24335,9 @@
     const varIdx = Number(plan.variant_index || 1);
     const varTotal = Math.max(1, Number(plan.variant_total || plan.variant_count || 1));
     const subParts = [`${Number(plan.total_credits || 0)} TC`, dotCode];
-    if (varIdx > 1 && varTotal > 1) {
+    if (plan.repair) {
+      subParts.splice(1, 0, "Nhóm đã chỉnh");
+    } else if (varIdx > 1 && varTotal > 1) {
       subParts.splice(1, 0, isPhone ? `C${varIdx}` : `Cách ${varIdx}/${varTotal}`);
     }
     if (!hideIdentity && state.studentName) {
@@ -24252,7 +24680,7 @@
     const ratioSlug = String(state.pngModal.ratio || "16:9").replace(":", "x");
     const rankNum = Number(plan.rank || 1);
     const varIdx = getSelectedVariantIndex(rankNum);
-    const varSlug = varIdx > 1 ? `-v${varIdx}` : "";
+    const varSlug = plan.repair ? "-da-chinh" : varIdx > 1 ? `-v${varIdx}` : "";
     const filename = `bkplan-tkb-pa${rankNum}${varSlug}-${ratioSlug}.png`;
     const triggerUrl = (url, revoke = false) => {
       const a = document.createElement("a");
@@ -25659,6 +26087,7 @@
   function applyRadarPayload(radarObj) {
     if (!radarObj) return;
     radarState.data = radarObj;
+    radarState.workspaceEpoch = state.workspaceEpoch;
     radarState.syncedAtMs = Date.now();
     const sw = radarObj.session_watch || {};
     const intervalMs = Math.max(30, Number(sw.interval_seconds || 35)) * 1000;
@@ -25671,6 +26100,7 @@
       radarState.nextPollAtMs = 0;
     }
     renderRadarUi();
+    planRepair.sync(state.hasWorkspace ? getSelectedPlan() : null);
   }
 
   async function runPersonalRadarPoll(explicitCodes = [], { silent = false } = {}) {
@@ -25861,10 +26291,15 @@
     }
   }
 
+  function getPlanSeatSnapshot() {
+    return radarState.workspaceEpoch === state.workspaceEpoch ? radarState.data : null;
+  }
+
   async function refreshRadarState() {
+    const epoch = state.workspaceEpoch;
     try {
       const res = await apiGet("/api/radar/state");
-      if (res && res.radar) applyRadarPayload(res.radar);
+      if (res?.radar && epoch === state.workspaceEpoch) applyRadarPayload(res.radar);
     } catch {
       // Non-blocking.
     }

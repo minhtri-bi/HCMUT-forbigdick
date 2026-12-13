@@ -131,7 +131,7 @@
     }
   }
 
-  function triggerSeatLossBackup(code, group, name = "") {
+  function runSeatLossBackup(code, group, name = "") {
     const codeUp = String(code || "").trim().toUpperCase();
     const grpUp = String(group || "").trim().toUpperCase();
     if (!codeUp || !grpUp) return;

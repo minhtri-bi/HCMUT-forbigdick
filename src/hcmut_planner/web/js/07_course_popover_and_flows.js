@@ -255,8 +255,11 @@
       });
     }
 
+    const previewBtn = curPlan?.selection_id && slot.group
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-repair-choose aria-haspopup="dialog">Xem thử đổi nhóm</button>`
+      : "";
     const seatLossFooterBtn = slot.group
-      ? `<button type="button" class="btn btn-secondary btn-sm cp-btn-seatloss" id="cpBtnSeatLoss" title="Nhóm ${escapeHtml(slot.group)} hết chỗ? Tìm Phương án B ít xáo trộn nhất">Hết chỗ → Tìm phương án B</button>`
+      ? `<button type="button" class="btn btn-secondary btn-sm cp-btn-seatloss" id="cpBtnSeatLoss" title="Xem các nhóm thay thế cho ${escapeHtml(slot.group)}">Hết chỗ</button>`
       : "";
     if (isD1) {
       const unlockFooterBtn = lockedGrp
@@ -267,6 +270,7 @@
           ${unlockFooterBtn}
           <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnDropD1">✕ Hủy môn Đ1</button>
         </div>
+        ${previewBtn}
         ${seatLossFooterBtn}
       `;
       $("cpBtnUnlockFooter")?.addEventListener("click", () => {
@@ -298,6 +302,7 @@
           ${isPinned ? "★ Bỏ ghim" : "★ Ghim"}
         </button>
         <button type="button" class="btn btn-danger-ghost btn-sm" id="cpBtnExclude">✕ Xóa môn</button>
+        ${previewBtn}
         ${seatLossFooterBtn}
       `;
       $("cpBtnPin")?.addEventListener("click", () => {
@@ -332,8 +337,17 @@
         runSolve();
       });
     }
+    $("cpActions").querySelector("[data-repair-choose]")?.addEventListener("click", () => {
+      if (curPlan !== getSelectedPlan()) {
+        closeCoursePopover(true);
+        showToast("Phương án đã đổi. Hãy chọn lại môn.");
+        return;
+      }
+      closeCoursePopover(true);
+      planRepair.choose(slot.code, slot.group, anchorEl);
+    });
     $("cpBtnSeatLoss")?.addEventListener("click", () => {
-      triggerSeatLossBackup(slot.code, slot.group, slot.name);
+      previewSeatLoss(slot.code, anchorEl);
     });
 
     const rect = anchorEl.getBoundingClientRect();
@@ -375,6 +389,398 @@
     }
     state.coursePopoverTrigger = null;
   }
+
+  /* ---- Read-only seat rescue and group previews for the selected timetable ---- */
+  function syncPlanRepair(plan) {
+    return planRepair.sync(plan);
+  }
+
+  function previewSeatLoss(code, origin) {
+    planRepair.rescue(code, origin);
+  }
+
+  const planRepair = (() => {
+    const notice = $("repairNotice");
+    const dialog = $("repairDialog");
+    const grid = $("timetableGrid");
+    const goals = { keep: "Ít đổi nhóm nhất", days: "Ưu tiên giữ ngày học", score: "Điểm cao nhất" };
+    let current = null;
+    let view = null;
+    let drag = null;
+
+    notice.innerHTML = `<span></span>
+      <button type="button" class="btn btn-secondary btn-sm" data-repair-open aria-haspopup="dialog">Xem phương án</button>`;
+    const noticeStatus = notice.querySelector("span");
+    dialog.innerHTML = `<header class="repair-head"><h2 id="repairTitle" tabindex="-1"></h2>
+      <button type="button" class="btn btn-secondary btn-sm" data-repair-cancel>Đóng</button></header>
+      <div class="repair-body" aria-live="polite"></div>`;
+    const title = dialog.querySelector("h2");
+    const body = dialog.querySelector(".repair-body");
+    const status = (text) => `<div class="repair-status">${escapeHtml(text)}</div>`;
+    const staleText = "Lịch hoặc sĩ số đã thay đổi. Đóng và xem lại phương án.";
+
+    function checkedSteps(plan) {
+      const checks = readStepChecks(plan);
+      return Object.values(checks).some(Boolean)
+        ? getOrderedPlanSteps(plan).filter(({ actionKey }) => actionKey && checks[actionKey])
+        : [];
+    }
+
+    function carryChecks(source, chosen) {
+      // Action indexes can move when the solver reorders steps. Carry exact transitions only.
+      const identity = (st) => JSON.stringify([st.code, st.action, st.from_group, st.to_group]);
+      const done = new Set(checkedSteps(source).map(({ st }) => identity(st)));
+      const checks = {};
+      if (done.size) {
+        for (const { actionKey, st } of getOrderedPlanSteps(chosen)) {
+          if (actionKey && done.has(identity(st))) checks[actionKey] = true;
+        }
+      }
+      writeStepChecks(chosen, checks);
+    }
+
+    function contextFor(plan) {
+      if (!plan?.selection_id) return null;
+      const protectedCodes = [...new Set(checkedSteps(plan).map(({ st }) => st.code))].sort();
+      const held = new Set(protectedCodes);
+      const snapshotFull = new Set();
+      for (const rows of Object.values(plan.day_schedule || {})) {
+        for (const row of rows) {
+          if (row.role === "d1_keep") held.add(row.code);
+          if (row.capacity === 0 || (row.capacity != null && row.registered != null &&
+              Number(row.registered) >= Number(row.capacity))) snapshotFull.add(row.code);
+        }
+      }
+      for (const st of plan.steps || []) {
+        if (st.action && mapStepToTampermonkeyAction(st.action) === "keep_d1") held.add(st.code);
+      }
+      const radar = getPlanSeatSnapshot();
+      const missing = [];
+      const unavailable = [];
+      for (const course of extractPlanCourseGroupsList(plan)) {
+        const { code, group } = course;
+        const live = radar?.live_seats?.[code];
+        const fullGroups = live?.full_groups ?? radar?.plan_full_groups?.[code];
+        const full = new Set(fullGroups || []);
+        let known = Array.isArray(fullGroups);
+        if (!known) {
+          for (const section of live?.sections || []) {
+            if (section.is_full) full.add(section.group);
+            if (section.group === group && typeof section.is_full === "boolean") known = true;
+          }
+        }
+        if (!known && snapshotFull.has(code)) full.add(group);
+        if (full.size) unavailable.push([code, [...full].sort()]);
+        if (group && full.has(group) && !held.has(code)) missing.push(course);
+      }
+      const epoch = state.workspaceEpoch;
+      const seq = state.solveSeq;
+      const key = JSON.stringify([epoch, seq, plan.rank, plan.selection_id, protectedCodes, unavailable]);
+      return { plan, epoch, seq, key, protectedCodes, missing, auto: null };
+    }
+
+    function isCurrent(ctx) {
+      return ctx === current && state.hasWorkspace && ctx.epoch === state.workspaceEpoch &&
+        ctx.seq === state.solveSeq && getSelectedPlan() === ctx.plan;
+    }
+
+    async function request(ctx, code, group) {
+      try {
+        const { options } = await apiPost("/api/plan/repair", {
+          rank: ctx.plan.rank, selection_id: ctx.plan.selection_id, code, target_group: group,
+          protected_codes: ctx.protectedCodes,
+        });
+        if (!Array.isArray(options)) throw new Error("Chưa nhận được danh sách phương án.");
+        return { options };
+      } catch (err) {
+        return { error: err.status === 409 ? "Bản xem trước đã cũ. Hãy xem lại lịch." : `Chưa thể xem trước: ${err.message}` };
+      }
+    }
+
+    function drawNotice(ctx, result) {
+      const lost = ctx.missing.map(({ code, group }) => `${code} · ${group}`).join("; ");
+      const label = !result ? "Đang tìm nhóm thay thế…" : result.error ? "Chưa thể xem trước" :
+        result.options.length ? `${result.options.length} phương án thay thế` : "Chưa có nhóm thay thế";
+      notice.hidden = false;
+      noticeStatus.textContent = `Hết chỗ: ${lost} · ${label}`;
+    }
+
+    function startAuto(ctx) {
+      drawNotice(ctx, null);
+      ctx.auto = request(ctx, ctx.missing[0].code, "").then((result) => {
+        if (isCurrent(ctx)) drawNotice(ctx, result);
+        return result;
+      });
+    }
+
+    function sync(plan) {
+      const next = contextFor(plan);
+      if (current?.key === next?.key && current?.plan === next?.plan) return current;
+      current = next;
+      endDrag();
+      if (dialog.open && view?.ctx !== next) {
+        if (!next) dialog.close();
+        else {
+          body.innerHTML = status(staleText);
+          title.focus();
+        }
+      }
+      if (next?.missing.length) startAuto(next);
+      else notice.hidden = true;
+      return next;
+    }
+
+    function open(ctx, code, origin, label) {
+      view = { ctx, code, origin, group: "", options: [], applying: false };
+      title.textContent = `${label} · ${code}`;
+      body.replaceChildren();
+      if (!dialog.open) dialog.showModal();
+      title.focus();
+      return view;
+    }
+
+    function active(v) {
+      return view === v && dialog.open && isCurrent(v.ctx);
+    }
+
+    const daysText = (days) => days.map((day) => day === 8 ? "CN" : `T${day}`).join(", ") || "—";
+    const deltaText = (n) => n > 0 ? `+${n}` : String(n);
+
+    function optionHtml(option, i, plan) {
+      const r = option.repair;
+      const labels = r.goals.map((goal) => goals[goal]).filter(Boolean).join(" · ");
+      const changes = r.changes.map((change) =>
+        `<li><strong>${escapeHtml(change.code)}</strong> <span class="mono">${escapeHtml(change.from_group)} → ${escapeHtml(change.to_group)}</span></li>`
+      ).join("");
+      return `<section class="repair-option"><h3>${escapeHtml(labels)}</h3>
+        <ul class="repair-changes">${changes}</ul>
+        <dl class="repair-metrics">
+          <dt>Ngày học</dt><dd>${escapeHtml(daysText(r.before_days))} → ${escapeHtml(daysText(r.after_days))}</dd>
+          <dt>Điểm lịch</dt><dd>${Number(plan.rubric_score)} → ${Number(option.rubric_score)} (${escapeHtml(deltaText(r.score_delta))})</dd>
+          <dt>Tiết chờ</dt><dd>${Number(plan.idle_periods)} → ${Number(option.idle_periods)} (${escapeHtml(deltaText(r.idle_delta))})</dd>
+          <dt>Tín chỉ</dt><dd>${Number(option.total_credits)} TC</dd>
+        </dl><button type="button" class="btn btn-primary btn-sm" data-repair-apply="${i}"
+          aria-label="Áp dụng: ${escapeHtml(labels)}">Áp dụng vào lịch</button></section>`;
+    }
+
+    async function preview(v, group) {
+      v.group = group;
+      v.options = [];
+      title.textContent = group ? `Xem thử ${v.code} → ${group}` : `Phương án thay thế · ${v.code}`;
+      body.innerHTML = status("Đang so sánh với lịch hiện tại…");
+      title.focus();
+      const result = await (!group && v.auto ? v.ctx.auto : request(v.ctx, v.code, group));
+      if (!active(v)) return;
+      if (result.error) {
+        body.innerHTML = status(result.error) + retryButton();
+        return;
+      }
+      v.options = result.options;
+      const backup = !group ? `<button type="button" class="btn btn-secondary btn-sm" data-repair-backup>Xếp lại cả danh sách môn với Phương án B</button>` : "";
+      body.innerHTML = (v.options.length
+        ? status("Chỉ xem trước · Chưa đổi lịch") +
+          v.options.map((option, i) => optionHtml(option, i, v.ctx.plan)).join("")
+        : status("Chưa tìm được nhóm phù hợp. Lịch vẫn giữ nguyên.")) + backup;
+    }
+
+    function retryButton() {
+      return `<button type="button" class="btn btn-secondary btn-sm" data-repair-retry>Xem lại phương án</button>`;
+    }
+
+    async function apply(v, option) {
+      sync(getSelectedPlan());
+      if (!active(v) || v.applying || !option?.selection_id) return;
+      if (state.isSolving || state.solveDebounceTimer) {
+        body.innerHTML = status("Đang xếp lại lịch. Chờ lịch mới rồi xem trước lại.");
+        return;
+      }
+      v.applying = true;
+      body.innerHTML = status("Đang kiểm tra phương án…");
+      title.focus();
+      try {
+        const { plan } = await apiPost("/api/plan/repair/apply", { rank: option.rank, selection_id: option.selection_id });
+        sync(getSelectedPlan());
+        if (!active(v)) return;
+        if (state.isSolving || state.solveDebounceTimer) {
+          body.innerHTML = status("Đang xếp lại lịch. Lịch chưa thay đổi.");
+          return;
+        }
+        if (!plan?.selection_id || plan.rank !== v.ctx.plan.rank || !plan.repair) {
+          throw new Error("Không nhận được lịch đã chỉnh.");
+        }
+        carryChecks(v.ctx.plan, plan);
+        dialog.close();
+        activatePlanVariant(plan.rank, plan);
+        showToast(`Đã áp dụng cách đổi nhóm cho ${v.code}`);
+      } catch (err) {
+        if (!active(v)) return;
+        const msg = err.status === 409 ? "Phương án đã cũ. Lịch chưa thay đổi." : `Chưa thể áp dụng: ${err.message}`;
+        v.options = [];
+        if (v.auto && err.status === 409) {
+          const result = { error: msg };
+          v.ctx.auto = Promise.resolve(result);
+          drawNotice(v.ctx, result);
+        }
+        body.innerHTML = status(msg) + retryButton();
+      } finally {
+        v.applying = false;
+      }
+    }
+
+    function alternatives(code, group) {
+      return (state.result?.course_sections?.[code] || []).filter((section) =>
+        section.group && section.group !== group
+      );
+    }
+
+    function groupList(v, sections) {
+      if (v.ctx.protectedCodes.includes(v.code)) {
+        body.innerHTML = status("Môn này đã đánh dấu xong trong Trợ lý ĐKMH. Lịch vẫn giữ nguyên.");
+        return;
+      }
+      if (!sections.length) {
+        body.innerHTML = status("Không có nhóm khác để xem thử.");
+        return;
+      }
+      body.innerHTML = sections.map((s) => {
+        const schedule = [s.day_labels, s.periods_label, formatSectionCompactWeeks(s), s.room].filter(Boolean).join(" · ");
+        return `<button type="button" class="repair-group" data-repair-group="${escapeHtml(s.group)}">
+          <strong>${escapeHtml(s.group)}</strong><span>${escapeHtml(schedule || "Chưa xếp tiết")}</span></button>`;
+      }).join("");
+    }
+
+    function choose(code, group, origin) {
+      const ctx = sync(getSelectedPlan());
+      if (!ctx) return;
+      groupList(open(ctx, code, origin, "Chọn nhóm để xem thử"), alternatives(code, group));
+    }
+
+    function rescue(code, origin) {
+      const ctx = sync(getSelectedPlan());
+      if (!ctx) return;
+      const lost = extractPlanCourseGroupsList(ctx.plan).find((row) => row.code === code);
+      if (!lost?.group) return;
+      closeCoursePopover();
+      const v = open(ctx, code, origin, "Phương án thay thế");
+      if (ctx.protectedCodes.includes(code)) {
+        body.innerHTML = status("Môn này đã đánh dấu xong. Bỏ dấu trong Trợ lý ĐKMH nếu bạn chưa đăng ký được.");
+        return;
+      }
+      v.lost = lost;
+      v.auto = ctx.missing[0]?.code === code;
+      preview(v, "");
+    }
+
+    notice.addEventListener("click", (event) => {
+      const trigger = event.target.closest("[data-repair-open]");
+      if (trigger && current?.missing.length) rescue(current.missing[0].code, trigger);
+    });
+    dialog.addEventListener("close", () => {
+      if (dialog.open || !view) return;
+      const { origin, code } = view;
+      view = null;
+      if (origin.isConnected && origin.getClientRects().length) origin.focus();
+      else {
+        const selector = `[data-course-code="${CSS.escape(code)}"]`;
+        const button = [...document.querySelectorAll(`#timetableGrid ${selector}, #mobileAgendaList ${selector}`)]
+          .find((el) => el.getClientRects().length);
+        button?.focus();
+      }
+    });
+    dialog.addEventListener("click", (event) => {
+      const btn = event.target.closest("button");
+      if (!btn) return;
+      if (btn.hasAttribute("data-repair-cancel")) { dialog.close(); return; }
+      const v = view;
+      sync(getSelectedPlan());
+      if (!v || !active(v) || v.applying) return;
+      if (btn.hasAttribute("data-repair-group")) preview(v, btn.dataset.repairGroup);
+      else if (btn.hasAttribute("data-repair-apply")) apply(v, v.options[Number(btn.dataset.repairApply)]);
+      else if (btn.hasAttribute("data-repair-retry")) {
+        if (v.auto) startAuto(v.ctx);
+        preview(v, v.group);
+      } else if (btn.hasAttribute("data-repair-backup")) {
+        const lost = v.lost;
+        dialog.close();
+        runSeatLossBackup(lost.code, lost.group, lost.name);
+      }
+    });
+
+    function endDrag() {
+      if (!drag) return;
+      for (const cell of drag.targets.keys()) cell.classList.remove("repair-drop-target", "repair-drop-over");
+      drag = null;
+    }
+
+    grid.addEventListener("dragstart", (event) => {
+      const origin = event.target.closest(".slot-block[draggable=true][data-course-code]");
+      if (!origin || !event.dataTransfer) return;
+      const ctx = sync(getSelectedPlan());
+      if (!ctx) { event.preventDefault(); return; }
+      const { code, group } = JSON.parse(origin.dataset.slot);
+      if (ctx.protectedCodes.includes(code)) {
+        event.preventDefault();
+        showToast("Môn này đã đánh dấu xong trong Trợ lý ĐKMH.");
+        return;
+      }
+      closeCoursePopover();
+      closeSlotContextMenu();
+      const sections = alternatives(code, group);
+      const targets = new Map();
+      for (const cell of grid.querySelectorAll("td[data-day][data-period]")) {
+        const day = Number(cell.dataset.day);
+        const start = Number(cell.dataset.period);
+        const end = start + cell.rowSpan - 1;
+        const matches = sections.filter((s) => s.slots?.some((slot) =>
+          Number(slot.day) === day && Number(slot.start) <= end && Number(slot.end) >= start
+        ));
+        if (matches.length) {
+          targets.set(cell, matches);
+          cell.classList.add("repair-drop-target");
+        }
+      }
+      if (!targets.size) {
+        event.preventDefault();
+        showToast(sections.length ? "Không có ô phù hợp trên lưới. Bấm vào môn để chọn nhóm." : "Môn này không có nhóm khác.");
+        return;
+      }
+      drag = { ctx, code, origin, targets, over: null };
+      event.dataTransfer.effectAllowed = "copy";
+      event.dataTransfer.setData("text/plain", code);
+    });
+    grid.addEventListener("dragover", (event) => {
+      if (!drag) return;
+      const cell = event.target.closest("td[data-day][data-period]");
+      const over = drag.targets.has(cell) ? cell : null;
+      if (drag.over !== over) {
+        drag.over?.classList.remove("repair-drop-over");
+        over?.classList.add("repair-drop-over");
+        drag.over = over;
+      }
+      if (over) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }
+    });
+    grid.addEventListener("drop", (event) => {
+      if (!drag) return;
+      event.preventDefault();
+      const { ctx, code, origin, targets } = drag;
+      const cell = event.target.closest("td[data-day][data-period]");
+      const matches = targets.get(cell);
+      endDrag();
+      if (!matches || !isCurrent(ctx)) return;
+      const v = open(ctx, code, origin, "Chọn nhóm ở khung giờ này");
+      if (matches.length === 1) preview(v, matches[0].group);
+      else groupList(v, matches);
+    });
+    grid.addEventListener("dragend", endDrag);
+    window.addEventListener("storage", (event) => {
+      const plan = getSelectedPlan();
+      if (plan && (!event.key || event.key === stepStorageKey(plan))) sync(plan);
+    });
+    return { sync, choose, rescue };
+  })();
 
   /* ---- API Flows ---- */
   function handleSessionExpired(onlyCodes = [], tkbOnly = false) {

@@ -565,6 +565,7 @@
   function applyRadarPayload(radarObj) {
     if (!radarObj) return;
     radarState.data = radarObj;
+    radarState.workspaceEpoch = state.workspaceEpoch;
     radarState.syncedAtMs = Date.now();
     const sw = radarObj.session_watch || {};
     const intervalMs = Math.max(30, Number(sw.interval_seconds || 35)) * 1000;
@@ -577,6 +578,7 @@
       radarState.nextPollAtMs = 0;
     }
     renderRadarUi();
+    planRepair.sync(state.hasWorkspace ? getSelectedPlan() : null);
   }
 
   async function runPersonalRadarPoll(explicitCodes = [], { silent = false } = {}) {
@@ -767,10 +769,15 @@
     }
   }
 
+  function getPlanSeatSnapshot() {
+    return radarState.workspaceEpoch === state.workspaceEpoch ? radarState.data : null;
+  }
+
   async function refreshRadarState() {
+    const epoch = state.workspaceEpoch;
     try {
       const res = await apiGet("/api/radar/state");
-      if (res && res.radar) applyRadarPayload(res.radar);
+      if (res?.radar && epoch === state.workspaceEpoch) applyRadarPayload(res.radar);
     } catch {
       // Non-blocking.
     }

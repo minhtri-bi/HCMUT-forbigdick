@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-13-xem-thu-doi-nhom-va-tim-lop",
+    "deployed_at": "2026-12-13T10:19:01+07:00",
+    "title": "Xem thử đổi nhóm và tìm lớp thay thế khi hết chỗ",
+    "bullets": [
+      "Xếp lịch: kéo môn sang ô khác hoặc chọn nhóm trên thẻ môn để so sánh ngày học, tiết chờ và điểm lịch trước khi áp dụng.",
+      "Trợ lý ĐKMH: khi Radar báo lớp đầy hoặc bạn bấm Hết chỗ, xem tối đa ba gợi ý đổi nhóm mà vẫn giữ các môn và những bước đã hoàn tất.",
+      "Xếp lịch: khi đổi nhóm, chỉ tìm lại các nhóm bị ảnh hưởng để bạn không phải xếp lại toàn bộ danh sách môn."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-13-giam-thoi-gian-cho-khi-quet",
     "deployed_at": "2026-12-13T04:34:24+07:00",
     "title": "Giảm thời gian chờ khi quét MyBK và xếp lịch",

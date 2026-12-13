@@ -704,6 +704,7 @@
       }
       lpOrigin = null;
     };
+    containerEl.addEventListener("dragstart", cancelLongPress);
 
     const parseCourseSlotFromEl = (el) => {
       if (!el?.dataset?.slot) return null;

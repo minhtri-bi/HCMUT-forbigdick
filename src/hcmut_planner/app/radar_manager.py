@@ -49,6 +49,7 @@ from ..mybk.seat_radar import (
     dispatch_radar_discord_alert,
     send_radar_discord_alert,
 )
+from ..planner.rubric import _extract_plan_course_groups
 from ..planner.scoring import _section_hits_busy_slots
 from ..planner.upgrade_radar import (
     discover_rubric_upgrade_targets,
@@ -259,6 +260,19 @@ class SessionRadarManager:
                     base_sections_by_code[cu] = match_sec
         return base_sections_by_code
 
+    def full_groups(self, ws: WorkspaceData, plan: dict[str, Any]) -> frozenset[tuple[str, str]]:
+        """Read cached closures only; previews never start polling or subscribe a student."""
+        hub = self.seat_feed_hub
+        if hub is None:
+            return frozenset()
+        full = set()
+        for code in _extract_plan_course_groups(plan):
+            event = hub.cache.get(code, dot_id=ws.dot_dk_name, term=ws.term)
+            if event is not None:
+                # Public snapshots encode missing capacity as zero, unlike workspace rows.
+                full.update((code, s.label) for s in event.sections if s.capacity > 0 and s.is_full)
+        return frozenset(full)
+
     def build_course_live_entry(
         self,
         code_u: str,
@@ -419,6 +433,8 @@ class SessionRadarManager:
             "total_seats_left": seats_sum,
             "best_open_group": best_open,
             "not_open_in_term": (code_u in unavailable_codes and len(rows) == 0),
+            # The first twelve rows favour open groups; never hide a selected closed lab.
+            "full_groups": [r["group"] for r in rows if r["is_full"]],
             "sections": rows if max_sections is None else rows[:max_sections],
         }
         return entry, age_f
@@ -575,6 +591,8 @@ class SessionRadarManager:
             baseline = self.workspace_store.resolve_baseline_cluster_locked(
                 self.smart_config.baseline_rank
             )
+            refreshed = self.workspace_store.snapshot.version != self.workspace_store.version
+            result = self.workspace_store.last_result if refreshed else None
             rem_watch_s = (
                 max(0, int(self.watch_expires_mono - now))
                 if (self.watch_active and self.watch_expires_mono > 0.0)
@@ -616,6 +634,17 @@ class SessionRadarManager:
             unavailable_codes=unavailable_snap,
             overlay=overlay,
         )
+        # Explicit one-off refreshes need not have a watch rule. Send only closed
+        # labels, and an empty list when a previously full group has reopened.
+        plan_full_groups: dict[str, list[str]] = {}
+        if ws is not None and result:
+            for plan in result.get("clusters", ()):
+                for code in _extract_plan_course_groups(plan):
+                    if code not in live_seats:
+                        plan_full_groups.setdefault(code, [])
+            for sec in ws.sections:
+                if sec.code in plan_full_groups and sec.is_full:
+                    plan_full_groups[sec.code].append(sec.label)
         feed_status = (
             self.seat_observer.public_status()
             if self.seat_observer is not None
@@ -645,6 +674,7 @@ class SessionRadarManager:
             },
             "feed": feed_status,
             "live_seats": live_seats,
+            "plan_full_groups": plan_full_groups,
             "live_summary": live_summary,
             "quick_pick_courses": quick_picks,
             "session_watch": session_watch,

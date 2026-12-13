@@ -206,7 +206,7 @@
       ? Math.max(1, Math.min(30, Math.round(varVal)))
       : 1;
     const active = state.activeVariantByRank?.[safeRank];
-    const plan = active?.variant_index === safeVariantIndex
+    const plan = active && Number(active.variant_index || 1) === safeVariantIndex
       ? active
       : state.result?.clusters?.find((c) => c.rank === safeRank);
 
@@ -343,7 +343,7 @@
     } else if (src === "plan") {
       const termShort = formatTermShort(meta?.term);
       const varIdx = Number(plan?.variant_index || 1);
-      const varPart = varIdx > 1 ? ` (Cách ${varIdx})` : "";
+      const varPart = plan?.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 ? ` (Cách ${varIdx})` : "";
       defaultName = `TKB Phương án #${plan?.rank || 1}${varPart}${termShort ? ` · ${termShort}` : ""}`;
       defaultSem = meta?.term || "";
     } else if (src === "dkmh_window") {
@@ -414,7 +414,7 @@
       btn.setAttribute("aria-selected", String(on));
     });
     const planVarIdx = Number(plan?.variant_index || 1);
-    const planVarTag = planVarIdx > 1 ? ` · C${planVarIdx}` : "";
+    const planVarTag = plan?.repair ? " · Nhóm đã chỉnh" : planVarIdx > 1 ? ` · C${planVarIdx}` : "";
     if ($("tabCalPlan")) {
       $("tabCalPlan").textContent = plan ? `Phương án #${plan.rank}${planVarTag}` : "Phương án";
     }
@@ -1179,7 +1179,7 @@
     if (planLabelEl) {
       const varIdx = Number(plan?.variant_index || 1);
       const varTotal = Math.max(1, Number(plan?.variant_total || plan?.variant_count || 1));
-      const varPart = varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
+      const varPart = plan?.repair ? " (Nhóm đã chỉnh)" : varIdx > 1 && varTotal > 1 ? ` (Cách ${varIdx}/${varTotal})` : "";
       planLabelEl.textContent = plan
         ? `Phương án #${plan.rank}${varPart} · ${plan.total_credits} TC`
         : "Phương án đang chọn";
