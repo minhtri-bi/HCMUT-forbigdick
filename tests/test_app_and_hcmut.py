@@ -13644,6 +13644,8 @@ def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
     assert st_khmt.last_filter.focus_track == "all"
     assert st_khmt.last_filter.max_workload == 5
     assert st_khmt.last_filter.tier2_mode == "prefer_new"
+    assert res_khmt["term_policy"]["default_min_credits"] == st_khmt.last_filter.min_credits == 14
+    assert res_khmt["term_policy"]["default_max_credits"] == st_khmt.last_filter.max_credits == 18
     assert res_khmt["clusters"]
     sp_khmt = res_khmt["student_profile"]
     assert sp_khmt["inferred_focus_track"] == "all"
@@ -13669,7 +13671,6 @@ def test_neutral_filter_defaults_and_ui_contract(tmp_path: Path):
     web_dir = Path(webapp.__file__).resolve().parent / "web"
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     js = (web_dir / "app.js").read_text(encoding="utf-8")
-    assert 'id="mobileFilterSummary">Tất cả · 14–18 TC</span>' in html
     assert '<option value="5" selected>Mọi mức</option>' in html
     assert '<option value="3" selected>' not in html
     assert '<option value="prefer_new" selected>Ưu tiên môn tự chọn mới</option>' in html

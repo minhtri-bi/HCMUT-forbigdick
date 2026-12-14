@@ -9,7 +9,7 @@ from typing import Any
 from ..domain.models import (
     ZeroCreditMode,
 )
-from ..domain.text import fold_vi, is_summer_term
+from ..domain.text import fold_vi
 from .config import (
     _CFG,
     _CNTN_CFG,
@@ -21,7 +21,6 @@ from .config import (
     _SK_CFG,
     CREDIT_FLOOR_EXCEPTION_NOTE,
     CREDIT_FLOOR_EXCLUDED_CODES,
-    CREDIT_FLOOR_MIN_CREDITS,
     CTXH_CODE,
     EXIT_LANGUAGE_ALIASES,
     JP_CTQT_NUT_EE_CODES,
@@ -41,6 +40,7 @@ from .config import (
     is_shcd_schedulable_code,
     pe_part,
 )
+from .term_policy import term_policy
 from .tracks import StudentTrackProfile
 
 _detect_pe_part = pe_part
@@ -322,7 +322,8 @@ def evaluate_credit_floor_warning(
     term: str = "",
 ) -> dict[str, Any]:
     """Evaluate HCMUT 11-credit minimum semester floor warning (excluding 0-TC, LA0017/LA0019, and HK3 summer)."""
-    floor = CREDIT_FLOOR_MIN_CREDITS
+    policy = term_policy(term)
+    floor = policy.credit_floor
     floor_credits = plan_credits
     plan_items = list(plan_courses)
     if plan_items:
@@ -343,14 +344,14 @@ def evaluate_credit_floor_warning(
                 recomputed += c_cr
         floor_credits = recomputed
 
-    if is_summer_term(term):
+    if policy.is_summer:
         return {
-            "min_credits": 0,
+            "min_credits": floor,
             "plan_floor_credits": floor_credits,
             "d1_credits": int(d1_credits),
             "below_floor": False,
             "warning": "",
-            "exception_note": "Học kỳ hè (HK3) không áp dụng sàn 11 TC/học kỳ (giới hạn tối đa 8 TC).",
+            "exception_note": f"Học kỳ hè (HK3) không áp dụng sàn kỳ chính (tối đa {policy.credit_cap} TC).",
         }
 
     below_plan = (

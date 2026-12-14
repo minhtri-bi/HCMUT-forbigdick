@@ -164,19 +164,12 @@ def _build_dkmh_workspace_course(
             eff_name = clean_name
         else:
             eff_name = base_name or clean_name or upper
-        base_cr = int(base.get("credits", 0))
-        # Use catalog credits when DKMH row fell back to bare placeholder (name==code or default 3 != catalog)
-        # or reported 0 while catalog has positive credits; otherwise preserve explicit DKMH credits.
-        if ((clean_name == upper or tc_c == 3) and 0 <= base_cr <= 12) or (
-            tc_c <= 0 and base_cr > 0
-        ):
-            eff_credits = base_cr
-        else:
-            eff_credits = tc_c if 0 <= tc_c <= 12 else base_cr
+        base_cr = int(base.get("credits") or 0)
+        eff_credits = tc_c if 0 <= tc_c <= 12 else base_cr
         home_cat = str(base.get("cat") or "")
     else:
         eff_name = clean_name or upper
-        eff_credits = tc_c if 0 <= tc_c <= 12 else 0
+        eff_credits = tc_c if 0 <= tc_c <= 12 else 3
         home_cat = ""
 
     zc_extra = classify_zero_credit_course(
@@ -214,6 +207,7 @@ def _build_dkmh_workspace_course(
             code=upper,
             name=eff_name,
             credits=0 if zc_extra.is_zero_credit else eff_credits,
+            credits_estimated=tc_c < 0 and base is None,
             mandatory_term=None,
             canonical_category=cat,
             is_mandatory=False if outside_ctdt else None,
@@ -228,6 +222,7 @@ def _build_dkmh_workspace_course(
             code=upper,
             name=eff_name,
             credits=eff_credits,
+            credits_estimated=tc_c < 0 and base is None,
             mandatory_term=None,
             canonical_category=cat,
             is_mandatory=False,
@@ -239,6 +234,7 @@ def _build_dkmh_workspace_course(
         code=upper,
         name=eff_name,
         credits=eff_credits,
+        credits_estimated=tc_c < 0 and base is None,
         canonical_category=cat,
         outside_ctdt=False,
     )
@@ -358,6 +354,8 @@ def _prepare_course_enrichment(
                     code=code,
                     name=old.name if len(old.name) > len(str(meta["name"])) else str(meta["name"]),
                     credits=eff_credits,
+                    billable_credits=old.billable_credits,
+                    billing_term=old.billing_term,
                     mandatory_term=meta.get("mandatory_term"),
                     groups=meta_groups,
                     rules=valid_rules,
@@ -404,6 +402,8 @@ def _prepare_course_enrichment(
                     code=code,
                     name=old.name if len(old.name) > len(str(meta["name"])) else str(meta["name"]),
                     credits=eff_credits,
+                    billable_credits=old.billable_credits,
+                    billing_term=old.billing_term,
                     mandatory_term=meta.get("mandatory_term"),
                     groups=meta_groups,
                     rules=tuple(Rule.model_validate(r) for r in meta.get("rules", ())),
@@ -828,6 +828,7 @@ def _finalize_workspace_from_scan(
         dot_status_note=dot_status_note,
         active_term=tkb_data["active_term"],
         program_name=ctdt_data["program_name"] or "Chương trình đào tạo HCMUT",
+        billing_program=ctdt_data.get("billing_program") or "",
         program_id=enriched["matched_program_id"],
         program_code=enriched.get("matched_program_code") or ctdt_data.get("program_code") or "",
         faculty_name=enriched["matched_faculty_name"],

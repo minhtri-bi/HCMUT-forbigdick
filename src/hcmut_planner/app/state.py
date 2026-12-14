@@ -62,6 +62,7 @@ from ..planner.calendar_ics import (
     build_dkmh_window_event,
     rows_from_selected_plan,
 )
+from ..rules.term_policy import term_policy
 from ..rules.tracks import get_track_prefix_presets, summarize_workspace_prefixes
 from .errors import DEFAULT_GOOGLE_OAUTH_CLIENT_ID
 from .queues import FifoScanQueue, FifoSolveGate, _env_float, _env_int
@@ -83,6 +84,7 @@ from .session_runner import (
 from .workspace_store import (
     WorkspaceStore,
     _fn_accepts_kwarg,
+    _same_offering_term,
     _update_filter_after_extra_courses,
     _workspace_d1_credits,
 )
@@ -769,6 +771,8 @@ class AppState:
         custom_busy_slots: tuple[CustomBusySlot, ...] = (),
         expected_auth_gen: int | None = None,
         expected_version: int | None = None,
+        expected_revision: int | None = None,
+        partial_refresh: bool = False,
     ) -> dict[str, Any]:
         return self.workspace_store.load_workspace(
             ws,
@@ -776,16 +780,18 @@ class AppState:
             custom_busy_slots=custom_busy_slots,
             expected_auth_gen=expected_auth_gen,
             expected_version=expected_version,
+            expected_revision=expected_revision,
+            partial_refresh=partial_refresh,
             auth_gen_getter=lambda: self.session_runner._auth_generation,
             on_workspace_changed_locked=self.radar_manager.opportunities.clear,
-            on_after_load=self.radar_manager.sync_subscription,
+            on_after_load=self.radar_manager.refresh_after_workspace_change,
         )
 
     def set_workspace_program(self, program_id: str) -> dict[str, Any]:
         return self.workspace_store.set_workspace_program(
             program_id,
             on_workspace_changed_locked=self.radar_manager.opportunities.clear,
-            on_after_change=self.radar_manager.sync_subscription,
+            on_after_change=self.radar_manager.refresh_after_workspace_change,
             state_payload_locked_getter=self.get_state_payload_locked,
         )
 
@@ -821,11 +827,14 @@ class AppState:
         *,
         force_include: bool = False,
     ) -> dict[str, Any]:
-        return self.session_runner.fetch_extra_courses(
+        result = self.session_runner.fetch_extra_courses(
             codes,
             force_include=force_include,
             state_payload_locked_getter=self.get_state_payload_locked,
         )
+        if result.get("ok"):
+            self.radar_manager.refresh_after_workspace_change()
+        return result
 
     def logout_mybk(self) -> None:
         self.session_runner.logout_mybk(on_logout_locked=self.radar_manager.pause_watch_locked)
@@ -1204,6 +1213,8 @@ class SessionManager:
                 tmpl_ws.model_copy(
                     update={
                         "registered_d1": tmpl_ws.registered_d1.copy(),
+                        "offering_states": tmpl_ws.offering_states.copy(),
+                        "demand_groups": tmpl_ws.demand_groups.copy(),
                         "scan_audit": tmpl_ws.scan_audit.model_copy(),
                     }
                 ),
@@ -1374,7 +1385,14 @@ def _build_calendar_bundle_for_state(
     elif req.source == "plan":
         if chosen_plan is None:
             raise ValueError("Chưa có phương án xếp lịch nào để xuất.")
-        term_str = req.semester or (ws.term if ws is not None else "HK262")
+        assert ws is not None
+        term_str = req.semester or ws.term
+        if term_policy(ws.term).is_summer or term_policy(term_str).is_summer:
+            if not _same_offering_term(ws.term, term_str):
+                raise ValueError("Học kỳ xuất lịch không khớp với học kỳ của phương án.")
+            if not parse_semester_number(term_str.replace("_", " "), default=0):
+                raise ValueError("Chưa xác định được năm học của phương án hè để xuất lịch.")
+            term_str = ws.term.replace("_", " ")
         rows = rows_from_selected_plan(chosen_plan, term=term_str)
         if not rows:
             raise ValueError("Phương án hiện tại chưa có lịch học để xuất.")

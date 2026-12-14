@@ -547,6 +547,11 @@
     const deltaText = (n) => n > 0 ? `+${n}` : String(n);
 
     function optionHtml(option, i, plan) {
+      const before = plan.tuition;
+      const after = option.tuition;
+      const exact = before?.status === "estimated" && after?.status === "estimated";
+      const delta = exact ? after.upper_bound - before.upper_bound : null;
+      const difference = exact ? ` (${delta > 0 ? "+" : ""}${dong(delta)})` : "";
       const r = option.repair;
       const labels = r.goals.map((goal) => goals[goal]).filter(Boolean).join(" · ");
       const changes = r.changes.map((change) =>
@@ -559,6 +564,7 @@
           <dt>Điểm lịch</dt><dd>${Number(plan.rubric_score)} → ${Number(option.rubric_score)} (${escapeHtml(deltaText(r.score_delta))})</dd>
           <dt>Tiết chờ</dt><dd>${Number(plan.idle_periods)} → ${Number(option.idle_periods)} (${escapeHtml(deltaText(r.idle_delta))})</dd>
           <dt>Tín chỉ</dt><dd>${Number(option.total_credits)} TC</dd>
+          ${state.result?.term_policy?.kind === "summer" ? `<dt class="summer-fee">Học phí dự kiến</dt><dd class="summer-fee num">${escapeHtml(tuitionLabel(before))} → ${escapeHtml(tuitionLabel(after) + difference)}</dd>` : ""}
         </dl><button type="button" class="btn btn-primary btn-sm" data-repair-apply="${i}"
           aria-label="Áp dụng: ${escapeHtml(labels)}">Áp dụng vào lịch</button></section>`;
     }
@@ -1726,6 +1732,12 @@
 
   function stepSelectedPlan(delta) {
     const clusters = state.result?.clusters || [];
+    if (state.result?.planning_state === "demand" && state.result.demand_plans.length) {
+      state.demandIndex = Math.min(state.result.demand_plans.length - 1, Math.max(0, state.demandIndex + delta));
+      renderPlansRail();
+      renderSelectedPlanStage();
+      return;
+    }
     if (!clusters.length) return;
     closeVariantPopover();
     const idx = clusters.findIndex((c) => c.rank === state.selectedRank);
@@ -1743,13 +1755,13 @@
 
   function resetToDefaultFilter() {
     const defaultPrefs = getDefaultPrefixes();
-    const d1Credits = Number(state.result?.summary?.d1_credits || 0);
-    const defaultMaxTc = Math.min(30, Math.max(18, Number.isFinite(d1Credits) ? d1Credits : 18));
+    const policy = plannerTermPolicy();
     applyFilterToControls({
       focus_track: getDefaultFocusTrack(),
       rank_mode: "balanced",
-      min_credits: 14,
-      max_credits: defaultMaxTc,
+      min_credits: policy.default_min_credits,
+      max_credits: resetCreditMaximum(policy),
+      budget_vnd: null,
       allowed_prefixes: defaultPrefs,
       max_workload: DEFAULT_MAX_WORKLOAD,
       max_d1_edits: 2,

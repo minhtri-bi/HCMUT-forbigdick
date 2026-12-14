@@ -38,6 +38,7 @@
     conflictsExpandedAll: false,
     railCollapsed: false,
     selectedRank: 1,
+    demandIndex: 0,
     pinnedCodes: new Set(),
     excludedCodes: new Set(),
     forceIncludeCodes: new Set(),

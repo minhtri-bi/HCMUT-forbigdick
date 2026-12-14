@@ -19,6 +19,7 @@ from ..domain.schedule import section_has_internal_campus_violation, section_mat
 from ..rules.academic import CourseAssessment, is_management_b23
 from ..rules.config import JP_DHNB_K25_PAIRS
 from ..rules.tctd import get_tctd_conflict_pairs
+from ..rules.tuition import FeeItem
 from ..rules.zero_credit import ZeroCreditSolverPolicy
 from .context import SolveContext
 from .rubric import _section_hits_busy_slots, _sections_conflict
@@ -79,6 +80,8 @@ class CourseConstraintSpec:
     dhnb_k25_jp_pairs: tuple[tuple[str, str], ...]
     max_retakes: int | None
     capped_retake_codes: frozenset[str]
+    budget_vnd: int | None
+    section_fees: Mapping[WorkspaceSection, FeeItem]
 
     @classmethod
     def from_context(
@@ -108,6 +111,7 @@ class CourseConstraintSpec:
             track_profile=ctx.track_profile,
             d1_credits=ctx.d1_credits,
             eligible_new_codes=ctx.eligible_new_codes,
+            section_fees=ctx.section_fees,
             flt=flt,
             extra_codes=extra_codes,
         )
@@ -143,6 +147,7 @@ class CourseConstraintSpec:
             track_profile=ctx.get("track_profile"),
             d1_credits=int(ctx.get("d1_credits") or 0),
             eligible_new_codes=tuple(ctx.get("eligible_new_codes") or ()),
+            section_fees=ctx.get("section_fees") or {},
             flt=eff_flt,
             extra_codes=extra_codes,
         )
@@ -169,6 +174,7 @@ class CourseConstraintSpec:
         track_profile: Any,
         d1_credits: int,
         eligible_new_codes: Sequence[str],
+        section_fees: Mapping[WorkspaceSection, FeeItem],
         flt: InteractiveFilter,
         extra_codes: Sequence[str] | None,
     ) -> CourseConstraintSpec:
@@ -349,6 +355,8 @@ class CourseConstraintSpec:
         )
 
         return cls(
+            budget_vnd=flt.budget_vnd,
+            section_fees=section_fees,
             candidate_codes=cand_codes,
             d1_map=dict(d1_map),
             locked_map=dict(locked_map),
@@ -379,6 +387,28 @@ class CourseConstraintSpec:
         )
 
     # ---- Shared section & D1-edit helpers (solver + variants + upgrade_radar) ----
+
+    def remaining_budget(self, remaining: int, sec: WorkspaceSection) -> int:
+        """Negative excludes both unbounded fees and costs above the remaining limit."""
+        fee = self.section_fees.get(sec)
+        if fee is None or fee.upper_bound is None:
+            return -1
+        return remaining - fee.upper_bound
+
+    def apply_budget(
+        self, model: cp_model.CpModel, choices: Iterable[tuple[cp_model.IntVar, FeeItem]]
+    ) -> None:
+        """One choice per enrolled course, including held D1, never one per slot."""
+        if self.budget_vnd is None:
+            return
+        costs: list[cp_model.LinearExprT] = []
+        for var, item in choices:
+            if item.upper_bound is None or item.upper_bound > self.budget_vnd:
+                model.add(var == 0)
+            else:
+                costs.append(var * item.upper_bound)
+        if costs:
+            model.add(cp_model.LinearExpr.sum(costs) <= self.budget_vnd)
 
     def credit_value(self, code: str) -> int:
         """Effective academic credits counted toward term min/max credit bounds."""
@@ -432,7 +462,16 @@ class CourseConstraintSpec:
             return True
         if check_busy and _section_hits_busy_slots(candidate, self.custom_busy_slots):
             return True
+        remaining = self.budget_vnd
+        if remaining is not None:
+            remaining = self.remaining_budget(remaining, candidate)
+            if remaining < 0:
+                return True
         for other in other_sections:
+            if remaining is not None:
+                remaining = self.remaining_budget(remaining, other)
+                if remaining < 0:
+                    return True
             if _sections_conflict(
                 candidate, other, self.min_gap_periods, self.forbid_same_day_switch
             ):

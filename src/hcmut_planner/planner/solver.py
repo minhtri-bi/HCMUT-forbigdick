@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import combinations
+from math import gcd
 from time import monotonic
 from typing import Any
 
@@ -43,14 +44,16 @@ from ..rules.tctd import (
     audit_tctd_progress,
     evaluate_tctd_solver_recommendation,
 )
+from ..rules.term_policy import effective_filter
 from ..rules.zero_credit import (
     audit_student_requirements,
     classify_zero_credit_course,
 )
-from .cluster import build_cluster_from_context
+from .cluster import build_cluster_from_context, tuition_sort_key
 from .conflicts import SectionConflictIndex, representative_week_bits
 from .constraints import CourseConstraintSpec
 from .context import SolveContext
+from .demand import demand_fees, recommend_demand
 from .eligibility import _prepare_solve_context
 from .rubric import (
     _ANCHOR_BACKUP_EXTRA_COURSE_PENALTY,
@@ -106,9 +109,37 @@ class CpSatModelBuilder:
         self.ctx = ctx
         self.constraint_spec = constraint_spec
         self.tctd_recs_by_code = tctd_recs_by_code or {}
+        self.demand_fees = demand_fees(workspace, ctx)
         self.conflicts = SectionConflictIndex(
             ctx.usable_sections, flt.min_gap_periods, flt.forbid_same_day_switch
         )
+
+    def budget_issue(self) -> str:
+        """Report only provable overruns; missing prices never certify an affordable plan."""
+        limit = self.flt.budget_vnd
+        ctx = self.ctx
+        if limit is None or ctx.pin_errors or not ctx.solvable_codes:
+            return ""
+        required = ctx.pinned_set | set(ctx.d1_map)
+        lower = []
+        upper = []
+        for code in required or ctx.solvable_codes:
+            options = (
+                [self.demand_fees[code]]
+                if code in self.demand_fees
+                else [ctx.section_fees[s] for s in ctx.usable_sections.get(code, ())]
+            )
+            if not options:
+                return ""
+            lower.append(min(f.lower_bound or 0 for f in options))
+            upper.append(
+                min((f.upper_bound for f in options if f.upper_bound is not None), default=None)
+            )
+        if (sum(lower) if required else min(lower)) > limit:
+            return "over"
+        if None in upper:
+            return "unknown"
+        return "unverified"
 
     def build_base_model(
         self,
@@ -156,6 +187,17 @@ class CpSatModelBuilder:
         take_var: dict[str, cp_model.IntVar] = {}
         sec_vars: dict[tuple[str, int], tuple[cp_model.IntVar, WorkspaceSection]] = {}
         d1_edit_flags: list[cp_model.IntVar] = []
+        if ctx.planning_state == "demand":
+            take_var = {code: model.new_bool_var(f"take_{code}") for code in extra_codes}
+            spec.apply_to_cp_model(model, take_var)
+            if not ctx.d1_map:
+                model.add_bool_or(list(take_var.values()))
+            if spec.budget_vnd is not None:
+                fixed = model.new_constant(1)
+                spec.apply_budget(
+                    model, ((take_var.get(c, fixed), item) for c, item in self.demand_fees.items())
+                )
+            return BuiltCpModel(model, take_var, {}, [], [], [], {}, {}, [])
 
         # D1 mandatory courses
         for code in ctx.d1_map:
@@ -198,6 +240,10 @@ class CpSatModelBuilder:
             include_max_retakes=include_max_retakes,
             include_disallowed_zc=include_disallowed_zc,
         )
+        if ctx.policy.is_summer and not feasibility_only:
+            if not ctx.d1_map:
+                model.add_bool_or(list(take_var.values()))
+            spec.apply_budget(model, ((v, ctx.section_fees[s]) for v, s in sec_vars.values()))
 
         if feasibility_only:
             # Each target course already has at most one chosen section. Combine its
@@ -502,7 +548,10 @@ class CpSatModelBuilder:
             if not a.is_retake:
                 tq_u = len(a.unlocks_tq_codes)
                 kn_u = max(0, len(a.unlocks_codes) - tq_u)
-                score += unlock_tq_w * min(3, tq_u) + unlock_kn_w * min(3, kn_u)
+                if not ctx.policy.is_summer:
+                    score += unlock_tq_w * min(3, tq_u) + unlock_kn_w * min(3, kn_u)
+                elif code in grad_path_codes:
+                    score += 300 if a.is_failed_retake else 150
                 chain_d = int(ctx.transitive_unlocks.get(code.upper(), ((), 0))[1])
                 if flt.rank_mode == "capstone_prep":
                     if code.upper() in grad_path_codes:
@@ -580,6 +629,28 @@ class CpSatModelBuilder:
 
         # Section-level tie-breakers (avoid tight seats / full seats) + soft friend/anchor bonuses
         terms: list[cp_model.LinearExprT] = list(course_scores)
+        if ctx.policy.is_summer:
+            # One bonus per newly satisfiable chain, even when two courses unlock it together.
+            credit = self.constraint_spec.credit_value
+            new_credits = sum(credit(c) for c in ctx.d1_map if c not in effective_passed) + sum(
+                credit(c) * var for c, var in t_out.items() if c not in effective_passed
+            )
+            for target, (missing, required) in ctx.unlock_requirements.items():
+                needed = missing.difference(ctx.d1_map)
+                if (
+                    target in ctx.d1_map
+                    or (not needed and not required)
+                    or not needed.issubset(t_out)
+                ):
+                    continue
+                complete = m_out.new_bool_var(f"unlock_{target}")
+                if needed:
+                    m_out.add_bool_and([t_out[c] for c in needed]).only_enforce_if(complete)
+                if required:
+                    m_out.add(new_credits >= required).only_enforce_if(complete)
+                if target in t_out:
+                    m_out.add_implication(complete, ~t_out[target])
+                terms.append((150 if target in grad_path_codes else 75) * complete)
         if ctx.friend_map:
             course_bonus, exact_group_bonus = _FRIEND_MATCH_WEIGHTS[flt.friend_match_mode]
             for code in ctx.eligible_new_codes:
@@ -644,7 +715,28 @@ class CpSatModelBuilder:
             for cf_v in built.consec_free_vars:
                 terms.append(w_consec * cf_v)
 
-        m_out.maximize(cp_model.LinearExpr.sum(terms))
+        quality = cp_model.LinearExpr.sum(terms)
+        if ctx.policy.is_summer:
+            # Break equal scores by total cost, not a sum of per-group price ranks.
+            # Divide by the common VND unit to keep CP-SAT coefficients small.
+            prices = (
+                [(v, self.demand_fees[c].upper_bound) for c, v in t_out.items()]
+                if ctx.planning_state == "demand"
+                else [(v, ctx.section_fees[s].upper_bound) for v, s in s_out.values()]
+            )
+            known = [price for _, price in prices if price is not None]
+            if known:
+                unit = gcd(*known) or 1
+                bound = (max(known) // unit) * len(ctx.solvable_codes)
+                costs = [v * (price // unit) for v, price in prices if price is not None]
+                unknown = [v for v, price in prices if price is None]
+                if unknown:
+                    unpriced = m_out.new_bool_var("unpriced")
+                    m_out.add_max_equality(unpriced, unknown)
+                    costs.append(unpriced * (bound + 1))
+                    bound = 2 * bound + 1
+                quality = quality * (bound + 1) - cp_model.LinearExpr.sum(costs)
+        m_out.maximize(quality)
         return m_out, t_out, s_out
 
     def extract_solution(
@@ -1057,6 +1149,7 @@ class ClusterSearchRunner:
                 len(c["tight_warnings"]),
                 c["idle_periods"],
                 c["term_avg_workload"],
+                tuition_sort_key(c),
                 c["cluster_id"],
             )
             if ctx.anchor_map and ctx.effective_anchor_mode == "edit":
@@ -1604,6 +1697,7 @@ class SolveResponseAssembler:
                 "source": "d1",
             }
             for item in d1_courses_out
+            if ctx.planning_state not in {"demand", "unavailable"}
         ]
         if clusters_out:
             for added_item in clusters_out[0].get("added_courses", ()):
@@ -1647,6 +1741,9 @@ class SolveResponseAssembler:
 
         return {
             "status": status_label,
+            "term_policy": ctx.policy.to_dict(),
+            "planning_state": ctx.planning_state,
+            "offering_states": ws.offering_states,
             "pin_errors": ctx.pin_errors,
             "busy_lock_warnings": ctx.busy_lock_warnings,
             "rank_mode": flt.rank_mode,
@@ -1657,6 +1754,7 @@ class SolveResponseAssembler:
                 has_d1=ctx.has_d1,
                 has_tracks=ctx.has_tracks,
                 has_zero_credit_pending=ctx.has_zero_credit_pending,
+                is_summer=ctx.policy.is_summer,
             ),
             "plan_ranking_pillars": list(PLAN_RANKING_PILLARS),
             "plan_ranking_modes": [{"id": k, "label": v} for k, v in PLAN_RANKING_LABELS.items()],
@@ -1735,6 +1833,7 @@ def solve_interactive(
     catalog_overlay: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run full HCMUT eligibility audit + ranked multi-cluster CP-SAT optimization."""
+    flt = effective_filter(workspace, flt)
     ctx = _prepare_solve_context(workspace, flt, catalog_overlay=catalog_overlay)
     constraint_spec = CourseConstraintSpec.from_context(ctx, flt)
     assembler = SolveResponseAssembler(
@@ -1752,21 +1851,37 @@ def solve_interactive(
         constraint_spec,
         tctd_recs_by_code=tctd_recs,
     )
-    runner = ClusterSearchRunner(
-        workspace,
-        flt,
-        ctx,
-        constraint_spec,
-        model_builder,
-        tctd_recs_by_code=tctd_recs,
-    )
-    clusters_out, status_label = runner.run_search()
-    if clusters_out:
-        runner.score_and_rank_clusters(clusters_out)
-    pairwise_conflicts = runner.diagnose_pairwise_conflicts()
-    return assembler.assemble(
+    clusters_out: list[dict[str, Any]] = []
+    demand_plans: list[dict[str, Any]] = []
+    pairwise_conflicts: list[dict[str, Any]] = []
+    if ctx.planning_state == "unavailable":
+        status_label = "NO_TIMETABLE"
+    elif ctx.planning_state == "demand":
+        status_label = "INFEASIBLE"
+        if not ctx.pin_errors and ctx.solvable_codes:
+            model, take, _ = model_builder.build_scored_model()
+            demand_plans, status_label = recommend_demand(
+                workspace, flt, ctx, constraint_spec, model, take, model_builder.demand_fees
+            )
+    else:
+        runner = ClusterSearchRunner(
+            workspace,
+            flt,
+            ctx,
+            constraint_spec,
+            model_builder,
+            tctd_recs_by_code=tctd_recs,
+        )
+        clusters_out, status_label = runner.run_search()
+        if clusters_out:
+            runner.score_and_rank_clusters(clusters_out)
+        pairwise_conflicts = runner.diagnose_pairwise_conflicts()
+    result = assembler.assemble(
         clusters_out=clusters_out,
         status_label=status_label,
         pairwise_conflicts=pairwise_conflicts,
         tctd_recs_by_code=tctd_recs,
     )
+    result["demand_plans"] = demand_plans
+    result["budget_issue"] = model_builder.budget_issue() if status_label == "INFEASIBLE" else ""
+    return result

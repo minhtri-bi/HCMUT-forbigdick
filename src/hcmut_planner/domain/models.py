@@ -181,6 +181,7 @@ class TkbCalendarRow(BaseModel):
     code: str
     name: str
     credits: int = Field(default=0, ge=0, le=30)
+    billable_credits: int | None = Field(default=None, ge=0, le=128)
     group: str = ""
     weekday: int = Field(ge=2, le=8)
     start_hm: tuple[int, int]
@@ -226,6 +227,11 @@ class WorkspaceSection(_FrozenBase):
     action: str = ""
     restriction_note: str = ""
     slots: tuple[WorkspaceSlot, ...] = ()
+    has_tba: bool = False
+    billable_credits: int | None = Field(default=None, ge=0, le=128)
+    billing_term: str = ""
+    offering_type: str = ""
+    billing_program: str = ""
 
     @property
     def label(self) -> str:
@@ -257,6 +263,9 @@ class WorkspaceCourse(_FrozenBase):
     canonical_category: str = ""
     is_mandatory: bool | None = None
     outside_ctdt: bool = False
+    billable_credits: int | None = Field(default=None, ge=0, le=128)
+    billing_term: str = ""
+    credits_estimated: bool = False
 
 
 class ScanAudit(_Base):
@@ -268,6 +277,9 @@ class ScanAudit(_Base):
     notes: tuple[str, ...] = ()
     cached_codes: tuple[str, ...] = ()
     failed_codes: tuple[str, ...] = ()
+
+
+OfferingState = Literal["scheduled", "demand", "tba", "empty", "failed"]
 
 
 class WorkspaceData(_Base):
@@ -297,6 +309,10 @@ class WorkspaceData(_Base):
     active: tuple[str, ...] = ()
     registered_d1: dict[str, str] = Field(default_factory=dict)
     sections: tuple[WorkspaceSection, ...] = ()
+    # Search evidence is not a timetable. In particular, a demand group has no slots.
+    offering_states: dict[str, OfferingState] = Field(default_factory=dict)
+    demand_groups: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    billing_program: str = ""
     current_tkb_rows: tuple[TkbCalendarRow, ...] = ()
     scan_audit: ScanAudit = Field(default_factory=ScanAudit)
 
@@ -370,6 +386,7 @@ class CustomBusySlot(_Base):
 class InteractiveFilter(_Base):
     min_credits: int = Field(default=14, ge=0, le=30)
     max_credits: int = Field(default=18, ge=1, le=30)
+    budget_vnd: int | None = Field(default=None, strict=True, ge=0, le=1_000_000_000)
     allowed_prefixes: tuple[str, ...] = ()
     allow_d1_edits: bool = True
     max_d1_edits: int = Field(default=2, ge=0, le=10)

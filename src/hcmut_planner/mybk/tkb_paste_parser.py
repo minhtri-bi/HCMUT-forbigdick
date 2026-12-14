@@ -21,6 +21,7 @@ from ..domain.calendar_math import (
 )
 from ..domain.models import TkbCalendarRow
 from ..domain.text import COURSE_CODE_FIND_RE as _COURSE_CODE_RE
+from .offering_evidence import BILLABLE_HEADERS, BILLABLE_KEYS, billable_count, first_field
 
 _TIME_RANGE_RE = re.compile(r"(\d{1,2})\s*:\s*(\d{2})\s*[-–]\s*(\d{1,2})\s*:\s*(\d{2})")
 
@@ -87,6 +88,7 @@ def _build_row_from_cells(
     code_raw: str,
     name_raw: str,
     credits_raw: str,
+    billable_raw: str,
     group_raw: str,
     weekday_raw: str,
     periods_raw: str,
@@ -120,6 +122,7 @@ def _build_row_from_cells(
         code=m_code.group(1),
         name=name_raw.strip() or m_code.group(1),
         credits=_safe_credits(credits_raw),
+        billable_credits=billable_count(billable_raw),
         group=group_raw.strip(),
         weekday=weekday,
         start_hm=hm_pair[0],
@@ -209,6 +212,7 @@ def parse_bkalendar_paste(
                     code_raw=cols[1],
                     name_raw=cols[2],
                     credits_raw=cols[3],
+                    billable_raw=cols[4],
                     group_raw=cols[5],
                     weekday_raw=cols[6],
                     periods_raw=cols[7],
@@ -225,6 +229,7 @@ def parse_bkalendar_paste(
                     code_raw=cols[0],
                     name_raw=cols[1],
                     credits_raw=cols[2],
+                    billable_raw=cols[3],
                     group_raw=cols[4],
                     weekday_raw=cols[5],
                     periods_raw=cols[6],
@@ -312,6 +317,9 @@ def parse_tkb_rows_from_tables(
             elif "ten mon" in norm:
                 col_map["name"] = idx
                 header_hits += 1
+            elif norm in BILLABLE_HEADERS:
+                col_map["billable"] = idx
+                header_hits += 1
             elif norm in {"tin chi", "tc", "so tc", "so tin chi"} and "hoc phi" not in norm:
                 col_map["credits"] = idx
                 header_hits += 1
@@ -361,6 +369,7 @@ def parse_tkb_rows_from_tables(
                     code_raw=_cell("code"),
                     name_raw=_cell("name"),
                     credits_raw=_cell("credits"),
+                    billable_raw=_cell("billable"),
                     group_raw=_cell("group"),
                     weekday_raw=_cell("weekday"),
                     periods_raw=_cell("periods"),
@@ -381,6 +390,7 @@ def parse_tkb_rows_from_tables(
                     code_raw=cells[1],
                     name_raw=cells[2],
                     credits_raw=cells[3],
+                    billable_raw=cells[4],
                     group_raw=cells[5],
                     weekday_raw=cells[6],
                     periods_raw=cells[7],
@@ -395,6 +405,7 @@ def parse_tkb_rows_from_tables(
                     code_raw=cells[0],
                     name_raw=cells[1],
                     credits_raw=cells[2],
+                    billable_raw=cells[3],
                     group_raw=cells[4],
                     weekday_raw=cells[5],
                     periods_raw=cells[6],
@@ -500,6 +511,7 @@ def extract_tkb_rows_from_json(
                 code_raw=code_raw,
                 name_raw=_first_str(node, name_keys),
                 credits_raw=_first_str(node, tc_keys),
+                billable_raw=first_field(node, BILLABLE_KEYS),
                 group_raw=_first_str(node, group_keys),
                 weekday_raw=day_raw,
                 periods_raw=periods_raw,

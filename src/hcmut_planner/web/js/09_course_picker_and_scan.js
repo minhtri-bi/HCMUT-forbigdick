@@ -835,7 +835,13 @@
     openModal($("settingsDrawer"), e.currentTarget, $("btnCloseSettings"));
   });
   $("btnCloseSettings").addEventListener("click", () => closeModal($("settingsDrawer"), true));
-  $("btnDoneSettings").addEventListener("click", () => closeModal($("settingsDrawer"), true));
+  $("btnDoneSettings").addEventListener("click", () => {
+    if (!showBudgetValidation()) {
+      $("inpBudgetVnd").focus();
+      return;
+    }
+    closeModal($("settingsDrawer"), true);
+  });
   $("settingsDrawer").addEventListener("click", (e) => {
     if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
       if (!e.target.closest(".inline-help-btn") && !e.target.closest("#inlineHelpPopover")) {
@@ -1305,14 +1311,17 @@
     if (!btn) return;
     const preset = QUICK_PRESETS[btn.dataset.preset];
     if (!preset) return;
+    if (!showBudgetValidation()) { $("inpBudgetVnd").focus(); return; }
+    const policy = plannerTermPolicy();
+    const summer = policy.kind === "summer";
     const cur = readFilterFromControls();
     const nextFlt = {
       ...cur,
       max_workload: preset.max_workload,
       tier2_mode: preset.tier2_mode,
       rank_mode: preset.rank_mode || "balanced",
-      min_credits: preset.min_credits,
-      max_credits: preset.max_credits,
+      min_credits: summer ? policy.default_min_credits : preset.min_credits,
+      max_credits: summer ? policy.default_max_credits : preset.max_credits,
       forbid_same_day_switch: preset.forbid_same_day_switch,
       allow_retake: preset.tier2_mode !== "new_only",
       prefer_retake_over_hard_specialty: preset.tier2_mode === "prefer_retake",
@@ -1322,7 +1331,7 @@
     }
     applyFilterToControls(nextFlt);
     scheduleAutoSolve(0);
-    showToast("Đã chọn chế độ: " + preset.label);
+    showToast("Đã chọn chế độ: " + (summer ? `${btn.textContent} · ${nextFlt.min_credits}–${nextFlt.max_credits} TC` : preset.label));
   });
 
   $("selFocus").addEventListener("change", () => {
@@ -1348,6 +1357,17 @@
     updateFilterSummary();
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(0);
+  });
+  $("stageTuitionHint").addEventListener("click", showTuitionBreakdown);
+  $("summerNotice").addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-edit-budget]");
+    if (trigger) openModal($("settingsDrawer"), trigger, $("inpBudgetVnd"));
+  });
+  $("inpBudgetVnd").addEventListener("input", () => {
+    showBudgetValidation();
+    selectRoadmapInput(null);
+    syncDrawerUi(readFilterFromControls());
+    scheduleAutoSolve(350);
   });
   $("inpMinTc").addEventListener("input", () => {
     updateFilterSummary();
@@ -1432,7 +1452,7 @@
   });
 
   $("advancedForm").addEventListener("change", (e) => {
-    if (["selFocus", "selRankMode", "selMaxWorkload", "selPrefix"].includes(e.target.id)) {
+    if (["selFocus", "selRankMode", "selMaxWorkload", "selPrefix", "inpBudgetVnd"].includes(e.target.id)) {
       return;
     }
     if (e.target.id === "chkKeepD1") {
@@ -1469,10 +1489,8 @@
     cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
     if (action === "raise_max_credits") {
       const d1Credits = Number(state.result?.summary?.d1_credits || 0);
-      cur.max_credits = Math.min(
-        30,
-        Math.max(Number(cur.max_credits) || 18, Number.isFinite(d1Credits) ? d1Credits : 18)
-      );
+      const policy = plannerTermPolicy();
+      cur.max_credits = Math.min(policy.credit_cap, Math.max(cur.max_credits, d1Credits || policy.default_max_credits));
     } else if (action === "allow_d1") {
       cur.allow_d1_edits = true;
       cur.max_d1_edits = 2;
@@ -1518,6 +1536,21 @@
   });
 
   $("clusterList").addEventListener("click", (e) => {
+    const demandBtn = e.target.closest("[data-demand-index]");
+    if (demandBtn && state.result?.planning_state === "demand") {
+      state.demandIndex = Number(demandBtn.dataset.demandIndex);
+      if (window.innerWidth <= 768) {
+        state.mobileTab = "calendar";
+        state.stageView = "calendar";
+        renderApp();
+        $("stageTuitionHint").focus({ preventScroll: true });
+      } else {
+        renderPlansRail();
+        renderSelectedPlanStage();
+        $("clusterList").querySelector(`[data-demand-index="${state.demandIndex}"]`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
     const cmpBtn = e.target.closest("[data-compare-rank]");
     if (cmpBtn) {
       e.stopPropagation();
@@ -2229,11 +2262,9 @@
     cur.anchor_mode = state.anchorMode;
     cur.anchor_plan_courses = state.anchorMode === "none" ? [] : state.anchorPlanCourses;
     if (action === "raise_max_credits") {
-      const targetMax = Number(recBtn.dataset.targetMax || state.result?.summary?.d1_credits || 18);
-      cur.max_credits = Math.min(
-        30,
-        Math.max(Number(cur.max_credits) || 18, Number.isFinite(targetMax) ? targetMax : 18)
-      );
+      const policy = plannerTermPolicy();
+      const targetMax = Number(recBtn.dataset.targetMax || state.result?.summary?.d1_credits || policy.default_max_credits);
+      cur.max_credits = Math.min(policy.credit_cap, Math.max(cur.max_credits, targetMax));
     } else if (action === "workload4") {
       cur.max_workload = Math.max(Number(cur.max_workload) || 0, 4);
     } else if (action === "workload5") {

@@ -22,6 +22,27 @@
     $("btnExportAllCsv").disabled = !hasClusters;
 
     const isLanding = !state.hasWorkspace || !state.result;
+    const summer = !isLanding && state.result.term_policy?.kind === "summer";
+    const noSummerSchedule = summer && !hasClusters;
+    $("summerTermChip").hidden = !summer;
+    if (summer) $("summerTermChip").textContent = `HK3 · tối đa ${state.result.term_policy.credit_cap} TC`;
+    if (!summer) {
+      $("summerNotice").hidden = $("summerPlanMeta").hidden = $("demandPlanDetail").hidden = true;
+    }
+    if (isLanding && $("tuitionDialog").open) $("tuitionDialog").close();
+    // BKalendar can still open an actual MyBK timetable. Only its plan source needs a schedule.
+    for (const id of ["btnTabSteps", "btnAddCustomBlock", "btnAddCustomBlockMobile", "btnShareSchedule",
+      "btnShareScheduleMobile", "btnExportMenu", "btnOpenExportPngMobile", "tabCalPlan", "btnOpenRadar", "btnOpenRadarMobile"]) {
+      $(id).disabled = noSummerSchedule;
+    }
+    $("btnComparePlans").disabled = summer && state.result.clusters.length < 2;
+    document.querySelector('[data-mobile-tab="steps"]').disabled = noSummerSchedule;
+    if (noSummerSchedule && !$("exportMenuPopover").hidden) closeExportMenuPopover();
+    if (noSummerSchedule && state.stageView === "steps") {
+      state.stageView = "calendar";
+      state.mobileTab = "calendar";
+    }
+    if (noSummerSchedule && state.calExport.source === "plan") state.calExport.source = "current_tkb";
     if (isLanding || !hasClusters) syncPlanRepair(null);
     document.body.classList.toggle("is-landing", isLanding);
     if ($("btnOpenLogin")) {
@@ -255,12 +276,13 @@
       }
     }
 
-    $("countClusters").textContent = String(res.clusters.length);
+    const planCount = res.planning_state === "demand" ? res.demand_plans.length : res.clusters.length;
+    $("countClusters").textContent = String(planCount);
     $("countCandidates").textContent = String(res.candidates.length);
     if ($("railExcludedCount")) {
       $("railExcludedCount").textContent = String((res.excluded || []).length);
     }
-    if ($("mobCountPlans")) $("mobCountPlans").textContent = String(res.clusters.length);
+    if ($("mobCountPlans")) $("mobCountPlans").textContent = String(planCount);
     if ($("mobCountCourses")) $("mobCountCourses").textContent = String(res.candidates.length);
 
     renderRecoveryBanner(res);
@@ -474,8 +496,9 @@
     const mappedFocus = focusMap[strippedFocus] || focusMap[cleanFocus] || strippedFocus;
     const shortFocus =
       mappedFocus.length > 16 ? `${mappedFocus.slice(0, 15).trimEnd()}…` : mappedFocus;
-    const minTc = $("inpMinTc")?.value || "14";
-    const maxTc = $("inpMaxTc")?.value || "18";
+    const policy = plannerTermPolicy();
+    const minTc = $("inpMinTc")?.value || String(policy.default_min_credits);
+    const maxTc = $("inpMaxTc")?.value || String(policy.default_max_credits);
     const maxW = Number($("selMaxWorkload")?.value || String(DEFAULT_MAX_WORKLOAD));
     const wLabel = maxW >= 5 ? "Mọi mức" : `≤ ${maxW}`;
     const wFull = $("selMaxWorkload")?.selectedOptions[0]?.textContent?.trim() || wLabel;
@@ -615,8 +638,150 @@
     }
   }
 
+  const dongFormat = new Intl.NumberFormat("vi-VN");
+  function dong(amount) {
+    return `${dongFormat.format(amount)} đ`;
+  }
+
+  function feeBoundsLabel(lo, hi) {
+    if (!Number.isFinite(hi)) return Number.isFinite(lo) && lo > 0 ? `Từ ${dong(lo)}` : "Chưa rõ";
+    if (lo === hi) return dong(hi);
+    return Number.isFinite(lo) ? `${dongFormat.format(lo)}–${dong(hi)}` : `Đến ${dong(hi)}`;
+  }
+
+  function tuitionLabel(fee) {
+    if (!fee || fee.status === "unknown") return "Chưa đủ dữ liệu";
+    return feeBoundsLabel(fee.lower_bound, fee.upper_bound);
+  }
+
+  function currentDemandPlan() {
+    return state.result?.planning_state === "demand" ? state.result.demand_plans[state.demandIndex] : null;
+  }
+
+  function invalidateSummerPrices() {
+    document.body.dataset.feesPending = "";
+    if ($("tuitionDialog").open) $("tuitionDialog").close();
+  }
+
+  function showTuitionBreakdown() {
+    const summer = plannerTermPolicy().kind === "summer";
+    if (summer && document.body.hasAttribute("data-fees-pending")) return;
+    const plan = getSelectedPlan() || currentDemandPlan();
+    if (!plan) return;
+    const fee = plan.tuition;
+    const total = $("tuitionTotal");
+    total.textContent = summer ? `Dự kiến: ${tuitionLabel(fee)}` : $("stageTuitionHint").title;
+    if (summer && fee?.status === "unknown" && fee.items?.some((item) => Number.isFinite(item.upper_bound) && item.lower_bound === item.upper_bound)) {
+      total.textContent += ` · Các môn đã có mức phí: ${dong(fee.known_amount)}`;
+    }
+    const budget = summer ? state.filter?.budget_vnd : null;
+    const balance = $("tuitionBalance");
+    balance.hidden = budget == null;
+    balance.textContent = budget == null ? "" : `Ngân sách ${dong(budget)} · ${budgetBalanceLabel(fee, budget)}`;
+    $("tuitionItems").innerHTML = (fee?.items || []).map((item) => `
+      <li data-fee-code="${escapeHtml(item.code)}">
+        <div><strong>${escapeHtml([item.code, item.group].filter(Boolean).join(" · "))}</strong>
+          <span class="num">${escapeHtml(feeBoundsLabel(item.lower_bound, item.upper_bound))}</span></div>
+        <small>${escapeHtml([item.billable_credits == null ? null : `${item.billable_credits} TC tính phí`,
+          item.reason].filter(Boolean).join(" · "))}</small>
+      </li>`).join("");
+    const missing = $("tuitionMissing");
+    missing.hidden = !fee?.missing_codes?.length;
+    missing.textContent = missing.hidden ? "" : `Chưa tính đủ: ${fee.missing_codes.join(", ")}`;
+    const source = $("tuitionSource");
+    source.hidden = !/^https:\/\//i.test(fee?.source_url || "");
+    if (source.hidden) source.removeAttribute("href");
+    else {
+      source.href = fee.source_url;
+      source.textContent = `Biểu phí HCMUT · ${state.result.summary.term} ↗`;
+    }
+    $("tuitionDialog").showModal();
+  }
+
+  function budgetBalanceLabel(fee, budget) {
+    if (budget == null) return "";
+    const { lower_bound: lo, upper_bound: hi } = fee || {};
+    if (Number.isFinite(lo) && lo > budget) return Number.isFinite(hi)
+      ? `Vượt ngân sách ${feeBoundsLabel(lo - budget, hi - budget)}`
+      : `Vượt ngân sách ít nhất ${dong(lo - budget)}`;
+    if (!Number.isFinite(hi)) return "Chưa xác định phần ngân sách còn lại";
+    if (hi > budget) return `Có thể vượt ${dong(hi - budget)}`;
+    return `Ngân sách còn ${feeBoundsLabel(budget - hi, Number.isFinite(lo) ? budget - lo : null)}`;
+  }
+
+  function renderSummerStage(plan) {
+    const res = state.result;
+    const demand = currentDemandPlan();
+    const choice = plan || demand;
+    const feeBtn = $("stageTuitionHint");
+    feeBtn.hidden = !choice;
+    feeBtn.textContent = `Học phí dự kiến · ${tuitionLabel(choice?.tuition)}`;
+    feeBtn.title = "Xem học phí dự kiến theo môn và nguồn tính";
+    const progress = [];
+    if (choice?.term_new_credits != null) progress.push(`${choice.term_new_credits} TC tích lũy mới nếu đạt`);
+    const unlocked = choice?.unlocked_codes || [];
+    if (choice?.unlocks_total != null) {
+      const examples = unlocked.slice(0, 3).join(", ");
+      progress.push(`Mở ${choice.unlocks_total} môn${examples ? `: ${examples}` : ""}${unlocked.length > 3 ? "…" : ""}`);
+    }
+    $("summerProgress").title = unlocked.join(", ");
+    if (plan?.peak_weekly_periods != null) progress.push(`Tuần cao nhất: ${plan.peak_weekly_periods} tiết`);
+    $("summerProgress").textContent = progress.join(" · ");
+    const balance = budgetBalanceLabel(choice?.tuition, state.filter?.budget_vnd);
+    $("summerBudgetBalance").hidden = !balance;
+    $("summerBudgetBalance").textContent = balance;
+    $("summerPlanMeta").hidden = !choice;
+    const detail = $("demandPlanDetail");
+    detail.hidden = !demand;
+    detail.innerHTML = demand ? `<h3>Tổ hợp nhu cầu ${state.demandIndex + 1}</h3><ul>${demand.courses.map((c) =>
+      `<li><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml([c.code, `${c.credits} TC`, c.reason].filter(Boolean).join(" · "))}</span></li>`
+    ).join("")}</ul>` : "";
+    const notice = $("summerNotice");
+    const headlines = {
+      partial: "Lịch chỉ gồm các nhóm đã có giờ học.",
+      demand: "Đang khảo sát nhu cầu · chưa có nhóm lớp để xếp lịch.",
+      unavailable: "Chưa có dữ liệu lớp để xếp lịch học kỳ hè.",
+    };
+    const failed = state.workspaceMeta?.scan_audit?.failed_codes || [];
+    const stale = failed.filter((code) => res.offering_states?.[code] && res.offering_states[code] !== "failed");
+    const notes = [headlines[res.planning_state], summerBudgetIssue(res),
+      stale.length ? `Quét lỗi, đang dùng dữ liệu cũ: ${stale.join(", ")}. Hãy quét lại.` : "",
+      ...(!plan && ["demand", "unavailable"].includes(res.planning_state) ? res.pin_errors || [] : [])].filter(Boolean);
+    notice.hidden = !notes.length;
+    notice.innerHTML = notes.map((n) => `<div>${escapeHtml(n)}</div>`).join("");
+    if (res.budget_issue) {
+      notice.insertAdjacentHTML("beforeend", `<button type="button" class="text-btn" data-edit-budget>Chỉnh ngân sách</button>`);
+    }
+    if (notes.length && res.planning_state !== "scheduled") {
+      const groups = { demand: [], tba: [], empty: [], failed: [] };
+      const labels = { demand: "Đang khảo sát", tba: "Chưa có giờ học", empty: "Chưa mở lớp", failed: "Chưa đọc được" };
+      for (const [code, status] of Object.entries(res.offering_states || {})) groups[status]?.push(code);
+      const rows = Object.entries(groups).filter(([, codes]) => codes.length);
+      if (rows.length) notice.insertAdjacentHTML("beforeend", `<details><summary>Môn chưa có lịch (${rows.reduce((n, [, cs]) => n + cs.length, 0)})</summary>
+        ${rows.map(([k, codes]) => `<div>${labels[k]}: ${escapeHtml(codes.join(", "))}</div>`).join("")}</details>`);
+    }
+  }
+
+  function renderDemandRail(list) {
+    const plans = state.result.demand_plans || [];
+    const q = foldVi(state.clusterQuery);
+    list.innerHTML = plans.map((p, i) => {
+      if (q && !p.courses.some((c) => foldVi(`${c.code} ${c.name}`).includes(q))) return "";
+      return `<button type="button" class="plan-card demand-card ${i === state.demandIndex ? "is-selected" : ""}"
+        data-demand-index="${i}" aria-pressed="${i === state.demandIndex}">
+        <strong>Tổ hợp ${i + 1} · ${escapeHtml(p.total_credits)} TC</strong>
+        <span>${escapeHtml(p.courses.map((c) => c.name).join(" · "))}</span>
+        <span class="plan-tuition num">HP dự kiến · ${escapeHtml(tuitionLabel(p.tuition))}</span>
+      </button>`;
+    }).join("") || `<div class="empty-state">${plans.length ? "Không có tổ hợp khớp từ khóa." : "Chưa có tổ hợp nhu cầu phù hợp."}</div>`;
+  }
+
   function renderRecoveryBanner(res) {
     const box = $("solveErrorBanner");
+    if (res.term_policy?.kind === "summer" && (["demand", "unavailable"].includes(res.planning_state) || res.budget_issue)) {
+      box.hidden = true;
+      return;
+    }
     if (res.pin_errors && res.pin_errors.length) {
       box.hidden = false;
       box.innerHTML = `
@@ -633,15 +798,16 @@
       const hasD1 = Array.isArray(res.d1_courses) && res.d1_courses.length > 0;
       const fltState = typeof state !== "undefined" ? state.filter : null;
       const d1Credits = Number(res.summary?.d1_credits || 0);
-      const curMaxTc = Number($("inpMaxTc")?.value ?? fltState?.max_credits ?? 18);
+      const cap = res.term_policy?.credit_cap ?? 30;
+      const curMaxTc = Number($("inpMaxTc")?.value ?? fltState?.max_credits ?? res.term_policy?.default_max_credits ?? 18);
       const curD1Edits = Number($("inpMaxD1Edits")?.value ?? 0);
       const rawMinGap = $("inpMinGap")?.value ?? fltState?.min_gap_periods;
       const curMinGap = rawMinGap != null ? Number(rawMinGap) : 0;
       const d1ExceedsMax =
         hasD1 && Number.isFinite(d1Credits) && Number.isFinite(curMaxTc) && d1Credits > curMaxTc;
       const actions = [];
-      if (d1ExceedsMax && curMaxTc < 30) {
-        const targetMax = Math.min(30, d1Credits);
+      if (d1ExceedsMax && curMaxTc < cap && d1Credits <= cap) {
+        const targetMax = d1Credits;
         actions.push(
           `<button type="button" class="btn btn-primary btn-sm" data-recover="raise_max_credits" data-target-max="${targetMax}">Nới trần ${targetMax} TC</button>`
         );
@@ -744,9 +910,14 @@
 
   function renderPlansRail() {
     const listEl = $("clusterList");
+    if (state.result?.planning_state === "demand") {
+      renderDemandRail(listEl);
+      return;
+    }
     const filtered = getFilteredClusters();
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="empty-state">Không có lịch khớp từ khóa.</div>`;
+      listEl.innerHTML = `<div class="empty-state">${state.result?.term_policy?.kind === "summer" && !state.result.clusters.length
+        ? "Chưa có phương án xếp lịch." : "Không có lịch khớp từ khóa."}</div>`;
       return;
     }
 
@@ -780,6 +951,10 @@
 
         const termLoad = cl.term_avg_workload ?? cl.avg_workload;
         const footParts = [];
+        if (state.result.term_policy?.kind === "summer") {
+          const shown = state.activeVariantByRank[cl.rank] || cl;
+          footParts.push(`<span class="plan-tuition num">HP dự kiến · ${escapeHtml(tuitionLabel(shown.tuition))}</span>`);
+        }
         if (Number(cl.tctd_count || 0) > 0) {
           footParts.push(
             `<span class="pill pill-blue plan-tctd-pill num" title="Phương án gồm ${Number(cl.tctd_count)} môn Tự chọn tự do (${Number(cl.tctd_credits || 0)} TC)">TCTD · ${Number(cl.tctd_count)} môn</span>`
@@ -845,7 +1020,7 @@
                 <span class="plan-tc num">${cl.total_credits} TC</span>
                 ${scorePillHtml}
               </div>
-              ${editBadge}
+              ${state.result.term_policy?.kind === "summer" && !state.result.summary.d1_count ? "" : editBadge}
             </div>
             <ul class="plan-courses-ul">${itemsHtml}</ul>
             ${footHtml}
@@ -1000,6 +1175,7 @@
   }
 
   function scheduleAutoSolve(delayMs = 0) {
+    if (state.result?.term_policy?.kind === "summer") invalidateSummerPrices();
     // Filter / strategy / preference changes request a fresh global solve (unless in Seat-Loss Backup mode).
     const wasEditAnchor = state.anchorMode === "edit";
     clearEditStabilityAnchor();
@@ -1019,6 +1195,7 @@
   }
 
   function invalidateWorkspaceRequests() {
+    if ($("tuitionDialog")?.open) $("tuitionDialog").close();
     state.workspaceEpoch++;
     state.pendingVariantSelection = null;
     selectRoadmapInput(null);
@@ -1029,6 +1206,11 @@
 
   function applyPlannerSnapshot(data, workspaceChanged = false) {
     if (data.result !== undefined) {
+      const summerSnapshot = state.result?.term_policy?.kind === "summer" || data.result?.term_policy?.kind === "summer";
+      if (summerSnapshot) {
+        if ($("tuitionDialog").open) $("tuitionDialog").close();
+        if (state.activeModal === $("comparePlansModal")) closeModal(state.activeModal);
+      }
       if (workspaceChanged) {
         invalidateWorkspaceRequests();
         state.workspaceVersion = data.workspace_version ?? null;
@@ -1039,6 +1221,8 @@
         state.selectedRank = clusters[0].rank;
       }
       resetVariantState();
+      state.demandIndex = 0;
+      if (summerSnapshot) delete document.body.dataset.feesPending;
     }
     if (data.filter !== undefined) state.filter = data.filter;
   }
@@ -1053,6 +1237,11 @@
 
   async function runSolve(flt = readFilterFromControls()) {
     if (!state.hasWorkspace) return;
+    const summer = state.result?.term_policy?.kind === "summer";
+    if (summer) {
+      invalidateSummerPrices();
+      if (!budgetInputValid()) return;
+    }
     clearTimeout(state.solveDebounceTimer);
     state.solveDebounceTimer = null;
     const epoch = state.workspaceEpoch;
@@ -1062,7 +1251,7 @@
     }
     const reqSeq = state.solveSeq;
     const isCurrent = () => state.workspaceEpoch === epoch && state.solveSeq === reqSeq &&
-      state.hasWorkspace && !state.pendingSolve && !state.solveDebounceTimer;
+      state.hasWorkspace && !state.pendingSolve && !state.solveDebounceTimer && (!summer || budgetInputValid());
     setPlannerBusy(true);
     try {
       const data = await apiPost("/api/solve", flt);
@@ -1094,6 +1283,7 @@
   }
 
   function resetVariantState() {
+    if (state.result?.term_policy?.kind === "summer") invalidateSummerPrices();
     state.variantsCache.clear();
     state.pendingVariantSelection = null;
     state.activeVariantByRank = {};
@@ -1216,6 +1406,7 @@
             <div class="variant-item-meta">
               <span class="pill pill-neutral num">${daysUsed} ngày/tuần</span>
               ${d1Pill}
+              ${state.result?.term_policy?.kind === "summer" ? `<span class="plan-tuition num">HP dự kiến · ${escapeHtml(tuitionLabel(v.tuition))}</span>` : ""}
               ${fmPill}
               <span class="muted num">Chờ ${Number(v.idle_periods || 0)} tiết</span>
             </div>
@@ -1247,6 +1438,7 @@
 
   function activatePlanVariant(rank, plan) {
     state.activeVariantByRank[rank] = plan;
+    if (state.result?.term_policy?.kind === "summer") renderPlansRail();
     renderSelectedPlanStage();
     syncSelectedPlanReminders({ refreshPreview: true });
     pulsePlanRank();
@@ -1257,6 +1449,9 @@
     notifyShareSourceChanged();
     const baseCluster = clusters.find((c) => c.rank === state.selectedRank) || clusters[0] || null;
     const plan = getSelectedPlan();
+    const summer = state.result?.term_policy?.kind === "summer";
+    const demand = summer ? currentDemandPlan() : null;
+    if (summer) renderSummerStage(plan);
     if (state.pendingVariantSelection && state.pendingVariantSelection.source !== plan) {
       state.pendingVariantSelection = null;
     }
@@ -1264,15 +1459,16 @@
     if (state.plannerStageSelection !== selection) {
       if (state.coursePopoverTrigger) closeCoursePopover();
       if (state.slotCtx?.sourceGrid === "timetable") closeSlotContextMenu();
+      if (summer && $("tuitionDialog").open) $("tuitionDialog").close();
       state.plannerStageSelection = selection;
     }
     if (!plan || !baseCluster) {
-      $("planRankLabel").textContent = "0 / 0";
-      $("btnPrevPlan").disabled = true;
-      $("btnNextPlan").disabled = true;
+      $("planRankLabel").textContent = demand ? `Tổ hợp ${state.demandIndex + 1} / ${state.result.demand_plans.length}` : summer ? "Chưa có lịch" : "0 / 0";
+      $("btnPrevPlan").disabled = !demand || state.demandIndex === 0;
+      $("btnNextPlan").disabled = !demand || state.demandIndex >= state.result.demand_plans.length - 1;
       renderVariantControls(null, null);
-      $("stageTcBadge").textContent = "0 TC";
-      if ($("stageTuitionHint")) $("stageTuitionHint").hidden = true;
+      $("stageTcBadge").textContent = demand ? `${demand.total_credits} TC` : summer ? "" : "0 TC";
+      if (!summer && $("stageTuitionHint")) $("stageTuitionHint").hidden = true;
       if ($("stageFloorHint")) $("stageFloorHint").hidden = true;
       if ($("scoreAnchor")) $("scoreAnchor").hidden = true;
       if ($("scorePopover")) $("scorePopover").hidden = true;
@@ -1322,7 +1518,7 @@
     renderVariantControls(baseCluster, plan);
     $("stageTcBadge").textContent = `${plan.total_credits} TC`;
     const tuitionHintEl = $("stageTuitionHint");
-    if (tuitionHintEl) {
+    if (!summer && tuitionHintEl) {
       const flatLimit = Number(state.result?.free_elective_summary?.tuition_flat_limit || 18);
       const totalTc = Number(plan.total_credits || 0);
       const overFlat = totalTc > flatLimit;
@@ -1332,7 +1528,7 @@
         tuitionHintEl.title = `Phương án này có ${totalTc} TC, vượt mức học phí trọn gói ${flatLimit} TC/học kỳ (+${totalTc - flatLimit} TC phụ trội).`;
       }
     }
-    const floorWarn = String(plan.credit_floor_warning || "").trim();
+    const floorWarn = summer ? "" : String(plan.credit_floor_warning || "").trim();
     const floorHintEl = $("stageFloorHint");
     if (floorHintEl) {
       floorHintEl.hidden = !floorWarn;

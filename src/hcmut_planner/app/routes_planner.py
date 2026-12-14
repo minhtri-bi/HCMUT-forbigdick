@@ -7,6 +7,7 @@ from typing import Any
 
 from ..planner.calendar_ics import format_ical_calendar, safe_ics_filename
 from ..planner.export import export_clusters_csv, export_plan_detail_csv
+from ..rules.term_policy import term_policy
 from .errors import StaleWorkspaceError, _safe_csv_slug
 from .plan_transport import send_plan_json
 from .routes_context import ServerContext
@@ -23,6 +24,15 @@ from .schemas import (
 from .state import AppState, _build_calendar_bundle_for_state
 
 
+def _request_filter(state: AppState, data: dict[str, Any]) -> SolveRequest:
+    ws = state.workspace
+    if ws is not None and "min_credits" not in data and term_policy(ws.term).is_summer:
+        data = {"min_credits": term_policy(ws.term).default_min_credits, **data}
+    return SolveRequest.model_validate(
+        data, context={"workspace_prefixes": state.get_workspace_section_prefixes()}
+    )
+
+
 def handle_post(
     handler: Any,
     _ctx: ServerContext,
@@ -34,11 +44,11 @@ def handle_post(
 ) -> bool:
     """Handle CSRF-validated solver, roadmap SAT, variant, CSV, and BKalendar POST routes."""
     if path == "/api/solve":
-        ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
-        flt = cur_state._clamp_filter_for_mode(
-            SolveRequest.model_validate(body, context=ws_pref_ctx)
-        )
-        result = cur_state.run_solve(flt)
+        result = cur_state.run_solve(_request_filter(cur_state, body))
+        with cur_state.lock:
+            if cur_state.last_result is not result:
+                raise StaleWorkspaceError()
+            flt = cur_state.last_filter
         send_plan_json(
             handler,
             {
@@ -57,11 +67,8 @@ def handle_post(
             version = cur_state.workspace_version
             if req_sat.workspace_version is not None and req_sat.workspace_version != version:
                 raise StaleWorkspaceError()
-        ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
         eff_flt = (
-            cur_state._clamp_filter_for_mode(
-                SolveRequest.model_validate(req_sat.filter, context=ws_pref_ctx)
-            )
+            _request_filter(cur_state, req_sat.filter)
             if isinstance(req_sat.filter, dict) and req_sat.filter
             else None
         )
@@ -124,9 +131,8 @@ def handle_post(
                 sess_headers,
             )
             return True
-        ws_pref_ctx = {"workspace_prefixes": cur_state.get_workspace_section_prefixes()}
-        eff_flt = cur_state._clamp_filter_for_mode(
-            SolveRequest.model_validate(req_var.filter, context=ws_pref_ctx)
+        eff_flt = (
+            _request_filter(cur_state, req_var.filter)
             if isinstance(req_var.filter, dict) and req_var.filter
             else last_flt
         )
@@ -174,7 +180,9 @@ def handle_post(
         with cur_state.lock:
             res = cur_state.last_result
             ws = cur_state.workspace
-        if not res or not ws:
+            if cur_state.workspace_store.snapshot.version != cur_state.workspace_version:
+                raise StaleWorkspaceError()
+        if not res or not res.get("clusters") or not ws:
             raise ValueError("Chưa có dữ liệu cụm môn để xuất CSV.")
         csv_bytes = export_clusters_csv(res)
         term_slug = _safe_csv_slug(ws.term)

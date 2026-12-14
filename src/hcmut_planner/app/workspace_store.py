@@ -31,6 +31,7 @@ from ..catalog.matcher import (
     search_tctd_catalog_courses,
 )
 from ..catalog.store import empty_overlay, get_program_by_id
+from ..domain.calendar_math import parse_semester_number
 from ..domain.grade import is_grade_passed
 from ..domain.models import (
     _VALID_CLASS_PREFIXES,
@@ -45,10 +46,12 @@ from ..planner.solver import solve_interactive
 from ..planner.variants import enumerate_cluster_variants
 from ..rules.academic import is_non_gpa_category_or_code
 from ..rules.tctd import TctdStudentContext
+from ..rules.term_policy import effective_filter, term_policy
 from ..rules.tracks import (
     detect_class_prefix_from_progress,
     summarize_workspace_prefixes,
 )
+from ..rules.tuition import tuition_policy_id
 from ..rules.zero_credit import classify_zero_credit_course
 from .errors import CLOUD_MAX_SOLVE_TIME_SECONDS, StaleWorkspaceError
 from .queues import FifoSolveGate
@@ -108,6 +111,30 @@ def _workspace_d1_credits(ws: WorkspaceData) -> int:
         for code in ws.registered_d1
         if code.strip().upper() in courses_by_code
     )
+
+
+def _same_offering_term(first: str, second: str) -> bool:
+    if first.strip().upper() == second.strip().upper():
+        return bool(first.strip())
+    # A registration round can change without changing the semester.
+    if first.upper().startswith("HK_") or second.upper().startswith("HK_"):
+        return False
+    a = parse_semester_number(first.replace("_", " "), default=0)
+    return bool(a and a == parse_semester_number(second.replace("_", " "), default=0))
+
+
+def _default_credit_max(ws: WorkspaceData) -> int:
+    policy = term_policy(ws.term)
+    if policy.is_summer:
+        return policy.default_max_credits
+    return min(policy.credit_cap, max(policy.default_max_credits, _workspace_d1_credits(ws)))
+
+
+def _filter_key(ws: WorkspaceData, flt: InteractiveFilter) -> bytes:
+    data = flt.model_dump_json().encode()
+    if term_policy(ws.term).is_summer:
+        return tuition_policy_id(ws.term).encode() + b"\0" + data
+    return data
 
 
 def _identify_plans(result: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -182,7 +209,10 @@ class WorkspaceStore:
         self.closed = False
         self.request_revision = 0
         self.snapshot = SolveSnapshot(
-            self.version, 0, last_filter or InteractiveFilter(), _identify_plans(last_result)
+            self.version,
+            0,
+            self.clamp_filter_for_mode(last_filter or InteractiveFilter()),
+            _identify_plans(last_result),
         )
         self.catalog_overlay: dict[str, Any] = (
             catalog_overlay if catalog_overlay is not None else empty_overlay()
@@ -274,6 +304,24 @@ class WorkspaceStore:
             raise StaleWorkspaceError()
         # Only same-login refreshes can carry a memo across versions. Audit timestamps
         # and cache provenance are scan metadata, not solver inputs.
+        previous = self._workspace
+        if (
+            ws is not None
+            and previous is not None
+            and not _same_offering_term(previous.term, ws.term)
+        ):
+            preserve_baseline = False
+            default_prefixes = default_prefixes or ()
+            filter_override = InteractiveFilter.model_validate(
+                {
+                    "min_credits": term_policy(ws.term).default_min_credits,
+                    "max_credits": _default_credit_max(ws),
+                    "custom_busy_slots": (filter_override or self.last_filter).custom_busy_slots,
+                    "allowed_prefixes": default_prefixes,
+                },
+                context={"workspace_prefixes": default_prefixes},
+            )
+        next_filter = self._effective_filter(ws, filter_override or self.last_filter)
         carry = None
         if (
             reuse_unchanged
@@ -281,10 +329,11 @@ class WorkspaceStore:
             and ws is not None
             and self._workspace is not None
         ):
-            filter_key = self.clamp_filter_for_mode(filter_override).model_dump_json().encode()
+            filter_key = _filter_key(ws, next_filter)
             cached = self._solve_memo.get((self.version, filter_key))
             if (
                 cached is not None
+                and self._workspace.scan_audit.failed_codes == ws.scan_audit.failed_codes
                 and self._workspace.model_copy(update={"scan_audit": ws.scan_audit}) == ws
             ):
                 carry = (filter_key, cached)
@@ -309,7 +358,7 @@ class WorkspaceStore:
             self.snapshot = SolveSnapshot(
                 self.version,
                 self.request_revision,
-                filter_override or self.last_filter,
+                next_filter,
                 demo_result,
             )
         if clear_memos:
@@ -333,28 +382,62 @@ class WorkspaceStore:
     ) -> int | None:
         """Merge refreshed live sections/courses into current workspace via single write gate."""
         cur_ws = self._workspace
-        if cur_ws is None or not fetched_codes:
+        if (
+            cur_ws is None
+            or not fetched_codes
+            or not _same_offering_term(cur_ws.term, updated_ws.term)
+        ):
             return None
         new_secs = [s for s in updated_ws.sections if s.code.strip().upper() in fetched_codes]
-        cur_course_codes = {c.code.strip().upper() for c in cur_ws.courses}
-        extra_courses = [
-            c
-            for c in updated_ws.courses
-            if c.code.strip().upper() in fetched_codes
-            and c.code.strip().upper() not in cur_course_codes
-        ]
-        if not extra_courses and new_secs == [
-            s for s in cur_ws.sections if s.code.strip().upper() in fetched_codes
-        ]:
+        fresh_courses = {c.code: c for c in updated_ws.courses if c.code in fetched_codes}
+        courses = tuple(fresh_courses.pop(c.code, c) for c in cur_ws.courses) + tuple(
+            fresh_courses.values()
+        )
+        states = cur_ws.offering_states | {
+            code: state
+            for code, state in updated_ws.offering_states.items()
+            if code in fetched_codes
+        }
+        groups = {
+            code: labels
+            for code, labels in cur_ws.demand_groups.items()
+            if code not in fetched_codes
+        }
+        groups.update(
+            (code, labels)
+            for code, labels in updated_ws.demand_groups.items()
+            if code in fetched_codes
+        )
+        old_secs = [s for s in cur_ws.sections if s.code in fetched_codes]
+        same_evidence = (
+            courses == cur_ws.courses
+            and states == cur_ws.offering_states
+            and groups == cur_ws.demand_groups
+            and cur_ws.billing_program == updated_ws.billing_program
+        )
+        if same_evidence and new_secs == old_secs:
             return self.version
         kept_secs = [s for s in cur_ws.sections if s.code.strip().upper() not in fetched_codes]
         merged = cur_ws.model_copy(
             update={
-                "courses": (*cur_ws.courses, *extra_courses),
+                "courses": courses,
                 "sections": (*kept_secs, *new_secs),
+                "offering_states": states,
+                "demand_groups": groups,
+                "billing_program": updated_ws.billing_program,
             }
         )
-        return self.set_workspace_locked(merged, preserve_baseline=True)
+        # A seat change can be repaired; changed summer availability, fees or meetings
+        # require a fresh plan. Never present an old timetable as a demand proposal.
+        preserve = not term_policy(cur_ws.term).is_summer or (
+            same_evidence
+            and len(new_secs) == len(old_secs)
+            and all(
+                a.model_copy(update={"registered": b.registered, "capacity": b.capacity}) == b
+                for a, b in zip(old_secs, new_secs, strict=True)
+            )
+        )
+        return self.set_workspace_locked(merged, preserve_baseline=preserve)
 
     def clear_locked(self) -> int:
         """Reset workspace, filter, result, and memos atomically (caller holds ``self.lock``)."""
@@ -369,6 +452,13 @@ class WorkspaceStore:
         return ws_ver
 
     def clamp_filter_for_mode(self, flt: InteractiveFilter) -> InteractiveFilter:
+        return self._effective_filter(self._workspace, flt)
+
+    def _effective_filter(
+        self, ws: WorkspaceData | None, flt: InteractiveFilter
+    ) -> InteractiveFilter:
+        if ws is not None:
+            flt = effective_filter(ws, flt)
         if (
             self.cloud_mode or self.public_demo
         ) and flt.time_limit_seconds > CLOUD_MAX_SOLVE_TIME_SECONDS:
@@ -386,8 +476,8 @@ class WorkspaceStore:
 
         MUST be called WITHOUT holding ``self.lock``.
         """
-        eff_flt = self.clamp_filter_for_mode(flt)
-        memo_key = (ws_ver, eff_flt.model_dump_json().encode())
+        eff_flt = self._effective_filter(ws, flt)
+        memo_key = (ws_ver, _filter_key(ws, eff_flt))
         with self.lock:
             cached = self._solve_memo.get(memo_key)
             if cached is not None:
@@ -410,6 +500,8 @@ class WorkspaceStore:
                     if self.closed or self.version != ws_ver:
                         raise StaleWorkspaceError()
                 result = solve_interactive(ws, eff_flt, catalog_overlay=overlay)
+                if "term_policy" in result:
+                    result["term_policy"]["default_max_credits"] = _default_credit_max(ws)
             packed = _pack_result(result)
             with self.lock:
                 if not self.closed and self.version == ws_ver:
@@ -466,8 +558,14 @@ class WorkspaceStore:
                 and target_cluster["selection_id"] != base_selection_id
             ):
                 raise StaleWorkspaceError()
-            eff_flt = flt if flt is not None else (last_flt or InteractiveFilter())
-            memo_key = (ws_ver, eff_flt.model_dump_json().encode(), int(rank), eff_max)
+            eff_flt = self._effective_filter(ws, flt or last_flt)
+            if (
+                term_policy(ws.term).is_summer
+                and last_flt.budget_vnd is not None
+                and (eff_flt.budget_vnd is None or eff_flt.budget_vnd > last_flt.budget_vnd)
+            ):
+                eff_flt = eff_flt.model_copy(update={"budget_vnd": last_flt.budget_vnd})
+            memo_key = (ws_ver, _filter_key(ws, eff_flt), int(rank), eff_max)
             cached = self._variants_memo.get(memo_key)
             if cached is not None:
                 self._variants_memo.move_to_end(memo_key)
@@ -548,7 +646,7 @@ class WorkspaceStore:
                 unavailable=full_groups(ws, base),
                 catalog_overlay=overlay,
             )
-        fields = ("rank", "rubric_score", "total_credits", "idle_periods", "repair")
+        fields = ("rank", "rubric_score", "total_credits", "idle_periods", "repair", "tuition")
         previews = {secrets.token_hex(16): plan for plan in plans}
         packed = {
             (rank, token): _pack_result({"plan": plan, "protected": protected_codes})
@@ -561,7 +659,7 @@ class WorkspaceStore:
             self._previews.update(packed)
             self._trim_repairs(self._previews)
         return [
-            {"selection_id": token, **{field: plan[field] for field in fields}}
+            {"selection_id": token, **{field: plan[field] for field in fields if field in plan}}
             for token, plan in previews.items()
         ]
 
@@ -640,12 +738,16 @@ class WorkspaceStore:
         custom_busy_slots: tuple[CustomBusySlot, ...] = (),
         expected_auth_gen: int | None = None,
         expected_version: int | None = None,
+        expected_revision: int | None = None,
+        partial_refresh: bool = False,
         auth_gen_getter: Callable[[], int] | None = None,
         on_workspace_changed_locked: Callable[[], None] | None = None,
         on_after_load: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             if expected_version is not None and self.version != expected_version:
+                raise StaleWorkspaceError()
+            if expected_revision is not None and self.request_revision != expected_revision:
                 raise StaleWorkspaceError()
             if (
                 expected_auth_gen is not None
@@ -710,28 +812,47 @@ class WorkspaceStore:
                     default_pref = (det_pref,)
             else:
                 default_pref = tuple(inferred_cls["recommended_prefixes"])
-            default_max_credits = min(30, max(18, _workspace_d1_credits(ws)))
-            flt_snap = InteractiveFilter.model_validate(
-                {
-                    "max_credits": default_max_credits,
-                    "allowed_prefixes": default_pref,
-                    "focus_track": "all",
-                    "max_workload": 5,
-                    "tier2_mode": "prefer_new",
-                    "retake_min_grade": "C+",
-                    "max_retakes": None,
-                    "exclude_projects": True,
-                    "custom_busy_slots": custom_busy_slots,
-                },
-                context={"workspace_prefixes": avail_prefixes},
+            verified_refresh = (
+                expected_auth_gen is not None
+                and self.scan_generation == expected_auth_gen
+                and self._workspace is not None
             )
+            if verified_refresh and not custom_busy_slots:
+                custom_busy_slots = self.last_filter.custom_busy_slots
+            policy = term_policy(ws.term)
+            if (
+                verified_refresh
+                and self._workspace is not None
+                and _same_offering_term(self._workspace.term, ws.term)
+            ):
+                changes: dict[str, Any] = {"custom_busy_slots": custom_busy_slots}
+                if not policy.is_summer:
+                    changes["max_credits"] = min(
+                        policy.credit_cap,
+                        max(self.last_filter.max_credits, _workspace_d1_credits(ws)),
+                    )
+                flt_snap = self._effective_filter(ws, self.last_filter.model_copy(update=changes))
+            else:
+                flt_snap = self._effective_filter(
+                    ws,
+                    InteractiveFilter.model_validate(
+                        {
+                            "min_credits": policy.default_min_credits,
+                            "max_credits": _default_credit_max(ws),
+                            "allowed_prefixes": default_pref,
+                            "custom_busy_slots": custom_busy_slots,
+                        },
+                        context={"workspace_prefixes": avail_prefixes},
+                    ),
+                )
             ws_ver = self.set_workspace_locked(
                 ws,
                 clear_orig_meta=True,
                 clear_memos=True,
                 save_cache=save_cache,
                 filter_override=flt_snap,
-                default_prefixes=tuple(flt_snap.allowed_prefixes),
+                default_prefixes=default_pref,
+                reuse_unchanged=verified_refresh and partial_refresh,
             )
             self.scan_generation = expected_auth_gen
             revision = self.request_revision
@@ -794,6 +915,11 @@ class WorkspaceStore:
                 | {c.strip().upper() for c in base_ws.active if c.strip()}
                 | {k.strip().upper() for k in base_ws.registered_d1 if k.strip()}
                 | {s.code.strip().upper() for s in base_ws.sections if s.code.strip()}
+                | {
+                    code
+                    for code, state in base_ws.offering_states.items()
+                    if state in {"demand", "tba"}
+                }
             )
             if prog_enr is None:
                 return tuple(existing_map.values())
@@ -844,6 +970,9 @@ class WorkspaceStore:
                             else str(meta.get("name") or code_u)
                         ),
                         credits=eff_credits,
+                        billing_term=old.billing_term,
+                        billable_credits=old.billable_credits,
+                        credits_estimated=old.credits_estimated and meta_credits != eff_credits,
                         mandatory_term=meta.get("mandatory_term"),
                         groups=meta_groups,
                         rules=valid_rules,
@@ -950,6 +1079,9 @@ class WorkspaceStore:
             )
             orig_codes_upper = {c.code.strip().upper() for c in orig_courses if c.code.strip()}
             open_sec_codes = {s.code.strip().upper() for s in ws.sections if s.code.strip()}
+            open_sec_codes.update(
+                code for code, state in ws.offering_states.items() if state in {"demand", "tba"}
+            )
             extra_fetched = tuple(
                 c
                 for c in ws.courses
@@ -1163,14 +1295,14 @@ class WorkspaceStore:
         on_after_solve: Callable[[WorkspaceData, InteractiveFilter, dict[str, Any], int, Any], None]
         | None = None,
     ) -> dict[str, Any]:
-        eff_flt = self.clamp_filter_for_mode(flt)
         with self.lock:
             if self._workspace is None:
                 raise ValueError("Chưa nạp dữ liệu MyBK.")
             ws = self._workspace
+            eff_flt = self._effective_filter(ws, flt)
             overlay = self.catalog_overlay
             ws_ver = self.version
-            filter_changed = eff_flt != self.last_filter
+            filter_changed = eff_flt != self.last_filter or self.snapshot.version != ws_ver
             self.request_revision += 1
             revision = self.request_revision
         res = self.solve_with_gate_and_memo(ws, eff_flt, overlay, ws_ver)
@@ -1198,6 +1330,12 @@ class WorkspaceStore:
             overlay = self.catalog_overlay
             base_flt = self.clamp_filter_for_mode(flt or self.last_filter)
             ws_ver = self.version
+        policy = term_policy(ws.term)
+        scheduled = (
+            {s.code for s in ws.sections if s.slots and not s.has_tba}
+            if policy.is_summer
+            else set()
+        )
 
         credits_map: dict[str, int] = {
             c.code.strip().upper(): int(c.credits or 0) for c in ws.courses
@@ -1220,6 +1358,8 @@ class WorkspaceStore:
                     schedule = str(st.get("schedule") or "").strip()
                     seats = str(st.get("seats") or "").strip()
                     break
+            if not group:
+                return None
             return {
                 "plans_count": len(clusters),
                 "total_credits": int(top.get("total_credits") or 0),
@@ -1233,6 +1373,24 @@ class WorkspaceStore:
         for raw_code in codes:
             code = str(raw_code).strip().upper()
             if not code or code in items:
+                continue
+            blocked = {
+                "code": code,
+                "feasible": False,
+                "needs_cap_raise": False,
+                "needed_max_credits": base_flt.max_credits,
+            }
+            if policy.is_summer and (
+                ws.offering_states.get(code) in {"demand", "tba", "failed", "empty"}
+                or code not in scheduled
+            ):
+                state = ws.offering_states.get(code)
+                reason = {
+                    "demand": "Môn đang nhận đăng ký nhu cầu, chưa có lịch học.",
+                    "failed": "Chưa đọc được dữ liệu lớp từ MyBK.",
+                    "empty": "Chưa có lớp mở trong học kỳ này.",
+                }.get(state or "", "Chưa có đủ lịch học để kiểm tra.")
+                items[code] = {**blocked, "reason": reason}
                 continue
             pinned = tuple(dict.fromkeys((*base_flt.pinned_codes, code)))
             excluded = tuple(c for c in base_flt.excluded_codes if c.strip().upper() != code)
@@ -1256,8 +1414,17 @@ class WorkspaceStore:
                 }
                 continue
 
+            if base_flt.budget_vnd is not None and res.get("budget_issue"):
+                reason = {
+                    "over": "Học phí ước tính vượt ngân sách đã đặt.",
+                    "unknown": "Thiếu dữ liệu học phí để kiểm tra ngân sách.",
+                }.get(res["budget_issue"], "Chưa xác nhận được phương án trong ngân sách.")
+                items[code] = {**blocked, "reason": reason}
+                continue
             course_cr = max(1, credits_map.get(code, 3))
-            raised_cap = min(30, max(base_flt.max_credits + course_cr, base_flt.min_credits))
+            raised_cap = min(
+                policy.credit_cap, max(base_flt.max_credits + course_cr, base_flt.min_credits)
+            )
             if raised_cap > base_flt.max_credits:
                 cap_flt = probe_flt.model_copy(update={"max_credits": raised_cap})
                 cap_res = _probe_once(cap_flt)
@@ -1268,16 +1435,13 @@ class WorkspaceStore:
                         "code": code,
                         "feasible": True,
                         "needs_cap_raise": True,
-                        "needed_max_credits": min(30, needed),
+                        "needed_max_credits": min(policy.credit_cap, needed),
                         **cap_match,
                     }
                     continue
 
             items[code] = {
-                "code": code,
-                "feasible": False,
-                "needs_cap_raise": False,
-                "needed_max_credits": base_flt.max_credits,
+                **blocked,
                 "reason": "Trùng lịch hoặc không thỏa ràng buộc lọc hiện tại",
             }
 

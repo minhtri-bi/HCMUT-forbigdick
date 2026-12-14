@@ -47,6 +47,7 @@ from bs4 import BeautifulSoup
 from pydantic import TypeAdapter
 
 from ..domain.models import WorkspaceSection
+from .offering_evidence import DkmhOffering, demand_notice
 from .security import (
     _SESSION_EXPIRED_MSG,
     _SPA_MUTATION_KEYWORDS,
@@ -79,6 +80,7 @@ class ScanProgress:
 
 
 _SECTION_LIST = TypeAdapter(list[WorkspaceSection])
+_OFFERING = TypeAdapter(DkmhOffering)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,13 +90,13 @@ class _CacheEntry:
     stale_until: float
     data: bytes
     size: int
-    sections: bool
+    codec: TypeAdapter[Any] | None
     negative: bool
 
     def unpack(self) -> Any:
         # Both codecs only consume bytes encoded here, never network or disk input.
-        if self.sections:
-            return _SECTION_LIST.validate_json(self.data)
+        if self.codec is not None:
+            return self.codec.validate_json(self.data)
         return marshal.loads(self.data)
 
     def fresh(self, now: float, ttl: float, negative_ttl: float) -> bool:
@@ -139,18 +141,17 @@ class _SingleFlightTTLCache:
         if ttl <= 0.0:
             return None
         now = time.monotonic()
-        sections = (
-            isinstance(value, list) and bool(value) and isinstance(value[0], WorkspaceSection)
-        )
-        # marshal preserves native prefix-map tuples (JSON does not). Typed sections use
-        # Pydantic's serializer so they return as models, with independent nested slots.
-        data = (
-            _SECTION_LIST.dump_json(value, exclude_unset=True) if sections else marshal.dumps(value)
-        )
+        codec: TypeAdapter[Any] | None = None
+        if isinstance(value, DkmhOffering):
+            codec = _OFFERING
+            data = codec.dump_json(value, exclude_unset=True)
+        elif isinstance(value, list) and value and isinstance(value[0], WorkspaceSection):
+            codec = _SECTION_LIST
+            data = codec.dump_json(value, exclude_unset=True)
+        else:
+            data = marshal.dumps(value)
         size = sys.getsizeof(data) + sys.getsizeof(key) + sum(sys.getsizeof(part) for part in key)
-        return _CacheEntry(
-            now, now + ttl, now + max(ttl, stale_ttl), data, size, sections, negative
-        )
+        return _CacheEntry(now, now + ttl, now + max(ttl, stale_ttl), data, size, codec, negative)
 
     def _remove_locked(self, key: tuple[Any, ...]) -> None:
         old = self._store.pop(key, None)
@@ -1607,6 +1608,7 @@ def _dkmh_http200_problem(action: str, body: str) -> str | None:
         act_name == "getThongTinNhomLopMonHoc.action"
         and "<table" not in low_raw
         and not any(phrase in folded for phrase in _DKMH_NO_CLASS_PHRASES)
+        and not demand_notice(folded)
     ):
         return "incomplete"
     return None

@@ -16,7 +16,8 @@ from ..domain.schedule import (
     section_has_internal_campus_violation,
     section_matches_group,
 )
-from .cluster import _format_day_labels, build_cluster_from_context
+from ..rules.term_policy import effective_filter
+from .cluster import _format_day_labels, build_cluster_from_context, tuition_sort_key
 from .conflicts import SectionConflictIndex
 from .constraints import CourseConstraintSpec
 from .context import SolveContext
@@ -92,7 +93,7 @@ def _enumerate_section_assignments(
     nodes = [0]
     chosen: dict[str, WorkspaceSection] = {}
 
-    def _bt(idx: int, d1_edits_used: int) -> None:
+    def _bt(idx: int, d1_edits_used: int, remaining: int | None) -> None:
         if count[0] >= eff_cap or nodes[0] >= max_nodes:
             return
         nodes[0] += 1
@@ -136,13 +137,18 @@ def _enumerate_section_assignments(
             next_edits = d1_edits_used + (1 if is_counted_d1_edit else 0)
             if next_edits > eff_max_edits:
                 continue
+            next_budget = remaining
+            if remaining is not None and constraint_spec is not None:
+                next_budget = constraint_spec.remaining_budget(remaining, sec)
+                if next_budget < 0:
+                    continue
             chosen[c] = sec
-            _bt(idx + 1, next_edits)
+            _bt(idx + 1, next_edits, next_budget)
             del chosen[c]
             if count[0] >= eff_cap or nodes[0] >= max_nodes:
                 return
 
-    _bt(0, 0)
+    _bt(0, 0, constraint_spec.budget_vnd if constraint_spec is not None else None)
     return found, count[0]
 
 
@@ -272,8 +278,11 @@ def enumerate_cluster_variants(
     catalog_overlay: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Enumerate diverse, conflict-free section variants for a single solved course cluster."""
+    flt = effective_filter(workspace, flt)
     eff_max = max(1, min(30, int(max_variants)))
     ctx = _prepare_solve_context(workspace, flt, catalog_overlay=catalog_overlay)
+    if ctx.policy.is_summer and (ctx.planning_state in {"demand", "unavailable"} or ctx.pin_errors):
+        return []
     constraint_spec = CourseConstraintSpec.from_context(ctx, flt)
     courses_by_code = ctx.courses_by_code
     d1_map = ctx.d1_map
@@ -378,6 +387,7 @@ def enumerate_cluster_variants(
             int(cl_item["d1_edits_count"]),
             int(cl_item["idle_periods"]),
             int(cl_item["campus_switches"]),
+            tuition_sort_key(cl_item),
             sig,
         )
         fm_prefix: tuple[Any, ...] = ()

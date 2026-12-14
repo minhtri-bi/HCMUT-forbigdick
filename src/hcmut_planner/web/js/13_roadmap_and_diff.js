@@ -376,8 +376,8 @@
                   schedPreviewHtml = `<span class="rm-sat-sched num">${escapeHtml([sat.group, sat.schedule].filter(Boolean).join(" · "))}</span>`;
                 }
                 actionBtnHtml = `<button type="button" class="btn ${isPinned ? "btn-secondary" : "btn-primary"} btn-xs" data-roadmap-block-add="${escapeHtml(code)}">${isPinned ? "★ Đã ghim" : "+ Thêm vào lịch"}</button>`;
-              } else if (sat.feasible && sat.needs_cap_raise) {
-                const needCap = Number(sat.needed_max_credits || 21);
+              } else if (sat.feasible && sat.needs_cap_raise && sat.needed_max_credits <= plannerTermPolicy().credit_cap) {
+                const needCap = Number(sat.needed_max_credits);
                 satBadgeHtml = `<span class="pill pill-amber rm-sat-pill num">⚡ SAT thỏa nếu nới trần ${needCap} TC</span>`;
                 if (sat.group || sat.schedule) {
                   schedPreviewHtml = `<span class="rm-sat-sched num">${escapeHtml([sat.group, sat.schedule].filter(Boolean).join(" · "))}</span>`;
@@ -509,6 +509,7 @@
 
   async function triggerRoadmapBlockSatCheck(blk, forceRecheck = false) {
     if (!blk) return;
+    if (state.result?.term_policy?.kind === "summer" && !budgetInputValid()) return;
     const cat = String(blk.category || "");
     const courses = Array.isArray(blk.courses) ? blk.courses : [];
     const seenCodes = new Set();
@@ -1148,6 +1149,9 @@
         higherBetter: false,
       },
     ];
+    if (state.result?.term_policy?.kind === "summer") {
+      metrics.splice(2, 0, { label: "Học phí dự kiến", a: planA.tuition, b: planB.tuition, fmt: tuitionLabel, fee: true });
+    }
 
     bodyEl.innerHTML = metrics
       .map((m) => {
@@ -1156,7 +1160,7 @@
         const bBetter =
           m.higherBetter === true ? m.b > m.a : m.higherBetter === false ? m.b < m.a : false;
         return `
-          <tr>
+          <tr${m.fee ? ' class="summer-fee"' : ""}>
             <td>${escapeHtml(m.label)}</td>
             <td class="num ${aBetter ? "is-better" : ""}">${escapeHtml(m.fmt(m.a))}</td>
             <td class="num ${bBetter ? "is-better" : ""}">${escapeHtml(m.fmt(m.b))}</td>
@@ -1587,9 +1591,10 @@
       } else {
         captureEditStabilityAnchor();
         if (Number.isFinite(raiseCap) && raiseCap > 0 && $("inpMaxTc")) {
-          const curMax = Number($("inpMaxTc").value || 18);
+          const policy = plannerTermPolicy();
+          const curMax = Number($("inpMaxTc").value || policy.default_max_credits);
           if (raiseCap > curMax) {
-            $("inpMaxTc").value = String(Math.min(30, raiseCap));
+            $("inpMaxTc").value = String(Math.min(policy.credit_cap, raiseCap));
           }
         }
         state.pinnedCodes.add(code);

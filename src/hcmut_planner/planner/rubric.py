@@ -32,10 +32,7 @@ from ..domain.schedule import (
     slots_conflict,
 )
 from ..domain.text import norm_group_key as _norm_group_key
-from ..rules.academic import (
-    build_plan_ranking_rubric,
-    effective_plan_ranking_weights,
-)
+from ..rules.academic import build_plan_ranking_rubric
 from ..rules.gpa import score_to_grade
 
 _PASS_LETTERS = {"A+", "A"}
@@ -418,11 +415,7 @@ def score_plan_rubric(
         if has_zero_credit_pending is not None
         else bool(rc.get("has_zero_credit_pending", True))
     )
-    weights = effective_plan_ranking_weights(
-        flt.rank_mode,
-        has_d1=has_d1,
-        has_zero_credit_pending=eff_has_zc,
-    )
+    is_summer = bool(cluster.get("is_summer"))
     rubric_defs = {
         item["key"]: item
         for item in build_plan_ranking_rubric(
@@ -430,8 +423,10 @@ def score_plan_rubric(
             has_d1=has_d1,
             has_tracks=has_tracks,
             has_zero_credit_pending=eff_has_zc,
+            is_summer=is_summer,
         )
     }
+    weights = {key: item["max_score"] for key, item in rubric_defs.items()}
 
     added: list[dict[str, Any]] = list(cluster.get("added_courses", ()))
     total_credits = int(cluster.get("total_credits", 0))
@@ -490,7 +485,13 @@ def score_plan_rubric(
             + int(cluster.get("d1_credits", 0)),
         )
     )
-    if term_new_credits == 0 and total_credits > 0 and not has_retake and not added:
+    if (
+        not is_summer
+        and term_new_credits == 0
+        and total_credits > 0
+        and not has_retake
+        and not added
+    ):
         term_new_credits = total_credits
 
     # =========================================================================
@@ -503,7 +504,7 @@ def score_plan_rubric(
         max_possible_credits if max_possible_credits >= flt.min_credits else flt.max_credits
     )
     target_tc = max(1, min(flt.max_credits, eff_max_tc))
-    credit_gap = max(0, target_tc - total_credits)
+    credit_gap = max(0, target_tc - (term_new_credits if is_summer else total_credits))
     credit_ratio = max(0.0, 1.0 - 0.18 * credit_gap)
 
     credit_t1_hits = sum(1 for c in added if c["tier"] == 1 and int(c.get("credits", 0)) > 0)
@@ -539,7 +540,9 @@ def score_plan_rubric(
     if below_floor_guard:
         credits_base_ratio = max(0.0, credits_base_ratio - 0.15)
     credits_score = round(w_credits * credits_base_ratio, 1)
-    if t1_hits > 0:
+    if is_summer:
+        credits_detail = f"{term_new_credits} TC tích lũy mới nếu đạt · đăng ký {total_credits} TC"
+    elif t1_hits > 0:
         credits_detail = f"Đạt {total_credits}/{target_tc} TC mục tiêu · gồm {t1_hits} môn Tầng 1"
     elif eligible_tier1_count > 0:
         credits_detail = f"Đạt {total_credits}/{target_tc} TC mục tiêu · chưa gồm môn Tầng 1"
@@ -813,6 +816,9 @@ def score_plan_rubric(
             max((int(c.get("chain_depth", 0)) for c in added if not c.get("is_retake")), default=0),
         )
     )
+    if is_summer:
+        # A chain's potential depth is not evidence that all its prerequisites are met.
+        transitive_extra_tq = max_chain_depth = 0
     grad_path_hits = int(cluster.get("graduation_path_hits", 0))
     elig_grad_path = int(rc.get("eligible_graduation_path_count", 0))
 
@@ -863,7 +869,9 @@ def score_plan_rubric(
     extra_unlock_suffix = f" ({' · '.join(extra_unlock_notes)})" if extra_unlock_notes else ""
 
     if unlocks_total > 0:
-        if unlocks_tq_total > 0 and unlocks_kn_total > 0:
+        if is_summer:
+            unlock_part = f"Đủ thêm điều kiện cho {unlocks_total} môn nếu đạt"
+        elif unlocks_tq_total > 0 and unlocks_kn_total > 0:
             unlock_part = (
                 f"Mở khóa {unlocks_total} môn ({unlocks_tq_total} TQ/HT · {unlocks_kn_total} KN)"
                 f"{extra_unlock_suffix}"
@@ -1066,7 +1074,13 @@ def score_plan_rubric(
     avg_weekly_periods = float(cluster.get("avg_weekly_periods", 0.0))
     peak_spike = peak_weekly_periods - avg_weekly_periods
     has_peak_crunch = peak_weekly_periods >= 26 and peak_spike >= 6.0
-    if has_peak_crunch:
+    consecutive = int(cluster.get("longest_period_run", 0))
+    concurrent = int(cluster.get("peak_heavy_courses", 0))
+    if is_summer:
+        work_ratio -= min(0.30, 0.02 * max(0, peak_weekly_periods - 12))
+        work_ratio -= min(0.20, 0.04 * max(0, consecutive - 4))
+        work_ratio -= min(0.24, 0.12 * max(0, concurrent - 1))
+    elif has_peak_crunch:
         work_ratio -= min(0.14, 0.08 + 0.01 * (peak_spike - 6.0))
     if week_packed_pairs >= 1 and heavy_btl_count >= 2:
         work_ratio += 0.05
@@ -1074,7 +1088,12 @@ def score_plan_rubric(
     work_score = round(w_work * work_ratio, 1)
     kn_txt = f"{kn_cnt} cảnh báo KN" if kn_cnt else "0 hổng KN"
     work_detail = f"Cả kỳ TB {term_avg_w:.1f}/5 · {heavy_btl_count} môn nặng BTL (Đ1+Đ2) · {kn_txt}"
-    if has_peak_crunch:
+    if is_summer:
+        work_detail = (
+            f"Đỉnh {peak_weekly_periods} tiết/tuần · tối đa {consecutive} tiết liền"
+            f" · {concurrent} môn nặng cùng tuần · {kn_txt}"
+        )
+    elif has_peak_crunch:
         work_detail += f" · đỉnh {peak_weekly_periods} tiết/tuần"
 
     # =========================================================================

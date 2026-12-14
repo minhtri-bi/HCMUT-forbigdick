@@ -132,7 +132,7 @@
       }
       return;
     }
-    if ($("repairDialog")?.open) return; // Native dialog owns focus, Escape and keyboard navigation.
+    if ($("repairDialog")?.open || $("tuitionDialog")?.open) return; // Native dialogs own focus, Escape and navigation.
 
     if (state.activeModal) {
       if (e.key === "Escape") {

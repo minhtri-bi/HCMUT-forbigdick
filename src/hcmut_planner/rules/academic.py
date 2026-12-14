@@ -316,11 +316,30 @@ _PLAN_RANKING_CRITERIA: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+# Preserve the existing criterion IDs. Grouped by summer objective: progression
+# 40, workload and fit 25, timetable 25, registration stability 10.
+_SUMMER_BALANCED = {
+    "credits_progress": 9,
+    "roadmap_timing": 7,
+    "zero_credit_compliance": 3,
+    "capstone_runway": 7,
+    "curriculum_unlock": 11,
+    "block_quota_fit": 3,
+    "weekly_rhythm": 12,
+    "schedule_quality": 13,
+    "workload_balance": 17,
+    "academic_fit": 8,
+    "d1_stability": 6,
+    "seat_safety": 4,
+}
+
+
 def effective_plan_ranking_weights(
     rank_mode: RankMode = "balanced",
     *,
     has_d1: bool = True,
     has_zero_credit_pending: bool = True,
+    is_summer: bool = False,
 ) -> dict[str, int]:
     """Return active 12-criterion weights summing to EXACTLY 100.
 
@@ -330,6 +349,8 @@ def effective_plan_ranking_weights(
     integer rounding.
     """
     base = PLAN_RANKING_WEIGHTS.get(rank_mode, PLAN_RANKING_WEIGHTS["balanced"])
+    if is_summer and rank_mode == "balanced":
+        base = _SUMMER_BALANCED
     inactive: set[str] = set()
     if not has_d1:
         inactive.add("d1_stability")
@@ -369,12 +390,14 @@ def build_plan_ranking_rubric(
     has_d1: bool = True,
     has_tracks: bool = True,
     has_zero_credit_pending: bool = True,
+    is_summer: bool = False,
 ) -> list[dict[str, Any]]:
     """Return the 4-pillar 12-criterion 100-point plan ranking rubric with active weights."""
     weights = effective_plan_ranking_weights(
         rank_mode,
         has_d1=has_d1,
         has_zero_credit_pending=has_zero_credit_pending,
+        is_summer=is_summer,
     )
     items: list[dict[str, Any]] = []
     for key, pillar, label, detail in _PLAN_RANKING_CRITERIA:
@@ -393,6 +416,18 @@ def build_plan_ranking_rubric(
                 "Không còn mốc 0 TC cần xếp kỳ này — trọng số được tự phân bổ theo tỷ lệ "
                 "sang các tiêu chí hoạt động để tổng thang điểm vẫn đúng 100đ."
             )
+        elif is_summer and key == "credits_progress":
+            eff_label = "Tín chỉ tích lũy mới"
+            eff_detail = (
+                "Học lại môn chưa đạt có thể tăng tín chỉ tích lũy. Học cải thiện không cộng lại."
+            )
+        elif is_summer and key == "curriculum_unlock":
+            eff_label = "Môn có thể học tiếp"
+            eff_detail = (
+                "Xét cả tổ hợp môn, điều kiện tiên quyết, học trước và mốc tín chỉ tích lũy."
+            )
+        elif is_summer and key == "workload_balance":
+            eff_detail = "Xét tuần cao điểm, số tiết liền nhau và các môn nặng học cùng tuần."
         elif key == "curriculum_unlock" and not has_tracks:
             eff_label = "Mở khóa chuỗi sâu (TQ/HT/KN) & Đường găng ĐATN"
             eff_detail = (

@@ -14,7 +14,9 @@ from ..domain.models import (
     WorkspaceSection,
 )
 from ..rules.academic import AcademicStanding, CourseAssessment
+from ..rules.term_policy import TermPolicy
 from ..rules.tracks import StudentTrackProfile
+from ..rules.tuition import FeeItem
 from ..rules.zero_credit import ZeroCreditClassification, ZeroCreditSolverPolicy
 
 
@@ -94,6 +96,19 @@ class SolveContext(Mapping[str, Any]):
     zero_credit_classes: dict[str, ZeroCreditClassification]
     zero_credit_policies: dict[str, ZeroCreditSolverPolicy]
     rubric_context: dict[str, Any]
+    policy: TermPolicy
+    planning_state: str
+    section_fees: dict[WorkspaceSection, FeeItem]
+    # Remaining TQ/HT set and the additional TCTL needed to cross the academic gate.
+    unlock_requirements: dict[str, tuple[frozenset[str], int]]
+
+    def new_unlocks(self, selected: set[str], new_credits: int) -> list[str]:
+        """Count completed prerequisite sets, not edges or advisory recommendations."""
+        return sorted(
+            target
+            for target, (missing, required) in self.unlock_requirements.items()
+            if target not in selected and required <= new_credits and missing.issubset(selected)
+        )
 
     _FIELD_NAMES: ClassVar[tuple[str, ...]] = ()
     _FIELD_NAME_SET: ClassVar[frozenset[str]] = frozenset()

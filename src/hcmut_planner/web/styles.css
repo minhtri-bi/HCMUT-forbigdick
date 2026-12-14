@@ -8544,6 +8544,113 @@ a.link-wipe-through,
   white-space: nowrap;
 }
 
+.summer-notice,
+.summer-plan-meta,
+.demand-detail {
+  margin-bottom: 8px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.summer-notice {
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  font-size: var(--fs-sm);
+}
+
+.summer-notice summary {
+  width: fit-content;
+  min-height: 28px;
+  padding-block: 4px;
+  cursor: pointer;
+}
+
+.summer-plan-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  font-size: var(--fs-xs);
+  color: var(--ink-secondary);
+}
+
+.plan-tuition,
+#summerBudgetBalance {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+body[data-fees-pending] :is(#stageTuitionHint, #summerBudgetBalance, .plan-tuition, .summer-fee) {
+  display: none;
+}
+
+.demand-card {
+  width: 100%;
+  text-align: start;
+  font: inherit;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.demand-card > span,
+.demand-detail li > span,
+.tuition-items small {
+  font-size: var(--fs-sm);
+  color: var(--ink-secondary);
+}
+
+.demand-detail h3 {
+  margin: 0 0 8px;
+  font-size: var(--fs-lg);
+}
+
+.demand-detail ul,
+.tuition-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.demand-detail li,
+.tuition-items li {
+  display: grid;
+  gap: 3px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.tuition-body {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.tuition-items li > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+
+#tuitionSource {
+  width: fit-content;
+  min-height: 28px;
+}
+
+#inpBudgetVnd[aria-invalid="true"] {
+  border-color: var(--rose-ink);
+}
+
+#inpBudgetVnd[aria-invalid="true"] + #budgetValidation {
+  color: var(--rose-ink);
+}
+
 @media (max-width: 1480px) {
   .stage-divider {
     display: none;
@@ -10931,7 +11038,7 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
   background: var(--accent-soft);
 }
 
-#repairNotice:not([hidden]), #repairDialog .repair-head {
+#repairNotice:not([hidden]), :is(#repairDialog, #tuitionDialog) .repair-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -10950,7 +11057,7 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
   line-height: 1.45;
 }
 
-#repairDialog {
+#repairDialog, #tuitionDialog {
   box-sizing: border-box;
   width: min(500px, calc(100vw - 24px));
   max-height: min(85dvh, 760px);
@@ -10967,11 +11074,11 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
   line-height: 1.45;
 }
 
-#repairDialog::backdrop {
+#repairDialog::backdrop, #tuitionDialog::backdrop {
   background: color-mix(in srgb, var(--canvas) 74%, transparent);
 }
 
-#repairDialog .repair-head {
+:is(#repairDialog, #tuitionDialog) .repair-head {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -10980,7 +11087,7 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
   background: var(--surface-float);
 }
 
-#repairDialog h2, #repairDialog h3 {
+#repairDialog h2, #repairDialog h3, #tuitionDialog h2 {
   margin: 0;
   font-size: var(--fs-lg);
 }

@@ -467,6 +467,7 @@ def test_load_workspace_and_quick_refresh_auto_raise_max_credits_for_d1_over_18(
 
     assert state.last_filter.max_credits == 22
     assert res["summary"]["d1_credits"] == 22
+    assert res["term_policy"]["default_max_credits"] == 22
     assert len(res["clusters"]) >= 1
     assert all(cl["total_credits"] == 22 for cl in res["clusters"])
 
@@ -489,6 +490,7 @@ def test_load_workspace_and_quick_refresh_auto_raise_max_credits_for_d1_over_18(
     assert state.scan_status == "done"
     assert state.last_filter.max_credits == 22
     assert state.last_result is not None
+    assert state.last_result["term_policy"]["default_max_credits"] == 22
     assert len(state.last_result["clusters"]) >= 1
 
 
@@ -514,4 +516,3 @@ def test_frontend_recovery_banner_and_credit_cap_contract() -> None:
     assert 'action === "gap0"' in app_js
     assert 'action === "include_full"' in app_js
     assert "vượt trần bộ lọc" in app_js
-    assert "defaultMaxTc" in app_js

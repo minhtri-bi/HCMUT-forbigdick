@@ -34,6 +34,7 @@ from ..mybk.scanner import (
 )
 from ..mybk.seat_radar import SeatFeedHub
 from ..mybk.security import has_valid_mybk_cookies
+from ..rules.term_policy import term_policy
 from .errors import (
     PublicDemoForbiddenError,
     StaleWorkspaceError,
@@ -45,8 +46,8 @@ from .schemas import _sanitize_extra_course_codes
 from .workspace_store import (
     WorkspaceStore,
     _fn_accepts_kwarg,
+    _same_offering_term,
     _update_filter_after_extra_courses,
-    _workspace_d1_credits,
 )
 
 logger = logging.getLogger(__name__)
@@ -380,6 +381,7 @@ class MybkSessionRunner:
                 new_sections = list(ws.sections)
                 existing_course_codes = {c.code.strip().upper() for c in new_courses}
                 existing_sec_codes = {s.code.strip().upper() for s in new_sections}
+                summer = term_policy(ws.term).is_summer
                 existing_sec_keys = {
                     (s.code.strip().upper(), s.group.strip().upper(), s.subgroup.strip().upper())
                     for s in new_sections
@@ -397,7 +399,14 @@ class MybkSessionRunner:
                 ) or "L"
 
                 for code in clean_codes:
-                    if code in existing_course_codes and code in existing_sec_codes:
+                    if code in existing_course_codes and (
+                        code in existing_sec_codes
+                        or (summer and ws.offering_states.get(code) in {"demand", "tba"})
+                    ):
+                        continue
+                    if summer:
+                        # A sample class from the standard term is not summer offering evidence.
+                        not_found_codes.append(code)
                         continue
                     build_kwargs: dict[str, Any] = {
                         "existing_sections": tuple(new_sections),
@@ -508,9 +517,21 @@ class MybkSessionRunner:
                     }
                 raise ValueError(_format_scan_worker_error(exc)) from exc
 
-            sec_codes_after = {s.code.strip().upper() for s in updated_ws.sections}
-            added_codes = [c for c in clean_codes if c in sec_codes_after]
-            not_found_codes = [c for c in clean_codes if c not in sec_codes_after]
+            if not _same_offering_term(ws.term, updated_ws.term):
+                raise StaleWorkspaceError()
+            found_codes = {s.code.strip().upper() for s in updated_ws.sections}
+            failed = set(updated_ws.scan_audit.failed_codes)
+            if term_policy(ws.term).is_summer:
+                found_codes.update(
+                    c
+                    for c, state in updated_ws.offering_states.items()
+                    if state in {"demand", "tba"}
+                )
+                failed.update(
+                    c for c, state in updated_ws.offering_states.items() if state == "failed"
+                )
+            added_codes = [c for c in clean_codes if c in found_codes and c not in failed]
+            not_found_codes = [c for c in clean_codes if c not in found_codes and c not in failed]
 
             updated_flt, unhidden_codes = _update_filter_after_extra_courses(
                 cur_flt, added_codes, force_include=force_include
@@ -552,6 +573,7 @@ class MybkSessionRunner:
                 "unhidden_codes": unhidden_codes,
                 "not_found_codes": not_found_codes,
                 "state": state_payload,
+                "failed_codes": [c for c in clean_codes if c in failed],
             }
         finally:
             with self.lock:
@@ -608,6 +630,9 @@ class MybkSessionRunner:
                 only_codes = ()
             if same_login and cur_ws is not None and not (tkb_only or only_codes):
                 ws_sec_codes = {s.code.strip().upper() for s in cur_ws.sections}
+                ws_sec_codes.update(
+                    c for c, state in cur_ws.offering_states.items() if state in {"demand", "tba"}
+                )
                 ws_passed_codes = {
                     g.code.strip().upper() for g in cur_ws.grades if is_grade_passed(g)
                 }
@@ -637,7 +662,6 @@ class MybkSessionRunner:
                 cached_ctdt_tkb = self._ctdt_tkb_cache[2:]
 
             existing_ws = cur_ws if same_login and (only_codes or tkb_only) else None
-            existing_flt = store.last_filter if existing_ws is not None else None
             auth_gen = self._auth_generation
             self.scan_status = "running"
             self.scan_error = ""
@@ -823,72 +847,29 @@ class MybkSessionRunner:
                     )
                     self.notify_scan_event_locked()
 
-                if existing_ws is not None and existing_flt is not None:
-                    flt_updates: dict[str, Any] = {}
-                    if busy_slots_snap:
-                        flt_updates["custom_busy_slots"] = busy_slots_snap
-                    refreshed_d1_credits = _workspace_d1_credits(ws)
-                    if refreshed_d1_credits > existing_flt.max_credits:
-                        flt_updates["max_credits"] = min(30, refreshed_d1_credits)
-                    eff_flt = (
-                        existing_flt.model_copy(update=flt_updates) if flt_updates else existing_flt
-                    )
-                    with self.lock:
-                        if self._auth_generation != auth_gen:
-                            self.scan_status = "idle"
-                            self.scan_error = ""
-                            self.scan_progress = ScanProgress()
-                            self.notify_scan_event_locked()
-                            return
-                        store.require_current_locked(version, revision_at_start)
-                        ws_ver = store.set_workspace_locked(
-                            ws,
-                            clear_orig_meta=True,
-                            clear_memos=True,
-                            save_cache=True,
-                            filter_override=eff_flt,
-                            reuse_unchanged=existing_ws is not None,
-                        )
-                        revision = store.request_revision
-                        if fresh_session_box:
-                            self.mybk_storage_state = fresh_session_box
-                            self.mybk_session_updated_at = monotonic()
-                        overlay_snap = store.catalog_overlay
-                    res = store.solve_with_gate_and_memo(ws, eff_flt, overlay_snap, ws_ver)
-                    with self.lock:
-                        if self._auth_generation != auth_gen:
-                            self.scan_status = "idle"
-                            self.scan_error = ""
-                            self.scan_progress = ScanProgress()
-                            self.notify_scan_event_locked()
-                            return
-                        store.publish_locked(ws_ver, revision, eff_flt, res)
-                        self.scan_progress.stage = "done"
-                        self.scan_progress.percent = 100
-                        self.scan_status = "done"
+                load_workspace_fn(
+                    ws,
+                    save_cache=not store.is_ephemeral,
+                    custom_busy_slots=busy_slots_snap,
+                    expected_auth_gen=auth_gen,
+                    expected_version=version,
+                    expected_revision=revision_at_start,
+                    partial_refresh=existing_ws is not None,
+                )
+                with self.lock:
+                    if self._auth_generation != auth_gen:
+                        self.scan_status = "idle"
+                        self.scan_error = ""
+                        self.scan_progress = ScanProgress()
                         self.notify_scan_event_locked()
-                else:
-                    load_workspace_fn(
-                        ws,
-                        save_cache=not store.is_ephemeral,
-                        custom_busy_slots=busy_slots_snap,
-                        expected_auth_gen=auth_gen,
-                        expected_version=version,
-                    )
-                    with self.lock:
-                        if self._auth_generation != auth_gen:
-                            self.scan_status = "idle"
-                            self.scan_error = ""
-                            self.scan_progress = ScanProgress()
-                            self.notify_scan_event_locked()
-                            return
-                        if fresh_session_box:
-                            self.mybk_storage_state = fresh_session_box
-                            self.mybk_session_updated_at = monotonic()
-                        self.scan_progress.stage = "done"
-                        self.scan_progress.percent = 100
-                        self.scan_status = "done"
-                        self.notify_scan_event_locked()
+                        return
+                    if fresh_session_box:
+                        self.mybk_storage_state = fresh_session_box
+                        self.mybk_session_updated_at = monotonic()
+                    self.scan_progress.stage = "done"
+                    self.scan_progress.percent = 100
+                    self.scan_status = "done"
+                    self.notify_scan_event_locked()
             except Exception as exc:
                 scan_kwargs.clear()
                 u = ""

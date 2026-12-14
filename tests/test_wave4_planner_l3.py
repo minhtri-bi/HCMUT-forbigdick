@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
 
 import pytest
@@ -276,10 +276,11 @@ def test_solve_context_immutability_mapping_compat_and_scoring_counts() -> None:
         _ = ctx["does_not_exist"]
     assert ctx.get("does_not_exist", "fallback") == "fallback"
 
-    # Full backwards-compatible dict parity (all 55 context keys present)
+    # Every context field must also be accessible through the read-only Mapping.
     ctx_dict = ctx.as_dict()
-    assert len(ctx) == len(ctx_dict) == 55
-    assert set(ctx.keys()) == set(ctx_dict.keys())
+    expected_keys = {field.name for field in fields(SolveContext)}
+    assert len(ctx) == len(expected_keys)
+    assert set(ctx) == set(ctx_dict) == expected_keys
     for key in (
         "courses_by_code",
         "d1_map",
@@ -287,6 +288,10 @@ def test_solve_context_immutability_mapping_compat_and_scoring_counts() -> None:
         "corequisite_pairs",
         "zero_credit_policies",
         "rubric_context",
+        "policy",
+        "planning_state",
+        "section_fees",
+        "unlock_requirements",
     ):
         assert ctx[key] is getattr(ctx, key)
 

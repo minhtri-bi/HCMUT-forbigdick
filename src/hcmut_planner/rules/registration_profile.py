@@ -10,10 +10,10 @@ from typing import Any
 from ..domain.text import (
     infer_student_intake_year,
     infer_target_semester_for_intake,
-    is_summer_term,
 )
 from .roadmap import infer_program_total_terms
 from .standing import AcademicStanding, CourseAssessment, _sanitize_track_slug
+from .term_policy import term_policy
 from .tracks import detect_class_prefix_from_progress
 
 _GEN_ED_CODE_PREFIXES = frozenset(
@@ -296,14 +296,15 @@ def infer_student_registration_profile(
     else:
         pace_status = "Đúng tiến độ"
 
-    summer_term = is_summer_term(term)
+    policy = term_policy(term)
+    summer_term = policy.is_summer
     probation_cap = standing.gpa_4 is not None and 0.0 < standing.gpa_4 < 2.0
     if summer_term:
         credit_cap_policy: dict[str, Any] = {
             "kind": "summer",
-            "max_credits": 8,
-            "min_credits": 0,
-            "reason": "Học kỳ hè (HK3): giới hạn đăng ký tối đa 8 TC, không áp dụng sàn 11 TC.",
+            "max_credits": policy.credit_cap,
+            "min_credits": policy.credit_floor,
+            "reason": f"Học kỳ hè (HK3): tối đa {policy.credit_cap} TC, không áp dụng sàn kỳ chính.",
         }
     elif probation_cap:
         credit_cap_policy = {
@@ -538,7 +539,7 @@ def infer_student_registration_profile(
 
     if summer_term or probation_cap:
         policy_max = int(credit_cap_policy["max_credits"])
-        policy_min_cap = 3 if summer_term else 11
+        policy_min_cap = policy.default_min_credits if summer_term else policy.credit_floor
         for p_cfg in presets.values():
             fp = p_cfg["filter_patch"]
             fp["max_credits"] = min(int(fp["max_credits"]), policy_max)

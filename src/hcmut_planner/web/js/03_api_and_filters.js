@@ -438,6 +438,39 @@
     }
   }
 
+  // Old saved workspaces can predate term_policy. Never infer summer from a registration round.
+  function plannerTermPolicy() {
+    return state.result?.term_policy || {
+      kind: "unknown", credit_cap: 30, default_min_credits: 14, default_max_credits: 18,
+    };
+  }
+
+  function resetCreditMaximum(policy) {
+    return Math.min(policy.credit_cap, Math.max(policy.default_max_credits, Number(state.result?.summary?.d1_credits) || 0));
+  }
+
+  function budgetInputValid() {
+    const input = $("inpBudgetVnd");
+    return input.disabled || (input.validity.valid && (input.value === "" || /^\d+$/.test(input.value)));
+  }
+
+  function showBudgetValidation() {
+    const valid = budgetInputValid();
+    $("inpBudgetVnd").setAttribute("aria-invalid", String(!valid));
+    $("budgetValidation").textContent = valid
+      ? "Để trống nếu không lọc theo học phí."
+      : "Nhập số đồng nguyên từ 0 đến 1.000.000.000, không dùng dấu phân cách.";
+    return valid;
+  }
+
+  function summerBudgetIssue(result) {
+    return {
+      unknown: "Chưa đủ dữ liệu học phí để xác nhận phương án trong ngân sách.",
+      over: "Không có phương án trong ngân sách đã nhập.",
+      unverified: "Chưa xác nhận được phương án trong ngân sách đã nhập.",
+    }[result?.budget_issue] || "";
+  }
+
   function syncPresetChips(flt) {
     if (!flt) return;
     const maxW = Number(flt.max_workload ?? DEFAULT_MAX_WORKLOAD);
@@ -510,6 +543,7 @@
         ? f.zero_credit_buckets.filter((b) => String(b || "").trim())
         : [];
     const advCount =
+      (f.budget_vnd != null ? 1 : 0) +
       (!excludeFull ? 1 : 0) +
       (!assumePassed ? 1 : 0) +
       (!strictRules ? 1 : 0) +
@@ -649,10 +683,11 @@
       const defaultPref = formatPrefixListValue(getDefaultPrefixes());
       const curPref = formatPrefixListValue($("selPrefix")?.value);
       const defaultFocus = getDefaultFocusTrack();
+      const policy = plannerTermPolicy();
       const isCoreDefault =
         ($("selFocus")?.value || defaultFocus) === defaultFocus &&
-        Number($("inpMinTc")?.value) === 14 &&
-        Number($("inpMaxTc")?.value) === 18 &&
+        Number($("inpMinTc")?.value) === policy.default_min_credits &&
+        Number($("inpMaxTc")?.value) === resetCreditMaximum(policy) &&
         Number($("selMaxWorkload")?.value) === DEFAULT_MAX_WORKLOAD &&
         ($("selRankMode")?.value || "balanced") === "balanced" &&
         curPref === defaultPref;
@@ -689,6 +724,17 @@
     const clusters = state.result?.clusters || [];
     const n = clusters.length;
     const hasPinErr = Boolean(state.result?.pin_errors?.length);
+    const res = state.result;
+    const demandCount = res?.demand_plans?.length || 0;
+    const budgetIssue = summerBudgetIssue(res);
+    if (budgetIssue || ["demand", "unavailable"].includes(res?.planning_state)) {
+      statusEl.classList.add(demandCount ? "is-ok" : "is-empty");
+      textEl.textContent = budgetIssue || (demandCount ? `${demandCount} tổ hợp nhu cầu · chưa có lịch lớp` :
+        res.pin_errors?.join(" · ") || "Chưa có lịch lớp để xếp");
+      if (relaxBtn) relaxBtn.hidden = true;
+      if (doneBtn) doneBtn.textContent = demandCount ? "Xem tổ hợp" : "Đóng";
+      return;
+    }
     if (n > 0 && !hasPinErr) {
       statusEl.classList.add("is-ok");
       textEl.textContent = `✓ ${n} phương án phù hợp`;
@@ -700,7 +746,8 @@
     statusEl.classList.add("is-empty");
     const hasD1 = Array.isArray(state.result?.d1_courses) && state.result.d1_courses.length > 0;
     const d1Credits = Number(state.result?.summary?.d1_credits || 0);
-    const curMaxTc = Number($("inpMaxTc")?.value ?? state.filter?.max_credits ?? 18);
+    const policy = plannerTermPolicy();
+    const curMaxTc = Number($("inpMaxTc")?.value ?? state.filter?.max_credits ?? policy.default_max_credits);
     const d1ExceedsMax =
       !hasPinErr &&
       hasD1 &&
@@ -715,8 +762,8 @@
         : "Không tìm thấy lịch phù hợp";
     if (relaxBtn) {
       relaxBtn.hidden = false;
-      if (d1ExceedsMax && curMaxTc < 30) {
-        const targetMax = Math.min(30, d1Credits);
+      if (d1ExceedsMax && curMaxTc < policy.credit_cap && d1Credits <= policy.credit_cap) {
+        const targetMax = d1Credits;
         relaxBtn.textContent = `Nới trần ${targetMax} TC`;
         relaxBtn.dataset.relax = "raise_max_credits";
       } else if ($("chkKeepD1")?.checked) {
@@ -763,8 +810,16 @@
         $("selFocus").value = defFocus;
       }
     }
-    $("inpMinTc").value = flt.min_credits ?? 14;
-    $("inpMaxTc").value = flt.max_credits ?? 18;
+    const policy = plannerTermPolicy();
+    const max = Math.min(policy.credit_cap, flt.max_credits ?? policy.default_max_credits);
+    $("inpMinTc").max = $("inpMaxTc").max = String(policy.credit_cap);
+    $("inpMinTc").value = flt.min_credits > max ? policy.default_min_credits : (flt.min_credits ?? policy.default_min_credits);
+    $("inpMaxTc").value = max;
+    const summer = policy.kind === "summer";
+    $("summerBudgetField").hidden = !summer;
+    $("inpBudgetVnd").disabled = !summer;
+    $("inpBudgetVnd").value = summer ? flt.budget_vnd ?? "" : "";
+    showBudgetValidation();
     $("selMaxWorkload").value = String(flt.max_workload ?? DEFAULT_MAX_WORKLOAD);
     if ($("selRankMode")) {
       if (Array.isArray(state.result?.plan_ranking_modes) && state.result.plan_ranking_modes.length) {
@@ -893,8 +948,9 @@
     const rawMaxStr = String($("inpMaxTc")?.value ?? "").trim();
     const minTc = rawMinStr === "" ? NaN : Number(rawMinStr);
     const maxTc = rawMaxStr === "" ? NaN : Number(rawMaxStr);
-    const safeMin = Number.isFinite(minTc) ? Math.max(0, Math.min(30, Math.round(minTc))) : 14;
-    const safeMax = Number.isFinite(maxTc) ? Math.max(1, Math.min(30, Math.round(maxTc))) : 18;
+    const policy = plannerTermPolicy();
+    const safeMin = Number.isFinite(minTc) ? Math.max(0, Math.min(policy.credit_cap, Math.round(minTc))) : policy.default_min_credits;
+    const safeMax = Number.isFinite(maxTc) ? Math.max(1, Math.min(policy.credit_cap, Math.round(maxTc))) : policy.default_max_credits;
     const rawEdits = Number($("inpMaxD1Edits").value);
     const safeEdits = Number.isFinite(rawEdits) ? Math.max(1, Math.min(6, Math.round(rawEdits))) : 2;
     const rawGap = Number($("inpMinGap").value);
@@ -912,6 +968,8 @@
       rank_mode: $("selRankMode")?.value || "balanced",
       min_credits: Math.min(safeMin, safeMax),
       max_credits: Math.max(1, safeMax, safeMin),
+      budget_vnd: policy.kind === "summer" && $("inpBudgetVnd").value !== "" && budgetInputValid()
+        ? Number($("inpBudgetVnd").value) : null,
       allowed_prefixes: prefList,
       max_workload: Number($("selMaxWorkload").value) || DEFAULT_MAX_WORKLOAD,
       allow_d1_edits: !keepD1,

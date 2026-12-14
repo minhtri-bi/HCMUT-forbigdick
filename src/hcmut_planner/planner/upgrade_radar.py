@@ -44,11 +44,13 @@ from ..rules.academic import (
     assess_course,
 )
 from ..rules.config import is_japanese_language_course
+from ..rules.term_policy import effective_filter
 from ..rules.tracks import (
     group_matches_prefixes,
     resolve_dhnb_japanese_groups,
     section_matches_dhnb_japanese_rule,
 )
+from ..rules.tuition import section_fee
 from .cluster import build_cluster_from_context
 from .constraints import CourseConstraintSpec
 from .context import ScoringCounts, SolveContext
@@ -439,12 +441,20 @@ def discover_rubric_upgrade_targets(
     catalog_overlay: dict[str, Any] | None = None,
 ) -> list[RubricUpgradeOpportunity]:
     """Discover Top-N What-If Rubric v2 upgrades over currently-FULL eligible sections."""
+    flt = effective_filter(workspace, flt)
     flt_with_full = flt.model_copy(update={"exclude_full": False})
     ctx = _prepare_solve_context(workspace, flt_with_full, catalog_overlay=catalog_overlay)
     assessments = dict(ctx.assessments)
     chosen_d1, chosen_add = _reconstruct_baseline_assignment(
         baseline_cluster, ctx, workspace, assessments
     )
+    if ctx.policy.is_summer and (
+        ctx.planning_state in {"demand", "unavailable"}
+        or ctx.pin_errors
+        or len(chosen_d1) != len(ctx.d1_map)
+        or len(chosen_add) != len(baseline_cluster.get("added_courses", ()))
+    ):
+        return []
     if not chosen_d1 and not chosen_add:
         return []
 
@@ -792,7 +802,24 @@ def _patch_workspace_with_live_event(
 ) -> WorkspaceData:
     code_up = event.course_code.upper()
     kept_sections = [s for s in workspace.sections if s.code.upper() != code_up]
-    live_sections = [s.to_workspace_section() for s in event.sections]
+    # Seat events contain no private billing context. Retain the session's evidence
+    # only for the exact same group and meetings.
+    originals = {s.label: s for s in workspace.sections if s.code.upper() == code_up}
+    live_sections = []
+    for seat in event.sections:
+        previous = originals.get(seat.label)
+        if previous is not None and previous.slots == seat.slots:
+            live_sections.append(
+                previous.model_copy(
+                    update={
+                        "registered": seat.registered,
+                        "capacity": seat.capacity,
+                        "restriction_note": seat.restriction_note,
+                    }
+                )
+            )
+        else:
+            live_sections.append(seat.to_workspace_section())
     wanted_preserve = [str(g).strip() for g in preserve_groups if str(g).strip()]
     if wanted_preserve:
         for old_sec in workspace.sections:
@@ -806,7 +833,9 @@ def _patch_workspace_with_live_event(
     has_course = any(c.code.upper() == code_up for c in workspace.courses)
     if has_course:
         return workspace.model_copy(update={"sections": merged_sections})
-    new_course = WorkspaceCourse(code=code_up, name=code_up, credits=3, outside_ctdt=True)
+    new_course = WorkspaceCourse(
+        code=code_up, name=code_up, credits=3, outside_ctdt=True, credits_estimated=True
+    )
     return workspace.model_copy(
         update={
             "courses": (*workspace.courses, new_course),
@@ -826,6 +855,7 @@ def evaluate_seat_event_for_session(
     catalog_overlay: dict[str, Any] | None = None,
 ) -> list[SeatAlertEvent]:
     """Evaluate one live ``SeatSnapshotEvent`` in RAM (<10ms) for Explicit + Smart Radar rules."""
+    flt = effective_filter(workspace, flt)
     code_up = event.course_code.upper()
     open_secs = [s for s in event.sections if s.remaining >= 1]
     if not open_secs:
@@ -854,6 +884,7 @@ def evaluate_seat_event_for_session(
             ck_up = c_k.strip().upper()
             if ck_up in dropped_d1:
                 continue
+            base_group_map[ck_up] = grp
             matched = _find_matching_section(ck_up, grp, all_ws_secs, allow_fallback=False)
             if matched is not None:
                 base_sections_by_code[ck_up] = matched
@@ -867,6 +898,22 @@ def evaluate_seat_event_for_session(
     # Mode A: Explicit Watchlist Rules
     # -------------------------------------------------------------------------
     matching_rules = [r for r in explicit_rules if r.course_code.upper() == code_up]
+    remaining = flt.budget_vnd
+    if matching_rules and remaining is not None:
+        # A replacement pays for the new group, not both groups. Unresolved
+        # retained groups cannot certify that a personal watch fits the budget.
+        for code in base_group_map:
+            if code == code_up:
+                continue
+            section = base_sections_by_code.get(code)
+            if section is None or code not in courses_by_code:
+                matching_rules = []
+                break
+            cost = section_fee(workspace, courses_by_code[code], section).upper_bound
+            if cost is None or cost > remaining:
+                matching_rules = []
+                break
+            remaining -= cost
     emitted_explicit_groups: set[str] = set()
     d1_reg_upper = {k.strip().upper(): v for k, v in workspace.registered_d1.items() if k.strip()}
     is_jp_course = is_japanese_language_course(code_up, course_name)
@@ -915,6 +962,17 @@ def evaluate_seat_event_for_session(
                 continue
 
             ws_sec = psec.to_workspace_section()
+            if remaining is not None:
+                if code_up not in courses_by_code or not ws_sec.slots:
+                    continue
+                original = _find_matching_section(
+                    code_up, psec.label, all_ws_secs, allow_fallback=False
+                )
+                if original is None or original.has_tba or original.slots != ws_sec.slots:
+                    continue
+                cost = section_fee(workspace, courses_by_code[code_up], original).upper_bound
+                if cost is None or cost > remaining:
+                    continue
             if rule.fit_current_schedule and _assignment_has_conflict(ws_sec, other_base_secs, flt):
                 continue
 

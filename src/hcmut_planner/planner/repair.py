@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..domain.models import InteractiveFilter, WorkspaceData, WorkspaceSection
+from ..rules.term_policy import effective_filter
 from .conflicts import SectionConflictIndex
 from .constraints import CourseConstraintSpec
 from .eligibility import _prepare_solve_context
@@ -58,6 +59,7 @@ def repair_plan(
     catalog_overlay: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Preview a specific group or rescue a lost seat. Never relax locks or drop courses."""
+    flt = effective_filter(workspace, flt)
     current = _extract_plan_course_groups(base)
     if code not in current or code in protected_codes or target_group == current[code]:
         return []
@@ -113,7 +115,12 @@ def repair_plan(
         options.sort(key=lambda s: s.label != group)
         candidates[course] = options
 
-    affected = _affected_courses(candidates, current, spec)
+    # A cheaper group of an otherwise unrelated course may make the requested swap feasible.
+    affected = (
+        set(current)
+        if spec.budget_vnd is not None
+        else _affected_courses(candidates, current, spec)
+    )
     # Singletons still participate in the global D1 budget and week/campus checks.
     for course in current.keys() - affected:
         del candidates[course][1:]

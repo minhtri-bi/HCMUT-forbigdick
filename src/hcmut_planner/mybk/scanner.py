@@ -22,13 +22,15 @@ from urllib.parse import quote, urlsplit
 from ..catalog.store import load_shared_courses
 from ..domain.models import (
     Grade,
+    OfferingState,
     ScanAudit,
     WorkspaceCourse,
     WorkspaceData,
     WorkspaceSection,
 )
 from ..rules.config import load_local_khmt_enrichment
-from .dkmh_scraper import DkmhBatchScraper, ProgressPhase, resolve_dkmh_hocky_ids
+from ..rules.term_policy import term_policy
+from .dkmh_scraper import DkmhBatchResult, DkmhBatchScraper, ProgressPhase, resolve_dkmh_hocky_ids
 from .enrichment import (
     _build_adaptive_search_prefixes,
     _build_dkmh_workspace_course,
@@ -52,6 +54,7 @@ from .http_client import (
     _resolve_dkmh_scan_profile,
     _upgrade_safe_mybk_app_http_url,
 )
+from .offering_evidence import demand_notice
 from .parsers import (
     _extract_real_hocky_ids,
     _extract_student_name_from_info,
@@ -60,9 +63,9 @@ from .parsers import (
     _is_ctdt_sentinel_row,
     _merge_best_grade,
     _normalize_optional_term,
+    _parse_registration_evidence,
     _ranked_semesters_from_api,
     parse_dkmh_dot_list_html,
-    parse_dkmh_ketqua_html,
     parse_dkmh_schedule_window,
     parse_dkmh_term_courses_html,
     parse_mybk_ctdt_api_json,
@@ -579,6 +582,8 @@ def _fetch_ctdt_and_tkb_via_http(
                                 attempts=max(prev_mg.attempts, grade_g.attempts),
                             )
                     ctdt_data = {
+                        "billing_program": ctdt_data.get("billing_program")
+                        or parsed_html_ctdt.get("billing_program", ""),
                         "program_name": ctdt_data["program_name"]
                         or parsed_html_ctdt["program_name"],
                         "program_code": ctdt_data.get("program_code")
@@ -972,6 +977,28 @@ def ping_mybk_session_readonly(
             http.close()
 
 
+def _summer_evidence(
+    batch: DkmhBatchResult,
+    registered_demand: dict[str, tuple[str, ...]],
+    failed: set[str],
+    previous: WorkspaceData | None,
+) -> tuple[dict[str, OfferingState], dict[str, tuple[str, ...]]]:
+    """Merge scoped observations, never promoting a failed lookup to an offering."""
+    states = dict(previous.offering_states) if previous is not None else {}
+    groups = dict(previous.demand_groups) if previous is not None else {}
+    for code in failed:
+        states.setdefault(code, "failed")
+    for code, state in batch.offering_states.items():
+        states[code] = state
+        groups.pop(code, None)
+    groups.update(batch.demand_groups)
+    for code, labels in registered_demand.items():
+        groups[code] = tuple(dict.fromkeys((*groups.get(code, ()), *labels)))
+        if states.get(code) not in {"scheduled", "tba"}:
+            states[code] = "demand"
+    return states, groups
+
+
 def _quick_refresh_dkmh_via_http(
     *,
     quick_codes: tuple[str, ...],
@@ -1126,6 +1153,9 @@ def _quick_refresh_dkmh_via_http(
         selected_hv_id = str(chosen_dot["hv_id"])
         dot_dk_name = str(chosen_dot["dot_code"])
         term_code = str(chosen_dot["term_code"])
+        summer = term_policy(term_code).is_summer
+        demand_round = summer and demand_notice(str(chosen_dot.get("label") or ""))
+        registered_demand: dict[str, tuple[str, ...]] = {}
 
         _emit_local("dkmh", 35, f"Đang đọc dữ liệu đợt {dot_dk_name} (chỉ đọc)...")
         try:
@@ -1159,7 +1189,9 @@ def _quick_refresh_dkmh_via_http(
         ketqua_ok = False
         try:
             ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
-            registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+            registered_d1, registered_demand = _parse_registration_evidence(
+                ketqua_html, summer=summer, demand_round=demand_round
+            )
             ketqua_ok = True
         except HTTPError as exc:
             if not dot_is_open:
@@ -1187,6 +1219,7 @@ def _quick_refresh_dkmh_via_http(
             on_public_seats=on_public_seats,
             quick_codes_fallback=quick_codes,
             only_track_target_codes=True,
+            demand_round=demand_round,
         )
         q_found_meta, q_pre_resolved = scraper.pre_resolve_monhoc_ids(
             quick_codes, require_full_triple=False
@@ -1248,31 +1281,38 @@ def _quick_refresh_dkmh_via_http(
             or not existing_workspace.term
             or (term_code.strip().upper() == existing_workspace.term.strip().upper())
         )
-        same_dot = same_term and (
-            not dot_dk_name
-            or not existing_workspace.dot_dk_name
-            or (dot_dk_name.strip().upper() == existing_workspace.dot_dk_name.strip().upper())
+        same_dot = (
+            same_term
+            and bool(dot_dk_name)
+            and (dot_dk_name.strip().upper() == existing_workspace.dot_dk_name.strip().upper())
+        )
+        keep_offerings = (
+            same_dot if summer or term_policy(existing_workspace.term).is_summer else same_term
+        )
+        states, groups = (
+            _summer_evidence(
+                batch, registered_demand, failed_codes, existing_workspace if same_dot else None
+            )
+            if summer
+            else ({}, {})
         )
         merged_sections = (
             [s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes]
-            if same_term
+            if keep_offerings
             else []
         )
         merged_sections.extend(refreshed_sections)
 
         existing_course_codes = {c.code.upper() for c in existing_workspace.courses}
-        missing_refreshed_codes = [
-            c
-            for c in sorted(refreshed_codes)
-            if c not in existing_course_codes and sections_by_code.get(c)
-        ]
+        observed_open = {c for c in refreshed_codes if sections_by_code[c]} | set(groups)
+        missing_refreshed_codes = sorted(observed_open - existing_course_codes)
         merged_courses = list(existing_workspace.courses)
         if missing_refreshed_codes:
             shared_courses = load_shared_courses()
             for code in missing_refreshed_codes:
                 meta_triple = q_found_meta.get(code)
                 name_c = meta_triple[1] if meta_triple else code
-                tc_c = meta_triple[2] if meta_triple else 3
+                tc_c = meta_triple[2] if meta_triple else -1
                 merged_courses.append(
                     _build_dkmh_workspace_course(
                         code, name_c, tc_c, shared_courses, outside_ctdt=True
@@ -1331,9 +1371,11 @@ def _quick_refresh_dkmh_via_http(
                 "registered_d1": (
                     registered_d1
                     if ketqua_ok
-                    else (existing_workspace.registered_d1 if same_term else {})
+                    else (existing_workspace.registered_d1 if keep_offerings else {})
                 ),
                 "sections": tuple(merged_sections),
+                "offering_states": states,
+                "demand_groups": groups,
                 "scan_audit": ScanAudit(
                     source_mode=f"mybk_quick_{audit_mode}",
                     read_only_verified=True,
@@ -1677,6 +1719,9 @@ def _scan_mybk_via_http(
         selected_hv_id = str(chosen_dot["hv_id"])
         dot_dk_name = str(chosen_dot["dot_code"])
         term_code = str(chosen_dot["term_code"])
+        summer = term_policy(term_code).is_summer
+        demand_round = summer and demand_notice(str(chosen_dot.get("label") or ""))
+        registered_demand: dict[str, tuple[str, ...]] = {}
 
         _emit_safe(
             "dkmh",
@@ -1734,7 +1779,9 @@ def _scan_mybk_via_http(
         reauth_ctx["dot_id"] = selected_dot_id
         try:
             ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
-            registered_d1 = parse_dkmh_ketqua_html(ketqua_html)
+            registered_d1, registered_demand = _parse_registration_evidence(
+                ketqua_html, summer=summer, demand_round=demand_round
+            )
         except HTTPError as exc:
             if not dot_is_open:
                 logger.warning(
@@ -1775,9 +1822,7 @@ def _scan_mybk_via_http(
 
         dkmh_cache_ttl = _dkmh_cache_ttl_seconds(quick=False)
         swr_stale_ttl = 300.0 if dkmh_cache_ttl > 0.0 else 0.0
-        pub_term = str(dot_dk_name or "").split("_", 1)[0] or (
-            existing_workspace.term if existing_workspace is not None else ""
-        )
+        pub_term = term_code
         scraper = DkmhBatchScraper(
             selected_hk_id=selected_hk_id,
             selected_dot_id=selected_dot_id,
@@ -1790,6 +1835,7 @@ def _scan_mybk_via_http(
             post_with_retry=_post_with_retry,
             on_public_seats=on_public_seats,
             only_track_target_codes=False,
+            demand_round=demand_round,
         )
 
         # Resolve any wanted courses already indexed in shared public monHocId cache (0 prefix POST!)
@@ -1893,6 +1939,28 @@ def _scan_mybk_via_http(
         attempted_ops = batch.attempted_ops
         failed_ops = batch.failed_ops
         shared_cache_hits = batch.shared_cache_hits
+        failed_codes = batch.failed_codes.difference(sections_by_code)
+        previous = (
+            existing_workspace
+            if (
+                existing_workspace
+                and existing_workspace.term == term_code
+                and existing_workspace.dot_dk_name == dot_dk_name
+            )
+            else None
+        )
+        states, groups = (
+            _summer_evidence(batch, registered_demand, failed_codes, None) if summer else ({}, {})
+        )
+        if summer and previous and failed_codes:
+            for code in failed_codes:
+                if code in previous.offering_states:
+                    states[code] = previous.offering_states[code]
+                if code in previous.demand_groups:
+                    groups[code] = previous.demand_groups[code]
+            for course in previous.courses:
+                if course.code in failed_codes:
+                    courses_map.setdefault(course.code, course)
 
         to_fetch = sorted(scheduled_courses)
         raw_auto_sk = tuple(enriched.get("auto_sk_codes") or ())
@@ -1901,17 +1969,22 @@ def _scan_mybk_via_http(
             - set(registered_d1)
             - set(merged_protected_codes)
         )
-        missing_fetched_codes = [
-            code
-            for code in to_fetch
-            if code in found_ids
-            and code not in courses_map
-            and (code not in active_auto_discovered_only or bool(sections_by_code.get(code)))
-        ]
+        missing_fetched_codes = sorted(
+            (
+                {
+                    code
+                    for code in to_fetch
+                    if code in found_ids
+                    and (code not in active_auto_discovered_only or sections_by_code.get(code))
+                }
+                | groups.keys()
+            )
+            - courses_map.keys()
+        )
         if missing_fetched_codes:
             shared_courses = load_shared_courses()
             for code in missing_fetched_codes:
-                _, name_c, tc_c = found_ids[code]
+                _, name_c, tc_c = found_ids.get(code, ("", code, -1))
                 courses_map[code] = _build_dkmh_workspace_course(
                     code, name_c, tc_c, shared_courses, outside_ctdt=True
                 )
@@ -1919,10 +1992,13 @@ def _scan_mybk_via_http(
         all_sections: list[WorkspaceSection] = []
         for code in sorted(sections_by_code):
             all_sections.extend(sections_by_code[code])
+        if summer and previous and failed_codes:
+            all_sections.extend(s for s in previous.sections if s.code in failed_codes)
 
         if (
             dot_is_open
             and not all_sections
+            and not groups
             and attempted_ops > 0
             and (failed_ops > 0 or (len(target_codes) >= 3 and not found_ids))
         ):
@@ -1959,6 +2035,10 @@ def _scan_mybk_via_http(
             shared_cache_hits=shared_cache_hits,
             lag_mode_note=lag_mode_note,
         )
+        ws.offering_states = states
+        ws.demand_groups = groups
+        ws.scan_audit.cached_codes = tuple(sorted(batch.cached_codes))
+        ws.scan_audit.failed_codes = tuple(sorted(failed_codes))
         _emit_safe("done", 100, f"Quét hoàn tất {dot_dk_name}: {len(all_sections)} nhóm lớp.")
         return ws
     finally:

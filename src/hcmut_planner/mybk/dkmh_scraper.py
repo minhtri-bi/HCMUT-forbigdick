@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 
-from ..domain.models import WorkspaceSection
+from ..domain.models import OfferingState, WorkspaceSection
+from ..rules.term_policy import term_policy
 from .enrichment import _compute_truncation_subprefixes
 from .http_client import (
     _SHARED_DKMH_CACHE,
@@ -25,12 +26,13 @@ from .http_client import (
     _is_sso_login_response,
     _ReadOnlyHttpClient,
 )
+from .offering_evidence import DkmhOffering
 from .parsers import (
     _extract_real_hocky_ids,
+    _parse_dkmh_offering,
     _parse_dkmh_search_all_ids,
     _parse_dkmh_search_quick_ids,
     _scrub_sections_for_shared_cache,
-    parse_dkmh_sections_html,
     parse_dkmh_semester_map,
 )
 from .security import URL_DKMH_HOME
@@ -79,6 +81,8 @@ class DkmhBatchResult:
 
     found_ids: dict[str, CourseMetaTriple] = field(default_factory=dict)
     sections_by_code: dict[str, list[WorkspaceSection]] = field(default_factory=dict)
+    offering_states: dict[str, OfferingState] = field(default_factory=dict)
+    demand_groups: dict[str, tuple[str, ...]] = field(default_factory=dict)
     scheduled_courses: set[str] = field(default_factory=set)
     failed_codes: set[str] = field(default_factory=set)
     cached_codes: set[str] = field(default_factory=set)
@@ -113,10 +117,18 @@ class DkmhBatchScraper:
         | None = None,
         quick_codes_fallback: Sequence[str] = (),
         only_track_target_codes: bool = False,
+        demand_round: bool = False,
     ) -> None:
         self.selected_hk_id = str(selected_hk_id)
         self.selected_dot_id = str(selected_dot_id)
         self.public_seats_term = str(public_seats_term)
+        self._summer = term_policy(self.public_seats_term).is_summer
+        self._demand_round = self._summer and demand_round
+        self._cache_scope = (
+            (self.public_seats_term, self.selected_hk_id, self.selected_dot_id)
+            if self._summer
+            else (self.selected_dot_id,)
+        )
         self.workers = max(1, int(workers))
         self.section_timeout = float(section_timeout)
         self.cache_ttl = float(cache_ttl)
@@ -129,6 +141,8 @@ class DkmhBatchScraper:
         self._cache_hits_lock = threading.Lock()
         self._shared_cache_hits = 0
         self._cached_codes: set[str] = set()
+        self._states: dict[str, OfferingState] = {}
+        self._demand: dict[str, tuple[str, ...]] = {}
 
     @property
     def shared_cache_hits(self) -> int:
@@ -149,9 +163,7 @@ class DkmhBatchScraper:
         found_ids: dict[str, CourseMetaTriple] = {}
         pre_resolved: set[str] = set()
         for code in sorted({c.strip().upper() for c in codes if isinstance(c, str) and c.strip()}):
-            hit_mh, cached_mh = _SHARED_MONHOC_ID_CACHE.get(
-                ("monhoc_id", self.selected_dot_id, code)
-            )
+            hit_mh, cached_mh = _SHARED_MONHOC_ID_CACHE.get(("monhoc_id", *self._cache_scope, code))
             if not (hit_mh and isinstance(cached_mh, tuple) and cached_mh):
                 continue
             if require_full_triple:
@@ -161,7 +173,7 @@ class DkmhBatchScraper:
             elif len(cached_mh) >= 3:
                 found_ids[code] = (str(cached_mh[0]), str(cached_mh[1]), int(cached_mh[2]))
             else:
-                found_ids[code] = (str(cached_mh[0]), code, 3)
+                found_ids[code] = (str(cached_mh[0]), code, -1)
             pre_resolved.add(code)
             self._inc_cache_hits()
         return found_ids, pre_resolved
@@ -180,11 +192,11 @@ class DkmhBatchScraper:
                 for q_code, q_mhid in _parse_dkmh_search_quick_ids(
                     s_html, self._quick_codes_fallback
                 ).items():
-                    parsed_all.setdefault(q_code, (q_mhid, q_code, 3))
+                    parsed_all.setdefault(q_code, (q_mhid, q_code, -1))
             return parsed_all
 
         parsed_map, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
-            ("prefix", self.selected_dot_id, pref.upper()),
+            ("prefix", *self._cache_scope, pref.upper()),
             _load,
             ttl_seconds=self.cache_ttl,
             stale_ttl_seconds=self.stale_ttl,
@@ -196,7 +208,7 @@ class DkmhBatchScraper:
         else:
             for c_code, triple in parsed_map.items():
                 _SHARED_MONHOC_ID_CACHE.put(
-                    ("monhoc_id", self.selected_dot_id, c_code.upper()),
+                    ("monhoc_id", *self._cache_scope, c_code.upper()),
                     triple,
                     ttl_seconds=1800.0,
                 )
@@ -206,30 +218,47 @@ class DkmhBatchScraper:
         self, code: str, mh_id: str, *, bypass: bool = False
     ) -> list[WorkspaceSection]:
         """Fetch section list for one ``(code, monHocId)`` via shared TTL cache."""
-        secs, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
-            ("course", self.selected_dot_id, code.upper()),
-            lambda: _scrub_sections_for_shared_cache(
-                parse_dkmh_sections_html(
-                    code,
-                    self._post_with_retry(
-                        "getThongTinNhomLopMonHoc.action",
-                        {"monHocId": mh_id},
-                        timeout=self.section_timeout,
-                    ),
-                    require_grid=self._only_track_target_codes,
-                )
-            ),
+
+        def load() -> DkmhOffering | list[WorkspaceSection]:
+            html = self._post_with_retry(
+                "getThongTinNhomLopMonHoc.action", {"monHocId": mh_id}, timeout=self.section_timeout
+            )
+            offering = _parse_dkmh_offering(
+                code,
+                html,
+                summer=self._summer,
+                demand_round=self._demand_round,
+                require_grid=self._summer or self._only_track_target_codes,
+            )
+            offering.sections = _scrub_sections_for_shared_cache(offering.sections)
+            return offering if self._summer else offering.sections
+
+        value, from_cache = _SHARED_DKMH_CACHE.get_or_fetch(
+            ("course", *self._cache_scope, code.upper()),
+            load,
             ttl_seconds=self.cache_ttl,
-            stale_ttl_seconds=self.stale_ttl,
+            stale_ttl_seconds=0.0 if self._summer else self.stale_ttl,
             negative_ttl_seconds=0.0,
             bypass_cache=bypass,
             sync_revalidate=True,
         )
+        if isinstance(value, DkmhOffering):
+            with self._cache_hits_lock:
+                self._states[code] = value.state
+                if value.demand_groups is not None:
+                    self._demand[code] = value.demand_groups
+            secs = value.sections
+        else:
+            secs = value
         if from_cache:
             with self._cache_hits_lock:
                 self._shared_cache_hits += 1
                 self._cached_codes.add(code.upper())
-        elif self._on_public_seats is not None and (secs or self._only_track_target_codes):
+        elif (
+            self._on_public_seats is not None
+            and (not self._summer or self._states.get(code) in {"scheduled", "empty"})
+            and (secs or self._only_track_target_codes)
+        ):
             try:
                 self._on_public_seats(
                     self.selected_dot_id,
@@ -626,6 +655,8 @@ class DkmhBatchScraper:
         return DkmhBatchResult(
             found_ids=found_ids,
             sections_by_code=sections_by_code,
+            offering_states=self._states,
+            demand_groups=self._demand,
             scheduled_courses=scheduled_courses,
             failed_codes=failed_codes,
             cached_codes=self._cached_codes.copy(),

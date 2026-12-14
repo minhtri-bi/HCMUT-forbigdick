@@ -1,5 +1,18 @@
 [
   {
+    "id": "2026-12-14-xep-lich-he-va-du-toan-hoc-p",
+    "deployed_at": "2026-12-14T10:50:08+07:00",
+    "title": "Xếp lịch hè và dự toán học phí",
+    "bullets": [
+      "Xếp lịch: tự nhận diện kỳ hè theo mã học kỳ đăng ký, ưu tiên tín chỉ mới, môn có thể học tiếp và tuần học ít quá tải.",
+      "Xếp lịch: khi MyBK mới khảo sát nhu cầu, bạn có thể so sánh tổ hợp môn mà không nhầm với thời khóa biểu đã có giờ học.",
+      "Bộ lọc: đặt ngân sách hè để loại phương án vượt mức hoặc chưa xác định được mức phí tối đa, kể cả môn giữ từ đợt 1.",
+      "Xếp lịch: xem dự toán từng môn và nguồn biểu phí, so sánh chi phí giữa các phương án và xem chênh lệch trước khi đổi nhóm.",
+      "Radar: chỉ đề xuất thay đổi trong ngân sách hè đã đặt."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-13-thu-mau-tren-lich-mau-va-cho",
     "deployed_at": "2026-12-13T12:34:35+07:00",
     "title": "Thử màu trên lịch mẫu và chọn mức hiệu ứng",

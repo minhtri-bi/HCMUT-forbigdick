@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "policies": [
+    {
+      "policy_id": "hcmut-2026-2027-summer-v1",
+      "effective_from": "HK261",
+      "effective_through": "HK263",
+      "currency": "VND",
+      "source_url": "https://hcmut.edu.vn/bai-viet/thong-bao-dieu-chinh-muc-thu-hoc-phi-nam-hoc-2026-2027",
+      "supersedes": "205/ĐHBK-KHTC (17/06/2026)",
+      "registration_source": "https://mybk.hcmut.edu.vn/bksi/vi/article/82",
+      "demand_group_source": "https://mybk.hcmut.edu.vn/bksi/public/vi/blog/bang-ky-hieu-sinh-vien-nhom-lop-dang-ky-nhu-cau-hoc-dott-1",
+      "per_billable_credit": [
+        {"programs": ["CQ"], "standard": 1300000, "direct_cs1": 1670000, "table": "3.1"},
+        {"programs": ["CTTA", "CTTT", "CTQT"], "standard": 3370000, "direct_cs1": 3370000, "table": "3.3"},
+        {"programs": ["CTNB", "CTHNB"], "standard": 2270000, "direct_cs1": 2270000, "table": "3.3"},
+        {"programs": ["VLVH", "DTTXA"], "standard": 1410000, "direct_cs1": 1690000, "table": "3.5"}
+      ],
+      "special": {
+        "table": "1.3",
+        "proposal_credits": 2,
+        "english_1a_to_4a_credits": 2,
+        "english_5a_credits": 1,
+        "pe_university_facility": 585000,
+        "pe_sports_center_cs2": 750000,
+        "pe_sports_center_cs1": 810000,
+        "audit_soft_skill_per_topic": 4080000,
+        "japanese_culture_repeat": 3780000
+      }
+    }
+  ]
+}

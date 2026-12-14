@@ -55,8 +55,9 @@ from ..planner.upgrade_radar import (
     discover_rubric_upgrade_targets,
     evaluate_seat_event_for_session,
 )
+from ..rules.term_policy import term_policy
 from ..rules.tracks import group_matches_prefixes
-from .errors import PublicDemoForbiddenError
+from .errors import PublicDemoForbiddenError, StaleWorkspaceError
 from .queues import QueueFullError
 from .session_runner import MybkSessionRunner, _format_scan_worker_error
 from .workspace_store import WorkspaceStore, _fn_accepts_kwarg
@@ -290,7 +291,11 @@ class SessionRadarManager:
     ) -> tuple[dict[str, Any], float | None]:
         """Single source of truth for per-course live seat rows, deltas & week-aware fit."""
 
+        summer = term_policy(term).is_summer
+
         def _fits_current_schedule(sec_obj: WorkspaceSection) -> bool:
+            if summer and (not sec_obj.slots or sec_obj.has_tba):
+                return False
             if not sec_obj.slots:
                 return True
             if section_has_internal_campus_violation(
@@ -338,16 +343,15 @@ class SessionRadarManager:
             src_label = ev.source
             obs_at = ev.observed_at
             age_s = round(age_f)
+            private = (
+                {s.label: s for s in ws_secs_by_code.get(code_u, ())}
+                if summer and dot_id and ev.dot_id == dot_id and ev.term == term
+                else {}
+            )
             for sec in ev.sections:
-                ws_sec = WorkspaceSection(
-                    code=code_u,
-                    group=sec.group,
-                    subgroup=sec.subgroup,
-                    registered=sec.registered,
-                    capacity=sec.capacity,
-                    restriction_note=sec.restriction_note,
-                    slots=sec.slots,
-                )
+                ws_sec = private.get(sec.label)
+                if ws_sec is None or ws_sec.slots != sec.slots:
+                    ws_sec = sec.to_workspace_section()
                 rem = sec.remaining
                 prev_r = prev_rem_map.get(sec.label)
                 delta = (rem - prev_r) if prev_r is not None else 0
@@ -757,6 +761,7 @@ class SessionRadarManager:
             ws = self.workspace_store.workspace
             flt = self.workspace_store.last_filter
             overlay = self.workspace_store.catalog_overlay
+            snapshot = self.workspace_store.snapshot
             baseline = self.workspace_store.resolve_baseline_cluster_locked(baseline_rank)
         if ws is None or baseline is None:
             raise ValueError("Chưa có phương án xếp lịch hiện tại để quét cơ hội nâng điểm.")
@@ -770,6 +775,12 @@ class SessionRadarManager:
             catalog_overlay=overlay,
         )
         with self.lock:
+            if (
+                self.closed
+                or self.workspace_store.workspace is not ws
+                or self.workspace_store.snapshot is not snapshot
+            ):
+                raise StaleWorkspaceError()
             self.opportunities = list(opps)
             self.smart_config = self.smart_config.model_copy(
                 update={"baseline_rank": int(baseline.get("rank", baseline_rank))}
@@ -1076,6 +1087,16 @@ class SessionRadarManager:
         )
         cat_hit = lookup_catalog_course(code_up, overlay=overlay)
 
+        if (
+            ws is not None
+            and term_policy(ws.term).is_summer
+            and ws.offering_states.get(code_up) in {"demand", "tba"}
+        ):
+            return {
+                "ok": False,
+                "offering_state": ws.offering_states[code_up],
+                "error": "Môn chưa có nhóm lớp với lịch học đầy đủ để theo dõi.",
+            }
         if hub_ev is not None or ws_secs:
             res = self.search_catalog(code=code_up, limit=1)
             return {"ok": True, "cached": True, "course": res["exact_course"]}
@@ -1159,18 +1180,39 @@ class SessionRadarManager:
         if code_up in updated_ws.scan_audit.failed_codes:
             return {"ok": False, "error": f"Chưa xác nhận được lớp mở của {code_up}. Hãy thử lại."}
         found_secs = [s for s in updated_ws.sections if s.code.strip().upper() == code_up]
+        live_version = None
         with self.lock:
             if self.closed:
                 return {"ok": False, "error": "Phiên làm việc đã kết thúc."}
-            if self.session_runner._auth_generation == auth_gen:
-                if fresh_box.get("cookies"):
-                    self.session_runner.mybk_storage_state = fresh_box
-                    self.session_runner.mybk_session_updated_at = finished_at
-                if found_secs:
-                    self.unavailable_courses.discard(code_up)
-                    self.workspace_store.merge_live_sections_locked(updated_ws, {code_up})
-                else:
-                    self.unavailable_courses.add(code_up)
+            if (
+                self.session_runner._auth_generation != auth_gen
+                or self.workspace_store.workspace is not ws
+            ):
+                raise StaleWorkspaceError()
+            if updated_ws.term != ws.term or updated_ws.dot_dk_name != ws.dot_dk_name:
+                raise StaleWorkspaceError()
+            if fresh_box.get("cookies"):
+                self.session_runner.mybk_storage_state = fresh_box
+                self.session_runner.mybk_session_updated_at = finished_at
+            evidence = updated_ws.offering_states.get(code_up)
+            if found_secs or evidence in {"demand", "tba"}:
+                self.unavailable_courses.discard(code_up)
+            else:
+                self.unavailable_courses.add(code_up)
+            before = self.workspace_store.version
+            after = self.workspace_store.merge_live_sections_locked(updated_ws, {code_up})
+            if after is not None and after != before and term_policy(ws.term).is_summer:
+                self.opportunities.clear()
+                live_version = after
+
+        if live_version is not None:
+            self.refresh_after_workspace_change(live_version)
+        if evidence in {"demand", "tba"}:
+            return {
+                "ok": False,
+                "offering_state": evidence,
+                "error": "Môn chưa có nhóm lớp với lịch học đầy đủ để theo dõi.",
+            }
 
         detail_res = self.search_catalog(code=code_up, limit=1)
         course_detail = detail_res["exact_course"]
@@ -1217,6 +1259,8 @@ class SessionRadarManager:
         )
         with self.lock:
             self.smart_config = cfg
+            self.opportunities.clear()
+            snapshot = self.workspace_store.snapshot
             ws = self.workspace_store.workspace
             flt = self.workspace_store.last_filter
             overlay = self.workspace_store.catalog_overlay
@@ -1232,6 +1276,13 @@ class SessionRadarManager:
                 catalog_overlay=overlay,
             )
             with self.lock:
+                if (
+                    self.closed
+                    or self.smart_config is not cfg
+                    or self.workspace_store.workspace is not ws
+                    or self.workspace_store.snapshot is not snapshot
+                ):
+                    raise StaleWorkspaceError()
                 self.opportunities = list(opps)
         self.sync_subscription()
         return {"ok": True, "radar": self.get_snapshot()}
@@ -1305,6 +1356,7 @@ class SessionRadarManager:
                 return []
             ws = self.workspace_store.workspace
             flt = self.workspace_store.last_filter
+            snapshot = self.workspace_store.snapshot
             rules = tuple(self.explicit_rules)
             smart_cfg = self.smart_config
             overlay = self.workspace_store.catalog_overlay
@@ -1352,7 +1404,12 @@ class SessionRadarManager:
                 accepted.append(al)
 
         with self.lock:
-            if self.closed or self.workspace_store.workspace is not ws:
+            if (
+                self.closed
+                or self.workspace_store.workspace is not ws
+                or self.workspace_store.snapshot is not snapshot
+                or self.smart_config is not smart_cfg
+            ):
                 return []
             for al in accepted:
                 self.alerts.appendleft(al)
@@ -1559,25 +1616,49 @@ class SessionRadarManager:
         finished_at = monotonic()
         # A merged workspace also contains old sections for failed requests.
         # Only network callbacks establish new observations, including empty grids.
+        if term_policy(ws.term).is_summer:
+            for code in codes_to_fetch:
+                state = updated_ws.offering_states.get(code)
+                if (
+                    code in updated_ws.scan_audit.failed_codes
+                    or code in updated_ws.scan_audit.cached_codes
+                    or state == "failed"
+                ):
+                    observed.pop(code, None)
+                elif state in {"demand", "tba"}:
+                    observed[code] = True
         refreshed = [c for c in codes_to_fetch if observed.get(c)]
         not_open_codes = [c for c in codes_to_fetch if observed.get(c) is False]
         cached = [c for c in codes_to_fetch if c in updated_ws.scan_audit.cached_codes]
         failed = [c for c in codes_to_fetch if c not in observed and c not in cached]
+        live_version = None
         with self.lock:
             if self.closed:
                 return {"ok": False, "error": "Phiên làm việc đã kết thúc."}
-            if self.session_runner._auth_generation == auth_gen:
-                if fresh_box.get("cookies"):
-                    self.session_runner.mybk_storage_state = fresh_box
-                    self.session_runner.mybk_session_updated_at = finished_at
-                self.unavailable_courses.difference_update(refreshed)
-                self.unavailable_courses.update(not_open_codes)
-                self.workspace_store.merge_live_sections_locked(updated_ws, set(observed))
+            if (
+                self.session_runner._auth_generation != auth_gen
+                or self.workspace_store.workspace is not ws
+            ):
+                raise StaleWorkspaceError()
+            if updated_ws.term != ws.term or updated_ws.dot_dk_name != ws.dot_dk_name:
+                raise StaleWorkspaceError()
+            if fresh_box.get("cookies"):
+                self.session_runner.mybk_storage_state = fresh_box
+                self.session_runner.mybk_session_updated_at = finished_at
+            self.unavailable_courses.difference_update(refreshed)
+            self.unavailable_courses.update(not_open_codes)
+            before = self.workspace_store.version
+            after = self.workspace_store.merge_live_sections_locked(updated_ws, set(observed))
+            if after is not None and after != before and term_policy(ws.term).is_summer:
+                self.opportunities.clear()
+                live_version = after
             self.watch_polls += 1
             self.watch_last_poll_at = _now_vn_iso()
             self.alert_seq += 1
             self.alert_cond.notify_all()
 
+        if live_version is not None:
+            self.refresh_after_workspace_change(live_version)
         return {
             "ok": True,
             "refreshed_codes": refreshed,
@@ -1587,6 +1668,29 @@ class SessionRadarManager:
             "not_open_codes": not_open_codes,
             "radar": self.get_snapshot(),
         }
+
+    def refresh_after_workspace_change(self, live_version: int | None = None) -> None:
+        """Refresh summer smart watches after scans, course changes and private live evidence."""
+        store = self.workspace_store
+        with self.lock:
+            ws, version, revision = store.workspace, store.version, store.request_revision
+            if self.closed or (live_version is not None and live_version != version):
+                return
+            flt, overlay = store.last_filter, store.catalog_overlay
+            solve_needed = live_version is not None and store.last_result is None
+        if ws is not None and term_policy(ws.term).is_summer:
+            result = (
+                store.solve_with_gate_and_memo(ws, flt, overlay, version) if solve_needed else None
+            )
+            with self.lock:
+                if self.closed or store.version != version or store.request_revision != revision:
+                    return
+                if result is not None:
+                    store.publish_locked(version, revision, flt, result)
+                ctx = self.prepare_post_solve_refresh_locked(True)
+            self.finish_post_solve_refresh(ws, flt, overlay, version, (True, ctx[1]))
+        else:
+            self.sync_subscription()
 
     def prepare_post_solve_refresh_locked(
         self, filter_changed: bool
@@ -1632,6 +1736,7 @@ class SessionRadarManager:
                 if (
                     self.workspace_store.version == ws_ver
                     and self.workspace_store.last_filter == eff_flt
+                    and self.smart_config is scfg
                 ):
                     self.opportunities = list(refreshed_opps)
         if should_sync_sub:

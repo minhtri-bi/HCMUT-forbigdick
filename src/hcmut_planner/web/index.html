@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261213b">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261214hk3">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1388,7 +1388,7 @@
               <span class="suggest-dot uft-suggest-dot" id="filterSuggestDot" hidden aria-hidden="true"></span>
               <span class="filter-count-badge num" id="settingsActiveCount" hidden>0</span>
             </span>
-            <span class="uft-summary num" id="mobileFilterSummary">Tất cả · 14–18 TC</span>
+            <span class="uft-summary num" id="mobileFilterSummary">Tất cả</span>
             <svg class="uft-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
@@ -1514,8 +1514,9 @@
                   <div class="variant-list" id="variantList"></div>
                 </div>
               </div>
+              <span class="pill pill-blue" id="summerTermChip" hidden>HK3 · Học kỳ hè</span>
               <span class="stage-tc-metric num" id="stageTcBadge">0 TC</span>
-              <span class="pill pill-amber stage-tuition-hint num" id="stageTuitionHint" hidden title="Vượt khung học phí trọn gói (18 TC/học kỳ) — các tín chỉ vượt sẽ tính phụ trội học phí">&gt;18 TC: phụ trội học phí</span>
+              <button type="button" class="pill pill-btn pill-amber stage-tuition-hint num" id="stageTuitionHint" hidden aria-haspopup="dialog" aria-controls="tuitionDialog">Học phí dự kiến</button>
               <span class="pill pill-amber stage-tuition-hint num" id="stageFloorHint" hidden title="Dưới sàn 11 TC/học kỳ chính (môn 0 TC &amp; LA0017/LA0019 không tính vào sàn; ngoại lệ kỳ cuối / lớp dự thính Anh văn theo nhu cầu (1A–4A), học phần liên thông Thạc sĩ)">&lt;11 TC: dưới sàn HK</span>
 
               <!-- Plan Ranking Rubric Score Pill + Breakdown Popover -->
@@ -1701,6 +1702,12 @@
                   <button type="button" class="btn btn-secondary btn-xs mobile-export-png-btn" id="btnOpenExportPngMobile" title="Lưu ảnh thời khóa biểu PNG">Lưu PNG</button>
                   <button type="button" class="btn btn-secondary btn-xs mobile-roadmap-btn" id="btnOpenRoadmapMobile" title="Xem lộ trình CTĐT &amp; chuỗi tiên quyết">Lộ trình</button>
                   <button type="button" class="btn btn-secondary btn-xs mobile-excluded-btn view-btn" data-view="excluded" title="Xem môn bị loại &amp; trùng lịch">Bị loại</button>
+                </div>
+                <div id="summerNotice" class="summer-notice" role="status" hidden></div>
+                <div id="demandPlanDetail" class="demand-detail" hidden></div>
+                <div id="summerPlanMeta" class="summer-plan-meta num" hidden>
+                  <span id="summerProgress"></span>
+                  <span id="summerBudgetBalance" hidden></span>
                 </div>
                 <div class="backup-mode-bar" id="backupModeBar" hidden aria-label="Chế độ Phương án B khi hết chỗ">
                   <div class="bmb-left">
@@ -2656,6 +2663,12 @@
                   <button type="button" class="rubric-btn" id="btnRubric" aria-expanded="false" aria-haspopup="dialog" aria-label="Xem rubric chấm độ nặng" title="Cách chấm độ nặng 1–5">?</button>
                 </div>
               </div>
+            </div>
+
+            <div class="filter-field" id="summerBudgetField" hidden>
+              <label class="filter-label" for="inpBudgetVnd">Ngân sách học kỳ hè (đồng)</label>
+              <input type="number" id="inpBudgetVnd" inputmode="numeric" min="0" max="1000000000" step="1" placeholder="Không giới hạn" aria-describedby="budgetValidation" disabled>
+              <span class="ui-switch-desc" id="budgetValidation" aria-live="polite">Để trống nếu không lọc theo học phí.</span>
             </div>
 
             <div class="filter-field">
@@ -4054,11 +4067,25 @@
 
     <!-- Toast Region -->
     <dialog id="repairDialog" aria-labelledby="repairTitle"></dialog>
+    <dialog id="tuitionDialog" aria-labelledby="tuitionDialogTitle">
+      <header class="repair-head">
+        <h2 id="tuitionDialogTitle">Học phí dự kiến</h2>
+        <form method="dialog"><button type="submit" class="btn btn-secondary btn-sm" autofocus>Đóng</button></form>
+      </header>
+      <div class="tuition-body">
+        <strong id="tuitionTotal" class="num"></strong>
+        <div id="tuitionBalance" class="num" hidden></div>
+        <ul id="tuitionItems" class="tuition-items"></ul>
+        <div id="tuitionMissing" hidden></div>
+        <a id="tuitionSource" target="_blank" rel="noopener noreferrer" hidden>Nguồn học phí ↗</a>
+        <span class="muted">Số tiền dùng để lập kế hoạch, không phải thông báo công nợ.</span>
+      </div>
+    </dialog>
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261213b"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261213b"></script>
+  <script src="/static/sfx.js?v=20261214hk3"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261214hk3"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

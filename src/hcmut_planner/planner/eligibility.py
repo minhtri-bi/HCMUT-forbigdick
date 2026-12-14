@@ -55,6 +55,7 @@ from ..rules.tctd import (
     audit_tctd_progress,
     evaluate_tctd_eligibility,
 )
+from ..rules.term_policy import term_policy
 from ..rules.tracks import (
     StudentTrackProfile,
     group_matches_prefixes,
@@ -63,6 +64,7 @@ from ..rules.tracks import (
     resolve_student_track_profile,
     section_matches_dhnb_japanese_rule,
 )
+from ..rules.tuition import section_fee
 from ..rules.zero_credit import (
     ZeroCreditClassification,
     ZeroCreditSolverPolicy,
@@ -192,18 +194,23 @@ def _prepare_solve_context(
     unavailable: frozenset[tuple[str, str]] = frozenset(),
 ) -> SolveContext:
     """Compute course enrichment, eligibility audit, open sections, and locked-group constraints."""
+    policy = term_policy(workspace.term)
     courses_by_code = {c.code.upper(): c for c in workspace.courses}
     synthetic_placeholder_codes: set[str] = set()
     for sec in workspace.sections:
         code = sec.code.upper()
         if code not in courses_by_code:
             fallback_tc = 0 if classify_zero_credit_course(code, credits=3).is_zero_credit else 3
-            courses_by_code[code] = WorkspaceCourse(code=code, name=code, credits=fallback_tc)
+            courses_by_code[code] = WorkspaceCourse(
+                code=code, name=code, credits=fallback_tc, credits_estimated=True
+            )
             synthetic_placeholder_codes.add(code)
     for code in workspace.registered_d1:
         upper = code.upper()
         if upper not in courses_by_code:
-            courses_by_code[upper] = WorkspaceCourse(code=upper, name=upper, credits=0)
+            courses_by_code[upper] = WorkspaceCourse(
+                code=upper, name=upper, credits=0, credits_estimated=True
+            )
             synthetic_placeholder_codes.add(upper)
 
     matched_prog: dict[str, Any] | None = None
@@ -289,6 +296,7 @@ def _prepare_solve_context(
                 ).is_zero_credit
             ):
                 updates["credits"] = restored_cr
+                updates["credits_estimated"] = False
             if restored_name and c_obj.name == code:
                 updates["name"] = restored_name
         if c_obj.outside_ctdt:
@@ -348,6 +356,20 @@ def _prepare_solve_context(
         if k and v and (k.upper(), _norm_group_key(v)) not in blocked_keys
     }
     excluded_user = {c.upper() for c in flt.excluded_codes} - set(locked_map)
+    # A survey preference pins the course, not a fictitious section to keep or swap.
+    demand_preferences = {
+        code
+        for code, group in raw_d1_map.items()
+        if policy.is_summer
+        and workspace.offering_states.get(code) == "scheduled"
+        and code in workspace.demand_groups
+        and (not group or group in workspace.demand_groups[code])
+        and not any(
+            sec.code == code and section_matches_group(sec, group) for sec in workspace.sections
+        )
+    }
+    for code in demand_preferences:
+        del raw_d1_map[code]
     raw_anchor_map = (
         {} if flt.anchor_mode == "none" else _build_friend_target_map(flt.anchor_plan_courses)
     )
@@ -381,6 +403,7 @@ def _prepare_solve_context(
     d1_dropped_map = {c: grp for c, grp in raw_d1_map.items() if c in excluded_user}
     d1_map = {c: grp for c, grp in raw_d1_map.items() if c not in excluded_user}
     pinned_set = {c.upper() for c in flt.pinned_codes} | {c for c in locked_map if c not in d1_map}
+    pinned_set.update(demand_preferences - excluded_user)
     force_include_set = {c.upper() for c in flt.force_include_codes} - excluded_user
     override_set = pinned_set | force_include_set
 
@@ -634,8 +657,34 @@ def _prepare_solve_context(
     zero_credit_policies: dict[str, ZeroCreditSolverPolicy] = {}
 
     sections_by_code: dict[str, list[WorkspaceSection]] = defaultdict(list)
+    pending = {c for c, state in workspace.offering_states.items() if state in {"failed", "tba"}}
+    demand = {c for c, state in workspace.offering_states.items() if state == "demand"}
     for sec in workspace.sections:
+        if policy.is_summer and (
+            not sec.slots or sec.has_tba or workspace.offering_states.get(sec.code) == "failed"
+        ):
+            pending.add(sec.code)
+            continue
         sections_by_code[sec.code.upper()].append(sec)
+
+    planning_state = "scheduled"
+    if policy.is_summer:
+        if demand and (not sections_by_code or demand.intersection(d1_map)):
+            planning_state = "demand"
+        elif not sections_by_code:
+            planning_state = "unavailable"
+        elif pending or demand:
+            planning_state = "partial"
+    demand_only = planning_state == "demand"
+    section_fees = (
+        {
+            sec: section_fee(workspace, courses_by_code[code], sec)
+            for code, sections in sections_by_code.items()
+            for sec in sections
+        }
+        if policy.is_summer
+        else {}
+    )
 
     unlocks_tq_sets: dict[str, set[str]] = defaultdict(set)
     unlocks_kn_sets: dict[str, set[str]] = defaultdict(set)
@@ -733,6 +782,41 @@ def _prepare_solve_context(
         | effective_passed
         | active_set
     )
+    eff_total_req = int(
+        workspace.total_credits_required or (program_enrichment or {}).get("total_credits") or 0
+    )
+    unlock_requirements: dict[str, tuple[frozenset[str], int]] = {}
+    if policy.is_summer:
+        # Evaluate each threshold once per solve, never once per timetable variant.
+        projections = [standing] + [
+            evaluate_standing(standing.projected_tctl + extra, 0)
+            for extra in range(1, policy.credit_cap + 1)
+        ]
+        for target, course in courses_by_code.items():
+            if target in effective_passed or target in active_set:
+                continue
+            if any(r.kind == "unresolved" for r in course.rules):
+                continue
+            missing = frozenset(
+                r.code.upper()
+                for r in course.rules
+                if (r.kind == "prerequisite" and r.code.upper() not in effective_passed)
+                or (r.kind == "prior" and r.code.upper() not in attempted_codes)
+            )
+            for required, projection in enumerate(projections):
+                if check_tctl_gate_with_tag(
+                    target,
+                    projection,
+                    program_tctl_gates=program_tctl_gates,
+                    canonical_category=course.canonical_category,
+                    name=course.name,
+                    mandatory_term=course.mandatory_term,
+                    total_credits_required=eff_total_req,
+                ):
+                    continue
+                if missing or required:
+                    unlock_requirements[target] = (missing, required)
+                break
     friend_map = (
         _build_friend_target_map(flt.friend_targets)
         if flt.friend_match_mode != "off" and flt.friend_targets
@@ -747,6 +831,8 @@ def _prepare_solve_context(
         _effective_plan_credits(courses_by_code[c]) for c in d1_map if c in courses_by_code
     )
     lock_errors: list[str] = []
+    if policy.is_summer and d1_credits > policy.credit_cap:
+        lock_errors.append(f"Đợt 1 đã có {d1_credits} TC, vượt trần hè {policy.credit_cap} TC.")
     lock_error_codes: set[str] = set()
     busy_lock_warnings: list[dict[str, str]] = []
 
@@ -851,12 +937,12 @@ def _prepare_solve_context(
             usable_sections[code] = (
                 [orig]
                 if orig is not None
-                else [WorkspaceSection(code=code, group=cur_grp, slots=())]
+                else ([] if policy.is_summer else [WorkspaceSection(code=code, group=cur_grp)])
             )
         else:
             d1_candidates = list(all_open_d1)
             d1_pref_grp = cur_grp if orig_valid_jp else None
-            if orig is None and orig_valid_jp:
+            if not policy.is_summer and orig is None and orig_valid_jp:
                 d1_candidates.append(WorkspaceSection(code=code, group=cur_grp, slots=()))
             if flt.custom_busy_slots:
                 non_busy_d1 = [
@@ -885,6 +971,7 @@ def _prepare_solve_context(
                     d1_pref_grp,
                     preferred_group_norm=friend_map.get(code, ""),
                     anchor_group_norm=anchor_map.get(code, ""),
+                    fees=section_fees,
                 )
             )
 
@@ -892,6 +979,11 @@ def _prepare_solve_context(
             if orig_blocked:
                 lock_errors.append(f"{code}: tất cả nhóm lớp Đ1 đã bị đánh dấu hết chỗ")
                 lock_error_codes.add(code)
+            elif policy.is_summer:
+                usable_sections[code] = []
+                if not demand_only or code not in demand:
+                    lock_errors.append(f"{code}: chưa có lịch đầy đủ cho nhóm Đợt 1")
+                    lock_error_codes.add(code)
             else:
                 usable_sections[code] = [WorkspaceSection(code=code, group=cur_grp, slots=())]
 
@@ -919,9 +1011,6 @@ def _prepare_solve_context(
             is_mandatory_flag=c_obj.is_mandatory,
         )
 
-    eff_total_req = int(
-        workspace.total_credits_required or (program_enrichment or {}).get("total_credits") or 0
-    )
     for code, course in sorted(courses_by_code.items()):
         if code in d1_map:
             continue
@@ -1031,6 +1120,8 @@ def _prepare_solve_context(
                     pre_policy.exclude_tag,
                 )
                 continue
+            if demand_only and code in demand:
+                zero_credit_policies[code] = pre_policy
 
         if flt.enforce_tctl_gate and not is_prior_attempted and code not in override_set:
             gate_hit = check_tctl_gate_with_tag(
@@ -1168,6 +1259,24 @@ def _prepare_solve_context(
             continue
 
         raw_secs = sections_by_code.get(code, [])
+        if demand_only and code in demand and code not in locked_map:
+            # Course-only decisions still participate in the same SH, quota and pin checks.
+            eligible_new_codes.append(code)
+            usable_sections[code] = []
+            continue
+        if policy.is_summer and not raw_secs:
+            if code in demand:
+                _exclude(code, "no_section", "Đang đăng ký nhu cầu, chưa có lịch", "Nhu cầu")
+                continue
+            if workspace.offering_states.get(code) == "failed":
+                _exclude(code, "no_section", "Chưa quét được nhóm lớp", "Lỗi quét")
+                continue
+            if code in pending:
+                _exclude(code, "no_section", "Chưa có đủ giờ học", "Chờ xếp lịch")
+                continue
+        if demand_only:
+            _exclude(code, "no_section", "Chưa xác nhận đăng ký nhu cầu", "Chưa xác nhận")
+            continue
         if not raw_secs:
             _exclude(code, "no_section", "Không mở lớp trong đợt đăng ký này", "Không mở lớp")
             continue
@@ -1346,6 +1455,7 @@ def _prepare_solve_context(
                 None,
                 preferred_group_norm=friend_map.get(code, ""),
                 anchor_group_norm=anchor_map.get(code, ""),
+                fees=section_fees,
             )
         )
         if zc.is_zero_credit:
@@ -1513,6 +1623,10 @@ def _prepare_solve_context(
     }
 
     return SolveContext(
+        policy=policy,
+        planning_state=planning_state,
+        section_fees=section_fees,
+        unlock_requirements=unlock_requirements,
         courses_by_code=courses_by_code,
         program_enrichment=program_enrichment,
         matched_applicable_label=matched_applicable_label,

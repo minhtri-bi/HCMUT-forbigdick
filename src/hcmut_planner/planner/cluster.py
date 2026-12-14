@@ -17,6 +17,7 @@ from ..domain.models import (
 from ..domain.schedule import (
     compute_weekday_free_metrics,
     day_has_lunch_clash,
+    day_week_period_patterns,
     find_matching_section_for_group,
     section_matches_group,
     section_schedule_signature,
@@ -31,6 +32,7 @@ from ..rules.academic import (
 )
 from ..rules.config import is_japanese_language_course
 from ..rules.tracks import section_matches_dhnb_japanese_rule
+from ..rules.tuition import FeeItem, quote_tuition, section_fee
 from ..rules.zero_credit import (
     ZeroCreditClassification,
     classify_zero_credit_course,
@@ -47,12 +49,18 @@ from .rubric import (
 from .steps import _compute_safe_steps
 
 
+def tuition_sort_key(plan: dict[str, Any]) -> int | float:
+    upper = plan.get("tuition", {}).get("upper_bound")
+    return upper if upper is not None else float("inf")
+
+
 def _dedup_identical_sections(
     code: str,
     secs: list[WorkspaceSection],
     current_d1_group: str | None,
     preferred_group_norm: str = "",
     anchor_group_norm: str = "",
+    fees: Mapping[WorkspaceSection, FeeItem] | None = None,
 ) -> list[WorkspaceSection]:
     """Collapse exact week-and-time duplicate sections, keeping D1, friend, anchor, and unrestricted open options."""
 
@@ -71,11 +79,16 @@ def _dedup_identical_sections(
             sec.label,
         )
 
-    by_sig: dict[tuple[tuple[int, int, int, str, tuple[int, ...]], ...], list[WorkspaceSection]] = (
-        defaultdict(list)
-    )
+    by_sig: dict[tuple[Any, ...], list[WorkspaceSection]] = defaultdict(list)
     for s in secs:
-        by_sig[section_schedule_signature(s)].append(s)
+        signature = section_schedule_signature(s)
+        fee = fees.get(s) if fees else None
+        key = (
+            (signature, fee.lower_bound, fee.upper_bound, fee.billable_credits)
+            if fee
+            else signature
+        )
+        by_sig[key].append(s)
     kept: list[WorkspaceSection] = []
     for group_secs in by_sig.values():
         chosen_special: list[WorkspaceSection] = []
@@ -567,7 +580,7 @@ def _build_cluster_from_assignment(
     add_new_credits = sum(
         0 if zc_by_add[c.code].is_zero_credit else c.credits
         for c, _, a in sorted_add
-        if not a.is_retake
+        if not a.is_retake and c.code not in earned_codes
     )
     term_new_credits = d1_new_credits + add_new_credits
     rem_terms_after = max(1, total_terms - target_sem)
@@ -770,6 +783,34 @@ def _build_cluster_from_assignment(
     }
 
 
+def _summer_load(
+    selected: dict[str, WorkspaceSection], assessments: Mapping[str, CourseAssessment]
+) -> tuple[int, int]:
+    by_day: dict[int, list[WorkspaceSlot]] = defaultdict(list)
+    heavy_by_week: dict[int, set[str]] = defaultdict(set)
+    undated: set[str] = set()
+    for code, section in selected.items():
+        for slot in section.slots:
+            by_day[slot.day].append(slot)
+            if assessments[code].workload >= 4:
+                weeks = slot_week_set(slot)
+                if not weeks:
+                    undated.add(code)
+                for week in weeks:
+                    heavy_by_week[week].add(code)
+    peak_heavy = max(
+        (len(codes | undated) for codes in heavy_by_week.values()), default=len(undated)
+    )
+    longest = 0
+    for slots in by_day.values():
+        for periods in day_week_period_patterns(slots):
+            run = 0
+            for period in sorted(periods):
+                run = run + 1 if period - 1 in periods else 1
+                longest = max(longest, run)
+    return longest, peak_heavy
+
+
 def build_cluster_from_context(
     *,
     rank_idx: int,
@@ -781,7 +822,7 @@ def build_cluster_from_context(
     assessments_override: Mapping[str, CourseAssessment] | None = None,
 ) -> dict[str, Any]:
     """Assemble a full cluster dict directly from a typed ``SolveContext``."""
-    return _build_cluster_from_assignment(
+    plan = _build_cluster_from_assignment(
         rank_idx=rank_idx,
         chosen_d1=chosen_d1,
         chosen_add=chosen_add,
@@ -798,7 +839,9 @@ def build_cluster_from_context(
         else ctx.assessments,
         usable_sections=ctx.usable_sections,
         track_labels=ctx.track_labels,
-        earned_codes=ctx.earned_codes,
+        earned_codes=ctx.effective_passed(flt.assume_current_term_passed)
+        if ctx.policy.is_summer
+        else ctx.earned_codes,
         active_set=ctx.active_set,
         grades_by_code=ctx.grades_by_code,
         dhnb_jp_rule=ctx.dhnb_jp_rule,
@@ -809,3 +852,22 @@ def build_cluster_from_context(
         transitive_unlocks=ctx.transitive_unlocks,
         rubric_context=ctx.rubric_context,
     )
+    if ctx.policy.is_summer:
+        selected = {**chosen_d1, **{c.code: sec for c, sec, _ in chosen_add}}
+        plan["longest_period_run"], plan["peak_heavy_courses"] = _summer_load(
+            selected, assessments_override or ctx.assessments
+        )
+        items = (
+            ctx.section_fees.get(sec) or section_fee(workspace, ctx.courses_by_code[code], sec)
+            for code, sec in selected.items()
+        )
+        plan["is_summer"] = True
+        plan["tuition"] = quote_tuition(workspace, items)
+        unlocked = ctx.new_unlocks(set(selected), plan["term_new_credits"])
+        plan.update(
+            unlocked_codes=unlocked,
+            unlocks_total=len(unlocked),
+            unlocks_tq_total=len(unlocked),
+            unlocks_kn_total=0,
+        )
+    return plan

@@ -22,6 +22,18 @@ from ..domain.schedule import (
     normalize_mybk_grade,
     parse_week_mask,
 )
+from ..domain.text import fold_vi
+from .offering_evidence import (
+    BILLABLE_HEADERS,
+    BILLABLE_KEYS,
+    BILLING_PROGRAM_KEYS,
+    BILLING_TERM_KEYS,
+    SUMMER_DEMAND_GROUPS,
+    DkmhOffering,
+    billable_count,
+    demand_notice,
+    first_field,
+)
 from .security import (
     _COURSE_CODE_RE,
     _CTDT_OR_GRADE_CODE_RE,
@@ -57,35 +69,57 @@ def parse_dkmh_sections_html(
     code: str, html: str, *, require_grid: bool = False
 ) -> list[WorkspaceSection]:
     """Parse live HTML returned by ``getThongTinNhomLopMonHoc.action`` into sections."""
+    return _parse_dkmh_offering(code, html, require_grid=require_grid).sections
+
+
+def _parse_dkmh_offering(
+    code: str,
+    html: str,
+    *,
+    summer: bool = False,
+    demand_round: bool = False,
+    require_grid: bool = True,
+) -> DkmhOffering:
     soup = BeautifulSoup(html, "html.parser")
     sections: list[WorkspaceSection] = []
     upper_code = code.upper()
+    demand_labels: dict[str, None] = {}
+    saw_demand = False
 
     grids = soup.find_all("table", class_="gridTable")
     for grid_tbl in grids:
         outer_rows = [tr for tr in grid_tbl.find_all("tr") if tr.find_parent("table") is grid_tbl]
         note_col_idx: int | None = None
+        headers: dict[str, int] = {}
         for hdr_tr in outer_rows[:2]:
             ths = hdr_tr.find_all("th", recursive=False)
             if ths:
                 for col_idx, th in enumerate(ths):
                     th_txt = th.get_text(" ", strip=True).lower()
+                    headers[fold_vi(th_txt)] = col_idx
                     if any(cue in th_txt for cue in _RESTRICTION_HEADER_CUES):
                         note_col_idx = col_idx
-                        break
                 break
         i = 0
         while i < len(outer_rows):
             tr = outer_rows[i]
             tds = [td for td in tr.find_all("td", recursive=False)]
-            if len(tds) < 8:
+            if not tds:
                 i += 1
                 continue
             group = tds[0].get_text(" ", strip=True)
-            if not group or not re.match(r"^[A-Za-z0-9_/-]+$", group):
+            valid_group = _looks_like_group_token(group)
+            row_demand = summer and demand_notice(tr.get_text(" ", strip=True))
+            if summer and (group.upper() in SUMMER_DEMAND_GROUPS or row_demand):
+                saw_demand = True
+                if valid_group:
+                    demand_labels[group] = None
                 i += 1
                 continue
-            dk_raw = tds[1].get_text(" ", strip=True)
+            if not valid_group or (len(tds) < 8 and not (summer and "nhom" in headers)):
+                i += 1
+                continue
+            dk_raw = tds[1].get_text(" ", strip=True) if len(tds) > 1 else ""
             reg: int | None = None
             cap: int | None = None
             m_cap = re.search(r"(\d+)\s*/\s*(\d+)", dk_raw)
@@ -103,6 +137,26 @@ def parse_dkmh_sections_html(
                     if cand_txt and len(cand_txt) >= 4 and _RESTRICTION_CELL_RE.search(cand_txt):
                         restriction_note = cand_txt[:160]
                         break
+            fields = {
+                key: tds[idx].get_text(" ", strip=True)
+                for key, idx in headers.items()
+                if idx < len(tds)
+            }
+            offering_type = next(
+                (
+                    fields[k]
+                    for k in (
+                        "loai hinh lop",
+                        "hinh thuc hoc",
+                        "loai lop",
+                        "hinh thuc giang day",
+                        "offering type",
+                    )
+                    if fields.get(k)
+                ),
+                "",
+            )
+            meeting_types: set[str] = set()
 
             slots: list[WorkspaceSlot] = []
             has_tba_meeting = False
@@ -111,6 +165,22 @@ def parse_dkmh_sections_html(
                 if inner_tbl is not None:
                     for itr in inner_tbl.find_all("tr"):
                         itds = [td.get_text(" ", strip=True) for td in itr.find_all("td")]
+                        if len(itds) >= 6 and fold_vi(itds[4]) in {
+                            "lt",
+                            "tn",
+                            "th",
+                            "lab",
+                            "online",
+                            "ly thuyet",
+                            "thi nghiem",
+                            "thuc hanh",
+                            "thuc tap",
+                            "do an",
+                            "luan van",
+                            "truc tuyen",
+                            "xuong",
+                        }:
+                            meeting_types.add(itds[4])
                         if len(itds) < 4:
                             continue
                         day_txt = itds[0].lower().strip()
@@ -170,6 +240,11 @@ def parse_dkmh_sections_html(
                         )
                     i += 1  # consume meeting row
 
+            if summer and demand_round and not slots and not has_tba_meeting:
+                saw_demand = True
+                demand_labels[group] = None
+                i += 1
+                continue
             if has_tba_meeting:
                 tba_tag = "Có buổi Lab/TN chưa xếp lịch (TBA)"
                 restriction_note = (
@@ -178,7 +253,7 @@ def parse_dkmh_sections_html(
                     else (restriction_note or tba_tag)
                 )
 
-            if slots:
+            if slots or summer:
                 sections.append(
                     WorkspaceSection(
                         code=upper_code,
@@ -187,14 +262,53 @@ def parse_dkmh_sections_html(
                         capacity=cap,
                         action=action_txt,
                         restriction_note=restriction_note,
+                        has_tba=has_tba_meeting or not slots,
+                        billable_credits=billable_count(
+                            next((v for k, v in fields.items() if k in BILLABLE_HEADERS), "")
+                        ),
+                        billing_term=next(
+                            (
+                                fields[k]
+                                for k in ("hoc ky tinh phi", "hoc ky hoc phi", "billing term")
+                                if fields.get(k)
+                            ),
+                            "",
+                        ),
+                        billing_program=next(
+                            (
+                                fields[k]
+                                for k in (
+                                    "chuong trinh hoc phi",
+                                    "chuong trinh tinh phi",
+                                    "billing program",
+                                )
+                                if fields.get(k)
+                            ),
+                            "",
+                        ),
+                        offering_type=offering_type
+                        or (next(iter(meeting_types)) if len(meeting_types) == 1 else ""),
                         slots=tuple(slots),
                     )
                 )
             i += 1
-    if require_grid and not sections and (not grids or any(grid.find("td") for grid in grids)):
-        # An interrupted login, malformed row or unscheduled group is not an empty offering.
-        raise ValueError(f"Chưa xác nhận được danh sách lớp của {upper_code}.")
-    return sections
+    if not sections and not saw_demand:
+        text = fold_vi(soup.get_text(" ", strip=True)).strip(" .!")
+        confirmed_empty = bool(
+            re.fullmatch(
+                r"(?:khong co (?:du lieu|lop|nhom(?: lop)?)|chua (?:mo lop|co nhom)|khong mo lop|0 nhom)(?: nao)?",
+                text,
+            )
+        )
+        if summer and not confirmed_empty and not grids and demand_notice(text):
+            saw_demand = True
+        elif (
+            require_grid
+            and not confirmed_empty
+            and (not grids or any(grid.find("td") for grid in grids))
+        ):
+            raise ValueError(f"Chưa xác nhận được danh sách lớp của {upper_code}.")
+    return DkmhOffering(sections, tuple(demand_labels) if saw_demand else None)
 
 
 _NON_GROUP_CELL_TOKENS: frozenset[str] = frozenset(
@@ -217,8 +331,18 @@ def _looks_like_group_token(raw: str) -> bool:
 
 def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
     """Parse already-registered courses and groups from ``getKetQuaDangKy.action`` HTML."""
+    return _parse_registration_evidence(html)[0]
+
+
+def _parse_registration_evidence(
+    html: str,
+    *,
+    summer: bool = False,
+    demand_round: bool = False,
+) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
     soup = BeautifulSoup(html, "html.parser")
     registered: dict[str, str] = {}
+    demand: dict[str, tuple[str, ...]] = {}
     for panel in soup.find_all("div", class_="panel"):
         title = panel.find(class_="panel-title")
         if title is None:
@@ -228,17 +352,21 @@ def parse_dkmh_ketqua_html(html: str) -> dict[str, str]:
             continue
         code = m_code.group(1)
         tbl = panel.find("table")
-        if tbl is None:
-            continue
-        for tr in tbl.find_all("tr"):
+        panel_demand = summer and demand_notice(panel.get_text(" ", strip=True))
+        labels: dict[str, None] = {}
+        for tr in tbl.find_all("tr") if tbl else ():
             tds = [td.get_text(" ", strip=True) for td in tr.find_all("td", recursive=False)]
-            if len(tds) >= 2 and _looks_like_group_token(tds[0]):
-                registered[code] = tds[0]
-                break
-            if len(tds) >= 3 and tds[0].isdigit() and _looks_like_group_token(tds[1]):
-                registered[code] = tds[1]
-                break
-    return registered
+            group_index = 1 if tds and tds[0].isdigit() else 0
+            if len(tds) <= group_index or not _looks_like_group_token(tds[group_index]):
+                continue
+            group = tds[group_index]
+            registered.setdefault(code, group)
+            if summer and (group.upper() in SUMMER_DEMAND_GROUPS or demand_round or panel_demand):
+                labels[group] = None
+        if labels or panel_demand:
+            demand[code] = tuple(labels)
+            registered.setdefault(code, "")
+    return registered, demand
 
 
 _DOT_CODE_WITH_ROUND_RE = re.compile(
@@ -1288,12 +1416,16 @@ def parse_mybk_ctdt_api_json(
                 or str(mand_raw or "").strip().lower() in {"1", "true", "bắt buộc", "bat buoc"}
             )
 
+            fee_tc = billable_count(first_field(row, BILLABLE_KEYS))
+            fee_term = first_field(row, BILLING_TERM_KEYS)
             prev = courses.get(code)
             if prev is not None:
                 courses[code] = WorkspaceCourse(
                     code=code,
                     name=prev.name if len(prev.name) >= len(name) else (name or code),
                     credits=credits_val if credits_val > 0 else prev.credits,
+                    billable_credits=fee_tc if fee_tc is not None else prev.billable_credits,
+                    billing_term=fee_term or prev.billing_term,
                     catalog=prev.catalog or catalog,
                     is_mandatory=prev.is_mandatory or is_mand,
                 )
@@ -1302,6 +1434,8 @@ def parse_mybk_ctdt_api_json(
                     code=code,
                     name=name or code,
                     credits=credits_val,
+                    billable_credits=fee_tc,
+                    billing_term=fee_term,
                     catalog=catalog,
                     is_mandatory=is_mand,
                 )
@@ -1466,6 +1600,8 @@ def parse_mybk_ctdt_api_json(
     return {
         "program_name": program_name,
         "program_code": program_code,
+        "billing_program": first_field(c_info, BILLING_PROGRAM_KEYS)
+        or first_field(s_info, BILLING_PROGRAM_KEYS),
         "faculty_name": faculty_name,
         "cohort_year": cohort_year,
         "student_class": student_class,
@@ -1566,10 +1702,12 @@ def parse_mybk_schedule_api_json(
         )
         normalized.append(
             {
-                "hocKy": active_term or str(item.get("semesterYear") or item.get("hocKy") or ""),
+                "hocKy": str(item.get("semesterYear") or item.get("hocKy") or active_term),
                 "maMonHoc": code,
                 "tenMonHoc": name,
                 "soTinChi": credits_raw if credits_raw is not None else 0,
+                "billable_credits": first_field(item, BILLABLE_KEYS)
+                or first_field(subj, BILLABLE_KEYS),
                 "nhomTo": group,
                 "thu": day_val if day_val is not None else "",
                 "gioHoc": gio_hoc,
@@ -1753,12 +1891,11 @@ def _parse_dkmh_search_all_ids(search_html: str) -> dict[str, tuple[str, str, in
                     break
         if code_idx >= 0 and code:
             name_c = cells[code_idx + 1] if code_idx + 1 < len(cells) else ""
-            tc_c = 3
+            tc_c = -1
             if code_idx + 2 < len(cells):
-                try:
-                    tc_c = int(float(cells[code_idx + 2]))
-                except ValueError:
-                    tc_c = 3
+                raw_tc = billable_count(cells[code_idx + 2])
+                if raw_tc is not None and raw_tc <= 30:
+                    tc_c = raw_tc
             found[code] = (mh_id, name_c, tc_c)
     return found
 
