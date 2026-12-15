@@ -7,13 +7,21 @@ import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any
 
 from bs4 import BeautifulSoup
 
-logger = logging.getLogger(__name__)
-
-from ..domain.models import Campus, Grade, WorkspaceCourse, WorkspaceSection, WorkspaceSlot
+from ..domain.calendar_math import format_semester_label, parse_semester_number, parse_vn_datetime
+from ..domain.models import (
+    Campus,
+    ExamEvent,
+    Grade,
+    WorkspaceCourse,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
 from ..domain.schedule import (
     campus as detect_campus,
 )
@@ -22,7 +30,7 @@ from ..domain.schedule import (
     normalize_mybk_grade,
     parse_week_mask,
 )
-from ..domain.text import fold_vi
+from ..domain.text import fold_vi, norm_alnum
 from .offering_evidence import (
     BILLABLE_HEADERS,
     BILLABLE_KEYS,
@@ -39,6 +47,154 @@ from .security import (
     _CTDT_OR_GRADE_CODE_RE,
 )
 from .tkb_paste_parser import extract_tkb_rows_from_json, parse_tkb_rows_from_tables
+
+logger = logging.getLogger(__name__)
+
+
+# MyBK uses compact column names in the exam feed and Vietnamese labels in HTML.
+_EXAM_FIELDS = {
+    "term": ("hocky", "mahocky", "hockytkb", "hockynamhoc", "hknh", "semester", "semesteryear"),
+    "code": ("mamonhoc", "mamh", "mamon", "mahocphan", "coursecode", "monhoc"),
+    "name": ("tenmonhoc", "tenmon", "tenhocphan", "coursename", "monhoc"),
+    "kind": ("loaithi", "kythi", "examtype"),
+    "date": ("ngaythi", "ngay", "examdate"),
+    "time": ("giobd", "giobatdau", "giothi", "gio", "thoigian", "examtime"),
+    "end": ("giokt", "gioketthuc", "endtime"),
+    "minutes": (
+        "tongsophut",
+        "tongsophutthi",
+        "thoigianthiphut",
+        "thoiluongphut",
+        "sophut",
+        "sophutthi",
+        "phutthi",
+        "thoigianthi",
+        "thoiluong",
+        "duration",
+    ),
+    "room": ("maphong", "phongthi", "phong", "room"),
+    "campus": ("macoso", "coso", "cosothi", "campus"),
+}
+_EXAM_CLOCK = re.compile(r"(\d{1,2})\s*[:gh]\s*(\d{2})(?::00)?", re.IGNORECASE)
+
+
+def _exam_interval(row: dict[str, str]) -> tuple[datetime, datetime] | None:
+    day = parse_vn_datetime(row["date"])
+    times = re.split(r"\s*(?:[-–—]|đến|to)\s*", row["time"], maxsplit=1, flags=re.IGNORECASE)
+    first = _EXAM_CLOCK.fullmatch(times[0])
+    if day is None or not first:
+        return None
+    try:
+        start = day.replace(hour=int(first[1]), minute=int(first[2]))
+        finish = times[1] if len(times) == 2 else row["end"]
+        if finish:
+            last = _EXAM_CLOCK.fullmatch(finish)
+            if not last:
+                return None
+            end = day.replace(hour=int(last[1]), minute=int(last[2]))
+        else:
+            minutes = re.fullmatch(r"(\d{1,3})(?:\s*phút)?", row["minutes"], re.IGNORECASE)
+            if not minutes:
+                return None
+            end = start + timedelta(minutes=int(minutes[1]))
+    except ValueError:
+        return None
+    return (start, end) if start < end and start.date() == end.date() else None
+
+
+def _exam_rows(rows: Iterable[dict[str, Any]], term_hint: str) -> tuple[list[ExamEvent], list[str]]:
+    events: dict[tuple[str, str, str, datetime, datetime, str, str], ExamEvent] = {}
+    warnings: list[str] = []
+    for raw in rows:
+        values = {
+            norm_alnum(k).replace(" ", ""): str(v).strip()
+            for k, v in raw.items()
+            if isinstance(v, (str, int)) and not isinstance(v, bool)
+        }
+        row = {
+            field: next((values[key] for key in keys if values.get(key)), "")
+            for field, keys in _EXAM_FIELDS.items()
+        }
+        course = row["code"] or row["name"]
+        match = _CTDT_OR_GRADE_CODE_RE.search(course.upper())
+        if not match:
+            warnings.append("Không đọc được mã môn thi.")
+            continue
+        code = match[1]
+        kind = fold_vi(row["kind"])
+        mid = bool(re.search(r"\b(gk|midterm|giua (?:hoc )?k[yi])\b", kind))
+        final = bool(re.search(r"\b(ck|final|cuoi (?:hoc )?k[yi])\b", kind))
+        if mid == final:
+            warnings.append(f"{code}: chưa rõ giữa kỳ hay cuối kỳ.")
+            continue
+        term = row["term"]
+        if term in {"1", "2", "3"}:
+            year = values.get("namhoc", "")
+            if re.fullmatch(r"20\d{2}", year):
+                term = year + term
+            elif term_hint.endswith(term):
+                term = term_hint
+        semester = parse_semester_number(term or term_hint, default=0)
+        interval = _exam_interval(row)
+        if not semester or interval is None:
+            warnings.append(f"{code}: kiểm tra lại học kỳ, ngày, giờ hoặc thời lượng thi.")
+            continue
+        start, end = interval
+        name = row["name"] or course
+        if name.upper().startswith(code):
+            name = name[len(code) :].lstrip(" -–—:")
+        event = ExamEvent(
+            term=format_semester_label(semester),
+            kind="midterm" if mid else "final",
+            course_code=code,
+            name=name or code,
+            start_at=start,
+            end_at=end,
+            room=row["room"],
+            campus=row["campus"],
+        )
+        events[event.term, event.kind, code, start, end, event.room, event.campus] = event
+    return sorted(events.values(), key=lambda e: (e.start_at, e.course_code)), warnings
+
+
+def parse_mybk_exam_schedule_html(
+    html: str, *, term_hint: str = ""
+) -> tuple[list[ExamEvent], list[str]]:
+    """Use only exam tables, never dates in navigation, notes or update timestamps."""
+    soup = BeautifulSoup(html, "html.parser")
+    records = []
+    for table in soup.find_all("table"):
+        heading = table.caption or table.find_previous(["h1", "h2", "h3", "h4"])
+        label = heading.get_text(" ", strip=True) if heading else ""
+        term = parse_semester_number(
+            re.sub(r"\bHK\s+", "HK", label, flags=re.IGNORECASE), default=0
+        )
+        headers: list[str] = []
+        for tr in table.find_all("tr"):
+            cells = [cell.get_text(" ", strip=True) for cell in tr.find_all(["td", "th"])]
+            if not headers:
+                keys = [norm_alnum(cell).replace(" ", "") for cell in cells]
+                if all(set(keys).intersection(_EXAM_FIELDS[k]) for k in ("date", "time")):
+                    headers = keys
+                continue
+            if len(cells) < 2 or tr.find("th"):
+                continue
+            record = dict(zip(headers, cells, strict=False))
+            if not any(key in headers for key in _EXAM_FIELDS["kind"]):
+                record["loaithi"] = label
+            if term and not any(key in headers for key in _EXAM_FIELDS["term"]):
+                record["hocky"] = format_semester_label(term)
+            records.append(record)
+    return _exam_rows(records, term_hint)
+
+
+def parse_mybk_exam_schedule_json(
+    payload: Any, *, term_hint: str
+) -> tuple[list[ExamEvent], list[str]]:
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("MyBK chưa trả về bảng lịch thi hợp lệ.")
+    return _exam_rows(rows, term_hint)
 
 
 def _scrub_sections_for_shared_cache(secs: list[WorkspaceSection]) -> list[WorkspaceSection]:

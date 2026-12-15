@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -190,6 +191,29 @@ class TkbCalendarRow(BaseModel):
     room: str = ""
     campus: str = ""
     weeks: tuple[int | None, ...] = ()
+
+
+class ExamEvent(BaseModel):
+    """Normalized read-only MyBK exam event for BKalendar and Google Calendar export."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    term: str = Field(pattern=r"^HK\d{2}[123]$")
+    kind: Literal["midterm", "final"]
+    course_code: Code
+    name: Text
+    start_at: datetime
+    end_at: datetime
+    room: str = ""
+    campus: str = ""
+
+    @model_validator(mode="after")
+    def _validate_exam_interval(self) -> Self:
+        if self.start_at.tzinfo is None or self.end_at.tzinfo is None:
+            raise ValueError("exam timestamps must include timezone")
+        if self.end_at <= self.start_at:
+            raise ValueError("exam end must be after start")
+        return self
 
 
 class _Base(BaseModel):

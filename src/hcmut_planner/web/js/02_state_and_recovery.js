@@ -146,6 +146,7 @@
     activeTerm: "",
     googleClientId: "",
     dkmhGoogleUrl: "",
+    examSchedule: null,
     calExport: {
       source: "current_tkb",
       planScope: "current_week",

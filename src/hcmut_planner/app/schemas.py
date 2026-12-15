@@ -243,8 +243,14 @@ class CustomCalendarBlock(_RequestDto):
         return self
 
 
+class ExamScanRequest(_RequestDto):
+    semester: str = Field(default="", pattern=r"^(?:HK\d{2}[123])?$")
+
+
 class CalendarExportRequest(_RequestDto):
-    source: Literal["current_tkb", "plan", "paste", "dkmh_window"] = "current_tkb"
+    source: Literal["current_tkb", "plan", "paste", "dkmh_window", "exam_schedule"] = "current_tkb"
+    exam_kind: Literal["midterm", "final"] | None = None
+    exam_revision: str = Field(default="", max_length=24)
     rank: int = Field(default=1, ge=1, le=200)
     selection_id: str = Field(default="", max_length=32)
     variant_index: StrictInt = Field(default=1, ge=1, le=30)

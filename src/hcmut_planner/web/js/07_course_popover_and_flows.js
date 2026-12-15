@@ -795,6 +795,7 @@
     const alreadyOpenForExpiry =
       Boolean(loginModal && !loginModal.hidden && state.loginContext === "session_expired");
     state.hasMybkSession = false;
+    if (state.examSchedule) resetExamSchedule();
     state.mybkSessionAgeSeconds = null;
     state.studentName = "";
     state.forceAccountSwitch = true;
@@ -855,6 +856,7 @@
     try {
       const data = await apiPost("/api/session/ping", {});
       state.hasMybkSession = Boolean(data.has_mybk_session);
+      if (!state.hasMybkSession && state.examSchedule) resetExamSchedule();
       state.mybkSessionAgeSeconds =
         data.mybk_session_age_seconds != null ? Number(data.mybk_session_age_seconds) : null;
       applyDeploymentModeUi();

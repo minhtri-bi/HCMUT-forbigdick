@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261214hk3">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261215exams">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -2332,7 +2332,7 @@
             </section>
 
             <!-- View 5: Dedicated Full-Canvas BKalendar Studio -->
-            <section class="stage-view" id="viewBkalendar" hidden aria-label="BKalendar — Đồng bộ Thời khóa biểu và Google Calendar">
+            <section class="stage-view" id="viewBkalendar" hidden aria-label="BKalendar — Thời khóa biểu, lịch thi và Google Calendar">
               <header class="bkal-hero bkal-unified-header">
                 <div class="bkal-hero-title-row">
                   <h2>BKalendar</h2>
@@ -2340,6 +2340,9 @@
                 <div class="cal-source-tabs bkal-source-tabs" id="calSourceTabs" role="tablist" aria-label="Chọn nguồn lịch xuất">
                   <button type="button" class="cal-source-tab is-active" id="tabCalCurrentTkb" data-cal-source="current_tkb" role="tab" aria-selected="true">
                     TKB MyBK
+                  </button>
+                  <button type="button" class="cal-source-tab" id="tabCalExam" data-cal-source="exam_schedule" role="tab" aria-selected="false" aria-controls="calPaneExam">
+                    Lịch thi
                   </button>
                   <button type="button" class="cal-source-tab" id="tabCalPlan" data-cal-source="plan" role="tab" aria-selected="false">
                     Phương án
@@ -2370,6 +2373,38 @@
                         <button type="button" class="btn btn-secondary btn-xs" id="btnClearCalPaste">Xóa</button>
                       </div>
                     </div>
+                  </div>
+
+                  <div class="cal-source-pane" id="calPaneExam" role="tabpanel" aria-labelledby="tabCalExam" hidden>
+                    <div class="cal-status-bar">
+                      <a class="text-btn" href="https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/lich-thi" target="_blank" rel="noopener noreferrer">Lịch thi MyBK ↗</a>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnScanExam">Quét lịch thi</button>
+                    </div>
+                    <div class="cal-options-grid">
+                      <div class="field-group">
+                        <label for="inpExamTerm">Học kỳ thi</label>
+                        <input id="inpExamTerm" class="mono" type="text" maxlength="7" list="calExamTerms" placeholder="VD: HK261" autocomplete="off">
+                        <datalist id="calExamTerms"></datalist>
+                      </div>
+                      <div class="field-group">
+                        <label for="selExamReminder">Nhắc trước</label>
+                        <select id="selExamReminder">
+                          <option value="0">Không nhắc</option>
+                          <option value="30">30 phút</option>
+                          <option value="60" selected>1 giờ</option>
+                          <option value="1440">1 ngày</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="seg-group cal-scope-switch" id="calExamKinds" role="group" aria-label="Chọn đợt thi">
+                      <button type="button" class="seg-btn is-active" data-exam-kind="midterm" aria-pressed="true">Giữa kỳ</button>
+                      <button type="button" class="seg-btn" data-exam-kind="final" aria-pressed="false">Cuối kỳ</button>
+                    </div>
+                    <div id="calExamStatus" class="muted" role="status"></div>
+                    <details id="calExamWarnings" hidden>
+                      <summary></summary>
+                      <ul></ul>
+                    </details>
                   </div>
 
                   <!-- Source 2: Active Selected Plan -->
@@ -2454,7 +2489,8 @@
                         <span class="ui-switch-label">Kèm nhắc ĐKMH</span>
                       </label>
                     </div>
-
+                  </div>
+                  <div id="calExportActions">
                     <div class="bkal-action-bar">
                       <button type="button" class="btn btn-primary" id="btnPushGcalApi">Thêm vào Google Calendar</button>
                       <button type="button" class="btn btn-secondary" id="btnDownloadCalIcs">Tải .ics</button>
@@ -2465,7 +2501,7 @@
                 </section>
 
                 <!-- Right Column: Visual Weekly Timetable Grid + Event List -->
-                <aside class="bkal-pane bkal-preview-pane" aria-label="Xem trước thời khóa biểu">
+                <aside class="bkal-pane bkal-preview-pane" aria-label="Xem trước lịch">
                   <div class="cal-preview-head bkal-preview-head">
                     <div class="seg-group bkal-view-switch" id="bkalPreviewViewSwitch" role="tablist" aria-label="Kiểu xem trước">
                       <button type="button" class="seg-btn is-active" data-bkal-view="grid" role="tab" aria-selected="true">Lưới tuần</button>
@@ -4084,8 +4120,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261214hk3"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261214hk3"></script>
+  <script src="/static/sfx.js?v=20261215exams"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261215exams"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

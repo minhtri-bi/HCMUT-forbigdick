@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import inspect
 import logging
+import secrets
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -21,9 +22,11 @@ from ..catalog.demo import build_demo_extra_course_and_sections
 from ..domain.grade import is_grade_passed
 from ..domain.models import (
     CustomBusySlot,
+    ExamEvent,
     WorkspaceCourse,
     WorkspaceSection,
 )
+from ..mybk.exam_schedule import scan_exam_schedule_readonly
 from ..mybk.http_client import ScanProgress, _normalize_hcmut_username
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.scanner import (
@@ -33,7 +36,7 @@ from ..mybk.scanner import (
     scan_mybk_readonly,
 )
 from ..mybk.seat_radar import SeatFeedHub
-from ..mybk.security import has_valid_mybk_cookies
+from ..mybk.security import _SESSION_EXPIRED_MSG, has_valid_mybk_cookies
 from ..rules.term_policy import term_policy
 from .errors import (
     PublicDemoForbiddenError,
@@ -154,6 +157,10 @@ class MybkSessionRunner:
         self._ctdt_tkb_cache: tuple[str, float, dict[str, Any], dict[str, Any], str] | None = None
         self._last_username_norm: str = ""
         self._auth_generation: int = 0
+        self._exam_student_code = ""
+        self._exam_revision = ""
+        self._exams: tuple[ExamEvent, ...] = ()
+        self._exam_workspace_version = -1
         self._extra_fetch_in_flight: bool = False
         self._tickets: dict[_ScanTicket, FifoScanQueue] = {}
 
@@ -205,6 +212,9 @@ class MybkSessionRunner:
         if bump_generation:
             self._auth_generation += 1
         self.mybk_storage_state = None
+        self._exam_student_code = ""
+        self._exam_revision = ""
+        self._exams = ()
         self.workspace_store.scan_generation = None
         self.mybk_session_updated_at = None
         self.student_name = ""
@@ -269,6 +279,63 @@ class MybkSessionRunner:
             with self.scan_semaphore:
                 return run()
         return run()
+
+    def scan_exams(self, semester: str) -> dict[str, Any]:
+        """Keep private results outside the workspace, disk cache and solver revision."""
+        store = self.workspace_store
+        with self.lock:
+            if self.public_demo or store.is_demo_workspace():
+                raise PublicDemoForbiddenError("Dữ liệu mẫu không có lịch thi MyBK.")
+            if not self.has_mybk_session():
+                raise ValueError(_SESSION_EXPIRED_MSG)
+            if self.scan_status == "running":
+                raise ValueError("Hãy chờ MyBK quét xong rồi mở lại Lịch thi.")
+            version = store.version
+            generation = self._auth_generation
+            hint = semester or (store.workspace.active_term if store.workspace else "")
+            storage = self.mybk_storage_state
+            student = self._exam_student_code
+            revision = self._exam_revision = secrets.token_hex(12)
+            self._exams = ()
+
+        def read_page() -> tuple[list[ExamEvent], list[str]]:
+            with self.lock:
+                if generation != self._auth_generation or revision != self._exam_revision:
+                    raise StaleWorkspaceError()
+            return scan_exam_schedule_readonly(
+                storage_state=storage, term_hint=hint, student_code=student
+            )
+
+        events, warnings = self.run_with_scan_slot(read_page)
+        with self.lock:
+            if (
+                store.closed
+                or version != store.version
+                or generation != self._auth_generation
+                or revision != self._exam_revision
+                or not self.has_mybk_session()
+            ):
+                raise StaleWorkspaceError()
+            self._exam_workspace_version = version
+            self._exams = tuple(events)
+        counts: dict[str, dict[str, int]] = {}
+        for event in events:
+            counts.setdefault(event.term, {"midterm": 0, "final": 0})[event.kind] += 1
+        return {"ok": True, "revision": revision, "terms": counts, "warnings": warnings}
+
+    def exam_events_locked(self, revision: str, semester: str, kind: str) -> tuple[ExamEvent, ...]:
+        if (
+            not revision
+            or revision != self._exam_revision
+            or self.workspace_store.closed
+            or self._exam_workspace_version != self.workspace_store.version
+            or not self.has_mybk_session()
+        ):
+            raise StaleWorkspaceError()
+        events = tuple(e for e in self._exams if e.term == semester and e.kind == kind)
+        if not events:
+            raise ValueError("Không có ca thi cho học kỳ và loại thi đã chọn.")
+        return events
 
     def logout_mybk(self, *, on_logout_locked: Callable[[], None] | None = None) -> None:
         with self.lock:
@@ -866,6 +933,8 @@ class MybkSessionRunner:
                     if fresh_session_box:
                         self.mybk_storage_state = fresh_session_box
                         self.mybk_session_updated_at = monotonic()
+                        if ctdt_tkb_box.get("exam_student_code"):
+                            self._exam_student_code = ctdt_tkb_box["exam_student_code"]
                     self.scan_progress.stage = "done"
                     self.scan_progress.percent = 100
                     self.scan_status = "done"

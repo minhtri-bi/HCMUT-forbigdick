@@ -1,5 +1,14 @@
 [
   {
+    "id": "2026-12-15-tach-lich-thi-giua-ky-va-cuo",
+    "deployed_at": "2026-12-15T22:59:15+07:00",
+    "title": "Tách lịch thi giữa kỳ và cuối kỳ trong BKalendar",
+    "bullets": [
+      "BKalendar: mở Lịch thi để quét MyBK, kiểm tra giờ và phòng thi, rồi thêm riêng từng đợt vào Google Calendar hoặc tải tệp .ics."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-14-xep-lich-he-va-du-toan-hoc-p",
     "deployed_at": "2026-12-14T10:50:08+07:00",
     "title": "Xếp lịch hè và dự toán học phí",

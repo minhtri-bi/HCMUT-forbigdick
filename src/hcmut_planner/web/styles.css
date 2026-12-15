@@ -17256,6 +17256,41 @@ details.bkal-err-details .mono {
 
 .bkal-unified-header .bkal-source-tabs {
   margin: 0;
+  grid-template-columns: repeat(4, minmax(0, auto));
+  max-width: 100%;
+}
+
+#calExamStatus,
+#calExamWarnings {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#calExamWarnings {
+  color: var(--amber);
+}
+
+#calExamWarnings summary {
+  min-height: 28px;
+  cursor: pointer;
+}
+
+#calExamWarnings ul {
+  padding-inline-start: 18px;
+  margin: 0;
+}
+
+#calExamKinds .seg-btn {
+  flex: 1;
+  min-height: 36px;
+}
+
+@media (max-width: 600px) {
+  .bkal-unified-header .bkal-source-tabs {
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* Auto-Detected Major & CTĐT Credit Cross-Check Strip */

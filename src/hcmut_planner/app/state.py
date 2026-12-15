@@ -60,6 +60,7 @@ from ..mybk.tkb_paste_parser import parse_bkalendar_paste
 from ..planner.calendar_ics import (
     build_calendar_export_bundle,
     build_dkmh_window_event,
+    build_exam_calendar_bundle,
     rows_from_selected_plan,
 )
 from ..rules.term_policy import term_policy
@@ -1359,6 +1360,15 @@ def _build_calendar_bundle_for_state(
     cur_state: AppState, req: CalendarExportRequest
 ) -> dict[str, Any]:
     """Resolve schedule source + DKMH window for calendar preview and .ics export."""
+    if req.source == "exam_schedule":
+        if req.exam_kind is None:
+            raise ValueError("Chọn Giữa kỳ hoặc Cuối kỳ trước khi xuất lịch thi.")
+        with cur_state.lock:
+            exams = cur_state.session_runner.exam_events_locked(
+                req.exam_revision, req.semester, req.exam_kind
+            )
+        return build_exam_calendar_bundle(exams, reminder_minutes=req.reminder_minutes)
+
     with cur_state.lock:
         ws = cur_state.workspace
         chosen_plan = None
