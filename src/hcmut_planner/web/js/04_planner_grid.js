@@ -352,6 +352,7 @@
   }
 
   function applyDeploymentModeUi() {
+    if (state.calExport.source === "exam_schedule") syncExamControls();
     const demoMode = Boolean(state.publicDemo);
     const cloudMode = Boolean(state.cloudMode) && !demoMode;
     const allowInteractive = Boolean(state.allowInteractiveBrowser) && !demoMode && !cloudMode;
@@ -1197,6 +1198,7 @@
   function invalidateWorkspaceRequests() {
     if ($("tuitionDialog")?.open) $("tuitionDialog").close();
     state.workspaceEpoch++;
+    if (state.examSchedule) resetExamSchedule();
     state.pendingVariantSelection = null;
     selectRoadmapInput(null);
     state.pendingSolve = null;

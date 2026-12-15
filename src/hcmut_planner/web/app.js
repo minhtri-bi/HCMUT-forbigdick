@@ -2496,6 +2496,7 @@
     activeTerm: "",
     googleClientId: "",
     dkmhGoogleUrl: "",
+    examSchedule: null,
     calExport: {
       source: "current_tkb",
       planScope: "current_week",
@@ -5231,6 +5232,7 @@
   }
 
   function applyDeploymentModeUi() {
+    if (state.calExport.source === "exam_schedule") syncExamControls();
     const demoMode = Boolean(state.publicDemo);
     const cloudMode = Boolean(state.cloudMode) && !demoMode;
     const allowInteractive = Boolean(state.allowInteractiveBrowser) && !demoMode && !cloudMode;
@@ -6076,6 +6078,7 @@
   function invalidateWorkspaceRequests() {
     if ($("tuitionDialog")?.open) $("tuitionDialog").close();
     state.workspaceEpoch++;
+    if (state.examSchedule) resetExamSchedule();
     state.pendingVariantSelection = null;
     selectRoadmapInput(null);
     state.pendingSolve = null;
@@ -13364,6 +13367,7 @@
     const alreadyOpenForExpiry =
       Boolean(loginModal && !loginModal.hidden && state.loginContext === "session_expired");
     state.hasMybkSession = false;
+    if (state.examSchedule) resetExamSchedule();
     state.mybkSessionAgeSeconds = null;
     state.studentName = "";
     state.forceAccountSwitch = true;
@@ -13424,6 +13428,7 @@
     try {
       const data = await apiPost("/api/session/ping", {});
       state.hasMybkSession = Boolean(data.has_mybk_session);
+      if (!state.hasMybkSession && state.examSchedule) resetExamSchedule();
       state.mybkSessionAgeSeconds =
         data.mybk_session_age_seconds != null ? Number(data.mybk_session_age_seconds) : null;
       applyDeploymentModeUi();
@@ -18501,6 +18506,7 @@
   function buildGcalCalendarTargetKey(preview, source) {
     const sem = String(preview.semester || "").trim().toUpperCase();
     if (!sem) throw new Error("Chưa xác định được học kỳ để xuất lịch.");
+    if (source === "exam_schedule") return `${source}::${sem}::${preview.exam_kind}`;
     const summary = String(preview?.calendar_name || "BK Plan — Thời khóa biểu")
       .trim()
       .toLowerCase()
@@ -18691,6 +18697,17 @@
   function buildCalendarExportPayload(overrides = {}) {
     const rawPaste = String($("inpCalPaste")?.value || "");
     const effectiveSource = effectiveCalSource(overrides.source ?? state.calExport.source, rawPaste);
+    if (effectiveSource === "exam_schedule") {
+      const exam = state.examSchedule;
+      return {
+        source: effectiveSource,
+        semester: exam?.term || "",
+        exam_kind: exam?.kind || "midterm",
+        exam_revision: exam?.revision || "",
+        reminder_minutes: Number($("selExamReminder").value),
+        include_dkmh_window: false,
+      };
+    }
     const reminderVal = Number(overrides.reminder_minutes ?? $("selCalReminder")?.value ?? 15);
     const safeReminder = Number.isFinite(reminderVal)
       ? Math.max(0, Math.min(1440, Math.round(reminderVal)))
@@ -18731,6 +18748,7 @@
 
   function computeCalPayloadKey(overrides = {}) {
     const payload = buildCalendarExportPayload(overrides);
+    if (payload.source === "exam_schedule") return JSON.stringify(payload);
     const clusters = state.result?.clusters || [];
     const selectedPlan = getSelectedPlan();
     const activeForRank = state.activeVariantByRank?.[payload.rank] || null;
@@ -18900,6 +18918,102 @@
     );
   }
 
+  function resetExamSchedule() {
+    state.examSchedule = null;
+    $("inpExamTerm").value = "";
+    $("calExamTerms").replaceChildren();
+    const warnings = $("calExamWarnings");
+    warnings.open = false;
+    warnings.querySelector("ul").replaceChildren();
+    if (state.calExport.source === "exam_schedule") {
+      state.calExport.preview = null;
+      state.calExport.previewKey = "";
+      setCalGapiStatus("");
+      renderCalendarPreview(null);
+      syncCalendarModalUi();
+    }
+  }
+
+  function syncExamControls() {
+    const exam = state.examSchedule;
+    const counts = exam?.terms?.[exam.term];
+    const demo = state.publicDemo || state.isDemoWorkspace;
+    const busy = Boolean(exam?.loading || state.calExport.pushing);
+    const scan = $("btnScanExam");
+    scan.disabled = demo || busy;
+    scan.textContent = !state.hasMybkSession && !demo ? "Đăng nhập MyBK"
+      : exam?.loading ? "Đang quét…" : exam?.revision ? "Quét lại" : "Quét lịch thi";
+    $("inpExamTerm").disabled = busy;
+    $("selExamReminder").disabled = busy;
+    $("calExamKinds").querySelectorAll("[data-exam-kind]").forEach((btn) => {
+      const kind = btn.dataset.examKind;
+      const active = kind === (exam?.kind || "midterm");
+      const label = kind === "midterm" ? "Giữa kỳ" : "Cuối kỳ";
+      btn.textContent = counts ? `${label} · ${counts[kind]}` : label;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = busy || !counts?.[kind];
+    });
+    $("calExamStatus").textContent = demo ? "Lịch thi chỉ có khi dùng tài khoản MyBK."
+      : !state.hasMybkSession ? "Đăng nhập MyBK để xem lịch thi."
+      : exam?.loading ? "Đang đọc lịch thi MyBK…"
+      : exam?.error || (counts ? `${exam.term} · Giờ Việt Nam` : exam?.revision
+        ? "Không có ca thi hợp lệ trong học kỳ này." : "Chọn học kỳ rồi quét lịch thi.");
+    $("calExamWarnings").hidden = !exam?.warnings?.length;
+    const ready = Boolean(counts?.[exam.kind] && state.calExport.preview?.event_count
+      && state.calExport.previewKey === computeCalPayloadKey());
+    $("btnPushGcalApi").disabled = busy || !ready;
+    $("btnDownloadCalIcs").disabled = busy || !ready;
+  }
+
+  function selectExamPeriod(exam, term, kind) {
+    const counts = exam.terms[term];
+    exam.term = term;
+    exam.kind = counts?.[kind] ? kind : counts?.midterm ? "midterm" : "final";
+    $("inpExamTerm").value = term;
+    state.calExport.preview = null;
+    state.calExport.previewKey = "";
+    renderCalendarPreview(null);
+    setCalGapiStatus("");
+    syncCalendarModalUi();
+    refreshCalendarPreview();
+  }
+
+  async function scanExamSchedule() {
+    if (state.publicDemo || state.isDemoWorkspace || state.examSchedule?.loading || state.calExport.pushing) return;
+    if (!state.hasMybkSession) {
+      $("btnOpenLogin").click();
+      return;
+    }
+    const term = formatTermShort($("inpExamTerm").value);
+    const exam = { term, kind: state.examSchedule?.kind || "midterm", loading: true };
+    state.examSchedule = exam;
+    state.calExport.preview = null;
+    state.calExport.previewKey = "";
+    $("calPreviewError").hidden = true;
+    setCalGapiStatus("");
+    renderCalendarPreview(null);
+    syncCalendarModalUi();
+    try {
+      if (term && !/^HK\d{2}[123]$/.test(term)) throw new Error("Nhập học kỳ theo mẫu HK261.");
+      const data = await apiPost("/api/calendar/exams/scan", { semester: term });
+      if (state.examSchedule !== exam) return;
+      Object.assign(exam, { revision: data.revision, terms: data.terms, warnings: data.warnings, loading: false });
+      const terms = Object.keys(data.terms).sort().reverse();
+      $("calExamTerms").replaceChildren(...terms.map((value) => new Option(value, value)));
+      const warnings = $("calExamWarnings");
+      warnings.querySelector("summary").textContent = `Bỏ qua ${data.warnings.length} dòng · Xem lý do`;
+      warnings.querySelector("ul").innerHTML = data.warnings.map((msg) => `<li>${escapeHtml(msg)}</li>`).join("");
+      if (state.calExport.source !== "exam_schedule") return;
+      selectExamPeriod(exam, term || terms[0] || "", exam.kind);
+    } catch (err) {
+      if (state.examSchedule !== exam) return;
+      exam.loading = false;
+      exam.error = err.message || "Không đọc được lịch thi. Hãy quét lại.";
+      if (state.calExport.source === "exam_schedule") syncCalendarModalUi();
+    }
+  }
+
   function syncCalendarModalUi() {
     const src = state.calExport.source;
     const plan = getSelectedPlan();
@@ -18918,7 +19032,17 @@
     if ($("calPaneCurrentTkb")) $("calPaneCurrentTkb").hidden = src !== "current_tkb";
     if ($("calPanePlan")) $("calPanePlan").hidden = src !== "plan";
     if ($("calPaneDkmh")) $("calPaneDkmh").hidden = src !== "dkmh_window";
-    if ($("bkalTimetableControls")) $("bkalTimetableControls").hidden = src === "dkmh_window";
+    const isExam = src === "exam_schedule";
+    $("calPaneExam").hidden = !isExam;
+    $("calExportActions").hidden = src === "dkmh_window";
+    $("btnBkalAddCustomBlock").hidden = isExam;
+    if ($("bkalTimetableControls")) $("bkalTimetableControls").hidden = isExam || src === "dkmh_window";
+    if (isExam) {
+      syncExamControls();
+    } else if (!state.calExport.pushing) {
+      $("btnPushGcalApi").disabled = false;
+      $("btnDownloadCalIcs").disabled = false;
+    }
     if ($("calPlanScopeWrap")) $("calPlanScopeWrap").hidden = src !== "plan";
     document.querySelectorAll("#calPlanScopeSwitch [data-cal-scope]").forEach((btn) => {
       const on = btn.dataset.calScope === (state.calExport.planScope || "current_week");
@@ -18983,14 +19107,14 @@
 
     const isDkmh = src === "dkmh_window";
     if ($("bkalPreviewViewSwitch")) {
-      $("bkalPreviewViewSwitch").hidden = isDkmh;
+      $("bkalPreviewViewSwitch").hidden = isDkmh || isExam;
       document.querySelectorAll("#bkalPreviewViewSwitch [data-bkal-view]").forEach((btn) => {
         const on = btn.dataset.bkalView === state.calExport.previewView;
         btn.classList.toggle("is-active", on);
         btn.setAttribute("aria-selected", String(on));
       });
     }
-    const showGrid = !isDkmh && state.calExport.previewView === "grid";
+    const showGrid = !isDkmh && !isExam && state.calExport.previewView === "grid";
     if ($("bkalWeekGridWrap")) $("bkalWeekGridWrap").hidden = !showGrid;
     if ($("calPreviewList")) $("calPreviewList").hidden = showGrid;
   }
@@ -19198,15 +19322,18 @@
 
     const src = state.calExport.source;
     const isDkmh = src === "dkmh_window";
-    const showGrid = !isDkmh && state.calExport.previewView === "grid";
+    const isExam = src === "exam_schedule";
+    const showGrid = !isDkmh && !isExam && state.calExport.previewView === "grid";
     if ($("bkalWeekGridWrap")) $("bkalWeekGridWrap").hidden = !showGrid;
     listEl.hidden = showGrid;
 
-    renderBkalWeekGrid(preview);
+    if (!isExam) renderBkalWeekGrid(preview);
 
     if (!preview) {
       sumEl.textContent = "";
-      if (src === "current_tkb" && state.currentTkbCount <= 0) {
+      if (isExam) {
+        listEl.innerHTML = `<div class="empty-state">Chưa có ca thi để xem trước.</div>`;
+      } else if (src === "current_tkb" && state.currentTkbCount <= 0) {
         listEl.innerHTML = buildBkalEmptyScanHtml();
       } else {
         listEl.innerHTML = `<div class="empty-state">Chưa có dữ liệu xem trước.</div>`;
@@ -19219,7 +19346,9 @@
     const courseCount = courseEvents.length || Number(preview.event_count ?? events.length);
     const holidays = Number(preview.excluded_holiday_weeks || 0);
     const parts = [];
-    if (isDkmh) {
+    if (isExam) {
+      parts.push(preview.calendar_name, `${events.length} ca thi`);
+    } else if (isDkmh) {
       parts.push(`${events.length} nhắc nhở`);
     } else if (preview.single_week_current) {
       const rangeLbl = preview.week_range_label || preview.start_monday || "";
@@ -19298,6 +19427,7 @@
     const payload = buildCalendarExportPayload(overrides);
     const reqKey = computeCalPayloadKey(overrides);
     if (
+      (payload.source === "exam_schedule" && !state.examSchedule?.terms?.[payload.semester]?.[payload.exam_kind]) ||
       (payload.source === "current_tkb" && state.currentTkbCount <= 0) ||
       (payload.source === "paste" && !payload.raw_paste.trim())
     ) {
@@ -19307,10 +19437,11 @@
       return null;
     }
     if (sumEl) sumEl.textContent = "Đang phân tích lịch...";
+    if (payload.source === "exam_schedule") syncExamControls();
     state.calExport.loading = true;
     try {
       const data = await apiPost("/api/calendar/preview", payload);
-      if (computeCalPayloadKey(overrides) !== reqKey) {
+      if (effectiveCalSource() !== payload.source || computeCalPayloadKey(overrides) !== reqKey) {
         return null;
       }
       state.calExport.preview = data;
@@ -19319,7 +19450,7 @@
       syncCalendarModalUi();
       return data;
     } catch (err) {
-      if (computeCalPayloadKey(overrides) !== reqKey) return null;
+      if (effectiveCalSource() !== payload.source || computeCalPayloadKey(overrides) !== reqKey) return null;
       state.calExport.preview = null;
       state.calExport.previewKey = "";
       if (errEl) {
@@ -19333,6 +19464,7 @@
       if ($("calPreviewList")) {
         $("calPreviewList").innerHTML = "";
       }
+      if (payload.source === "exam_schedule") syncExamControls();
       return null;
     } finally {
       state.calExport.loading = false;
@@ -19359,6 +19491,7 @@
       showToast(`Không thể xuất file .ics: ${err.message}`, "error");
     } finally {
       if (triggerBtn) triggerBtn.disabled = false;
+      if (state.calExport.source === "exam_schedule") syncExamControls();
     }
   }
 
@@ -19418,6 +19551,7 @@
     const pushBtn = $("btnPushGcalApi");
     state.calExport.pushing = true;
     if (pushBtn) pushBtn.disabled = true;
+    if (state.calExport.source === "exam_schedule") syncExamControls();
     let failureMessage = "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.";
     try {
       const wantKey = computeCalPayloadKey();
@@ -19438,6 +19572,11 @@
       const isSingleDkmhReminder = events.length === 1 && Boolean(events[0]?.is_dkmh_reminder);
       const calSummary = preview.calendar_name || "BK Plan — Thời khóa biểu";
       const targetKey = buildGcalCalendarTargetKey(preview, source);
+      if (source === "exam_schedule" && state.examSchedule?.warnings?.length
+          && loadGcalCalendarRegistry()[targetKey]?.batchId) {
+        setCalGapiStatus("MyBK có dòng chưa đọc được. Chưa thay lịch cũ. Kiểm tra các dòng bị bỏ qua rồi quét lại.", "error");
+        return;
+      }
       setCalGapiStatus("Đang tải Google OAuth...", "info");
       await loadGoogleGsiScript();
 
@@ -19521,7 +19660,7 @@
           const evBody = tagGcalEventBody(rawBody, {
             targetKey,
             batchId,
-            kind: isSingleDkmhReminder ? "dkmh_reminder" : "schedule",
+            kind: source === "exam_schedule" ? preview.exam_kind : isSingleDkmhReminder ? "dkmh_reminder" : "schedule",
           });
 
           let insRes = null;
@@ -19635,10 +19774,12 @@
     } finally {
       state.calExport.pushing = false;
       if (pushBtn) pushBtn.disabled = false;
+      if (state.calExport.source === "exam_schedule") syncExamControls();
     }
   }
 
   function initBkalendarViewState(preferredSource = null) {
+    if (state.examSchedule) resetExamSchedule();
     const hasPlans = Boolean(state.result?.clusters?.length);
     const defaultSrc =
       preferredSource ||
@@ -19774,10 +19915,49 @@
     if (!btn) return;
     const nextSrc = btn.dataset.calSource;
     if (!nextSrc || state.calExport.source === nextSrc) return;
+    if (state.calExport.pushing) return;
+    if (state.calExport.source === "exam_schedule") resetExamSchedule();
+    setCalGapiStatus("");
     state.calExport.source = nextSrc;
+    if (nextSrc === "exam_schedule") {
+      const term = formatTermShort(state.activeTerm);
+      $("inpExamTerm").value = /^HK\d{2}[123]$/.test(term) ? term : "";
+      syncCalendarModalUi();
+      if (state.hasMybkSession && !state.publicDemo && !state.isDemoWorkspace) {
+        scanExamSchedule();
+      } else {
+        renderCalendarPreview(null);
+      }
+      return;
+    }
     applyBkalAutoDefaults(false);
     syncCalendarModalUi();
     refreshCalendarPreview();
+  });
+
+  $("btnScanExam").addEventListener("click", scanExamSchedule);
+  $("inpExamTerm").addEventListener("input", (e) => {
+    const term = formatTermShort(e.target.value);
+    const exam = state.examSchedule;
+    if (exam?.terms?.[term]) {
+      selectExamPeriod(exam, term, exam.kind);
+    } else if (exam) {
+      exam.term = term;
+      state.calExport.preview = null;
+      state.calExport.previewKey = "";
+      setCalGapiStatus("");
+      renderCalendarPreview(null);
+      syncExamControls();
+    }
+  });
+  $("inpExamTerm").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") scanExamSchedule();
+  });
+  $("selExamReminder").addEventListener("change", () => refreshCalendarPreview());
+  $("calExamKinds").addEventListener("click", (e) => {
+    const kind = e.target.closest("[data-exam-kind]")?.dataset.examKind;
+    const exam = state.examSchedule;
+    if (kind && exam && exam.kind !== kind) selectExamPeriod(exam, exam.term, kind);
   });
 
   $("btnScanCurrentTkb")?.addEventListener("click", (e) => {

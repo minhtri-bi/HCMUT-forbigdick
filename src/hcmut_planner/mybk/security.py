@@ -21,12 +21,15 @@ URL_APP_CAS_DIRECT = (
 URL_APP_HOME = f"https://{MYBK_HOST}/app/"
 URL_CTDT = "https://mybk.hcmut.edu.vn/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao"
 URL_TKB = "https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/tkb"
+URL_EXAM_SCHEDULE = "https://mybk.hcmut.edu.vn/app/he-thong-quan-ly/sinh-vien/lich-thi"
 URL_DKMH = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
 URL_DKMH_HOME = "https://mybk.hcmut.edu.vn/dkmh/home.action"
 
 URL_API_STUDENT_INFO = f"https://{MYBK_HOST}/api/v1/student/get-student-info"
 URL_API_SEMESTERS = f"https://{MYBK_HOST}/api/v1/semester-year/short"
 URL_API_SCHEDULE = f"https://{MYBK_HOST}/api/v1/student/schedule"
+URL_API_EXAMS = f"https://{MYBK_HOST}/api/thoi-khoa-bieu/lich-thi-sinh-vien/v1"
+_EXAM_PATHS = frozenset(urlsplit(url).path for url in (URL_EXAM_SCHEDULE, URL_API_EXAMS))
 URL_API_CTDT_INFO = (
     f"https://{MYBK_HOST}/api/share/ket-qua-hoc-tap/thong-tin-mo-ta-ctdt/v2?tuychon=VIEWONLINE"
 )
@@ -101,6 +104,7 @@ ALLOWED_MYBK_APP_GET: frozenset[str] = frozenset(
         "/app/login/cas",
         "/app/sinh-vien/ket-qua-hoc-tap/chuong-trinh-dao-tao",
         "/app/he-thong-quan-ly/sinh-vien/tkb",
+        urlsplit(URL_EXAM_SCHEDULE).path,
     }
 )
 ALLOWED_MYBK_API_GET: frozenset[str] = frozenset(
@@ -108,6 +112,7 @@ ALLOWED_MYBK_API_GET: frozenset[str] = frozenset(
         "/api/v1/student/get-student-info",
         "/api/v1/semester-year/short",
         "/api/v1/student/schedule",
+        urlsplit(URL_API_EXAMS).path,
     }
 )
 ALLOWED_MYBK_API_POST: frozenset[str] = frozenset(
@@ -281,6 +286,9 @@ def is_request_allowed_readonly(method: str, url: str) -> bool:
         if m == "POST":
             return clean_path in ALLOWED_DKMH_POST
         return False
+
+    if clean_path in _EXAM_PATHS:
+        return m == "GET"
 
     # 2b. MyBK Student Portal SPA (/app/, /api/): GET/HEAD/OPTIONS always allowed;
     # POST allowed ONLY on read-only /app/ or /api/ endpoints with zero mutation verbs.

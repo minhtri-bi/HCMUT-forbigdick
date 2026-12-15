@@ -662,6 +662,9 @@ def _fetch_ctdt_and_tkb_via_http(
                 raise
             logger.warning("Skipping TKB HTML fallback after HTTP read error: %s", exc)
 
+    # Only the session runner may reuse this identity for the student's exam feed.
+    if student_code:
+        tkb_data["_exam_student_code"] = student_code
     diag_note = (
         f"MyBK /app/: path={app_landing_path}, token={'ok' if hid_token else 'none'}, "
         f"info={info_status}, mssv={'ok' if student_code else 'none'}, "
@@ -1534,6 +1537,7 @@ def _scan_mybk_via_http(
                 prog=prog,
                 degraded=profile.degraded,
             )
+            exam_student_code = tkb_data.pop("_exam_student_code", "")
             if reuse_ctdt and isinstance(cached_ctdt_raw, dict):
                 ctdt_data = copy.deepcopy(cached_ctdt_raw)
                 app_diag_note = f"{app_diag_note} [ctdt=ram_cache]".strip()
@@ -1552,6 +1556,8 @@ def _scan_mybk_via_http(
                     ctdt_tkb_out["tkb_data"] = copy.deepcopy(tkb_data)
                 if has_ctdt or has_tkb:
                     ctdt_tkb_out["diag_note"] = app_diag_note
+            if ctdt_tkb_out is not None and exam_student_code:
+                ctdt_tkb_out["exam_student_code"] = exam_student_code
         # Immediately scrub credentials once Stage 1 + Stage 2 /app/ CAS handshake complete.
         username = ""
         password = ""

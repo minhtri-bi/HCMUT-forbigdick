@@ -14,6 +14,7 @@ from .routes_context import ServerContext
 from .schemas import (
     CalendarExportRequest,
     EmptyRequest,
+    ExamScanRequest,
     ExportPlanRequest,
     PlanRepairRequest,
     PlanVariantsRequest,
@@ -195,6 +196,23 @@ def handle_post(
         )
         return True
 
+    if path == "/api/calendar/exams/scan":
+        req_exam = ExamScanRequest.model_validate(body)
+        try:
+            scan = cur_state.session_runner.scan_exams(req_exam.semester)
+        except ValueError as exc:
+            if not str(exc).startswith("SESSION_EXPIRED:"):
+                raise
+            handler._send_error(
+                HTTPStatus.UNAUTHORIZED,
+                "Hãy đăng nhập lại MyBK để quét lịch thi.",
+                error_code="SESSION_EXPIRED",
+                extra_headers=sess_headers,
+            )
+            return True
+        handler._send_json(HTTPStatus.OK, scan, sess_headers)
+        return True
+
     if path in {"/api/calendar/preview", "/api/export/calendar.ics"}:
         req_cal = CalendarExportRequest.model_validate(body)
         bundle = _build_calendar_bundle_for_state(cur_state, req_cal)
@@ -233,6 +251,7 @@ def handle_post(
                     "ok": True,
                     "calendar_name": bundle["calendar_name"],
                     "semester": bundle["semester"],
+                    "exam_kind": bundle.get("exam_kind"),
                     "start_monday": bundle["start_monday"],
                     "single_week_current": bundle["single_week_current"],
                     "week_range_label": bundle["week_range_label"],

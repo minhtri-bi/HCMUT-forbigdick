@@ -35,7 +35,7 @@ from ..domain.calendar_math import (
     period_to_hm,
     resolve_start_monday_utc,
 )
-from ..domain.models import TkbCalendarRow
+from ..domain.models import ExamEvent, TkbCalendarRow
 from ..domain.schedule import busy_slot_week_set
 
 URL_DKMH_FORM = "https://mybk.hcmut.edu.vn/dkmh/dangKyMonHocForm.action"
@@ -462,6 +462,74 @@ def _course_color_id(
     return color_map[code]
 
 
+def build_exam_calendar_bundle(
+    exams: Sequence[ExamEvent], *, reminder_minutes: int
+) -> dict[str, Any]:
+    """One managed calendar per semester and exam kind. Never apply timetable recurrence."""
+    if not exams:
+        raise ValueError("Chưa có lịch thi để xuất.")
+    term, kind = exams[0].term, exams[0].kind
+    label, color = ("GK", "5") if kind == "midterm" else ("CK", "11")
+    events = []
+    for exam in exams:
+        if exam.term != term or exam.kind != kind:
+            raise ValueError("Chỉ xuất một loại thi của một học kỳ.")
+        title = exam.name if exam.name == exam.course_code else f"{exam.name} ({exam.course_code})"
+        summary = f"[{label}] {title}"
+        location = " · ".join(part for part in (exam.room, exam.campus) if part and part != "--")
+        description = f"Lịch thi MyBK · {term} · {exam.course_code}"
+        start, end = format_hcm_iso(exam.start_at), format_hcm_iso(exam.end_at)
+        reminders = [reminder_minutes] if reminder_minutes else []
+        body = {
+            "summary": summary,
+            "location": location,
+            "description": description,
+            "colorId": color,
+        }
+        events.append(
+            {
+                **body,
+                "code": exam.course_code,
+                "name": exam.name,
+                "room": exam.room,
+                "campus": exam.campus,
+                "start_iso": start,
+                "end_iso": end,
+                "is_dkmh_reminder": False,
+                "recurrence": [],
+                "alarm_minutes": reminders,
+                "google_url": build_google_calendar_template_url(
+                    summary=summary,
+                    start_dt=exam.start_at,
+                    end_dt=exam.end_at,
+                    location=location,
+                    description=description,
+                ),
+                "gapi_event": {
+                    **body,
+                    "start": {"dateTime": start, "timeZone": ASIA_HO_CHI_MINH},
+                    "end": {"dateTime": end, "timeZone": ASIA_HO_CHI_MINH},
+                    "reminders": {
+                        "useDefault": False,
+                        "overrides": [{"method": "popup", "minutes": m} for m in reminders],
+                    },
+                },
+            }
+        )
+    return {
+        "calendar_name": f"Lịch thi {label} {term} — BK Plan",
+        "semester": term,
+        "exam_kind": kind,
+        "start_monday": "",
+        "single_week_current": False,
+        "week_range_label": "",
+        "event_count": len(events),
+        "excluded_holiday_weeks": 0,
+        "events": events,
+        "dkmh_reminder": {"available": False},
+    }
+
+
 def build_calendar_export_bundle(
     *,
     rows: Sequence[TkbCalendarRow],
@@ -870,6 +938,7 @@ __all__ = [
     "_fold_ical_line",
     "build_calendar_export_bundle",
     "build_dkmh_window_event",
+    "build_exam_calendar_bundle",
     "build_google_calendar_template_url",
     "format_ical_calendar",
     "rows_from_selected_plan",
