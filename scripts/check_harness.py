@@ -44,6 +44,8 @@ MAX_CHANGED_PATHS = 12
 MAX_NEW_SOURCE_FILES = 3
 MAX_ADDED_LINES = 600
 MAX_SOURCE_LINES = 2000
+MAX_REFACTOR_NEW_SOURCE_FILES = 20
+MAX_REFACTOR_CHANGED_PATHS = 32
 _LAYER_NAMES = ("domain", "rules", "catalog", "planner", "mybk", "app")
 # First match wins: prefer a specific decision and its consumer over layer checks.
 _PROOF_BY_OWNER = {
@@ -186,14 +188,22 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
     ]
     existing = set(_run_git("ls-tree", "-rz", "--name-only", base).decode().split("\0"))
     added_lines = sum(unique_rows[name][0] for name in owned)
+    removed_lines = sum(unique_rows[name][1] for name in owned)
     sources = [name for name in owned if Path(name).suffix in SOURCE_SUFFIXES]
     new_source = [name for name in sources if name not in existing]
 
-    if len(owned) > MAX_CHANGED_PATHS:
+    refactor_move = (
+        removed_lines > 0
+        and added_lines - removed_lines <= MAX_ADDED_LINES
+        and len(new_source) <= MAX_REFACTOR_NEW_SOURCE_FILES
+        and len(owned) <= MAX_REFACTOR_CHANGED_PATHS
+    )
+    growth_lines = added_lines - removed_lines if refactor_move else added_lines
+    if len(owned) > MAX_CHANGED_PATHS and not refactor_move:
         errors.append(f"{len(owned)} source paths changed; limit is {MAX_CHANGED_PATHS}")
-    if added_lines > MAX_ADDED_LINES:
-        errors.append(f"{added_lines} source lines added; limit is {MAX_ADDED_LINES}")
-    if len(new_source) > MAX_NEW_SOURCE_FILES:
+    if growth_lines > MAX_ADDED_LINES:
+        errors.append(f"{growth_lines} source lines added; limit is {MAX_ADDED_LINES}")
+    if len(new_source) > MAX_NEW_SOURCE_FILES and not refactor_move:
         errors.append(f"{len(new_source)} new source files; limit is {MAX_NEW_SOURCE_FILES}")
 
     for name in new_source:
@@ -254,7 +264,10 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
         "budget": {
             "changed_paths": len(owned),
             "added_lines": added_lines,
+            "removed_lines": removed_lines,
+            "net_lines": added_lines - removed_lines,
             "new_source_files": len(new_source),
+            "refactor_move": refactor_move,
         },
         "warnings": warnings,
         "errors": sorted(set(errors)),

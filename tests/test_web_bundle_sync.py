@@ -244,6 +244,18 @@ def test_harness_selects_consumer_proof_and_excludes_generated_bundles():
     assert any("source paths changed" in error for error in errors)
 
 
+def test_harness_allows_bounded_source_moves():
+    harness = _load_harness_module()
+    changes = [(0, 100, "tests/test_app_and_hcmut.py")]
+    changes.extend((10, 0, f"tests/test_extracted_{i}.py") for i in range(4))
+    report = harness._validate_rows("HEAD", changes)
+    assert report["budget"]["net_lines"] == -60
+    assert report["budget"]["refactor_move"] is True
+    assert not any(
+        "new source files" in error or "source paths changed" in error for error in report["errors"]
+    )
+
+
 def test_harness_uses_branch_point_for_committed_and_local_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
