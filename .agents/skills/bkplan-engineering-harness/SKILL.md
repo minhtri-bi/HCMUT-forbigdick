@@ -33,6 +33,17 @@ Before editing a new feature or cross-layer behavior:
 4. Record selected candidate, source URL/date, project fit, rejected alternatives and local owner/consumer checks.
 5. Treat thin, snippet-only or undated results as leads. Default to the current stack unless a new framework clearly improves boundaries and can be verified.
 
+## 1.2 Autonomous execution contract
+
+Run this workflow without asking for normal edit-by-edit approval:
+
+1. Research, infer the owner/consumer/invariant/proof contract and run `uv run python scripts/check_harness.py --base "$BKPLAN_BASE"`.
+2. Edit only owner and proof paths. Keep the current stack unless the scorecard proves a framework boundary gain.
+3. Re-run the gate after structural edits. Repair deterministic failures at most twice; stop on unknown failures.
+4. Finish with the JSON gate report, targeted checks, changed paths and risks for user review.
+
+The gate never installs packages, calls the network or prompts interactively. Missing bases, credentials, dependency installation or unresolved failures are reportable stops, not reasons to improvise.
+
 ## 2. Design-First & Generalize Across All of HCMUT
 
 Before implementing a fix triggered by a user's example (e.g., `CO2039` + `CO2017`, one KHMT cohort, or one prefix):
@@ -69,4 +80,6 @@ Rules:
 
 ## 4. Verification
 
+
+Run `uv run python scripts/check_harness.py --base "$BKPLAN_BASE"` before editing and after structural edits. Its JSON report is the review artifact; no interactive approval is needed for normal edits.
 Run `uv run pytest -q tests/test_web_bundle_sync.py` for structural feedback. A passing graph or bundle is not behavioral proof. Exercise the owner and consumer above, then follow the [repository verification gate](../../../AGENTS.md#mandatory-verification-gate-run-before-every-commit--pr). Keep CI, local browser and live results separate.

@@ -72,13 +72,21 @@ Open the task's BK Plan worktree, not its parent directory. Start `lgbt` or `omp
 
 Start with the existing owner, not a new feature skeleton. Run `uv run pytest -q tests/test_web_bundle_sync.py` for the architecture check, then exercise the changed behavior. To include committed branch changes, set `BKPLAN_BASE` to the target ref (PowerShell: `$env:BKPLAN_BASE = 'origin/main'`). Without it, the growth check compares working changes to `HEAD`. See the [source boundaries](AGENTS.md#4-6-layer-strict-dag--maintainable-design-contract) before splitting a large module.
 Before starting new work, run `research --topic "<feature, owner and constraints>" --profile developer --days 30`; this invokes Agent Reach and `last30days`. Treat results as dated leads, not proof, and keep the current stack unless a framework clearly improves boundaries and receives explicit dependency authorization.
+Agent runs are autonomous by default: it researches, infers the owner/consumer contract, applies only bounded edits, repairs deterministic failures twice, and returns the final diff plus evidence. It does not ask for edit-by-edit approval.
+
+Run the executable preflight before a feature:
+
+```powershell
+uv run python scripts/check_harness.py --base "$env:BKPLAN_BASE"
+```
 
 ## Verification
 
 ```powershell
+uv run python scripts/check_harness.py --base "$env:BKPLAN_BASE"
 uv run python scripts/build_web_bundle.py --check
-uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
-uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
+uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
+uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
 uv run ty check src
 node --check src/hcmut_planner/web/app.js
 node --check src/hcmut_planner/web/sfx.js

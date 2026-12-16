@@ -51,6 +51,16 @@ def _load_bundler_module() -> Any:
     return mod
 
 
+def _load_harness_module() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "check_harness", REPO_ROOT / "scripts" / "check_harness.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_web_bundle_matches_modular_js_sources():
     """The bundler owns ordering, source inventory, output bytes, DOM, TDZ and safety checks."""
     bundler = _load_bundler_module()
@@ -250,6 +260,29 @@ def test_feature_source_growth():
                 f"{rel}: {lines} lines; extract one responsibility instead of growing past 2000"
             )
     assert not problems, "\n".join(problems)
+
+
+def test_autonomous_harness_infers_contract_and_budget():
+    harness = _load_harness_module()
+    report = harness.build_report("HEAD")
+    assert report["errors"] == []
+    assert report["feature_contract"]["mode"] == "autonomous"
+    assert "tests/test_web_bundle_sync.py" in report["feature_contract"]["proof"]
+    assert report["budget"]["added_lines"] <= harness.MAX_ADDED_LINES
+
+
+def test_autonomous_harness_rejects_generic_new_source_and_budget_overage():
+    harness = _load_harness_module()
+    generic = harness._validate_rows("HEAD", [(1, 0, "src/hcmut_planner/domain/utils.py")])
+    assert any("name the capability" in error for error in generic["errors"])
+    over_budget = harness._validate_rows(
+        "HEAD",
+        [
+            (1, 0, f"tests/test_feature_{index}.py")
+            for index in range(harness.MAX_CHANGED_PATHS + 1)
+        ],
+    )
+    assert any("source paths changed" in error for error in over_budget["errors"])
 
 
 def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):

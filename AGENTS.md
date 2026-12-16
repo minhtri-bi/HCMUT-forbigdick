@@ -12,6 +12,20 @@ Work in the task's BK Plan worktree. Use one vertical slice per behavior, **not*
 4. **Prove the slice.** Run `uv run pytest -q tests/test_web_bundle_sync.py` and the owner and consumer tests. For UI, exercise a local demo or synthetic browser journey. Name required journeys `test_playwright_*`; CI rejects skips. Never use student accounts as fixtures.
 5. **Hand off.** Report the owner, any new file's responsibility, the preserved boundary, commands and outcomes. Separate local, CI and live evidence. Apply the release rules below only when their conditions hold.
 
+### Autonomous run mode
+
+Run normal feature work end to end without mid-task prompts. The user reviews the final diff and evidence, not each edit.
+
+1. Run the 30-day Agent Reach/`last30days` research preflight.
+2. Infer owner, consumer, invariant and proof from the task and existing callers.
+3. Run `uv run python scripts/check_harness.py --base "$BKPLAN_BASE"` before editing and after each structural change.
+4. Edit only the inferred owner and its proof paths. Prefer the current stack and existing seams.
+5. Repair deterministic failures automatically for at most two attempts. Do not retry an unknown failure blindly.
+6. Stop and report only for missing base refs, credentials, external side effects, dependency installation, or unresolved test failures.
+7. Finish with the gate report, targeted evidence, changed paths and remaining risks.
+
+`scripts/check_harness.py` is the executable contract. It enforces source budgets, known owners, generic-file rejection, dependency review, zero-import frontend modules and an inferred feature contract. It never installs packages, calls the network or asks an interactive question.
+
 | If the feature changes… | Start here (relative to `src/hcmut_planner/`) | Example proof |
 | --- | --- | --- |
 | Week, group or campus overlap | `domain/schedule.py`; follow into `planner/` and affected displays or exports | Two labs at the same time on disjoint weeks fit; a shared week conflicts. Compare the displayed result with the solver. |
@@ -125,9 +139,10 @@ The structural check in `tests/test_web_bundle_sync.py` runs inside pytest. By d
 Run all checks cleanly and leave zero untracked temp artifacts (e.g., `.pytest_tmp`):
 
 ```bash
+uv run python scripts/check_harness.py --base "${BKPLAN_BASE:-HEAD}"
 uv run python scripts/build_web_bundle.py --check
-uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
-uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
+uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
+uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
 uv run ty check src
 node --check src/hcmut_planner/web/app.js
 node --check src/hcmut_planner/web/sfx.js
