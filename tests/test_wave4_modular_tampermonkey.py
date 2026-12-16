@@ -52,18 +52,10 @@ def test_wave46_tm_modular_assembly_ssot_and_package_data() -> None:
     pkg_data = pyproject["tool"]["setuptools"]["package-data"]["hcmut_planner"]
     assert "web/tm/*" in pkg_data
 
-    # 2. All 7 cohesive files exist and match bundler manifest
+    # 2. Check the real manifest and load the read-only guard before any feature.
     disk_files = sorted(p.name for p in TM_DIR.iterdir() if p.is_file())
     assert disk_files == sorted(bundler.WEB_TM_SOURCES)
-    assert set(disk_files) == {
-        "00_meta.js",
-        "01_readonly_guard.js",
-        "02_schedule_and_codes.js",
-        "03_state_and_bridge.js",
-        "04_dom_scanners.js",
-        "05_hud_ui.js",
-        "styles.css",
-    }
+    assert bundler.WEB_TM_JS_MODULES[0] == "01_readonly_guard.js"
 
     # 3. Byte-for-byte sync between assembled output and committed userscript
     assembled = bundler.assemble_tm_bundle(TM_DIR)

@@ -1,33 +1,48 @@
 ---
 name: bkplan-engineering-harness
 description: >-
-  Use when designing, refactoring, or fixing logic in BK Plan (HCMUT-forbigdick):
-  enforces the 6-layer strict backend DAG, 18-module web bundle sync, school-wide
-  generalization across all 13 HCMUT faculties / 68 majors / 8 tracks, and offline
-  .graphify AST impact tracing before editing shared core symbols.
+  Use when adding a BK Plan feature, splitting an oversized module, changing a
+  cross-layer workflow, or fixing HCMUT schedule, curriculum or tuition rules.
 ---
 
 # BK Plan Engineering Harness
 
-Structured engineering playbook for **Lịch Bách Khoa (BK Plan)**. Pair this skill with the repository root `AGENTS.md` and `DESIGN.md` whenever changing Python backend layers, frontend `web/js/` modules, curriculum rules, or solver constraints.
+Use the repository's [feature workflow](../../../AGENTS.md#feature-workflow-for-codex-lgbt-and-omp) for file placement, source limits and required checks. Read `DESIGN.md` for product contracts. This reference maps behavior to existing code; it is not a scaffold.
 
-## 1. Own the Right Architectural Layer (6-Layer Strict DAG)
+## 1. Trace one decision through its consumers
 
-Every rule or primitive must live in **one** owning layer — never duplicate logic across layers and never violate upward imports (`tests/test_web_bundle_sync.py::test_backend_six_layer_acyclic_dag` enforces this automatically):
+| Change | Owner inside `src/hcmut_planner/` | Check under `tests/` |
+| --- | --- | --- |
+| Week or campus collision | `domain/schedule.py`; `planner/conflicts.py` indexes the result | `test_week_aware_scheduling.py` |
+| Prerequisite, quota or eligibility | `rules/academic.py`, `rules/quotas.py`; `planner/eligibility.py` filters candidates | `test_academic_contracts.py`, `test_wave4_planner_l3.py` |
+| Catalog input | `catalog/parser.py` for parsing, `catalog/store.py` for packaged data | `test_catalog.py`, `test_catalog_safety.py` |
+| Calendar | `domain/calendar_math.py` for dates, `planner/calendar_ics.py` for export, `web/js/10_bkalendar.js` for display | `test_wave4_l1_l2_and_legacy_retirement.py` |
+| Read-only scan | `mybk/security.py` gates requests, `mybk/http_client.py` reads, `mybk/parsers.py` parses | `test_workflow.py`, `test_scan_error_recovery.py` |
 
-| Layer | Package | Owning Responsibility | Forbidden |
-|---|---|---|---|
-| **L0** | `domain/` | Canonical Pydantic models (`models.py`), pure schedule/week/campus/grade math (`schedule.py`), text/term normalization (`text.py`) | Importing `rules`, `catalog`, `planner`, `mybk`, `app`, or I/O |
-| **L1** | `rules/` | Academic/TCTL/block quotas (`academic.py`), PE/JP/SK/aux config & seed (`config.py`), track & prefix detection (`tracks.py`), 0-TC rules (`zero_credit.py`), QĐ 2928 TCTD (`tctd.py`), GPA (`gpa.py`) | Importing `catalog`, `planner`, `mybk`, `app` |
-| **L2** | `catalog/` | PDF parser (`parser.py`), tiered JSON+gzip store (`store.py`), fuzzy program & TCTD/aux matcher (`matcher.py`), demo builder (`demo.py`), allowlisted sync (`sync.py`) | Importing `planner`, `mybk`, `app` |
-| **L3** | `planner/` | Eligibility/prefix/coreq/TCTL filtering (`eligibility.py`), rubric & cluster scoring (`scoring.py`), variant enumeration (`variants.py`), CP-SAT optimizer (`solver.py`), export (`export.py`) | Duplicating L0 schedule math or L1 academic rules; importing `mybk`/`app` |
-| **L4** | `mybk/` | Read-only URL/cookie gates (`security.py`), zero-I/O HTML/JSON parsers (`parsers.py`), pure-HTTP CAS/DKMH client (`http_client.py`), CTĐT enrichment (`enrichment.py`), scanner/monitor | Triggering write actions (`dangky`, `huy`, `chon`, `hieuchinh`); importing `app` |
-| **L5** | `app/` | Error catalog & `/api/updates` (`errors.py`), Pydantic DTOs (`schemas.py`), FIFO queues (`queues.py`), RAM state (`state.py`), HTTP server (`server.py`) | Bypassing pre-session routes (`/health`, `/docs`, `/api/updates`) |
+**Example: a summer fee is missing.** Inspect `section_fee` and `quote_tuition` in `rules/tuition.py`. Fix the decision there. Follow the result into ranking and the affected screen. If those callers already handle an unknown fee, leave them alone. Check that a missing amount stays unknown and a known fee still contributes to the subtotal. Run `uv run pytest -q tests/test_hk3_tuition.py tests/test_hk3_ranking.py`.
 
-**Frontend source-of-truth**:
-- Edit modular files under `src/hcmut_planner/web/js/00_*.js .. 17_*.js` — **never** hand-edit `src/hcmut_planner/web/app.js` directly.
-- Rebuild deterministically via `uv run python scripts/build_web_bundle.py` and verify via `--check`.
-- Keep `?v=` identical across `styles.css`, `sfx.js`, and `app.js` in `index.html`.
+**When splitting:** give the extracted behavior one domain name and an actual caller. Keep transformation separate from HTTP, browser and storage access. Prefer the existing API over a new abstraction. For a web split, register the source in the bundler and rebuild. For an unchanged behavior, preserve the existing consumer tests.
+
+## 1.1 Research before new work
+
+Before editing a new feature or cross-layer behavior:
+
+1. Run `research --topic "<feature, owner and constraints>" --profile developer --days 30`.
+2. Use Agent Reach and `last30days` results to find candidate skills and frameworks.
+3. Check the existing project skill catalog first. Never auto-install or auto-update skills or dependencies.
+4. Record selected candidate, source URL/date, project fit, rejected alternatives and local owner/consumer checks.
+5. Treat thin, snippet-only or undated results as leads. Default to the current stack unless a new framework clearly improves boundaries and can be verified.
+
+## 1.2 Autonomous execution contract
+
+Run this workflow without asking for normal edit-by-edit approval:
+
+1. Research, infer the owner/consumer/invariant/proof contract and run `uv run python scripts/check_harness.py --base "$BKPLAN_BASE"`.
+2. Edit only owner and proof paths. Keep the current stack unless the scorecard proves a framework boundary gain.
+3. Re-run the gate after structural edits. Repair deterministic failures at most twice; stop on unknown failures.
+4. Finish with the JSON gate report, targeted checks, changed paths and risks for user review.
+
+The gate never installs packages, calls the network or prompts interactively. Missing bases, credentials, dependency installation or unresolved failures are reportable stops, not reasons to improvise.
 
 ## 2. Design-First & Generalize Across All of HCMUT
 
@@ -63,17 +78,8 @@ Rules:
 - Always confirm Graphify findings against direct source reads (AST edges can miss dynamic dispatch or dict-driven callbacks).
 - Keep `.graphify/` and `graphify-out/` strictly gitignored; never run `graphify install` or start background MCP/watcher processes.
 
-## 4. Mandatory Verification Gate
+## 4. Verification
 
-Run all checks in the active worktree before committing (clear proxy env vars on Windows before server-bound tests):
 
-```powershell
-uv run python scripts/build_web_bundle.py --check
-uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
-uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
-uv run ty check src
-node --check src/hcmut_planner/web/app.js
-node --check src/hcmut_planner/web/sfx.js
-node --check src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js
-$env:HTTP_PROXY=''; $env:HTTPS_PROXY=''; $env:ALL_PROXY=''; $env:NO_PROXY='127.0.0.1,localhost'; uv run pytest -q
-```
+Run `uv run python scripts/check_harness.py --base "$BKPLAN_BASE"` before editing and after structural edits. Its JSON report is the review artifact; no interactive approval is needed for normal edits.
+Run `uv run pytest -q tests/test_web_bundle_sync.py` for structural feedback. A passing graph or bundle is not behavioral proof. Exercise the owner and consumer above, then follow the [repository verification gate](../../../AGENTS.md#mandatory-verification-gate-run-before-every-commit--pr). Keep CI, local browser and live results separate.

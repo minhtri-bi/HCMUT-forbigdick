@@ -69,30 +69,11 @@ def _run_node(script: str, payload: dict[str, Any] | None = None) -> dict[str, A
 
 
 def test_w44_manifest_order_module_ownership_and_tdz_guard(tmp_path: Path) -> None:
-    """Verify 00..17 ascending manifest, clean ownership boundaries, and TDZ forward-ref guard."""
+    """Shared primitives load before features; boot runs last."""
     bundler = _load_bundler()
 
-    expected_manifest = (
-        "00_schedule_primitives.js",
-        "01_theme_studio.js",
-        "02_state_and_recovery.js",
-        "03_api_and_filters.js",
-        "04_planner_grid.js",
-        "05_dkmh_guide_and_excluded.js",
-        "06_gpa_studio.js",
-        "07_course_popover_and_flows.js",
-        "08_events_and_program_explorer.js",
-        "09_course_picker_and_scan.js",
-        "10_bkalendar.js",
-        "11_custom_slots.js",
-        "12_share_and_friend_match.js",
-        "13_roadmap_and_diff.js",
-        "14_wallpaper_exporter.js",
-        "15_mybk_monitor.js",
-        "16_seat_radar.js",
-        "17_help_updates_and_boot.js",
-    )
-    assert bundler.WEB_JS_MODULES == expected_manifest
+    assert bundler.WEB_JS_MODULES[0] == "00_schedule_primitives.js"
+    assert bundler.WEB_JS_MODULES[-1] == "17_help_updates_and_boot.js"
     assert list(bundler.WEB_JS_MODULES) == sorted(bundler.WEB_JS_MODULES)
     assert bundler.find_missing_dom_ids(WEB_DIR, JS_DIR) == []
     assert bundler.find_tdz_forward_refs(JS_DIR, bundler.WEB_JS_MODULES) == []

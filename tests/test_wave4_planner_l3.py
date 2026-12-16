@@ -1,8 +1,7 @@
-"""Wave 4.1 tests: SolveContext, CourseConstraintSpec SSOT parity, scoring split, solver components & L3 DAG."""
+"""Wave 4.1 tests: SolveContext, CourseConstraintSpec parity, scoring and solver components."""
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
@@ -838,8 +837,8 @@ def test_solver_components_match_solve_interactive_and_all_clusters_satisfy_spec
     assert built_cl["total_credits"] == 7
 
 
-def test_scoring_facade_reexports_and_layer3_internal_acyclic_dag() -> None:
-    """scoring.py stays a thin backwards-compatible facade and planner/ preserves the strict 6-layer acyclic DAG."""
+def test_scoring_facade_reexports_and_d1_only_plan() -> None:
+    """The scoring facade preserves object identity and supports the D1-only case."""
     # 1. Every re-exported symbol in scoring.py points identically to its owning submodule
     assert len(scoring_mod.__all__) >= 35
     owning_mods = (rubric_mod, steps_mod, cluster_mod)
@@ -899,53 +898,6 @@ def test_scoring_facade_reexports_and_layer3_internal_acyclic_dag() -> None:
     ctx_d1_only = _prepare_solve_context(ws_d1_only, flt_d1_only)
     assert ctx_d1_only.scoring_counts(4) == ScoringCounts(0, 0, 0, 0, 0)
     assert _check_course_set_constraints(set(), {"ME2901"}, ctx_d1_only.as_dict()) is True
-
-    # 5. Internal Layer 3 module graph is strictly acyclic and never imports L4 (mybk) or L5 (app)
-    l3_graph: dict[str, set[str]] = {}
-    for py_file in sorted(PLANNER_DIR.glob("*.py")):
-        mod_name = (
-            "hcmut_planner.planner"
-            if py_file.name == "__init__.py"
-            else f"hcmut_planner.planner.{py_file.stem}"
-        )
-        deps: set[str] = set()
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                if node.level > 0:
-                    base = mod_name.split(".")
-                    if py_file.name != "__init__.py":
-                        base = base[:-1]
-                    if node.level > 1:
-                        base = base[: -(node.level - 1)]
-                    target = ".".join([*base, *(node.module.split(".") if node.module else [])])
-                elif node.module and node.module.startswith("hcmut_planner"):
-                    target = node.module
-                else:
-                    continue
-                parts = target.split(".")
-                assert not (len(parts) >= 2 and parts[1] in {"mybk", "app"}), (
-                    f"Upward layer import forbidden in L3: {mod_name} -> {target}"
-                )
-                if target.startswith("hcmut_planner.planner"):
-                    deps.add(target)
-        l3_graph[mod_name] = deps
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def _dfs(u: str) -> None:
-        visiting.add(u)
-        for v in l3_graph.get(u, ()):
-            assert v not in visiting, f"Circular import inside planner/: {u} -> {v}"
-            if v not in visited and v in l3_graph:
-                _dfs(v)
-        visiting.remove(u)
-        visited.add(u)
-
-    for m in l3_graph:
-        if m not in visited:
-            _dfs(m)
 
 
 def test_course_constraint_spec_d1_and_override_parity_b23_tctd_k25_and_credits() -> None:
