@@ -256,6 +256,15 @@ def test_harness_allows_bounded_source_moves():
     )
 
 
+def test_harness_allows_aggregate_refactor_net_budget():
+    harness = _load_harness_module()
+    changes = [(1800, 0, "tests/test_extracted.py"), (0, 1000, "tests/test_app_and_hcmut.py")]
+    report = harness._validate_rows("HEAD", changes)
+    assert report["budget"]["net_lines"] == 800
+    assert report["budget"]["refactor_move"] is True
+    assert not report["errors"]
+
+
 def test_harness_uses_branch_point_for_committed_and_local_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

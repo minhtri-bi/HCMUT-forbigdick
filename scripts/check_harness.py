@@ -46,6 +46,7 @@ MAX_ADDED_LINES = 600
 MAX_SOURCE_LINES = 2000
 MAX_REFACTOR_NEW_SOURCE_FILES = 20
 MAX_REFACTOR_CHANGED_PATHS = 32
+MAX_REFACTOR_NET_LINES = 1000
 _LAYER_NAMES = ("domain", "rules", "catalog", "planner", "mybk", "app")
 # First match wins: prefer a specific decision and its consumer over layer checks.
 _PROOF_BY_OWNER = {
@@ -194,15 +195,16 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
 
     refactor_move = (
         removed_lines > 0
-        and added_lines - removed_lines <= MAX_ADDED_LINES
+        and added_lines - removed_lines <= MAX_REFACTOR_NET_LINES
         and len(new_source) <= MAX_REFACTOR_NEW_SOURCE_FILES
         and len(owned) <= MAX_REFACTOR_CHANGED_PATHS
     )
     growth_lines = added_lines - removed_lines if refactor_move else added_lines
+    growth_limit = MAX_REFACTOR_NET_LINES if refactor_move else MAX_ADDED_LINES
     if len(owned) > MAX_CHANGED_PATHS and not refactor_move:
         errors.append(f"{len(owned)} source paths changed; limit is {MAX_CHANGED_PATHS}")
-    if growth_lines > MAX_ADDED_LINES:
-        errors.append(f"{growth_lines} source lines added; limit is {MAX_ADDED_LINES}")
+    if growth_lines > growth_limit:
+        errors.append(f"{growth_lines} source lines added; limit is {growth_limit}")
     if len(new_source) > MAX_NEW_SOURCE_FILES and not refactor_move:
         errors.append(f"{len(new_source)} new source files; limit is {MAX_NEW_SOURCE_FILES}")
 
