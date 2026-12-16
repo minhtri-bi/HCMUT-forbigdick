@@ -262,6 +262,15 @@
       ($("slotContextMenu") && !$("slotContextMenu").hidden) ||
       ($("coursePopover") && !$("coursePopover").hidden);
     if (anyPopoverOpen) return;
+    // The planner owns arrows and B unless the user focuses the campus itself.
+    const onCampus = active?.matches(".brand, .campus-hit");
+    const freeKeys = !state.hasWorkspace || state.stageView === "bkalendar" || state.stageView === "gpa";
+    if (onCampus || (freeKeys && active === document.body)) {
+      if (handleCampusKey?.(e) && onCampus) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (
       !state.hasWorkspace ||
       state.scanScreenMode !== "hidden" ||

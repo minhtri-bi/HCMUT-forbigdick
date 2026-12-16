@@ -1,6 +1,7 @@
 /* Theme-Aware Canvas Surface (Solid Pure Black / Swiss Ash or Subtle Editorial Mesh) */
 body {
   --campus-height: clamp(86px, 14dvh, 176px);
+  --campus-dock: 0px;
   --campus-clear: 50%;
   background-color: var(--canvas);
   background-image: var(--bg-mesh);
@@ -30,6 +31,84 @@ body.is-landing {
 
 .campus-scene .campus-life {
   height: var(--campus-height);
+}
+
+/* Only the landmark itself accepts input, never the full artwork or the dock. */
+.campus-targets {
+  position: absolute;
+  inset: auto 0 var(--campus-dock);
+  height: var(--campus-height);
+  overflow: clip;
+  pointer-events: none;
+  contain: layout paint;
+}
+
+.campus-hit {
+  position: absolute;
+  left: 50%;
+  top: 76%;
+  transform: translate(-50%, -50%);
+  min-width: 44px;
+  height: max(44px, 44%);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.campus-hit:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+  box-shadow: inset 0 0 0 6px #174aac;
+}
+
+.campus-message:not(:empty) {
+  position: absolute;
+  top: 4%;
+  right: 3%;
+  background: #132441;
+  color: #c6ffeb;
+  padding: 3px 7px;
+  border: 2px solid #8beacf;
+  box-shadow: 2px 3px #152035;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.campus-wish {
+  position: absolute;
+  left: 5%;
+  bottom: calc(var(--campus-height) * 0.31);
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+}
+
+.campus-wish span {
+  padding: 3px 8px;
+  background: linear-gradient(135deg, #fff5ce 92%, #e4b75d 92%);
+  color: #31244a;
+  box-shadow: 0 2px #724c46;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  transform: rotate(-4deg);
+}
+
+.campus-scene[data-bk-mode] ~ .app-shell::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px #78edff, inset 0 0 14px 4px #0070ff;
+  z-index: 41;
+}
+
+.campus-scene[data-bk-mode] ~ .app-shell .brand-mark {
+  background: #0953c2;
+  color: white;
+  box-shadow: 0 0 0 2px #78edff, 0 0 16px #0070ff;
 }
 
 .campus-scene:not([hidden]) ~ .app-shell {
@@ -123,8 +202,11 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 }
 
 @media (max-width: 768px) {
-  body:not(.is-landing) .campus-scene {
-    bottom: calc(62px + max(8px, env(safe-area-inset-bottom)));
+  body:not(.is-landing) {
+    --campus-dock: calc(62px + max(8px, env(safe-area-inset-bottom)));
+  }
+  .campus-scene {
+    bottom: var(--campus-dock);
   }
   .settings-pref-row:has(#campusMode) {
     flex-wrap: wrap;
@@ -391,10 +473,20 @@ body.is-scanning .topbar {
 
 .brand {
   display: flex;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
   align-items: center;
   gap: 8px;
   min-width: 0;
   flex-shrink: 0;
+}
+
+.brand:enabled {
+  cursor: pointer;
 }
 
 .brand-mark {

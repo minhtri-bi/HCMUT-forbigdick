@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import Error, expect, sync_playwright
+import test_workspace_concurrency
+from playwright.sync_api import Browser, Error, expect, sync_playwright
 
 from hcmut_planner.app import session_runner
 from hcmut_planner.app.campus_scene import campus_scene
 from hcmut_planner.app.server import create_server
+from hcmut_planner.app.state import AppState
 from hcmut_planner.domain.models import (
     TkbCalendarRow,
     WorkspaceCourse,
@@ -18,6 +20,8 @@ from hcmut_planner.domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
+
+local_app = test_workspace_concurrency.local_app
 
 
 def _row(site: str, room: str = "", weeks: tuple[int | None, ...] = ()) -> TkbCalendarRow:
@@ -192,3 +196,46 @@ def test_campus_choices_follow_accounts_not_previous_browser_user(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_playwright_campus_secrets_respect_focus_and_motion(
+    local_app: tuple[Browser, AppState, str],
+) -> None:
+    browser, _, url = local_app
+    page = browser.new_page(viewport={"width": 1366, "height": 768}, reduced_motion="no-preference")
+    page.route("https://**/*", lambda route: route.abort())
+    page.clock.install(time="2026-05-12T03:00:00Z")
+    page.goto(url)
+    hit = page.get_by_role("button", name="Quả cầu Hồ Chìa Khóa", exact=False)
+    expect(hit).to_be_visible()
+    hit.dblclick()
+    online = page.get_by_text("BK đang online", exact=True)
+    expect(online).to_be_hidden()
+    hit.click()
+    expect(online).to_be_visible()
+    brand = page.locator(".brand")
+    glow = page.locator(".app-shell")
+    brand.click(click_count=5)
+    assert "rgb(120, 237, 255)" in glow.evaluate("el => getComputedStyle(el,'::after').boxShadow")
+    page.clock.fast_forward(5100)
+    expect(online).to_be_hidden()
+    assert glow.evaluate("el => getComputedStyle(el,'::after').boxShadow") == "none"
+    code = ["ArrowUp"] * 2 + ["ArrowDown"] * 2 + ["ArrowLeft", "ArrowRight"] * 2 + ["b", "a"]
+    field = page.locator("#inpLandingUser")
+    field.focus()
+    for key in code:
+        page.keyboard.press(key)
+    expect(field).to_have_value("ba")
+    brand.click()
+    for key in code:
+        page.keyboard.press(key)
+    page.clock.fast_forward(350)
+    # The jumping cat occupies the otherwise empty sky over the central buildings.
+    life = page.locator(".campus-life")
+    sky = "c => c.getContext('2d').getImageData(c.width/2-100,20,200,55).data"
+    assert life.evaluate(sky + ".filter((v,i) => i%4 === 3 && v === 255).length") > 200
+    page.emulate_media(reduced_motion="reduce")
+    expect(hit).to_be_hidden()
+    page.clock.fast_forward(500)
+    assert life.evaluate(sky + ".every(v => !v)")
+    page.close()

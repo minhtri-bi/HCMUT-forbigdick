@@ -39,6 +39,7 @@ from ..mybk.seat_radar import SeatFeedHub
 from ..mybk.security import _SESSION_EXPIRED_MSG, has_valid_mybk_cookies
 from ..rules.term_policy import term_policy
 from .errors import (
+    _VN_TZ,
     PublicDemoForbiddenError,
     StaleWorkspaceError,
     _safe_urlsplit,
@@ -321,7 +322,15 @@ class MybkSessionRunner:
         counts: dict[str, dict[str, int]] = {}
         for event in events:
             counts.setdefault(event.term, {"midterm": 0, "final": 0})[event.kind] += 1
-        return {"ok": True, "revision": revision, "terms": counts, "warnings": warnings}
+        return {
+            "ok": True,
+            "revision": revision,
+            "terms": counts,
+            "warnings": warnings,
+            "exam_days": sorted(
+                {event.start_at.astimezone(_VN_TZ).date().isoformat() for event in events}
+            ),
+        }
 
     def exam_events_locked(self, revision: str, semester: str, kind: str) -> tuple[ExamEvent, ...]:
         if (

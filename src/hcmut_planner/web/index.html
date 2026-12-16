@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261216campus">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261216corners">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -264,15 +264,24 @@
       </section>
     </main>
   </noscript>
-  <div class="campus-scene" aria-hidden="true" hidden>
-    <canvas class="campus-landscape"></canvas>
-    <canvas class="campus-life"></canvas>
+  <div class="campus-scene" hidden>
+    <canvas class="campus-landscape" aria-hidden="true"></canvas>
+    <canvas class="campus-life" aria-hidden="true"></canvas>
+    <span class="campus-wish" hidden>
+      <svg viewBox="0 0 32 16" width="64" height="32" shape-rendering="crispEdges" aria-hidden="true">
+        <path fill="#213154" d="M1 10h2V7h4V4h5V1h9v2h3v4h5v2h2v5H1z"/>
+        <path fill="#485983" d="M3 10h2V8h4V5h5V2h6v2h3v4h5v2h1v2H3z"/>
+        <path fill="#8297bb" d="M10 6h5V3h4v2h-3v2h-6zM5 9h3v1H5z"/>
+        <path fill="#ffcf65" d="M15 10h4l-2 3h2l-5 3 1-2h-2z"/>
+      </svg>
+      <span>Chúc may mắn!</span>
+    </span>
   </div>
   <div class="app-shell">
     <!-- Context-Adaptive Multi-Theme Topbar -->
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand">
+        <button class="brand" type="button" aria-label="BK Plan" aria-description="Nhấn 5 lần để bật viền xanh" disabled>
           <span class="brand-mark" aria-hidden="true">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="30" height="30" fill="none" aria-hidden="true">
               <rect x="6" y="6" width="8" height="8" rx="2" fill="currentColor"></rect>
@@ -282,7 +291,7 @@
             </svg>
           </span>
           <span class="brand-name">BK Plan</span>
-        </div>
+        </button>
         <span class="term-pill num" id="headerTermPill" hidden>HK262</span>
         <button type="button" class="dot-window-pill num" id="headerDotWindow" hidden title="Xem lịch mở đăng ký &amp; Trợ lý ĐKMH"></button>
       </div>
@@ -4206,11 +4215,15 @@
         <span class="muted">Số tiền dùng để lập kế hoạch, không phải thông báo công nợ.</span>
       </div>
     </dialog>
+    <div class="campus-targets">
+      <button type="button" class="campus-hit" hidden></button>
+      <span class="campus-message" role="status"></span>
+    </div>
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261216campus"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261216campus"></script>
+  <script src="/static/sfx.js?v=20261216corners"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261216corners"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

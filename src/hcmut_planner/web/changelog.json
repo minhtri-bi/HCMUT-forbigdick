@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-16-tam-goc-bi-mat-trong-san-tru",
+    "deployed_at": "2026-12-16T13:08:18+07:00",
+    "title": "Tám góc bí mật trong sân trường Bách khoa",
+    "bullets": [
+      "Nền khuôn viên: Thử chạm quả cầu CS1, xe buýt CS2 hoặc logo BK Plan. Sân trường còn có giờ tan học, mưa, đom đóm và một chú mèo.",
+      "BKalendar: Khi lịch thi đã quét có ca hôm nay hoặc ngày mai, một mảnh giấy chúc may mắn sẽ xuất hiện. Nền không tự quét MyBK."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-16-hai-co-so-bach-khoa-doi-canh",
     "deployed_at": "2026-12-16T09:55:59+07:00",
     "title": "Hai cơ sở Bách khoa đổi cảnh theo giờ",

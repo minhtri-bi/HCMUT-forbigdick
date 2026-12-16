@@ -417,8 +417,18 @@
     );
   }
 
+  function syncCampusExamNote() {
+    // The scene clock also wakes at Vietnam midnight, even during a long session.
+    const days = state.examSchedule?.days;
+    const local = Date.now() + 7 * 3600000;
+    const soon = days?.includes(new Date(local).toISOString().slice(0, 10)) ||
+      days?.includes(new Date(local + 86400000).toISOString().slice(0, 10));
+    document.querySelector(".campus-wish").hidden = !soon;
+  }
+
   function resetExamSchedule() {
     state.examSchedule = null;
+    syncCampusExamNote();
     $("inpExamTerm").value = "";
     $("calExamTerms").replaceChildren();
     const warnings = $("calExamWarnings");
@@ -487,6 +497,7 @@
     const term = formatTermShort($("inpExamTerm").value);
     const exam = { term, kind: state.examSchedule?.kind || "midterm", loading: true };
     state.examSchedule = exam;
+    syncCampusExamNote();
     state.calExport.preview = null;
     state.calExport.previewKey = "";
     $("calPreviewError").hidden = true;
@@ -498,6 +509,8 @@
       const data = await apiPost("/api/calendar/exams/scan", { semester: term });
       if (state.examSchedule !== exam) return;
       Object.assign(exam, { revision: data.revision, terms: data.terms, warnings: data.warnings, loading: false });
+      exam.days = data.exam_days;
+      syncCampusExamNote();
       const terms = Object.keys(data.terms).sort().reverse();
       $("calExamTerms").replaceChildren(...terms.map((value) => new Option(value, value)));
       const warnings = $("calExamWarnings");

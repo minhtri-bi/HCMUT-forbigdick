@@ -261,6 +261,7 @@ def test_playwright_exam_scan_preview_ics_and_google(
     page = browser.new_page(viewport={"width": 1366, "height": 768}, timezone_id="UTC")
     page.set_default_timeout(8000)
     page.route("**/*", route_external)
+    page.clock.set_fixed_time("2026-12-13T18:00:00Z")  # Dec 14 in Vietnam, Dec 13 in UTC.
     page.goto(url)
     page.locator("#inpLandingUser").fill("alice")
     page.locator("#inpLandingPass").fill("synthetic")
@@ -273,6 +274,8 @@ def test_playwright_exam_scan_preview_ics_and_google(
     expect(preview).to_contain_text("H6-301")
     expect(preview).not_to_contain_text("[CK]")
     expect(page.locator("#inpExamTerm")).to_have_value("HK261")
+    # The final is tomorrow in Vietnam even though the preview only lists midterms.
+    expect(page.locator(".campus-wish")).to_be_visible()
     assert reads == [
         ("GET", URL_EXAM_SCHEDULE),
         ("GET", f"{URL_API_EXAMS}?masv=test-student&namhoc=2026&hocky=1"),
@@ -307,6 +310,7 @@ def test_playwright_exam_scan_preview_ics_and_google(
     expect(page.locator("#btnDownloadCalIcs")).to_be_disabled()
     page.locator("#btnScanExam").click()
     expect(page.locator("#calExamStatus")).to_contain_text("Không có ca thi")
+    expect(page.locator(".campus-wish")).to_be_hidden()
     expect(page.locator("#btnPushGcalApi")).to_be_disabled()
     expect(preview).not_to_contain_text("EE2001")
     assert reads[-1][1].endswith("namhoc=2026&hocky=2")
