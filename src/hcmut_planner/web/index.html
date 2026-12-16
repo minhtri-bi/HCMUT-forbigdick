@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261215exams">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261216glass">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -264,6 +264,10 @@
       </section>
     </main>
   </noscript>
+  <div class="campus-scene" aria-hidden="true" hidden>
+    <canvas class="campus-landscape"></canvas>
+    <canvas class="campus-life"></canvas>
+  </div>
   <div class="app-shell">
     <!-- Context-Adaptive Multi-Theme Topbar -->
     <header class="topbar">
@@ -805,6 +809,23 @@
             <div class="settings-divider" aria-hidden="true"></div>
 
             <div class="settings-pref-list">
+              <div class="settings-pref-row">
+                <div class="settings-pref-copy">
+                  <label class="settings-pref-title" for="campusMode">Nền khuôn viên</label>
+                  <span class="settings-pref-sub" id="campusHint" aria-live="polite"></span>
+                </div>
+                <select id="campusMode" aria-describedby="campusHint">
+                  <option value="auto">Tự động</option>
+                  <option value="CS1">CS1 · Lý Thường Kiệt</option>
+                  <option value="CS2">CS2 · Dĩ An</option>
+                  <option value="off">Tắt</option>
+                </select>
+              </div>
+              <div class="settings-sfx-volume-row" id="campusGlassRow" hidden>
+                <label class="settings-sfx-vol-label" for="campusGlass">Độ trong của lịch</label>
+                <input type="range" id="campusGlass" class="settings-sfx-slider" min="0" max="75" step="5" value="50">
+                <output class="settings-sfx-vol-val num" id="campusGlassValue" for="campusGlass">50%</output>
+              </div>
               <div class="settings-pref-row">
                 <div class="settings-pref-copy">
                   <label class="settings-pref-title" for="effectsLevel">Hiệu ứng</label>
@@ -4120,8 +4141,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261215exams"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261215exams"></script>
+  <script src="/static/sfx.js?v=20261216glass"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261216glass"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

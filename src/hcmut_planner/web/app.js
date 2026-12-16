@@ -2292,6 +2292,217 @@
   syncSfxToggleUi();
   initGlowSpotlight();
 
+  // Each atlas contains three panoramic views of the same campus: day, dusk, night.
+  // Map the Vietnam clock to adjacent views, including sunrise in reverse order.
+  const campusLightStops = [
+    [0, 2], [300, 2], [360, 1], [420, 0], [990, 0], [1065, 1], [1140, 2], [1440, 2],
+  ];
+
+  function campusLight(now) {
+    const minute = (Math.floor(now / 60000) + 7 * 60) % 1440;
+    const next = campusLightStops.findIndex(([at]) => at > minute);
+    const [from, base] = campusLightStops[next - 1];
+    const [to, overlay] = campusLightStops[next];
+    const blend = (minute - from) / (to - from);
+    const wait = base === overlay ? to - minute : 1;
+    return { base, overlay, blend, delay: wait * 60000 - now % 60000 };
+  }
+
+  function initCampusScene() {
+    const scene = document.querySelector(".campus-scene");
+    const landscape = scene.querySelector(".campus-landscape");
+    const life = scene.querySelector(".campus-life");
+    const mode = document.getElementById("campusMode");
+    const hint = document.getElementById("campusHint");
+    const glass = document.getElementById("campusGlass");
+    const glassRow = document.getElementById("campusGlassRow");
+    const glassValue = document.getElementById("campusGlassValue");
+    const ctx = landscape.getContext("2d");
+    const sprites = life.getContext("2d");
+    if (!ctx || !sprites) {
+      mode.disabled = true;
+      hint.textContent = "Trình duyệt không hỗ trợ nền";
+      return;
+    }
+    mode.disabled = true;
+
+    const root = document.documentElement;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const plain = window.matchMedia("(forced-colors: active), (prefers-reduced-transparency: reduce), print");
+    const sources = { timetable: "Lịch hiện tại", registration: "Đăng ký đợt 1", default: "Mặc định" };
+    const atlas = new Image();
+    const shuttle = new Image();
+    let selectedSite, preferenceKey, automaticSite, source;
+    let clockTimer, motionTimer;
+
+    // Keep the bottom 120 pixels aligned with the sprite layer on every screen.
+    function paintView(frame) {
+      const sourceWidth = Math.min(
+        atlas.naturalWidth,
+        Math.max(512, Math.round(life.clientWidth * 100 / life.clientHeight))
+      );
+      const x = (atlas.naturalWidth - sourceWidth) / 2;
+      const frameHeight = atlas.naturalHeight / 3;
+      const y = frame * frameHeight;
+      const sky = frameHeight - 120;
+      const destWidth = landscape.width;
+      ctx.drawImage(atlas, x, y, sourceWidth, sky, 0, 0, destWidth, landscape.height - 120);
+      ctx.drawImage(atlas, x, y + sky, sourceWidth, 120, 0, landscape.height - 120, destWidth, 120);
+    }
+
+    function paintSky() {
+      const light = campusLight(Date.now());
+      ctx.imageSmoothingEnabled = false;
+      paintView(light.base);
+      if (light.overlay !== light.base && light.blend) {
+        ctx.globalAlpha = light.blend;
+        paintView(light.overlay);
+        ctx.globalAlpha = 1;
+      }
+      const shade = light.base + (light.overlay - light.base) * light.blend;
+      sprites.globalAlpha = 1 - shade * 0.16;
+      clockTimer = setTimeout(paintSky, light.delay);
+    }
+
+    function animate() {
+      const t = performance.now() / 1000;
+      const w = life.width;
+      sprites.clearRect(0, 0, w, 120);
+      if (selectedSite === "CS1") {
+        // Small, staggered reflections around the sphere in Hồ Chìa Khóa.
+        sprites.fillStyle = "#fff3b6";
+        for (let i = 0; i < 12; i++) {
+          if (Math.sin(t * 2 + i * 7) > 0.45) {
+            sprites.fillRect(w / 2 - 49 + i * 9, 92 + i * 7 % 5, 2 + i % 3, 1);
+          }
+        }
+      } else if (shuttle.naturalWidth) {
+        const x = Math.round((t / 32 + 0.2) % 1 * (w + 130)) - 64;
+        sprites.drawImage(shuttle, x, 96);
+      }
+      sprites.fillStyle = selectedSite === "CS1" ? "#ff8975" : "#c4e38c";
+      for (let i = 0; i < 16; i++) {
+        const y = (t * (5 + i % 4) + i * 23) % 119;
+        const inset = (i * 31) % (w * 0.18) + 5 * Math.sin(t + i) + y / 5;
+        sprites.fillRect(Math.round(i % 2 ? inset : w - inset), Math.floor(y), 2, 1 + i % 2);
+      }
+      motionTimer = setTimeout(animate, 100);
+    }
+
+    function applyGlass() {
+      const percent = `${glass.value}%`;
+      glassValue.value = percent;
+      glass.setAttribute("aria-valuetext", percent);
+      root.style.setProperty("--campus-clear", percent);
+      scene.toggleAttribute("data-glass", !glassRow.hidden && glass.valueAsNumber > 0);
+    }
+
+    function refresh() {
+      if (!preferenceKey) return;
+      clearTimeout(clockTimer);
+      clearTimeout(motionTimer);
+      const blocked = plain.matches || root.dataset.effects === "minimal" ||
+        root.dataset.material === "contrast" ||
+        (root.dataset.theme === CUSTOM_THEME_ID && customThemeConfig.atmosphere === "clean");
+      glassRow.hidden = blocked || mode.value === "off" || root.dataset.material === "solid";
+      applyGlass();
+      if (blocked || mode.value === "off") {
+        scene.hidden = true;
+        hint.textContent = mode.value === "off" ? "Đã tắt" : "Ẩn theo thiết lập hiển thị";
+        return;
+      }
+      if (document.hidden) return;
+      const site = mode.value === "auto" ? automaticSite : mode.value;
+      hint.textContent = mode.value === "auto" ? `${site} · ${sources[source]}` : "Chọn thủ công";
+      if (selectedSite !== site) {
+        selectedSite = site;
+        atlas.src = site === "CS2" ? "/static/campus-cs2.png?v=3" : "/static/campus-cs1.png?v=3";
+      }
+      if (!atlas.complete || !atlas.naturalWidth) {
+        scene.hidden = true;
+        if (atlas.complete) hint.textContent = "Không tải được nền";
+        return;
+      }
+      scene.hidden = false;
+      const height = life.clientHeight;
+      if (!height) return;
+      const width = Math.max(512, Math.min(1200, Math.round(life.clientWidth * 100 / height)));
+      const rows = Math.round(scene.clientHeight * 120 / height);
+      if (landscape.width !== width) landscape.width = width;
+      if (landscape.height !== rows) landscape.height = rows;
+      life.width = width;
+      life.height = 120;
+      paintSky();
+      if (!still.matches) {
+        if (site === "CS2" && !shuttle.src) shuttle.src = "/static/campus-shuttle.png";
+        animate();
+      }
+    }
+
+    function readChoice() {
+      glass.value = glass.defaultValue;
+      let saved;
+      try {
+        saved = localStorage.getItem(preferenceKey);
+        const opacity = localStorage.getItem(`${preferenceKey}.glass`);
+        if (opacity !== null) glass.value = opacity;
+      } catch {
+        // Storage may be disabled by browser policy.
+      }
+      mode.value = ["CS1", "CS2", "off"].includes(saved) ? saved : "auto";
+    }
+
+    glass.addEventListener("input", applyGlass);
+    glass.addEventListener("change", () => {
+      try {
+        localStorage.setItem(`${preferenceKey}.glass`, glass.value);
+      } catch {
+        // The live preview still works when storage is blocked.
+      }
+    });
+    mode.addEventListener("change", () => {
+      try {
+        if (mode.value === "auto") localStorage.removeItem(preferenceKey);
+        else localStorage.setItem(preferenceKey, mode.value);
+      } catch {
+        // Keep the choice for this page if persistence is unavailable.
+      }
+      refresh();
+    });
+    window.addEventListener("storage", (event) => {
+      if (event.key === preferenceKey || event.key === `${preferenceKey}.glass` || event.key === null) {
+        readChoice();
+        refresh();
+      }
+    });
+    atlas.onload = atlas.onerror = refresh;
+    const size = new ResizeObserver(refresh);
+    size.observe(life);
+    size.observe(scene);
+    new MutationObserver(refresh).observe(root, { attributes: true, attributeFilter: ["data-effects"] });
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("bkplan:themechange", refresh);
+    plain.addEventListener("change", refresh);
+    still.addEventListener("change", refresh);
+
+    return (meta) => {
+      const key = `bkplan.campus.${meta?.scope || "guest"}`;
+      const site = meta?.campus === "CS2" ? "CS2" : "CS1";
+      const nextSource = meta?.source || "default";
+      if (key === preferenceKey && automaticSite === site && source === nextSource) return;
+      if (key !== preferenceKey) {
+        preferenceKey = key;
+        mode.disabled = false;
+        readChoice();
+      }
+      automaticSite = site;
+      source = nextSource;
+      refresh();
+    };
+  }
+
+  const syncCampusScene = initCampusScene();
+
   let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
   const SESSION_KEEPALIVE_MS = 480000;
   const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
@@ -13492,7 +13703,10 @@
       }
       if (data.source_mode && !rawMeta.source_mode) rawMeta.source_mode = data.source_mode;
     }
-    if (data.workspace_meta !== undefined) state.workspaceMeta = rawMeta;
+    if (data.workspace_meta !== undefined || data.has_workspace === false) {
+      state.workspaceMeta = rawMeta;
+      if (typeof syncCampusScene === "function") syncCampusScene(rawMeta?.campus_scene);
+    }
     if (data.is_demo !== undefined) {
       state.isDemoWorkspace = Boolean(data.is_demo);
     } else if (rawMeta) {
