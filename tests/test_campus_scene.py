@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import contextlib
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+from playwright.sync_api import Error, expect, sync_playwright
+
+from hcmut_planner.app import session_runner
+from hcmut_planner.app.campus_scene import campus_scene
+from hcmut_planner.app.server import create_server
+from hcmut_planner.domain.models import (
+    TkbCalendarRow,
+    WorkspaceCourse,
+    WorkspaceData,
+    WorkspaceSection,
+    WorkspaceSlot,
+)
+
+
+def _row(site: str, room: str = "", weeks: tuple[int | None, ...] = ()) -> TkbCalendarRow:
+    return TkbCalendarRow(
+        code="CO2017",
+        name="Networks",
+        weekday=2,
+        start_hm=(7, 0),
+        end_hm=(8, 50),
+        campus=site,
+        room=room,
+        weeks=weeks,
+    )
+
+
+def _workspace(*rows: TkbCalendarRow) -> WorkspaceData:
+    return WorkspaceData(
+        courses=(WorkspaceCourse(code="CO2017", name="Networks", credits=3),),
+        sections=(
+            WorkspaceSection(
+                code="CO2017",
+                group="L01",
+                subgroup="L01_A",
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="A1-102"),),
+            ),
+            WorkspaceSection(
+                code="CO2017",
+                group="L02",
+                slots=(WorkspaceSlot(day=2, start=2, end=4, room="H2-203"),),
+            ),
+        ),
+        registered_d1={"CO2017": "L02"},
+        current_tkb_rows=rows,
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "site", "source"),
+    [
+        ((_row("Lý Thường Kiệt"), _row("ONLINE", "H2-201")), "CS1", "timetable"),
+        ((_row("Dĩ An"), _row("", "H6-102"), _row("CS1")), "CS2", "timetable"),
+        ((_row("", "B4-101", (3, None, 5)), _row("CS2", "", (None, 4, None))), "CS1", "timetable"),
+        ((_row("CS1"), _row("CS2")), "CS2", "registration"),
+        ((_row("online"), _row("", "TBA")), "CS2", "registration"),
+        ((), "CS2", "registration"),
+    ],
+)
+def test_prefer_physical_meetings_then_registered_group(rows, site, source) -> None:
+    scene = campus_scene(_workspace(*rows), account="", fallback_scope="demo")
+    assert (scene["campus"], scene["source"]) == (site, source)
+
+
+def test_unknown_registration_never_uses_offerings_or_guesses_from_class() -> None:
+    ws = _workspace().model_copy(update={"registered_d1": {"CO2017": "L03"}, "student_class": "H2"})
+    scene = campus_scene(ws, account="", fallback_scope="demo")
+    assert (scene["campus"], scene["source"]) == ("CS1", "default")
+
+
+def test_campus_choices_follow_accounts_not_previous_browser_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def scan(**kwargs: Any) -> WorkspaceData:
+        kwargs["session_out"].update(
+            cookies=[
+                {
+                    "name": "JSESSIONID",
+                    "value": "synthetic",
+                    "domain": "mybk.hcmut.edu.vn",
+                    "path": "/",
+                }
+            ],
+            origins=[],
+        )
+        return _workspace(_row("CS1" if kwargs["username"] == "alice" else "CS2"))
+
+    monkeypatch.setattr(session_runner, "scan_mybk_readonly", scan)
+    monkeypatch.setattr(session_runner, "ping_mybk_session_readonly", lambda s: ("alive", s))
+    server, state = create_server(port=0, root_dir=tmp_path)
+
+    def login(username: str) -> None:
+        state.start_scan(mode="credentials", username=username, password="synthetic")
+        cond = state.session_runner.scan_event_cond
+        with cond:
+            assert cond.wait_for(lambda: state.scan_status != "running", timeout=5)
+            assert state.scan_status == "done", state.scan_error
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as pw:
+            for channel in ("msedge", "chrome", None):
+                with contextlib.suppress(Error):
+                    browser = pw.chromium.launch(channel=channel)
+                    break
+            else:
+                pytest.fail("A Chromium browser is required to verify campus backgrounds")
+            page = browser.new_page(viewport={"width": 1366, "height": 768})
+            page.route("https://**/*", lambda route: route.abort())
+            page.clock.set_fixed_time("2026-05-12T03:00:00Z")
+            mode = page.locator("#campusMode")
+            hint = page.locator("#campusHint")
+            canvas = page.locator(".campus-landscape")
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            def landmark() -> list[int]:
+                expect(canvas).to_be_visible()
+                return canvas.evaluate(
+                    "c => Array.from(c.getContext('2d')"
+                    ".getImageData(c.width/2-50, c.height-70, 100, 1).data)"
+                )
+
+            login("alice")
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            expect(hint).to_have_text("CS1 · Lịch hiện tại")
+            day_cs1 = landmark()
+            original_filter = state.last_filter
+            page.locator("#btnThemeToggle").click()
+            glass = page.locator("#campusGlass")
+            grid = page.locator("#timetableGrid")
+            glass.press("Home")
+            solid = grid.evaluate("el => getComputedStyle(el).backgroundColor")
+            glass.press("End")
+            expect(grid).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            expect(page.locator("#viewCalendar .calendar-card")).to_have_css(
+                "background-color", "rgba(0, 0, 0, 0)"
+            )
+            assert solid != "rgba(0, 0, 0, 0)"
+            mode.select_option("CS2")
+            day_cs2 = landmark()
+            assert day_cs1 != day_cs2
+            assert state.last_filter == original_filter
+            assert "alice" not in page.evaluate("JSON.stringify(localStorage)")
+            page.reload()
+            expect(mode).to_have_value("CS2")
+            expect(glass).to_have_value("75")
+            assert landmark() == day_cs2
+
+            login("bob")
+            page.reload()
+            expect(hint).to_have_text("CS2 · Lịch hiện tại")
+            expect(mode).to_have_value("auto")
+            expect(glass).not_to_have_value("75")
+            assert landmark() == day_cs2
+            login("alice")
+            page.reload()
+            expect(mode).to_have_value("CS2")
+            page.locator("#btnThemeToggle").click()
+            mode.select_option("off")
+            expect(canvas).to_be_hidden()
+            expect(glass).to_be_hidden()
+            expect(grid).to_have_css("background-color", solid)
+            mode.select_option("auto")
+            assert landmark() == day_cs1
+            page.emulate_media(reduced_motion="reduce")
+            page.clock.set_fixed_time("2026-05-12T10:45:00Z")
+            page.reload()
+            dusk = landmark()
+            page.clock.set_fixed_time("2026-05-12T14:00:00Z")
+            page.reload()
+            night = landmark()
+            assert dusk != day_cs1 and night not in (day_cs1, dusk)
+            assert page.locator(".campus-life").evaluate(
+                "c => !c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(Boolean)"
+            )
+            page.locator("#btnThemeToggle").click()
+            page.locator("#effectsLevel").select_option("minimal")
+            expect(canvas).to_be_hidden()
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

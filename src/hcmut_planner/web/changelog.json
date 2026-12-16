@@ -1,5 +1,16 @@
 [
   {
+    "id": "2026-12-16-hai-co-so-bach-khoa-doi-canh",
+    "deployed_at": "2026-12-16T09:55:59+07:00",
+    "title": "Hai cơ sở Bách khoa đổi cảnh theo giờ",
+    "bullets": [
+      "Nền tự chọn Lý Thường Kiệt hoặc Dĩ An theo lịch học trực tiếp, từ ban ngày đến khi lên đèn.",
+      "Điều chỉnh độ trong của lưới tuần ở Xếp lịch và BKalendar để thấy cảnh trường qua các ô trống.",
+      "Vào Cài đặt · Nền khuôn viên để đổi cơ sở, trở về Tự động hoặc tắt nền mà không đổi lịch."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-16-bk-hom-nay-luot-thong-bao-cu",
     "deployed_at": "2026-12-16T09:51:53+07:00",
     "title": "BK Hôm nay: lướt thông báo của trường",

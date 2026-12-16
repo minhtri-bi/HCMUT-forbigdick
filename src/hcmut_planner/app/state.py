@@ -65,6 +65,7 @@ from ..planner.calendar_ics import (
 )
 from ..rules.term_policy import term_policy
 from ..rules.tracks import get_track_prefix_presets, summarize_workspace_prefixes
+from .campus_scene import campus_scene
 from .errors import DEFAULT_GOOGLE_OAUTH_CLIENT_ID
 from .queues import FifoScanQueue, FifoSolveGate, _env_float, _env_int
 from .radar_manager import (
@@ -132,6 +133,7 @@ class AppState:
         self.public_demo: bool = public_demo
         self.cloud_mode: bool = cloud_mode
         self.csrf_token: str = csrf_token if csrf_token is not None else secrets.token_urlsafe(24)
+        self._scene_scope = secrets.token_hex(12)
         self.lock: threading.Lock = lock if lock is not None else threading.Lock()
         self.last_seen: float = float(last_seen) if last_seen is not None else monotonic()
         self.last_seen_seq: int = int(last_seen_seq)
@@ -622,6 +624,8 @@ class AppState:
 
     def get_state_payload_locked(self) -> dict[str, Any]:
         ws = self.workspace_store.workspace
+        is_demo = self.is_demo_workspace()
+        verified_scan = self.workspace_store.scan_generation == self._auth_generation
         res_snap = self.workspace_store.last_result
         top_plan = (
             res_snap["clusters"][0]
@@ -657,7 +661,7 @@ class AppState:
             ),
             "dkmh_google_url": dkmh_google_url,
             "public_demo": self.public_demo,
-            "is_demo": self.is_demo_workspace(),
+            "is_demo": is_demo,
             "cloud_mode": self.cloud_mode,
             "allow_interactive_browser": not self.cloud_mode,
             "allow_local_dkmh_browser": bool(not self.cloud_mode and not self.public_demo),
@@ -677,6 +681,13 @@ class AppState:
                     "faculty_name": ws.faculty_name,
                     "cohort_year": ws.cohort_year,
                     "student_class": ws.student_class,
+                    "campus_scene": campus_scene(
+                        ws,
+                        account=self._last_username_norm if verified_scan and not is_demo else "",
+                        fallback_scope="demo"
+                        if is_demo
+                        else f"{self._scene_scope}-{self.workspace_store.version}",
+                    ),
                     "total_credits_required": (
                         ws.total_credits_required
                         or (

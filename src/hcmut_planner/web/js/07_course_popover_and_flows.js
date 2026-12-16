@@ -920,7 +920,10 @@
       }
       if (data.source_mode && !rawMeta.source_mode) rawMeta.source_mode = data.source_mode;
     }
-    if (data.workspace_meta !== undefined) state.workspaceMeta = rawMeta;
+    if (data.workspace_meta !== undefined || data.has_workspace === false) {
+      state.workspaceMeta = rawMeta;
+      if (typeof syncCampusScene === "function") syncCampusScene(rawMeta?.campus_scene);
+    }
     if (data.is_demo !== undefined) {
       state.isDemoWorkspace = Boolean(data.is_demo);
     } else if (rawMeta) {

@@ -33,6 +33,7 @@ _MIME: dict[str, str] = {
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
     ".json": "application/json; charset=utf-8",
 }
 _VN_TZ = timezone(timedelta(hours=7))
