@@ -1,7 +1,32 @@
-/* Compact Single-Row Stage & Topbar Fit at 981px–1460px */
-@media (max-width: 1460px) and (min-width: 981px) {
+/* Reserve space for the news action before centering the workspace tabs. */
+@media (min-width: 981px) {
   .topbar {
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
+  }
+
+  .topbar-left .term-pill {
+    display: block;
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (min-width: 981px) and (max-width: 1240px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .workspace-mode-switch {
+    grid-area: 2 / 1 / 3 / -1;
+    justify-self: center;
+  }
+}
+
+@media (min-width: 981px) and (max-width: 1400px) {
+  body:not(.is-landing) .campus-trigger span {
+    display: none;
   }
 }
 

@@ -28,6 +28,7 @@ from ..catalog.store import load_local_overlay
 from ..domain.models import WorkspaceData
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.seat_radar import EphemeralObserverPoller, SeatFeedHub
+from .campus_news import CampusNews
 from .errors import (
     _MIME,
     ALLOWED_METHODS,
@@ -105,6 +106,7 @@ def make_handler(
     monitor: MybkHealthMonitor | None = None,
     seat_hub: SeatFeedHub | None = None,
     seat_observer: EphemeralObserverPoller | None = None,
+    campus_news: CampusNews | None = None,
 ) -> type[ReadyRequestHandler]:
     eff_monitor = monitor if monitor is not None else MybkHealthMonitor()
     eff_seat_hub = seat_hub if seat_hub is not None else (state.seat_feed_hub or SeatFeedHub())
@@ -136,6 +138,7 @@ def make_handler(
         monitor=eff_monitor,
         seat_hub=eff_seat_hub,
         seat_observer=eff_seat_observer,
+        campus_news=campus_news or CampusNews(),
         sse_limiter=SseConnectionLimiter(
             global_limit=_env_int("HCMUT_MAX_CONCURRENT_SSE", default_sse_global, min_value=1),
             per_owner_limit=sse_per_session_limit,
@@ -783,6 +786,7 @@ def create_server(
     cloud_mode: bool = False,
     monitor: MybkHealthMonitor | None = None,
     start_monitor: bool = False,
+    start_news: bool = False,
     seat_hub: SeatFeedHub | None = None,
     seat_observer: EphemeralObserverPoller | None = None,
 ) -> tuple[ThreadingHTTPServer, AppState]:
@@ -849,17 +853,19 @@ def create_server(
             operator_webhook_url=os.environ.get("BKPLAN_OBSERVER_WEBHOOK", ""),
         )
     )
+    campus_news = CampusNews()
     handler = make_handler(
         state,
         sessions=sessions,
         monitor=eff_monitor,
         seat_hub=eff_hub,
         seat_observer=eff_observer,
+        campus_news=campus_news,
     )
     if port == 0:
-        server: ThreadingHTTPServer = ReadyHTTPServer((host, 0), handler)
+        server = ReadyHTTPServer((host, 0), handler)
     else:
-        server_bound: ThreadingHTTPServer | None = None
+        server_bound: ReadyHTTPServer | None = None
         last_err: OSError | None = None
         for candidate_port in range(port, min(port + 20, 65535)):
             try:
@@ -872,6 +878,8 @@ def create_server(
                 f"Không thể mở cổng từ {port} đến {port + 19} (đang bị chiếm bởi phiên cũ)."
             ) from last_err
         server = server_bound
+    if start_news:
+        campus_news.start(server.stopping)
     return server, state
 
 
@@ -931,6 +939,7 @@ def run_web_server(
         cloud_mode=cloud_mode,
         monitor=monitor,
         start_monitor=True,
+        start_news=True,
     )
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}"

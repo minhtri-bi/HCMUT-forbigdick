@@ -1,7 +1,7 @@
-"""Pre-session public routes (/health, /static/*, /docs, /api/updates) and admin observer routes (Layer 5).
+"""Pre-session public routes and admin observer routes (Layer 5).
 
 CRITICAL INVARIANT: All GET routes in this module execute BEFORE ``_resolve_session()``.
-``/docs``, ``/docs/``, and ``/api/updates`` MUST return ``Cache-Control: no-cache``,
+Docs, deploy updates and campus news MUST return ``Cache-Control: no-cache``,
 emit zero ``Set-Cookie`` headers, and allocate zero cloud sessions.
 """
 
@@ -105,6 +105,12 @@ def handle_pre_session_get(
                 "Referrer-Policy": "no-referrer",
             },
         )
+        return True
+
+    if path == "/api/campus-news":
+        # Embedded servers may not have started the background worker at boot.
+        ctx.campus_news.start(handler.server.stopping)
+        handler._send_json(HTTPStatus.OK, ctx.campus_news.snapshot(), {"Cache-Control": "no-cache"})
         return True
 
     if path == "/api/updates":

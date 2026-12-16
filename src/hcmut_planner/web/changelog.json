@@ -11,6 +11,16 @@
     "updates_tm_script": false
   },
   {
+    "id": "2026-12-16-bk-hom-nay-luot-thong-bao-cu",
+    "deployed_at": "2026-12-16T09:51:53+07:00",
+    "title": "BK Hôm nay: lướt thông báo của trường",
+    "bullets": [
+      "BK Hôm nay: vuốt dọc để đọc từng thông báo công khai từ HCMUT hoặc chọn tiêu đề bên trái trên màn hình rộng. Mỗi tin có ngày đăng, đơn vị và liên kết đến bài gốc.",
+      "BK Hôm nay: máy chủ kiểm tra tin mỗi 15 phút và chỉ hiện tối đa 10 tin mới nhất trong 7 ngày gần đây. Chọn Có tin mới để về đầu danh sách."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-15-tach-lich-thi-giua-ky-va-cuo",
     "deployed_at": "2026-12-15T22:59:15+07:00",
     "title": "Tách lịch thi giữa kỳ và cuối kỳ trong BKalendar",
