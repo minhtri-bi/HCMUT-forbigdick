@@ -2292,6 +2292,65 @@
   syncSfxToggleUi();
   initGlowSpotlight();
 
+
+  let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  const SESSION_KEEPALIVE_MS = 480000;
+  const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
+  const CSRF_RELOAD_MESSAGE =
+    "Phiên trình duyệt đã cũ sau khi khởi động lại app — nhấn F5 để tải lại trang.";
+
+  const ROLE_NAMES = {
+    d1_keep: "Đợt 1 giữ nguyên",
+    d1_swap: "Đợt 1 đổi nhóm",
+    focus: "Môn mới (Đợt 2)",
+    retake: "Học cải thiện",
+    light: "Môn nhẹ",
+  };
+
+  const TIER2_MODE_LABELS = {
+    balanced: "Cân bằng",
+    prefer_new: "Ưu tiên mới",
+    prefer_retake: "Ưu tiên cải thiện",
+    new_only: "Chỉ môn mới",
+    retake_only: "Chỉ cải thiện",
+  };
+
+  const DEFAULT_MAX_WORKLOAD = 5;
+  const DEFAULT_TIER2_MODE = "prefer_new";
+
+  const QUICK_PRESETS = {
+    light: {
+      max_workload: 2,
+      tier2_mode: "balanced",
+      rank_mode: "light_load",
+      min_credits: 14,
+      max_credits: 16,
+      forbid_same_day_switch: true,
+      label: "Nhẹ nhàng (≤ mức 2 · 14–16 TC)",
+    },
+    balanced: {
+      max_workload: DEFAULT_MAX_WORKLOAD,
+      tier2_mode: DEFAULT_TIER2_MODE,
+      rank_mode: "balanced",
+      min_credits: 14,
+      max_credits: 18,
+      forbid_same_day_switch: false,
+      label: "Cân bằng (Mọi mức · 14–18 TC)",
+    },
+    gpa: {
+      max_workload: 3,
+      tier2_mode: "prefer_retake",
+      rank_mode: "gpa_boost",
+      retake_min_grade: "C+",
+      min_credits: 14,
+      max_credits: 18,
+      forbid_same_day_switch: false,
+      label: "Kéo GPA (ưu tiên cải thiện ≤ C+)",
+    },
+  };
+
+/* Campus clock, atlas renderer and hidden interaction targets. */
+
   // Each atlas contains three panoramic views of the same campus: day, dusk, night.
   // Map the Vietnam clock to adjacent views, including sunrise in reverse order.
   const campusLightStops = [
@@ -2452,6 +2511,75 @@
     let minute, cat, neonTimer;
     let taps = 0, lastTap = 0, presses = 0, lastPress = 0, matched = 0, lastKey = 0;
     let splash = -Infinity, boost = -Infinity, jump = -Infinity, shuttleOffset = 0;
+    const ambientStops = {
+      day: {
+        body: "#b9e2ec", recessed: "#d2edf2", pane: "#edf8fa", card: "#fbfeff",
+        hover: "#ffffff", float: "#ffffff", control: "#e4f3f6", table: "#dff1f4",
+        head: "#c9e8ed", ink: "#17313c", phase: "#5caec1",
+      },
+      dusk: {
+        body: "#75483d", recessed: "#2c2023", pane: "#3c292b", card: "#4d3030",
+        hover: "#5b3936", float: "#624039", control: "#352629", table: "#281d23",
+        head: "#54352f", ink: "#ffe0bd", phase: "#e29a57",
+      },
+      night: {
+        body: "#081723", recessed: "#0a1521", pane: "#102131", card: "#172b3d",
+        hover: "#203950", float: "#28445b", control: "#112337", table: "#091724",
+        head: "#162a3e", ink: "#eaf6ff", phase: "#82caff",
+      },
+    };
+    const ambientSurfaceNames = [
+      ["recessed", "--glass-recessed"],
+      ["pane", "--glass-pane"],
+      ["card", "--card-bg"],
+      ["hover", "--card-bg-hover"],
+      ["float", "--surface-float"],
+      ["control", "--control-bg"],
+      ["table", "--table-bg"],
+      ["head", "--table-head-bg"],
+    ];
+    function setCampusAmbient(light) {
+      const shade = light.base + (light.overlay - light.base) * light.blend;
+      const phase = shade < 0.5 ? "day" : shade < 1.5 ? "dusk" : "night";
+      const from = shade < 1 ? ambientStops.day : ambientStops.dusk;
+      const to = shade < 1 ? ambientStops.dusk : ambientStops.night;
+      const step = shade < 1 ? shade : shade - 1;
+      const palette = Object.fromEntries(
+        Object.keys(from).map((key) => [
+          key,
+          rgbToHex(mixRgb(hexToRgb(from[key]), hexToRgb(to[key]), step)),
+        ])
+      );
+      const isDark = root.dataset.scheme !== "light";
+      const unit = Math.max(0, Math.min(1, shade / 2));
+      const bodyMix = isDark ? 0.72 - unit * 0.26 : 0.02 + unit * 0.82;
+      const paneMix = isDark ? 0.56 - unit * 0.20 : 0.02 + unit * 0.78;
+      const cardMix = isDark ? 0.44 - unit * 0.14 : 0.01 + unit * 0.70;
+      const inkMix = isDark ? 0.72 - unit * 0.50 : unit * 0.84;
+      const rootStyle = getComputedStyle(root);
+      const base = (name) => rootStyle.getPropertyValue(name).trim();
+      const mix = (color, amount, original) =>
+        `color-mix(in srgb, ${color} ${Math.round(amount * 100)}%, ${base(original)})`;
+      root.style.setProperty("--campus-canvas", palette.body);
+      root.style.setProperty("--campus-mesh", "none");
+      root.style.setProperty("--campus-phase-color", palette.phase);
+      root.style.setProperty("--campus-ink", mix(palette.ink, inkMix, "--ink"));
+      root.style.setProperty("--campus-ink-secondary", mix(palette.ink, Math.max(0.15, inkMix * 0.82), "--ink-secondary"));
+      root.style.setProperty("--campus-ink-muted", mix(palette.ink, Math.max(0.12, inkMix * 0.70), "--ink-muted"));
+      ambientSurfaceNames.forEach(([key, original]) => {
+        const amount = key === "recessed" || key === "pane" ? paneMix : key === "card" || key === "hover" ? cardMix : bodyMix;
+        root.style.setProperty(`--campus-${key}`, mix(palette[key], amount, original));
+      });
+      const ink = hexToRgb(palette.ink);
+      root.style.setProperty("--campus-border", rgbaStr(ink, isDark ? 0.22 : 0.20));
+      root.style.setProperty("--campus-border-strong", rgbaStr(ink, isDark ? 0.36 : 0.30));
+      root.style.setProperty("--campus-hairline", rgbaStr(ink, isDark ? 0.16 : 0.13));
+      root.style.setProperty("--campus-rim", rgbaStr(ink, isDark ? 0.24 : 0.18));
+      root.style.setProperty("--campus-rim-soft", rgbaStr(ink, isDark ? 0.12 : 0.08));
+      root.dataset.campusLight = phase;
+    }
+
+
     let selectedSite, preferenceKey, automaticSite, source;
     let clockTimer, motionTimer;
 
@@ -2473,6 +2601,7 @@
     function paintSky() {
       const light = campusLight(Date.now());
       minute = light.minute;
+      setCampusAmbient(light);
       syncCampusExamNote();
       ctx.imageSmoothingEnabled = false;
       paintView(light.base);
@@ -2489,6 +2618,7 @@
     function resetSecrets() {
       clearTimeout(neonTimer);
       scene.removeAttribute("data-bk-mode");
+      root.removeAttribute("data-campus-light");
       message.textContent = "";
       taps = presses = matched = shuttleOffset = 0;
       splash = boost = jump = -Infinity;
@@ -2724,63 +2854,6 @@
   }
 
   const { syncCampusScene, handleCampusKey } = initCampusScene() || {};
-
-  let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
-  const SESSION_KEEPALIVE_MS = 480000;
-  const GCAL_GSI_SCRIPT_URL = "https://accounts.google.com/gsi/client";
-  const CSRF_RELOAD_MESSAGE =
-    "Phiên trình duyệt đã cũ sau khi khởi động lại app — nhấn F5 để tải lại trang.";
-
-  const ROLE_NAMES = {
-    d1_keep: "Đợt 1 giữ nguyên",
-    d1_swap: "Đợt 1 đổi nhóm",
-    focus: "Môn mới (Đợt 2)",
-    retake: "Học cải thiện",
-    light: "Môn nhẹ",
-  };
-
-  const TIER2_MODE_LABELS = {
-    balanced: "Cân bằng",
-    prefer_new: "Ưu tiên mới",
-    prefer_retake: "Ưu tiên cải thiện",
-    new_only: "Chỉ môn mới",
-    retake_only: "Chỉ cải thiện",
-  };
-
-  const DEFAULT_MAX_WORKLOAD = 5;
-  const DEFAULT_TIER2_MODE = "prefer_new";
-
-  const QUICK_PRESETS = {
-    light: {
-      max_workload: 2,
-      tier2_mode: "balanced",
-      rank_mode: "light_load",
-      min_credits: 14,
-      max_credits: 16,
-      forbid_same_day_switch: true,
-      label: "Nhẹ nhàng (≤ mức 2 · 14–16 TC)",
-    },
-    balanced: {
-      max_workload: DEFAULT_MAX_WORKLOAD,
-      tier2_mode: DEFAULT_TIER2_MODE,
-      rank_mode: "balanced",
-      min_credits: 14,
-      max_credits: 18,
-      forbid_same_day_switch: false,
-      label: "Cân bằng (Mọi mức · 14–18 TC)",
-    },
-    gpa: {
-      max_workload: 3,
-      tier2_mode: "prefer_retake",
-      rank_mode: "gpa_boost",
-      retake_min_grade: "C+",
-      min_credits: 14,
-      max_credits: 18,
-      forbid_same_day_switch: false,
-      label: "Kéo GPA (ưu tiên cải thiện ≤ C+)",
-    },
-  };
-
   const CUSTOM_BLOCKS_STORAGE_KEY = "bkplan_custom_blocks_v1";
 
   const state = {

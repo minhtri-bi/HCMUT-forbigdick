@@ -173,7 +173,7 @@ def test_campus_choices_follow_accounts_not_previous_browser_user(
             mode.select_option("off")
             expect(canvas).to_be_hidden()
             expect(glass).to_be_hidden()
-            expect(grid).to_have_css("background-color", solid)
+            expect(grid).to_have_css("background-color", "rgb(10, 10, 13)")
             mode.select_option("auto")
             assert landmark() == day_cs1
             page.emulate_media(reduced_motion="reduce")
@@ -196,6 +196,73 @@ def test_campus_choices_follow_accounts_not_previous_browser_user(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_playwright_campus_surfaces_follow_scene_clock(
+    local_app: tuple[Browser, AppState, str],
+) -> None:
+    browser, _, url = local_app
+    page = browser.new_page(viewport={"width": 1366, "height": 768})
+    page.route("https://**/*", lambda route: route.abort())
+    page.clock.install(time="2026-05-12T03:00:00Z")
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def snapshot() -> dict[str, str]:
+        expect(page.locator(".campus-landscape")).to_be_visible()
+        return page.locator("html").evaluate(
+            """root => {
+              const rootStyle = getComputedStyle(root);
+              const body = getComputedStyle(document.body);
+              const shell = getComputedStyle(document.querySelector(".app-shell"));
+              const grid = getComputedStyle(document.querySelector("#timetableGrid"));
+              return {
+                scheme: root.dataset.scheme || "",
+                phase: root.dataset.campusLight || "",
+                body: body.backgroundColor,
+                canvas: rootStyle.getPropertyValue("--campus-canvas").trim(),
+                card: rootStyle.getPropertyValue("--campus-card").trim(),
+                table: rootStyle.getPropertyValue("--campus-table").trim(),
+                ink: shell.color,
+                grid: grid.backgroundColor,
+              };
+            }"""
+        )
+
+    page.goto(url)
+    day = snapshot()
+    assert day["phase"] == "day"
+
+    page.locator("#btnThemeToggle").click()
+    page.locator('[data-theme-choice="warm-paper"]').click()
+    light_day = snapshot()
+    assert light_day["scheme"] == "light"
+    assert light_day["grid"] != "rgb(0, 0, 0)"
+    expect(page.locator('[data-theme-choice="pure-black"]')).to_be_visible()
+    page.locator('[data-theme-choice="pure-black"]').click()
+
+    page.clock.set_fixed_time("2026-05-12T11:15:00Z")
+    page.reload()
+    dusk = snapshot()
+    assert dusk["phase"] == "dusk"
+
+    page.clock.set_fixed_time("2026-05-12T16:00:00Z")
+    page.reload()
+    night = snapshot()
+    assert night["phase"] == "night"
+
+    assert len({day["body"], dusk["body"], night["body"]}) == 3
+    assert len({day["card"], dusk["card"], night["card"]}) == 3
+    assert len({day["table"], dusk["table"], night["table"]}) == 3
+    assert day["grid"] == dusk["grid"] == night["grid"] == "rgba(0, 0, 0, 0)"
+    assert len({day["ink"], dusk["ink"], night["ink"]}) == 3
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload()
+    expect(page.locator(".campus-landscape")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    assert not errors
+    page.close()
 
 
 def test_playwright_campus_secrets_respect_focus_and_motion(

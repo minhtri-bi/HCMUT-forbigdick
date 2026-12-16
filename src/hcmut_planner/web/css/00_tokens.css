@@ -44,6 +44,27 @@
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
+  /* Runtime campus-light surfaces: concrete values are set by the scene clock. */
+  --campus-canvas: var(--canvas);
+  --campus-mesh: var(--bg-mesh);
+  --campus-recessed: var(--glass-recessed);
+  --campus-pane: var(--glass-pane);
+  --campus-card: var(--card-bg);
+  --campus-card-hover: var(--card-bg-hover);
+  --campus-float: var(--surface-float);
+  --campus-control: var(--control-bg);
+  --campus-table: var(--table-bg);
+  --campus-head: var(--table-head-bg);
+  --campus-border: var(--glass-border);
+  --campus-border-strong: var(--glass-border-strong);
+  --campus-hairline: var(--hairline);
+  --campus-rim: var(--specular-rim);
+  --campus-rim-soft: var(--specular-rim-soft);
+  --campus-phase-color: var(--accent);
+  --campus-ink: var(--ink);
+  --campus-ink-secondary: var(--ink-secondary);
+  --campus-ink-muted: var(--ink-muted);
+
 }
 
 /* Keep text over an opaque base without blur, including custom solid palettes. */

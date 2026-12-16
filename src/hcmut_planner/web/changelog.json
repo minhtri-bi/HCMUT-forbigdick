@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-17-dong-bo-anh-sang-nen-khuon-v",
+    "deployed_at": "2026-12-17T00:19:24+07:00",
+    "title": "Đồng bộ ánh sáng nền khuôn viên",
+    "bullets": [
+      "Nền khuôn viên: CS1 Lý Thường Kiệt và CS2 Dĩ An đổi sáng, chiều, tối theo giờ Việt Nam và tự đồng bộ nhiệt màu với nền ứng dụng.",
+      "Xếp lịch và BKalendar: panel kính, bảng và ô trống bám cùng ánh sáng pixel-art nhưng màu môn, cảnh báo và khả năng đọc vẫn giữ nguyên."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-16-tam-goc-bi-mat-trong-san-tru",
     "deployed_at": "2026-12-16T13:08:18+07:00",
     "title": "Tám góc bí mật trong sân trường Bách khoa",

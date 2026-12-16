@@ -56,6 +56,7 @@ _TM_STYLE_TEXT_RE = re.compile(r"style\.textContent\s*=\s*`([\s\S]*?)`;")
 WEB_CSS_PARTIALS: tuple[str, ...] = (
     "00_tokens.css",
     "01_base_and_shell.css",
+    "01_campus_scene.css",
     "02_landing_and_scan.css",
     "03_planner_and_timetable.css",
     "04_dkmh_steps_and_excluded.css",
@@ -121,6 +122,7 @@ CANONICAL_PALETTE_TOKENS: frozenset[str] = frozenset(
 WEB_JS_MODULES: tuple[str, ...] = (
     "00_schedule_primitives.js",
     "01_theme_studio.js",
+    "01b_campus_scene.js",
     "02_state_and_recovery.js",
     "03_api_and_filters.js",
     "04_planner_grid.js",
